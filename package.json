@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "license": "MIT OR Apache-2.0",
-  "packageManager": "pnpm@12.15.0",
+  "packageManager": "pnpm@12.16.1",
   "scripts": {
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
