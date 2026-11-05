@@ -2,9 +2,8 @@
 
 ## 사전 요구 사항
 
-- **Rust 툴체인** (rustc, cargo) -- 최신 안정 릴리스
-- **[mise](https://mise.jdx.dev/)** -- 고정된 Node.js(`.node-version`)와 pnpm(`mise.toml`) 버전을 설치합니다
-- mise를 사용하지 않는 경우: **Node.js** >= 24와 `package.json`의 `packageManager`에 명시된 **pnpm** 버전이 필요합니다
+- **[mise](https://mise.jdx.dev/) 2026.9.2 이상** -- 고정된 Node.js(`.node-version`)와 함께 pnpm, 안정 버전 Rust, [Mr Boxington](https://mr-boxington.jdx.dev/)(`mise.toml`)을 설치합니다. mise가 활성화된 셸이나 `mise exec -- cargo ...`로 실행한 Cargo는 Mr Boxington 빌드 캐시를 거칩니다
+- mise를 사용하지 않는 경우: 최신 안정 **Rust 툴체인**(rustc, cargo), **Node.js** >= 24, `package.json`의 `packageManager`에 명시된 **pnpm** 버전이 필요합니다
 
 ## 저장소 설정
 

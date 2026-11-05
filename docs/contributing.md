@@ -2,9 +2,8 @@
 
 ## Prerequisites
 
-- **Rust toolchain** (rustc, cargo) -- latest stable release
-- **[mise](https://mise.jdx.dev/)** -- installs the pinned Node.js (`.node-version`) and pnpm (`mise.toml`) versions
-- Without mise: **Node.js** >= 24 and the **pnpm** version named in `package.json` `packageManager`
+- **[mise](https://mise.jdx.dev/) 2026.9.2 or newer** -- installs the pinned Node.js (`.node-version`) plus pnpm, stable Rust, and [Mr Boxington](https://mr-boxington.jdx.dev/) (`mise.toml`). Cargo started from a mise-activated shell or with `mise exec -- cargo ...` runs through the Mr Boxington build cache
+- Without mise: the latest stable **Rust toolchain** (rustc, cargo), **Node.js** >= 24, and the **pnpm** version named in `package.json` `packageManager`
 
 ## Repository Setup
 

@@ -31,16 +31,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+      - name: Setup Rust, Node.js, and pnpm
+        uses: jdx/mise-action@v5
 
       - name: Install dependencies
         run: pnpm install

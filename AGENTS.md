@@ -10,7 +10,7 @@ SheetKit reads and writes Excel `.xlsx` files. Rust owns all logic; Node.js bind
 - `packages/sheetkit`: napi cdylib plus the TypeScript wrapper (`index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`). `binding.js`/`binding.d.ts` and the `.js`/`.d.ts` next to the sources are generated.
 - `examples/`, `benchmarks/`, `docs/` (VitePress, English and Korean), `tools/oxlint/anti-slop` (vendored lint rules; see its `UPSTREAM.md`).
 
-Toolchain: `mise` provides Node.js (`.node-version`) and pnpm (`mise.toml`); Rust comes from rustup. Node.js 24 is the minimum supported runtime, so keep `@types/node` on 24.x and avoid newer APIs.
+Toolchain: `mise` 2026.9.2+ provides Node.js (`.node-version`) plus pnpm, stable Rust through rustup, and Mr Boxington (`mise.toml`). Cargo started through mise (`mise exec -- cargo ...` or an activated shell) runs through the mbx build cache. Node.js 24 is the minimum supported runtime, so keep `@types/node` on 24.x and avoid newer APIs.
 
 ## Working rules
 

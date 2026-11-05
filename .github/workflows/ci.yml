@@ -19,11 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt, llvm-tools-preview
+      - uses: jdx/mise-action@v5
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Add llvm-tools for coverage
+        run: rustup component add llvm-tools
+
+      - uses: jdx/mr-boxington-action@v1
 
       - name: Build
         run: cargo build --workspace && cargo build -p sheetkit --features cli
@@ -72,7 +73,6 @@ jobs:
       matrix:
         include:
           - label: development
-            node-version-file: .node-version
             primary: true
           - label: minimum supported 24
             node-version: "24"
@@ -80,19 +80,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Override the Node.js version
+        if: matrix.node-version
+        run: echo "MISE_NODE_VERSION=${{ matrix.node-version }}" >> "$GITHUB_ENV"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mise-action@v5
         with:
-          shared-key: node-rust
+          cache_key_prefix: mise-v1-node-${{ matrix.node-version || 'default' }}
 
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
+      - uses: jdx/mr-boxington-action@v1
         with:
-          node-version: ${{ matrix.node-version }}
-          node-version-file: ${{ matrix.node-version-file }}
-          cache: pnpm
+          cache-key-suffix: node
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
