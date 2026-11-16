@@ -255,10 +255,19 @@ export interface SaveLimits {
  * flushed to storage before the rename and, on Unix, the directory is synced
  * after it; a failed directory sync throws even though the new file is
  * already in place.
+ *
+ * When the destination is a symbolic link, the save replaces the file the
+ * link points to (default). That target must have an extension of the same
+ * workbook format as `path`, and a destination that is not a regular file is
+ * refused. Anyone who can create files in the destination directory can pick
+ * which workbook file of that format the save replaces; pass
+ * `followSymlinks: false` when saving into a directory other users can write.
  */
 export interface SaveOptions {
   /** Flush the file and its directory entry to storage. Defaults to false. */
   durable?: boolean;
+  /** Replace the target of a symbolic link destination. When false, a destination that is a symbolic link throws. Defaults to true. */
+  followSymlinks?: boolean;
 }
 
 /** Finite limits for one streaming worksheet writer. */
@@ -3134,5 +3143,20 @@ function builtinFormatCode(id: number): string | null {
 }
 
 export type { CellTypeName, RawRowsResult, RowData };
+
+declare module './binding.js' {
+  interface JsStreamWriter {
+    /** Same as {@link JsStreamWriter.close}, for `using` declarations. */
+    [Symbol.dispose](): void;
+  }
+}
+
+Object.defineProperty(JsStreamWriter.prototype, Symbol.dispose, {
+  value(this: JsStreamWriter): void {
+    this.close();
+  },
+  configurable: true,
+  writable: true,
+});
 
 export { builtinFormatCode, formatNumber, JsStreamWriter, SheetData, SheetStreamReader, Workbook };

@@ -197,6 +197,15 @@ impl JsStreamWriter {
             .set_freeze_panes(&top_left_cell)
             .map_err(|error| map_core_error(&env, error))
     }
+
+    /// Discard the rows written so far and release the writer's spool file
+    /// now instead of at garbage collection. Calling it again, or after
+    /// applyStreamWriter, does nothing. Later writes throw
+    /// "StreamWriter already consumed".
+    #[napi(catch_unwind)]
+    pub fn close(&mut self) {
+        self.inner = None;
+    }
 }
 
 #[cfg(test)]

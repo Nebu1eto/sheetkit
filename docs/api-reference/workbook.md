@@ -84,6 +84,33 @@ await wb.save("output.xlsx", undefined, { durable: true });
 
 Encrypted saves accept the same option through `save_with_password_with_options` in Rust and the trailing `options` argument of `saveWithPasswordSync` and `saveWithPassword` in Node.js.
 
+#### Symbolic links and the destination directory
+
+When the destination is a symbolic link, a path save replaces the file the link points to and keeps the link. The final target must have an extension of the same workbook format as the path you passed (`report.xlsx` may point to `2024/report.XLSX` but not to `report.xlsm`, `.profile`, or a name without an extension); otherwise the save fails with an I/O error before anything is written. A destination that exists but is not a regular file, such as a directory or a FIFO, is refused the same way.
+
+Following links means that anyone who can create files in the destination directory can decide which workbook file of that format your save replaces. SheetKit trusts the destination directory. When you save into a directory that other users can write to, such as a shared export folder or `/tmp`, refuse symbolic links. The save then fails if the destination is a link, and a link planted after that check is replaced by the new file, never written through.
+
+**Rust:**
+
+```rust
+use sheetkit::{SaveLimits, SaveOptions, SaveSymlinkPolicy};
+
+wb.save_with_symlink_policy(
+    "/srv/shared/report.xlsx",
+    SaveLimits::default(),
+    SaveOptions::default(),
+    SaveSymlinkPolicy::Refuse,
+)?;
+```
+
+**TypeScript:**
+
+```typescript
+await wb.save("/srv/shared/report.xlsx", undefined, { followSymlinks: false });
+```
+
+Encrypted saves take the same policy through `save_with_password_with_symlink_policy` in Rust and `followSymlinks` in the `options` argument of `saveWithPasswordSync` and `saveWithPassword` in Node.js.
+
 
 ### `Workbook::open_from_buffer(data)` / `Workbook.openBufferSync(data)`
 

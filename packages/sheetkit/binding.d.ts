@@ -40,6 +40,13 @@ export declare class JsStreamWriter {
    * of the frozen area (e.g., "A2" freezes row 1).
    */
   setFreezePanes(topLeftCell: string): void
+  /**
+   * Discard the rows written so far and release the writer's spool file
+   * now instead of at garbage collection. Calling it again, or after
+   * applyStreamWriter, does nothing. Later writes throw
+   * "StreamWriter already consumed".
+   */
+  close(): void
 }
 
 /**
@@ -1096,6 +1103,12 @@ export interface JsSaveOptions {
    * Defaults to false.
    */
   durable?: boolean
+  /**
+   * Replace the file a symbolic link destination points to. When false,
+   * a destination that is a symbolic link fails the save instead.
+   * Defaults to true.
+   */
+  followSymlinks?: boolean
 }
 
 /** Configuration for inserting a shape into a worksheet. */

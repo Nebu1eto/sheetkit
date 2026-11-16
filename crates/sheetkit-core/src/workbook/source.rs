@@ -12,7 +12,75 @@ use super::package_reader::map_zip_error;
 use super::OpenLimits;
 
 type WorksheetMetrics = (u64, u64, u64);
-type WorksheetMetricsCache = Arc<Mutex<HashMap<String, WorksheetMetrics>>>;
+type WorksheetMetricsCache =
+    Arc<Mutex<HashMap<String, (WorksheetMetrics, Option<SourceFingerprint>)>>>;
+
+/// Identity and change stamps of a backing file, taken with one `fstat`.
+///
+/// Any write to the file updates its status-change time, which unprivileged
+/// processes cannot set back, so a matching fingerprint shows that the bytes
+/// verified earlier are still the bytes on disk. Two writes within one
+/// timestamp tick of the file system can still go unnoticed.
+///
+/// Removing a name of the file, as saving over the source path does, also
+/// updates the status-change time. A change that coincides with a drop in
+/// the link count, with length and modification time unchanged, therefore
+/// counts as unchanged; a process that already held the file open and reset
+/// its modification time in that window would go unnoticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceFingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    links: u64,
+}
+
+impl SourceFingerprint {
+    fn of(file: &File) -> std::io::Result<Self> {
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(unix)]
+            links: metadata.nlink(),
+        })
+    }
+
+    /// Whether `now` shows the same bytes as `earlier`; both are `None`
+    /// for immutable buffers.
+    fn unchanged(earlier: Option<Self>, now: Option<Self>) -> bool {
+        match (earlier, now) {
+            (None, None) => true,
+            (Some(earlier), Some(now)) => {
+                if earlier == now {
+                    return true;
+                }
+                #[cfg(unix)]
+                {
+                    earlier.len == now.len
+                        && earlier.modified == now.modified
+                        && earlier.identity == now.identity
+                        && now.links < earlier.links
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+}
 
 /// Cloneable, independently positioned reader over immutable package bytes.
 ///
@@ -114,15 +182,30 @@ pub(crate) struct PackageSource {
     archive: zip::ZipArchive<PackageInput>,
     limits: OpenLimits,
     worksheet_metrics: WorksheetMetricsCache,
+    /// Backing file for change detection; `None` for immutable buffers.
+    file: Option<Arc<File>>,
 }
 
 impl PackageSource {
     pub(crate) fn new(archive: zip::ZipArchive<PackageInput>, limits: OpenLimits) -> Self {
+        let file = match archive.clone().into_inner() {
+            PackageInput::File { file, .. } => Some(file),
+            PackageInput::Buffer(_) => None,
+        };
         Self {
             archive,
             limits,
             worksheet_metrics: Arc::new(Mutex::new(HashMap::new())),
+            file,
         }
+    }
+
+    fn source_fingerprint(&self) -> Result<Option<SourceFingerprint>> {
+        self.file
+            .as_deref()
+            .map(SourceFingerprint::of)
+            .transpose()
+            .map_err(Error::Io)
     }
 
     /// Decompress one XML part into an anonymous disk spool with a finite
@@ -189,27 +272,48 @@ impl PackageSource {
 
     /// Copy one entry's compressed payload and metadata without decompressing
     /// it. Only entries whose actual size and checksum were verified by
-    /// [`Self::worksheet_save_metrics`] may be copied.
+    /// [`Self::worksheet_save_metrics`] may be copied. When the backing file
+    /// changed after that verification, the copy fails and the next
+    /// verification reads the part again.
     pub(crate) fn raw_copy_part<W: Write + Seek>(
         &self,
         path: &str,
         destination: &mut zip::ZipWriter<W>,
     ) -> Result<()> {
-        if !self
+        let Some((_, verified)) = self
             .worksheet_metrics
             .lock()
             .map_err(|_| Error::Internal("worksheet metrics cache lock poisoned".to_string()))?
-            .contains_key(path)
-        {
+            .get(path)
+            .copied()
+        else {
             return Err(Error::Internal(format!(
                 "package part was not verified before passthrough: {path}"
             )));
-        }
+        };
         let mut archive = self.archive.clone();
         let entry = archive.by_name(path).map_err(map_zip_error)?;
         destination
             .raw_copy_file(entry)
-            .map_err(|error| Error::Zip(error.to_string()))
+            .map_err(|error| Error::Zip(error.to_string()))?;
+        // Every byte copied above was read after the verification snapshot,
+        // so an unchanged fingerprint now covers the whole copy.
+        if !SourceFingerprint::unchanged(verified, self.source_fingerprint()?) {
+            let mut cache = self.worksheet_metrics.lock().map_err(|_| {
+                Error::Internal("worksheet metrics cache lock poisoned".to_string())
+            })?;
+            // A concurrent save may already have verified the changed file.
+            if cache
+                .get(path)
+                .is_some_and(|(_, stored)| *stored == verified)
+            {
+                cache.remove(path);
+            }
+            return Err(Error::Zip(format!(
+                "source package changed after {path} was verified; the part was not saved"
+            )));
+        }
+        Ok(())
     }
 
     /// Inspect an untouched package-backed worksheet under save-time limits.
@@ -222,17 +326,21 @@ impl PackageSource {
         path: &str,
         xml_limit: u64,
     ) -> Result<(u64, u64, u64)> {
-        if let Some(metrics) = self
+        // Taken before any read, so later writes to the file change it.
+        let fingerprint = self.source_fingerprint()?;
+        if let Some((metrics, verified)) = self
             .worksheet_metrics
             .lock()
             .map_err(|_| Error::Internal("worksheet metrics cache lock poisoned".to_string()))?
             .get(path)
             .copied()
         {
-            if metrics.0 > xml_limit {
-                return Err(save_xml_limit(xml_limit, metrics.0));
+            if SourceFingerprint::unchanged(verified, fingerprint) {
+                if metrics.0 > xml_limit {
+                    return Err(save_xml_limit(xml_limit, metrics.0));
+                }
+                return Ok(metrics);
             }
-            return Ok(metrics);
         }
 
         // Fast exact pass. A complete, in-limit read whose markup stays in
@@ -256,7 +364,7 @@ impl PackageSource {
                         .map_err(|_| {
                             Error::Internal("worksheet metrics cache lock poisoned".to_string())
                         })?
-                        .insert(path.to_string(), metrics);
+                        .insert(path.to_string(), (metrics, fingerprint));
                     return Ok(metrics);
                 }
             }
@@ -287,7 +395,7 @@ impl PackageSource {
         self.worksheet_metrics
             .lock()
             .map_err(|_| Error::Internal("worksheet metrics cache lock poisoned".to_string()))?
-            .insert(path.to_string(), metrics);
+            .insert(path.to_string(), (metrics, fingerprint));
         Ok(metrics)
     }
 
@@ -858,5 +966,68 @@ mod tests {
         assert_eq!(&tail, b"ef");
         first.read_exact(&mut buffer).unwrap();
         assert_eq!(&buffer, b"def");
+    }
+
+    #[test]
+    fn raw_copy_fails_when_the_source_file_changed_after_verification() {
+        let xml = br#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+        let bytes = package_with_part(xml, false);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let reader = file.try_clone().unwrap();
+        let archive =
+            open_package_archive(PackageInput::file(reader), OpenLimits::default()).unwrap();
+        let source = PackageSource::new(archive, OpenLimits::default());
+        let copy = |source: &PackageSource| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            source.raw_copy_part("part.xml", &mut zip)
+        };
+
+        source.worksheet_save_metrics("part.xml", u64::MAX).unwrap();
+        copy(&source).unwrap();
+
+        // Let the file system clock advance past the verification snapshot,
+        // then rewrite the file in place with identical bytes.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&bytes).unwrap();
+        file.sync_all().unwrap();
+
+        let error = copy(&source).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed after part.xml was verified"),
+            "{error}"
+        );
+        // The stale verification is dropped, so passthrough needs a new one.
+        assert!(matches!(copy(&source), Err(Error::Internal(_))));
+        source.worksheet_save_metrics("part.xml", u64::MAX).unwrap();
+        copy(&source).unwrap();
+    }
+
+    #[test]
+    fn raw_copy_survives_replacing_the_source_path() {
+        let xml = br#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.xlsx");
+        std::fs::write(&path, package_with_part(xml, false)).unwrap();
+        let archive = open_package_archive(
+            PackageInput::file(File::open(&path).unwrap()),
+            OpenLimits::default(),
+        )
+        .unwrap();
+        let source = PackageSource::new(archive, OpenLimits::default());
+        source.worksheet_save_metrics("part.xml", u64::MAX).unwrap();
+
+        // Saving over the source renames a new file onto its path, which
+        // updates the status-change time of the still-open original.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let replacement = directory.path().join("replacement.xlsx");
+        std::fs::write(&replacement, b"new").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        source.raw_copy_part("part.xml", &mut zip).unwrap();
     }
 }

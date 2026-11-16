@@ -472,7 +472,9 @@ can now fail.
 A path save writes a temporary file in the same directory and replaces the
 destination only when the write is complete. If the save fails, the existing
 file is unchanged. Saving through a symlink replaces the target file and keeps
-the link. On Unix, an existing file keeps its permission bits, and a new file
+the link; the target must have an extension of the same workbook format, and
+`followSymlinks: false` (Rust: `SaveSymlinkPolicy::Refuse`) refuses links
+altogether. On Unix, an existing file keeps its permission bits, and a new file
 is created with mode `0o666` minus the process umask.
 
 In Node.js, `saveWithPassword` and `saveWithPasswordSync` take `CryptLimits`

@@ -1017,12 +1017,30 @@ impl Workbook {
         limits: crate::save::SaveLimits,
         options: crate::save::SaveOptions,
     ) -> Result<()> {
+        self.save_with_symlink_policy(
+            path,
+            limits,
+            options,
+            crate::save::SaveSymlinkPolicy::Follow,
+        )
+    }
+
+    /// Save the workbook to a file like [`Self::save_with_options`], choosing
+    /// how a destination that is a symbolic link is treated. See
+    /// [`SaveSymlinkPolicy`](crate::save::SaveSymlinkPolicy).
+    pub fn save_with_symlink_policy<P: AsRef<Path>>(
+        &self,
+        path: P,
+        limits: crate::save::SaveLimits,
+        options: crate::save::SaveOptions,
+        symlinks: crate::save::SaveSymlinkPolicy,
+    ) -> Result<()> {
         let path = path.as_ref();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let target_format = WorkbookFormat::from_extension(ext)
             .ok_or_else(|| Error::UnsupportedFileExtension(ext.to_string()))?;
 
-        atomic_write_file(path, options, |file| {
+        atomic_write_file(path, options, symlinks, |file| {
             let zip_options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .compression_level(Some(1));
@@ -1205,6 +1223,30 @@ impl Workbook {
         save_limits: crate::save::SaveLimits,
         options: crate::save::SaveOptions,
     ) -> Result<()> {
+        self.save_with_password_with_symlink_policy(
+            path,
+            password,
+            crypt_limits,
+            save_limits,
+            options,
+            crate::save::SaveSymlinkPolicy::Follow,
+        )
+    }
+
+    /// Save an encrypted workbook like
+    /// [`Self::save_with_password_with_options`], choosing how a destination
+    /// that is a symbolic link is treated. See
+    /// [`SaveSymlinkPolicy`](crate::save::SaveSymlinkPolicy).
+    #[cfg(feature = "encryption")]
+    pub fn save_with_password_with_symlink_policy<P: AsRef<Path>>(
+        &self,
+        path: P,
+        password: &str,
+        crypt_limits: crate::crypt::CryptLimits,
+        save_limits: crate::save::SaveLimits,
+        options: crate::save::SaveOptions,
+        symlinks: crate::save::SaveSymlinkPolicy,
+    ) -> Result<()> {
         let path = path.as_ref();
         let ext = path
             .extension()
@@ -1234,7 +1276,7 @@ impl Workbook {
                 crate::resource::ResourceStage::Write,
             ));
         }
-        atomic_write_file(path, options, |file| {
+        atomic_write_file(path, options, symlinks, |file| {
             file.write_all(&cfb_data)?;
             Ok(())
         })
@@ -2708,11 +2750,13 @@ fn read_bounded_file(
 fn atomic_write_file(
     path: &Path,
     options: crate::save::SaveOptions,
+    symlinks: crate::save::SaveSymlinkPolicy,
     write: impl FnOnce(&mut std::fs::File) -> Result<()>,
 ) -> Result<()> {
     atomic_write_file_with_sync(
         path,
         options,
+        symlinks,
         write,
         sync_temporary_file,
         sync_parent_directory,
@@ -2722,12 +2766,13 @@ fn atomic_write_file(
 fn atomic_write_file_with_sync(
     path: &Path,
     options: crate::save::SaveOptions,
+    symlinks: crate::save::SaveSymlinkPolicy,
     write: impl FnOnce(&mut std::fs::File) -> Result<()>,
     sync_file: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
     sync_parent: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<()> {
     // Replace the file a symlink points to rather than the link itself.
-    let (destination, existing_permissions) = resolve_save_destination(path)?;
+    let (destination, existing_permissions) = resolve_save_destination(path, symlinks)?;
     let parent = destination
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -2788,14 +2833,36 @@ fn sync_temporary_file(file: &std::fs::File) -> std::io::Result<()> {
 
 /// Follow symlinks from `path` to the file a save must replace. Returns the
 /// final path and the permissions of an existing destination file.
+///
+/// Fails with `InvalidInput` when `symlinks` refuses a link at `path`, when a
+/// followed link ends at a name whose extension is not of the same workbook
+/// format as `path`, or when the destination exists but is not a regular file.
 fn resolve_save_destination(
     path: &Path,
+    symlinks: crate::save::SaveSymlinkPolicy,
 ) -> std::io::Result<(std::path::PathBuf, Option<std::fs::Permissions>)> {
     const MAX_SYMLINK_HOPS: usize = 40;
+    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+    let format_of = |path: &Path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .and_then(WorkbookFormat::from_extension)
+    };
     let mut current = path.to_path_buf();
     for _ in 0..MAX_SYMLINK_HOPS {
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        match &metadata {
+            Some(metadata) if metadata.file_type().is_symlink() => {
+                if symlinks == crate::save::SaveSymlinkPolicy::Refuse {
+                    return Err(invalid(format!(
+                        "save destination {} is a symbolic link, which the save policy refuses",
+                        path.display()
+                    )));
+                }
                 let target = std::fs::read_link(&current)?;
                 current = if target.is_absolute() {
                     target
@@ -2805,13 +2872,27 @@ fn resolve_save_destination(
                         .map(|parent| parent.join(&target))
                         .unwrap_or(target)
                 };
+                continue;
             }
-            Ok(metadata) => return Ok((current, Some(metadata.permissions()))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((current, None));
+            Some(metadata) if !metadata.is_file() => {
+                return Err(invalid(format!(
+                    "save destination {} is not a regular file",
+                    current.display()
+                )));
             }
-            Err(error) => return Err(error),
+            _ => {}
         }
+        if current != path
+            && (format_of(&current).is_none() || format_of(&current) != format_of(path))
+        {
+            return Err(invalid(format!(
+                "save destination {} is a symbolic link to {}, whose extension is not of the \
+                 same workbook format",
+                path.display(),
+                current.display()
+            )));
+        }
+        return Ok((current, metadata.map(|metadata| metadata.permissions())));
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
@@ -7538,22 +7619,27 @@ mod tests {
         let original = b"existing destination bytes";
         std::fs::write(&destination, original).unwrap();
 
-        let error = atomic_write_file(&destination, crate::save::SaveOptions::default(), |file| {
-            let mut zip = zip::ZipWriter::new(file);
-            let options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-            workbook.write_zip_contents(
-                &mut zip,
-                options,
-                Some(WorkbookFormat::Xlsx),
-                crate::save::SaveLimits::default(),
-            )?;
-            zip.finish()
-                .map_err(|error| Error::Zip(error.to_string()))?;
-            Err(Error::Internal(
-                "injected before atomic replace".to_string(),
-            ))
-        })
+        let error = atomic_write_file(
+            &destination,
+            crate::save::SaveOptions::default(),
+            crate::save::SaveSymlinkPolicy::Follow,
+            |file| {
+                let mut zip = zip::ZipWriter::new(file);
+                let options =
+                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+                workbook.write_zip_contents(
+                    &mut zip,
+                    options,
+                    Some(WorkbookFormat::Xlsx),
+                    crate::save::SaveLimits::default(),
+                )?;
+                zip.finish()
+                    .map_err(|error| Error::Zip(error.to_string()))?;
+                Err(Error::Internal(
+                    "injected before atomic replace".to_string(),
+                ))
+            },
+        )
         .unwrap_err();
         assert!(matches!(error, Error::Internal(_)));
         assert_eq!(std::fs::read(&destination).unwrap(), original);
@@ -7601,6 +7687,7 @@ mod tests {
         atomic_write_file_with_sync(
             &destination,
             crate::save::SaveOptions::default(),
+            crate::save::SaveSymlinkPolicy::Follow,
             |file| {
                 file.write_all(b"new contents")?;
                 Ok(())
@@ -7624,6 +7711,7 @@ mod tests {
         atomic_write_file_with_sync(
             &destination,
             DURABLE,
+            crate::save::SaveSymlinkPolicy::Follow,
             |file| {
                 file.write_all(b"new contents")?;
                 Ok(())
@@ -7660,6 +7748,7 @@ mod tests {
         let error = atomic_write_file_with_sync(
             &destination,
             DURABLE,
+            crate::save::SaveSymlinkPolicy::Follow,
             |file| {
                 file.write_all(b"new contents")?;
                 Ok(())
@@ -7699,6 +7788,7 @@ mod tests {
         let error = atomic_write_file_with_sync(
             &destination,
             DURABLE,
+            crate::save::SaveSymlinkPolicy::Follow,
             |file| {
                 file.write_all(b"new contents")?;
                 Ok(())
@@ -7723,6 +7813,7 @@ mod tests {
             let error = atomic_write_file_with_sync(
                 &destination,
                 options,
+                crate::save::SaveSymlinkPolicy::Follow,
                 |file| {
                     file.write_all(b"partial")?;
                     Err(std::io::Error::other("injected write failure").into())

@@ -315,9 +315,10 @@ impl Workbook {
     ) -> Result<()> {
         let limits =
             js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
         self.inner
-            .save_with_options(&path, limits, options)
+            .save_with_symlink_policy(&path, limits, options, symlinks)
             .map_err(|error| map_core_error(&env, error))
     }
 
@@ -333,8 +334,12 @@ impl Workbook {
     ) -> Result<AsyncTask<SavePathTask>> {
         let limits =
             js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
-        Ok(SavePathTask::new(self.inner.clone(), path, limits, options).into_async_task())
+        Ok(
+            SavePathTask::new(self.inner.clone(), path, limits, options, symlinks)
+                .into_async_task(),
+        )
     }
 
     /// Open a workbook from an in-memory Buffer.
@@ -480,14 +485,16 @@ impl Workbook {
         let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let limits = js_crypt_limits_to_core(limits.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
         self.inner
-            .save_with_password_with_options(
+            .save_with_password_with_symlink_policy(
                 &path,
                 &password,
                 limits,
                 sheetkit_core::save::SaveLimits::default(),
                 options,
+                symlinks,
             )
             .map_err(|error| map_core_error(&env, error))
     }
@@ -506,11 +513,17 @@ impl Workbook {
         let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let limits = js_crypt_limits_to_core(limits.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
-        Ok(
-            SavePasswordTask::new(self.inner.clone(), path, password, limits, options)
-                .into_async_task(),
+        Ok(SavePasswordTask::new(
+            self.inner.clone(),
+            path,
+            password,
+            limits,
+            options,
+            symlinks,
         )
+        .into_async_task())
     }
 
     /// Get the names of all sheets in workbook order.

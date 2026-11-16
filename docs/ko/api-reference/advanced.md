@@ -1069,7 +1069,7 @@ wb.deletePivotTable("SalesPivot");
 
 ## 스트림 라이터
 
-대용량 데이터를 일정한 메모리 사용량으로 쓰기 위한 스트리밍 API입니다. 각 `write_row()` 호출은 디스크의 임시 파일에 직접 기록하며, 저장 시 임시 파일에서 ZIP 아카이브로 행 데이터를 직접 스트리밍합니다. 인라인 문자열을 사용하여 SST 인덱스 재매핑이 필요하지 않습니다.
+대용량 데이터를 일정한 메모리 사용량으로 쓰기 위한 스트리밍 API입니다. 각 `write_row()` 호출은 디스크의 익명 임시 파일에 직접 기록합니다. Unix에서는 이 파일이 임시 디렉터리에 이름이 없으므로 다른 파일로 바꿔치기할 수 없고, 라이터가 해제되거나 프로세스가 비정상 종료를 포함해 어떤 방식으로 끝나도 운영체제가 이 파일을 해제합니다. 저장 시에는 라이터가 기록한 행 바이트만 정확히 ZIP 아카이브로 직접 스트리밍합니다. 인라인 문자열을 사용하여 SST 인덱스 재매핑이 필요하지 않습니다.
 
 행은 오름차순으로만 쓸 수 있습니다. `apply_stream_writer` 이후 스트리밍된 시트의 셀 값은 직접 읽을 수 없으며, 데이터를 읽으려면 저장 후 다시 열어야 합니다.
 
@@ -1188,6 +1188,20 @@ await wb.save("large_data.xlsx");
 #### `write_row_with_style(row, values, style_id)` / `writeRowWithStyle(row, values, styleId)`
 
 특정 스타일 ID를 모든 셀에 적용하여 행을 기록합니다.
+
+#### `close()` / `[Symbol.dispose]()` (Node.js 전용)
+
+적용하지 않을 라이터를 버리고, 가비지 컬렉션을 기다리지 않고 임시 파일을 바로 해제합니다. 다시 호출하면 아무 작업도 하지 않으며, 이후 다른 메서드는 `StreamWriter already consumed` 오류를 던집니다. `using sw = wb.newStreamWriter("Draft")`로 선언하면 블록이 끝날 때 자동으로 호출됩니다. Rust에서는 `StreamWriter`를 drop하면 파일이 해제됩니다.
+
+```typescript
+const sw = wb.newStreamWriter("Draft");
+try {
+    sw.writeRow(1, ["value"]);
+    wb.applyStreamWriter(sw);
+} finally {
+    sw.close(); // apply가 성공한 뒤에는 아무 작업도 하지 않음
+}
+```
 
 ### StreamRowOptions (Rust 전용)
 

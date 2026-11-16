@@ -86,6 +86,33 @@ await wb.save("output.xlsx", undefined, { durable: true });
 
 암호화 저장도 같은 옵션을 지원합니다. Rust에서는 `save_with_password_with_options`를, Node.js에서는 `saveWithPasswordSync`와 `saveWithPassword`의 마지막 `options` 인수를 사용하세요.
 
+#### Symbolic link와 대상 디렉터리
+
+대상이 symbolic link이면 path 저장은 link는 그대로 두고 link가 가리키는 파일을 교체합니다. 최종 대상의 확장자는 전달한 경로와 같은 워크북 형식이어야 합니다. 예를 들어 `report.xlsx`는 `2024/report.XLSX`를 가리킬 수 있지만 `report.xlsm`, `.profile`, 확장자가 없는 이름은 가리킬 수 없습니다. 형식이 다르면 아무것도 쓰기 전에 I/O 오류로 저장이 실패합니다. 대상이 이미 있지만 디렉터리나 FIFO처럼 일반 파일이 아니어도 같은 방식으로 거부됩니다.
+
+Link를 따라간다는 것은 대상 디렉터리에 파일을 만들 수 있는 사람이면 누구나 저장이 교체할 같은 형식의 워크북 파일을 고를 수 있다는 뜻입니다. SheetKit은 대상 디렉터리를 신뢰합니다. 공유 export 폴더나 `/tmp`처럼 다른 사용자가 쓸 수 있는 디렉터리에 저장할 때는 symbolic link를 거부하세요. 그러면 대상이 link일 때 저장이 실패하고, 확인 후에 만들어진 link는 link를 통해 쓰지 않고 새 파일로 교체됩니다.
+
+**Rust:**
+
+```rust
+use sheetkit::{SaveLimits, SaveOptions, SaveSymlinkPolicy};
+
+wb.save_with_symlink_policy(
+    "/srv/shared/report.xlsx",
+    SaveLimits::default(),
+    SaveOptions::default(),
+    SaveSymlinkPolicy::Refuse,
+)?;
+```
+
+**TypeScript:**
+
+```typescript
+await wb.save("/srv/shared/report.xlsx", undefined, { followSymlinks: false });
+```
+
+암호화 저장에서도 같은 정책을 사용할 수 있습니다. Rust에서는 `save_with_password_with_symlink_policy`를, Node.js에서는 `saveWithPasswordSync`와 `saveWithPassword`의 `options` 인수에 `followSymlinks`를 전달하세요.
+
 ### `Workbook::open_from_buffer(data)` / `Workbook.openBufferSync(data)`
 
 파일 경로 대신 메모리 내 바이트 버퍼에서 워크북을 엽니다. 업로드된 파일이나 네트워크를 통해 수신한 데이터를 처리할 때 유용합니다.

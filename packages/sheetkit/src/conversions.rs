@@ -1724,6 +1724,16 @@ pub(crate) fn js_save_options_to_core(
     }
 }
 
+pub(crate) fn js_save_symlink_policy_to_core(
+    js: Option<&crate::types::JsSaveOptions>,
+) -> sheetkit_core::save::SaveSymlinkPolicy {
+    if js.and_then(|options| options.follow_symlinks) == Some(false) {
+        sheetkit_core::save::SaveSymlinkPolicy::Refuse
+    } else {
+        sheetkit_core::save::SaveSymlinkPolicy::Follow
+    }
+}
+
 pub(crate) fn js_stream_limits_to_core(
     js: Option<&crate::types::JsStreamLimits>,
 ) -> std::result::Result<sheetkit_core::save::StreamLimits, sheetkit_core::error::Error> {

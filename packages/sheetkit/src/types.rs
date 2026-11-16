@@ -603,6 +603,10 @@ pub struct JsSaveOptions {
     /// Flush the file and its directory entry to storage before returning.
     /// Defaults to false.
     pub durable: Option<bool>,
+    /// Replace the file a symbolic link destination points to. When false,
+    /// a destination that is a symbolic link fails the save instead.
+    /// Defaults to true.
+    pub follow_symlinks: Option<bool>,
 }
 
 /// Finite limits for one streaming worksheet writer.

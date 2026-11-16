@@ -331,7 +331,7 @@ await workbook.save('output.xlsx', {
 
 `xmlPartBytes`는 lazy 저장이 그대로 복사하는 변경 없는 시트를 포함해 기록하는 모든 워크시트에 적용됩니다. 0.5.1에서 낮은 제한으로 통과하던 저장이 이제 실패할 수 있습니다.
 
-경로 저장은 같은 디렉터리에 임시 파일을 쓰고, 쓰기가 끝난 뒤에만 대상 파일을 교체합니다. 저장이 실패하면 기존 파일은 그대로 남습니다. Symlink 경로로 저장하면 link는 그대로 두고 link가 가리키는 파일을 교체합니다. Unix에서는 기존 파일의 권한 비트를 유지하고, 새 파일은 `0o666`에서 프로세스 umask를 뺀 권한으로 만듭니다.
+경로 저장은 같은 디렉터리에 임시 파일을 쓰고, 쓰기가 끝난 뒤에만 대상 파일을 교체합니다. 저장이 실패하면 기존 파일은 그대로 남습니다. Symlink 경로로 저장하면 link는 그대로 두고 link가 가리키는 파일을 교체합니다. 이때 대상의 확장자는 같은 워크북 형식이어야 하며, `followSymlinks: false`(Rust: `SaveSymlinkPolicy::Refuse`)를 전달하면 link를 모두 거부합니다. Unix에서는 기존 파일의 권한 비트를 유지하고, 새 파일은 `0o666`에서 프로세스 umask를 뺀 권한으로 만듭니다.
 
 Node.js의 `saveWithPassword`와 `saveWithPasswordSync`는 `SaveLimits` 대신 `CryptLimits`를 받습니다. Rust의 `save_with_password_with_output_limits`는 두 제한을 모두 받습니다.
 

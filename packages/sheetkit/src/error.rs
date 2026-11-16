@@ -127,6 +127,7 @@ pub(crate) struct SavePathTask {
     path: String,
     limits: sheetkit_core::save::SaveLimits,
     options: sheetkit_core::save::SaveOptions,
+    symlinks: sheetkit_core::save::SaveSymlinkPolicy,
     resource_error: Option<ResourceLimitError>,
 }
 
@@ -136,12 +137,14 @@ impl SavePathTask {
         path: String,
         limits: sheetkit_core::save::SaveLimits,
         options: sheetkit_core::save::SaveOptions,
+        symlinks: sheetkit_core::save::SaveSymlinkPolicy,
     ) -> Self {
         Self {
             workbook,
             path,
             limits,
             options,
+            symlinks,
             resource_error: None,
         }
     }
@@ -159,7 +162,7 @@ impl Task for SavePathTask {
     fn compute(&mut self) -> Result<Self::Output> {
         contain_task_panic(|| {
             self.workbook
-                .save_with_options(&self.path, self.limits, self.options)
+                .save_with_symlink_policy(&self.path, self.limits, self.options, self.symlinks)
                 .map_err(|error| {
                     self.resource_error = error.resource_metadata().copied();
                     Error::from_reason(error.to_string())
@@ -222,6 +225,7 @@ pub(crate) struct SavePasswordTask {
     password: zeroize::Zeroizing<String>,
     limits: sheetkit_core::crypt::CryptLimits,
     options: sheetkit_core::save::SaveOptions,
+    symlinks: sheetkit_core::save::SaveSymlinkPolicy,
     resource_error: Option<ResourceLimitError>,
 }
 
@@ -232,6 +236,7 @@ impl SavePasswordTask {
         password: zeroize::Zeroizing<String>,
         limits: sheetkit_core::crypt::CryptLimits,
         options: sheetkit_core::save::SaveOptions,
+        symlinks: sheetkit_core::save::SaveSymlinkPolicy,
     ) -> Self {
         Self {
             workbook,
@@ -239,6 +244,7 @@ impl SavePasswordTask {
             password,
             limits,
             options,
+            symlinks,
             resource_error: None,
         }
     }
@@ -256,12 +262,13 @@ impl Task for SavePasswordTask {
     fn compute(&mut self) -> Result<Self::Output> {
         contain_task_panic(|| {
             self.workbook
-                .save_with_password_with_options(
+                .save_with_password_with_symlink_policy(
                     &self.path,
                     &self.password,
                     self.limits,
                     sheetkit_core::save::SaveLimits::default(),
                     self.options,
+                    self.symlinks,
                 )
                 .map_err(|error| {
                     self.resource_error = error.resource_metadata().copied();

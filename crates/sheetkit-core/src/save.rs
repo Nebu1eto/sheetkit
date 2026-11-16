@@ -131,6 +131,33 @@ pub struct SaveOptions {
     pub durable: bool,
 }
 
+/// How a path save treats a destination whose final path component is a
+/// symbolic link.
+///
+/// Whatever the policy, a destination that exists but is not a regular file
+/// (a directory, FIFO, socket, or device) is refused with [`Error::Io`].
+/// Symbolic links in the parent directories are resolved by the operating
+/// system as usual.
+///
+/// [`Error::Io`]: crate::error::Error::Io
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SaveSymlinkPolicy {
+    /// Replace the file the link points to and keep the link (default).
+    /// Chains of up to 40 links are followed. The final target must have an
+    /// extension of the same workbook format as the path passed to the save;
+    /// otherwise the save fails with [`Error::Io`] of kind
+    /// `InvalidInput` before anything is written. Anyone who can create files
+    /// in the destination directory can therefore choose which workbook file
+    /// of the same format the save replaces.
+    #[default]
+    Follow,
+    /// Fail with [`Error::Io`] of kind `InvalidInput`
+    /// when the destination is a symbolic link. A link created after that
+    /// check is replaced by the new file, never written through. Use this
+    /// when saving into a directory that other users can write to.
+    Refuse,
+}
+
 /// Finite limits for one streamed-sheet construction operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamLimits {

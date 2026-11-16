@@ -980,7 +980,7 @@ wb.deletePivotTable("SalesPivot");
 
 ## StreamWriter
 
-The `StreamWriter` provides a forward-only streaming API for writing large sheets with constant memory usage. Each `write_row()` call writes directly to a temporary file on disk. During save, the row data is streamed from the temp file into the ZIP archive without loading the full sheet into memory.
+The `StreamWriter` provides a forward-only streaming API for writing large sheets with constant memory usage. Each `write_row()` call writes directly to an anonymous temporary file on disk. On Unix the file has no name in the temporary directory, so nothing can replace it, and the operating system releases it when the writer is released or the process exits, including on a crash. During save, exactly the row bytes the writer recorded are streamed from that file into the ZIP archive without loading the full sheet into memory.
 
 Rows must be written in ascending order. Streamed sheets use inline strings instead of the shared string table. Cell values in streamed sheets cannot be read directly after `apply_stream_writer` -- save and reopen the workbook to read the data.
 
@@ -1127,6 +1127,20 @@ sw.writeRowWithStyle(1, ["Name", "Score"], styleId);
 ```
 
 > Important: Column widths, visibility, styles, outline levels, and freeze panes must ALL be set before the first `write_row` call. Setting them after writing any rows returns an error.
+
+##### `close()` / `[Symbol.dispose]()` (Node.js only)
+
+Discard a writer that will not be applied and release its temporary file now instead of at garbage collection. Later calls do nothing, and other methods then throw `StreamWriter already consumed`. `using sw = wb.newStreamWriter("Draft")` calls it at the end of the block. In Rust, dropping the `StreamWriter` releases the file.
+
+```typescript
+const sw = wb.newStreamWriter("Draft");
+try {
+    sw.writeRow(1, ["value"]);
+    wb.applyStreamWriter(sw);
+} finally {
+    sw.close(); // no-op after a successful apply
+}
+```
 
 ---
 

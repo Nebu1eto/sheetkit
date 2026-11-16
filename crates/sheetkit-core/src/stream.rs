@@ -68,12 +68,15 @@ struct StreamColOptions {
 
 /// Metadata for a streamed sheet stored in the workbook after applying.
 ///
-/// Contains the temporary file with pre-serialized row XML and the
-/// configuration needed to compose the full worksheet XML on save.
+/// Contains the anonymous spool file with pre-serialized row XML and the
+/// configuration needed to compose the full worksheet XML on save. The spool
+/// has no directory entry, so it cannot be replaced by path and is released
+/// by the operating system when the process exits for any reason.
 pub struct StreamedSheetData {
-    /// Temporary file containing `<row>...</row>` XML fragments.
-    pub(crate) temp_file: tempfile::NamedTempFile,
-    /// Number of bytes written to the temp file (used for diagnostics/testing).
+    /// Anonymous spool containing `<row>...</row>` XML fragments.
+    pub(crate) temp_file: std::fs::File,
+    /// Number of bytes the writer recorded in the spool. Saves copy exactly
+    /// this many bytes and fail when the spool holds fewer.
     #[allow(dead_code)]
     pub(crate) data_len: u64,
     /// Number of rows written to this streamed sheet.
@@ -90,11 +93,10 @@ pub struct StreamedSheetData {
 
 impl StreamedSheetData {
     /// Create a deep copy of this streamed sheet data, duplicating the
-    /// temp file contents so the copy is fully independent.
+    /// spool contents so the copy is fully independent.
     pub(crate) fn try_clone(&self) -> Result<Self> {
-        let mut new_temp = tempfile::NamedTempFile::new()?;
-        let mut src = std::fs::File::open(self.temp_file.path())?;
-        std::io::copy(&mut src, new_temp.as_file_mut())?;
+        let mut new_temp = tempfile::tempfile()?;
+        copy_spool(&self.temp_file, self.data_len, &mut new_temp)?;
         Ok(StreamedSheetData {
             temp_file: new_temp,
             data_len: self.data_len,
@@ -121,7 +123,7 @@ struct StreamFormulaUsage {
 /// regardless of the number of rows.
 pub struct StreamWriter {
     sheet_name: String,
-    writer: Option<BufWriter<tempfile::NamedTempFile>>,
+    writer: Option<BufWriter<std::fs::File>>,
     bytes_written: u64,
     row_count: u64,
     cell_count: u64,
@@ -234,11 +236,11 @@ impl StreamWriter {
         Ok(writer)
     }
 
-    fn ensure_temp_file(&mut self) -> Result<&mut BufWriter<tempfile::NamedTempFile>> {
+    fn ensure_temp_file(&mut self) -> Result<&mut BufWriter<std::fs::File>> {
         if self.writer.is_none() {
             self.writer = Some(BufWriter::with_capacity(
                 TEMP_FILE_BUFFER_BYTES,
-                tempfile::NamedTempFile::new()?,
+                tempfile::tempfile()?,
             ));
         }
         self.writer
@@ -529,7 +531,7 @@ impl StreamWriter {
         // Flush the writer and recover the temp file.
         let mut writer = self
             .writer
-            .map_or_else(|| tempfile::NamedTempFile::new().map(BufWriter::new), Ok)?;
+            .map_or_else(|| tempfile::tempfile().map(BufWriter::new), Ok)?;
         writer.flush()?;
         let temp_file = writer.into_inner().map_err(|e| Error::Io(e.into_error()))?;
 
@@ -1029,15 +1031,63 @@ pub(crate) fn write_streamed_sheet<W: std::io::Write + std::io::Seek>(
     // Write the header (XML declaration, <worksheet>, <sheetViews>, <cols>, <sheetData>).
     zip.write_all(header.as_bytes())?;
 
-    // Open the temp file by path for reading (starts at position 0).
-    let file = std::fs::File::open(streamed.temp_file.path())?;
-    let mut reader = std::io::BufReader::new(file);
-    std::io::copy(&mut reader, zip)?;
+    // Copy exactly the recorded row bytes through the held spool handle.
+    copy_spool(&streamed.temp_file, streamed.data_len, zip)?;
 
     // Write the footer (</sheetData>, <mergeCells>, </worksheet>).
     zip.write_all(footer.as_bytes())?;
 
     Ok(())
+}
+
+/// Copy exactly `len` bytes from the start of `spool` to `out`.
+///
+/// Positional reads leave the shared file offset untouched, so concurrent
+/// saves of one workbook never race. Bytes past `len` are never read, and a
+/// spool holding fewer than `len` bytes fails with `UnexpectedEof`.
+fn copy_spool(spool: &std::fs::File, len: u64, out: &mut impl std::io::Write) -> Result<()> {
+    let capacity = usize::try_from(len)
+        .unwrap_or(usize::MAX)
+        .min(TEMP_FILE_BUFFER_BYTES);
+    let mut buffer = vec![0u8; capacity];
+    let mut position = 0u64;
+    while position < len {
+        let wanted = usize::try_from(len - position)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        let count = match read_spool_at(spool, &mut buffer[..wanted], position) {
+            Ok(0) => {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "stream spool holds fewer bytes than the writer recorded",
+                )))
+            }
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(Error::Io(error)),
+        };
+        out.write_all(&buffer[..count])?;
+        position = position.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_spool_at(file: &std::fs::File, buffer: &mut [u8], position: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buffer, position)
+}
+
+#[cfg(windows)]
+fn read_spool_at(file: &std::fs::File, buffer: &mut [u8], position: u64) -> std::io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buffer, position)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_spool_at(file: &std::fs::File, buffer: &mut [u8], position: u64) -> std::io::Result<usize> {
+    use std::io::{Read as _, Seek as _};
+    let mut file = file;
+    file.seek(std::io::SeekFrom::Start(position))?;
+    file.read(buffer)
 }
 
 /// Destination for rendered row XML that enforces the row byte limit.
@@ -1536,7 +1586,7 @@ mod tests {
         let header = build_worksheet_header(&streamed);
         let footer = build_worksheet_footer(&streamed);
 
-        let file = streamed.temp_file.as_file_mut();
+        let file = &mut streamed.temp_file;
         file.seek(std::io::SeekFrom::Start(0)).unwrap();
         let mut row_data = String::new();
         file.read_to_string(&mut row_data).unwrap();
@@ -1551,7 +1601,7 @@ mod tests {
         let header = build_worksheet_header(&streamed);
         let footer = build_worksheet_footer(&streamed);
 
-        let file = streamed.temp_file.as_file_mut();
+        let file = &mut streamed.temp_file;
         file.seek(std::io::SeekFrom::Start(0)).unwrap();
         let mut row_data = String::new();
         file.read_to_string(&mut row_data).unwrap();
@@ -2443,11 +2493,94 @@ mod tests {
         assert_eq!(cloned.merge_cells_xml, original.merge_cells_xml);
 
         // Verify temp file contents are identical but independent.
-        assert_ne!(original.temp_file.path(), cloned.temp_file.path());
-        let orig_bytes = std::fs::read(original.temp_file.path()).unwrap();
-        let clone_bytes = std::fs::read(cloned.temp_file.path()).unwrap();
+        let read_spool = |mut file: &std::fs::File| {
+            let mut bytes = Vec::new();
+            file.seek(std::io::SeekFrom::Start(0)).unwrap();
+            file.read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        let orig_bytes = read_spool(&original.temp_file);
+        let clone_bytes = read_spool(&cloned.temp_file);
         assert_eq!(orig_bytes, clone_bytes);
         assert!(!orig_bytes.is_empty());
+    }
+
+    /// Write one streamed sheet into an in-memory archive and return the
+    /// worksheet entry bytes, or the save error.
+    fn write_streamed_entry(streamed: &StreamedSheetData) -> Result<Vec<u8>> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        write_streamed_sheet(
+            &mut zip,
+            "xl/worksheets/sheet1.xml",
+            streamed,
+            zip::write::SimpleFileOptions::default(),
+            u64::MAX,
+        )?;
+        let bytes = zip.finish().unwrap().into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entry = archive.by_name("xl/worksheets/sheet1.xml").unwrap();
+        let mut xml = Vec::new();
+        entry.read_to_end(&mut xml).unwrap();
+        Ok(xml)
+    }
+
+    #[test]
+    fn test_streamed_sheet_copies_only_recorded_spool_bytes() {
+        let mut sw = StreamWriter::new("Sheet1");
+        sw.write_row(1, &[CellValue::from("genuine")]).unwrap();
+        let (_, mut streamed) = sw.into_streamed_data().unwrap();
+        let expected = write_streamed_entry(&streamed).unwrap();
+
+        // Bytes that appear in the spool after the writer finished are never
+        // copied, so they cannot inject rows or bypass the XML byte limit.
+        streamed.temp_file.seek(std::io::SeekFrom::End(0)).unwrap();
+        streamed
+            .temp_file
+            .write_all(br#"<row r="2"><c r="A2" t="inlineStr"><is><t>INJECTED</t></is></c></row>"#)
+            .unwrap();
+        streamed.temp_file.write_all(&vec![b' '; 1 << 20]).unwrap();
+
+        let actual = write_streamed_entry(&streamed).unwrap();
+        assert_eq!(actual, expected);
+        let cloned = streamed.try_clone().unwrap();
+        assert_eq!(
+            cloned.temp_file.metadata().unwrap().len(),
+            streamed.data_len
+        );
+        assert_eq!(write_streamed_entry(&cloned).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_stream_spools_have_no_directory_entry() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let mut sw = StreamWriter::try_new("Sheet1").unwrap();
+        let writer = sw.writer.as_ref().unwrap();
+        assert_eq!(writer.get_ref().metadata().unwrap().nlink(), 0);
+        sw.write_row(1, &[CellValue::from("row")]).unwrap();
+        let (_, streamed) = sw.into_streamed_data().unwrap();
+        assert_eq!(streamed.temp_file.metadata().unwrap().nlink(), 0);
+        let cloned = streamed.try_clone().unwrap();
+        assert_eq!(cloned.temp_file.metadata().unwrap().nlink(), 0);
+    }
+
+    #[test]
+    fn test_streamed_sheet_rejects_truncated_spool() {
+        let mut sw = StreamWriter::new("Sheet1");
+        sw.write_row(1, &[CellValue::from("genuine")]).unwrap();
+        let (_, streamed) = sw.into_streamed_data().unwrap();
+        streamed.temp_file.set_len(streamed.data_len - 1).unwrap();
+
+        let error = write_streamed_entry(&streamed).unwrap_err();
+        assert!(
+            matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{error:?}"
+        );
+        assert!(matches!(
+            streamed.try_clone(),
+            Err(Error::Io(io)) if io.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
     }
 
     #[test]
@@ -3097,19 +3230,11 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::Io(_)));
         assert!(writer.failed);
-        let path = writer
-            .writer
-            .as_ref()
-            .unwrap()
-            .get_ref()
-            .path()
-            .to_path_buf();
-        assert!(path.exists());
+        assert!(writer.writer.is_some());
         assert!(writer
             .write_row(1, &[CellValue::String("retry".to_string())])
             .is_err());
         assert!(writer.into_streamed_data().is_err());
-        assert!(!path.exists());
     }
 
     /// Charges every character of a run separately, as the escape loop did
