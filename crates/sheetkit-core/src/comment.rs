@@ -172,6 +172,77 @@ pub fn get_all_comments(comments: &Option<Comments>) -> Vec<CommentConfig> {
     }
 }
 
+/// Bytes one getter call may copy for payloads that several returned items
+/// share, beyond the first copy of each payload.
+///
+/// A shared payload is a picture's media part, a comment author, a person's
+/// display name, or a differential format referenced by many items. The first
+/// copy of each is bounded by the package limits and is not charged; every
+/// further copy is. Without this budget a few kilobytes of compressed input
+/// can expand into gigabytes of getter output.
+pub(crate) const MAX_REPEATED_GETTER_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Counts the bytes a getter call copies for repeated shared payloads and
+/// fails once they exceed [`MAX_REPEATED_GETTER_OUTPUT_BYTES`].
+#[derive(Debug, Default)]
+pub(crate) struct RepeatedOutputBudget {
+    repeated: u64,
+}
+
+impl RepeatedOutputBudget {
+    /// Charges one more copy of a shared payload of `bytes` length.
+    ///
+    /// Returns `Error::ResourceLimitExceeded` (operation `data_traverse`,
+    /// category `output`, dimension `output_bytes`) once the repeated bytes
+    /// exceed the budget. Call it before making the copy.
+    pub(crate) fn charge_repeat(&mut self, bytes: usize) -> crate::error::Result<()> {
+        self.repeated = self
+            .repeated
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        match crate::resource::ResourceLimitError::exceeded(
+            crate::resource::ResourceOperation::DataTraverse,
+            crate::resource::ResourceCategory::Output,
+            crate::resource::ResourceDimension::OutputBytes,
+            MAX_REPEATED_GETTER_OUTPUT_BYTES,
+            self.repeated,
+            Some(crate::resource::ResourceStage::Read),
+        ) {
+            Some(metadata) => Err(metadata.into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Charges a copy of a shared payload unless `first_use` is true.
+    pub(crate) fn charge(&mut self, first_use: bool, bytes: usize) -> crate::error::Result<()> {
+        if first_use {
+            Ok(())
+        } else {
+            self.charge_repeat(bytes)
+        }
+    }
+}
+
+/// Checks that [`get_all_comments`] stays within the repeated getter output
+/// budget: each comment copies its author name, so one long author shared by
+/// many comments is charged once per extra comment. O(comments), no
+/// allocation beyond one flag per author.
+pub(crate) fn check_all_comments_output(comments: &Option<Comments>) -> crate::error::Result<()> {
+    let Some(c) = comments.as_ref() else {
+        return Ok(());
+    };
+    let authors = &c.authors.authors;
+    let mut seen = vec![false; authors.len()];
+    let mut budget = RepeatedOutputBudget::default();
+    for comment in &c.comment_list.comments {
+        let index = comment.author_id as usize;
+        let (Some(author), Some(flag)) = (authors.get(index), seen.get_mut(index)) else {
+            continue;
+        };
+        budget.charge(!std::mem::replace(flag, true), author.len())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

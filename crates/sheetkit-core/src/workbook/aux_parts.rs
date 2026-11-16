@@ -10,7 +10,9 @@
 /// loading so that only changed parts are re-serialized on save.
 /// Untouched deferred parts are written back as raw bytes for perfect
 /// round-trip fidelity.
+use std::any::Any;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Classifies a ZIP path into a deferred part category, or `None`
 /// if the path does not belong to any recognized auxiliary category.
@@ -94,6 +96,40 @@ pub(crate) struct DeferredAuxParts {
     entries: HashMap<AuxCategory, Vec<(String, Vec<u8>)>>,
     hydrated: u32,
     dirty: u32,
+    parsed: ParsedPartCache,
+}
+
+/// Memoized parse results for deferred parts, for `&self` getters that must
+/// not re-parse a part on every call.
+///
+/// Keyed by a parse kind and the part path. Every method that changes the
+/// stored entries clears the whole cache, so a cached value is always derived
+/// from the bytes currently stored under its path.
+#[derive(Default)]
+struct ParsedPartCache(Mutex<HashMap<ParsedPartKey, ParsedPartValue>>);
+
+/// Parse kind and part path.
+type ParsedPartKey = (&'static str, String);
+/// Type-erased parse result, downcast by [`DeferredAuxParts::parsed`].
+type ParsedPartValue = Arc<dyn Any + Send + Sync>;
+
+impl ParsedPartCache {
+    fn clear(&mut self) {
+        self.0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+impl std::fmt::Debug for ParsedPartCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let len = self.0.lock().unwrap_or_else(PoisonError::into_inner).len();
+        formatter
+            .debug_struct("ParsedPartCache")
+            .field("len", &len)
+            .finish()
+    }
 }
 
 impl DeferredAuxParts {
@@ -106,6 +142,7 @@ impl DeferredAuxParts {
     /// Returns true if the path was classified and stored, false if unknown.
     pub(crate) fn insert(&mut self, path: String, data: Vec<u8>) -> bool {
         if let Some(cat) = classify_deferred_path(&path) {
+            self.parsed.clear();
             self.entries.entry(cat).or_default().push((path, data));
             true
         } else {
@@ -126,12 +163,14 @@ impl DeferredAuxParts {
     /// Take all parts for a category, removing them from the index.
     /// Used during hydration to move raw bytes into typed fields.
     pub(crate) fn take(&mut self, cat: AuxCategory) -> Vec<(String, Vec<u8>)> {
+        self.parsed.clear();
         self.hydrated |= category_bit(cat);
         self.entries.remove(&cat).unwrap_or_default()
     }
 
     /// Remove a specific path from a category. Returns the raw bytes if found.
     pub(crate) fn remove_path(&mut self, cat: AuxCategory, path: &str) -> Option<Vec<u8>> {
+        self.parsed.clear();
         if let Some(entries) = self.entries.get_mut(&cat) {
             if let Some(pos) = entries.iter().position(|(p, _)| p == path) {
                 let (_, data) = entries.remove(pos);
@@ -154,6 +193,41 @@ impl DeferredAuxParts {
                 .find(|(p, _)| p == path)
                 .map(|(_, bytes)| bytes.as_slice())
         })
+    }
+
+    /// Parse a deferred part once and reuse the result until the deferred
+    /// entries change.
+    ///
+    /// `kind` names the parse so that one part can hold several views.
+    /// Returns `None` when the part is not stored; otherwise the cached value,
+    /// running `parse` on the stored bytes the first time.
+    pub(crate) fn parsed<T: Any + Send + Sync>(
+        &self,
+        cat: AuxCategory,
+        path: &str,
+        kind: &'static str,
+        parse: impl FnOnce(&[u8]) -> T,
+    ) -> Option<Arc<T>> {
+        let bytes = self.get_path(cat, path)?;
+        let key = (kind, path.to_string());
+        let cached = self
+            .parsed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(value) = cached.and_then(|value| value.downcast::<T>().ok()) {
+            return Some(value);
+        }
+        let value = Arc::new(parse(bytes));
+        let shared: ParsedPartValue = value.clone();
+        self.parsed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, shared);
+        Some(value)
     }
 
     /// Mark a category as dirty (modified after hydration).
@@ -282,10 +356,11 @@ impl Workbook {
         }
 
         let table_entries = self.deferred_parts.take(AuxCategory::Tables);
-        for (path, bytes) in table_entries {
+        let owners = self.sheets_referencing_parts(rel_types::TABLE, &table_entries);
+        for ((path, bytes), sheets) in table_entries.into_iter().zip(owners) {
             let xml_str = String::from_utf8_lossy(&bytes);
             if let Ok(table_xml) = sheetkit_xml::table::parse_table_xml(&xml_str) {
-                if let Some(sheet_idx) = self.find_sheet_for_table_path(&path) {
+                if let Some(&sheet_idx) = sheets.first() {
                     self.tables.push((path, table_xml, sheet_idx));
                 }
             }
@@ -382,14 +457,17 @@ impl Workbook {
         }
 
         let tc_entries = self.deferred_parts.take(AuxCategory::ThreadedComments);
-        for (path, bytes) in tc_entries {
+        let owners = self.sheets_referencing_parts(
+            sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+            &tc_entries,
+        );
+        for ((_path, bytes), sheets) in tc_entries.into_iter().zip(owners) {
             let xml_str = String::from_utf8_lossy(&bytes);
             if let Ok(tc) = super::io::xml_from_str::<
                 sheetkit_xml::threaded_comment::ThreadedComments,
             >(&xml_str)
             {
-                let sheet_idx = self.find_sheet_for_threaded_comment_path(&path);
-                if let Some(idx) = sheet_idx {
+                if let Some(&idx) = sheets.first() {
                     if idx < self.sheet_threaded_comments.len() {
                         self.sheet_threaded_comments[idx] = Some(tc);
                     }
@@ -452,25 +530,19 @@ impl Workbook {
 
         if needs_drawings {
             let drawing_entries = self.deferred_parts.take(AuxCategory::Drawings);
-            for (path, bytes) in drawing_entries {
+            let sheets_by_entry =
+                self.sheets_referencing_parts(rel_types::DRAWING, &drawing_entries);
+            for ((path, bytes), sheets) in drawing_entries.into_iter().zip(sheets_by_entry) {
                 let xml_str = String::from_utf8_lossy(&bytes);
                 let parsed = super::io::xml_from_str::<WsDr>(&xml_str);
                 self.remember_raw_graph_part(path.clone(), bytes);
                 if let Ok(drawing) = parsed {
                     let idx = self.drawings.len();
-                    self.drawings.push((path.clone(), drawing));
+                    self.drawings.push((path, drawing));
 
                     // Link to sheets via worksheet_drawings.
-                    for (sheet_idx, rels) in &self.worksheet_rels {
-                        if rels.relationships.iter().any(|r| {
-                            r.rel_type == rel_types::DRAWING
-                                && crate::workbook_paths::resolve_relationship_target(
-                                    &self.sheet_part_path(*sheet_idx),
-                                    &r.target,
-                                ) == path
-                        }) {
-                            self.worksheet_drawings.insert(*sheet_idx, idx);
-                        }
+                    for sheet_idx in sheets {
+                        self.worksheet_drawings.insert(sheet_idx, idx);
                     }
                 }
             }
@@ -478,6 +550,12 @@ impl Workbook {
 
         if needs_drawing_rels {
             let rels_entries = self.deferred_parts.take(AuxCategory::DrawingRels);
+            // First drawing per path, matching a front-to-back search.
+            let mut drawing_positions: HashMap<String, usize> =
+                HashMap::with_capacity(self.drawings.len());
+            for (position, (path, _)) in self.drawings.iter().enumerate() {
+                drawing_positions.entry(path.clone()).or_insert(position);
+            }
             for (path, bytes) in rels_entries {
                 let xml_str = String::from_utf8_lossy(&bytes);
                 let parsed = super::io::xml_from_str::<Relationships>(&xml_str);
@@ -485,8 +563,8 @@ impl Workbook {
                 if let Ok(rels) = parsed {
                     // Find the drawing index this .rels file belongs to.
                     let drawing_path = rels_path_to_owner(&path);
-                    if let Some(idx) = self.drawings.iter().position(|(p, _)| *p == drawing_path) {
-                        self.drawing_rels.insert(idx, rels);
+                    if let Some(idx) = drawing_positions.get(&drawing_path) {
+                        self.drawing_rels.insert(*idx, rels);
                     }
                 }
             }
@@ -516,40 +594,45 @@ impl Workbook {
         }
     }
 
-    /// Find the sheet index that references a given table path via worksheet rels.
-    fn find_sheet_for_table_path(&self, table_path: &str) -> Option<usize> {
+    /// For each part in `parts`, list the sheets whose worksheet relationships
+    /// of `rel_type` resolve to that part's path, in `worksheet_rels`
+    /// iteration order.
+    ///
+    /// One pass over all worksheet relationships: each matching relationship
+    /// is resolved once and each sheet's part path is computed at most once,
+    /// so the cost is O(parts + relationships) instead of one full scan per
+    /// part. The first listed sheet is the one a per-part front-to-back
+    /// search over `worksheet_rels` would find.
+    pub(crate) fn sheets_referencing_parts(
+        &self,
+        rel_type: &str,
+        parts: &[(String, Vec<u8>)],
+    ) -> Vec<Vec<usize>> {
+        let mut positions: HashMap<&str, Vec<usize>> = HashMap::with_capacity(parts.len());
+        for (position, (path, _)) in parts.iter().enumerate() {
+            positions.entry(path.as_str()).or_default().push(position);
+        }
+        let mut sheets = vec![Vec::new(); parts.len()];
         for (sheet_idx, rels) in &self.worksheet_rels {
-            for rel in &rels.relationships {
-                if rel.rel_type == rel_types::TABLE {
-                    let resolved = crate::workbook_paths::resolve_relationship_target(
-                        &self.sheet_part_path(*sheet_idx),
-                        &rel.target,
-                    );
-                    if resolved == table_path {
-                        return Some(*sheet_idx);
+            let mut sheet_path: Option<String> = None;
+            for rel in rels.relationships.iter().filter(|r| r.rel_type == rel_type) {
+                let sheet_path = sheet_path.get_or_insert_with(|| self.sheet_part_path(*sheet_idx));
+                let resolved =
+                    crate::workbook_paths::resolve_relationship_target(sheet_path, &rel.target);
+                let Some(matches) = positions.get(resolved.as_str()) else {
+                    continue;
+                };
+                for &position in matches {
+                    let Some(owners) = sheets.get_mut(position) else {
+                        continue;
+                    };
+                    if owners.last() != Some(sheet_idx) {
+                        owners.push(*sheet_idx);
                     }
                 }
             }
         }
-        None
-    }
-
-    /// Find the sheet index that references a given threaded comment path.
-    fn find_sheet_for_threaded_comment_path(&self, tc_path: &str) -> Option<usize> {
-        for (sheet_idx, rels) in &self.worksheet_rels {
-            for rel in &rels.relationships {
-                if rel.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT {
-                    let resolved = crate::workbook_paths::resolve_relationship_target(
-                        &self.sheet_part_path(*sheet_idx),
-                        &rel.target,
-                    );
-                    if resolved == tc_path {
-                        return Some(*sheet_idx);
-                    }
-                }
-            }
-        }
-        None
+        sheets
     }
 }
 
@@ -716,6 +799,47 @@ mod tests {
         assert_eq!(comments[0].0, "xl/comments1.xml");
         assert!(deferred.is_hydrated(AuxCategory::Comments));
         assert!(!deferred.has_category(AuxCategory::Comments));
+    }
+
+    #[test]
+    fn parsed_parts_are_memoized_until_entries_change() {
+        use std::cell::Cell;
+
+        let mut deferred = DeferredAuxParts::new();
+        deferred.insert("xl/drawings/drawing1.xml".to_string(), b"one".to_vec());
+        let parses = Cell::new(0);
+        let parse = |bytes: &[u8]| {
+            parses.set(parses.get() + 1);
+            bytes.len()
+        };
+        let path = "xl/drawings/drawing1.xml";
+        assert_eq!(
+            deferred
+                .parsed(AuxCategory::Drawings, path, "len", parse)
+                .as_deref(),
+            Some(&3)
+        );
+        assert_eq!(
+            deferred
+                .parsed(AuxCategory::Drawings, path, "len", parse)
+                .as_deref(),
+            Some(&3)
+        );
+        assert_eq!(parses.get(), 1);
+
+        deferred.insert("xl/drawings/drawing2.xml".to_string(), b"two!".to_vec());
+        deferred.parsed(AuxCategory::Drawings, path, "len", parse);
+        assert_eq!(parses.get(), 2);
+
+        deferred.remove_path(AuxCategory::Drawings, "xl/drawings/drawing2.xml");
+        deferred.parsed(AuxCategory::Drawings, path, "len", parse);
+        assert_eq!(parses.get(), 3);
+
+        deferred.take(AuxCategory::Drawings);
+        assert!(deferred
+            .parsed(AuxCategory::Drawings, path, "len", parse)
+            .is_none());
+        assert_eq!(parses.get(), 3);
     }
 
     #[test]

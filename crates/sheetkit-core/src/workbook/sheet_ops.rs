@@ -2483,25 +2483,11 @@ impl Workbook {
             }
         }
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Drawings) {
-            for (path, bytes) in entries {
+            let owners = self.sheets_referencing_parts(rel_types::DRAWING, entries);
+            for ((_, bytes), sheets) in entries.iter().zip(owners) {
                 let drawing = super::io::xml_from_str::<WsDr>(&String::from_utf8_lossy(bytes))
                     .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
-                let owner = self
-                    .worksheet_rels
-                    .iter()
-                    .find_map(|(sheet_idx, relationships)| {
-                        relationships
-                            .relationships
-                            .iter()
-                            .any(|relationship| {
-                                relationship.rel_type == rel_types::DRAWING
-                                    && resolve_relationship_target(
-                                        &self.sheet_part_path(*sheet_idx),
-                                        &relationship.target,
-                                    ) == *path
-                            })
-                            .then_some(*sheet_idx)
-                    });
+                let owner = sheets.first().copied();
                 if owner == Some(target_sheet_idx) {
                     for anchor in &drawing.one_cell_anchors {
                         validate_anchor_shift(anchor.from.col, anchor.from.row, shift_cell)?;
@@ -2514,8 +2500,13 @@ impl Workbook {
             }
         }
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Charts) {
+            let chart_owners = self.deferred_chart_owners();
             for (path, bytes) in entries {
-                let owner_sheet_idx = self.deferred_chart_owner_sheet_idx(path)?;
+                let owner_sheet_idx = chart_owners.get(path).copied().ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "cannot structurally edit a workbook with an unresolved chart owner '{path}'"
+                    ))
+                })?;
                 let mut chart =
                     super::io::xml_from_str::<ChartSpace>(&String::from_utf8_lossy(bytes))
                         .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
@@ -2525,72 +2516,87 @@ impl Workbook {
         Ok(())
     }
 
-    fn deferred_chart_owner_sheet_idx(&self, chart_path: &str) -> Result<usize> {
-        self.worksheet_rels
+    /// Owner sheet of every chart reachable from a worksheet drawing, by
+    /// resolved chart path.
+    ///
+    /// A chart belongs to the first sheet, in `worksheet_rels` iteration
+    /// order, with a drawing relationship to an existing drawing whose
+    /// relationships include a chart relationship to it. One pass over the
+    /// worksheet relationships; each drawing's relationships are read once.
+    fn deferred_chart_owners(&self) -> HashMap<String, usize> {
+        use crate::workbook::aux::AuxCategory;
+
+        let mut existing_drawings: HashSet<&str> = self
+            .drawings
             .iter()
-            .find_map(|(sheet_idx, worksheet_rels)| {
-                worksheet_rels.relationships.iter().find_map(|relationship| {
-                    (relationship.rel_type == rel_types::DRAWING).then(|| {
-                        let drawing_path = resolve_relationship_target(
-                            &self.sheet_part_path(*sheet_idx),
-                            &relationship.target,
-                        );
-                        let has_drawing = self
-                            .drawings
-                            .iter()
-                            .any(|(path, _)| path == &drawing_path)
-                            || self
-                                .deferred_parts
-                                .get_path(
-                                    crate::workbook::aux::AuxCategory::Drawings,
-                                    &drawing_path,
-                                )
-                                .is_some();
-                        if !has_drawing {
-                            return None;
-                        }
-                        let drawing_rels_path = relationship_part_path(&drawing_path);
-                        let rels = self
-                            .drawing_rels
-                            .iter()
-                            .find_map(|(drawing_idx, rels)| {
-                                (self.drawings.get(*drawing_idx).is_some_and(|(path, _)| {
-                                    path == &drawing_path
-                                }))
-                                .then_some(rels)
-                            })
-                            .cloned()
-                            .or_else(|| {
-                                self.deferred_parts
-                                    .get_path(
-                                        crate::workbook::aux::AuxCategory::DrawingRels,
-                                        &drawing_rels_path,
-                                    )
-                                    .and_then(|bytes| {
-                                        super::io::xml_from_reader::<_, Relationships>(bytes).ok()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        if let Some(entries) = self.deferred_parts.entries(AuxCategory::Drawings) {
+            existing_drawings.extend(entries.iter().map(|(path, _)| path.as_str()));
+        }
+        let mut typed_rels: HashMap<&str, &Relationships> = HashMap::new();
+        for (drawing_idx, rels) in &self.drawing_rels {
+            if let Some((path, _)) = self.drawings.get(*drawing_idx) {
+                typed_rels.entry(path.as_str()).or_insert(rels);
+            }
+        }
+        let mut charts_by_drawing: HashMap<String, Vec<String>> = HashMap::new();
+        let mut owners: HashMap<String, usize> = HashMap::new();
+        for (sheet_idx, worksheet_rels) in &self.worksheet_rels {
+            let mut sheet_path: Option<String> = None;
+            for relationship in worksheet_rels
+                .relationships
+                .iter()
+                .filter(|relationship| relationship.rel_type == rel_types::DRAWING)
+            {
+                let sheet_path = sheet_path.get_or_insert_with(|| self.sheet_part_path(*sheet_idx));
+                let drawing_path = resolve_relationship_target(sheet_path, &relationship.target);
+                if !existing_drawings.contains(drawing_path.as_str()) {
+                    continue;
+                }
+                let charts =
+                    charts_by_drawing
+                        .entry(drawing_path)
+                        .or_insert_with_key(|drawing_path| {
+                            let parsed;
+                            let rels = match typed_rels.get(drawing_path.as_str()) {
+                                Some(rels) => Some(*rels),
+                                None => {
+                                    parsed = self
+                                        .deferred_parts
+                                        .get_path(
+                                            AuxCategory::DrawingRels,
+                                            &relationship_part_path(drawing_path),
+                                        )
+                                        .and_then(|bytes| {
+                                            super::io::xml_from_reader::<_, Relationships>(bytes)
+                                                .ok()
+                                        });
+                                    parsed.as_ref()
+                                }
+                            };
+                            rels.map(|rels| {
+                                rels.relationships
+                                    .iter()
+                                    .filter(|relationship| {
+                                        relationship.rel_type == rel_types::CHART
                                     })
-                            });
-                        rels.and_then(|rels| {
-                            rels.relationships
-                                .iter()
-                                .any(|relationship| {
-                                    relationship.rel_type == rel_types::CHART
-                                        && resolve_relationship_target(
-                                            &drawing_path,
+                                    .map(|relationship| {
+                                        resolve_relationship_target(
+                                            drawing_path,
                                             &relationship.target,
-                                        ) == chart_path
-                                })
-                                .then_some(*sheet_idx)
-                        })
-                    })
-                    .flatten()
-                })
-            })
-            .ok_or_else(|| {
-                Error::InvalidArgument(format!(
-                    "cannot structurally edit a workbook with an unresolved chart owner '{chart_path}'"
-                ))
-            })
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                        });
+                for chart_path in charts.iter() {
+                    owners.entry(chart_path.clone()).or_insert(*sheet_idx);
+                }
+            }
+        }
+        owners
     }
 
     fn chart_owner_sheet_idx(&self, chart_path: &str) -> Result<usize> {

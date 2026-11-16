@@ -6,6 +6,8 @@ Styles control the visual formatting of cells. A style is registered once with `
 
 Register a style definition and return its style ID. Identical styles are deduplicated: registering the same style twice returns the same ID.
 
+Deduplication scans the stylesheet tables the style uses. When one of them (fonts, fills, borders, or, for a custom number format, number formats, cell style formats and differential formats) holds more than 130,860 entries, the call fails with `CellStylesExceeded` without changing the workbook.
+
 **Rust:**
 
 ```rust

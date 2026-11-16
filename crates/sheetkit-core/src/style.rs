@@ -1033,6 +1033,40 @@ fn add_or_find_border(borders: &mut Borders, border: &BorderStyle) -> u32 {
     id
 }
 
+/// Largest style table that `add_style` or a conditional format scans for
+/// deduplication or number-format ID allocation.
+///
+/// Twice the cell format limit (`MAX_CELL_XFS`): every font, fill, border and
+/// number format a cell format can use fits below it, so only tables padded
+/// far beyond anything a cell can reference are refused. This keeps each
+/// call's scan bounded instead of proportional to an uploaded stylesheet.
+pub(crate) const MAX_SCANNED_STYLE_ENTRIES: usize = 2 * MAX_CELL_XFS;
+
+/// Returns `Error::CellStylesExceeded` when a style table that a mutation
+/// would scan holds more than [`MAX_SCANNED_STYLE_ENTRIES`] entries.
+pub(crate) fn check_scanned_style_table(len: usize) -> Result<()> {
+    if len > MAX_SCANNED_STYLE_ENTRIES {
+        return Err(Error::CellStylesExceeded {
+            max: MAX_SCANNED_STYLE_ENTRIES,
+        });
+    }
+    Ok(())
+}
+
+/// Bounds the tables scanned to find or allocate a custom number format ID:
+/// number formats, cell style formats, and differential formats. Cell
+/// formats are already capped by `MAX_CELL_XFS`.
+pub(crate) fn check_num_fmt_scan(stylesheet: &StyleSheet) -> Result<()> {
+    check_scanned_style_table(stylesheet.num_fmts.as_ref().map_or(0, |n| n.num_fmts.len()))?;
+    check_scanned_style_table(
+        stylesheet
+            .cell_style_xfs
+            .as_ref()
+            .map_or(0, |c| c.xfs.len()),
+    )?;
+    check_scanned_style_table(stylesheet.dxfs.as_ref().map_or(0, |d| d.dxfs.len()))
+}
+
 /// Register a custom number format, return its ID (164 or greater).
 /// If an identical format code already exists, returns the existing ID.
 /// A new format gets the lowest ID >= 164 not defined in `numFmts` and not
@@ -1092,6 +1126,20 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
 pub fn add_style(stylesheet: &mut StyleSheet, style: &Style) -> Result<u32> {
     if stylesheet.cell_xfs.xfs.len() >= MAX_CELL_XFS {
         return Err(Error::CellStylesExceeded { max: MAX_CELL_XFS });
+    }
+    // Deduplication scans every table it touches, so bound those tables
+    // before any mutation.
+    if style.font.is_some() {
+        check_scanned_style_table(stylesheet.fonts.fonts.len())?;
+    }
+    if style.fill.is_some() {
+        check_scanned_style_table(stylesheet.fills.fills.len())?;
+    }
+    if style.border.is_some() {
+        check_scanned_style_table(stylesheet.borders.borders.len())?;
+    }
+    if matches!(style.num_fmt, Some(NumFmtStyle::Custom(_))) {
+        check_num_fmt_scan(stylesheet)?;
     }
 
     // Resolve the fallible number format first so an error leaves the

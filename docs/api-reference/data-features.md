@@ -539,6 +539,8 @@ wb.addComment("Sheet1", {
 
 Get all comments on a sheet.
 
+Each returned comment copies the author name it references. Copies of one author name after the first count against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+
 **Rust:**
 
 ```rust
@@ -630,6 +632,8 @@ Conditional formatting changes the appearance of cells based on rules applied to
 
 Apply one or more conditional formatting rules to a cell range.
 
+A rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
+
 **Rust:**
 
 ```rust
@@ -683,6 +687,8 @@ wb.setConditionalFormat("Sheet1", "A1:A100", [{
 ### `get_conditional_formats` / `getConditionalFormats`
 
 Get all conditional formatting rules for a sheet.
+
+Each returned rule copies the differential format it references. Copies of one differential format after the first count against a 256 MiB per-call budget; a file whose rules would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Rust:**
 

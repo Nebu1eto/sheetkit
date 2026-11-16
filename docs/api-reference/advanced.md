@@ -2099,6 +2099,8 @@ wb.addThreadedComment("Sheet1", "A1", {
 
 Get all threaded comments for a sheet.
 
+Each returned comment copies the person display name it references. Copies of one person display name after the first count against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+
 **Rust:**
 
 ```rust
@@ -2117,6 +2119,8 @@ const comments = wb.getThreadedComments("Sheet1");
 ### `get_threaded_comments_by_cell` / `getThreadedCommentsByCell`
 
 Get threaded comments for a specific cell.
+
+The same output budget applies to the comments of that cell.
 
 **Rust:**
 

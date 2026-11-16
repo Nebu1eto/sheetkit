@@ -96,6 +96,8 @@ wb.deletePicture("Sheet1", "B2");
 
 Get all pictures anchored at the given cell. Returns picture data, format, anchor cell reference, and dimensions for each picture found.
 
+Each returned picture copies the image part it references. Copies of one image part after the first count against a 256 MiB per-call budget; a file whose pictures at the cell would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+
 **Parameters:**
 
 | Parameter | Rust Type | TS Type | Description |

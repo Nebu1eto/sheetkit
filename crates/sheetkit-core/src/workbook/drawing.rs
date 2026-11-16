@@ -652,13 +652,13 @@ impl Workbook {
             Some((idx, (_, drawing))) => (idx, drawing),
             None => return self.get_deferred_pictures(sheet_idx, cell, target_col, target_row),
         };
-        let mut results = Vec::new();
+        let mut pending = Vec::new();
 
         for anchor in &drawing.one_cell_anchors {
             if anchor.from.col == target_col && anchor.from.row == target_row {
                 if let Some(pic) = &anchor.pic {
-                    if let Some(info) = self.extract_picture_info(drawing_idx, pic, cell) {
-                        results.push(info);
+                    if let Some(info) = self.extract_picture_info(drawing_idx, pic) {
+                        pending.push(info);
                     }
                 }
             }
@@ -667,26 +667,28 @@ impl Workbook {
         for anchor in &drawing.two_cell_anchors {
             if anchor.from.col == target_col && anchor.from.row == target_row {
                 if let Some(pic) = &anchor.pic {
-                    if let Some(info) = self.extract_picture_info(drawing_idx, pic, cell) {
-                        results.push(info);
+                    if let Some(info) = self.extract_picture_info(drawing_idx, pic) {
+                        pending.push(info);
                     }
                 }
             }
         }
 
-        if results.is_empty() {
+        if pending.is_empty() {
             return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
         }
-        Ok(results)
+        finish_pictures(pending, cell)
     }
 
     /// Extract picture info from a Picture element by resolving its relationship.
+    ///
+    /// Borrows the image bytes; [`finish_pictures`] copies them once the whole
+    /// result fits the output budget.
     fn extract_picture_info(
         &self,
         drawing_idx: usize,
         pic: &sheetkit_xml::drawing::Picture,
-        cell: &str,
-    ) -> Option<crate::image::PictureInfo> {
+    ) -> Option<PendingPicture<'_>> {
         let rid = &pic.blip_fill.blip.r_embed;
         let image_path = self.resolve_drawing_rel_target(drawing_idx, rid)?;
         let (data, format) = self.find_image_with_format(&image_path)?;
@@ -696,10 +698,10 @@ impl Workbook {
         let width_px = (cx / crate::image::EMU_PER_PIXEL) as u32;
         let height_px = (cy / crate::image::EMU_PER_PIXEL) as u32;
 
-        Some(crate::image::PictureInfo {
-            data: data.clone(),
+        Some(PendingPicture {
+            image_path,
+            data,
             format,
-            cell: cell.to_string(),
             width_px,
             height_px,
         })
@@ -762,42 +764,57 @@ impl Workbook {
         Ok(cells)
     }
 
-    /// Parse a deferred drawing into a read-only view for `&self` accessors.
-    fn deferred_drawing_view(
-        &self,
-        sheet_idx: usize,
-    ) -> Option<(
-        String,
-        sheetkit_xml::drawing::WsDr,
-        sheetkit_xml::relationships::Relationships,
-    )> {
+    /// Read-only view of a deferred drawing for `&self` accessors.
+    ///
+    /// The parsed drawing and its relationship targets are memoized in the
+    /// deferred-part cache, so repeated getter calls do not re-parse the
+    /// drawing. Returns `None` when the sheet has no deferred drawing or
+    /// when the drawing or its relationships are missing or malformed.
+    fn deferred_drawing_view(&self, sheet_idx: usize) -> Option<DeferredDrawingView> {
         use crate::workbook::aux::AuxCategory;
 
-        let sheet_path = self.sheet_part_path(sheet_idx);
+        let drawing_path = self.sheet_drawing_path(sheet_idx)?;
+        let drawing = self.deferred_parts.parsed(
+            AuxCategory::Drawings,
+            &drawing_path,
+            PARSED_DRAWING,
+            |bytes| {
+                crate::workbook::io::deserialize_xml_bytes::<sheetkit_xml::drawing::WsDr>(bytes)
+                    .ok()
+            },
+        )?;
+        if drawing.is_none() {
+            return None;
+        }
+        let rels_path = crate::workbook_paths::relationship_part_path(&drawing_path);
+        let rels = self.deferred_parts.parsed(
+            AuxCategory::DrawingRels,
+            &rels_path,
+            PARSED_DRAWING_RELS,
+            parse_rel_targets,
+        )?;
+        if rels.is_none() {
+            return None;
+        }
+        Some(DeferredDrawingView {
+            drawing_path,
+            drawing,
+            rels,
+        })
+    }
+
+    /// Resolve the part path of the first drawing relationship of a sheet.
+    fn sheet_drawing_path(&self, sheet_idx: usize) -> Option<String> {
         let drawing_rel = self
             .worksheet_rels
             .get(&sheet_idx)?
             .relationships
             .iter()
             .find(|rel| rel.rel_type == sheetkit_xml::relationships::rel_types::DRAWING)?;
-        let drawing_path =
-            crate::workbook_paths::resolve_relationship_target(&sheet_path, &drawing_rel.target);
-        let drawing_bytes = self
-            .deferred_parts
-            .get_path(AuxCategory::Drawings, &drawing_path)?;
-        let drawing = crate::workbook::io::deserialize_xml_bytes::<sheetkit_xml::drawing::WsDr>(
-            drawing_bytes,
-        )
-        .ok()?;
-        let rels_path = crate::workbook_paths::relationship_part_path(&drawing_path);
-        let rels_bytes = self
-            .deferred_parts
-            .get_path(AuxCategory::DrawingRels, &rels_path)?;
-        let rels = crate::workbook::io::deserialize_xml_bytes::<
-            sheetkit_xml::relationships::Relationships,
-        >(rels_bytes)
-        .ok()?;
-        Some((drawing_path, drawing, rels))
+        Some(crate::workbook_paths::resolve_relationship_target(
+            &self.sheet_part_path(sheet_idx),
+            &drawing_rel.target,
+        ))
     }
 
     fn get_deferred_pictures(
@@ -809,27 +826,32 @@ impl Workbook {
     ) -> Result<Vec<crate::image::PictureInfo>> {
         use crate::workbook::aux::AuxCategory;
 
-        let Some((drawing_path, drawing, rels)) = self.deferred_drawing_view(sheet_idx) else {
+        let Some(view) = self.deferred_drawing_view(sheet_idx) else {
             return Ok(vec![]);
         };
-        let mut results = Vec::new();
-        let append = |pic: &sheetkit_xml::drawing::Picture| {
+        let (Some(drawing), Some(rels)) = (view.drawing.as_ref(), view.rels.as_ref()) else {
+            return Ok(vec![]);
+        };
+        let drawing_path = &view.drawing_path;
+        let mut pending = Vec::new();
+        let mut append = |pic: &sheetkit_xml::drawing::Picture| {
             let rid = &pic.blip_fill.blip.r_embed;
-            let rel = rels.relationships.iter().find(|rel| rel.id == *rid)?;
+            let target = rels.get(rid)?;
             let image_path =
-                crate::workbook_paths::resolve_relationship_target(&drawing_path, &rel.target);
-            let bytes = self
+                crate::workbook_paths::resolve_relationship_target(drawing_path, target);
+            let data = self
                 .deferred_parts
                 .get_path(AuxCategory::Images, &image_path)?;
             let extension = image_path.rsplit('.').next()?;
             let format = crate::image::ImageFormat::from_extension(extension).ok()?;
-            Some(crate::image::PictureInfo {
-                data: bytes.to_vec(),
+            pending.push(PendingPicture {
+                image_path,
+                data,
                 format,
-                cell: cell.to_string(),
                 width_px: (pic.sp_pr.xfrm.ext.cx / crate::image::EMU_PER_PIXEL) as u32,
                 height_px: (pic.sp_pr.xfrm.ext.cy / crate::image::EMU_PER_PIXEL) as u32,
-            })
+            });
+            Some(())
         };
         for anchor in drawing
             .one_cell_anchors
@@ -837,9 +859,7 @@ impl Workbook {
             .filter(|anchor| anchor.from.col == target_col && anchor.from.row == target_row)
         {
             if let Some(pic) = &anchor.pic {
-                if let Some(info) = append(pic) {
-                    results.push(info);
-                }
+                append(pic);
             }
         }
         for anchor in drawing
@@ -848,19 +868,20 @@ impl Workbook {
             .filter(|anchor| anchor.from.col == target_col && anchor.from.row == target_row)
         {
             if let Some(pic) = &anchor.pic {
-                if let Some(info) = append(pic) {
-                    results.push(info);
-                }
+                append(pic);
             }
         }
-        if results.is_empty() {
+        if pending.is_empty() {
             return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
         }
-        Ok(results)
+        finish_pictures(pending, cell)
     }
 
     fn get_deferred_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
-        let Some((_, drawing, _)) = self.deferred_drawing_view(sheet_idx) else {
+        let Some(view) = self.deferred_drawing_view(sheet_idx) else {
+            return Ok(vec![]);
+        };
+        let Some(drawing) = view.drawing.as_ref() else {
             return Ok(vec![]);
         };
         let mut cells = Vec::new();
@@ -890,36 +911,57 @@ impl Workbook {
         Ok(cells)
     }
 
-    fn raw_drawing_view(&self, sheet_idx: usize) -> Option<(String, &[u8], &[u8])> {
+    /// Picture anchors scanned from the raw drawing XML of a sheet, with the
+    /// drawing path and the drawing relationships part path.
+    ///
+    /// Bytes retained in `raw_graph_parts` take precedence and are scanned on
+    /// each call; deferred bytes are scanned once and memoized. Returns `None`
+    /// when the drawing or its relationships part is absent.
+    fn raw_drawing_view(
+        &self,
+        sheet_idx: usize,
+    ) -> Option<(String, String, std::sync::Arc<Vec<RawPictureAnchor>>)> {
         use crate::workbook::aux::AuxCategory;
 
-        let sheet_path = self.sheet_part_path(sheet_idx);
-        let drawing_rel = self
-            .worksheet_rels
-            .get(&sheet_idx)?
-            .relationships
-            .iter()
-            .find(|rel| rel.rel_type == sheetkit_xml::relationships::rel_types::DRAWING)?;
-        let drawing_path =
-            crate::workbook_paths::resolve_relationship_target(&sheet_path, &drawing_rel.target);
+        let drawing_path = self.sheet_drawing_path(sheet_idx)?;
         let rels_path = crate::workbook_paths::relationship_part_path(&drawing_path);
-        let drawing_bytes = self
-            .raw_graph_parts
-            .get(&drawing_path)
-            .map(Vec::as_slice)
-            .or_else(|| {
-                self.deferred_parts
-                    .get_path(AuxCategory::Drawings, &drawing_path)
-            })?;
-        let rels_bytes = self
-            .raw_graph_parts
-            .get(&rels_path)
-            .map(Vec::as_slice)
-            .or_else(|| {
-                self.deferred_parts
-                    .get_path(AuxCategory::DrawingRels, &rels_path)
-            })?;
-        Some((drawing_path, drawing_bytes, rels_bytes))
+        let anchors = match self.raw_graph_parts.get(&drawing_path) {
+            Some(bytes) => std::sync::Arc::new(parse_raw_picture_anchors(bytes)),
+            None => self.deferred_parts.parsed(
+                AuxCategory::Drawings,
+                &drawing_path,
+                PARSED_RAW_PICTURE_ANCHORS,
+                parse_raw_picture_anchors,
+            )?,
+        };
+        let has_rels = self.raw_graph_parts.contains_key(&rels_path)
+            || self
+                .deferred_parts
+                .get_path(AuxCategory::DrawingRels, &rels_path)
+                .is_some();
+        if !has_rels {
+            return None;
+        }
+        Some((drawing_path, rels_path, anchors))
+    }
+
+    /// Relationship targets by ID of a drawing relationships part, preferring
+    /// bytes retained in `raw_graph_parts` over memoized deferred bytes.
+    fn raw_drawing_rel_targets(
+        &self,
+        rels_path: &str,
+    ) -> Option<std::sync::Arc<Option<DrawingRelTargets>>> {
+        use crate::workbook::aux::AuxCategory;
+
+        match self.raw_graph_parts.get(rels_path) {
+            Some(bytes) => Some(std::sync::Arc::new(parse_rel_targets(bytes))),
+            None => self.deferred_parts.parsed(
+                AuxCategory::DrawingRels,
+                rels_path,
+                PARSED_DRAWING_RELS,
+                parse_rel_targets,
+            ),
+        }
     }
 
     fn get_raw_pictures(
@@ -931,25 +973,25 @@ impl Workbook {
     ) -> Result<Vec<crate::image::PictureInfo>> {
         use crate::workbook::aux::AuxCategory;
 
-        let Some((drawing_path, drawing_bytes, rels_bytes)) = self.raw_drawing_view(sheet_idx)
-        else {
+        let Some((drawing_path, rels_path, anchors)) = self.raw_drawing_view(sheet_idx) else {
             return Ok(vec![]);
         };
-        let Ok(rels) = crate::workbook::io::deserialize_xml_bytes::<
-            sheetkit_xml::relationships::Relationships,
-        >(rels_bytes) else {
+        let Some(rels) = self.raw_drawing_rel_targets(&rels_path) else {
             return Ok(vec![]);
         };
-        let mut pictures = Vec::new();
-        for anchor in parse_raw_picture_anchors(drawing_bytes) {
+        let Some(rels) = rels.as_ref() else {
+            return Ok(vec![]);
+        };
+        let mut pending = Vec::new();
+        for anchor in anchors.iter() {
             if anchor.col != target_col || anchor.row != target_row {
                 continue;
             }
-            let Some(rel) = rels.relationships.iter().find(|rel| rel.id == anchor.rid) else {
+            let Some(target) = rels.get(&anchor.rid) else {
                 continue;
             };
             let image_path =
-                crate::workbook_paths::resolve_relationship_target(&drawing_path, &rel.target);
+                crate::workbook_paths::resolve_relationship_target(&drawing_path, target);
             let bytes = self
                 .images
                 .iter()
@@ -968,29 +1010,98 @@ impl Workbook {
             let Ok(format) = crate::image::ImageFormat::from_extension(extension) else {
                 continue;
             };
-            pictures.push(crate::image::PictureInfo {
-                data: bytes.to_vec(),
+            pending.push(PendingPicture {
+                image_path,
+                data: bytes,
                 format,
-                cell: cell.to_string(),
                 width_px: (anchor.cx / crate::image::EMU_PER_PIXEL as i64) as u32,
                 height_px: (anchor.cy / crate::image::EMU_PER_PIXEL as i64) as u32,
             });
         }
-        Ok(pictures)
+        finish_pictures(pending, cell)
     }
 
     fn get_raw_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
-        let Some((_, drawing_bytes, _)) = self.raw_drawing_view(sheet_idx) else {
+        let Some((_, _, anchors)) = self.raw_drawing_view(sheet_idx) else {
             return Ok(vec![]);
         };
-        Ok(parse_raw_picture_anchors(drawing_bytes)
-            .into_iter()
+        Ok(anchors
+            .iter()
             .filter_map(|anchor| {
                 crate::utils::cell_ref::coordinates_to_cell_name(anchor.col + 1, anchor.row + 1)
                     .ok()
             })
             .collect())
     }
+}
+
+/// Memoization key for a typed deferred drawing.
+const PARSED_DRAWING: &str = "drawing";
+/// Memoization key for the relationship targets of a deferred drawing.
+const PARSED_DRAWING_RELS: &str = "drawing-rels";
+/// Memoization key for picture anchors scanned from raw drawing XML.
+const PARSED_RAW_PICTURE_ANCHORS: &str = "raw-picture-anchors";
+
+/// Relationship targets of a drawing part by relationship ID. The first
+/// relationship with a given ID wins, matching a front-to-back search.
+type DrawingRelTargets = std::collections::HashMap<String, String>;
+
+/// Parse a relationships part into targets by ID, or `None` when the part is
+/// malformed. O(relationships).
+fn parse_rel_targets(bytes: &[u8]) -> Option<DrawingRelTargets> {
+    let rels = crate::workbook::io::deserialize_xml_bytes::<
+        sheetkit_xml::relationships::Relationships,
+    >(bytes)
+    .ok()?;
+    let mut targets = DrawingRelTargets::with_capacity(rels.relationships.len());
+    for rel in rels.relationships {
+        targets.entry(rel.id).or_insert(rel.target);
+    }
+    Some(targets)
+}
+
+/// A deferred drawing parsed for read-only access, shared with the cache.
+struct DeferredDrawingView {
+    drawing_path: String,
+    drawing: std::sync::Arc<Option<sheetkit_xml::drawing::WsDr>>,
+    rels: std::sync::Arc<Option<DrawingRelTargets>>,
+}
+
+/// A picture found by a getter, borrowing its media bytes until the whole
+/// result is known to fit the output budget.
+struct PendingPicture<'a> {
+    image_path: String,
+    data: &'a [u8],
+    format: crate::image::ImageFormat,
+    width_px: u32,
+    height_px: u32,
+}
+
+/// Copy the media bytes of the found pictures into the getter result.
+///
+/// Before copying anything, charges every copy of a media part after its
+/// first against the shared repeated getter output budget, so many anchors
+/// that reference one large image cannot expand a small file into gigabytes.
+/// O(pictures) hash lookups by media path.
+fn finish_pictures(
+    pending: Vec<PendingPicture<'_>>,
+    cell: &str,
+) -> Result<Vec<crate::image::PictureInfo>> {
+    let mut seen = std::collections::HashSet::with_capacity(pending.len());
+    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    for picture in &pending {
+        budget.charge(seen.insert(picture.image_path.as_str()), picture.data.len())?;
+    }
+    Ok(pending
+        .into_iter()
+        .map(|picture| crate::image::PictureInfo {
+            data: picture.data.to_vec(),
+            format: picture.format,
+            cell: cell.to_string(),
+            width_px: picture.width_px,
+            height_px: picture.height_px,
+        })
+        .collect())
 }
 
 struct RawPictureAnchor {

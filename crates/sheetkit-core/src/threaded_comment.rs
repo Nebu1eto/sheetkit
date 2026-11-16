@@ -189,17 +189,48 @@ pub fn get_threaded_comments(
     threaded_comments: &Option<ThreadedComments>,
     person_list: &PersonList,
 ) -> Vec<ThreadedCommentData> {
+    collect_threaded_comments(threaded_comments, person_list, None)
+}
+
+/// Get threaded comments for a specific cell.
+pub fn get_threaded_comments_by_cell(
+    threaded_comments: &Option<ThreadedComments>,
+    person_list: &PersonList,
+    cell: &str,
+) -> Vec<ThreadedCommentData> {
+    collect_threaded_comments(threaded_comments, person_list, Some(cell))
+}
+
+/// Map each person ID to its position in the person list. The first person
+/// with a given ID wins, matching a front-to-back search. O(persons).
+fn person_index(person_list: &PersonList) -> std::collections::HashMap<&str, usize> {
+    let mut index = std::collections::HashMap::with_capacity(person_list.persons.len());
+    for (position, person) in person_list.persons.iter().enumerate() {
+        index.entry(person.id.as_str()).or_insert(position);
+    }
+    index
+}
+
+/// Build the comment list, optionally limited to one cell. O(comments +
+/// persons): authors are resolved through a per-call index instead of a scan
+/// of the person list for every comment.
+fn collect_threaded_comments(
+    threaded_comments: &Option<ThreadedComments>,
+    person_list: &PersonList,
+    cell: Option<&str>,
+) -> Vec<ThreadedCommentData> {
     let Some(tc) = threaded_comments.as_ref() else {
         return Vec::new();
     };
+    let persons = person_index(person_list);
 
     tc.comments
         .iter()
+        .filter(|c| cell.is_none_or(|cell| c.cell_ref == cell))
         .map(|c| {
-            let author = person_list
-                .persons
-                .iter()
-                .find(|p| p.id == c.person_id)
+            let author = persons
+                .get(c.person_id.as_str())
+                .and_then(|position| person_list.persons.get(*position))
                 .map(|p| p.display_name.clone())
                 .unwrap_or_default();
             ThreadedCommentData {
@@ -216,16 +247,38 @@ pub fn get_threaded_comments(
         .collect()
 }
 
-/// Get threaded comments for a specific cell.
-pub fn get_threaded_comments_by_cell(
+/// Checks that [`get_threaded_comments`] (or, with `cell`,
+/// [`get_threaded_comments_by_cell`]) stays within the repeated getter output
+/// budget: each returned comment copies its author's display name, so one
+/// long name shared by many comments is charged once per extra comment.
+/// O(comments + persons).
+pub(crate) fn check_threaded_comments_output(
     threaded_comments: &Option<ThreadedComments>,
     person_list: &PersonList,
-    cell: &str,
-) -> Vec<ThreadedCommentData> {
-    get_threaded_comments(threaded_comments, person_list)
-        .into_iter()
-        .filter(|c| c.cell_ref == cell)
-        .collect()
+    cell: Option<&str>,
+) -> Result<()> {
+    let Some(tc) = threaded_comments.as_ref() else {
+        return Ok(());
+    };
+    let persons = person_index(person_list);
+    let mut seen = vec![false; person_list.persons.len()];
+    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    for comment in tc
+        .comments
+        .iter()
+        .filter(|c| cell.is_none_or(|cell| c.cell_ref == cell))
+    {
+        let Some(&position) = persons.get(comment.person_id.as_str()) else {
+            continue;
+        };
+        let (Some(person), Some(flag)) =
+            (person_list.persons.get(position), seen.get_mut(position))
+        else {
+            continue;
+        };
+        budget.charge(!std::mem::replace(flag, true), person.display_name.len())?;
+    }
+    Ok(())
 }
 
 /// Delete a threaded comment by its ID.

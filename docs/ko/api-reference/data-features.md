@@ -570,6 +570,8 @@ wb.addComment("Sheet1", {
 
 시트의 모든 코멘트를 반환합니다.
 
+반환되는 각 코멘트은(는) 참조하는 작성자 이름을(를) 복사합니다. 같은 작성자 이름의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+
 **Rust:**
 
 ```rust
@@ -663,6 +665,8 @@ wb.removeAutoFilter("Sheet1");
 ### `set_conditional_format` / `setConditionalFormat`
 
 셀 범위에 조건부 서식 규칙을 설정합니다.
+
+사용자 지정 숫자 서식을 가진 규칙은 스타일시트에 숫자 서식, 셀 스타일 서식 또는 차등 서식이 이미 130,860개를 넘으면 통합 문서를 변경하지 않고 `CellStylesExceeded` 오류로 실패합니다.
 
 **Rust:**
 
@@ -767,6 +771,8 @@ wb.setConditionalFormat("Sheet1", "D1:D100", [
 ### `get_conditional_formats` / `getConditionalFormats`
 
 시트의 모든 조건부 서식 규칙을 반환합니다.
+
+반환되는 각 규칙은(는) 참조하는 차등 서식(dxf)을(를) 복사합니다. 같은 차등 서식(dxf)의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 

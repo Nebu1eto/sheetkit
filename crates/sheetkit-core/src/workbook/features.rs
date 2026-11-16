@@ -46,6 +46,7 @@ impl Workbook {
         sheet: &str,
     ) -> Result<Vec<(String, Vec<ConditionalFormatRule>)>> {
         let ws = self.worksheet_ref(sheet)?;
+        crate::conditional::check_conditional_formats_output(ws, &self.stylesheet)?;
         Ok(crate::conditional::get_conditional_formats(
             ws,
             &self.stylesheet,
@@ -202,6 +203,7 @@ impl Workbook {
     pub fn get_comments(&mut self, sheet: &str) -> Result<Vec<CommentConfig>> {
         let idx = self.sheet_index(sheet)?;
         self.hydrate_comments(idx);
+        crate::comment::check_all_comments_output(&self.sheet_comments[idx])?;
         Ok(crate::comment::get_all_comments(&self.sheet_comments[idx])
             .into_iter()
             .filter(|c| !crate::threaded_comment::is_legacy_twin(&c.author, &c.text))
@@ -314,6 +316,11 @@ impl Workbook {
     pub fn get_threaded_comments(&self, sheet: &str) -> Result<Vec<ThreadedCommentData>> {
         let idx = self.sheet_index(sheet)?;
         let (threaded_comments, person_list) = self.threaded_comment_view(idx);
+        crate::threaded_comment::check_threaded_comments_output(
+            &threaded_comments,
+            &person_list,
+            None,
+        )?;
         Ok(crate::threaded_comment::get_threaded_comments(
             &threaded_comments,
             &person_list,
@@ -328,6 +335,11 @@ impl Workbook {
     ) -> Result<Vec<ThreadedCommentData>> {
         let idx = self.sheet_index(sheet)?;
         let (threaded_comments, person_list) = self.threaded_comment_view(idx);
+        crate::threaded_comment::check_threaded_comments_output(
+            &threaded_comments,
+            &person_list,
+            Some(cell),
+        )?;
         Ok(crate::threaded_comment::get_threaded_comments_by_cell(
             &threaded_comments,
             &person_list,

@@ -1092,6 +1092,18 @@ pub fn set_conditional_format(
     sqref: &str,
     rules: &[ConditionalFormatRule],
 ) -> Result<()> {
+    // A custom number format scans the number and differential format
+    // tables for an ID; bound them before any mutation.
+    if rules.iter().any(|rule| {
+        matches!(
+            rule.format
+                .as_ref()
+                .and_then(|style| style.num_fmt.as_ref()),
+            Some(NumFmtStyle::Custom(_))
+        )
+    }) {
+        crate::style::check_num_fmt_scan(stylesheet)?;
+    }
     let mut priorities = Vec::with_capacity(rules.len());
     let mut auto_priority = next_priority(ws);
     for rule in rules {
@@ -1142,6 +1154,63 @@ pub fn get_conditional_formats(
             (cf.sqref.clone(), rules)
         })
         .collect()
+}
+
+/// Upper bound on the heap bytes [`dxf_to_conditional_style`] copies out of
+/// one differential format: font name, number format code, and RGB colors.
+fn dxf_output_bytes(dxf: &Dxf) -> usize {
+    let color = |color: Option<&sheetkit_xml::styles::Color>| {
+        color.and_then(|c| c.rgb.as_ref()).map_or(0, String::len)
+    };
+    let mut bytes = 0usize;
+    if let Some(font) = &dxf.font {
+        bytes = bytes
+            .saturating_add(font.name.as_ref().map_or(0, |n| n.val.len()))
+            .saturating_add(color(font.color.as_ref()));
+    }
+    if let Some(pf) = dxf.fill.as_ref().and_then(|f| f.pattern_fill.as_ref()) {
+        bytes = bytes
+            .saturating_add(color(pf.fg_color.as_ref()))
+            .saturating_add(color(pf.bg_color.as_ref()));
+    }
+    if let Some(b) = &dxf.border {
+        for side in [&b.left, &b.right, &b.top, &b.bottom, &b.diagonal] {
+            bytes = bytes.saturating_add(color(side.as_ref().and_then(|s| s.color.as_ref())));
+        }
+    }
+    if let Some(nf) = &dxf.num_fmt {
+        bytes = bytes.saturating_add(nf.format_code.len());
+    }
+    bytes
+}
+
+/// Checks that [`get_conditional_formats`] stays within the repeated getter
+/// output budget: each rule copies the strings of the differential format it
+/// references, so one large format shared by many rules is charged once per
+/// extra rule. O(rules + dxfs).
+pub(crate) fn check_conditional_formats_output(
+    ws: &WorksheetXml,
+    stylesheet: &StyleSheet,
+) -> Result<()> {
+    let Some(dxfs) = stylesheet.dxfs.as_ref() else {
+        return Ok(());
+    };
+    let mut seen = vec![false; dxfs.dxfs.len()];
+    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    for cf_rule in ws
+        .conditional_formatting
+        .iter()
+        .flat_map(|cf| cf.cf_rules.iter())
+    {
+        let Some(index) = cf_rule.dxf_id.map(|id| id as usize) else {
+            continue;
+        };
+        let (Some(dxf), Some(flag)) = (dxfs.dxfs.get(index), seen.get_mut(index)) else {
+            continue;
+        };
+        budget.charge(!std::mem::replace(flag, true), dxf_output_bytes(dxf))?;
+    }
+    Ok(())
 }
 
 /// Delete all conditional formatting rules for a specific cell range.

@@ -2178,6 +2178,8 @@ wb.addThreadedComment("Sheet1", "A1", {
 
 시트의 모든 threaded comment를 반환합니다.
 
+반환되는 각 comment은(는) 참조하는 사용자 표시 이름을(를) 복사합니다. 같은 사용자 표시 이름의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+
 **Rust:**
 
 ```rust
@@ -2196,6 +2198,8 @@ const comments = wb.getThreadedComments("Sheet1");
 ### `get_threaded_comments_by_cell` / `getThreadedCommentsByCell`
 
 특정 셀의 threaded comment를 반환합니다.
+
+해당 셀의 comment에도 같은 출력 예산이 적용됩니다.
 
 **Rust:**
 
