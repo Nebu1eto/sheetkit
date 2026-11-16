@@ -48,7 +48,11 @@ pub struct NumFmts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "numFmt", default)]
+    #[serde(
+        rename = "numFmt",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub num_fmts: Vec<NumFmt>,
 }
 
@@ -68,7 +72,11 @@ pub struct Fonts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "font", default)]
+    #[serde(
+        rename = "font",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub fonts: Vec<Font>,
 }
 
@@ -109,7 +117,11 @@ pub struct Fills {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "fill", default)]
+    #[serde(
+        rename = "fill",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub fills: Vec<Fill>,
 }
 
@@ -164,7 +176,11 @@ pub struct GradientFill {
     pub bottom: Option<f64>,
 
     /// Gradient stops.
-    #[serde(rename = "stop", default)]
+    #[serde(
+        rename = "stop",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub stops: Vec<GradientStop>,
 }
 
@@ -185,7 +201,11 @@ pub struct Borders {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "border", default)]
+    #[serde(
+        rename = "border",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub borders: Vec<Border>,
 }
 
@@ -230,7 +250,11 @@ pub struct CellStyleXfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "xf", default)]
+    #[serde(
+        rename = "xf",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub xfs: Vec<Xf>,
 }
 
@@ -240,7 +264,11 @@ pub struct CellXfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "xf", default)]
+    #[serde(
+        rename = "xf",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub xfs: Vec<Xf>,
 }
 
@@ -328,7 +356,11 @@ pub struct CellStyles {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "cellStyle", default)]
+    #[serde(
+        rename = "cellStyle",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cell_styles: Vec<CellStyle>,
 }
 
@@ -351,7 +383,11 @@ pub struct Dxfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "dxf", default)]
+    #[serde(
+        rename = "dxf",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub dxfs: Vec<Dxf>,
 }
 

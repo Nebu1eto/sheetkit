@@ -295,10 +295,20 @@ impl Workbook {
     }
 
     /// Hydrate deferred pivot table and cache parts into typed fields.
+    ///
+    /// Pivot cache records stay raw: no operation reads them, and their
+    /// typed form is many times larger than their XML. Save writes them
+    /// back unchanged.
     pub(crate) fn hydrate_pivot_tables(&mut self) {
-        if !self.deferred_parts.has_category(AuxCategory::PivotTables)
-            && !self.deferred_parts.has_category(AuxCategory::PivotCaches)
-        {
+        let has_cache_definitions = self
+            .deferred_parts
+            .entries(AuxCategory::PivotCaches)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|(path, _)| !path.contains("pivotCacheRecords"))
+            });
+        if !self.deferred_parts.has_category(AuxCategory::PivotTables) && !has_cache_definitions {
             return;
         }
 
@@ -314,15 +324,12 @@ impl Workbook {
 
         let cache_entries = self.deferred_parts.take(AuxCategory::PivotCaches);
         for (path, bytes) in cache_entries {
-            let xml_str = String::from_utf8_lossy(&bytes);
             if path.contains("pivotCacheRecords") {
-                if let Ok(pcr) = super::io::xml_from_str::<
-                    sheetkit_xml::pivot_cache::PivotCacheRecords,
-                >(&xml_str)
-                {
-                    self.pivot_cache_records.push((path, pcr));
-                }
-            } else if let Ok(pcd) =
+                self.deferred_parts.insert(path, bytes);
+                continue;
+            }
+            let xml_str = String::from_utf8_lossy(&bytes);
+            if let Ok(pcd) =
                 super::io::xml_from_str::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&xml_str)
             {
                 self.pivot_cache_defs.push((path, pcd));

@@ -1,5 +1,5 @@
 use super::*;
-use crate::workbook::budget::OpenBudget;
+use crate::workbook::budget::{typed_element_limit_error, OpenBudget};
 use crate::workbook::open_options::OpenOptions;
 use crate::workbook::package_reader::{ArchiveAccess, PackageReader};
 use crate::workbook::source::{open_package_archive, PackageInput};
@@ -181,6 +181,11 @@ impl Workbook {
     /// Build a Workbook from an already-opened ZIP archive.
     fn from_archive<A: ArchiveAccess>(archive: &mut A, options: &OpenOptions) -> Result<Self> {
         let resolved_limits = options.resolved_limits()?;
+        // List elements of every typed part parsed during this open share one
+        // budget bounded by the retained-bytes limit.
+        let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter(
+            resolved_limits.retained_package_bytes,
+        );
         // Track all ZIP entry paths that are explicitly handled so that the
         // remaining entries can be preserved as unknown parts.
         let mut known_paths: HashSet<String> = HashSet::new();
@@ -761,6 +766,8 @@ impl Workbook {
         if let Some(error) = archive.pending_error() {
             return Err(error);
         }
+        // Parts whose decode failures are tolerated still charged the budget.
+        check_element_budget()?;
 
         Ok(Self {
             format,
@@ -2956,6 +2963,11 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
     source: R,
     row_limit: Option<u32>,
 ) -> Result<WorksheetXml> {
+    // Hydration outside an open still bounds typed list elements; the
+    // package-backed path enters a scope with the configured limit first.
+    let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
+        OpenLimits::default().retained_package_bytes,
+    );
     let mut ws: WorksheetXml = if let Some(row_limit) = row_limit {
         use std::io::{Seek as _, Write as _};
 
@@ -3035,10 +3047,9 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
             .map_err(|error| Error::Io(error.into_error()))?;
         spool.flush()?;
         spool.seek(std::io::SeekFrom::Start(0))?;
-        xml_from_reader(std::io::BufReader::new(spool))
-            .map_err(|error| Error::XmlDeserialize(error.to_string()))?
+        xml_from_reader(std::io::BufReader::new(spool)).map_err(typed_xml_error)?
     } else {
-        xml_from_reader(source).map_err(|error| Error::XmlDeserialize(error.to_string()))?
+        xml_from_reader(source).map_err(typed_xml_error)?
     };
     // Also shrinks each row's cells while it walks them.
     crate::utils::cell_ref::validate_and_index_worksheet(&mut ws)?;
@@ -3482,7 +3493,12 @@ fn read_optional_xml_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     name: &str,
 ) -> Result<Option<T>> {
-    Ok(read_xml_entry(archive, name, PartPresence::Optional)?.and_then(Result::ok))
+    match read_xml_entry(archive, name, PartPresence::Optional)? {
+        Some(Ok(part)) => Ok(Some(part)),
+        // An exhausted element budget is a limit failure, not a decode failure.
+        Some(Err(error @ Error::ResourceLimitExceeded(_))) => Err(error),
+        Some(Err(_)) | None => Ok(None),
+    }
 }
 
 /// Whether a missing archive entry is an error or an absent optional part.
@@ -3510,8 +3526,7 @@ fn read_xml_entry<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
         let mut source = PartReader::new(entry, None);
         let parsed = {
             let mut reader = std::io::BufReader::with_capacity(LARGE_BUF_CAPACITY, &mut source);
-            let parsed: Result<T> = xml_from_reader(&mut reader)
-                .map_err(|error| Error::XmlDeserialize(error.to_string()));
+            let parsed: Result<T> = xml_from_reader(&mut reader).map_err(typed_xml_error);
             if parsed.is_ok() {
                 // Read to EOF so the checksum and declared size are verified.
                 let _ = std::io::copy(&mut reader, &mut std::io::sink());
@@ -3771,7 +3786,25 @@ pub(crate) fn xml_from_reader<R: std::io::BufRead, T: serde::de::DeserializeOwne
 }
 
 pub(crate) fn deserialize_xml_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    xml_from_reader(bytes).map_err(|e| Error::XmlDeserialize(e.to_string()))
+    xml_from_reader(bytes).map_err(typed_xml_error)
+}
+
+/// Map a typed XML deserialization failure. When the active element budget
+/// is exhausted, the failure is reported as a resource-limit error.
+fn typed_xml_error(error: quick_xml::DeError) -> Error {
+    match sheetkit_xml::element_budget::violation() {
+        Some(violation) => typed_element_limit_error(violation),
+        None => Error::XmlDeserialize(error.to_string()),
+    }
+}
+
+/// Fail when the active element budget was exhausted by a parse whose
+/// error was tolerated.
+fn check_element_budget() -> Result<()> {
+    match sheetkit_xml::element_budget::violation() {
+        Some(violation) => Err(typed_element_limit_error(violation)),
+        None => Ok(()),
+    }
 }
 
 #[derive(Default)]
@@ -3795,7 +3828,7 @@ fn read_shared_strings_part<A: ArchiveAccess>(archive: &mut A, name: &str) -> Re
 }
 
 fn deserialize_shared_strings<R: std::io::BufRead>(reader: R) -> Result<Sst> {
-    xml_from_reader(reader).map_err(|e| Error::XmlDeserialize(e.to_string()))
+    xml_from_reader(reader).map_err(typed_xml_error)
 }
 
 fn restore_shared_string_text(mut sst: Sst, raw_items: Vec<RawSharedStringText>) -> Result<Sst> {
@@ -9683,5 +9716,49 @@ mod tests {
                 assert_eq!(zip_entry_count(&saved, path), 1, "{read_mode:?}: {path}");
             }
         }
+    }
+
+    #[test]
+    fn lazy_pivot_hydration_leaves_cache_records_unparsed() {
+        use crate::pivot::{AggregateFunction, PivotDataField, PivotField, PivotTableConfig};
+        use crate::workbook::aux::AuxCategory;
+
+        let mut workbook = Workbook::new();
+        for (cell, value) in [("A1", "Region"), ("B1", "Sales"), ("A2", "North")] {
+            workbook.set_cell_value("Sheet1", cell, value).unwrap();
+        }
+        workbook.set_cell_value("Sheet1", "B2", 100.0).unwrap();
+        workbook
+            .add_pivot_table(&PivotTableConfig {
+                name: "Pivot".to_string(),
+                source_sheet: "Sheet1".to_string(),
+                source_range: "A1:B2".to_string(),
+                target_sheet: "Sheet1".to_string(),
+                target_cell: "E1".to_string(),
+                rows: vec![PivotField {
+                    name: "Region".to_string(),
+                }],
+                columns: vec![],
+                data: vec![PivotDataField {
+                    name: "Sales".to_string(),
+                    function: AggregateFunction::Sum,
+                    display_name: None,
+                }],
+            })
+            .unwrap();
+        let package = workbook.save_to_buffer().unwrap();
+
+        let mut lazy = Workbook::open_from_buffer(&package).unwrap();
+        lazy.hydrate_pivot_tables();
+        assert_eq!(lazy.pivot_tables.len(), 1);
+        assert_eq!(lazy.pivot_cache_defs.len(), 1);
+        assert!(lazy.pivot_cache_records.is_empty());
+        assert!(lazy
+            .deferred_parts
+            .get_path(
+                AuxCategory::PivotCaches,
+                "xl/pivotCache/pivotCacheRecords1.xml"
+            )
+            .is_some());
     }
 }

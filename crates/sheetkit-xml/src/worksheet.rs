@@ -51,7 +51,8 @@ pub struct WorksheetXml {
     #[serde(
         rename = "conditionalFormatting",
         default,
-        skip_serializing_if = "Vec::is_empty"
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub conditional_formatting: Vec<ConditionalFormatting>,
 
@@ -102,7 +103,10 @@ pub struct Dimension {
 /// Sheet views container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SheetViews {
-    #[serde(rename = "sheetView")]
+    #[serde(
+        rename = "sheetView",
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub sheet_views: Vec<SheetView>,
 }
 
@@ -136,7 +140,11 @@ pub struct SheetView {
     #[serde(rename = "pane", skip_serializing_if = "Option::is_none")]
     pub pane: Option<Pane>,
 
-    #[serde(rename = "selection", default)]
+    #[serde(
+        rename = "selection",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub selection: Vec<Selection>,
 }
 
@@ -291,7 +299,10 @@ pub struct SheetProtection {
 /// Columns container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cols {
-    #[serde(rename = "col")]
+    #[serde(
+        rename = "col",
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cols: Vec<Col>,
 }
 
@@ -524,11 +535,19 @@ pub struct InlineString {
 
     /// Rich text runs. Their formatting is preserved in XML but callers can
     /// concatenate the nested text for the visible cell value.
-    #[serde(rename = "r", default)]
+    #[serde(
+        rename = "r",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub r: Vec<crate::shared_strings::R>,
 
     /// Phonetic annotations associated with inline text.
-    #[serde(rename = "rPh", default)]
+    #[serde(
+        rename = "rPh",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub r_ph: Vec<PhoneticRun>,
 }
 
@@ -571,7 +590,11 @@ pub struct DataValidations {
     #[serde(rename = "@yWindow", skip_serializing_if = "Option::is_none", default)]
     pub y_window: Option<u32>,
 
-    #[serde(rename = "dataValidation", default)]
+    #[serde(
+        rename = "dataValidation",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub data_validations: Vec<DataValidation>,
 }
 
@@ -638,7 +661,11 @@ pub struct MergeCells {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "mergeCell", default)]
+    #[serde(
+        rename = "mergeCell",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub merge_cells: Vec<MergeCell>,
 
     /// Cached parsed coordinates `(min_col, min_row, max_col, max_row)` for each
@@ -664,7 +691,11 @@ pub struct MergeCell {
 /// Hyperlinks container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hyperlinks {
-    #[serde(rename = "hyperlink", default)]
+    #[serde(
+        rename = "hyperlink",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub hyperlinks: Vec<Hyperlink>,
 }
 
@@ -786,7 +817,11 @@ pub struct RowBreaks {
     #[serde(rename = "@manualBreakCount", skip_serializing_if = "Option::is_none")]
     pub manual_break_count: Option<u32>,
 
-    #[serde(rename = "brk", default)]
+    #[serde(
+        rename = "brk",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub brk: Vec<Break>,
 }
 
@@ -823,7 +858,11 @@ pub struct TableParts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "tablePart", default)]
+    #[serde(
+        rename = "tablePart",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub table_parts: Vec<TablePart>,
 }
 
@@ -840,7 +879,11 @@ pub struct ConditionalFormatting {
     #[serde(rename = "@sqref")]
     pub sqref: String,
 
-    #[serde(rename = "cfRule", default)]
+    #[serde(
+        rename = "cfRule",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cf_rules: Vec<CfRule>,
 }
 
@@ -880,7 +923,12 @@ pub struct CfRule {
     #[serde(rename = "@bottom", skip_serializing_if = "Option::is_none")]
     pub bottom: Option<bool>,
 
-    #[serde(rename = "formula", default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        rename = "formula",
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub formulas: Vec<String>,
 
     #[serde(rename = "colorScale", skip_serializing_if = "Option::is_none")]
@@ -896,10 +944,18 @@ pub struct CfRule {
 /// Color scale definition for conditional formatting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CfColorScale {
-    #[serde(rename = "cfvo", default)]
+    #[serde(
+        rename = "cfvo",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cfvos: Vec<CfVo>,
 
-    #[serde(rename = "color", default)]
+    #[serde(
+        rename = "color",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub colors: Vec<CfColor>,
 }
 
@@ -909,7 +965,11 @@ pub struct CfDataBar {
     #[serde(rename = "@showValue", skip_serializing_if = "Option::is_none")]
     pub show_value: Option<bool>,
 
-    #[serde(rename = "cfvo", default)]
+    #[serde(
+        rename = "cfvo",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cfvos: Vec<CfVo>,
 
     #[serde(rename = "color", skip_serializing_if = "Option::is_none")]
@@ -922,7 +982,11 @@ pub struct CfIconSet {
     #[serde(rename = "@iconSet", skip_serializing_if = "Option::is_none")]
     pub icon_set: Option<String>,
 
-    #[serde(rename = "cfvo", default)]
+    #[serde(
+        rename = "cfvo",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub cfvos: Vec<CfVo>,
 }
 

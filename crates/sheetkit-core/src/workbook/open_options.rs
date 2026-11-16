@@ -183,6 +183,7 @@ impl OpenOptions {
     }
 
     /// Override the byte limit for raw package data retained after open.
+    /// The same limit separately bounds typed XML list elements.
     pub fn max_retained_package_bytes(mut self, bytes: u64) -> Self {
         self.limits.retained_package_bytes = bytes;
         self

@@ -165,6 +165,10 @@ impl PackageSource {
             error: None,
         };
         let parsed = {
+            // Typed list elements of this part share the retained-bytes limit.
+            let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter(
+                self.limits.retained_package_bytes,
+            );
             // Only the refill read is dynamic; the parser's per-event buffer
             // calls stay on a concrete `BufReader`.
             let entry_reader: &mut dyn Read = &mut source;

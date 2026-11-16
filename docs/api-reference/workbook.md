@@ -254,7 +254,7 @@ Options for controlling how a workbook is opened and parsed. All fields are opti
 | `sheets` | `Option<Vec<String>>` | `string[]?` | all | Only parse sheets whose names are in this list. Unselected sheets exist in the workbook but contain no data. |
 | `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | Compatibility override for aggregate declared and actual ZIP bytes. |
 | `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | Compatibility override for the archive entry limit. |
-| `limits` | `OpenLimits` | `JsOpenLimits?` | finite secure defaults | Independent limits for input, entries, XML, compression ratio, and retained package bytes. |
+| `limits` | `OpenLimits` | `JsOpenLimits?` | finite secure defaults | Independent limits for input, entries, XML, compression ratio, and retained package bytes. The retained-bytes limit (512 MiB) separately bounds the fixed-size memory of list elements that typed XML parsing creates during one open or one lazy sheet hydration, such as styles, shared strings, relationships, and worksheet metadata lists; worksheet rows and cells are not counted. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. |
 | `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB. Non-empty entries with zero compressed bytes always reject. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | Controls how date-formatted number cells are surfaced while reading. |
 

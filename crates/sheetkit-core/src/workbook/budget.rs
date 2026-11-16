@@ -29,6 +29,9 @@ pub struct OpenLimits {
     /// Maximum bytes actually read from one XML part.
     pub xml_bytes: u64,
     /// Maximum raw package bytes retained by the resulting workbook.
+    /// The same value separately bounds the fixed-size bytes of list
+    /// elements that typed XML parsing creates during one open or one lazy
+    /// sheet hydration; worksheet rows and cells are not counted.
     pub retained_package_bytes: u64,
 }
 
@@ -330,6 +333,24 @@ pub(crate) fn limit_error(
     ) {
         Some(metadata) => Error::ResourceLimitExceeded(metadata),
         None => Error::Internal("invalid workbook resource limit state".to_string()),
+    }
+}
+
+/// Error for an exhausted typed-element budget. The budget reuses the
+/// `retained_package_bytes` limit, so the error reports that dimension.
+pub(crate) fn typed_element_limit_error(
+    violation: sheetkit_xml::element_budget::ElementBudgetViolation,
+) -> Error {
+    match ResourceLimitError::exceeded(
+        ResourceOperation::WorkbookOpen,
+        ResourceCategory::Xml,
+        ResourceDimension::RetainedBytes,
+        violation.limit,
+        violation.observed,
+        Some(ResourceStage::Parse),
+    ) {
+        Some(metadata) => Error::ResourceLimitExceeded(metadata),
+        None => Error::Internal("invalid typed element budget state".to_string()),
     }
 }
 

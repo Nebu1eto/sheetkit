@@ -378,6 +378,8 @@ impl Workbook {
 
     /// Delete a pivot table by name.
     pub fn delete_pivot_table(&mut self, name: &str) -> Result<()> {
+        use crate::workbook::aux::AuxCategory;
+
         self.hydrate_pivot_tables();
         // Find the pivot table.
         let pt_idx = self
@@ -457,6 +459,9 @@ impl Workbook {
                 if let Some(records_path) = records_path {
                     self.pivot_cache_records
                         .retain(|(path, _)| path != &records_path);
+                    // Lazily opened records stay raw in the deferred index.
+                    self.deferred_parts
+                        .remove_path(AuxCategory::PivotCaches, &records_path);
                 }
                 self.raw_graph_parts.remove(&cache_rels_path);
                 self.dirty_graph_parts.remove(&cache_rels_path);
@@ -480,7 +485,11 @@ impl Workbook {
                 return self.pivot_cache_defs.iter().any(|(path, _)| path == p);
             }
             if o.content_type == mime_types::PIVOT_CACHE_RECORDS {
-                return self.pivot_cache_records.iter().any(|(path, _)| path == p);
+                return self.pivot_cache_records.iter().any(|(path, _)| path == p)
+                    || self
+                        .deferred_parts
+                        .get_path(AuxCategory::PivotCaches, p)
+                        .is_some();
             }
             if o.content_type == mime_types::PIVOT_TABLE {
                 return self.pivot_tables.iter().any(|(path, _)| path == p);

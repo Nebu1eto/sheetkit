@@ -185,7 +185,10 @@ pub struct WorkbookPr {
 /// Book views container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BookViews {
-    #[serde(rename = "workbookView")]
+    #[serde(
+        rename = "workbookView",
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub workbook_views: Vec<WorkbookView>,
 }
 
@@ -211,14 +214,21 @@ pub struct WorkbookView {
 /// Sheets container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sheets {
-    #[serde(rename = "sheet")]
+    #[serde(
+        rename = "sheet",
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub sheets: Vec<SheetEntry>,
 }
 
 /// Container for external workbook references.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExternalReferences {
-    #[serde(rename = "externalReference", default)]
+    #[serde(
+        rename = "externalReference",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub references: Vec<ExternalReference>,
 }
 
@@ -248,7 +258,11 @@ pub struct SheetEntry {
 /// Defined names container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DefinedNames {
-    #[serde(rename = "definedName", default)]
+    #[serde(
+        rename = "definedName",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub defined_names: Vec<DefinedName>,
 }
 
@@ -347,7 +361,11 @@ pub struct OleSize {
 /// Container for pivot cache references in the workbook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PivotCaches {
-    #[serde(rename = "pivotCache", default)]
+    #[serde(
+        rename = "pivotCache",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub caches: Vec<PivotCacheEntry>,
 }
 

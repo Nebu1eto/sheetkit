@@ -13,7 +13,11 @@ pub struct Relationships {
     #[serde(rename = "@xmlns", default = "default_package_relationships_ns")]
     pub xmlns: String,
 
-    #[serde(rename = "Relationship", default)]
+    #[serde(
+        rename = "Relationship",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub relationships: Vec<Relationship>,
 }
 

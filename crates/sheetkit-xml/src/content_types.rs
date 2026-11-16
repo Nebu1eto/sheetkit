@@ -13,10 +13,18 @@ pub struct ContentTypes {
     #[serde(rename = "@xmlns", default = "default_content_types_ns")]
     pub xmlns: String,
 
-    #[serde(rename = "Default", default)]
+    #[serde(
+        rename = "Default",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub defaults: Vec<ContentTypeDefault>,
 
-    #[serde(rename = "Override", default)]
+    #[serde(
+        rename = "Override",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub overrides: Vec<ContentTypeOverride>,
 }
 

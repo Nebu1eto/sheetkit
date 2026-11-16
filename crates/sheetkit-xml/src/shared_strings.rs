@@ -22,7 +22,11 @@ pub struct Sst {
     pub unique_count: Option<u32>,
 
     /// Shared string items.
-    #[serde(rename = "si", default)]
+    #[serde(
+        rename = "si",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub items: Vec<Si>,
 }
 
@@ -34,7 +38,11 @@ pub struct Si {
     pub t: Option<T>,
 
     /// Rich text runs (formatted text).
-    #[serde(rename = "r", default)]
+    #[serde(
+        rename = "r",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub r: Vec<R>,
 }
 

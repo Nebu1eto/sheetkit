@@ -61,7 +61,11 @@ pub struct CacheFields {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "cacheField", default)]
+    #[serde(
+        rename = "cacheField",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub fields: Vec<CacheField>,
 }
 
@@ -99,10 +103,18 @@ pub struct SharedItems {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "s", default)]
+    #[serde(
+        rename = "s",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub string_items: Vec<StringItem>,
 
-    #[serde(rename = "n", default)]
+    #[serde(
+        rename = "n",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub number_items: Vec<NumberItem>,
 }
 
@@ -133,7 +145,11 @@ pub struct PivotCacheRecords {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
-    #[serde(rename = "r", default)]
+    #[serde(
+        rename = "r",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub records: Vec<CacheRecord>,
 }
 
@@ -145,16 +161,32 @@ pub struct PivotCacheRecords {
 /// still captures the data faithfully.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CacheRecord {
-    #[serde(rename = "x", default)]
+    #[serde(
+        rename = "x",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub index_fields: Vec<IndexField>,
 
-    #[serde(rename = "n", default)]
+    #[serde(
+        rename = "n",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub number_fields: Vec<NumberField>,
 
-    #[serde(rename = "s", default)]
+    #[serde(
+        rename = "s",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub string_fields: Vec<StringField>,
 
-    #[serde(rename = "b", default)]
+    #[serde(
+        rename = "b",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
     pub bool_fields: Vec<BoolField>,
 }
 
