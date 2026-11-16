@@ -2014,12 +2014,23 @@ mod tests {
                     .collect(),
             )]
         };
+        // Earlier formulas used all but 128 full formulas of the cumulative
+        // default, so 128 more reach it exactly.
+        let limit = crate::formula::FormulaLimits::secure_default().operation_input_bytes;
+        let decode = |buffer: &[u8]| {
+            let mut budget = DecodeBudget::new(TraversalLimits::default());
+            budget
+                .formula
+                .charge_mutation_input_total(limit - 128 * 32_768)
+                .unwrap();
+            raw_buffer_to_cells_with_budget(buffer, &mut budget)
+        };
 
         for buffer in [
             cells_to_raw_buffer(&v1_rows(&exact_formulas)).unwrap(),
             v2_formula_row(&exact_formulas),
         ] {
-            let decoded = raw_buffer_to_cells(&buffer).unwrap();
+            let decoded = decode(&buffer).unwrap();
             assert_eq!(decoded[0].1.len(), 128);
         }
 
@@ -2027,14 +2038,12 @@ mod tests {
             cells_to_raw_buffer(&v1_rows(&plus_one_formulas)).unwrap(),
             v2_formula_row(&plus_one_formulas),
         ] {
-            let Error::ResourceLimitExceeded(metadata) = raw_buffer_to_cells(&buffer).unwrap_err()
-            else {
+            let Error::ResourceLimitExceeded(metadata) = decode(&buffer).unwrap_err() else {
                 panic!("expected a structured cumulative formula limit error");
             };
             assert_eq!(metadata.operation_code(), "formula_mutate");
             assert_eq!(metadata.dimension_code(), "input_bytes");
-            assert_eq!(metadata.limit(), 4 * 1024 * 1024);
-            assert_eq!(metadata.observed(), 4 * 1024 * 1024 + 1);
+            assert_eq!((metadata.limit(), metadata.observed()), (limit, limit + 1));
         }
     }
 

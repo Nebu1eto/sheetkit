@@ -201,6 +201,10 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Expand a rectangular cell range into individual CellValues (row-major).
+    ///
+    /// The range area is charged to `operation_range_cells` and
+    /// `size_of::<CellValue>()` bytes per cell to the formula's
+    /// `per_formula_read_bytes` window before anything is allocated.
     pub fn expand_range(
         &mut self,
         start: &CellReference,
@@ -226,6 +230,8 @@ impl<'a> Evaluator<'a> {
             .ok_or_else(|| Error::Internal("formula range height overflow".to_string()))?;
         let area = width.saturating_mul(height);
         self.budget.charge_range_cells(area)?;
+        self.budget
+            .charge_formula_read_bytes(area.saturating_mul(CELL_VALUE_SLOT_BYTES))?;
         let mut values = Vec::new();
         let capacity = usize::try_from(area)
             .map_err(|_| Error::Internal("formula range capacity overflow".to_string()))?;
@@ -257,7 +263,10 @@ impl<'a> Evaluator<'a> {
         self.budget.charge_evaluation_steps(amount)
     }
 
-    /// Check analytically known string output before reserving it.
+    /// Check a text value of `amount` bytes before building it, against
+    /// `per_formula_output_bytes` and the bytes left in
+    /// `operation_output_bytes`. Nothing is charged; the finished value is
+    /// charged when its expression returns.
     pub fn check_output_bytes(&self, amount: u64) -> Result<()> {
         self.budget.check_output_bytes(amount)
     }
@@ -301,8 +310,9 @@ impl<'a> Evaluator<'a> {
     /// position as context; the caller's context is restored afterwards on
     /// both success and error. Cycle keys are sheet-qualified.
     fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32) -> Result<CellValue> {
-        let key = (sheet.to_string(), col, row);
-        if self.eval_stack.contains(&key) {
+        // The stack is empty unless a referenced formula is being evaluated,
+        // so plain range reads build no key.
+        if !self.eval_stack.is_empty() && self.eval_stack.contains(&(sheet.to_string(), col, row)) {
             let col_name = column_number_to_name(col)?;
             return Err(Error::CircularReference {
                 cell: format!("{col_name}{row}"),
@@ -311,6 +321,7 @@ impl<'a> Evaluator<'a> {
         let cell_value = self.provider.get_cell(sheet, col, row);
         match cell_value {
             CellValue::Formula { ref expr, .. } => {
+                let key = (sheet.to_string(), col, row);
                 self.eval_stack.insert(key.clone());
                 let saved_sheet = self.sheet_override.replace(sheet.to_string());
                 let saved_position = std::mem::replace(&mut self.position, (col, row));
@@ -341,6 +352,9 @@ impl<'a> Evaluator<'a> {
             BinaryOperator::Concat => {
                 let ls = coerce_to_string(&lhs);
                 let rs = coerce_to_string(&rhs);
+                self.budget.check_output_bytes(
+                    u64::try_from(ls.len().saturating_add(rs.len())).unwrap_or(u64::MAX),
+                )?;
                 Ok(CellValue::String(format!("{ls}{rs}")))
             }
             BinaryOperator::Add
@@ -588,6 +602,261 @@ pub struct CellCoord {
     pub sheet: String,
     pub col: u32,
     pub row: u32,
+}
+
+/// Bytes of one expanded range slot, charged to the per-formula read window.
+pub(crate) const CELL_VALUE_SLOT_BYTES: u64 = std::mem::size_of::<CellValue>() as u64;
+
+fn ordering_allocation_error() -> Error {
+    Error::Internal("formula ordering allocation failed".to_string())
+}
+
+/// Formula cells of one sheet sorted by `(col, row)`, each with its index in
+/// the caller's formula list.
+struct SheetFormulaIndex {
+    cells: Vec<(u32, u32, u32)>,
+    /// `(col, start, end)` slice of `cells` for each column holding formulas.
+    columns: Vec<(u32, usize, usize)>,
+}
+
+impl SheetFormulaIndex {
+    fn find(&self, col: u32, row: u32) -> Option<u32> {
+        self.cells
+            .binary_search_by(|&(c, r, _)| (c, r).cmp(&(col, row)))
+            .ok()
+            .map(|pos| self.cells[pos].2)
+    }
+}
+
+/// Call `visit` with the index of every formula cell that `expr` references.
+///
+/// When `budget` is set, dependency work is charged before it is done: one
+/// unit per single-cell reference and per range, plus one per formula column
+/// a range covers and one per formula cell inside it. Ranges over cells
+/// without formulas therefore cost the same as a single reference.
+fn visit_formula_dependencies(
+    expr: &Expr,
+    current_sheet: &str,
+    index: &HashMap<&str, SheetFormulaIndex>,
+    budget: Option<&FormulaBudget>,
+    mut visit: impl FnMut(u32),
+) -> Result<()> {
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::CellRef(cell_ref) => {
+                let Ok(col) = column_name_to_number(&cell_ref.col) else {
+                    continue;
+                };
+                if let Some(budget) = budget {
+                    budget.charge_dependency_edges(1)?;
+                }
+                let sheet = cell_ref.sheet.as_deref().unwrap_or(current_sheet);
+                if let Some(found) = index
+                    .get(sheet)
+                    .and_then(|sheet_index| sheet_index.find(col, cell_ref.row))
+                {
+                    visit(found);
+                }
+            }
+            Expr::Range { start, end } => {
+                let (Ok(start_col), Ok(end_col)) = (
+                    column_name_to_number(&start.col),
+                    column_name_to_number(&end.col),
+                ) else {
+                    continue;
+                };
+                if let Some(budget) = budget {
+                    budget.charge_dependency_edges(1)?;
+                }
+                let sheet = start.sheet.as_deref().unwrap_or(current_sheet);
+                let Some(sheet_index) = index.get(sheet) else {
+                    continue;
+                };
+                let (min_col, max_col) = (start_col.min(end_col), start_col.max(end_col));
+                let (min_row, max_row) = (start.row.min(end.row), start.row.max(end.row));
+                let first = sheet_index
+                    .columns
+                    .partition_point(|&(col, _, _)| col < min_col);
+                for &(col, from, to) in &sheet_index.columns[first..] {
+                    if col > max_col {
+                        break;
+                    }
+                    let cells = &sheet_index.cells[from..to];
+                    let low = cells.partition_point(|&(_, row, _)| row < min_row);
+                    let high = cells.partition_point(|&(_, row, _)| row <= max_row);
+                    if let Some(budget) = budget {
+                        let found = u64::try_from(high - low).unwrap_or(u64::MAX);
+                        budget.charge_dependency_edges(found.saturating_add(1))?;
+                    }
+                    for &(_, _, found) in &cells[low..high] {
+                        visit(found);
+                    }
+                }
+            }
+            Expr::Function { args, .. } => {
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                stack.push(right);
+                stack.push(left);
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Order workbook formula cells so that each one follows every formula cell
+/// it references, and return indices into `formula_cells`.
+///
+/// Unlike [`build_dependency_graph`], only edges between formula cells are
+/// stored (four bytes each), so a range over plain values adds no edges
+/// whatever its size. Dependency work is charged as described on
+/// [`FormulaLimits::operation_dependency_edges`](crate::formula::FormulaLimits::operation_dependency_edges)
+/// and queue work as in [`topological_sort`], whose tie order
+/// `(sheet name, row, column)` this function keeps. Cycles and duplicate
+/// coordinates return [`Error::CircularReference`].
+pub(crate) fn order_formula_cells(
+    formula_cells: &[(CellCoord, Expr)],
+    budget: &FormulaBudget,
+) -> Result<Vec<usize>> {
+    let count = formula_cells.len();
+    let cycle = || Error::CircularReference {
+        cell: "multiple cells".to_string(),
+    };
+
+    let mut by_sheet: HashMap<&str, Vec<(u32, u32, u32)>> = HashMap::new();
+    for (idx, (coord, _)) in formula_cells.iter().enumerate() {
+        let idx = u32::try_from(idx)
+            .map_err(|_| Error::Internal("too many formula cells to order".to_string()))?;
+        let cells = by_sheet.entry(coord.sheet.as_str()).or_default();
+        cells
+            .try_reserve(1)
+            .map_err(|_| ordering_allocation_error())?;
+        cells.push((coord.col, coord.row, idx));
+    }
+    let mut index: HashMap<&str, SheetFormulaIndex> = HashMap::new();
+    index
+        .try_reserve(by_sheet.len())
+        .map_err(|_| ordering_allocation_error())?;
+    for (sheet, mut cells) in by_sheet {
+        cells.sort_unstable();
+        if cells
+            .windows(2)
+            .any(|pair| (pair[0].0, pair[0].1) == (pair[1].0, pair[1].1))
+        {
+            return Err(cycle());
+        }
+        let mut columns = Vec::new();
+        let mut start = 0;
+        while start < cells.len() {
+            let col = cells[start].0;
+            let end = start + cells[start..].partition_point(|&(c, _, _)| c == col);
+            columns
+                .try_reserve(1)
+                .map_err(|_| ordering_allocation_error())?;
+            columns.push((col, start, end));
+            start = end;
+        }
+        index.insert(sheet, SheetFormulaIndex { cells, columns });
+    }
+
+    // First pass: charge the work and count edges in both directions.
+    let mut in_degree: Vec<usize> = Vec::new();
+    in_degree
+        .try_reserve_exact(count)
+        .map_err(|_| ordering_allocation_error())?;
+    in_degree.resize(count, 0);
+    let mut offsets: Vec<usize> = Vec::new();
+    offsets
+        .try_reserve_exact(count + 1)
+        .map_err(|_| ordering_allocation_error())?;
+    offsets.resize(count + 1, 0);
+    for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+        let mut found = 0usize;
+        visit_formula_dependencies(expr, &coord.sheet, &index, Some(budget), |dependency| {
+            offsets[dependency as usize + 1] += 1;
+            found += 1;
+        })?;
+        in_degree[idx] = found;
+    }
+    for idx in 0..count {
+        offsets[idx + 1] += offsets[idx];
+    }
+
+    // Second pass: store each formula's dependents contiguously.
+    let edge_count = offsets[count];
+    let mut dependents: Vec<u32> = Vec::new();
+    dependents
+        .try_reserve_exact(edge_count)
+        .map_err(|_| ordering_allocation_error())?;
+    dependents.resize(edge_count, 0);
+    let mut cursor = offsets.clone();
+    for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+        let dependent = idx as u32;
+        visit_formula_dependencies(expr, &coord.sheet, &index, None, |dependency| {
+            let slot = &mut cursor[dependency as usize];
+            dependents[*slot] = dependent;
+            *slot += 1;
+        })?;
+    }
+    drop(cursor);
+    drop(index);
+
+    // Rank formulas by (sheet name, row, column) for deterministic ties.
+    let mut by_rank: Vec<u32> = Vec::new();
+    by_rank
+        .try_reserve_exact(count)
+        .map_err(|_| ordering_allocation_error())?;
+    by_rank.extend(0..count as u32);
+    by_rank.sort_unstable_by(|&a, &b| {
+        let (a, b) = (&formula_cells[a as usize].0, &formula_cells[b as usize].0);
+        (a.sheet.as_str(), a.row, a.col).cmp(&(b.sheet.as_str(), b.row, b.col))
+    });
+    let mut rank: Vec<u32> = Vec::new();
+    rank.try_reserve_exact(count)
+        .map_err(|_| ordering_allocation_error())?;
+    rank.resize(count, 0);
+    for (position, &idx) in by_rank.iter().enumerate() {
+        rank[idx as usize] = position as u32;
+    }
+
+    // Kahn's algorithm, charged like `topological_sort_with_budget`.
+    let mut queue: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
+    queue
+        .try_reserve(count)
+        .map_err(|_| ordering_allocation_error())?;
+    for idx in 0..count {
+        if in_degree[idx] == 0 {
+            budget.charge_ready_queue_ops(1)?;
+            queue.push(Reverse(rank[idx]));
+        }
+    }
+    let mut sorted = Vec::new();
+    sorted
+        .try_reserve_exact(count)
+        .map_err(|_| ordering_allocation_error())?;
+    while let Some(Reverse(position)) = queue.pop() {
+        budget.charge_ready_queue_ops(1)?;
+        let idx = by_rank[position as usize] as usize;
+        sorted.push(idx);
+        for &dependent in &dependents[offsets[idx]..offsets[idx + 1]] {
+            let degree = &mut in_degree[dependent as usize];
+            *degree -= 1;
+            if *degree == 0 {
+                budget.charge_ready_queue_ops(1)?;
+                queue.push(Reverse(rank[dependent as usize]));
+            }
+        }
+    }
+    if sorted.len() != count {
+        return Err(cycle());
+    }
+    Ok(sorted)
 }
 
 /// Build a dependency graph from formula cells.
@@ -1019,6 +1288,144 @@ mod tests {
         let metadata = error.resource_metadata().unwrap();
         assert_eq!(metadata.dimension_code(), "dependency_edge_count");
         assert_eq!((metadata.limit(), metadata.observed()), (4, 6));
+    }
+
+    fn parsed_formula_cells(cells: &[(u32, u32, &str)]) -> Vec<(CellCoord, Expr)> {
+        cells
+            .iter()
+            .map(|&(col, row, formula)| {
+                (
+                    CellCoord {
+                        sheet: "Sheet1".to_string(),
+                        col,
+                        row,
+                    },
+                    parse_formula(formula).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn edge_limits(edges: u64) -> FormulaBudget {
+        FormulaBudget::for_calculation(FormulaLimits {
+            operation_dependency_edges: edges,
+            ..FormulaLimits::secure_default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn formula_order_matches_the_full_graph_order() {
+        let cells = parsed_formula_cells(&[
+            (3, 1, "SUM(B1:B3)"),
+            (2, 2, "A1*2"),
+            (2, 3, "D9+Sheet2!A1"),
+            (4, 9, "1"),
+            (1, 1, "7"),
+            (5, 1, "C1+B2"),
+        ]);
+        let order = order_formula_cells(&cells, &FormulaBudget::secure_calculation()).unwrap();
+        let graph = build_dependency_graph_from_parsed(&cells).unwrap();
+        let coords: Vec<CellCoord> = cells.iter().map(|(coord, _)| coord.clone()).collect();
+        let expected = topological_sort(&coords, &graph).unwrap();
+        let actual: Vec<CellCoord> = order.iter().map(|&idx| coords[idx].clone()).collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn running_total_ranges_over_values_cost_one_unit_each() {
+        // Charging every range cell made this n * (n + 1) / 2 units.
+        let formulas: Vec<String> = (1..=300).map(|row| format!("SUM(B$1:B{row})")).collect();
+        let cells: Vec<(u32, u32, &str)> = formulas
+            .iter()
+            .zip(1..)
+            .map(|(formula, row)| (3, row, formula.as_str()))
+            .collect();
+        let cells = parsed_formula_cells(&cells);
+        assert_eq!(
+            order_formula_cells(&cells, &edge_limits(300))
+                .unwrap()
+                .len(),
+            300
+        );
+        let error = order_formula_cells(&cells, &edge_limits(299)).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "dependency_edge_count");
+        assert_eq!((metadata.limit(), metadata.observed()), (299, 300));
+    }
+
+    #[test]
+    fn ranges_over_formula_cells_charge_each_column_and_cell() {
+        // One unit for the range, then 1 + 2 for column A and 1 + 1 for B.
+        let cells = parsed_formula_cells(&[
+            (3, 1, "SUM(A1:B10)"),
+            (1, 2, "1"),
+            (1, 3, "2"),
+            (2, 5, "3"),
+            (1, 11, "4"),
+        ]);
+        let order = order_formula_cells(&cells, &edge_limits(6)).unwrap();
+        let position = |idx| order.iter().position(|&found| found == idx).unwrap();
+        assert!([1, 2, 3]
+            .iter()
+            .all(|&dependency| position(dependency) < position(0)));
+        let error = order_formula_cells(&cells, &edge_limits(5)).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!((metadata.limit(), metadata.observed()), (5, 6));
+    }
+
+    #[test]
+    fn formula_order_rejects_cycles_and_duplicate_cells() {
+        let cycle = parsed_formula_cells(&[(1, 1, "SUM(B1:B2)"), (2, 2, "A1+1")]);
+        assert!(matches!(
+            order_formula_cells(&cycle, &FormulaBudget::secure_calculation()),
+            Err(Error::CircularReference { .. })
+        ));
+        let duplicate = parsed_formula_cells(&[(1, 1, "1"), (1, 1, "2")]);
+        assert!(matches!(
+            order_formula_cells(&duplicate, &FormulaBudget::secure_calculation()),
+            Err(Error::CircularReference { .. })
+        ));
+    }
+
+    #[test]
+    fn range_slots_are_charged_to_the_formula_window_before_reads() {
+        let provider = CountingProvider(std::cell::Cell::new(0));
+        let limits = FormulaLimits {
+            per_formula_read_bytes: 4 * CELL_VALUE_SLOT_BYTES,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        let mut evaluator = Evaluator::with_budget(&provider, budget.clone());
+        let cell = |col: &str, row| CellReference {
+            col: col.to_string(),
+            row,
+            abs_col: false,
+            abs_row: false,
+            sheet: None,
+        };
+        assert_eq!(
+            evaluator
+                .expand_range(&cell("A", 1), &cell("B", 2))
+                .unwrap()
+                .len(),
+            4
+        );
+        let error = evaluator
+            .expand_range(&cell("A", 1), &cell("A", 1))
+            .unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "retained_bytes");
+        assert_eq!(provider.0.get(), 4);
+
+        budget.begin_formula();
+        assert_eq!(
+            evaluator
+                .expand_range(&cell("A", 1), &cell("A", 1))
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     // -- Literal evaluation --

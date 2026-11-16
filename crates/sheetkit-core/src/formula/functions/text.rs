@@ -5,7 +5,9 @@ use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_count;
-use crate::formula::functions::{check_arg_count, eval_text_arg, wildcard_search};
+use crate::formula::functions::{
+    check_arg_count, check_text_bytes, eval_text_arg, finished_text, wildcard_search,
+};
 
 /// Evaluate a text argument, returning its error value from the caller.
 macro_rules! text_arg {
@@ -25,7 +27,9 @@ pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONCAT", args, 1, 255)?;
     let mut result = String::new();
     for arg in args {
-        result.push_str(&text_arg!(arg, ctx));
+        let text = text_arg!(arg, ctx);
+        check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
+        result.push_str(&text);
     }
     Ok(CellValue::String(result))
 }
@@ -187,12 +191,21 @@ pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let chars: Vec<char> = old_text.chars().collect();
     let start = start_num - 1;
     let end = start.saturating_add(num_chars).min(chars.len());
+    let prefix = &chars[..start.min(chars.len())];
+    let suffix = &chars[end..];
+    let utf8_len = |chars: &[char]| chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
+    check_text_bytes(
+        ctx,
+        utf8_len(prefix)
+            .saturating_add(new_text.len())
+            .saturating_add(utf8_len(suffix)),
+    )?;
     let mut result = String::new();
-    for &ch in &chars[..start.min(chars.len())] {
+    for &ch in prefix {
         result.push(ch);
     }
     result.push_str(&new_text);
-    for &ch in &chars[end..] {
+    for &ch in suffix {
         result.push(ch);
     }
     Ok(CellValue::String(result))
@@ -214,6 +227,7 @@ pub fn fn_rept(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
+    check_text_bytes(ctx, text.len().saturating_mul(times))?;
     Ok(CellValue::String(text.repeat(times)))
 }
 
@@ -255,7 +269,7 @@ pub fn fn_proper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             capitalize_next = true;
         }
     }
-    Ok(CellValue::String(result))
+    finished_text(ctx, result)
 }
 
 #[cfg(test)]

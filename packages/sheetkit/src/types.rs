@@ -633,6 +633,8 @@ pub struct JsFormulaLimits {
     pub per_formula_binary_chain_depth: Option<f64>,
     pub per_formula_tokens: Option<f64>,
     pub per_formula_ast_nodes: Option<f64>,
+    pub per_formula_read_bytes: Option<f64>,
+    pub per_formula_output_bytes: Option<f64>,
     pub operation_input_bytes: Option<f64>,
     pub operation_tokens: Option<f64>,
     pub operation_ast_nodes: Option<f64>,
@@ -642,6 +644,7 @@ pub struct JsFormulaLimits {
     pub operation_evaluation_steps: Option<f64>,
     pub operation_match_work: Option<f64>,
     pub operation_output_bytes: Option<f64>,
+    pub operation_read_bytes: Option<f64>,
 }
 
 /// Finite limits for VBA project loading and module extraction.

@@ -1853,6 +1853,16 @@ pub(crate) fn js_formula_limits_to_core(
             defaults.per_formula_ast_nodes,
             "perFormulaAstNodes",
         )?,
+        per_formula_read_bytes: optional_finite_limit(
+            js.per_formula_read_bytes,
+            defaults.per_formula_read_bytes,
+            "perFormulaReadBytes",
+        )?,
+        per_formula_output_bytes: optional_finite_limit(
+            js.per_formula_output_bytes,
+            defaults.per_formula_output_bytes,
+            "perFormulaOutputBytes",
+        )?,
         operation_input_bytes: optional_finite_limit(
             js.operation_input_bytes,
             defaults.operation_input_bytes,
@@ -1897,6 +1907,11 @@ pub(crate) fn js_formula_limits_to_core(
             js.operation_output_bytes,
             defaults.operation_output_bytes,
             "operationOutputBytes",
+        )?,
+        operation_read_bytes: optional_finite_limit(
+            js.operation_read_bytes,
+            defaults.operation_read_bytes,
+            "operationReadBytes",
         )?,
     })
 }
@@ -2431,6 +2446,53 @@ mod tests {
         assert!(js_traversal_options_to_core(Some(&options(Some(true))))
             .unwrap()
             .string_references());
+    }
+
+    #[test]
+    fn formula_limits_take_unset_fields_from_core_defaults() {
+        let unset = || crate::types::JsFormulaLimits {
+            per_formula_input_bytes: None,
+            per_formula_nesting_depth: None,
+            per_formula_binary_chain_depth: None,
+            per_formula_tokens: None,
+            per_formula_ast_nodes: None,
+            per_formula_read_bytes: None,
+            per_formula_output_bytes: None,
+            operation_input_bytes: None,
+            operation_tokens: None,
+            operation_ast_nodes: None,
+            operation_range_cells: None,
+            operation_dependency_edges: None,
+            operation_ready_queue_ops: None,
+            operation_evaluation_steps: None,
+            operation_match_work: None,
+            operation_output_bytes: None,
+            operation_read_bytes: None,
+        };
+        let defaults = sheetkit_core::formula::FormulaLimits::secure_default();
+        assert_eq!(js_formula_limits_to_core(None).unwrap(), defaults);
+        assert_eq!(js_formula_limits_to_core(Some(&unset())).unwrap(), defaults);
+
+        let set = crate::types::JsFormulaLimits {
+            per_formula_read_bytes: Some(7.0),
+            per_formula_output_bytes: Some(8.0),
+            operation_read_bytes: Some(68_719_476_736.0),
+            ..unset()
+        };
+        assert_eq!(
+            js_formula_limits_to_core(Some(&set)).unwrap(),
+            sheetkit_core::formula::FormulaLimits {
+                per_formula_read_bytes: 7,
+                per_formula_output_bytes: 8,
+                operation_read_bytes: 68_719_476_736,
+                ..defaults
+            }
+        );
+        let invalid = crate::types::JsFormulaLimits {
+            operation_read_bytes: Some(f64::INFINITY),
+            ..unset()
+        };
+        assert!(js_formula_limits_to_core(Some(&invalid)).is_err());
     }
 
     #[test]

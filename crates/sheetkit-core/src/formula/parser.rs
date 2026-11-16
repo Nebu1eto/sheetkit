@@ -629,6 +629,9 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
             break;
         }
     }
+    // A calculation keeps every parsed tree until it finishes; drop the
+    // growth slack, which would otherwise hold up to three unused slots.
+    args.shrink_to_fit();
     Ok((
         input,
         Expr::Function {
@@ -1298,6 +1301,19 @@ mod tests {
                 args: vec![],
             }
         );
+    }
+
+    #[test]
+    fn parsed_function_arguments_keep_no_spare_capacity() {
+        for formula in ["F(1)", "F(1,2,3,4,5)", "F(G(H(1)),,2)"] {
+            let mut stack = vec![parse_formula(formula).unwrap()];
+            while let Some(expr) = stack.pop() {
+                if let Expr::Function { args, .. } = expr {
+                    assert_eq!(args.capacity(), args.len(), "{formula}");
+                    stack.extend(args);
+                }
+            }
+        }
     }
 
     #[test]

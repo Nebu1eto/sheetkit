@@ -699,6 +699,19 @@ pub(crate) fn eval_text_arg(
     })
 }
 
+/// Check a text value of `bytes` UTF-8 bytes against the formula output
+/// limits before it is built.
+pub(crate) fn check_text_bytes(ctx: &Evaluator, bytes: usize) -> Result<()> {
+    ctx.check_output_bytes(u64::try_from(bytes).unwrap_or(u64::MAX))
+}
+
+/// Return `text` as a string result after checking it against the formula
+/// output limits; for builders whose size is bounded by their inputs.
+pub(crate) fn finished_text(ctx: &Evaluator, text: String) -> Result<CellValue> {
+    check_text_bytes(ctx, text.len())?;
+    Ok(CellValue::String(text))
+}
+
 // -- Aggregate functions --
 
 fn fn_sum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -907,7 +920,7 @@ fn fn_lower(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    Ok(CellValue::String(s.to_lowercase()))
+    finished_text(ctx, s.to_lowercase())
 }
 
 fn fn_upper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -916,7 +929,7 @@ fn fn_upper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    Ok(CellValue::String(s.to_uppercase()))
+    finished_text(ctx, s.to_uppercase())
 }
 
 fn fn_trim(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -927,7 +940,7 @@ fn fn_trim(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     };
     // Excel TRIM removes leading/trailing spaces and collapses internal runs.
     let trimmed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(CellValue::String(trimmed))
+    finished_text(ctx, trimmed)
 }
 
 fn fn_left(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -946,7 +959,7 @@ fn fn_left(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         1
     };
     let result: String = s.chars().take(n).collect();
-    Ok(CellValue::String(result))
+    finished_text(ctx, result)
 }
 
 fn fn_right(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -967,7 +980,7 @@ fn fn_right(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let chars: Vec<char> = s.chars().collect();
     let start = chars.len().saturating_sub(n);
     let result: String = chars[start..].iter().collect();
-    Ok(CellValue::String(result))
+    finished_text(ctx, result)
 }
 
 /// Largest MID start position Excel accepts (2^31).
@@ -997,7 +1010,7 @@ fn fn_mid(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let result: String = s.chars().skip(start - 1).take(count).collect();
-    Ok(CellValue::String(result))
+    finished_text(ctx, result)
 }
 
 fn fn_concatenate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1005,7 +1018,10 @@ fn fn_concatenate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let mut result = String::new();
     for arg in args {
         match eval_text_arg(arg, ctx)? {
-            Ok(s) => result.push_str(&s),
+            Ok(s) => {
+                check_text_bytes(ctx, result.len().saturating_add(s.len()))?;
+                result.push_str(&s);
+            }
             Err(error) => return Ok(error),
         }
     }
@@ -1065,10 +1081,7 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Ok(number) = crate::formula::eval::coerce_to_number(&value) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
-    Ok(CellValue::String(crate::numfmt::format_number(
-        number,
-        &format_code,
-    )))
+    finished_text(ctx, crate::numfmt::format_number(number, &format_code))
 }
 
 #[cfg(test)]
@@ -1672,7 +1685,12 @@ mod tests {
             Expr::String(format!("{}z", "*a".repeat(512))),
             Expr::String("a".repeat(1_024)),
         ];
-        let mut evaluator = Evaluator::new(&snapshot);
+        let limits = FormulaLimits {
+            operation_match_work: 1_048_576,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        let mut evaluator = Evaluator::with_budget(&snapshot, budget);
         let error = text::fn_search(&args, &mut evaluator).unwrap_err();
         let metadata = error.resource_metadata().unwrap();
         assert_eq!(metadata.dimension_code(), "match_work");

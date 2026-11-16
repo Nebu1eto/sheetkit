@@ -381,62 +381,25 @@ describe('Node resource error parity', () => {
     }
   });
 
-  it('shares the cumulative formula budget across v1 and v2 transfer imports', () => {
+  it('imports transfer formulas beyond the 1.0 cumulative default through v1 and v2', () => {
+    // 128 full formulas plus one byte reached the 1.0 default of 4 MiB.
     const formula = 'x'.repeat(32_768);
-    const exactSource = new Workbook();
+    const source = new Workbook();
 
     for (let row = 1; row <= 128; row++) {
-      exactSource.setCellFormula('Sheet1', `A${row}`, formula);
+      source.setCellFormula('Sheet1', `A${row}`, formula);
     }
 
-    const oversizedSource = new Workbook();
+    source.setCellFormula('Sheet1', 'A129', 'x');
 
-    for (let row = 1; row <= 128; row++) {
-      oversizedSource.setCellFormula('Sheet1', `A${row}`, formula);
-    }
+    for (const buffer of [source.getRowsBuffer('Sheet1'), source.getRowsBufferV2('Sheet1')]) {
+      const target = new Workbook();
+      target.setCellValue('Sheet1', 'B1', 'kept');
+      target.setSheetDataBuffer('Sheet1', buffer);
 
-    oversizedSource.setCellFormula('Sheet1', 'A129', 'x');
-
-    const reusableSource = new Workbook();
-    reusableSource.setCellValue('Sheet1', 'A1', 'reused');
-
-    for (const [exactBuffer, oversizedBuffer, reusableBuffer] of [
-      [
-        exactSource.getRowsBuffer('Sheet1'),
-        oversizedSource.getRowsBuffer('Sheet1'),
-        reusableSource.getRowsBuffer('Sheet1'),
-      ],
-      [
-        exactSource.getRowsBufferV2('Sheet1'),
-        oversizedSource.getRowsBufferV2('Sheet1'),
-        reusableSource.getRowsBufferV2('Sheet1'),
-      ],
-    ]) {
-      const accepted = new Workbook();
-      accepted.setSheetDataBuffer('Sheet1', exactBuffer);
-      expect(accepted.getCellValue('Sheet1', 'A128')).toEqual({ type: 'formula', formula });
-
-      const rejected = new Workbook();
-      rejected.setCellValue('Sheet1', 'A1', 'first-sentinel');
-      rejected.setCellValue('Sheet1', 'A129', 'last-sentinel');
-      const before = rejected.writeBufferSync();
-
-      const error = captureError(() => rejected.setSheetDataBuffer('Sheet1', oversizedBuffer));
-      expectResourceError(error, {
-        operation: 'formula_mutate',
-        category: 'formula',
-        dimension: 'input_bytes',
-        stage: 'validate',
-        limit: 4_194_304n,
-        observed: 4_194_305n,
-      });
-      expect(rejected.writeBufferSync()).toEqual(before);
-      expect(rejected.getCellValue('Sheet1', 'A1')).toBe('first-sentinel');
-      expect(rejected.getCellValue('Sheet1', 'A129')).toBe('last-sentinel');
-
-      rejected.setSheetDataBuffer('Sheet1', reusableBuffer);
-      expect(rejected.getCellValue('Sheet1', 'A1')).toBe('reused');
-      expect(rejected.getCellValue('Sheet1', 'A129')).toBe('last-sentinel');
+      expect(target.getCellValue('Sheet1', 'A128')).toEqual({ type: 'formula', formula });
+      expect(target.getCellValue('Sheet1', 'A129')).toEqual({ type: 'formula', formula: 'x' });
+      expect(target.getCellValue('Sheet1', 'B1')).toBe('kept');
     }
   });
 

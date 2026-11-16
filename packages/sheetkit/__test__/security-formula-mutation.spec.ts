@@ -183,9 +183,10 @@ describe('formula mutation limits', () => {
     expect(rejected.getCellValue('Sheet1', 'B1')).toBe('second');
   });
 
-  it('enforces the cumulative cached-result output budget atomically', () => {
+  it('accepts cached results beyond the 1.0 cumulative output default', () => {
     const cachedText = 'x'.repeat(32_767);
 
+    // 512 results filled the 1.0 default of 16 MiB; one more exceeded it.
     const exactValues: FormulaValue[] = Array.from({ length: 512 }, () => ({
       type: 'formula',
       formula: 'x',
@@ -193,23 +194,14 @@ describe('formula mutation limits', () => {
     }));
 
     const accepted = new Workbook();
-    accepted.setRowValues('Sheet1', 1, 'A', exactValues);
+    accepted.setCellValue('Sheet1', 'A2', 'kept');
+    accepted.setRowValues('Sheet1', 1, 'A', [...exactValues, formula('x')]);
     expect(accepted.getCellValue('Sheet1', 'A1')).toEqual({
       type: 'formula',
       formula: 'x',
       result: { valueType: 'string', value: cachedText },
     });
-
-    const rejected = new Workbook();
-    rejected.setCellValue('Sheet1', 'A1', 'first');
-    rejected.setCellValue('Sheet1', 'B1', 'second');
-
-    const error = captureError(() =>
-      rejected.setRowValues('Sheet1', 1, 'A', [...exactValues, formula('x')]),
-    );
-
-    expectFormulaLimit(error, 'output_bytes', 16_777_216n, 16_777_217n, 'serialize');
-    expect(rejected.getCellValue('Sheet1', 'A1')).toBe('first');
-    expect(rejected.getCellValue('Sheet1', 'B1')).toBe('second');
+    expect(accepted.getCellValue('Sheet1', 'SS1')).toEqual({ type: 'formula', formula: 'x' });
+    expect(accepted.getCellValue('Sheet1', 'A2')).toBe('kept');
   });
 });

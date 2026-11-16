@@ -5,10 +5,10 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{coerce_to_number, coerce_to_string, compare_values, Evaluator};
-use crate::formula::functions::check_arg_count;
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
 };
+use crate::formula::functions::{check_arg_count, check_text_bytes, finished_text};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 
 /// Extract (start, end) CellReference pair from a Range expression.
@@ -367,9 +367,13 @@ pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     };
 
     if let Some(sheet) = sheet_text {
+        check_text_bytes(
+            ctx,
+            sheet.len().saturating_add(1).saturating_add(address.len()),
+        )?;
         Ok(CellValue::String(format!("{sheet}!{address}")))
     } else {
-        Ok(CellValue::String(address))
+        finished_text(ctx, address)
     }
 }
 

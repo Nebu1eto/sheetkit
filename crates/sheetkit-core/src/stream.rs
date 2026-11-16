@@ -3103,20 +3103,33 @@ mod tests {
             expr: "A".repeat(32_768),
             result: None,
         };
+        // Earlier rows used all but 128 full formulas of the cumulative
+        // default, so one more row reaches it exactly.
+        let limit = crate::formula::FormulaLimits::secure_default().operation_input_bytes;
+        let earlier_rows = StreamFormulaUsage {
+            cells: 0,
+            input_bytes: limit - 128 * 32_768,
+            output_bytes: 0,
+        };
         let exact = (0..128).map(|_| formula()).collect::<Vec<_>>();
         let mut accepted = StreamWriter::new("Exact");
+        accepted.formula_usage = earlier_rows;
         accepted.write_row(1, &exact).unwrap();
 
-        let plus_one = (0..129).map(|_| formula()).collect::<Vec<_>>();
+        let mut plus_one = exact;
+        plus_one.push(CellValue::Formula {
+            expr: "A".to_string(),
+            result: None,
+        });
         let mut rejected = StreamWriter::new("PlusOne");
+        rejected.formula_usage = earlier_rows;
         let error = rejected.write_row(1, &plus_one).unwrap_err();
         let metadata = error.resource_metadata().unwrap();
         assert_eq!(
             metadata.dimension(),
             crate::resource::ResourceDimension::InputBytes
         );
-        assert_eq!(metadata.limit(), 4 * 1024 * 1024);
-        assert!(metadata.observed() > metadata.limit());
+        assert_eq!((metadata.limit(), metadata.observed()), (limit, limit + 1));
         assert_eq!(rejected.bytes_written, 0);
         assert!(rejected.writer.is_none());
     }

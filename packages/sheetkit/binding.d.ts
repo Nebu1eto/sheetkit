@@ -839,6 +839,8 @@ export interface JsFormulaLimits {
   perFormulaBinaryChainDepth?: number
   perFormulaTokens?: number
   perFormulaAstNodes?: number
+  perFormulaReadBytes?: number
+  perFormulaOutputBytes?: number
   operationInputBytes?: number
   operationTokens?: number
   operationAstNodes?: number
@@ -848,6 +850,7 @@ export interface JsFormulaLimits {
   operationEvaluationSteps?: number
   operationMatchWork?: number
   operationOutputBytes?: number
+  operationReadBytes?: number
 }
 
 /** Header and footer text. */

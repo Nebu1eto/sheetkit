@@ -306,22 +306,61 @@ export interface VbaLimits {
   outputBytes?: number;
 }
 
-/** Finite limits for one formula parse, mutation, or calculation operation. */
+/**
+ * Finite limits for one formula parse, mutation, or calculation operation.
+ * `perFormula*` limits apply to one formula; `operation*` limits are
+ * cumulative over one `calculateAll`, `evaluateFormula`, or formula
+ * mutation. Omitted fields use the Rust defaults. Each value must be a
+ * non-negative safe integer at or below its ceiling; larger values are
+ * rejected with a resource limit error.
+ */
 export interface FormulaLimits {
+  /** UTF-8 bytes of one formula's text. Default 32,768; ceiling 65,536. */
   perFormulaInputBytes?: number;
+  /** Nested functions, parentheses, and unary operators. Default 64; ceiling 128. */
   perFormulaNestingDepth?: number;
+  /** Binary operators chained in one formula. Default 512; ceiling 4,096. */
   perFormulaBinaryChainDepth?: number;
+  /** Lexical tokens in one formula. Default 16,384; ceiling 65,536. */
   perFormulaTokens?: number;
+  /** Syntax-tree nodes in one formula. Default 16,384; ceiling 32,768. */
   perFormulaAstNodes?: number;
+  /**
+   * Memory one formula evaluation may hold in values copied from cells,
+   * including expanded ranges. Exceeding it reports dimension
+   * `retained_bytes`. Default 256 MiB; ceiling 4 GiB.
+   */
+  perFormulaReadBytes?: number;
+  /**
+   * UTF-8 bytes of one text value a formula builds (`&`, CONCAT, REPT,
+   * SUBSTITUTE, TEXT, and similar). Exceeding it reports dimension
+   * `output_bytes`. Default 1 MiB; ceiling 64 MiB.
+   */
+  perFormulaOutputBytes?: number;
+  /** Formula text bytes parsed or scanned. Default 256 MiB; ceiling 4 GiB. */
   operationInputBytes?: number;
+  /** Lexical tokens across all formulas. Default 2^28; ceiling 2^32. */
   operationTokens?: number;
+  /** Syntax-tree nodes across all formulas. Default 2^24; ceiling 2^26. */
   operationAstNodes?: number;
+  /** Cells visited by range references or targeted by a mutation. Default 2^28; ceiling 2^32. */
   operationRangeCells?: number;
+  /** Dependency-graph work during calculation. Default 2^26; ceiling 2^30. */
   operationDependencyEdges?: number;
+  /** Ready-queue operations, two per formula. Default 2^23; ceiling 2^25. */
   operationReadyQueueOps?: number;
+  /** Evaluated syntax-tree nodes plus loop work in functions. Default 2^26; ceiling 2^30. */
   operationEvaluationSteps?: number;
+  /** Wildcard and criteria matching work. Default 2^32; ceiling 2^36. */
   operationMatchWork?: number;
+  /** Bytes of string values evaluation produces. Default 1 GiB; ceiling 16 GiB. */
   operationOutputBytes?: number;
+  /**
+   * Text bytes copied out of cells into formula evaluation, counted apart
+   * from `operationOutputBytes`. Exceeding it reports dimension
+   * `output_bytes`. Default 4 GiB; ceiling 64 GiB.
+   */
+  operationReadBytes?: number;
 }
 
 /** Options for controlling how a workbook is opened and parsed. */

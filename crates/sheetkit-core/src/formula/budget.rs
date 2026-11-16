@@ -9,26 +9,106 @@ use crate::resource::{
 };
 
 /// Finite limits for one formula parse, mutation, or calculation operation.
+///
+/// `per_formula_*` limits apply to one formula. `operation_*` limits are
+/// cumulative over one operation: a whole `calculate_all`, one
+/// `evaluate_formula` call, or one formula mutation. Every value must be at
+/// or below its hard ceiling; [`FormulaBudget::for_calculation`],
+/// [`FormulaBudget::for_parse`], and [`FormulaBudget::for_mutation`] reject
+/// larger values. Build custom limits from [`FormulaLimits::secure_default`]
+/// with struct update syntax so new fields keep their defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormulaLimits {
+    /// UTF-8 bytes of one formula's text. Default 32,768; ceiling 65,536.
     pub per_formula_input_bytes: u64,
+    /// Nested functions, parentheses, and unary operators in one formula.
+    /// Default 64; ceiling 128.
     pub per_formula_nesting_depth: u64,
+    /// Binary operators chained in one formula. Default 512; ceiling 4,096.
     pub per_formula_binary_chain_depth: u64,
+    /// Lexical tokens in one formula. Default 16,384; ceiling 65,536.
     pub per_formula_tokens: u64,
+    /// Parsed syntax-tree nodes in one formula. Default 16,384; ceiling
+    /// 32,768.
     pub per_formula_ast_nodes: u64,
+    /// Memory one formula evaluation may hold in values copied from cells:
+    /// `size_of::<CellValue>()` bytes for every cell of each range it
+    /// expands, plus the text bytes of every cell value it reads, including
+    /// cells read by formulas it evaluates through references. Charged before
+    /// the copy is made; exceeding it reports dimension `retained_bytes`.
+    /// Default 256 MiB; ceiling 4 GiB.
+    pub per_formula_read_bytes: u64,
+    /// UTF-8 bytes of one text value that a formula builds: the result of the
+    /// `&` operator, CONCAT, CONCATENATE, REPLACE, REPT, SUBSTITUTE, ADDRESS,
+    /// LOWER, UPPER, PROPER, TRIM, LEFT, RIGHT, MID, TEXT, or an engineering
+    /// base conversion. Values passed through unchanged, such as a cell read
+    /// or an IF branch, are not checked. Builders that combine or repeat text
+    /// check the exact length before allocating; the others, whose results
+    /// are at most a small multiple of one input, check the finished value.
+    /// Exceeding it reports dimension `output_bytes` with this value as the
+    /// limit. Excel caps a cell at 32,767 characters (at most 96 KiB of
+    /// UTF-8), so every result Excel can produce fits. Default 1 MiB; ceiling
+    /// 64 MiB.
+    pub per_formula_output_bytes: u64,
+    /// Formula text bytes parsed or scanned. A calculation keeps every parsed
+    /// tree, including the string literals and names copied from this text,
+    /// until it finishes. Every token and syntax-tree node takes at least one
+    /// byte, so this also bounds the formula count of one calculation. A
+    /// mutation charges each pass over a formula; `fill_formula` scans every
+    /// target cell's formula up to three times. Default 256 MiB; ceiling
+    /// 4 GiB.
     pub operation_input_bytes: u64,
+    /// Lexical tokens across all parsed formulas. Tokens are counted while
+    /// scanning and never stored, so this bounds lexing time only; every
+    /// token takes at least one byte of `operation_input_bytes`. Default
+    /// 268,435,456; ceiling 4,294,967,296.
     pub operation_tokens: u64,
+    /// Parsed syntax-tree nodes across all formulas. A calculation keeps every
+    /// parsed tree until it finishes, at about 112 to 180 bytes per node
+    /// plus the text the node copies, so the default holds 1,000,000
+    /// formulas of 16 nodes in roughly 2 to 3 GiB. Default 16,777,216;
+    /// ceiling 67,108,864.
     pub operation_ast_nodes: u64,
+    /// Cells visited by range references during evaluation, and cells
+    /// targeted by a formula mutation. Default 268,435,456; ceiling
+    /// 4,294,967,296.
     pub operation_range_cells: u64,
+    /// Dependency-graph work during calculation: one unit per single-cell
+    /// reference, per range reference, per formula column a range covers,
+    /// and per formula cell inside a range. Default 67,108,864; ceiling
+    /// 1,073,741,824.
     pub operation_dependency_edges: u64,
+    /// Ready-queue pushes and pops while ordering formulas, two per formula.
+    /// `calculate_all` checks two per formula cell before parsing any, so
+    /// this also caps the formulas one calculation holds: half the limit.
+    /// The default allows 4,194,304 formulas, where formulas of four or more
+    /// nodes reach `operation_ast_nodes` first. Default 8,388,608; ceiling
+    /// 33,554,432.
     pub operation_ready_queue_ops: u64,
+    /// Evaluated syntax-tree nodes plus loop work inside functions. Default
+    /// 67,108,864; ceiling 1,073,741,824.
     pub operation_evaluation_steps: u64,
+    /// Wildcard and criteria matching work: decoded bytes plus matcher table
+    /// cells. Default 4,294,967,296; ceiling 68,719,476,736.
     pub operation_match_work: u64,
+    /// Bytes of string values that evaluation produces, including every
+    /// intermediate value and text returned by single-cell references, plus
+    /// the formula text and cached results that a formula mutation writes.
+    /// It bounds the result text a calculation retains and its total string
+    /// work; text builders check it together with
+    /// `per_formula_output_bytes` before allocating. Default 1 GiB; ceiling
+    /// 16 GiB.
     pub operation_output_bytes: u64,
+    /// Text bytes copied out of cells into formula evaluation, counted
+    /// separately from `operation_output_bytes`. Charged before each copy;
+    /// exceeding it reports dimension `output_bytes` with this value as the
+    /// limit. Default 4 GiB; ceiling 64 GiB.
+    pub operation_read_bytes: u64,
 }
 
 impl FormulaLimits {
-    /// Secure defaults calibrated against the repository's formula corpus.
+    /// Defaults sized for large real workbooks while keeping every counter
+    /// finite. Each field's documentation states its default and ceiling.
     pub const fn secure_default() -> Self {
         Self {
             per_formula_input_bytes: 32_768,
@@ -36,15 +116,18 @@ impl FormulaLimits {
             per_formula_binary_chain_depth: 512,
             per_formula_tokens: 16_384,
             per_formula_ast_nodes: 16_384,
-            operation_input_bytes: 4 * 1024 * 1024,
-            operation_tokens: 1_048_576,
-            operation_ast_nodes: 1_048_576,
-            operation_range_cells: 131_072,
-            operation_dependency_edges: 524_288,
-            operation_ready_queue_ops: 524_288,
-            operation_evaluation_steps: 1_048_576,
-            operation_match_work: 1_048_576,
-            operation_output_bytes: 16 * 1024 * 1024,
+            per_formula_read_bytes: 256 * 1024 * 1024,
+            per_formula_output_bytes: 1024 * 1024,
+            operation_input_bytes: 256 * 1024 * 1024,
+            operation_tokens: 1 << 28,
+            operation_ast_nodes: 1 << 24,
+            operation_range_cells: 1 << 28,
+            operation_dependency_edges: 1 << 26,
+            operation_ready_queue_ops: 1 << 23,
+            operation_evaluation_steps: 1 << 26,
+            operation_match_work: 1 << 32,
+            operation_output_bytes: 1024 * 1024 * 1024,
+            operation_read_bytes: 4 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -66,6 +149,10 @@ struct FormulaCounters {
     evaluation_steps: u64,
     match_work: u64,
     output_bytes: u64,
+    read_bytes: u64,
+    /// Per-formula window of [`FormulaLimits::per_formula_read_bytes`],
+    /// reset by [`FormulaBudget::begin_formula`].
+    formula_read_bytes: u64,
 }
 
 /// Operation counters kept inline until the owning budget is first cloned.
@@ -113,20 +200,23 @@ pub struct FormulaBudget {
 }
 
 impl FormulaBudget {
-    const HARD_PER_FORMULA_INPUT_BYTES: u64 = 65_536;
-    const HARD_PER_FORMULA_NESTING_DEPTH: u64 = 128;
-    const HARD_PER_FORMULA_BINARY_CHAIN_DEPTH: u64 = 4_096;
-    const HARD_PER_FORMULA_TOKENS: u64 = 65_536;
-    const HARD_PER_FORMULA_AST_NODES: u64 = 32_768;
-    const HARD_OPERATION_INPUT_BYTES: u64 = 32 * 1024 * 1024;
-    const HARD_OPERATION_TOKENS: u64 = 8_388_608;
-    const HARD_OPERATION_AST_NODES: u64 = 8_388_608;
-    const HARD_OPERATION_RANGE_CELLS: u64 = 1_048_576;
-    const HARD_OPERATION_DEPENDENCY_EDGES: u64 = 4_194_304;
-    const HARD_OPERATION_READY_QUEUE_OPS: u64 = 4_194_304;
-    const HARD_OPERATION_EVALUATION_STEPS: u64 = 8_388_608;
-    const HARD_OPERATION_MATCH_WORK: u64 = 16_777_216;
-    const HARD_OPERATION_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+    pub(crate) const HARD_PER_FORMULA_INPUT_BYTES: u64 = 65_536;
+    pub(crate) const HARD_PER_FORMULA_NESTING_DEPTH: u64 = 128;
+    pub(crate) const HARD_PER_FORMULA_BINARY_CHAIN_DEPTH: u64 = 4_096;
+    pub(crate) const HARD_PER_FORMULA_TOKENS: u64 = 65_536;
+    pub(crate) const HARD_PER_FORMULA_AST_NODES: u64 = 32_768;
+    pub(crate) const HARD_PER_FORMULA_READ_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    pub(crate) const HARD_PER_FORMULA_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+    pub(crate) const HARD_OPERATION_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    pub(crate) const HARD_OPERATION_TOKENS: u64 = 1 << 32;
+    pub(crate) const HARD_OPERATION_AST_NODES: u64 = 1 << 26;
+    pub(crate) const HARD_OPERATION_RANGE_CELLS: u64 = 1 << 32;
+    pub(crate) const HARD_OPERATION_DEPENDENCY_EDGES: u64 = 1 << 30;
+    pub(crate) const HARD_OPERATION_READY_QUEUE_OPS: u64 = 1 << 25;
+    pub(crate) const HARD_OPERATION_EVALUATION_STEPS: u64 = 1 << 30;
+    pub(crate) const HARD_OPERATION_MATCH_WORK: u64 = 1 << 36;
+    pub(crate) const HARD_OPERATION_OUTPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+    pub(crate) const HARD_OPERATION_READ_BYTES: u64 = 64 * 1024 * 1024 * 1024;
     const HARD_EVALUATION_RECURSION_DEPTH: u64 = 1_024;
 
     /// Create a parsing budget, rejecting limits above hard ceilings.
@@ -188,6 +278,16 @@ impl FormulaBudget {
                 Self::HARD_PER_FORMULA_AST_NODES,
             ),
             (
+                ResourceDimension::RetainedBytes,
+                limits.per_formula_read_bytes,
+                Self::HARD_PER_FORMULA_READ_BYTES,
+            ),
+            (
+                ResourceDimension::OutputBytes,
+                limits.per_formula_output_bytes,
+                Self::HARD_PER_FORMULA_OUTPUT_BYTES,
+            ),
+            (
                 ResourceDimension::InputBytes,
                 limits.operation_input_bytes,
                 Self::HARD_OPERATION_INPUT_BYTES,
@@ -231,6 +331,11 @@ impl FormulaBudget {
                 ResourceDimension::OutputBytes,
                 limits.operation_output_bytes,
                 Self::HARD_OPERATION_OUTPUT_BYTES,
+            ),
+            (
+                ResourceDimension::OutputBytes,
+                limits.operation_read_bytes,
+                Self::HARD_OPERATION_READ_BYTES,
             ),
         ] {
             if limit > ceiling {
@@ -372,6 +477,23 @@ impl FormulaBudget {
         )
     }
 
+    /// Check that `amount` more ready-queue operations would fit, without
+    /// charging them.
+    pub(crate) fn check_ready_queue_ops(&self, amount: u64) -> Result<()> {
+        let observed = self
+            .counters
+            .get()
+            .borrow()
+            .ready_queue_ops
+            .saturating_add(amount);
+        self.check_local(
+            ResourceDimension::OperationCount,
+            self.limits.operation_ready_queue_ops,
+            observed,
+            ResourceStage::Calculate,
+        )
+    }
+
     pub(crate) fn charge_evaluation_steps(&self, amount: u64) -> Result<()> {
         self.charge_counter(
             ResourceDimension::OperationCount,
@@ -400,6 +522,38 @@ impl FormulaBudget {
             ResourceStage::Calculate,
             |c| &mut c.output_bytes,
         )
+    }
+
+    /// Charge `amount` text bytes about to be copied out of a cell, against
+    /// both the cumulative read limit and the current formula's read window.
+    pub(crate) fn charge_read_bytes(&self, amount: u64) -> Result<()> {
+        self.charge_counter(
+            ResourceDimension::OutputBytes,
+            self.limits.operation_read_bytes,
+            amount,
+            ResourceStage::Calculate,
+            |c| &mut c.read_bytes,
+        )?;
+        self.charge_formula_read_bytes(amount)
+    }
+
+    /// Charge `amount` bytes of cell values the current formula is about to
+    /// hold, such as the slots of an expanded range.
+    pub(crate) fn charge_formula_read_bytes(&self, amount: u64) -> Result<()> {
+        self.charge_counter(
+            ResourceDimension::RetainedBytes,
+            self.limits.per_formula_read_bytes,
+            amount,
+            ResourceStage::Calculate,
+            |c| &mut c.formula_read_bytes,
+        )
+    }
+
+    /// Start the per-formula read window for the next top-level formula.
+    /// Values the previous formula copied are dropped by then; cumulative
+    /// counters are unaffected.
+    pub(crate) fn begin_formula(&self) {
+        self.counters.get().borrow_mut().formula_read_bytes = 0;
     }
 
     /// Charge one opaque formula copied or shifted by a mutation operation.
@@ -461,7 +615,17 @@ impl FormulaBudget {
         )
     }
 
+    /// Check a text value of `amount` bytes before it is built, against
+    /// `per_formula_output_bytes` and the bytes left in
+    /// `operation_output_bytes`. Consumes nothing; evaluation charges the
+    /// finished value.
     pub(crate) fn check_output_bytes(&self, amount: u64) -> Result<()> {
+        self.check_local(
+            ResourceDimension::OutputBytes,
+            self.limits.per_formula_output_bytes,
+            amount,
+            ResourceStage::Calculate,
+        )?;
         let observed = self
             .counters
             .get()
@@ -646,5 +810,220 @@ mod tests {
                 .dimension_code(),
             "output_bytes"
         );
+    }
+
+    #[test]
+    fn read_bytes_use_their_own_counter() {
+        let limits = FormulaLimits {
+            operation_output_bytes: 3,
+            operation_read_bytes: 5,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        budget.charge_output_bytes(3).unwrap();
+        budget.charge_read_bytes(5).unwrap();
+        let error = budget.charge_read_bytes(1).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "output_bytes");
+        assert_eq!((metadata.limit(), metadata.observed()), (5, 6));
+    }
+
+    #[test]
+    fn per_formula_read_window_resets_and_cumulative_reads_do_not() {
+        let limits = FormulaLimits {
+            per_formula_read_bytes: 4,
+            operation_read_bytes: 10,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        budget.charge_read_bytes(4).unwrap();
+        let error = budget.charge_formula_read_bytes(1).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "retained_bytes");
+        assert_eq!((metadata.limit(), metadata.observed()), (4, 5));
+
+        budget.begin_formula();
+        budget.charge_read_bytes(4).unwrap();
+        budget.clone().begin_formula();
+        let error = budget.charge_read_bytes(3).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "output_bytes");
+        assert_eq!((metadata.limit(), metadata.observed()), (10, 11));
+    }
+
+    #[test]
+    fn every_limit_accepts_its_ceiling_and_rejects_one_more() {
+        let ceilings = FormulaLimits {
+            per_formula_input_bytes: FormulaBudget::HARD_PER_FORMULA_INPUT_BYTES,
+            per_formula_nesting_depth: FormulaBudget::HARD_PER_FORMULA_NESTING_DEPTH,
+            per_formula_binary_chain_depth: FormulaBudget::HARD_PER_FORMULA_BINARY_CHAIN_DEPTH,
+            per_formula_tokens: FormulaBudget::HARD_PER_FORMULA_TOKENS,
+            per_formula_ast_nodes: FormulaBudget::HARD_PER_FORMULA_AST_NODES,
+            per_formula_read_bytes: FormulaBudget::HARD_PER_FORMULA_READ_BYTES,
+            per_formula_output_bytes: FormulaBudget::HARD_PER_FORMULA_OUTPUT_BYTES,
+            operation_input_bytes: FormulaBudget::HARD_OPERATION_INPUT_BYTES,
+            operation_tokens: FormulaBudget::HARD_OPERATION_TOKENS,
+            operation_ast_nodes: FormulaBudget::HARD_OPERATION_AST_NODES,
+            operation_range_cells: FormulaBudget::HARD_OPERATION_RANGE_CELLS,
+            operation_dependency_edges: FormulaBudget::HARD_OPERATION_DEPENDENCY_EDGES,
+            operation_ready_queue_ops: FormulaBudget::HARD_OPERATION_READY_QUEUE_OPS,
+            operation_evaluation_steps: FormulaBudget::HARD_OPERATION_EVALUATION_STEPS,
+            operation_match_work: FormulaBudget::HARD_OPERATION_MATCH_WORK,
+            operation_output_bytes: FormulaBudget::HARD_OPERATION_OUTPUT_BYTES,
+            operation_read_bytes: FormulaBudget::HARD_OPERATION_READ_BYTES,
+        };
+        FormulaBudget::for_calculation(ceilings).unwrap();
+        FormulaBudget::for_calculation(FormulaLimits::secure_default()).unwrap();
+
+        let over_read = FormulaLimits {
+            operation_read_bytes: FormulaBudget::HARD_OPERATION_READ_BYTES + 1,
+            ..FormulaLimits::secure_default()
+        };
+        let error = FormulaBudget::for_calculation(over_read).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.stage_code(), Some("validate"));
+        assert_eq!(metadata.dimension_code(), "output_bytes");
+        assert_eq!(
+            (metadata.limit(), metadata.observed()),
+            (
+                FormulaBudget::HARD_OPERATION_READ_BYTES,
+                FormulaBudget::HARD_OPERATION_READ_BYTES + 1
+            )
+        );
+
+        let over_window = FormulaLimits {
+            per_formula_read_bytes: FormulaBudget::HARD_PER_FORMULA_READ_BYTES + 1,
+            ..FormulaLimits::secure_default()
+        };
+        let error = FormulaBudget::for_calculation(over_window).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.stage_code(), Some("validate"));
+        assert_eq!(metadata.dimension_code(), "retained_bytes");
+
+        for (over, dimension, ceiling) in [
+            (
+                FormulaLimits {
+                    per_formula_output_bytes: FormulaBudget::HARD_PER_FORMULA_OUTPUT_BYTES + 1,
+                    ..FormulaLimits::secure_default()
+                },
+                "output_bytes",
+                FormulaBudget::HARD_PER_FORMULA_OUTPUT_BYTES,
+            ),
+            (
+                FormulaLimits {
+                    operation_output_bytes: FormulaBudget::HARD_OPERATION_OUTPUT_BYTES + 1,
+                    ..FormulaLimits::secure_default()
+                },
+                "output_bytes",
+                FormulaBudget::HARD_OPERATION_OUTPUT_BYTES,
+            ),
+            (
+                FormulaLimits {
+                    operation_input_bytes: FormulaBudget::HARD_OPERATION_INPUT_BYTES + 1,
+                    ..FormulaLimits::secure_default()
+                },
+                "input_bytes",
+                FormulaBudget::HARD_OPERATION_INPUT_BYTES,
+            ),
+        ] {
+            let error = FormulaBudget::for_calculation(over).unwrap_err();
+            let metadata = error.resource_metadata().unwrap();
+            assert_eq!(metadata.stage_code(), Some("validate"));
+            assert_eq!(metadata.dimension_code(), dimension);
+            assert_eq!(
+                (metadata.limit(), metadata.observed()),
+                (ceiling, ceiling + 1)
+            );
+        }
+    }
+
+    #[test]
+    fn text_defaults_and_ceilings_have_their_documented_values() {
+        let defaults = FormulaLimits::secure_default();
+        assert_eq!(defaults.per_formula_output_bytes, 1024 * 1024);
+        assert_eq!(defaults.operation_output_bytes, 1024 * 1024 * 1024);
+        assert_eq!(defaults.operation_input_bytes, 256 * 1024 * 1024);
+        assert_eq!(
+            FormulaBudget::HARD_PER_FORMULA_OUTPUT_BYTES,
+            64 * 1024 * 1024
+        );
+        assert_eq!(
+            FormulaBudget::HARD_OPERATION_OUTPUT_BYTES,
+            16 * 1024 * 1024 * 1024
+        );
+        assert_eq!(
+            FormulaBudget::HARD_OPERATION_INPUT_BYTES,
+            4 * 1024 * 1024 * 1024
+        );
+        // One value always fits in the cumulative output budget.
+        assert!(defaults.per_formula_output_bytes <= defaults.operation_output_bytes);
+    }
+
+    #[test]
+    fn formula_count_defaults_and_ceilings_are_consistent() {
+        let defaults = FormulaLimits::secure_default();
+        assert_eq!(defaults.operation_ast_nodes, 16_777_216);
+        assert_eq!(defaults.operation_tokens, 268_435_456);
+        assert_eq!(defaults.operation_ready_queue_ops, 8_388_608);
+        assert_eq!(FormulaBudget::HARD_OPERATION_AST_NODES, 67_108_864);
+        assert_eq!(FormulaBudget::HARD_OPERATION_TOKENS, 4_294_967_296);
+        assert_eq!(FormulaBudget::HARD_OPERATION_READY_QUEUE_OPS, 33_554_432);
+        // Two queue operations per formula of at least four nodes.
+        assert_eq!(
+            defaults.operation_ready_queue_ops,
+            defaults.operation_ast_nodes / 2
+        );
+        assert_eq!(
+            FormulaBudget::HARD_OPERATION_READY_QUEUE_OPS,
+            FormulaBudget::HARD_OPERATION_AST_NODES / 2
+        );
+        // Tokens are never stored and each takes an input byte.
+        assert_eq!(defaults.operation_tokens, defaults.operation_input_bytes);
+        assert_eq!(
+            FormulaBudget::HARD_OPERATION_TOKENS,
+            FormulaBudget::HARD_OPERATION_INPUT_BYTES
+        );
+    }
+
+    #[test]
+    fn ready_queue_preflight_does_not_consume_the_counter() {
+        let limits = FormulaLimits {
+            operation_ready_queue_ops: 4,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        budget.check_ready_queue_ops(4).unwrap();
+        let error = budget.check_ready_queue_ops(5).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "operation_count");
+        assert_eq!((metadata.limit(), metadata.observed()), (4, 5));
+        budget.charge_ready_queue_ops(3).unwrap();
+        budget.check_ready_queue_ops(1).unwrap();
+        let error = budget.check_ready_queue_ops(2).unwrap_err();
+        assert_eq!(error.resource_metadata().unwrap().observed(), 5);
+    }
+
+    #[test]
+    fn one_text_value_is_capped_without_consuming_the_counter() {
+        let limits = FormulaLimits {
+            per_formula_output_bytes: 4,
+            operation_output_bytes: 10,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        budget.check_output_bytes(4).unwrap();
+        let error = budget.check_output_bytes(5).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "output_bytes");
+        assert_eq!(metadata.stage_code(), Some("calculate"));
+        assert_eq!((metadata.limit(), metadata.observed()), (4, 5));
+
+        // Values already charged count against the cumulative limit only.
+        budget.charge_output_bytes(7).unwrap();
+        budget.check_output_bytes(3).unwrap();
+        let error = budget.check_output_bytes(4).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!((metadata.limit(), metadata.observed()), (10, 11));
+        budget.charge_output_bytes(3).unwrap();
     }
 }
