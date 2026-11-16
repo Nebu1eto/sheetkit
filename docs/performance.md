@@ -9,7 +9,7 @@ SheetKit delivers native Rust performance to both Rust and TypeScript applicatio
 In the existing Node.js benchmark suite (`benchmarks/node/RESULTS.md`), SheetKit is consistently faster than both ExcelJS and SheetJS in representative read/write workloads:
 
 | Scenario | SheetKit | ExcelJS | SheetJS |
-|----------|----------|---------|---------|
+| ---------- | ---------- | --------- | --------- |
 | Read Large Data (50k rows x 20 cols) | 455ms | 2.80s | 1.82s |
 | Write 50k rows x 20 cols | 474ms | 2.68s | 1.15s |
 | Buffer round-trip (10k rows) | 122ms | 511ms | 196ms |
@@ -20,7 +20,7 @@ In the existing Node.js benchmark suite (`benchmarks/node/RESULTS.md`), SheetKit
 Among pure Rust libraries, SheetKit is the fastest writer. For reads, calamine (read-only) is faster on comparable full-read workloads, while `edit-xlsx` read results require comparability checks.
 
 | Scenario | SheetKit | calamine | rust_xlsxwriter | edit-xlsx |
-|----------|----------|----------|-----------------|-----------|
+| ---------- | ---------- | ---------- | ----------------- | ----------- |
 | Read Large Data (50k rows) | 416ms | 236ms | N/A | 333ms* |
 | Write 50k rows x 20 cols | 472ms | N/A | 491ms | 577ms |
 | Streaming write (50k rows) | 161ms | N/A | 495ms | N/A |
@@ -34,6 +34,7 @@ In SpreadsheetML, `fileVersion`, `workbookPr`, and `bookViews` under `workbook.x
 However, `edit-xlsx` 0.4.x can treat them as required during deserialize for some files. When this parse fails, read flows may fall back to default workbook/worksheet structures, which can produce `rows=0` and `cells=0` while reporting very short runtime.
 
 To keep comparisons fair, the Rust comparison benchmark now requires:
+
 - matching rows/cells workload counts across libraries
 - sampled value-probe matches on the same coordinates
 
@@ -44,7 +45,7 @@ Results that fail these checks are marked non-comparable and excluded from winne
 SheetKit's Node.js bindings stay close to native Rust performance:
 
 | Operation | Overhead |
-|-----------|----------|
+| ----------- | ---------- |
 | **Read operations (sync)** | ~1.03x (~3% slower, typical) |
 | **Read operations (async)** | ~1.01x (~1% slower, typical) |
 | **Bulk value writes** | ~1.0x (0.95x to 1.05x) |
@@ -57,7 +58,7 @@ For most real-world workloads, Node.js performance remains close to native Rust.
 ### Read Performance Comparison
 
 | Scenario | Rust | Node.js | Overhead |
-|----------|------|---------|----------|
+| ---------- | ------ | --------- | ---------- |
 | Large Data (50k rows x 20 cols) | 450ms | 455ms | +1% |
 | Heavy Styles (5k rows, formatted) | 24ms | 24ms | 0% |
 | Multi-Sheet (10 sheets x 5k rows) | 262ms | 263ms | 0% |
@@ -67,7 +68,7 @@ For most real-world workloads, Node.js performance remains close to native Rust.
 ### Write Performance Comparison
 
 | Scenario | Rust | Node.js | Overhead |
-|----------|------|---------|----------|
+| ---------- | ------ | --------- | ---------- |
 | 50k rows x 20 cols | 461ms | 474ms | +3% |
 | 5k styled rows | 24ms | 38ms | +58% |
 | 10k rows with formulas | 21ms | 34ms | +62% |
@@ -80,7 +81,7 @@ Note: Node.js is slightly faster than Rust in the text-heavy write scenario. Rat
 Read performance remains consistent across different file sizes:
 
 | Rows | Rust | Node.js | Overhead |
-|------|------|---------|----------|
+| ------ | ------ | --------- | ---------- |
 | 1k | 4ms | 5ms | +25% |
 | 10k | 45ms | 45ms | 0% |
 | 100k | 457ms | 470ms | +3% |
@@ -88,7 +89,7 @@ Read performance remains consistent across different file sizes:
 Write performance scales linearly:
 
 | Rows | Rust | Node.js | Overhead |
-|------|------|---------|----------|
+| ------ | ------ | --------- | ---------- |
 | 1k | 4ms | 5ms | +25% |
 | 10k | 43ms | 45ms | +5% |
 | 50k | 224ms | 225ms | 0% |
@@ -108,6 +109,7 @@ Instead of creating individual JavaScript objects for each cell, SheetKit serial
 **After**: Single raw-buffer transfer for a sheet payload
 
 This optimization:
+
 - Reduces read-side FFI overhead
 - Reduces allocation and GC pressure from per-cell object creation
 - Maintains full type safety
@@ -122,20 +124,16 @@ SheetKit's internal representation minimizes allocations:
 
 These optimizations benefit both Rust and Node.js performance.
 
-### Density-Based Encoding
+### Sparse and Dense Encoding
 
-The buffer encoder automatically selects between dense and sparse layouts based on cell density:
-- Dense encoding for files with ≥30% cell occupancy
-- Sparse encoding for files with <30% cell occupancy
-
-This ensures optimal memory usage for all file types.
+The buffer layout follows the traversal mode. The default sparse layout stores only occupied cells, so its size tracks the data rather than the bounding rectangle. The dense layout stores a slot for every cell in the rectangle and is used only when requested with `mode: 'dense'`.
 
 ## Benchmark Environment
 
 All benchmarks were performed on:
 
 | Component | Version |
-|-----------|---------|
+| ----------- | --------- |
 | **CPU** | Apple M4 Pro |
 | **RAM** | 24 GB |
 | **OS** | macOS arm64 (Apple Silicon) |
@@ -157,7 +155,7 @@ For benchmark methodology and raw data, see [`benchmarks/COMPARISON.md`](https:/
 SheetKit supports three read modes that control how much parsing is done during `open()`:
 
 | Read Mode | Open Cost | Memory on Open | Best For |
-|-----------|-----------|----------------|----------|
+| ----------- | ----------- | ---------------- | ---------- |
 | `lazy` (default) | Low -- ZIP index + metadata only | Minimal | Most workloads. Sheets are parsed on first access. |
 | `eager` | High -- all sheets parsed | Full workbook in memory | When you need all sheets immediately after open. |
 | `stream` | Same as lazy today | Same as lazy today | Forward-compatibility mode; currently behaves like lazy in Rust core. |
@@ -224,6 +222,12 @@ for await (const batch of reader) {
 const bufV2 = wb.getRowsBufferV2("Sheet1");
 ```
 
+For sheets with many repeated strings, pass `stringReferences: true`. Each repeated shared string is then stored once, later cells hold a 4-byte reference to it, and the decoder decodes the text once. A buffer that contains a reference says version 3 in its header and needs a SheetKit 1.1 or later decoder. `getRows`, `getRowsIterator`, `toJSON`, `toCSV`, and `toHTML` already use references internally.
+
+```typescript
+const compact = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
+```
+
 ### Copy-on-Write Save
 
 When saving a workbook opened in `lazy` mode, unchanged sheets are written directly from the original ZIP entry without parse-serialize round-trips. This significantly reduces save latency for workloads that modify only a few sheets in a large workbook.
@@ -273,7 +277,7 @@ This section defines measurable KPI thresholds for the three read modes (`lazy`,
 The primary fixtures used for KPI measurement are:
 
 | Fixture | Rows | Columns | Size | Purpose |
-|---------|------|---------|------|---------|
+| --------- | ------ | --------- | ------ | --------- |
 | `large-data.xlsx` | 50,001 | 20 | 7.2 MB | Peak RSS and throughput (primary) |
 | `scale-100k.xlsx` | 100,001 | 10 | 7.2 MB | Scaling upper bound |
 | `scale-10k.xlsx` | 10,001 | 10 | 727 KB | Mid-range baseline |
@@ -285,7 +289,7 @@ The primary fixtures used for KPI measurement are:
 Measured as time from `open()` / `Workbook::open()` call to returned handle, excluding any subsequent data access.
 
 | Read Mode | Target (relative to Full baseline) | Tolerance | Notes |
-|-----------|-------------------------------------|-----------|-------|
+| ----------- | ------------------------------------- | ----------- | ------- |
 | `lazy` | < 30% of Full | +5% | Metadata + ZIP index only; no sheet XML parse |
 | `stream` | Same target as lazy (current implementation) | +5% | Currently same implementation as lazy; keep separate KPI for future divergence |
 | `eager` | No regression | +5% | Same behavior as current Full mode |
@@ -297,7 +301,7 @@ Measured as time from `open()` / `Workbook::open()` call to returned handle, exc
 Measured as peak resident set size during the operation. Use `--expose-gc` in Node.js benchmarks and external RSS sampling for Rust benchmarks.
 
 | Read Mode | Scenario | Target (relative to Full baseline) | Tolerance |
-|-----------|----------|------------------------------------|-----------|
+| ----------- | ---------- | ------------------------------------ | ----------- |
 | `lazy` | Open only (no data access) | < 20% of Full peak RSS | +5% |
 | `lazy` | Open + single sheet read | < 40% of Full peak RSS | +5% |
 | `lazy` | Open + all sheets read | No regression | +10% |
@@ -311,7 +315,7 @@ Measured as peak resident set size during the operation. Use `--expose-gc` in No
 Measured as total time for `getRows("Sheet1")` on a pre-opened workbook, or equivalent Rust `get_rows()`.
 
 | Read Mode | Scenario | Target (relative to Full baseline) | Tolerance |
-|-----------|----------|------------------------------------|-----------|
+| ----------- | ---------- | ------------------------------------ | ----------- |
 | `lazy` | Lazy open then getRows | No regression | +10% |
 | `stream` | Batch iteration (all rows) | >= 80% of eager throughput | -20% floor |
 | `eager` | getRows on pre-opened | No regression | +5% |
@@ -323,7 +327,7 @@ Measured as total time for `getRows("Sheet1")` on a pre-opened workbook, or equi
 Measured as time from `save()` call to file written, using a temporary file target.
 
 | Read Mode | Scenario | Target (relative to Full baseline) | Tolerance |
-|-----------|----------|------------------------------------|-----------|
+| ----------- | ---------- | ------------------------------------ | ----------- |
 | `lazy` | Untouched workbook save | < 50% of Full save | +10% |
 | `lazy` | Single-cell edit then save | No regression | +10% |
 | `eager` | Full save | No regression | +5% |
@@ -335,7 +339,7 @@ Measured as time from `save()` call to file written, using a temporary file targ
 Measured as the ratio of async API latency to sync API latency for equivalent operations.
 
 | Operation | Max Async/Sync Ratio | Notes |
-|-----------|---------------------|-------|
+| ----------- | --------------------- | ------- |
 | `open` (path) | 1.3x | Worker thread dispatch overhead |
 | `openBuffer` | 1.3x | Buffer transfer + dispatch |
 | `getRows` | 1.2x | Data marshalling overhead |

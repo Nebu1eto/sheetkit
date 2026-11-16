@@ -6,7 +6,7 @@
 
 스타일을 등록하고 스타일 ID를 반환합니다.
 
-중복 제거는 스타일이 사용하는 스타일시트 테이블을 검사합니다. 그중 하나(글꼴, 채우기, 테두리, 사용자 지정 숫자 서식의 경우 숫자 서식, 셀 스타일 서식, 차등 서식)가 130,860개를 넘으면 통합 문서를 변경하지 않고 `CellStylesExceeded` 오류로 실패합니다.
+중복을 확인하려고 스타일이 사용하는 스타일시트 테이블을 검사합니다. 그중 하나(글꼴, 채우기, 테두리, 그리고 사용자 지정 숫자 서식이 있으면 숫자 서식, 셀 스타일 서식, 차등 서식)라도 항목이 130,860개를 넘으면 워크북을 바꾸지 않고 `CellStylesExceeded`(`cell styles exceeded`) 오류로 실패합니다.
 
 **Rust:**
 
@@ -111,7 +111,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 #### Font (폰트)
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `name` | `string?` | 폰트 이름 (예: "Calibri", "Arial") |
 | `size` | `f64?` / `number?` | 폰트 크기 (포인트, 0보다 큰 유한한 값) |
 | `bold` | `bool` / `boolean?` | 굵게 |
@@ -125,7 +125,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 #### Fill (채우기)
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `pattern` | `PatternType` / `string?` | 패턴 종류 |
 | `fg_color` / `fgColor` | `StyleColor?` / `string?` | 전경색 |
 | `bg_color` / `bgColor` | `StyleColor?` / `string?` | 배경색 |
@@ -133,7 +133,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 **PatternType 값:**
 
 | 값 | 설명 |
-|----|------|
+| ---- | ------ |
 | `none` | 없음 |
 | `solid` | 단색 채우기 |
 | `gray125` | 12.5% 회색 |
@@ -144,7 +144,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 #### Border (테두리)
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `left` | `BorderSideStyle?` | 왼쪽 테두리 |
 | `right` | `BorderSideStyle?` | 오른쪽 테두리 |
 | `top` | `BorderSideStyle?` | 위쪽 테두리 |
@@ -156,7 +156,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 **BorderLineStyle 값:**
 
 | 값 | 설명 |
-|----|------|
+| ---- | ------ |
 | `thin` | 가는 선 |
 | `medium` | 중간 선 |
 | `thick` | 굵은 선 |
@@ -174,7 +174,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 #### Alignment (정렬)
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `horizontal` | `HorizontalAlign?` / `string?` | 가로 정렬 |
 | `vertical` | `VerticalAlign?` / `string?` | 세로 정렬 |
 | `wrap_text` / `wrapText` | `bool` / `boolean?` | 텍스트 줄바꿈 |
@@ -189,17 +189,19 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 #### NumFmt (숫자 서식)
 
 Rust에서는 `NumFmtStyle` 열거형을 사용합니다:
+
 - `NumFmtStyle::Builtin(id)` -- 내장 서식 ID 사용
 - `NumFmtStyle::Custom(code)` -- 사용자 정의 서식 코드
 
 TypeScript에서는 두 가지 방식으로 지정합니다:
+
 - `numFmtId: number` -- 내장 서식 ID
 - `customNumFmt: string` -- 사용자 정의 서식 코드 (우선 적용)
 
 **주요 내장 숫자 서식 ID:**
 
 | ID | 서식 | 설명 |
-|----|------|------|
+| ---- | ------ | ------ |
 | 0 | General | 일반 |
 | 1 | 0 | 정수 |
 | 2 | 0.00 | 소수 2자리 |

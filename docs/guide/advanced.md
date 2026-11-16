@@ -474,9 +474,11 @@ Supported aggregate functions: `Sum`, `Count`, `Average`, `Max`, `Min`, `Product
 
 ### StreamWriter
 
-The StreamWriter provides a forward-only, streaming API for writing large sheets efficiently. It builds worksheet data structures directly in memory, and when applied to a workbook via `apply_stream_writer()`, transfers the data without any XML serialization/deserialization round-trip.
+The StreamWriter provides a forward-only, streaming API for writing large sheets efficiently. Each row is written to a temporary file on disk instead of being kept in memory, and the rows are copied from that file into the workbook file when you save.
 
 Rows must be written in ascending order. Column widths must be set before writing any rows.
+
+Style IDs used with the writer can be registered with `add_style` / `addStyle` before or after `apply_stream_writer()`, but they must exist when you save. A save fails with `style not found`, before writing anything, while a streamed cell, row, or column uses an ID that the workbook does not have.
 
 #### Rust
 
@@ -551,9 +553,7 @@ await wb.save('large_file.xlsx');
 
 #### Performance Notes
 
-The StreamWriter is optimized for large-scale writes. Internally, it builds `Row` and `Cell` structs directly using zero-allocation cell references (`CompactCellRef`), avoiding string-based XML construction. When applied via `apply_stream_writer()`, the accumulated data is transferred directly into the workbook without serializing to XML and parsing it back -- eliminating what was previously the primary bottleneck for streaming writes.
-
-For 50,000 rows x 20 columns, this optimization reduces streaming write time by approximately 2x and significantly reduces peak memory usage.
+The StreamWriter is optimized for large-scale writes. Each `write_row()` serializes the row to the temporary file right away, so memory use does not grow with the number of rows. `apply_stream_writer()` only registers the sheet in the workbook; the rows stay in the file until save copies them into the ZIP archive without parsing them again.
 
 ---
 
@@ -830,7 +830,7 @@ wb.removeSparkline('Sheet1', 'B1');
 #### SparklineConfig Fields
 
 | Field | Rust Type | TS Type | Description |
-|-------|-----------|---------|-------------|
+| ------- | ----------- | --------- | ------------- |
 | `data_range` / `dataRange` | `String` | `string` | Data source range (e.g., `"Sheet1!A1:A10"`) |
 | `location` | `String` | `string` | Cell where sparkline is rendered |
 | `sparkline_type` / `sparklineType` | `SparklineType` | `string?` | `"line"`, `"column"`, or `"stacked"` (win/loss) |
@@ -958,7 +958,7 @@ wb.unprotectSheet('Sheet1');
 #### SheetProtectionConfig Fields
 
 | Field | Rust Type | TS Type | Description |
-|-------|-----------|---------|-------------|
+| ------- | ----------- | --------- | ------------- |
 | `password` | `Option<String>` | `string?` | Optional password (legacy Excel hash) |
 | `select_locked_cells` / `selectLockedCells` | `bool` | `boolean?` | Allow selecting locked cells |
 | `select_unlocked_cells` / `selectUnlockedCells` | `bool` | `boolean?` | Allow selecting unlocked cells |
@@ -1026,7 +1026,7 @@ const opts = wb.getSheetViewOptions("Sheet1");
 
 View modes: `"normal"` (default), `"pageBreak"`, `"pageLayout"`. Zoom range: 10-400.
 
-For full API details, see the [API Reference](../api-reference/advanced.md#31-sheet-view-options).
+For full API details, see the [API Reference](../api-reference/advanced.md#sheet-view-options).
 
 ---
 
@@ -1075,7 +1075,7 @@ const vis = wb.getSheetVisibility("Config"); // "hidden"
 wb.setSheetVisibility("Config", "visible");
 ```
 
-For full API details, see the [API Reference](../api-reference/advanced.md#32-sheet-visibility).
+For full API details, see the [API Reference](../api-reference/advanced.md#sheet-visibility).
 
 ---
 
@@ -1153,7 +1153,7 @@ const invalid = wb.getThemeColor(99, null); // null
 
 Theme color indices: 0 (dk1), 1 (lt1), 2 (dk2), 3 (lt2), 4-9 (accent1-6), 10 (hlink), 11 (folHlink).
 
-For full details including gradient fills, see the [API Reference](../api-reference/advanced.md#27-theme-colors).
+For full details including gradient fills, see the [API Reference](../api-reference/advanced.md#theme-colors).
 
 ---
 
@@ -1216,7 +1216,7 @@ if (runs) {
 }
 ```
 
-For full details including `RichTextRun` fields and `rich_text_to_plain`, see the [API Reference](../api-reference/advanced.md#28-rich-text).
+For full details including `RichTextRun` fields and `rich_text_to_plain`, see the [API Reference](../api-reference/advanced.md#rich-text).
 
 ---
 
@@ -1263,7 +1263,7 @@ const wb2 = Workbook.openWithPasswordSync('encrypted.xlsx', 'secret');
 const wb3 = await Workbook.openWithPassword('encrypted.xlsx', 'secret');
 ```
 
-For full details including error types and encryption specs, see the [API Reference](../api-reference/advanced.md#29-file-encryption).
+For full details including error types and encryption specs, see the [API Reference](../api-reference/advanced.md#file-encryption)
 ---
 
 ### Performance Optimization
@@ -1324,7 +1324,7 @@ const sheet = new SheetData(cache.get(sheetName));
 The table below shows approximate memory usage for reading a 50,000-row by 20-column sheet with mixed data types.
 
 | API | Approximate memory | Notes |
-|-----|-------------------|-------|
+| ----- | ------------------- | ------- |
 | `getRows()` (before buffer transfer) | ~400 MB | 1M napi objects + Rust data |
 | `getRows()` (with buffer transfer) | ~80 MB | Buffer decoded to JS objects |
 | `getRowsBuffer()` + `SheetData` (full `toArray()`) | ~60 MB | Buffer + decoded arrays |
@@ -1356,7 +1356,7 @@ for (let i = 1; i <= 100000; i++) {
 wb.applyStreamWriter(sw);
 ```
 
-For full API details on the buffer transfer methods, see the [API Reference](../api-reference/advanced.md#30-bulk-data-transfer).
+For full API details on the buffer transfer methods, see the [API Reference](../api-reference/advanced.md#bulk-data-transfer).
 
 ---
 
@@ -1476,7 +1476,7 @@ console.log(wb2.getVbaModules());  // null
 Each VBA module has a `moduleType` field indicating its kind:
 
 | Type | Description |
-|------|-------------|
+| ------ | ------------- |
 | `standard` | A standard code module (`.bas`) |
 | `class` | A class module (`.cls`) |
 | `form` | A UserForm module |

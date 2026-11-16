@@ -88,9 +88,9 @@ await wb.save("output.xlsx", undefined, { durable: true });
 
 #### Symbolic link와 대상 디렉터리
 
-대상이 symbolic link이면 path 저장은 link는 그대로 두고 link가 가리키는 파일을 교체합니다. 최종 대상의 확장자는 전달한 경로와 같은 워크북 형식이어야 합니다. 예를 들어 `report.xlsx`는 `2024/report.XLSX`를 가리킬 수 있지만 `report.xlsm`, `.profile`, 확장자가 없는 이름은 가리킬 수 없습니다. 형식이 다르면 아무것도 쓰기 전에 I/O 오류로 저장이 실패합니다. 대상이 이미 있지만 디렉터리나 FIFO처럼 일반 파일이 아니어도 같은 방식으로 거부됩니다.
+경로로 저장할 때 대상이 symbolic link이면, link는 그대로 두고 link가 가리키는 파일을 교체합니다. 최종 대상의 확장자는 전달한 경로와 같은 워크북 형식이어야 합니다. 예를 들어 `report.xlsx`는 `2024/report.XLSX`를 가리킬 수 있지만 `report.xlsm`, `.profile`, 확장자가 없는 이름은 가리킬 수 없습니다. 형식이 다르면 아무것도 쓰기 전에 I/O 오류로 저장이 실패합니다. 대상이 이미 있지만 디렉터리나 FIFO처럼 일반 파일이 아닐 때도 같은 방식으로 거부됩니다.
 
-Link를 따라간다는 것은 대상 디렉터리에 파일을 만들 수 있는 사람이면 누구나 저장이 교체할 같은 형식의 워크북 파일을 고를 수 있다는 뜻입니다. SheetKit은 대상 디렉터리를 신뢰합니다. 공유 export 폴더나 `/tmp`처럼 다른 사용자가 쓸 수 있는 디렉터리에 저장할 때는 symbolic link를 거부하세요. 그러면 대상이 link일 때 저장이 실패하고, 확인 후에 만들어진 link는 link를 통해 쓰지 않고 새 파일로 교체됩니다.
+link를 따라간다는 것은, 대상 디렉터리에 파일을 만들 수 있는 사람이라면 누구나 저장이 덮어쓸 같은 형식의 워크북 파일을 고를 수 있다는 뜻입니다. SheetKit은 대상 디렉터리를 신뢰합니다. 공유 export 폴더나 `/tmp`처럼 다른 사용자가 쓸 수 있는 디렉터리에 저장할 때는 symbolic link를 거부하세요. 그러면 대상이 link일 때 저장이 실패하고, 검사 이후에 만들어진 link는 따라가지 않고 새 파일로 교체됩니다.
 
 **Rust:**
 
@@ -145,7 +145,7 @@ const wb2 = await Workbook.openBuffer(data);
 
 ```rust
 let buf: Vec<u8> = wb.save_to_buffer()?;
-// buf에 유효한 .xlsx 데이터가 들어 있다
+// buf에 유효한 .xlsx 데이터가 들어 있습니다
 ```
 
 **TypeScript:**
@@ -282,9 +282,13 @@ await wb.save("with_macros.xlsm"); // VBA가 보존됩니다
 | `aux_parts` / `auxParts` | `AuxParts` | `'deferred' \| 'eager'?` | `'deferred'` | 보조 파트(comments, charts, images)의 파싱 시점을 제어합니다. |
 | `sheet_rows` / `sheetRows` | `Option<u32>` | `number?` | 무제한 | 시트당 읽을 최대 행 수입니다. 초과 행은 무시됩니다. |
 | `sheets` | `Option<Vec<String>>` | `string[]?` | 전체 | 이 목록에 포함된 시트만 파싱합니다. 선택되지 않은 시트는 워크북에 존재하지만 데이터가 없습니다. |
-| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 무제한 | ZIP 아카이브의 전체 압축 해제 크기 제한(바이트)입니다. zip bomb을 방지합니다. |
-| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 무제한 | ZIP 아카이브의 최대 엔트리 수입니다. zip bomb을 방지합니다. Central directory 크기도 허용 엔트리당 1 KiB로 제한됩니다. |
-| `limits` | `OpenLimits` | `JsOpenLimits?` | 유한한 secure 기본값 | 입력, 엔트리, XML, 압축 비율, retained package byte를 각각 제한합니다. retained byte 제한(512 MiB)은 한 번의 open 또는 lazy 시트 hydration 중 typed XML 파싱이 만드는 list 요소(styles, shared strings, relationships, worksheet 메타데이터 목록 등)의 고정 크기 메모리도 별도로 제한합니다. worksheet 행과 셀은 포함하지 않습니다. 초과하면 `xml` category의 `retained_bytes` resource-limit 오류가 발생합니다. |
+| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | ZIP 아카이브의 전체 압축 해제 크기 제한(바이트)입니다. 선언된 크기와 실제 크기의 합계 제한을 함께 바꿉니다. |
+| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | ZIP 아카이브의 최대 엔트리 수입니다. Central directory 크기도 허용 엔트리당 1 KiB로 제한됩니다. |
+| `limits` | `OpenLimits` | 해당 없음 | 유한한 기본값 | Rust 전용입니다. 입력, 엔트리, XML, 압축 비율, 보관하는 package 바이트, 파싱한 XML 요소를 각각 제한합니다. Node.js에서는 아래 필드를 최상위 옵션으로 지정합니다. |
+| `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB | 바깥쪽 ZIP 또는 암호화 컨테이너에서 받아들이는 바이트 수입니다. |
+| `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB | XML part 하나에서 읽는 바이트 수입니다. 나중에 lazy 방식으로 읽는 part도 포함합니다. |
+| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | 한 번의 열기 또는 lazy 시트 로드 중 XML에서 파싱한 목록 요소(shared strings와 그 run, 스타일 레코드, relationships 등)가 차지하는 고정 크기 메모리입니다. 워크시트의 행과 셀은 포함하지 않습니다. 1바이트에서 4 GiB까지 지정할 수 있습니다. 넘으면 category `xml`, dimension `retained_bytes`인 리소스 제한 오류가 발생합니다. Rust에서는 `OpenOptions::max_parsed_element_bytes`로도 지정합니다. |
+| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | 압축 해제 크기가 이 값 이하인 엔트리는 압축 비율을 검사하지 않고, 더 큰 엔트리는 전체를 검사합니다. `0`이면 모든 엔트리를 검사합니다. 상한은 1 GiB입니다. 비어 있지 않은데 압축 크기가 0인 엔트리는 항상 거부합니다. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | 날짜 서식이 적용된 숫자 셀을 어떻게 해석할지 제어합니다. |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | 무결성 검사가 없는 Standard Encryption을 사용한 암호화 파일을 거부합니다. Rust에서는 `encryption` feature가 필요합니다. [파일 암호화](./advanced.md#파일-암호화)를 참고하세요. |
 
@@ -425,7 +429,7 @@ let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 
 일반 Rust 워크로드에서는 `open_sheet_reader`를 사용하고, 독립적인 reader 객체가 필요한 경우에는 `open_sheet_reader_owned`를 사용하면 됩니다.
 
-reader는 `sheetData`의 직계 자식인 row만 반환하고 루트 요소 뒤의 내용은 무시합니다. 루트 요소가 닫히기 전에 끝나는 워크시트 XML, 형식이 잘못되었거나 중복된 속성, canonical 형식이 아닌 셀 참조, 다른 row를 가리키는 셀 참조는 다른 읽기 API와 마찬가지로 오류로 보고합니다. 셀 값은 [저장된 값을 읽는 규칙](./cell.md#저장된-값을-읽는-규칙)을 따릅니다.
+reader는 `sheetData`의 직계 자식인 행만 반환하고 루트 요소 뒤의 내용은 무시합니다. 루트 요소가 닫히기 전에 끝나는 워크시트 XML, 형식이 잘못되었거나 중복된 속성, canonical 형식이 아닌 셀 참조, 다른 행을 가리키는 셀 참조는 다른 읽기 API와 마찬가지로 오류로 보고합니다. 셀 값은 [저장된 값을 읽는 규칙](./cell.md#저장된-값을-읽는-규칙)을 따릅니다.
 
 ### `SheetStreamReader`
 
@@ -439,15 +443,20 @@ reader는 `sheetData`의 직계 자식인 row만 반환하고 루트 요소 뒤�
 | `close()` | `Promise<void>` | 리소스를 해제합니다. `for await`에서 자동으로 호출됩니다. |
 | `[Symbol.asyncIterator]()` | `AsyncGenerator<JsRowData[]>` | 배치를 yield하는 비동기 반복자입니다. |
 
-### `wb.getRowsBufferV2(sheet)` (TypeScript 전용)
+### `wb.getRowsBufferV2(sheet, options?)` (TypeScript 전용)
 
-시트의 셀 데이터를 인라인 문자열이 포함된 v2 바이너리 buffer로 직렬화합니다. v1 형식(`getRowsBuffer`)과 달리, v2 형식은 전역 문자열 테이블을 제거하여 점진적인 행 단위 디코딩을 가능하게 합니다.
+시트의 셀 데이터를 인라인 문자열이 포함된 v2 바이너리 버퍼로 직렬화합니다. v1 형식(`getRowsBuffer`)과 달리, v2 형식은 전역 문자열 테이블 없이 행 단위로 점진적으로 디코딩할 수 있습니다. `options`는 다른 행 읽기 API와 같은 `TraversalOptions`입니다.
 
-여러 셀이 사용하는 shared string은 첫 번째 셀에 한 번만 저장되고, 이후 셀에는 그 셀을 가리키는 4바이트 참조가 저장됩니다. 참조가 있는 buffer의 헤더 버전은 3이고, 참조가 없으면 2로 유지됩니다. `SheetData`, 행 디코더, `setSheetDataBuffer`는 두 버전을 모두 읽습니다. 직접 작성한 디코더는 셀 타입 `0x08`을 처리하거나 버전 3을 거부해야 합니다.
+기본값에서는 모든 문자열을 셀마다 인라인으로 저장하며, 헤더 버전은 1.0과 같은 2입니다. `stringReferences: true`를 지정하면 여러 셀이 쓰는 shared string을 첫 번째 셀에 한 번만 저장하고, 이후 셀에는 그 셀을 가리키는 4바이트 참조(셀 타입 `0x08`)를 저장합니다. 참조가 하나라도 있으면 헤더 버전은 3이 되고, 반복되는 문자열이 없으면 옵션을 켜도 버전 2로 저장됩니다. `SheetData`, 행 디코더, `setSheetDataBuffer`는 두 버전을 모두 읽습니다. 직접 작성한 디코더는 셀 타입 `0x08`을 처리하거나 버전 3을 거부해야 하며, SheetKit 1.0의 디코더는 버전 3을 거부합니다. v1 버퍼(`getRowsBuffer`)는 이 옵션을 무시합니다.
+
+`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`은 내부적으로 항상 문자열 참조를 사용합니다.
 
 ```typescript
-const bufV2 = wb.getRowsBufferV2("Sheet1");
+const bufV2 = wb.getRowsBufferV2("Sheet1");                              // 헤더 버전 2
+const bufV3 = wb.getRowsBufferV2("Sheet1", { stringReferences: true }); // 반복 문자열이 있으면 버전 3
 ```
+
+Rust에서는 `sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options`에 `TraversalOptions::default().with_string_references(true)`를 넘깁니다.
 
 **반환값:** `Buffer`
 

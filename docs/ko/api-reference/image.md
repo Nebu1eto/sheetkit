@@ -5,7 +5,7 @@
 ### 지원 형식
 
 | 형식 | 확장자 | MIME 타입 |
-|------|--------|-----------|
+| ------ | -------- | ----------- |
 | PNG | `png` | `image/png` |
 | JPEG | `jpeg`, `jpg` | `image/jpeg` |
 | GIF | `gif` | `image/gif` |
@@ -57,7 +57,7 @@ wb.addImage("Sheet1", {
 ### ImageConfig 구조
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `data` | `Vec<u8>` / `Buffer` | 이미지 바이너리 데이터 |
 | `format` | `ImageFormat` / `string` | 위 지원 형식 표 참조 |
 | `from_cell` / `fromCell` | `string` | 이미지 시작 위치 셀 |
@@ -95,7 +95,7 @@ wb.deletePicture("Sheet1", "B2");
 
 지정된 셀에 고정된 모든 이미지를 가져옵니다. 이미지 데이터, 형식, anchor 셀 참조, 크기를 포함한 정보가 반환됩니다.
 
-반환되는 각 이미지은(는) 참조하는 이미지 파트을(를) 복사합니다. 같은 이미지 파트의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 이미지마다 참조하는 이미지 파트가 복사됩니다. 같은 이미지 파트를 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **매개변수:**
 
@@ -162,7 +162,7 @@ for (const cell of cells) {
 워크시트에서 가져온 이미지 정보를 나타냅니다.
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `data` | `Vec<u8>` / `Buffer` | 이미지 바이너리 데이터 |
 | `format` | `ImageFormat` / `string` | 이미지 형식 (Rust enum / 형식 확장자 문자열) |
 | `cell` | `String` / `string` | anchor 셀 참조 (예: `"B2"`) |

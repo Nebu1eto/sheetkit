@@ -39,7 +39,7 @@ const value = wb.getCellValue("Sheet1", "B3");
 - A number cell (`t="n"`, no type, or an unknown type) must hold a finite number. `NaN`, infinities, overflowing literals such as `1e999`, and other non-numeric text fail with an `invalid number` error. Surrounding XML whitespace is ignored.
 - A shared-string cell (`t="s"`) must hold an index into the shared string table. A malformed or out-of-range index is an error.
 - An error cell (`t="e"`) whose text is not an Excel error token such as `#N/A` reads as a string.
-- A boolean cell reads `true` for `1` or `true`, and `false` otherwise.
+- A boolean cell reads `true` for `1` or `true` in any letter case, and `false` otherwise.
 - An inline string reads as its direct text followed by every rich-text run. Phonetic runs are not part of the value. CDATA sections and character references are ordinary text.
 - A cached formula result follows the same rules. A cached value they reject reads as no cached result.
 

@@ -682,6 +682,8 @@ wb.unmergeCell('Sheet1', 'A1:C1');
 
 Attach hyperlinks to cells. Three types are supported: external URLs, internal sheet references, and email addresses.
 
+The cell can be written in any A1 spelling, such as `b2` or `$B$2`. SheetKit stores it in canonical form (`B2`), so setting a link on `b2` replaces the link on `B2`. See [Hyperlinks](../api-reference/data-features.md#set-cell-hyperlink-setcellhyperlink) for the limits on targets and text.
+
 #### Rust
 
 ```rust
@@ -741,6 +743,8 @@ wb.deleteCellHyperlink('Sheet1', 'A1');
 ### Conditional Formatting
 
 Change cell appearance based on rules applied to their values. Supports 17 rule types including cell value comparisons, color scales, data bars, and text matching.
+
+The range can list several cells and ranges separated by spaces, and can include whole columns (`A:C`) and whole rows (`2:5`). Whole columns and rows are stored the way Excel stores them, so `A:A` reads back from `getConditionalFormats` as `A1:A1048576`.
 
 #### Rust
 
@@ -874,7 +878,7 @@ const tables = wb.getTables("Sheet1");
 wb.deleteTable("Sheet1", "EmployeeList");
 ```
 
-For full API details including all config fields, see the [API Reference](../api-reference/data-features.md#16-tables).
+For full API details including all config fields, see the [API Reference](../api-reference/data-features.md#tables).
 
 ---
 
@@ -908,19 +912,19 @@ const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
 // Tab-separated values
-const tsv = wb.toCSV("Sheet1", { separator: "\t" });
+const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 ```
 
 #### HTML export
 
 ```typescript
 const html = wb.toHTML("Sheet1");
-// "<table><thead><tr><th>Name</th>..."
+// "<table><tr><td>Name</td>..."
 
-const html2 = wb.toHTML("Sheet1", { tableClass: "data-table" });
+const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 ```
 
-For full API details including all options, see the [API Reference](../api-reference/data-features.md#17-data-conversion-utilities-nodejs-only).
+For full API details including all options, see the [API Reference](../api-reference/data-features.md#data-conversion-utilities-node-js-only).
 
 ---
 

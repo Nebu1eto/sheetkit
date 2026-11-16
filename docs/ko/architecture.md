@@ -22,7 +22,7 @@ flowchart TD
 OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 파일은 주요 OOXML 파트에 대응됩니다:
 
 | 파일 | OOXML 파트 |
-|---|---|
+| --- | --- |
 | `worksheet.rs` | Worksheet (시트 데이터, 셀 병합, 조건부 서식, 유효성 검사) |
 | `shared_strings.rs` | SharedStrings (SST) |
 | `styles.rs` | Stylesheet (글꼴, 채우기, 테두리, 숫자 형식, XF 레코드, DXF 레코드) |
@@ -46,7 +46,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 **핵심 모듈:**
 
 | 모듈 | 책임 |
-|---|---|
+| --- | --- |
 | `workbook.rs` | ZIP 열기, XML 파트 역직렬화, 가변 상태 관리, 직렬화 및 저장 |
 | `cell.rs` | `CellValue` 열거형 (String, Number, Bool, Empty, Date, Formula, Error), chrono를 통한 날짜 시리얼 넘버 변환 |
 | `sst.rs` | O(1) 문자열 중복 제거를 위한 HashMap 기반 공유 문자열 테이블 런타임 |
@@ -73,7 +73,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 **수식 서브시스템** (`formula/`):
 
 | 파일 | 책임 |
-|---|---|
+| --- | --- |
 | `parser.rs` | AST를 생성하는 nom 기반 수식 파서. 연산자 우선순위, 셀 참조, 범위 참조, 함수 호출, 문자열/숫자/불리언 리터럴 처리 |
 | `ast.rs` | AST 노드 타입 (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal 등) |
 | `eval.rs` | 수식 평가기. 워크북 데이터 접근을 위한 `CellDataProvider` trait 사용, `CellSnapshot` (HashMap)은 워크북과 독립된 provider입니다. `calculate_all()`은 의존성 그래프를 구축하고 Kahn 알고리즘으로 위상 정렬 수행 |
@@ -89,7 +89,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 **유틸리티** (`utils/`):
 
 | 파일 | 책임 |
-|---|---|
+| --- | --- |
 | `cell_ref.rs` | 셀 참조 파싱: "A1"에서 (row, col)로 변환, 열 문자 변환, 범위 파싱 |
 | `constants.rs` | 공유 상수 |
 
@@ -171,7 +171,7 @@ StreamWriter는 행 수에 관계없이 일정한 메모리 사용량으로 대�
 주요 설계 결정:
 
 - **인라인 문자열 (`t="inlineStr"`)** 을 공유 문자열 테이블(SST) 대신 사용합니다. 이를 통해 SST 인덱스 재매핑이 불필요하며 각 행을 독립적으로 serialize할 수 있습니다.
-- **임시 파일 버퍼링**: `BufWriter<NamedTempFile>`은 OS 수준의 쓰기 버퍼링과 자동 정리를 제공합니다.
+- **임시 파일 버퍼링**: 이름 없는 임시 파일(`tempfile::tempfile()`)을 감싼 `BufWriter`가 OS 수준의 쓰기 버퍼링을 제공하며, 라이터가 해제되면 운영체제가 파일을 정리합니다.
 - **스트리밍된 시트의 셀 값은 저장 전에 읽을 수 없습니다.** 워크북은 시트 관리를 위해 빈 placeholder `WorksheetXml`을 저장하며, 실제 데이터는 임시 파일에만 존재합니다. 셀을 읽으려면 저장 후 다시 열어야 합니다.
 
 제약 사항:
@@ -258,7 +258,7 @@ flowchart TD
 **헤더** (16바이트):
 
 | offset | 크기 | 필드 | 설명 |
-|--------|------|------|------|
+| -------- | ------ | ------ | ------ |
 | 0 | 4 | magic | `0x534B5244` ("SKRD") |
 | 4 | 2 | version | 프로토콜 버전 (현재 1) |
 | 6 | 4 | row_count | Buffer 내 행 수 |
@@ -272,7 +272,7 @@ flowchart TD
 **문자열 테이블**:
 
 | 필드 | 크기 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | count | 4 | 문자열 수 |
 | blob_size | 4 | UTF-8 blob의 총 크기 (바이트) |
 | offsets | count * 4 | blob 내 각 문자열의 바이트 offset |
@@ -285,7 +285,7 @@ flowchart TD
 각 셀은 1바이트 타입 태그와 8바이트 payload로 인코딩됩니다. 타입 태그는 다음과 같습니다:
 
 | 태그 | 타입 | payload |
-|------|------|----------|
+| ------ | ------ | ---------- |
 | 0x00 | Empty | 미사용 (8바이트 0) |
 | 0x01 | Number | f64 IEEE 754 |
 | 0x02 | String | u32 문자열 테이블 인덱스 + 4바이트 패딩 |
@@ -297,15 +297,13 @@ flowchart TD
 
 셀당 9바이트 고정 스트라이드는 dense 모드에서 O(1) 임의 접근을 가능하게 합니다: (row, col) 위치의 셀 offset은 `cell_data_start + row_offset + col * 9`입니다.
 
-### Dense/Sparse 자동 전환
+### Dense와 Sparse 레이아웃
 
-Buffer 인코더는 경계 사각형 내의 셀 밀도에 따라 dense와 sparse 레이아웃 사이에서 자동으로 선택합니다.
+레이아웃은 traversal 모드가 정합니다. 기본값은 sparse이고, dense는 `mode: 'dense'`(Rust: `TraversalMode::Dense`)로 요청합니다.
 
-**밀도 임계값**: 점유된 셀이 30%.
+- **Sparse 레이아웃**(기본값): 각 행은 `u16` 셀 수와 가변 길이 항목을 저장합니다. 각 항목은 11바이트입니다: `u16` 열 인덱스 + `u8` 타입 + 8바이트 payload. 비어 있지 않은 셀만 저장하므로 멀리 떨어진 셀 몇 개 때문에 버퍼가 커지지 않습니다.
 
-- **Dense 레이아웃** (밀도 >= 30%): 셀 데이터 섹션은 `row_count * col_count * 9` 바이트의 평면 그리드입니다. 빈 셀을 포함하여 경계 사각형의 모든 위치에 9바이트 슬롯이 있습니다. 이를 통해 O(1) 직접 offset 주소 지정이 가능합니다: `offset = row_index_offset + col * 9`.
-
-- **Sparse 레이아웃** (밀도 < 30%): 각 행은 `u16` 셀 수와 가변 길이 항목을 저장합니다. 각 항목은 11바이트입니다: `u16` 열 인덱스 + `u8` 타입 + 8바이트 payload. 비어 있지 않은 셀만 저장합니다. 이를 통해 데이터가 넓은 범위에 산발적으로 분포된 시트에서 공간 낭비를 방지합니다.
+- **Dense 레이아웃**: 셀 데이터 섹션은 `row_count * col_count * 9` 바이트의 평면 그리드입니다. 빈 셀을 포함하여 경계 사각형의 모든 위치에 9바이트 슬롯이 있습니다. 이를 통해 O(1) 직접 offset 주소 지정이 가능합니다: `offset = row_index_offset + col * 9`.
 
 sparse 플래그는 헤더의 flags 필드 비트 0에 인코딩됩니다. JavaScript 디코더는 이 플래그를 읽고 디코딩 전략을 전환합니다.
 
@@ -313,7 +311,9 @@ sparse 플래그는 헤더의 flags 필드 비트 0에 인코딩됩니다. JavaS
 
 `getRowsBufferV2`와 Node.js 행 읽기 API(`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`)는 기본 sparse 모드에서 magic `0x534B5232`("SKR2")를 쓰는 두 번째 레이아웃을 사용합니다. 이 레이아웃은 항상 sparse이며 문자열 테이블이 없습니다. 각 셀은 `u16` 열 + `u8` 타입 + 가변 길이 payload로 구성되고, 문자열, 오류, 수식, rich string 셀은 `u32` 길이와 UTF-8 바이트를 인라인으로 저장합니다.
 
-반복되는 shared string은 첫 번째 셀에만 인라인으로 저장됩니다. 같은 shared string 인덱스를 가진 이후 셀은 타입 `0x08`과 `u32` payload를 사용합니다. 이 payload는 텍스트를 담은 앞쪽 `0x02` 또는 `0x07` 셀 레코드의 셀 데이터 섹션 내 offset입니다. 참조하는 셀은 그 레코드의 타입과 텍스트를 가지며, 디코더는 텍스트를 한 번만 디코딩하여 재사용합니다. 참조가 하나 이상 있는 buffer의 헤더 버전은 3이고, 참조가 없는 buffer는 버전 2를 유지하므로 바이트가 바뀌지 않습니다. 디코더는 버전 2 buffer의 타입 `0x08`과, 앞쪽 문자열 레코드를 가리키지 않는 참조를 거부합니다.
+기본값에서는 모든 문자열을 셀마다 인라인으로 저장하며 헤더 버전은 2입니다. 문자열 참조를 켜면(Node.js `stringReferences: true`, Rust `TraversalOptions::with_string_references(true)`) 반복되는 shared string은 첫 번째 셀에만 인라인으로 저장됩니다. 같은 shared string 인덱스를 가진 이후 셀은 타입 `0x08`과 `u32` payload를 사용합니다. 이 payload는 텍스트를 담은 앞쪽 `0x02` 또는 `0x07` 셀 레코드의 셀 데이터 섹션 내 offset입니다. 참조하는 셀은 그 레코드의 타입과 텍스트를 가지며, 디코더는 텍스트를 한 번만 디코딩하여 재사용합니다. 참조가 하나 이상 있는 버퍼의 헤더 버전은 3입니다. 옵션을 켜도 반복되는 문자열이 없으면 버전 2로 저장되므로 바이트가 바뀌지 않습니다. 디코더는 버전 2 버퍼의 타입 `0x08`과, 앞쪽 문자열 레코드를 가리키지 않는 참조를 거부합니다. SheetKit 1.0의 디코더는 버전 3 버퍼를 거부합니다.
+
+Node.js 행 읽기 API는 SheetKit 자체 디코더를 쓰므로 내부적으로 항상 문자열 참조를 켭니다. `getRowsBufferV2`를 직접 호출하면 옵션을 지정하지 않는 한 버전 2 버퍼를 받습니다.
 
 ### 내부 최적화
 

@@ -114,9 +114,11 @@ wb.setCellHyperlink("Sheet1", "A3", {
 });
 ```
 
-셀은 정규 A1 셀 또는 범위 참조(`"B2"` 또는 `"B2:C3"`)여야 합니다. 대상과 내부 위치는 비어 있으면 안 되며 최대 2084 UTF-16 code unit, 표시 텍스트는 최대 2084, 툴팁은 최대 255까지 허용됩니다(Office가 적용하는 한도입니다). 이메일 대상은 `mailto:`로 시작해야 하고, 외부 또는 이메일 대상에는 제어 문자가 들어갈 수 없습니다. 그 밖의 입력은 잘못된 셀 참조 또는 잘못된 인수 오류로 실패합니다.
+셀은 A1 형식의 셀 참조(`"B2"`)이거나, 왼쪽 위 셀에서 오른쪽 아래 셀로 이어지는 범위(`"B2:C3"`)여야 합니다. 대소문자, `$` 표시, 행 번호 앞의 0은 허용하며 저장할 때 표준 형태로 바꿉니다. 예를 들어 `"b2"`와 `"$B$2"`는 `"B2"`로, `"$b2:c$3"`은 `"B2:C3"`으로 저장합니다. 같은 셀이나 범위에 이미 링크가 있으면 그 링크가 어떤 표기로 저장되어 있든 새 링크로 교체합니다. 첫 셀이 마지막 셀보다 아래나 오른쪽에 있는 범위는 거부합니다.
 
-> **보안:** SheetKit은 호출자의 의도를 알 수 없으므로 기본적으로 모든 URI scheme을 그대로 씁니다. `file:` URL이나 `\\host\share\x.xlsx` 같은 UNC 경로는 링크를 클릭할 때 사용자의 Windows 자격 증명을 해당 호스트로 보낼 수 있고, custom scheme(`ms-excel:`, `search-ms:`)은 로컬 프로그램을 실행합니다. 신뢰할 수 없는 입력에서 온 대상에는 scheme allowlist를 적용하세요. allowlist는 허용된 scheme이 없는 대상과 다른 통합 문서를 가리키는 내부 위치를 거부합니다.
+대상과 내부 위치는 비어 있으면 안 되며 최대 2,084 UTF-16 code unit, 표시 텍스트는 최대 2,084, 툴팁은 최대 255까지 허용됩니다(Office가 적용하는 한도입니다). 이메일 대상은 `mailto:`로 시작해야 하고, 외부 또는 이메일 대상에는 TAB을 포함한 제어 문자가 들어갈 수 없습니다. 셀 참조가 잘못되면 `InvalidCellReference`, 그 밖의 입력이 잘못되면 `InvalidArgument` 오류로 실패합니다.
+
+> **보안:** SheetKit은 호출자의 의도를 알 수 없으므로 기본적으로 모든 URI scheme을 그대로 씁니다. `file:` URL이나 `\\host\share\x.xlsx` 같은 UNC 경로는 링크를 클릭할 때 사용자의 Windows 자격 증명을 해당 호스트로 보낼 수 있고, custom scheme(`ms-excel:`, `search-ms:`)은 로컬 프로그램을 실행합니다. 신뢰할 수 없는 입력에서 온 대상에는 scheme allowlist를 적용하세요. allowlist는 허용된 scheme이 없는 대상과 다른 워크북을 가리키는 내부 위치를 거부합니다. `allowedSchemes`에는 `:`를 뺀 scheme 이름을 적으며, 대소문자는 구분하지 않습니다.
 
 ```rust
 use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
@@ -137,7 +139,7 @@ wb.setCellHyperlink(
 
 ### `get_cell_hyperlink` / `getCellHyperlink`
 
-셀의 하이퍼링크 정보를 조회합니다. 없으면 None / null을 반환합니다.
+셀의 하이퍼링크 정보를 조회합니다. 없으면 None / null을 반환합니다. 셀은 어떤 A1 표기로 지정해도 되므로, `"b2"`나 `"$B$2"`로도 `"B2"`로 저장된 링크를 찾습니다.
 
 **Rust:**
 
@@ -169,7 +171,7 @@ interface JsHyperlinkInfo {
 
 ### `delete_cell_hyperlink` / `deleteCellHyperlink`
 
-셀의 하이퍼링크를 삭제합니다.
+셀의 하이퍼링크를 삭제합니다. 셀은 어떤 A1 표기로 지정해도 되며, 같은 셀이나 범위에 저장된 링크를 모두 삭제합니다.
 
 **Rust:**
 
@@ -591,7 +593,7 @@ wb.addComment("Sheet1", {
 
 시트의 모든 코멘트를 반환합니다.
 
-반환되는 각 코멘트은(는) 참조하는 작성자 이름을(를) 복사합니다. 같은 작성자 이름의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 코멘트마다 작성자 이름이 복사됩니다. 같은 작성자 이름을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
@@ -685,9 +687,19 @@ wb.removeAutoFilter("Sheet1");
 
 ### `set_conditional_format` / `setConditionalFormat`
 
-셀 범위에 조건부 서식 규칙을 설정합니다. 범위(`sqref`)는 `"A1:B10 D1"`처럼 공백으로 구분한 하나 이상의 셀 참조 또는 범위여야 하며, 그렇지 않으면 `InvalidReference`를 반환합니다.
+셀 범위에 조건부 서식 규칙을 설정합니다. 범위(`sqref`)는 공백으로 구분한 하나 이상의 항목이어야 합니다. 각 항목은 셀(`B5`), 두 셀로 지정한 범위(`A1:B10`), 열 전체 참조(`A:C`), 행 전체 참조(`2:5`) 중 하나이며, `$` 표시를 쓸 수 있습니다. 셀과 셀 범위는 입력한 그대로 저장합니다. 열 전체 참조와 행 전체 참조는 Excel처럼 셀 범위로 바꿔 저장합니다. 이때 `$` 표시는 빼고 순서는 오름차순으로 맞춥니다. 항목이 여러 개이면 공백 하나로 이어 저장합니다.
 
-사용자 지정 숫자 서식을 가진 규칙은 스타일시트에 숫자 서식, 셀 스타일 서식 또는 차등 서식이 이미 130,860개를 넘으면 통합 문서를 변경하지 않고 `CellStylesExceeded` 오류로 실패합니다.
+| 입력 | 저장되는 형태 |
+|---|---|
+| `A:A` | `A1:A1048576` |
+| `$C:A` | `A1:C1048576` |
+| `1:1` | `A1:XFD1` |
+| `5:2` | `A2:XFD5` |
+| `A1:B10 D1` | `A1:B10 D1` |
+
+`get_conditional_formats` / `getConditionalFormats`는 저장된 형태를 반환합니다. 시트 이름이 붙은 참조(`Sheet1!A1`), 열이나 행 하나만 쓴 항목(`A`, `1`), 열과 행을 섞은 항목(`A:1`), 시트 범위를 벗어난 참조(`0:0`, `1048577:1048577`, `XFE:XFE`), `A1;B2`, `=A1`, 빈 문자열은 `InvalidReference` 오류로 실패합니다.
+
+사용자 지정 숫자 서식을 가진 규칙은 스타일시트의 숫자 서식, 셀 스타일 서식, 차등 서식 중 하나라도 이미 130,860개를 넘으면 워크북을 바꾸지 않고 `CellStylesExceeded` 오류로 실패합니다.
 
 **Rust:**
 
@@ -793,7 +805,9 @@ wb.setConditionalFormat("Sheet1", "D1:D100", [
 
 시트의 모든 조건부 서식 규칙을 반환합니다.
 
-반환되는 각 규칙은(는) 참조하는 차등 서식(dxf)을(를) 복사합니다. 같은 차등 서식(dxf)의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+열 전체 참조와 행 전체 참조로 설정한 범위는 `set_conditional_format`이 저장한 셀 범위 형태(예: `A1:A1048576`)로 반환됩니다.
+
+반환되는 규칙마다 참조하는 차등 서식(dxf)이 복사됩니다. 같은 차등 서식을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
@@ -815,7 +829,7 @@ for (const entry of formats) {
 
 ### `delete_conditional_format` / `deleteConditionalFormat`
 
-특정 셀 범위의 조건부 서식을 삭제합니다.
+특정 셀 범위의 조건부 서식을 삭제합니다. 범위는 저장된 형태와 정확히 같거나, 위의 규칙으로 바꾼 결과가 같으면 일치합니다. 따라서 `"A:A"`로 지정해도 `A1:A1048576`으로 저장된 규칙이 삭제되고, 그 반대도 마찬가지입니다. 일치하는 규칙이 없어도 오류가 아닙니다.
 
 **Rust:**
 
@@ -1011,7 +1025,7 @@ const records = wb.toJSON("Sheet1");
 // [{ Name: "Alice", Age: 30, City: "Seoul" }, ...]
 
 // 옵션 사용
-const records2 = wb.toJSON("Sheet1", { headerRow: 2, range: "A2:C100" });
+const records2 = wb.toJSON("Sheet1", { header: ["name", "age", "city"] });
 ```
 
 ### `toCSV(sheet, options?)`
@@ -1025,7 +1039,7 @@ const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
 // 사용자 정의 구분자 사용
-const tsv = wb.toCSV("Sheet1", { separator: "\t" });
+const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 ```
 
 ### `toHTML(sheet, options?)`
@@ -1036,10 +1050,10 @@ const tsv = wb.toCSV("Sheet1", { separator: "\t" });
 
 ```typescript
 const html = wb.toHTML("Sheet1");
-// "<table><thead><tr><th>Name</th>..."
+// "<table><tr><td>Name</td>..."
 
 // CSS 클래스 적용
-const html2 = wb.toHTML("Sheet1", { tableClass: "data-table" });
+const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 ```
 
 ### `fromJSON(sheet, data, options?)`
@@ -1055,19 +1069,20 @@ wb.fromJSON("Sheet1", [
 await wb.save("output.xlsx");
 
 // 옵션 사용
-wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
+wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 ```
 
 > **보안:** 데이터 안의 `{ type: "formula", formula }` 객체는 실제 수식이 되며, `JSON.parse` 결과에도 이런 객체가 들어 있을 수 있습니다. 보낸 사람이 무해해 보이는 캐시 결과와 함께 DDE, `WEBSERVICE`, `HYPERLINK` 수식을 심을 수 있습니다. 신뢰할 수 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에 `TypeError`를 던집니다) 또는 `formulas: "text"`(수식 원문을 일반 문자열로 저장합니다)를 전달하세요. `"=1+1"` 같은 일반 문자열은 항상 텍스트로 저장됩니다. `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`도 수식 객체를 수식으로 쓰므로, 신뢰할 수 없는 값은 전달하기 전에 검증하세요.
 
 ### 변환 옵션
 
+`ToJSONOptions`, `ToCSVOptions`, `ToHTMLOptions`는 traversal 옵션 `mode`와 `limits`도 받습니다.
+
 **ToJSONOptions:**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `headerRow` | `number` | `1` | 열 헤더로 사용할 행 번호 (1 기반) |
-| `range` | `string?` | `undefined` | 특정 셀 범위로 제한 |
+| `header` | `boolean \| string[]` | `true` | `true`이면 첫 행을 키로 씁니다. `false`이면 열 문자를 키로 쓰고 모든 행을 데이터로 읽습니다. 배열을 넘기면 그 값을 키로 쓰고 모든 행을 데이터로 읽습니다 |
 
 **ToCSVOptions:**
 
@@ -1076,22 +1091,22 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 | `delimiter` | `string` | `","` | 필드 구분자입니다 |
 | `quote` | `string` | `"\""` | 인용 문자입니다 |
 | `lineEnding` | `string` | `"\n"` | 줄 바꿈 문자 |
-| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본적으로 수식으로 해석될 수 있는 text를 중립화하고, delimiter와 관계없이 `,`, `;`, TAB이 들어 있는 field를 quote하여 다른 list 구분자로 나누는 spreadsheet에서도 하나의 field로 유지합니다. 원문 교환은 명시적으로 선택합니다 |
-| `limits` | `TraversalLimits?` | 유한한 secure 기본값 | traversal과 반환되는 UTF-8 output byte를 제한합니다 |
+| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본값은 수식으로 해석될 수 있는 텍스트를 중화합니다. 또한 구분자와 관계없이 `,`, `;`, TAB이 들어 있는 필드를 따옴표로 감싸, 다른 목록 구분자를 쓰는 스프레드시트에서도 필드가 나뉘지 않게 합니다. `'raw-exchange'`는 원문 그대로 교환할 때 명시적으로 선택합니다 |
+| `limits` | `TraversalLimits?` | 유한한 기본값 | traversal과 반환하는 UTF-8 출력 바이트를 제한합니다 |
 
 **ToHTMLOptions:**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `tableClass` | `string?` | `undefined` | `<table>` 요소의 CSS 클래스 |
-| `includeHeaders` | `boolean` | `true` | `<thead>` 섹션 포함 여부 |
+| `className` | `string?` | `undefined` | `<table>` 요소의 CSS 클래스 |
 
 **FromJSONOptions:**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `startCell` | `string` | `"A1"` | 쓰기 시작할 왼쪽 상단 셀 |
-| `writeHeaders` | `boolean` | `true` | 객체 키를 헤더 행으로 작성 |
+| `header` | `boolean \| string[]` | `true` | `true`이면 객체 키를 헤더 행으로 씁니다. `false`이면 데이터 행만 씁니다. 배열을 넘기면 헤더 이름과 열 순서를 정하며, 배열에 없는 키가 행에 있으면 `TypeError`를 던집니다 |
+| `limits` | `FromJsonLimits?` | 유한한 기본값 | 가져오기 한 번의 행, 열, 셀 수와 보관하는 바이트를 제한합니다 |
 | `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | 수식 객체 처리 방식입니다. 실제 수식으로 쓰거나, 오류를 던지거나, 수식 원문을 텍스트로 저장합니다 |
 
 ---

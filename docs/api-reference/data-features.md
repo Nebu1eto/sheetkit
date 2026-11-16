@@ -100,7 +100,7 @@ wb.setCellHyperlink("Sheet1", "C1", {
 });
 ```
 
-The cell must be a canonical A1 cell or range reference (`"B2"` or `"B2:C3"`). Targets and internal locations must be non-empty and at most 2084 UTF-16 code units, display text at most 2084, and tooltips at most 255 (the limits Office enforces). Email targets must start with `mailto:`, and external or email targets must not contain control characters. Other input fails with an invalid cell reference or invalid argument error.
+The cell is a cell or range reference in any A1 spelling, such as `"b2"`, `"$B$2"`, or `"$b2:c$3"`. It is stored in canonical form (`"B2"`, `"B2:C3"`) and replaces any link already on the same cell or range, whatever spelling that link was stored under. A range must run from its top-left to its bottom-right cell. Targets and internal locations must be non-empty and at most 2,084 UTF-16 code units, display text at most 2,084, and tooltips at most 255 (the limits Office enforces). Email targets must start with `mailto:`, and external or email targets must not contain control characters, including TAB. Other input fails with an invalid cell reference or invalid argument error.
 
 > **Security:** any URI scheme is written by default, because SheetKit cannot know the caller's intent. A `file:` URL or UNC path such as `\\host\share\x.xlsx` can send the user's Windows credentials to that host when the link is clicked, and custom schemes (`ms-excel:`, `search-ms:`) start local programs. When targets come from untrusted input, apply a scheme allowlist. It rejects targets without an allowed scheme and internal locations that name another workbook.
 
@@ -123,7 +123,7 @@ wb.setCellHyperlink(
 
 ### `get_cell_hyperlink` / `getCellHyperlink`
 
-Get hyperlink information for a cell, or `None`/`null` if no hyperlink exists.
+Get hyperlink information for a cell, or `None`/`null` if no hyperlink exists. The cell may be written in any A1 spelling, so `"b2"` and `"$B$2"` find a link stored as `"B2"`.
 
 **Rust:**
 
@@ -144,7 +144,7 @@ if (info) {
 
 ### `delete_cell_hyperlink` / `deleteCellHyperlink`
 
-Remove a hyperlink from a cell.
+Remove a hyperlink from a cell. The cell may be written in any A1 spelling; every link stored for the same cell or range is removed.
 
 **Rust:**
 
@@ -655,7 +655,7 @@ Conditional formatting changes the appearance of cells based on rules applied to
 
 ### `set_conditional_format` / `setConditionalFormat`
 
-Apply one or more conditional formatting rules to a cell range. The range (`sqref`) must be one or more space-separated cell references or ranges, such as `"A1:B10 D1"`; anything else returns `InvalidReference`.
+Apply one or more conditional formatting rules to a cell range. The range (`sqref`) is one or more space-separated parts, such as `"A1:B10 D1"`. Each part is a cell (`D1`), a cell range (`A1:B10`), a whole-column range (`A:C`), or a whole-row range (`2:5`), with or without `$` markers. Whole-column and whole-row ranges are stored the way Excel stores them, as a cell range in ascending order without `$` markers: `A:A` becomes `A1:A1048576`, and `5:2` becomes `A2:XFD5`. Cells and cell ranges are stored as given, and parts are joined with single spaces. Anything else, such as a sheet-qualified reference (`Sheet1!A1`), a lone column or row (`A`, `1`), a range that mixes a column and a row (`A:1`), or a row or column outside the sheet (`0:0`, `XFE:XFE`), returns `InvalidReference`.
 
 A rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
 
@@ -713,6 +713,8 @@ wb.setConditionalFormat("Sheet1", "A1:A100", [{
 
 Get all conditional formatting rules for a sheet.
 
+Each `sqref` is returned in its stored form, so rules set on `"A:A"` read back with `"A1:A1048576"`.
+
 Each returned rule copies the differential format it references. Copies of one differential format after the first count against a 256 MiB per-call budget; a file whose rules would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Rust:**
@@ -732,7 +734,7 @@ const formats = wb.getConditionalFormats("Sheet1");
 
 ### `delete_conditional_format` / `deleteConditionalFormat`
 
-Remove conditional formatting for a specific cell range.
+Remove conditional formatting for a specific cell range. A block is removed when its stored range equals `sqref` exactly, or when both normalize to the same form, so `"A:A"` removes a block stored as `A1:A1048576`. Removing nothing is not an error.
 
 **Rust:**
 
@@ -960,7 +962,7 @@ const records = wb.toJSON("Sheet1");
 // [{ Name: "Alice", Age: 30, City: "Seoul" }, ...]
 
 // With options
-const records2 = wb.toJSON("Sheet1", { headerRow: 2, range: "A2:C100" });
+const records2 = wb.toJSON("Sheet1", { header: ["name", "age", "city"] });
 ```
 
 ### `toCSV(sheet, options?)`
@@ -973,8 +975,8 @@ Every record spans columns 1 through the last used column, with an empty field f
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
-// With custom separator
-const tsv = wb.toCSV("Sheet1", { separator: "\t" });
+// With a custom delimiter
+const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 ```
 
 ### `toHTML(sheet, options?)`
@@ -985,10 +987,10 @@ Each row keeps its values in their columns. In the default sparse mode, one empt
 
 ```typescript
 const html = wb.toHTML("Sheet1");
-// "<table><thead><tr><th>Name</th>..."
+// "<table><tr><td>Name</td>..."
 
 // With CSS class
-const html2 = wb.toHTML("Sheet1", { tableClass: "data-table" });
+const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 ```
 
 ### `fromJSON(sheet, data, options?)`
@@ -1004,19 +1006,20 @@ wb.fromJSON("Sheet1", [
 await wb.save("output.xlsx");
 
 // With options
-wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
+wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 ```
 
 > **Security:** a `{ type: "formula", formula }` object in the data becomes a live formula, and `JSON.parse` output can contain such objects. A sender can plant DDE, `WEBSERVICE`, or `HYPERLINK` formulas with a harmless-looking cached result. For JSON from untrusted sources pass `formulas: "reject"` (throw a `TypeError` before anything is written) or `formulas: "text"` (store the formula source as a plain string). Plain strings such as `"=1+1"` are always stored as text. `setCellValue`, `setCellValues`, `setRowValues`, and `setSheetData` also write formula objects as formulas, so validate untrusted values before passing them.
 
 ### Conversion Options
 
+`ToJSONOptions`, `ToCSVOptions`, and `ToHTMLOptions` also accept the traversal options `mode` and `limits`.
+
 **ToJSONOptions:**
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `headerRow` | `number` | `1` | Row number to use as column headers (1-based) |
-| `range` | `string?` | `undefined` | Limit to a specific cell range |
+| `header` | `boolean \| string[]` | `true` | `true` uses the first row as keys; `false` uses column letters and treats every row as data; an array supplies the keys and treats every row as data |
 
 **ToCSVOptions:**
 
@@ -1032,15 +1035,15 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `tableClass` | `string?` | `undefined` | CSS class for the `<table>` element |
-| `includeHeaders` | `boolean` | `true` | Include a `<thead>` section |
+| `className` | `string?` | `undefined` | CSS class for the `<table>` element |
 
 **FromJSONOptions:**
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `startCell` | `string` | `"A1"` | Top-left cell to start writing |
-| `writeHeaders` | `boolean` | `true` | Write object keys as the header row |
+| `header` | `boolean \| string[]` | `true` | `true` writes the object keys as the header row; `false` writes data rows only; an array sets the header names and column order, and a row key not in it throws a `TypeError` |
+| `limits` | `FromJsonLimits?` | finite secure defaults | Bounds rows, columns, cells, and retained bytes for one import |
 | `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | Treatment of formula objects: write live formulas, throw, or store the formula source as text |
 
 ---

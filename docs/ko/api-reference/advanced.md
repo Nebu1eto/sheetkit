@@ -704,6 +704,57 @@ wb.calculateAll();
 
 > 순환 참조가 발견되면 오류가 발생합니다. 최대 재귀 깊이는 256입니다.
 
+### 수식 리소스 제한 (`FormulaLimits`)
+
+수식 파싱, 수식 편집, 계산은 작업마다 `FormulaLimits` 하나를 사용합니다. Rust에서는 `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, `calculate_all_with_limits`의 마지막 인수로 전달하고, `_with_limits`가 없는 메서드는 `FormulaLimits::secure_default()`를 사용합니다. Node.js에서는 `setCellFormula`, `fillFormula`, `evaluateFormula`, `calculateAll`의 마지막 `limits` 인수로 전달하며, 지정하지 않은 필드는 기본값을 따릅니다.
+
+`per_formula_*`는 수식 하나에, `operation_*`은 `calculateAll` 한 번, `evaluateFormula` 한 번, 또는 수식 편집 한 번 전체에 누적으로 적용됩니다. Node.js 필드 이름은 Rust 이름의 camelCase입니다. 각 값은 음수가 아닌 안전한 정수여야 하고 상한 이하여야 합니다. 상한을 넘는 값은 작업을 시작하기 전에 리소스 제한 오류로 거부됩니다.
+
+| Rust / Node.js | 기본값 | 상한 | 설명 |
+|---|---|---|---|
+| `per_formula_input_bytes` / `perFormulaInputBytes` | 32,768 | 65,536 | 수식 하나의 UTF-8 텍스트 바이트 |
+| `per_formula_nesting_depth` / `perFormulaNestingDepth` | 64 | 128 | 중첩된 함수, 괄호, 단항 연산자 깊이 |
+| `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | 512 | 4,096 | 이어진 이항 연산자 수 |
+| `per_formula_tokens` / `perFormulaTokens` | 16,384 | 65,536 | 수식 하나의 token 수 |
+| `per_formula_ast_nodes` / `perFormulaAstNodes` | 16,384 | 32,768 | 수식 하나의 구문 트리 노드 수 |
+| `per_formula_read_bytes` / `perFormulaReadBytes` | 256 MiB | 4 GiB | 수식 하나를 평가하는 동안 셀에서 복사해 보관하는 값의 메모리(펼친 범위 포함). 넘으면 dimension `retained_bytes` |
+| `per_formula_output_bytes` / `perFormulaOutputBytes` | 1 MiB | 64 MiB | 수식 하나가 만드는 텍스트 값 하나의 UTF-8 바이트(`&`, `CONCAT`, `REPT`, `SUBSTITUTE`, `TEXT` 등). 넘으면 dimension `output_bytes` |
+| `operation_input_bytes` / `operationInputBytes` | 256 MiB | 4 GiB | 파싱하거나 검사하는 수식 텍스트 바이트 |
+| `operation_tokens` / `operationTokens` | 268,435,456 | 4,294,967,296 | 모든 수식의 token 수 |
+| `operation_ast_nodes` / `operationAstNodes` | 16,777,216 | 67,108,864 | 한 계산 동안 보관하는 구문 트리 노드 수 |
+| `operation_range_cells` / `operationRangeCells` | 268,435,456 | 4,294,967,296 | 범위 참조가 방문하거나 수식 편집이 대상으로 하는 셀 수 |
+| `operation_dependency_edges` / `operationDependencyEdges` | 67,108,864 | 1,073,741,824 | 계산 순서를 정할 때 세는 수식 셀 사이의 참조 수. 값만 있는 셀을 가리키는 범위는 셀마다 세지 않습니다 |
+| `operation_ready_queue_ops` / `operationReadyQueueOps` | 8,388,608 | 33,554,432 | 수식당 2회. 파싱 전에 검사하므로 한 계산이 다루는 수식 수도 제한합니다 |
+| `operation_evaluation_steps` / `operationEvaluationSteps` | 67,108,864 | 1,073,741,824 | 평가한 구문 트리 노드와 함수 내부 반복 작업 |
+| `operation_match_work` / `operationMatchWork` | 4,294,967,296 | 68,719,476,736 | 와일드카드와 조건 비교 작업량 |
+| `operation_output_bytes` / `operationOutputBytes` | 1 GiB | 16 GiB | 평가가 만드는 모든 텍스트의 바이트. 중간 값, 그리고 수식 편집이 쓰는 수식 텍스트와 결과를 포함합니다 |
+| `operation_read_bytes` / `operationReadBytes` | 4 GiB | 64 GiB | 평가를 위해 셀에서 복사하는 텍스트 바이트. `operationOutputBytes`와 따로 셉니다. 넘으면 dimension `output_bytes` |
+
+`calculate_all`은 수식을 파싱하기 전에 수식 셀 수를 세고 수식마다 ready queue 작업 2회를 검사합니다. 따라서 기본값에서 한 계산은 최대 4,194,304개의 수식을 다룹니다.
+
+제한을 넘으면 category, dimension, limit, observed, stage를 담은 리소스 제한 오류가 발생합니다. Rust에서는 `Error::ResourceLimitExceeded`이고, Node.js에서는 `isResourceLimitError`로 판별합니다. `per_formula_read_bytes`는 dimension `retained_bytes`를, `per_formula_output_bytes`, `operation_read_bytes`, `operation_output_bytes`는 `output_bytes`를 보고하고, 수식이 너무 많으면 `operation_count`를 보고합니다. 실패한 작업은 셀을 하나도 바꾸지 않습니다.
+
+기본값은 큰 워크북을 처리할 수 있게 정했으므로, 악의적인 파일을 이 값으로 계산하면 제한에 걸리기 전까지 수 GB의 메모리와 수십 초의 CPU를 쓸 수 있습니다. 신뢰할 수 없는 파일에는 더 낮은 값을 지정하세요. [1.1 마이그레이션](../guide/migration-v1-1.md#신뢰할-수-없는-파일-다루기)에 보수적인 설정 예가 있습니다.
+
+**Rust:**
+
+```rust
+use sheetkit::FormulaLimits;
+
+let limits = FormulaLimits {
+    operation_range_cells: 1 << 20,
+    operation_read_bytes: 256 * 1024 * 1024,
+    ..FormulaLimits::secure_default()
+};
+wb.calculate_all_with_limits(limits)?;
+```
+
+**TypeScript:**
+
+```typescript
+wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024 * 1024 });
+```
+
 ### 지원 함수 목록 (164개, 10개 카테고리)
 
 #### 수학 함수 (Math) -- 20개
@@ -1073,7 +1124,7 @@ wb.deletePivotTable("SalesPivot");
 
 행은 오름차순으로만 쓸 수 있습니다. `apply_stream_writer` 이후 스트리밍된 시트의 셀 값은 직접 읽을 수 없으며, 데이터를 읽으려면 저장 후 다시 열어야 합니다.
 
-라이터로 기록한 셀, 행, 열 스타일 ID가 대상 워크북의 스타일시트에 등록되어 있지 않으면 `apply_stream_writer`는 `StyleNotFound`("style not found")를 반환합니다.
+`apply_stream_writer`는 아직 등록되지 않은 스타일 ID를 쓴 라이터도 받아들입니다. 스타일 ID는 저장할 때 검사합니다. 라이터로 기록한 셀, 행, 열 가운데 하나라도 워크북 스타일시트에 없는 스타일 ID를 쓰고 있으면, 모든 저장 메서드(경로 저장, 버퍼 저장, 동기와 비동기, 비밀번호 저장 포함)가 아무것도 쓰기 전에 `StyleNotFound`(`style not found: <id>`) 오류로 실패하며, 대상 경로의 기존 파일은 바뀌지 않습니다. 오류에는 빠진 ID 가운데 가장 큰 값이 들어갑니다. 스타일을 `add_style`로 등록한 뒤 저장하세요. 불러온 파일에 원래 있던 스타일 인덱스는 검사하지 않고 그대로 다시 씁니다.
 
 ### 사용 흐름
 
@@ -1881,7 +1932,7 @@ Rust에서 생성된 raw 바이너리 `Buffer`를 반환합니다. 가장 저수
 const buf: Buffer = wb.getRowsBuffer('Sheet1');
 ```
 
-Buffer는 [아키텍처](../architecture.md#6-buffer-기반-ffi-전송) 문서에 기술된 SKRD 바이너리 형식을 따릅니다.
+Buffer는 [아키텍처](../architecture.md#buffer-기반-ffi-전송) 문서에 기술된 SKRD 바이너리 형식을 따릅니다.
 
 ### `SheetData` 클래스 (TypeScript 전용)
 
@@ -1894,7 +1945,7 @@ const buf = wb.getRowsBuffer('Sheet1');
 const sheet = new SheetData(buf);
 ```
 
-`new SheetData(null)`은 빈 시트입니다. 길이가 0이거나 형식이 잘못된 Buffer는 Rust 디코더와 마찬가지로 예외를 던집니다.
+`new SheetData(null)`은 빈 시트입니다. 길이가 0이거나 형식이 잘못된 버퍼는 Rust 디코더와 마찬가지로 예외를 던집니다. 버전 2와 버전 3(문자열 참조 포함) v2 버퍼를 모두 읽습니다.
 
 **속성:**
 
@@ -1927,7 +1978,7 @@ if (type === 'number') {
 
 #### `getRow(rowNum)`
 
-단일 행의 디코딩된 값 배열을 반환합니다. 열 `c`의 값은 인덱스 `c - minCol`에 있고 빈 셀은 `null`이므로, 값이 항상 해당 헤더 아래에 놓입니다. Dense Buffer는 모든 열을 반환하고, sparse Buffer(기본값)는 그 행에서 마지막으로 값이 있는 열에서 배열이 끝납니다. 행 번호는 1부터 시작합니다.
+단일 행의 디코딩된 값 배열을 반환합니다. 열 `c`의 값은 인덱스 `c - minCol`에 있고 빈 셀은 `null`이므로, 값이 항상 해당 헤더 아래에 놓입니다. dense 버퍼에서는 모든 열을 반환하고, sparse 버퍼(기본값)에서는 그 행의 마지막 값이 있는 열에서 배열이 끝납니다. 행 번호는 1부터 시작합니다.
 
 ```typescript
 const row = sheet.getRow(1);  // [value, value, null, value, ...]
@@ -1935,9 +1986,9 @@ const row = sheet.getRow(1);  // [value, value, null, value, ...]
 
 #### `toArray()`
 
-모든 행을 디코딩하여 2차원 배열을 반환합니다. 각 요소는 `getRow`가 반환하는 형태이며, 빈 행이면 `[]`입니다. Sparse Buffer에는 값이 있는 행만 들어 있으므로, 행 번호가 필요하면 `rows()`를 사용하세요.
+모든 행을 디코딩하여 2차원 배열을 반환합니다. 각 요소는 `getRow`가 반환하는 형태이며, 빈 행이면 `[]`입니다. sparse 버퍼에는 값이 있는 행만 들어 있으므로, 행 번호가 필요하면 `rows()`를 사용하세요.
 
-Sparse Buffer에서 위치 기반 행이 10,000,000개를 넘고 값이 있는 셀당 4개를 넘는 항목을 담게 되면 `toArray()`와 `rows()`는 `ResourceLimitError`(`dimension: 'cell_count'`)를 던집니다. 그래서 멀리 떨어진 셀 몇 개로 큰 격자가 만들어지지 않습니다. 이런 시트에는 `occupiedRows()`를 사용하거나, 명시적인 제한과 함께 dense Buffer를 요청하세요.
+sparse 버퍼에서 만들 위치 기반 배열의 칸 수가 10,000,000과 값이 있는 셀 수의 4배 중 큰 값을 넘으면 `toArray()`와 `rows()`는 `ResourceLimitError`(`dimension: 'cell_count'`)를 던집니다. 멀리 떨어진 셀 몇 개 때문에 큰 배열이 만들어지지 않게 하기 위해서입니다. 이런 시트에는 `occupiedRows()`를 사용하거나, 제한을 명시해 dense 버퍼를 요청하세요.
 
 ```typescript
 const data = sheet.toArray();
@@ -1948,7 +1999,7 @@ for (const row of data) {
 
 #### `rows()` (제너레이터)
 
-Buffer의 각 행에 대해 `{ row: number, values: Array }` 객체를 yield합니다. `values`는 `getRow`가 반환하는 형태입니다. 스트리밍 방식의 반복에 유용합니다.
+버퍼의 각 행에 대해 `{ row: number, values: Array }` 객체를 yield합니다. `values`는 `getRow`가 반환하는 형태입니다. 스트리밍 방식의 반복에 유용합니다.
 
 ```typescript
 for (const { row, values } of sheet.rows()) {
@@ -2226,7 +2277,7 @@ wb.addThreadedComment("Sheet1", "A1", {
 
 시트의 모든 threaded comment를 반환합니다.
 
-반환되는 각 comment은(는) 참조하는 사용자 표시 이름을(를) 복사합니다. 같은 사용자 표시 이름의 두 번째 이후 복사본은 호출당 256 MiB 예산에 포함되며, 이를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 comment마다 참조하는 사용자의 표시 이름이 복사됩니다. 같은 표시 이름을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
@@ -2247,7 +2298,7 @@ const comments = wb.getThreadedComments("Sheet1");
 
 특정 셀의 threaded comment를 반환합니다.
 
-해당 셀의 comment에도 같은 출력 예산이 적용됩니다.
+해당 셀의 comment에도 같은 한도가 적용됩니다.
 
 **Rust:**
 

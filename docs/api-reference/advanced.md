@@ -811,6 +811,57 @@ wb.calculate_all()?;
 wb.calculateAll();
 ```
 
+### Formula Limits
+
+Every formula operation runs under a `FormulaLimits` budget. In Rust, `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, and `calculate_all_with_limits` take it as their last argument; the methods without `_with_limits` use `FormulaLimits::secure_default()`. In Node.js, `setCellFormula`, `fillFormula`, `evaluateFormula`, and `calculateAll` take an optional `FormulaLimits` object as their last argument, and omitted fields use the defaults.
+
+`per_formula_*` limits apply to one formula. `operation_*` limits add up over one operation: a whole `calculate_all`, one `evaluate_formula` call, or one formula edit. Node.js requires each value to be a finite, non-negative safe integer. A value above its ceiling is rejected with a resource-limit error before anything runs.
+
+| Rust field | Node.js field | Default | Ceiling | Bounds |
+|---|---|---|---|---|
+| `per_formula_input_bytes` | `perFormulaInputBytes` | 32,768 | 65,536 | UTF-8 bytes of one formula's text |
+| `per_formula_nesting_depth` | `perFormulaNestingDepth` | 64 | 128 | Nested functions, parentheses, and unary operators in one formula |
+| `per_formula_binary_chain_depth` | `perFormulaBinaryChainDepth` | 512 | 4,096 | Binary operators chained in one formula |
+| `per_formula_tokens` | `perFormulaTokens` | 16,384 | 65,536 | Tokens in one formula |
+| `per_formula_ast_nodes` | `perFormulaAstNodes` | 16,384 | 32,768 | Parsed nodes in one formula |
+| `per_formula_read_bytes` | `perFormulaReadBytes` | 256 MiB | 4 GiB | Memory one formula holds in values copied from the cells it reads, including expanded ranges |
+| `per_formula_output_bytes` | `perFormulaOutputBytes` | 1 MiB | 64 MiB | UTF-8 bytes of one text value a formula builds, for example with `&`, `CONCAT`, `REPT`, `SUBSTITUTE`, or `TEXT` |
+| `operation_input_bytes` | `operationInputBytes` | 256 MiB | 4 GiB | Formula text parsed or scanned |
+| `operation_tokens` | `operationTokens` | 268,435,456 | 4,294,967,296 | Tokens across all formulas |
+| `operation_ast_nodes` | `operationAstNodes` | 16,777,216 | 67,108,864 | Parsed nodes kept during one calculation |
+| `operation_range_cells` | `operationRangeCells` | 268,435,456 | 4,294,967,296 | Cells visited by range references, or targeted by a formula edit |
+| `operation_dependency_edges` | `operationDependencyEdges` | 67,108,864 | 1,073,741,824 | References between formula cells while ordering a calculation |
+| `operation_ready_queue_ops` | `operationReadyQueueOps` | 8,388,608 | 33,554,432 | Ordering work, two per formula |
+| `operation_evaluation_steps` | `operationEvaluationSteps` | 67,108,864 | 1,073,741,824 | Evaluated nodes plus loop work inside functions |
+| `operation_match_work` | `operationMatchWork` | 4,294,967,296 | 68,719,476,736 | Wildcard and criteria matching |
+| `operation_output_bytes` | `operationOutputBytes` | 1 GiB | 16 GiB | All text that evaluation produces, including intermediate values, plus the formula text and results a formula edit writes |
+| `operation_read_bytes` | `operationReadBytes` | 4 GiB | 64 GiB | All cell text copied into formula evaluation, counted separately from `operation_output_bytes` |
+
+`calculate_all` counts the formula cells before parsing any and checks two ready-queue operations per formula, so one calculation holds at most 4,194,304 formulas at the default.
+
+Exceeding a limit raises a resource-limit error (`Error::ResourceLimitExceeded` in Rust; check it with `isResourceLimitError` in Node.js) that carries the category, dimension, limit, observed value, and stage. `per_formula_read_bytes` reports the dimension `retained_bytes`; `per_formula_output_bytes`, `operation_read_bytes`, and `operation_output_bytes` report `output_bytes`; too many formulas reports `operation_count`. A failed operation changes no cell.
+
+The defaults admit large workbooks, and evaluating a hostile file under them can use several gigabytes of memory. For untrusted files, pass lower limits; [Migrating to 1.1](../guide/migration-v1-1.md#untrusted-input) shows a conservative profile.
+
+**Rust:**
+
+```rust
+use sheetkit::FormulaLimits;
+
+let limits = FormulaLimits {
+    operation_range_cells: 1_000_000,
+    operation_output_bytes: 64 * 1024 * 1024,
+    ..FormulaLimits::secure_default()
+};
+wb.calculate_all_with_limits(limits)?;
+```
+
+**TypeScript:**
+
+```typescript
+wb.calculateAll({ operationRangeCells: 1_000_000, operationOutputBytes: 64 * 1024 * 1024 });
+```
+
 ### Supported Functions (164)
 
 #### Math (23 functions)
@@ -984,7 +1035,7 @@ The `StreamWriter` provides a forward-only streaming API for writing large sheet
 
 Rows must be written in ascending order. Streamed sheets use inline strings instead of the shared string table. Cell values in streamed sheets cannot be read directly after `apply_stream_writer` -- save and reopen the workbook to read the data.
 
-`apply_stream_writer` returns `StyleNotFound` ("style not found") when a cell, row, or column style ID written through the writer is not registered in the target workbook's stylesheet.
+`apply_stream_writer` accepts cell, row, and column style IDs that are not registered yet, so styles can be added with `add_style` after streaming. Every save checks them: `save`, `save_to_buffer`, the password saves, and their Node.js sync and async forms fail with `StyleNotFound` (`style not found: <id>`, naming the largest missing ID) while a streamed cell, row, or column uses an ID that does not exist in the stylesheet. The check runs before any output is written, so an existing destination file is left unchanged. Style indexes in worksheets loaded from a file are not checked and are written back unchanged.
 
 ### Basic Workflow
 
@@ -1722,7 +1773,7 @@ wb.saveWithPasswordSync("encrypted.xlsx", "secret");
 await wb.saveWithPassword("encrypted.xlsx", "secret");
 ```
 
-Like plain path saves, encrypted saves replace the destination atomically but do not flush it to storage by default. Use `save_with_password_with_options` with `SaveOptions { durable: true }` in Rust, or pass `{ durable: true }` as the fourth argument in Node.js, to flush the file and sync its directory. See [Opt-in save durability](../guide/migration-v1.md#opt-in-save-durability).
+Like plain path saves, encrypted saves replace the destination atomically but do not flush it to storage by default. Use `save_with_password_with_options` with `SaveOptions { durable: true }` in Rust, or pass `{ durable: true }` as the fourth argument in Node.js, to flush the file and sync its directory. See [Opt-in save durability](../guide/migration-v1.md#durable-saves).
 
 ### Error Types
 
@@ -1802,7 +1853,7 @@ Returns the raw binary `Buffer` produced by Rust. This is the lowest-level API a
 const buf: Buffer = wb.getRowsBuffer('Sheet1');
 ```
 
-The buffer follows the SKRD binary format described in the [Architecture](../architecture.md#6-buffer-based-ffi-transfer) documentation.
+The buffer follows the SKRD binary format described in the [Architecture](../architecture.md#buffer-based-ffi-transfer) documentation.
 
 ### `SheetData` class (TypeScript only)
 
@@ -1815,7 +1866,7 @@ const buf = wb.getRowsBuffer('Sheet1');
 const sheet = new SheetData(buf);
 ```
 
-`new SheetData(null)` is an empty sheet. A zero-length or otherwise malformed buffer throws, as the Rust decoder does.
+`new SheetData(null)` is an empty sheet. A zero-length or otherwise malformed buffer throws, as the Rust decoder does. v2 buffers of header version 2 and version 3 (with string references) are both read.
 
 **Properties:**
 
@@ -2326,7 +2377,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 | Variant | Message | Description |
 |---------|---------|-------------|
 | `StyleNotFound { id }` | `style not found: {id}` | Style ID not in stylesheet |
-| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered |
+| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered, or a style table that `add_style` or `set_conditional_format` scans holds more than 130,860 entries |
 | `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | Width > 255 |
 | `RowHeightExceeded { height, max }` | `row height {height} exceeds maximum {max}` | Height > 409 |
 | `OutlineLevelExceeded { level, max }` | `outline level {level} exceeds maximum {max}` | Outline level > 7 |

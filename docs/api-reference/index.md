@@ -66,7 +66,7 @@ SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript. Th
 
 **Styling and Formatting:**
 - [Styles](./style.md)
-- [Conditional Formatting](./data-features.md#15-conditional-formatting) (in Data Features)
+- [Conditional Formatting](./data-features.md#conditional-formatting) (in Data Features)
 
 **Data and Content:**
 - [Cell Operations](./cell.md)
@@ -76,22 +76,22 @@ SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript. Th
 - [Form Controls](./form-control.md)
 
 **Advanced Features:**
-- [Freeze/Split Panes](./advanced.md#16-freezesplit-panes)
-- [Page Layout](./advanced.md#17-page-layout)
-- [Defined Names](./advanced.md#18-defined-names)
-- [Document Properties](./advanced.md#19-document-properties)
-- [Workbook Protection](./advanced.md#20-workbook-protection)
-- [Sheet Protection](./advanced.md#21-sheet-protection)
-- [Formula Evaluation](./advanced.md#22-formula-evaluation)
-- [Pivot Tables](./advanced.md#23-pivot-tables)
-- [StreamWriter](./advanced.md#24-streamwriter)
-- [Utility Functions](./advanced.md#25-utility-functions)
-- [Sparklines](./advanced.md#26-sparklines)
-- [Theme Colors](./advanced.md#27-theme-colors)
-- [Rich Text](./advanced.md#28-rich-text)
-- [File Encryption](./advanced.md#29-file-encryption)
-- [Sheet View Options](./advanced.md#31-sheet-view-options)
-- [Sheet Visibility](./advanced.md#32-sheet-visibility)
+- [Freeze/Split Panes](./advanced.md#freeze-split-panes)
+- [Page Layout](./advanced.md#page-layout)
+- [Defined Names](./advanced.md#defined-names)
+- [Document Properties](./advanced.md#document-properties)
+- [Workbook Protection](./advanced.md#workbook-protection)
+- [Sheet Protection](./advanced.md#sheet-protection)
+- [Formula Evaluation](./advanced.md#formula-evaluation)
+- [Pivot Tables](./advanced.md#pivot-tables)
+- [StreamWriter](./advanced.md#streamwriter)
+- [Utility Functions](./advanced.md#utility-functions)
+- [Sparklines](./advanced.md#sparklines)
+- [Theme Colors](./advanced.md#theme-colors)
+- [Rich Text](./advanced.md#rich-text)
+- [File Encryption](./advanced.md#file-encryption)
+- [Sheet View Options](./advanced.md#sheet-view-options)
+- [Sheet Visibility](./advanced.md#sheet-visibility)
 
 ---
 

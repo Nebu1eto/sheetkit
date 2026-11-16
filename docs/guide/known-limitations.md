@@ -126,10 +126,10 @@ The per-entry compression ratio limit (default 100:1) applies only to ZIP entrie
 
 ### ZIP structure is checked before any part is read
 
-Opening rejects an archive whose central directory is larger than 1 KiB per allowed entry (4 MiB at the default `max_zip_entries` of 4,096), whose entries share or overlap local header and data bytes, or whose declared compressed size reaches past the start of the central directory. A ZIP64 extra field supplies only the sizes and offset whose 32-bit fields hold `0xFFFFFFFF`, as APPNOTE 4.5.3 specifies, and an entry with more than one ZIP64 extra field is rejected. Every read mode stops an entry as soon as it decompresses to more bytes than the central directory declares. These failures are reported as ZIP errors, not resource-limit errors.
+Opening rejects an archive whose central directory is larger than 1 KiB per allowed entry (4 MiB at the default `max_zip_entries` of 4,096), whose entries share or overlap local header and data bytes, or whose declared compressed size reaches past the start of the central directory. The end-of-central-directory record is searched for only in the last 65,557 bytes of the file, the record plus the longest possible ZIP comment, so a file with more data appended after the archive fails with `Could not find EOCD`. A ZIP64 extra field supplies only the sizes and offset whose 32-bit fields hold `0xFFFFFFFF`, as APPNOTE 4.5.3 specifies, and an entry with more than one ZIP64 extra field is rejected. Every read mode stops an entry as soon as it decompresses to more bytes than the central directory declares. These failures are reported as ZIP errors, not resource-limit errors.
 
 - **Impact**: a conforming ZIP writer gives each entry its own local header and data and stays far below 1 KiB of central-directory metadata per entry, so these checks target malformed or hostile files.
-- **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) also raises the central-directory size bound.
+- **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) also raises the central-directory size bound. The other checks cannot be turned off.
 - **Status**: Behaves as designed.
 
 ### Auxiliary parts must be UTF-8 and well-formed
@@ -164,10 +164,6 @@ Every function, method, getter, and constructor of the Node.js binding catches a
 
 ## For contributors
 
-### `Cargo.lock` is not committed
+### Resolved: `Cargo.lock` is tracked
 
-`Cargo.lock` is listed in `.gitignore`, so each checkout resolves dependency versions when it first builds. Two builds of the same revision can therefore use different dependency versions.
-
-- **Impact**: builds of the same revision are not guaranteed to be reproducible, and benchmark comparisons across revisions can mix dependency changes with code changes.
-- **Workaround**: keep a `Cargo.lock` from a known-good build and copy it into other checkouts. The revision comparison script does this automatically; see `benchmarks/COMPARISON.md`.
-- **Status**: Not scheduled.
+`Cargo.lock` is committed to the repository, so builds of the same revision use the same dependency versions.

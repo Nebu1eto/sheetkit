@@ -690,7 +690,7 @@ const tables = wb.getTables("Sheet1");
 wb.deleteTable("Sheet1", "EmployeeList");
 ```
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#16-테이블)를 참조하세요.
+자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#테이블)를 참조하세요.
 
 ---
 
@@ -724,18 +724,18 @@ const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
 // 탭 구분 값
-const tsv = wb.toCSV("Sheet1", { separator: "\t" });
+const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 ```
 
 #### HTML 내보내기
 
 ```typescript
 const html = wb.toHTML("Sheet1");
-// "<table><thead><tr><th>Name</th>..."
+// "<table><tr><td>Name</td>..."
 
-const html2 = wb.toHTML("Sheet1", { tableClass: "data-table" });
+const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 ```
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#17-데이터-변환-유틸리티-nodejs-전용)를 참조하세요.
+자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#데이터-변환-유틸리티-node-js-전용)를 참조하세요.
 
 ---

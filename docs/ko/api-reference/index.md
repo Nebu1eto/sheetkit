@@ -66,7 +66,7 @@ SheetKit은 Rust와 TypeScript를 위한 고성능 SpreadsheetML 라이브러리
 
 **스타일링 및 서식:**
 - [스타일](./style.md)
-- [조건부 서식](./data-features.md#15-조건부-서식) (데이터 기능에 포함)
+- [조건부 서식](./data-features.md#조건부-서식) (데이터 기능에 포함)
 
 **데이터 및 내용:**
 - [셀 조작](./cell.md)
@@ -76,22 +76,22 @@ SheetKit은 Rust와 TypeScript를 위한 고성능 SpreadsheetML 라이브러리
 - [양식 컨트롤](./form-control.md)
 
 **고급 기능:**
-- [틀 고정/분할](./advanced.md#16-틀-고정분할)
-- [페이지 레이아웃](./advanced.md#17-페이지-레이아웃)
-- [정의된 이름](./advanced.md#18-정의된-이름)
-- [문서 속성](./advanced.md#19-문서-속성)
-- [워크북 보호](./advanced.md#20-워크북-보호)
-- [시트 보호](./advanced.md#21-시트-보호)
-- [수식 평가](./advanced.md#22-수식-평가)
-- [피벗 테이블](./advanced.md#23-피벗-테이블)
-- [스트림 라이터](./advanced.md#24-스트림-라이터)
-- [유틸리티 함수](./advanced.md#25-유틸리티-함수)
-- [스파크라인](./advanced.md#26-스파크라인)
-- [테마 색상](./advanced.md#27-theme-colors)
-- [서식 있는 텍스트](./advanced.md#28-서식-있는-텍스트)
-- [파일 암호화](./advanced.md#29-파일-암호화)
-- [시트 보기 옵션](./advanced.md#31-시트-보기-옵션)
-- [시트 표시 여부](./advanced.md#32-시트-표시-여부)
+- [틀 고정/분할](./advanced.md#틀-고정)
+- [페이지 레이아웃](./advanced.md#페이지-레이아웃)
+- [정의된 이름](./advanced.md#정의된-이름)
+- [문서 속성](./advanced.md#문서-속성)
+- [워크북 보호](./advanced.md#워크북-보호)
+- [시트 보호](./advanced.md#시트-보호)
+- [수식 평가](./advanced.md#수식-평가)
+- [피벗 테이블](./advanced.md#피벗-테이블)
+- [스트림 라이터](./advanced.md#스트림-라이터)
+- [유틸리티 함수](./advanced.md#유틸리티-함수)
+- [스파크라인](./advanced.md#스파크라인)
+- [테마 색상](./advanced.md#테마-색상)
+- [서식 있는 텍스트](./advanced.md#서식-있는-텍스트)
+- [파일 암호화](./advanced.md#파일-암호화)
+- [시트 보기 옵션](./advanced.md#시트-보기-옵션)
+- [시트 표시 여부](./advanced.md#시트-표시-여부)
 
 ---
 

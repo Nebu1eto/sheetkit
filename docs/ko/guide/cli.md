@@ -84,11 +84,11 @@ sheetkit read report.xlsx --format csv
 | 플래그 | 단축 | 설명 |
 |--------|------|------|
 | `--sheet <name>` | `-s` | 읽을 시트 (기본값: 활성 시트) |
-| `--format <fmt>` | `-f` | 출력 형식: `table` (기본값) 또는 `csv` |
+| `--format <fmt>` | `-f` | 출력 형식: `table` (기본값), `csv`, `json` |
 
-pipe나 파일로 쓰는 CSV는 원래 byte를 그대로 유지합니다. stdout이 대화형 terminal이면 `--format csv`는 CSV 안의 terminal control 문자(LF record 구분자를 제외한 C0 control, DEL, C1 control, 아래에 나열한 양방향 및 보이지 않는 서식 문자)를 escape하므로 셀 text가 terminal을 조작할 수 없습니다. 정확한 byte가 필요하면 출력을 redirect하거나 `convert`를 사용하세요.
+파이프나 파일로 보내는 CSV는 원래 바이트를 그대로 유지합니다. stdout이 대화형 터미널이면 `--format csv`는 CSV 안의 터미널 제어 문자(레코드 구분자인 LF를 제외한 C0 제어 문자, DEL, C1 제어 문자, 아래에 나열한 양방향 제어 문자와 보이지 않는 서식 문자)를 escape하므로 셀 텍스트가 터미널을 조작할 수 없습니다. escape한 출력도 다른 CSV 출력과 마찬가지로 64 MiB로 제한되며, 이를 넘으면 오류로 멈춥니다. 정확한 바이트가 필요하면 출력을 리디렉션하거나 `convert`를 사용하세요.
 
-사람이 읽는 출력(`info`, `sheets`, `get`, `read` table, 오류 메시지)은 control 문자를 `\xNN`으로, Unicode 양방향 및 보이지 않는 서식 문자 U+061C, U+200B, U+200E, U+200F, U+202A~U+202E, U+2060~U+2064, U+2066~U+2069, U+FEFF를 `\u{XXXX}`로 표시하므로 화면에서 text 순서가 바뀌거나 숨겨지지 않습니다. JSON 출력은 원래 text를 그대로 담습니다.
+사람이 읽는 출력(`info`, `sheets`, `get`, `read`의 표 출력, 오류 메시지)은 제어 문자를 `\xNN`으로, Unicode 양방향 제어 문자와 보이지 않는 서식 문자 U+061C, U+200B, U+200E, U+200F, U+202A~U+202E, U+2060~U+2064, U+2066~U+2069, U+FEFF를 `\u{XXXX}`로 표시합니다. 그래서 화면에서 텍스트 순서가 바뀌거나 일부가 숨겨지지 않습니다. JSON 출력은 이런 문자를 `\uXXXX` escape로 쓰므로 파싱하면 원래 텍스트와 같습니다.
 
 ### get
 
@@ -109,6 +109,7 @@ sheetkit set report.xlsx Sheet1 A1 "New Title" -o updated.xlsx
 ```
 
 값은 자동으로 해석됩니다:
+
 - `TRUE` / `FALSE` (대소문자 무관)는 불리언으로 저장됩니다.
 - 유효한 숫자는 숫자 값으로 저장됩니다.
 - 그 외의 값은 문자열로 저장됩니다.
@@ -134,7 +135,7 @@ sheetkit convert report.xlsx -f csv -o data.csv --sheet Data
 옵션:
 
 | 플래그 | 단축 | 설명 |
-|--------|------|------|
+| -------- | ------ | ------ |
 | `--format <fmt>` | `-f` | 대상 형식: `csv` (필수) |
 | `--output <path>` | `-o` | 출력 파일 경로 (필수) |
 | `--sheet <name>` | `-s` | 변환할 시트 (기본값: 활성 시트) |

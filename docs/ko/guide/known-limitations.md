@@ -126,48 +126,52 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 
 ### ZIP 구조는 part를 읽기 전에 검사됩니다
 
-Central directory가 허용된 entry당 1 KiB(기본 `max_zip_entries` 4,096에서는 4 MiB)보다 크거나, entry끼리 local header와 data byte를 공유하거나 겹치거나, 선언된 압축 크기가 central directory 시작 위치를 넘어가는 archive는 열 때 거부됩니다. ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 field가 `0xFFFFFFFF`인 크기와 offset에만 값을 제공하며, ZIP64 extra field가 둘 이상인 entry는 거부됩니다. 모든 read mode에서 entry가 central directory에 선언된 크기보다 많은 byte로 압축 해제되면 즉시 읽기를 중단합니다. 이 실패는 resource limit 오류가 아니라 ZIP 오류로 보고됩니다.
+다음 archive는 열 때 거부됩니다.
 
-- **영향**: 규격을 따르는 ZIP writer는 entry마다 별도의 local header와 data를 쓰고 entry당 central directory metadata가 1 KiB보다 훨씬 작으므로, 이 검사는 손상되었거나 악의적인 파일을 대상으로 합니다.
-- **우회 방법**: `max_zip_entries`(Node: `maxZipEntries`)를 높이면 central directory 크기 한도도 함께 높아집니다.
+- central directory가 허용된 entry당 1 KiB(기본 `max_zip_entries` 4,096개에서는 4 MiB)보다 큰 archive
+- entry끼리 local header나 데이터 바이트를 공유하거나 겹치는 archive
+- 선언된 압축 크기가 central directory 시작 위치를 넘어가는 archive
+- ZIP64 extra field가 둘 이상인 entry가 있는 archive
+- EOCD 레코드가 파일 끝에서 65,557바이트(EOCD 레코드와 최대 길이의 ZIP 주석) 안에 없는 archive. 이 경우 `Could not find EOCD` 오류가 발생합니다.
+
+ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 필드 값이 `0xFFFFFFFF`인 크기와 offset에만 값을 제공합니다. 어떤 읽기 모드에서든 entry가 central directory에 선언된 크기보다 크게 압축이 풀리면 그 자리에서 읽기를 멈춥니다. 이 실패는 리소스 제한 오류가 아니라 ZIP 오류로 보고됩니다.
+
+- **영향**: 규격을 따르는 ZIP writer는 entry마다 별도의 local header와 데이터를 쓰고, entry 하나의 central directory 메타데이터는 1 KiB보다 훨씬 작습니다. 따라서 이 검사에 걸리는 파일은 대부분 손상되었거나 의도적으로 조작된 파일입니다.
+- **우회 방법**: `max_zip_entries`(Node.js: `maxZipEntries`)를 높이면 central directory 크기 한도도 함께 높아집니다. 다른 검사는 끌 수 없습니다.
 - **상태**: 설계대로 동작합니다.
 
 ### 보조 part는 UTF-8이고 well-formed여야 합니다
 
-Comment, threaded comment, person list, table, 문서 속성, pivot table, slicer, drawing, chart는 worksheet와 shared string과 같은 방식으로 엄격한 UTF-8로 decode됩니다. UTF-16 등 다른 encoding의 part나 well-formed가 아닌 part(예: `&foo;`처럼 선언되지 않은 entity reference가 있는 part)는 읽지 않습니다. 그렇다고 버리지도 않습니다. Workbook은 그대로 열리고, 저장하면 그 part의 원래 byte가 바뀌지 않고 다시 기록됩니다.
+메모, threaded comment, person list, 표, 문서 속성, 피벗 테이블, 슬라이서, drawing, 차트 part는 워크시트나 shared string과 마찬가지로 엄격한 UTF-8로 디코딩합니다. UTF-16 같은 다른 인코딩으로 된 part나 well-formed가 아닌 part(예: `&foo;`처럼 선언되지 않은 entity 참조가 있는 part)는 읽지 않습니다. 그렇다고 버리지도 않습니다. 워크북은 그대로 열리고, 저장하면 그 part의 원래 바이트를 바꾸지 않고 다시 씁니다.
 
-- **영향**: 그 part가 필요한 작업은 모든 읽기 mode에서 part 경로로 시작하는 message와 함께 `XmlDeserialize`를 반환합니다. Comment에서는 `get_comments`, `add_comment`, `remove_comment`, form control 작업이, threaded comment와 person list에서는 `get_threaded_comments`, `add_threaded_comment`, `delete_threaded_comment`, `resolve_threaded_comment`가, table에서는 `get_tables`, `add_table`, `delete_table`, `add_slicer`가 해당합니다. 행이나 열의 삽입과 삭제, sheet 삭제도 그 part를 갱신해야 할 때 같은 방식으로 실패합니다. Node.js method는 같은 오류를 throw합니다. 오류 결과가 없는 getter(`get_doc_props`, `get_app_props`, `get_custom_property`, `get_persons`, `get_pivot_tables`, picture와 chart getter)는 그 part를 없는 것으로 취급합니다. `set_doc_props`, `set_app_props`, `set_custom_property`는 읽을 수 없는 속성 part를 전달받은 값으로 바꿉니다.
+- **영향**: 그 part가 필요한 작업은 모든 읽기 모드에서 part 경로로 시작하는 메시지와 함께 `XmlDeserialize` 오류를 반환합니다. 메모에서는 `get_comments`, `add_comment`, `remove_comment`와 양식 컨트롤 작업이, threaded comment와 person list에서는 `get_threaded_comments`, `add_threaded_comment`, `delete_threaded_comment`, `resolve_threaded_comment`가, 표에서는 `get_tables`, `add_table`, `delete_table`, `add_slicer`가 해당합니다. 행이나 열의 삽입과 삭제, 시트 삭제도 그 part를 고쳐야 할 때는 같은 방식으로 실패합니다. Node.js 메서드는 같은 오류를 던집니다. 오류를 반환하지 않는 getter(`get_doc_props`, `get_app_props`, `get_custom_property`, `get_persons`, `get_pivot_tables`, 그림과 차트 getter)는 그 part가 없는 것처럼 동작합니다. `set_doc_props`, `set_app_props`, `set_custom_property`는 읽을 수 없는 속성 part를 전달받은 값으로 바꿉니다.
 - **우회 방법**: SheetKit으로 열기 전에 다른 도구로 그 part를 UTF-8로 변환하세요.
 - **상태**: 예정된 작업이 없습니다.
 
 ### Markup Compatibility는 해석되지 않습니다
 
-SheetKit은 worksheet cell data 안의 `mc:AlternateContent`와 `mc:Ignorable`(ECMA-376 Part 3)을 처리하지 않습니다. `sheetData` 아래에서 `get_rows`는 `mc:AlternateContent`로 감싼 행을 건너뛰고, streaming reader는 모든 branch의 행을 반환하며, workbook을 저장하면 그 행은 사라집니다. `mc:Ignorable`에 나열된 namespace의 cell 값 element는 Markup Compatibility를 따르는 application이 무시하지만, 두 reader 모두 이를 cell 값으로 읽고 저장할 때 일반 값으로 기록합니다. 저장소에 있는 Excel 작성 fixture는 `x14ac:dyDescent` 같은 무시 가능한 attribute에만 Markup Compatibility를 쓰며, 이 attribute는 cell 값에 영향을 주지 않고 정상적으로 읽힙니다.
+SheetKit은 워크시트 셀 데이터 안의 `mc:AlternateContent`와 `mc:Ignorable`(ECMA-376 Part 3)을 처리하지 않습니다. `sheetData` 아래에서 `get_rows`는 `mc:AlternateContent`로 감싼 행을 건너뛰고, 스트리밍 reader는 모든 분기의 행을 반환하며, 워크북을 저장하면 그 행은 사라집니다. `mc:Ignorable`에 나열된 namespace의 셀 값 요소는 Markup Compatibility를 따르는 애플리케이션이라면 무시하지만, 두 reader 모두 이를 셀 값으로 읽고 저장할 때 일반 값으로 씁니다. 저장소에 있는 Excel 작성 fixture는 `x14ac:dyDescent`처럼 무시해도 되는 속성에만 Markup Compatibility를 쓰며, 이런 속성은 셀 값에 영향을 주지 않고 정상적으로 읽힙니다.
 
-- **영향**: 조작된 파일에서는 SheetKit이 Excel에 보이는 것과 다른 cell 내용을 보고할 수 있고, SheetKit으로 한 번 저장하면 Excel에 보이는 내용이 바뀔 수 있습니다.
-- **우회 방법**: SheetKit에는 없습니다. `sheetData` 안에서 Markup Compatibility를 쓰는 신뢰할 수 없는 파일에서는 SheetKit이 읽은 cell data에 의존하지 마세요.
+- **영향**: 조작된 파일에서는 SheetKit이 Excel 화면과 다른 셀 내용을 보고할 수 있고, SheetKit으로 한 번 저장하면 Excel에 보이는 내용이 바뀔 수 있습니다.
+- **우회 방법**: SheetKit에는 없습니다. `sheetData` 안에서 Markup Compatibility를 쓰는 신뢰할 수 없는 파일이라면 SheetKit이 읽은 셀 데이터에 의존하지 마세요.
 - **상태**: 예정된 작업이 없습니다.
 
 ### 해결됨: prefix가 있는 SpreadsheetML namespace
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.
 
-## Node.js binding
+## Node.js 바인딩
 
-### Native panic은 JavaScript 오류가 되며, 해당 instance는 폐기해야 합니다
+### 네이티브 panic은 JavaScript 오류가 되며, 해당 인스턴스는 버려야 합니다
 
-Node.js binding의 모든 function, method, getter, constructor는 Rust panic을 잡아 process를 중단하는 대신 `code: 'GenericFailure'`인 JavaScript `Error`를 throw합니다. 비동기 작업(`Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, `writeBuffer`)은 고정된 message로 reject됩니다. 동기 호출에는 napi-rs가 전달하는 panic message가 담기며, 이 message에 입력 파일의 텍스트가 인용될 수 있습니다. Panic은 항상 SheetKit의 bug입니다.
+Node.js 바인딩의 모든 함수, 메서드, getter, 생성자는 Rust panic이 일어나면 프로세스를 끝내지 않고 `code: 'GenericFailure'`인 JavaScript `Error`를 던집니다. 비동기 작업(`Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, `writeBuffer`)은 고정된 메시지로 reject됩니다. 동기 호출의 오류에는 napi-rs가 전달하는 panic 메시지가 담기며, 이 메시지에 입력 파일의 텍스트가 인용될 수 있습니다. panic은 언제나 SheetKit의 버그입니다.
 
-- **영향**: Panic으로 작업이 중간에 멈출 수 있으므로 해당 작업을 실행한 `Workbook`, stream writer, stream reader가 일관되지 않은 상태로 남을 수 있습니다. SheetKit은 이 instance를 사용 불가로 표시하지 않습니다. Stack overflow와 다른 panic이 unwind되는 중에 발생한 panic(예: `Drop` 구현 안의 panic)은 여전히 process를 중단합니다.
-- **우회 방법**: Native 호출에서 예상하지 못한 오류가 발생하면 호출한 instance를 폐기하고 저장하지 마세요. 대신 원본 파일을 다시 여세요. 이런 오류의 message를 신뢰할 수 없는 사용자에게 그대로 보여 주지 마세요. 원인이 된 입력을 보고해 주세요.
+- **영향**: panic으로 작업이 중간에 멈출 수 있으므로, 그 작업을 실행한 `Workbook`, 스트림 writer, 스트림 reader가 일관되지 않은 상태로 남을 수 있습니다. SheetKit은 이 인스턴스를 사용 불가로 표시하지 않습니다. stack overflow, 그리고 다른 panic이 unwind되는 도중에 일어난 panic(예: `Drop` 구현 안의 panic)은 여전히 프로세스를 끝냅니다.
+- **우회 방법**: 네이티브 호출에서 예상하지 못한 오류가 나면 그 인스턴스를 버리고 저장하지 마세요. 원본 파일을 다시 여세요. 이런 오류의 메시지를 신뢰할 수 없는 사용자에게 그대로 보여 주지 마세요. 원인이 된 입력은 보고해 주세요.
 - **상태**: 설계대로 동작합니다. 개별 panic은 발견되는 대로 수정합니다.
 
 ## 기여자 참고 사항
 
-### `Cargo.lock`은 commit되지 않습니다
+### 해결됨: `Cargo.lock`을 저장소에서 관리합니다
 
-`Cargo.lock`은 `.gitignore`에 포함되어 있으므로 각 checkout은 처음 build할 때 dependency version을 결정합니다. 따라서 같은 revision을 두 번 build해도 서로 다른 dependency version을 사용할 수 있습니다.
-
-- **영향**: 같은 revision의 build가 재현된다고 보장할 수 없으며, revision 간 benchmark 비교에 dependency 변경과 code 변경이 섞일 수 있습니다.
-- **우회 방법**: 정상 동작이 확인된 build의 `Cargo.lock`을 보관해 두고 다른 checkout에 복사하세요. Revision 비교 script는 이 작업을 자동으로 수행합니다. `benchmarks/COMPARISON.md`를 참고하세요.
-- **상태**: 예정된 작업이 없습니다.
+`Cargo.lock`을 저장소에 commit하므로, 같은 revision을 build하면 같은 dependency version을 사용합니다.

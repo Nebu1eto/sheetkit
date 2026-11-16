@@ -22,7 +22,7 @@ flowchart TD
 Low-level XML data structures mapping to OOXML schemas. Each file corresponds to a major OOXML part:
 
 | File | OOXML Part |
-|---|---|
+| --- | --- |
 | `worksheet.rs` | Worksheet (sheet data, merge cells, conditional formatting, validations) |
 | `shared_strings.rs` | SharedStrings (SST) |
 | `styles.rs` | Stylesheet (fonts, fills, borders, number formats, XF records, DXF records) |
@@ -46,7 +46,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 **Core modules:**
 
 | Module | Responsibility |
-|---|---|
+| --- | --- |
 | `workbook.rs` | Opens ZIP, deserializes XML parts, manages mutable state, serializes and saves |
 | `cell.rs` | `CellValue` enum (String, Number, Bool, Empty, Date, Formula, Error), date serial number conversion via chrono |
 | `sst.rs` | Shared Strings Table runtime with HashMap for O(1) string deduplication |
@@ -73,7 +73,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 **Formula subsystem** (`formula/`):
 
 | File | Responsibility |
-|---|---|
+| --- | --- |
 | `parser.rs` | nom-based formula parser producing an AST. Handles operator precedence, cell references, range references, function calls, string/number/boolean literals |
 | `ast.rs` | AST node types (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal, etc.) |
 | `eval.rs` | Formula evaluator. Uses `CellDataProvider` trait for workbook data access; `CellSnapshot` (HashMap) is a standalone provider. `calculate_all()` builds a dependency graph and uses Kahn's algorithm for topological sort |
@@ -89,7 +89,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 **Utilities** (`utils/`):
 
 | File | Responsibility |
-|---|---|
+| --- | --- |
 | `cell_ref.rs` | Cell reference parsing: "A1" to (row, col), column letter conversion, range parsing |
 | `constants.rs` | Shared constants |
 
@@ -171,7 +171,7 @@ The StreamWriter provides a forward-only API for generating large .xlsx files wi
 Key design decisions:
 
 - **Inline strings (`t="inlineStr"`)** are used instead of the shared string table (SST). This eliminates SST index remapping and allows each row to be serialized independently.
-- **Temp file buffering**: `BufWriter<NamedTempFile>` gives OS-level write buffering with automatic cleanup.
+- **Temp file buffering**: rows are written through a `BufWriter` to an unnamed temporary file (`tempfile::tempfile()`), which the operating system removes when it is closed.
 - **Cell values cannot be read from streamed sheets before save.** The workbook stores an empty placeholder `WorksheetXml` for sheet management; the actual data is only in the temp file. Save and reopen to read cells.
 
 Constraints:
@@ -258,7 +258,7 @@ All multi-byte values are little-endian. The buffer has four sections.
 **Header** (16 bytes):
 
 | Offset | Size | Field | Description |
-|--------|------|-------|-------------|
+| -------- | ------ | ------- | ------------- |
 | 0 | 4 | magic | `0x534B5244` ("SKRD") |
 | 4 | 2 | version | Protocol version (currently 1) |
 | 6 | 4 | row_count | Number of rows in the buffer |
@@ -272,7 +272,7 @@ Each row entry is 8 bytes: a `u32` row number followed by a `u32` byte offset in
 **String Table**:
 
 | Field | Size | Description |
-|-------|------|-------------|
+| ------- | ------ | ------------- |
 | count | 4 | Number of strings |
 | blob_size | 4 | Total size of the UTF-8 blob in bytes |
 | offsets | count * 4 | Byte offset of each string within the blob |
@@ -285,7 +285,7 @@ Strings are referenced by index from cell payloads. The JavaScript side uses `Te
 Each cell is encoded as a 1-byte type tag followed by an 8-byte payload. The type tags are:
 
 | Tag | Type | Payload |
-|-----|------|---------|
+| ----- | ------ | --------- |
 | 0x00 | Empty | unused (8 zero bytes) |
 | 0x01 | Number | f64 IEEE 754 |
 | 0x02 | String | u32 string table index + 4 padding bytes |
@@ -297,15 +297,13 @@ Each cell is encoded as a 1-byte type tag followed by an 8-byte payload. The typ
 
 The fixed 9-byte stride per cell enables O(1) random access in dense mode: the offset of cell at (row, col) is `cell_data_start + row_offset + col * 9`.
 
-### Dense/Sparse Auto-Switch
+### Dense and Sparse Layouts
 
-The buffer encoder automatically selects between dense and sparse layout based on cell density within the bounding rectangle.
+The traversal mode selects the layout. Sparse is the default; dense is requested with `mode: 'dense'` (Rust: `TraversalMode::Dense`).
 
-**Density threshold**: 30% of cells occupied.
+- **Sparse layout** (default): Each row stores a `u16` cell count followed by variable-length entries. Each entry is 11 bytes: `u16` column index + `u8` type + 8-byte payload. Only non-empty cells are stored, so a few distant cells do not produce a large buffer.
 
-- **Dense layout** (density >= 30%): The cell data section is a flat `row_count * col_count * 9` byte grid. Every position in the bounding rectangle has a 9-byte slot, including empty cells. This enables O(1) direct offset addressing: `offset = row_index_offset + col * 9`.
-
-- **Sparse layout** (density < 30%): Each row stores a `u16` cell count followed by variable-length entries. Each entry is 11 bytes: `u16` column index + `u8` type + 8-byte payload. Only non-empty cells are stored. This avoids wasting space on sheets where data is scattered across a large range with many gaps.
+- **Dense layout**: The cell data section is a flat `row_count * col_count * 9` byte grid. Every position in the bounding rectangle has a 9-byte slot, including empty cells. This enables O(1) direct offset addressing: `offset = row_index_offset + col * 9`.
 
 The sparse flag is encoded in bit 0 of the header's flags field. The JavaScript decoder reads this flag and switches decoding strategy accordingly.
 
@@ -313,7 +311,9 @@ The sparse flag is encoded in bit 0 of the header's flags field. The JavaScript 
 
 `getRowsBufferV2` and the Node.js row readers (`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`) in their default sparse mode use a second layout with magic `0x534B5232` ("SKR2"). It is always sparse and has no string table: each cell is `u16` column + `u8` type + a variable payload, and string, error, formula, and rich-string cells carry `u32` length + UTF-8 bytes inline.
 
-A shared string that repeats is written inline only in its first cell. Each later cell with the same shared string index uses type `0x08` with a `u32` payload: the offset, within the cell data section, of the earlier `0x02` or `0x07` cell record that holds the text. The referencing cell takes that record's type and text, and the decoders decode the text once and reuse it. A buffer with at least one reference has version 3 in its header; a buffer without references keeps version 2, so its bytes are unchanged. Decoders reject type `0x08` in a version 2 buffer and a reference that does not name an earlier string record.
+With string references enabled, a shared string that repeats is written inline only in its first cell. Each later cell with the same shared string index uses type `0x08` with a `u32` payload: the offset, within the cell data section, of the earlier `0x02` or `0x07` cell record that holds the text. The referencing cell takes that record's type and text, and the decoders decode the text once and reuse it. A buffer with at least one reference has version 3 in its header; a buffer without references keeps version 2, so its bytes are unchanged. Decoders reject type `0x08` in a version 2 buffer and a reference that does not name an earlier string record.
+
+`getRowsBufferV2` enables string references only when called with `stringReferences: true` (Rust: `TraversalOptions::with_string_references(true)`), so by default it returns version 2 buffers that SheetKit 1.0 decoders also read. The Node.js row readers always enable them, because they decode the buffer with SheetKit's own decoders.
 
 ### Internal Optimizations
 

@@ -4,6 +4,8 @@ StreamWriter는 행 수에 관계없이 일정한 메모리 사용량으로 대�
 
 행은 반드시 오름차순으로 작성해야 합니다. 열 너비, 스타일, 틀 고정 등은 행을 쓰기 전에 설정해야 합니다. `apply_stream_writer()` 이후 스트리밍된 시트의 셀 값은 직접 읽을 수 없으며, 데이터를 읽으려면 저장 후 다시 열어야 합니다.
 
+라이터에 쓰는 스타일 ID는 `apply_stream_writer()` 전후 어느 때든 `add_style` / `addStyle`로 등록할 수 있지만, 저장할 때는 존재해야 합니다. 스트림으로 쓴 셀, 행, 열 가운데 하나라도 워크북에 없는 ID를 쓰고 있으면 저장은 아무것도 쓰기 전에 `style not found` 오류로 실패합니다.
+
 #### Rust
 
 ```rust
@@ -82,7 +84,7 @@ await wb.save('large_file.xlsx');
 
 #### 성능 참고
 
-StreamWriter는 대규모 쓰기에 최적화되어 있습니다. 각 `write_row()` 호출은 행을 XML로 serialize하여 디스크의 임시 파일(`NamedTempFile`)에 직접 기록합니다. 인라인 문자열(`t="inlineStr"`)을 사용하여 SST 인덱스 재매핑이 필요하지 않으며, 각 행을 독립적으로 serialize할 수 있습니다. 저장 시 임시 파일에서 ZIP 엔트리로 행 데이터를 직접 스트리밍하여, 전체 시트 XML이 메모리에 한꺼번에 존재하지 않습니다.
+StreamWriter는 대규모 쓰기에 최적화되어 있습니다. 각 `write_row()` 호출은 행을 XML로 serialize하여 디스크의 이름 없는 임시 파일에 바로 기록합니다. 인라인 문자열(`t="inlineStr"`)을 사용하여 SST 인덱스 재매핑이 필요하지 않으며, 각 행을 독립적으로 serialize할 수 있습니다. 저장 시 임시 파일에서 ZIP 엔트리로 행 데이터를 직접 스트리밍하여, 전체 시트 XML이 메모리에 한꺼번에 존재하지 않습니다.
 
 이 접근 방식은 행 수에 관계없이 O(1) 메모리 사용량을 보장합니다.
 
@@ -260,6 +262,8 @@ wb.unmergeCell('Sheet1', 'A1:C1');
 ### 하이퍼링크
 
 셀에 하이퍼링크를 설정합니다. 외부 URL, 이메일, 내부 시트 참조의 세 가지 유형을 지원합니다.
+
+셀은 `b2`나 `$B$2`처럼 어떤 A1 표기로 지정해도 됩니다. SheetKit은 이를 표준 형태(`B2`)로 저장하므로, `b2`에 링크를 설정하면 `B2`의 링크가 교체됩니다. 대상과 텍스트의 길이 제한은 [하이퍼링크 API 레퍼런스](../api-reference/data-features.md#set-cell-hyperlink-setcellhyperlink)를 참고하세요.
 
 #### Rust
 
@@ -1092,7 +1096,7 @@ const opts = wb.getSheetViewOptions("Sheet1");
 
 보기 모드: `"normal"` (기본값), `"pageBreak"`, `"pageLayout"`. 확대/축소 범위: 10-400.
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#31-시트-보기-옵션)를 참조하세요.
+자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#시트-보기-옵션)를 참조하세요.
 
 ---
 
@@ -1141,7 +1145,7 @@ const vis = wb.getSheetVisibility("Config"); // "hidden"
 wb.setSheetVisibility("Config", "visible");
 ```
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#32-시트-표시-여부)를 참조하세요.
+자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#시트-표시-여부)를 참조하세요.
 
 ---
 
@@ -1219,7 +1223,7 @@ const invalid = wb.getThemeColor(99, null); // null
 
 테마 색상 인덱스: 0 (dk1), 1 (lt1), 2 (dk2), 3 (lt2), 4-9 (accent1-6), 10 (hlink), 11 (folHlink).
 
-그래디언트 채우기를 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#27-theme-colors)를 참조하세요.
+그래디언트 채우기를 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#테마-색상)를 참조하세요.
 
 ---
 
@@ -1282,7 +1286,7 @@ if (runs) {
 }
 ```
 
-`RichTextRun` 필드 및 `rich_text_to_plain`을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#28-서식-있는-텍스트)를 참조하세요.
+`RichTextRun` 필드 및 `rich_text_to_plain`을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#서식-있는-텍스트)를 참조하세요.
 
 ---
 
@@ -1329,7 +1333,7 @@ const wb2 = Workbook.openWithPasswordSync('encrypted.xlsx', 'secret');
 const wb3 = await Workbook.openWithPassword('encrypted.xlsx', 'secret');
 ```
 
-에러 타입 및 암호화 사양을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#29-파일-암호화)를 참조하세요.
+에러 타입 및 암호화 사양을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#파일-암호화)를 참조하세요.
 ---
 
 ### 성능 최적화
@@ -1376,7 +1380,7 @@ const data = sheet.toArray();
 
 #### getRowsBuffer() -- 커스텀 처리
 
-raw Buffer를 직접 사용하여 커스텀 디코더를 구현하거나 네트워크로 전송할 수 있습니다. Buffer 형식은 [아키텍처](../architecture.md#6-buffer-기반-ffi-전송) 문서를 참조하세요.
+raw Buffer를 직접 사용하여 커스텀 디코더를 구현하거나 네트워크로 전송할 수 있습니다. Buffer 형식은 [아키텍처](../architecture.md#buffer-기반-ffi-전송) 문서를 참조하세요.
 
 ```typescript
 const buf = wb.getRowsBuffer('Sheet1');
@@ -1394,7 +1398,7 @@ const buf = wb.getRowsBuffer('Sheet1');
 | `getRowsBuffer()` + `SheetData` | ~50MB | Buffer만 유지, 필요 시 디코딩 |
 | `getRowsBuffer()` (raw) | ~30MB | Buffer만 유지, 디코딩 없음 |
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#30-대량-데이터-전송)를 참조하세요.
+자세한 API 설명은 [API 레퍼런스](../api-reference/advanced.md#대량-데이터-전송)를 참조하세요.
 
 ---
 

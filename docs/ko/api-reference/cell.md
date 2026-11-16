@@ -18,9 +18,9 @@
 ### 텍스트와 오류 값 규칙
 
 - UTF-8 길이가 32,767바이트를 넘는 텍스트는 `CellValueTooLong`(TypeScript에서는 `cell value too long`)으로 거부됩니다. 서식 있는 텍스트는 모든 run의 길이를 합산합니다.
-- 오류 값(`CellValue::Error` 또는 `valueType: "error"`인 수식 결과)은 Excel 오류 토큰인 `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!`, `#PYTHON!` 중 하나여야 합니다. 그 밖의 값은 `InvalidArgument`로 거부됩니다. 이 규칙은 `set_cell_value`, `set_cell_values`, `set_sheet_data`, raw buffer 전송, stream writer에 모두 적용됩니다.
+- 오류 값(`CellValue::Error` 또는 `valueType: "error"`인 수식 결과)은 Excel 오류 토큰인 `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!`, `#PYTHON!` 중 하나여야 합니다. 그 밖의 값은 `InvalidArgument`로 거부됩니다. 이 규칙은 `set_cell_value`, `set_cell_values`, `set_sheet_data`, raw 버퍼 전송, 스트림 쓰기에 모두 적용됩니다.
 - XML 1.0은 tab, line feed, carriage return을 제외한 제어 문자와 U+FFFE, U+FFFF를 담을 수 없습니다. SheetKit은 셀 텍스트와 메모 텍스트의 이런 문자를 Excel의 `_xHHHH_` 형식(예: `_x0001_`)으로 저장하고 열 때 다시 복원하므로 값이 그대로 유지됩니다. 텍스트에 있는 `_xHHHH_` 문자열 자체는 Excel과 같이 `_x005F_xHHHH_`로 저장되며, Excel이 기록한 `_xHHHH_` escape는 열 때 복원됩니다. 그 밖의 모든 저장 필드(이름, 하이퍼링크, 문서 속성, 스타일, 차트 등)에서는 저장할 때 이런 문자가 제거됩니다.
-- 텍스트의 carriage return과 attribute 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장되므로 다른 XML reader도 SheetKit이 저장한 값과 같은 값을 읽습니다.
+- 텍스트의 carriage return과, 속성 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장됩니다. 그래서 다른 XML reader도 SheetKit이 저장한 값과 같은 값을 읽습니다.
 
 ### DateValue (TypeScript)
 
@@ -65,12 +65,12 @@ const value = wb.getCellValue("Sheet1", "A1");
 
 #### 저장된 값을 읽는 규칙
 
-`get_cell_value`, `get_rows`, `get_cols`, streaming reader, 그리고 `getRows`, `toJSON`, `toCSV`가 사용하는 row buffer는 같은 분류 규칙을 공유합니다. 따라서 같은 셀은 어떤 API로 읽어도 같은 값을 반환합니다.
+`get_cell_value`, `get_rows`, `get_cols`, 스트리밍 reader, 그리고 `getRows`, `toJSON`, `toCSV`가 사용하는 행 버퍼는 같은 분류 규칙을 따릅니다. 따라서 같은 셀은 어떤 API로 읽어도 같은 값을 반환합니다.
 
 - 숫자 셀(`t="n"`, 타입 없음, 알 수 없는 타입)은 유한한 숫자여야 합니다. `NaN`, 무한대, `1e999`처럼 범위를 넘는 리터럴, 그 밖의 숫자가 아닌 텍스트는 `invalid number` 오류가 됩니다. 앞뒤의 XML 공백은 무시됩니다.
 - 공유 문자열 셀(`t="s"`)은 공유 문자열 테이블의 인덱스여야 합니다. 형식이 잘못되었거나 범위를 벗어난 인덱스는 오류입니다.
 - 오류 셀(`t="e"`)의 텍스트가 `#N/A` 같은 Excel 오류 토큰이 아니면 문자열로 읽습니다.
-- 불리언 셀은 `1` 또는 `true`이면 `true`, 그 밖에는 `false`로 읽습니다.
+- 불리언 셀은 값이 `1`이거나 대소문자와 관계없이 `true`이면 `true`, 그 밖에는 `false`로 읽습니다.
 - 인라인 문자열은 직접 텍스트 뒤에 모든 rich text run을 이어 붙인 값으로 읽습니다. 윗주(phonetic) run은 값에 포함되지 않습니다. CDATA 구간과 문자 참조는 일반 텍스트입니다.
 - 수식의 캐시된 결과도 같은 규칙을 따릅니다. 규칙에 맞지 않는 캐시 값은 캐시된 결과가 없는 것으로 읽습니다.
 
@@ -80,7 +80,7 @@ const value = wb.getCellValue("Sheet1", "A1");
 
 셀에 값을 설정합니다. null을 전달하면 셀이 비워집니다.
 
-숫자, 날짜 일련번호, 숫자 또는 날짜 형식의 수식 캐시 결과는 유한한 값이어야 합니다. `NaN`과 무한대는 스트림 라이터와 같은 `Error::StreamNonFiniteValue`("streamed numeric values must be finite") 오류를 반환합니다. `set_cell_values`, `set_row_values`, `set_sheet_data`, 버퍼 전송에도 같은 규칙이 적용됩니다. 서식 있는 텍스트 run의 크기는 0보다 큰 유한한 값이어야 합니다. Node.js에서 객체 값은 자체 `type` 속성을 가져야 합니다. `"date"`이면 자체 `serial`, `"formula"`이면 자체 `formula`가 필요합니다. 그 밖의 `type`이나 프로토타입에서 상속된 `type`은 날짜나 수식으로 기록되지 않고 오류가 발생합니다.
+숫자, 날짜 일련번호, 숫자 또는 날짜 형식의 수식 캐시 결과는 유한한 값이어야 합니다. `NaN`과 무한대는 스트림 라이터와 같은 `Error::StreamNonFiniteValue`("streamed numeric values must be finite") 오류를 반환합니다. `set_cell_values`, `set_row_values`, `set_sheet_data`, 버퍼 전송에도 같은 규칙이 적용됩니다. 서식 있는 텍스트 run의 글꼴 크기는 0보다 큰 유한한 값이어야 합니다. Node.js에서 객체 값에는 자체 `type` 속성이 있어야 합니다. `type`이 `"date"`이면 자체 `serial`이, `"formula"`이면 자체 `formula`가 필요합니다. 그 밖의 `type`이나 프로토타입에서 상속된 `type`은 날짜나 수식으로 기록되지 않고 오류가 발생합니다.
 
 **Rust:**
 

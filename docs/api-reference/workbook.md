@@ -111,7 +111,6 @@ await wb.save("/srv/shared/report.xlsx", undefined, { followSymlinks: false });
 
 Encrypted saves take the same policy through `save_with_password_with_symlink_policy` in Rust and `followSymlinks` in the `options` argument of `saveWithPasswordSync` and `saveWithPassword` in Node.js.
 
-
 ### `Workbook::open_from_buffer(data)` / `Workbook.openBufferSync(data)`
 
 Open a workbook from an in-memory byte buffer instead of a file path. Useful for processing uploaded files or data received over the network.
@@ -281,7 +280,10 @@ Options for controlling how a workbook is opened and parsed. All fields are opti
 | `sheets` | `Option<Vec<String>>` | `string[]?` | all | Only parse sheets whose names are in this list. Unselected sheets exist in the workbook but contain no data. |
 | `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | Compatibility override for aggregate declared and actual ZIP bytes. |
 | `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | Compatibility override for the archive entry limit. The central directory is also limited to 1 KiB per allowed entry. |
-| `limits` | `OpenLimits` | `JsOpenLimits?` | finite secure defaults | Independent limits for input, entries, XML, compression ratio, and retained package bytes. The retained-bytes limit (512 MiB) separately bounds the fixed-size memory of list elements that typed XML parsing creates during one open or one lazy sheet hydration, such as styles, shared strings, relationships, and worksheet metadata lists; worksheet rows and cells are not counted. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. |
+| `limits` | `OpenLimits` | n/a | finite secure defaults | Rust only. Independent limits for input, entries, XML, compression ratio, retained package bytes, and parsed XML elements. Node.js sets the fields below as top-level options. |
+| `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB | Bytes accepted from the outer ZIP or encrypted container. |
+| `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB | Bytes read from one XML part, including parts loaded lazily. |
+| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | Memory of the list elements that XML parsing creates during one open or one lazy sheet load, such as shared strings and their runs, style records, and relationships. Worksheet rows and cells are not counted. Must be from 1 byte to 4 GiB. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. Rust also offers `OpenOptions::max_parsed_element_bytes`. |
 | `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB. Non-empty entries with zero compressed bytes always reject. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | Controls how date-formatted number cells are surfaced while reading. |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | Reject password-protected files that use Standard Encryption, which has no integrity check. Requires the `encryption` feature in Rust. See [File Encryption](./advanced.md#file-encryption). |
@@ -437,15 +439,18 @@ Forward-only streaming reader for worksheet data. Created via `Workbook.openShee
 | `close()` | `Promise<void>` | Release resources. Called automatically by `for await`. |
 | `[Symbol.asyncIterator]()` | `AsyncGenerator<JsRowData[]>` | Async iterator yielding batches. |
 
-### `wb.getRowsBufferV2(sheet)` (TypeScript only)
+### `wb.getRowsBufferV2(sheet, options?)` (TypeScript only)
 
-Serialize a sheet's cell data into a v2 binary buffer with inline strings. Unlike the v1 format (`getRowsBuffer`), the v2 format eliminates the global string table, enabling incremental row-by-row decoding.
+Serialize a sheet's cell data into a v2 binary buffer with inline strings. Unlike the v1 format (`getRowsBuffer`), the v2 format eliminates the global string table, enabling incremental row-by-row decoding. The v2 format is always sparse, and `options.limits` bounds the traversal as it does for `getRows`.
 
-A shared string that several cells use is stored once, in its first cell; later cells hold a 4-byte reference to that cell. A buffer that contains such references carries version 3 in its header, and one without them keeps version 2. `SheetData`, the row decoders, and `setSheetDataBuffer` read both versions; a custom decoder must handle cell type `0x08` or reject version 3.
+By default every string is written inline and the header says version 2, the format SheetKit 1.0 produced. With `stringReferences: true`, a shared string that several cells use is stored once, in its first cell, and later cells hold a 4-byte reference to that cell (cell type `0x08`). A buffer that contains such references carries version 3 in its header; one without repeated strings stays at version 2. `SheetData`, the bundled decoders, and `setSheetDataBuffer` read both versions. A custom decoder must handle cell type `0x08` or reject version 3, and decoders from SheetKit 1.0 reject it. In Rust, pass `TraversalOptions::default().with_string_references(true)` to `sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options`.
 
 ```typescript
 const bufV2 = wb.getRowsBufferV2("Sheet1");
+const compact = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
 ```
+
+The layout is described in [Architecture](../architecture.md#inline-string-format-v2).
 
 **Returns:** `Buffer`
 
