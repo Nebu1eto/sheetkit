@@ -1968,13 +1968,7 @@ impl Workbook {
                 raw,
                 &slicer_cache_rids,
             )?;
-            write_bytes_part(
-                zip,
-                "xl/workbook.xml",
-                xml.as_bytes(),
-                options,
-                limits.xml_part_bytes,
-            )?;
+            write_generated_xml_part(zip, "xl/workbook.xml", &xml, options, limits.xml_part_bytes)?;
         } else if let (Some(raw), Some(baseline)) =
             (&self.raw_workbook_xml, &self.workbook_xml_baseline)
         {
@@ -2192,13 +2186,7 @@ impl Workbook {
                     worksheet_controls.get(&i).map(Vec::as_slice).unwrap_or(&[]),
                     self.sheet_controls_dirty.get(i).copied().unwrap_or(false),
                 )?;
-                write_bytes_part(
-                    zip,
-                    &entry_name,
-                    xml.as_bytes(),
-                    options,
-                    limits.xml_part_bytes,
-                )?;
+                write_generated_xml_part(zip, &entry_name, &xml, options, limits.xml_part_bytes)?;
             }
         }
 
@@ -2350,7 +2338,7 @@ impl Workbook {
             } else {
                 serialize_xml(pcr)?
             };
-            write_bytes_part(zip, path, xml.as_bytes(), options, limits.xml_part_bytes)?;
+            write_generated_xml_part(zip, path, &xml, options, limits.xml_part_bytes)?;
         }
 
         // xl/tables/table{N}.xml
@@ -2374,13 +2362,7 @@ impl Workbook {
                 XML_DECLARATION,
                 sheetkit_xml::slicer::serialize_slicer_cache(scd),
             );
-            write_bytes_part(
-                zip,
-                path,
-                xml_str.as_bytes(),
-                options,
-                limits.xml_part_bytes,
-            )?;
+            write_generated_xml_part(zip, path, &xml_str, options, limits.xml_part_bytes)?;
         }
 
         // xl/theme/theme1.xml
@@ -2418,10 +2400,10 @@ impl Workbook {
             )?;
         } else if let Some(ref props) = self.core_properties {
             let xml_str = sheetkit_xml::doc_props::serialize_core_properties(props);
-            write_bytes_part(
+            write_generated_xml_part(
                 zip,
                 "docProps/core.xml",
-                xml_str.as_bytes(),
+                &xml_str,
                 options,
                 limits.xml_part_bytes,
             )?;
@@ -2451,10 +2433,10 @@ impl Workbook {
             )?;
         } else if let Some(ref props) = self.custom_properties {
             let xml_str = sheetkit_xml::doc_props::serialize_custom_properties(props);
-            write_bytes_part(
+            write_generated_xml_part(
                 zip,
                 "docProps/custom.xml",
-                xml_str.as_bytes(),
+                &xml_str,
                 options,
                 limits.xml_part_bytes,
             )?;
@@ -4140,7 +4122,8 @@ fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawShar
                 if name.as_ref() == "t" {
                     if let (Some(item), Some(target)) = (current_item.as_mut(), text_target.take())
                     {
-                        let value = std::mem::take(&mut text_value);
+                        let value =
+                            sheetkit_xml::xstring::decode_owned(std::mem::take(&mut text_value));
                         match target {
                             SharedStringTextTarget::Plain => item.plain = Some(value),
                             SharedStringTextTarget::Run => item.runs.push(value),
@@ -5132,6 +5115,7 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
         limit: u64,
         written: u64,
         error: Option<Error>,
+        sanitizer: crate::utils::xml_output::XmlOutputSanitizer,
     }
 
     impl<W: std::io::Write + std::io::Seek> std::fmt::Write for XmlPartWriter<'_, W> {
@@ -5139,6 +5123,7 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
             if self.error.is_some() {
                 return Err(std::fmt::Error);
             }
+            let value = self.sanitizer.sanitize(value);
             let amount = u64::try_from(value.len()).unwrap_or(u64::MAX);
             let observed = self.written.saturating_add(amount);
             if observed > self.limit {
@@ -5168,6 +5153,7 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
         limit,
         written: 0,
         error: None,
+        sanitizer: crate::utils::xml_output::XmlOutputSanitizer::new(),
     };
     let declaration = writeln!(output, "{XML_DECLARATION}");
     if let Some(error) = output.error.take() {
@@ -5199,6 +5185,19 @@ fn write_bytes_part<W: std::io::Write + std::io::Seek>(
         .map_err(|e| Error::Zip(e.to_string()))?;
     zip.write_all(bytes)?;
     Ok(())
+}
+
+/// Write an XML document SheetKit generated as a string, after the same
+/// character filtering [`write_xml_part`] applies to serialized parts.
+fn write_generated_xml_part<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    xml: &str,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
+    let xml = crate::utils::xml_output::sanitize_xml_document(xml);
+    write_bytes_part(zip, name, xml.as_bytes(), options, limit)
 }
 
 fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(

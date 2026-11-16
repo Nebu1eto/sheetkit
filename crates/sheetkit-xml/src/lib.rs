@@ -35,6 +35,7 @@ pub mod theme;
 pub mod threaded_comment;
 pub mod workbook;
 pub mod worksheet;
+pub mod xstring;
 
 /// Canonical SpreadsheetML main namespace, used when a root omits `xmlns`.
 pub(crate) fn default_spreadsheet_ml_ns() -> String {

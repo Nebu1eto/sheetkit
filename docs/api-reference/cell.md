@@ -75,6 +75,13 @@ wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672 });
 | `CellValue::RichString(Vec<RichTextRun>)` | `string` | Rich text (returned as concatenated plain text in TS) |
 | `CellValue::Empty` | `null` | Empty cell |
 
+### Text and Error Value Rules
+
+- Text whose UTF-8 length exceeds 32,767 bytes is rejected with `CellValueTooLong` (`cell value too long` in TypeScript). For rich text the lengths of all runs are added together.
+- An error value (`CellValue::Error`, or a formula result with `valueType: "error"`) must be one of Excel's error tokens: `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!` or `#PYTHON!`. Any other value is rejected with `InvalidArgument`. This applies to `set_cell_value`, `set_cell_values`, `set_sheet_data`, the raw buffer transfer and the stream writer.
+- XML 1.0 cannot carry control characters other than tab, line feed and carriage return, nor U+FFFE and U+FFFF. In cell text and comment text SheetKit saves such a character in Excel's `_xHHHH_` form (for example `_x0001_`) and decodes it on open, so the value round-trips. A literal `_xHHHH_` sequence in text is saved as `_x005F_xHHHH_`, as Excel does, and `_xHHHH_` escapes in files written by Excel are decoded on open. In every other saved field (names, hyperlinks, document properties, styles, charts and so on) these characters are removed when the workbook is saved.
+- A carriage return in text, and a tab, line feed or carriage return in an attribute value, is saved as a numeric character reference, so other XML readers see the value SheetKit stored.
+
 ### DateValue (TypeScript)
 
 The `DateValue` object is used for date cells in TypeScript:

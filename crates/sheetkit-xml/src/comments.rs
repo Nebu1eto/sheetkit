@@ -92,7 +92,11 @@ enum CommentTextElement {
 
 #[derive(Deserialize)]
 struct CommentTextValue {
-    #[serde(rename = "$value", default)]
+    #[serde(
+        rename = "$value",
+        default,
+        deserialize_with = "crate::xstring::deserialize"
+    )]
     value: String,
 }
 
@@ -102,7 +106,12 @@ pub struct CommentRun {
     #[serde(rename = "rPr", skip_serializing_if = "Option::is_none")]
     pub rpr: Option<CommentRunProperties>,
 
-    #[serde(rename = "t")]
+    /// Decoded text; written and read as `ST_Xstring` (see [`crate::xstring`]).
+    #[serde(
+        rename = "t",
+        serialize_with = "crate::xstring::serialize",
+        deserialize_with = "crate::xstring::deserialize"
+    )]
     pub t: String,
 }
 

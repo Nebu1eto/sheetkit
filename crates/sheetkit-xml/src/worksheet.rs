@@ -530,7 +530,14 @@ pub struct CellFormula {
 /// Inline string within a cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InlineString {
-    #[serde(rename = "t", skip_serializing_if = "Option::is_none")]
+    /// Decoded text; written and read as `ST_Xstring` (see [`crate::xstring`]).
+    #[serde(
+        rename = "t",
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "crate::xstring::serialize_option",
+        deserialize_with = "crate::xstring::deserialize_option"
+    )]
     pub t: Option<String>,
 
     /// Rich text runs. Their formatting is preserved in XML but callers can

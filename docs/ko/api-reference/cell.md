@@ -15,6 +15,13 @@
 | 오류 | `CellValue::Error(String)` | `string` (오류 문자열) | #DIV/0!, #N/A 등 |
 | 서식 있는 텍스트 | `CellValue::RichString(Vec<RichTextRun>)` | `string` (연결된 텍스트) | 여러 서식 run으로 구성된 텍스트 |
 
+### 텍스트와 오류 값 규칙
+
+- UTF-8 길이가 32,767바이트를 넘는 텍스트는 `CellValueTooLong`(TypeScript에서는 `cell value too long`)으로 거부됩니다. 서식 있는 텍스트는 모든 run의 길이를 합산합니다.
+- 오류 값(`CellValue::Error` 또는 `valueType: "error"`인 수식 결과)은 Excel 오류 토큰인 `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!`, `#PYTHON!` 중 하나여야 합니다. 그 밖의 값은 `InvalidArgument`로 거부됩니다. 이 규칙은 `set_cell_value`, `set_cell_values`, `set_sheet_data`, raw buffer 전송, stream writer에 모두 적용됩니다.
+- XML 1.0은 tab, line feed, carriage return을 제외한 제어 문자와 U+FFFE, U+FFFF를 담을 수 없습니다. SheetKit은 셀 텍스트와 메모 텍스트의 이런 문자를 Excel의 `_xHHHH_` 형식(예: `_x0001_`)으로 저장하고 열 때 다시 복원하므로 값이 그대로 유지됩니다. 텍스트에 있는 `_xHHHH_` 문자열 자체는 Excel과 같이 `_x005F_xHHHH_`로 저장되며, Excel이 기록한 `_xHHHH_` escape는 열 때 복원됩니다. 그 밖의 모든 저장 필드(이름, 하이퍼링크, 문서 속성, 스타일, 차트 등)에서는 저장할 때 이런 문자가 제거됩니다.
+- 텍스트의 carriage return과 attribute 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장되므로 다른 XML reader도 SheetKit이 저장한 값과 같은 값을 읽습니다.
+
 ### DateValue (TypeScript)
 
 날짜 셀을 표현하는 객체입니다.

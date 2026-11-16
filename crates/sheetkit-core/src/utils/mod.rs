@@ -2,6 +2,7 @@
 
 pub mod cell_ref;
 pub mod constants;
+pub(crate) mod xml_output;
 
 pub(crate) fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r')
@@ -33,5 +34,17 @@ pub(crate) fn push_general_ref(
             name.to_string(),
         )
         .into()),
+    }
+}
+
+/// Reject an error cell value that is not one of Excel's error tokens
+/// (`#N/A`, `#DIV/0!`, ...), since Excel repairs any other `t="e"` value.
+pub(crate) fn validate_error_cell_value(value: &str) -> crate::error::Result<()> {
+    if crate::output::is_excel_error_token(value) {
+        Ok(())
+    } else {
+        Err(crate::error::Error::InvalidArgument(
+            "error cell value must be an Excel error token such as #N/A or #DIV/0!".to_string(),
+        ))
     }
 }

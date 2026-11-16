@@ -56,7 +56,13 @@ pub struct T {
     )]
     pub xml_space: Option<String>,
 
-    #[serde(rename = "$value", default)]
+    /// Decoded text; written and read as `ST_Xstring` (see [`crate::xstring`]).
+    #[serde(
+        rename = "$value",
+        default,
+        serialize_with = "crate::xstring::serialize",
+        deserialize_with = "crate::xstring::deserialize"
+    )]
     pub value: String,
 }
 

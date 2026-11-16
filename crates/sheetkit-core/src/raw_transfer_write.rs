@@ -884,6 +884,9 @@ fn raw_buffer_to_validated_cell_transfer_with_limits(
                     });
                 }
             }
+            if let CellValue::Error(value) = value {
+                crate::utils::validate_error_cell_value(value)?;
+            }
 
             cell_count = cell_count.checked_add(1).ok_or_else(|| {
                 Error::InvalidArgument("raw transfer cell count overflows".to_string())

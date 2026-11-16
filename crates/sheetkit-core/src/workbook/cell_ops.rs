@@ -91,15 +91,8 @@ impl Workbook {
             None
         };
 
-        // Validate string length.
-        if let CellValue::String(ref s) = value {
-            if s.len() > MAX_CELL_CHARS {
-                return Err(Error::CellValueTooLong {
-                    length: s.len(),
-                    max: MAX_CELL_CHARS,
-                });
-            }
-        }
+        // Validate string length and error tokens.
+        validate_stored_string(&value)?;
 
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
@@ -956,13 +949,26 @@ fn fallible_formula_copy(formula: &str) -> Result<String> {
 }
 
 fn validate_stored_string(value: &CellValue) -> Result<()> {
-    if let CellValue::String(value) = value {
-        if value.len() > MAX_CELL_CHARS {
-            return Err(Error::CellValueTooLong {
-                length: value.len(),
-                max: MAX_CELL_CHARS,
-            });
-        }
+    let length = match value {
+        CellValue::String(value) => value.len(),
+        CellValue::RichString(runs) => runs
+            .iter()
+            .fold(0usize, |total, run| total.saturating_add(run.text.len())),
+        CellValue::Error(value) => return crate::utils::validate_error_cell_value(value),
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => match result.as_ref() {
+            CellValue::Error(value) => return crate::utils::validate_error_cell_value(value),
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    if length > MAX_CELL_CHARS {
+        return Err(Error::CellValueTooLong {
+            length,
+            max: MAX_CELL_CHARS,
+        });
     }
     Ok(())
 }

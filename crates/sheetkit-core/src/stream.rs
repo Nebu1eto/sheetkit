@@ -1317,7 +1317,7 @@ fn write_row_xml<W: RowXmlSink>(
         match value {
             CellValue::String(s) => {
                 xml.push_str(" t=\"inlineStr\"><is><t>");
-                xml_escape_into(xml, s);
+                xml_escape_into(xml, &sheetkit_xml::xstring::encode(s));
                 xml.push_str("</t></is></c>");
             }
             CellValue::Number(n) => {
@@ -1398,9 +1398,8 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::RichString(runs) => {
                 xml.push_str(" t=\"inlineStr\"><is><t>");
-                for run in runs {
-                    xml_escape_into(xml, &run.text);
-                }
+                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                xml_escape_into(xml, &sheetkit_xml::xstring::encode(&text));
                 xml.push_str("</t></is></c>");
             }
             CellValue::Empty => unreachable!(),
@@ -1411,7 +1410,8 @@ fn write_row_xml<W: RowXmlSink>(
 }
 
 /// Escape XML special characters into an existing string buffer, dropping
-/// characters XML cannot represent. Unchanged text is pushed in runs.
+/// characters XML cannot represent and writing carriage return as `&#13;` so
+/// conforming parsers do not normalize it. Unchanged text is pushed in runs.
 fn xml_escape_into<W: RowXmlSink>(buf: &mut W, s: &str) {
     let mut run_start = 0;
     for (index, ch) in s.char_indices() {
@@ -1421,6 +1421,7 @@ fn xml_escape_into<W: RowXmlSink>(buf: &mut W, s: &str) {
             '>' => "&gt;",
             '"' => "&quot;",
             '\'' => "&apos;",
+            '\r' => "&#13;",
             _ if !crate::utils::is_xml_char(ch) => "",
             _ => continue,
         };
@@ -1480,6 +1481,7 @@ fn validate_stream_value(value: &CellValue) -> Result<()> {
         CellValue::Number(n) | CellValue::Date(n) if !n.is_finite() => {
             Err(Error::StreamNonFiniteValue)
         }
+        CellValue::Error(value) => crate::utils::validate_error_cell_value(value),
         CellValue::Formula {
             result: Some(result),
             ..
@@ -2760,9 +2762,14 @@ mod tests {
         assert!(!xml.contains('\u{0001}'));
         assert!(!xml.contains('\u{0002}'));
         assert!(!xml.contains('\u{0003}'));
-        assert!(xml.contains("a b\t\n\rc") || xml.contains("ab\t\n\rc"));
+        assert!(!xml.contains('\r'));
+        // Cell text is ST_Xstring: the control character is kept as an escape.
+        assert!(xml.contains("a_x0001_b\t\n&#13;c"));
+        assert!(xml.contains("A1&amp;&quot;x&quot;"));
         let parsed: WorksheetXml = quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(parsed.sheet_data.rows.len(), 1);
+        let inline = parsed.sheet_data.rows[0].cells[0].is.as_ref().unwrap();
+        assert_eq!(inline.t.as_deref(), Some("a\u{0001}b\t\n\rc"));
     }
 
     #[test]

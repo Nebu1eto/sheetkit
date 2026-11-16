@@ -315,7 +315,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                     } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
-                            is.push_str(&t);
+                            is.push_str(&sheetkit_xml::xstring::decode(&t));
                         }
                     }
                 }
@@ -582,7 +582,7 @@ impl OwnedSheetStreamReader {
                     } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
-                            is.push_str(&t);
+                            is.push_str(&sheetkit_xml::xstring::decode(&t));
                         }
                     }
                 }
