@@ -655,8 +655,8 @@ impl Workbook {
 
     /// Evaluate a single formula string in the context of `sheet`.
     ///
-    /// A [`CellSnapshot`](crate::formula::eval::CellSnapshot) is built from the current workbook state so
-    /// that cell references within the formula can be resolved.
+    /// Cell references are read directly from the current workbook state when
+    /// the formula needs them; unreferenced cells are never materialized.
     pub fn evaluate_formula(&self, sheet: &str, formula: &str) -> Result<CellValue> {
         self.evaluate_formula_with_limits(
             sheet,
@@ -676,9 +676,11 @@ impl Workbook {
         let _ = self.sheet_index(sheet)?;
         let budget = crate::formula::budget::FormulaBudget::for_calculation(limits)?;
         let parsed = crate::formula::parser::parse_formula_with_budget(formula, &budget)?;
-        let snapshot = self.build_cell_snapshot(sheet)?;
-        let mut evaluator = crate::formula::eval::Evaluator::with_budget(&snapshot, budget);
-        evaluator.eval_expr(&parsed)
+        let provider = WorkbookCellProvider::new(self, sheet, limits)?;
+        let mut evaluator = crate::formula::eval::Evaluator::with_budget(&provider, budget);
+        let result = evaluator.eval_expr(&parsed);
+        provider.take_error()?;
+        result
     }
 
     /// Recalculate every formula cell across all sheets and store the
@@ -702,16 +704,19 @@ impl Workbook {
         let sheet_names: Vec<String> = self.sheet_names().iter().map(|s| s.to_string()).collect();
 
         // Parse as formulas are discovered so cumulative limits are enforced
-        // before retaining attacker-controlled formula collections.
+        // before retaining attacker-controlled formula collections. Each
+        // formula cell's position is recorded so results are written back
+        // without searching the sheet again.
         let mut parsed_cells = Vec::new();
+        let mut parsed_slots = Vec::new();
         let mut results = Vec::new();
-        for (idx, sn) in sheet_names.iter().enumerate() {
-            self.ensure_hydrated(idx)?;
-            let ws = self.worksheets[idx].1.get().ok_or_else(|| {
+        for (sheet_idx, sn) in sheet_names.iter().enumerate() {
+            self.ensure_hydrated(sheet_idx)?;
+            let ws = self.worksheets[sheet_idx].1.get().ok_or_else(|| {
                 Error::Internal("formula source sheet is not hydrated".to_string())
             })?;
-            for row in &ws.sheet_data.rows {
-                for cell in &row.cells {
+            for (row_pos, row) in ws.sheet_data.rows.iter().enumerate() {
+                for (cell_pos, cell) in row.cells.iter().enumerate() {
                     if let Some(ref f) = cell.f {
                         let formula_str = f.value.as_deref().unwrap_or_default();
                         if !formula_str.is_empty() {
@@ -721,15 +726,27 @@ impl Workbook {
                                 col: c,
                                 row: r,
                             };
+                            let slot = FormulaCellSlot {
+                                sheet_idx,
+                                row_pos,
+                                cell_pos,
+                            };
                             match crate::formula::parser::parse_formula_with_budget(
                                 formula_str,
                                 &budget,
                             ) {
-                                Ok(expr) => parsed_cells.push((coord, expr)),
+                                Ok(expr) => {
+                                    parsed_cells.push((coord, expr));
+                                    parsed_slots.push(slot);
+                                }
                                 Err(error @ Error::ResourceLimitExceeded(_)) => return Err(error),
                                 Err(_) => {
                                     budget.charge_output_bytes(7)?;
-                                    results.push((coord, CellValue::Error("#VALUE!".to_string())))
+                                    results.push((
+                                        coord,
+                                        slot,
+                                        CellValue::Error("#VALUE!".to_string()),
+                                    ))
                                 }
                             }
                         }
@@ -753,80 +770,79 @@ impl Workbook {
         let eval_order = topological_sort_with_budget(&parsed_coords, &deps, &budget)?;
 
         // Build a lookup from coord to its already-parsed formula expression.
-        let mut formula_map: HashMap<CellCoord, crate::formula::ast::Expr> = HashMap::new();
+        let mut formula_map: HashMap<CellCoord, (crate::formula::ast::Expr, FormulaCellSlot)> =
+            HashMap::new();
         formula_map
             .try_reserve(parsed_cells.len())
             .map_err(|_| Error::Internal("formula lookup allocation failed".to_string()))?;
-        formula_map.extend(parsed_cells);
+        formula_map.extend(
+            parsed_cells
+                .into_iter()
+                .zip(parsed_slots)
+                .map(|((coord, expr), slot)| (coord, (expr, slot))),
+        );
 
-        // Build a snapshot of all cell data.
-        let first_sheet = sheet_names.first().cloned().unwrap_or_default();
-        let mut snapshot = self.build_cell_snapshot(&first_sheet)?;
+        {
+            // Read cell data directly from the hydrated sheets.
+            let first_sheet = sheet_names.first().cloned().unwrap_or_default();
+            let mut provider = WorkbookCellProvider::new(self, &first_sheet, limits)?;
 
-        // Evaluate in dependency order, updating the snapshot progressively
-        // so later formulas see already-computed results.
-        for (coord, result) in &results {
-            snapshot.set_cell(&coord.sheet, coord.col, coord.row, result.clone());
-        }
+            // Evaluate in dependency order, recording results progressively
+            // so later formulas see already-computed results.
+            for (coord, slot, result) in &results {
+                provider.set_result(slot.sheet_idx, coord.col, coord.row, result.clone());
+            }
 
-        for coord in &eval_order {
-            if let Some(parsed) = formula_map.get(coord) {
-                snapshot.set_current_sheet(&coord.sheet);
-                let mut evaluator =
-                    crate::formula::eval::Evaluator::with_budget(&snapshot, budget.clone());
-                evaluator.set_position(coord.col, coord.row);
-                let result = match evaluator.eval_expr(parsed) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let cached = formula_error_to_cached_value(&error).ok_or(error)?;
-                        let output_bytes = match &cached {
-                            CellValue::String(value) | CellValue::Error(value) => {
-                                value.len() as u64
-                            }
-                            _ => 0,
-                        };
-                        budget.charge_output_bytes(output_bytes)?;
-                        cached
-                    }
-                };
-                snapshot.set_cell(&coord.sheet, coord.col, coord.row, result.clone());
-                results.push((coord.clone(), result));
+            for coord in &eval_order {
+                if let Some((parsed, slot)) = formula_map.get(coord) {
+                    provider.set_current_sheet(&coord.sheet);
+                    let mut evaluator =
+                        crate::formula::eval::Evaluator::with_budget(&provider, budget.clone());
+                    evaluator.set_position(coord.col, coord.row);
+                    let evaluated = evaluator.eval_expr(parsed);
+                    provider.take_error()?;
+                    let result = match evaluated {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let cached = formula_error_to_cached_value(&error).ok_or(error)?;
+                            let output_bytes = match &cached {
+                                CellValue::String(value) | CellValue::Error(value) => {
+                                    value.len() as u64
+                                }
+                                _ => 0,
+                            };
+                            budget.charge_output_bytes(output_bytes)?;
+                            cached
+                        }
+                    };
+                    provider.set_result(slot.sheet_idx, coord.col, coord.row, result.clone());
+                    results.push((coord.clone(), *slot, result));
+                }
             }
         }
 
         // Write results back directly to the XML cells, preserving the
         // formula element and storing the computed value in the v/t fields.
-        let sheet_name_to_idx: HashMap<String, usize> = sheet_names
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name.clone(), idx))
-            .collect();
-
-        for (coord, result) in results {
-            let cell_ref = crate::utils::cell_ref::coordinates_to_cell_name(coord.col, coord.row)?;
-            let sheet_idx = *sheet_name_to_idx.get(&coord.sheet).ok_or_else(|| {
-                Error::Internal(format!("formula result sheet '{}' is missing", coord.sheet))
-            })?;
+        // No sheet was mutated since the slots were recorded, so each slot
+        // still addresses its formula cell.
+        for (coord, slot, result) in results {
+            let sheet_idx = slot.sheet_idx;
             let ws = self.worksheets[sheet_idx].1.get_mut().ok_or_else(|| {
                 Error::Internal(format!(
                     "formula result sheet '{}' is not hydrated",
                     coord.sheet
                 ))
             })?;
-            let row = ws
+            let cell = ws
                 .sheet_data
                 .rows
-                .iter_mut()
-                .find(|r| r.r == coord.row)
+                .get_mut(slot.row_pos)
+                .and_then(|row| row.cells.get_mut(slot.cell_pos))
                 .ok_or_else(|| {
-                    Error::Internal(format!("formula result row {} is missing", coord.row))
-                })?;
-            let cell = row
-                .cells
-                .iter_mut()
-                .find(|c| c.r == *cell_ref)
-                .ok_or_else(|| {
-                    Error::Internal(format!("formula result cell {cell_ref} is missing"))
+                    Error::Internal(format!(
+                        "formula result cell at column {} row {} is missing",
+                        coord.col, coord.row
+                    ))
                 })?;
             let (new_v, new_t) = match &result {
                 CellValue::Number(n) => (Some(n.to_string()), CellTypeTag::None),
@@ -849,27 +865,6 @@ impl Workbook {
         }
 
         Ok(())
-    }
-
-    /// Build a [`CellSnapshot`] for formula evaluation, with the given
-    /// sheet as the current-sheet context.
-    fn build_cell_snapshot(
-        &self,
-        current_sheet: &str,
-    ) -> Result<crate::formula::eval::CellSnapshot> {
-        let mut snapshot = crate::formula::eval::CellSnapshot::new(current_sheet.to_string());
-        for (idx, (sn, _)) in self.worksheets.iter().enumerate() {
-            let ws = self.worksheet_ref_by_index(idx)?;
-            for row in &ws.sheet_data.rows {
-                for cell in &row.cells {
-                    if let Ok((c, r)) = cell_name_to_coordinates(cell.r.as_str()) {
-                        let cv = self.xml_cell_to_value(cell)?;
-                        snapshot.set_cell(sn, c, r, cv);
-                    }
-                }
-            }
-        }
-        Ok(snapshot)
     }
 
     /// Return `(col, row)` pairs for all occupied cells on the named sheet.
@@ -1882,6 +1877,162 @@ impl Workbook {
         if let Some(worksheet) = self.worksheets[sheet_idx].1.get_mut() {
             worksheet.drawing = None;
         }
+    }
+}
+
+/// Position of a formula cell recorded by `calculate_all` so the computed
+/// result can be written back without searching the sheet.
+#[derive(Clone, Copy)]
+struct FormulaCellSlot {
+    sheet_idx: usize,
+    row_pos: usize,
+    cell_pos: usize,
+}
+
+/// Formula data provider that reads cells directly from the workbook.
+///
+/// A cell is converted only when the evaluator asks for it. Rows and cells
+/// are found by binary search on their sorted row numbers and cached
+/// columns. Results recorded with [`WorkbookCellProvider::set_result`]
+/// shadow the stored cell values. The string payload of every returned value
+/// is charged against the calculation's `operation_output_bytes` limit, on
+/// a counter of its own, before it is copied.
+/// [`CellDataProvider`](crate::formula::eval::CellDataProvider) cannot
+/// return errors, so the first conversion or limit failure is recorded, later
+/// reads return [`CellValue::Empty`], and [`WorkbookCellProvider::take_error`]
+/// reports the failure once evaluation finishes.
+struct WorkbookCellProvider<'a> {
+    workbook: &'a Workbook,
+    sheets: Vec<&'a WorksheetXml>,
+    sheet_lookup: HashMap<&'a str, usize>,
+    results: HashMap<(usize, u32, u32), CellValue>,
+    current_sheet: String,
+    materialized: crate::formula::budget::FormulaBudget,
+    error: std::cell::RefCell<Option<Error>>,
+}
+
+impl<'a> WorkbookCellProvider<'a> {
+    /// Hydrates every sheet and returns a provider whose unqualified
+    /// references resolve against `current_sheet`.
+    fn new(
+        workbook: &'a Workbook,
+        current_sheet: &str,
+        limits: crate::formula::budget::FormulaLimits,
+    ) -> Result<Self> {
+        let materialized = crate::formula::budget::FormulaBudget::for_calculation(limits)?;
+        let mut sheets = Vec::new();
+        sheets
+            .try_reserve_exact(workbook.worksheets.len())
+            .map_err(|_| Error::Internal("formula sheet allocation failed".to_string()))?;
+        let mut sheet_lookup = HashMap::new();
+        sheet_lookup
+            .try_reserve(workbook.worksheets.len())
+            .map_err(|_| Error::Internal("formula sheet allocation failed".to_string()))?;
+        for (idx, (name, _)) in workbook.worksheets.iter().enumerate() {
+            sheets.push(workbook.worksheet_ref_by_index(idx)?);
+            sheet_lookup.insert(name.as_str(), idx);
+        }
+        Ok(Self {
+            workbook,
+            sheets,
+            sheet_lookup,
+            results: HashMap::new(),
+            current_sheet: current_sheet.to_string(),
+            materialized,
+            error: std::cell::RefCell::new(None),
+        })
+    }
+
+    /// Changes the sheet that unqualified references resolve against.
+    fn set_current_sheet(&mut self, sheet: &str) {
+        self.current_sheet.clear();
+        self.current_sheet.push_str(sheet);
+    }
+
+    /// Records a computed value that later reads of the cell return.
+    fn set_result(&mut self, sheet_idx: usize, col: u32, row: u32, value: CellValue) {
+        self.results.insert((sheet_idx, col, row), value);
+    }
+
+    /// Returns the first failure recorded while reading cells, if any.
+    fn take_error(&self) -> Result<()> {
+        match self.error.borrow_mut().take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn record_error(&self, error: Error) {
+        let mut slot = self.error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(error);
+        }
+    }
+
+    /// Charges `bytes` of materialized payload; returns false and records the
+    /// limit error when the charge is refused.
+    fn charge(&self, bytes: u64) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        match self.materialized.charge_output_bytes(bytes) {
+            Ok(()) => true,
+            Err(error) => {
+                self.record_error(error);
+                false
+            }
+        }
+    }
+}
+
+impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_> {
+    fn get_cell(&self, sheet: &str, col: u32, row: u32) -> CellValue {
+        if self.error.borrow().is_some() {
+            return CellValue::Empty;
+        }
+        let Some(&sheet_idx) = self.sheet_lookup.get(sheet) else {
+            return CellValue::Empty;
+        };
+        if let Some(value) = self.results.get(&(sheet_idx, col, row)) {
+            let bytes = match value {
+                CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
+                CellValue::RichString(runs) => runs
+                    .iter()
+                    .map(|run| run.text.len() as u64)
+                    .fold(0_u64, u64::saturating_add),
+                _ => 0,
+            };
+            if !self.charge(bytes) {
+                return CellValue::Empty;
+            }
+            return value.clone();
+        }
+        let rows = &self.sheets[sheet_idx].sheet_data.rows;
+        let Ok(row_pos) = rows.binary_search_by_key(&row, |r| r.r) else {
+            return CellValue::Empty;
+        };
+        let cells = &rows[row_pos].cells;
+        let Ok(cell_pos) = cells.binary_search_by_key(&col, |c| c.col) else {
+            return CellValue::Empty;
+        };
+        let cell = &cells[cell_pos];
+        if !self.charge(crate::row::cell_cloned_payload_bytes(
+            cell,
+            &self.workbook.sst_runtime,
+        )) {
+            return CellValue::Empty;
+        }
+        match self.workbook.xml_cell_to_value(cell) {
+            Ok(value) => value,
+            Err(error) => {
+                self.record_error(error);
+                CellValue::Empty
+            }
+        }
+    }
+
+    fn current_sheet(&self) -> &str {
+        &self.current_sheet
     }
 }
 
@@ -3085,6 +3236,179 @@ mod tests {
         assert_eq!(wb.get_cell_value("Sheet1", "A1").unwrap(), before_a1);
         assert_eq!(wb.get_cell_value("Sheet1", "B1").unwrap(), before_b1);
         assert!(!wb.is_sheet_dirty(0));
+    }
+
+    /// Puts a cell whose shared-string index is out of bounds at `cell`.
+    fn inject_dangling_shared_string(wb: &mut Workbook, cell: &str) {
+        wb.set_cell_value("Sheet1", cell, "placeholder").unwrap();
+        let (col, row) = cell_name_to_coordinates(cell).unwrap();
+        let ws = wb.worksheet_mut_by_index(0).unwrap();
+        let row_pos = ws
+            .sheet_data
+            .rows
+            .binary_search_by_key(&row, |r| r.r)
+            .unwrap();
+        let cells = &mut ws.sheet_data.rows[row_pos].cells;
+        let cell_pos = cells.binary_search_by_key(&col, |c| c.col).unwrap();
+        cells[cell_pos].t = CellTypeTag::SharedString;
+        cells[cell_pos].v = Some("999".to_string());
+    }
+
+    /// Fills `A1` through column `count` of row 1 with one shared string.
+    fn fill_row_with_shared_string(wb: &mut Workbook, text: &str, count: u32) {
+        for col in 1..=count {
+            let cell = crate::utils::cell_ref::coordinates_to_cell_name(col, 1).unwrap();
+            wb.set_cell_value("Sheet1", &cell, text).unwrap();
+        }
+    }
+
+    fn output_limits(bytes: u64) -> crate::formula::budget::FormulaLimits {
+        crate::formula::budget::FormulaLimits {
+            operation_output_bytes: bytes,
+            ..crate::formula::budget::FormulaLimits::secure_default()
+        }
+    }
+
+    #[test]
+    fn test_evaluate_formula_reads_only_referenced_cells() {
+        let mut wb = Workbook::new();
+        wb.set_cell_value("Sheet1", "A1", 2.0).unwrap();
+        inject_dangling_shared_string(&mut wb, "Z9");
+
+        // The whole-workbook snapshot converted every cell, so the dangling
+        // index failed even formulas that never read it.
+        assert_eq!(
+            wb.evaluate_formula("Sheet1", "A1*3").unwrap(),
+            CellValue::Number(6.0)
+        );
+        let error = wb.evaluate_formula("Sheet1", "Z9").unwrap_err();
+        assert!(
+            matches!(&error, Error::Internal(message) if message == "SST index 999 out of bounds"),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn test_evaluate_formula_charges_materialized_cell_bytes() {
+        let mut wb = Workbook::new();
+        let text = "x".repeat(crate::utils::constants::MAX_CELL_CHARS);
+        fill_row_with_shared_string(&mut wb, &text, 64);
+
+        // 64 Excel-length cells materialize about 2 MiB, which the default
+        // limit admits.
+        assert_eq!(
+            wb.evaluate_formula("Sheet1", "COUNTA(A1:BL1)").unwrap(),
+            CellValue::Number(64.0)
+        );
+        let limits = output_limits(1024 * 1024);
+        assert_eq!(
+            wb.evaluate_formula_with_limits("Sheet1", "LEN(A1)", limits)
+                .unwrap(),
+            CellValue::Number(32_767.0)
+        );
+        let error = wb
+            .evaluate_formula_with_limits("Sheet1", "COUNTA(A1:BL1)", limits)
+            .unwrap_err();
+        assert_eq!(
+            error.resource_metadata().unwrap().dimension_code(),
+            "output_bytes"
+        );
+    }
+
+    #[test]
+    fn test_calculate_all_reads_only_referenced_cells() {
+        let mut wb = Workbook::new();
+        wb.set_cell_value("Sheet1", "A1", 2.0).unwrap();
+        wb.set_cell_formula("Sheet1", "B1", "A1*3").unwrap();
+        inject_dangling_shared_string(&mut wb, "Z9");
+
+        wb.calculate_all().unwrap();
+        match wb.get_cell_value("Sheet1", "B1").unwrap() {
+            CellValue::Formula { result, .. } => {
+                assert_eq!(result.as_deref(), Some(&CellValue::Number(6.0)));
+            }
+            value => panic!("B1 should be a formula cell, got {value:?}"),
+        }
+
+        wb.set_cell_formula("Sheet1", "C1", "Z9").unwrap();
+        let error = wb.calculate_all().unwrap_err();
+        assert!(
+            matches!(&error, Error::Internal(message) if message == "SST index 999 out of bounds"),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn test_calculate_all_charges_materialized_cell_bytes_atomically() {
+        let mut wb = Workbook::new();
+        let text = "x".repeat(crate::utils::constants::MAX_CELL_CHARS);
+        fill_row_with_shared_string(&mut wb, &text, 64);
+        wb.set_cell_value(
+            "Sheet1",
+            "A2",
+            CellValue::Formula {
+                expr: "COUNTA(A1:BL1)".to_string(),
+                result: Some(Box::new(CellValue::Number(7.0))),
+            },
+        )
+        .unwrap();
+        let buffer = wb.save_to_buffer().unwrap();
+        let options = OpenOptions::new().read_mode(ReadMode::Lazy);
+        let mut wb = Workbook::open_from_buffer_with_options(&buffer, &options).unwrap();
+        let before = wb.get_cell_value("Sheet1", "A2").unwrap();
+
+        let error = wb
+            .calculate_all_with_limits(output_limits(1024 * 1024))
+            .unwrap_err();
+
+        assert_eq!(
+            error.resource_metadata().unwrap().dimension_code(),
+            "output_bytes"
+        );
+        assert_eq!(wb.get_cell_value("Sheet1", "A2").unwrap(), before);
+        assert!(!wb.is_sheet_dirty(0));
+
+        wb.calculate_all().unwrap();
+        match wb.get_cell_value("Sheet1", "A2").unwrap() {
+            CellValue::Formula { result, .. } => {
+                assert_eq!(result.as_deref(), Some(&CellValue::Number(64.0)));
+            }
+            value => panic!("A2 should be a formula cell, got {value:?}"),
+        }
+    }
+
+    #[test]
+    fn test_calculate_all_write_back_is_linear_in_formula_rows() {
+        // Formula cells sit below many value rows. Searching the rows for
+        // every result took time proportional to formulas times rows.
+        const VALUE_ROWS: u32 = 400_000;
+        const FORMULA_ROWS: u32 = 40_000;
+        let mut wb = Workbook::new();
+        for row in 1..=VALUE_ROWS {
+            wb.set_cell_value("Sheet1", &format!("A{row}"), 1.0)
+                .unwrap();
+        }
+        for row in VALUE_ROWS + 1..=VALUE_ROWS + FORMULA_ROWS {
+            wb.set_cell_formula("Sheet1", &format!("A{row}"), "1+1")
+                .unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        wb.calculate_all().unwrap();
+        let elapsed = started.elapsed();
+
+        for row in [VALUE_ROWS + 1, VALUE_ROWS + FORMULA_ROWS] {
+            match wb.get_cell_value("Sheet1", &format!("A{row}")).unwrap() {
+                CellValue::Formula { result, .. } => {
+                    assert_eq!(result.as_deref(), Some(&CellValue::Number(2.0)));
+                }
+                value => panic!("A{row} should be a formula cell, got {value:?}"),
+            }
+        }
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "calculate_all took {elapsed:?} for {FORMULA_ROWS} formulas"
+        );
     }
 
     #[test]

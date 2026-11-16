@@ -224,6 +224,12 @@ Parsing, evaluation, `calculateAll`, `setCellFormula`, `fillFormula`,
 share one `FormulaLimits` budget per operation. The budget is checked before
 any cell changes, so a failed bulk operation leaves no partial results.
 
+Formulas read referenced cells on demand. The text those reads return,
+including every cell of an expanded range, counts against
+`operationOutputBytes` on a counter separate from formula results, so a
+range over large shared strings fails with a resource-limit error instead
+of copying the string once per cell.
+
 ```typescript
 workbook.fillFormula('Sheet1', 'D2:D1000', 'B2*C2', {
   operationInputBytes: 4 * 1024 * 1024,

@@ -76,7 +76,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 |---|---|
 | `parser.rs` | AST를 생성하는 nom 기반 수식 파서. 연산자 우선순위, 셀 참조, 범위 참조, 함수 호출, 문자열/숫자/불리언 리터럴 처리 |
 | `ast.rs` | AST 노드 타입 (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal 등) |
-| `eval.rs` | 수식 평가기. 워크북 데이터 접근을 위한 `CellDataProvider` trait 사용, 한 셀의 수식이 다른 셀을 참조할 때 가변/불변 대여 충돌을 피하기 위한 `CellSnapshot` (HashMap) 사용. `calculate_all()`은 의존성 그래프를 구축하고 Kahn 알고리즘으로 위상 정렬 수행 |
+| `eval.rs` | 수식 평가기. 워크북 데이터 접근을 위한 `CellDataProvider` trait 사용, `CellSnapshot` (HashMap)은 워크북과 독립된 provider입니다. `calculate_all()`은 의존성 그래프를 구축하고 Kahn 알고리즘으로 위상 정렬 수행 |
 | `functions/mod.rs` | 함수 이름을 구현에 매핑하는 함수 디스패치 테이블 |
 | `functions/math.rs` | 수학 함수 (SUM, AVERAGE, ABS, ROUND 등) |
 | `functions/statistical.rs` | 통계 함수 (COUNT, COUNTA, MAX, MIN, STDEV 등) |
@@ -145,7 +145,7 @@ XML 선언 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`은 ZIP에 �
 
 1. **파서**: `nom` 크레이트를 사용하여 수식 문자열을 AST로 파싱합니다. 파서는 연산자 우선순위, 중첩 함수 호출, 절대/상대 셀 참조, 범위 참조 및 모든 리터럴 타입을 포함하는 Excel 수식 구문을 처리합니다.
 
-2. **평가기**: AST를 순회하며 결과를 계산합니다. `CellDataProvider` trait가 워크북 데이터 접근을 추상화하여 평가기가 워크북을 직접 대여하지 않습니다. 평가 전에, 한 셀의 수식이 다른 셀을 참조할 때 가변/불변 대여 충돌을 피하기 위해 셀 값이 `CellSnapshot` (`HashMap<(String, u32, u32), CellValue>`)에 스냅샷됩니다.
+2. **평가기**: AST를 순회하며 결과를 계산합니다. `CellDataProvider` trait가 워크북 데이터 접근을 추상화하여 평가기가 워크북을 직접 대여하지 않습니다. 워크북의 provider는 정렬된 행과 셀을 이진 탐색하여 참조된 셀만 필요할 때 읽습니다. `calculate_all()`은 계산된 결과를 별도 맵에 보관했다가 평가가 끝난 뒤 셀에 기록하므로 워크북 전체를 복사하지 않습니다.
 
    `calculate_all()`은 워크북의 모든 수식 셀을 의존성 순서대로 평가합니다. 셀 의존성의 방향 그래프를 구축하고, Kahn 알고리즘으로 위상 정렬을 수행하여 리프에서 루트 순서로 셀을 평가합니다. 순환 참조는 감지되어 에러로 보고됩니다.
 

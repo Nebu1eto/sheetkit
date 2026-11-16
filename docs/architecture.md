@@ -76,7 +76,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 |---|---|
 | `parser.rs` | nom-based formula parser producing an AST. Handles operator precedence, cell references, range references, function calls, string/number/boolean literals |
 | `ast.rs` | AST node types (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal, etc.) |
-| `eval.rs` | Formula evaluator. Uses `CellDataProvider` trait for workbook data access and `CellSnapshot` (HashMap) to avoid borrow checker issues. `calculate_all()` builds a dependency graph and uses Kahn's algorithm for topological sort |
+| `eval.rs` | Formula evaluator. Uses `CellDataProvider` trait for workbook data access; `CellSnapshot` (HashMap) is a standalone provider. `calculate_all()` builds a dependency graph and uses Kahn's algorithm for topological sort |
 | `functions/mod.rs` | Function dispatch table mapping function names to implementations |
 | `functions/math.rs` | Math functions (SUM, AVERAGE, ABS, ROUND, etc.) |
 | `functions/statistical.rs` | Statistical functions (COUNT, COUNTA, MAX, MIN, STDEV, etc.) |
@@ -145,7 +145,7 @@ The formula system has two independent parts:
 
 1. **Parser**: Uses the `nom` crate to parse formula strings into an AST. The parser handles Excel formula syntax including operator precedence, nested function calls, absolute/relative cell references, range references, and all literal types.
 
-2. **Evaluator**: Walks the AST and computes results. The `CellDataProvider` trait abstracts workbook data access so the evaluator does not directly borrow the workbook. Before evaluation, cell values are snapshotted into a `CellSnapshot` (`HashMap<(String, u32, u32), CellValue>`) to avoid mutable/immutable borrow conflicts when one cell's formula references another cell.
+2. **Evaluator**: Walks the AST and computes results. The `CellDataProvider` trait abstracts workbook data access so the evaluator does not directly borrow the workbook. The workbook's provider reads each referenced cell on demand by binary search on the sorted rows and cells. `calculate_all()` keeps computed results in a separate map and writes them back after evaluation, so no copy of the whole workbook is made.
 
    `calculate_all()` evaluates every formula cell in the workbook in dependency order. It builds a directed graph of cell dependencies, performs a topological sort using Kahn's algorithm, and evaluates cells from leaves to roots. Circular references are detected and reported as errors.
 

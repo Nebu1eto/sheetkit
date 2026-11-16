@@ -165,6 +165,8 @@ Rust의 `CompactCellRef::new`와 `CompactCellRef::from_coordinates`는 이제 `R
 
 파싱, 계산, `calculateAll`, `setCellFormula`, `fillFormula`, `FormulaValue` 대입, 스트림 쓰기, JSON 가져오기, raw 버퍼 가져오기는 작업마다 하나의 `FormulaLimits` 예산을 공유합니다. 셀을 바꾸기 전에 예산을 검사하므로, 실패한 일괄 작업은 일부 결과도 남기지 않습니다.
 
+수식은 참조한 셀만 필요할 때 읽습니다. 이렇게 읽은 텍스트는 펼친 범위의 모든 셀을 포함하여 수식 결과와 별도의 카운터로 `operationOutputBytes`에 계산됩니다. 따라서 큰 공유 문자열을 가리키는 범위는 문자열을 셀마다 복사하지 않고 리소스 제한 오류로 실패합니다.
+
 ```typescript
 workbook.fillFormula('Sheet1', 'D2:D1000', 'B2*C2', {
   operationInputBytes: 4 * 1024 * 1024,
