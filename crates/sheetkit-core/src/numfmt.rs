@@ -51,12 +51,25 @@ pub fn builtin_format_code(id: u32) -> Option<&'static str> {
     }
 }
 
+/// Longest format code, in UTF-8 bytes, that [`format_number`] interprets.
+///
+/// Excel caps a custom format code at 255 characters (at most 1,020 UTF-8
+/// bytes); the bound leaves margin for other producers. It also keeps every
+/// width and precision derived from a code below the `u16::MAX` limit that
+/// `std::fmt` enforces.
+const MAX_FORMAT_CODE_LEN: usize = 4096;
+const _: () = assert!(MAX_FORMAT_CODE_LEN < u16::MAX as usize);
+
 /// Format a numeric value using the given format code string.
 ///
 /// Returns the formatted display text. For format codes that contain date/time
-/// tokens, the value is interpreted as an Excel serial number.
+/// tokens, the value is interpreted as an Excel serial number. A code longer
+/// than 4,096 bytes is not interpreted; the value is formatted as General.
 pub fn format_number(value: f64, format_code: &str) -> String {
-    if format_code.is_empty() || format_code.eq_ignore_ascii_case("General") {
+    if format_code.is_empty()
+        || format_code.len() > MAX_FORMAT_CODE_LEN
+        || format_code.eq_ignore_ascii_case("General")
+    {
         return format_general(value);
     }
 
@@ -1028,11 +1041,16 @@ fn count_required_decimal_places(format: &str) -> usize {
 }
 
 fn has_thousands_separator(format: &str) -> bool {
+    // A comma groups thousands when a digit placeholder appears anywhere
+    // before and after it, so only the outermost placeholders matter.
+    let (Some(first_digit), Some(last_digit)) = (format.find(['0', '#']), format.rfind(['0', '#']))
+    else {
+        return false;
+    };
     let mut in_quotes = false;
     let mut prev_backslash = false;
-    let chars: Vec<char> = format.chars().collect();
 
-    for (i, &ch) in chars.iter().enumerate() {
+    for (i, ch) in format.char_indices() {
         if prev_backslash {
             prev_backslash = false;
             continue;
@@ -1049,12 +1067,8 @@ fn has_thousands_separator(format: &str) -> bool {
             continue;
         }
         // A comma is a thousands separator if it appears between digit placeholders
-        if ch == ',' {
-            let has_digit_before = chars[..i].iter().rev().any(|&c| c == '0' || c == '#');
-            let has_digit_after = chars[i + 1..].iter().any(|&c| c == '0' || c == '#');
-            if has_digit_before && has_digit_after {
-                return true;
-            }
+        if ch == ',' && first_digit < i && i < last_digit {
+            return true;
         }
     }
     false
@@ -1937,5 +1951,36 @@ mod tests {
 
         assert!(extract_condition("[Red]0.00").is_none());
         assert!(extract_condition("0.00").is_none());
+    }
+
+    #[test]
+    fn test_has_thousands_separator_requires_placeholders_on_both_sides() {
+        assert!(has_thousands_separator("#,##0"));
+        assert!(has_thousands_separator("\u{e9}#,##0.00"));
+        assert!(has_thousands_separator("\"0\",0"));
+        assert!(!has_thousands_separator(",0"));
+        assert!(!has_thousands_separator("0,"));
+        assert!(!has_thousands_separator("0,,"));
+        assert!(!has_thousands_separator("0\",\"0"));
+        assert!(!has_thousands_separator("0\\,0"));
+        assert!(!has_thousands_separator(",,,,"));
+    }
+
+    #[test]
+    fn test_has_thousands_separator_scan_is_linear() {
+        // A quadratic scan needs minutes for this input; a linear one needs
+        // milliseconds even in a debug build.
+        let format = format!("0{}", ",".repeat(300_000));
+        let started = std::time::Instant::now();
+        assert!(!has_thousands_separator(&format));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_format_code_length_bound_falls_back_to_general() {
+        let at_bound = format!("0.{}", "0".repeat(MAX_FORMAT_CODE_LEN - 2));
+        assert_eq!(format_number(1.5, &at_bound).len(), MAX_FORMAT_CODE_LEN);
+        let over_bound = format!("{at_bound}0");
+        assert_eq!(format_number(1.5, &over_bound), format_general(1.5));
     }
 }

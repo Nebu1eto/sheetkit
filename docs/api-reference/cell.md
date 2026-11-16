@@ -158,6 +158,8 @@ Supported format features:
 | Color codes | `[Red]0.00` | Color tags are parsed and stripped |
 | Literal text | `"text"`, `\x` | Quoted strings and escaped characters |
 
+A format code longer than 4,096 bytes is not interpreted, and the value is formatted as `General` instead. Excel limits a custom format code to 255 characters, so this affects only malformed or hostile codes. The same rule applies to `get_cell_formatted_value` / `getCellFormattedValue` and to the `TEXT` formula function.
+
 ### `builtin_format_code` / `builtinFormatCode`
 
 Look up the format code string for a built-in number format ID (0-49). Returns `None`/`null` for unrecognized IDs.

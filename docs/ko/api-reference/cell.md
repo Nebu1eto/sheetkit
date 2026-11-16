@@ -157,6 +157,8 @@ formatNumber(0.5, "h:mm AM/PM");    // "12:00 PM"
 | 색상 코드 | `[Red]0.00` | 색상 태그를 파싱하고 제거합니다 |
 | 리터럴 텍스트 | `"text"`, `\x` | 따옴표로 둘러싼 문자열과 이스케이프 문자입니다 |
 
+4,096바이트보다 긴 서식 코드는 해석하지 않으며, 값을 `General` 서식으로 표시합니다. Excel은 사용자 지정 서식 코드를 255자로 제한하므로 이 규칙은 잘못되었거나 악의적인 코드에만 적용됩니다. `get_cell_formatted_value` / `getCellFormattedValue`와 `TEXT` 수식 함수에도 같은 규칙이 적용됩니다.
+
 ### `builtin_format_code(id)` / `builtinFormatCode(id)`
 
 기본 제공 서식 ID(0-49)에 대한 서식 코드 문자열을 조회합니다. 인식되지 않는 ID에 대해서는 `None`/`null`을 반환합니다.
