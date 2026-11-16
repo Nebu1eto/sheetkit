@@ -351,6 +351,30 @@ buffer before returning data, and `setSheetDataBuffer` validates everything
 before writing any cell. Treat buffers from outside the process as untrusted;
 a rejected buffer leaves the workbook unchanged and usable.
 
+`setSheetDataBuffer` decodes a Buffer backed by a `SharedArrayBuffer` from a
+private copy, so a Worker that writes the shared memory during the call cannot
+change what is decoded. Ordinary Buffers are still decoded without a copy.
+
+### Option objects and Buffer arguments
+
+The Node.js wrapper reads option, config, limit, and structured cell-value
+objects through their own properties only. A property inherited from
+`Object.prototype` (for example after prototype pollution elsewhere in the
+application) no longer becomes an open option, save limit, style field, or
+cached formula result. Getters on these objects run before the native call.
+
+Buffer arguments (`openBuffer*`, `addImage`, `setSheetDataBuffer`) are read
+after every other argument. A getter that detaches, transfers, or shrinks the
+Buffer's memory makes the call see the Buffer as it is afterwards, typically
+empty, instead of memory that was already released.
+
+### Error messages
+
+Error messages that repeat a value from the caller or the workbook, such as a
+sheet name, table name, enum value, or cell text in a formula coercion error,
+include at most its first 64 characters followed by `...`, and show control
+characters as `\u{..}` escapes. Rust and Node.js produce the same text.
+
 ### JSON
 
 `toJSON` returns plain objects with own data properties. A header named

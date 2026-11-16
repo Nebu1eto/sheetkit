@@ -1,26 +1,117 @@
 import type { JsOpenOptions } from './binding.js';
 import type { OpenOptions } from './index.js';
 
+/** Binary and date values that an own-property snapshot keeps by reference. */
+type SnapshotLeaf = ArrayBufferView | ArrayBufferLike | Date;
+
+/** A value an own-property snapshot can hold. */
+type SnapshotValue =
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | null
+  | undefined
+  | SnapshotLeaf
+  | SnapshotValue[]
+  | SnapshotRecord;
+
+/** A copied option record. */
+interface SnapshotRecord {
+  [key: string]: SnapshotValue;
+}
+
+/** True for an object whose own properties the snapshot copies into a record. */
+function isSnapshotRecord(value: SnapshotValue): value is SnapshotRecord {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !ArrayBuffer.isView(value) &&
+    !(value instanceof ArrayBuffer) &&
+    !(value instanceof SharedArrayBuffer) &&
+    !(value instanceof Date)
+  );
+}
+
+function snapshotValue(
+  value: SnapshotValue,
+  copies: Map<SnapshotValue[] | SnapshotRecord, SnapshotValue>,
+): SnapshotValue {
+  if (Array.isArray(value)) {
+    const known = copies.get(value);
+
+    if (known !== undefined) return known;
+    const copy: SnapshotValue[] = [];
+
+    copies.set(value, copy);
+
+    for (let index = 0; index < value.length; index += 1) {
+      copy.push(Object.hasOwn(value, index) ? snapshotValue(value[index], copies) : undefined);
+    }
+
+    return copy;
+  }
+
+  if (!isSnapshotRecord(value)) return value;
+  const known = copies.get(value);
+
+  if (known !== undefined) return known;
+  // SAFETY: Object.create(null) returns a fresh object with no own or inherited
+  // properties, which is the empty SnapshotRecord filled in below.
+  const copy = Object.create(null) as SnapshotRecord;
+
+  copies.set(value, copy);
+
+  for (const key of Object.getOwnPropertyNames(value)) {
+    copy[key] = snapshotValue(value[key], copies);
+  }
+
+  return copy;
+}
+
+/**
+ * Deep-copy an option, config, or cell-value object for the native layer.
+ *
+ * Plain objects become null-prototype objects holding only their own string
+ * keys, and arrays become dense arrays, so a native reader can never see a
+ * property inherited from a polluted `Object.prototype` and no getter runs
+ * once the native call starts. Buffers, typed arrays, ArrayBuffers, and Dates
+ * are kept by reference; primitives are returned unchanged.
+ */
+export function ownSnapshot<T>(value: T): T {
+  // SAFETY: snapshotValue returns a primitive or leaf unchanged and otherwise
+  // copies the value's own properties into an object of the same shape, so
+  // every property the declared type promises is still present.
+  return snapshotValue(value as SnapshotValue, new Map()) as T;
+}
+
 /** True for legacy napi options that select `parseMode` without a `readMode`. */
 function isLegacyParseModeOptions(options: OpenOptions | JsOpenOptions): options is JsOpenOptions {
   return (
-    'parseMode' in options && typeof options.parseMode === 'string' && options.readMode == null
+    Object.hasOwn(options, 'parseMode') &&
+    'parseMode' in options &&
+    typeof options.parseMode === 'string' &&
+    options.readMode == null
   );
 }
 
 /**
  * Convert user-facing `OpenOptions` to the internal napi `JsOpenOptions`.
- * Also accepts raw `JsOpenOptions` for backward compatibility.
+ * Also accepts raw `JsOpenOptions` for backward compatibility. The result is
+ * always an own-property snapshot (see {@link ownSnapshot}).
  */
 export function toNativeOpenOptions(
   options?: OpenOptions | JsOpenOptions | null,
 ): JsOpenOptions | undefined {
-  // Preserve raw napi parseMode behavior when callers pass legacy JsOpenOptions.
-  if (options && isLegacyParseModeOptions(options)) return options;
+  const own: OpenOptions | JsOpenOptions = ownSnapshot(options ?? {});
 
-  return {
-    ...(options ?? {}),
-    readMode: options?.readMode ?? 'lazy',
-    auxParts: options?.auxParts ?? 'deferred',
-  } satisfies JsOpenOptions;
+  // Preserve raw napi parseMode behavior when callers pass legacy JsOpenOptions.
+  if (isLegacyParseModeOptions(own)) return own;
+
+  return Object.assign(own, {
+    readMode: own.readMode ?? 'lazy',
+    auxParts: own.auxParts ?? 'deferred',
+  }) satisfies JsOpenOptions;
 }

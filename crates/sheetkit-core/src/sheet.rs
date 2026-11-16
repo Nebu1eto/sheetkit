@@ -14,7 +14,7 @@ use sheetkit_xml::worksheet::{
     WorksheetXml,
 };
 
-use crate::error::{Error, Result};
+use crate::error::{Echo, Error, Result};
 use crate::protection::legacy_password_hash;
 use crate::utils::cell_ref::cell_name_to_coordinates;
 use crate::utils::constants::{
@@ -37,14 +37,16 @@ pub fn validate_sheet_name(name: &str) -> Result<()> {
     if name.chars().count() > MAX_SHEET_NAME_LENGTH {
         return Err(Error::InvalidSheetName(format!(
             "sheet name '{}' exceeds {} characters",
-            name, MAX_SHEET_NAME_LENGTH
+            Echo(name),
+            MAX_SHEET_NAME_LENGTH
         )));
     }
     for ch in SHEET_NAME_INVALID_CHARS {
         if name.contains(*ch) {
             return Err(Error::InvalidSheetName(format!(
                 "sheet name '{}' contains invalid character '{}'",
-                name, ch
+                Echo(name),
+                ch
             )));
         }
     }
@@ -54,13 +56,13 @@ pub fn validate_sheet_name(name: &str) -> Result<()> {
     {
         return Err(Error::InvalidSheetName(format!(
             "sheet name '{}' contains an XML control character",
-            name
+            Echo(name)
         )));
     }
     if name.starts_with('\'') || name.ends_with('\'') {
         return Err(Error::InvalidSheetName(format!(
             "sheet name '{}' cannot start or end with a single quote",
-            name
+            Echo(name)
         )));
     }
     Ok(())
@@ -1906,5 +1908,18 @@ mod tests {
 
         assert_eq!(get_panes(&ws), Some("B2".to_string()));
         assert_eq!(get_sheet_view_options(&ws).zoom_scale, Some(120));
+    }
+
+    #[test]
+    fn invalid_sheet_name_errors_bound_and_escape_the_name() {
+        let message = validate_sheet_name(&"N".repeat(1_000_000))
+            .unwrap_err()
+            .to_string();
+        assert!(message.len() < 200, "{message}");
+        let message = validate_sheet_name("ctl\u{1}\u{1b}[2J")
+            .unwrap_err()
+            .to_string();
+        assert!(!message.chars().any(char::is_control), "{message}");
+        assert!(message.contains("ctl\\u{1}"), "{message}");
     }
 }

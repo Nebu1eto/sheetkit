@@ -249,6 +249,18 @@ Dense 모드는 v1 버퍼 형식에만 있으며, `getCols`는 dense 모드를 �
 
 v1 형식은 이제 기본으로 sparse 출력을 만듭니다. v2 형식은 항상 sparse이며 절대 좌표와 인라인 문자열을 사용합니다. 두 디코더 모두 데이터를 반환하기 전에 버퍼 전체를 검증하고, `setSheetDataBuffer`는 셀을 쓰기 전에 모든 내용을 검증합니다. 프로세스 밖에서 받은 버퍼는 신뢰할 수 없는 입력으로 다루세요. 거부된 버퍼는 워크북을 바꾸지 않으며, 워크북은 계속 사용할 수 있습니다.
 
+`setSheetDataBuffer`는 `SharedArrayBuffer`를 사용하는 Buffer를 별도의 복사본에서 디코딩하므로, 호출 중에 Worker가 공유 메모리를 써도 디코딩 결과가 바뀌지 않습니다. 일반 Buffer는 지금처럼 복사 없이 디코딩됩니다.
+
+### 옵션 객체와 Buffer 인수
+
+Node.js wrapper는 옵션, 설정, 제한, 구조화된 셀 값 객체를 자체 속성으로만 읽습니다. 애플리케이션의 다른 곳에서 prototype pollution이 일어나 `Object.prototype`에서 상속된 속성이 생겨도, 그 속성은 더 이상 열기 옵션, 저장 제한, 스타일 필드, 캐시된 수식 결과가 되지 않습니다. 이 객체의 getter는 네이티브 호출 전에 실행됩니다.
+
+Buffer 인수(`openBuffer*`, `addImage`, `setSheetDataBuffer`)는 다른 모든 인수를 읽은 뒤에 읽습니다. getter가 Buffer의 메모리를 detach, transfer하거나 줄이면, 호출은 이미 해제된 메모리 대신 그 뒤의 Buffer(대개 빈 Buffer)를 봅니다.
+
+### 오류 메시지
+
+시트 이름, 표 이름, enum 값, 수식 변환 오류의 셀 텍스트처럼 호출자나 워크북의 값을 되풀이하는 오류 메시지는 그 값의 앞 64자까지만 포함하고 뒤에 `...`를 붙이며, 제어 문자는 `\u{..}` 이스케이프로 표시합니다. Rust와 Node.js는 같은 메시지를 만듭니다.
+
 ### JSON
 
 `toJSON`은 자체 데이터 속성만 가진 일반 객체를 반환합니다. 머리글 이름이 `__proto__`여도 일반 속성이 되며 행 객체의 prototype을 바꾸지 않습니다.

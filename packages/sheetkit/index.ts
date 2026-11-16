@@ -64,7 +64,7 @@ import {
   type NativeSheetStreamReader,
   Workbook as NativeWorkbook,
 } from './binding.js';
-import { toNativeOpenOptions } from './open-options.js';
+import { ownSnapshot, toNativeOpenOptions } from './open-options.js';
 import type { RawRowsResult } from './buffer-codec.js';
 import {
   decodeParsedRowsIterator,
@@ -201,9 +201,11 @@ export interface TraversalOptions {
 function toNativeTraversalOptions(
   options: TraversalOptions | undefined,
 ): TraversalOptions | undefined {
-  return options?.mode === undefined && options?.limits === undefined
+  const own = ownSnapshot(options);
+
+  return own?.mode === undefined && own?.limits === undefined
     ? undefined
-    : { mode: options.mode, limits: options.limits };
+    : ownSnapshot({ mode: own.mode, limits: own.limits });
 }
 
 /** Set `formula` on the formula cells of a decoded row from a `row:column` lookup. */
@@ -623,6 +625,9 @@ function isStructuredCellValue(value: CellValueInput): value is DateValue | Form
 
 function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
   if (!isStructuredCellValue(value)) return value;
+  // An own-property copy: a polluted Object.prototype cannot supply `type`,
+  // `result`, or `iso` to the native reader.
+  const own = ownSnapshot(value);
 
   // The binding reads object fields through the prototype chain, so require
   // the discriminator and its payload as own properties: an inherited
@@ -636,24 +641,18 @@ function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
     }
   }
 
-  if ('type' in value && value.type === 'date') {
-    return { ...value, iso: value.iso ?? undefined };
+  if ('type' in own && own.type === 'date') {
+    return Object.assign(own, { iso: own.iso ?? undefined });
   }
 
-  if ('type' in value && value.type === 'formula' && value.result?.date) {
-    return {
-      ...value,
-      result: {
-        ...value.result,
-        date: { ...value.result.date, iso: value.result.date.iso ?? undefined },
-      },
-    };
+  if ('type' in own && own.type === 'formula' && own.result?.date) {
+    Object.assign(own.result.date, { iso: own.result.date.iso ?? undefined });
   }
 
   // SAFETY: the branches above rewrote every `type: 'date'` value and every
   // `result.date`, the only places where the public `iso: null` differs from
   // the native `iso?: string`; the remaining members share one native shape.
-  return value as NativeCellValueInput;
+  return own as NativeCellValueInput;
 }
 
 export interface ToJsonOptions extends TraversalOptions {
@@ -1751,7 +1750,7 @@ class Workbook {
     limits?: SaveLimits | JsSaveLimits,
     options?: SaveOptions | JsSaveOptions,
   ): void {
-    this.#native.saveSync(path, limits, options);
+    this.#native.saveSync(path, ownSnapshot(limits), ownSnapshot(options));
   }
 
   /** Save the workbook using destination-preserving atomic replacement. See {@link SaveOptions}. */
@@ -1760,17 +1759,17 @@ class Workbook {
     limits?: SaveLimits | JsSaveLimits,
     options?: SaveOptions | JsSaveOptions,
   ): Promise<void> {
-    await this.#native.save(path, limits, options);
+    await this.#native.save(path, ownSnapshot(limits), ownSnapshot(options));
   }
 
   /** Serialize the workbook to an in-memory Buffer. */
   writeBufferSync(limits?: SaveLimits | JsSaveLimits): Buffer {
-    return this.#native.writeBufferSync(limits);
+    return this.#native.writeBufferSync(ownSnapshot(limits));
   }
 
   /** Serialize the workbook to an in-memory Buffer asynchronously. */
   async writeBuffer(limits?: SaveLimits | JsSaveLimits): Promise<Buffer> {
-    return this.#native.writeBuffer(limits);
+    return this.#native.writeBuffer(ownSnapshot(limits));
   }
 
   /** Save the workbook as an encrypted .xlsx file. See {@link SaveOptions}. */
@@ -1780,7 +1779,7 @@ class Workbook {
     limits?: CryptLimits | JsCryptLimits,
     options?: SaveOptions | JsSaveOptions,
   ): void {
-    this.#native.saveWithPasswordSync(path, password, limits, options);
+    this.#native.saveWithPasswordSync(path, password, ownSnapshot(limits), ownSnapshot(options));
   }
 
   /** Save the workbook as an encrypted .xlsx file asynchronously. Both sync and async encrypted saves buffer in memory before encrypting, so peak memory is similar. */
@@ -1790,7 +1789,7 @@ class Workbook {
     limits?: CryptLimits | JsCryptLimits,
     options?: SaveOptions | JsSaveOptions,
   ): Promise<void> {
-    await this.#native.saveWithPassword(path, password, limits, options);
+    await this.#native.saveWithPassword(path, password, ownSnapshot(limits), ownSnapshot(options));
   }
 
   /** Get the value of a cell. A formula cell returns a FormulaValue with its cached result. */
@@ -1962,7 +1961,7 @@ class Workbook {
 
   /** Add a style definition. Returns the style ID for use with setCellStyle. */
   addStyle(style: JsStyle): number {
-    return this.#native.addStyle(style);
+    return this.#native.addStyle(ownSnapshot(style));
   }
 
   /** Get the style ID applied to a cell, or null if default. */
@@ -1997,17 +1996,17 @@ class Workbook {
 
   /** Add a chart to a sheet. */
   addChart(sheet: string, fromCell: string, toCell: string, config: JsChartConfig): void {
-    this.#native.addChart(sheet, fromCell, toCell, config);
+    this.#native.addChart(sheet, fromCell, toCell, ownSnapshot(config));
   }
 
   /** Add an image to a sheet. */
   addImage(sheet: string, config: JsImageConfig): void {
-    this.#native.addImage(sheet, config);
+    this.#native.addImage(sheet, ownSnapshot(config));
   }
 
   /** Add a shape to a sheet, anchored between two cells. */
   addShape(sheet: string, config: JsShapeConfig): void {
-    this.#native.addShape(sheet, config);
+    this.#native.addShape(sheet, ownSnapshot(config));
   }
 
   /** Delete a chart anchored at the given cell. */
@@ -2032,7 +2031,7 @@ class Workbook {
 
   /** Add a form control to a sheet. */
   addFormControl(sheet: string, config: JsFormControlConfig): void {
-    this.#native.addFormControl(sheet, config);
+    this.#native.addFormControl(sheet, ownSnapshot(config));
   }
 
   /** Get all form controls on a sheet. */
@@ -2062,7 +2061,7 @@ class Workbook {
 
   /** Add a data validation rule to a sheet. */
   addDataValidation(sheet: string, config: JsDataValidationConfig): void {
-    this.#native.addDataValidation(sheet, config);
+    this.#native.addDataValidation(sheet, ownSnapshot(config));
   }
 
   /** Get all data validations on a sheet. */
@@ -2077,7 +2076,7 @@ class Workbook {
 
   /** Set conditional formatting rules on a cell range. */
   setConditionalFormat(sheet: string, sqref: string, rules: JsConditionalFormatRule[]): void {
-    this.#native.setConditionalFormat(sheet, sqref, rules);
+    this.#native.setConditionalFormat(sheet, sqref, ownSnapshot(rules));
   }
 
   /** Get all conditional formatting rules for a sheet. */
@@ -2092,7 +2091,7 @@ class Workbook {
 
   /** Add a comment to a cell. */
   addComment(sheet: string, config: JsCommentConfig): void {
-    this.#native.addComment(sheet, config);
+    this.#native.addComment(sheet, ownSnapshot(config));
   }
 
   /** Get all comments on a sheet. */
@@ -2107,7 +2106,7 @@ class Workbook {
 
   /** Add a threaded comment to a cell. Returns the comment ID. */
   addThreadedComment(sheet: string, cell: string, input: JsThreadedCommentInput): string {
-    return this.#native.addThreadedComment(sheet, cell, input);
+    return this.#native.addThreadedComment(sheet, cell, ownSnapshot(input));
   }
 
   /** Get all threaded comments on a sheet. */
@@ -2132,7 +2131,7 @@ class Workbook {
 
   /** Add a person to the person list. Returns the person ID. */
   addPerson(input: JsPersonInput): string {
-    return this.#native.addPerson(input);
+    return this.#native.addPerson(ownSnapshot(input));
   }
 
   /** Get all persons in the person list. */
@@ -2152,7 +2151,7 @@ class Workbook {
 
   /** Create a new stream writer for a new sheet. */
   newStreamWriter(sheetName: string, limits?: StreamLimits | JsStreamLimits): JsStreamWriter {
-    return this.#native.newStreamWriter(sheetName, limits);
+    return this.#native.newStreamWriter(sheetName, ownSnapshot(limits));
   }
 
   /** Apply a stream writer's output to the workbook. Returns the sheet index. */
@@ -2166,7 +2165,7 @@ class Workbook {
    * worksheet into memory.
    */
   async openSheetReader(sheet: string, opts?: { batchSize?: number }): Promise<SheetStreamReader> {
-    const batchSize = opts?.batchSize ?? 1000;
+    const batchSize = ownSnapshot(opts)?.batchSize ?? 1000;
     const native = this.#native.openSheetReader(sheet, batchSize);
 
     return new SheetStreamReader(native, batchSize);
@@ -2174,7 +2173,7 @@ class Workbook {
 
   /** Set core document properties (title, creator, etc.). */
   setDocProps(props: JsDocProperties): void {
-    this.#native.setDocProps(props);
+    this.#native.setDocProps(ownSnapshot(props));
   }
 
   /** Get core document properties. */
@@ -2184,7 +2183,7 @@ class Workbook {
 
   /** Set application properties (company, app version, etc.). */
   setAppProps(props: JsAppProperties): void {
-    this.#native.setAppProps(props);
+    this.#native.setAppProps(ownSnapshot(props));
   }
 
   /** Get application properties. */
@@ -2209,7 +2208,7 @@ class Workbook {
 
   /** Protect the workbook structure/windows with optional password. */
   protectWorkbook(config: JsWorkbookProtectionConfig): void {
-    this.#native.protectWorkbook(config);
+    this.#native.protectWorkbook(ownSnapshot(config));
   }
 
   /** Remove workbook protection. */
@@ -2239,7 +2238,7 @@ class Workbook {
 
   /** Set page margins on a sheet (values in inches). */
   setPageMargins(sheet: string, margins: JsPageMargins): void {
-    this.#native.setPageMargins(sheet, margins);
+    this.#native.setPageMargins(sheet, ownSnapshot(margins));
   }
 
   /** Get page margins for a sheet. Returns defaults if not explicitly set. */
@@ -2249,7 +2248,7 @@ class Workbook {
 
   /** Set page setup options (paper size, orientation, scale, fit-to-page). */
   setPageSetup(sheet: string, setup: JsPageSetup): void {
-    this.#native.setPageSetup(sheet, setup);
+    this.#native.setPageSetup(sheet, ownSnapshot(setup));
   }
 
   /** Get the page setup for a sheet. */
@@ -2273,7 +2272,7 @@ class Workbook {
 
   /** Set print options on a sheet. */
   setPrintOptions(sheet: string, opts: JsPrintOptions): void {
-    this.#native.setPrintOptions(sheet, opts);
+    this.#native.setPrintOptions(sheet, ownSnapshot(opts));
   }
 
   /** Get print options for a sheet. */
@@ -2298,7 +2297,7 @@ class Workbook {
 
   /** Set a hyperlink on a cell. */
   setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions): void {
-    this.#native.setCellHyperlink(sheet, cell, opts);
+    this.#native.setCellHyperlink(sheet, cell, ownSnapshot(opts));
   }
 
   /** Get hyperlink information for a cell, or null if no hyperlink exists. */
@@ -2312,6 +2311,7 @@ class Workbook {
   }
 
   #rowsBuffer(sheet: string, options?: TraversalOptions): Buffer {
+    options = ownSnapshot(options);
     const nativeOptions = toNativeTraversalOptions(options);
 
     return options?.mode === 'dense'
@@ -2361,7 +2361,7 @@ class Workbook {
 
   /** Serialize a sheet's cell data into a compact binary buffer (v1 format). */
   getRowsBuffer(sheet: string, options?: TraversalOptions): Buffer {
-    return this.#native.getRowsBuffer(sheet, options);
+    return this.#native.getRowsBuffer(sheet, ownSnapshot(options));
   }
 
   /**
@@ -2372,7 +2372,7 @@ class Workbook {
    * (buffer version 3).
    */
   getRowsBufferV2(sheet: string, options?: TraversalOptions): Buffer {
-    return this.#native.getRowsBufferV2(sheet, options);
+    return this.#native.getRowsBufferV2(sheet, ownSnapshot(options));
   }
 
   /**
@@ -2412,17 +2412,17 @@ class Workbook {
 
   /** Get all occupied columns using finite sparse traversal limits. */
   getCols(sheet: string, options?: TraversalOptions): JsColData[] {
-    return this.#native.getCols(sheet, options);
+    return this.#native.getCols(sheet, ownSnapshot(options));
   }
 
   /** Set a formula on a cell using finite mutation limits. */
   setCellFormula(sheet: string, cell: string, formula: string, limits?: FormulaLimits): void {
-    this.#native.setCellFormula(sheet, cell, formula, limits);
+    this.#native.setCellFormula(sheet, cell, formula, ownSnapshot(limits));
   }
 
   /** Fill a range with a formula using finite mutation limits. */
   fillFormula(sheet: string, range: string, formula: string, limits?: FormulaLimits): void {
-    this.#native.fillFormula(sheet, range, formula, limits);
+    this.#native.fillFormula(sheet, range, formula, ownSnapshot(limits));
   }
 
   /** Evaluate a formula string against the current workbook data. */
@@ -2430,17 +2430,17 @@ class Workbook {
     // SAFETY: evaluate_formula (src/lib.rs) converts its result with
     // cell_value_to_either, whose only object output is a DateValue with
     // `type` "date"; an unrepresentable serial omits `iso` instead of null.
-    return this.#native.evaluateFormula(sheet, formula, limits) as CellValue;
+    return this.#native.evaluateFormula(sheet, formula, ownSnapshot(limits)) as CellValue;
   }
 
   /** Recalculate all formula cells in the workbook. */
   calculateAll(limits?: FormulaLimits): void {
-    this.#native.calculateAll(limits);
+    this.#native.calculateAll(ownSnapshot(limits));
   }
 
   /** Add a pivot table using finite dense source traversal limits. */
   addPivotTable(config: JsPivotTableConfig, options?: TraversalOptions): void {
-    this.#native.addPivotTable(config, options);
+    this.#native.addPivotTable(ownSnapshot(config), ownSnapshot(options));
   }
 
   /** Get all pivot tables in the workbook. */
@@ -2455,7 +2455,7 @@ class Workbook {
 
   /** Add a sparkline to a worksheet. */
   addSparkline(sheet: string, config: JsSparklineConfig): void {
-    this.#native.addSparkline(sheet, config);
+    this.#native.addSparkline(sheet, ownSnapshot(config));
   }
 
   /** Get all sparklines for a worksheet. */
@@ -2470,7 +2470,7 @@ class Workbook {
 
   /** Register a table in the workbook. */
   addTable(sheet: string, config: JsTableConfig): void {
-    this.#native.addTable(sheet, config);
+    this.#native.addTable(sheet, ownSnapshot(config));
   }
 
   /** Get all tables on a sheet. */
@@ -2485,7 +2485,7 @@ class Workbook {
 
   /** Add a slicer to a sheet targeting a table column. */
   addSlicer(sheet: string, config: JsSlicerConfig): void {
-    this.#native.addSlicer(sheet, config);
+    this.#native.addSlicer(sheet, ownSnapshot(config));
   }
 
   /** Get all slicers on a sheet. */
@@ -2500,7 +2500,7 @@ class Workbook {
 
   /** Set a cell to a rich text value with multiple formatted runs. */
   setCellRichText(sheet: string, cell: string, runs: JsRichTextRun[]): void {
-    this.#native.setCellRichText(sheet, cell, runs);
+    this.#native.setCellRichText(sheet, cell, ownSnapshot(runs));
   }
 
   /** Get rich text runs for a cell, or null if not rich text. */
@@ -2515,7 +2515,7 @@ class Workbook {
 
   /** Add or update a defined name. */
   setDefinedName(config: JsDefinedNameConfig): void {
-    this.#native.setDefinedName(config);
+    this.#native.setDefinedName(ownSnapshot(config));
   }
 
   /** Get a defined name by name and optional scope. */
@@ -2535,7 +2535,7 @@ class Workbook {
 
   /** Protect a sheet with optional password and permission settings. */
   protectSheet(sheet: string, config?: JsSheetProtectionConfig | undefined | null): void {
-    this.#native.protectSheet(sheet, config);
+    this.#native.protectSheet(sheet, ownSnapshot(config));
   }
 
   /** Remove sheet protection. */
@@ -2550,6 +2550,7 @@ class Workbook {
 
   /** Convert sheet data to an array of JSON objects. */
   toJSON(sheet: string, options?: ToJsonOptions): Record<string, CellValue>[] {
+    options = ownSnapshot(options);
     const buf = this.#rowsBuffer(sheet, options);
     const sd = new SheetData(buf);
 
@@ -2678,6 +2679,7 @@ class Workbook {
    * cached results. Records use LF by default without a trailing terminator.
    */
   toCSV(sheet: string, options?: ToCsvOptions): string {
+    options = ownSnapshot(options);
     const delimiter = options?.delimiter ?? ',';
     const quote = options?.quote ?? '"';
     const lineEnding = options?.lineEnding ?? '\n';
@@ -2717,6 +2719,7 @@ class Workbook {
 
   /** Convert sheet data to an HTML table string. */
   toHTML(sheet: string, options?: ToHtmlOptions): string {
+    options = ownSnapshot(options);
     const className = options?.className;
     const buf = this.#rowsBuffer(sheet, options);
     const sd = new SheetData(buf);
@@ -2758,6 +2761,8 @@ class Workbook {
     if (options !== undefined && !isNonArrayObject(options)) {
       throw new TypeError('JSON import options must be an object');
     }
+
+    options = ownSnapshot(options);
 
     const limits = resolveFromJsonLimits(options?.limits);
     const startCell = options?.startCell ?? 'A1';
@@ -2906,7 +2911,7 @@ class Workbook {
 
   /** Set sheet view options (gridlines, zoom, view mode, etc.). */
   setSheetViewOptions(sheet: string, opts: JsSheetViewOptions): void {
-    this.#native.setSheetViewOptions(sheet, opts);
+    this.#native.setSheetViewOptions(sheet, ownSnapshot(opts));
   }
 
   /** Get sheet view options. */
@@ -2926,7 +2931,7 @@ class Workbook {
 
   /** Render a worksheet to SVG using finite dense traversal limits. */
   renderToSvg(options: JsRenderOptions, traversal?: TraversalOptions): string {
-    return this.#native.renderToSvg(options, traversal);
+    return this.#native.renderToSvg(ownSnapshot(options), ownSnapshot(traversal));
   }
 
   /** Get the raw VBA project binary (xl/vbaProject.bin), or null if not present. */
@@ -2936,7 +2941,7 @@ class Workbook {
 
   /** Extract VBA module source code from the workbook's VBA project. Returns null if no VBA project. */
   getVbaModules(limits?: VbaLimits | JsVbaLimits): JsVbaProject | null {
-    return this.#native.getVbaModules(limits);
+    return this.#native.getVbaModules(ownSnapshot(limits));
   }
 }
 

@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crate::cell::CellValue;
-use crate::error::{Error, Result};
+use crate::error::{Echo, Error, Result};
 use crate::formula::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
@@ -443,7 +443,7 @@ pub fn coerce_to_number(value: &CellValue) -> Result<f64> {
         CellValue::Empty => Ok(0.0),
         CellValue::String(s) => s
             .parse::<f64>()
-            .map_err(|_| Error::FormulaError(format!("cannot convert \"{s}\" to number"))),
+            .map_err(|_| Error::FormulaError(format!("cannot convert \"{}\" to number", Echo(s)))),
         CellValue::Error(e) => Err(Error::FormulaError(e.clone())),
         CellValue::Formula { result, .. } => {
             if let Some(ref inner) = result {
@@ -454,9 +454,9 @@ pub fn coerce_to_number(value: &CellValue) -> Result<f64> {
         }
         CellValue::RichString(runs) => {
             let plain = crate::rich_text::rich_text_to_plain(runs);
-            plain
-                .parse::<f64>()
-                .map_err(|_| Error::FormulaError(format!("cannot convert \"{plain}\" to number")))
+            plain.parse::<f64>().map_err(|_| {
+                Error::FormulaError(format!("cannot convert \"{}\" to number", Echo(&plain)))
+            })
         }
     }
 }
@@ -505,7 +505,8 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
             "TRUE" => Ok(true),
             "FALSE" => Ok(false),
             _ => Err(Error::FormulaError(format!(
-                "cannot convert \"{s}\" to boolean"
+                "cannot convert \"{}\" to boolean",
+                Echo(s)
             ))),
         },
         CellValue::Error(e) => Err(Error::FormulaError(e.clone())),
@@ -522,7 +523,8 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
                 "TRUE" => Ok(true),
                 "FALSE" => Ok(false),
                 _ => Err(Error::FormulaError(format!(
-                    "cannot convert \"{plain}\" to boolean"
+                    "cannot convert \"{}\" to boolean",
+                    Echo(&plain)
                 ))),
             }
         }
@@ -1810,5 +1812,18 @@ mod tests {
         assert_eq!(snap.current_sheet(), "Sheet1");
         snap.set_current_sheet("Sheet2");
         assert_eq!(snap.current_sheet(), "Sheet2");
+    }
+
+    #[test]
+    fn coercion_errors_bound_the_echoed_cell_text() {
+        let text = format!("{}\u{1b}", "x".repeat(100_000));
+        for error in [
+            coerce_to_number(&CellValue::String(text.clone())).unwrap_err(),
+            coerce_to_bool(&CellValue::String(text)).unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(message.len() < 200, "{message}");
+            assert!(message.ends_with("...\" to number") || message.ends_with("...\" to boolean"));
+        }
     }
 }

@@ -840,11 +840,11 @@ export interface JsHyperlinkOptions {
 }
 
 export interface JsImageConfig {
-  data: Buffer
   format: string
   fromCell: string
   widthPx: number
   heightPx: number
+  data: Buffer
 }
 
 /** Options for controlling how a workbook is opened and parsed. */

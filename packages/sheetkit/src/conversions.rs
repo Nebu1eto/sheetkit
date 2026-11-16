@@ -521,7 +521,8 @@ pub(crate) fn parse_style_color(s: &str) -> Option<StyleColor> {
 
 fn unknown_enum_error(kind: &str, value: &str, accepted: &[&str]) -> Error {
     invalid_arg(sheetkit_core::error::Error::InvalidArgument(format!(
-        "unknown {kind} '{value}'; expected one of: {}",
+        "unknown {kind} '{}'; expected one of: {}",
+        sheetkit_core::error::Echo(value),
         accepted.join(", ")
     )))
 }

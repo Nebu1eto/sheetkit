@@ -51,6 +51,61 @@ fn outer_input_error(
     })
 }
 
+/// Convert a Buffer argument that napi passed through unconverted.
+///
+/// Entry points call this after every other argument is converted. Converting
+/// captures the backing store's pointer and length, so no JavaScript (such as
+/// an option getter that detaches, transfers or shrinks the store) may run
+/// between this call and the last read of the returned bytes.
+fn buffer_arg(value: Unknown<'_>) -> Result<Buffer> {
+    Buffer::from_unknown(value)
+}
+
+/// Return whether a SharedArrayBuffer backs the typed array `value`.
+///
+/// Another thread can write shared memory while Rust reads it, so callers that
+/// decode in place copy such input first. Fails when `value` is not a typed
+/// array.
+fn is_shared_memory_view(env: &Env, value: &Unknown<'_>) -> Result<bool> {
+    let mut array_type = 0;
+    let mut length = 0;
+    let mut data = std::ptr::null_mut();
+    let mut backing = std::ptr::null_mut();
+    let mut byte_offset = 0;
+    // SAFETY: `env` and `value` are live handles of the current call, and
+    // every out-pointer refers to a local of the type the function writes.
+    let status = unsafe {
+        napi::sys::napi_get_typedarray_info(
+            env.raw(),
+            value.raw(),
+            &mut array_type,
+            &mut length,
+            &mut data,
+            &mut backing,
+            &mut byte_offset,
+        )
+    };
+    if status != napi::sys::Status::napi_ok {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "Failed to get typed array info".to_owned(),
+        ));
+    }
+    let mut is_array_buffer = false;
+    // SAFETY: `backing` is the live backing-store handle just returned for
+    // `value`, and the out-pointer refers to a local bool.
+    let status =
+        unsafe { napi::sys::napi_is_arraybuffer(env.raw(), backing, &mut is_array_buffer) };
+    if status != napi::sys::Status::napi_ok {
+        return Err(Error::new(
+            Status::GenericFailure,
+            "Failed to inspect typed array backing store".to_owned(),
+        ));
+    }
+    // `napi_is_arraybuffer` is false for a SharedArrayBuffer.
+    Ok(!is_array_buffer)
+}
+
 fn check_buffer_outer_input(
     options: &sheetkit_core::workbook::OpenOptions,
     observed: u64,
@@ -286,11 +341,12 @@ impl Workbook {
     #[napi(catch_unwind, factory, js_name = "openBufferSync")]
     pub fn open_buffer_sync(
         env: Env,
-        data: Buffer,
+        #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
         options: Option<JsOpenOptions>,
     ) -> Result<Self> {
         let opts = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let data = buffer_arg(data)?;
         let inner = sheetkit_core::workbook::Workbook::open_from_buffer_with_options(&data, &opts)
             .map_err(|error| map_core_error(&env, error))?;
         Ok(Self::from_core(inner))
@@ -301,11 +357,12 @@ impl Workbook {
     #[napi(catch_unwind)]
     pub fn open_buffer(
         env: Env,
-        data: Buffer,
+        #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
         options: Option<JsOpenOptions>,
     ) -> Result<AsyncTask<OpenBufferTask>> {
         let opts = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let data = buffer_arg(data)?;
         check_buffer_outer_input(&opts, u64::try_from(data.len()).unwrap_or(u64::MAX), false)
             .map_err(|error| map_core_error(&env, error))?;
         Ok(OpenBufferTask::new(data.to_vec(), opts).into_async_task())
@@ -346,12 +403,13 @@ impl Workbook {
     #[napi(catch_unwind, factory, js_name = "openBufferWithPasswordSync")]
     pub fn open_buffer_with_password_sync(
         env: Env,
-        data: Buffer,
+        #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
         password: String,
         options: Option<JsOpenOptions>,
     ) -> Result<Self> {
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let data = buffer_arg(data)?;
         let inner = sheetkit_core::workbook::Workbook::open_from_buffer_with_password_with_options(
             &data, &password, &options,
         )
@@ -364,12 +422,13 @@ impl Workbook {
     #[napi(catch_unwind)]
     pub fn open_buffer_with_password(
         env: Env,
-        data: Buffer,
+        #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
         password: String,
         options: Option<JsOpenOptions>,
     ) -> Result<AsyncTask<OpenBufferPasswordTask>> {
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
+        let data = buffer_arg(data)?;
         check_buffer_outer_input(
             &options,
             u64::try_from(data.len()).unwrap_or(u64::MAX),
@@ -1902,9 +1961,20 @@ impl Workbook {
         &mut self,
         env: Env,
         sheet: String,
-        buf: Buffer,
+        #[napi(ts_arg_type = "Buffer")] buf: Unknown<'_>,
         start_cell: Option<String>,
     ) -> Result<()> {
+        let buffer = buffer_arg(buf)?;
+        let shared = is_shared_memory_view(&env, &buf)?;
+        // Another thread can write shared memory while it is decoded, so
+        // decode a private copy; ordinary buffers stay zero-copy.
+        let shared_copy;
+        let bytes: &[u8] = if shared {
+            shared_copy = buffer.to_vec();
+            &shared_copy
+        } else {
+            &buffer
+        };
         let (start_col, start_row) = if let Some(ref cell) = start_cell {
             sheetkit_core::utils::cell_ref::cell_name_to_coordinates(cell)
                 .map_err(|error| map_core_error(&env, error))?
@@ -1915,7 +1985,7 @@ impl Workbook {
         sheetkit_core::raw_transfer_write::validate_cell_transfer_target(workbook, &sheet)
             .map_err(|error| map_core_error(&env, error))?;
         let transfer = sheetkit_core::raw_transfer_write::raw_buffer_to_validated_cell_transfer(
-            &buf, start_row, start_col,
+            bytes, start_row, start_col,
         )
         .map_err(|error| map_core_error(&env, error))?;
         workbook

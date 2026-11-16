@@ -120,11 +120,13 @@ pub struct JsView3DConfig {
 
 #[napi(object)]
 pub struct JsImageConfig {
-    pub data: napi::bindgen_prelude::Buffer,
     pub format: String,
     pub from_cell: String,
     pub width_px: f64,
     pub height_px: f64,
+    // Declared last: napi reads fields in order, and converting the Buffer
+    // captures its pointer, so no later field getter may run after it.
+    pub data: napi::bindgen_prelude::Buffer,
 }
 
 #[napi(object)]

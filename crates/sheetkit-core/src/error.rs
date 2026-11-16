@@ -3,9 +3,41 @@
 //! Provides a comprehensive [`Error`](enum@Error) enum covering all failure modes
 //! encountered when reading, writing, and manipulating Excel workbooks.
 
+use std::fmt::{self, Write as _};
+
 use thiserror::Error;
 
 use crate::resource::{ResourceCategory, ResourceLimitError};
+
+/// Maximum number of characters of a caller-supplied value that an error
+/// message repeats.
+pub const MAX_ECHOED_CHARS: usize = 64;
+
+/// Display adapter for a caller-supplied value repeated in an error message.
+///
+/// Writes at most [`MAX_ECHOED_CHARS`] characters of the value, escapes
+/// control characters as `\u{..}`, and appends `...` when it truncated
+/// the value. Error text therefore stays bounded and carries no raw terminal
+/// control sequences, whatever the input was.
+#[derive(Debug, Clone, Copy)]
+pub struct Echo<'a>(pub &'a str);
+
+impl fmt::Display for Echo<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut chars = self.0.chars();
+        for ch in chars.by_ref().take(MAX_ECHOED_CHARS) {
+            if ch.is_control() {
+                write!(f, "{}", ch.escape_unicode())?;
+            } else {
+                f.write_char(ch)?;
+            }
+        }
+        if chars.next().is_some() {
+            f.write_str("...")?;
+        }
+        Ok(())
+    }
+}
 
 /// The top-level error type for SheetKit.
 #[derive(Error, Debug)]
@@ -27,11 +59,11 @@ pub enum Error {
     InvalidColumnNumber(u32),
 
     /// No sheet with the given name exists in the workbook.
-    #[error("sheet '{name}' does not exist")]
+    #[error("sheet '{}' does not exist", Echo(.name))]
     SheetNotFound { name: String },
 
     /// A sheet with the given name already exists.
-    #[error("sheet '{name}' already exists")]
+    #[error("sheet '{}' already exists", Echo(.name))]
     SheetAlreadyExists { name: String },
 
     /// The sheet name violates Excel naming rules.
@@ -83,7 +115,7 @@ pub enum Error {
     StreamAlreadyFinished,
 
     /// A random-access mutation would discard a streamed sheet's row data.
-    #[error("cannot mutate streamed sheet '{sheet}' with random-access operations")]
+    #[error("cannot mutate streamed sheet '{}' with random-access operations", Echo(.sheet))]
     StreamedSheetMutation { sheet: String },
 
     /// A streamed numeric or date value is not finite.
@@ -95,11 +127,15 @@ pub enum Error {
     StreamColumnsAfterRows,
 
     /// Merge cell ranges overlap.
-    #[error("merge cell range '{new}' overlaps with existing range '{existing}'")]
+    #[error(
+        "merge cell range '{}' overlaps with existing range '{}'",
+        Echo(.new),
+        Echo(.existing)
+    )]
     MergeCellOverlap { new: String, existing: String },
 
     /// The specified merge cell range was not found.
-    #[error("merge cell range '{0}' not found")]
+    #[error("merge cell range '{}' not found", Echo(.0))]
     MergeCellNotFound(String),
 
     /// The defined name is invalid.
@@ -107,19 +143,19 @@ pub enum Error {
     InvalidDefinedName(String),
 
     /// The specified defined name was not found.
-    #[error("defined name '{name}' not found")]
+    #[error("defined name '{}' not found", Echo(.name))]
     DefinedNameNotFound { name: String },
 
     /// A circular reference was detected during formula evaluation.
-    #[error("circular reference detected at {cell}")]
+    #[error("circular reference detected at {}", Echo(.cell))]
     CircularReference { cell: String },
 
     /// The formula references an unknown function.
-    #[error("unknown function: {name}")]
+    #[error("unknown function: {}", Echo(.name))]
     UnknownFunction { name: String },
 
     /// A function received the wrong number of arguments.
-    #[error("function {name} expects {expected} arguments, got {got}")]
+    #[error("function {} expects {expected} arguments, got {got}", Echo(.name))]
     WrongArgCount {
         name: String,
         expected: String,
@@ -131,19 +167,19 @@ pub enum Error {
     FormulaError(String),
 
     /// The specified pivot table was not found.
-    #[error("pivot table '{name}' not found")]
+    #[error("pivot table '{}' not found", Echo(.name))]
     PivotTableNotFound { name: String },
 
     /// A pivot table with the given name already exists.
-    #[error("pivot table '{name}' already exists")]
+    #[error("pivot table '{}' already exists", Echo(.name))]
     PivotTableAlreadyExists { name: String },
 
     /// The specified table was not found.
-    #[error("table '{name}' not found")]
+    #[error("table '{}' not found", Echo(.name))]
     TableNotFound { name: String },
 
     /// A table with the given name already exists.
-    #[error("table '{name}' already exists")]
+    #[error("table '{}' already exists", Echo(.name))]
     TableAlreadyExists { name: String },
 
     /// The source data range for a pivot table is invalid.
@@ -151,19 +187,19 @@ pub enum Error {
     InvalidSourceRange(String),
 
     /// The specified slicer was not found.
-    #[error("slicer '{name}' not found")]
+    #[error("slicer '{}' not found", Echo(.name))]
     SlicerNotFound { name: String },
 
     /// A slicer with the given name already exists.
-    #[error("slicer '{name}' already exists")]
+    #[error("slicer '{}' already exists", Echo(.name))]
     SlicerAlreadyExists { name: String },
 
     /// The specified column was not found in the table.
-    #[error("column '{column}' not found in table '{table}'")]
+    #[error("column '{}' not found in table '{}'", Echo(.column), Echo(.table))]
     TableColumnNotFound { table: String, column: String },
 
     /// The image format is not supported.
-    #[error("unsupported image format: {format}")]
+    #[error("unsupported image format: {}", Echo(.format))]
     UnsupportedImageFormat { format: String },
 
     /// The file is encrypted and requires a password to open.
@@ -183,11 +219,11 @@ pub enum Error {
     OutlineLevelExceeded { level: u8, max: u8 },
 
     /// A merge cell reference format is invalid.
-    #[error("invalid merge cell reference: {0}")]
+    #[error("invalid merge cell reference: {}", Echo(.0))]
     InvalidMergeCellReference(String),
 
     /// A cell range reference (sqref) is invalid.
-    #[error("invalid reference: {reference}")]
+    #[error("invalid reference: {}", Echo(.reference))]
     InvalidReference { reference: String },
 
     /// A function argument or configuration value is invalid.
@@ -195,19 +231,19 @@ pub enum Error {
     InvalidArgument(String),
 
     /// The file extension is not a supported OOXML spreadsheet format.
-    #[error("unsupported file extension: {0}")]
+    #[error("unsupported file extension: {}", Echo(.0))]
     UnsupportedFileExtension(String),
 
     /// The specified threaded comment was not found.
-    #[error("threaded comment '{id}' not found")]
+    #[error("threaded comment '{}' not found", Echo(.id))]
     ThreadedCommentNotFound { id: String },
 
     /// No chart was found at the specified cell.
-    #[error("no chart found at cell '{cell}' on sheet '{sheet}'")]
+    #[error("no chart found at cell '{}' on sheet '{}'", Echo(.cell), Echo(.sheet))]
     ChartNotFound { sheet: String, cell: String },
 
     /// No picture was found at the specified cell.
-    #[error("no picture found at cell '{cell}' on sheet '{sheet}'")]
+    #[error("no picture found at cell '{}' on sheet '{}'", Echo(.cell), Echo(.sheet))]
     PictureNotFound { sheet: String, cell: String },
 
     /// An internal or otherwise unclassified error.
@@ -399,5 +435,33 @@ mod tests {
         fn assert_sync<T: Sync>() {}
         assert_send::<Error>();
         assert_sync::<Error>();
+    }
+
+    #[test]
+    fn echo_truncates_long_values_and_escapes_control_characters() {
+        let long = "N".repeat(10_000);
+        assert_eq!(
+            Echo(&long).to_string(),
+            format!("{}...", "N".repeat(MAX_ECHOED_CHARS))
+        );
+        assert_eq!(Echo("short").to_string(), "short");
+        assert_eq!(Echo("a\u{1b}[31mb\u{1}").to_string(), "a\\u{1b}[31mb\\u{1}");
+    }
+
+    #[test]
+    fn caller_values_in_error_messages_are_bounded() {
+        let name = "S".repeat(1_000_000);
+        let message = Error::SheetNotFound { name: name.clone() }.to_string();
+        assert_eq!(
+            message,
+            format!("sheet '{}...' does not exist", "S".repeat(MAX_ECHOED_CHARS))
+        );
+        let message = Error::ChartNotFound {
+            sheet: name,
+            cell: "\u{7}A1".to_string(),
+        }
+        .to_string();
+        assert!(message.len() < 200, "{message}");
+        assert!(!message.chars().any(char::is_control), "{message}");
     }
 }
