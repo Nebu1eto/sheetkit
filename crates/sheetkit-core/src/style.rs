@@ -1208,6 +1208,42 @@ pub fn get_style(stylesheet: &StyleSheet, style_id: u32) -> Option<Style> {
     })
 }
 
+/// Convert the font at index `font_id` of `stylesheet.fonts` the way
+/// [`get_style`] does. Returns `None` when the index is out of range.
+pub(crate) fn font_style_at(stylesheet: &StyleSheet, font_id: u32) -> Option<FontStyle> {
+    stylesheet
+        .fonts
+        .fonts
+        .get(font_id as usize)
+        .map(xml_font_to_style)
+}
+
+/// Convert the fill at index `fill_id` of `stylesheet.fills` the way
+/// [`get_style`] does. Returns `None` when the index is out of range or the
+/// fill has no representable style.
+pub(crate) fn fill_style_at(stylesheet: &StyleSheet, fill_id: u32) -> Option<FillStyle> {
+    stylesheet
+        .fills
+        .fills
+        .get(fill_id as usize)
+        .and_then(xml_fill_to_style)
+}
+
+/// Convert the border at index `border_id` of `stylesheet.borders` the way
+/// [`get_style`] does. Returns `None` when the index is out of range.
+pub(crate) fn border_style_at(stylesheet: &StyleSheet, border_id: u32) -> Option<BorderStyle> {
+    stylesheet
+        .borders
+        .borders
+        .get(border_id as usize)
+        .map(xml_border_to_style)
+}
+
+/// Convert the alignment of a cell format the way [`get_style`] does.
+pub(crate) fn xf_alignment_style(xf: &Xf) -> Option<AlignmentStyle> {
+    xf.alignment.as_ref().map(xml_alignment_to_style)
+}
+
 /// Precompute, for each entry in `stylesheet.cell_xfs`, whether the referenced
 /// number format is a date/time format.
 ///
@@ -1221,6 +1257,15 @@ pub fn get_style(stylesheet: &StyleSheet, style_id: u32) -> Option<Style> {
 /// [`DateInterpretation::NumFmt`](crate::workbook::open_options::DateInterpretation::NumFmt)
 /// policy.
 pub fn compute_style_is_date(stylesheet: &StyleSheet) -> Vec<bool> {
+    // First definition wins for duplicate ids, matching a linear `find`.
+    let mut custom_codes: std::collections::HashMap<u32, &str> = std::collections::HashMap::new();
+    if let Some(nfs) = stylesheet.num_fmts.as_ref() {
+        for nf in &nfs.num_fmts {
+            custom_codes
+                .entry(nf.num_fmt_id)
+                .or_insert(nf.format_code.as_str());
+        }
+    }
     stylesheet
         .cell_xfs
         .xfs
@@ -1231,10 +1276,8 @@ pub fn compute_style_is_date(stylesheet: &StyleSheet) -> Vec<bool> {
                 return true;
             }
             if num_fmt_id >= CUSTOM_NUM_FMT_BASE {
-                if let Some(nfs) = stylesheet.num_fmts.as_ref() {
-                    if let Some(nf) = nfs.num_fmts.iter().find(|nf| nf.num_fmt_id == num_fmt_id) {
-                        return crate::cell::is_date_format_code(&nf.format_code);
-                    }
+                if let Some(code) = custom_codes.get(&num_fmt_id) {
+                    return crate::cell::is_date_format_code(code);
                 }
             }
             false
@@ -1337,6 +1380,47 @@ mod tests {
         let flags = compute_style_is_date(&ss);
         assert!(!flags.is_empty());
         assert!(flags.iter().all(|f| !*f));
+    }
+
+    #[test]
+    fn compute_style_is_date_indexes_formats_with_first_definition_winning() {
+        let mut ss = default_stylesheet();
+        let mut num_fmts: Vec<NumFmt> = (0..5_000)
+            .map(|i| NumFmt {
+                num_fmt_id: 1_000 + i,
+                format_code: "0.00".to_string(),
+            })
+            .collect();
+        num_fmts.push(NumFmt {
+            num_fmt_id: 164,
+            format_code: "yyyy-mm-dd".to_string(),
+        });
+        num_fmts.push(NumFmt {
+            num_fmt_id: 164,
+            format_code: "0.00".to_string(),
+        });
+        num_fmts.push(NumFmt {
+            num_fmt_id: 165,
+            format_code: "0.00".to_string(),
+        });
+        num_fmts.push(NumFmt {
+            num_fmt_id: 165,
+            format_code: "hh:mm".to_string(),
+        });
+        ss.num_fmts = Some(NumFmts {
+            count: Some(num_fmts.len() as u32),
+            num_fmts,
+        });
+        ss.cell_xfs.xfs = vec![
+            xf_with_num_fmt(164),
+            xf_with_num_fmt(165),
+            xf_with_num_fmt(1_000),
+            xf_with_num_fmt(99_999),
+            xf_with_num_fmt(14),
+        ];
+        ss.cell_xfs.count = Some(5);
+        let flags = compute_style_is_date(&ss);
+        assert_eq!(flags, vec![true, false, false, false, true]);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use crate::cell::MAX_EXACT_INTEGER_F64;
 use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
@@ -13,13 +14,14 @@ use crate::resource::{
 use crate::row::get_row_height;
 use crate::sst::SharedStringTable;
 use crate::style::{
-    get_style, AlignmentStyle, BorderLineStyle, FontStyle, HorizontalAlign, PatternType, Style,
-    StyleColor, VerticalAlign,
+    border_style_at, fill_style_at, font_style_at, xf_alignment_style, AlignmentStyle,
+    BorderLineStyle, BorderStyle, FillStyle, FontStyle, HorizontalAlign, PatternType, StyleColor,
+    VerticalAlign,
 };
 use crate::theme::{default_theme_colors, resolve_theme_color};
 use crate::traversal::{CheckedRect, TraversalLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, column_number_to_name};
-use sheetkit_xml::styles::StyleSheet;
+use sheetkit_xml::styles::{StyleSheet, Xf};
 use sheetkit_xml::theme::ThemeColors;
 use sheetkit_xml::worksheet::{Cell, CellTypeTag, InlineString, WorksheetXml};
 
@@ -316,27 +318,77 @@ fn find_next_unresolved(parent: &mut [usize], index: usize) -> usize {
     root
 }
 
-/// Per-render memo of [`get_style`] results. Styles are pure functions of
-/// the stylesheet, so each referenced style id is resolved once.
+/// Per-render memo of the style components the renderer reads. Fonts, fills
+/// and borders are converted once per in-range stylesheet index, so retained
+/// memory is bounded by the stylesheet rather than by the number of distinct
+/// cell style ids. Number formats and protection are never resolved.
 struct StyleCache<'s> {
     stylesheet: &'s StyleSheet,
-    entries: HashMap<u32, Option<Style>>,
+    fonts: HashMap<u32, Option<FontStyle>>,
+    fills: HashMap<u32, Option<FillStyle>>,
+    borders: HashMap<u32, Option<BorderStyle>>,
 }
 
 impl<'s> StyleCache<'s> {
     fn new(stylesheet: &'s StyleSheet) -> Self {
         Self {
             stylesheet,
-            entries: HashMap::new(),
+            fonts: HashMap::new(),
+            fills: HashMap::new(),
+            borders: HashMap::new(),
         }
     }
 
-    fn get(&mut self, style_id: u32) -> Option<&Style> {
+    fn xf(&self, style_id: u32) -> Option<&'s Xf> {
+        self.stylesheet.cell_xfs.xfs.get(style_id as usize)
+    }
+
+    /// Fill of the cell format `style_id`, as `get_style(..).fill`.
+    fn fill(&mut self, style_id: u32) -> Option<&FillStyle> {
         let stylesheet = self.stylesheet;
-        self.entries
-            .entry(style_id)
-            .or_insert_with(|| get_style(stylesheet, style_id))
+        let fill_id = self.xf(style_id)?.fill_id?;
+        if fill_id as usize >= stylesheet.fills.fills.len() {
+            return None;
+        }
+        self.fills
+            .entry(fill_id)
+            .or_insert_with(|| fill_style_at(stylesheet, fill_id))
             .as_ref()
+    }
+
+    /// Border of the cell format `style_id`, as `get_style(..).border`.
+    fn border(&mut self, style_id: u32) -> Option<&BorderStyle> {
+        let stylesheet = self.stylesheet;
+        let border_id = self.xf(style_id)?.border_id?;
+        if border_id as usize >= stylesheet.borders.borders.len() {
+            return None;
+        }
+        self.borders
+            .entry(border_id)
+            .or_insert_with(|| border_style_at(stylesheet, border_id))
+            .as_ref()
+    }
+
+    /// Font and alignment of the cell format `style_id`, as the `font` and
+    /// `alignment` fields of `get_style`.
+    fn font_and_alignment(
+        &mut self,
+        style_id: u32,
+    ) -> (Option<&FontStyle>, Option<AlignmentStyle>) {
+        let stylesheet = self.stylesheet;
+        let Some(xf) = self.xf(style_id) else {
+            return (None, None);
+        };
+        let alignment = xf_alignment_style(xf);
+        let font = match xf.font_id {
+            Some(font_id) if (font_id as usize) < stylesheet.fonts.fonts.len() => self
+                .fonts
+                .entry(font_id)
+                .or_insert_with(|| font_style_at(stylesheet, font_id))
+                .as_ref(),
+            _ => None,
+        };
+        (font, alignment)
     }
 }
 
@@ -729,19 +781,17 @@ fn render_cell_fills(
         if style_id == 0 {
             return Ok(());
         }
-        if let Some(style) = styles.get(style_id) {
-            if let Some(ref fill) = style.fill {
-                if fill.pattern == PatternType::Solid {
-                    if let Some(ref color) = fill.fg_color {
-                        let hex = style_color_to_hex(color, theme)?;
-                        svg.push_fmt(
-                            &mut scratch,
-                            format_args!(
-                                r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}"/>"#,
-                                layout.x, layout.y, layout.width, layout.height, hex
-                            ),
-                        )?;
-                    }
+        if let Some(fill) = styles.fill(style_id) {
+            if fill.pattern == PatternType::Solid {
+                if let Some(ref color) = fill.fg_color {
+                    let hex = style_color_to_hex(color, theme)?;
+                    svg.push_fmt(
+                        &mut scratch,
+                        format_args!(
+                            r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}"/>"#,
+                            layout.x, layout.y, layout.width, layout.height, hex
+                        ),
+                    )?;
                 }
             }
         }
@@ -795,11 +845,7 @@ fn render_cell_borders(
         if style_id == 0 {
             return Ok(());
         }
-        let style = match styles.get(style_id) {
-            Some(s) => s,
-            None => return Ok(()),
-        };
-        let border = match &style.border {
+        let border = match styles.border(style_id) {
             Some(b) => b,
             None => return Ok(()),
         };
@@ -864,10 +910,8 @@ fn render_cell_text(
         }
 
         let style_id = find_cell_style(ws, layout.col, layout.row, layout.column_style);
-        let style = styles.get(style_id);
-
-        let font = style.and_then(|s| s.font.as_ref());
-        let alignment = style.and_then(|s| s.alignment.as_ref());
+        let (font, alignment) = styles.font_and_alignment(style_id);
+        let alignment = alignment.as_ref();
 
         let (text_x, anchor) = compute_text_x(layout, alignment);
         let text_y = compute_text_y(layout, alignment, font, options)?;
@@ -1035,7 +1079,7 @@ fn sst_text<'a>(sst: &'a SharedStringTable, index: &str) -> CellText<'a> {
 }
 
 fn display_number(number: f64) -> String {
-    if number.fract() == 0.0 && number.is_finite() {
+    if number.fract() == 0.0 && number.abs() < MAX_EXACT_INTEGER_F64 {
         (number as i64).to_string()
     } else {
         number.to_string()
@@ -2396,5 +2440,161 @@ mod tests {
         assert_eq!(metadata.observed(), 4);
         assert_eq!(metadata.stage(), Some(ResourceStage::Render));
         assert_eq!(over.finish(), "abc");
+    }
+
+    /// Stylesheet with one long-named font and `count` extra cellXfs that all
+    /// reference it, so every xf is a distinct style id with the same font.
+    fn shared_font_stylesheet(name_len: usize, count: usize) -> StyleSheet {
+        let mut ss = StyleSheet::default();
+        let style = StyleBuilder::new()
+            .font_name(&"F".repeat(name_len))
+            .solid_fill("FF00FF00")
+            .build();
+        let id = add_style(&mut ss, &style).unwrap() as usize;
+        let xf = ss.cell_xfs.xfs[id].clone();
+        for _ in 0..count {
+            ss.cell_xfs.xfs.push(xf.clone());
+        }
+        ss
+    }
+
+    #[test]
+    fn style_cache_retains_one_entry_per_stylesheet_component() {
+        let ss = shared_font_stylesheet(4096, 1000);
+        let style_count = ss.cell_xfs.xfs.len() as u32;
+        let mut cache = StyleCache::new(&ss);
+        let mut first_name = None;
+        for style_id in 0..style_count + 10 {
+            let name = cache
+                .font_and_alignment(style_id)
+                .0
+                .and_then(|font| font.name.as_ref())
+                .map(|name| (name.as_ptr(), name.len()));
+            cache.fill(style_id);
+            cache.border(style_id);
+            if let Some((ptr, len)) = name.filter(|(_, len)| *len == 4096) {
+                // Every style id resolves to the same retained font name.
+                assert_eq!(*first_name.get_or_insert(ptr), ptr);
+                assert_eq!(len, 4096);
+            }
+        }
+        assert!(first_name.is_some());
+        assert!(cache.fonts.len() <= ss.fonts.fonts.len());
+        assert!(cache.fills.len() <= ss.fills.fills.len());
+        assert!(cache.borders.len() <= ss.borders.borders.len());
+    }
+
+    #[test]
+    fn style_cache_does_not_cache_out_of_range_component_ids() {
+        let mut ss = StyleSheet::default();
+        for id in 0..100u32 {
+            let mut xf = ss.cell_xfs.xfs[0].clone();
+            xf.font_id = Some(1_000 + id);
+            xf.fill_id = Some(1_000 + id);
+            xf.border_id = Some(1_000 + id);
+            xf.num_fmt_id = Some(100_000 + id);
+            ss.cell_xfs.xfs.push(xf);
+        }
+        let mut cache = StyleCache::new(&ss);
+        for style_id in 1..=100 {
+            assert!(cache.font_and_alignment(style_id).0.is_none());
+            assert!(cache.fill(style_id).is_none());
+            assert!(cache.border(style_id).is_none());
+        }
+        assert!(cache.fonts.is_empty());
+        assert!(cache.fills.is_empty());
+        assert!(cache.borders.is_empty());
+    }
+
+    #[test]
+    fn render_many_style_ids_sharing_a_font_matches_single_style() {
+        let ss = shared_font_stylesheet(64, 200);
+        let base_id = ss.cell_xfs.xfs.len() as u32 - 201;
+        let mut ws = WorksheetXml::default();
+        let mut shared = ws.clone();
+        let mut cells = Vec::new();
+        let mut shared_cells = Vec::new();
+        for col in 1..=200u32 {
+            let r = format!("{}1", column_number_to_name(col).unwrap());
+            let mut cell = make_num_cell(&r, col, "1");
+            cell.s = Some(base_id + col);
+            cells.push(cell.clone());
+            cell.s = Some(base_id);
+            shared_cells.push(cell);
+        }
+        ws.sheet_data = SheetData {
+            rows: vec![Row {
+                r: 1,
+                spans: None,
+                s: None,
+                custom_format: None,
+                ht: None,
+                hidden: None,
+                custom_height: None,
+                outline_level: None,
+                cells,
+            }],
+        };
+        shared.sheet_data = SheetData {
+            rows: vec![Row {
+                cells: shared_cells,
+                ..ws.sheet_data.rows[0].clone()
+            }],
+        };
+        let sst = SharedStringTable::new();
+        let opts = default_options("Sheet1");
+        let svg = render_to_svg(&ws, &sst, &ss, &opts).unwrap();
+        assert_eq!(svg, render_to_svg(&shared, &sst, &ss, &opts).unwrap());
+        assert_eq!(svg.matches(&"F".repeat(64)).count(), 200);
+    }
+
+    #[test]
+    fn display_number_keeps_integers_beyond_i64_range() {
+        assert_eq!(display_number(42.0), "42");
+        assert_eq!(display_number(-0.0), "0");
+        assert_eq!(display_number(9_007_199_254_740_991.0), "9007199254740991");
+        assert_eq!(display_number(9_007_199_254_740_992.0), "9007199254740992");
+        assert_eq!(display_number(1e19), "10000000000000000000");
+        assert_eq!(display_number(-1e19), "-10000000000000000000");
+        assert_eq!(
+            display_number(9_223_372_036_854_775_808.0),
+            "9223372036854776000"
+        );
+        assert_eq!(
+            display_number(12_345_678_901_234_567_890.0),
+            "12345678901234567000"
+        );
+        assert_eq!(display_number(f64::INFINITY), "inf");
+    }
+
+    #[test]
+    fn render_shows_large_integers_without_saturating() {
+        let mut ws = WorksheetXml::default();
+        ws.sheet_data = SheetData {
+            rows: vec![Row {
+                r: 1,
+                spans: None,
+                s: None,
+                custom_format: None,
+                ht: None,
+                hidden: None,
+                custom_height: None,
+                outline_level: None,
+                cells: vec![
+                    make_num_cell("A1", 1, "1E+19"),
+                    make_num_cell("B1", 2, "9223372036854776000"),
+                ],
+            }],
+        };
+        let svg = render_to_svg(
+            &ws,
+            &SharedStringTable::new(),
+            &StyleSheet::default(),
+            &default_options("Sheet1"),
+        )
+        .unwrap();
+        assert!(svg.contains(">10000000000000000000</text>"));
+        assert!(svg.contains(">9223372036854776000</text>"));
+        assert!(!svg.contains("9223372036854775807"));
     }
 }

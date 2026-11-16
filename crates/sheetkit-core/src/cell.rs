@@ -35,14 +35,19 @@ pub enum CellValue {
     RichString(Vec<crate::rich_text::RichTextRun>),
 }
 
+/// 2^53: integer-valued numbers below this magnitude are exact in f64 and fit
+/// in i64, so display formats them without a decimal point.
+pub(crate) const MAX_EXACT_INTEGER_F64: f64 = 9_007_199_254_740_992.0;
+
 impl fmt::Display for CellValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CellValue::Empty => write!(f, ""),
             CellValue::Bool(b) => write!(f, "{}", if *b { "TRUE" } else { "FALSE" }),
             CellValue::Number(n) => {
-                // Display integers without decimal point
-                if n.fract() == 0.0 && n.is_finite() {
+                // Display integers without decimal point. Beyond 2^53 the
+                // i64 cast would saturate, so larger values use f64 display.
+                if n.fract() == 0.0 && n.abs() < MAX_EXACT_INTEGER_F64 {
                     write!(f, "{}", *n as i64)
                 } else {
                     write!(f, "{n}")
@@ -291,6 +296,22 @@ mod tests {
 
         let v2: CellValue = false.into();
         assert_eq!(v2, CellValue::Bool(false));
+    }
+
+    #[test]
+    fn number_display_keeps_integers_beyond_i64_range() {
+        let display = |n: f64| CellValue::Number(n).to_string();
+        assert_eq!(display(-0.0), "0");
+        assert_eq!(display(9_007_199_254_740_991.0), "9007199254740991");
+        assert_eq!(display(-9_007_199_254_740_991.0), "-9007199254740991");
+        assert_eq!(display(9_007_199_254_740_992.0), "9007199254740992");
+        assert_eq!(display(1e19), "10000000000000000000");
+        assert_eq!(display(-1e19), "-10000000000000000000");
+        assert_eq!(display(9_223_372_036_854_775_808.0), "9223372036854776000");
+        assert_eq!(
+            display(12_345_678_901_234_567_890.0),
+            "12345678901234567000"
+        );
     }
 
     #[test]
