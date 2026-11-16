@@ -192,36 +192,52 @@ impl Workbook {
         // remaining entries can be preserved as unknown parts.
         let mut known_paths: HashSet<String> = HashSet::new();
 
+        // Validate entry names before any part is read. Names that differ
+        // only by case are rejected here, so each fixed part has at most one
+        // entry under ASCII case folding.
+        let package_paths: HashSet<String> = archive.entry_names().into_iter().collect();
+        validate_package_part_names(&package_paths)?;
+        let fixed_parts = FixedPartNames::new(&package_paths);
+
         // Parse [Content_Types].xml
-        let content_types: ContentTypes = read_xml_part(archive, "[Content_Types].xml")?;
-        known_paths.insert("[Content_Types].xml".to_string());
+        let content_types_path = fixed_parts.entry("[Content_Types].xml");
+        let mut content_types: ContentTypes = read_xml_part(archive, &content_types_path)?;
+        known_paths.insert(content_types_path);
 
         // Infer the workbook format from the content type of xl/workbook.xml.
         let format = content_types
             .overrides
             .iter()
-            .find(|o| o.part_name == "/xl/workbook.xml")
+            .find(|o| o.part_name.eq_ignore_ascii_case("/xl/workbook.xml"))
             .and_then(|o| WorkbookFormat::from_content_type(&o.content_type))
             .unwrap_or_default();
 
         // Parse _rels/.rels
-        let package_rels: Relationships = read_xml_part(archive, "_rels/.rels")?;
-        known_paths.insert("_rels/.rels".to_string());
+        let package_rels_path = fixed_parts.entry("_rels/.rels");
+        let mut package_rels: Relationships = read_xml_part(archive, &package_rels_path)?;
+        known_paths.insert(package_rels_path);
 
         // Parse xl/workbook.xml while retaining exact source bytes for
         // passthrough when its typed owner remains unchanged.
-        let raw_workbook_xml = read_bytes_part(archive, "xl/workbook.xml")?;
+        let workbook_path = fixed_parts.entry("xl/workbook.xml");
+        let raw_workbook_xml = read_bytes_part(archive, &workbook_path)?;
         let workbook_xml: WorkbookXml = deserialize_xml_bytes(&raw_workbook_xml)?;
         let workbook_xml_baseline = workbook_xml.clone();
-        known_paths.insert("xl/workbook.xml".to_string());
+        known_paths.insert(workbook_path);
 
         // Parse xl/_rels/workbook.xml.rels
-        let workbook_rels: Relationships = read_xml_part(archive, "xl/_rels/workbook.xml.rels")?;
-        known_paths.insert("xl/_rels/workbook.xml.rels".to_string());
+        let workbook_rels_path = fixed_parts.entry("xl/_rels/workbook.xml.rels");
+        let mut workbook_rels: Relationships = read_xml_part(archive, &workbook_rels_path)?;
+        known_paths.insert(workbook_rels_path);
 
-        let package_paths: HashSet<String> = archive.entry_names().into_iter().collect();
-        validate_package_part_names(&package_paths)?;
         validate_fixed_part_relationships(&package_rels, &workbook_rels, &package_paths)?;
+        // Saves write fixed parts under their canonical names, so references
+        // that named a case variant are rewritten to match.
+        fixed_parts.canonicalize_references(
+            &mut content_types,
+            &mut package_rels,
+            &mut workbook_rels,
+        );
 
         // Every worksheet must own a distinct internal package part in every
         // read mode, so lazy saves cannot alias or escape the package.
@@ -333,13 +349,15 @@ impl Workbook {
         )?;
 
         // Parse xl/styles.xml
-        let stylesheet: StyleSheet = read_xml_part(archive, "xl/styles.xml")?;
-        known_paths.insert("xl/styles.xml".to_string());
+        let styles_path = fixed_parts.entry("xl/styles.xml");
+        let stylesheet: StyleSheet = read_xml_part(archive, &styles_path)?;
+        known_paths.insert(styles_path);
 
         // Parse xl/sharedStrings.xml (optional -- may not exist for workbooks with no strings).
-        let shared_strings = match read_shared_strings_part(archive, "xl/sharedStrings.xml")? {
+        let shared_strings_path = fixed_parts.entry("xl/sharedStrings.xml");
+        let shared_strings = match read_shared_strings_part(archive, &shared_strings_path)? {
             Some(sst) => {
-                known_paths.insert("xl/sharedStrings.xml".to_string());
+                known_paths.insert(shared_strings_path);
                 sst
             }
             None => Sst::default(),
@@ -348,15 +366,15 @@ impl Workbook {
         let sst_runtime = SharedStringTable::from_sst(shared_strings);
 
         // Parse xl/theme/theme1.xml (optional -- preserved as raw bytes for round-trip).
-        let (theme_xml, theme_colors) =
-            match read_optional_bytes_part(archive, "xl/theme/theme1.xml")? {
-                Some(bytes) => {
-                    let colors = sheetkit_xml::theme::parse_theme_colors(&bytes);
-                    (Some(bytes), colors)
-                }
-                None => (None, crate::theme::default_theme_colors()),
-            };
-        known_paths.insert("xl/theme/theme1.xml".to_string());
+        let theme_path = fixed_parts.entry("xl/theme/theme1.xml");
+        let (theme_xml, theme_colors) = match read_optional_bytes_part(archive, &theme_path)? {
+            Some(bytes) => {
+                let colors = sheetkit_xml::theme::parse_theme_colors(&bytes);
+                (Some(bytes), colors)
+            }
+            None => (None, crate::theme::default_theme_colors()),
+        };
+        known_paths.insert(theme_path);
 
         // Auxiliary part parsing: skipped in Lazy/Stream mode.
         let mut sheet_comments: Vec<Option<Comments>> = vec![None; worksheets.len()];
@@ -559,24 +577,27 @@ impl Workbook {
 
             // Parse each document-property part independently while retaining
             // its original bytes, including malformed or unsupported content.
-            if let Some(bytes) = read_optional_bytes_part(archive, "docProps/core.xml")? {
+            let core_path = fixed_parts.entry("docProps/core.xml");
+            if let Some(bytes) = read_optional_bytes_part(archive, &core_path)? {
                 core_properties = std::str::from_utf8(&bytes)
                     .ok()
                     .and_then(|xml| sheetkit_xml::doc_props::deserialize_core_properties(xml).ok());
                 raw_doc_props.insert("docProps/core.xml".to_string(), bytes);
-                known_paths.insert("docProps/core.xml".to_string());
+                known_paths.insert(core_path);
             }
-            if let Some(bytes) = read_optional_bytes_part(archive, "docProps/app.xml")? {
+            let app_path = fixed_parts.entry("docProps/app.xml");
+            if let Some(bytes) = read_optional_bytes_part(archive, &app_path)? {
                 app_properties = deserialize_xml_bytes(&bytes).ok();
                 raw_doc_props.insert("docProps/app.xml".to_string(), bytes);
-                known_paths.insert("docProps/app.xml".to_string());
+                known_paths.insert(app_path);
             }
-            if let Some(bytes) = read_optional_bytes_part(archive, "docProps/custom.xml")? {
+            let custom_path = fixed_parts.entry("docProps/custom.xml");
+            if let Some(bytes) = read_optional_bytes_part(archive, &custom_path)? {
                 custom_properties = std::str::from_utf8(&bytes).ok().and_then(|xml| {
                     sheetkit_xml::doc_props::deserialize_custom_properties(xml).ok()
                 });
                 raw_doc_props.insert("docProps/custom.xml".to_string(), bytes);
-                known_paths.insert("docProps/custom.xml".to_string());
+                known_paths.insert(custom_path);
             }
 
             // Parse pivot cache definitions, pivot tables, and pivot cache records.
@@ -795,6 +816,10 @@ impl Workbook {
                 // Every remaining entry is preserved, so a corrupt one must
                 // fail the open instead of disappearing on the next save.
                 let bytes = read_bytes_part(archive, &name)?;
+                // A fixed part left unread here (document properties in Lazy
+                // mode) is kept under its canonical name, the name that
+                // hydration looks up and that saves write.
+                let name = fixed_parts.canonical(&name).map_or(name, str::to_string);
                 if (skip_aux || unparsed_aux_parts.contains(&name))
                     && crate::workbook::aux::classify_deferred_path(&name).is_some()
                 {
@@ -3914,11 +3939,121 @@ fn validate_package_part_names(package_paths: &HashSet<String>) -> Result<()> {
     Ok(())
 }
 
+/// Part names that SheetKit reads at fixed locations rather than through a
+/// relationship. OPC part names compare case-insensitively, so these parts
+/// are found under any letter case; every other part is resolved exactly.
+const FIXED_PART_NAMES: [&str; 10] = [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/workbook.xml",
+    "xl/_rels/workbook.xml.rels",
+    "xl/styles.xml",
+    "xl/sharedStrings.xml",
+    "xl/theme/theme1.xml",
+    "docProps/core.xml",
+    "docProps/app.xml",
+    "docProps/custom.xml",
+];
+
+/// Entry names of the fixed parts that a package stores under a different
+/// letter case than the canonical name. Built after
+/// `validate_package_part_names` has rejected names that differ only by
+/// case, so each canonical name has at most one entry.
+struct FixedPartNames {
+    variants: HashMap<&'static str, String>,
+}
+
+impl FixedPartNames {
+    fn new(package_paths: &HashSet<String>) -> Self {
+        let mut variants = HashMap::new();
+        for path in package_paths {
+            if let Some(canonical) = FIXED_PART_NAMES
+                .iter()
+                .find(|canonical| path.eq_ignore_ascii_case(canonical))
+            {
+                if path != canonical {
+                    variants.insert(*canonical, path.clone());
+                }
+            }
+        }
+        Self { variants }
+    }
+
+    /// Entry name to read the fixed part `canonical` from. The canonical
+    /// name itself when the package stores no case variant.
+    fn entry(&self, canonical: &'static str) -> String {
+        self.variants
+            .get(canonical)
+            .cloned()
+            .unwrap_or_else(|| canonical.to_string())
+    }
+
+    /// Canonical name of the fixed part stored under the case variant
+    /// `entry`, or `None` when `entry` is not such a variant.
+    fn canonical(&self, entry: &str) -> Option<&'static str> {
+        self.variants
+            .iter()
+            .find(|(_, variant)| variant.as_str() == entry)
+            .map(|(canonical, _)| *canonical)
+    }
+
+    /// Rewrite content-type overrides and package or workbook relationship
+    /// targets that name a fixed part stored under a case variant, so they
+    /// match the canonical name that saves write. References to other
+    /// parts, and to fixed parts stored under their canonical name, are
+    /// left unchanged.
+    fn canonicalize_references(
+        &self,
+        content_types: &mut ContentTypes,
+        package_rels: &mut Relationships,
+        workbook_rels: &mut Relationships,
+    ) {
+        if self.variants.is_empty() {
+            return;
+        }
+        let canonical_for = |path: &str| {
+            self.variants
+                .keys()
+                .copied()
+                .find(|canonical| path.eq_ignore_ascii_case(canonical) && path != *canonical)
+        };
+        for entry in &mut content_types.overrides {
+            if let Some(canonical) = canonical_for(entry.part_name.trim_start_matches('/')) {
+                entry.part_name = format!("/{canonical}");
+            }
+        }
+        for (source, relationships) in [("", package_rels), ("xl/workbook.xml", workbook_rels)] {
+            for relationship in &mut relationships.relationships {
+                if !relationship_target_is_internal(relationship) {
+                    continue;
+                }
+                let resolved = resolve_relationship_target(source, &relationship.target);
+                let Some(canonical) = canonical_for(&resolved) else {
+                    continue;
+                };
+                let source_dir = source.rsplit_once('/').map_or("", |(dir, _)| dir);
+                relationship.target = if relationship.target.starts_with('/') {
+                    format!("/{canonical}")
+                } else if source_dir.is_empty() {
+                    canonical.to_string()
+                } else if let Some(relative) = canonical
+                    .strip_prefix(source_dir)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                {
+                    relative.to_string()
+                } else {
+                    format!("/{canonical}")
+                };
+            }
+        }
+    }
+}
+
 /// Reject a package whose relationships point the workbook, styles, shared
 /// strings or theme at a different existing part than the fixed name that
-/// SheetKit reads, and a package that stores an optional fixed part only
-/// under a different case. Either would make SheetKit read other content
-/// than a relationship-following consumer. Dangling and external targets
+/// SheetKit reads, which would make SheetKit read other content than a
+/// relationship-following consumer. A target naming the fixed part under
+/// another letter case names the same part. Dangling and external targets
 /// name no alternative content and are left alone.
 fn validate_fixed_part_relationships(
     package_rels: &Relationships,
@@ -3972,13 +4107,6 @@ fn validate_fixed_part_relationships(
                     relationship.id
                 )));
             }
-        }
-    }
-    for fixed in ["xl/sharedStrings.xml", "xl/theme/theme1.xml"] {
-        if !package_paths.contains(fixed) && folded.contains(&fixed.to_ascii_lowercase()) {
-            return Err(Error::InvalidArgument(format!(
-                "package part {fixed} is stored under a different case"
-            )));
         }
     }
     Ok(())

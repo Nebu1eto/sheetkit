@@ -1,8 +1,11 @@
 //! Regressions for OPC part-name validation and relationship-derived output
 //! paths.
 
+use sheetkit_core::cell::CellValue;
 use sheetkit_core::comment::CommentConfig;
+use sheetkit_core::doc_props::DocProperties;
 use sheetkit_core::error::Error;
+use sheetkit_core::style::{FontStyle, Style};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
@@ -225,19 +228,261 @@ fn styles_shared_strings_and_theme_relationships_must_name_fixed_parts() {
     }
 }
 
-#[test]
-fn shared_strings_under_another_case_fail_open() {
+/// Canonical fixed part names and the case variants the tests store them under.
+const FIXED_PART_VARIANTS: [(&str, &str); 7] = [
+    ("xl/sharedStrings.xml", "xl/SharedStrings.xml"),
+    ("xl/styles.xml", "xl/Styles.xml"),
+    ("xl/theme/theme1.xml", "xl/theme/Theme1.xml"),
+    ("xl/workbook.xml", "xl/Workbook.xml"),
+    ("xl/_rels/workbook.xml.rels", "xl/_rels/Workbook.xml.rels"),
+    ("docProps/core.xml", "docProps/Core.xml"),
+    ("[Content_Types].xml", "[content_types].xml"),
+];
+const ACCENT1: &str = "123456";
+
+fn bold() -> Style {
+    Style {
+        font: Some(FontStyle {
+            bold: true,
+            ..FontStyle::default()
+        }),
+        ..Style::default()
+    }
+}
+
+/// A workbook with a shared string, a bold cell, a title, a custom accent
+/// color, and a second sheet, saved under canonical part names.
+fn case_source_parts() -> Vec<(String, Vec<u8>)> {
     let mut workbook = Workbook::new();
     workbook.set_cell_value("Sheet1", "A1", "shared").unwrap();
+    let style = workbook.add_style(&bold()).unwrap();
+    workbook.set_cell_style("Sheet1", "A1", style).unwrap();
+    workbook.new_sheet("Second").unwrap();
+    workbook.set_cell_value("Second", "B2", "other").unwrap();
+    workbook.set_doc_props(DocProperties {
+        title: Some("Case title".to_string()),
+        ..DocProperties::default()
+    });
     let mut parts = parts(&workbook.save_to_buffer().unwrap());
+    replace_in_part(
+        &mut parts,
+        "xl/theme/theme1.xml",
+        "<a:accent1><a:srgbClr val=\"4472C4\"/>",
+        &format!("<a:accent1><a:srgbClr val=\"{ACCENT1}\"/>"),
+    );
+    parts
+}
+
+/// Store every fixed part under a case variant, with content types and
+/// relationships naming the variants as a consistent producer would.
+fn case_variant_package() -> Vec<u8> {
+    let mut parts = case_source_parts();
+    for (from, to) in [
+        ("/xl/workbook.xml\"", "/xl/Workbook.xml\""),
+        ("/xl/styles.xml\"", "/xl/Styles.xml\""),
+        ("/xl/sharedStrings.xml\"", "/xl/SharedStrings.xml\""),
+        ("/docProps/core.xml\"", "/docProps/Core.xml\""),
+    ] {
+        replace_in_part(&mut parts, "[Content_Types].xml", from, to);
+    }
+    replace_in_part(
+        &mut parts,
+        "_rels/.rels",
+        "Target=\"xl/workbook.xml\"",
+        "Target=\"xl/Workbook.xml\"",
+    );
+    replace_in_part(
+        &mut parts,
+        "_rels/.rels",
+        "Target=\"docProps/core.xml\"",
+        "Target=\"docProps/Core.xml\"",
+    );
+    for (from, to) in [
+        ("Target=\"styles.xml\"", "Target=\"Styles.xml\""),
+        (
+            "Target=\"sharedStrings.xml\"",
+            "Target=\"SharedStrings.xml\"",
+        ),
+        (
+            "</Relationships>",
+            "<Relationship Id=\"rId90\" \
+             Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" \
+             Target=\"/xl/theme/Theme1.xml\"/></Relationships>",
+        ),
+    ] {
+        replace_in_part(&mut parts, "xl/_rels/workbook.xml.rels", from, to);
+    }
+    replace_in_part(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        "<Override PartName=\"/xl/theme/Theme1.xml\" \
+         ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/></Types>",
+    );
     for (name, _) in &mut parts {
-        if name == "xl/sharedStrings.xml" {
-            *name = "xl/SharedStrings.xml".to_string();
+        if let Some((_, variant)) = FIXED_PART_VARIANTS
+            .iter()
+            .find(|(canonical, _)| name == canonical)
+        {
+            *name = variant.to_string();
+        }
+    }
+    rezip(&parts)
+}
+
+fn assert_case_workbook_values(workbook: &mut Workbook, context: &str) {
+    assert_eq!(
+        workbook.sheet_names(),
+        vec!["Sheet1", "Second"],
+        "{context}"
+    );
+    assert_eq!(
+        workbook.get_cell_value("Sheet1", "A1").unwrap(),
+        CellValue::String("shared".to_string()),
+        "{context}"
+    );
+    assert_eq!(
+        workbook.get_cell_value("Second", "B2").unwrap(),
+        CellValue::String("other".to_string()),
+        "{context}"
+    );
+    // The stylesheet was read: the bold format of A1 is found, not added.
+    let style = workbook.get_cell_style("Sheet1", "A1").unwrap().unwrap();
+    assert_ne!(style, 0, "{context}");
+    assert_eq!(workbook.add_style(&bold()).unwrap(), style, "{context}");
+    assert_eq!(
+        workbook.get_theme_color(4, None).as_deref(),
+        Some(format!("FF{ACCENT1}").as_str()),
+        "{context}"
+    );
+    assert_eq!(
+        workbook.get_doc_props().title.as_deref(),
+        Some("Case title"),
+        "{context}"
+    );
+}
+
+#[test]
+fn fixed_parts_stored_under_another_case_are_read() {
+    let buffer = case_variant_package();
+    let names = entry_names(&buffer);
+    for (canonical, variant) in FIXED_PART_VARIANTS {
+        assert!(!names.iter().any(|name| name == canonical), "{canonical}");
+        assert!(names.iter().any(|name| name == variant), "{variant}");
+    }
+    for mode in ALL_MODES {
+        let mut workbook = open(&buffer, mode).unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+        assert_case_workbook_values(&mut workbook, &format!("{mode:?}"));
+    }
+    let mut eager_aux = Workbook::open_from_buffer_with_options(
+        &buffer,
+        &OpenOptions::new()
+            .read_mode(ReadMode::Eager)
+            .aux_parts(AuxParts::EagerLoad),
+    )
+    .unwrap();
+    assert_case_workbook_values(&mut eager_aux, "Eager with aux parts");
+}
+
+#[test]
+fn saves_write_fixed_parts_once_under_canonical_names() {
+    let buffer = case_variant_package();
+    let eager_aux = OpenOptions::new()
+        .read_mode(ReadMode::Eager)
+        .aux_parts(AuxParts::EagerLoad);
+    let option_sets: Vec<(String, OpenOptions)> = ALL_MODES
+        .iter()
+        .map(|mode| (format!("{mode:?}"), OpenOptions::new().read_mode(*mode)))
+        .chain(std::iter::once((
+            "Eager with aux parts".to_string(),
+            eager_aux,
+        )))
+        .collect();
+    for (context, options) in option_sets {
+        let workbook = Workbook::open_from_buffer_with_options(&buffer, &options).unwrap();
+        let saved = workbook.save_to_buffer().unwrap();
+        let names = entry_names(&saved);
+        let mut folded = std::collections::HashSet::new();
+        for name in &names {
+            assert!(
+                folded.insert(name.to_ascii_lowercase()),
+                "{context}: case-only duplicate entry {name} in {names:?}"
+            );
+        }
+        for (canonical, _) in FIXED_PART_VARIANTS {
+            let count = names
+                .iter()
+                .filter(|name| name.eq_ignore_ascii_case(canonical))
+                .count();
+            assert_eq!(count, 1, "{context}: {canonical} in {names:?}");
+            assert!(names.iter().any(|name| name == canonical), "{context}");
+        }
+        // References name the canonical parts, so exact-name readers agree.
+        let saved_parts = parts(&saved);
+        let package_rels = String::from_utf8(part(&saved_parts, "_rels/.rels").to_vec()).unwrap();
+        assert!(
+            package_rels.contains("Target=\"xl/workbook.xml\""),
+            "{context}"
+        );
+        assert!(
+            package_rels.contains("Target=\"docProps/core.xml\""),
+            "{context}"
+        );
+        let workbook_rels =
+            String::from_utf8(part(&saved_parts, "xl/_rels/workbook.xml.rels").to_vec()).unwrap();
+        for target in ["styles.xml", "sharedStrings.xml", "/xl/theme/theme1.xml"] {
+            assert!(
+                workbook_rels.contains(&format!("Target=\"{target}\"")),
+                "{context}: {target} in {workbook_rels}"
+            );
+        }
+        let content_types =
+            String::from_utf8(part(&saved_parts, "[Content_Types].xml").to_vec()).unwrap();
+        for variant in [
+            "Workbook.xml",
+            "Styles.xml",
+            "SharedStrings.xml",
+            "Theme1.xml",
+            "Core.xml",
+        ] {
+            assert!(!content_types.contains(variant), "{context}: {variant}");
+        }
+
+        for mode in ALL_MODES {
+            let mut reopened = open(&saved, mode).unwrap();
+            assert_case_workbook_values(&mut reopened, &format!("{context} then {mode:?}"));
+        }
+    }
+}
+
+#[test]
+fn part_names_differing_only_by_case_fail_open() {
+    let base = case_source_parts();
+    for (canonical, variant) in FIXED_PART_VARIANTS
+        .iter()
+        .chain(&[("xl/worksheets/sheet1.xml", "xl/worksheets/Sheet1.xml")])
+    {
+        let mut parts = base.clone();
+        let copy = part(&parts, canonical).to_vec();
+        parts.push((variant.to_string(), copy));
+        let buffer = rezip(&parts);
+        for mode in ALL_MODES {
+            assert_invalid_argument(open(&buffer, mode), &format!("{variant} {mode:?}"));
+        }
+    }
+}
+
+#[test]
+fn worksheet_parts_still_resolve_by_exact_name() {
+    let mut parts = case_source_parts();
+    for (name, _) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            *name = "xl/worksheets/Sheet1.xml".to_string();
         }
     }
     let buffer = rezip(&parts);
     for mode in ALL_MODES {
-        assert_invalid_argument(open(&buffer, mode), &format!("{mode:?}"));
+        assert!(open(&buffer, mode).is_err(), "{mode:?}");
     }
 }
 
