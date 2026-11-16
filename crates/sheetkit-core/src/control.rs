@@ -604,20 +604,13 @@ fn write_form_control_shape(
 pub fn parse_form_controls(vml_xml: &str) -> Vec<FormControlInfo> {
     let mut controls = Vec::new();
 
-    let mut search_from = 0;
-    while let Some(shape_start) = vml_xml[search_from..].find("<v:shape ") {
-        let abs_start = search_from + shape_start;
-        let shape_end = match vml_xml[abs_start..].find("</v:shape>") {
-            Some(pos) => abs_start + pos + "</v:shape>".len(),
-            None => break,
-        };
-        let shape_xml = &vml_xml[abs_start..shape_end];
+    for range in vml_shape_ranges(vml_xml) {
+        let shape_xml = &vml_xml[range];
 
         // Skip non-form-control shapes (e.g. comment shapes use ObjectType="Note").
         if let Some(info) = parse_single_control(shape_xml) {
             controls.push(info);
         }
-        search_from = shape_end;
     }
 
     controls
@@ -626,14 +619,8 @@ pub fn parse_form_controls(vml_xml: &str) -> Vec<FormControlInfo> {
 /// Parse form controls into the complete configuration needed for regeneration.
 pub(crate) fn parse_form_control_configs(vml_xml: &str) -> Vec<FormControlConfig> {
     let mut controls = Vec::new();
-    let mut search_from = 0;
-    while let Some(shape_start) = vml_xml[search_from..].find("<v:shape ") {
-        let abs_start = search_from + shape_start;
-        let shape_end = match vml_xml[abs_start..].find("</v:shape>") {
-            Some(pos) => abs_start + pos + "</v:shape>".len(),
-            None => break,
-        };
-        let shape_xml = &vml_xml[abs_start..shape_end];
+    for range in vml_shape_ranges(vml_xml) {
+        let shape_xml = &vml_xml[range];
         if let Some(info) = parse_single_control(shape_xml) {
             let mut config = info.to_config();
             if let Some((width, height)) = extract_anchor_dimensions(shape_xml) {
@@ -645,7 +632,6 @@ pub(crate) fn parse_form_control_configs(vml_xml: &str) -> Vec<FormControlConfig
             }
             controls.push(config);
         }
-        search_from = shape_end;
     }
     controls
 }
@@ -842,8 +828,8 @@ pub fn merge_vml_controls(
         String::new()
     };
 
-    // Insert before closing </xml>.
-    if let Some(close_pos) = existing_str.rfind("</xml>") {
+    // Insert before the closing tag of the root element.
+    if let Some(close_pos) = vml_root_end_offset(&existing_str) {
         let mut result =
             String::with_capacity(existing_str.len() + shapetype_xml.len() + shapes.len());
         result.push_str(&existing_str[..close_pos]);
@@ -907,14 +893,8 @@ pub(crate) fn next_vml_shape_id(vml_bytes: &[u8]) -> usize {
 pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<usize> {
     let text = String::from_utf8_lossy(vml_bytes);
     let mut ids = Vec::new();
-    let mut search_from = 0;
-    while let Some(shape_start) = text[search_from..].find("<v:shape ") {
-        let abs_start = search_from + shape_start;
-        let Some(relative_end) = text[abs_start..].find("</v:shape>") else {
-            break;
-        };
-        let shape_end = abs_start + relative_end + "</v:shape>".len();
-        let shape = &text[abs_start..shape_end];
+    for range in vml_shape_ranges(&text) {
+        let shape = &text[range];
         if parse_single_control(shape).is_some() {
             if let Some(marker) = shape.find("id=\"_x0000_s") {
                 let digits = &shape[marker + "id=\"_x0000_s".len()..];
@@ -924,7 +904,6 @@ pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<usize> {
                 }
             }
         }
-        search_from = shape_end;
     }
     ids
 }
@@ -932,13 +911,8 @@ pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<usize> {
 pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(vml_bytes);
     let mut current_control = 0usize;
-    let mut search_from = 0;
-    while let Some(shape_start) = text[search_from..].find("<v:shape ") {
-        let abs_start = search_from + shape_start;
-        let Some(relative_end) = text[abs_start..].find("</v:shape>") else {
-            break;
-        };
-        let shape_end = abs_start + relative_end + "</v:shape>".len();
+    for range in vml_shape_ranges(&text) {
+        let (abs_start, shape_end) = (range.start, range.end);
         let shape = &text[abs_start..shape_end];
         if parse_single_control(shape).is_some() {
             if current_control == control_index {
@@ -947,7 +921,7 @@ pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) 
                 result.push_str(&text[shape_end..]);
                 return if parse_form_controls(&result).is_empty()
                     && !result.contains("ObjectType=\"Note\"")
-                    && !result.contains("<v:shape ")
+                    && vml_shape_ranges(&result).is_empty()
                 {
                     None
                 } else {
@@ -956,56 +930,124 @@ pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) 
             }
             current_control += 1;
         }
-        search_from = shape_end;
     }
     Some(vml_bytes.to_vec())
 }
 
 /// Strip form control shapes from VML bytes, keeping non-control shapes.
 ///
-/// Returns `None` if no non-control shapes remain after stripping.
+/// Each form-control shape (plus one line break that follows it) is cut
+/// from the original text; everything else, including comments, is kept
+/// byte-for-byte. Shapes are located by an event-reader pass, so markup
+/// inside comments or CDATA is never treated as a shape. Returns `None`
+/// if no non-control shapes remain after stripping.
 pub fn strip_form_control_shapes_from_vml(vml_bytes: &[u8]) -> Option<Vec<u8>> {
     let vml_str = String::from_utf8_lossy(vml_bytes);
 
-    // Collect ranges of form control shapes to remove.
-    let mut keep_shapes = Vec::new();
+    let mut result = String::with_capacity(vml_str.len());
+    let mut cursor = 0;
     let mut has_preserved_shapes = false;
-    let mut search_from = 0;
-
-    while let Some(shape_start) = vml_str[search_from..].find("<v:shape ") {
-        let abs_start = search_from + shape_start;
-        let shape_end = match vml_str[abs_start..].find("</v:shape>") {
-            Some(pos) => abs_start + pos + "</v:shape>".len(),
-            None => break,
-        };
-        let shape_xml = &vml_str[abs_start..shape_end];
-
-        if parse_single_control(shape_xml).is_none() {
-            keep_shapes.push((abs_start, shape_end));
+    for range in vml_shape_ranges(&vml_str) {
+        if parse_single_control(&vml_str[range.clone()]).is_none() {
             has_preserved_shapes = true;
+            continue;
         }
-        search_from = shape_end;
+        result.push_str(&vml_str[cursor..range.start]);
+        let rest = &vml_str[range.end..];
+        cursor = range.end
+            + if rest.starts_with("\r\n") {
+                2
+            } else if rest.starts_with('\n') {
+                1
+            } else {
+                0
+            };
     }
 
     if !has_preserved_shapes {
         return None;
     }
 
-    // Rebuild VML with only the comment shapes preserved.
-    // Find the header portion (everything before the first <v:shape).
-    let first_shape_pos = vml_str.find("<v:shape ").unwrap_or(vml_str.len());
-    let header = &vml_str[..first_shape_pos];
-
-    let mut result = String::with_capacity(vml_str.len());
-    result.push_str(header);
-
-    for (start, end) in &keep_shapes {
-        result.push_str(&vml_str[*start..*end]);
-        result.push('\n');
-    }
-
-    result.push_str("</xml>\n");
+    result.push_str(&vml_str[cursor..]);
     Some(result.into_bytes())
+}
+
+/// Byte ranges of the outermost `v:shape` elements in VML text.
+///
+/// Uses the quick-xml event reader in one pass, so markup inside comments,
+/// CDATA, or attribute values is never taken for a shape. End-tag names are
+/// not checked because legacy VML textboxes may contain HTML-style unclosed
+/// tags such as `<br>`. Scanning stops at the first tokenizer error and
+/// returns the shapes completed before it; an unclosed shape is ignored.
+fn vml_shape_ranges(vml: &str) -> Vec<std::ops::Range<usize>> {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(vml);
+    reader.config_mut().check_end_names = false;
+    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    let mut ranges = Vec::new();
+    // Start offset of the open outermost shape and the number of nested
+    // `v:shape` start tags inside it.
+    let mut open: Option<(usize, usize)> = None;
+    while let Ok(event_start) = usize::try_from(reader.buffer_position()) {
+        let Ok(event) = reader.read_event() else {
+            break;
+        };
+        let Ok(event_end) = usize::try_from(reader.buffer_position()) else {
+            break;
+        };
+        match event {
+            Event::Start(element) if element.name().as_ref() == "v:shape" => match &mut open {
+                Some((_, nested)) => *nested += 1,
+                None => open = Some((event_start, 0)),
+            },
+            Event::Empty(element) if element.name().as_ref() == "v:shape" => {
+                if open.is_none() {
+                    ranges.push(event_start..event_end);
+                }
+            }
+            Event::End(element) if element.name().as_ref() == "v:shape" => match &mut open {
+                Some((_, nested)) if *nested > 0 => *nested -= 1,
+                Some((start, _)) => {
+                    ranges.push(*start..event_end);
+                    open = None;
+                }
+                None => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    ranges
+}
+
+/// Byte offset of the closing `</xml>` tag of the VML root element.
+///
+/// Located with the quick-xml event reader, so an `</xml>` inside a comment
+/// or CDATA section (including one placed after the root element) is never
+/// chosen. If the text cannot be tokenized before any `</xml>` end tag is
+/// seen, the last literal `</xml>` is used, as before, so existing content
+/// of such parts is not discarded. Returns `None` when there is none.
+pub(crate) fn vml_root_end_offset(vml: &str) -> Option<usize> {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(vml);
+    reader.config_mut().check_end_names = false;
+    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    let mut root_end = None;
+    while let Ok(event_start) = usize::try_from(reader.buffer_position()) {
+        match reader.read_event() {
+            Ok(Event::End(element)) if element.name().as_ref() == "xml" => {
+                root_end = Some(event_start);
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return root_end.or_else(|| vml.rfind("</xml>")),
+            Ok(_) => {}
+        }
+    }
+    root_end
 }
 
 #[cfg(test)]
@@ -2226,5 +2268,92 @@ mod tests {
         );
         assert_eq!(controls[0].control_type, FormControlType::Button);
         assert_eq!(controls[1].control_type, FormControlType::CheckBox);
+    }
+
+    const COMMENTED_SHAPE_VML: &str = concat!(
+        "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" ",
+        "xmlns:o=\"urn:schemas-microsoft-com:office:office\" ",
+        "xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\n",
+        " <v:shape id=\"_x0000_s1025\" type=\"#_x0000_t75\">",
+        "<x:ClientData ObjectType=\"Pict\"/></v:shape>\n",
+        " <!-- archived: <v:shape id=\"_x0000_s1026\" type=\"#_x0000_t75\">",
+        "<INJ xmlns=\"urn:x\"/><x:ClientData ObjectType=\"Pict\"/></v:shape> -->\n",
+        " <!-- <v:shape id=\"_x0000_s1029\" type=\"#_x0000_t201\">",
+        "<x:ClientData ObjectType=\"Button\"><x:Anchor>5, 15, 5, 10, 7, 15, 7, 10</x:Anchor>",
+        "</x:ClientData></v:shape> -->\n",
+        " <v:shape id=\"_x0000_s1027\" type=\"#_x0000_t201\">",
+        "<x:ClientData ObjectType=\"Button\"><x:Anchor>1, 15, 1, 10, 3, 15, 3, 10</x:Anchor>",
+        "</x:ClientData></v:shape>\n",
+        "</xml>\n"
+    );
+
+    /// Read `xml` with the strict event reader and return the local names
+    /// of all start and empty elements, panicking if it is not well-formed.
+    fn strict_element_names(xml: &str) -> Vec<String> {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let mut names = Vec::new();
+        loop {
+            match reader.read_event().unwrap() {
+                quick_xml::events::Event::Start(element)
+                | quick_xml::events::Event::Empty(element) => {
+                    names.push(element.local_name().as_ref().to_owned())
+                }
+                quick_xml::events::Event::Eof => break,
+                _ => {}
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn strip_form_controls_keeps_commented_shapes_inert() {
+        // copy_sheet must not turn a shape inside an
+        // XML comment into a live shape.
+        let stripped = strip_form_control_shapes_from_vml(COMMENTED_SHAPE_VML.as_bytes()).unwrap();
+        let stripped = String::from_utf8(stripped).unwrap();
+
+        let names = strict_element_names(&stripped);
+        assert!(!names.iter().any(|name| name == "INJ"), "{stripped}");
+        assert_eq!(names.iter().filter(|name| *name == "shape").count(), 1);
+        assert!(stripped.contains("<!-- archived: <v:shape id=\"_x0000_s1026\""));
+        assert!(!stripped.contains("_x0000_s1027"), "{stripped}");
+    }
+
+    #[test]
+    fn commented_form_controls_are_not_parsed_or_removed() {
+        let controls = parse_form_controls(COMMENTED_SHAPE_VML);
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].cell, "B2");
+        assert_eq!(parse_form_control_configs(COMMENTED_SHAPE_VML).len(), 1);
+        assert_eq!(
+            form_control_shape_ids(COMMENTED_SHAPE_VML.as_bytes()),
+            vec![1027]
+        );
+
+        let removed = remove_form_control_shape(COMMENTED_SHAPE_VML.as_bytes(), 0).unwrap();
+        let removed = String::from_utf8(removed).unwrap();
+        strict_element_names(&removed);
+        assert!(!removed.contains("_x0000_s1027"), "{removed}");
+        assert!(removed.contains("_x0000_s1029"), "{removed}");
+    }
+
+    #[test]
+    fn vml_merges_insert_before_the_real_root_end_tag() {
+        let existing = format!("{}<!-- </xml> -->\n", COMMENTED_SHAPE_VML.trim_end());
+
+        let controls = vec![FormControlConfig::button("D4", "New")];
+        let merged =
+            String::from_utf8(merge_vml_controls(existing.as_bytes(), &controls, 1030)).unwrap();
+        let names = strict_element_names(&merged);
+        assert_eq!(names.iter().filter(|name| *name == "shape").count(), 3);
+
+        let merged = String::from_utf8(crate::vml::merge_vml_comments(
+            existing.as_bytes(),
+            &["C3"],
+            1030,
+        ))
+        .unwrap();
+        let names = strict_element_names(&merged);
+        assert_eq!(names.iter().filter(|name| *name == "shape").count(), 3);
     }
 }

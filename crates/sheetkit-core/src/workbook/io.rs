@@ -1371,6 +1371,7 @@ impl Workbook {
                     .and_then(|raw| raw.as_deref())
                     .and_then(|raw| std::str::from_utf8(raw).ok())
                     .map(parse_worksheet_control_entries)
+                    .transpose()?
                 {
                     entries
                 } else if self
@@ -4340,7 +4341,8 @@ fn serialize_worksheet_with_slicer_extras(
         if let Some(raw_xml) = raw_sheet.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
             let raw_sparklines = parse_sparklines_from_xml(raw_xml);
             if raw_sparklines.as_slice() == sparklines {
-                if let Some(raw_ext) = ext_list_contents(raw_xml)
+                if let Some(raw_ext) = find_extension_list(raw_xml)
+                    .and_then(|layout| raw_xml.get(layout.contents))
                     .filter(|contents| contents.contains("sparklineGroups"))
                 {
                     xml = remove_extension_list(xml);
@@ -4356,16 +4358,25 @@ fn serialize_worksheet_with_slicer_extras(
     }
     let generated_entries = ext_list_contents(&xml).unwrap_or_default();
     xml = remove_extension_list(xml);
-    let raw_ext = raw_sheet
+    let raw_layout = raw_sheet
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(ext_list_contents);
-    let (table_rids, pivot_rids) =
-        partition_slicer_rids(slicer_rids, raw_ext.as_deref(), TABLE_SLICER_LIST_EXT_URI);
-    let raw_entries = raw_ext
-        .map(|contents| {
-            let contents = remove_known_slicer_extensions(contents, PIVOT_SLICER_LIST_EXT_URI);
-            let contents = remove_known_slicer_extensions(contents, TABLE_SLICER_LIST_EXT_URI);
-            remove_known_slicer_extensions(contents, "05C60535-1F16-4fd2-B633-F4F36F0B64E0")
+        .and_then(|raw| find_extension_list(raw).map(|layout| (raw, layout)));
+    let table_listed = raw_layout
+        .as_ref()
+        .map(|(raw, layout)| extension_relationship_ids(raw, layout, TABLE_SLICER_LIST_EXT_URI))
+        .unwrap_or_default();
+    let (table_rids, pivot_rids) = partition_slicer_rids(slicer_rids, &table_listed);
+    let raw_entries = raw_layout
+        .map(|(raw, layout)| {
+            retained_extensions(
+                raw,
+                &layout,
+                &[
+                    PIVOT_SLICER_LIST_EXT_URI,
+                    TABLE_SLICER_LIST_EXT_URI,
+                    "05C60535-1F16-4fd2-B633-F4F36F0B64E0",
+                ],
+            )
         })
         .unwrap_or_default();
     let entries = format!("{raw_entries}{generated_entries}");
@@ -4375,7 +4386,7 @@ fn serialize_worksheet_with_slicer_extras(
             .map(|rid| {
                 format!(
                     "<x14:slicer r:id=\"{}\" xmlns:r=\"{}\"/>",
-                    rid,
+                    quick_xml::escape::escape(*rid),
                     sheetkit_xml::namespaces::RELATIONSHIPS,
                 )
             })
@@ -4443,32 +4454,11 @@ fn replace_worksheet_controls(
     Ok(xml)
 }
 
-fn parse_worksheet_control_entries(xml: &str) -> Vec<(usize, String, String)> {
-    let mut entries = Vec::new();
-    let mut search_from = 0;
-    while let Some(relative_start) = xml[search_from..].find("<control ") {
-        let start = search_from + relative_start;
-        let Some(relative_end) = xml[start..].find("/>") else {
-            break;
-        };
-        let end = start + relative_end + 2;
-        let element = &xml[start..end];
-        let attribute = |name: &str| {
-            let marker = format!("{name}=\"");
-            let value_start = element.find(&marker)? + marker.len();
-            let value_end = element[value_start..].find('"')? + value_start;
-            Some(element[value_start..value_end].to_string())
-        };
-        if let (Some(shape_id), Some(rid), Some(name)) =
-            (attribute("shapeId"), attribute("r:id"), attribute("name"))
-        {
-            if let Ok(shape_id) = shape_id.parse() {
-                entries.push((shape_id, rid, name));
-            }
-        }
-        search_from = end;
-    }
-    entries
+/// Parse the `(shapeId, r:id, name)` control entries of retained worksheet
+/// XML with the event reader, so values are unescaped exactly once and
+/// markup inside comments or CDATA is ignored.
+fn parse_worksheet_control_entries(xml: &str) -> Result<Vec<(usize, String, String)>> {
+    parse_worksheet_control_entries_reader(xml.as_bytes())
 }
 
 fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
@@ -4546,18 +4536,21 @@ fn serialize_workbook_with_slicer_extensions(
 ) -> Result<String> {
     let mut body =
         quick_xml::se::to_string(workbook).map_err(|error| Error::XmlParse(error.to_string()))?;
-    let raw_ext = raw_workbook
+    let raw_layout = raw_workbook
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(ext_list_contents);
-    let (table_rids, pivot_rids) = partition_slicer_rids(
-        slicer_cache_rids,
-        raw_ext.as_deref(),
-        TABLE_SLICER_CACHES_EXT_URI,
-    );
-    let entries = raw_ext
-        .map(|contents| {
-            let contents = remove_known_slicer_extensions(contents, PIVOT_SLICER_CACHES_EXT_URI);
-            remove_known_slicer_extensions(contents, TABLE_SLICER_CACHES_EXT_URI)
+        .and_then(|raw| find_extension_list(raw).map(|layout| (raw, layout)));
+    let table_listed = raw_layout
+        .as_ref()
+        .map(|(raw, layout)| extension_relationship_ids(raw, layout, TABLE_SLICER_CACHES_EXT_URI))
+        .unwrap_or_default();
+    let (table_rids, pivot_rids) = partition_slicer_rids(slicer_cache_rids, &table_listed);
+    let entries = raw_layout
+        .map(|(raw, layout)| {
+            retained_extensions(
+                raw,
+                &layout,
+                &[PIVOT_SLICER_CACHES_EXT_URI, TABLE_SLICER_CACHES_EXT_URI],
+            )
         })
         .unwrap_or_default();
     let caches = |rids: &[&str]| {
@@ -4565,7 +4558,7 @@ fn serialize_workbook_with_slicer_extensions(
             .map(|rid| {
                 format!(
                     "<x14:slicerCache r:id=\"{}\" xmlns:r=\"{}\"/>",
-                    rid,
+                    quick_xml::escape::escape(*rid),
                     sheetkit_xml::namespaces::RELATIONSHIPS,
                 )
             })
@@ -4609,26 +4602,16 @@ const TABLE_SLICER_LIST_EXT_URI: &str = "3A4CF648-6AED-40f4-86FF-DC5316D8AED3";
 /// Split slicer relationship IDs into (table-backed, pivot-backed) lists.
 ///
 /// Entries with unknown backing keep the extension the source file listed
-/// them under (`table_uri` in `raw_ext`) and default to pivot-backed.
+/// them under (`table_listed` holds the IDs the source table-slicer
+/// extension referenced) and default to pivot-backed.
 fn partition_slicer_rids<'a>(
     rids: &[(&'a str, Option<bool>)],
-    raw_ext: Option<&str>,
-    table_uri: &str,
+    table_listed: &HashSet<String>,
 ) -> (Vec<&'a str>, Vec<&'a str>) {
-    let raw_table_block = raw_ext.and_then(|contents| {
-        let lower = contents.to_ascii_lowercase();
-        let offset = lower.find(&table_uri.to_ascii_lowercase())?;
-        let end = contents[offset..].find("</ext>")? + offset;
-        Some(contents[offset..end].to_string())
-    });
     let mut table = Vec::new();
     let mut pivot = Vec::new();
     for (rid, backing) in rids {
-        let is_table = backing.unwrap_or_else(|| {
-            raw_table_block
-                .as_deref()
-                .is_some_and(|block| block.contains(&format!("id=\"{rid}\"")))
-        });
+        let is_table = backing.unwrap_or_else(|| table_listed.contains(*rid));
         if is_table {
             table.push(*rid);
         } else {
@@ -4732,6 +4715,12 @@ impl Workbook {
     }
 }
 
+/// Return the contents of the first `extLst` in SheetKit-serialized markup.
+///
+/// Only for XML produced by the serializer in this module, which escapes
+/// `<` in text and attribute values and emits no comments or CDATA, so a
+/// substring search cannot hit escaped data. File-derived XML must use
+/// [`find_extension_list`].
 fn ext_list_contents(xml: &str) -> Option<String> {
     let start = xml.find("<extLst")?;
     let content_start = xml[start..].find('>')? + start + 1;
@@ -4739,6 +4728,8 @@ fn ext_list_contents(xml: &str) -> Option<String> {
     Some(xml[content_start..end].to_string())
 }
 
+/// Remove the first `extLst` from SheetKit-serialized markup; see
+/// [`ext_list_contents`] for why this is limited to generated XML.
 fn remove_extension_list(mut xml: String) -> String {
     if let Some(start) = xml.find("<extLst") {
         if let Some(end) = xml[start..].find("</extLst>") {
@@ -4748,18 +4739,171 @@ fn remove_extension_list(mut xml: String) -> String {
     xml
 }
 
-fn remove_known_slicer_extensions(mut contents: String, uri: &str) -> String {
-    while let Some(offset) = contents
-        .to_ascii_lowercase()
-        .find(&uri.to_ascii_lowercase())
-    {
-        let start = contents[..offset].rfind("<ext").unwrap_or(offset);
-        let Some(end) = contents[offset..].find("</ext>") else {
-            break;
-        };
-        contents.replace_range(start..offset + end + "</ext>".len(), "");
+/// Byte layout of an `extLst` element located by [`find_extension_list`].
+struct ExtensionListLayout {
+    /// Range of the text between the `extLst` start and end tags.
+    contents: std::ops::Range<usize>,
+    /// Range and ASCII-lowercased `uri` attribute of each direct `ext` child.
+    children: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// Locate the first `extLst` that is the root element or a direct child of
+/// the root element of `xml` (a whole worksheet or workbook part, or a
+/// retained extension fragment).
+///
+/// Offsets come from the quick-xml reader in a single pass, so markup that
+/// appears inside comments, CDATA, or attribute values is never mistaken
+/// for an element, and nested extension lists (for example inside
+/// conditional-formatting rules) are skipped. Elements are matched by the
+/// unprefixed names `extLst` and `ext` that the regenerated part uses.
+/// Returns `None` when no such element exists or the markup cannot be
+/// parsed.
+fn find_extension_list(xml: &str) -> Option<ExtensionListLayout> {
+    use quick_xml::events::Event;
+
+    struct OpenList {
+        contents_start: usize,
+        depth: usize,
+        children: Vec<(std::ops::Range<usize>, String)>,
+        open_child: Option<(usize, String)>,
     }
-    contents
+
+    let uri_of = |element: &quick_xml::events::BytesStart<'_>| {
+        element
+            .try_get_attribute("uri")
+            .ok()
+            .flatten()
+            .and_then(|attribute| {
+                quick_xml::escape::unescape(&attribute.value)
+                    .ok()
+                    .map(|value| value.to_ascii_lowercase())
+            })
+            .unwrap_or_default()
+    };
+
+    let mut reader = quick_xml::Reader::from_str(xml);
+    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    let mut depth = 0usize;
+    let mut list: Option<OpenList> = None;
+    loop {
+        let event_start = usize::try_from(reader.buffer_position()).ok()?;
+        let event = reader.read_event().ok()?;
+        let event_end = usize::try_from(reader.buffer_position()).ok()?;
+        match event {
+            Event::Start(element) => {
+                if let Some(open) = list.as_mut() {
+                    if open.depth == 0 && element.name().as_ref() == "ext" {
+                        open.open_child = Some((event_start, uri_of(&element)));
+                    }
+                    open.depth += 1;
+                } else if depth <= 1 && element.name().as_ref() == "extLst" {
+                    list = Some(OpenList {
+                        contents_start: event_end,
+                        depth: 0,
+                        children: Vec::new(),
+                        open_child: None,
+                    });
+                } else {
+                    depth += 1;
+                }
+            }
+            Event::Empty(element) => {
+                if let Some(open) = list.as_mut() {
+                    if open.depth == 0 && element.name().as_ref() == "ext" {
+                        open.children
+                            .push((event_start..event_end, uri_of(&element)));
+                    }
+                } else if depth <= 1 && element.name().as_ref() == "extLst" {
+                    return Some(ExtensionListLayout {
+                        contents: event_end..event_end,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            Event::End(_) => {
+                if let Some(open) = list.as_mut() {
+                    if open.depth == 0 {
+                        let open = list.take()?;
+                        return Some(ExtensionListLayout {
+                            contents: open.contents_start..event_start,
+                            children: open.children,
+                        });
+                    }
+                    open.depth -= 1;
+                    if open.depth == 0 {
+                        if let Some((start, uri)) = open.open_child.take() {
+                            open.children.push((start..event_end, uri));
+                        }
+                    }
+                } else {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Copy the contents of the extension list in `layout`, dropping every
+/// direct `ext` child whose `uri` contains one of `drop_uris` (ASCII
+/// case-insensitive). Everything else, including comments and whitespace,
+/// is kept byte-for-byte. Runs in one pass over the contents.
+fn retained_extensions(xml: &str, layout: &ExtensionListLayout, drop_uris: &[&str]) -> String {
+    let drop_uris: Vec<String> = drop_uris
+        .iter()
+        .map(|uri| uri.to_ascii_lowercase())
+        .collect();
+    let mut retained = String::with_capacity(layout.contents.len());
+    let mut cursor = layout.contents.start;
+    for (range, uri) in &layout.children {
+        if drop_uris.iter().any(|drop| uri.contains(drop.as_str())) {
+            retained.push_str(xml.get(cursor..range.start).unwrap_or_default());
+            cursor = range.end;
+        }
+    }
+    retained.push_str(xml.get(cursor..layout.contents.end).unwrap_or_default());
+    retained
+}
+
+/// Collect the unescaped values of every `id` attribute (any prefix, such
+/// as `r:id`) inside the first direct `ext` child of `layout` whose `uri`
+/// contains `uri` (ASCII case-insensitive).
+fn extension_relationship_ids(
+    xml: &str,
+    layout: &ExtensionListLayout,
+    uri: &str,
+) -> HashSet<String> {
+    let uri = uri.to_ascii_lowercase();
+    let mut ids = HashSet::new();
+    let Some(block) = layout
+        .children
+        .iter()
+        .find(|(_, child_uri)| child_uri.contains(uri.as_str()))
+        .and_then(|(range, _)| xml.get(range.clone()))
+    else {
+        return ids;
+    };
+    let mut reader = quick_xml::Reader::from_str(block);
+    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
+                for attribute in element.attributes().flatten() {
+                    if attribute.key.local_name().as_ref() == "id" {
+                        if let Ok(value) = quick_xml::escape::unescape(&attribute.value) {
+                            ids.insert(value.into_owned());
+                        }
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    ids
 }
 
 /// Build the extLst XML block for sparklines using manual string construction.
@@ -4823,6 +4967,8 @@ pub(crate) fn build_sparkline_ext_xml(sparklines: &[crate::sparkline::SparklineC
 pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<crate::sparkline::SparklineConfig> {
     use crate::sparkline::{SparklineConfig, SparklineType};
 
+    let markup = markup_only(xml);
+    let xml = markup.as_ref();
     let mut sparklines = Vec::new();
 
     // Find all sparklineGroup elements and parse their attributes and children.
@@ -4885,6 +5031,43 @@ pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<crate::sparkline::Spar
         search_from = abs_end;
     }
     sparklines
+}
+
+/// Return `xml` with every comment, CDATA section, processing instruction,
+/// and document type declaration overwritten by spaces, so substring
+/// searches for tags only see real markup. Byte offsets are preserved.
+///
+/// Text after a tokenizer error is blanked as well. Borrows the input when
+/// it contains no `<!` or `<?` and therefore nothing to blank.
+fn markup_only(xml: &str) -> std::borrow::Cow<'_, str> {
+    use quick_xml::events::Event;
+
+    if !xml.contains("<!") && !xml.contains("<?") {
+        return std::borrow::Cow::Borrowed(xml);
+    }
+    let mut bytes = xml.as_bytes().to_vec();
+    let mut reader = quick_xml::Reader::from_str(xml);
+    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    reader.config_mut().check_end_names = false;
+    while let Ok(start) = usize::try_from(reader.buffer_position()) {
+        let event = reader.read_event();
+        let end = match &event {
+            Ok(Event::Eof) => break,
+            Ok(Event::Comment(_) | Event::CData(_) | Event::PI(_) | Event::DocType(_)) => {
+                usize::try_from(reader.buffer_position()).unwrap_or(bytes.len())
+            }
+            Ok(_) => continue,
+            Err(_) => bytes.len(),
+        };
+        if let Some(range) = bytes.get_mut(start..end.min(xml.len())) {
+            range.fill(b' ');
+        }
+        if event.is_err() {
+            break;
+        }
+    }
+    std::borrow::Cow::Owned(String::from_utf8(bytes).unwrap_or_default())
 }
 
 /// Extract an XML attribute value from an element's opening tag.
@@ -5048,19 +5231,369 @@ mod tests {
     #[test]
     fn known_slicer_extensions_are_removed_case_insensitively() {
         let contents = concat!(
+            "<extLst>",
             "<ext uri=\"{bbe1a952-aa13-448e-aadc-164f8a28a991}\">",
             "<x14:slicerCaches/>",
             "</ext>",
-            "<ext uri=\"{opaque}\"><opaque:payload/></ext>"
+            "<ext uri=\"{opaque}\"><opaque:payload/></ext>",
+            "</extLst>"
         );
 
-        let remaining = remove_known_slicer_extensions(
-            contents.to_string(),
-            "BBE1A952-AA13-448E-AADC-164F8A28A991",
-        );
+        let layout = find_extension_list(contents).unwrap();
+        let remaining =
+            retained_extensions(contents, &layout, &["BBE1A952-AA13-448E-AADC-164F8A28A991"]);
 
         assert!(!remaining.contains("slicerCaches"));
         assert!(remaining.contains("{opaque}"));
+    }
+
+    /// Parse `xml` to the end with the strict event reader, panicking on any
+    /// well-formedness error, and return the start or empty elements whose
+    /// local name is `local_name` together with their `r:id` values.
+    #[test]
+    fn markup_only_keeps_markup_after_bare_ampersand_text() {
+        let xml = "<a>R & D</a><!-- <b/> --><c/>";
+        let blanked = markup_only(xml);
+        assert_eq!(blanked.len(), xml.len());
+        assert!(blanked.contains("<a>R & D</a>"));
+        assert!(!blanked.contains("<b/>"));
+        assert!(blanked.ends_with("<c/>"));
+    }
+
+    fn strict_elements_with_rid(xml: &str, local_name: &str) -> Vec<Option<String>> {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let mut found = Vec::new();
+        loop {
+            match reader.read_event().unwrap() {
+                quick_xml::events::Event::Start(element)
+                | quick_xml::events::Event::Empty(element)
+                    if element.local_name().as_ref() == local_name =>
+                {
+                    found.push(element.try_get_attribute("r:id").unwrap().map(|attribute| {
+                        quick_xml::escape::unescape(&attribute.value)
+                            .unwrap()
+                            .into_owned()
+                    }));
+                }
+                quick_xml::events::Event::Eof => break,
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Copy a package and append new entries.
+    fn add_zip_parts(buffer: &[u8], additions: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buffer)).unwrap();
+        let mut output = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut output));
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).unwrap();
+                let name = entry.name().to_string();
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).unwrap();
+                writer.start_file(name, options).unwrap();
+                writer.write_all(&bytes).unwrap();
+            }
+            for (name, bytes) in additions {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        output
+    }
+
+    const HOSTILE_SLICER_CACHE_REL: &str = concat!(
+        "<Relationship Id=\"x&quot;/&gt;&lt;/x14:slicerCaches&gt;&lt;/ext&gt;&lt;/extLst&gt;",
+        "&lt;definedNames&gt;&lt;definedName name=&quot;_xlnm.Auto_Open&quot;&gt;Sheet1!A1",
+        "&lt;/definedName&gt;&lt;/definedNames&gt;&lt;extLst&gt;&lt;ext&gt;",
+        "&lt;x14:slicerCaches&gt;&lt;x14:slicerCache r:id=&quot;y\" ",
+        "Type=\"http://schemas.microsoft.com/office/2007/relationships/slicerCache\" ",
+        "Target=\"slicerCaches/slicerCache1.xml\"/>"
+    );
+    const HOSTILE_SLICER_CACHE_ID: &str = concat!(
+        "x\"/></x14:slicerCaches></ext></extLst>",
+        "<definedNames><definedName name=\"_xlnm.Auto_Open\">Sheet1!A1",
+        "</definedName></definedNames><extLst><ext>",
+        "<x14:slicerCaches><x14:slicerCache r:id=\"y"
+    );
+    const SLICER_CACHE_PART: &[u8] = concat!(
+        "<slicerCacheDefinition ",
+        "xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" ",
+        "name=\"Slicer_A\" sourceName=\"A\"/>"
+    )
+    .as_bytes();
+
+    /// Build a package whose workbook relationships carry one slicer-cache
+    /// relationship with `relationship` markup and whose workbook.xml ends
+    /// with `extension_list`.
+    fn workbook_with_slicer_cache(relationship: &str, extension_list: &str) -> Vec<u8> {
+        let base = Workbook::new().save_to_buffer().unwrap();
+        let rels = String::from_utf8(zip_part(&base, "xl/_rels/workbook.xml.rels"))
+            .unwrap()
+            .replacen(
+                "</Relationships>",
+                &format!("{relationship}</Relationships>"),
+                1,
+            );
+        let workbook = String::from_utf8(zip_part(&base, "xl/workbook.xml"))
+            .unwrap()
+            .replacen("</workbook>", &format!("{extension_list}</workbook>"), 1);
+        let rewritten = rewrite_zip_parts(
+            &base,
+            &[
+                ("xl/_rels/workbook.xml.rels", Some(rels.into_bytes())),
+                ("xl/workbook.xml", Some(workbook.into_bytes())),
+            ],
+        );
+        add_zip_parts(
+            &rewritten,
+            &[("xl/slicerCaches/slicerCache1.xml", SLICER_CACHE_PART)],
+        )
+    }
+
+    #[test]
+    fn many_known_slicer_extensions_are_filtered_in_one_pass() {
+        // Every save of an untouched workbook with a slicer-cache
+        // relationship filters the raw workbook extension list. The former
+        // string surgery re-lowercased and re-scanned the whole list once
+        // per removed entry (about 9 s in release builds at this size).
+        let count = 100_000;
+        let entry = "<ext uri=\"{BBE1A952-AA13-448E-AADC-164F8A28A991}\"></ext>";
+        let extension_list = format!(
+            "<extLst>{}<ext uri=\"{{opaque}}\"><keep xmlns=\"urn:keep\"/></ext></extLst>",
+            entry.repeat(count)
+        );
+        let input = workbook_with_slicer_cache(
+            concat!(
+                "<Relationship Id=\"rId90\" ",
+                "Type=\"http://schemas.microsoft.com/office/2007/relationships/slicerCache\" ",
+                "Target=\"slicerCaches/slicerCache1.xml\"/>"
+            ),
+            &extension_list,
+        );
+        let workbook = Workbook::open_from_buffer(&input).unwrap();
+
+        let started = std::time::Instant::now();
+        let saved = workbook.save_to_buffer().unwrap();
+        let elapsed = started.elapsed();
+
+        let saved_workbook = String::from_utf8(zip_part(&saved, "xl/workbook.xml")).unwrap();
+        assert_eq!(
+            saved_workbook
+                .to_ascii_lowercase()
+                .matches("bbe1a952-aa13-448e-aadc-164f8a28a991")
+                .count(),
+            1,
+            "only the regenerated slicer-cache extension remains"
+        );
+        assert!(saved_workbook.contains("<keep xmlns=\"urn:keep\"/>"));
+        assert_eq!(
+            strict_elements_with_rid(&saved_workbook, "slicerCache"),
+            vec![Some("rId90".to_string())]
+        );
+        // Linear filtering takes well under a second even in debug builds;
+        // the bound only guards against a return to per-entry rescans.
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "save took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn extension_list_layout_ignores_comments_cdata_and_nested_lists() {
+        let xml = concat!(
+            "<worksheet><conditionalFormatting><cfRule><extLst>",
+            "<ext uri=\"{nested}\"/></extLst></cfRule></conditionalFormatting>",
+            "<extLst><!-- </extLst><ext uri=\"{BBE1A952-AA13-448E-AADC-164F8A28A991}\"> -->",
+            "<![CDATA[</extLst>]]>",
+            "<ext uri=\"{bbe1a952-aa13-448e-aadc-164f8a28a991}\"><a>&lt;/ext&gt;</a></ext>",
+            "<ext uri=\"{opaque}\" note=\"&lt;/extLst&gt;\"/>",
+            "</extLst></worksheet>"
+        );
+
+        let layout = find_extension_list(xml).unwrap();
+        let uris: Vec<&str> = layout
+            .children
+            .iter()
+            .map(|(_, uri)| uri.as_str())
+            .collect();
+        assert_eq!(
+            uris,
+            vec!["{bbe1a952-aa13-448e-aadc-164f8a28a991}", "{opaque}"]
+        );
+        let retained = retained_extensions(xml, &layout, &[PIVOT_SLICER_CACHES_EXT_URI]);
+        assert_eq!(
+            retained,
+            concat!(
+                "<!-- </extLst><ext uri=\"{BBE1A952-AA13-448E-AADC-164F8A28A991}\"> -->",
+                "<![CDATA[</extLst>]]>",
+                "<ext uri=\"{opaque}\" note=\"&lt;/extLst&gt;\"/>"
+            )
+        );
+
+        let fragment = "<extLst><ext uri=\"{opaque}\"><x/></ext></extLst>";
+        let layout = find_extension_list(fragment).unwrap();
+        assert_eq!(
+            &fragment[layout.contents],
+            "<ext uri=\"{opaque}\"><x/></ext>"
+        );
+    }
+
+    #[test]
+    fn worksheet_extension_comment_does_not_cut_saved_extension_list() {
+        // A comment containing </extLst> in the retained worksheet
+        // extension list must not truncate the list written on save.
+        let mut workbook = Workbook::new();
+        workbook
+            .set_cell_value("Sheet1", "A1", CellValue::String("Status".to_string()))
+            .unwrap();
+        workbook
+            .set_cell_value("Sheet1", "A2", CellValue::String("Open".to_string()))
+            .unwrap();
+        workbook
+            .add_table(
+                "Sheet1",
+                &crate::table::TableConfig {
+                    name: "Table1".to_string(),
+                    display_name: "Table1".to_string(),
+                    range: "A1:A2".to_string(),
+                    columns: vec![crate::table::TableColumn {
+                        name: "Status".to_string(),
+                        totals_row_function: None,
+                        totals_row_label: None,
+                    }],
+                    ..crate::table::TableConfig::default()
+                },
+            )
+            .unwrap();
+        workbook
+            .add_slicer(
+                "Sheet1",
+                &crate::slicer::SlicerConfig {
+                    name: "StatusFilter".to_string(),
+                    cell: "C1".to_string(),
+                    table_name: "Table1".to_string(),
+                    column_name: "Status".to_string(),
+                    caption: None,
+                    style: None,
+                    width: None,
+                    height: None,
+                    show_caption: None,
+                    column_count: None,
+                },
+            )
+            .unwrap();
+        let base = workbook.save_to_buffer().unwrap();
+        let sheet = String::from_utf8(zip_part(&base, "xl/worksheets/sheet1.xml"))
+            .unwrap()
+            .replacen(
+                "<extLst>",
+                concat!(
+                    "<extLst><!-- </extLst> -->",
+                    "<ext uri=\"{11111111-1111-1111-1111-111111111111}\">",
+                    "<keep xmlns=\"urn:keep\"/></ext>"
+                ),
+                1,
+            );
+        let input = rewrite_zip_parts(
+            &base,
+            &[("xl/worksheets/sheet1.xml", Some(sheet.into_bytes()))],
+        );
+
+        let saved = Workbook::open_from_buffer(&input)
+            .unwrap()
+            .save_to_buffer()
+            .unwrap();
+
+        let saved_sheet = String::from_utf8(zip_part(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        assert_eq!(strict_elements_with_rid(&saved_sheet, "slicer").len(), 1);
+        assert!(saved_sheet.contains("<!-- </extLst> -->"));
+        assert!(saved_sheet.contains("<keep xmlns=\"urn:keep\"/>"));
+    }
+
+    #[test]
+    fn workbook_slicer_cache_relationship_id_is_escaped_on_save() {
+        // A relationship Id from the opened file must stay
+        // an attribute value in the regenerated workbook extension list.
+        let input = workbook_with_slicer_cache(HOSTILE_SLICER_CACHE_REL, "");
+
+        let saved = Workbook::open_from_buffer(&input)
+            .unwrap()
+            .save_to_buffer()
+            .unwrap();
+
+        let saved_workbook = String::from_utf8(zip_part(&saved, "xl/workbook.xml")).unwrap();
+        assert_eq!(
+            strict_elements_with_rid(&saved_workbook, "slicerCache"),
+            vec![Some(HOSTILE_SLICER_CACHE_ID.to_string())]
+        );
+        assert!(strict_elements_with_rid(&saved_workbook, "definedNames").is_empty());
+    }
+
+    #[test]
+    fn worksheet_slicer_relationship_id_is_escaped_on_save() {
+        // The same for x14:slicer in the worksheet.
+        let hostile_id = "x\"/></x14:slicerList></ext></extLst><hyperlinks/><extLst><ext><x14:slicerList><x14:slicer r:id=\"y";
+        let base = Workbook::new().save_to_buffer().unwrap();
+        let rels = format!(
+            concat!(
+                "<Relationships ",
+                "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+                "<Relationship Id=\"{}\" ",
+                "Type=\"http://schemas.microsoft.com/office/2007/relationships/slicer\" ",
+                "Target=\"../slicers/slicer1.xml\"/></Relationships>"
+            ),
+            quick_xml::escape::escape(hostile_id)
+        );
+        let slicer = concat!(
+            "<slicers xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\">",
+            "<slicer name=\"S\" cache=\"Slicer_A\" caption=\"S\" rowHeight=\"241300\"/>",
+            "</slicers>"
+        );
+        let input = add_zip_parts(
+            &base,
+            &[
+                ("xl/worksheets/_rels/sheet1.xml.rels", rels.as_bytes()),
+                ("xl/slicers/slicer1.xml", slicer.as_bytes()),
+            ],
+        );
+
+        let saved = Workbook::open_from_buffer(&input)
+            .unwrap()
+            .save_to_buffer()
+            .unwrap();
+
+        let saved_sheet = String::from_utf8(zip_part(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        assert_eq!(
+            strict_elements_with_rid(&saved_sheet, "slicer"),
+            vec![Some(hostile_id.to_string())]
+        );
+        assert!(strict_elements_with_rid(&saved_sheet, "hyperlinks").is_empty());
+    }
+
+    #[test]
+    fn retained_control_entries_are_unescaped_once() {
+        let sheet = concat!(
+            "<worksheet><controls>",
+            "<!-- <control shapeId=\"1030\" r:id=\"rId9\" name=\"Hidden\"/> -->",
+            "<control shapeId=\"1025\" r:id=\"rId3\" name=\"A&amp;B\"/>",
+            "</controls></worksheet>"
+        );
+
+        let entries = parse_worksheet_control_entries(sheet).unwrap();
+        assert_eq!(entries, vec![(1025, "rId3".to_string(), "A&B".to_string())]);
+
+        let rewritten = replace_worksheet_controls(sheet.to_string(), &entries).unwrap();
+        assert!(rewritten.contains("name=\"A&amp;B\""), "{rewritten}");
+        assert_eq!(
+            parse_worksheet_control_entries(&rewritten).unwrap(),
+            entries
+        );
     }
 
     #[test]
@@ -5469,6 +6002,55 @@ mod tests {
         assert!(!extract_xml_bool_attr(xml, "hidden"));
         assert!(extract_xml_bool_attr(xml, "visible"));
         assert!(!extract_xml_bool_attr(xml, "missing"));
+    }
+
+    #[test]
+    fn commented_sparkline_groups_are_not_parsed_or_promoted() {
+        let mut workbook = Workbook::new();
+        workbook
+            .add_sparkline(
+                "Sheet1",
+                &crate::sparkline::SparklineConfig::new("Sheet1!A1:A3", "B1"),
+            )
+            .unwrap();
+        let base = workbook.save_to_buffer().unwrap();
+        let sheet = String::from_utf8(zip_part(&base, "xl/worksheets/sheet1.xml"))
+            .unwrap()
+            .replacen(
+                "</x14:sparklineGroups>",
+                concat!(
+                    "<!-- <x14:sparklineGroup type=\"column\"><x14:sparklines><x14:sparkline>",
+                    "<xm:f>Sheet1!C1:C3</xm:f><xm:sqref>D1</xm:sqref>",
+                    "</x14:sparkline></x14:sparklines></x14:sparklineGroup> -->",
+                    "<![CDATA[<x14:sparklineGroup><x14:sparkline><xm:f>Sheet1!C1:C3</xm:f>",
+                    "<xm:sqref>D2</xm:sqref></x14:sparkline></x14:sparklineGroup>]]>",
+                    "</x14:sparklineGroups>"
+                ),
+                1,
+            );
+        let input = rewrite_zip_parts(
+            &base,
+            &[("xl/worksheets/sheet1.xml", Some(sheet.into_bytes()))],
+        );
+
+        let mut opened = Workbook::open_from_buffer(&input).unwrap();
+        let sparklines = opened.get_sparklines("Sheet1").unwrap();
+        assert_eq!(sparklines.len(), 1);
+        assert_eq!(sparklines[0].location, "B1");
+
+        opened
+            .add_sparkline(
+                "Sheet1",
+                &crate::sparkline::SparklineConfig::new("Sheet1!A1:A3", "E1"),
+            )
+            .unwrap();
+        let saved = opened.save_to_buffer().unwrap();
+        let saved_sheet = String::from_utf8(zip_part(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        assert_eq!(
+            strict_elements_with_rid(&saved_sheet, "sparklineGroup").len(),
+            2,
+            "{saved_sheet}"
+        );
     }
 
     #[test]
@@ -5942,8 +6524,8 @@ mod tests {
         let second_sheet =
             String::from_utf8(zip_part(&second, "xl/worksheets/sheet1.xml")).unwrap();
         assert_eq!(
-            parse_worksheet_control_entries(&second_sheet),
-            parse_worksheet_control_entries(&first_sheet)
+            parse_worksheet_control_entries(&second_sheet).unwrap(),
+            parse_worksheet_control_entries(&first_sheet).unwrap()
         );
         assert!(second_sheet.contains("<legacyDrawing r:id=\"rId2\"/>"));
     }

@@ -44,7 +44,7 @@ pub fn build_vml_drawing(cells: &[&str]) -> String {
 pub fn merge_vml_comments(existing_vml: &[u8], cells: &[&str], start_shape_id: usize) -> Vec<u8> {
     let existing = String::from_utf8_lossy(existing_vml);
     let shapes = build_comment_shapes(cells, start_shape_id);
-    if let Some(close_pos) = existing.rfind("</xml>") {
+    if let Some(close_pos) = crate::control::vml_root_end_offset(&existing) {
         let mut result = String::with_capacity(existing.len() + shapes.len());
         result.push_str(&existing[..close_pos]);
         if !existing.contains("_x0000_t202") {
