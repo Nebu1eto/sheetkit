@@ -5,8 +5,9 @@
 //! markup for new comments and tracks preserved VML bytes for round-tripping.
 
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::ResolveResult;
-use quick_xml::NsReader;
+use quick_xml::name::{QName, ResolveResult};
+use quick_xml::Reader;
+use sheetkit_xml::namespace_resolver::NamespaceResolver;
 
 use crate::utils::cell_ref::cell_name_to_coordinates;
 
@@ -107,13 +108,18 @@ fn in_namespace(ns: &ResolveResult<'_>, uri: &[u8], conventional_prefix: &[u8]) 
     }
 }
 
-fn is_vml_shape(ns: &ResolveResult<'_>, local_name: &[u8]) -> bool {
-    local_name == b"shape" && in_namespace(ns, VML_NS, b"v")
+fn is_vml_shape(namespaces: &NamespaceResolver, name: QName<'_>) -> bool {
+    name.local_name().as_ref() == b"shape"
+        && in_namespace(&namespaces.resolve_element(name).0, VML_NS, b"v")
 }
 
-fn is_note_client_data(ns: &ResolveResult<'_>, element: &BytesStart<'_>) -> bool {
+fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> bool {
     element.local_name().as_ref() == b"ClientData"
-        && in_namespace(ns, EXCEL_NS, b"x")
+        && in_namespace(
+            &namespaces.resolve_element(element.name()).0,
+            EXCEL_NS,
+            b"x",
+        )
         && element
             .attributes()
             .flatten()
@@ -132,7 +138,8 @@ where
     F: FnMut(bool) -> bool,
 {
     let vml = String::from_utf8_lossy(vml_bytes);
-    let mut reader = NsReader::from_str(&vml);
+    let mut reader = Reader::from_str(&vml);
+    let mut namespaces = NamespaceResolver::new();
     // Legacy VML textboxes may contain HTML-style unclosed tags such as `<br>`.
     reader.config_mut().check_end_names = false;
 
@@ -143,15 +150,16 @@ where
 
     loop {
         let event_start = usize::try_from(reader.buffer_position()).ok()?;
-        let (ns, event) = reader.read_resolved_event().ok()?;
+        let event = reader.read_event().ok()?;
+        namespaces.observe(&event).ok()?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let is_empty = matches!(event, Event::Empty(_));
                 if let Some((_, is_note)) = open_shape.as_mut() {
-                    if is_note_client_data(&ns, e) {
+                    if is_note_client_data(&namespaces, e) {
                         *is_note = true;
                     }
-                } else if is_vml_shape(&ns, e.local_name().as_ref()) {
+                } else if is_vml_shape(&namespaces, e.name()) {
                     if is_empty {
                         if keep(false) {
                             retained = true;
@@ -165,7 +173,7 @@ where
                 }
             }
             Event::End(ref e) => {
-                if open_shape.is_some() && is_vml_shape(&ns, e.local_name().as_ref()) {
+                if open_shape.is_some() && is_vml_shape(&namespaces, e.name()) {
                     if let Some((start, is_note)) = open_shape.take() {
                         if keep(is_note) {
                             retained = true;
@@ -502,6 +510,46 @@ mod tests {
             "\u{0}\u{ff}<",
         ] {
             let _ = strip_vml_comment_shapes_from_vml(input.as_bytes());
+        }
+    }
+
+    #[test]
+    fn test_strip_comment_shapes_cost_does_not_grow_with_namespace_declarations() {
+        use std::time::{Duration, Instant};
+
+        let head = r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">"#;
+        let shapes = r#"<v:shape id="note"><x:ClientData ObjectType="Note"/></v:shape><v:shape id="button"><x:ClientData ObjectType="Button"/></v:shape></xml>"#;
+        let levels = 50_000;
+        let deep = format!(
+            "{head}{}{}{}{shapes}",
+            r#"<p:x xmlns:p="urn:p">"#.repeat(levels),
+            "<a/>".repeat(levels),
+            "</p:x>".repeat(levels)
+        );
+        let declarations: String = (0..20_000)
+            .map(|i| format!(r#" xmlns:p{i}="urn:p""#))
+            .collect();
+        let wide = format!(
+            "{head}<w{declarations}>{}</w>{shapes}",
+            "<a/>".repeat(100_000)
+        );
+        let control = format!("{head}{}{shapes}", "<a/>".repeat(500_000));
+        let timed = |xml: &str| {
+            let started = Instant::now();
+            let stripped = strip_vml_comment_shapes_from_vml(xml.as_bytes()).unwrap();
+            let stripped = String::from_utf8(stripped).unwrap();
+            assert!(!stripped.contains(r#"id="note""#));
+            assert!(stripped.contains(r#"id="button""#));
+            started.elapsed()
+        };
+        let control_time = timed(&control);
+        let bound = control_time * 20 + Duration::from_secs(2);
+        for (name, xml) in [("deep", deep), ("wide", wide)] {
+            let elapsed = timed(&xml);
+            assert!(
+                elapsed < bound,
+                "{name}: {elapsed:?} exceeds {bound:?} (control {control_time:?})"
+            );
         }
     }
 }

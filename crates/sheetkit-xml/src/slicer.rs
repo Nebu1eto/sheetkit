@@ -129,15 +129,19 @@ pub fn serialize_slicer_cache(def: &SlicerCacheDefinition) -> String {
 pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
     use quick_xml::events::Event;
     use quick_xml::name::{Namespace, ResolveResult};
-    use quick_xml::NsReader;
+    use quick_xml::Reader;
+
+    use crate::namespace_resolver::NamespaceResolver;
 
     let x15 = Namespace(crate::namespaces::SLICER_2010.as_bytes());
-    let mut reader = NsReader::from_str(xml);
+    let mut reader = Reader::from_str(xml);
+    let mut namespaces = NamespaceResolver::new();
     let mut root: Option<(String, String)> = None;
     let mut table_slicer_cache = None;
 
     loop {
-        let (ns, event) = reader.read_resolved_event().ok()?;
+        let event = reader.read_event().ok()?;
+        namespaces.observe(&event).ok()?;
         let element = match event {
             Event::Start(e) | Event::Empty(e) => e,
             Event::Eof => break,
@@ -153,13 +157,13 @@ pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
             root = Some((name, source_name));
             continue;
         }
-        let in_x15_or_unbound = match ns {
+        let in_x15_or_unbound = || match namespaces.resolve_element(element.name()).0 {
             ResolveResult::Bound(bound) => bound == x15,
             ResolveResult::Unbound | ResolveResult::Unknown(_) => true,
         };
         if table_slicer_cache.is_none()
             && local.as_ref() == b"tableSlicerCache"
-            && in_x15_or_unbound
+            && in_x15_or_unbound()
         {
             let number =
                 |key: &[u8]| -> Option<u32> { unprefixed_attr(&element, key)?.trim().parse().ok() };
@@ -419,5 +423,49 @@ mod tests {
             parse_slicer_cache("<slicerCacheDefinition name=\"a&bogus;\" sourceName=\"S\"/>")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_parse_slicer_cache_cost_does_not_grow_with_namespace_declarations() {
+        use std::time::{Duration, Instant};
+
+        let head = r#"<slicerCacheDefinition xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" name="S" sourceName="Region">"#;
+        let tail = r#"<extLst><ext xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main" uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}"><x15:tableSlicerCache tableId="1" column="2"/></ext></extLst></slicerCacheDefinition>"#;
+        let levels = 50_000;
+        let deep = format!(
+            "{head}{}{}{}{tail}",
+            r#"<p:x xmlns:p="urn:p">"#.repeat(levels),
+            "<a/>".repeat(levels),
+            "</p:x>".repeat(levels)
+        );
+        let declarations: String = (0..20_000)
+            .map(|i| format!(r#" xmlns:p{i}="urn:p""#))
+            .collect();
+        let wide = format!(
+            "{head}<x{declarations}>{}</x>{tail}",
+            "<a/>".repeat(100_000)
+        );
+        let control = format!("{head}{}{tail}", "<a/>".repeat(500_000));
+        let timed = |xml: &str| {
+            let started = Instant::now();
+            let parsed = parse_slicer_cache(xml).unwrap();
+            assert_eq!(
+                parsed.table_slicer_cache,
+                Some(TableSlicerCache {
+                    table_id: 1,
+                    column: 2
+                })
+            );
+            started.elapsed()
+        };
+        let control_time = timed(&control);
+        let bound = control_time * 20 + Duration::from_secs(2);
+        for (name, xml) in [("deep", deep), ("wide", wide)] {
+            let elapsed = timed(&xml);
+            assert!(
+                elapsed < bound,
+                "{name}: {elapsed:?} exceeds {bound:?} (control {control_time:?})"
+            );
+        }
     }
 }

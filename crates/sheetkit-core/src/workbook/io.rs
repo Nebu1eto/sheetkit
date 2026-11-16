@@ -3190,15 +3190,16 @@ fn resolved_namespace_is(result: &quick_xml::name::ResolveResult<'_>, expected: 
     )
 }
 
-fn table_part_relationship_id<R: std::io::BufRead>(
-    reader: &quick_xml::NsReader<R>,
+fn table_part_relationship_id(
+    namespaces: &sheetkit_xml::namespace_resolver::NamespaceResolver,
+    decoder: quick_xml::encoding::Decoder,
     element: &quick_xml::events::BytesStart<'_>,
     sheet_path: &str,
 ) -> Result<String> {
     let mut relationship_id = None;
     for attribute in element.attributes() {
         let attribute = attribute.map_err(|error| Error::XmlParse(error.to_string()))?;
-        let (namespace, local_name) = reader.resolve_attribute(attribute.key);
+        let (namespace, local_name) = namespaces.resolve_attribute(attribute.key);
         if local_name.as_ref() == b"id"
             && resolved_namespace_is(&namespace, sheetkit_xml::namespaces::RELATIONSHIPS)
         {
@@ -3209,7 +3210,7 @@ fn table_part_relationship_id<R: std::io::BufRead>(
             }
             relationship_id = Some(
                 attribute
-                    .decode_and_unescape_value(reader.decoder())
+                    .decode_and_unescape_value(decoder)
                     .map_err(|error| Error::XmlParse(error.to_string()))?
                     .into_owned(),
             );
@@ -3277,7 +3278,8 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
     expected_ids: &HashSet<String>,
     sheet_path: &str,
 ) -> Result<()> {
-    let mut reader = quick_xml::NsReader::from_reader(source);
+    let mut reader = quick_xml::Reader::from_reader(source);
+    let mut namespaces = sheetkit_xml::namespace_resolver::NamespaceResolver::new();
     let mut buffer = Vec::with_capacity(4096);
     let mut declared_count = None;
     let mut seen_container = false;
@@ -3287,15 +3289,24 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
 
     loop {
         buffer.clear();
-        let (namespace, event) = reader
-            .read_resolved_event_into(&mut buffer)
+        let event = reader
+            .read_event_into(&mut buffer)
             .map_err(|error| Error::XmlParse(error.to_string()))?;
-        let is_spreadsheet_ml =
-            resolved_namespace_is(&namespace, sheetkit_xml::namespaces::SPREADSHEET_ML);
+        namespaces
+            .observe(&event)
+            .map_err(|error| Error::XmlParse(error.to_string()))?;
+        // Resolve only candidate elements; most events never need a namespace.
+        let is_spreadsheet_ml = |name: quick_xml::name::QName<'_>| {
+            resolved_namespace_is(
+                &namespaces.resolve_element(name).0,
+                sheetkit_xml::namespaces::SPREADSHEET_ML,
+            )
+        };
         if open_table_part {
             match event {
                 quick_xml::events::Event::End(element)
-                    if is_spreadsheet_ml && element.local_name().as_ref() == b"tablePart" =>
+                    if element.local_name().as_ref() == b"tablePart"
+                        && is_spreadsheet_ml(element.name()) =>
                 {
                     open_table_part = false;
                     continue;
@@ -3315,7 +3326,8 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
         }
         match event {
             quick_xml::events::Event::Start(element)
-                if is_spreadsheet_ml && element.local_name().as_ref() == b"tableParts" =>
+                if element.local_name().as_ref() == b"tableParts"
+                    && is_spreadsheet_ml(element.name()) =>
             {
                 if seen_container {
                     return Err(Error::InvalidArgument(format!(
@@ -3327,7 +3339,8 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
                 for attribute in element.attributes() {
                     let attribute =
                         attribute.map_err(|error| Error::XmlParse(error.to_string()))?;
-                    let (attribute_namespace, local_name) = reader.resolve_attribute(attribute.key);
+                    let (attribute_namespace, local_name) =
+                        namespaces.resolve_attribute(attribute.key);
                     if matches!(attribute_namespace, quick_xml::name::ResolveResult::Unbound)
                         && local_name.as_ref() == b"count"
                     {
@@ -3347,16 +3360,22 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
                 }
             }
             quick_xml::events::Event::End(element)
-                if is_spreadsheet_ml && element.local_name().as_ref() == b"tableParts" =>
+                if element.local_name().as_ref() == b"tableParts"
+                    && is_spreadsheet_ml(element.name()) =>
             {
                 in_container = false;
             }
             quick_xml::events::Event::Empty(element)
                 if in_container
-                    && is_spreadsheet_ml
-                    && element.local_name().as_ref() == b"tablePart" =>
+                    && element.local_name().as_ref() == b"tablePart"
+                    && is_spreadsheet_ml(element.name()) =>
             {
-                let relationship_id = table_part_relationship_id(&reader, &element, sheet_path)?;
+                let relationship_id = table_part_relationship_id(
+                    &namespaces,
+                    reader.decoder(),
+                    &element,
+                    sheet_path,
+                )?;
                 if !actual_ids.insert(relationship_id) || actual_ids.len() > expected_ids.len() {
                     return Err(Error::InvalidArgument(format!(
                         "worksheet tableParts do not match table relationships: {sheet_path}"
@@ -3365,10 +3384,15 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
             }
             quick_xml::events::Event::Start(element)
                 if in_container
-                    && is_spreadsheet_ml
-                    && element.local_name().as_ref() == b"tablePart" =>
+                    && element.local_name().as_ref() == b"tablePart"
+                    && is_spreadsheet_ml(element.name()) =>
             {
-                let relationship_id = table_part_relationship_id(&reader, &element, sheet_path)?;
+                let relationship_id = table_part_relationship_id(
+                    &namespaces,
+                    reader.decoder(),
+                    &element,
+                    sheet_path,
+                )?;
                 if !actual_ids.insert(relationship_id) || actual_ids.len() > expected_ids.len() {
                     return Err(Error::InvalidArgument(format!(
                         "worksheet tableParts do not match table relationships: {sheet_path}"

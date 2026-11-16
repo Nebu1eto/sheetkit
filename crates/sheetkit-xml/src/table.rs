@@ -16,10 +16,24 @@ use std::sync::Arc;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use serde::de::Error as _;
 use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::namespaces;
+
+/// Deepest element nesting accepted in a table part, counting the root as
+/// level 1. Real table parts nest under ten levels (`table/extLst/ext/...`).
+/// The cap bounds the recursive `XmlFragment` serialize, clone, compare,
+/// and drop paths; at this depth a release build serializes a table within
+/// about 90 KiB of stack.
+const MAX_TABLE_XML_DEPTH: usize = 128;
+
+fn table_depth_error() -> quick_xml::DeError {
+    quick_xml::DeError::custom(format!(
+        "table part nests elements deeper than {MAX_TABLE_XML_DEPTH} levels"
+    ))
+}
 
 /// Prefixed root attributes that are re-emitted on serialization, as
 /// `(attribute name, serde field key)` pairs.
@@ -499,29 +513,47 @@ fn read_attributes(
     Ok(attributes)
 }
 
-/// Read a complete element starting at `start` into an [`XmlFragment`].
+fn new_fragment(start: &BytesStart<'_>) -> Result<XmlFragment, quick_xml::DeError> {
+    Ok(XmlFragment {
+        name: String::from_utf8_lossy(start.name().as_ref()).into_owned(),
+        attributes: read_attributes(start, false)?,
+        children: Vec::new(),
+    })
+}
+
+/// Read a complete element starting at `start`, nested at `depth` levels
+/// below the document (root = 1), into an [`XmlFragment`] without
+/// recursion. Fails when any element of it nests deeper than
+/// [`MAX_TABLE_XML_DEPTH`].
 fn capture_fragment(
     reader: &mut Reader<&[u8]>,
     start: &BytesStart<'_>,
     empty: bool,
+    depth: usize,
 ) -> Result<XmlFragment, quick_xml::DeError> {
-    let mut fragment = XmlFragment {
-        name: String::from_utf8_lossy(start.name().as_ref()).into_owned(),
-        attributes: read_attributes(start, false)?,
-        children: Vec::new(),
-    };
+    if depth > MAX_TABLE_XML_DEPTH {
+        return Err(table_depth_error());
+    }
+    let mut fragment = new_fragment(start)?;
     if empty {
         return Ok(fragment);
     }
+    // Open elements enclosing `fragment`, outermost first.
+    let mut ancestors: Vec<XmlFragment> = Vec::new();
     loop {
         match reader.read_event()? {
             Event::Start(child) => {
-                let child = child.into_owned();
-                let element = capture_fragment(reader, &child, false)?;
-                fragment.children.push(XmlFragmentChild::Element(element));
+                if depth + ancestors.len() + 1 > MAX_TABLE_XML_DEPTH {
+                    return Err(table_depth_error());
+                }
+                let child = new_fragment(&child)?;
+                ancestors.push(std::mem::replace(&mut fragment, child));
             }
             Event::Empty(child) => {
-                let element = capture_fragment(reader, &child, true)?;
+                if depth + ancestors.len() + 1 > MAX_TABLE_XML_DEPTH {
+                    return Err(table_depth_error());
+                }
+                let element = new_fragment(&child)?;
                 fragment.children.push(XmlFragmentChild::Element(element));
             }
             Event::Text(text) => {
@@ -536,7 +568,13 @@ fn capture_fragment(
                 let text = String::from_utf8_lossy(&data.into_inner()).into_owned();
                 fragment.children.push(XmlFragmentChild::Text(text));
             }
-            Event::End(_) => return Ok(fragment),
+            Event::End(_) => match ancestors.pop() {
+                Some(parent) => {
+                    let finished = std::mem::replace(&mut fragment, parent);
+                    fragment.children.push(XmlFragmentChild::Element(finished));
+                }
+                None => return Ok(fragment),
+            },
             Event::Eof => {
                 return Err(quick_xml::DeError::UnexpectedEof);
             }
@@ -561,22 +599,34 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
             Event::Eof => break,
             _ => continue,
         };
+        // Depth of this element, counting the root as level 1.
+        let depth = stack.len() + 1;
+        if depth > MAX_TABLE_XML_DEPTH {
+            return Err(table_depth_error());
+        }
         let name = local_name(start.name().as_ref()).to_vec();
+        // Every captured position has at most three ancestors.
+        if stack.len() > 3 {
+            if !empty {
+                stack.push(name);
+            }
+            continue;
+        }
         let parent: Vec<&[u8]> = stack.iter().map(Vec::as_slice).collect();
         match (parent.as_slice(), name.as_slice()) {
             ([], _) => {
                 extras.root_attributes = read_attributes(&start, true)?;
             }
             ([b"table"], b"sortState") => {
-                extras.sort_state = Some(capture_fragment(&mut reader, &start, empty)?);
+                extras.sort_state = Some(capture_fragment(&mut reader, &start, empty, depth)?);
                 continue;
             }
             ([b"table"], b"extLst") => {
-                extras.ext_lst = Some(capture_fragment(&mut reader, &start, empty)?);
+                extras.ext_lst = Some(capture_fragment(&mut reader, &start, empty, depth)?);
                 continue;
             }
             ([b"table", b"autoFilter"], _) => {
-                let fragment = capture_fragment(&mut reader, &start, empty)?;
+                let fragment = capture_fragment(&mut reader, &start, empty, depth)?;
                 extras.auto_filter_children.push(fragment);
                 continue;
             }
@@ -587,7 +637,7 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
                 });
             }
             ([b"table", b"tableColumns", b"tableColumn"], b"xmlColumnPr" | b"extLst") => {
-                let fragment = capture_fragment(&mut reader, &start, empty)?;
+                let fragment = capture_fragment(&mut reader, &start, empty, depth)?;
                 if let Some(column) = extras.columns.last_mut() {
                     if name == b"xmlColumnPr" {
                         column.xml_column_pr = Some(fragment);
@@ -1054,5 +1104,86 @@ mod tests {
         assert!(out.contains(r#"xmlns:zz="urn:zz""#), "{out}");
         assert!(out.contains(r#"zz:tag="x""#));
         quick_xml::de::from_str::<TableXml>(&out).unwrap();
+    }
+
+    /// A table part whose `extLst` holds a chain of `<a>` elements whose
+    /// innermost element sits `depth` levels deep (root = 1).
+    fn table_with_ext_nesting(depth: usize) -> String {
+        let chain = depth - 3;
+        format!(
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns><extLst><ext uri="{{x}}">{}{}</ext></extLst></table>"#,
+            "<a>".repeat(chain),
+            "</a>".repeat(chain)
+        )
+    }
+
+    #[test]
+    fn test_parse_table_xml_rejects_nesting_beyond_depth_cap() {
+        // Unbounded recursion in fragment capture aborted the process here.
+        let nest = |depth: usize| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
+        let deep = 20_000;
+        let head = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:A2">"#;
+        for xml in [
+            table_with_ext_nesting(deep),
+            format!(
+                r#"{head}<sortState ref="A2:A2">{}</sortState><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns></table>"#,
+                nest(deep)
+            ),
+            format!(
+                r#"{head}<autoFilter ref="A1:A2"><filterColumn colId="0">{}</filterColumn></autoFilter><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns></table>"#,
+                nest(deep)
+            ),
+            format!(
+                r#"{head}<tableColumns count="1"><tableColumn id="1" name="A"><xmlColumnPr mapId="1" xpath="/r" xmlDataType="string">{}</xmlColumnPr></tableColumn></tableColumns></table>"#,
+                nest(deep)
+            ),
+        ] {
+            let error = parse_table_xml(&xml).unwrap_err();
+            assert!(
+                error.to_string().contains("deeper than 128 levels"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_table_xml_rejects_deep_unknown_nesting() {
+        // Nesting outside captured children cost O(depth) per element.
+        let depth = 100_000;
+        let xml = format!(
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:A2">{}{}<tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns></table>"#,
+            "<u>".repeat(depth),
+            "</u>".repeat(depth)
+        );
+        let error = parse_table_xml(&xml).unwrap_err();
+        assert!(
+            error.to_string().contains("deeper than 128 levels"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_parse_table_xml_at_depth_cap_is_stack_safe() {
+        assert!(parse_table_xml(&table_with_ext_nesting(MAX_TABLE_XML_DEPTH + 1)).is_err());
+        let xml = table_with_ext_nesting(MAX_TABLE_XML_DEPTH);
+        // Parse, clone, compare, serialize, and drop at the cap on a small stack.
+        // Unoptimized serde frames are about five times larger.
+        let stack_kib = if cfg!(debug_assertions) { 1024 } else { 256 };
+        std::thread::Builder::new()
+            .stack_size(stack_kib * 1024)
+            .spawn(move || {
+                let mut parsed = parse_table_xml(&xml).unwrap();
+                let copy = parsed.clone();
+                assert_eq!(copy, parsed);
+                parsed.reference = "A1:A3".to_string();
+                let out = quick_xml::se::to_string(&parsed).unwrap();
+                let chain = out.matches("<a>").count() + out.matches("<a/>").count();
+                assert_eq!(chain, MAX_TABLE_XML_DEPTH - 3);
+                drop(copy);
+                drop(parsed);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

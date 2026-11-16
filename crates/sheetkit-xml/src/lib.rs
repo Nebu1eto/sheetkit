@@ -20,6 +20,7 @@ pub mod content_types;
 pub mod control;
 pub mod doc_props;
 pub mod drawing;
+pub mod namespace_resolver;
 pub mod namespaces;
 pub mod pivot_cache;
 pub mod pivot_table;
