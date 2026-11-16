@@ -17,53 +17,74 @@ jobs:
     name: Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
 
       - name: Add llvm-tools for coverage
         run: rustup component add llvm-tools
 
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
 
       - name: Build
-        run: cargo build --workspace && cargo build -p sheetkit --features cli
+        run: cargo build --workspace --locked && cargo build -p sheetkit --features cli --locked
 
       - name: Clippy
-        run: cargo clippy --workspace -- -D warnings && cargo clippy -p sheetkit --features cli -- -D warnings
+        run: cargo clippy --workspace --locked -- -D warnings && cargo clippy -p sheetkit --features cli --locked -- -D warnings
 
       - name: Clippy vendored ZIP fork
-        run: cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Format check
         run: cargo fmt --check
 
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-llvm-cov
 
       - name: Test with coverage
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
 
       - name: Test encryption features
         run: |
-          cargo test --workspace --features sheetkit-core/encryption
-          cargo test -p sheetkit --features encryption
+          cargo test --workspace --features sheetkit-core/encryption --locked
+          cargo test -p sheetkit --features encryption --locked
 
       - name: Test CLI
-        run: cargo test -p sheetkit --features cli
+        run: cargo test -p sheetkit --features cli --locked
 
       - name: Test vendored ZIP fork
-        run: cargo test --manifest-path vendor/zip/Cargo.toml
+        run: cargo test --manifest-path vendor/zip/Cargo.toml --locked
 
       - name: Replay security fuzz corpus
-        run: cargo test -p sheetkit-core --test security_fuzz_corpus_replay
+        run: cargo test -p sheetkit-core --test security_fuzz_corpus_replay --locked
 
       - name: Upload coverage artifact
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-coverage
           path: lcov.info
           retention-days: 7
+
+  advisories:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # cargo-deny only reads cargo metadata, so a plain toolchain without
+      # the mise build cache is enough.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-deny@0.20.2
+
+      # Fails on any RustSec vulnerability in the shipped crate graph that
+      # deny.toml does not list with a reason.
+      - name: Check RustSec advisories (cargo-deny)
+        run: cargo deny --locked check advisories
 
   node:
     name: Node.js (${{ matrix.label }})
@@ -78,17 +99,17 @@ jobs:
             node-version: "24"
             primary: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Override the Node.js version
         if: matrix.node-version
         run: echo "MISE_NODE_VERSION=${{ matrix.node-version }}" >> "$GITHUB_ENV"
 
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
           cache_key_prefix: mise-v1-node-${{ matrix.node-version || 'default' }}
 
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
         with:
           cache-key-suffix: node
 
@@ -96,7 +117,7 @@ jobs:
         id: pnpm-store
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -105,9 +126,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The napi and rustdoc builds below resolve crates through Cargo.lock;
+      # this fails first if the lockfile does not match the manifests.
+      - name: Check Cargo.lock
+        run: cargo fetch --locked
+
       - name: Lint and format check (oxlint, oxfmt)
         if: matrix.primary
         run: pnpm check
+
+      - name: Check CI and release hardening
+        if: matrix.primary
+        run: node scripts/check-ci-hardening.ts
 
       - name: Build (napi + typecheck + tsdown)
         run: pnpm --filter @sheetkit/node build

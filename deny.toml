@@ -1,0 +1,10 @@
+# cargo-deny configuration. CI runs only `cargo deny check advisories`.
+
+[graph]
+# Benchmarks and examples are not published. Their dependency trees
+# (edit-xlsx, calamine and others) carry advisories that never reach a
+# shipped artifact, so they are left out of the checked graph.
+exclude = ["sheetkit-bench", "sheetkit-bench-comparison", "sheetkit-example"]
+# The CLI and encryption features are part of what ships (the Node.js
+# binding always enables encryption).
+features = ["sheetkit/cli", "sheetkit/encryption"]

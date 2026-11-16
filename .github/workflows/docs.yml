@@ -6,10 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Only the deploy job can write to Pages or mint the OIDC token that the
+# Pages deployment API checks; the build job runs third-party build code.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -18,6 +18,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     steps:
       - name: Validate trigger branch
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -27,22 +30,22 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Rust, Node.js, and pnpm
-        uses: jdx/mise-action@v5
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Build Rust API docs
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
           cargo doc --no-deps -p sheetkit-xml -p sheetkit-core -p sheetkit \
-            --features sheetkit-core/encryption
+            --features sheetkit-core/encryption --locked
           mkdir -p docs/public/rustdoc
           cp -r target/doc/* docs/public/rustdoc/
 
@@ -53,10 +56,10 @@ jobs:
         run: npx vitepress build docs
 
       - name: Setup Pages
-        uses: actions/configure-pages@v6
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/.vitepress/dist
 
@@ -66,7 +69,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

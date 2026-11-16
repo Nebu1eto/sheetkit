@@ -2,7 +2,6 @@
 /target/
 fuzz/target/
 **/*.rs.bk
-Cargo.lock
 
 # Node.js
 node_modules/
