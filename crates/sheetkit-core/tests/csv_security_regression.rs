@@ -61,7 +61,7 @@ fn spreadsheet_safe_neutralizes_only_textual_formula_candidates() {
 
     assert_eq!(
         csv,
-        "'=SUM(A1:A2),' \t@command,-42,TRUE,2024-01-01,#N/A,'=2+2,'=2+2,'=TRUE,'=TODAY(),'=NA(),'=DANGEROUS(),'@rich"
+        "'=SUM(A1:A2),\"' \t@command\",-42,TRUE,2024-01-01,#N/A,'=2+2,'=2+2,'=TRUE,'=TODAY(),'=NA(),'=DANGEROUS(),'@rich"
     );
 }
 
@@ -81,7 +81,7 @@ fn spreadsheet_safe_handles_leading_controls_spaces_and_all_formula_starters() {
     let csv = serialize_csv(&rows).unwrap();
     let csv = String::from_utf8(csv).unwrap();
 
-    assert_eq!(csv, "'=a,'+a,'-a,'@a,'\t=a,'\0 +a,'\u{00a0}-a,ordinary");
+    assert_eq!(csv, "'=a,'+a,'-a,'@a,\"'\t=a\",'\0 +a,'\u{00a0}-a,ordinary");
 }
 
 #[test]

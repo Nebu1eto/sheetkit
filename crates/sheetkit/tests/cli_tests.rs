@@ -429,6 +429,29 @@ fn test_cli_read_csv_raw_exchange_requires_explicit_policy() {
 }
 
 #[test]
+fn test_cli_read_csv_quotes_other_list_separators_and_pipes_raw_bytes() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("csv-separators.xlsx");
+    let mut wb = sheetkit::Workbook::new();
+    wb.set_cell_value("Sheet1", "A1", "x;=cmd|' /C calc'!A0")
+        .unwrap();
+    wb.set_cell_value("Sheet1", "B1", "a\t=1+1").unwrap();
+    wb.set_cell_value("Sheet1", "C1", "plain").unwrap();
+    wb.set_cell_value("Sheet1", "D1", "\u{1b}[31mred\u{202e}")
+        .unwrap();
+    wb.save(&path).unwrap();
+
+    let output = run_cli(&["read", path.to_str().unwrap(), "--format", "csv"]);
+
+    // Piped stdout is not a terminal, so CSV stays byte-exact.
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\"x;=cmd|' /C calc'!A0\",\"a\t=1+1\",plain,\u{1b}[31mred\u{202e}"
+    );
+}
+
+#[test]
 fn test_cli_read_csv_limit_rejection_has_empty_stdout() {
     let path = create_csv_limit_fixture();
 
@@ -554,6 +577,55 @@ fn test_cli_human_outputs_escape_terminal_controls_and_preserve_unicode() {
     assert!(stdout(&sheets).contains("보고서\\x9B31m"));
     assert!(stdout(&read).contains("한글 값\\x9B31m\\x7F"));
     assert!(stdout(&get).contains("한글 값\\x9B31m\\x7F"));
+}
+
+#[test]
+fn test_cli_human_outputs_escape_bidi_and_invisible_format_characters() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("bidi.xlsx");
+    let sheet_name = "Paid\u{202e}diap\u{202c}";
+    let mut wb = sheetkit::Workbook::new();
+    wb.set_sheet_name("Sheet1", sheet_name).unwrap();
+    wb.set_cell_value(sheet_name, "A1", "total \u{2067}\u{202e}00.001\u{2069} USD")
+        .unwrap();
+    wb.set_doc_props(sheetkit::DocProperties {
+        title: Some("Report \u{202e}3202 \u{200b}\u{2060}".to_string()),
+        ..Default::default()
+    });
+    wb.save(&path).unwrap();
+    let path = path.to_str().unwrap();
+
+    let info = run_cli(&["info", path]);
+    let sheets = run_cli(&["sheets", path]);
+    let read = run_cli(&["read", path]);
+    let get = run_cli(&["get", path, sheet_name, "A1"]);
+    let missing = run_cli(&["read", path, "--sheet", "x\u{202e}y"]);
+
+    for output in [&info, &sheets, &read, &get] {
+        assert!(output.status.success(), "stderr: {}", stderr(output));
+    }
+    for text in [
+        stdout(&info),
+        stdout(&sheets),
+        stdout(&read),
+        stdout(&get),
+        stderr(&missing),
+    ] {
+        for character in [
+            '\u{202e}', '\u{202c}', '\u{2067}', '\u{2069}', '\u{200b}', '\u{2060}',
+        ] {
+            assert!(!text.contains(character), "raw format character: {text:?}");
+        }
+    }
+    assert!(stdout(&sheets).contains("Paid\\u{202E}diap\\u{202C}"));
+    assert!(stdout(&info).contains("Report \\u{202E}3202 \\u{200B}\\u{2060}"));
+    assert!(stdout(&read).contains("total \\u{2067}\\u{202E}00.001\\u{2069} USD"));
+    assert!(stdout(&get).contains("total \\u{2067}\\u{202E}00.001\\u{2069} USD"));
+    assert!(
+        stderr(&missing).contains("x\\u{202E}y"),
+        "{}",
+        stderr(&missing)
+    );
 }
 
 #[test]

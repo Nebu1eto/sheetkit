@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fmt::Write as FmtWrite;
-use std::io::Write as IoWrite;
+use std::io::{IsTerminal, Write as IoWrite};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -11,8 +11,9 @@ use sheetkit::Workbook;
 mod output;
 
 use output::{
-    append_terminal_safe_cell, cell_value_json, info_json, is_terminal_control, json_bytes,
-    rows_json, terminal_safe, terminal_safe_cell_len, TerminalOutput, MAX_CLI_OUTPUT_BYTES,
+    append_terminal_safe_cell, cell_value_json, info_json, is_invisible_format,
+    is_terminal_control, json_bytes, rows_json, terminal_safe, terminal_safe_cell_len,
+    terminal_safe_csv, TerminalOutput, MAX_CLI_OUTPUT_BYTES,
 };
 
 #[derive(Parser)]
@@ -219,6 +220,9 @@ fn terminal_safe_clap_message(message: &str) -> String {
         } else if is_terminal_control(character) {
             let code = u32::from(character);
             write!(output, "\\x{code:02X}").expect("writing to a String cannot fail");
+        } else if is_invisible_format(character) {
+            let code = u32::from(character);
+            write!(output, "\\u{{{code:04X}}}").expect("writing to a String cannot fail");
         } else {
             output.push(character);
         }
@@ -346,7 +350,7 @@ fn cmd_read(
 
     if matches!(format, OutputFormat::Csv) {
         let csv = sheetkit::serialize_csv_with_policy(&rows, csv_formula_policy)?;
-        return write_stdout(&csv);
+        return write_stdout(&csv_for_stdout(csv, std::io::stdout().is_terminal())?);
     }
     if matches!(format, OutputFormat::Json) {
         write_json(&rows_json(&rows))?;
@@ -520,6 +524,16 @@ fn write_json(value: &(impl serde::Serialize + ?Sized)) -> Result<(), Box<dyn st
     write_stdout(&bytes)
 }
 
+/// Returns CSV bytes unchanged for pipes and files, and with terminal
+/// controls escaped when stdout is an interactive terminal.
+fn csv_for_stdout(csv: Vec<u8>, stdout_is_terminal: bool) -> sheetkit::Result<Vec<u8>> {
+    if stdout_is_terminal {
+        terminal_safe_csv(&csv, MAX_CLI_OUTPUT_BYTES)
+    } else {
+        Ok(csv)
+    }
+}
+
 fn cli_row_limits() -> sheetkit::Result<sheetkit::TraversalLimits> {
     let defaults = sheetkit::TraversalLimits::default();
     sheetkit::TraversalLimits::new(
@@ -552,6 +566,27 @@ fn parse_cell_input(input: &str) -> sheetkit::CellValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_stdout_is_byte_exact_for_pipes_and_escaped_for_terminals() {
+        let csv = "\u{1b}]0;pwned\u{7},\u{9b}31m\u{202e}x\n\"a\nb\""
+            .as_bytes()
+            .to_vec();
+
+        assert_eq!(csv_for_stdout(csv.clone(), false).unwrap(), csv);
+        assert_eq!(
+            csv_for_stdout(csv, true).unwrap(),
+            "\\x1B]0;pwned\\x07,\\x9B31m\\u{202E}x\n\"a\nb\"".as_bytes()
+        );
+    }
+
+    #[test]
+    fn clap_messages_escape_bidi_controls() {
+        assert_eq!(
+            terminal_safe_clap_message("bad \u{202e}value\u{1b}\n"),
+            "bad \\u{202E}value\\x1B\n"
+        );
+    }
 
     #[test]
     fn wide_table_rendering_visits_each_column_and_occupied_cell_once() {

@@ -86,6 +86,10 @@ Options:
 | `--sheet <name>` | `-s` | Sheet to read (default: active sheet) |
 | `--format <fmt>` | `-f` | Output format: `table` (default) or `csv` |
 
+CSV written to a pipe or file is byte-exact. When stdout is an interactive terminal, `--format csv` escapes terminal control characters inside the CSV (C0 controls other than the LF record separator, DEL, C1 controls, and the bidirectional and invisible format characters listed below) so cell text cannot drive the terminal. Redirect the output or use `convert` to get the exact bytes.
+
+Human-readable output (`info`, `sheets`, `get`, `read` tables, and error messages) shows control characters as `\xNN` and the Unicode bidirectional and invisible format characters U+061C, U+200B, U+200E, U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, and U+FEFF as `\u{XXXX}`, so text cannot be reordered or hidden on screen. JSON output carries the original text.
+
 ### get
 
 Get a single cell value.

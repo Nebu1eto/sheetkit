@@ -86,6 +86,10 @@ sheetkit read report.xlsx --format csv
 | `--sheet <name>` | `-s` | 읽을 시트 (기본값: 활성 시트) |
 | `--format <fmt>` | `-f` | 출력 형식: `table` (기본값) 또는 `csv` |
 
+pipe나 파일로 쓰는 CSV는 원래 byte를 그대로 유지합니다. stdout이 대화형 terminal이면 `--format csv`는 CSV 안의 terminal control 문자(LF record 구분자를 제외한 C0 control, DEL, C1 control, 아래에 나열한 양방향 및 보이지 않는 서식 문자)를 escape하므로 셀 text가 terminal을 조작할 수 없습니다. 정확한 byte가 필요하면 출력을 redirect하거나 `convert`를 사용하세요.
+
+사람이 읽는 출력(`info`, `sheets`, `get`, `read` table, 오류 메시지)은 control 문자를 `\xNN`으로, Unicode 양방향 및 보이지 않는 서식 문자 U+061C, U+200B, U+200E, U+200F, U+202A~U+202E, U+2060~U+2064, U+2066~U+2069, U+FEFF를 `\u{XXXX}`로 표시하므로 화면에서 text 순서가 바뀌거나 숨겨지지 않습니다. JSON 출력은 원래 text를 그대로 담습니다.
+
 ### get
 
 단일 셀 값을 가져옵니다.

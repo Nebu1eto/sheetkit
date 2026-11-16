@@ -13,7 +13,9 @@ pub const MAX_CSV_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 /// Policy for text that spreadsheet applications may interpret as a formula.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CsvFormulaPolicy {
-    /// Prefix formula-capable textual fields with an apostrophe.
+    /// Prefix formula-capable textual fields with an apostrophe, and quote
+    /// fields containing `;` or TAB so that a reader splitting on another
+    /// list separator cannot expose a formula inside a field.
     #[default]
     SpreadsheetSafe,
     /// Preserve textual fields byte-for-byte for non-spreadsheet exchange.
@@ -110,7 +112,7 @@ fn measure_csv_output(
         for (_, value) in cells {
             let field = CsvField::from_cell(value);
             let mut stats = FieldStats::default();
-            field.for_each_segment(|segment| stats.observe(segment));
+            field.for_each_segment(|segment| stats.observe(segment, formula_policy));
             output_bytes = output_bytes.saturating_add(
                 stats.output_bytes(
                     formula_policy == CsvFormulaPolicy::SpreadsheetSafe
@@ -226,16 +228,21 @@ struct FieldStats {
 }
 
 impl FieldStats {
-    fn observe(&mut self, segment: &str) {
+    fn observe(&mut self, segment: &str, formula_policy: CsvFormulaPolicy) {
         self.content_bytes = self
             .content_bytes
             .saturating_add(u64::try_from(segment.len()).unwrap_or(u64::MAX));
         self.quote_count = self.quote_count.saturating_add(
             u64::try_from(segment.bytes().filter(|byte| *byte == b'"').count()).unwrap_or(u64::MAX),
         );
-        self.needs_quotes |= segment
-            .bytes()
-            .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
+        // Spreadsheet-safe output also quotes the other common list
+        // separators: a reader that splits on them would otherwise start a
+        // new, unneutralized field in the middle of this one.
+        let spreadsheet_safe = formula_policy == CsvFormulaPolicy::SpreadsheetSafe;
+        self.needs_quotes |= segment.bytes().any(|byte| {
+            matches!(byte, b',' | b'"' | b'\r' | b'\n')
+                || (spreadsheet_safe && matches!(byte, b';' | b'\t'))
+        });
         if self.first_significant.is_none() {
             self.first_significant = segment
                 .chars()
@@ -257,7 +264,7 @@ impl FieldStats {
 fn append_field(output: &mut Vec<u8>, value: &CellValue, formula_policy: CsvFormulaPolicy) {
     let field = CsvField::from_cell(value);
     let mut stats = FieldStats::default();
-    field.for_each_segment(|segment| stats.observe(segment));
+    field.for_each_segment(|segment| stats.observe(segment, formula_policy));
     let neutralized = formula_policy == CsvFormulaPolicy::SpreadsheetSafe
         && field.is_textual()
         && stats
@@ -397,6 +404,60 @@ mod tests {
     fn rejection_returns_no_partial_output_value() {
         let rows = one_cell("=dangerous");
         assert!(serialize_csv_with_limit(&rows, CsvFormulaPolicy::SpreadsheetSafe, 1).is_err());
+    }
+
+    #[test]
+    fn spreadsheet_safe_quotes_fields_containing_other_list_separators() {
+        let rows = vec![(
+            1,
+            vec![
+                (1, CellValue::String("x;=cmd|' /C calc'!A0".to_string())),
+                (2, CellValue::String("a\t=1+1".to_string())),
+                (3, CellValue::String("a,=1+1".to_string())),
+                (4, CellValue::String("plain text".to_string())),
+                (5, CellValue::Number(-5.0)),
+                (
+                    6,
+                    CellValue::RichString(vec![
+                        RichTextRun {
+                            text: "rich".to_string(),
+                            font: None,
+                            size: None,
+                            bold: false,
+                            italic: false,
+                            color: None,
+                        },
+                        RichTextRun {
+                            text: ";=1+1".to_string(),
+                            font: None,
+                            size: None,
+                            bold: false,
+                            italic: false,
+                            color: None,
+                        },
+                    ]),
+                ),
+            ],
+        )];
+
+        let safe = serialize_csv(&rows).unwrap();
+        assert_eq!(
+            safe,
+            "\"x;=cmd|' /C calc'!A0\",\"a\t=1+1\",\"a,=1+1\",plain text,-5,\"rich;=1+1\""
+                .as_bytes()
+        );
+        assert_eq!(
+            u64::try_from(safe.len()).ok(),
+            Some(measure_csv_output(
+                &rows,
+                6,
+                CsvFormulaPolicy::SpreadsheetSafe
+            ))
+        );
+        assert_eq!(
+            serialize_csv_with_policy(&rows, CsvFormulaPolicy::RawExchange).unwrap(),
+            "x;=cmd|' /C calc'!A0,a\t=1+1,\"a,=1+1\",plain text,-5,rich;=1+1".as_bytes()
+        );
     }
 
     #[test]

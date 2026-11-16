@@ -1025,7 +1025,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 | `delimiter` | `string` | `","` | Field delimiter |
 | `quote` | `string` | `"\""` | Quote character |
 | `lineEnding` | `string` | `"\n"` | Line ending |
-| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | Neutralize formula-capable text by default; raw exchange requires an explicit opt-in |
+| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | Neutralize formula-capable text by default and quote fields containing `,`, `;`, or TAB whatever the delimiter, so a spreadsheet that splits on another list separator still sees one field; raw exchange requires an explicit opt-in |
 | `limits` | `TraversalLimits?` | finite secure defaults | Bounds traversal and returned UTF-8 output bytes |
 
 **ToHTMLOptions:**

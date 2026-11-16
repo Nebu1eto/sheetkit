@@ -34,6 +34,9 @@ impl TerminalOutput {
             if is_terminal_control(character) {
                 write!(self.bytes, "\\x{:02X}", u32::from(character))
                     .expect("writing to a Vec cannot fail");
+            } else if is_invisible_format(character) {
+                write!(self.bytes, "\\u{{{:04X}}}", u32::from(character))
+                    .expect("writing to a Vec cannot fail");
             } else {
                 let mut encoded = [0u8; 4];
                 self.bytes
@@ -85,10 +88,32 @@ fn append_terminal_safe(output: &mut String, value: &str) {
         if is_terminal_control(character) {
             write!(output, "\\x{:02X}", u32::from(character))
                 .expect("writing to a String cannot fail");
+        } else if is_invisible_format(character) {
+            write!(output, "\\u{{{:04X}}}", u32::from(character))
+                .expect("writing to a String cannot fail");
         } else {
             output.push(character);
         }
     }
+}
+
+/// Escapes terminal-unsafe characters in CSV bytes bound for a terminal.
+///
+/// Record separators (LF) stay literal; every other character that
+/// [`terminal_safe`] escapes is escaped the same way. The result is bounded
+/// by `limit` and is no longer byte-exact CSV, so callers use it only when
+/// stdout is an interactive terminal.
+pub(crate) fn terminal_safe_csv(csv: &[u8], limit: u64) -> sheetkit::Result<Vec<u8>> {
+    let csv = std::str::from_utf8(csv)
+        .map_err(|_| sheetkit::Error::Internal("CSV output is not valid UTF-8".to_string()))?;
+    let mut output = TerminalOutput::new(limit);
+    for (index, record) in csv.split('\n').enumerate() {
+        if index > 0 {
+            output.push_literal("\n")?;
+        }
+        output.push_safe(record)?;
+    }
+    Ok(output.finish())
 }
 
 pub(crate) fn json_bytes(
@@ -111,6 +136,8 @@ pub(crate) fn terminal_safe_len(value: &str) -> u64 {
     value.chars().fold(0u64, |total, character| {
         total.saturating_add(if is_terminal_control(character) {
             4
+        } else if is_invisible_format(character) {
+            8
         } else {
             u64::try_from(character.len_utf8()).unwrap_or(u64::MAX)
         })
@@ -164,6 +191,25 @@ pub(crate) fn is_terminal_control(character: char) -> bool {
     code <= 0x1f || code == 0x7f || (0x80..=0x9f).contains(&code)
 }
 
+/// Returns true for invisible format characters that can reorder or hide
+/// text on a terminal: the Unicode bidirectional controls, zero-width space,
+/// word joiner and invisible operators, and the zero-width no-break space.
+/// ZWNJ and ZWJ (U+200C, U+200D) stay literal because scripts and emoji
+/// sequences need them to render correctly.
+pub(crate) fn is_invisible_format(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
 fn output_limit_error(limit: u64, observed: u64) -> sheetkit::Error {
     sheetkit::ResourceLimitError::exceeded(
         sheetkit::ResourceOperation::Export,
@@ -198,15 +244,17 @@ impl TerminalJsonWriter {
 
     fn append_valid(&mut self, value: &str) -> io::Result<()> {
         let additional = value.chars().fold(0u64, |total, character| {
-            total.saturating_add(if is_terminal_control(character) {
-                6
-            } else {
-                u64::try_from(character.len_utf8()).unwrap_or(u64::MAX)
-            })
+            total.saturating_add(
+                if is_terminal_control(character) || is_invisible_format(character) {
+                    6
+                } else {
+                    u64::try_from(character.len_utf8()).unwrap_or(u64::MAX)
+                },
+            )
         });
         self.reserve(additional)?;
         for character in value.chars() {
-            if is_terminal_control(character) {
+            if is_terminal_control(character) || is_invisible_format(character) {
                 write!(self.output, "\\u{:04X}", u32::from(character))
                     .expect("writing to a Vec cannot fail");
             } else {
@@ -486,6 +534,48 @@ mod tests {
             terminal_safe("한글\0\n\u{001b}\u{007f}\u{0085}\u{009b}"),
             "한글\\x00\\x0A\\x1B\\x7F\\x85\\x9B"
         );
+    }
+
+    #[test]
+    fn bidi_and_invisible_format_characters_are_visible() {
+        let value = "Paid\u{202e}diap\u{202c} \u{2067}\u{2069}\u{061c}\u{200e}\u{200f}\u{202a}\u{2066}\u{200b}\u{2060}\u{feff}";
+        let expected = "Paid\\u{202E}diap\\u{202C} \\u{2067}\\u{2069}\\u{061C}\\u{200E}\\u{200F}\\u{202A}\\u{2066}\\u{200B}\\u{2060}\\u{FEFF}";
+        assert_eq!(terminal_safe(value), expected);
+        assert_eq!(terminal_safe_len(value), expected.len() as u64);
+
+        let mut output = TerminalOutput::new(expected.len() as u64);
+        output.push_safe(value).unwrap();
+        assert_eq!(output.finish(), expected.as_bytes());
+
+        // Joiners needed by scripts and emoji sequences stay literal.
+        assert_eq!(terminal_safe("a\u{200c}b\u{200d}c"), "a\u{200c}b\u{200d}c");
+    }
+
+    #[test]
+    fn json_escapes_bidi_controls_and_round_trips_original_data() {
+        let original = json!({ "value": "total \u{2067}\u{202e}00.001\u{2069} USD\u{feff}" });
+        let bytes = json_bytes(&original, MAX_CLI_OUTPUT_BYTES).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("\\u2067\\u202E00.001\\u2069"), "{text}");
+        assert!(!text.contains('\u{202e}'));
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), original);
+    }
+
+    #[test]
+    fn terminal_csv_escapes_controls_but_keeps_record_separators() {
+        let csv = "\u{1b}[31mRED,\u{1b}]0;title\u{7}\nbs\u{8},\"cr\rX\",\u{9b}1m\t\u{7f}\u{202e}"
+            .as_bytes();
+        let expected =
+            "\\x1B[31mRED,\\x1B]0;title\\x07\nbs\\x08,\"cr\\x0DX\",\\x9B1m\\x09\\x7F\\u{202E}";
+        assert_eq!(
+            terminal_safe_csv(csv, MAX_CLI_OUTPUT_BYTES).unwrap(),
+            expected.as_bytes()
+        );
+        assert_eq!(terminal_safe_csv(b"a,b\nc,d", 7).unwrap(), b"a,b\nc,d");
+        assert!(matches!(
+            terminal_safe_csv(b"\x07", 3),
+            Err(sheetkit::Error::ResourceLimitExceeded(_))
+        ));
     }
 
     #[test]

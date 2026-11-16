@@ -30,7 +30,24 @@ describe('CSV formula policy', () => {
     const workbook = new Workbook();
     workbook.setSheetData('Sheet1', [['=cmd', ' \t\uFEFF@SUM(A1)', '+1', '-1', 42, -42, 'plain']]);
 
-    expect(workbook.toCSV('Sheet1')).toBe("'=cmd,' \t\uFEFF@SUM(A1),'+1,'-1,42,-42,plain");
+    expect(workbook.toCSV('Sheet1')).toBe("'=cmd,\"' \t\uFEFF@SUM(A1)\",'+1,'-1,42,-42,plain");
+  });
+
+  it('quotes fields containing another list separator under spreadsheet-safe', () => {
+    const workbook = new Workbook();
+    workbook.setSheetData('Sheet1', [
+      ["x;=cmd|' /C calc'!A0", 'a\t=1+1', 'a,=1+1', 'plain text', -5],
+    ]);
+
+    expect(workbook.toCSV('Sheet1')).toBe(
+      '"x;=cmd|\' /C calc\'!A0","a\t=1+1","a,=1+1",plain text,-5',
+    );
+    expect(workbook.toCSV('Sheet1', { delimiter: ';' })).toBe(
+      '"x;=cmd|\' /C calc\'!A0";"a\t=1+1";"a,=1+1";plain text;-5',
+    );
+    expect(workbook.toCSV('Sheet1', { formulaPolicy: 'raw-exchange' })).toBe(
+      'x;=cmd|\' /C calc\'!A0,a\t=1+1,"a,=1+1",plain text,-5',
+    );
   });
 
   it('requires the named raw-exchange policy to preserve formula-like text', () => {

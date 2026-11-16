@@ -1076,7 +1076,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 | `delimiter` | `string` | `","` | 필드 구분자입니다 |
 | `quote` | `string` | `"\""` | 인용 문자입니다 |
 | `lineEnding` | `string` | `"\n"` | 줄 바꿈 문자 |
-| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본적으로 수식으로 해석될 수 있는 text를 중립화하며, 원문 교환은 명시적으로 선택합니다 |
+| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본적으로 수식으로 해석될 수 있는 text를 중립화하고, delimiter와 관계없이 `,`, `;`, TAB이 들어 있는 field를 quote하여 다른 list 구분자로 나누는 spreadsheet에서도 하나의 field로 유지합니다. 원문 교환은 명시적으로 선택합니다 |
 | `limits` | `TraversalLimits?` | 유한한 secure 기본값 | traversal과 반환되는 UTF-8 output byte를 제한합니다 |
 
 **ToHTMLOptions:**

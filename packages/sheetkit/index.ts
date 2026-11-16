@@ -1385,11 +1385,16 @@ function encodeCsvOutput(
 
   /** Charge and return one field, quoted when it holds syntax characters. */
   const escapeField = (field: string): string => {
+    // Spreadsheet-safe output also quotes the other common list separators,
+    // matching Rust serialize_csv, so a reader that splits on them cannot
+    // start an unneutralized field inside this one.
     const needsQuotes =
       field.includes(delimiter) ||
       field.includes(quote) ||
       field.includes('\n') ||
-      field.includes('\r');
+      field.includes('\r') ||
+      (formulaPolicy === 'spreadsheet-safe' &&
+        (field.includes(',') || field.includes(';') || field.includes('\t')));
 
     const escapedBytes =
       Buffer.byteLength(field) +
