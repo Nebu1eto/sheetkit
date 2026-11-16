@@ -105,13 +105,14 @@ describe('write validation', () => {
     expect(() => writer.setColWidth(1, -1)).toThrow('column width');
   });
 
-  it('rejects stream style ids that the workbook does not define', () => {
+  it('applies stream style ids the workbook does not define and refuses to save them', () => {
     const wb = new Workbook();
     const writer = wb.newStreamWriter('S');
 
     writer.writeRowWithStyle(1, ['x'], 4_000_000_000);
-    expect(() => wb.applyStreamWriter(writer)).toThrow('style not found');
-    expect(wb.sheetNames).toEqual(['Sheet1']);
+    expect(wb.applyStreamWriter(writer)).toBe(1);
+    expect(wb.sheetNames).toEqual(['Sheet1', 'S']);
+    expect(() => wb.writeBufferSync()).toThrow('style not found: 4000000000');
   });
 
   it('accepts object cell values only with a matching own discriminator', () => {

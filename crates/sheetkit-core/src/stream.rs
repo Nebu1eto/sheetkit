@@ -89,6 +89,10 @@ pub struct StreamedSheetData {
     pub(crate) cols_xml: Option<String>,
     /// Pre-built `<mergeCells>` XML fragment (if merge cells exist).
     pub(crate) merge_cells_xml: Option<String>,
+    /// Largest cell, row, or column style ID the sheet references, or
+    /// `None` when it references none. Saves fail with
+    /// [`Error::StyleNotFound`] while the workbook stylesheet lacks it.
+    pub(crate) max_style_id: Option<u32>,
 }
 
 impl StreamedSheetData {
@@ -105,6 +109,7 @@ impl StreamedSheetData {
             sheet_views_xml: self.sheet_views_xml.clone(),
             cols_xml: self.cols_xml.clone(),
             merge_cells_xml: self.merge_cells_xml.clone(),
+            max_style_id: self.max_style_id,
         })
     }
 }
@@ -145,9 +150,10 @@ pub struct StreamWriter {
     merge_cells: Vec<(String, (u32, u32, u32, u32))>,
     /// Freeze pane: (x_split, y_split, top_left_cell).
     freeze_pane: Option<(u32, u32, String)>,
-    /// Largest cell, row, or column style ID referenced so far; checked
-    /// against the target stylesheet when the writer is applied.
-    max_style_id: u32,
+    /// Largest cell or row style ID in rows written so far. Column styles
+    /// are added when the writer is consumed; the workbook checks the
+    /// result against its stylesheet when it saves.
+    max_row_style_id: Option<u32>,
 }
 
 // Compile-time guard: StreamWriter must stay Send without an unsafe impl.
@@ -191,7 +197,7 @@ impl StreamWriter {
             col_options: Vec::new(),
             merge_cells: Vec::new(),
             freeze_pane: None,
-            max_style_id: 0,
+            max_row_style_id: None,
         }
     }
 
@@ -225,7 +231,7 @@ impl StreamWriter {
             col_options: Vec::new(),
             merge_cells: Vec::new(),
             freeze_pane: None,
-            max_style_id: 0,
+            max_row_style_id: None,
         })
     }
 
@@ -251,11 +257,6 @@ impl StreamWriter {
     /// Get the sheet name.
     pub fn sheet_name(&self) -> &str {
         &self.sheet_name
-    }
-
-    /// Largest style ID referenced by written rows, cells, or column styles.
-    pub(crate) fn max_style_id(&self) -> u32 {
-        self.max_style_id
     }
 
     /// Set column width for a single column (1-based).
@@ -304,7 +305,6 @@ impl StreamWriter {
     pub fn set_col_style(&mut self, col: u32, style_id: u32) -> Result<()> {
         self.ensure_col_configurable(col)?;
         self.get_or_create_col_options(col)?.style_id = Some(style_id);
-        self.max_style_id = self.max_style_id.max(style_id);
         Ok(())
     }
 
@@ -527,6 +527,12 @@ impl StreamWriter {
         )?;
         let bytes_written = self.bytes_written;
         let sheet_name = self.sheet_name;
+        let max_style_id = self
+            .col_options
+            .iter()
+            .filter_map(|(_, options)| options.style_id)
+            .chain(self.max_row_style_id)
+            .max();
 
         // Flush the writer and recover the temp file.
         let mut writer = self
@@ -543,6 +549,7 @@ impl StreamWriter {
             sheet_views_xml,
             cols_xml,
             merge_cells_xml,
+            max_style_id,
         };
         Ok((sheet_name, data))
     }
@@ -762,7 +769,10 @@ impl StreamWriter {
         if result.is_ok() {
             let row_style_id = options.and_then(|opts| opts.style_id);
             for style_id in [cell_style_id, row_style_id].into_iter().flatten() {
-                self.max_style_id = self.max_style_id.max(style_id);
+                self.max_row_style_id = Some(
+                    self.max_row_style_id
+                        .map_or(style_id, |max| max.max(style_id)),
+                );
             }
         }
         self.restore_row_buffer(row_xml);
@@ -3368,16 +3378,19 @@ mod tests {
     }
 
     #[test]
-    fn apply_rejects_style_ids_missing_from_the_target_stylesheet() {
-        let mut wb = crate::workbook::Workbook::new();
-        let mut sw = wb.new_stream_writer("Cells").unwrap();
+    fn streamed_data_records_the_largest_referenced_style_id() {
+        let sw = StreamWriter::new("Plain");
+        let (_, data) = sw.into_streamed_data().unwrap();
+        assert_eq!(data.max_style_id, None);
+
+        let mut sw = StreamWriter::new("Cells");
         sw.write_row_with_style(1, &[CellValue::from("x")], 4_000_000_000)
             .unwrap();
-        let error = wb.apply_stream_writer(sw).unwrap_err();
-        assert!(matches!(error, Error::StyleNotFound { id: 4_000_000_000 }));
-        assert_eq!(wb.sheet_names(), vec!["Sheet1"]);
+        let (_, data) = sw.into_streamed_data().unwrap();
+        assert_eq!(data.max_style_id, Some(4_000_000_000));
+        assert_eq!(data.try_clone().unwrap().max_style_id, Some(4_000_000_000));
 
-        let mut sw = wb.new_stream_writer("Rows").unwrap();
+        let mut sw = StreamWriter::new("Rows");
         sw.write_row_with_options(
             1,
             &[CellValue::from("x")],
@@ -3387,17 +3400,31 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(matches!(
-            wb.apply_stream_writer(sw).unwrap_err(),
-            Error::StyleNotFound { id: 7 }
-        ));
+        let (_, data) = sw.into_streamed_data().unwrap();
+        assert_eq!(data.max_style_id, Some(7));
 
-        let mut sw = wb.new_stream_writer("Cols").unwrap();
+        // A column style that is replaced no longer counts.
+        let mut sw = StreamWriter::new("Cols");
+        sw.set_col_style(1, 9).unwrap();
         sw.set_col_style(1, 3).unwrap();
+        sw.set_col_style(2, 0).unwrap();
+        let (_, data) = sw.into_streamed_data().unwrap();
+        assert_eq!(data.max_style_id, Some(3));
+    }
+
+    #[test]
+    fn apply_defers_missing_style_ids_to_save() {
+        let mut wb = crate::workbook::Workbook::new();
+        let mut sw = wb.new_stream_writer("Cells").unwrap();
+        sw.write_row_with_style(1, &[CellValue::from("x")], 4_000_000_000)
+            .unwrap();
+        wb.apply_stream_writer(sw).unwrap();
+        assert_eq!(wb.sheet_names(), vec!["Sheet1", "Cells"]);
         assert!(matches!(
-            wb.apply_stream_writer(sw).unwrap_err(),
-            Error::StyleNotFound { id: 3 }
+            wb.save_to_buffer().unwrap_err(),
+            Error::StyleNotFound { id: 4_000_000_000 }
         ));
+        wb.delete_sheet("Cells").unwrap();
 
         let style = wb
             .add_style(&crate::style::Style {
@@ -3412,5 +3439,6 @@ mod tests {
         sw.write_row_with_style(1, &[CellValue::from("x")], style)
             .unwrap();
         wb.apply_stream_writer(sw).unwrap();
+        wb.save_to_buffer().unwrap();
     }
 }

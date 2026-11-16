@@ -1490,6 +1490,9 @@ impl Workbook {
     }
 
     /// Apply a stream writer's output to the workbook. Returns the sheet index.
+    /// Style IDs the writer used may be registered with addStyle before or
+    /// after this call; saving fails with "style not found" while one is
+    /// still missing.
     #[napi(catch_unwind)]
     pub fn apply_stream_writer(&mut self, env: Env, writer: &mut JsStreamWriter) -> Result<u32> {
         let workbook = self.inner_mut()?;

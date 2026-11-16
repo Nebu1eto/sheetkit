@@ -274,7 +274,12 @@ export declare class Workbook {
   removeAutoFilter(sheet: string): void
   /** Create a new stream writer for a new sheet. */
   newStreamWriter(sheetName: string, limits?: JsStreamLimits | undefined | null): JsStreamWriter
-  /** Apply a stream writer's output to the workbook. Returns the sheet index. */
+  /**
+   * Apply a stream writer's output to the workbook. Returns the sheet index.
+   * Style IDs the writer used may be registered with addStyle before or
+   * after this call; saving fails with "style not found" while one is
+   * still missing.
+   */
   applyStreamWriter(writer: JsStreamWriter): number
   /** Set core document properties (title, creator, etc.). */
   setDocProps(props: JsDocProperties): void

@@ -2282,7 +2282,12 @@ class Workbook {
     return this.#native.newStreamWriter(sheetName, ownSnapshot(limits));
   }
 
-  /** Apply a stream writer's output to the workbook. Returns the sheet index. */
+  /**
+   * Apply a stream writer's output to the workbook. Returns the sheet index.
+   * Style IDs the writer used (cell, row, and column styles) may be
+   * registered with `addStyle` before or after this call. Every save throws
+   * `style not found` before writing any output while one is still missing.
+   */
   applyStreamWriter(writer: JsStreamWriter): number {
     return this.#native.applyStreamWriter(writer);
   }

@@ -919,6 +919,7 @@ impl Workbook {
 
     fn validate_save_model(&self, limits: crate::save::SaveLimits) -> Result<()> {
         let limits = limits.validate()?;
+        self.validate_streamed_style_ids()?;
         let mut rows = 0u64;
         let mut cells = 0u64;
 
@@ -986,6 +987,25 @@ impl Workbook {
         Ok(())
     }
 
+    /// Require every style ID referenced by a streamed sheet to exist in the
+    /// stylesheet. Stream writers have no stylesheet, so their IDs are
+    /// checked when the workbook is saved. Returns
+    /// [`Error::StyleNotFound`] with the largest missing ID. Cells of
+    /// loaded worksheets keep their style indexes unchecked.
+    fn validate_streamed_style_ids(&self) -> Result<()> {
+        let registered = self.stylesheet.cell_xfs.xfs.len();
+        let missing = self
+            .streamed_sheets
+            .values()
+            .filter_map(|streamed| streamed.max_style_id)
+            .filter(|id| usize::try_from(*id).map_or(true, |id| id >= registered))
+            .max();
+        match missing {
+            Some(id) => Err(Error::StyleNotFound { id }),
+            None => Ok(()),
+        }
+    }
+
     fn write_zip_archive_with_limits<W: std::io::Write + std::io::Seek>(
         &self,
         writer: W,
@@ -1024,6 +1044,11 @@ impl Workbook {
     ///
     /// The inferred format overrides the workbook's stored format so that
     /// the content type in the output always matches the extension.
+    ///
+    /// Every save, including encrypted saves, returns
+    /// [`Error::StyleNotFound`] before any output is created when a sheet
+    /// added with [`apply_stream_writer`](Self::apply_stream_writer)
+    /// references a style ID that the stylesheet does not contain.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         self.save_with_limits(path, crate::save::SaveLimits::default())
     }
@@ -1069,6 +1094,8 @@ impl Workbook {
         let target_format = WorkbookFormat::from_extension(ext)
             .ok_or_else(|| Error::UnsupportedFileExtension(ext.to_string()))?;
 
+        // Fail before a temporary file exists next to the destination.
+        self.validate_streamed_style_ids()?;
         atomic_write_file(path, options, symlinks, |file| {
             let zip_options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
