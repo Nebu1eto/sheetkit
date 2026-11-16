@@ -699,211 +699,292 @@ fn try_read_zip32_central_directory<R: Read + Seek>(
     })
 }
 
+/// Largest distance of an EOCD record from the end of the file: the fixed
+/// 22-byte record followed by a comment of at most `u16::MAX` bytes.
+const EOCD_SEARCH_WINDOW: u64 = 22 + u16::MAX as u64;
+
+/// Reads the ZIP64 end of central directory locator that precedes the EOCD.
+fn try_read_eocd64_locator(
+    reader: &mut (impl Read + Seek),
+    eocd_offset: u64,
+) -> ZipResult<(u64, Zip64CentralDirectoryEndLocator)> {
+    if eocd_offset < mem::size_of::<Zip64CDELocatorBlock>() as u64 {
+        return Err(ZipError::InvalidArchive(
+            "EOCD64 Locator does not fit in file",
+        ));
+    }
+
+    let locator64_offset = eocd_offset - mem::size_of::<Zip64CDELocatorBlock>() as u64;
+
+    reader.seek(io::SeekFrom::Start(locator64_offset))?;
+    Ok((
+        locator64_offset,
+        Zip64CentralDirectoryEndLocator::parse(reader)?,
+    ))
+}
+
+/// Returns why no central directory can end at the EOCD record `block` found at
+/// `eocd_offset`, or `None` when one might. Uses a constant number of reads.
+///
+/// A candidate with a ZIP64 locator is never rejected here. For ZIP32, the
+/// reader only accepts a directory that ends at its EOCD, so its first header
+/// must sit `central_directory_size` bytes before the record.
+fn eocd_candidate_rejection<R: Read + Seek>(
+    reader: &mut R,
+    eocd_offset: u64,
+    block: &Zip32CDEBlock,
+) -> ZipResult<Option<ZipError>> {
+    const CDFH_SIG_BYTES: [u8; mem::size_of::<Magic>()] =
+        Magic::CENTRAL_DIRECTORY_HEADER_SIGNATURE.to_le_bytes();
+
+    if try_read_eocd64_locator(reader, eocd_offset).is_ok() {
+        return Ok(None);
+    }
+    if block.number_of_files == u16::MAX || block.central_directory_offset == u32::MAX {
+        return Ok(Some(ZipError::InvalidArchive("Could not find EOCD64")));
+    }
+
+    let number_of_files = u64::from(block.number_of_files);
+    let directory_size = u64::from(block.central_directory_size);
+    let not_at_footer =
+        ZipError::InvalidArchive("Central directory size does not end at its footer");
+    let Some(directory_start) = eocd_offset
+        .checked_sub(directory_size)
+        .filter(|start| *start >= u64::from(block.central_directory_offset))
+    else {
+        return Ok(Some(not_at_footer));
+    };
+    if number_of_files == 0 {
+        return Ok((directory_size != 0).then_some(not_at_footer));
+    }
+    if number_of_files.saturating_mul(mem::size_of::<crate::types::ZipCentralEntryBlock>() as u64)
+        > directory_size
+    {
+        return Ok(Some(ZipError::InvalidArchive(
+            "Central directory is too small for its declared file count",
+        )));
+    }
+
+    let mut signature = [0u8; mem::size_of::<Magic>()];
+    reader.seek(io::SeekFrom::Start(directory_start))?;
+    reader.read_exact(&mut signature)?;
+    Ok((signature != CDFH_SIG_BYTES).then_some(not_at_footer))
+}
+
+/// Chooses the one EOCD record that is parsed as the archive footer.
+///
+/// Only the last [`EOCD_SEARCH_WINDOW`] bytes are searched. Records whose
+/// comment ends exactly at the end of the file are preferred; the others, which
+/// leave trailing data after the archive, are considered only when no record
+/// ends there. Within that set, nearest the end of the file first, a record is
+/// skipped only when [`eocd_candidate_rejection`] proves that no central
+/// directory can end at it. The returned offset is final: a central directory
+/// that fails to parse is an error, never a reason to try an earlier record.
+fn select_eocd_candidate<R: Read + Seek>(reader: &mut R, file_len: u64) -> ZipResult<u64> {
+    const EOCD_SIG_BYTES: [u8; mem::size_of::<Magic>()] =
+        Magic::CENTRAL_DIRECTORY_END_SIGNATURE.to_le_bytes();
+
+    let mut eocd_finder = MagicFinder::<Backwards<'static>>::new(
+        &EOCD_SIG_BYTES,
+        file_len.saturating_sub(EOCD_SEARCH_WINDOW),
+        file_len,
+    );
+    let mut tail_error = None;
+    let mut trailing_candidate = None;
+    let mut trailing_error = None;
+
+    while let Some(eocd_offset) = eocd_finder.next(reader)? {
+        if file_len - eocd_offset < mem::size_of::<Zip32CDEBlock>() as u64 {
+            continue;
+        }
+        let block = Zip32CDEBlock::parse(reader)?;
+        let comment_end = eocd_offset
+            .saturating_add(mem::size_of::<Zip32CDEBlock>() as u64)
+            .saturating_add(u64::from(block.zip_file_comment_length));
+
+        if comment_end == file_len {
+            match eocd_candidate_rejection(reader, eocd_offset, &block)? {
+                None => return Ok(eocd_offset),
+                Some(error) => {
+                    tail_error.get_or_insert(error);
+                }
+            }
+        } else if tail_error.is_none() && trailing_candidate.is_none() {
+            // ! Relaxed (inequality) due to garbage-after-comment Python files
+            if comment_end > file_len {
+                trailing_error
+                    .get_or_insert(ZipError::InvalidArchive("Invalid EOCD comment length"));
+                continue;
+            }
+            match eocd_candidate_rejection(reader, eocd_offset, &block)? {
+                None => trailing_candidate = Some(eocd_offset),
+                Some(error) => {
+                    trailing_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+
+    if let Some(error) = tail_error {
+        return Err(error);
+    }
+    trailing_candidate
+        .ok_or_else(|| trailing_error.unwrap_or(ZipError::InvalidArchive("Could not find EOCD")))
+}
+
 /// Finds the EOCD and possibly the EOCD64 block and determines the archive offset.
 ///
-/// In the best case scenario (no prepended junk), this function will not backtrack
-/// in the reader.
+/// The EOCD record is chosen by [`select_eocd_candidate`]; any failure to read
+/// the footers it describes is returned as is.
 pub(crate) fn find_central_directory<R: Read + Seek>(
     reader: &mut R,
     archive_offset: ArchiveOffset,
     max_entries: Option<u64>,
     max_zip64_extensible_data_size: Option<u64>,
-    end_exclusive: u64,
     file_len: u64,
 ) -> ZipResult<CentralDirectoryEndInfo> {
-    const EOCD_SIG_BYTES: [u8; mem::size_of::<Magic>()] =
-        Magic::CENTRAL_DIRECTORY_END_SIGNATURE.to_le_bytes();
-
     const EOCD64_SIG_BYTES: [u8; mem::size_of::<Magic>()] =
         Magic::ZIP64_CENTRAL_DIRECTORY_END_SIGNATURE.to_le_bytes();
 
-    // Instantiate the mandatory finder
-    let mut eocd_finder = MagicFinder::<Backwards<'static>>::new(&EOCD_SIG_BYTES, 0, end_exclusive);
+    let eocd_offset = select_eocd_candidate(reader, file_len)?;
+    reader.seek(io::SeekFrom::Start(eocd_offset))?;
+    let eocd = Zip32CentralDirectoryEnd::parse(reader)?;
 
-    // Keep the last errors for cases of improper EOCD instances.
-    let mut parsing_error = None;
+    // A ZIP64 footer may be present for its extensible data sector even when
+    // the ZIP32 sentinel values are not required.
+    let zip64_metadata = try_read_eocd64_locator(reader, eocd_offset).ok();
 
-    while let Some(eocd_offset) = eocd_finder.next(reader)? {
-        // Attempt to parse the EOCD block
-        let eocd = match Zip32CentralDirectoryEnd::parse(reader) {
-            Ok(eocd) => eocd,
-            Err(e) => {
-                if parsing_error.is_none() {
-                    parsing_error = Some(e);
-                }
-                continue;
-            }
-        };
+    let zip64_required = eocd.may_be_zip64();
 
-        // ! Relaxed (inequality) due to garbage-after-comment Python files
-        // Consistency check: the EOCD comment must terminate before the end of file
-        if eocd.zip_file_comment.len() as u64 + eocd_offset + 22 > file_len {
-            parsing_error = Some(ZipError::InvalidArchive("Invalid EOCD comment length"));
-            continue;
+    fn try_read_eocd64<R: Read + Seek>(
+        reader: &mut R,
+        eocd: &Zip32CentralDirectoryEnd,
+        locator64: &Zip64CentralDirectoryEndLocator,
+        eocd64_offset: u64,
+        expected_length: u64,
+        max_entries: Option<u64>,
+        max_zip64_extensible_data_size: Option<u64>,
+    ) -> ZipResult<Zip64CentralDirectoryEnd> {
+        let z64 = Zip64CentralDirectoryEndHeader::parse(reader, expected_length)?;
+
+        // Consistency check: EOCD64 locator should agree with the EOCD64
+        if z64.disk_with_central_directory != locator64.disk_with_central_directory {
+            return Err(ZipError::InvalidArchive(
+                "Invalid EOCD64: inconsistency with Locator data",
+            ));
         }
 
-        fn try_read_eocd64_locator(
-            reader: &mut (impl Read + Seek),
-            eocd_offset: u64,
-        ) -> ZipResult<(u64, Zip64CentralDirectoryEndLocator)> {
-            if eocd_offset < mem::size_of::<Zip64CDELocatorBlock>() as u64 {
-                return Err(ZipError::InvalidArchive(
-                    "EOCD64 Locator does not fit in file",
-                ));
-            }
-
-            let locator64_offset = eocd_offset - mem::size_of::<Zip64CDELocatorBlock>() as u64;
-
-            reader.seek(io::SeekFrom::Start(locator64_offset))?;
-            Ok((
-                locator64_offset,
-                Zip64CentralDirectoryEndLocator::parse(reader)?,
-            ))
+        // Consistency check: the EOCD64 must have the expected length
+        if z64.record_size.checked_add(12) != Some(expected_length) {
+            return Err(ZipError::InvalidArchive(
+                "Invalid EOCD64: inconsistent length",
+            ));
         }
 
-        // A ZIP64 footer may be present for its extensible data sector even when
-        // the ZIP32 sentinel values are not required.
-        let zip64_metadata = try_read_eocd64_locator(reader, eocd_offset).ok();
-
-        let zip64_required = eocd.may_be_zip64();
-
-        fn try_read_eocd64<R: Read + Seek>(
-            reader: &mut R,
-            eocd: &Zip32CentralDirectoryEnd,
-            locator64: &Zip64CentralDirectoryEndLocator,
-            expected_length: u64,
-            max_entries: Option<u64>,
-            max_zip64_extensible_data_size: Option<u64>,
-        ) -> ZipResult<Zip64CentralDirectoryEnd> {
-            let z64 = Zip64CentralDirectoryEndHeader::parse(reader, expected_length)?;
-
-            // Consistency check: EOCD64 locator should agree with the EOCD64
-            if z64.disk_with_central_directory != locator64.disk_with_central_directory {
-                return Err(ZipError::InvalidArchive(
-                    "Invalid EOCD64: inconsistency with Locator data",
-                ));
-            }
-
-            // Consistency check: the EOCD64 must have the expected length
-            if z64.record_size.checked_add(12) != Some(expected_length) {
-                return Err(ZipError::InvalidArchive(
-                    "Invalid EOCD64: inconsistent length",
-                ));
-            }
-
-            if u32::from(eocd.disk_number) != z64.disk_number
-                || u32::from(eocd.disk_with_central_directory) != z64.disk_with_central_directory
-                || (eocd.number_of_files_on_this_disk != u16::MAX
-                    && u64::from(eocd.number_of_files_on_this_disk)
-                        != z64.number_of_files_on_this_disk)
-                || (eocd.number_of_files != u16::MAX
-                    && u64::from(eocd.number_of_files) != z64.number_of_files)
-                || (eocd.central_directory_size != u32::MAX
-                    && u64::from(eocd.central_directory_size) != z64.central_directory_size)
-                || (eocd.central_directory_offset != u32::MAX
-                    && u64::from(eocd.central_directory_offset) != z64.central_directory_offset)
-            {
-                return Err(ZipError::InvalidArchive(
-                    "ZIP32 and ZIP64 footers contain inconsistent metadata",
-                ));
-            }
-
-            z64.enforce_entry_limit(max_entries)?;
-            z64.read_extensible_data(reader, max_zip64_extensible_data_size)
+        if u32::from(eocd.disk_number) != z64.disk_number
+            || u32::from(eocd.disk_with_central_directory) != z64.disk_with_central_directory
+            || (eocd.number_of_files_on_this_disk != u16::MAX
+                && u64::from(eocd.number_of_files_on_this_disk) != z64.number_of_files_on_this_disk)
+            || (eocd.number_of_files != u16::MAX
+                && u64::from(eocd.number_of_files) != z64.number_of_files)
+            || (eocd.central_directory_size != u32::MAX
+                && u64::from(eocd.central_directory_size) != z64.central_directory_size)
+            || (eocd.central_directory_offset != u32::MAX
+                && u64::from(eocd.central_directory_offset) != z64.central_directory_offset)
+        {
+            return Err(ZipError::InvalidArchive(
+                "ZIP32 and ZIP64 footers contain inconsistent metadata",
+            ));
         }
 
-        if let Some((locator64_offset, locator64)) = zip64_metadata {
-            let zip64_result = (|| -> ZipResult<(Zip64CentralDirectoryEnd, u64, u64)> {
-                if locator64.end_of_central_directory_offset >= locator64_offset {
-                    return Err(ZipError::InvalidArchive("Invalid EOCD64 Locator CD offset"));
-                }
-                if locator64.number_of_disks > 1 {
-                    return Err(ZipError::InvalidArchive(
-                        "Multi-disk ZIP files are not supported",
-                    ));
-                }
+        z64.enforce_entry_limit(max_entries)?;
 
-                let mut finder = OptimisticMagicFinder::<Forward<'static>>::new_empty();
-                let finder = finder.repurpose(
-                    &EOCD64_SIG_BYTES,
-                    (locator64.end_of_central_directory_offset, locator64_offset),
-                    match archive_offset {
-                        ArchiveOffset::Known(offset) => Some((
-                            locator64
-                                .end_of_central_directory_offset
-                                .saturating_add(offset)
-                                .min(locator64_offset),
-                            true,
-                        )),
-                        _ => Some((locator64.end_of_central_directory_offset, false)),
-                    },
-                );
-
-                let mut local_error = None;
-                while let Some(eocd64_offset) = finder.next(reader)? {
-                    let detected_offset = eocd64_offset - locator64.end_of_central_directory_offset;
-                    match try_read_eocd64(
-                        reader,
-                        &eocd,
-                        &locator64,
-                        locator64_offset.saturating_sub(eocd64_offset),
-                        max_entries,
-                        max_zip64_extensible_data_size,
-                    ) {
-                        Ok(eocd64) => {
-                            if eocd64_offset
-                                < eocd64
-                                    .number_of_files
-                                    .saturating_mul(
-                                        mem::size_of::<crate::types::ZipCentralEntryBlock>() as u64,
-                                    )
-                                    .saturating_add(eocd64.central_directory_offset)
-                            {
-                                local_error = Some(ZipError::InvalidArchive(
-                                    "Invalid EOCD64: inconsistent number of files",
-                                ));
-                                continue;
-                            }
-
-                            return Ok((eocd64, eocd64_offset, detected_offset));
-                        }
-                        Err(error @ ZipError::EntryCountLimitExceeded { .. }) => {
-                            return Err(error);
-                        }
-                        Err(error) => local_error = Some(error),
-                    }
-                }
-
-                Err(local_error.unwrap_or(ZipError::InvalidArchive("Could not find EOCD64")))
-            })();
-
-            match zip64_result {
-                Ok((eocd64, eocd64_offset, detected_offset)) => {
-                    return Ok(CentralDirectoryEndInfo {
-                        eocd: (eocd, eocd_offset).into(),
-                        eocd64: Some((eocd64, eocd64_offset).into()),
-                        archive_offset: detected_offset,
-                    });
-                }
-                Err(error @ ZipError::EntryCountLimitExceeded { .. }) => return Err(error),
-                Err(error) if zip64_required => {
-                    parsing_error = Some(error);
-                    continue;
-                }
-                Err(_) => {}
-            }
-        } else if zip64_required {
-            parsing_error = Some(ZipError::InvalidArchive("Could not find EOCD64"));
-            continue;
+        // Checked before the extensible data sector is read, so that each
+        // rejected EOCD64 candidate costs a constant number of reads.
+        if eocd64_offset
+            < z64
+                .number_of_files
+                .saturating_mul(mem::size_of::<crate::types::ZipCentralEntryBlock>() as u64)
+                .saturating_add(z64.central_directory_offset)
+        {
+            return Err(ZipError::InvalidArchive(
+                "Invalid EOCD64: inconsistent number of files",
+            ));
         }
 
-        match try_read_zip32_central_directory(reader, eocd, eocd_offset, archive_offset) {
-            Ok(info) => return Ok(info),
-            Err(error) => parsing_error = Some(error),
-        }
+        z64.read_extensible_data(reader, max_zip64_extensible_data_size)
     }
 
-    Err(parsing_error.unwrap_or(ZipError::InvalidArchive("Could not find EOCD")))
+    if let Some((locator64_offset, locator64)) = zip64_metadata {
+        let zip64_result = (|| -> ZipResult<(Zip64CentralDirectoryEnd, u64, u64)> {
+            if locator64.end_of_central_directory_offset >= locator64_offset {
+                return Err(ZipError::InvalidArchive("Invalid EOCD64 Locator CD offset"));
+            }
+            if locator64.number_of_disks > 1 {
+                return Err(ZipError::InvalidArchive(
+                    "Multi-disk ZIP files are not supported",
+                ));
+            }
+
+            let mut finder = OptimisticMagicFinder::<Forward<'static>>::new_empty();
+            let finder = finder.repurpose(
+                &EOCD64_SIG_BYTES,
+                (locator64.end_of_central_directory_offset, locator64_offset),
+                match archive_offset {
+                    ArchiveOffset::Known(offset) => Some((
+                        locator64
+                            .end_of_central_directory_offset
+                            .saturating_add(offset)
+                            .min(locator64_offset),
+                        true,
+                    )),
+                    _ => Some((locator64.end_of_central_directory_offset, false)),
+                },
+            );
+
+            let mut local_error = None;
+            while let Some(eocd64_offset) = finder.next(reader)? {
+                let detected_offset = eocd64_offset - locator64.end_of_central_directory_offset;
+                match try_read_eocd64(
+                    reader,
+                    &eocd,
+                    &locator64,
+                    eocd64_offset,
+                    locator64_offset.saturating_sub(eocd64_offset),
+                    max_entries,
+                    max_zip64_extensible_data_size,
+                ) {
+                    Ok(eocd64) => return Ok((eocd64, eocd64_offset, detected_offset)),
+                    Err(error @ ZipError::EntryCountLimitExceeded { .. }) => {
+                        return Err(error);
+                    }
+                    Err(error) => local_error = Some(error),
+                }
+            }
+
+            Err(local_error.unwrap_or(ZipError::InvalidArchive("Could not find EOCD64")))
+        })();
+
+        match zip64_result {
+            Ok((eocd64, eocd64_offset, detected_offset)) => {
+                return Ok(CentralDirectoryEndInfo {
+                    eocd: (eocd, eocd_offset).into(),
+                    eocd64: Some((eocd64, eocd64_offset).into()),
+                    archive_offset: detected_offset,
+                });
+            }
+            Err(error)
+                if zip64_required || matches!(error, ZipError::EntryCountLimitExceeded { .. }) =>
+            {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    } else if zip64_required {
+        return Err(ZipError::InvalidArchive("Could not find EOCD64"));
+    }
+
+    try_read_zip32_central_directory(reader, eocd, eocd_offset, archive_offset)
 }
 
 pub(crate) fn is_dir(filename: &str) -> bool {
@@ -951,5 +1032,276 @@ mod test {
         c.set_position(0);
         let block2 = TestBlock::parse(&mut c).unwrap();
         assert_eq!(block, block2);
+    }
+}
+#[cfg(test)]
+mod eocd_search_tests {
+    use crate::read::Config;
+    use crate::result::{ZipError, ZipResult};
+    use crate::write::SimpleFileOptions;
+    use crate::{CompressionMethod, ZipArchive, ZipWriter};
+    use std::cell::Cell;
+    use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+    use std::rc::Rc;
+
+    const EOCD_SIGNATURE: u32 = 0x0605_4b50;
+    const ZIP64_EOCD_SIGNATURE: u32 = 0x0606_4b50;
+    const ZIP64_LOCATOR_SIGNATURE: u32 = 0x0706_4b50;
+
+    /// Builds an archive of stored entries that all hold `content`.
+    fn archive(names: &[&str], content: &[u8], comment: &[u8], zip64: bool) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer.set_raw_comment(comment.to_vec().into_boxed_slice());
+        if zip64 {
+            writer.set_raw_zip64_comment(Some(Box::new([])));
+        }
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for name in names {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Encodes a 22-byte ZIP32 end of central directory record.
+    fn eocd(files: u16, directory_size: u32, directory_offset: u32, comment_len: u16) -> Vec<u8> {
+        let mut record = Vec::with_capacity(22);
+        record.extend_from_slice(&EOCD_SIGNATURE.to_le_bytes());
+        record.extend_from_slice(&0u16.to_le_bytes());
+        record.extend_from_slice(&0u16.to_le_bytes());
+        record.extend_from_slice(&files.to_le_bytes());
+        record.extend_from_slice(&files.to_le_bytes());
+        record.extend_from_slice(&directory_size.to_le_bytes());
+        record.extend_from_slice(&directory_offset.to_le_bytes());
+        record.extend_from_slice(&comment_len.to_le_bytes());
+        record
+    }
+
+    /// Returns the position of the last EOCD signature, which the writer emits.
+    fn last_eocd(bytes: &[u8]) -> usize {
+        bytes
+            .windows(4)
+            .rposition(|window| window == EOCD_SIGNATURE.to_le_bytes())
+            .unwrap()
+    }
+
+    fn u32_at(bytes: &[u8], position: usize) -> u32 {
+        u32::from_le_bytes(bytes[position..position + 4].try_into().unwrap())
+    }
+
+    /// A reader that counts the bytes the archive parser pulls through it.
+    struct CountingReader {
+        inner: Cursor<Vec<u8>>,
+        bytes_read: Rc<Cell<u64>>,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buffer)?;
+            self.bytes_read.set(self.bytes_read.get() + count as u64);
+            Ok(count)
+        }
+    }
+
+    impl Seek for CountingReader {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    /// Opens `bytes` and returns the entry names, plus the bytes read while opening.
+    fn open(bytes: Vec<u8>, config: Config) -> (ZipResult<Vec<String>>, u64) {
+        let bytes_read = Rc::new(Cell::new(0));
+        let reader = CountingReader {
+            inner: Cursor::new(bytes),
+            bytes_read: Rc::clone(&bytes_read),
+        };
+        let result = ZipArchive::with_config(config, reader)
+            .map(|archive| archive.file_names().map(str::to_owned).collect());
+        (result, bytes_read.get())
+    }
+
+    fn sorted(result: ZipResult<Vec<String>>) -> Vec<String> {
+        let mut names = result.unwrap();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn eocd_flood_without_a_central_directory_is_bounded_to_the_search_window() {
+        let record = eocd(1, 46, 0, 0);
+        let bytes = record.repeat(1024 * 1024 / record.len());
+        let (result, bytes_read) = open(bytes, Config::default());
+        assert!(matches!(result, Err(ZipError::InvalidArchive(_))));
+        assert!(
+            bytes_read < 4 * 65_557,
+            "read {bytes_read} bytes to reject an EOCD flood"
+        );
+    }
+
+    #[test]
+    fn abutting_eocd_flood_parses_the_central_directory_once() {
+        let names: Vec<String> = (0..20).map(|index| format!("entry-{index}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut bytes = archive(&names, b"value", b"", false);
+        let real_eocd = last_eocd(&bytes);
+        let directory_start = u32_at(&bytes, real_eocd + 16);
+        bytes.truncate(real_eocd);
+        for _ in 0..2000 {
+            let directory_size = bytes.len() as u32 - directory_start;
+            bytes.extend_from_slice(&eocd(20, directory_size, directory_start, 0));
+        }
+        let file_len = bytes.len() as u64;
+
+        let (result, bytes_read) = open(bytes, Config::default());
+        assert!(matches!(result, Err(ZipError::InvalidArchive(_))));
+        assert!(
+            bytes_read < file_len,
+            "read {bytes_read} bytes of a {file_len}-byte file"
+        );
+    }
+
+    #[test]
+    fn over_limit_tail_archive_does_not_fall_back_to_an_embedded_archive() {
+        let mut bytes = archive(&["hidden"], b"hidden", b"", false);
+        bytes.extend_from_slice(&archive(&["a", "b", "c"], b"visible", b"", false));
+
+        let (result, _) = open(bytes.clone(), Config::default());
+        assert_eq!(sorted(result), ["a", "b", "c"]);
+
+        let limited = Config {
+            max_entries: Some(2),
+            ..Config::default()
+        };
+        let (result, _) = open(bytes, limited);
+        assert!(
+            matches!(
+                result,
+                Err(ZipError::EntryCountLimitExceeded { count: 3, limit: 2 })
+            ),
+            "unexpected result: {result:?}"
+        );
+    }
+
+    #[test]
+    fn broken_tail_archive_does_not_fall_back_to_an_embedded_archive() {
+        let hidden = archive(&["hidden"], b"hidden", b"", false);
+        let visible = archive(&["a", "b", "c"], b"visible", b"", false);
+        let eocd_position = hidden.len() + last_eocd(&visible);
+
+        // A count that disagrees with the directory, and a size that does not reach it.
+        for (field, value) in [(8, 2u32), (12, 1)] {
+            let mut bytes = hidden.clone();
+            bytes.extend_from_slice(&visible);
+            if field == 8 {
+                bytes[eocd_position + 8..eocd_position + 12].copy_from_slice(&[
+                    value as u8,
+                    0,
+                    value as u8,
+                    0,
+                ]);
+            } else {
+                let size = u32_at(&bytes, eocd_position + 12) - value;
+                bytes[eocd_position + 12..eocd_position + 16].copy_from_slice(&size.to_le_bytes());
+            }
+            let (result, _) = open(bytes, Config::default());
+            assert!(
+                matches!(result, Err(ZipError::InvalidArchive(_))),
+                "field {field}: unexpected result: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn comments_trailing_data_and_prefixes_still_open() {
+        let plain = archive(&["a", "b"], b"value", b"", false);
+
+        let (result, _) = open(
+            archive(&["a", "b"], b"value", b"comment", false),
+            Config::default(),
+        );
+        assert_eq!(sorted(result), ["a", "b"]);
+
+        let longest_comment = vec![b'c'; u16::MAX as usize];
+        let (result, _) = open(
+            archive(&["a", "b"], b"value", &longest_comment, false),
+            Config::default(),
+        );
+        assert_eq!(sorted(result), ["a", "b"]);
+
+        let mut trailing = plain.clone();
+        trailing.extend_from_slice(&[0; 1000]);
+        let (result, _) = open(trailing, Config::default());
+        assert_eq!(sorted(result), ["a", "b"]);
+
+        let mut prefixed = b"#!/bin/sh\nexit 0\n".to_vec();
+        prefixed.extend_from_slice(&plain);
+        let (result, _) = open(prefixed, Config::default());
+        assert_eq!(sorted(result), ["a", "b"]);
+
+        let mut prefixed_zip64 = b"#!/bin/sh\nexit 0\n".to_vec();
+        prefixed_zip64.extend_from_slice(&archive(&["a", "b"], b"value", b"", true));
+        let (result, _) = open(prefixed_zip64, Config::default());
+        assert_eq!(sorted(result), ["a", "b"]);
+    }
+
+    #[test]
+    fn eocd_beyond_the_format_maximum_from_the_end_is_not_found() {
+        let mut bytes = archive(&["a"], b"value", b"", false);
+        bytes.extend_from_slice(&vec![0; 65_536]);
+        let (result, _) = open(bytes, Config::default());
+        assert!(matches!(result, Err(ZipError::InvalidArchive(_))));
+    }
+
+    #[test]
+    fn eocd_signatures_in_entry_data_and_comments_do_not_hide_the_archive() {
+        let mut content = b"data ".to_vec();
+        content.extend_from_slice(&eocd(1, 46, 0, 0));
+        let mut comment = b"comment ".to_vec();
+        comment.extend_from_slice(&eocd(1, 46, 0, 3));
+        comment.extend_from_slice(b" end");
+
+        let (result, _) = open(
+            archive(&["a", "b"], &content, &comment, false),
+            Config::default(),
+        );
+        assert_eq!(sorted(result), ["a", "b"]);
+    }
+
+    #[test]
+    fn zip64_footer_candidates_are_rejected_before_reading_their_sectors() {
+        const HEADER_SIZE: usize = 56;
+        let candidates = 256 * 1024 / HEADER_SIZE;
+        let locator_offset = (candidates * HEADER_SIZE) as u64;
+        let mut bytes = Vec::new();
+        for index in 0..candidates {
+            let position = (index * HEADER_SIZE) as u64;
+            bytes.extend_from_slice(&ZIP64_EOCD_SIGNATURE.to_le_bytes());
+            bytes.extend_from_slice(&(locator_offset - position - 12).to_le_bytes());
+            bytes.extend_from_slice(&45u16.to_le_bytes());
+            bytes.extend_from_slice(&45u16.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            bytes.extend_from_slice(&46u64.to_le_bytes());
+            bytes.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+        }
+        bytes.extend_from_slice(&ZIP64_LOCATOR_SIGNATURE.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&EOCD_SIGNATURE.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&[0xff; 12]);
+        bytes.extend_from_slice(&[0; 2]);
+        let file_len = bytes.len() as u64;
+
+        let (result, bytes_read) = open(bytes, Config::default());
+        assert!(matches!(result, Err(ZipError::InvalidArchive(_))));
+        assert!(
+            bytes_read < 4 * file_len,
+            "read {bytes_read} bytes of a {file_len}-byte file"
+        );
     }
 }

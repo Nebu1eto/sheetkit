@@ -14,6 +14,19 @@ checked ZIP32 and ZIP64 entry-count conversion, and structural validation of
 central-directory size, bounds, and count before allocating its entry vector.
 It also cross-checks unsaturated ZIP32 fields against ZIP64 metadata and bounds
 the retained ZIP64 extensible data sector before allocation.
+It searches for the end of central directory record only in the last 65,557
+bytes (the 22-byte record plus the largest comment) and parses exactly one
+record. Records whose comment ends at the end of the file are preferred; the
+others are considered only when no record ends there, which keeps archives
+with trailing data readable. A record is skipped only when a constant-cost
+check shows that no central directory can end at it. Upstream 2.4.2 instead
+retried every earlier signature in the file after any failure, which cost
+quadratic time on hostile input and let an earlier embedded archive replace
+one that failed, including one over the entry limit
+(GHSA-2vxq-ffpp-66cq, GHSA-x2cq-c87r-5mfx, GHSA-wjr6-mhvj-cjvm). A failure of
+the chosen record's central directory is now returned as is. ZIP64 footer
+candidates are checked against their entry count and offset before their
+extensible data sector is read, so a rejected candidate is cheap.
 It retains the upstream source and licenses. Publication links identify the
 SheetKit repository; this document records the upstream provenance.
 The fork drops the `clap` dev-dependency, which only the unvendored upstream

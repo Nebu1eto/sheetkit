@@ -288,7 +288,9 @@ fn structurally_plausible_false_limit_candidate_does_not_mask_the_real_count() {
         )),
     )
     .unwrap_err();
-    assert_entry_limit(error, 2, 1);
+    // The false record ends the file and its directory ends at it, so it is the
+    // final EOCD: its own count is reported and no earlier record is tried.
+    assert_entry_limit(error, 3, 1);
 }
 
 #[test]

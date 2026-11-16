@@ -727,47 +727,27 @@ impl<R: Read + Seek> ZipArchive<R> {
             ));
         }
 
-        // End of the probed region, initially set to the end of the file
         let file_len = reader.seek(io::SeekFrom::End(0))?;
-        let mut end_exclusive = file_len;
-        let mut entry_count_limit_error = None;
 
-        loop {
-            // Find the EOCD and possibly EOCD64 entries and determine the archive offset.
-            let cde = match spec::find_central_directory(
-                reader,
-                config.archive_offset,
-                config.max_entries,
-                Some(zip64_sector_limit),
-                end_exclusive,
-                file_len,
-            ) {
-                Ok(cde) => cde,
-                Err(error) => return Err(entry_count_limit_error.unwrap_or(error)),
-            };
+        // Find the EOCD and possibly EOCD64 entries and determine the archive offset.
+        // The EOCD chosen here is final: a central directory that fails to parse,
+        // including one over the entry limit, is never a reason to try an earlier one.
+        let cde = spec::find_central_directory(
+            reader,
+            config.archive_offset,
+            config.max_entries,
+            Some(zip64_sector_limit),
+            file_len,
+        )?;
 
-            // Turn EOCD into internal representation.
-            let shared = match CentralDirectoryInfo::try_from(&cde)
-                .and_then(|info| Self::read_central_header(info, config, reader))
-            {
-                Ok(shared) => shared,
-                Err(error @ ZipError::EntryCountLimitExceeded { .. }) => {
-                    entry_count_limit_error = Some(error);
-                    end_exclusive = cde.eocd.position;
-                    continue;
-                }
-                Err(_) => {
-                    // The next EOCD candidate should start before the current one.
-                    end_exclusive = cde.eocd.position;
-                    continue;
-                }
-            };
+        // Turn EOCD into internal representation.
+        let shared = CentralDirectoryInfo::try_from(&cde)
+            .and_then(|info| Self::read_central_header(info, config, reader))?;
 
-            return shared.build(
-                cde.eocd.data.zip_file_comment,
-                cde.eocd64.map(|v| v.data.extensible_data_sector),
-            );
-        }
+        shared.build(
+            cde.eocd.data.zip_file_comment,
+            cde.eocd64.map(|v| v.data.extensible_data_sector),
+        )
     }
 
     fn read_central_header(
