@@ -19,7 +19,7 @@ pub struct JsStreamWriter {
 #[napi]
 impl JsStreamWriter {
     /// Get the sheet name.
-    #[napi(getter)]
+    #[napi(catch_unwind, getter)]
     pub fn sheet_name(&self) -> Result<String> {
         let writer = self
             .inner
@@ -29,7 +29,7 @@ impl JsStreamWriter {
     }
 
     /// Set column width (1-based column number).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_width(&mut self, env: Env, col: f64, width: f64) -> Result<()> {
         let col = checked_u32("col", col).map_err(invalid_arg)?;
         let writer = self
@@ -42,7 +42,7 @@ impl JsStreamWriter {
     }
 
     /// Set column width for a range of columns.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_width_range(
         &mut self,
         env: Env,
@@ -62,7 +62,7 @@ impl JsStreamWriter {
     }
 
     /// Write a row of values. Rows must be written in ascending order.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn write_row(
         &mut self,
         env: Env,
@@ -86,7 +86,7 @@ impl JsStreamWriter {
     /// Write multiple rows at once starting at the given row number.
     /// More efficient than calling writeRow in a loop because it crosses
     /// the FFI boundary only once.
-    #[napi]
+    #[napi(catch_unwind)]
     #[allow(clippy::type_complexity)]
     pub fn write_rows(
         &mut self,
@@ -109,7 +109,7 @@ impl JsStreamWriter {
     }
 
     /// Write a row with a specific style ID applied to all cells.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn write_row_with_style(
         &mut self,
         env: Env,
@@ -133,7 +133,7 @@ impl JsStreamWriter {
     }
 
     /// Add a merge cell reference (e.g., "A1:C3").
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_merge_cell(&mut self, env: Env, reference: String) -> Result<()> {
         let writer = self
             .inner
@@ -145,7 +145,7 @@ impl JsStreamWriter {
     }
 
     /// Set column style for a single column (1-based).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_style(&mut self, env: Env, col: f64, style_id: f64) -> Result<()> {
         let col = checked_u32("col", col).map_err(invalid_arg)?;
         let style_id = checked_u32("styleId", style_id).map_err(invalid_arg)?;
@@ -159,7 +159,7 @@ impl JsStreamWriter {
     }
 
     /// Set column visibility (1-based).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_visible(&mut self, env: Env, col: f64, visible: bool) -> Result<()> {
         let col = checked_u32("col", col).map_err(invalid_arg)?;
         let writer = self
@@ -172,7 +172,7 @@ impl JsStreamWriter {
     }
 
     /// Set column outline level (1-based, level 0-7).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_outline_level(&mut self, env: Env, col: f64, level: f64) -> Result<()> {
         let col = checked_u32("col", col).map_err(invalid_arg)?;
         let level = checked_u8("level", level).map_err(invalid_arg)?;
@@ -187,7 +187,7 @@ impl JsStreamWriter {
 
     /// Set freeze panes. The top_left_cell is the cell below and to the right
     /// of the frozen area (e.g., "A2" freezes row 1).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_freeze_panes(&mut self, env: Env, top_left_cell: String) -> Result<()> {
         let writer = self
             .inner

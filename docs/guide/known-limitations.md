@@ -128,6 +128,16 @@ The per-entry compression ratio limit (default 100:1) applies only to ZIP entrie
 
 Worksheets, workbook parts, shared strings, and styles whose root uses a prefixed main namespace (for example `<x:worksheet xmlns:x="…">`) open in eager, lazy, and stream read modes, and they read and save correctly. Parts that omit the relationship namespace declaration also open. This is covered by the namespace compatibility regression tests.
 
+## Node.js binding
+
+### A native panic becomes a JavaScript error, and the instance must be discarded
+
+Every function, method, getter, and constructor of the Node.js binding catches a Rust panic and throws a JavaScript `Error` with `code: 'GenericFailure'` instead of aborting the process. The async operations (`Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, and `writeBuffer`) reject with a fixed message. Synchronous calls carry the panic message that napi-rs forwards, which can quote text from the input file. A panic is always a SheetKit bug.
+
+- **Impact**: the panic can stop an operation halfway, so the `Workbook`, stream writer, or stream reader it ran on can be left in an inconsistent state. SheetKit does not mark the instance as unusable. A stack overflow, and a panic raised while another panic unwinds (for example in a `Drop` implementation), still abort the process.
+- **Workaround**: after an unexpected error from a native call, discard the instance it was called on and do not save it; reopen the source file instead. Do not show the message of such an error to untrusted users as is. Please report the input that caused it.
+- **Status**: Behaves as designed. Individual panics are fixed as they are found.
+
 ## For contributors
 
 ### `Cargo.lock` is not committed

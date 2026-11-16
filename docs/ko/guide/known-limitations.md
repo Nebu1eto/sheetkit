@@ -128,6 +128,16 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.
 
+## Node.js binding
+
+### Native panic은 JavaScript 오류가 되며, 해당 instance는 폐기해야 합니다
+
+Node.js binding의 모든 function, method, getter, constructor는 Rust panic을 잡아 process를 중단하는 대신 `code: 'GenericFailure'`인 JavaScript `Error`를 throw합니다. 비동기 작업(`Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, `writeBuffer`)은 고정된 message로 reject됩니다. 동기 호출에는 napi-rs가 전달하는 panic message가 담기며, 이 message에 입력 파일의 텍스트가 인용될 수 있습니다. Panic은 항상 SheetKit의 bug입니다.
+
+- **영향**: Panic으로 작업이 중간에 멈출 수 있으므로 해당 작업을 실행한 `Workbook`, stream writer, stream reader가 일관되지 않은 상태로 남을 수 있습니다. SheetKit은 이 instance를 사용 불가로 표시하지 않습니다. Stack overflow와 다른 panic이 unwind되는 중에 발생한 panic(예: `Drop` 구현 안의 panic)은 여전히 process를 중단합니다.
+- **우회 방법**: Native 호출에서 예상하지 못한 오류가 발생하면 호출한 instance를 폐기하고 저장하지 마세요. 대신 원본 파일을 다시 여세요. 이런 오류의 message를 신뢰할 수 없는 사용자에게 그대로 보여 주지 마세요. 원인이 된 입력을 보고해 주세요.
+- **상태**: 설계대로 동작합니다. 개별 panic은 발견되는 대로 수정합니다.
+
 ## 기여자 참고 사항
 
 ### `Cargo.lock`은 commit되지 않습니다

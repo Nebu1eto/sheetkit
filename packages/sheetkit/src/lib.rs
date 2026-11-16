@@ -221,13 +221,13 @@ impl Default for Workbook {
 #[napi]
 impl Workbook {
     /// Create a new empty workbook with a single sheet named "Sheet1".
-    #[napi(constructor)]
+    #[napi(catch_unwind, constructor)]
     pub fn new() -> Self {
         Self::from_core(sheetkit_core::workbook::Workbook::new())
     }
 
     /// Open an existing .xlsx file from disk.
-    #[napi(factory, js_name = "openSync")]
+    #[napi(catch_unwind, factory, js_name = "openSync")]
     pub fn open_sync(env: Env, path: String, options: Option<JsOpenOptions>) -> Result<Self> {
         let opts = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
@@ -238,7 +238,7 @@ impl Workbook {
 
     /// Open an existing .xlsx file from disk asynchronously.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open(
         env: Env,
         path: String,
@@ -250,7 +250,7 @@ impl Workbook {
     }
 
     /// Save the workbook to a .xlsx file.
-    #[napi(js_name = "saveSync")]
+    #[napi(catch_unwind, js_name = "saveSync")]
     pub fn save_sync(
         &self,
         env: Env,
@@ -268,7 +268,7 @@ impl Workbook {
 
     /// Save the workbook to a .xlsx file using destination-preserving atomic replacement.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn save(
         &self,
         env: Env,
@@ -283,7 +283,7 @@ impl Workbook {
     }
 
     /// Open a workbook from an in-memory Buffer.
-    #[napi(factory, js_name = "openBufferSync")]
+    #[napi(catch_unwind, factory, js_name = "openBufferSync")]
     pub fn open_buffer_sync(
         env: Env,
         data: Buffer,
@@ -298,7 +298,7 @@ impl Workbook {
 
     /// Open a workbook from an in-memory Buffer asynchronously.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open_buffer(
         env: Env,
         data: Buffer,
@@ -312,7 +312,7 @@ impl Workbook {
     }
 
     /// Open an encrypted .xlsx file using a password.
-    #[napi(factory, js_name = "openWithPasswordSync")]
+    #[napi(catch_unwind, factory, js_name = "openWithPasswordSync")]
     pub fn open_with_password_sync(
         env: Env,
         path: String,
@@ -330,7 +330,7 @@ impl Workbook {
 
     /// Open an encrypted .xlsx file using a password asynchronously.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open_with_password(
         env: Env,
         path: String,
@@ -343,7 +343,7 @@ impl Workbook {
     }
 
     /// Open an encrypted workbook from an in-memory Buffer.
-    #[napi(factory, js_name = "openBufferWithPasswordSync")]
+    #[napi(catch_unwind, factory, js_name = "openBufferWithPasswordSync")]
     pub fn open_buffer_with_password_sync(
         env: Env,
         data: Buffer,
@@ -361,7 +361,7 @@ impl Workbook {
 
     /// Open an encrypted workbook from an in-memory Buffer asynchronously.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open_buffer_with_password(
         env: Env,
         data: Buffer,
@@ -380,7 +380,7 @@ impl Workbook {
     }
 
     /// Serialize the workbook to an in-memory Buffer.
-    #[napi(js_name = "writeBufferSync")]
+    #[napi(catch_unwind, js_name = "writeBufferSync")]
     pub fn write_buffer_sync(&self, env: Env, limits: Option<JsSaveLimits>) -> Result<Buffer> {
         let limits =
             js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
@@ -393,7 +393,7 @@ impl Workbook {
 
     /// Serialize the workbook to an in-memory Buffer asynchronously.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn write_buffer(
         &self,
         env: Env,
@@ -405,7 +405,7 @@ impl Workbook {
     }
 
     /// Save the workbook as an encrypted .xlsx file.
-    #[napi(js_name = "saveWithPasswordSync")]
+    #[napi(catch_unwind, js_name = "saveWithPasswordSync")]
     pub fn save_with_password_sync(
         &self,
         env: Env,
@@ -430,7 +430,7 @@ impl Workbook {
 
     /// Save an encrypted workbook for the TypeScript async rejection bridge.
     #[allow(private_interfaces)]
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn save_with_password(
         &self,
         env: Env,
@@ -449,7 +449,7 @@ impl Workbook {
     }
 
     /// Get the names of all sheets in workbook order.
-    #[napi(getter)]
+    #[napi(catch_unwind, getter)]
     pub fn sheet_names(&self) -> Vec<String> {
         self.inner
             .sheet_names()
@@ -460,7 +460,7 @@ impl Workbook {
 
     /// Get the value of a cell. Returns string, number, boolean, DateValue,
     /// FormulaValue (expression and cached result), or null.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cell_value(
         &self,
         env: Env,
@@ -476,7 +476,7 @@ impl Workbook {
 
     /// Get the formatted display text for a cell, applying its number format.
     /// Returns the value formatted according to the cell's style.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cell_formatted_value(
         &self,
         env: Env,
@@ -490,21 +490,21 @@ impl Workbook {
 
     /// Format a numeric value using a format code string.
     /// This is a standalone utility that does not require cell context.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn format_number(value: f64, format_code: String) -> String {
         sheetkit_core::numfmt::format_number(value, &format_code)
     }
 
     /// Get the format code string for a built-in number format ID (0-49).
     /// Returns null if the ID is not recognized.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn builtin_format_code(id: f64) -> Result<Option<String>> {
         let id = checked_u32("id", id).map_err(invalid_arg)?;
         Ok(sheetkit_core::numfmt::builtin_format_code(id).map(|s| s.to_string()))
     }
 
     /// Set the value of a cell. Pass string, number, boolean, DateValue, or null to clear.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_value(
         &mut self,
         env: Env,
@@ -520,7 +520,7 @@ impl Workbook {
 
     /// Set multiple cell values at once. More efficient than calling
     /// setCellValue repeatedly because it crosses the FFI boundary only once.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_values(
         &mut self,
         env: Env,
@@ -538,7 +538,7 @@ impl Workbook {
 
     /// Set values in a single row starting from the given column.
     /// Values are placed left-to-right starting at startCol (e.g., "A").
-    #[napi]
+    #[napi(catch_unwind)]
     #[allow(clippy::type_complexity)]
     pub fn set_row_values(
         &mut self,
@@ -562,7 +562,7 @@ impl Workbook {
     /// Set a block of cell values from a 2D array.
     /// Each inner array is a row, each element is a cell value.
     /// Optionally specify a start cell (default "A1").
-    #[napi]
+    #[napi(catch_unwind)]
     #[allow(clippy::type_complexity)]
     pub fn set_sheet_data(
         &mut self,
@@ -587,7 +587,7 @@ impl Workbook {
     }
 
     /// Create a new empty sheet. Returns the 0-based sheet index.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn new_sheet(&mut self, env: Env, name: String) -> Result<u32> {
         self.inner_mut()?
             .new_sheet(&name)
@@ -596,7 +596,7 @@ impl Workbook {
     }
 
     /// Delete a sheet by name.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_sheet(&mut self, env: Env, name: String) -> Result<()> {
         self.inner_mut()?
             .delete_sheet(&name)
@@ -604,7 +604,7 @@ impl Workbook {
     }
 
     /// Rename a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_sheet_name(&mut self, env: Env, old_name: String, new_name: String) -> Result<()> {
         self.inner_mut()?
             .set_sheet_name(&old_name, &new_name)
@@ -612,7 +612,7 @@ impl Workbook {
     }
 
     /// Copy a sheet. Returns the new sheet's 0-based index.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn copy_sheet(&mut self, env: Env, source: String, target: String) -> Result<u32> {
         self.inner_mut()?
             .copy_sheet(&source, &target)
@@ -621,19 +621,19 @@ impl Workbook {
     }
 
     /// Get the 0-based index of a sheet, or null if not found.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_sheet_index(&self, name: String) -> Option<u32> {
         self.inner.get_sheet_index(&name).map(|i| i as u32)
     }
 
     /// Get the name of the active sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_active_sheet(&self) -> String {
         self.inner.get_active_sheet().to_string()
     }
 
     /// Set the active sheet by name.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_active_sheet(&mut self, env: Env, name: String) -> Result<()> {
         self.inner_mut()?
             .set_active_sheet(&name)
@@ -641,7 +641,7 @@ impl Workbook {
     }
 
     /// Insert empty rows starting at the given 1-based row number.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn insert_rows(
         &mut self,
         env: Env,
@@ -657,7 +657,7 @@ impl Workbook {
     }
 
     /// Remove a row (1-based).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_row(&mut self, env: Env, sheet: String, row: f64) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -666,7 +666,7 @@ impl Workbook {
     }
 
     /// Duplicate a row (1-based).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn duplicate_row(&mut self, env: Env, sheet: String, row: f64) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -675,7 +675,7 @@ impl Workbook {
     }
 
     /// Set the height of a row (1-based).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_row_height(&mut self, env: Env, sheet: String, row: f64, height: f64) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -684,7 +684,7 @@ impl Workbook {
     }
 
     /// Get the height of a row, or null if not explicitly set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_row_height(&self, env: Env, sheet: String, row: f64) -> Result<Option<f64>> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner
@@ -693,7 +693,7 @@ impl Workbook {
     }
 
     /// Set whether a row is visible.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_row_visible(
         &mut self,
         env: Env,
@@ -708,7 +708,7 @@ impl Workbook {
     }
 
     /// Get whether a row is visible. Returns true if visible (not hidden).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_row_visible(&self, env: Env, sheet: String, row: f64) -> Result<bool> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner
@@ -717,7 +717,7 @@ impl Workbook {
     }
 
     /// Set the outline level of a row (0-7).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_row_outline_level(
         &mut self,
         env: Env,
@@ -733,7 +733,7 @@ impl Workbook {
     }
 
     /// Get the outline level of a row. Returns 0 if not set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_row_outline_level(&self, env: Env, sheet: String, row: f64) -> Result<u8> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner
@@ -742,7 +742,7 @@ impl Workbook {
     }
 
     /// Set the width of a column (e.g., "A", "B", "AA").
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_width(
         &mut self,
         env: Env,
@@ -756,7 +756,7 @@ impl Workbook {
     }
 
     /// Get the width of a column, or null if not explicitly set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_col_width(&self, env: Env, sheet: String, col: String) -> Result<Option<f64>> {
         self.inner
             .get_col_width(&sheet, &col)
@@ -764,7 +764,7 @@ impl Workbook {
     }
 
     /// Set whether a column is visible.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_visible(
         &mut self,
         env: Env,
@@ -778,7 +778,7 @@ impl Workbook {
     }
 
     /// Get whether a column is visible. Returns true if visible (not hidden).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_col_visible(&self, env: Env, sheet: String, col: String) -> Result<bool> {
         self.inner
             .get_col_visible(&sheet, &col)
@@ -786,7 +786,7 @@ impl Workbook {
     }
 
     /// Set the outline level of a column (0-7).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_outline_level(
         &mut self,
         env: Env,
@@ -801,7 +801,7 @@ impl Workbook {
     }
 
     /// Get the outline level of a column. Returns 0 if not set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_col_outline_level(&self, env: Env, sheet: String, col: String) -> Result<u8> {
         self.inner
             .get_col_outline_level(&sheet, &col)
@@ -809,7 +809,7 @@ impl Workbook {
     }
 
     /// Insert empty columns starting at the given column letter.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn insert_cols(&mut self, env: Env, sheet: String, col: String, count: f64) -> Result<()> {
         let count = checked_u32("count", count).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -818,7 +818,7 @@ impl Workbook {
     }
 
     /// Remove a column by letter.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_col(&mut self, env: Env, sheet: String, col: String) -> Result<()> {
         self.inner_mut()?
             .remove_col(&sheet, &col)
@@ -826,7 +826,7 @@ impl Workbook {
     }
 
     /// Add a style definition. Returns the style ID for use with setCellStyle.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_style(&mut self, env: Env, style: JsStyle) -> Result<u32> {
         let core_style = js_style_to_core(&style)?;
         self.inner_mut()?
@@ -835,7 +835,7 @@ impl Workbook {
     }
 
     /// Get the style ID applied to a cell, or null if default.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cell_style(&self, env: Env, sheet: String, cell: String) -> Result<Option<u32>> {
         self.inner
             .get_cell_style(&sheet, &cell)
@@ -843,7 +843,7 @@ impl Workbook {
     }
 
     /// Apply a style ID to a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_style(
         &mut self,
         env: Env,
@@ -858,7 +858,7 @@ impl Workbook {
     }
 
     /// Apply a style ID to an entire row.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_row_style(
         &mut self,
         env: Env,
@@ -874,7 +874,7 @@ impl Workbook {
     }
 
     /// Get the style ID for a row. Returns 0 if not set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_row_style(&self, env: Env, sheet: String, row: f64) -> Result<u32> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner
@@ -883,7 +883,7 @@ impl Workbook {
     }
 
     /// Apply a style ID to an entire column.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_col_style(
         &mut self,
         env: Env,
@@ -898,7 +898,7 @@ impl Workbook {
     }
 
     /// Get the style ID for a column. Returns 0 if not set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_col_style(&self, env: Env, sheet: String, col: String) -> Result<u32> {
         self.inner
             .get_col_style(&sheet, &col)
@@ -906,7 +906,7 @@ impl Workbook {
     }
 
     /// Add a chart to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_chart(
         &mut self,
         env: Env,
@@ -950,7 +950,7 @@ impl Workbook {
     }
 
     /// Add a shape to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_shape(&mut self, env: Env, sheet: String, config: JsShapeConfig) -> Result<()> {
         let core_config = sheetkit_core::shape::ShapeConfig {
             shape_type: parse_shape_type(&config.shape_type)?,
@@ -967,7 +967,7 @@ impl Workbook {
     }
 
     /// Add a form control to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_form_control(
         &mut self,
         env: Env,
@@ -981,7 +981,7 @@ impl Workbook {
     }
 
     /// Get all form controls on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_form_controls(&mut self, env: Env, sheet: String) -> Result<Vec<JsFormControlInfo>> {
         let controls = self
             .inner_mut()?
@@ -991,7 +991,7 @@ impl Workbook {
     }
 
     /// Delete a form control by index.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_form_control(&mut self, env: Env, sheet: String, index: f64) -> Result<()> {
         let index = checked_u32("index", index).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -1000,7 +1000,7 @@ impl Workbook {
     }
 
     /// Add an image to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_image(&mut self, env: Env, sheet: String, config: JsImageConfig) -> Result<()> {
         let core_config = ImageConfig {
             data: config.data.to_vec(),
@@ -1015,7 +1015,7 @@ impl Workbook {
     }
 
     /// Delete a chart anchored at the given cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_chart(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?
             .delete_chart(&sheet, &cell)
@@ -1023,7 +1023,7 @@ impl Workbook {
     }
 
     /// Delete a picture anchored at the given cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_picture(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?
             .delete_picture(&sheet, &cell)
@@ -1031,7 +1031,7 @@ impl Workbook {
     }
 
     /// Get all pictures anchored at the given cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_pictures(
         &self,
         env: Env,
@@ -1055,7 +1055,7 @@ impl Workbook {
     }
 
     /// Get all cells that have pictures anchored to them on the given sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_picture_cells(&self, env: Env, sheet: String) -> Result<Vec<String>> {
         self.inner
             .get_picture_cells(&sheet)
@@ -1063,7 +1063,7 @@ impl Workbook {
     }
 
     /// Merge a range of cells on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn merge_cells(
         &mut self,
         env: Env,
@@ -1077,7 +1077,7 @@ impl Workbook {
     }
 
     /// Remove a merged cell range from a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn unmerge_cell(&mut self, env: Env, sheet: String, reference: String) -> Result<()> {
         self.inner_mut()?
             .unmerge_cell(&sheet, &reference)
@@ -1085,7 +1085,7 @@ impl Workbook {
     }
 
     /// Get all merged cell ranges on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_merge_cells(&self, env: Env, sheet: String) -> Result<Vec<String>> {
         self.inner
             .get_merge_cells(&sheet)
@@ -1093,7 +1093,7 @@ impl Workbook {
     }
 
     /// Add a data validation rule to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_data_validation(
         &mut self,
         env: Env,
@@ -1127,7 +1127,7 @@ impl Workbook {
     }
 
     /// Get all data validations on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_data_validations(
         &self,
         env: Env,
@@ -1141,7 +1141,7 @@ impl Workbook {
     }
 
     /// Remove a data validation by sqref.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_data_validation(&mut self, env: Env, sheet: String, sqref: String) -> Result<()> {
         self.inner_mut()?
             .remove_data_validation(&sheet, &sqref)
@@ -1149,7 +1149,7 @@ impl Workbook {
     }
 
     /// Set conditional formatting rules on a cell range.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_conditional_format(
         &mut self,
         env: Env,
@@ -1167,7 +1167,7 @@ impl Workbook {
     }
 
     /// Get all conditional formatting rules for a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_conditional_formats(
         &self,
         env: Env,
@@ -1187,7 +1187,7 @@ impl Workbook {
     }
 
     /// Delete conditional formatting for a specific cell range.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_conditional_format(
         &mut self,
         env: Env,
@@ -1200,7 +1200,7 @@ impl Workbook {
     }
 
     /// Add a comment to a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_comment(&mut self, env: Env, sheet: String, config: JsCommentConfig) -> Result<()> {
         let core_config = CommentConfig {
             cell: config.cell,
@@ -1213,7 +1213,7 @@ impl Workbook {
     }
 
     /// Get all comments on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_comments(&mut self, env: Env, sheet: String) -> Result<Vec<JsCommentConfig>> {
         let comments = self
             .inner_mut()?
@@ -1230,7 +1230,7 @@ impl Workbook {
     }
 
     /// Remove a comment from a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_comment(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?
             .remove_comment(&sheet, &cell)
@@ -1238,7 +1238,7 @@ impl Workbook {
     }
 
     /// Add a threaded comment to a cell. Returns the comment ID.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_threaded_comment(
         &mut self,
         env: Env,
@@ -1257,7 +1257,7 @@ impl Workbook {
     }
 
     /// Get all threaded comments for a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_threaded_comments(
         &self,
         env: Env,
@@ -1283,7 +1283,7 @@ impl Workbook {
     }
 
     /// Get threaded comments for a specific cell on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_threaded_comments_by_cell(
         &self,
         env: Env,
@@ -1310,7 +1310,7 @@ impl Workbook {
     }
 
     /// Delete a threaded comment by ID.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_threaded_comment(
         &mut self,
         env: Env,
@@ -1323,7 +1323,7 @@ impl Workbook {
     }
 
     /// Set the resolved (done) state of a threaded comment.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn resolve_threaded_comment(
         &mut self,
         env: Env,
@@ -1337,7 +1337,7 @@ impl Workbook {
     }
 
     /// Add a person to the person list. Returns the person ID.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_person(&mut self, input: JsPersonInput) -> Result<String> {
         let core_input = PersonInput {
             display_name: input.display_name,
@@ -1348,7 +1348,7 @@ impl Workbook {
     }
 
     /// Get all persons in the person list.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_persons(&self) -> Vec<JsPersonData> {
         self.inner
             .get_persons()
@@ -1363,7 +1363,7 @@ impl Workbook {
     }
 
     /// Set an auto-filter on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_auto_filter(&mut self, env: Env, sheet: String, range: String) -> Result<()> {
         self.inner_mut()?
             .set_auto_filter(&sheet, &range)
@@ -1371,7 +1371,7 @@ impl Workbook {
     }
 
     /// Remove the auto-filter from a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_auto_filter(&mut self, env: Env, sheet: String) -> Result<()> {
         self.inner_mut()?
             .remove_auto_filter(&sheet)
@@ -1379,7 +1379,7 @@ impl Workbook {
     }
 
     /// Create a new stream writer for a new sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn new_stream_writer(
         &self,
         env: Env,
@@ -1398,7 +1398,7 @@ impl Workbook {
     }
 
     /// Apply a stream writer's output to the workbook. Returns the sheet index.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn apply_stream_writer(&mut self, env: Env, writer: &mut JsStreamWriter) -> Result<u32> {
         let workbook = self.inner_mut()?;
         let inner_writer = writer
@@ -1412,7 +1412,7 @@ impl Workbook {
     }
 
     /// Set core document properties (title, creator, etc.).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_doc_props(&mut self, props: JsDocProperties) -> Result<()> {
         self.inner_mut()?
             .set_doc_props(js_doc_props_to_core(&props));
@@ -1420,13 +1420,13 @@ impl Workbook {
     }
 
     /// Get core document properties.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_doc_props(&self) -> JsDocProperties {
         core_doc_props_to_js(&self.inner.get_doc_props())
     }
 
     /// Set application properties (company, app version, etc.).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_app_props(&mut self, props: JsAppProperties) -> Result<()> {
         self.inner_mut()?
             .set_app_props(js_app_props_to_core(&props)?);
@@ -1434,13 +1434,13 @@ impl Workbook {
     }
 
     /// Get application properties.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_app_props(&self) -> JsAppProperties {
         core_app_props_to_js(&self.inner.get_app_props())
     }
 
     /// Set a custom property. Value can be string, number, or boolean.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_custom_property(
         &mut self,
         name: String,
@@ -1462,7 +1462,7 @@ impl Workbook {
     }
 
     /// Get a custom property value, or null if not found.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_custom_property(&self, name: String) -> Option<Either3<String, f64, bool>> {
         match self.inner.get_custom_property(&name) {
             Some(CustomPropertyValue::String(s)) => Some(Either3::A(s)),
@@ -1475,13 +1475,13 @@ impl Workbook {
     }
 
     /// Delete a custom property. Returns true if it existed.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_custom_property(&mut self, name: String) -> Result<bool> {
         Ok(self.inner_mut()?.delete_custom_property(&name))
     }
 
     /// Protect the workbook structure/windows with optional password.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn protect_workbook(&mut self, config: JsWorkbookProtectionConfig) -> Result<()> {
         self.inner_mut()?
             .protect_workbook(WorkbookProtectionConfig {
@@ -1494,14 +1494,14 @@ impl Workbook {
     }
 
     /// Remove workbook protection.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn unprotect_workbook(&mut self) -> Result<()> {
         self.inner_mut()?.unprotect_workbook();
         Ok(())
     }
 
     /// Check if the workbook is protected.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn is_workbook_protected(&self) -> bool {
         self.inner.is_workbook_protected()
     }
@@ -1509,7 +1509,7 @@ impl Workbook {
     /// Set freeze panes on a sheet.
     /// The cell reference indicates the top-left cell of the scrollable area.
     /// For example, "A2" freezes row 1, "B1" freezes column A.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_panes(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?
             .set_panes(&sheet, &cell)
@@ -1517,7 +1517,7 @@ impl Workbook {
     }
 
     /// Remove any freeze or split panes from a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn unset_panes(&mut self, env: Env, sheet: String) -> Result<()> {
         self.inner_mut()?
             .unset_panes(&sheet)
@@ -1525,7 +1525,7 @@ impl Workbook {
     }
 
     /// Get the current freeze pane cell reference for a sheet, or null if none.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_panes(&self, env: Env, sheet: String) -> Result<Option<String>> {
         self.inner
             .get_panes(&sheet)
@@ -1533,7 +1533,7 @@ impl Workbook {
     }
 
     /// Set page margins on a sheet (values in inches).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_page_margins(
         &mut self,
         env: Env,
@@ -1554,7 +1554,7 @@ impl Workbook {
     }
 
     /// Get page margins for a sheet. Returns defaults if not explicitly set.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_page_margins(&self, env: Env, sheet: String) -> Result<JsPageMargins> {
         let m = self
             .inner
@@ -1571,7 +1571,7 @@ impl Workbook {
     }
 
     /// Set page setup options (paper size, orientation, scale, fit-to-page).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_page_setup(&mut self, env: Env, sheet: String, setup: JsPageSetup) -> Result<()> {
         let orientation = setup
             .orientation
@@ -1591,7 +1591,7 @@ impl Workbook {
     }
 
     /// Get the page setup for a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_page_setup(&self, env: Env, sheet: String) -> Result<JsPageSetup> {
         let orientation = self
             .inner
@@ -1615,7 +1615,7 @@ impl Workbook {
     }
 
     /// Set header and footer text for printing.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_header_footer(
         &mut self,
         env: Env,
@@ -1630,7 +1630,7 @@ impl Workbook {
 
     /// Get the header and footer text for a sheet.
     /// Returns an object with `header` and `footer` fields, each possibly null.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_header_footer(&self, env: Env, sheet: String) -> Result<JsHeaderFooter> {
         let (header, footer) = self
             .inner
@@ -1640,7 +1640,7 @@ impl Workbook {
     }
 
     /// Set print options on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_print_options(
         &mut self,
         env: Env,
@@ -1659,7 +1659,7 @@ impl Workbook {
     }
 
     /// Get print options for a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_print_options(&self, env: Env, sheet: String) -> Result<JsPrintOptions> {
         let (gl, hd, hc, vc) = self
             .inner
@@ -1674,7 +1674,7 @@ impl Workbook {
     }
 
     /// Insert a horizontal page break before the given 1-based row.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn insert_page_break(&mut self, env: Env, sheet: String, row: f64) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -1683,7 +1683,7 @@ impl Workbook {
     }
 
     /// Remove a horizontal page break at the given 1-based row.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_page_break(&mut self, env: Env, sheet: String, row: f64) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         self.inner_mut()?
@@ -1692,7 +1692,7 @@ impl Workbook {
     }
 
     /// Get all row page break positions (1-based row numbers).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_page_breaks(&self, env: Env, sheet: String) -> Result<Vec<u32>> {
         self.inner
             .get_page_breaks(&sheet)
@@ -1700,7 +1700,7 @@ impl Workbook {
     }
 
     /// Set a hyperlink on a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_hyperlink(
         &mut self,
         env: Env,
@@ -1721,7 +1721,7 @@ impl Workbook {
     }
 
     /// Get hyperlink information for a cell, or null if no hyperlink exists.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cell_hyperlink(
         &self,
         env: Env,
@@ -1736,7 +1736,7 @@ impl Workbook {
     }
 
     /// Delete a hyperlink from a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_cell_hyperlink(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?
             .delete_cell_hyperlink(&sheet, &cell)
@@ -1745,7 +1745,7 @@ impl Workbook {
 
     /// Get all rows with their data from a sheet.
     /// Only rows that contain at least one cell are included.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_rows(
         &self,
         env: Env,
@@ -1783,7 +1783,7 @@ impl Workbook {
 
     /// Serialize a sheet's cell data into a compact binary buffer (v1 format).
     /// Returns the raw bytes suitable for efficient JS-side decoding.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_rows_buffer(
         &self,
         env: Env,
@@ -1811,7 +1811,7 @@ impl Workbook {
     /// Serialize a sheet's cell data into a compact binary buffer (v2 format).
     /// The v2 format inlines strings with each cell, eliminating the global
     /// string table and enabling incremental row-by-row decoding.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_rows_buffer_v2(
         &self,
         env: Env,
@@ -1843,7 +1843,7 @@ impl Workbook {
     /// `getRowsBufferV2` under the same options. `consumedOutputBytes` is the
     /// size of a row buffer already produced with those options; it counts
     /// against `limits.maxOutputBytes` before this list (default 0).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_formula_cells(
         &self,
         env: Env,
@@ -1889,7 +1889,7 @@ impl Workbook {
     /// Apply cell data from a binary buffer to a sheet.
     /// The buffer must follow the raw transfer binary format.
     /// Optionally specify a start cell (default "A1").
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_sheet_data_buffer(
         &mut self,
         env: Env,
@@ -1917,7 +1917,7 @@ impl Workbook {
 
     /// Get all columns with their data from a sheet.
     /// Only columns that have data are included.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cols(
         &self,
         env: Env,
@@ -1947,7 +1947,7 @@ impl Workbook {
     }
 
     /// Set a formula on a cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_formula(
         &mut self,
         env: Env,
@@ -1965,7 +1965,7 @@ impl Workbook {
 
     /// Fill a single-column range with a formula, adjusting row references
     /// for each row relative to the first cell.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn fill_formula(
         &mut self,
         env: Env,
@@ -1982,7 +1982,7 @@ impl Workbook {
     }
 
     /// Evaluate a formula string against the current workbook data.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn evaluate_formula(
         &self,
         env: Env,
@@ -2000,7 +2000,7 @@ impl Workbook {
     }
 
     /// Recalculate all formula cells in the workbook.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn calculate_all(&mut self, env: Env, limits: Option<JsFormulaLimits>) -> Result<()> {
         let limits = js_formula_limits_to_core(limits.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
@@ -2010,7 +2010,7 @@ impl Workbook {
     }
 
     /// Add a pivot table to the workbook.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_pivot_table(
         &mut self,
         env: Env,
@@ -2075,7 +2075,7 @@ impl Workbook {
     }
 
     /// Get all pivot tables in the workbook.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_pivot_tables(&self) -> Vec<JsPivotTableInfo> {
         self.inner
             .get_pivot_tables()
@@ -2091,7 +2091,7 @@ impl Workbook {
     }
 
     /// Delete a pivot table by name.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_pivot_table(&mut self, env: Env, name: String) -> Result<()> {
         self.inner_mut()?
             .delete_pivot_table(&name)
@@ -2099,7 +2099,7 @@ impl Workbook {
     }
 
     /// Add a sparkline to a worksheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_sparkline(
         &mut self,
         env: Env,
@@ -2113,7 +2113,7 @@ impl Workbook {
     }
 
     /// Get all sparklines for a worksheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_sparklines(&self, env: Env, sheet: String) -> Result<Vec<JsSparklineConfig>> {
         let sparklines = self
             .inner
@@ -2123,7 +2123,7 @@ impl Workbook {
     }
 
     /// Remove a sparkline by its location cell reference.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn remove_sparkline(&mut self, env: Env, sheet: String, location: String) -> Result<()> {
         self.inner_mut()?
             .remove_sparkline(&sheet, &location)
@@ -2131,7 +2131,7 @@ impl Workbook {
     }
 
     /// Add a slicer to a sheet targeting a table column.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_slicer(&mut self, env: Env, sheet: String, config: JsSlicerConfig) -> Result<()> {
         let core_config = sheetkit_core::slicer::SlicerConfig {
             name: config.name,
@@ -2152,7 +2152,7 @@ impl Workbook {
     }
 
     /// Get all slicers on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_slicers(&self, env: Env, sheet: String) -> Result<Vec<JsSlicerInfo>> {
         let slicers = self
             .inner
@@ -2171,7 +2171,7 @@ impl Workbook {
     }
 
     /// Delete a slicer by name from a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_slicer(&mut self, env: Env, sheet: String, name: String) -> Result<()> {
         self.inner_mut()?
             .delete_slicer(&sheet, &name)
@@ -2179,7 +2179,7 @@ impl Workbook {
     }
 
     /// Set a cell to a rich text value with multiple formatted runs.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_cell_rich_text(
         &mut self,
         env: Env,
@@ -2204,7 +2204,7 @@ impl Workbook {
     }
 
     /// Get rich text runs for a cell, or null if not rich text.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_cell_rich_text(
         &self,
         env: Env,
@@ -2231,7 +2231,7 @@ impl Workbook {
 
     /// Resolve a theme color by index (0-11) with optional tint.
     /// Returns the ARGB hex string (e.g. "FF4472C4") or null if out of range.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_theme_color(&self, index: f64, tint: Option<f64>) -> Result<Option<String>> {
         let index = checked_u32("index", index).map_err(invalid_arg)?;
         Ok(self.inner.get_theme_color(index, tint))
@@ -2239,7 +2239,7 @@ impl Workbook {
 
     /// Add or update a defined name. If a name with the same name and scope
     /// already exists, its value and comment are updated.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_defined_name(&mut self, env: Env, config: JsDefinedNameConfig) -> Result<()> {
         self.inner_mut()?
             .set_defined_name(
@@ -2253,7 +2253,7 @@ impl Workbook {
 
     /// Get a defined name by name and optional scope (sheet name).
     /// Returns null if no matching defined name is found.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_defined_name(
         &self,
         env: Env,
@@ -2268,7 +2268,7 @@ impl Workbook {
     }
 
     /// Get all defined names in the workbook.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_defined_names(&self) -> Vec<JsDefinedNameInfo> {
         self.inner
             .get_all_defined_names()
@@ -2278,7 +2278,7 @@ impl Workbook {
     }
 
     /// Delete a defined name by name and optional scope (sheet name).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_defined_name(
         &mut self,
         env: Env,
@@ -2291,7 +2291,7 @@ impl Workbook {
     }
 
     /// Protect a sheet with optional password and permission settings.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn protect_sheet(
         &mut self,
         env: Env,
@@ -2308,7 +2308,7 @@ impl Workbook {
     }
 
     /// Remove sheet protection.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn unprotect_sheet(&mut self, env: Env, sheet: String) -> Result<()> {
         self.inner_mut()?
             .unprotect_sheet(&sheet)
@@ -2316,7 +2316,7 @@ impl Workbook {
     }
 
     /// Check if a sheet is protected.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn is_sheet_protected(&self, env: Env, sheet: String) -> Result<bool> {
         self.inner
             .is_sheet_protected(&sheet)
@@ -2324,7 +2324,7 @@ impl Workbook {
     }
 
     /// Set sheet view options (gridlines, zoom, view mode, etc.).
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_sheet_view_options(
         &mut self,
         env: Env,
@@ -2350,7 +2350,7 @@ impl Workbook {
     }
 
     /// Get sheet view options.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_sheet_view_options(&self, env: Env, sheet: String) -> Result<JsSheetViewOptions> {
         let opts = self
             .inner
@@ -2367,7 +2367,7 @@ impl Workbook {
     }
 
     /// Get the workbook format ("xlsx", "xlsm", "xltx", "xltm", "xlam").
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_format(&self) -> String {
         match self.inner.format() {
             WorkbookFormat::Xlsx => "xlsx".to_string(),
@@ -2379,7 +2379,7 @@ impl Workbook {
     }
 
     /// Add a table to a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn add_table(&mut self, env: Env, sheet: String, config: JsTableConfig) -> Result<()> {
         let core_config = TableConfig {
             name: config.name,
@@ -2408,7 +2408,7 @@ impl Workbook {
     }
 
     /// Get all tables on a sheet.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_tables(&self, env: Env, sheet: String) -> Result<Vec<JsTableInfo>> {
         let tables = self
             .inner
@@ -2429,7 +2429,7 @@ impl Workbook {
     }
 
     /// Delete a table from a sheet by name.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn delete_table(&mut self, env: Env, sheet: String, name: String) -> Result<()> {
         self.inner_mut()?
             .delete_table(&sheet, &name)
@@ -2437,7 +2437,7 @@ impl Workbook {
     }
 
     /// Set sheet visibility ("visible", "hidden", or "veryHidden").
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn set_sheet_visibility(
         &mut self,
         env: Env,
@@ -2461,7 +2461,7 @@ impl Workbook {
     }
 
     /// Get sheet visibility. Returns "visible", "hidden", or "veryHidden".
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_sheet_visibility(&self, env: Env, sheet: String) -> Result<String> {
         let vis = self
             .inner
@@ -2475,7 +2475,7 @@ impl Workbook {
     }
 
     /// Render a worksheet to an SVG string.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn render_to_svg(
         &self,
         env: Env,
@@ -2501,7 +2501,7 @@ impl Workbook {
     }
 
     /// Get the raw VBA project binary (xl/vbaProject.bin), or null if not present.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_vba_project(&self) -> Option<Buffer> {
         self.inner
             .get_vba_project()
@@ -2511,7 +2511,7 @@ impl Workbook {
     /// Create an owned forward-only streaming reader for the named sheet.
     /// The reader owns an independent bounded source and shared SST snapshot,
     /// enabling a lifetime independent from the workbook.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn open_sheet_reader(
         &self,
         env: Env,
@@ -2530,7 +2530,7 @@ impl Workbook {
 
     /// Extract VBA module source code from the workbook's VBA project.
     /// Returns null if no VBA project is present.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn get_vba_modules(
         &self,
         env: Env,
@@ -2605,7 +2605,7 @@ pub struct NativeSheetStreamReader {
 #[napi]
 impl NativeSheetStreamReader {
     /// Read the next batch of rows. Returns null when there are no more rows.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn next_batch(
         &mut self,
         env: Env,
@@ -2643,7 +2643,7 @@ impl NativeSheetStreamReader {
     }
 
     /// Returns true if there are potentially more rows to read.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn has_more(&self) -> Result<bool> {
         let reader = self
             .inner
@@ -2655,7 +2655,7 @@ impl NativeSheetStreamReader {
     /// Read the next batch of rows as a compact buffer that the TypeScript
     /// wrapper decodes into the same objects `nextBatch` returns.
     /// Returns null when there are no more rows.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn next_batch_buffer(
         &mut self,
         env: Env,
@@ -2678,7 +2678,7 @@ impl NativeSheetStreamReader {
     }
 
     /// Close the reader and release resources.
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn close(&mut self) -> Result<()> {
         self.inner.take();
         Ok(())

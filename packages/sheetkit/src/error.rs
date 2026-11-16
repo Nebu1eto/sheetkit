@@ -49,6 +49,29 @@ fn open_on_thread(
     }
 }
 
+/// Message of the error an async task rejects with when its work panicked.
+///
+/// It is fixed so that panic text, which can quote file content, does not
+/// reach JavaScript.
+const TASK_PANIC_MESSAGE: &str =
+    "internal error: a native SheetKit operation panicked; discard the workbook it used";
+
+/// Run the body of a `Task::compute` and turn a panic into an error.
+///
+/// `compute` runs on a libuv worker thread inside an `extern "C"` callback,
+/// where an unwinding panic aborts the whole process. This also covers a
+/// panic that `open_on_thread` resumes. The payload is leaked instead of
+/// dropped, because a payload whose `Drop` panics would unwind out of here.
+fn contain_task_panic<T>(compute: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(compute)).unwrap_or_else(|payload| {
+        std::mem::forget(payload);
+        Err(Error::new(
+            Status::GenericFailure,
+            TASK_PANIC_MESSAGE.to_string(),
+        ))
+    })
+}
+
 fn create_resource_limit_error(
     env: &Env,
     metadata: ResourceLimitError,
@@ -134,12 +157,14 @@ impl Task for SavePathTask {
     type JsValue = ();
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.workbook
-            .save_with_options(&self.path, self.limits, self.options)
-            .map_err(|error| {
-                self.resource_error = error.resource_metadata().copied();
-                Error::from_reason(error.to_string())
-            })
+        contain_task_panic(|| {
+            self.workbook
+                .save_with_options(&self.path, self.limits, self.options)
+                .map_err(|error| {
+                    self.resource_error = error.resource_metadata().copied();
+                    Error::from_reason(error.to_string())
+                })
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -212,18 +237,20 @@ impl Task for SavePasswordTask {
     type JsValue = ();
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.workbook
-            .save_with_password_with_options(
-                &self.path,
-                &self.password,
-                self.limits,
-                sheetkit_core::save::SaveLimits::default(),
-                self.options,
-            )
-            .map_err(|error| {
-                self.resource_error = error.resource_metadata().copied();
-                Error::from_reason(error.to_string())
-            })
+        contain_task_panic(|| {
+            self.workbook
+                .save_with_password_with_options(
+                    &self.path,
+                    &self.password,
+                    self.limits,
+                    sheetkit_core::save::SaveLimits::default(),
+                    self.options,
+                )
+                .map_err(|error| {
+                    self.resource_error = error.resource_metadata().copied();
+                    Error::from_reason(error.to_string())
+                })
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -241,12 +268,14 @@ impl Task for WriteBufferTask {
     type JsValue = Buffer;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.workbook
-            .save_to_buffer_with_limits(self.limits)
-            .map_err(|error| {
-                self.resource_error = error.resource_metadata().copied();
-                Error::from_reason(error.to_string())
-            })
+        contain_task_panic(|| {
+            self.workbook
+                .save_to_buffer_with_limits(self.limits)
+                .map_err(|error| {
+                    self.resource_error = error.resource_metadata().copied();
+                    Error::from_reason(error.to_string())
+                })
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -284,12 +313,14 @@ impl Task for OpenPathTask {
     type JsValue = Workbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let (path, options) = (&self.path, &self.options);
-        open_on_thread(|| sheetkit_core::workbook::Workbook::open_with_options(path, options))
-            .map_err(|error| {
-                self.resource_error = error.resource_metadata().copied();
-                Error::from_reason(error.to_string())
-            })
+        contain_task_panic(|| {
+            let (path, options) = (&self.path, &self.options);
+            open_on_thread(|| sheetkit_core::workbook::Workbook::open_with_options(path, options))
+                .map_err(|error| {
+                    self.resource_error = error.resource_metadata().copied();
+                    Error::from_reason(error.to_string())
+                })
+        })
     }
 
     fn resolve(&mut self, _env: Env, inner: Self::Output) -> Result<Self::JsValue> {
@@ -327,13 +358,15 @@ impl Task for OpenBufferTask {
     type JsValue = Workbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let (data, options) = (&self.data, &self.options);
-        open_on_thread(|| {
-            sheetkit_core::workbook::Workbook::open_from_buffer_with_options(data, options)
-        })
-        .map_err(|error| {
-            self.resource_error = error.resource_metadata().copied();
-            Error::from_reason(error.to_string())
+        contain_task_panic(|| {
+            let (data, options) = (&self.data, &self.options);
+            open_on_thread(|| {
+                sheetkit_core::workbook::Workbook::open_from_buffer_with_options(data, options)
+            })
+            .map_err(|error| {
+                self.resource_error = error.resource_metadata().copied();
+                Error::from_reason(error.to_string())
+            })
         })
     }
 
@@ -378,15 +411,17 @@ impl Task for OpenPasswordTask {
     type JsValue = Workbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let (path, password, options) = (&self.path, &self.password, &self.options);
-        open_on_thread(|| {
-            sheetkit_core::workbook::Workbook::open_with_password_with_options(
-                path, password, options,
-            )
-        })
-        .map_err(|error| {
-            self.resource_error = error.resource_metadata().copied();
-            Error::from_reason(error.to_string())
+        contain_task_panic(|| {
+            let (path, password, options) = (&self.path, &self.password, &self.options);
+            open_on_thread(|| {
+                sheetkit_core::workbook::Workbook::open_with_password_with_options(
+                    path, password, options,
+                )
+            })
+            .map_err(|error| {
+                self.resource_error = error.resource_metadata().copied();
+                Error::from_reason(error.to_string())
+            })
         })
     }
 
@@ -431,15 +466,17 @@ impl Task for OpenBufferPasswordTask {
     type JsValue = Workbook;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let (data, password, options) = (&self.data, &self.password, &self.options);
-        open_on_thread(|| {
-            sheetkit_core::workbook::Workbook::open_from_buffer_with_password_with_options(
-                data, password, options,
-            )
-        })
-        .map_err(|error| {
-            self.resource_error = error.resource_metadata().copied();
-            Error::from_reason(error.to_string())
+        contain_task_panic(|| {
+            let (data, password, options) = (&self.data, &self.password, &self.options);
+            open_on_thread(|| {
+                sheetkit_core::workbook::Workbook::open_from_buffer_with_password_with_options(
+                    data, password, options,
+                )
+            })
+            .map_err(|error| {
+                self.resource_error = error.resource_metadata().copied();
+                Error::from_reason(error.to_string())
+            })
         })
     }
 
@@ -484,5 +521,73 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"open panicked"));
+    }
+    #[test]
+    fn task_panic_becomes_a_fixed_error() {
+        let contained = super::contain_task_panic::<()>(|| panic!("file text secret.xlsx"));
+        let error = contained.unwrap_err();
+        assert_eq!(error.status, napi::Status::GenericFailure);
+        assert_eq!(error.reason, super::TASK_PANIC_MESSAGE);
+        assert!(!error.reason.contains("secret"));
+
+        let resumed = super::contain_task_panic(|| {
+            open_on_thread(|| panic!("open panicked"))
+                .map(drop)
+                .map_err(|error| napi::Error::from_reason(error.to_string()))
+        });
+        assert_eq!(resumed.unwrap_err().reason, super::TASK_PANIC_MESSAGE);
+
+        assert_eq!(super::contain_task_panic(|| Ok(7)).unwrap(), 7);
+        let passed = super::contain_task_panic::<()>(|| Err(napi::Error::from_reason("kept")));
+        assert_eq!(passed.unwrap_err().reason, "kept");
+    }
+
+    /// Every exported method must contain panics at the napi boundary: a
+    /// panic that unwinds into the `extern "C"` callback aborts Node.
+    #[test]
+    fn every_exported_method_catches_panics() {
+        for (file, source) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("stream.rs", include_str!("stream.rs")),
+        ] {
+            let lines: Vec<&str> = source.lines().map(str::trim).collect();
+            let mut methods = 0;
+            for (index, line) in lines.iter().enumerate() {
+                if !line.starts_with("#[napi") {
+                    continue;
+                }
+                let item = lines[index + 1..]
+                    .iter()
+                    .find(|next| !next.starts_with("#[") && !next.starts_with("///"))
+                    .unwrap();
+                if item.contains("fn ") {
+                    methods += 1;
+                    assert!(
+                        line.contains("catch_unwind"),
+                        "{file}:{} exports a function without catch_unwind",
+                        index + 1
+                    );
+                }
+            }
+            assert!(methods > 0, "{file} exports no methods");
+        }
+
+        let source = include_str!("error.rs");
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let computes: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("fn compute(&mut self)"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(computes.len(), 7);
+        for index in computes {
+            assert_eq!(
+                lines[index + 1],
+                "contain_task_panic(|| {",
+                "error.rs:{} computes outside contain_task_panic",
+                index + 1
+            );
+        }
     }
 }
