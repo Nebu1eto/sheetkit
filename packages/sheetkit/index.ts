@@ -2210,7 +2210,12 @@ class Workbook {
     this.#native.removeDataValidation(sheet, sqref);
   }
 
-  /** Set conditional formatting rules on a cell range. */
+  /**
+   * Set conditional formatting rules on a cell range. `sqref` accepts cells,
+   * two-cell ranges, and whole-column or whole-row ranges separated by
+   * spaces; column and row ranges are stored the way Excel stores them
+   * (`A:A` as `A1:A1048576`, `2:5` as `A2:XFD5`).
+   */
   setConditionalFormat(sheet: string, sqref: string, rules: JsConditionalFormatRule[]): void {
     this.#native.setConditionalFormat(sheet, sqref, ownSnapshot(rules));
   }
@@ -2220,7 +2225,11 @@ class Workbook {
     return this.#native.getConditionalFormats(sheet);
   }
 
-  /** Delete conditional formatting for a specific cell range. */
+  /**
+   * Delete conditional formatting for a specific cell range. Matches stored
+   * ranges exactly or in their normalized form, so `A:A` deletes rules
+   * stored as `A1:A1048576`.
+   */
   deleteConditionalFormat(sheet: string, sqref: string): void {
     this.#native.deleteConditionalFormat(sheet, sqref);
   }

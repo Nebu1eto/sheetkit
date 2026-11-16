@@ -890,30 +890,101 @@ fn escape_formula_string(value: &str) -> String {
     value.replace('"', "\"\"")
 }
 
-/// Accept a list of A1 cell references or `A1:B2` ranges separated by
-/// whitespace, as `ST_Sqref` allows. Absolute markers are tolerated.
-fn validate_sqref(sqref: &str) -> Result<()> {
-    let mut parts = sqref.split_ascii_whitespace().peekable();
-    let valid = parts.peek().is_some()
-        && parts.all(|part| {
-            let mut sides = part.split(':');
-            let first = sides
-                .next()
-                .is_some_and(|cell| crate::utils::cell_ref::cell_name_to_coordinates(cell).is_ok());
-            let second = sides
-                .next()
-                .is_none_or(|cell| crate::utils::cell_ref::cell_name_to_coordinates(cell).is_ok());
-            first && second && sides.next().is_none()
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(Error::InvalidReference {
-            reference: sqref.to_string(),
-        })
+/// Parses a whole-column token such as `A` or `$XFD` into its 1-based
+/// column number.
+fn sqref_column(token: &str) -> Option<u32> {
+    let letters = token.strip_prefix('$').unwrap_or(token);
+    if letters.is_empty() || !letters.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
     }
+    crate::utils::cell_ref::column_name_to_number(letters).ok()
 }
 
+/// Parses a whole-row token such as `5` or `$5` into its 1-based row number.
+fn sqref_row(token: &str) -> Option<u32> {
+    let digits = token.strip_prefix('$').unwrap_or(token);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .bytes()
+        .try_fold(0u32, |row, digit| {
+            row.checked_mul(10)?.checked_add(u32::from(digit - b'0'))
+        })
+        .filter(|row| (1..=crate::utils::constants::MAX_ROWS).contains(row))
+}
+
+/// Appends the stored form of one sqref part to `out`, or returns `None`
+/// when the part is not a cell, a two-cell range, or a whole-column or
+/// whole-row range.
+fn push_sqref_part(part: &str, out: &mut String) -> Option<()> {
+    use crate::utils::cell_ref::{cell_name_to_coordinates, column_number_to_name};
+    use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
+
+    let mut sides = part.split(':');
+    let first = sides.next()?;
+    let second = sides.next();
+    if sides.next().is_some() {
+        return None;
+    }
+    let Some(second) = second else {
+        cell_name_to_coordinates(first).ok()?;
+        out.push_str(part);
+        return Some(());
+    };
+    if cell_name_to_coordinates(first).is_ok() && cell_name_to_coordinates(second).is_ok() {
+        out.push_str(part);
+        return Some(());
+    }
+    if let (Some(a), Some(b)) = (sqref_column(first), sqref_column(second)) {
+        let (start, end) = (a.min(b), a.max(b));
+        out.push_str(&column_number_to_name(start).ok()?);
+        out.push('1');
+        out.push(':');
+        out.push_str(&column_number_to_name(end).ok()?);
+        out.push_str(&MAX_ROWS.to_string());
+        return Some(());
+    }
+    if let (Some(a), Some(b)) = (sqref_row(first), sqref_row(second)) {
+        let (start, end) = (a.min(b), a.max(b));
+        let last_column = column_number_to_name(MAX_COLUMNS).ok()?;
+        out.push_str(&format!("A{start}:{last_column}{end}"));
+        return Some(());
+    }
+    None
+}
+
+/// Validates a conditional-format `sqref` and returns the form to store.
+///
+/// `sqref` is one or more whitespace-separated parts, as `ST_Sqref`
+/// allows. A part is a cell (`B5`), a two-cell range (`A1:B10`), a
+/// whole-column range (`A:C`), or a whole-row range (`2:5`); absolute
+/// markers are accepted in their A1 positions. Cell and two-cell range parts
+/// are kept as given. Column and row ranges become the cell range Excel
+/// stores, in ascending order and without absolute markers: `$C:A` becomes
+/// `A1:C1048576` and `5:2` becomes `A2:XFD5`. Parts are joined by single
+/// spaces. Anything else, such as sheet-qualified references, a lone column
+/// or row, or mixed column and row sides, returns
+/// `Error::InvalidReference`.
+pub(crate) fn normalize_sqref(sqref: &str) -> Result<String> {
+    let invalid = || Error::InvalidReference {
+        reference: sqref.to_string(),
+    };
+    let mut normalized = String::new();
+    for part in sqref.split_ascii_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        push_sqref_part(part, &mut normalized).ok_or_else(invalid)?;
+    }
+    if normalized.is_empty() {
+        return Err(invalid());
+    }
+    Ok(normalized)
+}
+
+/// Returns the first cell of a normalized sqref, which is always a cell
+/// reference such as `A1` or `$B$2`.
 fn first_cell_reference(sqref: &str) -> &str {
     sqref
         .split_whitespace()
@@ -1111,17 +1182,20 @@ fn xml_to_rule(cf_rule: &CfRule, stylesheet: &StyleSheet) -> ConditionalFormatRu
 /// maximum. Returns `Error::InvalidArgument` without modifying the worksheet
 /// or stylesheet when such a priority would exceed `i32::MAX`.
 ///
-/// `sqref` must be one or more whitespace-separated cell references or
-/// two-cell ranges such as `"A1:B10 D1"`; otherwise
-/// `Error::InvalidReference` is returned. Text rules splice its first cell
-/// into their formula, so nothing else may pass.
+/// `sqref` is one or more whitespace-separated cells, two-cell ranges, or
+/// whole-column or whole-row ranges, such as `"A1:B10 D1"`, `"A:C"`, or
+/// `"2:5"`; anything else returns `Error::InvalidReference`. Column and
+/// row ranges are stored the way Excel stores them (`A:A` as
+/// `A1:A1048576`, `1:1` as `A1:XFD1`), and that form is what
+/// [`get_conditional_formats`] returns. Text rules splice the first cell of
+/// the stored form into their formula, so it is always a single cell.
 pub fn set_conditional_format(
     ws: &mut WorksheetXml,
     stylesheet: &mut StyleSheet,
     sqref: &str,
     rules: &[ConditionalFormatRule],
 ) -> Result<()> {
-    validate_sqref(sqref)?;
+    let sqref = normalize_sqref(sqref)?;
     // A custom number format scans the number and differential format
     // tables for an ID; bound them before any mutation.
     if rules.iter().any(|rule| {
@@ -1152,14 +1226,14 @@ pub fn set_conditional_format(
     }
 
     let mut xml_rules = Vec::with_capacity(rules.len());
-    let first_cell = first_cell_reference(sqref);
+    let first_cell = first_cell_reference(&sqref);
     for (rule, priority) in rules.iter().zip(priorities) {
         let cf_rule = rule_to_xml(rule, stylesheet, priority, first_cell);
         xml_rules.push(cf_rule);
     }
 
     ws.conditional_formatting.push(ConditionalFormatting {
-        sqref: sqref.to_string(),
+        sqref,
         cf_rules: xml_rules,
     });
 
@@ -1244,8 +1318,23 @@ pub(crate) fn check_conditional_formats_output(
 }
 
 /// Delete all conditional formatting rules for a specific cell range.
+///
+/// A stored block is removed when its `sqref` equals `sqref` exactly, or
+/// when both normalize (see [`set_conditional_format`]) to the same form,
+/// so `"A:A"` removes a block stored as `A1:A1048576` and the reverse.
+/// Stored values that do not normalize are compared exactly only. Removing
+/// nothing is not an error.
 pub fn delete_conditional_format(ws: &mut WorksheetXml, sqref: &str) -> Result<()> {
-    ws.conditional_formatting.retain(|cf| cf.sqref != sqref);
+    let target = normalize_sqref(sqref).ok();
+    ws.conditional_formatting.retain(|cf| {
+        if cf.sqref == sqref {
+            return false;
+        }
+        match (&target, normalize_sqref(&cf.sqref)) {
+            (Some(target), Ok(stored)) => stored != *target,
+            _ => true,
+        }
+    });
     Ok(())
 }
 
@@ -2643,6 +2732,19 @@ mod tests {
             "A1:",
             "A0",
             "Sheet1!A1",
+            "A",
+            "1",
+            "A:1",
+            "1:A",
+            "0:0",
+            "1048577:1048577",
+            "XFE:XFE",
+            "A1:B",
+            "A:A:B",
+            "A1;B2",
+            "=A1",
+            "$:$",
+            "A:A Sheet1!B:B",
         ] {
             let mut ws = WorksheetXml::default();
             let mut ss = default_stylesheet();
@@ -2654,6 +2756,98 @@ mod tests {
             let mut ws = WorksheetXml::default();
             let mut ss = default_stylesheet();
             set_conditional_format(&mut ws, &mut ss, sqref, &rules).unwrap();
+            assert_eq!(ws.conditional_formatting[0].sqref, sqref);
+        }
+    }
+
+    fn contains_text_rule(text: &str) -> Vec<ConditionalFormatRule> {
+        vec![ConditionalFormatRule {
+            rule_type: ConditionalFormatType::ContainsText {
+                text: text.to_string(),
+            },
+            format: None,
+            priority: None,
+            stop_if_true: false,
+        }]
+    }
+
+    #[test]
+    fn whole_column_and_row_sqrefs_are_stored_like_excel() {
+        for (input, stored) in [
+            ("A:A", "A1:A1048576"),
+            ("A:C", "A1:C1048576"),
+            ("$A:$C", "A1:C1048576"),
+            ("c:a", "A1:C1048576"),
+            ("C:A", "A1:C1048576"),
+            ("XFD:XFD", "XFD1:XFD1048576"),
+            ("1:1", "A1:XFD1"),
+            ("2:5", "A2:XFD5"),
+            ("$5:$2", "A2:XFD5"),
+            ("1048576:1048576", "A1048576:XFD1048576"),
+            ("A:A 3:3 B5", "A1:A1048576 A3:XFD3 B5"),
+            (" A1:B2\t$C$3  D:D ", "A1:B2 $C$3 D1:D1048576"),
+        ] {
+            let mut ws = WorksheetXml::default();
+            let mut ss = default_stylesheet();
+            set_conditional_format(&mut ws, &mut ss, input, &contains_text_rule("x")).unwrap();
+            assert_eq!(ws.conditional_formatting[0].sqref, stored, "{input}");
+            let formats = get_conditional_formats(&ws, &ss);
+            assert_eq!(formats[0].0, stored, "{input}");
+        }
+    }
+
+    #[test]
+    fn text_rules_on_column_and_row_ranges_use_a_real_first_cell() {
+        for (sqref, formula) in [
+            ("A:A", "NOT(ISERROR(SEARCH(\"x\",A1)))"),
+            ("C:B", "NOT(ISERROR(SEARCH(\"x\",B1)))"),
+            ("2:5", "NOT(ISERROR(SEARCH(\"x\",A2)))"),
+            ("4:4 A1", "NOT(ISERROR(SEARCH(\"x\",A4)))"),
+        ] {
+            let mut ws = WorksheetXml::default();
+            let mut ss = default_stylesheet();
+            set_conditional_format(&mut ws, &mut ss, sqref, &contains_text_rule("x")).unwrap();
+            assert_eq!(
+                ws.conditional_formatting[0].cf_rules[0].formulas,
+                vec![formula.to_string()],
+                "{sqref}"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_matches_column_and_row_ranges_in_either_form() {
+        let mut ss = default_stylesheet();
+        let mut ws = WorksheetXml::default();
+        set_conditional_format(&mut ws, &mut ss, "A:A", &contains_text_rule("x")).unwrap();
+        set_conditional_format(&mut ws, &mut ss, "B1", &contains_text_rule("y")).unwrap();
+        delete_conditional_format(&mut ws, "$A:$A").unwrap();
+        let remaining: Vec<&str> = ws
+            .conditional_formatting
+            .iter()
+            .map(|cf| cf.sqref.as_str())
+            .collect();
+        assert_eq!(remaining, vec!["B1"]);
+
+        // Blocks loaded from a file may keep the short form.
+        for (stored, target) in [
+            ("A:A", "A:A"),
+            ("A:A", "A1:A1048576"),
+            ("2:3", "3:2"),
+            ("bogus", "bogus"),
+        ] {
+            let mut ws = WorksheetXml::default();
+            ws.conditional_formatting.push(ConditionalFormatting {
+                sqref: stored.to_string(),
+                cf_rules: vec![],
+            });
+            ws.conditional_formatting.push(ConditionalFormatting {
+                sqref: "Z9".to_string(),
+                cf_rules: vec![],
+            });
+            delete_conditional_format(&mut ws, target).unwrap();
+            assert_eq!(ws.conditional_formatting.len(), 1, "{stored} by {target}");
+            assert_eq!(ws.conditional_formatting[0].sqref, "Z9");
         }
     }
 }

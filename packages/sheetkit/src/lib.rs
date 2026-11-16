@@ -1240,7 +1240,10 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Set conditional formatting rules on a cell range.
+    /// Set conditional formatting rules on a cell range. `sqref` accepts
+    /// cells, two-cell ranges, and whole-column or whole-row ranges
+    /// separated by spaces; column and row ranges are stored the way Excel
+    /// stores them (`A:A` as `A1:A1048576`, `2:5` as `A2:XFD5`).
     #[napi(catch_unwind)]
     pub fn set_conditional_format(
         &mut self,
@@ -1278,7 +1281,9 @@ impl Workbook {
             .collect())
     }
 
-    /// Delete conditional formatting for a specific cell range.
+    /// Delete conditional formatting for a specific cell range. Matches
+    /// stored ranges exactly or in their normalized form, so `A:A` deletes
+    /// rules stored as `A1:A1048576`.
     #[napi(catch_unwind)]
     pub fn delete_conditional_format(
         &mut self,

@@ -24,6 +24,12 @@ impl Workbook {
     }
 
     /// Set conditional formatting rules on a cell range of a sheet.
+    ///
+    /// `sqref` accepts cells, two-cell ranges, and whole-column or whole-row
+    /// ranges separated by whitespace; column and row ranges are stored the
+    /// way Excel stores them (`A:A` as `A1:A1048576`, `2:5` as
+    /// `A2:XFD5`). See [`crate::conditional::set_conditional_format`] for the
+    /// accepted forms and errors.
     pub fn set_conditional_format(
         &mut self,
         sheet: &str,
@@ -54,6 +60,10 @@ impl Workbook {
     }
 
     /// Delete conditional formatting rules for a specific cell range on a sheet.
+    ///
+    /// Matches stored ranges exactly or in their normalized form, so
+    /// `"A:A"` deletes rules stored as `A1:A1048576`. See
+    /// [`crate::conditional::delete_conditional_format`].
     pub fn delete_conditional_format(&mut self, sheet: &str, sqref: &str) -> Result<()> {
         let ws = self.worksheet_mut(sheet)?;
         crate::conditional::delete_conditional_format(ws, sqref)
@@ -2016,6 +2026,50 @@ mod tests {
 
         let info = wb.get_cell_hyperlink("Sheet1", "A1").unwrap();
         assert!(info.is_none());
+    }
+
+    #[test]
+    fn test_whole_column_conditional_format_round_trips_and_deletes() {
+        use crate::conditional::{ConditionalFormatRule, ConditionalFormatType};
+
+        let rule = ConditionalFormatRule {
+            rule_type: ConditionalFormatType::ContainsText {
+                text: "x".to_string(),
+            },
+            format: None,
+            priority: None,
+            stop_if_true: false,
+        };
+        let mut wb = Workbook::new();
+        wb.set_conditional_format("Sheet1", "A:A", std::slice::from_ref(&rule))
+            .unwrap();
+        wb.set_conditional_format("Sheet1", "2:2", std::slice::from_ref(&rule))
+            .unwrap();
+        // A block written by another producer in the short form.
+        wb.worksheet_mut_by_index(0)
+            .unwrap()
+            .conditional_formatting
+            .push(sheetkit_xml::worksheet::ConditionalFormatting {
+                sqref: "C:C".to_string(),
+                cf_rules: vec![],
+            });
+        let buffer = wb.save_to_buffer().unwrap();
+
+        for mode in [ReadMode::Eager, ReadMode::Lazy] {
+            let options = OpenOptions::new().read_mode(mode);
+            let mut wb = Workbook::open_from_buffer_with_options(&buffer, &options).unwrap();
+            let sqrefs: Vec<String> = wb
+                .get_conditional_formats("Sheet1")
+                .unwrap()
+                .into_iter()
+                .map(|(sqref, _)| sqref)
+                .collect();
+            assert_eq!(sqrefs, vec!["A1:A1048576", "A2:XFD2", "C:C"]);
+            wb.delete_conditional_format("Sheet1", "A:A").unwrap();
+            wb.delete_conditional_format("Sheet1", "C:C").unwrap();
+            wb.delete_conditional_format("Sheet1", "A2:XFD2").unwrap();
+            assert!(wb.get_conditional_formats("Sheet1").unwrap().is_empty());
+        }
     }
 
     #[test]
