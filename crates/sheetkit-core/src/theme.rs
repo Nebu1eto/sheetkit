@@ -27,7 +27,7 @@ pub fn resolve_theme_color(theme: &ThemeColors, index: u32, tint: Option<f64>) -
 ///
 /// SpreadsheetML tint changes HLS luminance, with HLS values from 0 to 255.
 fn apply_tint(argb: &str, tint: f64) -> String {
-    if argb.len() != 8 {
+    if argb.len() != 8 || !argb.is_ascii() {
         return argb.to_string();
     }
     let Ok(alpha) = u8::from_str_radix(&argb[0..2], 16) else {
@@ -228,6 +228,15 @@ mod tests {
         let theme = default_theme_colors();
         let color = resolve_theme_color(&theme, 4, Some(0.0));
         assert_eq!(color, Some("FF4472C4".to_string()));
+    }
+
+    #[test]
+    fn test_apply_tint_non_ascii_eight_byte_color_is_returned_unchanged() {
+        let mut theme = default_theme_colors();
+        theme.colors[4] = "FFa\u{e9}bcd".to_string();
+        assert_eq!(theme.colors[4].len(), 8);
+        let color = resolve_theme_color(&theme, 4, Some(0.5));
+        assert_eq!(color, Some("FFa\u{e9}bcd".to_string()));
     }
 
     #[test]

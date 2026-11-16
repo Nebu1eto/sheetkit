@@ -654,9 +654,11 @@ pub(crate) fn parse_form_control_configs(vml_xml: &str) -> Vec<FormControlConfig
 fn parse_single_control(shape_xml: &str) -> Option<FormControlInfo> {
     // Find the ClientData element.
     let cd_start = shape_xml.find("<x:ClientData ")?;
-    let cd_end = shape_xml
+    // Search for the close tag after the open tag so that a stray close tag
+    // earlier in the shape cannot produce an inverted slice range.
+    let cd_end = shape_xml[cd_start..]
         .find("</x:ClientData>")
-        .map(|p| p + "</x:ClientData>".len())?;
+        .map(|p| cd_start + p + "</x:ClientData>".len())?;
     let cd_xml = &shape_xml[cd_start..cd_end];
 
     // Extract ObjectType attribute.
@@ -724,9 +726,9 @@ fn extract_element(xml: &str, tag: &str) -> Option<String> {
 
 /// Extract textbox text from a v:shape element.
 fn extract_textbox_text(shape_xml: &str) -> Option<String> {
-    let tb_start = shape_xml.find("<v:textbox>")?;
-    let tb_end = shape_xml.find("</v:textbox>")?;
-    let tb_content = &shape_xml[tb_start + "<v:textbox>".len()..tb_end];
+    let tb_start = shape_xml.find("<v:textbox>")? + "<v:textbox>".len();
+    let tb_end = tb_start + shape_xml[tb_start..].find("</v:textbox>")?;
+    let tb_content = &shape_xml[tb_start..tb_end];
 
     // Text is inside a <div> or <font> element; extract plain text.
     let mut text = String::new();
@@ -759,7 +761,8 @@ fn extract_anchor_cell(cd_xml: &str) -> Option<String> {
     }
     let col0: u32 = parts[0].parse().ok()?;
     let row0: u32 = parts[2].parse().ok()?;
-    crate::utils::cell_ref::coordinates_to_cell_name(col0 + 1, row0 + 1).ok()
+    crate::utils::cell_ref::coordinates_to_cell_name(col0.checked_add(1)?, row0.checked_add(1)?)
+        .ok()
 }
 
 fn extract_anchor_dimensions(shape_xml: &str) -> Option<(f64, f64)> {
@@ -773,8 +776,8 @@ fn extract_anchor_dimensions(shape_xml: &str) -> Option<(f64, f64)> {
     if parts.len() != 8 {
         return None;
     }
-    let width_units = (parts[4] - parts[0]) * 1024 + parts[5] - parts[1];
-    let height_units = (parts[6] - parts[2]) * 256 + parts[7] - parts[3];
+    let width_units = anchor_span_units(parts[0], parts[1], parts[4], parts[5], 1024)?;
+    let height_units = anchor_span_units(parts[2], parts[3], parts[6], parts[7], 256)?;
     if width_units <= 0 || height_units <= 0 {
         return None;
     }
@@ -782,6 +785,21 @@ fn extract_anchor_dimensions(shape_xml: &str) -> Option<(f64, f64)> {
         width_units as f64 * 48.0 / 1024.0,
         height_units as f64 * 15.0 / 256.0,
     ))
+}
+
+/// Compute `(end - start) * scale + end_offset - start_offset` for file-derived
+/// anchor values, returning None on overflow instead of panicking or wrapping.
+fn anchor_span_units(
+    start: i64,
+    start_offset: i64,
+    end: i64,
+    end_offset: i64,
+    scale: i64,
+) -> Option<i64> {
+    end.checked_sub(start)?
+        .checked_mul(scale)?
+        .checked_add(end_offset)?
+        .checked_sub(start_offset)
 }
 
 /// Merge new form control VML into existing VML bytes (for sheets that

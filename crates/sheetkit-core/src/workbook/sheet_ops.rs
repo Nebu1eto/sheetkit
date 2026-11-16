@@ -3432,11 +3432,16 @@ impl Workbook {
     }
 
     /// Ensure a drawing exists for the given sheet index, creating one if needed.
-    /// Returns the drawing index.
-    pub(crate) fn ensure_drawing_for_sheet(&mut self, sheet_idx: usize) -> usize {
+    /// Returns the drawing index, or the hydration error when the worksheet
+    /// cannot be parsed; in that case the workbook is left unchanged.
+    pub(crate) fn ensure_drawing_for_sheet(&mut self, sheet_idx: usize) -> Result<usize> {
         if let Some(&idx) = self.worksheet_drawings.get(&sheet_idx) {
-            return idx;
+            return Ok(idx);
         }
+
+        // A lazily opened worksheet may fail to parse. Hydrate before any
+        // state changes so the error leaves the workbook unchanged.
+        self.ensure_hydrated(sheet_idx)?;
 
         let idx = self.drawings.len();
         let drawing_path = self.next_available_part_path("xl/drawings/drawing", ".xml");
@@ -3446,11 +3451,6 @@ impl Workbook {
 
         // Add drawing reference to the worksheet.
         let ws_rid = self.next_worksheet_rid(sheet_idx);
-        // ensure_hydrated can only fail if the sheet was never loaded, which
-        // should not happen for a sheet we're actively attaching a drawing to.
-        // Use expect instead of `?` because this method returns `usize`.
-        self.ensure_hydrated(sheet_idx)
-            .expect("sheet must be hydrated before attaching a drawing");
         self.mark_sheet_dirty(sheet_idx);
         self.worksheets[sheet_idx].1.get_mut().unwrap().drawing = Some(DrawingRef {
             r_id: ws_rid.clone(),
@@ -3481,7 +3481,7 @@ impl Workbook {
             content_type: mime_types::DRAWING.to_string(),
         });
 
-        idx
+        Ok(idx)
     }
 
     pub(crate) fn occupied_part_paths(&self) -> std::collections::HashSet<String> {

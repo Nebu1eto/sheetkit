@@ -99,7 +99,9 @@ fn extract_color_from_element(
         for attr in e.attributes().flatten() {
             if attr.key.as_ref() == b"val" {
                 if let Ok(val) = std::str::from_utf8(&attr.value) {
-                    colors.colors[slot_idx] = format!("FF{}", val);
+                    if is_hex_color_rgb(val) {
+                        colors.colors[slot_idx] = format!("FF{}", val);
+                    }
                 }
             }
         }
@@ -107,11 +109,20 @@ fn extract_color_from_element(
         for attr in e.attributes().flatten() {
             if attr.key.as_ref() == b"lastClr" {
                 if let Ok(val) = std::str::from_utf8(&attr.value) {
-                    colors.colors[slot_idx] = format!("FF{}", val);
+                    if is_hex_color_rgb(val) {
+                        colors.colors[slot_idx] = format!("FF{}", val);
+                    }
                 }
             }
         }
     }
+}
+
+/// Return true when `value` is a DrawingML `ST_HexColorRGB`: exactly six
+/// ASCII hex digits. Other values are dropped so that the stored ARGB string
+/// is always eight ASCII hex digits.
+fn is_hex_color_rgb(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -154,6 +165,25 @@ mod tests {
     fn test_empty_theme() {
         let colors = parse_theme_colors(b"<a:theme></a:theme>");
         assert_eq!(colors.colors[0], "");
+    }
+
+    #[test]
+    fn test_invalid_theme_colors_are_dropped() {
+        let xml = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <a:themeElements>
+    <a:clrScheme name="Hostile">
+      <a:dk1><a:sysClr val="windowText" lastClr="aéaaa"/></a:dk1>
+      <a:lt1><a:sysClr val="window" lastClr="FFFFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="44546G"/></a:dk2>
+      <a:lt2><a:srgbClr val="e7e6e6"/></a:lt2>
+    </a:clrScheme>
+  </a:themeElements>
+</a:theme>"#;
+        let colors = parse_theme_colors(xml.as_bytes());
+        assert_eq!(colors.colors[0], "");
+        assert_eq!(colors.colors[1], "");
+        assert_eq!(colors.colors[2], "");
+        assert_eq!(colors.colors[3], "FFe7e6e6");
     }
 
     #[test]

@@ -56,6 +56,10 @@ impl Workbook {
             fallback_id
                 .checked_add(1)
                 .ok_or_else(|| Error::InvalidArgument("drawing object ID overflow".to_string()))?;
+        } else {
+            // Attaching a new drawing edits the worksheet; prove it parses
+            // before the caller commits slicer parts.
+            self.ensure_hydrated(sheet_idx)?;
         }
         cell_name_to_coordinates(cell)?;
         Ok(())
@@ -74,7 +78,10 @@ impl Workbook {
         self.ensure_owned_drawing_hydratable(sheet_idx)?;
         self.hydrate_drawings();
         let existing = self.ensure_owned_drawing_parsed(sheet_idx)?;
-        let drawing_idx = existing.unwrap_or_else(|| self.ensure_drawing_for_sheet(sheet_idx));
+        let drawing_idx = match existing {
+            Some(idx) => idx,
+            None => self.ensure_drawing_for_sheet(sheet_idx)?,
+        };
         let (col, row) = cell_name_to_coordinates(cell)?;
         let fallback = crate::shape::build_shape_anchor(
             &crate::shape::ShapeConfig {
@@ -189,6 +196,11 @@ impl Workbook {
         self.ensure_drawing_relationships_hydratable(sheet_idx)?;
         self.hydrate_drawings();
         let existing_drawing_idx = self.ensure_drawing_relationships_editable(sheet_idx)?;
+        if existing_drawing_idx.is_none() {
+            // Attaching a new drawing edits the worksheet; prove it parses
+            // before allocating the chart part.
+            self.ensure_hydrated(sheet_idx)?;
+        }
         let object_id = existing_drawing_idx
             .map(|drawing_idx| next_drawing_object_id(&self.drawings[drawing_idx].1))
             .transpose()?
@@ -214,8 +226,10 @@ impl Workbook {
         self.mark_graph_part_dirty(&chart_path);
 
         // Get or create drawing for this sheet.
-        let drawing_idx =
-            existing_drawing_idx.unwrap_or_else(|| self.ensure_drawing_for_sheet(sheet_idx));
+        let drawing_idx = match existing_drawing_idx {
+            Some(idx) => idx,
+            None => self.ensure_drawing_for_sheet(sheet_idx)?,
+        };
 
         // Add chart reference to the drawing's relationships.
         let chart_rid = self.next_drawing_rid(drawing_idx);
@@ -275,8 +289,10 @@ impl Workbook {
         self.hydrate_drawings();
         let existing_drawing_idx = self.ensure_owned_drawing_parsed(sheet_idx)?;
 
-        let drawing_idx =
-            existing_drawing_idx.unwrap_or_else(|| self.ensure_drawing_for_sheet(sheet_idx));
+        let drawing_idx = match existing_drawing_idx {
+            Some(idx) => idx,
+            None => self.ensure_drawing_for_sheet(sheet_idx)?,
+        };
 
         let drawing = &mut self.drawings[drawing_idx].1;
         let shape_id = next_drawing_object_id(drawing)?;
@@ -305,6 +321,11 @@ impl Workbook {
         self.ensure_drawing_relationships_hydratable(sheet_idx)?;
         self.hydrate_drawings();
         let existing_drawing_idx = self.ensure_drawing_relationships_editable(sheet_idx)?;
+        if existing_drawing_idx.is_none() {
+            // Attaching a new drawing edits the worksheet; prove it parses
+            // before allocating the media part.
+            self.ensure_hydrated(sheet_idx)?;
+        }
 
         // Allocate image media part.
         let image_path = self
@@ -326,8 +347,10 @@ impl Workbook {
         }
 
         // Get or create drawing for this sheet.
-        let drawing_idx =
-            existing_drawing_idx.unwrap_or_else(|| self.ensure_drawing_for_sheet(sheet_idx));
+        let drawing_idx = match existing_drawing_idx {
+            Some(idx) => idx,
+            None => self.ensure_drawing_for_sheet(sheet_idx)?,
+        };
 
         // Add image reference to the drawing's relationships.
         let image_rid = self.next_drawing_rid(drawing_idx);
@@ -2414,7 +2437,7 @@ mod tests {
         .unwrap();
 
         // Add an image to Sheet2 that shares the same media path.
-        let drawing_idx_s2 = wb.ensure_drawing_for_sheet(1);
+        let drawing_idx_s2 = wb.ensure_drawing_for_sheet(1).unwrap();
         add_shared_media_anchor(&mut wb, drawing_idx_s2, "../media/image1.png", 0, 0, 2);
 
         assert_eq!(wb.images.len(), 1);
