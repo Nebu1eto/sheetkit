@@ -325,8 +325,10 @@ const rows = workbook.getRows('Sheet1', {
 ```
 
 Each row carries its absolute row and column numbers. Do not count array
-positions to infer blank rows. Sparse CSV and HTML also drop leading and
-internal empty columns.
+positions to infer blank rows. Columns keep their positions: `SheetData`
+rows put column `c` at index `c - minCol` with `null` gaps, sparse CSV writes
+an empty field for each empty column as the Rust serializer does, and sparse
+HTML covers each gap with one empty cell.
 
 If a consumer needs the full rectangle, request dense v1 output with explicit
 limits and decode it with `SheetData`:
@@ -354,6 +356,13 @@ a rejected buffer leaves the workbook unchanged and usable.
 `setSheetDataBuffer` decodes a Buffer backed by a `SharedArrayBuffer` from a
 private copy, so a Worker that writes the shared memory during the call cannot
 change what is decoded. Ordinary Buffers are still decoded without a copy.
+
+`setSheetDataBuffer` ignores empty-cell records in every format (v1 sparse,
+v1 dense, and v2); they never clear a cell. The Rust and TypeScript decoders
+accept the same buffers: boolean payloads must be 0 or 1, every string-table
+entry must be valid UTF-8, rows cannot use the empty-row sentinel in dense v1
+or v2, an empty buffer is the 16-byte header alone, and a zero-length buffer
+is rejected.
 
 ### Option objects and Buffer arguments
 

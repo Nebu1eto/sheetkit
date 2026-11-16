@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import type { JsRowCell, JsRowData } from './binding.js';
 
 const CELL_STRIDE = 9;
@@ -459,11 +460,21 @@ function validateBuffer(
         throw new Error('Invalid buffer: string offsets must be monotonic and in bounds');
       }
 
+      // Every string must start on a UTF-8 sequence boundary; with the blob
+      // check below, this validates each string, referenced or not.
+      if (offset < blobSize && (buf[blobStart + offset] & 0xc0) === 0x80) {
+        throw new Error('Invalid buffer: malformed UTF-8 string');
+      }
+
       previous = offset;
     }
 
     if (stringCount === 0 && blobSize !== 0) {
       throw new Error('Invalid buffer: string blob has no index entries');
+    }
+
+    if (!isUtf8(buf.subarray(blobStart, blobStart + blobSize))) {
+      throw new Error('Invalid buffer: malformed UTF-8 string');
     }
 
     const dataStart = blobStart + blobSize;
@@ -485,11 +496,14 @@ function validateBuffer(
       let formulaCells = 0;
 
       for (let i = 0; i < header.rowCount; i++) {
-        if (rowIndex[i].cellOffset !== EMPTY_ROW_OFFSET && rowIndex[i].cellOffset !== i * rowSize) {
+        if (rowIndex[i].cellOffset === EMPTY_ROW_OFFSET) {
+          throw new Error('Invalid buffer: dense row cannot use an empty-row sentinel');
+        }
+
+        if (rowIndex[i].cellOffset !== i * rowSize) {
           throw new Error('Invalid buffer: dense row offsets are inconsistent');
         }
 
-        const includeRow = rowIndex[i].cellOffset !== EMPTY_ROW_OFFSET;
         let rowCells = 0;
         const rowStart = dataStart + i * rowSize;
 
@@ -497,9 +511,9 @@ function validateBuffer(
           const offset = rowStart + column * CELL_STRIDE;
           validateV1Cell(view, offset, strings, validateUtf8);
 
-          if (includeRow && view.getUint8(offset) !== TYPE_EMPTY) rowCells++;
+          if (view.getUint8(offset) !== TYPE_EMPTY) rowCells++;
 
-          if (includeRow && view.getUint8(offset) === TYPE_FORMULA) formulaCells++;
+          if (view.getUint8(offset) === TYPE_FORMULA) formulaCells++;
         }
 
         if (rowCells > 0) {
@@ -1080,7 +1094,7 @@ function parseRowsBufferInternal(
   input: Buffer | null,
   validateUtf8: boolean,
 ): ValidatedBuffer | null {
-  if (!input || input.length === 0) {
+  if (!input) {
     return null;
   }
 
@@ -1101,7 +1115,8 @@ function parseRowsBufferInternal(
 
 /**
  * Parse buffer header and shared data structures used by all decode functions.
- * Returns null if the buffer is empty or invalid. Auto-detects v1 vs v2 format.
+ * Returns null for a null input or a buffer without rows and throws on a
+ * malformed buffer, including a zero-length one. Auto-detects v1 vs v2 format.
  */
 export function parseRowsBuffer(buf: Buffer | null): ValidatedBuffer | null {
   return parseRowsBufferInternal(buf, true);
@@ -1109,7 +1124,7 @@ export function parseRowsBuffer(buf: Buffer | null): ValidatedBuffer | null {
 
 /** Decode a binary buffer (v1 or v2) into JsRowData objects. */
 export function decodeRowsBuffer(input: Buffer | null): JsRowData[] {
-  if (!input || input.length === 0) return [];
+  if (!input) return [];
   const buf = stableBufferView(input);
 
   if (buf.length < HEADER_SIZE) throw new Error('Invalid buffer: truncated header');

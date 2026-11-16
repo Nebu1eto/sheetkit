@@ -2754,10 +2754,8 @@ describe('SheetData', () => {
     expect(sd.colCount).toBe(0);
   });
 
-  it('should handle empty buffer without crashing', () => {
-    const sd = new SheetData(Buffer.alloc(0));
-    expect(sd.rowCount).toBe(0);
-    expect(sd.colCount).toBe(0);
+  it('rejects a zero-length buffer as the Rust decoder does', () => {
+    expect(() => new SheetData(Buffer.alloc(0))).toThrow('truncated header');
   });
 
   it('rejects malformed structure before constructing public views', () => {
@@ -2980,9 +2978,9 @@ describe('decodeRowsBuffer', () => {
     expect(decoded[0].cells[2]).toEqual({ column: 'C', valueType: 'boolean', boolValue: true });
   });
 
-  it('should return empty array for null or empty buffer', () => {
+  it('should return empty array for null and reject a zero-length buffer', () => {
     expect(decodeRowsBuffer(null)).toEqual([]);
-    expect(decodeRowsBuffer(Buffer.alloc(0))).toEqual([]);
+    expect(() => decodeRowsBuffer(Buffer.alloc(0))).toThrow('truncated header');
     expect(() => decodeRowsBuffer(Buffer.alloc(5))).toThrow('truncated header');
   });
 
@@ -3373,10 +3371,10 @@ describe('toCSV', () => {
     expect(csv).toBe('');
   });
 
-  it('should compact sparse null cells and retain them in dense mode', () => {
+  it('should keep null cell positions in sparse and dense mode', () => {
     const wb = new Workbook();
     wb.setSheetData('Sheet1', [[true, false, null, 0]]);
-    expect(wb.toCSV('Sheet1')).toBe('true,false,0');
+    expect(wb.toCSV('Sheet1')).toBe('true,false,,0');
     expect(
       wb.toCSV('Sheet1', {
         mode: 'dense',
@@ -3406,11 +3404,11 @@ describe('toCSV', () => {
     expect(csv).toBe('=SUM(A1)');
   });
 
-  it('should compact absolute column offsets unless dense mode is admitted', () => {
+  it('should keep absolute column offsets in sparse and dense mode', () => {
     const wb = new Workbook();
     wb.setSheetData('Sheet1', [['=SUM(A1)', 'value']], 'C1');
 
-    expect(wb.toCSV('Sheet1')).toBe("'=SUM(A1),value");
+    expect(wb.toCSV('Sheet1')).toBe(",,'=SUM(A1),value");
     expect(
       wb.toCSV('Sheet1', {
         mode: 'dense',

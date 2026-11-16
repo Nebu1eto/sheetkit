@@ -82,8 +82,12 @@ describe('secure worksheet traversal', () => {
     const data = new SheetData(workbook.getRowsBufferV2('Sheet1', traversal));
     const v1Data = new SheetData(workbook.getRowsBuffer('Sheet1', traversal));
 
-    expect(data.getRow(1)).toEqual(['left-1', 'right-1']);
-    expect(v1Data.getRow(1)).toEqual(['left-1', 'right-1']);
+    for (const decoded of [data, v1Data]) {
+      const row = decoded.getRow(1);
+      expect(row).toHaveLength(16_384);
+      expect([row[0], row[16_383]]).toEqual(['left-1', 'right-1']);
+    }
+
     expect(data.toArray()).toHaveLength(rowCount);
     expect([...data.occupiedRows()][0]).toEqual({
       row: 1,
@@ -104,12 +108,14 @@ describe('secure worksheet traversal', () => {
 
     const csvLines = workbook.toCSV('Sheet1', traversal).split('\n');
     expect(csvLines).toHaveLength(rowCount);
-    expect(csvLines[0]).toBe('left-1,right-1');
-    expect(csvLines[rowCount - 1]).toBe(`left-${rowCount},right-${rowCount}`);
+    const gap = ','.repeat(16_383);
+    expect(csvLines[0]).toBe(`left-1${gap}right-1`);
+    expect(csvLines[rowCount - 1]).toBe(`left-${rowCount}${gap}right-${rowCount}`);
 
     const html = workbook.toHTML('Sheet1', traversal);
     expect(html.match(/<tr>/g)).toHaveLength(rowCount);
     expect(html.match(/<td>/g)).toHaveLength(rowCount * 2);
+    expect(html.match(/<td colspan="16382"><\/td>/g)).toHaveLength(rowCount);
     expect(html).not.toContain('<td></td>');
   });
 

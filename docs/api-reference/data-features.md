@@ -942,6 +942,8 @@ const records2 = wb.toJSON("Sheet1", { headerRow: 2, range: "A2:C100" });
 
 Convert a sheet to a CSV string. Values are quoted as needed and separated by commas.
 
+Every record spans columns 1 through the last used column, with an empty field for each column that has no value, so every value stays under its header. The output matches the Rust `serialize_csv` and the CLI byte for byte.
+
 ```typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
@@ -953,6 +955,8 @@ const tsv = wb.toCSV("Sheet1", { separator: "\t" });
 ### `toHTML(sheet, options?)`
 
 Convert a sheet to an HTML `<table>` string. All text content is XSS-safe (HTML-escaped).
+
+Each row keeps its values in their columns. In the default sparse mode, one empty `<td>` (with `colspan` when it covers more than one column) fills each gap, so the size of the output tracks the occupied cells. `limits.maxOutputBytes` is checked before each cell is added.
 
 ```typescript
 const html = wb.toHTML("Sheet1");

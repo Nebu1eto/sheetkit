@@ -997,6 +997,8 @@ const records2 = wb.toJSON("Sheet1", { headerRow: 2, range: "A2:C100" });
 
 시트를 CSV 문자열로 변환합니다. 필요한 경우 값이 인용되며 쉼표로 구분됩니다.
 
+모든 레코드는 1열부터 사용된 마지막 열까지 이어지고, 값이 없는 열마다 빈 필드가 들어가므로 각 값은 해당 헤더 아래에 놓입니다. 출력은 Rust `serialize_csv` 및 CLI와 바이트 단위로 같습니다.
+
 ```typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
@@ -1008,6 +1010,8 @@ const tsv = wb.toCSV("Sheet1", { separator: "\t" });
 ### `toHTML(sheet, options?)`
 
 시트를 HTML `<table>` 문자열로 변환합니다. 모든 텍스트 내용은 XSS 안전합니다(HTML 이스케이프 처리됩니다).
+
+각 행의 값은 해당 열에 놓입니다. 기본 sparse 모드에서는 빈 구간마다 빈 `<td>` 하나(두 열 이상이면 `colspan` 사용)가 들어가므로, 출력 크기는 값이 있는 셀 수에 비례합니다. `limits.maxOutputBytes`는 셀을 추가하기 전마다 확인합니다.
 
 ```typescript
 const html = wb.toHTML("Sheet1");

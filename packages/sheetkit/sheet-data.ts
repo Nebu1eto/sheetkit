@@ -50,6 +50,12 @@ const TYPE_STRING_REF = 0x08;
 const SPARSE_ENTRY_SIZE = 11;
 const EMPTY_ROW_OFFSET = 0xffffffff;
 
+/** Positional cells that `toArray()` and `rows()` may always build from a sparse buffer. */
+const MAX_POSITIONAL_CELLS = 10_000_000;
+
+/** Positional cells allowed per occupied cell when that exceeds `MAX_POSITIONAL_CELLS`. */
+const POSITIONAL_CELLS_PER_OCCUPIED_CELL = 4;
+
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 function decodeUtf8(bytes: Uint8Array): string {
@@ -106,6 +112,19 @@ function columnNumberToName(n: number): string {
   return name;
 }
 
+/** The stable resource-limit error for positional rows that would amplify a sparse buffer. */
+function positionalLimitError(limit: number, observed: number): Error {
+  return Object.assign(new Error('resource limit exceeded during positional row decoding'), {
+    code: 'resource_limit_exceeded' as const,
+    operation: 'data_traverse' as const,
+    category: 'traversal' as const,
+    dimension: 'cell_count' as const,
+    limit: BigInt(limit),
+    observed: BigInt(observed),
+    stage: 'decode' as const,
+  });
+}
+
 const EMPTY_VIEW = new DataView(new ArrayBuffer(0));
 const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_TEXT = Buffer.alloc(0);
@@ -126,6 +145,8 @@ export class SheetData {
   #cellDataStart: number;
   /** Text of each string record named by a reference, decoded once. */
   readonly #refText = new Map<number, string>();
+  #occupiedCells: number;
+  #positionalChecked = false;
 
   constructor(buffer: Buffer | null) {
     const parsed = parseRowsBuffer(buffer);
@@ -141,6 +162,7 @@ export class SheetData {
       this.#rowIndex = [];
       this.#strings = null;
       this.#cellDataStart = 0;
+      this.#occupiedCells = 0;
       this.#view = EMPTY_VIEW;
       this.#bytes = EMPTY_BYTES;
       this.#text = EMPTY_TEXT;
@@ -165,6 +187,7 @@ export class SheetData {
     this.#rowIndex = parsed.rowIndex;
     this.#strings = parsed.format === 'v1' ? parsed.strings : null;
     this.#cellDataStart = parsed.cellDataStart;
+    this.#occupiedCells = parsed.totalCells;
 
     if (!this.#isSparse) this.#rowCount = this.#denseOccupiedRowCount();
   }
@@ -479,6 +502,11 @@ export class SheetData {
     return 'empty';
   }
 
+  /**
+   * Values of one row at index `column - minCol`; `null` marks an empty
+   * cell. Dense rows span every buffered column. Sparse rows end at their last
+   * occupied column, so one call builds at most `colCount` entries.
+   */
   getRow(rowNum: number): CellValue[] {
     if (this.#rowCount === 0) return [];
     const ri = this.#findRowIndex(rowNum);
@@ -488,7 +516,17 @@ export class SheetData {
 
     if (cellOffset === EMPTY_ROW_OFFSET) return [];
 
-    if (this.#isSparse) return this.#getOccupiedCells(cellOffset).map(({ value }) => value);
+    if (this.#isSparse) {
+      const cells = this.#getOccupiedCells(cellOffset);
+
+      if (cells.length === 0) return [];
+      const lastIndex = cells[cells.length - 1].column - this.#minCol;
+      const values = new Array<CellValue>(lastIndex + 1).fill(null);
+
+      for (const { column, value } of cells) values[column - this.#minCol] = value;
+
+      return values;
+    }
 
     const result: CellValue[] = [];
 
@@ -504,6 +542,50 @@ export class SheetData {
     }
 
     return result;
+  }
+
+  /** 0-based buffered column of the last occupied cell in a sparse row, or -1. */
+  #lastOccupiedColumn(cellOffset: number): number {
+    const absOff = this.#cellDataStart + cellOffset;
+    const cellCount = this.#view.getUint16(absOff, true);
+    let pos = absOff + 2;
+    let last = -1;
+
+    for (let i = 0; i < cellCount; i++) {
+      const type = this.#view.getUint8(pos + 2);
+
+      if (type !== TYPE_EMPTY) last = this.#view.getUint16(pos, true);
+      pos = this.#isV2 ? pos + 3 + this.#v2PayloadSize(pos + 3, type) : pos + SPARSE_ENTRY_SIZE;
+    }
+
+    return last;
+  }
+
+  /**
+   * Throw a resource-limit error when the positional rows of a sparse buffer
+   * would hold more than `MAX_POSITIONAL_CELLS` entries and more than
+   * `POSITIONAL_CELLS_PER_OCCUPIED_CELL` entries per occupied cell.
+   */
+  #assertPositionalBudget(): void {
+    if (!this.#isSparse || this.#positionalChecked) return;
+
+    const limit = Math.max(
+      MAX_POSITIONAL_CELLS,
+      this.#occupiedCells * POSITIONAL_CELLS_PER_OCCUPIED_CELL,
+    );
+
+    if (this.#rowIndex.length * this.#colCount > limit) {
+      let positional = 0;
+
+      for (const { cellOffset } of this.#rowIndex) {
+        if (cellOffset === EMPTY_ROW_OFFSET) continue;
+        positional += this.#lastOccupiedColumn(cellOffset) + 1;
+      }
+
+      if (positional > limit) throw positionalLimitError(limit, positional);
+    }
+
+    this.#positionalChecked = true;
   }
 
   #getOccupiedCells(cellOffset: number): OccupiedCell[] {
@@ -624,6 +706,7 @@ export class SheetData {
   }
 
   toArray(): CellValue[][] {
+    this.#assertPositionalBudget();
     const result: CellValue[][] = [];
 
     for (const { rowNum, cellOffset } of this.#rowIndex) {
@@ -639,6 +722,8 @@ export class SheetData {
   }
 
   *rows(): Generator<{ row: number; values: CellValue[] }> {
+    this.#assertPositionalBudget();
+
     for (const { rowNum, cellOffset } of this.#rowIndex) {
       if (cellOffset === EMPTY_ROW_OFFSET) {
         yield { row: rowNum, values: [] };

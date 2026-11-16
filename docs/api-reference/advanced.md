@@ -1775,6 +1775,8 @@ const buf = wb.getRowsBuffer('Sheet1');
 const sheet = new SheetData(buf);
 ```
 
+`new SheetData(null)` is an empty sheet. A zero-length or otherwise malformed buffer throws, as the Rust decoder does.
+
 **Properties:**
 
 | Property | Type | Description |
@@ -1806,7 +1808,7 @@ if (type === 'number') {
 
 #### `getRow(rowNum)`
 
-Returns an array of decoded values for a single row. Empty cells are `null`. The row number is 1-based.
+Returns an array of decoded values for a single row. The value of column `c` is at index `c - minCol`, and empty cells are `null`, so values stay under their headers. Dense buffers return every buffered column; sparse buffers (the default) end the array at the row's last occupied column. The row number is 1-based.
 
 ```typescript
 const row = sheet.getRow(1);  // [value, value, null, value, ...]
@@ -1814,7 +1816,9 @@ const row = sheet.getRow(1);  // [value, value, null, value, ...]
 
 #### `toArray()`
 
-Decodes all rows and returns a 2D array. Each element is `[]` for empty rows, or an array of values with `null` for empty cells.
+Decodes all rows and returns a 2D array. Each element has the shape that `getRow` returns, or `[]` for an empty row. Sparse buffers contain only occupied rows, so use `rows()` when you need row numbers.
+
+For a sparse buffer, `toArray()` and `rows()` throw a `ResourceLimitError` (`dimension: 'cell_count'`) when the positional rows would hold more than 10,000,000 entries and more than four entries per occupied cell. A few distant cells cannot make them build a large grid. Use `occupiedRows()` for such sheets, or request a dense buffer with explicit limits.
 
 ```typescript
 const data = sheet.toArray();
@@ -1825,7 +1829,7 @@ for (const row of data) {
 
 #### `rows()` (generator)
 
-Yields `{ row: number, values: Array }` objects for each row, including empty rows. Useful for streaming-style iteration.
+Yields `{ row: number, values: Array }` objects for each row in the buffer, with `values` shaped as `getRow` returns them. Useful for streaming-style iteration.
 
 ```typescript
 for (const { row, values } of sheet.rows()) {

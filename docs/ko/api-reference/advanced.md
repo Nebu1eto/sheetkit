@@ -1854,6 +1854,8 @@ const buf = wb.getRowsBuffer('Sheet1');
 const sheet = new SheetData(buf);
 ```
 
+`new SheetData(null)`은 빈 시트입니다. 길이가 0이거나 형식이 잘못된 Buffer는 Rust 디코더와 마찬가지로 예외를 던집니다.
+
 **속성:**
 
 | 속성 | 타입 | 설명 |
@@ -1885,7 +1887,7 @@ if (type === 'number') {
 
 #### `getRow(rowNum)`
 
-단일 행의 디코딩된 값 배열을 반환합니다. 빈 셀은 `null`입니다. 행 번호는 1부터 시작합니다.
+단일 행의 디코딩된 값 배열을 반환합니다. 열 `c`의 값은 인덱스 `c - minCol`에 있고 빈 셀은 `null`이므로, 값이 항상 해당 헤더 아래에 놓입니다. Dense Buffer는 모든 열을 반환하고, sparse Buffer(기본값)는 그 행에서 마지막으로 값이 있는 열에서 배열이 끝납니다. 행 번호는 1부터 시작합니다.
 
 ```typescript
 const row = sheet.getRow(1);  // [value, value, null, value, ...]
@@ -1893,7 +1895,9 @@ const row = sheet.getRow(1);  // [value, value, null, value, ...]
 
 #### `toArray()`
 
-모든 행을 디코딩하여 2차원 배열을 반환합니다. 각 요소는 빈 행이면 `[]`이고, 그 외에는 빈 셀이 `null`인 값 배열입니다.
+모든 행을 디코딩하여 2차원 배열을 반환합니다. 각 요소는 `getRow`가 반환하는 형태이며, 빈 행이면 `[]`입니다. Sparse Buffer에는 값이 있는 행만 들어 있으므로, 행 번호가 필요하면 `rows()`를 사용하세요.
+
+Sparse Buffer에서 위치 기반 행이 10,000,000개를 넘고 값이 있는 셀당 4개를 넘는 항목을 담게 되면 `toArray()`와 `rows()`는 `ResourceLimitError`(`dimension: 'cell_count'`)를 던집니다. 그래서 멀리 떨어진 셀 몇 개로 큰 격자가 만들어지지 않습니다. 이런 시트에는 `occupiedRows()`를 사용하거나, 명시적인 제한과 함께 dense Buffer를 요청하세요.
 
 ```typescript
 const data = sheet.toArray();
@@ -1904,7 +1908,7 @@ for (const row of data) {
 
 #### `rows()` (제너레이터)
 
-빈 행을 포함하여 각 행에 대해 `{ row: number, values: Array }` 객체를 yield합니다. 스트리밍 방식의 반복에 유용합니다.
+Buffer의 각 행에 대해 `{ row: number, values: Array }` 객체를 yield합니다. `values`는 `getRow`가 반환하는 형태입니다. 스트리밍 방식의 반복에 유용합니다.
 
 ```typescript
 for (const { row, values } of sheet.rows()) {

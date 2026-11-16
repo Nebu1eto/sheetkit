@@ -34,7 +34,11 @@ function cellValueToString(v: CellValue): string {
   return String(v);
 }
 
-/** Reference toHTML: the pre-limit loop from 73819d8, without output-byte accounting. */
+/**
+ * Reference toHTML: the pre-limit loop from 73819d8, without output-byte
+ * accounting. Sparse rows span minCol through the last buffered column, and
+ * each run of empty columns is one cell, with colspan when it covers several.
+ */
 function referenceToHtml(workbook: Workbook, sheet: string, options?: ToHtmlOptions): string {
   const className = options?.className;
 
@@ -44,24 +48,45 @@ function referenceToHtml(workbook: Workbook, sheet: string, options?: ToHtmlOpti
       : workbook.getRowsBufferV2(sheet, options?.mode === undefined ? undefined : options);
 
   const sd = new SheetData(buf);
-
-  const rows =
-    options?.mode === 'dense'
-      ? sd.toArray()
-      : [...sd.occupiedRows()].map(({ cells }) => cells.map(({ value }) => value));
-
   const classAttr = className ? ` class="${escapeHtml(className)}"` : '';
   const parts: string[] = [`<table${classAttr}>`];
 
-  for (const row of rows) {
-    parts.push('<tr>');
+  if (options?.mode === 'dense') {
+    for (const row of sd.toArray()) {
+      parts.push('<tr>');
 
-    for (const cell of row) {
-      const text = escapeHtml(cellValueToString(cell));
-      parts.push(`<td>${text}</td>`);
+      for (const cell of row) {
+        const text = escapeHtml(cellValueToString(cell));
+        parts.push(`<td>${text}</td>`);
+      }
+
+      parts.push('</tr>');
     }
+  } else {
+    const lastColumn = sd.minCol + sd.colCount - 1;
 
-    parts.push('</tr>');
+    for (const { cells } of sd.occupiedRows()) {
+      const byColumn = new Map(cells.map(({ column, value }) => [column, value]));
+      let emptyRun = 0;
+      parts.push('<tr>');
+
+      for (let column = sd.minCol; column <= lastColumn + 1; column++) {
+        const value = byColumn.get(column);
+
+        if (value === undefined && column <= lastColumn) {
+          emptyRun++;
+          continue;
+        }
+
+        if (emptyRun === 1) parts.push('<td></td>');
+        else if (emptyRun > 1) parts.push(`<td colspan="${emptyRun}"></td>`);
+        emptyRun = 0;
+
+        if (value !== undefined) parts.push(`<td>${escapeHtml(cellValueToString(value))}</td>`);
+      }
+
+      parts.push('</tr>');
+    }
   }
 
   parts.push('</table>');

@@ -72,7 +72,11 @@ import {
   decodeRowsRawBuffer,
   parseRowsBuffer,
 } from './buffer-codec.js';
-import type { CellTypeName, CellValue as SheetDataCellValue } from './sheet-data.js';
+import type {
+  CellTypeName,
+  CellValue as SheetDataCellValue,
+  TypedOccupiedCell,
+} from './sheet-data.js';
 import { SheetData } from './sheet-data.js';
 
 export type {
@@ -1220,6 +1224,11 @@ function csvOutputLimitError(limit: number, observed: number): ResourceLimitErro
 
 const HTML_TABLE_CLOSE = '</table>';
 
+/** One empty table cell covering `count` columns. */
+function emptyHtmlCells(count: number): string {
+  return count === 1 ? '<td></td>' : `<td colspan="${count}"></td>`;
+}
+
 /** Add `bytes` to `observed`; throw the HTML output limit error when the total exceeds `limit`. */
 function chargeHtmlOutput(observed: number, bytes: number, limit: number): number {
   const next = observed + bytes;
@@ -1249,6 +1258,15 @@ interface CsvCell {
   cellType?: CellTypeName;
 }
 
+/**
+ * Rows to serialize as CSV. Dense rows are positional from `leadingEmptyFields`
+ * + 1 and span `maxColumns`; sparse rows carry absolute columns and span
+ * columns 1 through `lastColumn`.
+ */
+type CsvRows =
+  | { mode: 'dense'; rows: CsvCell[][]; leadingEmptyFields: number; maxColumns: number }
+  | { mode: 'sparse'; rows: TypedOccupiedCell[][]; lastColumn: number };
+
 function countOccurrences(value: string, needle: string): number {
   let count = 0;
   let offset = 0;
@@ -1269,7 +1287,15 @@ function csvField(
   formulaPolicy: CsvFormulaPolicy,
 ): string {
   const rowColumn = column - leadingEmptyFields;
-  const cell = rowColumn >= 0 && rowColumn < row.length ? row[rowColumn] : undefined;
+
+  return csvCellField(
+    rowColumn >= 0 && rowColumn < row.length ? row[rowColumn] : undefined,
+    formulaPolicy,
+  );
+}
+
+/** CSV text of one cell before quoting; `undefined` is an empty field. */
+function csvCellField(cell: CsvCell | undefined, formulaPolicy: CsvFormulaPolicy): string {
   const value = cell?.value ?? null;
   const isFormula = cell?.formula === true || cell?.cellType === 'formula';
   const field = isFormula ? `=${cellValueToString(value)}` : cellValueToString(value);
@@ -1282,9 +1308,7 @@ function csvField(
 }
 
 function encodeCsvOutput(
-  rows: CsvCell[][],
-  leadingEmptyFields: number,
-  maxColumns: number | null,
+  input: CsvRows,
   delimiter: string,
   quote: string,
   lineEnding: string,
@@ -1308,33 +1332,59 @@ function encodeCsvOutput(
     observed = next;
   };
 
+  /** Charge and return one field, quoted when it holds syntax characters. */
+  const escapeField = (field: string): string => {
+    const needsQuotes =
+      field.includes(delimiter) ||
+      field.includes(quote) ||
+      field.includes('\n') ||
+      field.includes('\r');
+
+    const escapedBytes =
+      Buffer.byteLength(field) +
+      (needsQuotes ? (countOccurrences(field, quote) + 2) * quoteBytes : 0);
+
+    charge(escapedBytes);
+
+    return needsQuotes ? quote + field.replace(quotePattern, quote + quote) + quote : field;
+  };
+
+  if (input.mode === 'sparse') {
+    const { rows, lastColumn } = input;
+
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      if (rowIndex > 0) charge(lineEndingBytes);
+      // Write an empty field for every column without a cell, from column 1
+      // through lastColumn as the Rust serializer does, so each value stays
+      // under its header. A gap costs one charge and one repeat.
+      let line = '';
+      let position = 1;
+
+      for (const cell of rows[rowIndex]) {
+        const gap = cell.column - position;
+        charge(gap * delimiterBytes);
+        line += delimiter.repeat(gap) + escapeField(csvCellField(cell, formulaPolicy));
+        position = cell.column;
+      }
+
+      charge((lastColumn - position) * delimiterBytes);
+      lines.push(line + delimiter.repeat(lastColumn - position));
+    }
+
+    return lines.join(lineEnding);
+  }
+
+  const { rows, leadingEmptyFields, maxColumns } = input;
+
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
     if (rowIndex > 0) charge(lineEndingBytes);
     const row = rows[rowIndex];
-    const fieldCount = maxColumns === null ? row.length : leadingEmptyFields + maxColumns;
+    const fieldCount = leadingEmptyFields + maxColumns;
     const escapedFields: string[] = [];
 
     for (let column = 0; column < fieldCount; column++) {
       if (column > 0) charge(delimiterBytes);
-      const field = csvField(row, column, leadingEmptyFields, formulaPolicy);
-
-      const needsQuotes =
-        field.includes(delimiter) ||
-        field.includes(quote) ||
-        field.includes('\n') ||
-        field.includes('\r');
-
-      const escapedBytes =
-        Buffer.byteLength(field) +
-        (needsQuotes ? (countOccurrences(field, quote) + 2) * quoteBytes : 0);
-
-      charge(escapedBytes);
-
-      const escapedField = needsQuotes
-        ? quote + field.replace(quotePattern, quote + quote) + quote
-        : field;
-
-      escapedFields.push(escapedField);
+      escapedFields.push(escapeField(csvField(row, column, leadingEmptyFields, formulaPolicy)));
     }
 
     lines.push(escapedFields.join(delimiter));
@@ -2689,26 +2739,38 @@ class Workbook {
 
     const buf = this.#rowsBuffer(sheet, csvTraversalOptions(options, outputLimit));
     const sd = new SheetData(buf);
-    const dense = options?.mode === 'dense';
 
-    const rows: CsvCell[][] = dense
-      ? sd.toArray().map((row, rowIndex) =>
-          row.map((value, columnIndex) => ({
-            value,
-            formula: sd.getCellType(sd.minRow + rowIndex, sd.minCol + columnIndex) === 'formula',
-          })),
-        )
-      : [...sd.typedOccupiedRows()].map(({ cells }) => cells);
+    if (options?.mode !== 'dense') {
+      const rows = [...sd.typedOccupiedRows()].map(({ cells }) => cells);
+
+      if (rows.length === 0) return '';
+
+      return encodeCsvOutput(
+        { mode: 'sparse', rows, lastColumn: sd.minCol + sd.colCount - 1 },
+        delimiter,
+        quote,
+        lineEnding,
+        formulaPolicy,
+        outputLimit,
+      );
+    }
+
+    const rows: CsvCell[][] = sd.toArray().map((row, rowIndex) =>
+      row.map((value, columnIndex) => ({
+        value,
+        formula: sd.getCellType(sd.minRow + rowIndex, sd.minCol + columnIndex) === 'formula',
+      })),
+    );
 
     if (rows.length === 0) return '';
 
-    const maxCols = dense ? rows.reduce((max, row) => Math.max(max, row.length), 0) : null;
-    const leadingEmptyFields = dense ? sd.minCol - 1 : 0;
-
     return encodeCsvOutput(
-      rows,
-      leadingEmptyFields,
-      maxCols,
+      {
+        mode: 'dense',
+        rows,
+        leadingEmptyFields: sd.minCol - 1,
+        maxColumns: rows.reduce((max, row) => Math.max(max, row.length), 0),
+      },
       delimiter,
       quote,
       lineEnding,
@@ -2723,29 +2785,58 @@ class Workbook {
     const className = options?.className;
     const buf = this.#rowsBuffer(sheet, options);
     const sd = new SheetData(buf);
-
-    const rows =
-      options?.mode === 'dense'
-        ? sd.toArray()
-        : [...sd.occupiedRows()].map(({ cells }) => cells.map(({ value }) => value));
-
     const limit = options?.limits?.maxOutputBytes ?? DEFAULT_TRAVERSAL_OUTPUT_BYTES;
     const classAttr = className ? ` class="${escapeHtml(className)}"` : '';
     const open = `<table${classAttr}>`;
     let observed = chargeHtmlOutput(0, Buffer.byteLength(open), limit);
     const parts: string[] = [open];
 
-    // Build and charge one string per row; per-cell byte counting dominated runtime.
-    for (const row of rows) {
-      let line = '<tr>';
+    // Charge UTF-8 bytes once per row; per-cell byte counting dominated
+    // runtime. Before each append, the UTF-16 length, a lower bound of the
+    // UTF-8 size, keeps a wide row from growing past the limit.
+    const append = (line: string, html: string): string => {
+      const next = observed + line.length + html.length;
 
-      for (const cell of row) {
-        line += `<td>${escapeHtml(cellValueToString(cell))}</td>`;
+      if (next > limit) throw htmlOutputLimitError(limit, next);
+
+      return line + html;
+    };
+
+    const finishRow = (line: string): void => {
+      const row = append(line, '</tr>');
+      observed = chargeHtmlOutput(observed, Buffer.byteLength(row), limit);
+      parts.push(row);
+    };
+
+    if (options?.mode === 'dense') {
+      for (const row of sd.toArray()) {
+        let line = '<tr>';
+
+        for (const cell of row) {
+          line = append(line, `<td>${escapeHtml(cellValueToString(cell))}</td>`);
+        }
+
+        finishRow(line);
       }
+    } else {
+      // Keep each value in its column from minCol through the last buffered
+      // column. One cell covers each gap, so output stays proportional to the
+      // occupied cells.
+      const lastColumn = sd.minCol + sd.colCount - 1;
 
-      line += '</tr>';
-      observed = chargeHtmlOutput(observed, Buffer.byteLength(line), limit);
-      parts.push(line);
+      for (const { cells } of sd.occupiedRows()) {
+        let line = '<tr>';
+        let column = sd.minCol;
+
+        for (const cell of cells) {
+          if (cell.column > column) line = append(line, emptyHtmlCells(cell.column - column));
+          line = append(line, `<td>${escapeHtml(cellValueToString(cell.value))}</td>`);
+          column = cell.column + 1;
+        }
+
+        if (column <= lastColumn) line = append(line, emptyHtmlCells(lastColumn - column + 1));
+        finishRow(line);
+      }
     }
 
     chargeHtmlOutput(observed, HTML_TABLE_CLOSE.length, limit);

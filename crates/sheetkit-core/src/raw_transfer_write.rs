@@ -512,6 +512,15 @@ impl DecodeBudget {
     }
 }
 
+/// Decode a boolean payload byte; only 0 and 1 are valid, as in the TypeScript decoder.
+fn decode_bool(byte: u8) -> Result<CellValue> {
+    match byte {
+        0 => Ok(CellValue::Bool(false)),
+        1 => Ok(CellValue::Bool(true)),
+        _ => Err(Error::Internal("invalid boolean payload".to_string())),
+    }
+}
+
 fn decode_cell_payload(
     type_tag: u8,
     payload: &[u8],
@@ -532,12 +541,11 @@ fn decode_cell_payload(
             let s = budget.copy(s)?;
             Ok(CellValue::String(s))
         }
-        TYPE_BOOL => Ok(CellValue::Bool(
+        TYPE_BOOL => decode_bool(
             *payload
                 .first()
-                .ok_or_else(|| Error::Internal("buffer too short for cell payload".to_string()))?
-                != 0,
-        )),
+                .ok_or_else(|| Error::Internal("buffer too short for cell payload".to_string()))?,
+        ),
         TYPE_DATE => {
             let n = read_f64(payload, 0, "cell payload")?;
             Ok(CellValue::Date(n))
@@ -724,6 +732,11 @@ fn read_sparse_cells(
             let payload_end = checked_end(entry_off, SPARSE_ENTRY_SIZE, "sparse row entry")?;
             let payload = &buf[payload_start..payload_end];
             let value = decode_cell_payload(type_tag, payload, strings, budget)?;
+            // An empty record carries no value, so it leaves the target cell
+            // unchanged, as in dense v1 and v2 buffers.
+            if matches!(value, CellValue::Empty) {
+                continue;
+            }
             let col = min_col
                 .checked_add(col as u32)
                 .ok_or_else(|| Error::Internal("cell column is out of range".to_string()))?;
@@ -971,6 +984,11 @@ fn raw_buffer_to_cells_with_budget(buf: &[u8], budget: &mut DecodeBudget) -> Res
         is_sparse,
         limits,
     )?;
+    if header.row_count == 0 {
+        return Err(Error::Internal(
+            "empty raw transfer buffer must be header-only".to_string(),
+        ));
+    }
     let row_index = read_row_index(buf, header.row_count, budget)?;
     let row_index_size = (header.row_count as usize)
         .checked_mul(ROW_INDEX_ENTRY_SIZE)
@@ -1083,13 +1101,9 @@ fn raw_buffer_v2_to_cells(buf: &[u8], budget: &mut DecodeBudget) -> Result<Vec<C
         let pos = checked_end(cell_data_start, expected_offset, "v2 row data")?;
         let cell_count = read_u16(buf, pos, "v2 row cell count")? as usize;
         if offset == EMPTY_ROW_SENTINEL {
-            if cell_count != 0 {
-                return Err(Error::Internal(
-                    "v2 empty row must have zero cells".to_string(),
-                ));
-            }
-            expected_offset = checked_end(expected_offset, 2, "v2 row data")?;
-            continue;
+            return Err(Error::Internal(
+                "v2 row cannot use an empty-row sentinel".to_string(),
+            ));
         }
         if offset as usize != expected_offset {
             return Err(Error::Internal(
@@ -1146,11 +1160,9 @@ fn raw_buffer_v2_to_cells(buf: &[u8], budget: &mut DecodeBudget) -> Result<Vec<C
                     8,
                 ),
                 TYPE_BOOL => (
-                    CellValue::Bool(
-                        *buf.get(payload_start).ok_or_else(|| {
-                            Error::Internal("buffer too short for v2 bool payload".to_string())
-                        })? != 0,
-                    ),
+                    decode_bool(*buf.get(payload_start).ok_or_else(|| {
+                        Error::Internal("buffer too short for v2 bool payload".to_string())
+                    })?)?,
                     1,
                 ),
                 TYPE_STRING | TYPE_ERROR | TYPE_FORMULA | TYPE_RICH_STRING => {
@@ -1577,13 +1589,9 @@ pub fn cells_to_raw_buffer(rows: &[(u32, Vec<(u32, CellValue)>)]) -> Result<Vec<
 }
 
 fn write_empty_buffer() -> Result<Vec<u8>> {
-    let st_size = 8; // count(4) + blob_size(4), both zero
-    let total = HEADER_SIZE + st_size;
-    let mut buf = vec![0u8; total];
+    // An empty buffer is header-only, the form both decoders accept.
+    let mut buf = vec![0u8; HEADER_SIZE];
     write_header(&mut buf, 0, 0, 0);
-    // String table: count=0, blob_size=0
-    buf[HEADER_SIZE..HEADER_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
-    buf[HEADER_SIZE + 4..HEADER_SIZE + 8].copy_from_slice(&0u32.to_le_bytes());
     Ok(buf)
 }
 
@@ -2803,5 +2811,101 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0, 5);
         assert_eq!(result[0].1[0], (50, CellValue::Number(7.77))); // 1-based col 50
+    }
+
+    /// One-row, one-column v1 buffer with an empty string table and `cell`
+    /// (type tag plus 8-byte payload) as its only record.
+    fn v1_single_cell_buffer(sparse: bool, cell: [u8; 9]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MAGIC.to_le_bytes());
+        buf.extend_from_slice(&VERSION.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        let flags = if sparse { FLAG_SPARSE } else { 0 } | (1 << 16);
+        buf.extend_from_slice(&flags.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&[0; 8]);
+        if sparse {
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+        }
+        buf.extend_from_slice(&cell);
+        buf
+    }
+
+    /// One-row, one-column v2 buffer whose row index offset is `offset` and
+    /// whose row data is `row`.
+    fn v2_single_row_buffer(offset: u32, row: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MAGIC_V2.to_le_bytes());
+        buf.extend_from_slice(&VERSION_V2.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&(1u32 << 16).to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&offset.to_le_bytes());
+        buf.extend_from_slice(row);
+        buf
+    }
+
+    #[test]
+    fn boolean_payloads_other_than_zero_or_one_are_rejected() {
+        let mut bool_cell = [0u8; 9];
+        bool_cell[0] = TYPE_BOOL;
+        for (byte, expected) in [(0u8, Some(false)), (1, Some(true)), (2, None), (0xFF, None)] {
+            bool_cell[1] = byte;
+            let v2 = v2_single_row_buffer(0, &[1, 0, 0, 0, TYPE_BOOL, byte]);
+            for buf in [
+                v1_single_cell_buffer(false, bool_cell),
+                v1_single_cell_buffer(true, bool_cell),
+                v2,
+            ] {
+                let result = raw_buffer_to_cells(&buf);
+                match expected {
+                    Some(value) => {
+                        assert_eq!(
+                            result.unwrap(),
+                            vec![(1, vec![(1, CellValue::Bool(value))])]
+                        );
+                    }
+                    None => assert!(result.unwrap_err().to_string().contains("boolean payload")),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_records_are_skipped_in_every_layout() {
+        let empty_cell = [TYPE_EMPTY, 0, 0, 0, 0, 0, 0, 0, 0];
+        for buf in [
+            v1_single_cell_buffer(true, empty_cell),
+            v1_single_cell_buffer(false, empty_cell),
+            v2_single_row_buffer(0, &[1, 0, 0, 0, TYPE_EMPTY]),
+        ] {
+            assert!(raw_buffer_to_cells(&buf).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn v2_empty_row_sentinel_is_rejected() {
+        let buf = v2_single_row_buffer(EMPTY_ROW_SENTINEL, &[0, 0]);
+        let error = raw_buffer_to_cells(&buf).unwrap_err().to_string();
+        assert!(error.contains("empty-row sentinel"), "{error}");
+    }
+
+    #[test]
+    fn empty_buffers_are_header_only() {
+        let empty = cells_to_raw_buffer(&[]).unwrap();
+        assert_eq!(empty.len(), HEADER_SIZE);
+        assert!(raw_buffer_to_cells(&empty).unwrap().is_empty());
+
+        let mut with_string_table = empty.clone();
+        with_string_table.extend_from_slice(&[0; 8]);
+        let error = raw_buffer_to_cells(&with_string_table)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("header-only"), "{error}");
+        assert!(raw_buffer_to_cells(&[]).is_err());
     }
 }

@@ -229,7 +229,7 @@ const rows = workbook.getRows('Sheet1', {
 });
 ```
 
-각 행은 절대 행 번호와 열 번호를 가집니다. 배열 위치로 빈 행을 추정하지 마세요. Sparse CSV와 HTML에서는 앞쪽과 중간의 빈 열도 빠집니다.
+각 행은 절대 행 번호와 열 번호를 가집니다. 배열 위치로 빈 행을 추정하지 마세요. 열 위치는 유지됩니다. `SheetData` 행은 열 `c`를 인덱스 `c - minCol`에 두고 빈 자리는 `null`로 채우며, sparse CSV는 Rust serializer와 같이 빈 열마다 빈 필드를 쓰고, sparse HTML은 빈 구간마다 빈 셀 하나를 넣습니다.
 
 사각형 전체가 필요한 코드라면 제한을 명시해서 dense v1 출력을 요청하고 `SheetData`로 해석하세요.
 
@@ -250,6 +250,8 @@ Dense 모드는 v1 버퍼 형식에만 있으며, `getCols`는 dense 모드를 �
 v1 형식은 이제 기본으로 sparse 출력을 만듭니다. v2 형식은 항상 sparse이며 절대 좌표와 인라인 문자열을 사용합니다. 두 디코더 모두 데이터를 반환하기 전에 버퍼 전체를 검증하고, `setSheetDataBuffer`는 셀을 쓰기 전에 모든 내용을 검증합니다. 프로세스 밖에서 받은 버퍼는 신뢰할 수 없는 입력으로 다루세요. 거부된 버퍼는 워크북을 바꾸지 않으며, 워크북은 계속 사용할 수 있습니다.
 
 `setSheetDataBuffer`는 `SharedArrayBuffer`를 사용하는 Buffer를 별도의 복사본에서 디코딩하므로, 호출 중에 Worker가 공유 메모리를 써도 디코딩 결과가 바뀌지 않습니다. 일반 Buffer는 지금처럼 복사 없이 디코딩됩니다.
+
+`setSheetDataBuffer`는 모든 형식(v1 sparse, v1 dense, v2)에서 빈 셀 레코드를 무시하며, 빈 셀 레코드로 셀이 지워지지 않습니다. Rust 디코더와 TypeScript 디코더는 같은 버퍼를 받아들입니다. 불리언 payload는 0 또는 1이어야 하고, 문자열 테이블의 모든 항목은 올바른 UTF-8이어야 하며, dense v1과 v2의 행은 빈 행 sentinel을 사용할 수 없습니다. 빈 버퍼는 16바이트 헤더만으로 이루어지며, 길이가 0인 버퍼는 거부됩니다.
 
 ### 옵션 객체와 Buffer 인수
 
