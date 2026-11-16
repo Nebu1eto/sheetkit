@@ -970,6 +970,10 @@ impl Workbook {
     ) -> Result<W> {
         let limits = limits.validate()?;
         self.validate_save_model(limits)?;
+        // The zip crate stamps entries with the current time when its `time`
+        // feature is enabled by any crate in the build. A fixed time keeps the
+        // saved bytes identical for identical content.
+        let options = options.last_modified_time(zip::DateTime::default());
         let mut output = SaveOutputWriter::new(writer, limits.output_bytes);
         let result = {
             let mut zip = zip::ZipWriter::new(&mut output);
@@ -5474,6 +5478,36 @@ fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn saved_entries_use_a_fixed_modification_time() {
+        let workbook = Workbook::new();
+        let current = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(current);
+        let saved = workbook
+            .write_zip_archive_with_limits(
+                std::io::Cursor::new(Vec::new()),
+                options,
+                None,
+                crate::save::SaveLimits::default(),
+            )
+            .unwrap()
+            .into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
+        assert!(!archive.is_empty());
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index).unwrap();
+            assert_eq!(
+                entry.last_modified(),
+                Some(zip::DateTime::default()),
+                "{}",
+                entry.name()
+            );
+        }
+        assert_eq!(saved, workbook.save_to_buffer().unwrap());
+    }
 
     #[test]
     fn known_slicer_extensions_are_removed_case_insensitively() {
