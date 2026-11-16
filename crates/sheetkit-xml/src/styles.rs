@@ -212,10 +212,20 @@ pub struct Borders {
 /// Individual border definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Border {
-    #[serde(rename = "@diagonalUp", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@diagonalUp",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub diagonal_up: Option<bool>,
 
-    #[serde(rename = "@diagonalDown", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@diagonalDown",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub diagonal_down: Option<bool>,
 
     #[serde(rename = "left", skip_serializing_if = "Option::is_none")]
@@ -290,25 +300,60 @@ pub struct Xf {
     #[serde(rename = "@xfId", skip_serializing_if = "Option::is_none")]
     pub xf_id: Option<u32>,
 
-    #[serde(rename = "@applyNumberFormat", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyNumberFormat",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_number_format: Option<bool>,
 
-    #[serde(rename = "@applyFont", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyFont",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_font: Option<bool>,
 
-    #[serde(rename = "@applyFill", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyFill",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_fill: Option<bool>,
 
-    #[serde(rename = "@applyBorder", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyBorder",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_border: Option<bool>,
 
-    #[serde(rename = "@applyAlignment", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyAlignment",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_alignment: Option<bool>,
 
-    #[serde(rename = "@applyProtection", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyProtection",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_protection: Option<bool>,
 
-    #[serde(rename = "@quotePrefix", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@quotePrefix",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub quote_prefix: Option<bool>,
 
     #[serde(rename = "alignment", skip_serializing_if = "Option::is_none")]
@@ -327,7 +372,12 @@ pub struct Alignment {
     #[serde(rename = "@vertical", skip_serializing_if = "Option::is_none")]
     pub vertical: Option<String>,
 
-    #[serde(rename = "@wrapText", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@wrapText",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub wrap_text: Option<bool>,
 
     #[serde(rename = "@textRotation", skip_serializing_if = "Option::is_none")]
@@ -336,17 +386,32 @@ pub struct Alignment {
     #[serde(rename = "@indent", skip_serializing_if = "Option::is_none")]
     pub indent: Option<u32>,
 
-    #[serde(rename = "@shrinkToFit", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@shrinkToFit",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub shrink_to_fit: Option<bool>,
 }
 
 /// Cell protection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Protection {
-    #[serde(rename = "@locked", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@locked",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub locked: Option<bool>,
 
-    #[serde(rename = "@hidden", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@hidden",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub hidden: Option<bool>,
 }
 
@@ -423,7 +488,12 @@ pub struct TableStyles {
 /// Color definition (used across fonts, fills, borders).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Color {
-    #[serde(rename = "@auto", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@auto",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub auto: Option<bool>,
 
     #[serde(rename = "@indexed", skip_serializing_if = "Option::is_none")]
@@ -442,7 +512,12 @@ pub struct Color {
 /// Boolean value wrapper (used for bold, italic, etc.).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoolVal {
-    #[serde(rename = "@val", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@val",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub val: Option<bool>,
 }
 

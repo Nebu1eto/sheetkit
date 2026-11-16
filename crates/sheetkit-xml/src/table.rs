@@ -78,19 +78,35 @@ pub struct TableXml {
     #[serde(rename = "@headerRowCount", default)]
     pub header_row_count: Option<u32>,
 
-    #[serde(rename = "@insertRow", default)]
+    #[serde(
+        rename = "@insertRow",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub insert_row: Option<bool>,
 
-    #[serde(rename = "@insertRowShift", default)]
+    #[serde(
+        rename = "@insertRowShift",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub insert_row_shift: Option<bool>,
 
     #[serde(rename = "@totalsRowCount", default)]
     pub totals_row_count: Option<u32>,
 
-    #[serde(rename = "@totalsRowShown", default)]
+    #[serde(
+        rename = "@totalsRowShown",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub totals_row_shown: Option<bool>,
 
-    #[serde(rename = "@published", default)]
+    #[serde(
+        rename = "@published",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub published: Option<bool>,
 
     #[serde(rename = "@headerRowDxfId", default)]
@@ -234,7 +250,12 @@ pub struct TableColumnXml {
 /// A table column formula (`CT_TableFormula`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TableFormula {
-    #[serde(rename = "@array", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@array",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub array: Option<bool>,
 
     #[serde(rename = "$text", default)]
@@ -247,16 +268,36 @@ pub struct TableStyleInfoXml {
     #[serde(rename = "@name", skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
-    #[serde(rename = "@showFirstColumn", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showFirstColumn",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_first_column: Option<bool>,
 
-    #[serde(rename = "@showLastColumn", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showLastColumn",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_last_column: Option<bool>,
 
-    #[serde(rename = "@showRowStripes", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showRowStripes",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_row_stripes: Option<bool>,
 
-    #[serde(rename = "@showColumnStripes", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showColumnStripes",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_column_stripes: Option<bool>,
 }
 

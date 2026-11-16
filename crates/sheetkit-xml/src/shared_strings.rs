@@ -115,7 +115,12 @@ pub struct RPr {
 /// Boolean value wrapper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoolVal {
-    #[serde(rename = "@val", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@val",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub val: Option<bool>,
 }
 

@@ -25,7 +25,12 @@ pub struct PivotCacheDefinition {
     #[serde(rename = "@recordCount", skip_serializing_if = "Option::is_none")]
     pub record_count: Option<u32>,
 
-    #[serde(rename = "@refreshOnLoad", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@refreshOnLoad",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub refresh_on_load: Option<bool>,
 
     #[serde(rename = "cacheSource")]
@@ -87,17 +92,34 @@ pub struct CacheField {
 pub struct SharedItems {
     #[serde(
         rename = "@containsSemiMixedTypes",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub contains_semi_mixed_types: Option<bool>,
 
-    #[serde(rename = "@containsString", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@containsString",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub contains_string: Option<bool>,
 
-    #[serde(rename = "@containsNumber", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@containsNumber",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub contains_number: Option<bool>,
 
-    #[serde(rename = "@containsBlank", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@containsBlank",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub contains_blank: Option<bool>,
 
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
@@ -214,7 +236,7 @@ pub struct StringField {
 /// Boolean field in a cache record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoolField {
-    #[serde(rename = "@v")]
+    #[serde(rename = "@v", deserialize_with = "crate::boolean::deserialize")]
     pub v: bool,
 }
 

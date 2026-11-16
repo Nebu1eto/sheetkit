@@ -224,15 +224,35 @@ pub struct ExtendedProperties {
     pub application: Option<String>,
     #[serde(rename = "DocSecurity", skip_serializing_if = "Option::is_none")]
     pub doc_security: Option<u32>,
-    #[serde(rename = "ScaleCrop", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "ScaleCrop",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub scale_crop: Option<bool>,
     #[serde(rename = "Company", skip_serializing_if = "Option::is_none")]
     pub company: Option<String>,
-    #[serde(rename = "LinksUpToDate", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "LinksUpToDate",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub links_up_to_date: Option<bool>,
-    #[serde(rename = "SharedDoc", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "SharedDoc",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub shared_doc: Option<bool>,
-    #[serde(rename = "HyperlinksChanged", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "HyperlinksChanged",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub hyperlinks_changed: Option<bool>,
     #[serde(rename = "AppVersion", skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,

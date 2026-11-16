@@ -672,7 +672,7 @@ pub struct IntVal {
 /// A wrapper for a boolean `val` attribute.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoolVal {
-    #[serde(rename = "@val")]
+    #[serde(rename = "@val", deserialize_with = "crate::boolean::deserialize")]
     pub val: bool,
 }
 

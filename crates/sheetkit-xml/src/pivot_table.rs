@@ -17,39 +17,59 @@ pub struct PivotTableDefinition {
     #[serde(rename = "@cacheId")]
     pub cache_id: u32,
 
-    #[serde(rename = "@dataOnRows", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@dataOnRows",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub data_on_rows: Option<bool>,
 
     #[serde(
         rename = "@applyNumberFormats",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub apply_number_formats: Option<bool>,
 
     #[serde(
         rename = "@applyBorderFormats",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub apply_border_formats: Option<bool>,
 
-    #[serde(rename = "@applyFontFormats", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@applyFontFormats",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub apply_font_formats: Option<bool>,
 
     #[serde(
         rename = "@applyPatternFormats",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub apply_pattern_formats: Option<bool>,
 
     #[serde(
         rename = "@applyAlignmentFormats",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub apply_alignment_formats: Option<bool>,
 
     #[serde(
         rename = "@applyWidthHeightFormats",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub apply_width_height_formats: Option<bool>,
 
@@ -101,10 +121,20 @@ pub struct PivotFieldDef {
     #[serde(rename = "@axis", skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
 
-    #[serde(rename = "@dataField", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@dataField",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub data_field: Option<bool>,
 
-    #[serde(rename = "@showAll", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showAll",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_all: Option<bool>,
 
     #[serde(rename = "items", skip_serializing_if = "Option::is_none")]

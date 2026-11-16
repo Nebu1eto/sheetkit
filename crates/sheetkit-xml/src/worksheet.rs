@@ -113,16 +113,36 @@ pub struct SheetViews {
 /// Individual sheet view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SheetView {
-    #[serde(rename = "@tabSelected", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@tabSelected",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub tab_selected: Option<bool>,
 
-    #[serde(rename = "@showGridLines", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showGridLines",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_grid_lines: Option<bool>,
 
-    #[serde(rename = "@showFormulas", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showFormulas",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_formulas: Option<bool>,
 
-    #[serde(rename = "@showRowColHeaders", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showRowColHeaders",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_row_col_headers: Option<bool>,
 
     #[serde(rename = "@zoomScale", skip_serializing_if = "Option::is_none")]
@@ -186,7 +206,12 @@ pub struct SheetPr {
     #[serde(rename = "@codeName", skip_serializing_if = "Option::is_none")]
     pub code_name: Option<String>,
 
-    #[serde(rename = "@filterMode", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@filterMode",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub filter_mode: Option<bool>,
 
     #[serde(rename = "tabColor", skip_serializing_if = "Option::is_none")]
@@ -212,10 +237,20 @@ pub struct TabColor {
 /// Outline properties for grouping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OutlinePr {
-    #[serde(rename = "@summaryBelow", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@summaryBelow",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub summary_below: Option<bool>,
 
-    #[serde(rename = "@summaryRight", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@summaryRight",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub summary_right: Option<bool>,
 }
 
@@ -228,7 +263,12 @@ pub struct SheetFormatPr {
     #[serde(rename = "@defaultColWidth", skip_serializing_if = "Option::is_none")]
     pub default_col_width: Option<f64>,
 
-    #[serde(rename = "@customHeight", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@customHeight",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub custom_height: Option<bool>,
 
     #[serde(rename = "@outlineLevelRow", skip_serializing_if = "Option::is_none")]
@@ -244,55 +284,132 @@ pub struct SheetProtection {
     #[serde(rename = "@password", skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 
-    #[serde(rename = "@sheet", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@sheet",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub sheet: Option<bool>,
 
-    #[serde(rename = "@objects", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@objects",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub objects: Option<bool>,
 
-    #[serde(rename = "@scenarios", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@scenarios",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub scenarios: Option<bool>,
 
-    #[serde(rename = "@selectLockedCells", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@selectLockedCells",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub select_locked_cells: Option<bool>,
 
     #[serde(
         rename = "@selectUnlockedCells",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub select_unlocked_cells: Option<bool>,
 
-    #[serde(rename = "@formatCells", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@formatCells",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub format_cells: Option<bool>,
 
-    #[serde(rename = "@formatColumns", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@formatColumns",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub format_columns: Option<bool>,
 
-    #[serde(rename = "@formatRows", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@formatRows",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub format_rows: Option<bool>,
 
-    #[serde(rename = "@insertColumns", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@insertColumns",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub insert_columns: Option<bool>,
 
-    #[serde(rename = "@insertRows", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@insertRows",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub insert_rows: Option<bool>,
 
-    #[serde(rename = "@insertHyperlinks", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@insertHyperlinks",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub insert_hyperlinks: Option<bool>,
 
-    #[serde(rename = "@deleteColumns", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@deleteColumns",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub delete_columns: Option<bool>,
 
-    #[serde(rename = "@deleteRows", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@deleteRows",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub delete_rows: Option<bool>,
 
-    #[serde(rename = "@sort", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@sort",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub sort: Option<bool>,
 
-    #[serde(rename = "@autoFilter", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@autoFilter",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub auto_filter: Option<bool>,
 
-    #[serde(rename = "@pivotTables", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@pivotTables",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub pivot_tables: Option<bool>,
 }
 
@@ -321,10 +438,20 @@ pub struct Col {
     #[serde(rename = "@style", skip_serializing_if = "Option::is_none")]
     pub style: Option<u32>,
 
-    #[serde(rename = "@hidden", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@hidden",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub hidden: Option<bool>,
 
-    #[serde(rename = "@customWidth", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@customWidth",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub custom_width: Option<bool>,
 
     #[serde(rename = "@outlineLevel", skip_serializing_if = "Option::is_none")]
@@ -351,16 +478,31 @@ pub struct Row {
     #[serde(rename = "@s", skip_serializing_if = "Option::is_none")]
     pub s: Option<u32>,
 
-    #[serde(rename = "@customFormat", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@customFormat",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub custom_format: Option<bool>,
 
     #[serde(rename = "@ht", skip_serializing_if = "Option::is_none")]
     pub ht: Option<f64>,
 
-    #[serde(rename = "@hidden", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@hidden",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub hidden: Option<bool>,
 
-    #[serde(rename = "@customHeight", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@customHeight",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub custom_height: Option<bool>,
 
     #[serde(rename = "@outlineLevel", skip_serializing_if = "Option::is_none")]
@@ -587,7 +729,8 @@ pub struct DataValidations {
     #[serde(
         rename = "@disablePrompts",
         skip_serializing_if = "Option::is_none",
-        default
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub disable_prompts: Option<bool>,
 
@@ -614,20 +757,36 @@ pub struct DataValidation {
     #[serde(rename = "@operator", skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
 
-    #[serde(rename = "@allowBlank", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@allowBlank",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub allow_blank: Option<bool>,
 
     #[serde(
         rename = "@showDropDown",
         skip_serializing_if = "Option::is_none",
-        default
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub show_drop_down: Option<bool>,
 
-    #[serde(rename = "@showInputMessage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showInputMessage",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_input_message: Option<bool>,
 
-    #[serde(rename = "@showErrorMessage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showErrorMessage",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_error_message: Option<bool>,
 
     #[serde(rename = "@errorStyle", skip_serializing_if = "Option::is_none")]
@@ -799,19 +958,36 @@ pub struct HeaderFooter {
 /// Print options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrintOptions {
-    #[serde(rename = "@gridLines", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@gridLines",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub grid_lines: Option<bool>,
 
-    #[serde(rename = "@headings", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@headings",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub headings: Option<bool>,
 
     #[serde(
         rename = "@horizontalCentered",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub horizontal_centered: Option<bool>,
 
-    #[serde(rename = "@verticalCentered", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@verticalCentered",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub vertical_centered: Option<bool>,
 }
 
@@ -841,7 +1017,12 @@ pub struct Break {
     #[serde(rename = "@max", skip_serializing_if = "Option::is_none")]
     pub max: Option<u32>,
 
-    #[serde(rename = "@man", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@man",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub man: Option<bool>,
 }
 
@@ -912,22 +1093,47 @@ pub struct CfRule {
     #[serde(rename = "@text", skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 
-    #[serde(rename = "@stopIfTrue", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@stopIfTrue",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub stop_if_true: Option<bool>,
 
-    #[serde(rename = "@aboveAverage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@aboveAverage",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub above_average: Option<bool>,
 
-    #[serde(rename = "@equalAverage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@equalAverage",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub equal_average: Option<bool>,
 
-    #[serde(rename = "@percent", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@percent",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub percent: Option<bool>,
 
     #[serde(rename = "@rank", skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
 
-    #[serde(rename = "@bottom", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@bottom",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub bottom: Option<bool>,
 
     #[serde(
@@ -969,7 +1175,12 @@ pub struct CfColorScale {
 /// Data bar definition for conditional formatting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CfDataBar {
-    #[serde(rename = "@showValue", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showValue",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_value: Option<bool>,
 
     #[serde(

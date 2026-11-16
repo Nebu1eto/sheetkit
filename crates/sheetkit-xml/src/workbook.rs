@@ -71,7 +71,9 @@ pub struct FileVersion {
 pub struct FileSharing {
     #[serde(
         rename = "@readOnlyRecommended",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub read_only_recommended: Option<bool>,
 
@@ -100,13 +102,28 @@ pub struct FileSharing {
 /// Workbook properties.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkbookPr {
-    #[serde(rename = "@date1904", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@date1904",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub date1904: Option<bool>,
 
-    #[serde(rename = "@dateCompatibility", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@dateCompatibility",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub date_compatibility: Option<bool>,
 
-    #[serde(rename = "@filterPrivacy", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@filterPrivacy",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub filter_privacy: Option<bool>,
 
     #[serde(
@@ -118,7 +135,12 @@ pub struct WorkbookPr {
     #[serde(rename = "@showObjects", skip_serializing_if = "Option::is_none")]
     pub show_objects: Option<String>,
 
-    #[serde(rename = "@backupFile", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@backupFile",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub backup_file: Option<bool>,
 
     #[serde(rename = "@codeName", skip_serializing_if = "Option::is_none")]
@@ -126,25 +148,33 @@ pub struct WorkbookPr {
 
     #[serde(
         rename = "@checkCompatibility",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub check_compatibility: Option<bool>,
 
     #[serde(
         rename = "@autoCompressPictures",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub auto_compress_pictures: Option<bool>,
 
     #[serde(
         rename = "@refreshAllConnections",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub refresh_all_connections: Option<bool>,
 
     #[serde(
         rename = "@saveExternalLinkValues",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub save_external_link_values: Option<bool>,
 
@@ -153,32 +183,58 @@ pub struct WorkbookPr {
 
     #[serde(
         rename = "@hidePivotFieldList",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub hide_pivot_field_list: Option<bool>,
 
     #[serde(
         rename = "@showPivotChartFilter",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub show_pivot_chart_filter: Option<bool>,
 
-    #[serde(rename = "@allowRefreshQuery", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@allowRefreshQuery",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub allow_refresh_query: Option<bool>,
 
-    #[serde(rename = "@publishItems", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@publishItems",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub publish_items: Option<bool>,
 
     #[serde(
         rename = "@showBorderUnselectedTables",
-        skip_serializing_if = "Option::is_none"
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub show_border_unselected_tables: Option<bool>,
 
-    #[serde(rename = "@promptedSolutions", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@promptedSolutions",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub prompted_solutions: Option<bool>,
 
-    #[serde(rename = "@showInkAnnotation", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showInkAnnotation",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_ink_annotation: Option<bool>,
 }
 
@@ -278,7 +334,12 @@ pub struct DefinedName {
     #[serde(rename = "@comment", skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 
-    #[serde(rename = "@hidden", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@hidden",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub hidden: Option<bool>,
 
     /// The formula/reference value (element text content). An element with
@@ -293,16 +354,31 @@ pub struct WorkbookProtection {
     #[serde(rename = "@workbookPassword", skip_serializing_if = "Option::is_none")]
     pub workbook_password: Option<String>,
 
-    #[serde(rename = "@lockStructure", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@lockStructure",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub lock_structure: Option<bool>,
 
-    #[serde(rename = "@lockWindows", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@lockWindows",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub lock_windows: Option<bool>,
 
     #[serde(rename = "@revisionsPassword", skip_serializing_if = "Option::is_none")]
     pub revisions_password: Option<String>,
 
-    #[serde(rename = "@lockRevision", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@lockRevision",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub lock_revision: Option<bool>,
 }
 
@@ -315,13 +391,23 @@ pub struct CalcPr {
     #[serde(rename = "@calcMode", skip_serializing_if = "Option::is_none")]
     pub calc_mode: Option<String>,
 
-    #[serde(rename = "@fullCalcOnLoad", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@fullCalcOnLoad",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub full_calc_on_load: Option<bool>,
 
     #[serde(rename = "@refMode", skip_serializing_if = "Option::is_none")]
     pub ref_mode: Option<String>,
 
-    #[serde(rename = "@iterate", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@iterate",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub iterate: Option<bool>,
 
     #[serde(rename = "@iterateCount", skip_serializing_if = "Option::is_none")]
@@ -330,16 +416,36 @@ pub struct CalcPr {
     #[serde(rename = "@iterateDelta", skip_serializing_if = "Option::is_none")]
     pub iterate_delta: Option<f64>,
 
-    #[serde(rename = "@fullPrecision", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@fullPrecision",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub full_precision: Option<bool>,
 
-    #[serde(rename = "@calcCompleted", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@calcCompleted",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub calc_completed: Option<bool>,
 
-    #[serde(rename = "@calcOnSave", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@calcOnSave",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub calc_on_save: Option<bool>,
 
-    #[serde(rename = "@concurrentCalc", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@concurrentCalc",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub concurrent_calc: Option<bool>,
 
     #[serde(
@@ -348,7 +454,12 @@ pub struct CalcPr {
     )]
     pub concurrent_manual_count: Option<u32>,
 
-    #[serde(rename = "@forceFullCalc", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@forceFullCalc",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub force_full_calc: Option<bool>,
 }
 

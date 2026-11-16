@@ -44,13 +44,23 @@ pub struct SlicerDefinition {
     #[serde(rename = "@columnCount", skip_serializing_if = "Option::is_none")]
     pub column_count: Option<u32>,
 
-    #[serde(rename = "@showCaption", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@showCaption",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub show_caption: Option<bool>,
 
     #[serde(rename = "@style", skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
 
-    #[serde(rename = "@lockedPosition", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@lockedPosition",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
     pub locked_position: Option<bool>,
 
     #[serde(rename = "@rowHeight")]
