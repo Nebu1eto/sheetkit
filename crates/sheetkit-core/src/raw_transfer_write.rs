@@ -23,6 +23,8 @@ const MAGIC: u32 = 0x534B5244;
 const VERSION: u16 = 1;
 const MAGIC_V2: u32 = crate::raw_transfer_v2::MAGIC_V2;
 const VERSION_V2: u16 = crate::raw_transfer_v2::VERSION_V2;
+const VERSION_V2_STRING_REFS: u16 = crate::raw_transfer_v2::VERSION_V2_STRING_REFS;
+const TYPE_STRING_REF: u8 = crate::raw_transfer_v2::TYPE_STRING_REF;
 const HEADER_SIZE: usize = 16;
 const ROW_INDEX_ENTRY_SIZE: usize = 8;
 const CELL_STRIDE: usize = 9;
@@ -768,7 +770,7 @@ fn preflight_shifted_transfer_bounds(
     let magic = read_u32(buf, 0, "header")?;
     let (row_count, col_count, flags, is_sparse) = if magic == MAGIC_V2 {
         let version = read_u16(buf, 4, "header")?;
-        if version != VERSION_V2 {
+        if version != VERSION_V2 && version != VERSION_V2_STRING_REFS {
             return Err(Error::Internal(format!(
                 "unsupported buffer version: {version}"
             )));
@@ -1045,11 +1047,13 @@ fn raw_buffer_to_cells_with_budget(buf: &[u8], budget: &mut DecodeBudget) -> Res
 fn raw_buffer_v2_to_cells(buf: &[u8], budget: &mut DecodeBudget) -> Result<Vec<CellRow>> {
     let limits = budget.limits;
     let version = read_u16(buf, 4, "header")?;
-    if version != VERSION_V2 {
+    if version != VERSION_V2 && version != VERSION_V2_STRING_REFS {
         return Err(Error::Internal(format!(
             "unsupported buffer version: {version}"
         )));
     }
+    // Cell-data offsets of the string records a version 3 reference may name.
+    let mut string_records: Option<Vec<u32>> = (version == VERSION_V2_STRING_REFS).then(Vec::new);
     let row_count = read_u32(buf, 6, "header")?;
     let col_count = read_u16(buf, 10, "header")?;
     let flags = read_u32(buf, 12, "header")?;
@@ -1153,6 +1157,17 @@ fn raw_buffer_v2_to_cells(buf: &[u8], budget: &mut DecodeBudget) -> Result<Vec<C
                     if type_tag == TYPE_FORMULA {
                         budget.charge_formula(byte_len)?;
                     }
+                    if let Some(records) = string_records.as_mut() {
+                        if matches!(type_tag, TYPE_STRING | TYPE_RICH_STRING) {
+                            let record = u32::try_from(cursor - cell_data_start).map_err(|_| {
+                                Error::Internal("v2 string record offset overflow".to_string())
+                            })?;
+                            records.try_reserve(1).map_err(|_| {
+                                Error::Internal("v2 string reference allocation failed".to_string())
+                            })?;
+                            records.push(record);
+                        }
+                    }
                     let text =
                         std::str::from_utf8(buf.get(text_start..text_end).ok_or_else(|| {
                             Error::Internal("buffer too short for v2 string payload".to_string())
@@ -1178,6 +1193,32 @@ fn raw_buffer_v2_to_cells(buf: &[u8], budget: &mut DecodeBudget) -> Result<Vec<C
                             )
                         })?,
                     )
+                }
+                TYPE_STRING_REF if string_records.is_some() => {
+                    let target = read_u32(buf, payload_start, "v2 string reference")?;
+                    let named_record = string_records
+                        .as_ref()
+                        .is_some_and(|records| records.binary_search(&target).is_ok());
+                    if !named_record {
+                        return Err(Error::Internal(
+                            "v2 string reference does not name an earlier string cell".to_string(),
+                        ));
+                    }
+                    // The named record was bounds- and UTF-8-checked when it
+                    // was decoded; re-read its text to copy it for this cell.
+                    let record = checked_end(cell_data_start, target as usize, "v2 reference")?;
+                    let target_start = checked_end(record, 3, "v2 reference")?;
+                    let byte_len = read_u32(buf, target_start, "v2 string length")? as usize;
+                    let text_start = checked_end(target_start, 4, "v2 string payload")?;
+                    let text_end = checked_end(text_start, byte_len, "v2 string payload")?;
+                    let text =
+                        std::str::from_utf8(buf.get(text_start..text_end).ok_or_else(|| {
+                            Error::Internal("buffer too short for v2 string payload".to_string())
+                        })?)
+                        .map_err(|e| {
+                            Error::Internal(format!("invalid UTF-8 in v2 string payload: {e}"))
+                        })?;
+                    (CellValue::String(budget.copy(text)?), 4)
                 }
                 _ => {
                     return Err(Error::Internal(format!(

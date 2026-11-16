@@ -2356,6 +2356,8 @@ class Workbook {
    * Serialize a sheet's cell data into a v2 binary buffer with inline strings.
    * The v2 format eliminates the global string table, enabling incremental
    * row-by-row decoding without eagerly materializing all strings.
+   * A repeated shared string is stored once and referenced from later cells
+   * (buffer version 3).
    */
   getRowsBufferV2(sheet: string, options?: TraversalOptions): Buffer {
     return this.#native.getRowsBufferV2(sheet, options);

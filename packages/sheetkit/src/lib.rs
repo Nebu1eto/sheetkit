@@ -1805,12 +1805,17 @@ impl Workbook {
             options,
         )
         .map_err(|error| map_core_error(&env, error))?;
-        Ok(Buffer::from(buf))
+        // A JS-owned copy is reclaimed by V8 garbage collection; an external
+        // buffer is freed only after the current event-loop turn.
+        let buffer = BufferSlice::copy_from(&env, &buf)?;
+        drop(buf);
+        buffer.into_buffer(&env)
     }
 
     /// Serialize a sheet's cell data into a compact binary buffer (v2 format).
     /// The v2 format inlines strings with each cell, eliminating the global
-    /// string table and enabling incremental row-by-row decoding.
+    /// string table and enabling incremental row-by-row decoding. A repeated
+    /// shared string is stored once and referenced from later cells.
     #[napi(catch_unwind)]
     pub fn get_rows_buffer_v2(
         &self,
@@ -1834,7 +1839,10 @@ impl Workbook {
                 options,
             )
             .map_err(|error| map_core_error(&env, error))?;
-        Ok(Buffer::from(buf))
+        // See get_rows_buffer: return JS-owned memory so GC can reclaim it.
+        let buffer = BufferSlice::copy_from(&env, &buf)?;
+        drop(buf);
+        buffer.into_buffer(&env)
     }
 
     /// List the formula cells of a sheet with their cached results.

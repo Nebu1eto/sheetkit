@@ -309,6 +309,12 @@ Buffer 인코더는 경계 사각형 내의 셀 밀도에 따라 dense와 sparse
 
 sparse 플래그는 헤더의 flags 필드 비트 0에 인코딩됩니다. JavaScript 디코더는 이 플래그를 읽고 디코딩 전략을 전환합니다.
 
+### 인라인 문자열 형식 (v2)
+
+`getRowsBufferV2`와 Node.js 행 읽기 API(`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`)는 기본 sparse 모드에서 magic `0x534B5232`("SKR2")를 쓰는 두 번째 레이아웃을 사용합니다. 이 레이아웃은 항상 sparse이며 문자열 테이블이 없습니다. 각 셀은 `u16` 열 + `u8` 타입 + 가변 길이 payload로 구성되고, 문자열, 오류, 수식, rich string 셀은 `u32` 길이와 UTF-8 바이트를 인라인으로 저장합니다.
+
+반복되는 shared string은 첫 번째 셀에만 인라인으로 저장됩니다. 같은 shared string 인덱스를 가진 이후 셀은 타입 `0x08`과 `u32` payload를 사용합니다. 이 payload는 텍스트를 담은 앞쪽 `0x02` 또는 `0x07` 셀 레코드의 셀 데이터 섹션 내 offset입니다. 참조하는 셀은 그 레코드의 타입과 텍스트를 가지며, 디코더는 텍스트를 한 번만 디코딩하여 재사용합니다. 참조가 하나 이상 있는 buffer의 헤더 버전은 3이고, 참조가 없는 buffer는 버전 2를 유지하므로 바이트가 바뀌지 않습니다. 디코더는 버전 2 buffer의 타입 `0x08`과, 앞쪽 문자열 레코드를 가리키지 않는 참조를 거부합니다.
+
 ### 내부 최적화
 
 Rust XML 레이어의 세 가지 최적화가 Buffer 직렬화 이전의 파싱 단계에서 메모리 할당을 줄입니다.

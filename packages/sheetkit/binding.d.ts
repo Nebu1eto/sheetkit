@@ -337,7 +337,8 @@ export declare class Workbook {
   /**
    * Serialize a sheet's cell data into a compact binary buffer (v2 format).
    * The v2 format inlines strings with each cell, eliminating the global
-   * string table and enabling incremental row-by-row decoding.
+   * string table and enabling incremental row-by-row decoding. A repeated
+   * shared string is stored once and referenced from later cells.
    */
   getRowsBufferV2(sheet: string, options?: JsTraversalOptions | undefined | null): Buffer
   /**

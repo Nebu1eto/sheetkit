@@ -46,6 +46,7 @@ const TYPE_DATE = 0x04;
 const TYPE_ERROR = 0x05;
 const TYPE_FORMULA = 0x06;
 const TYPE_RICH_STRING = 0x07;
+const TYPE_STRING_REF = 0x08;
 const SPARSE_ENTRY_SIZE = 11;
 const EMPTY_ROW_OFFSET = 0xffffffff;
 
@@ -89,6 +90,8 @@ const TYPE_NAMES: CellTypeName[] = [
   'error',
   'formula',
   'string',
+  // A validated string reference names a string or rich-string record.
+  'string',
 ];
 
 function columnNumberToName(n: number): string {
@@ -121,6 +124,8 @@ export class SheetData {
   #isV2: boolean;
   #rowIndex: ValidatedRowIndexEntry[];
   #cellDataStart: number;
+  /** Text of each string record named by a reference, decoded once. */
+  readonly #refText = new Map<number, string>();
 
   constructor(buffer: Buffer | null) {
     const parsed = parseRowsBuffer(buffer);
@@ -282,9 +287,23 @@ export class SheetData {
         return this.#readInlineString(payloadOffset);
       case TYPE_FORMULA:
         return this.#readInlineString(payloadOffset);
+      case TYPE_STRING_REF:
+        return this.#readStringRef(payloadOffset);
       default:
         return null;
     }
+  }
+
+  /** Resolve a validated version 3 reference to its record's shared text. */
+  #readStringRef(payloadOffset: number): string {
+    const target = this.#view.getUint32(payloadOffset, true);
+    const cached = this.#refText.get(target);
+
+    if (cached !== undefined) return cached;
+    const value = this.#readInlineString(this.#cellDataStart + target + 3);
+    this.#refText.set(target, value);
+
+    return value;
   }
 
   #v2PayloadSize(payloadOffset: number, type: number): number {
@@ -304,6 +323,9 @@ export class SheetData {
 
         return 4 + len;
       }
+
+      case TYPE_STRING_REF:
+        return 4;
 
       default:
         return 0;

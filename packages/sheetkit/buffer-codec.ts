@@ -9,6 +9,7 @@ const TYPE_DATE = 0x04;
 const TYPE_ERROR = 0x05;
 const TYPE_FORMULA = 0x06;
 const TYPE_RICH_STRING = 0x07;
+const TYPE_STRING_REF = 0x08;
 const FLAG_SPARSE = 0x01;
 const HEADER_SIZE = 16;
 const ROW_INDEX_ENTRY_SIZE = 8;
@@ -16,6 +17,7 @@ const MAGIC_V1 = 0x534b5244;
 const MAGIC_V2 = 0x534b5232;
 const VERSION_V1 = 1;
 const VERSION_V2 = 2;
+const VERSION_V2_STRING_REFS = 3;
 const SPARSE_ENTRY_SIZE = 11;
 const EMPTY_ROW_OFFSET = 0xffffffff;
 const MAX_ROWS = 1_048_576;
@@ -201,6 +203,81 @@ function isStringCellType(type: number): boolean {
   );
 }
 
+/**
+ * Cell-data offsets of the string records (types 0x02 and 0x07) seen so far,
+ * in ascending order, for a version 3 buffer; null for other versions, where
+ * a string reference is an unknown type.
+ */
+function stringRecordsFor(version: number): number[] | null {
+  return version === VERSION_V2_STRING_REFS ? [] : null;
+}
+
+/** Reject a string reference that does not name an earlier string record. */
+function requireStringRecord(records: number[], target: number): void {
+  let low = 0;
+  let high = records.length - 1;
+
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    const candidate = records[middle];
+
+    if (candidate === target) return;
+
+    if (candidate < target) low = middle + 1;
+    else high = middle - 1;
+  }
+
+  throw new Error('Invalid buffer: string reference does not name an earlier string cell');
+}
+
+/**
+ * Resolve the string references of a validated version 3 buffer. Each named
+ * record is decoded once, so every referencing cell shares one JS string.
+ */
+class StringRefResolver {
+  readonly #buf: Buffer;
+  readonly #view: DataView;
+  readonly #cellDataStart: number;
+  readonly #cache = new Map<number, string>();
+
+  constructor(buf: Buffer, view: DataView, cellDataStart: number) {
+    this.#buf = buf;
+    this.#view = view;
+    this.#cellDataStart = cellDataStart;
+  }
+
+  /** Type tag (0x02 or 0x07) of the record named by the reference payload. */
+  type(payloadOffset: number): number {
+    return this.#view.getUint8(this.#cellDataStart + this.#view.getUint32(payloadOffset, true) + 2);
+  }
+
+  /** Text of the record named by the reference payload. */
+  text(payloadOffset: number): string {
+    const target = this.#view.getUint32(payloadOffset, true);
+    const cached = this.#cache.get(target);
+
+    if (cached !== undefined) return cached;
+    const lengthOffset = this.#cellDataStart + target + 3;
+    const start = lengthOffset + 4;
+
+    const value = decodeUtf8Range(
+      this.#buf,
+      start,
+      start + this.#view.getUint32(lengthOffset, true),
+    );
+
+    this.#cache.set(target, value);
+
+    return value;
+  }
+}
+
+function stringRefResolverFor(parsed: ValidatedBufferV2): StringRefResolver | null {
+  return parsed.header.version === VERSION_V2_STRING_REFS
+    ? new StringRefResolver(parsed.buf, parsed.view, parsed.cellDataStart)
+    : null;
+}
+
 function requireRange(length: number, offset: number, size: number, section: string): void {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0) {
     throw new Error(`Invalid buffer: ${section} offset overflow`);
@@ -245,10 +322,12 @@ function validateHeader(
   const colCount = view.getUint16(10, true);
   const flags = view.getUint32(12, true);
   const isV2 = magic === MAGIC_V2;
-  const expectedVersion = isV2 ? VERSION_V2 : VERSION_V1;
 
-  if (version !== expectedVersion)
-    throw new Error(`Invalid buffer: unsupported version ${version}`);
+  const supportedVersion = isV2
+    ? version === VERSION_V2 || version === VERSION_V2_STRING_REFS
+    : version === VERSION_V1;
+
+  if (!supportedVersion) throw new Error(`Invalid buffer: unsupported version ${version}`);
 
   if (isV2 ? (flags & 0xffff) !== 0 : (flags & 0xfffe) !== 0) {
     throw new Error('Invalid buffer: invalid flags');
@@ -470,8 +549,25 @@ function validateBuffer(
   }
 
   const counts = validateUtf8
-    ? validateSparseRows(view, length, rowIndex, cellDataStart, true, header.colCount)
-    : validateSparseRowsV2ForRaw(view, length, rowIndex, cellDataStart, header.colCount);
+    ? validateSparseRows(
+        view,
+        length,
+        rowIndex,
+        cellDataStart,
+        true,
+        header.colCount,
+        undefined,
+        true,
+        stringRecordsFor(header.version),
+      )
+    : validateSparseRowsV2ForRaw(
+        view,
+        length,
+        rowIndex,
+        cellDataStart,
+        header.colCount,
+        stringRecordsFor(header.version),
+      );
 
   return {
     format: 'v2',
@@ -491,6 +587,7 @@ function validateSparseRowsV2ForRaw(
   entries: ValidatedRowIndexEntry[],
   dataStart: number,
   colCount: number,
+  stringRecords: number[] | null,
 ): SparseRowCounts {
   let cursor = dataStart;
   let totalRows = 0;
@@ -526,14 +623,16 @@ function validateSparseRowsV2ForRaw(
 
       previousColumn = column;
       const type = view.getUint8(cursor + 2);
+      const isStringRef = type === TYPE_STRING_REF && stringRecords !== null;
 
-      if (type > TYPE_RICH_STRING) {
+      if (type > TYPE_RICH_STRING && !isStringRef) {
         throw new Error(`Invalid buffer: unknown cell type ${type}`);
       }
 
       if (type !== TYPE_EMPTY) rowCells++;
 
       if (type === TYPE_FORMULA) formulaCells++;
+      const recordOffset = cursor - dataStart;
       cursor += 3;
 
       let payloadSize = 0;
@@ -542,6 +641,8 @@ function validateSparseRowsV2ForRaw(
         payloadSize = 8;
       } else if (type === TYPE_BOOL) {
         payloadSize = 1;
+      } else if (isStringRef) {
+        payloadSize = 4;
       } else if (type >= TYPE_STRING) {
         if (cursor > length - 4) {
           throw new Error('Invalid buffer: truncated v2 string length');
@@ -556,6 +657,14 @@ function validateSparseRowsV2ForRaw(
 
       if (type === TYPE_BOOL && view.getUint8(cursor) > 1) {
         throw new Error('Invalid buffer: boolean payload');
+      }
+
+      if (stringRecords !== null) {
+        if (type === TYPE_STRING_REF) {
+          requireStringRecord(stringRecords, view.getUint32(cursor, true));
+        } else if (type === TYPE_STRING || type === TYPE_RICH_STRING) {
+          stringRecords.push(recordOffset);
+        }
       }
 
       cursor += payloadSize;
@@ -581,6 +690,7 @@ function validateSparseRows(
   colCount: number,
   strings?: ValidatedStringTable,
   validateUtf8 = true,
+  stringRecords: number[] | null = null,
 ): SparseRowCounts {
   let cursor = dataStart;
   let totalRows = 0;
@@ -625,8 +735,11 @@ function validateSparseRows(
 
       previousColumn = col;
       const type = view.getUint8(cursor + 2);
+      const isStringRef = isV2 && type === TYPE_STRING_REF && stringRecords !== null;
 
-      if (type > TYPE_RICH_STRING) throw new Error(`Invalid buffer: unknown cell type ${type}`);
+      if (type > TYPE_RICH_STRING && !isStringRef) {
+        throw new Error(`Invalid buffer: unknown cell type ${type}`);
+      }
 
       if (type !== TYPE_EMPTY) rowCells++;
 
@@ -639,12 +752,15 @@ function validateSparseRows(
         continue;
       }
 
+      const recordOffset = cursor - dataStart;
       cursor += 3;
       let payloadSize = 0;
 
       if (type === TYPE_NUMBER || type === TYPE_DATE) payloadSize = 8;
       else if (type === TYPE_BOOL) {
         payloadSize = 1;
+      } else if (isStringRef) {
+        payloadSize = 4;
       } else if (type >= TYPE_STRING) {
         if (cursor > length - 4) {
           throw new Error('Invalid buffer: truncated v2 string length');
@@ -664,6 +780,14 @@ function validateSparseRows(
       if (validateUtf8 && isStringCellType(type)) {
         const stringStart = cursor + 4;
         validateUtf8Range(bytes, stringStart, stringStart + view.getUint32(cursor, true));
+      }
+
+      if (stringRecords !== null) {
+        if (type === TYPE_STRING_REF) {
+          requireStringRecord(stringRecords, view.getUint32(cursor, true));
+        } else if (type === TYPE_STRING || type === TYPE_RICH_STRING) {
+          stringRecords.push(recordOffset);
+        }
       }
 
       cursor += payloadSize;
@@ -797,6 +921,9 @@ function v2PayloadSize(view: DataView, payloadOffset: number, type: number): num
       return 4 + len;
     }
 
+    case TYPE_STRING_REF:
+      return 4;
+
     default:
       return 0;
   }
@@ -809,6 +936,7 @@ function decodeCellToRowCellV2(
   payloadOffset: number,
   type: number,
   colName: string,
+  refs: StringRefResolver | null,
 ): JsRowCell | null {
   switch (type) {
     case TYPE_NUMBER: {
@@ -848,6 +976,11 @@ function decodeCellToRowCellV2(
       return { column: colName, valueType: 'formula', value };
     }
 
+    case TYPE_STRING_REF:
+      return refs === null
+        ? null
+        : { column: colName, valueType: 'string', value: refs.text(payloadOffset) };
+
     default:
       return null;
   }
@@ -863,6 +996,7 @@ function fillCellValueV2(
   stringValues: string[],
   boolValues: Uint8Array,
   idx: number,
+  refs: StringRefResolver | null,
 ): void {
   switch (type) {
     case TYPE_NUMBER:
@@ -891,6 +1025,10 @@ function fillCellValueV2(
       break;
     }
 
+    case TYPE_STRING_REF:
+      numericValues[idx] = Number.NaN;
+      stringValues[idx] = refs === null ? '' : refs.text(payloadOffset);
+      break;
     default:
       numericValues[idx] = Number.NaN;
       stringValues[idx] = '';
@@ -1066,6 +1204,13 @@ function decodeRowsBufferV1(parsed: ValidatedBufferV1): JsRowData[] {
   return rows;
 }
 
+/** Reference state of a version 3 buffer validated and decoded in one pass. */
+interface RowStringRefs {
+  records: number[];
+  cellDataStart: number;
+  resolver: StringRefResolver;
+}
+
 /**
  * Validate and decode the `cellCount` v2 cells starting at `cursor` into
  * `cells`, returning the cursor after the row. Kept apart from the row loop so
@@ -1083,6 +1228,7 @@ function decodeAndValidateRowCellsV2(
   start: number,
   cellCount: number,
   cells: JsRowCell[],
+  refs: RowStringRefs | null,
 ): number {
   let cursor = start;
   let previousColumn = -1;
@@ -1102,7 +1248,7 @@ function decodeAndValidateRowCellsV2(
     previousColumn = column;
     const type = view.getUint8(cursor + 2);
 
-    if (type > TYPE_RICH_STRING) {
+    if (type > TYPE_RICH_STRING && !(type === TYPE_STRING_REF && refs !== null)) {
       throw new Error(`Invalid buffer: unknown cell type ${type}`);
     }
 
@@ -1111,6 +1257,7 @@ function decodeAndValidateRowCellsV2(
 
     if (type === TYPE_NUMBER || type === TYPE_DATE) payloadSize = 8;
     else if (type === TYPE_BOOL) payloadSize = 1;
+    else if (type === TYPE_STRING_REF) payloadSize = 4;
     else if (isStringCellType(type)) {
       if (payloadOffset + 4 > length) throw new Error('Invalid buffer: truncated v2 string length');
       payloadSize = 4 + view.getUint32(payloadOffset, true);
@@ -1148,6 +1295,17 @@ function decodeAndValidateRowCellsV2(
         type === TYPE_ERROR ? 'error' : type === TYPE_FORMULA ? 'formula' : 'string';
 
       cells.push({ column: colName, valueType, value });
+
+      if (refs !== null && (type === TYPE_STRING || type === TYPE_RICH_STRING)) {
+        refs.records.push(cursor - refs.cellDataStart);
+      }
+    } else if (type === TYPE_STRING_REF && refs !== null) {
+      requireStringRecord(refs.records, view.getUint32(payloadOffset, true));
+      cells.push({
+        column: colName,
+        valueType: 'string',
+        value: refs.resolver.text(payloadOffset),
+      });
     }
 
     cursor = payloadOffset + payloadSize;
@@ -1170,6 +1328,11 @@ function decodeAndValidateRowsBufferV2(
   const columnNameOffset = header.minCol - 1;
   cachedColumnName(header.minCol + colCount - 1);
   let cursor = cellDataStart;
+
+  const refs: RowStringRefs | null =
+    header.version === VERSION_V2_STRING_REFS
+      ? { records: [], cellDataStart, resolver: new StringRefResolver(buf, view, cellDataStart) }
+      : null;
 
   // Offsets below stay safe integers (cursor <= length, sizes < 2^33), so
   // each inline bound check is equivalent to requireRange().
@@ -1200,6 +1363,7 @@ function decodeAndValidateRowsBufferV2(
       cursor + 2,
       cellCount,
       cells,
+      refs,
     );
 
     if (cells.length > 0) {
@@ -1356,6 +1520,7 @@ function decodeRowsRawBufferV1(parsed: ValidatedBufferV1): RawRowsResult {
 
 function decodeRowsRawBufferV2(parsed: ValidatedBufferV2): RawRowsResult {
   const { buf, view, rowIndex, cellDataStart, minCol, totalRows, totalCells } = parsed;
+  const refs = stringRefResolverFor(parsed);
 
   if (totalRows === 0) {
     return {
@@ -1403,7 +1568,9 @@ function decodeRowsRawBufferV2(parsed: ValidatedBufferV2): RawRowsResult {
 
       if (type !== TYPE_EMPTY) {
         cellColumns[cellIdx] = minCol + col;
-        cellTypes[cellIdx] = type;
+        // A reference reports the type of the record it names.
+        cellTypes[cellIdx] =
+          type === TYPE_STRING_REF && refs !== null ? refs.type(payloadOffset) : type;
         fillCellValueV2(
           buf,
           view,
@@ -1413,6 +1580,7 @@ function decodeRowsRawBufferV2(parsed: ValidatedBufferV2): RawRowsResult {
           cellStringValues,
           cellBoolValues,
           cellIdx,
+          refs,
         );
         cellIdx++;
       }
@@ -1567,6 +1735,7 @@ function* decodeRowsIteratorV1(parsed: ValidatedBufferV1): Generator<JsRowData> 
 
 function* decodeRowsIteratorV2(parsed: ValidatedBufferV2): Generator<JsRowData> {
   const { buf, view, rowIndex, cellDataStart, minCol } = parsed;
+  const refs = stringRefResolverFor(parsed);
 
   for (let ri = 0; ri < rowIndex.length; ri++) {
     const entry = rowIndex[ri];
@@ -1585,7 +1754,7 @@ function* decodeRowsIteratorV2(parsed: ValidatedBufferV2): Generator<JsRowData> 
 
       if (type !== TYPE_EMPTY) {
         const colName = cachedColumnName(minCol + col);
-        const cell = decodeCellToRowCellV2(buf, view, payloadOffset, type, colName);
+        const cell = decodeCellToRowCellV2(buf, view, payloadOffset, type, colName, refs);
 
         if (cell) cells.push(cell);
       }

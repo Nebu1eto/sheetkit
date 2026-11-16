@@ -162,6 +162,9 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
                 "v2-huge-string-tiny.seed",
                 "v2-max-cell-count.seed",
                 "v2-max-row-count-tiny.seed",
+                "v2-string-reference-into-payload.seed",
+                "v2-string-reference-version-2.seed",
+                "v2-string-reference.seed",
                 "v2-valid-number.seed",
             ],
         ),
@@ -252,7 +255,10 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
             _ => assert_eq!(outcomes[0], Outcome::Accepted, "{}", path.display()),
         },
         3 => match name.as_ref() {
-            "v1-empty.seed" | "v2-empty.seed" | "v2-valid-number.seed" => {
+            "v1-empty.seed"
+            | "v2-empty.seed"
+            | "v2-string-reference.seed"
+            | "v2-valid-number.seed" => {
                 assert_eq!(outcomes[0], Outcome::Accepted, "{}", path.display());
             }
             _ => assert_eq!(outcomes[0], Outcome::Rejected, "{}", path.display()),

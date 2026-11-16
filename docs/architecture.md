@@ -309,6 +309,12 @@ The buffer encoder automatically selects between dense and sparse layout based o
 
 The sparse flag is encoded in bit 0 of the header's flags field. The JavaScript decoder reads this flag and switches decoding strategy accordingly.
 
+### Inline-String Format (v2)
+
+`getRowsBufferV2` and the Node.js row readers (`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`) in their default sparse mode use a second layout with magic `0x534B5232` ("SKR2"). It is always sparse and has no string table: each cell is `u16` column + `u8` type + a variable payload, and string, error, formula, and rich-string cells carry `u32` length + UTF-8 bytes inline.
+
+A shared string that repeats is written inline only in its first cell. Each later cell with the same shared string index uses type `0x08` with a `u32` payload: the offset, within the cell data section, of the earlier `0x02` or `0x07` cell record that holds the text. The referencing cell takes that record's type and text, and the decoders decode the text once and reuse it. A buffer with at least one reference has version 3 in its header; a buffer without references keeps version 2, so its bytes are unchanged. Decoders reject type `0x08` in a version 2 buffer and a reference that does not name an earlier string record.
+
 ### Internal Optimizations
 
 Three optimizations in the Rust XML layer reduce memory allocations during parsing, before buffer serialization even begins.

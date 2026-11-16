@@ -411,6 +411,8 @@ Forward-only streaming reader for worksheet data. Created via `Workbook.openShee
 
 Serialize a sheet's cell data into a v2 binary buffer with inline strings. Unlike the v1 format (`getRowsBuffer`), the v2 format eliminates the global string table, enabling incremental row-by-row decoding.
 
+A shared string that several cells use is stored once, in its first cell; later cells hold a 4-byte reference to that cell. A buffer that contains such references carries version 3 in its header, and one without them keeps version 2. `SheetData`, the row decoders, and `setSheetDataBuffer` read both versions; a custom decoder must handle cell type `0x08` or reject version 3.
+
 ```typescript
 const bufV2 = wb.getRowsBufferV2("Sheet1");
 ```

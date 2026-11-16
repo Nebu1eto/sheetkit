@@ -413,6 +413,8 @@ let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 
 시트의 셀 데이터를 인라인 문자열이 포함된 v2 바이너리 buffer로 직렬화합니다. v1 형식(`getRowsBuffer`)과 달리, v2 형식은 전역 문자열 테이블을 제거하여 점진적인 행 단위 디코딩을 가능하게 합니다.
 
+여러 셀이 사용하는 shared string은 첫 번째 셀에 한 번만 저장되고, 이후 셀에는 그 셀을 가리키는 4바이트 참조가 저장됩니다. 참조가 있는 buffer의 헤더 버전은 3이고, 참조가 없으면 2로 유지됩니다. `SheetData`, 행 디코더, `setSheetDataBuffer`는 두 버전을 모두 읽습니다. 직접 작성한 디코더는 셀 타입 `0x08`을 처리하거나 버전 3을 거부해야 합니다.
+
 ```typescript
 const bufV2 = wb.getRowsBufferV2("Sheet1");
 ```

@@ -10,7 +10,7 @@
 //! ```text
 //! HEADER (16 bytes)
 //!   magic:     u32  = 0x534B5232 ("SKR2")
-//!   version:   u16  = 2
+//!   version:   u16  = 2, or 3 when CELL DATA contains a 0x08 back-reference
 //!   row_count: u32  = number of occupied rows
 //!   col_count: u16  = number of columns
 //!   flags:     u32  = bit 0: always 0 (v2 is always sparse)
@@ -31,9 +31,17 @@
 //!     0x05 (error):  4 bytes (len u32 LE) + N bytes (UTF-8)
 //!     0x06 (formula): 4 bytes (len u32 LE) + N bytes (UTF-8, cached formula text)
 //!     0x07 (rich):   4 bytes (len u32 LE) + N bytes (UTF-8)
+//!     0x08 (string reference, version 3 only): 4 bytes (u32 LE offset into
+//!          CELL DATA of an earlier 0x02 or 0x07 cell record); the cell has
+//!          that record's type and text
 //! ```
+//!
+//! The encoder writes a 0x08 record for every repeated non-empty shared
+//! string after its first cell, so a string referenced by many cells is
+//! stored once. A buffer without repeats is written as version 2.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::error::{Error, Result};
 use crate::raw_transfer::{inline_string_visible_text, RawValueBudget, SharedFormulaResolver};
@@ -48,6 +56,8 @@ use sheetkit_xml::worksheet::{CellTypeTag, WorksheetXml};
 
 pub const MAGIC_V2: u32 = 0x534B5232;
 pub const VERSION_V2: u16 = 2;
+/// Version of a v2-layout buffer whose cell data contains string references.
+pub const VERSION_V2_STRING_REFS: u16 = 3;
 pub const HEADER_SIZE: usize = 16;
 
 pub const TYPE_EMPTY: u8 = 0x00;
@@ -58,14 +68,21 @@ pub const TYPE_DATE: u8 = 0x04;
 pub const TYPE_ERROR: u8 = 0x05;
 pub const TYPE_FORMULA: u8 = 0x06;
 pub const TYPE_RICH_STRING: u8 = 0x07;
+/// Reference to an earlier string cell record (version 3 only).
+pub const TYPE_STRING_REF: u8 = 0x08;
 
 #[cfg(test)]
 const EMPTY_ROW_OFFSET: u32 = 0xFFFF_FFFF;
+
+/// Marks a cell that does not carry a deduplicable shared string.
+const NO_SST_INDEX: u32 = u32::MAX;
 
 /// A cell entry with inline string data (variable-length payload).
 struct CellEntryV2<'a> {
     col: u16,
     type_tag: u8,
+    /// Shared string index of a non-empty `t="s"` cell, else `NO_SST_INDEX`.
+    sst_index: u32,
     payload: CellPayload<'a>,
 }
 
@@ -77,6 +94,8 @@ enum CellPayload<'a> {
     Number(f64),
     Bool(u8),
     Str(Cow<'a, str>),
+    /// Cell-data offset of the record that holds the text.
+    Ref(u32),
 }
 
 impl CellPayload<'_> {
@@ -86,6 +105,7 @@ impl CellPayload<'_> {
             CellPayload::Number(_) => Ok(8),
             CellPayload::Bool(_) => Ok(1),
             CellPayload::Str(s) => checked_output_add(4, s.len() as u64, limits),
+            CellPayload::Ref(_) => Ok(4),
         }
     }
 
@@ -101,6 +121,9 @@ impl CellPayload<'_> {
             CellPayload::Str(s) => {
                 buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
                 buf.extend_from_slice(s.as_bytes());
+            }
+            CellPayload::Ref(offset) => {
+                buf.extend_from_slice(&offset.to_le_bytes());
             }
         }
     }
@@ -197,7 +220,7 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
 
     let mut raw_value_budget = RawValueBudget::new(limits);
     let shared_formulas = SharedFormulaResolver::new(ws, &mut raw_value_budget)?;
-    let mut cell_entries = collect_cell_entries_v2(
+    let (mut cell_entries, shared_strings) = collect_cell_entries_v2(
         ws,
         sst,
         &shared_formulas,
@@ -208,6 +231,12 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         occupied_rows,
     )?;
     cell_entries.sort_unstable_by_key(|row| row.row_num);
+    let has_string_refs = apply_shared_string_refs(&mut cell_entries, shared_strings)?;
+    let version = if has_string_refs {
+        VERSION_V2_STRING_REFS
+    } else {
+        VERSION_V2
+    };
 
     let flags: u32 = (min_col & 0xFFFF) << 16;
 
@@ -237,7 +266,7 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         .map_err(|_| Error::Internal("raw transfer v2 output allocation failed".to_string()))?;
 
     buf.extend_from_slice(&MAGIC_V2.to_le_bytes());
-    buf.extend_from_slice(&VERSION_V2.to_le_bytes());
+    buf.extend_from_slice(&version.to_le_bytes());
     buf.extend_from_slice(&(row_count as u32).to_le_bytes());
     buf.extend_from_slice(&(col_count as u16).to_le_bytes());
     buf.extend_from_slice(&flags.to_le_bytes());
@@ -308,6 +337,117 @@ fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
     Ok(col)
 }
 
+/// Shared-string cells seen while collecting: their count and the largest
+/// index, which size the first-occurrence table.
+#[derive(Default)]
+struct SharedStringCells {
+    count: u64,
+    max_index: Option<u32>,
+}
+
+/// Cell-data offset of the first cell for each shared string index. Dense
+/// when the referenced index range is small next to the number of cells,
+/// so a lookup is one array access; hashed otherwise, so a sheet that uses
+/// a few high indices of a large table does not allocate the whole range.
+enum FirstOccurrences {
+    /// `offset + 1` per index; 0 means not seen.
+    Dense(Vec<u32>),
+    Sparse(HashMap<u32, u32>),
+}
+
+impl FirstOccurrences {
+    fn new(cells: &SharedStringCells) -> Result<Option<Self>> {
+        let Some(max_index) = cells.max_index else {
+            return Ok(None);
+        };
+        if cells.count < 2 {
+            return Ok(None);
+        }
+        let range = u64::from(max_index) + 1;
+        if range <= cells.count.saturating_mul(4) {
+            let range = usize::try_from(range).map_err(|_| {
+                Error::Internal("raw transfer v2 string reference table is too large".to_string())
+            })?;
+            let mut table = Vec::new();
+            table.try_reserve_exact(range).map_err(|_| {
+                Error::Internal("raw transfer v2 string reference allocation failed".to_string())
+            })?;
+            table.resize(range, 0);
+            return Ok(Some(Self::Dense(table)));
+        }
+        Ok(Some(Self::Sparse(HashMap::new())))
+    }
+
+    fn get(&self, index: u32) -> Option<u32> {
+        match self {
+            Self::Dense(table) => match table[index as usize] {
+                0 => None,
+                stored => Some(stored - 1),
+            },
+            Self::Sparse(table) => table.get(&index).copied(),
+        }
+    }
+
+    fn insert(&mut self, index: u32, offset: u32) -> Result<()> {
+        match self {
+            Self::Dense(table) => {
+                if let Some(stored) = offset.checked_add(1) {
+                    table[index as usize] = stored;
+                }
+            }
+            Self::Sparse(table) => {
+                table.try_reserve(1).map_err(|_| {
+                    Error::Internal(
+                        "raw transfer v2 string reference allocation failed".to_string(),
+                    )
+                })?;
+                table.insert(index, offset);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replace every repeated non-empty shared string after its first cell, in
+/// output order, with a reference to that cell's record. Returns whether a
+/// reference was written.
+fn apply_shared_string_refs(
+    rows: &mut [RowEntriesV2<'_>],
+    cells: SharedStringCells,
+) -> Result<bool> {
+    let Some(mut first) = FirstOccurrences::new(&cells)? else {
+        return Ok(false);
+    };
+    let mut has_refs = false;
+    // Offsets only grow; sizes are checked against the output limits later,
+    // and an offset past u32 is simply not recorded as a target.
+    let mut position = 0u64;
+    for row in rows {
+        position = position.saturating_add(2);
+        for cell in &mut row.cells {
+            let cell_offset = position;
+            if cell.sst_index != NO_SST_INDEX {
+                if let Some(target) = first.get(cell.sst_index) {
+                    cell.type_tag = TYPE_STRING_REF;
+                    cell.payload = CellPayload::Ref(target);
+                    has_refs = true;
+                } else if let Ok(offset) = u32::try_from(cell_offset) {
+                    first.insert(cell.sst_index, offset)?;
+                }
+            }
+            let payload = match &cell.payload {
+                CellPayload::Empty => 0,
+                CellPayload::Number(_) => 8,
+                CellPayload::Bool(_) => 1,
+                CellPayload::Str(s) => 4u64.saturating_add(s.len() as u64),
+                CellPayload::Ref(_) => 4,
+            };
+            position = position.saturating_add(3).saturating_add(payload);
+        }
+    }
+    Ok(has_refs)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_cell_entries_v2<'a>(
     ws: &'a WorksheetXml,
@@ -318,7 +458,7 @@ fn collect_cell_entries_v2<'a>(
     style_is_date: &[bool],
     limits: TraversalLimits,
     occupied_rows: u64,
-) -> Result<Vec<RowEntriesV2<'a>>> {
+) -> Result<(Vec<RowEntriesV2<'a>>, SharedStringCells)> {
     let mut result = Vec::new();
     let occupied_rows = usize::try_from(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer v2 row count is not addressable".to_string()))?;
@@ -326,6 +466,7 @@ fn collect_cell_entries_v2<'a>(
         .try_reserve_exact(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer v2 row allocation failed".to_string()))?;
     let mut payload_bytes = 0u64;
+    let mut shared_strings = SharedStringCells::default();
 
     for row in &ws.sheet_data.rows {
         if row.cells.is_empty() {
@@ -344,7 +485,7 @@ fn collect_cell_entries_v2<'a>(
         for cell in &row.cells {
             let col = resolve_col(cell)?;
             let relative_col = (col - min_col) as u16;
-            let (type_tag, payload) = encode_cell_value_v2(
+            let (type_tag, payload, sst_index) = encode_cell_value_v2(
                 cell,
                 sst,
                 shared_formulas,
@@ -353,9 +494,14 @@ fn collect_cell_entries_v2<'a>(
                 &mut payload_bytes,
                 raw_value_budget,
             )?;
+            if sst_index != NO_SST_INDEX {
+                shared_strings.count += 1;
+                shared_strings.max_index = shared_strings.max_index.max(Some(sst_index));
+            }
             cells.push(CellEntryV2 {
                 col: relative_col,
                 type_tag,
+                sst_index,
                 payload,
             });
         }
@@ -366,9 +512,11 @@ fn collect_cell_entries_v2<'a>(
         });
     }
 
-    Ok(result)
+    Ok((result, shared_strings))
 }
 
+/// Encode one cell. Returns the type tag, the payload, and the shared
+/// string index of a non-empty `t="s"` cell (`NO_SST_INDEX` otherwise).
 fn encode_cell_value_v2<'a>(
     cell: &'a sheetkit_xml::worksheet::Cell,
     sst: &'a SharedStringTable,
@@ -377,11 +525,11 @@ fn encode_cell_value_v2<'a>(
     limits: TraversalLimits,
     payload_bytes: &mut u64,
     raw_value_budget: &mut RawValueBudget,
-) -> Result<(u8, CellPayload<'a>)> {
+) -> Result<(u8, CellPayload<'a>, u32)> {
     if cell.f.is_some() {
         if let Some(formula_expr) = shared_formulas.formula_for(cell, raw_value_budget)? {
             let formula_expr = bounded_string(formula_expr, limits, payload_bytes)?;
-            return Ok((TYPE_FORMULA, CellPayload::Str(formula_expr)));
+            return Ok((TYPE_FORMULA, CellPayload::Str(formula_expr), NO_SST_INDEX));
         }
     }
 
@@ -390,27 +538,22 @@ fn encode_cell_value_v2<'a>(
             if let Some(ref v) = cell.v {
                 if let Ok(sst_idx) = v.parse::<usize>() {
                     let text = sst.get(sst_idx).unwrap_or("");
-                    if sst.get_rich_text(sst_idx).is_some() {
-                        return Ok((
-                            TYPE_RICH_STRING,
-                            CellPayload::Str(bounded_string(
-                                Cow::Borrowed(text),
-                                limits,
-                                payload_bytes,
-                            )?),
-                        ));
-                    }
-                    return Ok((
-                        TYPE_STRING,
-                        CellPayload::Str(bounded_string(
-                            Cow::Borrowed(text),
-                            limits,
-                            payload_bytes,
-                        )?),
-                    ));
+                    let type_tag = if sst.get_rich_text(sst_idx).is_some() {
+                        TYPE_RICH_STRING
+                    } else {
+                        TYPE_STRING
+                    };
+                    // Shared text is borrowed and may become a 4-byte
+                    // reference, so it is charged once per output record
+                    // when the final sizes are computed, not per cell here.
+                    let sst_index = match u32::try_from(sst_idx) {
+                        Ok(index) if !text.is_empty() && index != NO_SST_INDEX => index,
+                        _ => NO_SST_INDEX,
+                    };
+                    return Ok((type_tag, CellPayload::Str(Cow::Borrowed(text)), sst_index));
                 }
             }
-            Ok((TYPE_EMPTY, CellPayload::Empty))
+            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
         }
         CellTypeTag::Boolean => {
             let b = if let Some(ref v) = cell.v {
@@ -422,7 +565,7 @@ fn encode_cell_value_v2<'a>(
             } else {
                 0u8
             };
-            Ok((TYPE_BOOL, CellPayload::Bool(b)))
+            Ok((TYPE_BOOL, CellPayload::Bool(b), NO_SST_INDEX))
         }
         CellTypeTag::Error => {
             let error_text = cell.v.as_deref().unwrap_or("#VALUE!");
@@ -433,6 +576,7 @@ fn encode_cell_value_v2<'a>(
                     limits,
                     payload_bytes,
                 )?),
+                NO_SST_INDEX,
             ))
         }
         CellTypeTag::InlineString => {
@@ -444,24 +588,26 @@ fn encode_cell_value_v2<'a>(
             Ok((
                 TYPE_STRING,
                 CellPayload::Str(bounded_string(text, limits, payload_bytes)?),
+                NO_SST_INDEX,
             ))
         }
         CellTypeTag::Date => {
             if let Some(ref v) = cell.v {
                 if let Ok(n) = v.parse::<f64>() {
-                    return Ok((TYPE_DATE, CellPayload::Number(n)));
+                    return Ok((TYPE_DATE, CellPayload::Number(n), NO_SST_INDEX));
                 }
             }
-            Ok((TYPE_EMPTY, CellPayload::Empty))
+            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
         }
         CellTypeTag::FormulaString => {
             if let Some(ref v) = cell.v {
                 return Ok((
                     TYPE_STRING,
                     CellPayload::Str(bounded_string(Cow::Borrowed(v), limits, payload_bytes)?),
+                    NO_SST_INDEX,
                 ));
             }
-            Ok((TYPE_EMPTY, CellPayload::Empty))
+            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
         }
         CellTypeTag::None | CellTypeTag::Number => {
             if let Some(ref v) = cell.v {
@@ -473,10 +619,11 @@ fn encode_cell_value_v2<'a>(
                     return Ok((
                         if is_date { TYPE_DATE } else { TYPE_NUMBER },
                         CellPayload::Number(n),
+                        NO_SST_INDEX,
                     ));
                 }
             }
-            Ok((TYPE_EMPTY, CellPayload::Empty))
+            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
         }
     }
 }
@@ -637,6 +784,14 @@ mod tests {
                     let (s, consumed) = read_inline_string(buf, pos);
                     pos += consumed;
                     s
+                }
+                TYPE_STRING_REF => {
+                    let cell_data_start = HEADER_SIZE + read_u32_le(buf, 6) as usize * 8;
+                    let target = cell_data_start + read_u32_le(buf, pos) as usize;
+                    assert!(target < pos - 3, "reference must point backwards");
+                    assert!(matches!(buf[target + 2], TYPE_STRING | TYPE_RICH_STRING));
+                    pos += 4;
+                    read_inline_string(buf, target + 3).0
                 }
                 _ => panic!("unknown type tag: {type_tag}"),
             };
@@ -1306,5 +1461,277 @@ mod tests {
         assert_eq!(row_count, 1);
         let col_count = read_u16_le(&buf, 10);
         assert_eq!(col_count, 1);
+    }
+
+    fn repeated_shared_string_sheet(
+        rows: u32,
+        cols: u32,
+        text_len: usize,
+    ) -> (WorksheetXml, SharedStringTable) {
+        let text = "A".repeat(text_len);
+        let sst = make_sst(&[text.as_str()]);
+        let ws = make_worksheet(
+            (1..=rows)
+                .map(|row| {
+                    make_row(
+                        row,
+                        (1..=cols)
+                            .map(|col| {
+                                let name = format!(
+                                    "{}{row}",
+                                    crate::utils::cell_ref::column_number_to_name(col).unwrap()
+                                );
+                                make_cell(&name, col, CellTypeTag::SharedString, Some("0"))
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        (ws, sst)
+    }
+
+    #[test]
+    fn repeated_shared_strings_are_stored_once() {
+        let (ws, sst) = repeated_shared_string_sheet(100, 100, 32_767);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
+        // One inline copy, then a 7-byte reference record per other cell.
+        let expected = HEADER_SIZE + 100 * 8 + 100 * 2 + (3 + 4 + 32_767) + 9_999 * 7;
+        assert_eq!(buf.len(), expected);
+
+        let cell_data_start = HEADER_SIZE + 100 * 8;
+        for row in 0..100 {
+            let offset = read_u32_le(&buf, HEADER_SIZE + row * 8 + 4) as usize;
+            let cells = read_v2_row_cells(&buf, cell_data_start + offset);
+            assert_eq!(cells.len(), 100);
+            for (index, (_, tag, text)) in cells.iter().enumerate() {
+                let expected_tag = if row == 0 && index == 0 {
+                    TYPE_STRING
+                } else {
+                    TYPE_STRING_REF
+                };
+                assert_eq!(*tag, expected_tag);
+                assert_eq!(text.len(), 32_767);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_shared_strings_fit_an_output_limit_sized_for_one_copy() {
+        let (ws, sst) = repeated_shared_string_sheet(10, 100, 32_767);
+        // Inline copies would need about 32 MB; the deduplicated buffer is
+        // about 40 KB.
+        let limits = TraversalLimits::new(10, 100, 1_000, 64 * 1024).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(
+            &ws,
+            &sst,
+            TraversalOptions::default().with_limits(limits),
+        )
+        .unwrap();
+        assert!(buf.len() < 64 * 1024);
+    }
+
+    #[test]
+    fn unique_shared_strings_keep_version_2_without_references() {
+        let sst = make_sst(&["one", "two", "three"]);
+        let ws = make_worksheet(vec![make_row(
+            1,
+            vec![
+                make_cell("A1", 1, CellTypeTag::SharedString, Some("0")),
+                make_cell("B1", 2, CellTypeTag::SharedString, Some("1")),
+                make_cell("C1", 3, CellTypeTag::SharedString, Some("2")),
+                make_cell("D1", 4, CellTypeTag::InlineString, Some("one")),
+            ],
+        )]);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
+        let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
+        let tags: Vec<u8> = cells.iter().map(|cell| cell.1).collect();
+        assert_eq!(tags, vec![TYPE_STRING; 4]);
+    }
+
+    #[test]
+    fn repeated_empty_and_out_of_range_shared_strings_stay_inline() {
+        let sst = make_sst(&[""]);
+        let ws = make_worksheet(vec![make_row(
+            1,
+            vec![
+                make_cell("A1", 1, CellTypeTag::SharedString, Some("0")),
+                make_cell("B1", 2, CellTypeTag::SharedString, Some("0")),
+                make_cell("C1", 3, CellTypeTag::SharedString, Some("9")),
+                make_cell("D1", 4, CellTypeTag::SharedString, Some("9")),
+            ],
+        )]);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
+        let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
+        assert!(cells
+            .iter()
+            .all(|cell| cell.1 == TYPE_STRING && cell.2.is_empty()));
+    }
+
+    #[test]
+    fn repeated_rich_shared_string_references_the_rich_record() {
+        use crate::rich_text::RichTextRun;
+
+        let mut sst = SharedStringTable::new();
+        sst.add_rich_text(&[RichTextRun {
+            text: "Rich".to_string(),
+            font: None,
+            size: None,
+            bold: true,
+            italic: false,
+            color: None,
+        }]);
+        let ws = make_worksheet(vec![
+            make_row(
+                2,
+                vec![make_cell("A2", 1, CellTypeTag::SharedString, Some("0"))],
+            ),
+            make_row(
+                1,
+                vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("0"))],
+            ),
+        ]);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
+        let cell_data_start = HEADER_SIZE + 2 * 8;
+        // Rows are written in row order, so row 1 holds the text.
+        assert_eq!(read_u32_le(&buf, HEADER_SIZE), 1);
+        let first = read_v2_row_cells(&buf, cell_data_start);
+        assert_eq!(first[0].1, TYPE_RICH_STRING);
+        let second_offset = read_u32_le(&buf, HEADER_SIZE + 8 + 4) as usize;
+        let second = read_v2_row_cells(&buf, cell_data_start + second_offset);
+        assert_eq!(second[0].1, TYPE_STRING_REF);
+        assert_eq!(second[0].2, "Rich");
+    }
+
+    #[test]
+    fn string_references_round_trip_through_the_transfer_decoder() {
+        let sst = make_sst(&["shared", "other"]);
+        let ws = make_worksheet(vec![
+            make_row(
+                1,
+                vec![
+                    make_cell("A1", 1, CellTypeTag::SharedString, Some("0")),
+                    make_cell("B1", 2, CellTypeTag::SharedString, Some("1")),
+                ],
+            ),
+            make_row(
+                3,
+                vec![
+                    make_cell("A3", 1, CellTypeTag::SharedString, Some("1")),
+                    make_cell("B3", 2, CellTypeTag::SharedString, Some("0")),
+                ],
+            ),
+        ]);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
+
+        let rows = crate::raw_transfer_write::raw_buffer_to_cells(&buf).unwrap();
+        let text = |value: &crate::cell::CellValue| match value {
+            crate::cell::CellValue::String(text) => text.clone(),
+            other => panic!("expected a string, got {other:?}"),
+        };
+        let decoded: Vec<(u32, Vec<(u32, String)>)> = rows
+            .iter()
+            .map(|(row, cells)| (*row, cells.iter().map(|(col, v)| (*col, text(v))).collect()))
+            .collect();
+        assert_eq!(
+            decoded,
+            vec![
+                (1, vec![(1, "shared".to_string()), (2, "other".to_string())]),
+                (3, vec![(1, "other".to_string()), (2, "shared".to_string())]),
+            ]
+        );
+    }
+
+    /// One-row v2-layout buffer whose cells are given as raw records.
+    fn manual_row_buffer(version: u16, col_count: u16, cells: &[Vec<u8>]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&MAGIC_V2.to_le_bytes());
+        buf.extend_from_slice(&version.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&col_count.to_le_bytes());
+        buf.extend_from_slice(&(1u32 << 16).to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(cells.len() as u16).to_le_bytes());
+        for cell in cells {
+            buf.extend_from_slice(cell);
+        }
+        buf
+    }
+
+    fn string_record(col: u16, text: &str) -> Vec<u8> {
+        let mut record = col.to_le_bytes().to_vec();
+        record.push(TYPE_STRING);
+        record.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        record.extend_from_slice(text.as_bytes());
+        record
+    }
+
+    fn ref_record(col: u16, target: u32) -> Vec<u8> {
+        let mut record = col.to_le_bytes().to_vec();
+        record.push(TYPE_STRING_REF);
+        record.extend_from_slice(&target.to_le_bytes());
+        record
+    }
+
+    #[test]
+    fn transfer_decoder_accepts_only_well_formed_string_references() {
+        use crate::raw_transfer_write::raw_buffer_to_cells;
+
+        // Cell data starts with the u16 cell count, so the first record is at 2.
+        let valid = manual_row_buffer(
+            VERSION_V2_STRING_REFS,
+            2,
+            &[string_record(0, "text"), ref_record(1, 2)],
+        );
+        let rows = raw_buffer_to_cells(&valid).unwrap();
+        assert_eq!(
+            rows[0].1[1],
+            (2, crate::cell::CellValue::String("text".to_string()))
+        );
+
+        let in_version_2 =
+            manual_row_buffer(VERSION_V2, 2, &[string_record(0, "text"), ref_record(1, 2)]);
+        assert!(raw_buffer_to_cells(&in_version_2).is_err());
+
+        let into_payload = manual_row_buffer(
+            VERSION_V2_STRING_REFS,
+            2,
+            &[string_record(0, "text"), ref_record(1, 5)],
+        );
+        assert!(raw_buffer_to_cells(&into_payload).is_err());
+
+        let forward = manual_row_buffer(
+            VERSION_V2_STRING_REFS,
+            2,
+            &[ref_record(0, 9), string_record(1, "text")],
+        );
+        assert!(raw_buffer_to_cells(&forward).is_err());
+
+        let mut number = 0u16.to_le_bytes().to_vec();
+        number.push(TYPE_NUMBER);
+        number.extend_from_slice(&1.0f64.to_le_bytes());
+        let to_number = manual_row_buffer(VERSION_V2_STRING_REFS, 2, &[number, ref_record(1, 2)]);
+        assert!(raw_buffer_to_cells(&to_number).is_err());
+
+        let to_reference = manual_row_buffer(
+            VERSION_V2_STRING_REFS,
+            3,
+            &[
+                string_record(0, "text"),
+                ref_record(1, 2),
+                ref_record(2, 13),
+            ],
+        );
+        assert!(raw_buffer_to_cells(&to_reference).is_err());
     }
 }
