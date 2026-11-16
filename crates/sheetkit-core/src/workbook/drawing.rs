@@ -332,18 +332,32 @@ impl Workbook {
             .next_available_part_path("xl/media/image", &format!(".{}", config.format.extension()));
         self.images.push((image_path.clone(), config.data.clone()));
 
-        // Ensure the image extension has a default content type.
-        let ext = config.format.extension().to_string();
-        if !self
+        // Type the new media part as its image format. OPC compares extensions
+        // case-insensitively; when an existing Default for the extension names
+        // another type, it must not decide this part, so add an Override.
+        let ext = config.format.extension();
+        let content_type = config.format.content_type();
+        match self
             .content_types
             .defaults
             .iter()
-            .any(|d| d.extension == ext)
+            .find(|d| d.extension.eq_ignore_ascii_case(ext))
         {
-            self.content_types.defaults.push(ContentTypeDefault {
-                extension: ext,
-                content_type: config.format.content_type().to_string(),
-            });
+            None => self.content_types.defaults.push(ContentTypeDefault {
+                extension: ext.to_string(),
+                content_type: content_type.to_string(),
+            }),
+            Some(default) if default.content_type.eq_ignore_ascii_case(content_type) => {}
+            Some(_) => {
+                let part_name = format!("/{image_path}");
+                self.content_types
+                    .overrides
+                    .retain(|o| !o.part_name.eq_ignore_ascii_case(&part_name));
+                self.content_types.overrides.push(ContentTypeOverride {
+                    part_name,
+                    content_type: content_type.to_string(),
+                });
+            }
         }
 
         // Get or create drawing for this sheet.
@@ -387,7 +401,8 @@ impl Workbook {
     /// Delete a chart anchored at the given cell.
     ///
     /// Removes the drawing anchor, chart data, relationship entry, and content
-    /// type override for the chart at `cell` on `sheet`.
+    /// type override for the chart at `cell` on `sheet`. A chart part that
+    /// another drawing relationship still targets is kept.
     pub fn delete_chart(&mut self, sheet: &str, cell: &str) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         let (col, row) = cell_name_to_coordinates(cell)?;
@@ -427,42 +442,25 @@ impl Workbook {
             .clone();
 
         let chart_path = self
-            .drawing_rels
-            .get(&drawing_idx)
-            .and_then(|rels| {
-                rels.relationships
-                    .iter()
-                    .find(|r| r.id == chart_rid)
-                    .map(|r| {
-                        let drawing_path = &self.drawings[drawing_idx].0;
-                        let base_dir = drawing_path
-                            .rfind('/')
-                            .map(|i| &drawing_path[..i])
-                            .unwrap_or("");
-                        if r.target.starts_with("../") {
-                            let rel_target = r.target.trim_start_matches("../");
-                            let parent = base_dir.rfind('/').map(|i| &base_dir[..i]).unwrap_or("");
-                            if parent.is_empty() {
-                                rel_target.to_string()
-                            } else {
-                                format!("{}/{}", parent, rel_target)
-                            }
-                        } else {
-                            format!("{}/{}", base_dir, r.target)
-                        }
-                    })
-            })
+            .resolve_drawing_rel_target(drawing_idx, &chart_rid)
             .ok_or_else(|| Error::ChartNotFound {
                 sheet: sheet.to_string(),
                 cell: cell.to_string(),
             })?;
 
-        self.charts.retain(|(path, _)| path != &chart_path);
-        self.raw_charts.retain(|(path, _)| path != &chart_path);
-        self.remove_graph_part(&chart_path);
-
         if let Some(rels) = self.drawing_rels.get_mut(&drawing_idx) {
             rels.relationships.retain(|r| r.id != chart_rid);
+        }
+
+        // A chart part that another drawing relationship still targets stays.
+        if !self.any_drawing_rel_targets_path(rel_types::CHART, &chart_path) {
+            self.charts.retain(|(path, _)| path != &chart_path);
+            self.raw_charts.retain(|(path, _)| path != &chart_path);
+            self.remove_graph_part(&chart_path);
+            let ct_part_name = format!("/{}", chart_path);
+            self.content_types
+                .overrides
+                .retain(|o| o.part_name != ct_part_name);
         }
 
         self.drawings[drawing_idx]
@@ -471,11 +469,6 @@ impl Workbook {
             .remove(anchor_pos);
         self.mark_drawing_dirty(drawing_idx);
         self.mark_drawing_relationships_dirty(drawing_idx);
-
-        let ct_part_name = format!("/{}", chart_path);
-        self.content_types
-            .overrides
-            .retain(|o| o.part_name != ct_part_name);
 
         Ok(())
     }
@@ -565,41 +558,30 @@ impl Workbook {
         // Only remove the actual image bytes when no remaining relationship
         // across ALL drawings still targets the same media path.
         if let Some(path) = image_path {
-            if !self.any_drawing_rel_targets_path(&path) {
+            if !self.any_drawing_rel_targets_path(rel_types::IMAGE, &path) {
                 self.images.retain(|(p, _)| p != &path);
+                let part_name = format!("/{path}");
+                self.content_types
+                    .overrides
+                    .retain(|o| o.part_name != part_name);
             }
         }
     }
 
-    /// Check whether any relationship in any drawing targets the given
-    /// resolved media path.
-    fn any_drawing_rel_targets_path(&self, target_path: &str) -> bool {
+    /// Check whether any relationship of `rel_type` in any drawing resolves
+    /// to `target_path`.
+    fn any_drawing_rel_targets_path(&self, rel_type: &str, target_path: &str) -> bool {
         for (&di, rels) in &self.drawing_rels {
             let drawing_path = match self.drawings.get(di) {
                 Some((p, _)) => p,
                 None => continue,
             };
-            let base_dir = drawing_path
-                .rfind('/')
-                .map(|i| &drawing_path[..i])
-                .unwrap_or("");
 
             for rel in &rels.relationships {
-                if rel.rel_type != rel_types::IMAGE {
+                if rel.rel_type != rel_type {
                     continue;
                 }
-                let resolved = if rel.target.starts_with("../") {
-                    let rel_target = rel.target.trim_start_matches("../");
-                    let parent = base_dir.rfind('/').map(|i| &base_dir[..i]).unwrap_or("");
-                    if parent.is_empty() {
-                        rel_target.to_string()
-                    } else {
-                        format!("{}/{}", parent, rel_target)
-                    }
-                } else {
-                    format!("{}/{}", base_dir, rel.target)
-                };
-                if resolved == target_path {
+                if resolve_relationship_target(drawing_path, &rel.target) == target_path {
                     return true;
                 }
             }
@@ -609,29 +591,14 @@ impl Workbook {
 
     /// Resolve a relationship target to a full zip path.
     fn resolve_drawing_rel_target(&self, drawing_idx: usize, rid: &str) -> Option<String> {
-        self.drawing_rels.get(&drawing_idx).and_then(|rels| {
-            rels.relationships
-                .iter()
-                .find(|r| r.id == rid)
-                .and_then(|r| {
-                    let drawing_path = &self.drawings.get(drawing_idx)?.0;
-                    let base_dir = drawing_path
-                        .rfind('/')
-                        .map(|i| &drawing_path[..i])
-                        .unwrap_or("");
-                    Some(if r.target.starts_with("../") {
-                        let rel_target = r.target.trim_start_matches("../");
-                        let parent = base_dir.rfind('/').map(|i| &base_dir[..i]).unwrap_or("");
-                        if parent.is_empty() {
-                            rel_target.to_string()
-                        } else {
-                            format!("{}/{}", parent, rel_target)
-                        }
-                    } else {
-                        format!("{}/{}", base_dir, r.target)
-                    })
-                })
-        })
+        let rel = self
+            .drawing_rels
+            .get(&drawing_idx)?
+            .relationships
+            .iter()
+            .find(|r| r.id == rid)?;
+        let drawing_path = &self.drawings.get(drawing_idx)?.0;
+        Some(resolve_relationship_target(drawing_path, &rel.target))
     }
 
     /// Get all pictures anchored at the given cell.
@@ -2375,6 +2342,209 @@ mod tests {
         assert_eq!(wb.charts.len(), 1);
         assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
         assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 0);
+    }
+
+    // Every site resolves relationship targets the way open does.
+    const RESOLUTION_VARIANTS: [&str; 6] = [
+        "/xl/media/image1.png",
+        "../../xl/media/image1.png",
+        "../../media/image1.png",
+        "../media/./image1.png",
+        "..\\media\\image1.png",
+        "../media/image%31.png",
+    ];
+
+    fn one_chart_config() -> ChartConfig {
+        use crate::chart::{ChartSeries, ChartType};
+        ChartConfig {
+            chart_type: ChartType::Col,
+            title: None,
+            series: vec![ChartSeries {
+                name: "s".to_string(),
+                categories: "Sheet1!$A$1:$A$2".to_string(),
+                values: "Sheet1!$B$1:$B$2".to_string(),
+                x_values: None,
+                bubble_sizes: None,
+            }],
+            show_legend: false,
+            view_3d: None,
+        }
+    }
+
+    fn set_drawing_rel_target(wb: &mut Workbook, drawing_idx: usize, rel_type: &str, target: &str) {
+        let rel = wb
+            .drawing_rels
+            .get_mut(&drawing_idx)
+            .unwrap()
+            .relationships
+            .iter_mut()
+            .find(|r| r.rel_type == rel_type)
+            .unwrap();
+        rel.target = target.to_string();
+    }
+
+    fn rename_chart_part(wb: &mut Workbook, from: &str, to: &str) {
+        for (path, _) in &mut wb.charts {
+            if path == from {
+                *path = to.to_string();
+            }
+        }
+        for entry in &mut wb.content_types.overrides {
+            if entry.part_name == format!("/{from}") {
+                entry.part_name = format!("/{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_picture_rel_resolution_matches_canonical_resolver() {
+        use crate::image::{ImageConfig, ImageFormat};
+        for target in RESOLUTION_VARIANTS {
+            let mut wb = Workbook::new();
+            wb.add_image(
+                "Sheet1",
+                &ImageConfig {
+                    data: vec![0x89, 0x50, 0x4E, 0x47],
+                    format: ImageFormat::Png,
+                    from_cell: "B2".to_string(),
+                    width_px: 10,
+                    height_px: 10,
+                },
+            )
+            .unwrap();
+            let drawing_idx = wb.worksheet_drawings[&0];
+            set_drawing_rel_target(&mut wb, drawing_idx, rel_types::IMAGE, target);
+            let expected = resolve_relationship_target(&wb.drawings[drawing_idx].0, target);
+            wb.images[0].0 = expected.clone();
+            let rid = wb.drawing_rels[&drawing_idx].relationships[0].id.clone();
+
+            assert_eq!(
+                wb.resolve_drawing_rel_target(drawing_idx, &rid),
+                Some(expected.clone()),
+                "{target}"
+            );
+            assert!(wb.any_drawing_rel_targets_path(rel_types::IMAGE, &expected));
+            wb.delete_picture("Sheet1", "B2").unwrap();
+            assert!(wb.images.is_empty(), "media left behind for {target}");
+        }
+    }
+
+    #[test]
+    fn test_delete_chart_dot_dot_run_does_not_remove_other_sheets_chart() {
+        let mut wb = Workbook::new();
+        wb.new_sheet("Sheet2").unwrap();
+        wb.add_chart("Sheet1", "A1", "D5", &one_chart_config())
+            .unwrap();
+        wb.add_chart("Sheet2", "A1", "D5", &one_chart_config())
+            .unwrap();
+        // Sheet1 climbs to the package root; Sheet2 owns xl/charts/chart1.xml.
+        rename_chart_part(&mut wb, "xl/charts/chart1.xml", "charts/chart1.xml");
+        rename_chart_part(&mut wb, "xl/charts/chart2.xml", "xl/charts/chart1.xml");
+        let first = wb.worksheet_drawings[&0];
+        let second = wb.worksheet_drawings[&1];
+        set_drawing_rel_target(&mut wb, first, rel_types::CHART, "../../charts/chart1.xml");
+        set_drawing_rel_target(&mut wb, second, rel_types::CHART, "../charts/chart1.xml");
+
+        wb.delete_chart("Sheet1", "A1").unwrap();
+
+        let paths: Vec<&str> = wb.charts.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, vec!["xl/charts/chart1.xml"]);
+        let overrides: Vec<&str> = wb
+            .content_types
+            .overrides
+            .iter()
+            .map(|entry| entry.part_name.as_str())
+            .collect();
+        assert!(overrides.contains(&"/xl/charts/chart1.xml"));
+        assert!(!overrides.contains(&"/charts/chart1.xml"));
+    }
+
+    #[test]
+    fn test_delete_chart_absolute_target_removes_chart_part() {
+        let mut wb = Workbook::new();
+        wb.add_chart("Sheet1", "A1", "D5", &one_chart_config())
+            .unwrap();
+        let drawing_idx = wb.worksheet_drawings[&0];
+        set_drawing_rel_target(
+            &mut wb,
+            drawing_idx,
+            rel_types::CHART,
+            "/xl/charts/chart1.xml",
+        );
+
+        wb.delete_chart("Sheet1", "A1").unwrap();
+
+        assert!(wb.charts.is_empty());
+        assert!(!wb
+            .content_types
+            .overrides
+            .iter()
+            .any(|entry| entry.part_name == "/xl/charts/chart1.xml"));
+    }
+
+    #[test]
+    fn test_delete_chart_keeps_chart_shared_with_another_drawing() {
+        let mut wb = Workbook::new();
+        wb.new_sheet("Sheet2").unwrap();
+        wb.add_chart("Sheet1", "A1", "D5", &one_chart_config())
+            .unwrap();
+        wb.add_chart("Sheet2", "A1", "D5", &one_chart_config())
+            .unwrap();
+        let second = wb.worksheet_drawings[&1];
+        set_drawing_rel_target(&mut wb, second, rel_types::CHART, "../charts/chart1.xml");
+
+        wb.delete_chart("Sheet1", "A1").unwrap();
+
+        assert!(wb
+            .charts
+            .iter()
+            .any(|(path, _)| path == "xl/charts/chart1.xml"));
+        assert!(wb
+            .content_types
+            .overrides
+            .iter()
+            .any(|entry| entry.part_name == "/xl/charts/chart1.xml"));
+    }
+
+    #[test]
+    fn test_add_image_does_not_inherit_conflicting_default_type() {
+        use crate::image::{ImageConfig, ImageFormat};
+        let mut wb = Workbook::new();
+        wb.content_types.defaults.push(ContentTypeDefault {
+            extension: "PNG".to_string(),
+            content_type: "text/html".to_string(),
+        });
+        wb.add_image(
+            "Sheet1",
+            &ImageConfig {
+                data: vec![0x89, 0x50, 0x4E, 0x47],
+                format: ImageFormat::Png,
+                from_cell: "B2".to_string(),
+                width_px: 10,
+                height_px: 10,
+            },
+        )
+        .unwrap();
+        let png_defaults = wb
+            .content_types
+            .defaults
+            .iter()
+            .filter(|d| d.extension.eq_ignore_ascii_case("png"))
+            .count();
+        assert_eq!(png_defaults, 1);
+        let image_path = format!("/{}", wb.images[0].0);
+        assert!(wb
+            .content_types
+            .overrides
+            .iter()
+            .any(|o| o.part_name == image_path && o.content_type == "image/png"));
+
+        wb.delete_picture("Sheet1", "B2").unwrap();
+        assert!(!wb
+            .content_types
+            .overrides
+            .iter()
+            .any(|o| o.part_name == image_path));
     }
 
     // Helper: add a second anchor that references an existing media path,

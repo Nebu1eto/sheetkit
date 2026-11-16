@@ -247,6 +247,7 @@ impl Workbook {
             &content_types,
             &package_paths,
         )?;
+        validate_sheet_aux_part_ownership(&worksheet_paths, &worksheet_rels)?;
 
         let skip_aux = options.skip_aux_parts();
         let mut worksheets: Vec<(String, OnceLock<WorksheetXml>)> = Vec::with_capacity(sheet_count);
@@ -1554,16 +1555,7 @@ impl Workbook {
                 }
                 claimed_part_paths.insert(folded);
                 let part_name = format!("/{}", comment_path);
-                if !content_types
-                    .overrides
-                    .iter()
-                    .any(|o| o.part_name == part_name && o.content_type == mime_types::COMMENTS)
-                {
-                    content_types.overrides.push(ContentTypeOverride {
-                        part_name,
-                        content_type: mime_types::COMMENTS.to_string(),
-                    });
-                }
+                register_owned_override(&mut content_types, &part_name, mime_types::COMMENTS);
 
                 let target = relative_relationship_target(&sheet_path, &comment_path);
                 let rels = worksheet_rels
@@ -1722,16 +1714,7 @@ impl Workbook {
             };
 
             let vml_part_name = format!("/{}", vml_path);
-            if !content_types
-                .overrides
-                .iter()
-                .any(|o| o.part_name == vml_part_name && o.content_type == mime_types::VML_DRAWING)
-            {
-                content_types.overrides.push(ContentTypeOverride {
-                    part_name: vml_part_name,
-                    content_type: mime_types::VML_DRAWING.to_string(),
-                });
-            }
+            register_owned_override(&mut content_types, &vml_part_name, mime_types::VML_DRAWING);
 
             let rels = worksheet_rels
                 .entry(sheet_idx)
@@ -1844,18 +1827,11 @@ impl Workbook {
                 if tc.is_some() {
                     let tc_path = format!("xl/threadedComments/threadedComment{}.xml", i + 1);
                     let tc_part_name = format!("/{tc_path}");
-                    if !content_types.overrides.iter().any(|o| {
-                        o.part_name == tc_part_name
-                            && o.content_type
-                                == sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE
-                    }) {
-                        content_types.overrides.push(ContentTypeOverride {
-                            part_name: tc_part_name,
-                            content_type:
-                                sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE
-                                    .to_string(),
-                        });
-                    }
+                    register_owned_override(
+                        &mut content_types,
+                        &tc_part_name,
+                        sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE,
+                    );
 
                     let sheet_path = self.sheet_part_path(i);
                     let target = relative_relationship_target(&sheet_path, &tc_path);
@@ -1874,16 +1850,11 @@ impl Workbook {
             }
 
             let person_part_name = "/xl/persons/person.xml";
-            if !content_types.overrides.iter().any(|o| {
-                o.part_name == person_part_name
-                    && o.content_type == sheetkit_xml::threaded_comment::PERSON_LIST_CONTENT_TYPE
-            }) {
-                content_types.overrides.push(ContentTypeOverride {
-                    part_name: person_part_name.to_string(),
-                    content_type: sheetkit_xml::threaded_comment::PERSON_LIST_CONTENT_TYPE
-                        .to_string(),
-                });
-            }
+            register_owned_override(
+                &mut content_types,
+                person_part_name,
+                sheetkit_xml::threaded_comment::PERSON_LIST_CONTENT_TYPE,
+            );
 
             // Add person relationship to workbook_rels so Excel can discover the person list.
             let rid = crate::sheet::next_rid(&workbook_rels.relationships);
@@ -1983,6 +1954,11 @@ impl Workbook {
                 "cannot save because owned part path '{conflict}' conflicts with preserved raw data"
             )));
         }
+        drop_conflicting_content_types(
+            &mut content_types,
+            &generated_lifecycle_paths,
+            &raw_preserved_paths,
+        );
 
         // [Content_Types].xml
         write_xml_part(
@@ -3334,6 +3310,50 @@ fn validate_table_relationship_ownership(
     Ok(owners)
 }
 
+/// Reject comments, VML and threaded-comment parts that are the target of
+/// relationships from more than one sheet, or of relationships of different
+/// types. Each of these parts belongs to exactly one sheet: an aliased part
+/// would be read for a single sheet in lazy mode but for every sheet in eager
+/// mode, and save rewrites it from only one owner. Part names compare
+/// ASCII case-insensitively, as OPC requires.
+fn validate_sheet_aux_part_ownership(
+    worksheet_paths: &[String],
+    worksheet_rels: &HashMap<usize, Relationships>,
+) -> Result<()> {
+    const OWNED_REL_TYPES: [&str; 3] = [
+        rel_types::COMMENTS,
+        rel_types::VML_DRAWING,
+        sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+    ];
+    let mut owners: HashMap<String, (usize, &str)> = HashMap::new();
+    for (sheet_idx, sheet_path) in worksheet_paths.iter().enumerate() {
+        let Some(relationships) = worksheet_rels.get(&sheet_idx) else {
+            continue;
+        };
+        for relationship in &relationships.relationships {
+            let Some(rel_type) = OWNED_REL_TYPES
+                .into_iter()
+                .find(|rel_type| *rel_type == relationship.rel_type)
+            else {
+                continue;
+            };
+            if !relationship_target_is_internal(relationship) {
+                continue;
+            }
+            let path = resolve_relationship_target(sheet_path, &relationship.target);
+            let owner = *owners
+                .entry(path.to_ascii_lowercase())
+                .or_insert((sheet_idx, rel_type));
+            if owner != (sheet_idx, rel_type) {
+                return Err(Error::InvalidArgument(format!(
+                    "worksheet part is shared by multiple owners: {path}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolved_namespace_is(result: &quick_xml::name::ResolveResult<'_>, expected: &str) -> bool {
     matches!(
         result,
@@ -4543,11 +4563,96 @@ fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
     Ok(entries)
 }
 
+/// Register `content_type` for a part that SheetKit writes. Every other
+/// Override whose part name matches `part_name` under ASCII case folding is
+/// removed, so an entry read from the file can neither decide nor duplicate
+/// the type of the part. An existing exact entry keeps its position.
+fn register_owned_override(content_types: &mut ContentTypes, part_name: &str, content_type: &str) {
+    let mut present = false;
+    content_types.overrides.retain(|entry| {
+        if !entry.part_name.eq_ignore_ascii_case(part_name) {
+            return true;
+        }
+        let keep = !present && entry.part_name == part_name && entry.content_type == content_type;
+        present |= keep;
+        keep
+    });
+    if !present {
+        content_types.overrides.push(ContentTypeOverride {
+            part_name: part_name.to_string(),
+            content_type: content_type.to_string(),
+        });
+    }
+}
+
+/// Keep one content-type entry per part name and per extension, compared
+/// ASCII case-insensitively as OPC requires; duplicates are forbidden.
+///
+/// In each group of Overrides the last entry whose part name is exactly a
+/// part written by this save wins, otherwise the last entry. SheetKit
+/// appends its own registrations after the entries read from the file, so
+/// the type of a part SheetKit adds is not decided by a template entry. In
+/// each group of Defaults the last entry wins. Input without duplicates is
+/// left unchanged.
+fn drop_conflicting_content_types(
+    content_types: &mut ContentTypes,
+    generated_paths: &HashSet<String>,
+    preserved_paths: &HashSet<String>,
+) {
+    let override_keys: Vec<String> = content_types
+        .overrides
+        .iter()
+        .map(|entry| entry.part_name.trim_start_matches('/').to_ascii_lowercase())
+        .collect();
+    let mut winners: HashMap<&str, (usize, bool)> = HashMap::with_capacity(override_keys.len());
+    for (index, (entry, key)) in content_types
+        .overrides
+        .iter()
+        .zip(&override_keys)
+        .enumerate()
+    {
+        let path = entry.part_name.trim_start_matches('/');
+        let written = generated_paths.contains(path) || preserved_paths.contains(path);
+        let winner = winners.entry(key).or_insert((index, written));
+        if written || !winner.1 {
+            *winner = (index, written);
+        }
+    }
+    if winners.len() != override_keys.len() {
+        let mut keep = override_keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| winners[key.as_str()].0 == index);
+        content_types
+            .overrides
+            .retain(|_| keep.next().unwrap_or(true));
+    }
+
+    let default_keys: Vec<String> = content_types
+        .defaults
+        .iter()
+        .map(|entry| entry.extension.to_ascii_lowercase())
+        .collect();
+    let mut last: HashMap<&str, usize> = HashMap::with_capacity(default_keys.len());
+    for (index, key) in default_keys.iter().enumerate() {
+        last.insert(key, index);
+    }
+    if last.len() != default_keys.len() {
+        let mut keep = default_keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| last[key.as_str()] == index);
+        content_types
+            .defaults
+            .retain(|_| keep.next().unwrap_or(true));
+    }
+}
+
 fn next_control_property_path(existing: &HashSet<String>) -> String {
     let mut number = 1usize;
     loop {
         let candidate = format!("xl/ctrlProps/ctrlProp{number}.xml");
-        if !existing.contains(&candidate) {
+        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
         number += 1;
@@ -4558,7 +4663,7 @@ fn next_numbered_package_path(existing: &HashSet<String>, prefix: &str, suffix: 
     let mut number = 1usize;
     loop {
         let candidate = format!("{prefix}{number}{suffix}");
-        if !existing.contains(&candidate) {
+        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
         number += 1;

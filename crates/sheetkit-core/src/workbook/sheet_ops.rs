@@ -287,7 +287,9 @@ fn next_numbered_part_path(
     let mut number = 1usize;
     loop {
         let candidate = format!("{prefix}{number}{suffix}");
-        if !existing.contains(&candidate) {
+        // `existing` also holds ASCII-lowercased paths; OPC part names are
+        // case-insensitive, so a case variant of a used name is taken too.
+        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
         number += 1;
@@ -960,19 +962,26 @@ impl Workbook {
         Ok(())
     }
 
+    /// Find the sheet that owns `part_path` through a `rel_type` relationship.
+    ///
+    /// The lowest matching sheet index wins so the owner does not depend on
+    /// map iteration order.
     fn find_sheet_for_owned_rel_path(&self, rel_type: &str, part_path: &str) -> Option<usize> {
-        self.worksheet_rels.iter().find_map(|(sheet_idx, rels)| {
-            rels.relationships
-                .iter()
-                .any(|relationship| {
-                    relationship.rel_type == rel_type
-                        && crate::workbook_paths::resolve_relationship_target(
-                            &self.sheet_part_path(*sheet_idx),
-                            &relationship.target,
-                        ) == part_path
-                })
-                .then_some(*sheet_idx)
-        })
+        self.worksheet_rels
+            .iter()
+            .filter_map(|(sheet_idx, rels)| {
+                rels.relationships
+                    .iter()
+                    .any(|relationship| {
+                        relationship.rel_type == rel_type
+                            && crate::workbook_paths::resolve_relationship_target(
+                                &self.sheet_part_path(*sheet_idx),
+                                &relationship.target,
+                            ) == part_path
+                    })
+                    .then_some(*sheet_idx)
+            })
+            .min()
     }
 
     /// Materialize only the deferred closure owned by a sheet being copied.
@@ -1245,6 +1254,10 @@ impl Workbook {
             });
             if !still_referenced {
                 self.images.retain(|(path, _)| path != &image_path);
+                let part_name = format!("/{image_path}");
+                self.content_types
+                    .overrides
+                    .retain(|entry| entry.part_name != part_name);
             }
         }
     }
@@ -3510,6 +3523,8 @@ impl Workbook {
         Ok(idx)
     }
 
+    /// Every package path in use, plus the ASCII-lowercased form of each so
+    /// that allocators can skip case variants of used part names.
     pub(crate) fn occupied_part_paths(&self) -> std::collections::HashSet<String> {
         let mut paths: std::collections::HashSet<String> = self
             .content_types
@@ -3539,6 +3554,12 @@ impl Workbook {
                 .remaining_parts()
                 .map(|(path, _)| path.to_string()),
         );
+        let folded: Vec<String> = paths
+            .iter()
+            .filter(|path| path.bytes().any(|byte| byte.is_ascii_uppercase()))
+            .map(|path| path.to_ascii_lowercase())
+            .collect();
+        paths.extend(folded);
         paths
     }
 

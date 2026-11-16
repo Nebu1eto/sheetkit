@@ -346,11 +346,17 @@ fn comment_targets_aliasing_other_parts_get_fresh_paths() {
 }
 
 #[test]
-fn vml_target_aliasing_the_comments_part_gets_a_fresh_path() {
+fn vml_target_aliasing_the_comments_part_is_rejected_at_open() {
+    // A VML relationship that targets the comments part makes two
+    // relationship types share one part, which open rejects.
     let buffer = retarget_sheet1("../comments1.xml", "../comments1.xml");
-    let mut workbook = open(&buffer, ReadMode::Eager).unwrap();
-    workbook.add_comment("Sheet1", &comment("H2")).unwrap();
-    let saved = workbook.save_to_buffer().unwrap();
-    let mut reopened = Workbook::open_from_buffer(&saved).unwrap();
-    assert!(comment_cells(&mut reopened).contains(&"H2".to_string()));
+    for mode in [ReadMode::Eager, ReadMode::Lazy] {
+        let error = open(&buffer, mode)
+            .err()
+            .unwrap_or_else(|| panic!("{mode:?}: aliased comments part was accepted"));
+        assert!(
+            error.to_string().contains("shared by multiple owners"),
+            "{mode:?}: {error}"
+        );
+    }
 }

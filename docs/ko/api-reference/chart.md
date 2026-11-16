@@ -59,7 +59,7 @@ wb.addChart("Sheet1", "E1", "L15", {
 
 ### `delete_chart(sheet, cell)` / `deleteChart(sheet, cell)`
 
-지정된 셀에 고정된 차트를 삭제합니다. 차트 데이터, drawing anchor, relationship 항목, content type override를 모두 제거합니다.
+지정된 셀에 고정된 차트를 삭제합니다. 차트 데이터, drawing anchor, relationship 항목, content type override를 모두 제거합니다. 다른 drawing이 같은 차트 파트를 계속 참조하면 anchor와 이 drawing의 relationship만 제거하고 차트 파트는 유지합니다.
 
 해당 셀에 차트가 없으면 오류가 반환됩니다.
 

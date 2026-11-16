@@ -182,7 +182,7 @@ Stock charts require their series in the order named by the chart type. `stockHL
 
 ### `delete_chart` / `deleteChart`
 
-Delete a chart anchored at the given cell. Removes the chart data, drawing anchor, relationship entry, and content type override associated with the chart.
+Delete a chart anchored at the given cell. Removes the chart data, drawing anchor, relationship entry, and content type override associated with the chart. When another drawing still references the same chart part, only the anchor and this drawing's relationship are removed and the chart part is kept.
 
 Returns an error if no chart is found at the specified cell.
 

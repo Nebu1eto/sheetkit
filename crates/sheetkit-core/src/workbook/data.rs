@@ -152,9 +152,11 @@ impl Workbook {
                 loop {
                     let path = format!("{prefix}{number}.xml");
                     let rels_path = relationship_part_path(&path);
-                    if !occupied.contains(&path)
-                        && (!has_relationship_part || !occupied.contains(&rels_path))
-                    {
+                    let taken = |candidate: &String| {
+                        occupied.contains(candidate)
+                            || occupied.contains(&candidate.to_ascii_lowercase())
+                    };
+                    if !taken(&path) && (!has_relationship_part || !taken(&rels_path)) {
                         occupied.insert(path.clone());
                         if has_relationship_part {
                             occupied.insert(rels_path);
@@ -496,17 +498,26 @@ impl Workbook {
         });
 
         // Remove worksheet relationship for this pivot table.
-        for rels in self.worksheet_rels.values_mut() {
+        let sheet_paths: HashMap<usize, String> = self
+            .worksheet_rels
+            .iter()
+            .filter(|(_, rels)| {
+                rels.relationships
+                    .iter()
+                    .any(|r| r.rel_type == rel_types::PIVOT_TABLE)
+            })
+            .map(|(&sheet_idx, _)| (sheet_idx, self.sheet_part_path(sheet_idx)))
+            .collect();
+        for (sheet_idx, rels) in self.worksheet_rels.iter_mut() {
+            let Some(sheet_path) = sheet_paths.get(sheet_idx) else {
+                continue;
+            };
             rels.relationships.retain(|r| {
                 if r.rel_type != rel_types::PIVOT_TABLE {
                     return true;
                 }
                 // Check if the target matches the removed pivot table.
-                let full_target = format!(
-                    "xl/pivotTables/{}",
-                    r.target.trim_start_matches("../pivotTables/")
-                );
-                full_target != pt_path
+                resolve_relationship_target(sheet_path, &r.target) != pt_path
             });
         }
 
@@ -1142,25 +1153,26 @@ impl Workbook {
     }
 
     /// Find the target sheet name for a pivot table by its part path.
+    ///
+    /// When several sheets reference the part, the lowest sheet index wins so
+    /// the answer does not depend on map iteration order.
     fn find_pivot_table_target_sheet_by_path(&self, pt_path: &str) -> Option<String> {
-        // Find which worksheet has a relationship pointing to this pivot table.
-        for (sheet_idx, rels) in &self.worksheet_rels {
-            for r in &rels.relationships {
-                if r.rel_type == rel_types::PIVOT_TABLE {
-                    let full_target = format!(
-                        "xl/pivotTables/{}",
-                        r.target.trim_start_matches("../pivotTables/")
-                    );
-                    if full_target == pt_path {
-                        return self
-                            .worksheets
-                            .get(*sheet_idx)
-                            .map(|(name, _)| name.clone());
-                    }
-                }
-            }
-        }
-        None
+        let sheet_idx = self
+            .worksheet_rels
+            .iter()
+            .filter(|(sheet_idx, rels)| {
+                let mut sheet_path = None;
+                rels.relationships.iter().any(|r| {
+                    r.rel_type == rel_types::PIVOT_TABLE
+                        && resolve_relationship_target(
+                            sheet_path.get_or_insert_with(|| self.sheet_part_path(**sheet_idx)),
+                            &r.target,
+                        ) == pt_path
+                })
+            })
+            .map(|(sheet_idx, _)| *sheet_idx)
+            .min()?;
+        self.worksheets.get(sheet_idx).map(|(name, _)| name.clone())
     }
 
     /// Set the core document properties (title, author, etc.).
@@ -2090,6 +2102,63 @@ mod tests {
                 function: AggregateFunction::Sum,
                 display_name: None,
             }],
+        }
+    }
+
+    #[test]
+    fn test_pivot_target_sheet_resolution_matches_canonical_resolver() {
+        for target in [
+            "/xl/pivotTables/pivotTable1.xml",
+            "../../xl/pivotTables/pivotTable1.xml",
+            "../pivotTables/./pivotTable1.xml",
+            "..\\pivotTables\\pivotTable1.xml",
+            "../pivotTables/pivotTable%31.xml",
+        ] {
+            let mut wb = make_pivot_workbook();
+            wb.add_pivot_table(&basic_pivot_config()).unwrap();
+            let rel = wb
+                .worksheet_rels
+                .get_mut(&0)
+                .unwrap()
+                .relationships
+                .iter_mut()
+                .find(|r| r.rel_type == rel_types::PIVOT_TABLE)
+                .unwrap();
+            rel.target = target.to_string();
+            let resolved = resolve_relationship_target(&wb.sheet_part_path(0), target);
+            assert_eq!(
+                wb.find_pivot_table_target_sheet_by_path(&resolved),
+                Some("Sheet1".to_string()),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_pivot_target_sheet_prefers_lowest_sheet_index() {
+        let mut wb = make_pivot_workbook();
+        for name in ["Second", "Third", "Fourth"] {
+            wb.new_sheet(name).unwrap();
+        }
+        wb.add_pivot_table(&basic_pivot_config()).unwrap();
+        let rel = wb.worksheet_rels[&0]
+            .relationships
+            .iter()
+            .find(|r| r.rel_type == rel_types::PIVOT_TABLE)
+            .unwrap()
+            .clone();
+        for sheet_idx in 1..4 {
+            wb.worksheet_rels
+                .entry(sheet_idx)
+                .or_insert_with(crate::workbook_paths::default_relationships)
+                .relationships
+                .push(rel.clone());
+        }
+        for _ in 0..8 {
+            assert_eq!(
+                wb.find_pivot_table_target_sheet_by_path("xl/pivotTables/pivotTable1.xml"),
+                Some("Sheet1".to_string())
+            );
         }
     }
 
