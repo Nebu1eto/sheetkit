@@ -36,7 +36,7 @@ pub use sheetkit_core::conditional::{
     CfOperator, CfValueType, ConditionalFormatRule, ConditionalFormatType, ConditionalStyle,
 };
 pub use sheetkit_core::control::{FormControlConfig, FormControlInfo, FormControlType};
-pub use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkType};
+pub use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkPolicy, HyperlinkType};
 pub use sheetkit_core::image::{ImageConfig, ImageFormat, PictureInfo};
 pub use sheetkit_core::numfmt::{builtin_format_code, format_number, format_with_builtin};
 pub use sheetkit_core::output::{
@@ -120,7 +120,10 @@ pub mod doc_props {
 
 /// Hyperlink types, also available at the crate root.
 pub mod hyperlink {
-    pub use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkType};
+    pub use sheetkit_core::hyperlink::{
+        HyperlinkInfo, HyperlinkPolicy, HyperlinkType, MAX_HYPERLINK_DISPLAY_LEN,
+        MAX_HYPERLINK_TARGET_LEN, MAX_HYPERLINK_TOOLTIP_LEN,
+    };
 }
 
 /// Image types, also available at the crate root.

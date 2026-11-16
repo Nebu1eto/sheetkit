@@ -34,9 +34,15 @@ describe('XML-illegal characters and _xHHHH_ escapes', () => {
   it('removes characters XML cannot carry from fields without an escape form', () => {
     const workbook = new Workbook();
     workbook.setDocProps({ title: 'ti\u0000tle\u0001' });
+    expect(() =>
+      workbook.setCellHyperlink('Sheet1', 'C1', {
+        linkType: 'external',
+        target: 'https://example.com/\u0001',
+      }),
+    ).toThrow('hyperlink target must not contain control characters');
     workbook.setCellHyperlink('Sheet1', 'C1', {
       linkType: 'external',
-      target: 'https://example.com/\u0001',
+      target: 'https://example.com/\ufffe',
       tooltip: 't\u0000ip\ufffe',
     });
 

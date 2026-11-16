@@ -1778,7 +1778,8 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Set a hyperlink on a cell.
+    /// Set a hyperlink on a cell. When `policy` is given, the target is
+    /// checked against its scheme allowlist before anything is written.
     #[napi(catch_unwind)]
     pub fn set_cell_hyperlink(
         &mut self,
@@ -1786,8 +1787,16 @@ impl Workbook {
         sheet: String,
         cell: String,
         opts: JsHyperlinkOptions,
+        policy: Option<JsHyperlinkPolicy>,
     ) -> Result<()> {
         let link = parse_hyperlink_type(&opts)?;
+        if let Some(policy) = policy {
+            sheetkit_core::hyperlink::HyperlinkPolicy {
+                allowed_schemes: policy.allowed_schemes,
+            }
+            .check(&link)
+            .map_err(|error| map_core_error(&env, error))?;
+        }
         self.inner_mut()?
             .set_cell_hyperlink(
                 &sheet,

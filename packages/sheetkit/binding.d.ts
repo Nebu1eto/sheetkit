@@ -324,8 +324,11 @@ export declare class Workbook {
   removePageBreak(sheet: string, row: number): void
   /** Get all row page break positions (1-based row numbers). */
   getPageBreaks(sheet: string): Array<number>
-  /** Set a hyperlink on a cell. */
-  setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions): void
+  /**
+   * Set a hyperlink on a cell. When `policy` is given, the target is
+   * checked against its scheme allowlist before anything is written.
+   */
+  setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions, policy?: JsHyperlinkPolicy | undefined | null): void
   /** Get hyperlink information for a cell, or null if no hyperlink exists. */
   getCellHyperlink(sheet: string, cell: string): JsHyperlinkInfo | null
   /** Delete a hyperlink from a cell. */
@@ -843,6 +846,15 @@ export interface JsHyperlinkOptions {
   display?: string
   /** Optional tooltip text. */
   tooltip?: string
+}
+
+/** Opt-in allowlist applied to a hyperlink before it is written. */
+export interface JsHyperlinkPolicy {
+  /**
+   * Allowed URI schemes for external and email targets, without the
+   * trailing ":", compared ASCII case-insensitively.
+   */
+  allowedSchemes: Array<string>
 }
 
 export interface JsImageConfig {

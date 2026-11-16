@@ -15,7 +15,7 @@ use sheetkit::{
     },
     doc_props::{AppProperties as _, CustomPropertyValue as _, DocProperties as _},
     format_number,
-    hyperlink::HyperlinkType as _,
+    hyperlink::{HyperlinkPolicy as _, HyperlinkType as _},
     image::{ImageConfig as _, ImageFormat as _},
     is_date_format_code, is_date_num_fmt,
     page_layout::{Orientation as _, PageMarginsConfig as _, PaperSize as _},

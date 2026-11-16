@@ -114,6 +114,27 @@ wb.setCellHyperlink("Sheet1", "A3", {
 });
 ```
 
+셀은 정규 A1 셀 또는 범위 참조(`"B2"` 또는 `"B2:C3"`)여야 합니다. 대상과 내부 위치는 비어 있으면 안 되며 최대 2084 UTF-16 code unit, 표시 텍스트는 최대 2084, 툴팁은 최대 255까지 허용됩니다(Office가 적용하는 한도입니다). 이메일 대상은 `mailto:`로 시작해야 하고, 외부 또는 이메일 대상에는 제어 문자가 들어갈 수 없습니다. 그 밖의 입력은 잘못된 셀 참조 또는 잘못된 인수 오류로 실패합니다.
+
+> **보안:** SheetKit은 호출자의 의도를 알 수 없으므로 기본적으로 모든 URI scheme을 그대로 씁니다. `file:` URL이나 `\\host\share\x.xlsx` 같은 UNC 경로는 링크를 클릭할 때 사용자의 Windows 자격 증명을 해당 호스트로 보낼 수 있고, custom scheme(`ms-excel:`, `search-ms:`)은 로컬 프로그램을 실행합니다. 신뢰할 수 없는 입력에서 온 대상에는 scheme allowlist를 적용하세요. allowlist는 허용된 scheme이 없는 대상과 다른 통합 문서를 가리키는 내부 위치를 거부합니다.
+
+```rust
+use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
+
+let link = HyperlinkType::External(user_url);
+HyperlinkPolicy::web().check(&link)?; // http, https, mailto
+wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
+```
+
+```typescript
+wb.setCellHyperlink(
+    "Sheet1",
+    "A1",
+    { linkType: "external", target: userUrl },
+    { allowedSchemes: ["http", "https", "mailto"] },
+);
+```
+
 ### `get_cell_hyperlink` / `getCellHyperlink`
 
 셀의 하이퍼링크 정보를 조회합니다. 없으면 None / null을 반환합니다.
@@ -1037,6 +1058,8 @@ await wb.save("output.xlsx");
 wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 ```
 
+> **보안:** 데이터 안의 `{ type: "formula", formula }` 객체는 실제 수식이 되며, `JSON.parse` 결과에도 이런 객체가 들어 있을 수 있습니다. 보낸 사람이 무해해 보이는 캐시 결과와 함께 DDE, `WEBSERVICE`, `HYPERLINK` 수식을 심을 수 있습니다. 신뢰할 수 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에 `TypeError`를 던집니다) 또는 `formulas: "text"`(수식 원문을 일반 문자열로 저장합니다)를 전달하세요. `"=1+1"` 같은 일반 문자열은 항상 텍스트로 저장됩니다. `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`도 수식 객체를 수식으로 쓰므로, 신뢰할 수 없는 값은 전달하기 전에 검증하세요.
+
 ### 변환 옵션
 
 **ToJSONOptions:**
@@ -1069,5 +1092,6 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 |------|------|--------|------|
 | `startCell` | `string` | `"A1"` | 쓰기 시작할 왼쪽 상단 셀 |
 | `writeHeaders` | `boolean` | `true` | 객체 키를 헤더 행으로 작성 |
+| `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | 수식 객체 처리 방식입니다. 실제 수식으로 쓰거나, 오류를 던지거나, 수식 원문을 텍스트로 저장합니다 |
 
 ---

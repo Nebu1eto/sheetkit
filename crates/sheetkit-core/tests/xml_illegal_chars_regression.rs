@@ -144,10 +144,13 @@ fn workbook_with_payload(payload: &str) -> Workbook {
         },
     )
     .unwrap();
+    // External targets with control characters are rejected on write, so
+    // only the remaining characters reach the saved target.
+    let external: String = p.chars().filter(|ch| !ch.is_control()).collect();
     wb.set_cell_hyperlink(
         "Sheet1",
         "C1",
-        HyperlinkType::External(p.into()),
+        HyperlinkType::External(external),
         Some(p),
         Some(p),
     )
@@ -259,6 +262,20 @@ fn hostile_characters_in_every_sink_save_strict_xml() {
         "\u{1b}[31mred",
     ] {
         let wb = workbook_with_payload(payload);
+        let rejected = Workbook::new()
+            .set_cell_hyperlink(
+                "Sheet1",
+                "C1",
+                HyperlinkType::External(payload.into()),
+                None,
+                None,
+            )
+            .is_err();
+        assert_eq!(
+            rejected,
+            payload.chars().any(char::is_control),
+            "{payload:?}"
+        );
         let saved = wb.save_to_buffer().unwrap();
         assert_package_strict(&saved);
 

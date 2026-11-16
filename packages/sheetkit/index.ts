@@ -20,6 +20,7 @@ import type {
   JsHeaderFooter,
   JsHyperlinkInfo,
   JsHyperlinkOptions,
+  JsHyperlinkPolicy,
   JsImageConfig,
   JsOpenOptions,
   JsPageMargins,
@@ -116,6 +117,7 @@ export type {
   JsHeaderFooter,
   JsHyperlinkInfo,
   JsHyperlinkOptions,
+  JsHyperlinkPolicy,
   JsImageConfig,
   JsOpenOptions,
   JsPageMargins,
@@ -720,6 +722,29 @@ export interface FromJsonOptions {
   startCell?: string;
   /** Per-operation finite import limits. Omitted fields use secure defaults. */
   limits?: FromJsonLimits;
+  /**
+   * How `{ type: 'formula' }` cell objects are imported. `'allow'` (the
+   * default) writes them as live formulas with any supplied cached result,
+   * `'reject'` throws a TypeError before anything is written, and `'text'`
+   * stores the formula source as a plain string cell. Plain strings are never
+   * turned into formulas under any setting. Use `'reject'` or `'text'` for
+   * JSON from untrusted sources: a formula object can carry DDE, WEBSERVICE,
+   * or HYPERLINK payloads together with a harmless-looking cached result.
+   */
+  formulas?: FromJsonFormulaPolicy;
+}
+
+/** Treatment of `{ type: 'formula' }` cell objects in `fromJSON`. */
+export type FromJsonFormulaPolicy = 'allow' | 'reject' | 'text';
+
+/** Resolve the `formulas` option, rechecking it at runtime for untyped callers. */
+function resolveFromJsonFormulaPolicy(
+  value: FromJsonFormulaPolicy | undefined,
+): FromJsonFormulaPolicy {
+  if (value === undefined) return 'allow';
+
+  if (value === 'allow' || value === 'reject' || value === 'text') return value;
+  throw new TypeError("formulas must be 'allow', 'reject', or 'text'");
 }
 
 /** Finite limits for one `fromJSON` import operation. */
@@ -994,8 +1019,13 @@ function snapshotOptionalFormulaResult(result: OwnDataProperty): JsonFormulaResu
 /**
  * Snapshot one imported cell. The declared type is the public input contract;
  * every member is still checked at runtime because callers may pass any value.
+ * `formulas` decides whether a formula object is kept, rejected, or stored
+ * as its formula source text.
  */
-function snapshotJsonCellValue(value: CellValueInput | undefined): JsonCellSnapshot {
+function snapshotJsonCellValue(
+  value: CellValueInput | undefined,
+  formulas: FromJsonFormulaPolicy,
+): JsonCellSnapshot {
   if (value === undefined || value === null) return { value: null, retainedBytes: 0 };
 
   if (isStringValue(value)) {
@@ -1025,10 +1055,18 @@ function snapshotJsonCellValue(value: CellValueInput | undefined): JsonCellSnaps
 
   if (kind.value !== 'formula') throw new TypeError('Invalid JSON cell value');
 
+  if (formulas === 'reject') {
+    throw new TypeError("JSON formula cells are rejected by the formulas: 'reject' option");
+  }
+
   const formula = ownDataProperty(candidate, 'formula');
   const result = ownDataProperty(candidate, 'result');
 
   if (!isStringValue(formula.value)) throw new TypeError('Invalid JSON cell value');
+
+  // Store the source through the plain-string path, which applies the cell length limit.
+  if (formulas === 'text') return snapshotJsonCellValue(formula.value, formulas);
+
   const resultSnapshot = snapshotOptionalFormulaResult(result);
 
   return {
@@ -1898,7 +1936,11 @@ class Workbook {
     this.#native.setRowValues(sheet, row, startCol, values.map(toNativeCellValue));
   }
 
-  /** Set a block of cell values from a 2D array. */
+  /**
+   * Set a block of cell values from a 2D array. `{ type: 'formula' }` values
+   * become live formulas; validate untrusted data first, or import it with
+   * `fromJSON` and `formulas: 'reject'`. Plain strings are always text.
+   */
   setSheetData(
     sheet: string,
     data: CellValueInput[][],
@@ -2367,9 +2409,22 @@ class Workbook {
     return this.#native.getPageBreaks(sheet);
   }
 
-  /** Set a hyperlink on a cell. */
-  setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions): void {
-    this.#native.setCellHyperlink(sheet, cell, ownSnapshot(opts));
+  /**
+   * Set a hyperlink on a cell. `cell` must be a canonical A1 cell or range
+   * reference. Targets are limited to 2084 and tooltips to 255 UTF-16 code
+   * units, email targets must start with `mailto:`, and external or email
+   * targets must not contain control characters. Any URI scheme is written
+   * unless `policy` is given; pass
+   * `{ allowedSchemes: ['http', 'https', 'mailto'] }` for untrusted targets
+   * to reject `file:` URLs, UNC paths, and protocol handlers.
+   */
+  setCellHyperlink(
+    sheet: string,
+    cell: string,
+    opts: JsHyperlinkOptions,
+    policy?: JsHyperlinkPolicy,
+  ): void {
+    this.#native.setCellHyperlink(sheet, cell, ownSnapshot(opts), ownSnapshot(policy));
   }
 
   /** Get hyperlink information for a cell, or null if no hyperlink exists. */
@@ -2878,6 +2933,7 @@ class Workbook {
     options = ownSnapshot(options);
 
     const limits = resolveFromJsonLimits(options?.limits);
+    const formulas = resolveFromJsonFormulaPolicy(options?.formulas);
     const startCell = options?.startCell ?? 'A1';
 
     if (!isStringValue(startCell)) throw new TypeError('Invalid cell reference');
@@ -2977,7 +3033,7 @@ class Workbook {
           limits.maxRetainedBytes,
           'retained_bytes',
         );
-        const snapshot = snapshotJsonCellValue(jsonRecordValue(record, key));
+        const snapshot = snapshotJsonCellValue(jsonRecordValue(record, key), formulas);
         retainedBytes = checkedFromJsonAdd(
           retainedBytes,
           snapshot.retainedBytes,

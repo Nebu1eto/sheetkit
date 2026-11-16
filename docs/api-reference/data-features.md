@@ -100,6 +100,27 @@ wb.setCellHyperlink("Sheet1", "C1", {
 });
 ```
 
+The cell must be a canonical A1 cell or range reference (`"B2"` or `"B2:C3"`). Targets and internal locations must be non-empty and at most 2084 UTF-16 code units, display text at most 2084, and tooltips at most 255 (the limits Office enforces). Email targets must start with `mailto:`, and external or email targets must not contain control characters. Other input fails with an invalid cell reference or invalid argument error.
+
+> **Security:** any URI scheme is written by default, because SheetKit cannot know the caller's intent. A `file:` URL or UNC path such as `\\host\share\x.xlsx` can send the user's Windows credentials to that host when the link is clicked, and custom schemes (`ms-excel:`, `search-ms:`) start local programs. When targets come from untrusted input, apply a scheme allowlist. It rejects targets without an allowed scheme and internal locations that name another workbook.
+
+```rust
+use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
+
+let link = HyperlinkType::External(user_url);
+HyperlinkPolicy::web().check(&link)?; // http, https, mailto
+wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
+```
+
+```typescript
+wb.setCellHyperlink(
+    "Sheet1",
+    "A1",
+    { linkType: "external", target: userUrl },
+    { allowedSchemes: ["http", "https", "mailto"] },
+);
+```
+
 ### `get_cell_hyperlink` / `getCellHyperlink`
 
 Get hyperlink information for a cell, or `None`/`null` if no hyperlink exists.
@@ -145,6 +166,10 @@ interface JsHyperlinkOptions {
     target: string;      // URL, sheet reference, or mailto address
     display?: string;    // optional display text
     tooltip?: string;    // optional tooltip text
+}
+
+interface JsHyperlinkPolicy {
+    allowedSchemes: string[]; // schemes without ":", case-insensitive
 }
 ```
 
@@ -982,6 +1007,8 @@ await wb.save("output.xlsx");
 wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 ```
 
+> **Security:** a `{ type: "formula", formula }` object in the data becomes a live formula, and `JSON.parse` output can contain such objects. A sender can plant DDE, `WEBSERVICE`, or `HYPERLINK` formulas with a harmless-looking cached result. For JSON from untrusted sources pass `formulas: "reject"` (throw a `TypeError` before anything is written) or `formulas: "text"` (store the formula source as a plain string). Plain strings such as `"=1+1"` are always stored as text. `setCellValue`, `setCellValues`, `setRowValues`, and `setSheetData` also write formula objects as formulas, so validate untrusted values before passing them.
+
 ### Conversion Options
 
 **ToJSONOptions:**
@@ -1014,5 +1041,6 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", writeHeaders: true });
 | --- | --- | --- | --- |
 | `startCell` | `string` | `"A1"` | Top-left cell to start writing |
 | `writeHeaders` | `boolean` | `true` | Write object keys as the header row |
+| `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | Treatment of formula objects: write live formulas, throw, or store the formula source as text |
 
 ---

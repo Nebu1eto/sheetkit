@@ -3,23 +3,125 @@
 //! Provides types and functions for setting, getting, and deleting hyperlinks
 //! on individual cells. Supports external URLs, internal sheet references,
 //! and email (mailto) links.
+//!
+//! # Target policy
+//!
+//! [`set_cell_hyperlink`] writes any well-formed target, including
+//! `file:` URLs, UNC paths, and custom protocol handlers, because SheetKit
+//! cannot know the caller's intent. Such targets can leak Windows
+//! credentials or start local programs when a user clicks the link. When
+//! targets come from untrusted input, check them with a
+//! [`HyperlinkPolicy`] (for example [`HyperlinkPolicy::web`]) first.
 
 use sheetkit_xml::relationships::{rel_types, Relationship, Relationships};
 use sheetkit_xml::worksheet::{Hyperlink, Hyperlinks, WorksheetXml};
 
 use std::collections::HashSet;
 
+use sheetkit_xml::cell_ref::parse_a1_reference;
+
 use crate::error::{Error, Result};
+
+/// Maximum length, in UTF-16 code units, of a hyperlink target or internal
+/// location. Office limits the `location` attribute to 2084 characters
+/// (MS-OI29500 Part 1, 18.3.1.47); external targets use the same bound.
+pub const MAX_HYPERLINK_TARGET_LEN: usize = 2084;
+
+/// Maximum length, in UTF-16 code units, of hyperlink display text
+/// (Office limit for the `display` attribute, MS-OI29500 Part 1, 18.3.1.47).
+pub const MAX_HYPERLINK_DISPLAY_LEN: usize = 2084;
+
+/// Maximum length, in UTF-16 code units, of a hyperlink tooltip
+/// (Office limit for the `tooltip` attribute, MS-OI29500 Part 1, 18.3.1.47).
+pub const MAX_HYPERLINK_TOOLTIP_LEN: usize = 255;
 
 /// Type of hyperlink target.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HyperlinkType {
     /// External URL (e.g., `https://example.com` or `file:///path`).
+    ///
+    /// Any scheme is accepted; see [`HyperlinkPolicy`] for untrusted input.
     External(String),
     /// Internal sheet reference (e.g., "Sheet2!A1").
     Internal(String),
-    /// Email link (e.g., "mailto:user@example.com").
+    /// Email link (e.g., "mailto:user@example.com"). The target must start
+    /// with `mailto:` (ASCII case-insensitive).
     Email(String),
+}
+
+/// Opt-in allowlist for hyperlink targets that come from untrusted input.
+///
+/// [`HyperlinkPolicy::check`] accepts an external or email target only when
+/// it starts with an RFC 3986 scheme listed in `allowed_schemes`, so UNC
+/// paths, relative paths, and unlisted schemes such as `file:`,
+/// `javascript:`, or `ms-excel:` are rejected. Internal locations are
+/// accepted only when they cannot name another workbook (no `[`, `]`, `\`,
+/// or `/`). Call it before [`crate::workbook::Workbook::set_cell_hyperlink`];
+/// the Node.js binding applies the same check through the optional
+/// `policy` argument of `setCellHyperlink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HyperlinkPolicy {
+    /// Allowed URI schemes without the trailing `:`, compared ASCII
+    /// case-insensitively.
+    pub allowed_schemes: Vec<String>,
+}
+
+impl HyperlinkPolicy {
+    /// Policy that allows only `http`, `https`, and `mailto` targets.
+    pub fn web() -> Self {
+        Self {
+            allowed_schemes: vec!["http".into(), "https".into(), "mailto".into()],
+        }
+    }
+
+    /// Check `link` against this policy.
+    ///
+    /// Returns [`Error::InvalidArgument`] when the target has no scheme, its
+    /// scheme is not allowed, or an internal location names another workbook.
+    pub fn check(&self, link: &HyperlinkType) -> Result<()> {
+        match link {
+            HyperlinkType::External(target) | HyperlinkType::Email(target) => {
+                let scheme = uri_scheme(target).ok_or_else(|| {
+                    Error::InvalidArgument(
+                        "hyperlink target has no URI scheme, which the hyperlink policy requires"
+                            .to_string(),
+                    )
+                })?;
+                if self
+                    .allowed_schemes
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
+                {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidArgument(
+                        "hyperlink target scheme is not allowed by the hyperlink policy"
+                            .to_string(),
+                    ))
+                }
+            }
+            HyperlinkType::Internal(location) => {
+                if location.contains(['[', ']', '\\', '/']) {
+                    Err(Error::InvalidArgument(
+                        "internal hyperlink location references another workbook, which the hyperlink policy rejects"
+                            .to_string(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// Return the RFC 3986 scheme of `target`, or `None` when it has none.
+fn uri_scheme(target: &str) -> Option<&str> {
+    let (scheme, _) = target.split_once(':')?;
+    let mut bytes = scheme.bytes();
+    let first = bytes.next()?;
+    let valid = first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'));
+    valid.then_some(scheme)
 }
 
 /// Hyperlink information returned by get operations.
@@ -41,6 +143,15 @@ pub struct HyperlinkInfo {
 /// (no relationship is needed).
 ///
 /// If a hyperlink already exists on the cell, it is replaced.
+///
+/// `cell` must be a canonical A1 reference (`"B2"`) or range
+/// (`"B2:C3"`). Returns [`Error::InvalidCellReference`] for any other
+/// reference, and [`Error::InvalidArgument`] when the target is empty,
+/// longer than [`MAX_HYPERLINK_TARGET_LEN`], or an external or email target
+/// contains control characters, when an email target does not start with
+/// `mailto:`, or when the display text or tooltip exceeds
+/// [`MAX_HYPERLINK_DISPLAY_LEN`] or [`MAX_HYPERLINK_TOOLTIP_LEN`]. No
+/// scheme policy is applied; see [`HyperlinkPolicy`].
 pub fn set_cell_hyperlink(
     ws: &mut WorksheetXml,
     rels: &mut Relationships,
@@ -49,6 +160,8 @@ pub fn set_cell_hyperlink(
     display: Option<&str>,
     tooltip: Option<&str>,
 ) -> Result<()> {
+    validate_hyperlink(cell, link, display, tooltip)?;
+
     // Allocate before mutating so an allocation failure leaves state intact.
     let new_rid = match link {
         HyperlinkType::External(_) | HyperlinkType::Email(_) => Some(next_rel_id(ws, rels)?),
@@ -93,6 +206,92 @@ pub fn set_cell_hyperlink(
     }
 
     Ok(())
+}
+
+/// Validate the reference, target, and text of a hyperlink before writing.
+fn validate_hyperlink(
+    cell: &str,
+    link: &HyperlinkType,
+    display: Option<&str>,
+    tooltip: Option<&str>,
+) -> Result<()> {
+    validate_hyperlink_ref(cell)?;
+    let target = match link {
+        HyperlinkType::External(target)
+        | HyperlinkType::Email(target)
+        | HyperlinkType::Internal(target) => target,
+    };
+    if target.is_empty() {
+        return Err(Error::InvalidArgument(
+            "hyperlink target must not be empty".to_string(),
+        ));
+    }
+    check_utf16_len("hyperlink target", target, MAX_HYPERLINK_TARGET_LEN)?;
+    if let Some(display) = display {
+        check_utf16_len("hyperlink display text", display, MAX_HYPERLINK_DISPLAY_LEN)?;
+    }
+    if let Some(tooltip) = tooltip {
+        check_utf16_len("hyperlink tooltip", tooltip, MAX_HYPERLINK_TOOLTIP_LEN)?;
+    }
+    match link {
+        HyperlinkType::External(target) | HyperlinkType::Email(target)
+            if target.chars().any(char::is_control) =>
+        {
+            Err(Error::InvalidArgument(
+                "hyperlink target must not contain control characters".to_string(),
+            ))
+        }
+        HyperlinkType::Email(target)
+            if !target
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:")) =>
+        {
+            Err(Error::InvalidArgument(
+                "email hyperlink target must start with mailto:".to_string(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Accept a canonical A1 cell reference or a top-left to bottom-right range.
+fn validate_hyperlink_ref(cell: &str) -> Result<()> {
+    let canonical = |part: &str| {
+        let parsed = parse_a1_reference(part).map_err(|error| {
+            Error::InvalidCellReference(format!("invalid hyperlink cell reference: {error}"))
+        })?;
+        if parsed.is_canonical() {
+            Ok((parsed.column(), parsed.row()))
+        } else {
+            Err(Error::InvalidCellReference(
+                "hyperlink cell reference must be canonical (e.g. \"B2\")".to_string(),
+            ))
+        }
+    };
+    match cell.split_once(':') {
+        None => canonical(cell).map(|_| ()),
+        Some((first, last)) => {
+            let (first_col, first_row) = canonical(first)?;
+            let (last_col, last_row) = canonical(last)?;
+            if last_col < first_col || last_row < first_row {
+                return Err(Error::InvalidCellReference(
+                    "hyperlink range must run from top-left to bottom-right".to_string(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Reject `value` when its UTF-16 length exceeds `max`.
+fn check_utf16_len(what: &str, value: &str, max: usize) -> Result<()> {
+    // UTF-16 length never exceeds UTF-8 length, so short values skip counting.
+    if value.len() <= max || value.encode_utf16().count() <= max {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument(format!(
+        "{what} exceeds {max} UTF-16 code units"
+    )))
 }
 
 /// Get hyperlink information for a cell.
@@ -832,5 +1031,166 @@ mod tests {
 
         assert_eq!(rels.relationships.len(), 1);
         assert_eq!(rels.relationships[0].rel_type, rel_types::DRAWING);
+    }
+
+    fn try_set(cell: &str, link: HyperlinkType) -> Result<(WorksheetXml, Relationships)> {
+        let mut ws = WorksheetXml::default();
+        let mut rels = empty_rels();
+        set_cell_hyperlink(&mut ws, &mut rels, cell, &link, None, None)?;
+        Ok((ws, rels))
+    }
+
+    fn external(target: &str) -> HyperlinkType {
+        HyperlinkType::External(target.to_string())
+    }
+
+    #[test]
+    fn test_set_hyperlink_rejects_invalid_cell_reference() {
+        for cell in [
+            "not a cell <x>",
+            "",
+            "A0",
+            "XFE1",
+            "$A$1",
+            "a1",
+            "B2:A1",
+            "A1:B2:C3",
+            "A1:",
+        ] {
+            let error = try_set(cell, external("https://example.com")).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidCellReference(_)),
+                "{cell:?}: {error:?}"
+            );
+        }
+        let (ws, _) = try_set("A1:XFD1048576", external("https://example.com")).unwrap();
+        assert_eq!(
+            ws.hyperlinks.unwrap().hyperlinks[0].reference,
+            "A1:XFD1048576"
+        );
+    }
+
+    #[test]
+    fn test_set_hyperlink_enforces_office_length_limits() {
+        let at_limit = format!(
+            "https://a.example/{}",
+            "a".repeat(MAX_HYPERLINK_TARGET_LEN - 18)
+        );
+        assert_eq!(at_limit.len(), MAX_HYPERLINK_TARGET_LEN);
+        assert!(try_set("A1", external(&at_limit)).is_ok());
+        let over = format!("{at_limit}a");
+        let error = try_set("A1", external(&over)).unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+        let long_location = "a".repeat(MAX_HYPERLINK_TARGET_LEN + 1);
+        assert!(try_set("A1", HyperlinkType::Internal(long_location)).is_err());
+
+        // Lengths are counted in UTF-16 code units, as Excel and JavaScript do.
+        let wide = "\u{1F600}".repeat(MAX_HYPERLINK_TOOLTIP_LEN / 2 + 1);
+        let mut ws = WorksheetXml::default();
+        let mut rels = empty_rels();
+        let link = external("https://a.example");
+        let tooltip_ok = "t".repeat(MAX_HYPERLINK_TOOLTIP_LEN);
+        let display_ok = "d".repeat(MAX_HYPERLINK_DISPLAY_LEN);
+        set_cell_hyperlink(
+            &mut ws,
+            &mut rels,
+            "A1",
+            &link,
+            Some(&display_ok),
+            Some(&tooltip_ok),
+        )
+        .unwrap();
+        let tooltip_over = "t".repeat(MAX_HYPERLINK_TOOLTIP_LEN + 1);
+        let display_over = "d".repeat(MAX_HYPERLINK_DISPLAY_LEN + 1);
+        for (display, tooltip) in [
+            (None, Some(wide.as_str())),
+            (None, Some(tooltip_over.as_str())),
+            (Some(display_over.as_str()), None),
+        ] {
+            let error =
+                set_cell_hyperlink(&mut ws, &mut rels, "B1", &link, display, tooltip).unwrap_err();
+            assert!(matches!(error, Error::InvalidArgument(_)), "{error:?}");
+        }
+        // Rejected calls leave the existing hyperlink untouched.
+        assert_eq!(ws.hyperlinks.as_ref().unwrap().hyperlinks.len(), 1);
+        assert_eq!(rels.relationships.len(), 1);
+    }
+
+    #[test]
+    fn test_set_hyperlink_rejects_malformed_targets() {
+        for link in [
+            external(""),
+            HyperlinkType::Internal(String::new()),
+            HyperlinkType::Email(String::new()),
+            HyperlinkType::Email("javascript:alert(1)".to_string()),
+            HyperlinkType::Email("user@example.com".to_string()),
+            external("https://a.example/\n\tb"),
+            external("https://a.example/\u{7f}"),
+            HyperlinkType::Email("mailto:a@example.com\r\nBcc: b@example.com".to_string()),
+        ] {
+            let error = try_set("A1", link.clone()).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidArgument(_)),
+                "{link:?}: {error:?}"
+            );
+        }
+        assert!(try_set(
+            "A1",
+            HyperlinkType::Email("MAILTO:a@example.com".to_string())
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_set_hyperlink_default_keeps_any_scheme() {
+        // Without a policy every well-formed target is still written.
+        for target in [
+            "file:///etc/passwd",
+            "\\\\attacker.example\\share\\x.xlsx",
+            "javascript:alert(1)",
+            "ms-excel:ofe|u|http://attacker.example/x.xlsx",
+            "../../etc/passwd",
+        ] {
+            let (_, rels) = try_set("A1", external(target)).unwrap();
+            assert_eq!(rels.relationships[0].target, target);
+        }
+    }
+
+    #[test]
+    fn test_hyperlink_policy_web() {
+        let policy = HyperlinkPolicy::web();
+        for link in [
+            external("https://example.com"),
+            external("HTTP://example.com"),
+            HyperlinkType::Email("mailto:user@example.com".to_string()),
+            HyperlinkType::Internal("Sheet2!A1".to_string()),
+            HyperlinkType::Internal("'My Sheet'!A1:B2".to_string()),
+        ] {
+            assert!(policy.check(&link).is_ok(), "{link:?}");
+        }
+        for link in [
+            external("file:///etc/passwd"),
+            external("file://attacker.example/share/x"),
+            external("\\\\attacker.example\\share\\x.xlsx"),
+            external("javascript:alert(1)"),
+            external("ms-excel:ofe|u|http://attacker.example/x.xlsx"),
+            external("search-ms:query=x"),
+            external("../../etc/passwd"),
+            external(" https://example.com"),
+            external("C:\\Windows\\calc.exe"),
+            HyperlinkType::Internal("'\\\\attacker.example\\share\\[b.xlsx]S'!A1".to_string()),
+            HyperlinkType::Internal("[1]Sheet1!A1".to_string()),
+        ] {
+            let error = policy.check(&link).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidArgument(_)),
+                "{link:?}: {error:?}"
+            );
+        }
+        let file_policy = HyperlinkPolicy {
+            allowed_schemes: vec!["FILE".to_string()],
+        };
+        assert!(file_policy.check(&external("file:///tmp/x")).is_ok());
+        assert!(file_policy.check(&external("https://example.com")).is_err());
     }
 }

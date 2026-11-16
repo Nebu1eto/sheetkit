@@ -286,6 +286,14 @@ pub struct JsHyperlinkOptions {
     pub tooltip: Option<String>,
 }
 
+/// Opt-in allowlist applied to a hyperlink before it is written.
+#[napi(object)]
+pub struct JsHyperlinkPolicy {
+    /// Allowed URI schemes for external and email targets, without the
+    /// trailing ":", compared ASCII case-insensitively.
+    pub allowed_schemes: Vec<String>,
+}
+
 #[napi(object)]
 pub struct JsHyperlinkInfo {
     /// Type of hyperlink: "external", "internal", or "email".
