@@ -191,9 +191,18 @@ impl OpenOptions {
     }
 
     /// Override the byte limit for raw package data retained after open.
-    /// The same limit separately bounds typed XML list elements.
     pub fn max_retained_package_bytes(mut self, bytes: u64) -> Self {
         self.limits.retained_package_bytes = bytes;
+        self
+    }
+
+    /// Override the byte limit for the fixed-size memory of typed XML list
+    /// elements created during one open or one lazy sheet hydration. See
+    /// [`OpenLimits::parsed_element_bytes`](super::OpenLimits::parsed_element_bytes).
+    /// The value must be between 1 and 4 GiB; others fail the open with a
+    /// validation resource limit error.
+    pub fn max_parsed_element_bytes(mut self, bytes: u64) -> Self {
+        self.limits.parsed_element_bytes = bytes;
         self
     }
 

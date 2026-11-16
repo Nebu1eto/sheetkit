@@ -322,6 +322,14 @@ export interface OpenOptions {
   /** Maximum bytes read from one XML part, including lazy hydration. */
   maxXmlPartBytes?: number;
   /**
+   * Maximum fixed-size bytes of typed XML list elements (shared strings and
+   * their runs, style records, relationships) created during one open or one
+   * lazy sheet hydration. Worksheet rows and cells are not counted. Exceeding
+   * it fails with a resource limit error of category `xml` and dimension
+   * `retained_bytes`. Default: 1 GiB; must be from 1 byte to 4 GiB.
+   */
+  maxParsedElementBytes?: number;
+  /**
    * Decompressed entry size at or below which the compression ratio is not
    * enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
    */

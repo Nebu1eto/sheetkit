@@ -884,6 +884,11 @@ export interface JsOpenOptions {
   /** Maximum bytes read from one XML part, including lazy hydration. */
   maxXmlPartBytes?: number
   /**
+   * Maximum fixed-size bytes of typed XML list elements created during
+   * one open or one lazy sheet hydration. Default: 1 GiB; at most 4 GiB.
+   */
+  maxParsedElementBytes?: number
+  /**
    * Decompressed entry size at or below which the compression ratio is
    * not enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
    */

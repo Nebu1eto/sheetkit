@@ -1610,6 +1610,11 @@ pub(crate) fn js_open_options_to_core(
         defaults.limits.xml_bytes,
         "maxXmlPartBytes",
     )?;
+    limits.parsed_element_bytes = optional_finite_limit(
+        js.max_parsed_element_bytes,
+        defaults.limits.parsed_element_bytes,
+        "maxParsedElementBytes",
+    )?;
     limits.compression_ratio_floor_bytes = optional_finite_limit(
         js.compression_ratio_floor_bytes,
         defaults.limits.compression_ratio_floor_bytes,
@@ -2356,6 +2361,7 @@ mod tests {
             max_zip_entries: None,
             max_outer_input_bytes: None,
             max_xml_part_bytes: None,
+            max_parsed_element_bytes: None,
             compression_ratio_floor_bytes: None,
             crypt_limits: None,
             require_authenticated_encryption: None,
@@ -2390,6 +2396,18 @@ mod tests {
             js_open_options_to_core(Some(&eager)).unwrap().read_mode,
             sheetkit_core::workbook::ReadMode::Eager
         ));
+
+        let mut parsed = options(None);
+        parsed.max_parsed_element_bytes = Some(4096.0);
+        assert_eq!(
+            js_open_options_to_core(Some(&parsed))
+                .unwrap()
+                .limits
+                .parsed_element_bytes,
+            4096
+        );
+        parsed.max_parsed_element_bytes = Some(f64::NAN);
+        assert!(js_open_options_to_core(Some(&parsed)).is_err());
     }
 
     #[test]

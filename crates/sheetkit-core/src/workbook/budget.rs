@@ -35,10 +35,18 @@ pub struct OpenLimits {
     /// Maximum bytes actually read from one XML part.
     pub xml_bytes: u64,
     /// Maximum raw package bytes retained by the resulting workbook.
-    /// The same value separately bounds the fixed-size bytes of list
-    /// elements that typed XML parsing creates during one open or one lazy
-    /// sheet hydration; worksheet rows and cells are not counted.
     pub retained_package_bytes: u64,
+    /// Maximum fixed-size bytes of the list elements that typed XML parsing
+    /// creates during one open or one lazy sheet hydration, such as shared
+    /// string items and runs, style records, and relationships. Each kept
+    /// element is charged `size_of` of its type; heap data the element owns
+    /// is not counted, and vector growth can briefly use up to about twice
+    /// the charged bytes. Worksheet rows and cells are not counted.
+    /// Exceeding it fails the open (or the hydrating read) with an
+    /// [`Xml`](crate::ResourceCategory::Xml) /
+    /// [`RetainedBytes`](crate::ResourceDimension::RetainedBytes) resource
+    /// limit error whose limit is this value. Defaults to 1 GiB.
+    pub parsed_element_bytes: u64,
 }
 
 impl Default for OpenLimits {
@@ -54,6 +62,7 @@ impl Default for OpenLimits {
             compression_ratio_floor_bytes: 8 * MIB,
             xml_bytes: 256 * MIB,
             retained_package_bytes: 512 * MIB,
+            parsed_element_bytes: 1024 * MIB,
         }
     }
 }
@@ -79,6 +88,7 @@ impl OpenLimits {
             compression_ratio_floor_bytes: 1024 * MIB,
             xml_bytes: 1024 * MIB,
             retained_package_bytes: 2 * 1024 * MIB,
+            parsed_element_bytes: 4 * 1024 * MIB,
         }
     }
 
@@ -148,6 +158,16 @@ impl OpenLimits {
                     ResourceStage::Validate,
                 ));
             }
+        }
+        if self.parsed_element_bytes == 0
+            || self.parsed_element_bytes > ceiling.parsed_element_bytes
+        {
+            return Err(parsed_element_limit_error(
+                ceiling.parsed_element_bytes,
+                self.parsed_element_bytes
+                    .max(ceiling.parsed_element_bytes.saturating_add(1)),
+                ResourceStage::Validate,
+            ));
         }
         Ok(self)
     }
@@ -349,22 +369,29 @@ pub(crate) fn limit_error(
     }
 }
 
-/// Error for an exhausted typed-element budget. The budget reuses the
-/// `retained_package_bytes` limit, so the error reports that dimension.
-pub(crate) fn typed_element_limit_error(
-    violation: sheetkit_xml::element_budget::ElementBudgetViolation,
-) -> Error {
+/// Error for the typed-element budget, configured by
+/// `OpenLimits::parsed_element_bytes`. It reports the retained-bytes
+/// dimension in the XML category, which keeps it apart from the archive
+/// retained-bytes limit.
+fn parsed_element_limit_error(limit: u64, observed: u64, stage: ResourceStage) -> Error {
     match ResourceLimitError::exceeded(
         ResourceOperation::WorkbookOpen,
         ResourceCategory::Xml,
         ResourceDimension::RetainedBytes,
-        violation.limit,
-        violation.observed,
-        Some(ResourceStage::Parse),
+        limit,
+        observed,
+        Some(stage),
     ) {
         Some(metadata) => Error::ResourceLimitExceeded(metadata),
         None => Error::Internal("invalid typed element budget state".to_string()),
     }
+}
+
+/// Error for an exhausted typed-element budget.
+pub(crate) fn typed_element_limit_error(
+    violation: sheetkit_xml::element_budget::ElementBudgetViolation,
+) -> Error {
+    parsed_element_limit_error(violation.limit, violation.observed, ResourceStage::Parse)
 }
 
 #[cfg(test)]
@@ -468,5 +495,32 @@ mod tests {
             error.resource_metadata().unwrap().dimension(),
             ResourceDimension::AggregateActualBytes
         );
+    }
+
+    #[test]
+    fn parsed_element_bytes_is_validated_on_its_own() {
+        assert_eq!(OpenLimits::default().parsed_element_bytes, 1024 * MIB);
+        assert_eq!(
+            OpenLimits::hard_ceiling().parsed_element_bytes,
+            4 * 1024 * MIB
+        );
+        let ceiling = OpenLimits {
+            parsed_element_bytes: 4 * 1024 * MIB,
+            ..OpenLimits::default()
+        };
+        assert_eq!(ceiling.validate().unwrap(), ceiling);
+        for value in [0, 4 * 1024 * MIB + 1] {
+            let error = OpenLimits {
+                parsed_element_bytes: value,
+                ..OpenLimits::default()
+            }
+            .validate()
+            .unwrap_err();
+            let metadata = error.resource_metadata().copied().unwrap();
+            assert_eq!(metadata.category(), ResourceCategory::Xml);
+            assert_eq!(metadata.dimension(), ResourceDimension::RetainedBytes);
+            assert_eq!(metadata.limit(), 4 * 1024 * MIB);
+            assert_eq!(metadata.stage(), Some(ResourceStage::Validate));
+        }
     }
 }

@@ -5,8 +5,8 @@ use std::io::{Cursor, Read, Write};
 
 use sheetkit_core::error::Error;
 use sheetkit_core::pivot::{AggregateFunction, PivotDataField, PivotField, PivotTableConfig};
-use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
-use sheetkit_core::{ResourceCategory, ResourceDimension};
+use sheetkit_core::workbook::{OpenLimits, OpenOptions, ReadMode, Workbook};
+use sheetkit_core::{ResourceCategory, ResourceDimension, ResourceStage};
 use zip::write::SimpleFileOptions;
 use zip::ZipArchive;
 
@@ -57,17 +57,21 @@ fn string_package() -> Vec<u8> {
 fn limited(read_mode: ReadMode) -> OpenOptions {
     OpenOptions::new()
         .read_mode(read_mode)
-        .max_retained_package_bytes(BUDGET)
+        .max_parsed_element_bytes(BUDGET)
 }
 
 fn assert_element_budget_error(error: Error) {
+    assert_element_limit_error(error, BUDGET);
+}
+
+fn assert_element_limit_error(error: Error, limit: u64) {
     let Some(metadata) = error.resource_metadata().copied() else {
         panic!("expected a resource limit error, got {error}");
     };
     assert_eq!(metadata.dimension(), ResourceDimension::RetainedBytes);
     assert_eq!(metadata.category(), ResourceCategory::Xml);
-    assert_eq!(metadata.limit(), BUDGET);
-    assert!(metadata.observed() > BUDGET);
+    assert_eq!(metadata.limit(), limit);
+    assert!(metadata.observed() > limit);
 }
 
 fn open_error(package: &[u8], options: &OpenOptions) -> Error {
@@ -79,18 +83,7 @@ fn open_error(package: &[u8], options: &OpenOptions) -> Error {
 
 #[test]
 fn empty_dxf_elements_beyond_the_budget_fail_the_open() {
-    // Each six-byte <dxf/> becomes a struct of several hundred bytes.
-    let styles = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <styleSheet xmlns=\"{SPREADSHEET_NS}\">\
-         <fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>\
-         <fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills>\
-         <borders count=\"1\"><border/></borders>\
-         <cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs>\
-         <dxfs>{}</dxfs></styleSheet>",
-        "<dxf/>".repeat(4_000)
-    );
-    let package = replace_parts(&string_package(), &[("xl/styles.xml", styles)]);
+    let package = dxf_package(4_000);
 
     assert_element_budget_error(open_error(&package, &limited(ReadMode::Lazy)));
     // The default budget admits the same stylesheet.
@@ -99,6 +92,101 @@ fn empty_dxf_elements_beyond_the_budget_fail_the_open() {
         workbook.get_cell_value("Sheet1", "A1").unwrap(),
         "hello".into()
     );
+}
+
+/// A package whose stylesheet holds the given number of empty differential
+/// formats. Each six-byte <dxf/> becomes a struct of several hundred bytes.
+fn dxf_package(count: usize) -> Vec<u8> {
+    let styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <styleSheet xmlns=\"{SPREADSHEET_NS}\">\
+         <fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>\
+         <fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills>\
+         <borders count=\"1\"><border/></borders>\
+         <cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs>\
+         <dxfs>{}</dxfs></styleSheet>",
+        "<dxf/>".repeat(count)
+    );
+    replace_parts(&string_package(), &[("xl/styles.xml", styles)])
+}
+
+/// Smallest limit in 1..=high for which the open succeeds, given that it
+/// succeeds at high and that success is monotonic in the limit.
+fn smallest_passing(high: u64, opens: impl Fn(u64) -> bool) -> u64 {
+    assert!(opens(high));
+    let (mut low, mut high) = (1, high);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if opens(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
+}
+
+#[test]
+fn parsed_element_limit_is_exact_and_independent_of_retained_bytes() {
+    let package = dxf_package(4_000);
+    let default_retained = OpenLimits::default().retained_package_bytes;
+    let retained_ceiling = OpenLimits::hard_ceiling().retained_package_bytes;
+    for read_mode in [ReadMode::Lazy, ReadMode::Eager] {
+        let with = |parsed: u64, retained: u64| {
+            OpenOptions::new()
+                .read_mode(read_mode)
+                .max_parsed_element_bytes(parsed)
+                .max_retained_package_bytes(retained)
+        };
+        let opens = |parsed: u64, retained: u64| {
+            Workbook::open_from_buffer_with_options(&package, &with(parsed, retained)).is_ok()
+        };
+        let parsed = smallest_passing(64 * 1024 * 1024, |limit| opens(limit, default_retained));
+        let retained = smallest_passing(default_retained, |limit| opens(parsed, limit));
+        // The typed elements cost more than the retained raw bytes, so a
+        // limit shared with retained bytes could not admit this package.
+        assert!(retained < parsed, "{read_mode:?}: {retained} >= {parsed}");
+
+        for retained_limit in [retained, default_retained, retained_ceiling] {
+            Workbook::open_from_buffer_with_options(&package, &with(parsed, retained_limit))
+                .unwrap_or_else(|error| panic!("{read_mode:?} {retained_limit}: {error}"));
+            assert_element_limit_error(
+                open_error(&package, &with(parsed - 1, retained_limit)),
+                parsed - 1,
+            );
+        }
+    }
+}
+
+#[test]
+fn parsed_element_limit_defaults_and_ceiling() {
+    assert_eq!(
+        OpenLimits::default().parsed_element_bytes,
+        1024 * 1024 * 1024
+    );
+    let ceiling = OpenLimits::hard_ceiling().parsed_element_bytes;
+    assert_eq!(ceiling, 4 * 1024 * 1024 * 1024);
+    assert_eq!(
+        OpenOptions::new().limits.parsed_element_bytes,
+        OpenLimits::default().parsed_element_bytes
+    );
+    let package = string_package();
+    Workbook::open_from_buffer_with_options(
+        &package,
+        &OpenOptions::new().max_parsed_element_bytes(ceiling),
+    )
+    .unwrap();
+    for invalid in [0, ceiling + 1] {
+        let error = open_error(
+            &package,
+            &OpenOptions::new().max_parsed_element_bytes(invalid),
+        );
+        let metadata = error.resource_metadata().copied().unwrap();
+        assert_eq!(metadata.category(), ResourceCategory::Xml);
+        assert_eq!(metadata.dimension(), ResourceDimension::RetainedBytes);
+        assert_eq!(metadata.stage(), Some(ResourceStage::Validate));
+        assert_eq!(metadata.limit(), ceiling);
+    }
 }
 
 #[test]

@@ -184,9 +184,9 @@ impl Workbook {
     fn from_archive<A: ArchiveAccess>(archive: &mut A, options: &OpenOptions) -> Result<Self> {
         let resolved_limits = options.resolved_limits()?;
         // List elements of every typed part parsed during this open share one
-        // budget bounded by the retained-bytes limit.
+        // budget bounded by the parsed-element limit.
         let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter(
-            resolved_limits.retained_package_bytes,
+            resolved_limits.parsed_element_bytes,
         );
         // Track all ZIP entry paths that are explicitly handled so that the
         // remaining entries can be preserved as unknown parts.
@@ -3229,7 +3229,7 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
     // Hydration outside an open still bounds typed list elements; the
     // package-backed path enters a scope with the configured limit first.
     let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
-        OpenLimits::default().retained_package_bytes,
+        OpenLimits::default().parsed_element_bytes,
     );
     let mut ws: WorksheetXml = if let Some(row_limit) = row_limit {
         use std::io::{Seek as _, Write as _};
@@ -5633,6 +5633,35 @@ fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn worksheet_hydration_charges_an_enclosing_element_budget() {
+        let xml = format!(
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+             <cols>{}</cols><sheetData/></worksheet>",
+            "<col min=\"1\" max=\"1\" width=\"9\"/>".repeat(100)
+        );
+        // Outside any open, the default parsed-element budget applies.
+        assert_eq!(
+            deserialize_worksheet_xml(xml.as_bytes())
+                .unwrap()
+                .cols
+                .unwrap()
+                .cols
+                .len(),
+            100
+        );
+        // A package-backed hydration enters its configured budget first,
+        // and the worksheet parse charges that budget instead.
+        let _scope = sheetkit_xml::element_budget::ElementBudgetScope::enter(16);
+        let error = deserialize_worksheet_xml(xml.as_bytes()).unwrap_err();
+        let metadata = error.resource_metadata().copied().unwrap();
+        assert_eq!(metadata.limit(), 16);
+        assert_eq!(
+            metadata.dimension(),
+            crate::resource::ResourceDimension::RetainedBytes
+        );
+    }
 
     #[test]
     fn saved_entries_use_a_fixed_modification_time() {

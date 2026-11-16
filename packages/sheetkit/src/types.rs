@@ -664,6 +664,9 @@ pub struct JsOpenOptions {
     pub max_outer_input_bytes: Option<f64>,
     /// Maximum bytes read from one XML part, including lazy hydration.
     pub max_xml_part_bytes: Option<f64>,
+    /// Maximum fixed-size bytes of typed XML list elements created during
+    /// one open or one lazy sheet hydration. Default: 1 GiB; at most 4 GiB.
+    pub max_parsed_element_bytes: Option<f64>,
     /// Decompressed entry size at or below which the compression ratio is
     /// not enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
     pub compression_ratio_floor_bytes: Option<f64>,
