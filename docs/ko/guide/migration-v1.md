@@ -4,6 +4,8 @@ SheetKit 1.0은 모든 작업에 유한한 제한을 적용하고, 0.5.1에서 �
 
 이 문서는 Rust crate, `@sheetkit/node` 패키지, CLI를 다룹니다. 업그레이드한 뒤에는 native addon을 다시 빌드하고 새 declaration으로 TypeScript를 다시 컴파일하세요. Node.js 패키지는 Node.js 24 이상이 필요합니다.
 
+1.0에서 1.1로 업그레이드한다면 [1.1 마이그레이션](./migration-v1-1.md)을 참고하세요.
+
 ## 1.0.0에서 업그레이드
 
 SheetKit 1.0.1은 1.0.0에서 이 문서와 다르게 동작하던 수식 읽기를 바로잡습니다.
@@ -165,8 +167,6 @@ Rust의 `CompactCellRef::new`와 `CompactCellRef::from_coordinates`는 이제 `R
 
 파싱, 계산, `calculateAll`, `setCellFormula`, `fillFormula`, `FormulaValue` 대입, 스트림 쓰기, JSON 가져오기, raw 버퍼 가져오기는 작업마다 하나의 `FormulaLimits` 예산을 공유합니다. 셀을 바꾸기 전에 예산을 검사하므로, 실패한 일괄 작업은 일부 결과도 남기지 않습니다.
 
-수식은 참조한 셀만 필요할 때 읽습니다. 이렇게 읽은 텍스트는 펼친 범위의 모든 셀을 포함하여 수식 결과와 별도의 카운터로 `operationOutputBytes`에 계산됩니다. 따라서 큰 공유 문자열을 가리키는 범위는 문자열을 셀마다 복사하지 않고 리소스 제한 오류로 실패합니다.
-
 ```typescript
 workbook.fillFormula('Sheet1', 'D2:D1000', 'B2*C2', {
   operationInputBytes: 4 * 1024 * 1024,
@@ -229,7 +229,7 @@ const rows = workbook.getRows('Sheet1', {
 });
 ```
 
-각 행은 절대 행 번호와 열 번호를 가집니다. 배열 위치로 빈 행을 추정하지 마세요. 열 위치는 유지됩니다. `SheetData` 행은 열 `c`를 인덱스 `c - minCol`에 두고 빈 자리는 `null`로 채우며, sparse CSV는 Rust serializer와 같이 빈 열마다 빈 필드를 쓰고, sparse HTML은 빈 구간마다 빈 셀 하나를 넣습니다.
+각 행은 절대 행 번호와 열 번호를 가집니다. 배열 위치로 빈 행을 추정하지 마세요. Sparse CSV와 HTML에서는 앞쪽과 중간의 빈 열도 빠집니다.
 
 사각형 전체가 필요한 코드라면 제한을 명시해서 dense v1 출력을 요청하고 `SheetData`로 해석하세요.
 
@@ -248,20 +248,6 @@ Dense 모드는 v1 버퍼 형식에만 있으며, `getCols`는 dense 모드를 �
 ### Raw 버퍼
 
 v1 형식은 이제 기본으로 sparse 출력을 만듭니다. v2 형식은 항상 sparse이며 절대 좌표와 인라인 문자열을 사용합니다. 두 디코더 모두 데이터를 반환하기 전에 버퍼 전체를 검증하고, `setSheetDataBuffer`는 셀을 쓰기 전에 모든 내용을 검증합니다. 프로세스 밖에서 받은 버퍼는 신뢰할 수 없는 입력으로 다루세요. 거부된 버퍼는 워크북을 바꾸지 않으며, 워크북은 계속 사용할 수 있습니다.
-
-`setSheetDataBuffer`는 `SharedArrayBuffer`를 사용하는 Buffer를 별도의 복사본에서 디코딩하므로, 호출 중에 Worker가 공유 메모리를 써도 디코딩 결과가 바뀌지 않습니다. 일반 Buffer는 지금처럼 복사 없이 디코딩됩니다.
-
-`setSheetDataBuffer`는 모든 형식(v1 sparse, v1 dense, v2)에서 빈 셀 레코드를 무시하며, 빈 셀 레코드로 셀이 지워지지 않습니다. Rust 디코더와 TypeScript 디코더는 같은 버퍼를 받아들입니다. 불리언 payload는 0 또는 1이어야 하고, 문자열 테이블의 모든 항목은 올바른 UTF-8이어야 하며, dense v1과 v2의 행은 빈 행 sentinel을 사용할 수 없습니다. 빈 버퍼는 16바이트 헤더만으로 이루어지며, 길이가 0인 버퍼는 거부됩니다.
-
-### 옵션 객체와 Buffer 인수
-
-Node.js wrapper는 옵션, 설정, 제한, 구조화된 셀 값 객체를 자체 속성으로만 읽습니다. 애플리케이션의 다른 곳에서 prototype pollution이 일어나 `Object.prototype`에서 상속된 속성이 생겨도, 그 속성은 더 이상 열기 옵션, 저장 제한, 스타일 필드, 캐시된 수식 결과가 되지 않습니다. 이 객체의 getter는 네이티브 호출 전에 실행됩니다.
-
-Buffer 인수(`openBuffer*`, `addImage`, `setSheetDataBuffer`)는 다른 모든 인수를 읽은 뒤에 읽습니다. getter가 Buffer의 메모리를 detach, transfer하거나 줄이면, 호출은 이미 해제된 메모리 대신 그 뒤의 Buffer(대개 빈 Buffer)를 봅니다.
-
-### 오류 메시지
-
-시트 이름, 표 이름, enum 값, 수식 변환 오류의 셀 텍스트처럼 호출자나 워크북의 값을 되풀이하는 오류 메시지는 그 값의 앞 64자까지만 포함하고 뒤에 `...`를 붙이며, 제어 문자는 `\u{..}` 이스케이프로 표시합니다. Rust와 Node.js는 같은 메시지를 만듭니다.
 
 ### JSON
 
@@ -331,7 +317,7 @@ await workbook.save('output.xlsx', {
 
 `xmlPartBytes`는 lazy 저장이 그대로 복사하는 변경 없는 시트를 포함해 기록하는 모든 워크시트에 적용됩니다. 0.5.1에서 낮은 제한으로 통과하던 저장이 이제 실패할 수 있습니다.
 
-경로 저장은 같은 디렉터리에 임시 파일을 쓰고, 쓰기가 끝난 뒤에만 대상 파일을 교체합니다. 저장이 실패하면 기존 파일은 그대로 남습니다. Symlink 경로로 저장하면 link는 그대로 두고 link가 가리키는 파일을 교체합니다. 이때 대상의 확장자는 같은 워크북 형식이어야 하며, `followSymlinks: false`(Rust: `SaveSymlinkPolicy::Refuse`)를 전달하면 link를 모두 거부합니다. Unix에서는 기존 파일의 권한 비트를 유지하고, 새 파일은 `0o666`에서 프로세스 umask를 뺀 권한으로 만듭니다.
+경로 저장은 같은 디렉터리에 임시 파일을 쓰고, 쓰기가 끝난 뒤에만 대상 파일을 교체합니다. 저장이 실패하면 기존 파일은 그대로 남습니다. Symlink 경로로 저장하면 link는 그대로 두고 link가 가리키는 파일을 교체합니다. Unix에서는 기존 파일의 권한 비트를 유지하고, 새 파일은 `0o666`에서 프로세스 umask를 뺀 권한으로 만듭니다.
 
 Node.js의 `saveWithPassword`와 `saveWithPasswordSync`는 `SaveLimits` 대신 `CryptLimits`를 받습니다. Rust의 `save_with_password_with_output_limits`는 두 제한을 모두 받습니다.
 

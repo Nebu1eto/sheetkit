@@ -14,9 +14,11 @@ A Rust library for reading and writing Excel (.xlsx) files, with Node.js binding
 한국어 버전은 [README.ko.md](https://github.com/Nebu1eto/sheetkit/blob/main/README.ko.md)를 참조하세요.
 
 SheetKit 1.0 follows semantic versioning. When upgrading from v0.5.1, read the
-[1.0 migration guide](https://sheetkit.dev/guide/migration-v1).
+[1.0 migration guide](https://sheetkit.dev/guide/migration-v1). When upgrading
+from 1.0, read the [1.1 migration guide](https://sheetkit.dev/guide/migration-v1-1).
 
 Quick links:
+
 - [Docs](https://sheetkit.dev/)
 - [Rust crate (crates.io)](https://crates.io/crates/sheetkit)
 - [npm package (@sheetkit/node)](https://www.npmjs.com/package/@sheetkit/node)
@@ -117,7 +119,8 @@ SheetKit's Node.js bindings use [napi-rs](https://napi.rs/), which is compatible
 See the [docs/](https://github.com/Nebu1eto/sheetkit/tree/main/docs) folder for documentation source files.
 
 Users migrating from v0.5.1 should read the
-[1.0 migration guide](docs/guide/migration-v1.md).
+[1.0 migration guide](docs/guide/migration-v1.md). Users upgrading from 1.0
+should read the [1.1 migration guide](docs/guide/migration-v1-1.md).
 
 ## Acknowledgements
 

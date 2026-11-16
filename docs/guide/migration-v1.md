@@ -9,6 +9,8 @@ This guide covers the Rust crates, the `@sheetkit/node` package, and the CLI.
 After upgrading, rebuild the native addon and recompile TypeScript against the
 new declarations. The Node.js package requires Node.js 24 or later.
 
+For the changes from 1.0 to 1.1, see [Migrating to 1.1](./migration-v1-1.md).
+
 ## Upgrading from 1.0.0
 
 SheetKit 1.0.1 fixes formula reads that did not match this guide in 1.0.0:
@@ -224,12 +226,6 @@ Parsing, evaluation, `calculateAll`, `setCellFormula`, `fillFormula`,
 share one `FormulaLimits` budget per operation. The budget is checked before
 any cell changes, so a failed bulk operation leaves no partial results.
 
-Formulas read referenced cells on demand. The text those reads return,
-including every cell of an expanded range, counts against
-`operationOutputBytes` on a counter separate from formula results, so a
-range over large shared strings fails with a resource-limit error instead
-of copying the string once per cell.
-
 ```typescript
 workbook.fillFormula('Sheet1', 'D2:D1000', 'B2*C2', {
   operationInputBytes: 4 * 1024 * 1024,
@@ -325,10 +321,8 @@ const rows = workbook.getRows('Sheet1', {
 ```
 
 Each row carries its absolute row and column numbers. Do not count array
-positions to infer blank rows. Columns keep their positions: `SheetData`
-rows put column `c` at index `c - minCol` with `null` gaps, sparse CSV writes
-an empty field for each empty column as the Rust serializer does, and sparse
-HTML covers each gap with one empty cell.
+positions to infer blank rows. Sparse CSV and HTML also drop leading and
+internal empty columns.
 
 If a consumer needs the full rectangle, request dense v1 output with explicit
 limits and decode it with `SheetData`:
@@ -352,37 +346,6 @@ with absolute coordinates and inline strings. Both decoders validate the whole
 buffer before returning data, and `setSheetDataBuffer` validates everything
 before writing any cell. Treat buffers from outside the process as untrusted;
 a rejected buffer leaves the workbook unchanged and usable.
-
-`setSheetDataBuffer` decodes a Buffer backed by a `SharedArrayBuffer` from a
-private copy, so a Worker that writes the shared memory during the call cannot
-change what is decoded. Ordinary Buffers are still decoded without a copy.
-
-`setSheetDataBuffer` ignores empty-cell records in every format (v1 sparse,
-v1 dense, and v2); they never clear a cell. The Rust and TypeScript decoders
-accept the same buffers: boolean payloads must be 0 or 1, every string-table
-entry must be valid UTF-8, rows cannot use the empty-row sentinel in dense v1
-or v2, an empty buffer is the 16-byte header alone, and a zero-length buffer
-is rejected.
-
-### Option objects and Buffer arguments
-
-The Node.js wrapper reads option, config, limit, and structured cell-value
-objects through their own properties only. A property inherited from
-`Object.prototype` (for example after prototype pollution elsewhere in the
-application) no longer becomes an open option, save limit, style field, or
-cached formula result. Getters on these objects run before the native call.
-
-Buffer arguments (`openBuffer*`, `addImage`, `setSheetDataBuffer`) are read
-after every other argument. A getter that detaches, transfers, or shrinks the
-Buffer's memory makes the call see the Buffer as it is afterwards, typically
-empty, instead of memory that was already released.
-
-### Error messages
-
-Error messages that repeat a value from the caller or the workbook, such as a
-sheet name, table name, enum value, or cell text in a formula coercion error,
-include at most its first 64 characters followed by `...`, and show control
-characters as `\u{..}` escapes. Rust and Node.js produce the same text.
 
 ### JSON
 
@@ -472,9 +435,7 @@ can now fail.
 A path save writes a temporary file in the same directory and replaces the
 destination only when the write is complete. If the save fails, the existing
 file is unchanged. Saving through a symlink replaces the target file and keeps
-the link; the target must have an extension of the same workbook format, and
-`followSymlinks: false` (Rust: `SaveSymlinkPolicy::Refuse`) refuses links
-altogether. On Unix, an existing file keeps its permission bits, and a new file
+the link. On Unix, an existing file keeps its permission bits, and a new file
 is created with mode `0o666` minus the process umask.
 
 In Node.js, `saveWithPassword` and `saveWithPasswordSync` take `CryptLimits`

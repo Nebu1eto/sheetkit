@@ -58,6 +58,10 @@ SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript. Th
   - Sparse traversal and output policies
   - Formula, save, encryption, macro, and OOXML changes
   - Upgrade verification checklist
+- [Migration: 1.0 to 1.1](./migration-v1-1.md)
+  - Opening, reading, writing, and saving changes
+  - Node.js, Rust, CSV, and CLI changes
+  - New options and limits, opt-in features, and untrusted input
 
 ---
 
