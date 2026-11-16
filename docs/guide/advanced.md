@@ -700,15 +700,17 @@ wb.unprotectWorkbook();
 
 SheetKit supports file-level encryption for .xlsx files using the ECMA-376 standard. Encrypted files are stored in OLE/CFB compound containers rather than plain ZIP archives.
 
-- **Reading**: Supports both Standard Encryption (Office 2007, AES-128-ECB) and Agile Encryption (Office 2010+, AES-256-CBC).
+- **Reading**: Supports both Standard Encryption (Office 2007, AES-128/192/256-ECB with SHA-1) and Agile Encryption (Office 2010+, AES-CBC with SHA-1/SHA-2 and an HMAC over the package).
 - **Writing**: Uses Agile Encryption (AES-256-CBC + SHA-512 with 100,000 iterations).
+
+> Warning: Standard Encryption has no integrity check. Anyone who can modify the file can rearrange or alter its ciphertext blocks without the password, and the modified package still opens. Agile files are rejected when their HMAC does not match. Check `encryption_type()` / `encryptionType` after opening, or set `require_authenticated_encryption` / `requireAuthenticatedEncryption` in the open options to refuse Standard Encryption before any password work.
 
 > Note: File encryption is different from workbook/sheet protection. Encryption prevents the file from being opened at all without the correct password, while protection only restricts editing operations.
 
 #### Rust
 
 ```rust
-use sheetkit::Workbook;
+use sheetkit::{OpenOptions, Workbook};
 
 let mut wb = Workbook::new();
 wb.set_cell_value("Sheet1", "A1", CellValue::from("Confidential"))?;
@@ -719,6 +721,11 @@ wb.save_with_password("encrypted.xlsx", "mypassword")?;
 // Open encrypted file
 let wb2 = Workbook::open_with_password("encrypted.xlsx", "mypassword")?;
 let val = wb2.get_cell_value("Sheet1", "A1")?;
+
+// Refuse unauthenticated Standard Encryption
+let opts = OpenOptions::new().require_authenticated_encryption(true);
+let wb3 = Workbook::open_with_password_with_options("encrypted.xlsx", "mypassword", &opts)?;
+assert_eq!(wb3.encryption_type(), Some(sheetkit::EncryptionType::Agile));
 
 // Opening without password returns FileEncrypted error
 match Workbook::open("encrypted.xlsx") {
@@ -747,7 +754,15 @@ const val = wb2.getCellValue('Sheet1', 'A1');
 // Async variants
 const wb3 = await Workbook.openWithPassword('encrypted.xlsx', 'mypassword');
 await wb3.saveWithPassword('encrypted_copy.xlsx', 'newpassword');
+
+// Refuse unauthenticated Standard Encryption; encryptionType is 'standard', 'agile', or null
+const wb4 = Workbook.openWithPasswordSync('encrypted.xlsx', 'mypassword', {
+  requireAuthenticatedEncryption: true,
+});
+console.log(wb4.encryptionType); // 'agile'
 ```
+
+> Note: In Node.js, a password string that contains an unpaired UTF-16 surrogate is rejected with `invalid argument: password contains an unpaired UTF-16 surrogate`, on both open and save. Rust strings cannot hold such values, so both APIs accept the same set of passwords.
 
 > Note: The `encryption` feature must be enabled in Rust (`sheetkit = { features = ["encryption"] }`). Node.js bindings always include encryption support.
 

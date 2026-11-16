@@ -326,12 +326,28 @@ pub struct Workbook {
     /// should be surfaced as [`CellValue::Date`](crate::cell::CellValue::Date).
     /// Sourced from [`OpenOptions::date_interpretation`].
     date_interpretation: DateInterpretation,
+    /// Encryption scheme of the container this workbook was opened from;
+    /// `None` when it was not opened from an encrypted container.
+    #[cfg(feature = "encryption")]
+    encryption_type: Option<crate::crypt::EncryptionType>,
 }
 
 impl Workbook {
     /// Return the detected or assigned workbook format.
     pub fn format(&self) -> WorkbookFormat {
         self.format
+    }
+
+    /// Return the encryption scheme of the container this workbook was
+    /// opened from, or `None` when it was not opened with a password.
+    ///
+    /// [`EncryptionType::Standard`](crate::crypt::EncryptionType::Standard)
+    /// has no integrity check, so its contents are not authenticated. The
+    /// value does not change on save; encrypted saves always use Agile
+    /// Encryption.
+    #[cfg(feature = "encryption")]
+    pub fn encryption_type(&self) -> Option<crate::crypt::EncryptionType> {
+        self.encryption_type
     }
 
     /// Set the workbook format. This determines the content type written for

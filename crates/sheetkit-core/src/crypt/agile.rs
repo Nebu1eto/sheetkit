@@ -26,21 +26,33 @@ enum HashAlgorithm {
 }
 
 impl HashAlgorithm {
+    /// Parse an Office `hashAlgorithm` name. Only the exact MS-OFFCRYPTO
+    /// names (`SHA1`, `SHA256`, `SHA384`, `SHA512`) and their hyphenated
+    /// spellings are accepted, ignoring ASCII case, so a long attribute is
+    /// rejected by a length comparison instead of being rewritten.
     fn parse(value: &str, hash_size: u32) -> Result<Self> {
-        let algorithm = match value.to_ascii_uppercase().replace('-', "").as_str() {
-            "SHA1" => Self::Sha1,
-            "SHA256" => Self::Sha256,
-            "SHA384" => Self::Sha384,
-            "SHA512" => Self::Sha512,
-            _ => {
-                return Err(Error::UnsupportedEncryption(format!(
-                    "hash algorithm {value}"
-                )))
-            }
-        };
+        const NAMES: [(&str, &str, HashAlgorithm); 4] = [
+            ("SHA1", "SHA-1", HashAlgorithm::Sha1),
+            ("SHA256", "SHA-256", HashAlgorithm::Sha256),
+            ("SHA384", "SHA-384", HashAlgorithm::Sha384),
+            ("SHA512", "SHA-512", HashAlgorithm::Sha512),
+        ];
+        let algorithm = NAMES
+            .iter()
+            .find(|(plain, hyphenated, _)| {
+                value.eq_ignore_ascii_case(plain) || value.eq_ignore_ascii_case(hyphenated)
+            })
+            .map(|(_, _, algorithm)| *algorithm)
+            .ok_or_else(|| {
+                Error::UnsupportedEncryption(format!(
+                    "hash algorithm {}",
+                    displayable_attribute(value)
+                ))
+            })?;
         if hash_size as usize != algorithm.output_size() {
             return Err(Error::UnsupportedEncryption(format!(
-                "hash size {hash_size} does not match {value}"
+                "hash size {hash_size} does not match {}",
+                displayable_attribute(value)
             )));
         }
         Ok(algorithm)
@@ -74,6 +86,25 @@ impl HashAlgorithm {
         }
     }
 
+    /// Absorb `salt` once so that each per-segment IV costs one state clone
+    /// and a short update, independent of the salt length.
+    fn salted(self, salt: &[u8]) -> SaltedHash {
+        use sha1::Digest as _;
+        macro_rules! salted {
+            ($variant:ident, $ty:ty) => {{
+                let mut hasher = <$ty>::new();
+                hasher.update(salt);
+                SaltedHash::$variant(hasher)
+            }};
+        }
+        match self {
+            Self::Sha1 => salted!(Sha1, sha1::Sha1),
+            Self::Sha256 => salted!(Sha256, sha2::Sha256),
+            Self::Sha384 => salted!(Sha384, sha2::Sha384),
+            Self::Sha512 => salted!(Sha512, sha2::Sha512),
+        }
+    }
+
     fn hmac(self, key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
         use hmac::{Hmac, Mac};
         macro_rules! hmac {
@@ -93,10 +124,64 @@ impl HashAlgorithm {
     }
 }
 
+/// Hash state that has already absorbed the `keyData` salt.
+#[derive(Clone)]
+enum SaltedHash {
+    Sha1(sha1::Sha1),
+    Sha256(sha2::Sha256),
+    Sha384(sha2::Sha384),
+    Sha512(sha2::Sha512),
+}
+
+impl SaltedHash {
+    /// Return `Hash(salt || block_key)[..16]`, the Agile segment IV for a
+    /// 16-byte AES block. Every supported hash is at least 20 bytes long.
+    fn iv(&self, block_key: &[u8]) -> [u8; 16] {
+        use sha1::Digest as _;
+        macro_rules! iv {
+            ($hasher:expr) => {{
+                let mut hasher = $hasher.clone();
+                hasher.update(block_key);
+                let digest = hasher.finalize();
+                let mut iv = [0u8; 16];
+                iv.copy_from_slice(&digest[..16]);
+                iv
+            }};
+        }
+        match self {
+            Self::Sha1(hasher) => iv!(hasher),
+            Self::Sha256(hasher) => iv!(hasher),
+            Self::Sha384(hasher) => iv!(hasher),
+            Self::Sha512(hasher) => iv!(hasher),
+        }
+    }
+}
+
+/// Longest file-controlled attribute value echoed in an error message.
+const MAX_DISPLAYED_ATTRIBUTE_LEN: usize = 32;
+
+/// Return `value` for use in an error message only when it is short ASCII
+/// alphanumeric text (hyphens allowed); otherwise return a fixed
+/// placeholder, so file-controlled control characters never reach logs.
+fn displayable_attribute(value: &str) -> &str {
+    if !value.is_empty()
+        && value.len() <= MAX_DISPLAYED_ATTRIBUTE_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        value
+    } else {
+        "<invalid value>"
+    }
+}
+
 fn validate_cipher(cipher: &str, chaining: &str, key_bits: u32, block_size: u32) -> Result<usize> {
     if cipher != "AES" || chaining != "ChainingModeCBC" || block_size != 16 {
         return Err(Error::UnsupportedEncryption(format!(
-            "{cipher}/{chaining} with block size {block_size}"
+            "{}/{} with block size {block_size}",
+            displayable_attribute(cipher),
+            displayable_attribute(chaining)
         )));
     }
     match key_bits {
@@ -195,9 +280,12 @@ pub(crate) fn parse_agile_encryption_info_with_budget(
                 password_context = false;
             }
             Ok(Event::Eof) => break,
-            Err(e) => {
+            Err(_) => {
+                // The quick-xml error can quote element names from the file,
+                // so report only the position.
                 return Err(Error::XmlParse(format!(
-                    "EncryptionInfo XML parse error: {e}"
+                    "EncryptionInfo XML parse error at byte {}",
+                    reader.buffer_position()
                 )));
             }
             _ => {}
@@ -300,10 +388,45 @@ pub fn serialize_agile_encryption_info(info: &AgileEncryptionInfo) -> Result<Str
 /// 2. Hi = Hash(i_le_bytes || H_{i-1}) for i in 0..spin_count
 /// 3. H_final = Hash(H || block_key)
 /// 4. Truncate or pad (with 0x36) to key_bits/8 bytes
+#[cfg(test)]
 fn derive_key_agile(
     password: &str,
     salt: &[u8],
     spin_count: u32,
+    key_bits: u32,
+    block_key: &[u8],
+    hash_algorithm: HashAlgorithm,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let spun = spin_password_hash(password, salt, spin_count, hash_algorithm);
+    key_from_spun_hash(&spun, key_bits, block_key, hash_algorithm)
+}
+
+/// Agile key derivation steps 1 and 2: H0 = Hash(salt || password_utf16le),
+/// then Hi = Hash(i_le_bytes || H_{i-1}) for i in 0..spin_count. The result
+/// does not depend on the block key, so one value serves every key derived
+/// from the same password encryptor.
+fn spin_password_hash(
+    password: &str,
+    salt: &[u8],
+    spin_count: u32,
+    hash_algorithm: HashAlgorithm,
+) -> Zeroizing<Vec<u8>> {
+    let password_bytes = utf16le_password(password);
+
+    // H0 = SHA512(salt || password)
+    let mut h = Zeroizing::new(hash_algorithm.digest(&[salt, &password_bytes]));
+
+    // Hi = SHA512(i || H_{i-1}); each replaced intermediate is wiped on drop.
+    for i in 0u32..spin_count {
+        h = Zeroizing::new(hash_algorithm.digest(&[&i.to_le_bytes(), &h]));
+    }
+    h
+}
+
+/// Agile key derivation steps 3 and 4 applied to a spun password hash:
+/// Hash(h || block_key), truncated or padded with 0x36 to key_bits/8 bytes.
+fn key_from_spun_hash(
+    h: &[u8],
     key_bits: u32,
     block_key: &[u8],
     hash_algorithm: HashAlgorithm,
@@ -314,18 +437,8 @@ fn derive_key_agile(
         return Err(Error::UnsupportedEncryption(format!("key size {key_bits}")));
     }
 
-    let password_bytes = utf16le_password(password);
-
-    // H0 = SHA512(salt || password)
-    let mut h = Zeroizing::new(hash_algorithm.digest(&[salt, &password_bytes]));
-
-    // Hi = SHA512(i || H_{i-1}); each replaced intermediate is wiped on drop.
-    for i in 0u32..spin_count {
-        h = Zeroizing::new(hash_algorithm.digest(&[&i.to_le_bytes(), &h]));
-    }
-
     // H_final = SHA512(H || blockKey)
-    let derived = Zeroizing::new(hash_algorithm.digest(&[&h, block_key]));
+    let derived = Zeroizing::new(hash_algorithm.digest(&[h, block_key]));
     let mut key = Zeroizing::new(Vec::with_capacity(key_length));
     key.extend_from_slice(&derived[..derived.len().min(key_length)]);
     key.resize(key_length, 0x36);
@@ -345,6 +458,9 @@ pub(crate) fn utf16le_password(password: &str) -> Zeroizing<Vec<u8>> {
 /// Returns the decrypted secret key, sized for the password encryptor's
 /// `keyBits`, on success. Packages whose `keyData` uses a different AES key
 /// size are handled by [`crate::crypt::decrypt_xlsx`].
+///
+/// The returned buffer holds key material and is owned by the caller; wrap
+/// it in `zeroize::Zeroizing` (or wipe it) when it is no longer needed.
 pub fn verify_password_agile(password: &str, encryptor: &KeyEncryptor) -> Result<Vec<u8>> {
     verify_password_agile_with_limits(password, encryptor, CryptLimits::default())
 }
@@ -376,21 +492,20 @@ pub(crate) fn unwrap_secret_key_agile_with_budget(
 ) -> Result<Zeroizing<Vec<u8>>> {
     let (hash, _) = password_encryptor_parameters(encryptor)?;
     budget.reserve_kdf(u64::from(encryptor.spin_count), 3)?;
+    // The iterated hash is shared by all three derived keys, so it is
+    // computed once; the budget above still reserves three passes.
+    let spun = spin_password_hash(password, &encryptor.salt_value, encryptor.spin_count, hash);
     // Derive key for verifier hash input
-    let key_verifier_input = derive_key_agile(
-        password,
-        &encryptor.salt_value,
-        encryptor.spin_count,
+    let key_verifier_input = key_from_spun_hash(
+        &spun,
         encryptor.key_bits,
         super::block_keys::VERIFIER_HASH_INPUT,
         hash,
     )?;
 
     // Derive key for verifier hash value
-    let key_verifier_value = derive_key_agile(
-        password,
-        &encryptor.salt_value,
-        encryptor.spin_count,
+    let key_verifier_value = key_from_spun_hash(
+        &spun,
         encryptor.key_bits,
         super::block_keys::VERIFIER_HASH_VALUE,
         hash,
@@ -427,10 +542,8 @@ pub(crate) fn unwrap_secret_key_agile_with_budget(
     }
 
     // Decrypt the actual secret key
-    let key_for_key = derive_key_agile(
-        password,
-        &encryptor.salt_value,
-        encryptor.spin_count,
+    let key_for_key = key_from_spun_hash(
+        &spun,
         encryptor.key_bits,
         super::block_keys::KEY_VALUE,
         hash,
@@ -512,14 +625,13 @@ pub fn decrypt_package_agile(
     }
 
     let mut decrypted = Vec::with_capacity(original_size);
+    // Parse the hash name and absorb the salt once; each segment then costs
+    // one state clone plus a 4-byte update, whatever the attribute sizes.
+    let iv_hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?
+        .salted(&key_data.salt_value);
 
     for (segment_index, chunk) in encrypted_content.chunks(SEGMENT_SIZE).enumerate() {
-        let iv = generate_iv(
-            &key_data.salt_value,
-            &(segment_index as u32).to_le_bytes(),
-            key_data.block_size,
-            HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?,
-        )?;
+        let iv = iv_hash.iv(&(segment_index as u32).to_le_bytes());
         let decrypted_chunk = aes_cbc_decrypt(key, &iv, chunk)?;
         decrypted.extend_from_slice(&decrypted_chunk);
     }
@@ -587,42 +699,23 @@ pub(crate) fn encrypt_package_agile_with_budget(
         salt_value: key_data_salt.to_vec(),
     };
     let hash = HashAlgorithm::Sha512;
+    // One iterated hash serves all three derived keys.
+    let spun = spin_password_hash(password, &encryptor_salt, spin_count, hash);
 
     // Encrypt verifier hash input
-    let key_vi = derive_key_agile(
-        password,
-        &encryptor_salt,
-        spin_count,
-        256,
-        super::block_keys::VERIFIER_HASH_INPUT,
-        hash,
-    )?;
+    let key_vi = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_INPUT, hash)?;
     let encrypted_verifier_hash_input =
         aes_cbc_encrypt(&key_vi, &encryptor_salt, &*verifier_hash_input)?;
 
     // Compute and encrypt verifier hash value
     let verifier_hash_value = Zeroizing::new(hash.digest(&[&*verifier_hash_input]));
 
-    let key_vv = derive_key_agile(
-        password,
-        &encryptor_salt,
-        spin_count,
-        256,
-        super::block_keys::VERIFIER_HASH_VALUE,
-        hash,
-    )?;
+    let key_vv = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_VALUE, hash)?;
     let encrypted_verifier_hash_value =
         aes_cbc_encrypt(&key_vv, &encryptor_salt, &verifier_hash_value)?;
 
     // Encrypt secret key
-    let key_kv = derive_key_agile(
-        password,
-        &encryptor_salt,
-        spin_count,
-        256,
-        super::block_keys::KEY_VALUE,
-        hash,
-    )?;
+    let key_kv = key_from_spun_hash(&spun, 256, super::block_keys::KEY_VALUE, hash)?;
     let encrypted_key_value = aes_cbc_encrypt(&key_kv, &encryptor_salt, &*secret_key)?;
 
     let encryptor = KeyEncryptor {
@@ -745,10 +838,23 @@ fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// AES-CBC encryption.
+///
+/// The input is copied only after the key and IV are validated, and the copy
+/// is encrypted in place, so on every return path it holds ciphertext rather
+/// than the (possibly secret) plaintext and needs no wiping.
 fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     use aes::cipher::KeyIvInit;
     use cbc::cipher::BlockEncryptMut;
 
+    if iv.len() != 16 {
+        return Err(Error::Internal("invalid AES-CBC IV length".into()));
+    }
+    if !matches!(key.len(), 16 | 24 | 32) {
+        return Err(Error::Internal(format!(
+            "unsupported AES key length: {}",
+            key.len()
+        )));
+    }
     let block_size = 16;
     // Pad data to block size boundary
     let pad_len = if !data.len().is_multiple_of(block_size) {
@@ -759,10 +865,6 @@ fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(data.len() + pad_len);
     buf.extend_from_slice(data);
     buf.resize(data.len() + pad_len, 0);
-
-    if iv.len() != 16 {
-        return Err(Error::Internal("invalid AES-CBC IV length".into()));
-    }
     let iv_arr = iv;
 
     match key.len() {
@@ -1921,6 +2023,63 @@ mod tests {
                 &decrypt_package_agile(&package, &key, &key_data).unwrap(),
                 plaintext
             );
+        }
+    }
+
+    #[test]
+    fn salted_segment_iv_matches_direct_digest() {
+        let long_salt: Vec<u8> = (0..48_000u32).map(|value| value as u8).collect();
+        for hash in [
+            HashAlgorithm::Sha1,
+            HashAlgorithm::Sha256,
+            HashAlgorithm::Sha384,
+            HashAlgorithm::Sha512,
+        ] {
+            for salt in [&b"0123456789abcdef"[..], &long_salt[..]] {
+                let salted = hash.salted(salt);
+                for segment in [0u32, 1, 7, u32::MAX] {
+                    let block_key = segment.to_le_bytes();
+                    assert_eq!(
+                        salted.iv(&block_key).to_vec(),
+                        generate_iv(salt, &block_key, 16, hash).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_spin_kdf_matches_per_key_derivation() {
+        let salt: Vec<u8> = (0x20..0x30).collect();
+        for hash in [
+            HashAlgorithm::Sha1,
+            HashAlgorithm::Sha256,
+            HashAlgorithm::Sha384,
+            HashAlgorithm::Sha512,
+        ] {
+            let spun = spin_password_hash("correct horse", &salt, 5, hash);
+            for key_bits in [128, 192, 256] {
+                for block_key in [
+                    super::super::block_keys::VERIFIER_HASH_INPUT,
+                    super::super::block_keys::VERIFIER_HASH_VALUE,
+                    super::super::block_keys::KEY_VALUE,
+                ] {
+                    assert_eq!(
+                        key_from_spun_hash(&spun, key_bits, block_key, hash).unwrap(),
+                        derive_key_agile("correct horse", &salt, 5, key_bits, block_key, hash)
+                            .unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn displayable_attribute_hides_control_and_long_text() {
+        assert_eq!(displayable_attribute("AES"), "AES");
+        assert_eq!(displayable_attribute("SHA-512"), "SHA-512");
+        for hostile in ["", "AES\n", "AES\u{1b}[31m", "AES CBC", &"A".repeat(33)] {
+            assert_eq!(displayable_attribute(hostile), "<invalid value>");
         }
     }
 }

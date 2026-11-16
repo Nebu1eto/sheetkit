@@ -1718,7 +1718,7 @@ let plain = rich_text_to_plain(&runs);
 
 파일 수준 암호화는 전체 .xlsx 파일을 비밀번호로 보호합니다. 암호화된 파일은 일반 ZIP 아카이브가 아닌 OLE/CFB 복합 컨테이너를 사용합니다. SheetKit은 다음을 지원합니다:
 
-- **복호화**: Standard Encryption (Office 2007, AES-128-ECB + SHA-1) 및 Agile Encryption (Office 2010+, AES-256-CBC + SHA-512)
+- **복호화**: Standard Encryption (Office 2007, AES-128/192/256-ECB + SHA-1, 무결성 검사 없음) 및 Agile Encryption (Office 2010+, AES-CBC + SHA-1/SHA-2, HMAC 검증)
 - **암호화**: Agile Encryption (AES-256-CBC + SHA-512, 100,000회 반복)
 
 > Rust에서는 `encryption` feature가 필요합니다: `sheetkit = { features = ["encryption"] }`. Node.js 바인딩에는 항상 암호화 지원이 포함됩니다.
@@ -1741,6 +1741,30 @@ const wb = Workbook.openWithPasswordSync("encrypted.xlsx", "secret");
 
 // 비동기
 const wb2 = await Workbook.openWithPassword("encrypted.xlsx", "secret");
+```
+
+### 암호화 방식과 인증된 열기
+
+Standard Encryption에는 무결성 검사가 없습니다. 전송이나 저장 중에 수정된 파일도 복호화되어 바뀐 내용 그대로 열릴 수 있습니다. Agile 파일은 HMAC이 일치하지 않으면 파싱 전에 거부됩니다. 이 차이는 두 API로 확인할 수 있습니다.
+
+- `Workbook::encryption_type()` / `wb.encryptionType`은 워크북을 연 컨테이너의 방식을 반환합니다: `Some(EncryptionType::Standard)` / `'standard'`, `Some(EncryptionType::Agile)` / `'agile'`, 비밀번호로 열지 않았다면 `None` / `null`입니다. 암호화 저장은 항상 Agile Encryption을 사용하며, 저장해도 이 값은 바뀌지 않습니다.
+- `OpenOptions::require_authenticated_encryption` / `requireAuthenticatedEncryption` (기본값 `false`)은 비밀번호가 맞는지와 관계없이 비밀번호 키 유도 전에 Standard Encryption을 `Error::UnsupportedEncryption`으로 거부합니다.
+
+**Rust:**
+
+```rust
+let opts = OpenOptions::new().require_authenticated_encryption(true);
+let wb = Workbook::open_with_password_with_options("encrypted.xlsx", "secret", &opts)?;
+assert_eq!(wb.encryption_type(), Some(sheetkit::EncryptionType::Agile));
+```
+
+**TypeScript:**
+
+```typescript
+const wb = Workbook.openWithPasswordSync("encrypted.xlsx", "secret", {
+  requireAuthenticatedEncryption: true,
+});
+wb.encryptionType; // 'agile'
 ```
 
 ### `save_with_password(path, password)` / `saveWithPassword(path, password)`
@@ -1772,6 +1796,8 @@ await wb.saveWithPassword("encrypted.xlsx", "secret");
 | 파일 암호화됨 | `Error::FileEncrypted` | 에러 메시지: `"file is encrypted, password required"` | `open()`으로 암호화된 파일을 열 때 반환 |
 | 잘못된 비밀번호 | `Error::IncorrectPassword` | 에러 메시지: `"incorrect password"` | `open_with_password()`에 잘못된 비밀번호 전달 시 반환 |
 | 미지원 방식 | `Error::UnsupportedEncryption(String)` | 에러 메시지: `"unsupported encryption method: ..."` | 지원하지 않는 암호화 버전 |
+| 인증되지 않는 방식 거부 | `Error::UnsupportedEncryption(String)` | 에러 메시지: `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | `require_authenticated_encryption`을 설정하고 Standard Encryption 파일을 열 때 반환 |
+| 잘못된 형식의 비밀번호 (Node.js) | 해당 없음 (Rust `&str`은 담을 수 없음) | 에러 메시지: `"invalid argument: password contains an unpaired UTF-16 surrogate"` | 짝이 없는 UTF-16 서로게이트가 든 비밀번호로 열거나 저장할 때 반환 |
 
 ### 암호화된 파일 감지
 

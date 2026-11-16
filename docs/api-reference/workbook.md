@@ -257,6 +257,7 @@ Options for controlling how a workbook is opened and parsed. All fields are opti
 | `limits` | `OpenLimits` | `JsOpenLimits?` | finite secure defaults | Independent limits for input, entries, XML, compression ratio, and retained package bytes. The retained-bytes limit (512 MiB) separately bounds the fixed-size memory of list elements that typed XML parsing creates during one open or one lazy sheet hydration, such as styles, shared strings, relationships, and worksheet metadata lists; worksheet rows and cells are not counted. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. |
 | `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB. Non-empty entries with zero compressed bytes always reject. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | Controls how date-formatted number cells are surfaced while reading. |
+| `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | Reject password-protected files that use Standard Encryption, which has no integrity check. Requires the `encryption` feature in Rust. See [File Encryption](./advanced.md#file-encryption). |
 
 #### ReadMode
 

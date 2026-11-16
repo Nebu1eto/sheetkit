@@ -199,10 +199,27 @@ impl WriteBufferTask {
     }
 }
 
+/// Convert a JavaScript password to UTF-8, wiped on drop.
+///
+/// Strings with an unpaired UTF-16 surrogate are rejected: a Rust `&str`
+/// cannot hold them, and a lossy conversion would map every lone surrogate
+/// to U+FFFD so distinct passwords collide.
+pub(crate) fn js_password(
+    password: napi::bindgen_prelude::Utf16String,
+) -> std::result::Result<zeroize::Zeroizing<String>, sheetkit_core::error::Error> {
+    String::from_utf16(&password)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| {
+            sheetkit_core::error::Error::InvalidArgument(
+                "password contains an unpaired UTF-16 surrogate".to_string(),
+            )
+        })
+}
+
 pub(crate) struct SavePasswordTask {
     workbook: Arc<sheetkit_core::workbook::Workbook>,
     path: String,
-    password: String,
+    password: zeroize::Zeroizing<String>,
     limits: sheetkit_core::crypt::CryptLimits,
     options: sheetkit_core::save::SaveOptions,
     resource_error: Option<ResourceLimitError>,
@@ -212,7 +229,7 @@ impl SavePasswordTask {
     pub(crate) fn new(
         workbook: Arc<sheetkit_core::workbook::Workbook>,
         path: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
         limits: sheetkit_core::crypt::CryptLimits,
         options: sheetkit_core::save::SaveOptions,
     ) -> Self {
@@ -381,7 +398,7 @@ impl Task for OpenBufferTask {
 
 pub(crate) struct OpenPasswordTask {
     path: String,
-    password: String,
+    password: zeroize::Zeroizing<String>,
     options: sheetkit_core::workbook::OpenOptions,
     resource_error: Option<ResourceLimitError>,
 }
@@ -389,7 +406,7 @@ pub(crate) struct OpenPasswordTask {
 impl OpenPasswordTask {
     pub(crate) fn new(
         path: String,
-        password: String,
+        password: zeroize::Zeroizing<String>,
         options: sheetkit_core::workbook::OpenOptions,
     ) -> Self {
         Self {
@@ -436,7 +453,7 @@ impl Task for OpenPasswordTask {
 
 pub(crate) struct OpenBufferPasswordTask {
     data: Vec<u8>,
-    password: String,
+    password: zeroize::Zeroizing<String>,
     options: sheetkit_core::workbook::OpenOptions,
     resource_error: Option<ResourceLimitError>,
 }
@@ -444,7 +461,7 @@ pub(crate) struct OpenBufferPasswordTask {
 impl OpenBufferPasswordTask {
     pub(crate) fn new(
         data: Vec<u8>,
-        password: String,
+        password: zeroize::Zeroizing<String>,
         options: sheetkit_core::workbook::OpenOptions,
     ) -> Self {
         Self {

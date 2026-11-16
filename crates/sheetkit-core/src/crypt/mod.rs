@@ -1,9 +1,10 @@
 //! Encryption and decryption support for password-protected Excel files.
 //!
 //! Excel files can be encrypted using either Standard Encryption (Office 2007,
-//! AES-128-ECB) or Agile Encryption (Office 2010+, AES-256-CBC). Encrypted
-//! files are stored in an OLE/CFB compound file container rather than a plain
-//! ZIP archive.
+//! AES-128/192/256-ECB with no integrity check) or Agile Encryption
+//! (Office 2010+, AES-CBC with an HMAC over the package). Encrypted files are
+//! stored in an OLE/CFB compound file container rather than a plain ZIP
+//! archive.
 //!
 //! This module provides:
 //! - CFB container reading and writing
@@ -448,9 +449,13 @@ pub fn detect_container_format(data: &[u8]) -> Result<ContainerFormat> {
 /// Encryption type detected from the EncryptionInfo stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionType {
-    /// Standard Encryption (Office 2007): AES-128-ECB + SHA-1.
+    /// Standard Encryption (Office 2007): AES-128, AES-192, or AES-256 in ECB
+    /// mode with SHA-1 key derivation. The format has no integrity check, so
+    /// a package modified in transit or storage decrypts without error.
     Standard,
-    /// Agile Encryption (Office 2010+): AES-256-CBC + SHA-512.
+    /// Agile Encryption (Office 2010+): AES-CBC with SHA-1/SHA-2 key
+    /// derivation (SheetKit writes AES-256 and SHA-512). The package HMAC is
+    /// verified before any decrypted byte is parsed.
     Agile,
 }
 
@@ -507,16 +512,36 @@ fn parse_encryption_info_with_limits(
 
 /// Read the EncryptionInfo and EncryptedPackage streams from a CFB container,
 /// verify the password, decrypt the package, and return the raw ZIP bytes.
+///
+/// Standard Encryption is accepted, and it is unauthenticated: see
+/// [`EncryptionType::Standard`]. Set `require_authenticated_encryption` in
+/// [`OpenOptions`](crate::workbook::OpenOptions) on workbook opens to
+/// reject it.
 pub fn decrypt_xlsx(data: &[u8], password: &str) -> Result<Vec<u8>> {
     decrypt_xlsx_with_limits(data, password, CryptLimits::default())
 }
 
 /// Decrypt an encrypted Office container using explicit finite limits.
+/// Standard Encryption is accepted as in [`decrypt_xlsx`].
 pub fn decrypt_xlsx_with_limits(
     data: &[u8],
     password: &str,
     limits: CryptLimits,
 ) -> Result<Vec<u8>> {
+    decrypt_xlsx_with_policy(data, password, limits, false).map(|(zip, _)| zip)
+}
+
+/// Decrypt an encrypted Office container and report its scheme.
+///
+/// When `require_authenticated_encryption` is true, Standard Encryption is
+/// rejected with [`Error::UnsupportedEncryption`] right after the
+/// EncryptionInfo stream is parsed, before any password derivation.
+pub(crate) fn decrypt_xlsx_with_policy(
+    data: &[u8],
+    password: &str,
+    limits: CryptLimits,
+    require_authenticated_encryption: bool,
+) -> Result<(Vec<u8>, EncryptionType)> {
     let mut budget = CryptBudget::new(ResourceOperation::Decrypt, limits)?;
     let mut container = cfb_io::CfbReader::open(data, &budget)?;
     let info_data = container.read_encryption_info(&mut budget)?;
@@ -524,12 +549,16 @@ pub fn decrypt_xlsx_with_limits(
 
     match info {
         EncryptionInfo::Standard(header, verifier) => {
+            if require_authenticated_encryption {
+                return Err(Error::UnsupportedEncryption(
+                    UNAUTHENTICATED_STANDARD_REJECTED.to_string(),
+                ));
+            }
             budget.reserve_kdf(50_000, 1)?;
-            let key = zeroize::Zeroizing::new(standard::verify_password_standard(
-                password, &header, &verifier,
-            )?);
+            let key = standard::verify_password_standard(password, &header, &verifier)?;
             let encrypted_package = container.read_encrypted_package(&mut budget)?;
-            standard::decrypt_package_standard(&encrypted_package, &key)
+            let zip = standard::decrypt_package_standard(&encrypted_package, &key)?;
+            Ok((zip, EncryptionType::Standard))
         }
         EncryptionInfo::Agile(info) => {
             let encryptor = info
@@ -549,10 +578,16 @@ pub fn decrypt_xlsx_with_limits(
                 &info.key_data,
                 &info.data_integrity,
             )?;
-            agile::decrypt_package_agile(&encrypted_package, &secret_key, &info.key_data)
+            let zip =
+                agile::decrypt_package_agile(&encrypted_package, &secret_key, &info.key_data)?;
+            Ok((zip, EncryptionType::Agile))
         }
     }
 }
+
+/// Detail of the error returned when Standard Encryption is refused.
+const UNAUTHENTICATED_STANDARD_REJECTED: &str =
+    "Standard Encryption has no integrity check and authenticated encryption is required";
 
 /// Encrypt a ZIP buffer with a password and write it as a CFB container.
 /// Returns the CFB container bytes.

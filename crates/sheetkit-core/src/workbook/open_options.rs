@@ -85,6 +85,14 @@ pub struct OpenOptions {
     #[cfg(feature = "encryption")]
     pub crypt_limits: crate::crypt::CryptLimits,
 
+    /// Reject encrypted files that use Standard Encryption, which has no
+    /// integrity check, so that only authenticated (Agile) encryption opens.
+    /// Defaults to `false`, which accepts both schemes. The rejection is an
+    /// [`Error::UnsupportedEncryption`](crate::error::Error::UnsupportedEncryption)
+    /// returned before any password derivation.
+    #[cfg(feature = "encryption")]
+    pub require_authenticated_encryption: bool,
+
     /// Independently configurable finite VBA project limits.
     pub vba_limits: crate::vba::VbaLimits,
 
@@ -193,6 +201,15 @@ impl OpenOptions {
     #[cfg(feature = "encryption")]
     pub fn crypt_limits(mut self, limits: crate::crypt::CryptLimits) -> Self {
         self.crypt_limits = limits;
+        self
+    }
+
+    /// Require authenticated encryption: reject Standard Encryption, which
+    /// has no integrity check. See the `require_authenticated_encryption`
+    /// field.
+    #[cfg(feature = "encryption")]
+    pub fn require_authenticated_encryption(mut self, required: bool) -> Self {
+        self.require_authenticated_encryption = required;
         self
     }
 

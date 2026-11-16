@@ -127,6 +127,8 @@ impl Workbook {
                 .xml_bytes
                 .min(OpenLimits::default().entry_actual_bytes),
             date_interpretation: super::DateInterpretation::default(),
+            #[cfg(feature = "encryption")]
+            encryption_type: None,
         }
     }
 
@@ -885,6 +887,8 @@ impl Workbook {
                 .xml_bytes
                 .min(resolved_limits.entry_actual_bytes),
             date_interpretation: options.date_interpretation,
+            #[cfg(feature = "encryption")]
+            encryption_type: None,
         })
     }
 
@@ -1120,8 +1124,12 @@ impl Workbook {
         options: &OpenOptions,
         mut budget: OpenBudget,
     ) -> Result<Self> {
-        let decrypted_zip =
-            crate::crypt::decrypt_xlsx_with_limits(&encrypted, password, options.crypt_limits)?;
+        let (decrypted_zip, encryption_type) = crate::crypt::decrypt_xlsx_with_policy(
+            &encrypted,
+            password,
+            options.crypt_limits,
+            options.require_authenticated_encryption,
+        )?;
         let decrypted_size = u64::try_from(decrypted_zip.len()).unwrap_or(u64::MAX);
         budget.check_outer_input(decrypted_size)?;
         budget.charge_retained(decrypted_size)?;
@@ -1134,6 +1142,7 @@ impl Workbook {
         };
         workbook.package_source = Some(PackageSource::new(package, limits));
         workbook.read_mode = options.read_mode;
+        workbook.encryption_type = Some(encryption_type);
         Ok(workbook)
     }
 

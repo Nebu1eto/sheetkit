@@ -10,7 +10,7 @@
 //! ```
 
 #[cfg(feature = "encryption")]
-pub use sheetkit_core::crypt::CryptLimits;
+pub use sheetkit_core::crypt::{CryptLimits, EncryptionType};
 pub use sheetkit_core::defined_names::{DefinedNameInfo, DefinedNameScope};
 pub use sheetkit_core::doc_props::{AppProperties, CustomPropertyValue, DocProperties};
 pub use sheetkit_core::error::{Error, Result};

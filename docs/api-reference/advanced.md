@@ -1639,7 +1639,7 @@ let plain = rich_text_to_plain(&runs);
 
 File-level encryption protects the entire .xlsx file with a password. Encrypted files use an OLE/CFB compound container instead of a plain ZIP archive. SheetKit supports:
 
-- **Decryption**: Standard Encryption (Office 2007, AES-128-ECB + SHA-1) and Agile Encryption (Office 2010+, AES-256-CBC + SHA-512)
+- **Decryption**: Standard Encryption (Office 2007, AES-128/192/256-ECB + SHA-1, no integrity check) and Agile Encryption (Office 2010+, AES-CBC + SHA-1/SHA-2, HMAC-verified)
 - **Encryption**: Agile Encryption (AES-256-CBC + SHA-512, 100,000 iterations)
 
 > Requires the `encryption` feature in Rust: `sheetkit = { features = ["encryption"] }`. Node.js bindings always include encryption support.
@@ -1662,6 +1662,30 @@ const wb = Workbook.openWithPasswordSync("encrypted.xlsx", "secret");
 
 // Async
 const wb2 = await Workbook.openWithPassword("encrypted.xlsx", "secret");
+```
+
+### Encryption scheme and authenticated opens
+
+Standard Encryption has no integrity check: a file modified in transit or storage can still decrypt and open, with altered content. Agile files are rejected before parsing when their HMAC does not match. Two APIs expose the difference:
+
+- `Workbook::encryption_type()` / `wb.encryptionType` returns the scheme of the container the workbook was opened from: `Some(EncryptionType::Standard)` / `'standard'`, `Some(EncryptionType::Agile)` / `'agile'`, or `None` / `null` when it was not opened with a password. Encrypted saves always use Agile Encryption; the value does not change on save.
+- `OpenOptions::require_authenticated_encryption` / `requireAuthenticatedEncryption` (default `false`) rejects Standard Encryption with `Error::UnsupportedEncryption` before any password derivation, whether or not the password is correct.
+
+**Rust:**
+
+```rust
+let opts = OpenOptions::new().require_authenticated_encryption(true);
+let wb = Workbook::open_with_password_with_options("encrypted.xlsx", "secret", &opts)?;
+assert_eq!(wb.encryption_type(), Some(sheetkit::EncryptionType::Agile));
+```
+
+**TypeScript:**
+
+```typescript
+const wb = Workbook.openWithPasswordSync("encrypted.xlsx", "secret", {
+  requireAuthenticatedEncryption: true,
+});
+wb.encryptionType; // 'agile'
 ```
 
 ### `save_with_password(path, password)` / `saveWithPassword(path, password)`
@@ -1693,6 +1717,8 @@ Like plain path saves, encrypted saves replace the destination atomically but do
 | File is encrypted | `Error::FileEncrypted` | Error message: `"file is encrypted, password required"` | Returned by `open()` when the file is encrypted |
 | Wrong password | `Error::IncorrectPassword` | Error message: `"incorrect password"` | Returned by `open_with_password()` with wrong password |
 | Unsupported method | `Error::UnsupportedEncryption(String)` | Error message: `"unsupported encryption method: ..."` | The encryption version is not supported |
+| Unauthenticated scheme refused | `Error::UnsupportedEncryption(String)` | Error message: `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | Standard Encryption opened with `require_authenticated_encryption` set |
+| Malformed password (Node.js) | n/a (Rust `&str` cannot hold it) | Error message: `"invalid argument: password contains an unpaired UTF-16 surrogate"` | A password string with an unpaired UTF-16 surrogate, on open or save |
 
 ### Detecting Encrypted Files
 

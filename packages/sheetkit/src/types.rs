@@ -665,6 +665,9 @@ pub struct JsOpenOptions {
     pub max_zip_entries: Option<f64>,
     /// Finite encryption-container and password-derivation limits.
     pub crypt_limits: Option<JsCryptLimits>,
+    /// Reject encrypted files that use Standard Encryption, which has no
+    /// integrity check. Default: false (both Standard and Agile open).
+    pub require_authenticated_encryption: Option<bool>,
     /// Finite VBA project loading limits.
     pub vba_limits: Option<JsVbaLimits>,
     /// Read mode: "eager", "lazy" (default for async-first surface), or "stream".

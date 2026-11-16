@@ -24,8 +24,8 @@ use sheetkit_core::workbook::WorkbookFormat;
 
 use crate::conversions::*;
 use crate::error::{
-    map_core_error, OpenBufferPasswordTask, OpenBufferTask, OpenPasswordTask, OpenPathTask,
-    SavePasswordTask, SavePathTask, WriteBufferTask,
+    js_password, map_core_error, OpenBufferPasswordTask, OpenBufferTask, OpenPasswordTask,
+    OpenPathTask, SavePasswordTask, SavePathTask, WriteBufferTask,
 };
 use crate::stream::JsStreamWriter;
 use crate::types::*;
@@ -373,9 +373,10 @@ impl Workbook {
     pub fn open_with_password_sync(
         env: Env,
         path: String,
-        password: String,
+        password: Utf16String,
         options: Option<JsOpenOptions>,
     ) -> Result<Self> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         let inner = sheetkit_core::workbook::Workbook::open_with_password_with_options(
@@ -391,9 +392,10 @@ impl Workbook {
     pub fn open_with_password(
         env: Env,
         path: String,
-        password: String,
+        password: Utf16String,
         options: Option<JsOpenOptions>,
     ) -> Result<AsyncTask<OpenPasswordTask>> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         Ok(OpenPasswordTask::new(path, password, options).into_async_task())
@@ -404,9 +406,10 @@ impl Workbook {
     pub fn open_buffer_with_password_sync(
         env: Env,
         #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
-        password: String,
+        password: Utf16String,
         options: Option<JsOpenOptions>,
     ) -> Result<Self> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         let data = buffer_arg(data)?;
@@ -423,9 +426,10 @@ impl Workbook {
     pub fn open_buffer_with_password(
         env: Env,
         #[napi(ts_arg_type = "Buffer")] data: Unknown<'_>,
-        password: String,
+        password: Utf16String,
         options: Option<JsOpenOptions>,
     ) -> Result<AsyncTask<OpenBufferPasswordTask>> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let options = js_open_options_to_core(options.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         let data = buffer_arg(data)?;
@@ -469,10 +473,11 @@ impl Workbook {
         &self,
         env: Env,
         path: String,
-        password: String,
+        password: Utf16String,
         limits: Option<JsCryptLimits>,
         options: Option<JsSaveOptions>,
     ) -> Result<()> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let limits = js_crypt_limits_to_core(limits.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         let options = js_save_options_to_core(options.as_ref());
@@ -494,10 +499,11 @@ impl Workbook {
         &self,
         env: Env,
         path: String,
-        password: String,
+        password: Utf16String,
         limits: Option<JsCryptLimits>,
         options: Option<JsSaveOptions>,
     ) -> Result<AsyncTask<SavePasswordTask>> {
+        let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let limits = js_crypt_limits_to_core(limits.as_ref())
             .map_err(|error| map_core_error(&env, error))?;
         let options = js_save_options_to_core(options.as_ref());
@@ -515,6 +521,20 @@ impl Workbook {
             .into_iter()
             .map(|s| s.to_string())
             .collect()
+    }
+
+    /// Encryption scheme of the container this workbook was opened from:
+    /// "standard" (no integrity check), "agile", or null when the workbook
+    /// was not opened with a password.
+    #[napi(catch_unwind, getter, ts_return_type = "'standard' | 'agile' | null")]
+    pub fn encryption_type(&self) -> Option<String> {
+        self.inner.encryption_type().map(|kind| {
+            match kind {
+                sheetkit_core::crypt::EncryptionType::Standard => "standard",
+                sheetkit_core::crypt::EncryptionType::Agile => "agile",
+            }
+            .to_string()
+        })
     }
 
     /// Get the value of a cell. Returns string, number, boolean, DateValue,

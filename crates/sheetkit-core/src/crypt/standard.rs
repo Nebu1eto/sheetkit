@@ -1,7 +1,9 @@
 //! Standard Encryption (Office 2007): AES-ECB + SHA-1.
 //!
-//! This encryption method uses an AES key in ECB mode with SHA-1 for key
-//! derivation. SheetKit supports decryption only for this format.
+//! This encryption method uses an AES-128, AES-192, or AES-256 key in ECB
+//! mode with SHA-1 for key derivation. The format has no integrity check, so
+//! a modified package decrypts without error. SheetKit supports decryption
+//! only for this format.
 
 use crate::error::{Error, Result};
 use zeroize::Zeroizing;
@@ -9,11 +11,12 @@ use zeroize::Zeroizing;
 /// Parsed header from a Standard Encryption EncryptionInfo stream.
 #[derive(Debug, Clone)]
 pub struct StandardEncryptionHeader {
-    /// Encryption algorithm ID (0x6601 = AES-128).
+    /// Encryption algorithm ID (0x660E, 0x660F, or 0x6610 for AES-128,
+    /// AES-192, or AES-256).
     pub alg_id: u32,
     /// Hash algorithm ID (0x8004 = SHA-1).
     pub alg_id_hash: u32,
-    /// Key size in bits (128).
+    /// Key size in bits (128, 192, or 256), matching `alg_id`.
     pub key_size: u32,
 }
 
@@ -210,12 +213,12 @@ pub fn derive_key_standard(password: &str, salt: &[u8; 16], key_size: u32) -> Ve
 }
 
 /// Verify a password against Standard Encryption verifier data.
-/// Returns the derived key on success.
+/// Returns the derived key, wiped on drop, on success.
 pub fn verify_password_standard(
     password: &str,
     header: &StandardEncryptionHeader,
     verifier: &StandardEncryptionVerifier,
-) -> Result<Vec<u8>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     validate_standard_algorithm(header.alg_id, header.alg_id_hash, header.key_size)?;
     let key = Zeroizing::new(derive_key_standard(
         password,
@@ -245,7 +248,7 @@ pub fn verify_password_standard(
         return Err(Error::IncorrectPassword);
     }
 
-    Ok(key.to_vec())
+    Ok(key)
 }
 
 /// Decrypt the EncryptedPackage using Standard Encryption (AES-ECB).
@@ -455,7 +458,7 @@ mod tests {
 
         let (header, verifier) = parse_standard_encryption_info(&data).unwrap();
         assert_eq!(
-            verify_password_standard("password", &header, &verifier).unwrap(),
+            *verify_password_standard("password", &header, &verifier).unwrap(),
             key
         );
         assert!(verify_password_standard("incorrect", &header, &verifier).is_err());

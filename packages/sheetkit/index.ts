@@ -327,6 +327,12 @@ export interface OpenOptions {
   maxZipEntries?: number;
   /** Finite encrypted-container and password-derivation limits. */
   cryptLimits?: CryptLimits | JsCryptLimits;
+  /**
+   * Reject encrypted files that use Standard Encryption, which has no
+   * integrity check, so only authenticated (Agile) encryption opens.
+   * Default: false (both schemes open).
+   */
+  requireAuthenticatedEncryption?: boolean;
   /** Finite VBA project loading limits. */
   vbaLimits?: VbaLimits | JsVbaLimits;
   /** Auxiliary parts loading policy. Default: "deferred". */
@@ -339,6 +345,13 @@ export interface OpenOptions {
    */
   dateInterpretation?: DateInterpretation;
 }
+
+/**
+ * Encryption scheme of an encrypted workbook. `'standard'` (Office 2007,
+ * AES-ECB) has no integrity check; `'agile'` (Office 2010+) is authenticated
+ * with an HMAC.
+ */
+export type EncryptionType = 'standard' | 'agile';
 
 /** Public operation that exhausted a finite resource budget. */
 export type ResourceOperation =
@@ -1792,6 +1805,15 @@ class Workbook {
   /** Get the names of all sheets in workbook order. */
   get sheetNames(): string[] {
     return this.#native.sheetNames;
+  }
+
+  /**
+   * Encryption scheme of the container this workbook was opened from, or
+   * `null` when it was not opened with a password. `'standard'` contents
+   * are not authenticated.
+   */
+  get encryptionType(): EncryptionType | null {
+    return this.#native.encryptionType;
   }
 
   /** Save the workbook to a .xlsx file using atomic replacement. See {@link SaveOptions}. */

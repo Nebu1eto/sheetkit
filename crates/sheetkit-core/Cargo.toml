@@ -24,7 +24,7 @@ cfb = { workspace = true }
 tempfile = { workspace = true }
 
 # Encryption (optional, behind "encryption" feature)
-aes = { workspace = true, optional = true }
+aes = { workspace = true, optional = true, features = ["zeroize"] }
 cbc = { workspace = true, optional = true }
 ecb = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }

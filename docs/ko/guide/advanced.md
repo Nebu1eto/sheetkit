@@ -671,15 +671,17 @@ wb.deletePivotTable('SalesPivot');
 
 SheetKit은 ECMA-376 표준에 따른 .xlsx 파일의 파일 수준 암호화를 지원합니다. 암호화된 파일은 일반 ZIP 아카이브가 아닌 OLE/CFB 복합 컨테이너에 저장됩니다.
 
-- **읽기**: Standard Encryption (Office 2007, AES-128-ECB)과 Agile Encryption (Office 2010+, AES-256-CBC) 모두 지원
+- **읽기**: Standard Encryption (Office 2007, SHA-1 기반 AES-128/192/256-ECB)과 Agile Encryption (Office 2010+, SHA-1/SHA-2 기반 AES-CBC와 패키지 HMAC) 모두 지원합니다.
 - **쓰기**: Agile Encryption (AES-256-CBC + SHA-512, 100,000회 반복) 사용
+
+> 경고: Standard Encryption에는 무결성 검사가 없습니다. 파일을 수정할 수 있는 사람은 비밀번호 없이도 암호문 블록을 바꾸거나 재배열할 수 있으며, 수정된 패키지도 그대로 열립니다. Agile 파일은 HMAC이 일치하지 않으면 거부됩니다. 연 뒤에 `encryption_type()` / `encryptionType`을 확인하거나, 열기 옵션에 `require_authenticated_encryption` / `requireAuthenticatedEncryption`을 설정해 비밀번호 처리 전에 Standard Encryption을 거부하세요.
 
 > 파일 암호화는 워크북/시트 보호와 다릅니다. 암호화는 올바른 비밀번호 없이는 파일 자체를 열 수 없게 하지만, 보호는 편집 작업만 제한합니다.
 
 #### Rust
 
 ```rust
-use sheetkit::Workbook;
+use sheetkit::{OpenOptions, Workbook};
 
 let mut wb = Workbook::new();
 wb.set_cell_value("Sheet1", "A1", CellValue::from("Confidential"))?;
@@ -690,6 +692,11 @@ wb.save_with_password("encrypted.xlsx", "mypassword")?;
 // 암호화된 파일 열기
 let wb2 = Workbook::open_with_password("encrypted.xlsx", "mypassword")?;
 let val = wb2.get_cell_value("Sheet1", "A1")?;
+
+// 인증되지 않는 Standard Encryption 거부
+let opts = OpenOptions::new().require_authenticated_encryption(true);
+let wb3 = Workbook::open_with_password_with_options("encrypted.xlsx", "mypassword", &opts)?;
+assert_eq!(wb3.encryption_type(), Some(sheetkit::EncryptionType::Agile));
 
 // 비밀번호 없이 열면 FileEncrypted 에러 반환
 match Workbook::open("encrypted.xlsx") {
@@ -718,7 +725,15 @@ const val = wb2.getCellValue('Sheet1', 'A1');
 // 비동기 방식
 const wb3 = await Workbook.openWithPassword('encrypted.xlsx', 'mypassword');
 await wb3.saveWithPassword('encrypted_copy.xlsx', 'newpassword');
+
+// 인증되지 않는 Standard Encryption 거부. encryptionType은 'standard', 'agile', null 중 하나입니다
+const wb4 = Workbook.openWithPasswordSync('encrypted.xlsx', 'mypassword', {
+  requireAuthenticatedEncryption: true,
+});
+console.log(wb4.encryptionType); // 'agile'
 ```
+
+> Node.js에서 짝이 없는 UTF-16 서로게이트가 들어 있는 비밀번호 문자열은 열기와 저장 모두에서 `invalid argument: password contains an unpaired UTF-16 surrogate` 에러로 거부됩니다. Rust 문자열은 이런 값을 담을 수 없으므로 두 API가 받아들이는 비밀번호 집합은 같습니다.
 
 > Rust에서는 `encryption` feature를 활성화해야 합니다 (`sheetkit = { features = ["encryption"] }`). Node.js 바인딩에는 항상 암호화 지원이 포함됩니다.
 

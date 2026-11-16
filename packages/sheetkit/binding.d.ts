@@ -98,6 +98,12 @@ export declare class Workbook {
   /** Get the names of all sheets in workbook order. */
   get sheetNames(): Array<string>
   /**
+   * Encryption scheme of the container this workbook was opened from:
+   * "standard" (no integrity check), "agile", or null when the workbook
+   * was not opened with a password.
+   */
+  get encryptionType(): 'standard' | 'agile' | null
+  /**
    * Get the value of a cell. Returns string, number, boolean, DateValue,
    * FormulaValue (expression and cached result), or null.
    */
@@ -868,6 +874,11 @@ export interface JsOpenOptions {
   maxZipEntries?: number
   /** Finite encryption-container and password-derivation limits. */
   cryptLimits?: JsCryptLimits
+  /**
+   * Reject encrypted files that use Standard Encryption, which has no
+   * integrity check. Default: false (both Standard and Agile open).
+   */
+  requireAuthenticatedEncryption?: boolean
   /** Finite VBA project loading limits. */
   vbaLimits?: JsVbaLimits
   /**
