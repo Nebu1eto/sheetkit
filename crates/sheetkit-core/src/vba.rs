@@ -441,18 +441,31 @@ pub(crate) fn validate_vba_input(vba_bin: &[u8], limits: VbaLimits) -> Result<()
 pub fn extract_vba_modules_with_limits(vba_bin: &[u8], limits: VbaLimits) -> Result<VbaProject> {
     validate_vba_input(vba_bin, limits)?;
     let mut budget = VbaBudget::new(limits)?;
+    if !cfb_fat_is_bounded(vba_bin) {
+        return Err(Error::Internal(
+            "failed to open VBA project as CFB".to_string(),
+        ));
+    }
     let cursor = Cursor::new(vba_bin);
     let mut cfb = cfb::CompoundFile::open(cursor)
         .map_err(|_| Error::Internal("failed to open VBA project as CFB".to_string()))?;
 
-    for entry in cfb.walk() {
+    // Inspect the listed streams and find the VBA storage root, typically
+    // `/VBA`: the parent of the first `dir` stream in preorder.
+    let mut vba_prefix = None;
+    list_cfb_entries(&cfb, &mut |entry, _level| {
         if entry.is_stream() {
             budget.inspect_stream(entry.len())?;
+            if vba_prefix.is_none() && matches!(entry.name(), "dir" | "DIR") {
+                let path = entry.path().to_string_lossy().replace('\\', "/");
+                vba_prefix = path.strip_suffix(entry.name()).map(str::to_string);
+            }
         }
-    }
-
-    // Find the VBA storage root. Typically `/VBA` or could be nested.
-    let vba_prefix = find_vba_prefix(&mut cfb)?;
+        Ok(())
+    })?;
+    let vba_prefix = vba_prefix.ok_or_else(|| {
+        Error::Internal("could not find VBA dir stream in vbaProject.bin".to_string())
+    })?;
 
     // Read the `dir` stream to get module entries.
     let dir_path = format!("{vba_prefix}dir");
@@ -830,30 +843,203 @@ fn double_byte_lossy_len(bytes: &[u8]) -> usize {
     length
 }
 
-/// Find the VBA storage prefix inside the CFB container.
-/// Returns the path prefix ending with a separator (e.g. "VBA/").
-fn find_vba_prefix(cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>) -> Result<String> {
-    // Look for a "dir" stream under a VBA storage.
-    for entry in cfb.walk() {
-        let entry_path = entry.path().to_string_lossy();
-        let normalized = entry_path.replace('\\', "/");
-        if normalized.ends_with("/dir") || normalized.ends_with("/DIR") {
-            let prefix = &normalized[..normalized.len() - 3];
-            return Ok(prefix.to_string());
+const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+const CFB_HEADER_DIFAT_OFFSET: usize = 76;
+const CFB_HEADER_DIFAT_ENTRIES: usize = 109;
+const CFB_MAX_REGULAR_SECTOR: u32 = 0xFFFF_FFFA;
+const CFB_END_OF_CHAIN: u32 = 0xFFFF_FFFE;
+const CFB_FREE_SECTOR: u32 = 0xFFFF_FFFF;
+
+/// Deepest storage level, with the root storage at level 0, whose children
+/// [`list_cfb_entries`] lists. The deepest stream an Office container needs
+/// sits below three storages
+/// (`\x06DataSpaces/TransformInfo/StrongEncryptionTransform/\x06Primary`).
+const CFB_LISTED_STORAGE_LEVEL: usize = 3;
+
+fn read_le_u32(data: &[u8], offset: usize) -> Option<u32> {
+    let bytes = data.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_le_bytes(<[u8; 4]>::try_from(bytes).ok()?))
+}
+
+/// Checks the FAT sector list of a CFB container before `cfb` reads it.
+///
+/// `cfb` reads one whole sector into the FAT for every DIFAT entry, with no
+/// bound on the number of entries, so a small file that lists the same
+/// sector again and again allocates up to `sector_len / 4` times its own
+/// size before any later check fails. MS-CFB 2.5 lists each FAT sector
+/// once, and every FAT sector is a sector of the file, so this check
+/// collects the DIFAT exactly as `cfb` does (header entries, the DIFAT
+/// chain, and the trimming of zero and FREESECT padding) and returns
+/// `false` when an entry repeats or does not name a sector of the file.
+/// That bounds the FAT at the file size. It also returns `false` for a DIFAT
+/// chain that `cfb` would reject. Input that `cfb` rejects before reading
+/// the DIFAT (bad magic, version, or size) returns `true` and is left to it.
+/// Reads the header and the DIFAT sectors only.
+pub(crate) fn cfb_fat_is_bounded(data: &[u8]) -> bool {
+    if data.get(..CFB_MAGIC.len()) != Some(CFB_MAGIC.as_slice()) || data.len() < 512 {
+        return true;
+    }
+    let sector_len: usize = match u16::from_le_bytes([data[26], data[27]]) {
+        3 => 512,
+        4 => 4096,
+        _ => return true,
+    };
+    let file_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let sector_len_u64 = u64::try_from(sector_len).unwrap_or(u64::MAX);
+    if file_len < sector_len_u64
+        || file_len > (u64::from(CFB_MAX_REGULAR_SECTOR) + 1).saturating_mul(sector_len_u64)
+    {
+        return true;
+    }
+    let Ok(num_sectors) = usize::try_from(file_len.div_ceil(sector_len_u64) - 1) else {
+        return true;
+    };
+    let entries_per_sector = sector_len / 4 - 1;
+    let (Some(num_fat_sectors), Some(first_difat_sector)) =
+        (read_le_u32(data, 44), read_le_u32(data, 68))
+    else {
+        return true;
+    };
+
+    // `cfb` stops reading the header DIFAT at the first FREESECT.
+    let mut header_difat = [CFB_FREE_SECTOR; CFB_HEADER_DIFAT_ENTRIES];
+    for (index, slot) in header_difat.iter_mut().enumerate() {
+        let Some(entry) = read_le_u32(data, CFB_HEADER_DIFAT_OFFSET + index * 4) else {
+            return true;
+        };
+        if entry == CFB_FREE_SECTOR {
+            break;
+        }
+        if entry > CFB_MAX_REGULAR_SECTOR {
+            return true;
+        }
+        *slot = entry;
+    }
+
+    let mut difat_sector_seen = SectorSet::new(num_sectors);
+    let mut difat_sector_offsets = Vec::new();
+    let mut current = first_difat_sector;
+    while current != CFB_END_OF_CHAIN && current != CFB_FREE_SECTOR {
+        let Ok(index) = usize::try_from(current) else {
+            return false;
+        };
+        if current > CFB_MAX_REGULAR_SECTOR || !difat_sector_seen.insert(index) {
+            return false;
+        }
+        let offset = (index + 1) * sector_len;
+        let Some(sector) = data.get(offset..offset + sector_len) else {
+            return false;
+        };
+        for slot in 0..entries_per_sector {
+            let entry = read_le_u32(sector, slot * 4).unwrap_or(CFB_FREE_SECTOR);
+            if entry != CFB_FREE_SECTOR && entry > CFB_MAX_REGULAR_SECTOR {
+                return false;
+            }
+        }
+        if difat_sector_offsets.try_reserve(1).is_err() {
+            return false;
+        }
+        difat_sector_offsets.push(offset);
+        current = read_le_u32(sector, entries_per_sector * 4).unwrap_or(CFB_END_OF_CHAIN);
+    }
+
+    let difat_entry = |index: usize| -> u32 {
+        if index < CFB_HEADER_DIFAT_ENTRIES {
+            return header_difat[index];
+        }
+        let index = index - CFB_HEADER_DIFAT_ENTRIES;
+        let offset =
+            difat_sector_offsets[index / entries_per_sector] + (index % entries_per_sector) * 4;
+        read_le_u32(data, offset).unwrap_or(CFB_FREE_SECTOR)
+    };
+    // Mirror the padding that `cfb` strips from the end of the DIFAT.
+    let mut len = CFB_HEADER_DIFAT_ENTRIES + difat_sector_offsets.len() * entries_per_sector;
+    let num_fat_sectors = usize::try_from(num_fat_sectors).unwrap_or(usize::MAX);
+    while len > CFB_HEADER_DIFAT_ENTRIES && len > num_fat_sectors && difat_entry(len - 1) == 0 {
+        len -= 1;
+    }
+    while len > 0 && difat_entry(len - 1) == CFB_FREE_SECTOR {
+        len -= 1;
+    }
+
+    let mut fat_sector_seen = SectorSet::new(num_sectors);
+    (0..len).all(|index| {
+        usize::try_from(difat_entry(index)).is_ok_and(|sector| fat_sector_seen.insert(sector))
+    })
+}
+
+/// A set of sector indexes below a fixed bound, one bit per sector.
+struct SectorSet {
+    bits: Vec<u64>,
+    len: usize,
+}
+
+impl SectorSet {
+    fn new(len: usize) -> Self {
+        Self {
+            bits: vec![0; len.div_ceil(64)],
+            len,
         }
     }
 
-    // Try common paths directly.
-    for prefix in ["/VBA/", "VBA/", "/"] {
-        let dir_path = format!("{prefix}dir");
-        if cfb.is_stream(&dir_path) {
-            return Ok(prefix.to_string());
+    /// Adds `index` and returns `false` when it is out of range or present.
+    fn insert(&mut self, index: usize) -> bool {
+        if index >= self.len {
+            return false;
+        }
+        let (word, bit) = (index / 64, 1_u64 << (index % 64));
+        let fresh = self.bits[word] & bit == 0;
+        self.bits[word] |= bit;
+        fresh
+    }
+}
+
+/// Lists the entries of a CFB container in preorder without the recursive
+/// `walk` iterator of `cfb`, whose memory grows with the square of the
+/// directory size for deeply nested storages.
+///
+/// Calls `visit` with every entry and its level (1 for children of the
+/// root). Storages are entered down to [`CFB_LISTED_STORAGE_LEVEL`];
+/// deeper storages, and storages whose names do not form a valid path
+/// (and so cannot be reached by a path lookup), are visited but not
+/// listed. Fails when two entries of one storage have names that compare
+/// equal under CFB case folding, because a lookup by path would then
+/// depend on how the reader searches the directory tree.
+pub(crate) fn list_cfb_entries<F>(
+    cfb: &cfb::CompoundFile<F>,
+    visit: &mut dyn FnMut(&cfb::Entry, usize) -> Result<()>,
+) -> Result<()> {
+    list_cfb_storage(cfb, cfb.read_root_storage(), 1, visit)
+}
+
+fn list_cfb_storage<F>(
+    cfb: &cfb::CompoundFile<F>,
+    entries: cfb::Entries<'_, F>,
+    level: usize,
+    visit: &mut dyn FnMut(&cfb::Entry, usize) -> Result<()>,
+) -> Result<()> {
+    let mut names = std::collections::HashSet::new();
+    for entry in entries {
+        if !names.insert(cfb_name_key(entry.name())) {
+            return Err(Error::Internal("ambiguous CFB entry names".to_string()));
+        }
+        visit(&entry, level)?;
+        if entry.is_storage() && level <= CFB_LISTED_STORAGE_LEVEL {
+            if let Ok(children) = cfb.read_storage(entry.path()) {
+                list_cfb_storage(cfb, children, level + 1, visit)?;
+            }
         }
     }
+    Ok(())
+}
 
-    Err(Error::Internal(
-        "could not find VBA dir stream in vbaProject.bin".to_string(),
-    ))
+/// Key under which CFB names compare equal: the same UTF-16 length and the
+/// same characters after uppercasing (MS-CFB 2.6.4).
+fn cfb_name_key(name: &str) -> (usize, String) {
+    (
+        name.encode_utf16().count(),
+        name.chars().flat_map(char::to_uppercase).collect(),
+    )
 }
 
 /// Read a stream from the CFB container as raw bytes.
@@ -1901,6 +2087,86 @@ mod tests {
         stream.extend_from_slice(&header.to_le_bytes());
         stream.extend_from_slice(&payload);
         stream
+    }
+
+    /// Writes a version 3 CFB with one stream of stream_len bytes.
+    fn cfb_v3_with_stream(stream_len: usize) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut cfb = cfb::CompoundFile::create_with_version(
+            cfb::Version::V3,
+            std::io::Cursor::new(&mut buf),
+        )
+        .unwrap();
+        let mut stream = cfb.create_stream("/Data").unwrap();
+        std::io::Write::write_all(&mut stream, &vec![0x5A; stream_len]).unwrap();
+        drop(stream);
+        cfb.flush().unwrap();
+        drop(cfb);
+        buf
+    }
+
+    fn set_u32(data: &mut [u8], offset: usize, value: u32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn test_cfb_fat_preflight_accepts_difat_chain_and_zero_padding() {
+        // 9 MiB needs more FAT sectors than the 109 header slots.
+        let mut data = cfb_v3_with_stream(9 << 20);
+        let first_difat = read_le_u32(&data, 68).unwrap();
+        assert_ne!(first_difat, CFB_END_OF_CHAIN);
+        assert!(cfb_fat_is_bounded(&data));
+
+        // Some writers pad unused DIFAT slots with zeros instead of
+        // FREESECT; cfb strips that padding and so must the preflight.
+        let sector = (first_difat as usize + 1) * 512;
+        let mut padded = 0;
+        for slot in 0..127 {
+            let offset = sector + slot * 4;
+            if read_le_u32(&data, offset) == Some(CFB_FREE_SECTOR) {
+                set_u32(&mut data, offset, 0);
+                padded += 1;
+            }
+        }
+        assert!(padded > 0);
+        assert!(cfb::CompoundFile::open(std::io::Cursor::new(data.as_slice())).is_ok());
+        assert!(cfb_fat_is_bounded(&data));
+    }
+
+    #[test]
+    fn test_cfb_fat_preflight_rejects_repeated_or_out_of_range_fat_sectors() {
+        let data = cfb_v3_with_stream(64 << 10);
+        assert!(cfb_fat_is_bounded(&data));
+        let fat_sector = read_le_u32(&data, CFB_HEADER_DIFAT_OFFSET).unwrap();
+
+        let mut repeated = data.clone();
+        set_u32(&mut repeated, 44, 2);
+        set_u32(&mut repeated, CFB_HEADER_DIFAT_OFFSET + 4, fat_sector);
+        assert!(!cfb_fat_is_bounded(&repeated));
+
+        let mut out_of_range = data.clone();
+        set_u32(&mut out_of_range, CFB_HEADER_DIFAT_OFFSET, 0x00FF_FFFF);
+        assert!(!cfb_fat_is_bounded(&out_of_range));
+
+        // A DIFAT chain that loops back to itself.
+        let mut looped = data;
+        let sectors = (looped.len() / 512 - 1) as u32;
+        looped.resize(looped.len() + 512, 0xFF);
+        set_u32(&mut looped, 68, sectors);
+        set_u32(&mut looped, (sectors as usize + 1) * 512 + 127 * 4, sectors);
+        assert!(!cfb_fat_is_bounded(&looped));
+    }
+
+    #[test]
+    fn test_cfb_fat_preflight_leaves_non_cfb_input_to_the_parser() {
+        assert!(cfb_fat_is_bounded(b"PK\x03\x04"));
+        assert!(cfb_fat_is_bounded(&[0xD0, 0xCF, 0x11, 0xE0]));
+    }
+
+    #[test]
+    fn test_cfb_name_key_folds_case_and_keeps_length() {
+        assert_eq!(cfb_name_key("dir"), cfb_name_key("DIR"));
+        assert_ne!(cfb_name_key("\u{df}"), cfb_name_key("SS"));
     }
 
     /// Minimal MS-OVBA "compression" that produces an uncompressed container.

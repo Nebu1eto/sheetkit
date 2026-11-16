@@ -20,18 +20,26 @@ pub(crate) struct CfbReader<'data> {
 impl<'data> CfbReader<'data> {
     pub(crate) fn open(data: &'data [u8], budget: &CryptBudget) -> Result<Self> {
         budget.check_outer_cfb(data.len() as u64)?;
+        if !crate::vba::cfb_fat_is_bounded(data) {
+            return Err(Error::Internal("invalid CFB container".to_string()));
+        }
         let cursor = Cursor::new(data);
         let compound = cfb::CompoundFile::open(cursor)
             .map_err(|_| Error::Internal("invalid CFB container".to_string()))?;
 
+        // The listing rejects duplicate names in a storage, so each required
+        // root stream resolves to the one entry any directory search finds.
         let mut stream_count = 0u64;
         let mut stream_declared_bytes = 0u64;
-        for entry in compound.walk().filter(|entry| entry.is_stream()) {
-            stream_count = stream_count.saturating_add(1);
-            budget.check_stream_count(stream_count)?;
-            stream_declared_bytes = stream_declared_bytes.saturating_add(entry.len());
-            budget.check_stream_declared(stream_declared_bytes)?;
-        }
+        crate::vba::list_cfb_entries(&compound, &mut |entry, _level| {
+            if entry.is_stream() {
+                stream_count = stream_count.saturating_add(1);
+                budget.check_stream_count(stream_count)?;
+                stream_declared_bytes = stream_declared_bytes.saturating_add(entry.len());
+                budget.check_stream_declared(stream_declared_bytes)?;
+            }
+            Ok(())
+        })?;
 
         let encrypted_package_len = stream_len(&compound, "/EncryptedPackage")?;
         budget.check_encrypted_package(encrypted_package_len)?;
