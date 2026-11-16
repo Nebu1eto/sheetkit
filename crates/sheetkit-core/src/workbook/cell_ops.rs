@@ -703,69 +703,140 @@ impl Workbook {
         self.ensure_hydrated(sheet_idx)?;
         self.mark_sheet_dirty(sheet_idx);
 
-        for (cell, value) in entries {
-            let (col, row_num) = cell_name_to_coordinates(&cell)?;
-            let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
+        let mut coordinates = Vec::with_capacity(entries.len());
+        let mut rows: Vec<u32> = Vec::new();
+        let mut slots = Vec::with_capacity(entries.len());
+        for (cell, value) in &entries {
+            let (col, row_num) = cell_name_to_coordinates(cell)?;
+            coordinates.push((row_num, col));
+            if rows.last() != Some(&row_num) {
+                rows.push(row_num);
+            }
+            if *value != CellValue::Empty {
+                slots.push((row_num, col));
+            }
+        }
+        let writes = entries
+            .into_iter()
+            .zip(coordinates)
+            .map(|((_, value), (row_num, col))| (row_num, col, value));
+        self.apply_cell_writes(sheet_idx, rows, slots, writes)
+    }
 
-            let row_idx = {
-                let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-                match ws.sheet_data.rows.binary_search_by_key(&row_num, |r| r.r) {
-                    Ok(idx) => idx,
-                    Err(idx) => {
-                        ws.sheet_data.rows.insert(idx, new_row(row_num));
-                        idx
-                    }
-                }
+    /// Apply cell writes to a hydrated sheet in input order.
+    ///
+    /// `rows` lists every row the writes create (including rows that only
+    /// receive `Empty`), and `slots` every `(row, col)` that receives a
+    /// non-empty value; `writes` yields `(row, col, value)` triples. Missing
+    /// rows and cells are inserted with one merge per sheet and per row, so the
+    /// cost is linear in existing plus new entries instead of shifting the
+    /// tail of the sheet for every insertion. `Empty` removes the cell; a later
+    /// write to the same position recreates it unstyled, as a fresh cell.
+    fn apply_cell_writes<I>(
+        &mut self,
+        sheet_idx: usize,
+        mut rows: Vec<u32>,
+        mut slots: Vec<(u32, u32)>,
+        writes: I,
+    ) -> Result<()>
+    where
+        I: IntoIterator<Item = (u32, u32, CellValue)>,
+    {
+        sort_and_dedup(&mut rows);
+        sort_and_dedup(&mut slots);
+
+        let sheet_rows = &mut self.worksheets[sheet_idx]
+            .1
+            .get_mut()
+            .unwrap()
+            .sheet_data
+            .rows;
+
+        // Build every missing row and cell before mutating the sheet, so the
+        // only fallible step cannot leave it partially updated.
+        let new_rows: Vec<Row> = rows
+            .iter()
+            .filter(|row_num| {
+                sheet_rows
+                    .binary_search_by_key(*row_num, |row| row.r)
+                    .is_err()
+            })
+            .map(|&row_num| new_row(row_num))
+            .collect();
+        let mut new_cells: Vec<(u32, Vec<Cell>)> = Vec::new();
+        for group in slots.chunk_by(|left, right| left.0 == right.0) {
+            let row_num = group[0].0;
+            let existing: &[Cell] = match sheet_rows.binary_search_by_key(&row_num, |row| row.r) {
+                Ok(idx) => &sheet_rows[idx].cells,
+                Err(_) => &[],
             };
+            let mut cells = Vec::with_capacity(group.len());
+            for &(_, col) in group {
+                if existing
+                    .binary_search_by_key(&col, |cell| cell.col)
+                    .is_err()
+                {
+                    cells.push(Cell {
+                        r: crate::utils::cell_ref::compact_cell_ref(col, row_num)?,
+                        col,
+                        s: None,
+                        t: CellTypeTag::None,
+                        v: None,
+                        f: None,
+                        is: None,
+                    });
+                }
+            }
+            if !cells.is_empty() {
+                new_cells.push((row_num, cells));
+            }
+        }
 
+        merge_sorted_missing(sheet_rows, new_rows, |row| row.r);
+        for (row_num, cells) in new_cells {
+            if let Ok(idx) = sheet_rows.binary_search_by_key(&row_num, |row| row.r) {
+                merge_sorted_missing(&mut sheet_rows[idx].cells, cells, |cell| cell.col);
+            }
+        }
+
+        // Removals are deferred so that positions stay stable while writes
+        // are applied in input order.
+        let mut removed: HashSet<(u32, u32)> = HashSet::new();
+        for (row_num, col, value) in writes {
+            let Ok(row_idx) = sheet_rows.binary_search_by_key(&row_num, |row| row.r) else {
+                continue;
+            };
+            let row = &mut sheet_rows[row_idx];
+            let found = row.cells.binary_search_by_key(&col, |cell| cell.col);
             if value == CellValue::Empty {
-                let row = &mut self.worksheets[sheet_idx]
-                    .1
-                    .get_mut()
-                    .unwrap()
-                    .sheet_data
-                    .rows[row_idx];
-                if let Ok(idx) = row.cells.binary_search_by_key(&col, |c| c.col) {
-                    row.cells.remove(idx);
+                if found.is_ok() {
+                    removed.insert((row_num, col));
                 }
                 continue;
             }
-
-            let cell_idx = {
-                let row = &mut self.worksheets[sheet_idx]
-                    .1
-                    .get_mut()
-                    .unwrap()
-                    .sheet_data
-                    .rows[row_idx];
-                match row.cells.binary_search_by_key(&col, |c| c.col) {
-                    Ok(idx) => idx,
-                    Err(pos) => {
-                        row.cells.insert(
-                            pos,
-                            Cell {
-                                r: cell_ref,
-                                col,
-                                s: None,
-                                t: CellTypeTag::None,
-                                v: None,
-                                f: None,
-                                is: None,
-                            },
-                        );
-                        pos
-                    }
-                }
+            let Ok(cell_idx) = found else {
+                continue;
             };
-
-            let xml_cell = &mut self.worksheets[sheet_idx]
-                .1
-                .get_mut()
-                .unwrap()
-                .sheet_data
-                .rows[row_idx]
-                .cells[cell_idx];
+            let xml_cell = &mut row.cells[cell_idx];
+            if !removed.is_empty() && removed.remove(&(row_num, col)) {
+                xml_cell.s = None;
+            }
             value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
+        }
+
+        if !removed.is_empty() {
+            let mut removed: Vec<(u32, u32)> = removed.into_iter().collect();
+            removed.sort_unstable();
+            for group in removed.chunk_by(|left, right| left.0 == right.0) {
+                let Ok(row_idx) = sheet_rows.binary_search_by_key(&group[0].0, |row| row.r) else {
+                    continue;
+                };
+                let mut pending = group.iter().map(|&(_, col)| col).peekable();
+                sheet_rows[row_idx].cells.retain(|cell| {
+                    while pending.next_if(|&col| col < cell.col).is_some() {}
+                    pending.next_if_eq(&cell.col).is_none()
+                });
+            }
         }
 
         Ok(())
@@ -818,77 +889,26 @@ impl Workbook {
         self.ensure_hydrated(sheet_idx)?;
         self.mark_sheet_dirty(sheet_idx);
 
-        for (row_offset, row_values) in data.into_iter().enumerate() {
-            let row_num = start_row + row_offset as u32;
-
-            let row_idx = {
-                let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-                match ws.sheet_data.rows.binary_search_by_key(&row_num, |r| r.r) {
-                    Ok(idx) => idx,
-                    Err(idx) => {
-                        ws.sheet_data.rows.insert(idx, new_row(row_num));
-                        idx
-                    }
+        let rows: Vec<u32> = (0..row_count).map(|offset| start_row + offset).collect();
+        let mut slots = Vec::with_capacity(data.iter().map(Vec::len).sum());
+        for (row_num, row_values) in rows.iter().zip(&data) {
+            for (col_offset, value) in row_values.iter().enumerate() {
+                if *value != CellValue::Empty {
+                    slots.push((*row_num, start_col + col_offset as u32));
                 }
-            };
-
-            for (col_offset, value) in row_values.into_iter().enumerate() {
-                let col = start_col + col_offset as u32;
-
-                if value == CellValue::Empty {
-                    let row = &mut self.worksheets[sheet_idx]
-                        .1
-                        .get_mut()
-                        .unwrap()
-                        .sheet_data
-                        .rows[row_idx];
-                    if let Ok(idx) = row.cells.binary_search_by_key(&col, |c| c.col) {
-                        row.cells.remove(idx);
-                    }
-                    continue;
-                }
-
-                let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
-
-                let cell_idx = {
-                    let row = &mut self.worksheets[sheet_idx]
-                        .1
-                        .get_mut()
-                        .unwrap()
-                        .sheet_data
-                        .rows[row_idx];
-                    match row.cells.binary_search_by_key(&col, |c| c.col) {
-                        Ok(idx) => idx,
-                        Err(pos) => {
-                            row.cells.insert(
-                                pos,
-                                Cell {
-                                    r: cell_ref,
-                                    col,
-                                    s: None,
-                                    t: CellTypeTag::None,
-                                    v: None,
-                                    f: None,
-                                    is: None,
-                                },
-                            );
-                            pos
-                        }
-                    }
-                };
-
-                let xml_cell = &mut self.worksheets[sheet_idx]
-                    .1
-                    .get_mut()
-                    .unwrap()
-                    .sheet_data
-                    .rows[row_idx]
-                    .cells[cell_idx];
-                value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
             }
         }
-
-        Ok(())
+        let writes = data
+            .into_iter()
+            .enumerate()
+            .flat_map(|(row_offset, row_values)| {
+                let row_num = start_row + row_offset as u32;
+                row_values
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(col_offset, value)| (row_num, start_col + col_offset as u32, value))
+            });
+        self.apply_cell_writes(sheet_idx, rows, slots, writes)
     }
 
     /// Set values in a single row starting from the given column.
@@ -1086,6 +1106,48 @@ pub(crate) fn new_row(row_num: u32) -> Row {
         custom_height: None,
         outline_level: None,
         cells: vec![],
+    }
+}
+
+/// Sort `values` (skipped when already sorted) and drop duplicates.
+fn sort_and_dedup<T: Ord>(values: &mut Vec<T>) {
+    if !values.is_sorted() {
+        values.sort_unstable();
+    }
+    values.dedup();
+}
+
+/// Merge `missing` into `items`. Both must be sorted by `key`, and no key in
+/// `missing` may already occur in `items`. Runs one backward pass over the
+/// tail that moves, so appending costs only the new items.
+fn merge_sorted_missing<T: Clone, K: Ord>(
+    items: &mut Vec<T>,
+    mut missing: Vec<T>,
+    key: impl Fn(&T) -> K,
+) {
+    let (Some(first), Some(last)) = (missing.first(), items.last()) else {
+        if items.is_empty() {
+            *items = missing;
+        }
+        return;
+    };
+    if key(last) < key(first) {
+        items.append(&mut missing);
+        return;
+    }
+    let filler = first.clone();
+    let mut read = items.len();
+    items.resize(read + missing.len(), filler);
+    let mut write = items.len();
+    while let Some(next) = missing.pop() {
+        let next_key = key(&next);
+        while read > 0 && key(&items[read - 1]) > next_key {
+            read -= 1;
+            write -= 1;
+            items.swap(read, write);
+        }
+        write -= 1;
+        items[write] = next;
     }
 }
 

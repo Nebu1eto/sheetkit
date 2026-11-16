@@ -86,18 +86,25 @@ fn offset_coordinate(value: u32, delta: i64) -> u32 {
     u32::try_from(i64::from(value) + delta).unwrap_or(0)
 }
 
+/// Map each shared-formula index to the reference and text of its master,
+/// the first cell in sheet order that carries formula text for that index.
+fn shared_formula_masters(ws: &WorksheetXml) -> HashMap<u32, (&str, &str)> {
+    let mut masters = HashMap::new();
+    for cell in ws.sheet_data.rows.iter().flat_map(|row| row.cells.iter()) {
+        let Some(formula) = cell.f.as_ref() else {
+            continue;
+        };
+        if let (Some("shared"), Some(si), Some(text)) =
+            (formula.t.as_deref(), formula.si, formula.value.as_deref())
+        {
+            masters.entry(si).or_insert((cell.r.as_str(), text));
+        }
+    }
+    masters
+}
+
 /// Expand a shared-formula child at `cell_ref` from its master formula.
-fn expand_shared_formula(ws: &WorksheetXml, si: u32, cell_ref: &str) -> Result<Option<String>> {
-    let master = ws
-        .sheet_data
-        .rows
-        .iter()
-        .flat_map(|row| row.cells.iter())
-        .find_map(|cell| {
-            let formula = cell.f.as_ref()?;
-            (formula.t.as_deref() == Some("shared") && formula.si == Some(si)).then_some(())?;
-            formula.value.as_deref().map(|text| (cell.r.as_str(), text))
-        });
+fn expand_shared_formula(master: Option<(&str, &str)>, cell_ref: &str) -> Result<Option<String>> {
     let Some((master_ref, master_text)) = master else {
         return Ok(None);
     };
@@ -139,6 +146,7 @@ fn duplicated_row_formula_sources(ws: &WorksheetXml, row: u32) -> Result<Vec<Opt
         return Ok(Vec::new());
     };
     let mut texts = Vec::with_capacity(source.cells.len());
+    let mut masters = None;
     for cell in &source.cells {
         let Some(formula) = &cell.f else {
             texts.push(None);
@@ -149,7 +157,10 @@ fn duplicated_row_formula_sources(ws: &WorksheetXml, row: u32) -> Result<Vec<Opt
             continue;
         }
         texts.push(match (formula.t.as_deref(), formula.si) {
-            (Some("shared"), Some(si)) => expand_shared_formula(ws, si, cell.r.as_str())?,
+            (Some("shared"), Some(si)) => {
+                let masters = masters.get_or_insert_with(|| shared_formula_masters(ws));
+                expand_shared_formula(masters.get(&si).copied(), cell.r.as_str())?
+            }
             _ => None,
         });
     }
@@ -406,12 +417,9 @@ fn validate_drawing_relationship_ids(drawing: &WsDr, relationships: &Relationshi
             required.push((picture.blip_fill.blip.r_embed.as_str(), rel_types::IMAGE));
         }
     }
+    let available = relationship_id_types(relationships);
     for (r_id, rel_type) in required {
-        if !relationships
-            .relationships
-            .iter()
-            .any(|relationship| relationship.id == r_id && relationship.rel_type == rel_type)
-        {
+        if !available.contains(&(r_id, rel_type)) {
             return Err(Error::InvalidArgument(format!(
                 "drawing relationship '{r_id}' is missing or has the wrong type"
             )));
@@ -420,16 +428,21 @@ fn validate_drawing_relationship_ids(drawing: &WsDr, relationships: &Relationshi
     Ok(())
 }
 
+/// Collect the `(id, type)` pairs of `relationships` for constant-time lookup.
+fn relationship_id_types(relationships: &Relationships) -> HashSet<(&str, &str)> {
+    relationships
+        .relationships
+        .iter()
+        .map(|relationship| (relationship.id.as_str(), relationship.rel_type.as_str()))
+        .collect()
+}
+
 fn validate_worksheet_relationship_ids(
     worksheet: &WorksheetXml,
     relationships: &Relationships,
 ) -> Result<()> {
-    let relationship_matches = |r_id: &str, rel_type: &str| {
-        relationships
-            .relationships
-            .iter()
-            .any(|relationship| relationship.id == r_id && relationship.rel_type == rel_type)
-    };
+    let available = relationship_id_types(relationships);
+    let relationship_matches = |r_id: &str, rel_type: &str| available.contains(&(r_id, rel_type));
     if let Some(drawing) = &worksheet.drawing {
         if !relationship_matches(&drawing.r_id, rel_types::DRAWING) {
             return Err(Error::InvalidArgument(format!(
@@ -812,47 +825,46 @@ impl Workbook {
     }
 
     fn remove_unreferenced_unknown_targets(&mut self, deleted_targets: &[String]) {
-        for target in deleted_targets {
-            let still_referenced =
-                self.worksheet_rels.iter().any(|(sheet_idx, rels)| {
-                    let sheet_path = self.sheet_part_path(*sheet_idx);
-                    rels.relationships.iter().any(|relationship| {
-                        relationship.target_mode.as_deref() != Some("External")
-                            && crate::workbook_paths::resolve_relationship_target(
-                                &sheet_path,
-                                &relationship.target,
-                            ) == *target
-                    })
-                }) || self.workbook_rels.relationships.iter().any(|relationship| {
-                    relationship.target_mode.as_deref() != Some("External")
-                        && crate::workbook_paths::resolve_relationship_target(
-                            "xl/workbook.xml",
-                            &relationship.target,
-                        ) == *target
-                }) || self.package_rels.relationships.iter().any(|relationship| {
-                    relationship.target_mode.as_deref() != Some("External")
-                        && crate::workbook_paths::resolve_relationship_target(
-                            "",
-                            &relationship.target,
-                        ) == *target
-                }) || self.drawing_rels.iter().any(|(drawing_idx, rels)| {
-                    let drawing_path = &self.drawings[*drawing_idx].0;
-                    rels.relationships.iter().any(|relationship| {
-                        relationship.target_mode.as_deref() != Some("External")
-                            && crate::workbook_paths::resolve_relationship_target(
-                                drawing_path,
-                                &relationship.target,
-                            ) == *target
-                    })
-                });
-            if still_referenced {
-                continue;
-            }
-            self.unknown_parts.retain(|(path, _)| path != target);
-            self.content_types
-                .overrides
-                .retain(|entry| entry.part_name != format!("/{target}"));
+        if deleted_targets.is_empty() {
+            return;
         }
+        // Resolve every remaining internal relationship once, then test each
+        // deleted target against the set instead of rescanning per target.
+        let mut referenced = HashSet::new();
+        let mut add_internal_targets = |source_path: &str, rels: &Relationships| {
+            for relationship in &rels.relationships {
+                if relationship.target_mode.as_deref() != Some("External") {
+                    referenced.insert(crate::workbook_paths::resolve_relationship_target(
+                        source_path,
+                        &relationship.target,
+                    ));
+                }
+            }
+        };
+        for (sheet_idx, rels) in &self.worksheet_rels {
+            add_internal_targets(&self.sheet_part_path(*sheet_idx), rels);
+        }
+        add_internal_targets("xl/workbook.xml", &self.workbook_rels);
+        add_internal_targets("", &self.package_rels);
+        for (drawing_idx, rels) in &self.drawing_rels {
+            add_internal_targets(&self.drawings[*drawing_idx].0, rels);
+        }
+        let unreferenced: HashSet<&str> = deleted_targets
+            .iter()
+            .map(String::as_str)
+            .filter(|target| !referenced.contains(*target))
+            .collect();
+        if unreferenced.is_empty() {
+            return;
+        }
+        self.unknown_parts
+            .retain(|(path, _)| !unreferenced.contains(path.as_str()));
+        self.content_types.overrides.retain(|entry| {
+            !entry
+                .part_name
+                .strip_prefix('/')
+                .is_some_and(|path| unreferenced.contains(path))
+        });
     }
 
     fn hydrate_lifecycle_parts_for_delete(&mut self, deleted_sheet_idx: usize) -> Result<()> {
@@ -2756,23 +2768,25 @@ impl Workbook {
             .deferred_parts
             .entries(crate::workbook::aux::AuxCategory::Tables)
         {
+            // Resolve table relationship owners once instead of rescanning
+            // every relationship for each deferred table part.
+            let mut table_owners: HashMap<String, usize> = HashMap::new();
+            for (sheet_idx, rels) in &self.worksheet_rels {
+                for rel in &rels.relationships {
+                    if rel.rel_type == rel_types::TABLE {
+                        table_owners
+                            .entry(resolve_relationship_target(
+                                &self.sheet_part_path(*sheet_idx),
+                                &rel.target,
+                            ))
+                            .or_insert(*sheet_idx);
+                    }
+                }
+            }
             for (path, bytes) in entries {
                 let table = sheetkit_xml::table::parse_table_xml(&String::from_utf8_lossy(bytes))
                     .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
-                let owner_sheet_idx = self
-                    .worksheet_rels
-                    .iter()
-                    .find_map(|(sheet_idx, rels)| {
-                        rels.relationships.iter().find_map(|rel| {
-                            (rel.rel_type == rel_types::TABLE
-                                && resolve_relationship_target(
-                                    &self.sheet_part_path(*sheet_idx),
-                                    &rel.target,
-                                ) == *path)
-                                .then_some(*sheet_idx)
-                        })
-                    })
-                    .unwrap_or(0);
+                let owner_sheet_idx = table_owners.get(path.as_str()).copied().unwrap_or(0);
                 if owner_sheet_idx != target_sheet_idx {
                     continue;
                 }
@@ -3110,11 +3124,11 @@ impl Workbook {
                         kept.push(hyperlink);
                     }
                     if is_target {
-                        removed_hyperlink_rids.retain(|rid| {
-                            !kept
-                                .iter()
-                                .any(|hyperlink| hyperlink.r_id.as_deref() == Some(rid.as_str()))
-                        });
+                        let kept_rids: std::collections::HashSet<&str> = kept
+                            .iter()
+                            .filter_map(|hyperlink| hyperlink.r_id.as_deref())
+                            .collect();
+                        removed_hyperlink_rids.retain(|rid| !kept_rids.contains(rid.as_str()));
                     }
                     hyperlinks.hyperlinks = kept;
                     drop_hyperlinks = hyperlinks.hyperlinks.is_empty();
@@ -3165,10 +3179,12 @@ impl Workbook {
         }
 
         if !removed_hyperlink_rids.is_empty() {
+            let removed_rids: std::collections::HashSet<&str> =
+                removed_hyperlink_rids.iter().map(String::as_str).collect();
             if let Some(rels) = self.worksheet_rels.get_mut(&sheet_idx) {
                 rels.relationships.retain(|relationship| {
                     !(relationship.rel_type == rel_types::HYPERLINK
-                        && removed_hyperlink_rids.contains(&relationship.id))
+                        && removed_rids.contains(relationship.id.as_str()))
                 });
             }
         }
