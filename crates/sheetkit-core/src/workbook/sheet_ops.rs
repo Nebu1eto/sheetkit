@@ -4591,7 +4591,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_rejects_raw_collision_without_dropping_unknown_part() {
+    fn test_save_allocates_comments_beside_unknown_part_without_dropping_it() {
         let mut wb = Workbook::new();
         wb.unknown_parts
             .push(("xl/comments1.xml".to_string(), b"opaque".to_vec()));
@@ -4605,10 +4605,11 @@ mod tests {
         )
         .unwrap();
 
-        assert!(matches!(
-            wb.save_to_buffer(),
-            Err(Error::InvalidArgument(_))
-        ));
+        let saved = wb.save_to_buffer().unwrap();
+        assert_eq!(zip_part(&saved, "xl/comments1.xml"), b"opaque");
+        assert!(String::from_utf8(zip_part(&saved, "xl/comments2.xml"))
+            .unwrap()
+            .contains("Note"));
         assert_eq!(wb.unknown_parts[0].0, "xl/comments1.xml");
         assert_eq!(wb.unknown_parts[0].1, b"opaque");
     }

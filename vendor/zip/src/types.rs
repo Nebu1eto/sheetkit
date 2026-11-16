@@ -814,14 +814,24 @@ impl ZipFileData {
             crc32: self.crc32,
             compressed_size,
             uncompressed_size,
-            file_name_length: self.file_name_raw.len().try_into().unwrap(),
+            file_name_length: self
+                .file_name_raw
+                .len()
+                .try_into()
+                .map_err(|_| ZipError::InvalidArchive("File name is too long"))?,
             extra_field_length,
         })
     }
 
     pub(crate) fn block(&self) -> ZipResult<ZipCentralEntryBlock> {
-        let extra_field_len: u16 = self.extra_field_len().try_into().unwrap();
-        let central_extra_field_len: u16 = self.central_extra_field_len().try_into().unwrap();
+        let extra_field_len: u16 = self
+            .extra_field_len()
+            .try_into()
+            .map_err(|_| ZipError::InvalidArchive("Extra data field is too large"))?;
+        let central_extra_field_len: u16 = self
+            .central_extra_field_len()
+            .try_into()
+            .map_err(|_| ZipError::InvalidArchive("Central extra data field is too large"))?;
         let last_modified_time = self
             .last_modified_time
             .unwrap_or_else(DateTime::default_for_write);
@@ -846,11 +856,19 @@ impl ZipFileData {
                 .min(spec::ZIP64_BYTES_THR)
                 .try_into()
                 .unwrap(),
-            file_name_length: self.file_name_raw.len().try_into().unwrap(),
+            file_name_length: self
+                .file_name_raw
+                .len()
+                .try_into()
+                .map_err(|_| ZipError::InvalidArchive("File name is too long"))?,
             extra_field_length: extra_field_len.checked_add(central_extra_field_len).ok_or(
                 ZipError::InvalidArchive("Extra field length in central directory exceeds 64KiB"),
             )?,
-            file_comment_length: self.file_comment.len().try_into().unwrap(),
+            file_comment_length: self
+                .file_comment
+                .len()
+                .try_into()
+                .map_err(|_| ZipError::InvalidArchive("File comment is too long"))?,
             disk_number: 0,
             internal_file_attributes: 0,
             external_file_attributes: self.external_attributes,

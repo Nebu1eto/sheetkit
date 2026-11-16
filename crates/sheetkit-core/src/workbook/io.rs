@@ -219,6 +219,7 @@ impl Workbook {
 
         let package_paths: HashSet<String> = archive.entry_names().into_iter().collect();
         validate_package_part_names(&package_paths)?;
+        validate_fixed_part_relationships(&package_rels, &workbook_rels, &package_paths)?;
 
         // Every worksheet must own a distinct internal package part in every
         // read mode, so lazy saves cannot alias or escape the package.
@@ -1298,6 +1299,27 @@ impl Workbook {
         let mut allocated_comment_paths = self.occupied_part_paths();
         let mut allocated_vml_paths = self.occupied_part_paths();
         let mut removed_control_paths: HashSet<String> = HashSet::new();
+        // Comment and VML output paths come from file relationship targets.
+        // Reuse one only when it is a valid part name inside xl/ that no
+        // other part and no earlier sheet owns; otherwise allocate afresh.
+        let foreign_part_paths = self.foreign_comment_vml_part_paths();
+        let mut claimed_part_paths: HashSet<String> = HashSet::new();
+        let owned_elsewhere = |path: &str, claimed: &HashSet<String>| {
+            let folded = path.to_ascii_lowercase();
+            folded.ends_with(".rels")
+                || is_vba_path(path)
+                || foreign_part_paths.contains(&folded)
+                || claimed.contains(&folded)
+        };
+        let reusable = |path: &str, claimed: &HashSet<String>| {
+            path.len() <= crate::workbook_paths::MAX_REUSED_PART_NAME_BYTES
+                && !path.ends_with('/')
+                && path
+                    .get(..3)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("xl/"))
+                && crate::workbook_paths::is_valid_package_entry_name(path)
+                && !owned_elsewhere(path, claimed)
+        };
 
         // Ensure the vml extension default content type is present if any VML exists.
         let mut has_any_vml = false;
@@ -1400,8 +1422,10 @@ impl Workbook {
                 let path = entry.part_name.trim_start_matches('/');
                 !original_comment_paths
                     .iter()
-                    .any(|original| original == path)
-                    && !original_vml_paths.iter().any(|original| original == path)
+                    .chain(&original_vml_paths)
+                    .any(|original| {
+                        original == path && !owned_elsewhere(original, &claimed_part_paths)
+                    })
             });
 
             let raw_control_shape_ids = self
@@ -1458,10 +1482,23 @@ impl Workbook {
             }
 
             if has_comments {
-                let comment_path = original_comment_paths.first().cloned().unwrap_or_else(|| {
-                    next_numbered_package_path(&allocated_comment_paths, "xl/comments", ".xml")
-                });
-                allocated_comment_paths.insert(comment_path.clone());
+                let comment_path = original_comment_paths
+                    .iter()
+                    .find(|path| reusable(path, &claimed_part_paths))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        next_numbered_package_path(&allocated_comment_paths, "xl/comments", ".xml")
+                    });
+                let folded = comment_path.to_ascii_lowercase();
+                for allocated in [
+                    &mut allocated_comment_paths,
+                    &mut allocated_vml_paths,
+                    &mut allocated_control_paths,
+                ] {
+                    allocated.insert(comment_path.clone());
+                    allocated.insert(folded.clone());
+                }
+                claimed_part_paths.insert(folded);
                 let part_name = format!("/{}", comment_path);
                 if !content_types
                     .overrides
@@ -1493,10 +1530,27 @@ impl Workbook {
             }
 
             // Regenerate only owned shapes while preserving unrelated VML.
-            let vml_path = original_vml_paths.first().cloned().unwrap_or_else(|| {
-                next_numbered_package_path(&allocated_vml_paths, "xl/drawings/vmlDrawing", ".vml")
-            });
-            allocated_vml_paths.insert(vml_path.clone());
+            let vml_path = original_vml_paths
+                .iter()
+                .find(|path| reusable(path, &claimed_part_paths))
+                .cloned()
+                .unwrap_or_else(|| {
+                    next_numbered_package_path(
+                        &allocated_vml_paths,
+                        "xl/drawings/vmlDrawing",
+                        ".vml",
+                    )
+                });
+            let folded = vml_path.to_ascii_lowercase();
+            for allocated in [
+                &mut allocated_comment_paths,
+                &mut allocated_vml_paths,
+                &mut allocated_control_paths,
+            ] {
+                allocated.insert(vml_path.clone());
+                allocated.insert(folded.clone());
+            }
+            claimed_part_paths.insert(folded);
             let mut vml_bytes = self
                 .sheet_vml
                 .get(sheet_idx)
@@ -1809,13 +1863,8 @@ impl Workbook {
         ]);
         generated_lifecycle_paths
             .extend((0..self.worksheets.len()).map(|i| self.sheet_part_path(i)));
-        generated_lifecycle_paths.extend(
-            self.sheet_comments
-                .iter()
-                .enumerate()
-                .filter(|(_, comments)| comments.is_some())
-                .map(|(i, _)| format!("xl/comments{}.xml", i + 1)),
-        );
+        generated_lifecycle_paths
+            .extend(comment_parts_to_write.iter().map(|(_, path)| path.clone()));
         generated_lifecycle_paths
             .extend(vml_parts_to_write.iter().map(|(_, path, _)| path.clone()));
         generated_lifecycle_paths
@@ -2539,6 +2588,62 @@ impl Workbook {
         }
 
         Ok(())
+    }
+
+    /// ASCII-folded names of parts that a save writes on behalf of an owner
+    /// other than a sheet's comments or VML drawing. A comments or VML
+    /// relationship target naming one of them must not be reused as that
+    /// sheet's output path.
+    fn foreign_comment_vml_part_paths(&self) -> HashSet<String> {
+        let mut paths: HashSet<String> = [
+            "[Content_Types].xml",
+            "xl/workbook.xml",
+            "xl/styles.xml",
+            "xl/sharedStrings.xml",
+            "xl/theme/theme1.xml",
+            "xl/vbaProject.bin",
+            "xl/persons/person.xml",
+            "docProps/core.xml",
+            "docProps/app.xml",
+            "docProps/custom.xml",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        paths.extend((0..self.worksheets.len()).map(|idx| self.sheet_part_path(idx)));
+        paths.extend(
+            self.sheet_threaded_comments
+                .iter()
+                .enumerate()
+                .filter(|(_, threaded)| threaded.is_some())
+                .map(|(idx, _)| format!("xl/threadedComments/threadedComment{}.xml", idx + 1)),
+        );
+        paths.extend(self.charts.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.raw_charts.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.drawings.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.raw_graph_parts.keys().cloned());
+        paths.extend(self.images.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.tables.iter().map(|(path, _, _)| path.clone()));
+        paths.extend(self.pivot_tables.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.pivot_cache_defs.iter().map(|(path, _)| path.clone()));
+        paths.extend(
+            self.pivot_cache_records
+                .iter()
+                .map(|(path, _)| path.clone()),
+        );
+        paths.extend(self.slicer_defs.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.slicer_caches.iter().map(|(path, _)| path.clone()));
+        paths.extend(self.raw_doc_props.keys().cloned());
+        paths.extend(self.unknown_parts.iter().map(|(path, _)| path.clone()));
+        paths.extend(
+            self.deferred_parts
+                .remaining_parts()
+                .map(|(path, _)| path.to_string()),
+        );
+        paths
+            .into_iter()
+            .map(|path| path.to_ascii_lowercase())
+            .collect()
     }
 }
 
@@ -3638,14 +3743,91 @@ fn read_eager_worksheet<A: ArchiveAccess>(
     Ok((worksheet, spool))
 }
 
-/// Reject package part names that differ only by ASCII case. OPC part names
-/// are case-insensitive, so such entries alias one logical part.
+/// Reject ZIP entry names that are not OPC part names (traversal segments,
+/// absolute or drive paths, backslashes, control characters) and part names
+/// that differ only by ASCII case. OPC part names are case-insensitive, so
+/// such entries alias one logical part.
 fn validate_package_part_names(package_paths: &HashSet<String>) -> Result<()> {
     let mut folded = HashSet::with_capacity(package_paths.len());
     for path in package_paths {
+        if !crate::workbook_paths::is_valid_package_entry_name(path) {
+            return Err(Error::InvalidArgument(format!(
+                "package entry name is not a valid part name: {path:?}"
+            )));
+        }
         if !folded.insert(path.to_ascii_lowercase()) {
             return Err(Error::InvalidArgument(format!(
                 "package part names differ only by case: {path}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Reject a package whose relationships point the workbook, styles, shared
+/// strings or theme at a different existing part than the fixed name that
+/// SheetKit reads, and a package that stores an optional fixed part only
+/// under a different case. Either would make SheetKit read other content
+/// than a relationship-following consumer. Dangling and external targets
+/// name no alternative content and are left alone.
+fn validate_fixed_part_relationships(
+    package_rels: &Relationships,
+    workbook_rels: &Relationships,
+    package_paths: &HashSet<String>,
+) -> Result<()> {
+    let folded: HashSet<String> = package_paths
+        .iter()
+        .map(|path| path.to_ascii_lowercase())
+        .collect();
+    let checks = [
+        (
+            "",
+            package_rels,
+            rel_types::OFFICE_DOCUMENT,
+            "xl/workbook.xml",
+        ),
+        (
+            "xl/workbook.xml",
+            workbook_rels,
+            rel_types::STYLES,
+            "xl/styles.xml",
+        ),
+        (
+            "xl/workbook.xml",
+            workbook_rels,
+            rel_types::SHARED_STRINGS,
+            "xl/sharedStrings.xml",
+        ),
+        (
+            "xl/workbook.xml",
+            workbook_rels,
+            rel_types::THEME,
+            "xl/theme/theme1.xml",
+        ),
+    ];
+    for (source, relationships, rel_type, fixed) in checks {
+        for relationship in relationships
+            .relationships
+            .iter()
+            .filter(|relationship| relationship.rel_type == rel_type)
+        {
+            if !relationship_target_is_internal(relationship) {
+                continue;
+            }
+            let target =
+                resolve_relationship_target(source, &relationship.target).to_ascii_lowercase();
+            if !target.eq_ignore_ascii_case(fixed) && folded.contains(&target) {
+                return Err(Error::InvalidArgument(format!(
+                    "relationship {} targets {target}, but this part must be {fixed}",
+                    relationship.id
+                )));
+            }
+        }
+    }
+    for fixed in ["xl/sharedStrings.xml", "xl/theme/theme1.xml"] {
+        if !package_paths.contains(fixed) && folded.contains(&fixed.to_ascii_lowercase()) {
+            return Err(Error::InvalidArgument(format!(
+                "package part {fixed} is stored under a different case"
             )));
         }
     }

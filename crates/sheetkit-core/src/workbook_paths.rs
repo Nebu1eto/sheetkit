@@ -1,5 +1,9 @@
 use sheetkit_xml::relationships::Relationships;
 
+/// Longest part name, in bytes, that a save reuses from a relationship
+/// target. Longer targets get a freshly allocated part name instead.
+pub(crate) const MAX_REUSED_PART_NAME_BYTES: usize = 1024;
+
 /// Create an empty relationships container.
 pub(crate) fn default_relationships() -> Relationships {
     Relationships {
@@ -37,6 +41,23 @@ pub(crate) fn resolve_relationship_target(source_part: &str, target: &str) -> St
     }
 
     parts.join("/")
+}
+
+/// Whether a ZIP entry name is a package-relative OPC part name.
+///
+/// Rejects empty names, a leading `/`, empty, `.` or `..` segments,
+/// backslashes, colons and control characters. One trailing `/` (a ZIP
+/// directory entry) is accepted.
+pub(crate) fn is_valid_package_entry_name(name: &str) -> bool {
+    let body = name.strip_suffix('/').unwrap_or(name);
+    !body.is_empty()
+        && !body.starts_with('/')
+        && !body
+            .chars()
+            .any(|ch| ch == '\\' || ch == ':' || ch.is_control())
+        && body
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
 /// Get the `.rels` part path for a package part.
@@ -111,6 +132,35 @@ mod tests {
             relationship_part_path("xl/drawings/drawing3.xml"),
             "xl/drawings/_rels/drawing3.xml.rels"
         );
+    }
+
+    #[test]
+    fn test_is_valid_package_entry_name() {
+        for name in [
+            "[Content_Types].xml",
+            "xl/worksheets/sheet1.xml",
+            "xl/",
+            "xl/media/caf\u{e9}.bin",
+            "customXml/item 1.xml",
+        ] {
+            assert!(is_valid_package_entry_name(name), "{name:?}");
+        }
+        for name in [
+            "",
+            "/",
+            "/xl/workbook.xml",
+            "../evil.txt",
+            "xl/../evil.txt",
+            "xl/./evil.txt",
+            "xl//evil.txt",
+            "xl/evil.txt//",
+            "xl\\evil.txt",
+            "C:/evil.txt",
+            "xl/a\0b.bin",
+            "xl/a\u{7f}b.bin",
+        ] {
+            assert!(!is_valid_package_entry_name(name), "{name:?}");
+        }
     }
 
     #[test]

@@ -903,6 +903,12 @@ impl<W: Write + Seek> ZipWriter<W> {
         options: FileOptions<T>,
         raw_values: Option<ZipRawValues>,
     ) -> ZipResult<()> {
+        // A ZIP header stores the name length in 16 bits; reject a longer
+        // name before any writer state changes.
+        let name = name.to_string();
+        if u16::try_from(name.len()).is_err() {
+            return Err(InvalidArchive("File name is too long"));
+        }
         self.finish_file()?;
 
         let header_start = self.inner.get_plain().stream_position()?;
@@ -3734,5 +3740,60 @@ mod test {
         let _ = writer.finish_into_readable()?;
 
         Ok(())
+    }
+
+    #[test]
+    fn overlong_entry_name_is_an_error_and_the_archive_stays_valid() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file("kept.txt", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"kept").unwrap();
+
+        let overlong = "a".repeat(usize::from(u16::MAX) + 1);
+        let error = writer
+            .start_file(overlong.as_str(), SimpleFileOptions::default())
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::result::ZipError::InvalidArchive(_)),
+            "unexpected error: {error:?}"
+        );
+
+        let longest = "b".repeat(usize::from(u16::MAX));
+        writer
+            .start_file(longest.as_str(), SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"longest").unwrap();
+
+        let bytes = writer.finish().unwrap().into_inner();
+        let archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let names: Vec<&str> = archive.file_names().collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"kept.txt"));
+        assert!(names.contains(&longest.as_str()));
+    }
+
+    #[test]
+    fn dropping_a_writer_after_an_overlong_entry_name_does_not_panic() {
+        let mut buffer = Vec::new();
+        {
+            let mut writer = ZipWriter::new(Cursor::new(&mut buffer));
+            let overlong = "c".repeat(70_000);
+            assert!(writer
+                .start_file(overlong.as_str(), SimpleFileOptions::default())
+                .is_err());
+        }
+        let archive = ZipArchive::new(Cursor::new(buffer)).unwrap();
+        assert_eq!(archive.len(), 0);
+    }
+
+    #[test]
+    fn central_header_with_an_overlong_name_is_an_error() {
+        let file = crate::types::ZipFileData {
+            file_name_raw: vec![b'd'; usize::from(u16::MAX) + 1].into(),
+            ..Default::default()
+        };
+        assert!(file.block().is_err());
+        assert!(file.local_block().is_err());
     }
 }

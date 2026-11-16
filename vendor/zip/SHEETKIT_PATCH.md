@@ -33,6 +33,12 @@ The fork drops the `clap` dev-dependency, which only the unvendored upstream
 examples used; its exact pin conflicted with the SheetKit workspace.
 It also corrects four intra-doc link paths in `read.rs` and `spec.rs` so the
 workspace rustdoc build passes with warnings denied.
+On the write side, `start_entry` rejects a file name longer than 65,535 bytes
+with `ZipError::InvalidArchive` before it changes any writer state, and the
+local and central header builders in `types.rs` return that error instead of
+unwrapping a failed 16-bit conversion of the name, extra field, or comment
+length. Upstream panicked there, and the panic repeated in
+`ZipWriter::drop`, which aborted the process.
 
 SheetKit uses an exact path-and-version dependency during development. A
 published SheetKit package resolves the same exact `sheetkit-zip` version from
