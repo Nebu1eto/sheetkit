@@ -1928,8 +1928,10 @@ impl Workbook {
 
     /// Serialize a sheet's cell data into a compact binary buffer (v2 format).
     /// The v2 format inlines strings with each cell, eliminating the global
-    /// string table and enabling incremental row-by-row decoding. A repeated
-    /// shared string is stored once and referenced from later cells.
+    /// string table and enabling incremental row-by-row decoding. With
+    /// `stringReferences: true`, a repeated shared string is stored once and
+    /// referenced from later cells (buffer version 3); by default every
+    /// string is written inline (version 2).
     #[napi(catch_unwind)]
     pub fn get_rows_buffer_v2(
         &self,

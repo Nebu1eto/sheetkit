@@ -2003,7 +2003,9 @@ pub(crate) fn js_traversal_options_to_core(
         }
     };
     let limits = js_traversal_limits_to_core(js.limits.as_ref())?;
-    Ok(TraversalOptions::new(mode).with_limits(limits))
+    Ok(TraversalOptions::new(mode)
+        .with_limits(limits)
+        .with_string_references(js.string_references.unwrap_or(false)))
 }
 
 pub(crate) fn js_dense_traversal_limits_to_core(
@@ -2408,6 +2410,27 @@ mod tests {
         );
         parsed.max_parsed_element_bytes = Some(f64::NAN);
         assert!(js_open_options_to_core(Some(&parsed)).is_err());
+    }
+
+    #[test]
+    fn traversal_string_references_default_to_false() {
+        let options = |string_references| crate::types::JsTraversalOptions {
+            mode: None,
+            limits: None,
+            string_references,
+        };
+        assert!(!js_traversal_options_to_core(None)
+            .unwrap()
+            .string_references());
+        assert!(!js_traversal_options_to_core(Some(&options(None)))
+            .unwrap()
+            .string_references());
+        assert!(!js_traversal_options_to_core(Some(&options(Some(false))))
+            .unwrap()
+            .string_references());
+        assert!(js_traversal_options_to_core(Some(&options(Some(true))))
+            .unwrap()
+            .string_references());
     }
 
     #[test]

@@ -201,6 +201,15 @@ export interface TraversalOptions {
   mode?: TraversalMode;
   /** Per-operation finite limits. Omitted fields use secure finite defaults. */
   limits?: TraversalLimits;
+  /**
+   * Let `getRowsBufferV2` store a repeated shared string once and reference
+   * it from later cells (buffer version 3, readable by SheetKit 1.1 and later
+   * decoders). Default: false, which writes every string inline (version 2).
+   * Ignored by the v1 buffer. SheetKit's own row readers and exporters
+   * (`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`,
+   * `toHTML`) always use references internally.
+   */
+  stringReferences?: boolean;
 }
 
 /** Copy only the traversal fields the native row readers accept, or undefined when none are set. */
@@ -2480,11 +2489,18 @@ class Workbook {
 
   #rowsBuffer(sheet: string, options?: TraversalOptions): Buffer {
     options = ownSnapshot(options);
-    const nativeOptions = toNativeTraversalOptions(options);
 
-    return options?.mode === 'dense'
-      ? this.#native.getRowsBuffer(sheet, nativeOptions)
-      : this.#native.getRowsBufferV2(sheet, nativeOptions);
+    if (options?.mode === 'dense') {
+      return this.#native.getRowsBuffer(sheet, toNativeTraversalOptions(options));
+    }
+
+    // SheetKit's decoders read string references, so its own sparse readers
+    // always request them and transfer one copy of each repeated string.
+    return this.#native.getRowsBufferV2(sheet, {
+      mode: options?.mode,
+      limits: options?.limits,
+      stringReferences: true,
+    });
   }
 
   /**
@@ -2536,8 +2552,10 @@ class Workbook {
    * Serialize a sheet's cell data into a v2 binary buffer with inline strings.
    * The v2 format eliminates the global string table, enabling incremental
    * row-by-row decoding without eagerly materializing all strings.
-   * A repeated shared string is stored once and referenced from later cells
-   * (buffer version 3).
+   * By default every string is written inline (buffer version 2, readable by
+   * every SheetKit decoder). With `stringReferences: true`, a repeated shared
+   * string is stored once and referenced from later cells (buffer version 3),
+   * which needs a SheetKit 1.1 or later decoder.
    */
   getRowsBufferV2(sheet: string, options?: TraversalOptions): Buffer {
     return this.#native.getRowsBufferV2(sheet, ownSnapshot(options));

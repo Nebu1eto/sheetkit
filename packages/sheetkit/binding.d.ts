@@ -376,8 +376,10 @@ export declare class Workbook {
   /**
    * Serialize a sheet's cell data into a compact binary buffer (v2 format).
    * The v2 format inlines strings with each cell, eliminating the global
-   * string table and enabling incremental row-by-row decoding. A repeated
-   * shared string is stored once and referenced from later cells.
+   * string table and enabling incremental row-by-row decoding. With
+   * `stringReferences: true`, a repeated shared string is stored once and
+   * referenced from later cells (buffer version 3); by default every
+   * string is written inline (version 2).
    */
   getRowsBufferV2(sheet: string, options?: JsTraversalOptions | undefined | null): Buffer
   /**
@@ -1367,6 +1369,13 @@ export interface JsTraversalOptions {
   mode?: string
   /** Finite resource limits for this traversal. */
   limits?: JsTraversalLimits
+  /**
+   * Let v2 row buffers store a repeated shared string once and reference
+   * it from later cells (buffer version 3). Default: false, which writes
+   * every string inline (version 2). Ignored by v1 buffers and other
+   * traversals.
+   */
+  stringReferences?: boolean
 }
 
 /** Finite limits for VBA project loading and module extraction. */

@@ -1964,6 +1964,21 @@ fn read_sheet(wb: &mut Workbook, sheet: &str, trace: &mut Trace) {
             "sheet_to_raw_buffer_v2",
             sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2(worksheet, sst)
         );
+        if let Ok(buffer) = call!(
+            trace,
+            "sheet_to_raw_buffer_v2_with_string_references",
+            sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options(
+                worksheet,
+                sst,
+                sheetkit_core::traversal::TraversalOptions::default().with_string_references(true),
+            )
+        ) {
+            let _ = call!(
+                trace,
+                "raw_buffer_v2_with_string_references_to_cells",
+                sheetkit_core::raw_transfer_write::raw_buffer_to_cells(&buffer)
+            );
+        }
     }
     let _ = call!(trace, "get_comments", wb.get_comments(sheet));
     let _ = call!(

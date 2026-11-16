@@ -438,6 +438,11 @@ pub struct JsTraversalOptions {
     pub mode: Option<String>,
     /// Finite resource limits for this traversal.
     pub limits: Option<JsTraversalLimits>,
+    /// Let v2 row buffers store a repeated shared string once and reference
+    /// it from later cells (buffer version 3). Default: false, which writes
+    /// every string inline (version 2). Ignored by v1 buffers and other
+    /// traversals.
+    pub string_references: Option<bool>,
 }
 
 /// A single cell entry with its row number and value.

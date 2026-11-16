@@ -88,10 +88,10 @@ function decoderErrors(buf: Buffer): unknown[] {
   });
 }
 
-describe('repeated shared strings in the default row transfer', () => {
-  it('stores a repeated shared string once in the v2 buffer', () => {
+describe('repeated shared strings in the row transfer', () => {
+  it('stores a repeated shared string once in a v2 buffer with string references', () => {
     const wb = repeatedStringWorkbook(10, 100);
-    const buf = wb.getRowsBufferV2('Sheet1');
+    const buf = wb.getRowsBufferV2('Sheet1', { stringReferences: true });
 
     expect(buf.readUInt16LE(4)).toBe(3);
     // One inline copy plus a 7-byte reference for each of the other 999 cells.
@@ -127,7 +127,10 @@ describe('repeated shared strings in the default row transfer', () => {
     const json = wb.toJSON('Sheet1', { ...options, header: false });
     expect(json).toHaveLength(10);
 
-    const sheet = new SheetData(wb.getRowsBufferV2('Sheet1', options));
+    const sheet = new SheetData(
+      wb.getRowsBufferV2('Sheet1', { ...options, stringReferences: true }),
+    );
+
     expect(sheet.getCell(10, 100)).toBe(LONG_TEXT);
     expect(sheet.getCellType(10, 100)).toBe('string');
   });
@@ -139,7 +142,7 @@ describe('repeated shared strings in the default row transfer', () => {
       ['south', 'north', 2],
       ['north', 'east', 'south'],
     ]);
-    const v2 = wb.getRowsBufferV2('Sheet1');
+    const v2 = wb.getRowsBufferV2('Sheet1', { stringReferences: true });
     expect(v2.readUInt16LE(4)).toBe(3);
 
     const v1 = wb.getRowsBuffer('Sheet1');
@@ -157,7 +160,7 @@ describe('repeated shared strings in the default row transfer', () => {
     const wb = new Workbook();
     wb.setSheetData('Sheet1', [['one', 'two', 'three']]);
 
-    expect(wb.getRowsBufferV2('Sheet1').readUInt16LE(4)).toBe(2);
+    expect(wb.getRowsBufferV2('Sheet1', { stringReferences: true }).readUInt16LE(4)).toBe(2);
   });
 });
 

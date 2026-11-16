@@ -103,14 +103,19 @@ impl TraversalLimits {
 }
 
 /// Options controlling one worksheet traversal.
+///
+/// The default is sparse traversal with the default finite limits and no
+/// string references in v2 row buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TraversalOptions {
     mode: TraversalMode,
     limits: TraversalLimits,
+    string_references: bool,
 }
 
 impl TraversalOptions {
     /// Creates options for a traversal mode using default finite limits.
+    /// String references start disabled.
     pub const fn new(mode: TraversalMode) -> Self {
         Self {
             mode,
@@ -120,6 +125,7 @@ impl TraversalOptions {
                 max_cells: DEFAULT_MAX_CELLS,
                 max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             },
+            string_references: false,
         }
     }
 
@@ -127,6 +133,27 @@ impl TraversalOptions {
     pub const fn with_limits(mut self, limits: TraversalLimits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// Enables or disables string references in v2 row buffers.
+    ///
+    /// When enabled, the v2 encoder
+    /// ([`sheet_to_raw_buffer_v2_with_options`](crate::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options)
+    /// and the other `_with_options` variants) stores each repeated
+    /// non-empty shared string once and writes a 0x08 reference record for
+    /// every later cell, marking the buffer as header version 3. Decoders
+    /// older than that version cannot read such buffers. When disabled (the
+    /// default), every string is written inline and the buffer stays at
+    /// version 2. The v1 buffer and other traversals ignore this setting.
+    pub const fn with_string_references(mut self, enabled: bool) -> Self {
+        self.string_references = enabled;
+        self
+    }
+
+    /// Returns whether v2 row buffers may use string references. Defaults
+    /// to `false`.
+    pub const fn string_references(self) -> bool {
+        self.string_references
     }
 
     /// Returns the selected traversal mode.

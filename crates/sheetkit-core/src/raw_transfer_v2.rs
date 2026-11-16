@@ -36,9 +36,13 @@
 //!          that record's type and text
 //! ```
 //!
-//! The encoder writes a 0x08 record for every repeated non-empty shared
-//! string after its first cell, so a string referenced by many cells is
-//! stored once. A buffer without repeats is written as version 2.
+//! By default every string is written inline and the header says version 2.
+//! With [`TraversalOptions::with_string_references`] enabled, the encoder
+//! writes a 0x08 record for every repeated non-empty shared string after its
+//! first cell, so a string referenced by many cells is stored once; such a
+//! buffer says version 3. With the option enabled, a buffer without repeats
+//! is still written as version 2. Either way the whole buffer size is
+//! computed and checked against `max_output_bytes` before it is allocated.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -151,12 +155,16 @@ impl RowEntriesV2<'_> {
 ///
 /// The v2 format inlines all string data with each cell, eliminating the global
 /// string table. This enables incremental row-by-row decoding without eagerly
-/// decoding all strings.
+/// decoding all strings. Uses [`TraversalOptions::default`], so the buffer is
+/// version 2 and contains no string references.
 pub fn sheet_to_raw_buffer_v2(ws: &WorksheetXml, sst: &SharedStringTable) -> Result<Vec<u8>> {
     sheet_to_raw_buffer_v2_with_options(ws, sst, TraversalOptions::default())
 }
 
 /// Serializes a worksheet in canonical v2 sparse format with finite options.
+///
+/// Repeated shared strings become 0x08 references (version 3) only when
+/// [`TraversalOptions::string_references`] is enabled.
 pub fn sheet_to_raw_buffer_v2_with_options(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -166,6 +174,7 @@ pub fn sheet_to_raw_buffer_v2_with_options(
 }
 
 /// Serialize a worksheet while promoting numeric cells that use date styles.
+/// Uses [`TraversalOptions::default`], so no string references are written.
 pub fn sheet_to_raw_buffer_v2_with_date_styles(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -180,6 +189,9 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles(
 }
 
 /// Serializes a worksheet in canonical v2 sparse format with date styles.
+///
+/// Repeated shared strings become 0x08 references (version 3) only when
+/// [`TraversalOptions::string_references`] is enabled.
 pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -232,7 +244,11 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         occupied_rows,
     )?;
     cell_entries.sort_unstable_by_key(|row| row.row_num);
-    let has_string_refs = apply_shared_string_refs(&mut cell_entries, shared_strings)?;
+    let has_string_refs = if options.string_references() {
+        apply_shared_string_refs(&mut cell_entries, shared_strings)?
+    } else {
+        false
+    };
     let version = if has_string_refs {
         VERSION_V2_STRING_REFS
     } else {
@@ -1447,10 +1463,65 @@ mod tests {
         (ws, sst)
     }
 
+    fn with_string_references() -> TraversalOptions {
+        TraversalOptions::default().with_string_references(true)
+    }
+
+    #[test]
+    fn repeated_shared_strings_stay_inline_by_default() {
+        let (ws, sst) = repeated_shared_string_sheet(3, 2, 5);
+        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+
+        assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
+        // Every cell carries its own inline 0x02 record.
+        let expected = HEADER_SIZE + 3 * 8 + 3 * 2 + 6 * (3 + 4 + 5);
+        assert_eq!(buf.len(), expected);
+        let cell_data_start = HEADER_SIZE + 3 * 8;
+        for row in 0..3 {
+            let offset = read_u32_le(&buf, HEADER_SIZE + row * 8 + 4) as usize;
+            let cells = read_v2_row_cells(&buf, cell_data_start + offset);
+            assert_eq!(cells.len(), 2);
+            for (_, tag, text) in cells {
+                assert_eq!(tag, TYPE_STRING);
+                assert_eq!(text, "AAAAA");
+            }
+        }
+
+        let referenced =
+            sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
+        assert_eq!(read_u16_le(&referenced, 4), VERSION_V2_STRING_REFS);
+        assert!(referenced.len() < buf.len());
+    }
+
+    #[test]
+    fn default_buffer_with_repeats_is_bounded_by_the_output_limit() {
+        let (ws, sst) = repeated_shared_string_sheet(10, 100, 32_767);
+        let limits = TraversalLimits::new(10, 100, 1_000, 64 * 1024).unwrap();
+        let error = sheet_to_raw_buffer_v2_with_options(
+            &ws,
+            &sst,
+            TraversalOptions::default().with_limits(limits),
+        )
+        .unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension_code(), "output_bytes");
+        assert_eq!(metadata.limit(), 64 * 1024);
+    }
+
+    #[test]
+    fn string_references_are_off_unless_requested() {
+        assert!(!TraversalOptions::default().string_references());
+        assert!(!TraversalOptions::new(TraversalMode::Sparse).string_references());
+        assert!(with_string_references().string_references());
+        assert!(!with_string_references()
+            .with_string_references(false)
+            .string_references());
+    }
+
     #[test]
     fn repeated_shared_strings_are_stored_once() {
         let (ws, sst) = repeated_shared_string_sheet(100, 100, 32_767);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
 
         assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
         // One inline copy, then a 7-byte reference record per other cell.
@@ -1483,7 +1554,7 @@ mod tests {
         let buf = sheet_to_raw_buffer_v2_with_options(
             &ws,
             &sst,
-            TraversalOptions::default().with_limits(limits),
+            with_string_references().with_limits(limits),
         )
         .unwrap();
         assert!(buf.len() < 64 * 1024);
@@ -1501,7 +1572,7 @@ mod tests {
                 make_cell("D1", 4, CellTypeTag::InlineString, Some("one")),
             ],
         )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
 
         assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
         let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
@@ -1519,7 +1590,7 @@ mod tests {
                 make_cell("B1", 2, CellTypeTag::SharedString, Some("0")),
             ],
         )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
 
         assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
         let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
@@ -1540,6 +1611,7 @@ mod tests {
         )]);
 
         assert!(sheet_to_raw_buffer_v2(&ws, &sst).is_err());
+        assert!(sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).is_err());
     }
 
     #[test]
@@ -1565,7 +1637,7 @@ mod tests {
                 vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("0"))],
             ),
         ]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
 
         assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
         let cell_data_start = HEADER_SIZE + 2 * 8;
@@ -1598,7 +1670,7 @@ mod tests {
                 ],
             ),
         ]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+        let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, with_string_references()).unwrap();
         assert_eq!(read_u16_le(&buf, 4), VERSION_V2_STRING_REFS);
 
         let rows = crate::raw_transfer_write::raw_buffer_to_cells(&buf).unwrap();
