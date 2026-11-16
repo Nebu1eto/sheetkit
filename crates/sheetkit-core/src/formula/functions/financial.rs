@@ -83,7 +83,7 @@ pub fn fn_irr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.1
     };
-    match calc_irr(&values, guess) {
+    match calc_irr(&values, guess, ctx)? {
         Some(irr) => Ok(CellValue::Number(irr)),
         None => Ok(CellValue::Error("#NUM!".to_string())),
     }
@@ -171,7 +171,7 @@ pub fn fn_rate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.1
     };
-    match calc_rate(nper, pmt, pv, fv, pmt_type, guess) {
+    match calc_rate(nper, pmt, pv, fv, pmt_type, guess, ctx)? {
         Some(rate) => Ok(CellValue::Number(rate)),
         None => Ok(CellValue::Error("#NUM!".to_string())),
     }
@@ -582,7 +582,7 @@ pub fn fn_xirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !has_positive || !has_negative {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    match calc_xirr(&values, &dates, guess) {
+    match calc_xirr(&values, &dates, guess, ctx)? {
         Some(irr) => Ok(CellValue::Number(irr)),
         None => Ok(CellValue::Error("#NUM!".to_string())),
     }
@@ -629,41 +629,61 @@ fn calc_ipmt(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, pmt_type: i32) ->
     }
 }
 
-fn calc_irr(values: &[f64], guess: f64) -> Option<f64> {
+/// Evaluation work of one Newton iteration over `values`.
+fn newton_iteration_work(values: &[f64]) -> u64 {
+    u64::try_from(values.len()).unwrap_or(u64::MAX)
+}
+
+/// Solve IRR by Newton iteration, charging each iteration's pass over
+/// `values` before it runs. Returns `None` when there is no solution.
+fn calc_irr(values: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
     let has_positive = values.iter().any(|v| *v > 0.0);
     let has_negative = values.iter().any(|v| *v < 0.0);
     if !has_positive || !has_negative {
-        return None;
+        return Ok(None);
     }
+    let iteration_work = newton_iteration_work(values);
     let mut rate = guess;
     for _ in 0..100 {
+        ctx.charge_evaluation_work(iteration_work)?;
         let mut npv = 0.0;
         let mut dnpv = 0.0;
         for (i, v) in values.iter().enumerate() {
             let denom = (1.0 + rate).powi(i as i32);
             if denom == 0.0 {
-                return None;
+                return Ok(None);
             }
             npv += v / denom;
             dnpv -= (i as f64) * v / (1.0 + rate).powi(i as i32 + 1);
         }
         if dnpv.abs() < 1e-15 {
-            return None;
+            return Ok(None);
         }
         let new_rate = rate - npv / dnpv;
         if (new_rate - rate).abs() < 1e-10 {
-            return Some(new_rate);
+            return Ok(Some(new_rate));
         }
         rate = new_rate;
     }
-    None
+    Ok(None)
 }
 
-fn calc_rate(nper: f64, pmt: f64, pv: f64, fv: f64, pmt_type: i32, guess: f64) -> Option<f64> {
+/// Solve RATE by Newton iteration, charging one unit of evaluation work per
+/// iteration. Returns `None` when there is no solution.
+fn calc_rate(
+    nper: f64,
+    pmt: f64,
+    pv: f64,
+    fv: f64,
+    pmt_type: i32,
+    guess: f64,
+    ctx: &Evaluator,
+) -> Result<Option<f64>> {
     let mut rate = guess;
     for _ in 0..100 {
+        ctx.charge_evaluation_work(1)?;
         if rate <= -1.0 {
-            return None;
+            return Ok(None);
         }
         let pow = (1.0 + rate).powf(nper);
         let factor = if pmt_type != 0 { 1.0 + rate } else { 1.0 };
@@ -678,42 +698,46 @@ fn calc_rate(nper: f64, pmt: f64, pv: f64, fv: f64, pmt_type: i32, guess: f64) -
                         0.0
                     });
         if dy.abs() < 1e-15 {
-            return None;
+            return Ok(None);
         }
         let new_rate = rate - y / dy;
         if (new_rate - rate).abs() < 1e-10 {
-            return Some(new_rate);
+            return Ok(Some(new_rate));
         }
         rate = new_rate;
     }
-    None
+    Ok(None)
 }
 
-fn calc_xirr(values: &[f64], dates: &[f64], guess: f64) -> Option<f64> {
+/// Solve XIRR by Newton iteration, charging each iteration's pass over
+/// `values` before it runs. Returns `None` when there is no solution.
+fn calc_xirr(values: &[f64], dates: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
     let d0 = dates[0];
+    let iteration_work = newton_iteration_work(values);
     let mut rate = guess;
     for _ in 0..100 {
+        ctx.charge_evaluation_work(iteration_work)?;
         let mut npv = 0.0;
         let mut dnpv = 0.0;
         for (i, v) in values.iter().enumerate() {
             let days = (dates[i] - d0) / 365.0;
             let denom = (1.0 + rate).powf(days);
             if denom == 0.0 || !denom.is_finite() {
-                return None;
+                return Ok(None);
             }
             npv += v / denom;
             dnpv -= days * v / ((1.0 + rate).powf(days + 1.0));
         }
         if dnpv.abs() < 1e-15 {
-            return None;
+            return Ok(None);
         }
         let new_rate = rate - npv / dnpv;
         if (new_rate - rate).abs() < 1e-10 {
-            return Some(new_rate);
+            return Ok(Some(new_rate));
         }
         rate = new_rate;
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]

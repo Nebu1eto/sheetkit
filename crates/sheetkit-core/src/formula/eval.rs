@@ -569,7 +569,11 @@ pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> std::cmp::Ordering {
         | (CellValue::Number(a), CellValue::Date(b))
         | (CellValue::Date(a), CellValue::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
         (CellValue::String(a), CellValue::String(b)) => {
-            a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
+            // Same order as comparing `to_ascii_lowercase` copies, without
+            // allocating them for every cell of a lookup range.
+            a.bytes()
+                .map(|byte| byte.to_ascii_lowercase())
+                .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
         }
         (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
         _ => Ordering::Equal,
@@ -819,6 +823,42 @@ mod tests {
 
         fn current_sheet(&self) -> &str {
             "Sheet1"
+        }
+    }
+
+    #[test]
+    fn string_comparison_matches_ascii_lowercased_copies() {
+        let words = [
+            "",
+            "a",
+            "A",
+            "ab",
+            "aB",
+            "b",
+            "Z",
+            "_",
+            "[",
+            "abc",
+            "ABD",
+            "Caf\u{e9}",
+            "CAF\u{c9}",
+            "caf\u{c9}",
+            "\u{212a}",
+            "k",
+            "\u{d55c}",
+            "a\u{0}",
+        ];
+        for left in words {
+            for right in words {
+                assert_eq!(
+                    compare_values(
+                        &CellValue::String(left.to_string()),
+                        &CellValue::String(right.to_string())
+                    ),
+                    left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()),
+                    "{left:?} vs {right:?}"
+                );
+            }
         }
     }
 

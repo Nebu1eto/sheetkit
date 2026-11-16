@@ -45,9 +45,8 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
     if trimmed.is_empty() {
         return Err(Error::Internal("empty formula".to_string()));
     }
-    let (tokens, parenthesis_depth, unary_depth, binary_operators) = lexical_metrics(trimmed);
-    budget.check_nesting(parenthesis_depth.saturating_add(1))?;
-    budget.check_nesting(unary_depth.saturating_add(1))?;
+    let (tokens, nesting_depth, binary_operators) = lexical_metrics(trimmed);
+    budget.check_nesting(nesting_depth)?;
     budget.check_binary_chain(binary_operators)?;
     budget.charge_lexical(input_bytes, tokens)?;
 
@@ -64,7 +63,14 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
     }
 }
 
-fn lexical_metrics(input: &str) -> (u64, u64, u64, u64) {
+/// Scan formula text once and return `(tokens, nesting_depth, binary_chain)`.
+///
+/// `nesting_depth` is an upper bound on the AST depth that
+/// `Expr::structural_metrics` reports for the parsed formula, and therefore
+/// on the parser's recursion depth. It counts parentheses, unary prefixes,
+/// and postfix `%` along one combined path, so interleaving them cannot
+/// multiply the real depth past the limit.
+fn lexical_metrics(input: &str) -> (u64, u64, u64) {
     // ASCII bytes are exactly the chars they encode, so the byte iterator
     // yields the same sequence without UTF-8 decoding.
     if input.is_ascii() {
@@ -74,17 +80,33 @@ fn lexical_metrics(input: &str) -> (u64, u64, u64, u64) {
     }
 }
 
-fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u64) {
+fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
     let mut tokens = 0_u64;
-    let mut parenthesis_depth = 0_u64;
-    let mut max_parenthesis_depth = 0_u64;
-    let mut unary_run = 0_u64;
-    let mut max_unary_run = 0_u64;
     let mut max_binary_chain = 0_u64;
     let mut binary_chains = [0_u64; 129];
     let mut expects_operand = [true; 129];
+    // Depth of an operand that starts fresh in each frame, the depth of the
+    // node that opened each frame, and the deepest node seen in each frame.
+    let mut operand_base = [1_u64; 129];
+    let mut opener_depth = [1_u64; 129];
+    let mut frame_peak = [1_u64; 129];
+    // Depth of the next primary in the current frame (base plus prefixes),
+    // the deepest node of the last completed operand (postfix `%` wraps
+    // it), and the deepest node overall.
+    let mut depth = 1_u64;
+    let mut operand_peak = 1_u64;
+    let mut max_depth = 1_u64;
     let mut frame = 0_usize;
     let mut chars = chars.peekable();
+
+    // A completed primary sits at the current depth.
+    macro_rules! complete_primary {
+        () => {{
+            operand_peak = depth;
+            frame_peak[frame] = frame_peak[frame].max(depth);
+            max_depth = max_depth.max(depth);
+        }};
+    }
 
     while let Some(ch) = chars.next() {
         if ch.is_whitespace() {
@@ -102,7 +124,7 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u
                         }
                     }
                 }
-                unary_run = 0;
+                complete_primary!();
                 expects_operand[frame] = false;
             }
             '\'' => {
@@ -118,35 +140,40 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u
                 if chars.peek().is_some_and(|next| *next == '!') {
                     chars.next();
                 }
-                unary_run = 0;
+                complete_primary!();
                 expects_operand[frame] = false;
             }
             '(' => {
-                parenthesis_depth = parenthesis_depth.saturating_add(1);
-                max_parenthesis_depth = max_parenthesis_depth.max(parenthesis_depth);
+                let opener = depth;
+                depth = depth.saturating_add(1);
+                max_depth = max_depth.max(depth);
                 if frame < 128 {
                     frame += 1;
                     binary_chains[frame] = 0;
                     expects_operand[frame] = true;
+                    operand_base[frame] = depth;
+                    opener_depth[frame] = opener;
+                    frame_peak[frame] = depth;
                 }
-                unary_run = 0;
             }
             ')' => {
-                parenthesis_depth = parenthesis_depth.saturating_sub(1);
                 max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                // The closed group is the operand that a following `%` wraps.
+                operand_peak = frame_peak[frame];
+                depth = opener_depth[frame];
                 frame = frame.saturating_sub(1);
+                frame_peak[frame] = frame_peak[frame].max(operand_peak);
                 expects_operand[frame] = false;
-                unary_run = 0;
             }
             '+' | '-' => {
                 if expects_operand[frame] {
-                    unary_run = unary_run.saturating_add(1);
-                    max_unary_run = max_unary_run.max(unary_run);
+                    depth = depth.saturating_add(1);
+                    max_depth = max_depth.max(depth);
                 } else {
                     binary_chains[frame] = binary_chains[frame].saturating_add(1);
                     max_binary_chain = max_binary_chain.max(binary_chains[frame]);
                     expects_operand[frame] = true;
-                    unary_run = 0;
+                    depth = operand_base[frame];
                 }
             }
             '#' => {
@@ -155,7 +182,7 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u
                 }) {
                     chars.next();
                 }
-                unary_run = 0;
+                complete_primary!();
                 expects_operand[frame] = false;
             }
             c if c.is_alphanumeric() || matches!(c, '_' | '$' | '.') => {
@@ -165,7 +192,7 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u
                 }) {
                     chars.next();
                 }
-                unary_run = 0;
+                complete_primary!();
                 expects_operand[frame] = false;
             }
             '<' | '>' => {
@@ -174,41 +201,37 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64, u
                 if chars.peek().is_some_and(|next| matches!(*next, '=' | '>')) {
                     chars.next();
                 }
-                unary_run = 0;
+                depth = operand_base[frame];
                 expects_operand[frame] = true;
             }
             '*' | '/' | '^' | '&' | '=' => {
                 binary_chains[frame] = binary_chains[frame].saturating_add(1);
                 max_binary_chain = max_binary_chain.max(binary_chains[frame]);
-                unary_run = 0;
+                depth = operand_base[frame];
                 expects_operand[frame] = true;
             }
             ',' => {
                 max_binary_chain = max_binary_chain.max(binary_chains[frame]);
                 binary_chains[frame] = 0;
                 expects_operand[frame] = true;
-                unary_run = 0;
+                depth = operand_base[frame];
             }
             ':' => {
+                // A range is one primary, so its end keeps the start's depth.
                 expects_operand[frame] = true;
-                unary_run = 0;
             }
             '%' => {
                 expects_operand[frame] = false;
-                unary_run = unary_run.saturating_add(1);
-                max_unary_run = max_unary_run.max(unary_run);
+                operand_peak = operand_peak.saturating_add(1);
+                frame_peak[frame] = frame_peak[frame].max(operand_peak);
+                max_depth = max_depth.max(operand_peak);
             }
-            _ => unary_run = 0,
+            _ => {}
         }
     }
     max_binary_chain = max_binary_chain.max(binary_chains[frame]);
 
-    (
-        tokens,
-        max_parenthesis_depth,
-        max_unary_run,
-        max_binary_chain,
-    )
+    (tokens, max_depth, max_binary_chain)
 }
 
 /// `nom::multi::many0` without the eager `Vec::with_capacity(4)`.
@@ -766,6 +789,162 @@ mod tests {
                 .dimension_code(),
             "nesting_depth"
         );
+    }
+
+    /// Run `f` on a thread with a `stack_kib` KiB stack and return its result.
+    fn on_small_stack<T: Send + 'static>(
+        stack_kib: usize,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        std::thread::Builder::new()
+            .stack_size(stack_kib * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn interleaved_unary_and_parentheses_are_rejected_before_recursion() {
+        let unary_paren = format!(
+            "{}1{}",
+            format!("{}(", "-".repeat(63)).repeat(63),
+            ")".repeat(63)
+        );
+        let unary_function = format!(
+            "{}1{}",
+            format!("{}ABS(", "-".repeat(63)).repeat(63),
+            ")".repeat(63)
+        );
+        let percent_paren = format!(
+            "{}1{}",
+            "(".repeat(63),
+            format!("){}", "%".repeat(63)).repeat(63)
+        );
+        for formula in [unary_paren, unary_function, percent_paren] {
+            let error = on_small_stack(256, move || parse_formula(&formula).unwrap_err());
+            let metadata = error.resource_metadata().unwrap();
+            assert_eq!(metadata.dimension_code(), "nesting_depth");
+            assert_eq!(metadata.limit(), 64);
+        }
+    }
+
+    #[test]
+    fn deepest_accepted_formulas_parse_evaluate_clone_and_drop_on_bounded_stack() {
+        let deepest = [
+            format!("{}1{}", "(".repeat(63), ")".repeat(63)),
+            format!("{}1", "-".repeat(63)),
+            format!("1{}", "%".repeat(63)),
+            format!("{}1{}", "SUM(".repeat(63), ")".repeat(63)),
+            format!("{}-1{}", "-(".repeat(31), ")".repeat(31)),
+            format!("{}1{}%", "(".repeat(31), ")%".repeat(31)),
+            format!("{}1{}", "-(".repeat(21), ")%".repeat(21)),
+            format!("-{}1{}", "-ABS(".repeat(31), ")".repeat(31)),
+        ];
+        for formula in deepest {
+            let over = if formula.starts_with('1') {
+                format!("{formula}%")
+            } else {
+                format!("-{formula}")
+            };
+            let rejected = parse_formula(&over).unwrap_err();
+            assert_eq!(
+                rejected.resource_metadata().unwrap().dimension_code(),
+                "nesting_depth",
+                "{over}"
+            );
+
+            // The recursive descent uses about 4.7 KiB per nesting level in
+            // optimized builds (about 300 KiB at depth 64); unoptimized
+            // frames are several times larger.
+            let stack_kib = if cfg!(debug_assertions) { 4096 } else { 512 };
+            on_small_stack(stack_kib, move || {
+                let expr = parse_formula(&formula).unwrap();
+                assert_eq!(expr.structural_metrics().1, 64, "{formula}");
+                let snapshot = crate::formula::eval::CellSnapshot::new("Sheet1".to_string());
+                crate::formula::eval::evaluate(&expr, &snapshot).unwrap();
+                let copy = expr.clone();
+                assert!(!format!("{copy:?}").is_empty());
+                drop(copy);
+                drop(expr);
+            });
+        }
+    }
+
+    /// Deterministic generator of syntactically valid formulas.
+    struct FormulaGenerator(u64);
+
+    impl FormulaGenerator {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+
+        fn expr(&mut self, out: &mut String, budget: u32) {
+            const OPERATORS: [&str; 10] = ["+", "-", "*", "/", "^", "&", "<=", "=", "<>", ">"];
+            for index in 0..=self.below(3) {
+                if index > 0 {
+                    out.push_str(OPERATORS[self.below(10) as usize]);
+                }
+                self.operand(out, budget);
+            }
+        }
+
+        fn operand(&mut self, out: &mut String, budget: u32) {
+            for _ in 0..self.below(3) {
+                out.push(if self.below(2) == 0 { '-' } else { '+' });
+            }
+            let choices = if budget == 0 { 5 } else { 8 };
+            match self.below(choices) {
+                0 => out.push('1'),
+                1 => out.push_str("A1"),
+                2 => out.push_str("A1:B2"),
+                3 => out.push_str("\"x\""),
+                4 => out.push_str("'S'!A1"),
+                5 => {
+                    out.push('(');
+                    self.expr(out, budget - 1);
+                    out.push(')');
+                }
+                6 => {
+                    out.push_str("SUM(");
+                    for index in 0..=self.below(3) {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        self.expr(out, budget - 1);
+                    }
+                    out.push(')');
+                }
+                _ => out.push_str("PI()"),
+            }
+            for _ in 0..self.below(3) {
+                out.push('%');
+            }
+        }
+    }
+
+    #[test]
+    fn lexical_depth_bounds_ast_depth() {
+        let mut generator = FormulaGenerator(0x9e37_79b9_7f4a_7c15);
+        let mut checked = 0;
+        for _ in 0..20_000 {
+            let mut formula = String::new();
+            generator.expr(&mut formula, 6);
+            if let Ok(("", expr)) = parse_expr(&formula) {
+                let (_, lexical_depth, _) = lexical_metrics(&formula);
+                let (_, ast_depth, _) = expr.structural_metrics();
+                assert!(
+                    lexical_depth >= ast_depth,
+                    "{formula}: {lexical_depth} < {ast_depth}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 15_000, "only {checked} formulas parsed");
     }
 
     #[test]

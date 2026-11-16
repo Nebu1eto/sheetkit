@@ -230,103 +230,170 @@ fn finite_number_or_num_error(value: f64) -> Result<CellValue> {
 /// otherwise strings are compared case-insensitively. Wildcards use Excel's
 /// `*` and `?` behavior, with `~` escaping `*`, `?`, or `~`.
 pub fn matches_criteria(cell_value: &CellValue, criteria: &str, ctx: &Evaluator) -> Result<bool> {
-    matches_criteria_with_prepaid(cell_value, criteria, 0, ctx)
+    let criteria = PreparedCriteria::new(Cow::Borrowed(criteria), 0);
+    matches_prepared_criteria(cell_value, &criteria, ctx)
 }
 
-fn matches_criteria_with_prepaid(
-    cell_value: &CellValue,
-    criteria: &str,
-    prepaid_pattern_bytes: u64,
-    ctx: &Evaluator,
-) -> Result<bool> {
-    if criteria.is_empty() {
-        return Ok(matches!(cell_value, CellValue::Empty));
-    }
-    let (op, val_str) = if let Some(rest) = criteria.strip_prefix("<=") {
-        ("<=", rest)
-    } else if let Some(rest) = criteria.strip_prefix(">=") {
-        (">=", rest)
-    } else if let Some(rest) = criteria.strip_prefix("<>") {
-        ("<>", rest)
-    } else if let Some(rest) = criteria.strip_prefix('<') {
-        ("<", rest)
-    } else if let Some(rest) = criteria.strip_prefix('>') {
-        (">", rest)
-    } else if let Some(rest) = criteria.strip_prefix('=') {
-        ("=", rest)
-    } else {
-        ("=", criteria)
-    };
-
-    let cell_num = coerce_to_number(cell_value).ok();
-    let crit_num: Option<f64> = val_str.parse().ok();
-
-    if crit_num.is_some() && matches!(cell_value, CellValue::Empty) {
-        return Ok(false);
-    }
-
-    if let (Some(cn), Some(crn)) = (cell_num, crit_num) {
-        return Ok(match op {
-            "<=" => cn <= crn,
-            ">=" => cn >= crn,
-            "<>" => (cn - crn).abs() > f64::EPSILON,
-            "<" => cn < crn,
-            ">" => cn > crn,
-            "=" => (cn - crn).abs() < f64::EPSILON,
-            _ => false,
-        });
-    }
-
-    let uses_wildcards = val_str.contains(['*', '?', '~']);
-    if matches!(op, "=" | "<>") && uses_wildcards {
-        let (cell_text, prepaid_text_bytes) = cell_value_as_wildcard_text(cell_value, ctx)?;
-        let prepaid_decode_bytes = prepaid_pattern_bytes.saturating_add(prepaid_text_bytes);
-        let matched =
-            wildcard_match_with_prepaid(cell_text.as_ref(), val_str, prepaid_decode_bytes, ctx)?;
-        return Ok(if op == "=" { matched } else { !matched });
-    }
-    let cell_text = cell_value_as_text(cell_value);
-    let cell_lower = cell_text.to_lowercase();
-    let crit_lower = val_str.to_lowercase();
-
-    Ok(match op {
-        "=" => cell_lower == crit_lower,
-        "<>" => cell_lower != crit_lower,
-        "<" => cell_lower < crit_lower,
-        ">" => cell_lower > crit_lower,
-        "<=" => cell_lower <= crit_lower,
-        ">=" => cell_lower >= crit_lower,
-        _ => false,
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CriteriaOp {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
 }
 
-pub(crate) struct PreparedCriteria {
-    text: String,
+/// A criteria string split, number-parsed, and lowercased once, so matching
+/// a range costs work proportional to each cell rather than to the
+/// criterion.
+pub(crate) struct PreparedCriteria<'a> {
+    text: Cow<'a, str>,
+    op: CriteriaOp,
+    /// Byte offset of the operand after the operator prefix.
+    operand_start: usize,
+    number: Option<f64>,
+    /// `=` or `<>` with `*`, `?`, or `~` in the operand.
+    wildcard: bool,
+    /// The operand lowercased with `str::to_lowercase`; empty when unused.
+    lower: String,
+    ascii: bool,
     prepaid_match_bytes: u64,
+}
+
+impl<'a> PreparedCriteria<'a> {
+    fn new(text: Cow<'a, str>, prepaid_match_bytes: u64) -> Self {
+        let (op, operand_start) = if text.starts_with("<=") {
+            (CriteriaOp::Le, 2)
+        } else if text.starts_with(">=") {
+            (CriteriaOp::Ge, 2)
+        } else if text.starts_with("<>") {
+            (CriteriaOp::Ne, 2)
+        } else if text.starts_with('<') {
+            (CriteriaOp::Lt, 1)
+        } else if text.starts_with('>') {
+            (CriteriaOp::Gt, 1)
+        } else if text.starts_with('=') {
+            (CriteriaOp::Eq, 1)
+        } else {
+            (CriteriaOp::Eq, 0)
+        };
+        let operand = &text[operand_start..];
+        let number = operand.parse().ok();
+        let wildcard =
+            matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
+        let ascii = operand.is_ascii();
+        let lower = if wildcard {
+            String::new()
+        } else if ascii {
+            operand.to_ascii_lowercase()
+        } else {
+            operand.to_lowercase()
+        };
+        Self {
+            text,
+            op,
+            operand_start,
+            number,
+            wildcard,
+            lower,
+            ascii,
+            prepaid_match_bytes,
+        }
+    }
+
+    fn operand(&self) -> &str {
+        &self.text[self.operand_start..]
+    }
 }
 
 pub(crate) fn prepare_criteria(
     criteria_value: CellValue,
     ctx: &Evaluator,
-) -> Result<PreparedCriteria> {
+) -> Result<PreparedCriteria<'static>> {
     let (text, prepaid_match_bytes) = cell_value_into_criteria_text(criteria_value, ctx)?;
-    Ok(PreparedCriteria {
-        text,
-        prepaid_match_bytes,
-    })
+    Ok(PreparedCriteria::new(Cow::Owned(text), prepaid_match_bytes))
 }
 
+/// Match one cell against prepared criteria.
+///
+/// Numeric comparisons are used when both sides parse as numbers; otherwise
+/// text compares case-insensitively with `str::to_lowercase` semantics.
+/// Wildcard operands use Excel's `*`, `?`, and `~` rules.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
-    criteria: &PreparedCriteria,
+    criteria: &PreparedCriteria<'_>,
     ctx: &Evaluator,
 ) -> Result<bool> {
-    matches_criteria_with_prepaid(
-        cell_value,
-        &criteria.text,
-        criteria.prepaid_match_bytes,
-        ctx,
-    )
+    if criteria.text.is_empty() {
+        return Ok(matches!(cell_value, CellValue::Empty));
+    }
+
+    if let Some(crn) = criteria.number {
+        if matches!(cell_value, CellValue::Empty) {
+            return Ok(false);
+        }
+        if let Ok(cn) = coerce_to_number(cell_value) {
+            return Ok(match criteria.op {
+                CriteriaOp::Le => cn <= crn,
+                CriteriaOp::Ge => cn >= crn,
+                CriteriaOp::Ne => (cn - crn).abs() > f64::EPSILON,
+                CriteriaOp::Lt => cn < crn,
+                CriteriaOp::Gt => cn > crn,
+                CriteriaOp::Eq => (cn - crn).abs() < f64::EPSILON,
+            });
+        }
+    }
+
+    if criteria.wildcard {
+        let (cell_text, prepaid_text_bytes) = cell_value_as_wildcard_text(cell_value, ctx)?;
+        let prepaid_decode_bytes = criteria
+            .prepaid_match_bytes
+            .saturating_add(prepaid_text_bytes);
+        let matched = wildcard_match_with_prepaid(
+            cell_text.as_ref(),
+            criteria.operand(),
+            prepaid_decode_bytes,
+            ctx,
+        )?;
+        return Ok(if criteria.op == CriteriaOp::Eq {
+            matched
+        } else {
+            !matched
+        });
+    }
+
+    let cell_text = cell_value_as_text(cell_value);
+    let cell_text = cell_text.as_ref();
+    let lower = criteria.lower.as_str();
+    let ascii = criteria.ascii && cell_text.is_ascii();
+    // ASCII lowercasing keeps byte length, so a length mismatch settles
+    // equality without touching the text.
+    let equal = || {
+        if ascii {
+            cell_text.len() == lower.len() && cell_text.eq_ignore_ascii_case(lower)
+        } else {
+            cell_text.to_lowercase() == lower
+        }
+    };
+    let ordering = || {
+        if ascii {
+            cell_text
+                .bytes()
+                .map(|byte| byte.to_ascii_lowercase())
+                .cmp(lower.bytes())
+        } else {
+            cell_text.to_lowercase().as_str().cmp(lower)
+        }
+    };
+    Ok(match criteria.op {
+        CriteriaOp::Eq => equal(),
+        CriteriaOp::Ne => !equal(),
+        CriteriaOp::Lt => ordering().is_lt(),
+        CriteriaOp::Gt => ordering().is_gt(),
+        CriteriaOp::Le => ordering().is_le(),
+        CriteriaOp::Ge => ordering().is_ge(),
+    })
 }
 
 fn cell_value_as_text(value: &CellValue) -> Cow<'_, str> {
@@ -1308,6 +1375,220 @@ mod tests {
                 error.resource_metadata().unwrap().dimension_code(),
                 "operation_count"
             );
+        }
+    }
+
+    /// The text comparison that `matches_criteria` used before criteria were
+    /// prepared once per range.
+    fn reference_text_criteria(cell_value: &CellValue, criteria: &str) -> bool {
+        use crate::formula::eval::coerce_to_number;
+        if criteria.is_empty() {
+            return matches!(cell_value, CellValue::Empty);
+        }
+        let (op, val_str) = if let Some(rest) = criteria.strip_prefix("<=") {
+            ("<=", rest)
+        } else if let Some(rest) = criteria.strip_prefix(">=") {
+            (">=", rest)
+        } else if let Some(rest) = criteria.strip_prefix("<>") {
+            ("<>", rest)
+        } else if let Some(rest) = criteria.strip_prefix('<') {
+            ("<", rest)
+        } else if let Some(rest) = criteria.strip_prefix('>') {
+            (">", rest)
+        } else if let Some(rest) = criteria.strip_prefix('=') {
+            ("=", rest)
+        } else {
+            ("=", criteria)
+        };
+        let cell_num = coerce_to_number(cell_value).ok();
+        let crit_num: Option<f64> = val_str.parse().ok();
+        if crit_num.is_some() && matches!(cell_value, CellValue::Empty) {
+            return false;
+        }
+        if let (Some(cn), Some(crn)) = (cell_num, crit_num) {
+            return match op {
+                "<=" => cn <= crn,
+                ">=" => cn >= crn,
+                "<>" => (cn - crn).abs() > f64::EPSILON,
+                "<" => cn < crn,
+                ">" => cn > crn,
+                _ => (cn - crn).abs() < f64::EPSILON,
+            };
+        }
+        let cell_lower = super::cell_value_as_text(cell_value).to_lowercase();
+        let crit_lower = val_str.to_lowercase();
+        match op {
+            "=" => cell_lower == crit_lower,
+            "<>" => cell_lower != crit_lower,
+            "<" => cell_lower < crit_lower,
+            ">" => cell_lower > crit_lower,
+            "<=" => cell_lower <= crit_lower,
+            _ => cell_lower >= crit_lower,
+        }
+    }
+
+    #[test]
+    fn prepared_text_criteria_keep_unicode_case_semantics() {
+        let snapshot = CellSnapshot::new("Sheet1".to_string());
+        let evaluator = Evaluator::new(&snapshot);
+        let text = |value: &str| CellValue::String(value.to_string());
+        let cells = [
+            CellValue::Empty,
+            CellValue::Number(5.0),
+            CellValue::Number(0.0),
+            CellValue::Bool(true),
+            CellValue::Error("#N/A".to_string()),
+            text(""),
+            text("5"),
+            text("abc"),
+            text("ABC"),
+            text("abd"),
+            text("b"),
+            text("Caf\u{e9}"),
+            text("CAF\u{c9}"),
+            text("\u{39f}\u{394}\u{39f}\u{3a3}"),
+            text("\u{3bf}\u{3b4}\u{3bf}\u{3c2}"),
+            text("\u{3bf}\u{3b4}\u{3bf}\u{3c3}"),
+            text("\u{212a}"),
+            text("k"),
+            text("\u{130}"),
+            text("i\u{307}"),
+            text("stra\u{df}e"),
+            text("\u{d55c}\u{ae00}"),
+        ];
+        let criteria = [
+            "",
+            "=",
+            "<>",
+            ">",
+            "5",
+            ">4",
+            "<=5",
+            "<>5",
+            "abc",
+            "=ABC",
+            "<>abc",
+            "<abd",
+            ">ab",
+            ">=caf\u{e9}",
+            "<=CAF\u{c9}",
+            "\u{39f}\u{394}\u{39f}\u{3a3}",
+            "=\u{3bf}\u{3b4}\u{3bf}\u{3c2}",
+            "\u{3bf}\u{3b4}\u{3bf}\u{3c3}",
+            "K",
+            "\u{212a}",
+            "<>\u{130}",
+            "i\u{307}",
+            ">B",
+            "<b",
+            "TRUE",
+            "#N/A",
+            "STRASSE",
+            ">\u{d55c}",
+        ];
+        for criterion in criteria {
+            for cell in &cells {
+                assert_eq!(
+                    matches_criteria(cell, criterion, &evaluator).unwrap(),
+                    reference_text_criteria(cell, criterion),
+                    "{cell:?} against {criterion:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_criteria_and_lookup_values_are_not_reprocessed_per_cell() {
+        const CELLS: u32 = 4_096;
+        let mut snapshot = CellSnapshot::new("Sheet1".to_string());
+        for row in 1..=CELLS {
+            snapshot.set_cell("Sheet1", 1, row, CellValue::String("x".to_string()));
+        }
+        let long = "a".repeat(4 * 1024 * 1024);
+        snapshot.set_cell("Sheet1", 2, 1, CellValue::String(long.clone()));
+        snapshot.set_cell("Sheet1", 2, 2, CellValue::String(format!(">{long}")));
+        snapshot.set_cell(
+            "Sheet1",
+            2,
+            3,
+            CellValue::String("\u{c9}".repeat(2 * 1024 * 1024)),
+        );
+        drop(long);
+
+        let started = std::time::Instant::now();
+        for (formula, expected) in [
+            ("COUNTIF(A1:A4096,B1)", CellValue::Number(0.0)),
+            ("COUNTIF(A1:A4096,B2)", CellValue::Number(f64::from(CELLS))),
+            ("COUNTIF(A1:A4096,B3)", CellValue::Number(0.0)),
+            ("SUMIF(A1:A4096,B1)", CellValue::Number(0.0)),
+            ("MATCH(B1,A1:A4096,0)", CellValue::Error("#N/A".to_string())),
+            (
+                "VLOOKUP(B1,A1:A4096,1,FALSE)",
+                CellValue::Error("#N/A".to_string()),
+            ),
+        ] {
+            let expr = parse_formula(formula).unwrap();
+            assert_eq!(evaluate(&expr, &snapshot).unwrap(), expected, "{formula}");
+        }
+        // Reprocessing the 4 MiB operand for each of the 4,096 cells takes
+        // minutes; preparing it once takes milliseconds.
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// Evaluate `formula` with `operation_evaluation_steps` set to `limit`.
+    fn eval_with_step_limit(
+        snapshot: &CellSnapshot,
+        formula: &str,
+        limit: u64,
+    ) -> crate::error::Result<CellValue> {
+        let limits = FormulaLimits {
+            operation_evaluation_steps: limit,
+            ..FormulaLimits::secure_default()
+        };
+        let budget = FormulaBudget::for_calculation(limits).unwrap();
+        let mut evaluator = Evaluator::with_budget(snapshot, budget);
+        evaluator.eval_expr(&parse_formula(formula).unwrap())
+    }
+
+    #[test]
+    fn iterative_financial_solvers_charge_each_iteration() {
+        let mut snapshot = CellSnapshot::new("Sheet1".to_string());
+        for (row, (value, date)) in [(-100.0, 45_000.0), (60.0, 45_365.0), (60.0, 45_730.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = u32::try_from(row).unwrap() + 1;
+            snapshot.set_cell("Sheet1", 1, row, CellValue::Number(value));
+            snapshot.set_cell("Sheet1", 2, row, CellValue::Number(date));
+        }
+
+        // One step for the function node, then one pass over the three
+        // values (IRR, XIRR) or one step (RATE, whose three arguments cost
+        // three more steps) per Newton iteration.
+        for (formula, limit, observed) in [
+            ("IRR(A1:A3)", 6, 7),
+            ("XIRR(A1:A3,B1:B3)", 6, 7),
+            ("RATE(3,-100,250)", 5, 6),
+        ] {
+            let error = eval_with_step_limit(&snapshot, formula, limit).unwrap_err();
+            let metadata = error.resource_metadata().unwrap();
+            assert_eq!(metadata.dimension_code(), "operation_count", "{formula}");
+            assert_eq!(
+                (metadata.limit(), metadata.observed()),
+                (limit, observed),
+                "{formula}"
+            );
+
+            let CellValue::Number(solved) =
+                eval_with_step_limit(&snapshot, formula, 1_000).unwrap()
+            else {
+                panic!("{formula} did not converge");
+            };
+            assert!(solved > 0.09 && solved < 0.14, "{formula} = {solved}");
         }
     }
 
