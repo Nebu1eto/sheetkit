@@ -116,7 +116,6 @@ describe('hyperlink validation', () => {
 
     const rejected: [string, Parameters<Workbook['setCellHyperlink']>[2], string][] = [
       ['not a cell <x>', https, 'invalid A1 syntax'],
-      ['$A$1', https, 'must be canonical'],
       ['B2:A1', https, 'top-left to bottom-right'],
       ['A1', { linkType: 'external', target: '' }, 'must not be empty'],
       [
@@ -138,6 +137,11 @@ describe('hyperlink validation', () => {
 
     workbook.setCellHyperlink('Sheet1', 'A1:B2', { ...https, tooltip: 't'.repeat(255) });
     expect(workbook.getCellHyperlink('Sheet1', 'A1:B2')?.target).toBe('https://example.com');
+
+    for (const cell of ['$A$1', 'b2']) {
+      workbook.setCellHyperlink('Sheet1', cell, https);
+      expect(workbook.getCellHyperlink('Sheet1', cell)?.target, cell).toBe('https://example.com');
+    }
   });
 
   it('applies an opt-in scheme allowlist and keeps the permissive default', () => {

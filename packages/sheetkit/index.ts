@@ -2446,8 +2446,10 @@ class Workbook {
   }
 
   /**
-   * Set a hyperlink on a cell. `cell` must be a canonical A1 cell or range
-   * reference. Targets are limited to 2084 and tooltips to 255 UTF-16 code
+   * Set a hyperlink on a cell. `cell` is a cell or a top-left to
+   * bottom-right range in any A1 spelling (`b2`, `$B$2`, `$b2:c$3`); it is
+   * stored in canonical form (`B2`, `B2:C3`) and replaces any link on the
+   * same cell or range. Targets are limited to 2084 and tooltips to 255 UTF-16 code
    * units, email targets must start with `mailto:`, and external or email
    * targets must not contain control characters. Any URI scheme is written
    * unless `policy` is given; pass
@@ -2463,12 +2465,15 @@ class Workbook {
     this.#native.setCellHyperlink(sheet, cell, ownSnapshot(opts), ownSnapshot(policy));
   }
 
-  /** Get hyperlink information for a cell, or null if no hyperlink exists. */
+  /**
+   * Get hyperlink information for a cell, or null if no hyperlink exists.
+   * `cell` matches the stored reference in any A1 spelling.
+   */
   getCellHyperlink(sheet: string, cell: string): JsHyperlinkInfo | null {
     return this.#native.getCellHyperlink(sheet, cell);
   }
 
-  /** Delete a hyperlink from a cell. */
+  /** Delete a hyperlink from a cell. `cell` matches the stored reference in any A1 spelling. */
   deleteCellHyperlink(sheet: string, cell: string): void {
     this.#native.deleteCellHyperlink(sheet, cell);
   }

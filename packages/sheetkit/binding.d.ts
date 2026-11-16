@@ -346,13 +346,22 @@ export declare class Workbook {
   /** Get all row page break positions (1-based row numbers). */
   getPageBreaks(sheet: string): Array<number>
   /**
-   * Set a hyperlink on a cell. When `policy` is given, the target is
-   * checked against its scheme allowlist before anything is written.
+   * Set a hyperlink on a cell. `cell` is a cell or a top-left to
+   * bottom-right range in any A1 spelling (`b2`, `$B$2`); it is stored in
+   * canonical form (`B2`) and replaces any link on the same cell or range.
+   * When `policy` is given, the target is checked against its scheme
+   * allowlist before anything is written.
    */
   setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions, policy?: JsHyperlinkPolicy | undefined | null): void
-  /** Get hyperlink information for a cell, or null if no hyperlink exists. */
+  /**
+   * Get hyperlink information for a cell, or null if no hyperlink exists.
+   * `cell` matches the stored reference in any A1 spelling.
+   */
   getCellHyperlink(sheet: string, cell: string): JsHyperlinkInfo | null
-  /** Delete a hyperlink from a cell. */
+  /**
+   * Delete a hyperlink from a cell. `cell` matches the stored reference
+   * in any A1 spelling.
+   */
   deleteCellHyperlink(sheet: string, cell: string): void
   /**
    * Get all rows with their data from a sheet.

@@ -1799,8 +1799,11 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Set a hyperlink on a cell. When `policy` is given, the target is
-    /// checked against its scheme allowlist before anything is written.
+    /// Set a hyperlink on a cell. `cell` is a cell or a top-left to
+    /// bottom-right range in any A1 spelling (`b2`, `$B$2`); it is stored in
+    /// canonical form (`B2`) and replaces any link on the same cell or range.
+    /// When `policy` is given, the target is checked against its scheme
+    /// allowlist before anything is written.
     #[napi(catch_unwind)]
     pub fn set_cell_hyperlink(
         &mut self,
@@ -1830,6 +1833,7 @@ impl Workbook {
     }
 
     /// Get hyperlink information for a cell, or null if no hyperlink exists.
+    /// `cell` matches the stored reference in any A1 spelling.
     #[napi(catch_unwind)]
     pub fn get_cell_hyperlink(
         &self,
@@ -1844,7 +1848,8 @@ impl Workbook {
         Ok(info.as_ref().map(hyperlink_info_to_js))
     }
 
-    /// Delete a hyperlink from a cell.
+    /// Delete a hyperlink from a cell. `cell` matches the stored reference
+    /// in any A1 spelling.
     #[napi(catch_unwind)]
     pub fn delete_cell_hyperlink(&mut self, env: Env, sheet: String, cell: String) -> Result<()> {
         self.inner_mut()?

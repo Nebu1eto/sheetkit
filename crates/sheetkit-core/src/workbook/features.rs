@@ -795,6 +795,11 @@ impl Workbook {
     /// For external URLs and email links, a relationship entry is created in
     /// the worksheet's `.rels` file. Internal sheet references use only the
     /// `location` attribute without a relationship.
+    ///
+    /// `cell` is a cell or a top-left to bottom-right range in any A1
+    /// spelling (`"b2"`, `"$B$2"`, `"$b2:c$3"`); it is stored in canonical
+    /// form (`"B2"`, `"B2:C3"`) and replaces any link on the same cell or
+    /// range. See [`crate::hyperlink::set_cell_hyperlink`] for the errors.
     pub fn set_cell_hyperlink(
         &mut self,
         sheet: &str,
@@ -820,7 +825,8 @@ impl Workbook {
 
     /// Get hyperlink information for a cell.
     ///
-    /// Returns `None` if the cell has no hyperlink.
+    /// Returns `None` if the cell has no hyperlink. `cell` matches the
+    /// stored reference in any A1 spelling.
     pub fn get_cell_hyperlink(
         &self,
         sheet: &str,
@@ -839,7 +845,8 @@ impl Workbook {
     /// Delete a hyperlink from a cell.
     ///
     /// Removes both the hyperlink element from the worksheet XML and any
-    /// associated relationship entry.
+    /// associated relationship entry. `cell` matches the stored reference
+    /// in any A1 spelling.
     pub fn delete_cell_hyperlink(&mut self, sheet: &str, cell: &str) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.invalidate_streamed(sheet_idx);
@@ -2070,6 +2077,24 @@ mod tests {
             wb.delete_conditional_format("Sheet1", "A2:XFD2").unwrap();
             assert!(wb.get_conditional_formats("Sheet1").unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn test_hyperlink_references_are_normalized_through_save() {
+        use crate::hyperlink::HyperlinkType;
+
+        let mut wb = Workbook::new();
+        let link = HyperlinkType::External("https://example.com".to_string());
+        wb.set_cell_hyperlink("Sheet1", "$b$2", link.clone(), None, None)
+            .unwrap();
+        let buffer = wb.save_to_buffer().unwrap();
+        let sheet = String::from_utf8(zip_part(&buffer, "xl/worksheets/sheet1.xml")).unwrap();
+        assert!(sheet.contains("ref=\"B2\""), "{sheet}");
+        let mut wb = Workbook::open_from_buffer(&buffer).unwrap();
+        let info = wb.get_cell_hyperlink("Sheet1", "b2").unwrap().unwrap();
+        assert_eq!(info.link_type, link);
+        wb.delete_cell_hyperlink("Sheet1", "B$2").unwrap();
+        assert!(wb.get_cell_hyperlink("Sheet1", "B2").unwrap().is_none());
     }
 
     #[test]

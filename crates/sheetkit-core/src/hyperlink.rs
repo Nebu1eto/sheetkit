@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use sheetkit_xml::cell_ref::parse_a1_reference;
 
 use crate::error::{Error, Result};
+use crate::utils::cell_ref::coordinates_to_cell_name;
 
 /// Maximum length, in UTF-16 code units, of a hyperlink target or internal
 /// location. Office limits the `location` attribute to 2084 characters
@@ -142,11 +143,15 @@ pub struct HyperlinkInfo {
 /// references, only the `location` attribute is set on the hyperlink element
 /// (no relationship is needed).
 ///
-/// If a hyperlink already exists on the cell, it is replaced.
+/// If a hyperlink already exists on the cell, it is replaced, whatever
+/// spelling of the reference it was stored under.
 ///
-/// `cell` must be a canonical A1 reference (`"B2"`) or range
-/// (`"B2:C3"`). Returns [`Error::InvalidCellReference`] for any other
-/// reference, and [`Error::InvalidArgument`] when the target is empty,
+/// `cell` is an A1 reference (`"B2"`) or a range from its top-left to its
+/// bottom-right cell (`"B2:C3"`). Letter case, absolute markers, and leading
+/// zeros in the row are accepted and normalized, so `"b2"`, `"$B$2"`, and
+/// `"$b2:c$3"` are stored as `"B2"` and `"B2:C3"`. Returns
+/// [`Error::InvalidCellReference`] for any other reference, including a range
+/// in any other corner order, and [`Error::InvalidArgument`] when the target is empty,
 /// longer than [`MAX_HYPERLINK_TARGET_LEN`], or an external or email target
 /// contains control characters, when an email target does not start with
 /// `mailto:`, or when the display text or tooltip exceeds
@@ -160,7 +165,7 @@ pub fn set_cell_hyperlink(
     display: Option<&str>,
     tooltip: Option<&str>,
 ) -> Result<()> {
-    validate_hyperlink(cell, link, display, tooltip)?;
+    let reference = validate_hyperlink(cell, link, display, tooltip)?;
 
     // Allocate before mutating so an allocation failure leaves state intact.
     let new_rid = match link {
@@ -169,7 +174,7 @@ pub fn set_cell_hyperlink(
     };
 
     // Remove any existing hyperlink on this cell first.
-    delete_cell_hyperlink(ws, rels, cell)?;
+    delete_cell_hyperlink(ws, rels, &reference)?;
 
     let hyperlinks = ws
         .hyperlinks
@@ -187,7 +192,7 @@ pub fn set_cell_hyperlink(
                 target_mode: Some("External".to_string()),
             });
             hyperlinks.hyperlinks.push(Hyperlink {
-                reference: cell.to_string(),
+                reference,
                 r_id: Some(rid),
                 location: None,
                 display: display.map(|s| s.to_string()),
@@ -196,7 +201,7 @@ pub fn set_cell_hyperlink(
         }
         HyperlinkType::Internal(location) => {
             hyperlinks.hyperlinks.push(Hyperlink {
-                reference: cell.to_string(),
+                reference,
                 r_id: None,
                 location: Some(location.clone()),
                 display: display.map(|s| s.to_string()),
@@ -208,14 +213,15 @@ pub fn set_cell_hyperlink(
     Ok(())
 }
 
-/// Validate the reference, target, and text of a hyperlink before writing.
+/// Validate the reference, target, and text of a hyperlink before writing,
+/// and return the canonical reference.
 fn validate_hyperlink(
     cell: &str,
     link: &HyperlinkType,
     display: Option<&str>,
     tooltip: Option<&str>,
-) -> Result<()> {
-    validate_hyperlink_ref(cell)?;
+) -> Result<String> {
+    let reference = validate_hyperlink_ref(cell)?;
     let target = match link {
         HyperlinkType::External(target)
         | HyperlinkType::Email(target)
@@ -250,36 +256,53 @@ fn validate_hyperlink(
                 "email hyperlink target must start with mailto:".to_string(),
             ))
         }
-        _ => Ok(()),
+        _ => Ok(reference),
     }
 }
 
-/// Accept a canonical A1 cell reference or a top-left to bottom-right range.
-fn validate_hyperlink_ref(cell: &str) -> Result<()> {
-    let canonical = |part: &str| {
-        let parsed = parse_a1_reference(part).map_err(|error| {
-            Error::InvalidCellReference(format!("invalid hyperlink cell reference: {error}"))
-        })?;
-        if parsed.is_canonical() {
-            Ok((parsed.column(), parsed.row()))
-        } else {
-            Err(Error::InvalidCellReference(
-                "hyperlink cell reference must be canonical (e.g. \"B2\")".to_string(),
-            ))
-        }
+/// Coordinates of a hyperlink reference: a cell, or a range's two corners.
+type HyperlinkRefKey = ((u32, u32), Option<(u32, u32)>);
+
+/// Parses a hyperlink reference into its coordinates, accepting any A1
+/// spelling and either corner order.
+fn hyperlink_ref_key(reference: &str) -> std::result::Result<HyperlinkRefKey, String> {
+    let cell = |part: &str| {
+        parse_a1_reference(part)
+            .map(|parsed| (parsed.column(), parsed.row()))
+            .map_err(|error| error.to_string())
     };
-    match cell.split_once(':') {
-        None => canonical(cell).map(|_| ()),
-        Some((first, last)) => {
-            let (first_col, first_row) = canonical(first)?;
-            let (last_col, last_row) = canonical(last)?;
-            if last_col < first_col || last_row < first_row {
-                return Err(Error::InvalidCellReference(
-                    "hyperlink range must run from top-left to bottom-right".to_string(),
-                ));
-            }
-            Ok(())
-        }
+    match reference.split_once(':') {
+        None => Ok((cell(reference)?, None)),
+        Some((first, last)) => Ok((cell(first)?, Some(cell(last)?))),
+    }
+}
+
+/// Accept an A1 cell reference or a top-left to bottom-right range and
+/// return it uppercase, without absolute markers or leading row zeros.
+fn validate_hyperlink_ref(cell: &str) -> Result<String> {
+    let (first, last) = hyperlink_ref_key(cell).map_err(|error| {
+        Error::InvalidCellReference(format!("invalid hyperlink cell reference: {error}"))
+    })?;
+    let name = |(col, row): (u32, u32)| coordinates_to_cell_name(col, row);
+    let Some(last) = last else {
+        return name(first);
+    };
+    if last.0 < first.0 || last.1 < first.1 {
+        return Err(Error::InvalidCellReference(
+            "hyperlink range must run from top-left to bottom-right".to_string(),
+        ));
+    }
+    Ok(format!("{}:{}", name(first)?, name(last)?))
+}
+
+/// Returns a matcher for stored hyperlink references that denote the same
+/// cell or range as `cell`. References that do not parse, on either side,
+/// match only when the strings are equal.
+fn hyperlink_ref_matcher(cell: &str) -> impl Fn(&str) -> bool + '_ {
+    let target = hyperlink_ref_key(cell).ok();
+    move |stored: &str| {
+        stored == cell
+            || target.is_some_and(|target| hyperlink_ref_key(stored).is_ok_and(|key| key == target))
     }
 }
 
@@ -296,7 +319,9 @@ fn check_utf16_len(what: &str, value: &str, max: usize) -> Result<()> {
 
 /// Get hyperlink information for a cell.
 ///
-/// Returns `None` if the cell has no hyperlink.
+/// Returns `None` if the cell has no hyperlink. `cell` matches a stored
+/// reference that denotes the same cell or range in any A1 spelling, so
+/// `"b2"` and `"$B$2"` find a link stored as `"B2"`.
 pub fn get_cell_hyperlink(
     ws: &WorksheetXml,
     rels: &Relationships,
@@ -307,7 +332,8 @@ pub fn get_cell_hyperlink(
         None => return Ok(None),
     };
 
-    let hl = match hyperlinks.hyperlinks.iter().find(|h| h.reference == cell) {
+    let matches = hyperlink_ref_matcher(cell);
+    let hl = match hyperlinks.hyperlinks.iter().find(|h| matches(&h.reference)) {
         Some(h) => h,
         None => return Ok(None),
     };
@@ -345,9 +371,10 @@ pub fn get_cell_hyperlink(
 
 /// Delete a hyperlink from a cell.
 ///
-/// Removes the hyperlink element from the worksheet XML. A hyperlink
-/// relationship it referenced is removed only when no remaining hyperlink
-/// still references it; relationships of other types are never removed.
+/// Removes every hyperlink element whose reference denotes the same cell or
+/// range as `cell` in any A1 spelling. A hyperlink relationship it
+/// referenced is removed only when no remaining hyperlink still references
+/// it; relationships of other types are never removed.
 pub fn delete_cell_hyperlink(
     ws: &mut WorksheetXml,
     rels: &mut Relationships,
@@ -359,9 +386,10 @@ pub fn delete_cell_hyperlink(
     };
 
     // Find and remove the hyperlink for this cell.
+    let matches = hyperlink_ref_matcher(cell);
     let removed: Vec<Hyperlink> = hyperlinks
         .hyperlinks
-        .extract_if(.., |h| h.reference == cell)
+        .extract_if(.., |h| matches(&h.reference))
         .collect();
 
     let still_referenced: HashSet<&str> = hyperlinks
@@ -1051,11 +1079,15 @@ mod tests {
             "",
             "A0",
             "XFE1",
-            "$A$1",
-            "a1",
             "B2:A1",
+            "B1:A2",
+            "A2:B1",
             "A1:B2:C3",
             "A1:",
+            ":A1",
+            "Sheet1!A1",
+            "A",
+            "1",
         ] {
             let error = try_set(cell, external("https://example.com")).unwrap_err();
             assert!(
@@ -1068,6 +1100,90 @@ mod tests {
             ws.hyperlinks.unwrap().hyperlinks[0].reference,
             "A1:XFD1048576"
         );
+    }
+
+    #[test]
+    fn test_set_hyperlink_normalizes_cell_references() {
+        for (cell, stored) in [
+            ("b2", "B2"),
+            ("$B$2", "B2"),
+            ("$b2", "B2"),
+            ("B02", "B2"),
+            ("$b2:c$3", "B2:C3"),
+            ("$A$1", "A1"),
+        ] {
+            let (ws, _) = try_set(cell, external("https://example.com")).unwrap();
+            assert_eq!(ws.hyperlinks.unwrap().hyperlinks[0].reference, stored);
+        }
+    }
+
+    #[test]
+    fn test_hyperlink_lookups_match_any_spelling_without_duplicates() {
+        let mut ws = WorksheetXml::default();
+        let mut rels = empty_rels();
+        let first = external("https://example.com/first");
+        let second = external("https://example.com/second");
+        set_cell_hyperlink(&mut ws, &mut rels, "B2", &first, None, None).unwrap();
+        set_cell_hyperlink(&mut ws, &mut rels, "b2", &second, None, None).unwrap();
+        let links = &ws.hyperlinks.as_ref().unwrap().hyperlinks;
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].reference, "B2");
+        assert_eq!(rels.relationships.len(), 1);
+        assert_eq!(rels.relationships[0].target, "https://example.com/second");
+
+        for cell in ["b2", "B2", "$B$2", "B$2"] {
+            let info = get_cell_hyperlink(&ws, &rels, cell).unwrap().unwrap();
+            assert_eq!(info.link_type, second, "{cell}");
+        }
+        assert!(get_cell_hyperlink(&ws, &rels, "B3").unwrap().is_none());
+
+        delete_cell_hyperlink(&mut ws, &mut rels, "$B$2").unwrap();
+        assert!(ws.hyperlinks.is_none());
+        assert!(rels.relationships.is_empty());
+    }
+
+    #[test]
+    fn test_hyperlinks_loaded_under_other_spellings_are_replaced() {
+        let mut ws = WorksheetXml::default();
+        let mut rels = empty_rels();
+        ws.hyperlinks = Some(Hyperlinks {
+            hyperlinks: vec![
+                Hyperlink {
+                    reference: "b2:c3".to_string(),
+                    r_id: None,
+                    location: Some("Sheet1!A1".to_string()),
+                    display: None,
+                    tooltip: None,
+                },
+                Hyperlink {
+                    reference: "not a cell".to_string(),
+                    r_id: None,
+                    location: Some("Sheet1!A2".to_string()),
+                    display: None,
+                    tooltip: None,
+                },
+            ],
+        });
+        let info = get_cell_hyperlink(&ws, &rels, "B2:C3").unwrap().unwrap();
+        assert_eq!(
+            info.link_type,
+            HyperlinkType::Internal("Sheet1!A1".to_string())
+        );
+        assert!(get_cell_hyperlink(&ws, &rels, "not a cell")
+            .unwrap()
+            .is_some());
+
+        let link = HyperlinkType::Internal("Sheet1!C1".to_string());
+        set_cell_hyperlink(&mut ws, &mut rels, "$B$2:$C$3", &link, None, None).unwrap();
+        let references: Vec<&str> = ws
+            .hyperlinks
+            .as_ref()
+            .unwrap()
+            .hyperlinks
+            .iter()
+            .map(|h| h.reference.as_str())
+            .collect();
+        assert_eq!(references, vec!["not a cell", "B2:C3"]);
     }
 
     #[test]
