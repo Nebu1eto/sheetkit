@@ -54,7 +54,9 @@ fn charge_pivot_xml<T: serde::Serialize>(budget: &mut PivotOutputBudget, value: 
     if let Some(error) = counter.budget_error {
         return Err(error);
     }
-    result.map_err(|error| Error::XmlParse(error.to_string()))
+    result
+        .map(|_| ())
+        .map_err(|error| Error::XmlParse(error.to_string()))
 }
 
 fn pivot_cache_string_bytes(value: &CellValue) -> usize {
@@ -298,7 +300,7 @@ impl Workbook {
                     continue;
                 }
                 let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(pt) = quick_xml::de::from_str::<
+                if let Ok(pt) = super::io::xml_from_str::<
                     sheetkit_xml::pivot_table::PivotTableDefinition,
                 >(&xml_str)
                 {
@@ -318,7 +320,7 @@ impl Workbook {
                     continue;
                 }
                 let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(pcd) = quick_xml::de::from_str::<
+                if let Ok(pcd) = super::io::xml_from_str::<
                     sheetkit_xml::pivot_cache::PivotCacheDefinition,
                 >(&xml_str)
                 {
@@ -437,7 +439,7 @@ impl Workbook {
                             .map(|(_, bytes)| bytes.as_slice())
                     });
                 let records_path = relationship_bytes
-                    .and_then(|bytes| quick_xml::de::from_reader::<_, Relationships>(bytes).ok())
+                    .and_then(|bytes| super::io::xml_from_reader::<_, Relationships>(bytes).ok())
                     .and_then(|relationships| {
                         relationships
                             .relationships
@@ -1207,7 +1209,7 @@ impl Workbook {
             .get_path(AuxCategory::DocProperties, "docProps/app.xml")
             .and_then(|bytes| {
                 let xml_str = String::from_utf8_lossy(bytes);
-                quick_xml::de::from_str::<sheetkit_xml::doc_props::ExtendedProperties>(&xml_str)
+                super::io::xml_from_str::<sheetkit_xml::doc_props::ExtendedProperties>(&xml_str)
                     .ok()
             })
             .as_ref()
@@ -1547,7 +1549,7 @@ impl Workbook {
                 }
                 let xml_str = String::from_utf8_lossy(bytes);
                 if let Ok(sd) =
-                    quick_xml::de::from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
+                    super::io::xml_from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
                 {
                     slicer_defs.push((path.clone(), sd));
                 }
@@ -1591,7 +1593,7 @@ impl Workbook {
                 }
                 let xml_str = String::from_utf8_lossy(bytes);
                 if let Ok(table_xml) =
-                    quick_xml::de::from_str::<sheetkit_xml::table::TableXml>(&xml_str)
+                    super::io::xml_from_str::<sheetkit_xml::table::TableXml>(&xml_str)
                 {
                     let table_sheet_idx = resolve_table_sheet_idx(path);
                     tables.push((path.clone(), table_xml, table_sheet_idx));

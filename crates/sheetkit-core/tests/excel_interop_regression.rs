@@ -81,14 +81,14 @@ fn mc_choices(xml: &str) -> Vec<(Vec<(String, String)>, String)> {
     loop {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
             Event::Start(element) | Event::Empty(element)
-                if element.name().as_ref() == b"mc:Choice" =>
+                if element.name().as_ref() == "mc:Choice" =>
             {
                 let mut declarations = Vec::new();
                 let mut requires = String::new();
                 for attribute in element.attributes() {
                     let attribute = attribute.unwrap();
-                    let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
-                    let value = String::from_utf8_lossy(&attribute.value).into_owned();
+                    let key = attribute.key.as_ref().to_owned();
+                    let value = attribute.value.to_string();
                     if let Some(prefix) = key.strip_prefix("xmlns:") {
                         declarations.push((prefix.to_string(), value));
                     } else if key == "Requires" {

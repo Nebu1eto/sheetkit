@@ -504,18 +504,21 @@ fn read_attributes(
     let mut attributes = Vec::new();
     for attribute in start.attributes() {
         let attribute = attribute?;
-        let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+        let key = attribute.key.as_ref().to_owned();
         if prefixed_only && !key.contains(':') {
             continue;
         }
-        attributes.push((key, attribute.unescape_value()?.into_owned()));
+        attributes.push((
+            key,
+            quick_xml::escape::unescape(&attribute.value)?.into_owned(),
+        ));
     }
     Ok(attributes)
 }
 
 fn new_fragment(start: &BytesStart<'_>) -> Result<XmlFragment, quick_xml::DeError> {
     Ok(XmlFragment {
-        name: String::from_utf8_lossy(start.name().as_ref()).into_owned(),
+        name: start.name().as_ref().to_owned(),
         attributes: read_attributes(start, false)?,
         children: Vec::new(),
     })
@@ -540,8 +543,27 @@ fn capture_fragment(
     }
     // Open elements enclosing `fragment`, outermost first.
     let mut ancestors: Vec<XmlFragment> = Vec::new();
+    // Text and entity references arrive as separate events; merge each run
+    // so that it becomes one text child, as a single unescaped text node.
+    let mut text = String::new();
     loop {
-        match reader.read_event()? {
+        let event = reader.read_event()?;
+        match event {
+            Event::Text(ref part) => {
+                text.push_str(part);
+                continue;
+            }
+            Event::GeneralRef(ref reference) => {
+                crate::push_general_ref(&mut text, reference)?;
+                continue;
+            }
+            _ => {}
+        }
+        if !text.trim().is_empty() {
+            fragment.children.push(XmlFragmentChild::Text(text.clone()));
+        }
+        text.clear();
+        match event {
             Event::Start(child) => {
                 if depth + ancestors.len() + 1 > MAX_TABLE_XML_DEPTH {
                     return Err(table_depth_error());
@@ -556,16 +578,8 @@ fn capture_fragment(
                 let element = new_fragment(&child)?;
                 fragment.children.push(XmlFragmentChild::Element(element));
             }
-            Event::Text(text) => {
-                let text = text.unescape()?;
-                if !text.trim().is_empty() {
-                    fragment
-                        .children
-                        .push(XmlFragmentChild::Text(text.into_owned()));
-                }
-            }
             Event::CData(data) => {
-                let text = String::from_utf8_lossy(&data.into_inner()).into_owned();
+                let text = data.into_inner().into_owned();
                 fragment.children.push(XmlFragmentChild::Text(text));
             }
             Event::End(_) => match ancestors.pop() {
@@ -604,7 +618,7 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
         if depth > MAX_TABLE_XML_DEPTH {
             return Err(table_depth_error());
         }
-        let name = local_name(start.name().as_ref()).to_vec();
+        let name = local_name(start.name().as_ref().as_bytes()).to_vec();
         // Every captured position has at most three ancestors.
         if stack.len() > 3 {
             if !empty {
@@ -752,7 +766,15 @@ fn filter_root_attributes(
 /// Parse a table part, preserving content that the serde schema does not
 /// model and recording the source text for verbatim write-back.
 pub fn parse_table_xml(xml: &str) -> Result<TableXml, quick_xml::DeError> {
-    let mut table: TableXml = quick_xml::de::from_str(xml)?;
+    // Same bound as sheetkit-core's XML_EVENT_BUFFER_LIMIT: the skipped
+    // sibling buffer may not grow with the part size.
+    const EVENT_BUFFER_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(1 << 22) {
+        Some(limit) => limit,
+        None => unreachable!(),
+    };
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(Some(EVENT_BUFFER_LIMIT));
+    let mut table = TableXml::deserialize(&mut deserializer)?;
     let extras = collect_table_extras(xml)?;
 
     let root_namespaces: BTreeMap<String, String> = extras
@@ -1093,6 +1115,38 @@ mod tests {
         let mut parsed = parse_table_xml(RICH_TABLE_XML).unwrap();
         parsed.reference = "A1:C5".to_string();
         assert!(parsed.unchanged_source().is_none());
+    }
+
+    #[test]
+    fn test_ext_lst_text_with_references_is_one_text_child() {
+        let xml = r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns><extLst><ext uri="{X}" xmlns:x="urn:x"><x:v> a &amp; b&#33; </x:v><x:w> &#32; </x:w><x:y>c<!--k-->d</x:y></ext></extLst></table>"#;
+        let parsed = parse_table_xml(xml).unwrap();
+        let ext_lst = parsed.ext_lst.as_ref().unwrap();
+        let XmlFragmentChild::Element(ext) = &ext_lst.children[0] else {
+            panic!("ext element expected");
+        };
+        let texts: Vec<Vec<XmlFragmentChild>> = ext
+            .children
+            .iter()
+            .map(|child| match child {
+                XmlFragmentChild::Element(element) => element.children.clone(),
+                XmlFragmentChild::Text(_) => panic!("element expected"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                vec![XmlFragmentChild::Text(" a & b! ".to_string())],
+                vec![],
+                vec![
+                    XmlFragmentChild::Text("c".to_string()),
+                    XmlFragmentChild::Text("d".to_string())
+                ],
+            ]
+        );
+
+        let unknown = xml.replace("&amp;", "&nbsp;");
+        assert!(parse_table_xml(&unknown).is_err());
     }
 
     #[test]

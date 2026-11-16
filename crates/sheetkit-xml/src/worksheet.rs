@@ -385,7 +385,12 @@ pub struct Cell {
     pub f: Option<Box<CellFormula>>,
 
     /// Cached cell value.
-    #[serde(rename = "v", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "v",
+        default,
+        deserialize_with = "deserialize_cell_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub v: Option<String>,
 
     /// Inline string.
@@ -443,6 +448,23 @@ impl Serialize for CellTypeTag {
             Option::None => serializer.serialize_none(),
         }
     }
+}
+
+/// Deserialize a cell `<v>` value with surrounding XML whitespace (space,
+/// tab, CR, LF) removed, so a padded number such as `<v> 10 </v>` still
+/// parses. The value is reused without copying when there is nothing to trim.
+fn deserialize_cell_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.map(|value| {
+        let trimmed = value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+        if trimmed.len() == value.len() {
+            value
+        } else {
+            trimmed.to_owned()
+        }
+    }))
 }
 
 impl<'de> Deserialize<'de> for CellTypeTag {
@@ -1113,7 +1135,7 @@ mod tests {
 
         assert_eq!(inline.r.len(), 2);
         assert_eq!(inline.r[0].t.value, "Bold");
-        assert_eq!(inline.r[1].t.value, "Text");
+        assert_eq!(inline.r[1].t.value, " Text");
         assert_eq!(inline.r_ph.len(), 1);
         assert_eq!(inline.r_ph[0].value, "phonetic");
     }

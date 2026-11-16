@@ -133,8 +133,10 @@ pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
 
     use crate::namespace_resolver::NamespaceResolver;
 
-    let x15 = Namespace(crate::namespaces::SLICER_2010.as_bytes());
+    let x15 = Namespace(crate::namespaces::SLICER_2010);
     let mut reader = Reader::from_str(xml);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut namespaces = NamespaceResolver::new();
     let mut root: Option<(String, String)> = None;
     let mut table_slicer_cache = None;
@@ -149,7 +151,7 @@ pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
         };
         let local = element.local_name();
         if root.is_none() {
-            if local.as_ref() != b"slicerCacheDefinition" {
+            if local.as_ref().as_bytes() != b"slicerCacheDefinition" {
                 return None;
             }
             let name = unprefixed_attr(&element, b"name")?;
@@ -162,7 +164,7 @@ pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
             ResolveResult::Unbound | ResolveResult::Unknown(_) => true,
         };
         if table_slicer_cache.is_none()
-            && local.as_ref() == b"tableSlicerCache"
+            && local.as_ref() == "tableSlicerCache"
             && in_x15_or_unbound()
         {
             let number =
@@ -189,8 +191,10 @@ fn unprefixed_attr(element: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> O
     let attr = element
         .attributes()
         .flatten()
-        .find(|attr| attr.key.as_ref() == key)?;
-    attr.unescape_value().ok().map(|v| v.into_owned())
+        .find(|attr| attr.key.as_ref().as_bytes() == key)?;
+    quick_xml::escape::unescape(&attr.value)
+        .ok()
+        .map(|v| v.into_owned())
 }
 
 /// Escape special characters for use in XML attribute values.

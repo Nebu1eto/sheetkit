@@ -5,17 +5,21 @@
 //! element or across deep nesting) makes every lookup linear in their count.
 //! [`NamespaceResolver`] keeps one binding stack per prefix instead. It is
 //! driven by the events of a plain `quick_xml::Reader` and returns the same
-//! results and declaration errors as `NsReader`.
+//! results and declaration errors as `NsReader`. Unlike `NsReader`, it
+//! does not cap the number of bindings in scope, because lookups stay
+//! constant-time however many are declared.
 
 use std::collections::HashMap;
 
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::{LocalName, Namespace, Prefix, PrefixDeclaration, QName, ResolveResult};
+use quick_xml::name::{
+    LocalName, Namespace, NamespaceError, Prefix, PrefixDeclaration, QName, ResolveResult,
+};
 
 /// Namespace permanently bound to the `xml` prefix.
-const XML_NAMESPACE: &[u8] = b"http://www.w3.org/XML/1998/namespace";
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// Namespace permanently bound to the `xmlns` prefix.
-const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Tracks namespace declarations of open elements.
 ///
@@ -27,9 +31,9 @@ const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
 pub struct NamespaceResolver {
     /// In-scope bindings per prefix (empty for the default namespace),
     /// innermost last. An empty namespace records an undeclaration.
-    bindings: HashMap<Vec<u8>, Vec<Vec<u8>>>,
+    bindings: HashMap<String, Vec<String>>,
     /// Prefixes declared by open elements, in declaration order.
-    declared: Vec<Vec<u8>>,
+    declared: Vec<String>,
     /// Start offset into `declared` for each open element.
     scopes: Vec<usize>,
     /// Whether the scope of the last `Empty` or `End` event is still open.
@@ -78,41 +82,42 @@ impl NamespaceResolver {
 
     fn push(&mut self, start: &BytesStart<'_>) -> Result<(), quick_xml::Error> {
         self.scopes.push(self.declared.len());
-        if !start
-            .attributes_raw()
-            .windows(b"xmlns".len())
-            .any(|window| window == b"xmlns")
-        {
+        if !start.attributes_raw().contains("xmlns") {
             return Ok(());
         }
         for attribute in start.attributes().with_checks(false) {
             let Ok(attribute) = attribute else {
                 break;
             };
-            let namespace = attribute.value.as_ref();
+            let namespace: &str = &attribute.value;
             let prefix = match attribute.key.as_namespace_binding() {
-                Some(PrefixDeclaration::Default) => Vec::new(),
-                Some(PrefixDeclaration::Named(b"xml")) => {
+                Some(PrefixDeclaration::Default) => String::new(),
+                Some(PrefixDeclaration::Named("xml")) => {
                     if namespace != XML_NAMESPACE {
-                        return Err(invalid_bind(b"xml", namespace));
+                        return Err(
+                            NamespaceError::InvalidXmlPrefixBind(namespace.to_owned()).into()
+                        );
                     }
                     continue;
                 }
-                Some(PrefixDeclaration::Named(b"xmlns")) => {
-                    return Err(invalid_bind(b"xmlns", namespace));
+                Some(PrefixDeclaration::Named("xmlns")) => {
+                    return Err(NamespaceError::InvalidXmlnsPrefixBind(namespace.to_owned()).into());
                 }
                 Some(PrefixDeclaration::Named(prefix)) => {
-                    if namespace == XML_NAMESPACE || namespace == XMLNS_NAMESPACE {
-                        return Err(invalid_bind(prefix, namespace));
+                    if namespace == XML_NAMESPACE {
+                        return Err(NamespaceError::InvalidPrefixForXml(prefix.to_owned()).into());
                     }
-                    prefix.to_vec()
+                    if namespace == XMLNS_NAMESPACE {
+                        return Err(NamespaceError::InvalidPrefixForXmlns(prefix.to_owned()).into());
+                    }
+                    prefix.to_owned()
                 }
                 None => continue,
             };
             self.bindings
                 .entry(prefix.clone())
                 .or_default()
-                .push(namespace.to_vec());
+                .push(namespace.to_owned());
             self.declared.push(prefix);
         }
         Ok(())
@@ -137,7 +142,7 @@ impl NamespaceResolver {
             if !use_default {
                 return ResolveResult::Unbound;
             }
-            return match self.innermost(b"") {
+            return match self.innermost("") {
                 Some(namespace) if !namespace.is_empty() => {
                     ResolveResult::Bound(Namespace(namespace))
                 }
@@ -145,30 +150,23 @@ impl NamespaceResolver {
             };
         };
         let prefix = prefix.into_inner();
-        if prefix == b"xml" {
+        if prefix == "xml" {
             return ResolveResult::Bound(Namespace(XML_NAMESPACE));
         }
-        if prefix == b"xmlns" {
+        if prefix == "xmlns" {
             return ResolveResult::Bound(Namespace(XMLNS_NAMESPACE));
         }
         match self.innermost(prefix) {
             Some(namespace) if !namespace.is_empty() => ResolveResult::Bound(Namespace(namespace)),
-            _ => ResolveResult::Unknown(prefix.to_vec()),
+            _ => ResolveResult::Unknown(prefix.to_owned()),
         }
     }
 
-    fn innermost(&self, prefix: &[u8]) -> Option<&[u8]> {
+    fn innermost(&self, prefix: &str) -> Option<&str> {
         self.bindings
             .get(prefix)
             .and_then(|stack| stack.last())
-            .map(Vec::as_slice)
-    }
-}
-
-fn invalid_bind(prefix: &[u8], namespace: &[u8]) -> quick_xml::Error {
-    quick_xml::Error::InvalidPrefixBind {
-        prefix: prefix.to_vec(),
-        namespace: namespace.to_vec(),
+            .map(String::as_str)
     }
 }
 
@@ -210,7 +208,7 @@ mod tests {
                     for attribute in element.attributes().with_checks(false).flatten() {
                         assert_eq!(
                             resolver.resolve_attribute(attribute.key),
-                            ns_reader.resolve_attribute(attribute.key)
+                            ns_reader.resolver().resolve_attribute(attribute.key)
                         );
                     }
                 }

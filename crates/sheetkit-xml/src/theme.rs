@@ -31,6 +31,8 @@ pub fn parse_theme_colors(xml_bytes: &[u8]) -> ThemeColors {
     use quick_xml::Reader;
 
     let mut reader = Reader::from_reader(xml_bytes);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut colors = ThemeColors::default();
@@ -41,7 +43,7 @@ pub fn parse_theme_colors(xml_bytes: &[u8]) -> ThemeColors {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
                 let local_name = e.local_name();
-                let name = std::str::from_utf8(local_name.as_ref()).unwrap_or("");
+                let name: &str = local_name.as_ref();
                 if name == "clrScheme" {
                     in_color_scheme = true;
                 }
@@ -57,7 +59,7 @@ pub fn parse_theme_colors(xml_bytes: &[u8]) -> ThemeColors {
             Ok(Event::Empty(ref e)) => {
                 if in_color_scheme {
                     let local_name = e.local_name();
-                    let name = std::str::from_utf8(local_name.as_ref()).unwrap_or("");
+                    let name: &str = local_name.as_ref();
                     if let Some(idx) = ThemeColors::SLOT_NAMES.iter().position(|&s| s == name) {
                         current_slot = Some(idx);
                     }
@@ -71,7 +73,7 @@ pub fn parse_theme_colors(xml_bytes: &[u8]) -> ThemeColors {
             }
             Ok(Event::End(ref e)) => {
                 let local = e.local_name();
-                let name = std::str::from_utf8(local.as_ref()).unwrap_or("");
+                let name: &str = local.as_ref();
                 if name == "clrScheme" {
                     in_color_scheme = false;
                 }
@@ -94,25 +96,17 @@ fn extract_color_from_element(
     slot_idx: usize,
 ) {
     let local_name = e.local_name();
-    let name = std::str::from_utf8(local_name.as_ref()).unwrap_or("");
+    let name: &str = local_name.as_ref();
     if name == "srgbClr" {
         for attr in e.attributes().flatten() {
-            if attr.key.as_ref() == b"val" {
-                if let Ok(val) = std::str::from_utf8(&attr.value) {
-                    if is_hex_color_rgb(val) {
-                        colors.colors[slot_idx] = format!("FF{}", val);
-                    }
-                }
+            if attr.key.as_ref() == "val" && is_hex_color_rgb(&attr.value) {
+                colors.colors[slot_idx] = format!("FF{}", attr.value);
             }
         }
     } else if name == "sysClr" {
         for attr in e.attributes().flatten() {
-            if attr.key.as_ref() == b"lastClr" {
-                if let Ok(val) = std::str::from_utf8(&attr.value) {
-                    if is_hex_color_rgb(val) {
-                        colors.colors[slot_idx] = format!("FF{}", val);
-                    }
-                }
+            if attr.key.as_ref() == "lastClr" && is_hex_color_rgb(&attr.value) {
+                colors.colors[slot_idx] = format!("FF{}", attr.value);
             }
         }
     }
@@ -184,6 +178,13 @@ mod tests {
         assert_eq!(colors.colors[1], "");
         assert_eq!(colors.colors[2], "");
         assert_eq!(colors.colors[3], "FFe7e6e6");
+    }
+
+    #[test]
+    fn test_bare_ampersand_in_text_does_not_stop_color_parsing() {
+        let xml = br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:x>R & D</a:x><a:themeElements><a:clrScheme name="S"><a:dk1><a:srgbClr val="123456"/></a:dk1></a:clrScheme></a:themeElements></a:theme>"#;
+        let colors = parse_theme_colors(xml);
+        assert_eq!(colors.colors[0], "FF123456");
     }
 
     #[test]

@@ -2275,8 +2275,7 @@ impl Workbook {
                                     .find(|(unknown_path, _)| unknown_path == &rels_path)
                                     .map(|(_, bytes)| bytes.as_slice())
                             })?;
-                        let relationships =
-                            quick_xml::de::from_reader::<_, Relationships>(bytes).ok()?;
+                        let relationships = xml_from_reader::<_, Relationships>(bytes).ok()?;
                         relationships
                             .relationships
                             .iter()
@@ -2729,6 +2728,8 @@ fn worksheet_xml_metrics(bytes: &[u8], limit: u64) -> Result<(u64, u64)> {
         limit,
     )?;
     let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(bytes));
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut buffer = Vec::with_capacity(4096);
     let mut rows = 0u64;
     let mut cells = 0u64;
@@ -2739,7 +2740,7 @@ fn worksheet_xml_metrics(bytes: &[u8], limit: u64) -> Result<(u64, u64)> {
             .map_err(|error| Error::XmlParse(error.to_string()))?
         {
             quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
-                match element.local_name().as_ref() {
+                match element.local_name().as_ref().as_bytes() {
                     b"row" => rows = rows.saturating_add(1),
                     b"c" => cells = cells.saturating_add(1),
                     _ => {}
@@ -2994,17 +2995,17 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
 
             match &event {
                 quick_xml::events::Event::Start(element)
-                    if element.local_name().as_ref() == b"sheetData" =>
+                    if element.local_name().as_ref() == "sheetData" =>
                 {
                     in_sheet_data = true;
                 }
                 quick_xml::events::Event::End(element)
-                    if element.local_name().as_ref() == b"sheetData" =>
+                    if element.local_name().as_ref() == "sheetData" =>
                 {
                     in_sheet_data = false;
                 }
                 quick_xml::events::Event::Start(element)
-                    if in_sheet_data && element.local_name().as_ref() == b"row" =>
+                    if in_sheet_data && element.local_name().as_ref() == "row" =>
                 {
                     if rows_kept >= row_limit {
                         skipped_depth = Some(1);
@@ -3013,7 +3014,7 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
                     rows_kept += 1;
                 }
                 quick_xml::events::Event::Empty(element)
-                    if in_sheet_data && element.local_name().as_ref() == b"row" =>
+                    if in_sheet_data && element.local_name().as_ref() == "row" =>
                 {
                     if rows_kept >= row_limit {
                         continue;
@@ -3034,11 +3035,10 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
             .map_err(|error| Error::Io(error.into_error()))?;
         spool.flush()?;
         spool.seek(std::io::SeekFrom::Start(0))?;
-        quick_xml::de::from_reader(std::io::BufReader::new(spool))
+        xml_from_reader(std::io::BufReader::new(spool))
             .map_err(|error| Error::XmlDeserialize(error.to_string()))?
     } else {
-        quick_xml::de::from_reader(source)
-            .map_err(|error| Error::XmlDeserialize(error.to_string()))?
+        xml_from_reader(source).map_err(|error| Error::XmlDeserialize(error.to_string()))?
     };
     // Also shrinks each row's cells while it walks them.
     crate::utils::cell_ref::validate_and_index_worksheet(&mut ws)?;
@@ -3186,13 +3186,12 @@ fn resolved_namespace_is(result: &quick_xml::name::ResolveResult<'_>, expected: 
     matches!(
         result,
         quick_xml::name::ResolveResult::Bound(namespace)
-            if namespace.as_ref() == expected.as_bytes()
+            if namespace.as_ref() == expected
     )
 }
 
 fn table_part_relationship_id(
     namespaces: &sheetkit_xml::namespace_resolver::NamespaceResolver,
-    decoder: quick_xml::encoding::Decoder,
     element: &quick_xml::events::BytesStart<'_>,
     sheet_path: &str,
 ) -> Result<String> {
@@ -3200,7 +3199,7 @@ fn table_part_relationship_id(
     for attribute in element.attributes() {
         let attribute = attribute.map_err(|error| Error::XmlParse(error.to_string()))?;
         let (namespace, local_name) = namespaces.resolve_attribute(attribute.key);
-        if local_name.as_ref() == b"id"
+        if local_name.as_ref() == "id"
             && resolved_namespace_is(&namespace, sheetkit_xml::namespaces::RELATIONSHIPS)
         {
             if relationship_id.is_some() {
@@ -3209,8 +3208,7 @@ fn table_part_relationship_id(
                 )));
             }
             relationship_id = Some(
-                attribute
-                    .decode_and_unescape_value(decoder)
+                quick_xml::escape::unescape(&attribute.value)
                     .map_err(|error| Error::XmlParse(error.to_string()))?
                     .into_owned(),
             );
@@ -3279,6 +3277,8 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
     sheet_path: &str,
 ) -> Result<()> {
     let mut reader = quick_xml::Reader::from_reader(source);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut namespaces = sheetkit_xml::namespace_resolver::NamespaceResolver::new();
     let mut buffer = Vec::with_capacity(4096);
     let mut declared_count = None;
@@ -3305,14 +3305,14 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
         if open_table_part {
             match event {
                 quick_xml::events::Event::End(element)
-                    if element.local_name().as_ref() == b"tablePart"
+                    if element.local_name().as_ref() == "tablePart"
                         && is_spreadsheet_ml(element.name()) =>
                 {
                     open_table_part = false;
                     continue;
                 }
                 quick_xml::events::Event::Text(text)
-                    if text.as_ref().iter().all(u8::is_ascii_whitespace) =>
+                    if text.as_bytes().iter().all(u8::is_ascii_whitespace) =>
                 {
                     continue;
                 }
@@ -3326,7 +3326,7 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
         }
         match event {
             quick_xml::events::Event::Start(element)
-                if element.local_name().as_ref() == b"tableParts"
+                if element.local_name().as_ref() == "tableParts"
                     && is_spreadsheet_ml(element.name()) =>
             {
                 if seen_container {
@@ -3342,7 +3342,7 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
                     let (attribute_namespace, local_name) =
                         namespaces.resolve_attribute(attribute.key);
                     if matches!(attribute_namespace, quick_xml::name::ResolveResult::Unbound)
-                        && local_name.as_ref() == b"count"
+                        && local_name.as_ref() == "count"
                     {
                         if declared_count.is_some() {
                             return Err(Error::InvalidArgument(format!(
@@ -3350,8 +3350,7 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
                             )));
                         }
                         declared_count = Some(
-                            attribute
-                                .decode_and_unescape_value(reader.decoder())
+                            quick_xml::escape::unescape(&attribute.value)
                                 .map_err(|error| Error::XmlParse(error.to_string()))?
                                 .parse::<u32>()
                                 .map_err(|error| Error::XmlParse(error.to_string()))?,
@@ -3360,22 +3359,18 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
                 }
             }
             quick_xml::events::Event::End(element)
-                if element.local_name().as_ref() == b"tableParts"
+                if element.local_name().as_ref() == "tableParts"
                     && is_spreadsheet_ml(element.name()) =>
             {
                 in_container = false;
             }
             quick_xml::events::Event::Empty(element)
                 if in_container
-                    && element.local_name().as_ref() == b"tablePart"
+                    && element.local_name().as_ref() == "tablePart"
                     && is_spreadsheet_ml(element.name()) =>
             {
-                let relationship_id = table_part_relationship_id(
-                    &namespaces,
-                    reader.decoder(),
-                    &element,
-                    sheet_path,
-                )?;
+                let relationship_id =
+                    table_part_relationship_id(&namespaces, &element, sheet_path)?;
                 if !actual_ids.insert(relationship_id) || actual_ids.len() > expected_ids.len() {
                     return Err(Error::InvalidArgument(format!(
                         "worksheet tableParts do not match table relationships: {sheet_path}"
@@ -3384,15 +3379,11 @@ fn validate_worksheet_table_part_stream<R: std::io::BufRead>(
             }
             quick_xml::events::Event::Start(element)
                 if in_container
-                    && element.local_name().as_ref() == b"tablePart"
+                    && element.local_name().as_ref() == "tablePart"
                     && is_spreadsheet_ml(element.name()) =>
             {
-                let relationship_id = table_part_relationship_id(
-                    &namespaces,
-                    reader.decoder(),
-                    &element,
-                    sheet_path,
-                )?;
+                let relationship_id =
+                    table_part_relationship_id(&namespaces, &element, sheet_path)?;
                 if !actual_ids.insert(relationship_id) || actual_ids.len() > expected_ids.len() {
                     return Err(Error::InvalidArgument(format!(
                         "worksheet tableParts do not match table relationships: {sheet_path}"
@@ -3471,7 +3462,7 @@ const LARGE_BUF_CAPACITY: usize = 64 * 1024;
 
 /// Read a ZIP entry and deserialize it from XML.
 ///
-/// Uses `quick_xml::de::from_reader` to deserialize directly from the
+/// Uses `xml_from_reader` to deserialize directly from the
 /// decompressed ZIP stream, avoiding the intermediate `String` allocation
 /// that `read_to_string` + `from_str` would require. The BufReader
 /// capacity is scaled based on the uncompressed entry size, up to 64 KB,
@@ -3519,7 +3510,7 @@ fn read_xml_entry<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
         let mut source = PartReader::new(entry, None);
         let parsed = {
             let mut reader = std::io::BufReader::with_capacity(LARGE_BUF_CAPACITY, &mut source);
-            let parsed: Result<T> = quick_xml::de::from_reader(&mut reader)
+            let parsed: Result<T> = xml_from_reader(&mut reader)
                 .map_err(|error| Error::XmlDeserialize(error.to_string()));
             if parsed.is_ok() {
                 // Read to EOF so the checksum and declared size are verified.
@@ -3750,8 +3741,37 @@ fn relationship_target_escapes(source_part: &str, target: &str) -> bool {
     false
 }
 
+/// Most events the serde deserializer may buffer while it looks past
+/// unrelated siblings for further items of a list field. A mixed-type pivot
+/// field may hold Excel's maximum of 1,048,576 unique shared items, which
+/// buffers up to two events per item; this bound leaves twice that margin.
+const XML_EVENT_BUFFER_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(1 << 22) {
+    Some(limit) => limit,
+    None => unreachable!(),
+};
+
+/// `xml_from_str` with the skipped-event buffer bounded by
+/// `XML_EVENT_BUFFER_LIMIT`. Exceeding the bound is a deserialization error.
+pub(crate) fn xml_from_str<'de, T: serde::Deserialize<'de>>(
+    xml: &'de str,
+) -> std::result::Result<T, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(Some(XML_EVENT_BUFFER_LIMIT));
+    T::deserialize(&mut deserializer)
+}
+
+/// `xml_from_reader` with the skipped-event buffer bounded by
+/// `XML_EVENT_BUFFER_LIMIT`. Exceeding the bound is a deserialization error.
+pub(crate) fn xml_from_reader<R: std::io::BufRead, T: serde::de::DeserializeOwned>(
+    reader: R,
+) -> std::result::Result<T, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_reader(reader);
+    deserializer.event_buffer_size(Some(XML_EVENT_BUFFER_LIMIT));
+    T::deserialize(&mut deserializer)
+}
+
 pub(crate) fn deserialize_xml_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    quick_xml::de::from_reader(bytes).map_err(|e| Error::XmlDeserialize(e.to_string()))
+    xml_from_reader(bytes).map_err(|e| Error::XmlDeserialize(e.to_string()))
 }
 
 #[derive(Default)]
@@ -3775,7 +3795,7 @@ fn read_shared_strings_part<A: ArchiveAccess>(archive: &mut A, name: &str) -> Re
 }
 
 fn deserialize_shared_strings<R: std::io::BufRead>(reader: R) -> Result<Sst> {
-    quick_xml::de::from_reader(reader).map_err(|e| Error::XmlDeserialize(e.to_string()))
+    xml_from_reader(reader).map_err(|e| Error::XmlDeserialize(e.to_string()))
 }
 
 fn restore_shared_string_text(mut sst: Sst, raw_items: Vec<RawSharedStringText>) -> Result<Sst> {
@@ -3849,7 +3869,7 @@ fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawShar
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(start)) => {
-                let name = start.local_name().as_ref().to_vec();
+                let name = start.local_name().as_ref().as_bytes().to_vec();
                 let parent = stack.last().map(Vec::as_slice);
                 if name.as_slice() == b"si" {
                     if current_item.is_some() {
@@ -3871,9 +3891,9 @@ fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawShar
             Ok(Event::Empty(empty)) => {
                 let name = empty.local_name();
                 let parent = stack.last().map(Vec::as_slice);
-                if name.as_ref() == b"si" {
+                if name.as_ref() == "si" {
                     items.push(RawSharedStringText::default());
-                } else if name.as_ref() == b"t" {
+                } else if name.as_ref() == "t" {
                     if let Some(item) = current_item.as_mut() {
                         match parent {
                             Some(b"si") => item.plain = Some(String::new()),
@@ -3885,26 +3905,23 @@ fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawShar
             }
             Ok(Event::Text(text)) => {
                 if text_target.is_some() {
-                    text_value.push_str(
-                        &text
-                            .unescape()
-                            .map_err(|error| Error::XmlParse(error.to_string()))?,
-                    );
+                    text_value.push_str(&text.xml10_content());
+                }
+            }
+            Ok(Event::GeneralRef(reference)) => {
+                if text_target.is_some() {
+                    crate::utils::push_general_ref(&mut text_value, &reference)
+                        .map_err(|error| Error::XmlParse(error.to_string()))?;
                 }
             }
             Ok(Event::CData(cdata)) => {
                 if text_target.is_some() {
-                    text_value.push_str(
-                        &reader
-                            .decoder()
-                            .decode(cdata.as_ref())
-                            .map_err(|error| Error::XmlParse(error.to_string()))?,
-                    );
+                    text_value.push_str(&cdata.xml10_content());
                 }
             }
             Ok(Event::End(end)) => {
                 let name = end.local_name();
-                if name.as_ref() == b"t" {
+                if name.as_ref() == "t" {
                     if let (Some(item), Some(target)) = (current_item.as_mut(), text_target.take())
                     {
                         let value = std::mem::take(&mut text_value);
@@ -3913,7 +3930,7 @@ fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawShar
                             SharedStringTextTarget::Run => item.runs.push(value),
                         }
                     }
-                } else if name.as_ref() == b"si" {
+                } else if name.as_ref() == "si" {
                     let item = current_item.take().ok_or_else(|| {
                         Error::XmlDeserialize("shared string end without start".to_string())
                     })?;
@@ -4243,6 +4260,8 @@ fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
     reader: R,
 ) -> Result<Vec<(usize, String, String)>> {
     let mut reader = quick_xml::Reader::from_reader(reader);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut buffer = Vec::with_capacity(4096);
     let mut entries = Vec::new();
     loop {
@@ -4252,7 +4271,7 @@ fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
             .map_err(|error| Error::XmlParse(error.to_string()))?;
         match event {
             quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element)
-                if element.local_name().as_ref() == b"control" =>
+                if element.local_name().as_ref() == "control" =>
             {
                 let mut shape_id = None;
                 let mut relationship_id = None;
@@ -4260,11 +4279,10 @@ fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
                 for attribute in element.attributes() {
                     let attribute =
                         attribute.map_err(|error| Error::XmlParse(error.to_string()))?;
-                    let value = attribute
-                        .decode_and_unescape_value(reader.decoder())
+                    let value = quick_xml::escape::unescape(&attribute.value)
                         .map_err(|error| Error::XmlParse(error.to_string()))?
                         .into_owned();
-                    match attribute.key.local_name().as_ref() {
+                    match attribute.key.local_name().as_ref().as_bytes() {
                         b"shapeId" => shape_id = value.parse::<usize>().ok(),
                         b"id" => relationship_id = Some(value),
                         b"name" => name = Some(value),
@@ -4485,9 +4503,10 @@ impl Workbook {
             .entries(AuxCategory::Slicers)
             .unwrap_or_default()
         {
-            if let Some(defs) = std::str::from_utf8(bytes).ok().and_then(|xml| {
-                quick_xml::de::from_str::<sheetkit_xml::slicer::SlicerDefinitions>(xml).ok()
-            }) {
+            if let Some(defs) = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|xml| xml_from_str::<sheetkit_xml::slicer::SlicerDefinitions>(xml).ok())
+            {
                 index.slicer_parts.insert(
                     path.clone(),
                     defs.slicers.into_iter().map(|s| s.cache).collect(),
@@ -4761,7 +4780,9 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
     if let Some(error) = output.error {
         return Err(error);
     }
-    result.map_err(|error| Error::XmlParse(error.to_string()))
+    result
+        .map(|_| ())
+        .map_err(|error| Error::XmlParse(error.to_string()))
 }
 
 fn write_bytes_part<W: std::io::Write + std::io::Seek>(
@@ -4968,7 +4989,7 @@ mod tests {
                 .unwrap()
                 .read_to_string(&mut xml)
                 .unwrap();
-            quick_xml::de::from_str(&xml).unwrap()
+            xml_from_str(&xml).unwrap()
         };
         for entry in content_types.overrides {
             let path = entry.part_name.trim_start_matches('/');
@@ -4999,7 +5020,7 @@ mod tests {
                     .unwrap()
                     .read_to_string(&mut xml)
                     .unwrap();
-                quick_xml::de::from_str(&xml).unwrap()
+                xml_from_str(&xml).unwrap()
             };
             let owner = if relationship_path == "_rels/.rels" {
                 String::new()

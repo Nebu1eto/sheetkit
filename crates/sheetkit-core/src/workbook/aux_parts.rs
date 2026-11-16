@@ -253,7 +253,7 @@ impl Workbook {
                 "docProps/app.xml" => {
                     let xml = String::from_utf8_lossy(&bytes);
                     if self.app_properties.is_none() {
-                        self.app_properties = quick_xml::de::from_str::<
+                        self.app_properties = super::io::xml_from_str::<
                             sheetkit_xml::doc_props::ExtendedProperties,
                         >(&xml)
                         .ok();
@@ -306,7 +306,7 @@ impl Workbook {
         for (path, bytes) in pt_entries {
             let xml_str = String::from_utf8_lossy(&bytes);
             if let Ok(pt) =
-                quick_xml::de::from_str::<sheetkit_xml::pivot_table::PivotTableDefinition>(&xml_str)
+                super::io::xml_from_str::<sheetkit_xml::pivot_table::PivotTableDefinition>(&xml_str)
             {
                 self.pivot_tables.push((path, pt));
             }
@@ -316,14 +316,14 @@ impl Workbook {
         for (path, bytes) in cache_entries {
             let xml_str = String::from_utf8_lossy(&bytes);
             if path.contains("pivotCacheRecords") {
-                if let Ok(pcr) = quick_xml::de::from_str::<
+                if let Ok(pcr) = super::io::xml_from_str::<
                     sheetkit_xml::pivot_cache::PivotCacheRecords,
                 >(&xml_str)
                 {
                     self.pivot_cache_records.push((path, pcr));
                 }
             } else if let Ok(pcd) =
-                quick_xml::de::from_str::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&xml_str)
+                super::io::xml_from_str::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&xml_str)
             {
                 self.pivot_cache_defs.push((path, pcd));
             }
@@ -345,7 +345,7 @@ impl Workbook {
         for (path, bytes) in slicer_entries {
             let xml_str = String::from_utf8_lossy(&bytes);
             if let Ok(sd) =
-                quick_xml::de::from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
+                super::io::xml_from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
             {
                 self.slicer_defs.push((path, sd));
             } else {
@@ -377,7 +377,7 @@ impl Workbook {
         let tc_entries = self.deferred_parts.take(AuxCategory::ThreadedComments);
         for (path, bytes) in tc_entries {
             let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(tc) = quick_xml::de::from_str::<
+            if let Ok(tc) = super::io::xml_from_str::<
                 sheetkit_xml::threaded_comment::ThreadedComments,
             >(&xml_str)
             {
@@ -394,7 +394,7 @@ impl Workbook {
         for (_path, bytes) in person_entries {
             let xml_str = String::from_utf8_lossy(&bytes);
             if let Ok(pl) =
-                quick_xml::de::from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
+                super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
             {
                 self.person_list = pl;
             }
@@ -447,7 +447,7 @@ impl Workbook {
             let drawing_entries = self.deferred_parts.take(AuxCategory::Drawings);
             for (path, bytes) in drawing_entries {
                 let xml_str = String::from_utf8_lossy(&bytes);
-                let parsed = quick_xml::de::from_str::<WsDr>(&xml_str);
+                let parsed = super::io::xml_from_str::<WsDr>(&xml_str);
                 self.remember_raw_graph_part(path.clone(), bytes);
                 if let Ok(drawing) = parsed {
                     let idx = self.drawings.len();
@@ -473,7 +473,7 @@ impl Workbook {
             let rels_entries = self.deferred_parts.take(AuxCategory::DrawingRels);
             for (path, bytes) in rels_entries {
                 let xml_str = String::from_utf8_lossy(&bytes);
-                let parsed = quick_xml::de::from_str::<Relationships>(&xml_str);
+                let parsed = super::io::xml_from_str::<Relationships>(&xml_str);
                 self.remember_raw_graph_part(path.clone(), bytes);
                 if let Ok(rels) = parsed {
                     // Find the drawing index this .rels file belongs to.
@@ -489,7 +489,7 @@ impl Workbook {
             let chart_entries = self.deferred_parts.take(AuxCategory::Charts);
             for (path, bytes) in chart_entries {
                 let xml_str = String::from_utf8_lossy(&bytes);
-                match quick_xml::de::from_str::<ChartSpace>(&xml_str) {
+                match super::io::xml_from_str::<ChartSpace>(&xml_str) {
                     Ok(chart) => {
                         self.remember_raw_graph_part(path.clone(), bytes);
                         self.charts.push((path, chart));

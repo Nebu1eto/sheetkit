@@ -873,16 +873,16 @@ impl Workbook {
             Ok(())
         };
         parse_entries(AuxCategory::Comments, &|xml| {
-            quick_xml::de::from_str::<Comments>(xml).is_ok()
+            super::io::xml_from_str::<Comments>(xml).is_ok()
         })?;
         parse_entries(AuxCategory::Tables, &|xml| {
             sheetkit_xml::table::parse_table_xml(xml).is_ok()
         })?;
         parse_entries(AuxCategory::ThreadedComments, &|xml| {
-            quick_xml::de::from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(xml).is_ok()
+            super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(xml).is_ok()
         })?;
         parse_entries(AuxCategory::PersonList, &|xml| {
-            quick_xml::de::from_str::<sheetkit_xml::threaded_comment::PersonList>(xml).is_ok()
+            super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(xml).is_ok()
         })?;
         let owned_drawing = self.owned_drawing_path(deleted_sheet_idx);
         if let Some(drawing_path) = owned_drawing.as_deref() {
@@ -896,7 +896,7 @@ impl Workbook {
             {
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-                quick_xml::de::from_str::<WsDr>(xml).map_err(|error| {
+                super::io::xml_from_str::<WsDr>(xml).map_err(|error| {
                     Error::XmlDeserialize(format!(
                         "cannot hydrate lifecycle part '{path}': {error}"
                     ))
@@ -911,7 +911,7 @@ impl Workbook {
             {
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-                quick_xml::de::from_str::<Relationships>(xml).map_err(|error| {
+                super::io::xml_from_str::<Relationships>(xml).map_err(|error| {
                     Error::XmlDeserialize(format!(
                         "cannot hydrate lifecycle part '{path}': {error}"
                     ))
@@ -923,7 +923,7 @@ impl Workbook {
         for (path, bytes) in comment_entries {
             let xml = std::str::from_utf8(&bytes)
                 .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-            let comments: Comments = quick_xml::de::from_str(xml)
+            let comments: Comments = super::io::xml_from_str(xml)
                 .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
             if let Some(sheet_idx) = self.find_sheet_for_owned_rel_path(rel_types::COMMENTS, &path)
             {
@@ -1005,13 +1005,13 @@ impl Workbook {
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
                 let valid =
                     match parse {
-                        0 => quick_xml::de::from_str::<Comments>(xml).is_ok(),
+                        0 => super::io::xml_from_str::<Comments>(xml).is_ok(),
                         1 => sheetkit_xml::table::parse_table_xml(xml).is_ok(),
-                        2 => quick_xml::de::from_str::<
+                        2 => super::io::xml_from_str::<
                             sheetkit_xml::threaded_comment::ThreadedComments,
                         >(xml)
                         .is_ok(),
-                        _ => quick_xml::de::from_str::<WsDr>(xml).is_ok(),
+                        _ => super::io::xml_from_str::<WsDr>(xml).is_ok(),
                     };
                 if !valid {
                     return Err(Error::XmlDeserialize(format!(
@@ -1029,7 +1029,7 @@ impl Workbook {
             {
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-                let parsed = quick_xml::de::from_str::<Relationships>(xml)
+                let parsed = super::io::xml_from_str::<Relationships>(xml)
                     .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
                 drawing_rels.push((drawing.clone(), path, parsed));
             }
@@ -1043,7 +1043,7 @@ impl Workbook {
                 let xml = std::str::from_utf8(&bytes)
                     .map_err(|error| Error::XmlParse(error.to_string()))?;
                 self.sheet_comments[sheet_idx] = Some(
-                    quick_xml::de::from_str(xml)
+                    super::io::xml_from_str(xml)
                         .map_err(|error| Error::XmlDeserialize(error.to_string()))?,
                 );
             }
@@ -1068,7 +1068,7 @@ impl Workbook {
                 let xml = std::str::from_utf8(&bytes)
                     .map_err(|error| Error::XmlParse(error.to_string()))?;
                 self.sheet_threaded_comments[sheet_idx] = Some(
-                    quick_xml::de::from_str(xml)
+                    super::io::xml_from_str(xml)
                         .map_err(|error| Error::XmlDeserialize(error.to_string()))?,
                 );
             }
@@ -1090,7 +1090,7 @@ impl Workbook {
             {
                 let xml = std::str::from_utf8(&bytes)
                     .map_err(|error| Error::XmlParse(error.to_string()))?;
-                let drawing = quick_xml::de::from_str(xml)
+                let drawing = super::io::xml_from_str(xml)
                     .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
                 self.remember_raw_graph_part(drawing_path.clone(), bytes);
                 let idx = self.drawings.len();
@@ -1123,7 +1123,7 @@ impl Workbook {
                                 self.deferred_parts.remove_path(AuxCategory::Charts, &path)
                             {
                                 self.remember_raw_graph_part(path.clone(), bytes.clone());
-                                match quick_xml::de::from_reader::<_, ChartSpace>(bytes.as_slice())
+                                match super::io::xml_from_reader::<_, ChartSpace>(bytes.as_slice())
                                 {
                                     Ok(chart) => self.charts.push((path, chart)),
                                     Err(_) => self.raw_charts.push((path, bytes)),
@@ -1323,7 +1323,7 @@ impl Workbook {
         } else if let Some(raw) = self.raw_sheet_xml[src_idx].as_ref() {
             let xml =
                 std::str::from_utf8(raw).map_err(|error| Error::XmlParse(error.to_string()))?;
-            quick_xml::de::from_str(xml)
+            super::io::xml_from_str(xml)
                 .map_err(|error| Error::XmlDeserialize(error.to_string()))?
         } else {
             WorksheetXml::default()
@@ -2247,7 +2247,7 @@ impl Workbook {
         let (comments, _, threaded) = self.owned_comment_part_paths(sheet_idx);
         for path in &comments {
             if let Some(bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
-                quick_xml::de::from_str::<Comments>(&String::from_utf8_lossy(bytes))
+                super::io::xml_from_str::<Comments>(&String::from_utf8_lossy(bytes))
                     .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
             }
         }
@@ -2256,7 +2256,7 @@ impl Workbook {
                 .deferred_parts
                 .get_path(AuxCategory::ThreadedComments, path)
             {
-                quick_xml::de::from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
+                super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
                     &String::from_utf8_lossy(bytes),
                 )
                 .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
@@ -2277,7 +2277,7 @@ impl Workbook {
                 .deferred_parts
                 .remove_path(AuxCategory::Comments, &path)
             {
-                let parsed: Comments = quick_xml::de::from_str(&String::from_utf8_lossy(&bytes))
+                let parsed: Comments = super::io::xml_from_str(&String::from_utf8_lossy(&bytes))
                     .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
                 if self.sheet_comments[sheet_idx].is_none() {
                     self.sheet_comments[sheet_idx] = Some(parsed);
@@ -2325,7 +2325,7 @@ impl Workbook {
         for path in &comments {
             if let Some(bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
                 if let Ok(parsed) =
-                    quick_xml::de::from_str::<Comments>(&String::from_utf8_lossy(bytes))
+                    super::io::xml_from_str::<Comments>(&String::from_utf8_lossy(bytes))
                 {
                     anchors.extend(parsed.comment_list.comments.into_iter().map(|c| c.r#ref));
                 }
@@ -2336,7 +2336,7 @@ impl Workbook {
                 .deferred_parts
                 .get_path(AuxCategory::ThreadedComments, path)
             {
-                if let Ok(parsed) = quick_xml::de::from_str::<
+                if let Ok(parsed) = super::io::xml_from_str::<
                     sheetkit_xml::threaded_comment::ThreadedComments,
                 >(&String::from_utf8_lossy(bytes))
                 {
@@ -2466,13 +2466,13 @@ impl Workbook {
         };
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::DrawingRels) {
             for (_, bytes) in entries {
-                quick_xml::de::from_str::<Relationships>(&String::from_utf8_lossy(bytes))
+                super::io::xml_from_str::<Relationships>(&String::from_utf8_lossy(bytes))
                     .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
             }
         }
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Drawings) {
             for (path, bytes) in entries {
-                let drawing = quick_xml::de::from_str::<WsDr>(&String::from_utf8_lossy(bytes))
+                let drawing = super::io::xml_from_str::<WsDr>(&String::from_utf8_lossy(bytes))
                     .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
                 let owner = self
                     .worksheet_rels
@@ -2505,7 +2505,7 @@ impl Workbook {
             for (path, bytes) in entries {
                 let owner_sheet_idx = self.deferred_chart_owner_sheet_idx(path)?;
                 let mut chart =
-                    quick_xml::de::from_str::<ChartSpace>(&String::from_utf8_lossy(bytes))
+                    super::io::xml_from_str::<ChartSpace>(&String::from_utf8_lossy(bytes))
                         .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
                 visit_chart_references(&mut chart, |formula| validate(formula, owner_sheet_idx))?;
             }
@@ -2555,7 +2555,7 @@ impl Workbook {
                                         &drawing_rels_path,
                                     )
                                     .and_then(|bytes| {
-                                        quick_xml::de::from_reader::<_, Relationships>(bytes).ok()
+                                        super::io::xml_from_reader::<_, Relationships>(bytes).ok()
                                     })
                             });
                         rels.and_then(|rels| {
@@ -3585,7 +3585,7 @@ mod tests {
             .unwrap()
             .read_to_string(&mut content_types_xml)
             .unwrap();
-        let content_types: ContentTypes = quick_xml::de::from_str(&content_types_xml).unwrap();
+        let content_types: ContentTypes = super::io::xml_from_str(&content_types_xml).unwrap();
         let mut part_names = std::collections::HashSet::new();
         for entry in content_types.overrides {
             assert!(part_names.insert(entry.part_name.clone()));
@@ -3616,7 +3616,7 @@ mod tests {
                 .unwrap()
                 .read_to_string(&mut xml)
                 .unwrap();
-            let relationships: Relationships = quick_xml::de::from_str(&xml).unwrap();
+            let relationships: Relationships = super::io::xml_from_str(&xml).unwrap();
             let owner = if rel_path == "_rels/.rels" {
                 String::new()
             } else {
@@ -5593,7 +5593,7 @@ mod tests {
             .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
             .unwrap();
         let drawing_rels_path = relationship_part_path(&drawing_path);
-        let drawing_rels = quick_xml::de::from_reader::<_, Relationships>(
+        let drawing_rels = super::io::xml_from_reader::<_, Relationships>(
             lazy.deferred_parts
                 .get_path(AuxCategory::DrawingRels, &drawing_rels_path)
                 .unwrap(),

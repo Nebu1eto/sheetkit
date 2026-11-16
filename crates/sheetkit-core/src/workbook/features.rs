@@ -93,7 +93,7 @@ impl Workbook {
             if let Some(raw_bytes) = self.deferred_parts.remove_path(AuxCategory::Comments, path) {
                 let xml_str = String::from_utf8_lossy(&raw_bytes);
                 if let Ok(parsed) =
-                    quick_xml::de::from_str::<sheetkit_xml::comments::Comments>(&xml_str)
+                    super::io::xml_from_str::<sheetkit_xml::comments::Comments>(&xml_str)
                 {
                     match &mut self.sheet_comments[sheet_idx] {
                         Some(existing) => {
@@ -394,7 +394,7 @@ impl Workbook {
             .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
             .and_then(|bytes| {
                 let xml_str = String::from_utf8_lossy(bytes);
-                quick_xml::de::from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str).ok()
+                super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str).ok()
             })
             .unwrap_or_else(|| self.person_list.clone());
         crate::threaded_comment::get_persons(&persons)
@@ -434,7 +434,7 @@ impl Workbook {
                     .get_path(AuxCategory::ThreadedComments, &tc_path)
                     .and_then(|bytes| {
                         let xml_str = String::from_utf8_lossy(bytes);
-                        quick_xml::de::from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
+                        super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
                             &xml_str,
                         )
                         .ok()
@@ -446,7 +446,7 @@ impl Workbook {
                 .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
                 .and_then(|bytes| {
                     let xml_str = String::from_utf8_lossy(bytes);
-                    quick_xml::de::from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
+                    super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
                         .ok()
                 })
                 .unwrap_or_else(|| self.person_list.clone())
@@ -574,7 +574,7 @@ impl Workbook {
                 }
                 let xml_str = String::from_utf8_lossy(bytes);
                 if let Ok(table_xml) =
-                    quick_xml::de::from_str::<sheetkit_xml::table::TableXml>(&xml_str)
+                    super::io::xml_from_str::<sheetkit_xml::table::TableXml>(&xml_str)
                 {
                     if let Some(idx) = resolve_table_sheet_idx(path) {
                         tables.push((path.clone(), table_xml, idx));

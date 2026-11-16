@@ -37,17 +37,16 @@ fn elements(xml: &str, wanted_name: &str) -> Vec<BTreeMap<String, String>> {
     loop {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
             Event::Start(element) | Event::Empty(element)
-                if local_name(element.name().as_ref()) == wanted_name =>
+                if local_name(element.name().as_ref().as_bytes()) == wanted_name =>
             {
                 let attributes = element
                     .attributes()
                     .map(|attribute| {
                         let attribute = attribute.expect("valid XML attribute");
-                        let value = attribute
-                            .decode_and_unescape_value(reader.decoder())
+                        let value = quick_xml::escape::unescape(&attribute.value)
                             .expect("valid XML attribute value")
                             .into_owned();
-                        (local_name(attribute.key.as_ref()), value)
+                        (local_name(attribute.key.as_ref().as_bytes()), value)
                     })
                     .collect();
                 matches.push(attributes);
@@ -79,7 +78,7 @@ fn cache_record_field_order(xml: &str) -> Vec<Vec<String>> {
     loop {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
             Event::Start(element) => {
-                let name = local_name(element.name().as_ref());
+                let name = local_name(element.name().as_ref().as_bytes());
                 if name == "r" {
                     fields = Some(Vec::new());
                 } else if let Some(fields) = &mut fields {
@@ -89,14 +88,14 @@ fn cache_record_field_order(xml: &str) -> Vec<Vec<String>> {
                 }
             }
             Event::Empty(element) => {
-                let name = local_name(element.name().as_ref());
+                let name = local_name(element.name().as_ref().as_bytes());
                 if let Some(fields) = &mut fields {
                     if matches!(name.as_str(), "x" | "n" | "s" | "b") {
                         fields.push(name);
                     }
                 }
             }
-            Event::End(element) if local_name(element.name().as_ref()) == "r" => {
+            Event::End(element) if local_name(element.name().as_ref().as_bytes()) == "r" => {
                 records.push(fields.take().expect("cache record fields"));
             }
             Event::Eof => break,

@@ -32,18 +32,17 @@ fn elements(xml: &str, wanted_name: &str) -> Vec<BTreeMap<String, String>> {
     loop {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
             Event::Start(element) | Event::Empty(element)
-                if local_name(element.name().as_ref()) == wanted_name =>
+                if local_name(element.name().as_ref().as_bytes()) == wanted_name =>
             {
                 matches.push(
                     element
                         .attributes()
                         .map(|attribute| {
                             let attribute = attribute.expect("valid XML attribute");
-                            let value = attribute
-                                .decode_and_unescape_value(reader.decoder())
+                            let value = quick_xml::escape::unescape(&attribute.value)
                                 .expect("valid XML attribute value")
                                 .into_owned();
-                            (local_name(attribute.key.as_ref()), value)
+                            (local_name(attribute.key.as_ref().as_bytes()), value)
                         })
                         .collect(),
                 );
@@ -74,12 +73,13 @@ fn defined_name_values(xml: &str) -> BTreeMap<String, String> {
 
     loop {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
-            Event::Start(element) if local_name(element.name().as_ref()) == "definedName" => {
+            Event::Start(element)
+                if local_name(element.name().as_ref().as_bytes()) == "definedName" =>
+            {
                 current_name = element.attributes().find_map(|attribute| {
                     let attribute = attribute.expect("valid XML attribute");
-                    (local_name(attribute.key.as_ref()) == "name").then(|| {
-                        attribute
-                            .decode_and_unescape_value(reader.decoder())
+                    (local_name(attribute.key.as_ref().as_bytes()) == "name").then(|| {
+                        quick_xml::escape::unescape(&attribute.value)
                             .expect("valid defined name")
                             .into_owned()
                     })
@@ -88,10 +88,12 @@ fn defined_name_values(xml: &str) -> BTreeMap<String, String> {
             Event::Text(text) if current_name.is_some() => {
                 values.insert(
                     current_name.take().expect("defined name"),
-                    String::from_utf8_lossy(text.as_ref()).into_owned(),
+                    String::from(&*text),
                 );
             }
-            Event::End(element) if local_name(element.name().as_ref()) == "definedName" => {
+            Event::End(element)
+                if local_name(element.name().as_ref().as_bytes()) == "definedName" =>
+            {
                 current_name = None;
             }
             Event::Eof => break,
@@ -113,11 +115,13 @@ fn root_child_names(xml: &str) -> Vec<String> {
         match reader.read_event_into(&mut buffer).expect("valid XML") {
             Event::Start(element) => {
                 if depth == 1 {
-                    names.push(local_name(element.name().as_ref()));
+                    names.push(local_name(element.name().as_ref().as_bytes()));
                 }
                 depth += 1;
             }
-            Event::Empty(element) if depth == 1 => names.push(local_name(element.name().as_ref())),
+            Event::Empty(element) if depth == 1 => {
+                names.push(local_name(element.name().as_ref().as_bytes()))
+            }
             Event::End(_) => depth = depth.saturating_sub(1),
             Event::Eof => break,
             _ => {}

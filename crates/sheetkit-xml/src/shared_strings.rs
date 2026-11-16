@@ -321,10 +321,8 @@ mod tests {
         assert!(parsed.items[0].r[0].r_pr.is_some());
         assert!(parsed.items[0].r[0].r_pr.as_ref().unwrap().b.is_some());
         assert_eq!(parsed.items[0].r[0].t.value, "Bold");
-        // Note: quick-xml's StartTrimmer trims leading whitespace from text
-        // after a start tag. " Normal" becomes "Normal" during deserialization.
-        // The higher-level reader must handle whitespace preservation.
-        assert_eq!(parsed.items[0].r[1].t.value, "Normal");
+        // String text keeps its surrounding whitespace.
+        assert_eq!(parsed.items[0].r[1].t.value, " Normal");
     }
 
     #[test]
@@ -368,8 +366,7 @@ mod tests {
         assert!(item.r[0].r_pr.is_some());
         assert!(item.r[0].r_pr.as_ref().unwrap().b.is_some());
         assert_eq!(item.r[0].t.value, "Bold");
-        // Leading whitespace trimmed by quick-xml's StartTrimmer
-        assert_eq!(item.r[1].t.value, "text");
+        assert_eq!(item.r[1].t.value, " text");
     }
 
     #[test]
@@ -382,11 +379,7 @@ mod tests {
         assert!(xml.contains("xml:space=\"preserve\""));
         let parsed: T = quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(parsed.xml_space, Some("preserve".to_string()));
-        // Note: quick-xml's StartTrimmer trims leading whitespace.
-        // The xml:space="preserve" attribute is preserved in the struct
-        // for correct re-serialization; actual whitespace preservation
-        // requires the higher-level reader to use raw Reader API.
-        assert_eq!(parsed.value, "leading spaces");
+        assert_eq!(parsed.value, "  leading spaces  ");
     }
 
     #[test]

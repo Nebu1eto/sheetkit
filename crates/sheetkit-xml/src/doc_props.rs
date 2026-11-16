@@ -127,8 +127,9 @@ fn xml_error(e: impl std::fmt::Display) -> String {
 /// CDATA content is taken verbatim.
 fn append_text(buf: &mut String, event: &Event<'_>) -> Result<(), String> {
     match event {
-        Event::Text(t) => buf.push_str(&t.unescape().map_err(xml_error)?),
-        Event::CData(c) => buf.push_str(std::str::from_utf8(c).map_err(xml_error)?),
+        Event::Text(t) => buf.push_str(t),
+        Event::GeneralRef(r) => crate::push_general_ref(buf, r).map_err(xml_error)?,
+        Event::CData(c) => buf.push_str(c),
         _ => {}
     }
     Ok(())
@@ -172,15 +173,19 @@ pub fn deserialize_core_properties(xml: &str) -> Result<CoreProperties, String> 
             Event::Start(e) => {
                 depth += 1;
                 if depth == 2 {
-                    current = Some((e.local_name().as_ref().to_vec(), String::new()));
+                    current = Some((e.local_name().as_ref().as_bytes().to_vec(), String::new()));
                 }
             }
             Event::Empty(e) => {
                 if depth == 1 {
-                    set_core_field(&mut props, e.local_name().as_ref(), String::new());
+                    set_core_field(
+                        &mut props,
+                        e.local_name().as_ref().as_bytes(),
+                        String::new(),
+                    );
                 }
             }
-            Event::Text(_) | Event::CData(_) => {
+            Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
                 if depth == 2 {
                     if let Some((_, buf)) = current.as_mut() {
                         append_text(buf, &event)?;
@@ -399,17 +404,21 @@ impl PendingProperty {
             value_text: String::new(),
         };
         for attr in e.attributes().flatten() {
-            let slot = match attr.key.as_ref() {
+            let slot = match attr.key.as_ref().as_bytes() {
                 b"fmtid" => &mut pending.fmtid,
                 b"name" => &mut pending.name,
                 b"pid" => {
-                    let raw = attr.unescape_value().map_err(xml_error)?;
+                    let raw = quick_xml::escape::unescape(&attr.value).map_err(xml_error)?;
                     pending.pid = raw.trim().parse().ok();
                     continue;
                 }
                 _ => continue,
             };
-            *slot = Some(attr.unescape_value().map_err(xml_error)?.into_owned());
+            *slot = Some(
+                quick_xml::escape::unescape(&attr.value)
+                    .map_err(xml_error)?
+                    .into_owned(),
+            );
         }
         Ok(pending)
     }
@@ -463,21 +472,23 @@ pub fn deserialize_custom_properties(xml: &str) -> Result<CustomProperties, Stri
             Event::Start(e) => {
                 depth += 1;
                 match pending.as_mut() {
-                    None if e.local_name().as_ref() == b"property" => {
+                    None if e.local_name().as_ref().as_bytes() == b"property" => {
                         pending = Some(PendingProperty::from_start(e, depth)?);
                     }
-                    Some(p) if depth == p.depth + 1 => p.start_value(e.local_name().as_ref()),
+                    Some(p) if depth == p.depth + 1 => {
+                        p.start_value(e.local_name().as_ref().as_bytes())
+                    }
                     _ => {}
                 }
             }
             Event::Empty(e) => {
                 if let Some(p) = pending.as_mut() {
                     if depth == p.depth {
-                        p.start_value(e.local_name().as_ref());
+                        p.start_value(e.local_name().as_ref().as_bytes());
                     }
                 }
             }
-            Event::Text(_) | Event::CData(_) => {
+            Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
                 if let Some(p) = pending.as_mut() {
                     if depth == p.depth + 1 && p.value_children == 1 {
                         append_text(&mut p.value_text, &event)?;
@@ -883,6 +894,25 @@ mod tests {
         assert_eq!(props.creator.as_deref(), Some(""));
         assert_eq!(props.keywords.as_deref(), Some("a & b"));
         assert_eq!(props.subject, None);
+    }
+
+    #[test]
+    fn test_core_and_custom_properties_resolve_references_like_unescape() {
+        let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title> T &amp; t&#33;&#x41; <![CDATA[<c>]]>&lt;</dc:title></cp:coreProperties>"#;
+        let props = deserialize_core_properties(core).unwrap();
+        assert_eq!(props.title.as_deref(), Some(" T & t!A <c><"));
+        assert!(deserialize_core_properties(&core.replace("&amp;", "&nbsp;")).is_err());
+        assert!(deserialize_core_properties(&core.replace("&#33;", "&#0;")).is_err());
+
+        let custom = r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Proj&#101;ct&#10;x"><vt:lpwstr>Sheet&amp;Kit&#33;</vt:lpwstr></property></Properties>"#;
+        let props = deserialize_custom_properties(custom).unwrap();
+        assert_eq!(props.properties.len(), 1);
+        assert_eq!(props.properties[0].name, "Project\nx");
+        assert_eq!(
+            props.properties[0].value,
+            CustomPropertyValue::String("Sheet&Kit!".to_string())
+        );
+        assert!(deserialize_custom_properties(&custom.replace("&amp;", "&nbsp;")).is_err());
     }
 
     #[test]

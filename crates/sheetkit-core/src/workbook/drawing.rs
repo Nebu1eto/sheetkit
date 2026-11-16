@@ -1005,6 +1005,8 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
     use quick_xml::events::Event;
 
     let mut reader = quick_xml::Reader::from_reader(xml);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
     let mut anchors = Vec::new();
@@ -1017,7 +1019,7 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
                 let event_name = event.name();
-                let name = local_xml_name(event_name.as_ref());
+                let name = local_xml_name(event_name.as_ref().as_bytes());
                 match name {
                     b"oneCellAnchor" | b"twoCellAnchor" => {
                         current = Some(RawPictureAnchor {
@@ -1035,9 +1037,8 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
                     b"blip" if in_pic => {
                         if let Some(anchor) = current.as_mut() {
                             for attribute in event.attributes().flatten() {
-                                if local_xml_name(attribute.key.as_ref()) == b"embed" {
-                                    anchor.rid =
-                                        String::from_utf8_lossy(&attribute.value).into_owned();
+                                if local_xml_name(attribute.key.as_ref().as_bytes()) == b"embed" {
+                                    anchor.rid = attribute.value.into_owned();
                                 }
                             }
                         }
@@ -1045,17 +1046,9 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
                     b"ext" if in_pic => {
                         if let Some(anchor) = current.as_mut() {
                             for attribute in event.attributes().flatten() {
-                                match local_xml_name(attribute.key.as_ref()) {
-                                    b"cx" => {
-                                        anchor.cx = String::from_utf8_lossy(&attribute.value)
-                                            .parse()
-                                            .unwrap_or(0)
-                                    }
-                                    b"cy" => {
-                                        anchor.cy = String::from_utf8_lossy(&attribute.value)
-                                            .parse()
-                                            .unwrap_or(0)
-                                    }
+                                match local_xml_name(attribute.key.as_ref().as_bytes()) {
+                                    b"cx" => anchor.cx = attribute.value.parse().unwrap_or(0),
+                                    b"cy" => anchor.cy = attribute.value.parse().unwrap_or(0),
                                     _ => {}
                                 }
                             }
@@ -1066,7 +1059,7 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
             }
             Ok(Event::Text(text)) => {
                 if let (Some(is_col), Some(anchor)) = (value_target, current.as_mut()) {
-                    let value = String::from_utf8_lossy(text.as_ref()).parse().unwrap_or(0);
+                    let value = text.parse().unwrap_or(0);
                     if is_col {
                         anchor.col = value;
                     } else {
@@ -1074,9 +1067,19 @@ fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
                     }
                 }
             }
+            Ok(Event::GeneralRef(_)) => {
+                // Text containing a reference never parses as a number.
+                if let (Some(is_col), Some(anchor)) = (value_target.take(), current.as_mut()) {
+                    if is_col {
+                        anchor.col = 0;
+                    } else {
+                        anchor.row = 0;
+                    }
+                }
+            }
             Ok(Event::End(event)) => {
                 let event_name = event.name();
-                match local_xml_name(event_name.as_ref()) {
+                match local_xml_name(event_name.as_ref().as_bytes()) {
                     b"col" | b"row" => value_target = None,
                     b"from" => in_from = false,
                     b"pic" => in_pic = false,

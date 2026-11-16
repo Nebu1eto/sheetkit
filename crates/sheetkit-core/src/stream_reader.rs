@@ -303,16 +303,16 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             {
                 Event::Start(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref() == b"v" {
+                    if local.as_ref().as_bytes() == b"v" {
                         value_text = Some(self.read_text_content(b"v")?);
-                    } else if local.as_ref() == b"f" {
+                    } else if local.as_ref().as_bytes() == b"f" {
                         formula_text = Some(self.read_text_content(b"f")?);
-                    } else if local.as_ref() == b"is" {
+                    } else if local.as_ref().as_bytes() == b"is" {
                         in_is = true;
                         inline_string = Some(String::new());
-                    } else if local.as_ref() == b"rPh" && in_is {
+                    } else if local.as_ref().as_bytes() == b"rPh" && in_is {
                         in_phonetic = true;
-                    } else if local.as_ref() == b"t" && in_is && !in_phonetic {
+                    } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
                             is.push_str(&t);
@@ -321,12 +321,12 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 }
                 Event::End(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref() == b"c" {
+                    if local.as_ref().as_bytes() == b"c" {
                         break;
                     }
-                    if local.as_ref() == b"is" {
+                    if local.as_ref().as_bytes() == b"is" {
                         in_is = false;
-                    } else if local.as_ref() == b"rPh" {
+                    } else if local.as_ref().as_bytes() == b"rPh" {
                         in_phonetic = false;
                     }
                 }
@@ -359,11 +359,10 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Text(ref e) => {
-                    let decoded = e.unescape().map_err(|e| Error::XmlParse(e.to_string()))?;
-                    text.push_str(&decoded);
-                }
-                Event::End(ref e) if e.local_name().as_ref() == end_tag => break,
+                Event::Text(ref e) => text.push_str(&e.xml10_content()),
+                Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
+                    .map_err(|e| Error::XmlParse(e.to_string()))?,
+                Event::End(ref e) if e.local_name().as_ref().as_bytes() == end_tag => break,
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("element"));
@@ -571,16 +570,16 @@ impl OwnedSheetStreamReader {
             {
                 Event::Start(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref() == b"v" {
+                    if local.as_ref().as_bytes() == b"v" {
                         value_text = Some(self.read_text_content(b"v")?);
-                    } else if local.as_ref() == b"f" {
+                    } else if local.as_ref().as_bytes() == b"f" {
                         formula_text = Some(self.read_text_content(b"f")?);
-                    } else if local.as_ref() == b"is" {
+                    } else if local.as_ref().as_bytes() == b"is" {
                         in_is = true;
                         inline_string = Some(String::new());
-                    } else if local.as_ref() == b"rPh" && in_is {
+                    } else if local.as_ref().as_bytes() == b"rPh" && in_is {
                         in_phonetic = true;
-                    } else if local.as_ref() == b"t" && in_is && !in_phonetic {
+                    } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
                             is.push_str(&t);
@@ -589,12 +588,12 @@ impl OwnedSheetStreamReader {
                 }
                 Event::End(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref() == b"c" {
+                    if local.as_ref().as_bytes() == b"c" {
                         break;
                     }
-                    if local.as_ref() == b"is" {
+                    if local.as_ref().as_bytes() == b"is" {
                         in_is = false;
-                    } else if local.as_ref() == b"rPh" {
+                    } else if local.as_ref().as_bytes() == b"rPh" {
                         in_phonetic = false;
                     }
                 }
@@ -626,11 +625,10 @@ impl OwnedSheetStreamReader {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Text(ref e) => {
-                    let decoded = e.unescape().map_err(|e| Error::XmlParse(e.to_string()))?;
-                    text.push_str(&decoded);
-                }
-                Event::End(ref e) if e.local_name().as_ref() == end_tag => break,
+                Event::Text(ref e) => text.push_str(&e.xml10_content()),
+                Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
+                    .map_err(|e| Error::XmlParse(e.to_string()))?,
+                Event::End(ref e) if e.local_name().as_ref().as_bytes() == end_tag => break,
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("element"));
@@ -689,7 +687,7 @@ pub fn validate_stream_batch_size(batch_size: usize) -> Result<usize> {
 /// earlier `:` so the first-colon split rule of `local_name()` is kept.
 #[inline]
 fn is_element(name: QName<'_>, local: &[u8]) -> bool {
-    let name = name.as_ref();
+    let name = name.as_ref().as_bytes();
     if name == local {
         return true;
     }
@@ -712,9 +710,8 @@ fn unexpected_eof(context: &str) -> Error {
 /// Extract the `r` (row number) attribute from a `<row>` element.
 fn extract_row_number(start: &quick_xml::events::BytesStart<'_>) -> Result<Option<u32>> {
     for attr in start.attributes().flatten() {
-        if attr.key == QName(b"r") {
-            let val =
-                std::str::from_utf8(&attr.value).map_err(|e| Error::XmlParse(e.to_string()))?;
+        if attr.key == QName("r") {
+            let val = &*attr.value;
             return val
                 .parse::<u32>()
                 .map(Some)
@@ -755,23 +752,14 @@ fn extract_cell_attrs(
 
     for attr in start.attributes().flatten() {
         match attr.key {
-            QName(b"r") => {
-                cell_ref = Some(
-                    std::str::from_utf8(&attr.value)
-                        .map_err(|e| Error::XmlParse(e.to_string()))?
-                        .to_string(),
-                );
+            QName("r") => {
+                cell_ref = Some(attr.value.to_string());
             }
-            QName(b"t") => {
-                cell_type = Some(
-                    std::str::from_utf8(&attr.value)
-                        .map_err(|e| Error::XmlParse(e.to_string()))?
-                        .to_string(),
-                );
+            QName("t") => {
+                cell_type = Some(attr.value.to_string());
             }
-            QName(b"s") => {
-                let raw =
-                    std::str::from_utf8(&attr.value).map_err(|e| Error::XmlParse(e.to_string()))?;
+            QName("s") => {
+                let raw = &*attr.value;
                 style_idx = raw.parse::<u32>().ok();
             }
             _ => {}
@@ -1518,17 +1506,17 @@ mod tests {
 
     #[test]
     fn is_element_matches_local_name_semantics() {
-        let names: [&[u8]; 10] = [
-            b"c", b"x:c", b"cc", b"xc", b":c", b"a:b:c", b"row", b"x:row", b"r", b"",
+        let names: [&str; 10] = [
+            "c", "x:c", "cc", "xc", ":c", "a:b:c", "row", "x:row", "r", "",
         ];
         for name in names {
             for local in [&b"c"[..], b"row"] {
                 let qname = QName(name);
                 assert_eq!(
                     is_element(qname, local),
-                    qname.local_name().as_ref() == local,
+                    qname.local_name().as_ref().as_bytes() == local,
                     "name {:?} local {:?}",
-                    String::from_utf8_lossy(name),
+                    name,
                     String::from_utf8_lossy(local)
                 );
             }

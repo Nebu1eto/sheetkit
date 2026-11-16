@@ -342,6 +342,8 @@ fn check_xml_part_bytes(limit: u64, observed: u64) -> Result<()> {
 
 fn count_rows_and_cells<R: BufRead>(reader: R) -> Result<(u64, u64)> {
     let mut reader = quick_xml::Reader::from_reader(reader);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut buffer = Vec::with_capacity(4096);
     let mut rows = 0u64;
     let mut cells = 0u64;
@@ -354,7 +356,7 @@ fn count_rows_and_cells<R: BufRead>(reader: R) -> Result<(u64, u64)> {
                 other => Error::XmlParse(other.to_string()),
             })? {
             quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
-                match element.local_name().as_ref() {
+                match element.local_name().as_ref().as_bytes() {
                     b"row" => rows = rows.saturating_add(1),
                     b"c" => cells = cells.saturating_add(1),
                     _ => {}
@@ -541,6 +543,8 @@ pub(crate) fn extract_worksheet_extension_fragment<R: BufRead>(
     source: R,
 ) -> Result<Option<Vec<u8>>> {
     let mut reader = quick_xml::Reader::from_reader(source);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().trim_text(false);
     let mut output = quick_xml::Writer::new(Cursor::new(Vec::new()));
     let mut buffer = Vec::with_capacity(4096);
@@ -555,7 +559,7 @@ pub(crate) fn extract_worksheet_extension_fragment<R: BufRead>(
         if capture_depth == 0 {
             match &event {
                 quick_xml::events::Event::Start(element) => {
-                    if document_depth == 1 && element.local_name().as_ref() == b"extLst" {
+                    if document_depth == 1 && element.local_name().as_ref() == "extLst" {
                         capture_depth = 1;
                         output
                             .write_event(event.into_owned())
@@ -564,7 +568,7 @@ pub(crate) fn extract_worksheet_extension_fragment<R: BufRead>(
                     document_depth += 1;
                 }
                 quick_xml::events::Event::Empty(element)
-                    if document_depth == 1 && element.local_name().as_ref() == b"extLst" =>
+                    if document_depth == 1 && element.local_name().as_ref() == "extLst" =>
                 {
                     output
                         .write_event(event.into_owned())

@@ -161,6 +161,8 @@ pub(crate) fn parse_agile_encryption_info_with_budget(
     use quick_xml::Reader;
 
     let mut reader = Reader::from_reader(xml_data);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     reader.config_mut().trim_text(true);
 
     let mut key_data: Option<KeyData> = None;
@@ -174,7 +176,7 @@ pub(crate) fn parse_agile_encryption_info_with_budget(
             Ok(Event::Empty(ref e)) | Ok(Event::Start(ref e)) => {
                 budget.charge_element()?;
                 let qualified_name = e.name();
-                let name = qualified_name.as_ref();
+                let name = qualified_name.as_ref().as_bytes();
 
                 if name == b"keyData" {
                     key_data = Some(parse_key_data_attrs(e, budget)?);
@@ -189,7 +191,7 @@ pub(crate) fn parse_agile_encryption_info_with_budget(
                     key_encryptors.push(parse_key_encryptor_attrs(e, budget)?);
                 }
             }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"keyEncryptor" => {
+            Ok(Event::End(ref e)) if e.name().as_ref().as_bytes() == b"keyEncryptor" => {
                 password_context = false;
             }
             Ok(Event::Eof) => break,
@@ -924,7 +926,7 @@ fn generate_random_bytes(len: usize) -> Vec<u8> {
 fn attribute_eq(e: &quick_xml::events::BytesStart<'_>, name: &[u8], expected: &[u8]) -> bool {
     e.attributes()
         .flatten()
-        .any(|attr| attr.key.as_ref() == name && attr.value.as_ref() == expected)
+        .any(|attr| attr.key.as_ref().as_bytes() == name && attr.value.as_bytes() == expected)
 }
 
 /// Parse an unsigned decimal EncryptionInfo attribute, rejecting malformed
@@ -990,8 +992,8 @@ fn parse_key_data_attrs(
     };
 
     for attr in e.attributes().flatten() {
-        let value = attr.value.as_ref();
-        match attr.key.as_ref() {
+        let value = attr.value.as_bytes();
+        match attr.key.as_ref().as_bytes() {
             b"saltSize" => kd.salt_size = parse_u32_attribute("saltSize", value)?,
             b"blockSize" => kd.block_size = parse_u32_attribute("blockSize", value)?,
             b"keyBits" => kd.key_bits = parse_u32_attribute("keyBits", value)?,
@@ -1017,8 +1019,8 @@ fn parse_data_integrity_attrs(
     };
 
     for attr in e.attributes().flatten() {
-        let value = attr.value.as_ref();
-        match attr.key.as_ref() {
+        let value = attr.value.as_bytes();
+        match attr.key.as_ref().as_bytes() {
             b"encryptedHmacKey" => {
                 di.encrypted_hmac_key = decode_base64_attribute(value, budget)?;
             }
@@ -1051,8 +1053,8 @@ fn parse_key_encryptor_attrs(
     };
 
     for attr in e.attributes().flatten() {
-        let value = attr.value.as_ref();
-        match attr.key.as_ref() {
+        let value = attr.value.as_bytes();
+        match attr.key.as_ref().as_bytes() {
             b"spinCount" => ke.spin_count = parse_u32_attribute("spinCount", value)?,
             b"saltSize" => ke.salt_size = parse_u32_attribute("saltSize", value)?,
             b"blockSize" => ke.block_size = parse_u32_attribute("blockSize", value)?,

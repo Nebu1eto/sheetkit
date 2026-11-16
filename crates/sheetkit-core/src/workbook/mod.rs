@@ -632,7 +632,7 @@ impl Workbook {
             .deferred_parts
             .get_path(aux::AuxCategory::Drawings, &owned_path)
         {
-            return quick_xml::de::from_reader::<_, WsDr>(bytes)
+            return io::xml_from_reader::<_, WsDr>(bytes)
                 .map(|_| ())
                 .map_err(|_| {
                     Error::InvalidArgument(format!(
@@ -662,7 +662,7 @@ impl Workbook {
             .deferred_parts
             .get_path(aux::AuxCategory::DrawingRels, &rels_path)
         {
-            return quick_xml::de::from_reader::<_, Relationships>(bytes)
+            return io::xml_from_reader::<_, Relationships>(bytes)
                 .map(|_| ())
                 .map_err(|_| {
                     Error::InvalidArgument(format!(

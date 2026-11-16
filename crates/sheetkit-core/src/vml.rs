@@ -102,19 +102,19 @@ fn build_comment_shapes(cells: &[&str], start_shape_id: usize) -> String {
 /// conventional prefix for leniency with hand-written VML.
 fn in_namespace(ns: &ResolveResult<'_>, uri: &[u8], conventional_prefix: &[u8]) -> bool {
     match ns {
-        ResolveResult::Bound(bound) => bound.as_ref() == uri,
-        ResolveResult::Unknown(prefix) => prefix.as_slice() == conventional_prefix,
+        ResolveResult::Bound(bound) => bound.as_ref().as_bytes() == uri,
+        ResolveResult::Unknown(prefix) => prefix.as_bytes() == conventional_prefix,
         ResolveResult::Unbound => false,
     }
 }
 
 fn is_vml_shape(namespaces: &NamespaceResolver, name: QName<'_>) -> bool {
-    name.local_name().as_ref() == b"shape"
+    name.local_name().as_ref() == "shape"
         && in_namespace(&namespaces.resolve_element(name).0, VML_NS, b"v")
 }
 
 fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> bool {
-    element.local_name().as_ref() == b"ClientData"
+    element.local_name().as_ref() == "ClientData"
         && in_namespace(
             &namespaces.resolve_element(element.name()).0,
             EXCEL_NS,
@@ -123,8 +123,12 @@ fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>)
         && element
             .attributes()
             .flatten()
-            .find(|attr| attr.key.as_ref() == b"ObjectType")
-            .and_then(|attr| attr.unescape_value().ok())
+            .find(|attr| attr.key.as_ref().as_bytes() == b"ObjectType")
+            .and_then(|attr| {
+                quick_xml::escape::unescape(&attr.value)
+                    .ok()
+                    .map(|value| value.into_owned())
+            })
             .is_some_and(|value| value.trim() == "Note")
 }
 
@@ -142,6 +146,8 @@ where
     let mut namespaces = NamespaceResolver::new();
     // Legacy VML textboxes may contain HTML-style unclosed tags such as `<br>`.
     reader.config_mut().check_end_names = false;
+    // Text is never read here; keep accepting a bare `&` in legacy markup.
+    reader.config_mut().allow_dangling_amp = true;
 
     // Start offset and note flag of the shape currently open.
     let mut open_shape: Option<(usize, bool)> = None;
