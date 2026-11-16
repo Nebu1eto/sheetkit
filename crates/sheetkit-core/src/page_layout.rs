@@ -115,7 +115,27 @@ impl PaperSize {
 }
 
 /// Set page margins on a worksheet.
+///
+/// Every margin must be a finite number of inches no less than zero;
+/// otherwise `Error::InvalidArgument` is returned and the worksheet is
+/// unchanged.
 pub fn set_page_margins(ws: &mut WorksheetXml, margins: &PageMarginsConfig) -> Result<()> {
+    let values = [
+        margins.left,
+        margins.right,
+        margins.top,
+        margins.bottom,
+        margins.header,
+        margins.footer,
+    ];
+    if values
+        .iter()
+        .any(|value| !value.is_finite() || *value < 0.0)
+    {
+        return Err(Error::InvalidArgument(
+            "page margins must be finite numbers no less than 0".to_string(),
+        ));
+    }
     ws.page_margins = Some(PageMargins {
         left: margins.left,
         right: margins.right,
@@ -978,5 +998,25 @@ mod tests {
             Some(Orientation::Landscape)
         );
         assert_eq!(Orientation::from_str("unknown"), None);
+    }
+
+    #[test]
+    fn non_finite_or_negative_page_margins_are_rejected() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            let mut ws = WorksheetXml::default();
+            let margins = PageMarginsConfig {
+                left: bad,
+                ..PageMarginsConfig::default()
+            };
+            let error = set_page_margins(&mut ws, &margins).unwrap_err();
+            assert!(matches!(error, Error::InvalidArgument(_)), "{bad}");
+            assert!(ws.page_margins.is_none());
+        }
+        let mut ws = WorksheetXml::default();
+        let margins = PageMarginsConfig {
+            footer: 0.0,
+            ..PageMarginsConfig::default()
+        };
+        set_page_margins(&mut ws, &margins).unwrap();
     }
 }

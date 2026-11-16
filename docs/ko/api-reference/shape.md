@@ -82,7 +82,7 @@ wb.addShape("Sheet1", {
 | `text` | `string?` | 아니요 | 도형 내부에 표시되는 텍스트 |
 | `fill_color` / `fillColor` | `string?` | 아니요 | 채우기 색상 hex 값 (예: `"4472C4"`) |
 | `line_color` / `lineColor` | `string?` | 아니요 | 선/테두리 색상 hex 값 (예: `"2F528F"`) |
-| `line_width` / `lineWidth` | `f64` / `number?` | 아니요 | 선 너비 (포인트 단위) |
+| `line_width` / `lineWidth` | `f64` / `number?` | 아니요 | 선 너비 (포인트 단위, 0부터 1584까지) |
 
 도형은 차트나 이미지와 달리 외부 relationship 항목이 필요하지 않습니다. drawing XML에 직접 포함됩니다.
 

@@ -31,7 +31,7 @@ use crate::error::{Error, Result};
 use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, ResourceStage};
 use crate::save::{resource_limit, StreamLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
-use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS, MAX_ROW_HEIGHT};
+use crate::utils::constants::{MAX_COLUMNS, MAX_COLUMN_WIDTH, MAX_ROWS, MAX_ROW_HEIGHT};
 
 use sheetkit_xml::worksheet::{Col, Cols, MergeCell, MergeCells, Pane, SheetView, SheetViews};
 
@@ -143,6 +143,9 @@ pub struct StreamWriter {
     merge_cells: Vec<(String, (u32, u32, u32, u32))>,
     /// Freeze pane: (x_split, y_split, top_left_cell).
     freeze_pane: Option<(u32, u32, String)>,
+    /// Largest cell, row, or column style ID referenced so far; checked
+    /// against the target stylesheet when the writer is applied.
+    max_style_id: u32,
 }
 
 // Compile-time guard: StreamWriter must stay Send without an unsafe impl.
@@ -186,6 +189,7 @@ impl StreamWriter {
             col_options: Vec::new(),
             merge_cells: Vec::new(),
             freeze_pane: None,
+            max_style_id: 0,
         }
     }
 
@@ -219,6 +223,7 @@ impl StreamWriter {
             col_options: Vec::new(),
             merge_cells: Vec::new(),
             freeze_pane: None,
+            max_style_id: 0,
         })
     }
 
@@ -246,6 +251,11 @@ impl StreamWriter {
         &self.sheet_name
     }
 
+    /// Largest style ID referenced by written rows, cells, or column styles.
+    pub(crate) fn max_style_id(&self) -> u32 {
+        self.max_style_id
+    }
+
     /// Set column width for a single column (1-based).
     /// Must be called before any write_row() calls.
     pub fn set_col_width(&mut self, col: u32, width: f64) -> Result<()> {
@@ -268,6 +278,12 @@ impl StreamWriter {
                 max_col
             }));
         }
+        if !(0.0..=MAX_COLUMN_WIDTH).contains(&width) {
+            return Err(Error::ColumnWidthExceeded {
+                width,
+                max: MAX_COLUMN_WIDTH,
+            });
+        }
         if let Some(existing) = self
             .col_widths
             .iter_mut()
@@ -286,6 +302,7 @@ impl StreamWriter {
     pub fn set_col_style(&mut self, col: u32, style_id: u32) -> Result<()> {
         self.ensure_col_configurable(col)?;
         self.get_or_create_col_options(col)?.style_id = Some(style_id);
+        self.max_style_id = self.max_style_id.max(style_id);
         Ok(())
     }
 
@@ -740,6 +757,12 @@ impl StreamWriter {
             self.formula_usage = next_formula_usage;
             self.commit_row_xml(row, values.len(), &row_xml)
         });
+        if result.is_ok() {
+            let row_style_id = options.and_then(|opts| opts.style_id);
+            for style_id in [cell_style_id, row_style_id].into_iter().flatten() {
+                self.max_style_id = self.max_style_id.max(style_id);
+            }
+        }
         self.restore_row_buffer(row_xml);
         result
     }
@@ -1482,6 +1505,7 @@ fn validate_stream_value(value: &CellValue) -> Result<()> {
             Err(Error::StreamNonFiniteValue)
         }
         CellValue::Error(value) => crate::utils::validate_error_cell_value(value),
+        CellValue::RichString(runs) => crate::rich_text::validate_run_sizes(runs),
         CellValue::Formula {
             result: Some(result),
             ..
@@ -3182,5 +3206,86 @@ mod tests {
         assert!(rejected.write_row(1, &values).is_err());
         assert_eq!(rejected.bytes_written, 0);
         assert!(rejected.writer.is_none());
+    }
+
+    #[test]
+    fn column_width_must_be_within_excel_range() {
+        for width in [f64::NAN, f64::INFINITY, -1.0, 1e21] {
+            let mut sw = StreamWriter::new("S");
+            let error = sw.set_col_width(1, width).unwrap_err();
+            assert!(
+                matches!(error, Error::ColumnWidthExceeded { .. }),
+                "{width}"
+            );
+            let error = sw.set_col_width_range(1, 3, width).unwrap_err();
+            assert!(matches!(error, Error::ColumnWidthExceeded { .. }));
+        }
+        let mut sw = StreamWriter::new("S");
+        sw.set_col_width(1, 0.0).unwrap();
+        sw.set_col_width(2, MAX_COLUMN_WIDTH).unwrap();
+    }
+
+    #[test]
+    fn rich_text_font_size_must_be_finite() {
+        let mut sw = StreamWriter::new("S");
+        let run = crate::rich_text::RichTextRun {
+            text: "a".to_string(),
+            font: None,
+            size: Some(f64::NAN),
+            bold: false,
+            italic: false,
+            color: None,
+        };
+        let error = sw
+            .write_row(1, &[CellValue::RichString(vec![run])])
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn apply_rejects_style_ids_missing_from_the_target_stylesheet() {
+        let mut wb = crate::workbook::Workbook::new();
+        let mut sw = wb.new_stream_writer("Cells").unwrap();
+        sw.write_row_with_style(1, &[CellValue::from("x")], 4_000_000_000)
+            .unwrap();
+        let error = wb.apply_stream_writer(sw).unwrap_err();
+        assert!(matches!(error, Error::StyleNotFound { id: 4_000_000_000 }));
+        assert_eq!(wb.sheet_names(), vec!["Sheet1"]);
+
+        let mut sw = wb.new_stream_writer("Rows").unwrap();
+        sw.write_row_with_options(
+            1,
+            &[CellValue::from("x")],
+            &StreamRowOptions {
+                style_id: Some(7),
+                ..StreamRowOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            wb.apply_stream_writer(sw).unwrap_err(),
+            Error::StyleNotFound { id: 7 }
+        ));
+
+        let mut sw = wb.new_stream_writer("Cols").unwrap();
+        sw.set_col_style(1, 3).unwrap();
+        assert!(matches!(
+            wb.apply_stream_writer(sw).unwrap_err(),
+            Error::StyleNotFound { id: 3 }
+        ));
+
+        let style = wb
+            .add_style(&crate::style::Style {
+                font: Some(crate::style::FontStyle {
+                    bold: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut sw = wb.new_stream_writer("Valid").unwrap();
+        sw.write_row_with_style(1, &[CellValue::from("x")], style)
+            .unwrap();
+        wb.apply_stream_writer(sw).unwrap();
     }
 }

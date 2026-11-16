@@ -6,6 +6,8 @@
 
 use sheetkit_xml::shared_strings::{BoolVal, Color, FontName, FontSize, RPr, Si, R, T};
 
+use crate::error::{Error, Result};
+
 /// A single formatted text segment within a rich text cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichTextRun {
@@ -21,6 +23,27 @@ pub struct RichTextRun {
     pub italic: bool,
     /// Font color as an RGB hex string (e.g., "#FF0000").
     pub color: Option<String>,
+}
+
+/// Check that a font size in points is finite and greater than zero.
+///
+/// Returns `Error::InvalidArgument` otherwise, because `NaN`, infinities,
+/// and non-positive sizes serialize to values spreadsheet readers reject.
+pub(crate) fn validate_font_size(size: f64) -> Result<()> {
+    if size.is_finite() && size > 0.0 {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(
+            "font size must be a finite number greater than 0".to_string(),
+        ))
+    }
+}
+
+/// Check the font size of every run with [`validate_font_size`].
+pub(crate) fn validate_run_sizes(runs: &[RichTextRun]) -> Result<()> {
+    runs.iter()
+        .filter_map(|run| run.size)
+        .try_for_each(validate_font_size)
 }
 
 /// Convert a high-level [`RichTextRun`] into an XML `<r>` element.

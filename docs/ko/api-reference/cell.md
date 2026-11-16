@@ -67,6 +67,8 @@ const value = wb.getCellValue("Sheet1", "A1");
 
 셀에 값을 설정합니다. null을 전달하면 셀이 비워집니다.
 
+숫자, 날짜 일련번호, 숫자 또는 날짜 형식의 수식 캐시 결과는 유한한 값이어야 합니다. `NaN`과 무한대는 스트림 라이터와 같은 `Error::StreamNonFiniteValue`("streamed numeric values must be finite") 오류를 반환합니다. `set_cell_values`, `set_row_values`, `set_sheet_data`, 버퍼 전송에도 같은 규칙이 적용됩니다. 서식 있는 텍스트 run의 크기는 0보다 큰 유한한 값이어야 합니다. Node.js에서 객체 값은 자체 `type` 속성을 가져야 합니다. `"date"`이면 자체 `serial`, `"formula"`이면 자체 `formula`가 필요합니다. 그 밖의 `type`이나 프로토타입에서 상속된 `type`은 날짜나 수식으로 기록되지 않고 오류가 발생합니다.
+
 **Rust:**
 
 ```rust

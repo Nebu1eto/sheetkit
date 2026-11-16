@@ -896,6 +896,9 @@ impl Workbook {
     /// If `scope` is `None`, the name is workbook-scoped (visible from all sheets).
     /// If `scope` is `Some(sheet_name)`, it is sheet-scoped using the sheet's 0-based index.
     /// If a name with the same name and scope already exists, its value and comment are updated.
+    /// Returns `Error::InvalidDefinedName` when `value` is empty or whitespace, or
+    /// when `name` matches a table name or display name in any letter case: tables
+    /// and defined names share one namespace, whatever the scope.
     pub fn set_defined_name(
         &mut self,
         name: &str,
@@ -904,6 +907,11 @@ impl Workbook {
         comment: Option<&str>,
     ) -> Result<()> {
         let dn_scope = self.resolve_defined_name_scope(scope)?;
+        if self.table_name_taken(name) {
+            return Err(Error::InvalidDefinedName(
+                "defined name conflicts with a table name".into(),
+            ));
+        }
         crate::defined_names::set_defined_name(
             &mut self.workbook_xml,
             name,
@@ -911,6 +919,27 @@ impl Workbook {
             dn_scope,
             comment,
         )
+    }
+
+    /// True when `name` equals, ignoring case, the name or display name of a
+    /// loaded or still-deferred table. Deferred tables are parsed, not
+    /// hydrated, so the saved table parts stay untouched.
+    fn table_name_taken(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        let matches = |table: &sheetkit_xml::table::TableXml| {
+            table.name.to_lowercase() == lower || table.display_name.to_lowercase() == lower
+        };
+        if self.tables.iter().any(|(_, table, _)| matches(table)) {
+            return true;
+        }
+        self.deferred_parts
+            .entries(crate::workbook::aux::AuxCategory::Tables)
+            .is_some_and(|entries| {
+                entries.iter().any(|(_, bytes)| {
+                    sheetkit_xml::table::parse_table_xml(&String::from_utf8_lossy(bytes))
+                        .is_ok_and(|table| matches(&table))
+                })
+            })
     }
 
     /// Get a defined name by name and scope.
@@ -3804,5 +3833,100 @@ mod tests {
         let wb = Workbook::new();
         let result = wb.get_threaded_comments("NoSheet");
         assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
+    }
+
+    #[test]
+    fn defined_name_cannot_take_a_table_name_in_any_scope_or_case() {
+        let mut wb = Workbook::new();
+        wb.set_cell_value("Sheet1", "A1", "h1").unwrap();
+        wb.set_cell_value("Sheet1", "B1", "h2").unwrap();
+        wb.add_table(
+            "Sheet1",
+            &crate::table::TableConfig {
+                name: "Table1".to_string(),
+                display_name: "Table1".to_string(),
+                range: "A1:B3".to_string(),
+                columns: vec![
+                    crate::table::TableColumn {
+                        name: "h1".to_string(),
+                        totals_row_function: None,
+                        totals_row_label: None,
+                    },
+                    crate::table::TableColumn {
+                        name: "h2".to_string(),
+                        totals_row_function: None,
+                        totals_row_label: None,
+                    },
+                ],
+                ..crate::table::TableConfig::default()
+            },
+        )
+        .unwrap();
+
+        for (name, scope) in [("TABLE1", None), ("table1", Some("Sheet1"))] {
+            let error = wb
+                .set_defined_name(name, "Sheet1!$A$1", scope, None)
+                .unwrap_err();
+            assert!(matches!(error, Error::InvalidDefinedName(_)), "{name}");
+        }
+
+        // Tables still deferred after a reopen are found without hydration.
+        let mut reopened = Workbook::open_from_buffer(&wb.save_to_buffer().unwrap()).unwrap();
+        let error = reopened
+            .set_defined_name("Table1", "Sheet1!$A$1", None, None)
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidDefinedName(_)));
+        reopened
+            .set_defined_name("Totals", "Sheet1!$A$1", None, None)
+            .unwrap();
+        assert!(reopened.get_all_defined_names().len() == 1);
+    }
+
+    #[test]
+    fn workbook_with_empty_defined_name_value_opens() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let mut wb = Workbook::new();
+        wb.set_defined_name("Nm", "Sheet1!$A$1", None, None)
+            .unwrap();
+        assert!(matches!(
+            wb.set_defined_name("Nm", " ", None, None).unwrap_err(),
+            Error::InvalidDefinedName(_)
+        ));
+        let buffer = wb.save_to_buffer().unwrap();
+        let workbook_xml = String::from_utf8(zip_part(&buffer, "xl/workbook.xml")).unwrap();
+        let patched = workbook_xml.replace(
+            "<definedName name=\"Nm\">Sheet1!$A$1</definedName>",
+            "<definedName name=\"Nm\"/>",
+        );
+        assert_ne!(patched, workbook_xml);
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&buffer)).unwrap();
+        let mut output = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut output));
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).unwrap();
+                let name = entry.name().to_string();
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).unwrap();
+                if name == "xl/workbook.xml" {
+                    bytes = patched.clone().into_bytes();
+                }
+                writer.start_file(name, options).unwrap();
+                writer.write_all(&bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let reopened = Workbook::open_from_buffer(&output).unwrap();
+        let names = reopened.get_all_defined_names();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].name, "Nm");
+        assert_eq!(names[0].value, "");
+        reopened.save_to_buffer().unwrap();
     }
 }

@@ -141,6 +141,10 @@ pub struct ShapeConfig {
 /// Points-to-EMU conversion factor. 1 point = 12700 EMU.
 const EMU_PER_POINT: f64 = 12700.0;
 
+/// Largest DrawingML line width in points: `ST_LineWidth` allows at most
+/// 20116800 EMU.
+const MAX_LINE_WIDTH_POINTS: f64 = 1584.0;
+
 /// Build a `TwoCellAnchor` containing a shape.
 ///
 /// The shape spans from `config.from_cell` to `config.to_cell`. An
@@ -165,6 +169,14 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
     let solid_fill = config.fill_color.as_ref().map(|color| SolidFill {
         srgb_clr: SrgbClr { val: color.clone() },
     });
+
+    if let Some(width) = config.line_width {
+        if !(0.0..=MAX_LINE_WIDTH_POINTS).contains(&width) {
+            return Err(Error::InvalidArgument(format!(
+                "shape line width must be a finite number from 0 to {MAX_LINE_WIDTH_POINTS} points"
+            )));
+        }
+    }
 
     let ln = if config.line_color.is_some() || config.line_width.is_some() {
         Some(Ln {
@@ -628,5 +640,25 @@ mod tests {
         let ln = shape.sp_pr.ln.as_ref().unwrap();
         assert_eq!(ln.w, Some(38100));
         assert!(ln.solid_fill.is_none());
+    }
+
+    #[test]
+    fn line_width_outside_drawingml_range_is_rejected() {
+        let config = |line_width| ShapeConfig {
+            shape_type: ShapeType::Rect,
+            from_cell: "B2".to_string(),
+            to_cell: "D4".to_string(),
+            text: None,
+            fill_color: None,
+            line_color: None,
+            line_width: Some(line_width),
+        };
+        for width in [f64::NAN, f64::INFINITY, -1.0, 1584.5] {
+            let error = build_shape_anchor(&config(width), 2).unwrap_err();
+            assert!(matches!(error, Error::InvalidArgument(_)), "{width}");
+        }
+        for width in [0.0, 0.75, 1584.0] {
+            build_shape_anchor(&config(width), 2).unwrap();
+        }
     }
 }

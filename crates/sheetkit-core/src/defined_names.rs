@@ -91,6 +91,8 @@ fn is_a1_reference(name: &str) -> bool {
     name.is_ascii() && crate::utils::cell_ref::cell_name_to_coordinates(name).is_ok()
 }
 
+/// Returns true when `name` is an R1C1 reference with optional parts, such
+/// as `RC`, `R1C`, `RC2`, or `R1C1`; Excel reads all of them as references.
 fn is_r1c1_reference(name: &str) -> bool {
     if !name.is_ascii() {
         return false;
@@ -102,10 +104,8 @@ fn is_r1c1_reference(name: &str) -> bool {
     let Some((row, col)) = rest.split_once('C') else {
         return false;
     };
-    !row.is_empty()
-        && !col.is_empty()
-        && r1c1_component_is_valid(row)
-        && r1c1_component_is_valid(col)
+    (row.is_empty() || r1c1_component_is_valid(row))
+        && (col.is_empty() || r1c1_component_is_valid(col))
 }
 
 fn defined_names_equal(left: &str, right: &str) -> bool {
@@ -151,6 +151,11 @@ pub fn set_defined_name(
     comment: Option<&str>,
 ) -> Result<()> {
     validate_defined_name(name)?;
+    if value.trim().is_empty() {
+        return Err(Error::InvalidDefinedName(
+            "defined name value cannot be empty".into(),
+        ));
+    }
 
     let local_sheet_id = scope_to_local_sheet_id(&scope);
 
@@ -763,5 +768,42 @@ mod tests {
         assert!(all[1].comment.is_none());
         assert_eq!(all[2].name, "매출합계");
         assert_eq!(all[2].value, "Sheet1!$C$1:$C$5");
+    }
+
+    #[test]
+    fn empty_or_whitespace_value_is_rejected() {
+        let mut wb = test_workbook();
+        for value in ["", "  ", "\t\n"] {
+            let error = set_defined_name(&mut wb, "Nm", value, DefinedNameScope::Workbook, None)
+                .unwrap_err();
+            assert!(matches!(error, Error::InvalidDefinedName(_)), "{value:?}");
+        }
+        assert!(wb.defined_names.is_none());
+    }
+
+    #[test]
+    fn r1c1_references_with_omitted_parts_are_rejected() {
+        let mut wb = test_workbook();
+        for name in ["RC", "rc", "R1C", "R10C", "RC2", "r5c"] {
+            let error = set_defined_name(
+                &mut wb,
+                name,
+                "Sheet1!$A$1",
+                DefinedNameScope::Workbook,
+                None,
+            )
+            .unwrap_err();
+            assert!(matches!(error, Error::InvalidDefinedName(_)), "{name}");
+        }
+        for name in ["Rc2x", "Revenue", "RCount", "Rate"] {
+            set_defined_name(
+                &mut wb,
+                name,
+                "Sheet1!$A$1",
+                DefinedNameScope::Workbook,
+                None,
+            )
+            .unwrap();
+        }
     }
 }

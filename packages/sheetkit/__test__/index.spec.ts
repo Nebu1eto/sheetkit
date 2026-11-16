@@ -1201,8 +1201,9 @@ describe('Phase 9 - StreamWriter', () => {
 
   it('should support writeRowWithStyle', async () => {
     const wb = new Workbook();
+    const bold = wb.addStyle({ font: { bold: true } });
     const sw = wb.newStreamWriter('Styled');
-    sw.writeRowWithStyle(1, ['Bold text'], 1);
+    sw.writeRowWithStyle(1, ['Bold text'], bold);
     sw.writeRow(2, ['Normal text']);
     wb.applyStreamWriter(sw);
     await wb.save(out);
@@ -1214,8 +1215,9 @@ describe('Phase 9 - StreamWriter', () => {
 
   it('should set column style', () => {
     const wb = new Workbook();
+    const style = wb.addStyle({ font: { italic: true } });
     const sw = wb.newStreamWriter('ColStyle');
-    sw.setColStyle(1, 2);
+    sw.setColStyle(1, style);
     sw.writeRow(1, ['data']);
     wb.applyStreamWriter(sw);
     expect(wb.sheetNames).toContain('ColStyle');
@@ -1326,10 +1328,11 @@ describe('Phase 9 - StreamWriter', () => {
 
   it('should support combined features', async () => {
     const wb = new Workbook();
+    const style = wb.addStyle({ font: { bold: true } });
     const sw = wb.newStreamWriter('Combined');
     sw.setFreezePanes('B2');
     sw.setColWidth(1, 30);
-    sw.setColStyle(2, 1);
+    sw.setColStyle(2, style);
     sw.writeRow(1, ['Header1', 'Header2']);
     sw.writeRow(2, ['Data1', 'Data2']);
     sw.addMergeCell('A1:B1');

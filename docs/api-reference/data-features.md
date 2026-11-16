@@ -630,7 +630,7 @@ Conditional formatting changes the appearance of cells based on rules applied to
 
 ### `set_conditional_format` / `setConditionalFormat`
 
-Apply one or more conditional formatting rules to a cell range.
+Apply one or more conditional formatting rules to a cell range. The range (`sqref`) must be one or more space-separated cell references or ranges, such as `"A1:B10 D1"`; anything else returns `InvalidReference`.
 
 A rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
 

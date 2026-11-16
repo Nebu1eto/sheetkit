@@ -624,6 +624,18 @@ function isStructuredCellValue(value: CellValueInput): value is DateValue | Form
 function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
   if (!isStructuredCellValue(value)) return value;
 
+  // The binding reads object fields through the prototype chain, so require
+  // the discriminator and its payload as own properties: an inherited
+  // `type: 'formula'` must not turn an object into a live formula. Other
+  // `type` values are rejected by the binding.
+  if (value.type === 'formula' || value.type === 'date') {
+    const payload = value.type === 'formula' ? 'formula' : 'serial';
+
+    if (!Object.hasOwn(value, 'type') || !Object.hasOwn(value, payload)) {
+      throw new Error(`cell value objects must have own "type" and "${payload}" properties`);
+    }
+  }
+
   if ('type' in value && value.type === 'date') {
     return { ...value, iso: value.iso ?? undefined };
   }

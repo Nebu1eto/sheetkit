@@ -82,7 +82,7 @@ wb.addShape("Sheet1", {
 | `text` | `Option<String>` | `string?` | No | Text content displayed inside the shape |
 | `fill_color` / `fillColor` | `Option<String>` | `string?` | No | Fill color as hex (e.g., `"4472C4"`) |
 | `line_color` / `lineColor` | `Option<String>` | `string?` | No | Line/border color as hex (e.g., `"2F528F"`) |
-| `line_width` / `lineWidth` | `Option<f64>` | `number?` | No | Line width in points |
+| `line_width` / `lineWidth` | `Option<f64>` | `number?` | No | Line width in points, from 0 to 1584 |
 
 Shapes do not require external relationship entries (unlike charts and images). They are embedded directly in the drawing XML.
 

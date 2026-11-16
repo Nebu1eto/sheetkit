@@ -890,6 +890,30 @@ fn escape_formula_string(value: &str) -> String {
     value.replace('"', "\"\"")
 }
 
+/// Accept a list of A1 cell references or `A1:B2` ranges separated by
+/// whitespace, as `ST_Sqref` allows. Absolute markers are tolerated.
+fn validate_sqref(sqref: &str) -> Result<()> {
+    let mut parts = sqref.split_ascii_whitespace().peekable();
+    let valid = parts.peek().is_some()
+        && parts.all(|part| {
+            let mut sides = part.split(':');
+            let first = sides
+                .next()
+                .is_some_and(|cell| crate::utils::cell_ref::cell_name_to_coordinates(cell).is_ok());
+            let second = sides
+                .next()
+                .is_none_or(|cell| crate::utils::cell_ref::cell_name_to_coordinates(cell).is_ok());
+            first && second && sides.next().is_none()
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidReference {
+            reference: sqref.to_string(),
+        })
+    }
+}
+
 fn first_cell_reference(sqref: &str) -> &str {
     sqref
         .split_whitespace()
@@ -1086,12 +1110,18 @@ fn xml_to_rule(cf_rule: &CfRule, stylesheet: &StyleSheet) -> ConditionalFormatRu
 /// Rules without an explicit priority get one greater than the current
 /// maximum. Returns `Error::InvalidArgument` without modifying the worksheet
 /// or stylesheet when such a priority would exceed `i32::MAX`.
+///
+/// `sqref` must be one or more whitespace-separated cell references or
+/// two-cell ranges such as `"A1:B10 D1"`; otherwise
+/// `Error::InvalidReference` is returned. Text rules splice its first cell
+/// into their formula, so nothing else may pass.
 pub fn set_conditional_format(
     ws: &mut WorksheetXml,
     stylesheet: &mut StyleSheet,
     sqref: &str,
     rules: &[ConditionalFormatRule],
 ) -> Result<()> {
+    validate_sqref(sqref)?;
     // A custom number format scans the number and differential format
     // tables for an ID; bound them before any mutation.
     if rules.iter().any(|rule| {
@@ -2591,6 +2621,39 @@ mod tests {
             let s = vt.as_str();
             let parsed = CfValueType::parse(s).unwrap();
             assert_eq!(*vt, parsed);
+        }
+    }
+
+    #[test]
+    fn sqref_must_be_a_list_of_cells_or_ranges() {
+        let rules = vec![ConditionalFormatRule {
+            rule_type: ConditionalFormatType::ContainsText {
+                text: "q".to_string(),
+            },
+            format: None,
+            priority: None,
+            stop_if_true: false,
+        }];
+        for sqref in [
+            "A1)))+SUM(INDIRECT(\"Z1\"))+(((0",
+            "not a ref",
+            "",
+            "   ",
+            "A1:B2:C3",
+            "A1:",
+            "A0",
+            "Sheet1!A1",
+        ] {
+            let mut ws = WorksheetXml::default();
+            let mut ss = default_stylesheet();
+            let error = set_conditional_format(&mut ws, &mut ss, sqref, &rules).unwrap_err();
+            assert!(matches!(error, Error::InvalidReference { .. }), "{sqref}");
+            assert!(ws.conditional_formatting.is_empty());
+        }
+        for sqref in ["A1", "A1:B10", "A1:A10 C1:C10", "$A$1:$B$5"] {
+            let mut ws = WorksheetXml::default();
+            let mut ss = default_stylesheet();
+            set_conditional_format(&mut ws, &mut ss, sqref, &rules).unwrap();
         }
     }
 }

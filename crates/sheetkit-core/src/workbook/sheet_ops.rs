@@ -1846,8 +1846,17 @@ impl Workbook {
     /// [`get_cell_value`](Self::get_cell_value) before saving. Save the
     /// workbook and reopen it to read the data.
     ///
-    /// Returns the 0-based index of the new sheet.
+    /// Returns the 0-based index of the new sheet, or
+    /// [`Error::StyleNotFound`] when a row, cell, or column style ID written
+    /// through the writer is not registered in this workbook's stylesheet.
     pub fn apply_stream_writer(&mut self, writer: crate::stream::StreamWriter) -> Result<usize> {
+        // The writer has no stylesheet, so style IDs are checked here, against
+        // the workbook that will own the rows.
+        let max_style_id = writer.max_style_id();
+        if usize::try_from(max_style_id).map_or(true, |id| id >= self.stylesheet.cell_xfs.xfs.len())
+        {
+            return Err(Error::StyleNotFound { id: max_style_id });
+        }
         let (sheet_name, streamed_data) = writer.into_streamed_data()?;
 
         // Add an empty WorksheetXml placeholder for sheet management

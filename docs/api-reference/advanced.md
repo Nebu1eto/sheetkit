@@ -64,7 +64,7 @@ Page layout settings control how a sheet appears when printed.
 
 #### `set_page_margins` / `setPageMargins`
 
-Set page margins in inches.
+Set page margins in inches. Every margin must be a finite number no less than 0; otherwise an `InvalidArgument` error is returned.
 
 **Rust:**
 
@@ -282,6 +282,8 @@ Defined names (named ranges) assign a symbolic name to a cell reference or formu
 ### `set_defined_name` / `setDefinedName`
 
 Add or update a defined name. If a name with the same name and scope already exists, its value and comment are updated (no duplication).
+
+The value cannot be empty or whitespace only. The name cannot be an A1 or R1C1 reference, including forms with omitted parts such as `RC`, `R1C`, and `RC2`, and cannot match any table name or display name, ignoring case and scope. These cases return `InvalidDefinedName`. A workbook file whose `definedName` element has no text still opens; the value reads as an empty string.
 
 **Rust:**
 
@@ -982,6 +984,8 @@ The `StreamWriter` provides a forward-only streaming API for writing large sheet
 
 Rows must be written in ascending order. Streamed sheets use inline strings instead of the shared string table. Cell values in streamed sheets cannot be read directly after `apply_stream_writer` -- save and reopen the workbook to read the data.
 
+`apply_stream_writer` returns `StyleNotFound` ("style not found") when a cell, row, or column style ID written through the writer is not registered in the target workbook's stylesheet.
+
 ### Basic Workflow
 
 1. Create a stream writer from the workbook
@@ -1045,7 +1049,7 @@ await wb.save("large_output.xlsx");
 
 #### `set_col_width(col, width)` / `setColWidth(col, width)`
 
-Set the width of a single column. Column numbers are 1-based. Must be called before any `write_row`.
+Set the width of a single column. Column numbers are 1-based. Must be called before any `write_row`. The width must be from 0 to 255, as for `Workbook::set_col_width`; otherwise `ColumnWidthExceeded` is returned. The same applies to `set_col_width_range`.
 
 #### `set_col_width_range(min, max, width)` / `setColWidthRange(min, max, width)`
 
@@ -1367,7 +1371,7 @@ wb.removeSparkline('Sheet1', 'B1');
 The `validate_sparkline_config` function (Rust) checks that:
 - `data_range` is not empty
 - `location` is not empty
-- `line_weight` (if set) is positive
+- `line_weight` (if set) is finite and positive
 - `style` (if set) is in range 0-35
 
 Validation is automatically applied when calling `add_sparkline`.

@@ -281,8 +281,9 @@ pub struct DefinedName {
     #[serde(rename = "@hidden", skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
 
-    /// The formula/reference value (element text content).
-    #[serde(rename = "$value")]
+    /// The formula/reference value (element text content). An element with
+    /// no text, such as `<definedName name="x"/>`, reads as an empty string.
+    #[serde(rename = "$value", default)]
     pub value: String,
 }
 
@@ -849,5 +850,16 @@ mod tests {
             prot_pos < bv_pos,
             "workbookProtection ({prot_pos}) should come before bookViews ({bv_pos})"
         );
+    }
+
+    #[test]
+    fn defined_name_without_text_reads_as_empty_value() {
+        let xml = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="Empty"/><definedName name="Blank">  </definedName><definedName name="Kept">Sheet1!$A$1</definedName></definedNames></workbook>"#;
+        let workbook: WorkbookXml = quick_xml::de::from_str(xml).unwrap();
+        let names = workbook.defined_names.unwrap().defined_names;
+        assert_eq!(names.len(), 3);
+        assert_eq!(names[0].value, "");
+        assert_eq!(names[1].value.trim(), "");
+        assert_eq!(names[2].value, "Sheet1!$A$1");
     }
 }

@@ -72,7 +72,7 @@ if (pane) {
 
 ### 여백 (Margins)
 
-`set_page_margins` / `get_page_margins`로 페이지 여백을 인치 단위로 설정하거나 조회합니다.
+`set_page_margins` / `get_page_margins`로 페이지 여백을 인치 단위로 설정하거나 조회합니다. 모든 여백은 0 이상의 유한한 값이어야 하며, 그렇지 않으면 `InvalidArgument` 오류를 반환합니다.
 
 **Rust:**
 
@@ -190,6 +190,8 @@ wb.remove_page_break("Sheet1", 20)?;
 ### `set_defined_name` / `setDefinedName`
 
 정의된 이름을 추가하거나 업데이트합니다. 동일한 이름과 범위를 가진 항목이 이미 존재하면 값과 주석이 업데이트됩니다(중복 생성 없음).
+
+값은 비어 있거나 공백만으로 이루어질 수 없습니다. 이름은 A1 또는 R1C1 참조일 수 없으며, `RC`, `R1C`, `RC2`처럼 일부가 생략된 형태도 포함됩니다. 또한 대소문자와 범위에 관계없이 표 이름이나 표시 이름과 같을 수 없습니다. 이 경우 `InvalidDefinedName`을 반환합니다. `definedName` 요소에 텍스트가 없는 워크북 파일도 열 수 있으며, 값은 빈 문자열로 읽힙니다.
 
 **Rust:**
 
@@ -1071,6 +1073,8 @@ wb.deletePivotTable("SalesPivot");
 
 행은 오름차순으로만 쓸 수 있습니다. `apply_stream_writer` 이후 스트리밍된 시트의 셀 값은 직접 읽을 수 없으며, 데이터를 읽으려면 저장 후 다시 열어야 합니다.
 
+라이터로 기록한 셀, 행, 열 스타일 ID가 대상 워크북의 스타일시트에 등록되어 있지 않으면 `apply_stream_writer`는 `StyleNotFound`("style not found")를 반환합니다.
+
 ### 사용 흐름
 
 1. `new_stream_writer`로 스트림 라이터 생성
@@ -1151,7 +1155,7 @@ await wb.save("large_data.xlsx");
 
 #### `set_col_width(col, width)` / `setColWidth(col, width)`
 
-열 너비를 설정합니다. `col`은 1부터 시작하는 열 번호입니다.
+열 너비를 설정합니다. `col`은 1부터 시작하는 열 번호입니다. 너비는 `Workbook::set_col_width`와 같이 0부터 255까지여야 하며, 그렇지 않으면 `ColumnWidthExceeded`를 반환합니다. `set_col_width_range`에도 같은 규칙이 적용됩니다.
 
 #### `set_col_width_range(min_col, max_col, width)` / `setColWidthRange(minCol, maxCol, width)`
 
@@ -1446,7 +1450,7 @@ wb.removeSparkline('Sheet1', 'B1');
 `validate_sparkline_config` 함수(Rust)는 다음을 확인합니다:
 - `data_range`가 비어 있지 않음
 - `location`이 비어 있지 않음
-- `line_weight`(설정된 경우) 양수 여부
+- `line_weight`(설정된 경우) 유한한 양수 여부
 - `style`(설정된 경우) 0-35 범위 내 여부
 
 `add_sparkline` 호출 시 유효성 검사가 자동으로 적용됩니다.

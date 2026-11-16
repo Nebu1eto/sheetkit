@@ -145,7 +145,7 @@ pub fn validate_sparkline_config(config: &SparklineConfig) -> Result<()> {
         return Err(Error::Internal("sparkline location is empty".to_string()));
     }
     if let Some(weight) = config.line_weight {
-        if weight <= 0.0 {
+        if !weight.is_finite() || weight <= 0.0 {
             return Err(Error::Internal(
                 "sparkline line weight must be positive".to_string(),
             ));
@@ -266,5 +266,14 @@ mod tests {
         config.sparkline_type = SparklineType::WinLoss;
         let group = config_to_xml_group(&config);
         assert_eq!(group.sparkline_type, Some("stacked".to_string()));
+    }
+
+    #[test]
+    fn non_finite_line_weight_is_rejected() {
+        for weight in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut config = SparklineConfig::new("Sheet1!A1:C1", "F3");
+            config.line_weight = Some(weight);
+            assert!(validate_sparkline_config(&config).is_err(), "{weight}");
+        }
     }
 }

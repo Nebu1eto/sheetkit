@@ -113,7 +113,7 @@ const sid: number | null = wb.getCellStyle("Sheet1", "A1");
 | 속성 | 타입 | 설명 |
 |------|------|------|
 | `name` | `string?` | 폰트 이름 (예: "Calibri", "Arial") |
-| `size` | `f64?` / `number?` | 폰트 크기 (포인트) |
+| `size` | `f64?` / `number?` | 폰트 크기 (포인트, 0보다 큰 유한한 값) |
 | `bold` | `bool` / `boolean?` | 굵게 |
 | `italic` | `bool` / `boolean?` | 기울임 |
 | `underline` | `bool` / `boolean?` | 밑줄 |

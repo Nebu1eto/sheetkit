@@ -336,6 +336,9 @@ impl Workbook {
     /// The style is deduplicated: if an identical style already exists in
     /// the stylesheet, the existing ID is returned.
     pub fn add_style(&mut self, style: &crate::style::Style) -> Result<u32> {
+        if let Some(size) = style.font.as_ref().and_then(|font| font.size) {
+            crate::rich_text::validate_font_size(size)?;
+        }
         crate::style::add_style(&mut self.stylesheet, style)
     }
 
@@ -685,6 +688,9 @@ impl Workbook {
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
+        for (_, value) in &transfer.entries {
+            validate_finite_cell_value(value)?;
+        }
         self.set_cell_values_prevalidated(sheet_idx, transfer.entries)
     }
 
@@ -853,6 +859,9 @@ impl Workbook {
         let sheet_idx = self.sheet_index(sheet)?;
         let row_count = u32::try_from(data.len()).map_err(|_| Error::InvalidRowNumber(u32::MAX))?;
         if row_count > 0 {
+            // Validate the origin itself: when every row is empty the column
+            // check below is skipped and `start_row` would otherwise escape.
+            crate::utils::cell_ref::compact_cell_ref(start_col, start_row)?;
             let last_row = start_row
                 .checked_add(row_count - 1)
                 .ok_or(Error::InvalidRowNumber(u32::MAX))?;
@@ -925,6 +934,7 @@ fn validate_formula_values_for_mutation<'a>(
 ) -> Result<()> {
     let budget = crate::formula::FormulaBudget::for_mutation(limits)?;
     for value in values {
+        validate_finite_cell_value(value)?;
         if let CellValue::Formula { expr, result } = value {
             budget.charge_mutation_cells(1)?;
             let input_bytes = u64::try_from(expr.len()).unwrap_or(u64::MAX);
@@ -938,6 +948,31 @@ fn validate_formula_values_for_mutation<'a>(
         }
     }
     Ok(())
+}
+
+/// Reject values that would serialize as `NaN`, `inf`, or `-inf`.
+///
+/// Numbers, date serials, numeric or date formula cached results, and
+/// rich-text font sizes must be finite. Non-finite numbers return the same
+/// `Error::StreamNonFiniteValue` the stream writer uses, so every write path
+/// rejects them identically.
+fn validate_finite_cell_value(value: &CellValue) -> Result<()> {
+    match value {
+        CellValue::Number(n) | CellValue::Date(n) if !n.is_finite() => {
+            Err(Error::StreamNonFiniteValue)
+        }
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => match result.as_ref() {
+            CellValue::Number(n) | CellValue::Date(n) if !n.is_finite() => {
+                Err(Error::StreamNonFiniteValue)
+            }
+            _ => Ok(()),
+        },
+        CellValue::RichString(runs) => crate::rich_text::validate_run_sizes(runs),
+        _ => Ok(()),
+    }
 }
 
 fn fallible_formula_copy(formula: &str) -> Result<String> {
@@ -2753,6 +2788,122 @@ mod tests {
                 "B".to_string(),
                 vec![(1, formula("A1*2", 2.0)), (2, formula("A2*2", 4.0))]
             )
+        );
+    }
+
+    #[test]
+    fn non_finite_numbers_are_rejected_on_every_write_path() {
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let values = [
+                CellValue::Number(n),
+                CellValue::Date(n),
+                CellValue::Formula {
+                    expr: "1+1".to_string(),
+                    result: Some(Box::new(CellValue::Number(n))),
+                },
+                CellValue::Formula {
+                    expr: "1+1".to_string(),
+                    result: Some(Box::new(CellValue::Date(n))),
+                },
+            ];
+            for value in values {
+                let mut wb = Workbook::new();
+                let error = wb
+                    .set_cell_value("Sheet1", "A1", value.clone())
+                    .unwrap_err();
+                assert!(matches!(error, Error::StreamNonFiniteValue), "{value:?}");
+                let error = wb
+                    .set_cell_values("Sheet1", vec![("A1".to_string(), value.clone())])
+                    .unwrap_err();
+                assert!(matches!(error, Error::StreamNonFiniteValue));
+                let error = wb
+                    .set_sheet_data("Sheet1", vec![vec![value.clone()]], 1, 1)
+                    .unwrap_err();
+                assert!(matches!(error, Error::StreamNonFiniteValue));
+                let error = wb
+                    .set_row_values("Sheet1", 1, 1, vec![value.clone()])
+                    .unwrap_err();
+                assert!(matches!(error, Error::StreamNonFiniteValue));
+                assert!(wb.get_rows("Sheet1").unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_numbers_are_rejected_in_raw_transfer() {
+        let buf = crate::raw_transfer_write::cells_to_raw_buffer(&[(
+            1,
+            vec![(1, CellValue::Number(f64::NAN))],
+        )])
+        .unwrap();
+        let transfer =
+            crate::raw_transfer_write::raw_buffer_to_validated_cell_transfer(&buf, 1, 1).unwrap();
+        let mut wb = Workbook::new();
+        let error = wb
+            .set_validated_cell_transfer("Sheet1", transfer)
+            .unwrap_err();
+        assert!(matches!(error, Error::StreamNonFiniteValue));
+        assert!(wb.get_rows("Sheet1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_font_sizes_are_rejected() {
+        let mut wb = Workbook::new();
+        for size in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
+            let run = crate::rich_text::RichTextRun {
+                text: "a".to_string(),
+                font: None,
+                size: Some(size),
+                bold: false,
+                italic: false,
+                color: None,
+            };
+            let error = wb
+                .set_cell_rich_text("Sheet1", "A1", vec![run])
+                .unwrap_err();
+            assert!(matches!(error, Error::InvalidArgument(_)), "{size}");
+            let style = crate::style::Style {
+                font: Some(crate::style::FontStyle {
+                    size: Some(size),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert!(matches!(
+                wb.add_style(&style).unwrap_err(),
+                Error::InvalidArgument(_)
+            ));
+        }
+        let style = crate::style::Style {
+            font: Some(crate::style::FontStyle {
+                size: Some(11.5),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(wb.add_style(&style).is_ok());
+    }
+
+    #[test]
+    fn set_sheet_data_rejects_row_zero_origin_with_empty_rows() {
+        let mut wb = Workbook::new();
+        let error = wb
+            .set_sheet_data("Sheet1", vec![vec![], vec![]], 0, 1)
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidCellReference(_)));
+        let error = wb
+            .set_sheet_data("Sheet1", vec![vec![], vec![]], 1, 0)
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidCellReference(_)));
+        assert!(wb.get_rows("Sheet1").unwrap().is_empty());
+
+        // A legitimate block of empty rows still saves and reopens.
+        wb.set_sheet_data("Sheet1", vec![vec![], vec![]], 1, 1)
+            .unwrap();
+        let reopened = Workbook::open_from_buffer(&wb.save_to_buffer().unwrap()).unwrap();
+        assert_eq!(
+            reopened.get_cell_value("Sheet1", "A1").unwrap(),
+            CellValue::Empty
         );
     }
 }

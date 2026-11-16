@@ -75,7 +75,7 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 | Field | Rust Type | TS Type | Description |
 |---|---|---|---|
 | `name` | `Option<String>` | `string?` | Font family (e.g., "Calibri") |
-| `size` | `Option<f64>` | `number?` | Font size in points |
+| `size` | `Option<f64>` | `number?` | Font size in points; finite and greater than 0 |
 | `bold` | `bool` | `boolean?` | Bold text |
 | `italic` | `bool` | `boolean?` | Italic text |
 | `underline` | `bool` | `boolean?` | Underline text |

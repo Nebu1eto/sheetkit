@@ -26,12 +26,28 @@ pub(crate) type JsCellInputValue = Either6<String, f64, bool, DateValue, Formula
 pub(crate) type JsCellOutputValue = Either5<Null, bool, f64, String, DateValue>;
 pub(crate) type JsCellReadValue = Either6<Null, bool, f64, String, DateValue, FormulaValue>;
 
+/// Convert a JS cell value into a core value.
+///
+/// Object values are accepted only when their `type` discriminator matches
+/// the shape napi matched: `"date"` for `{ type, serial }` and `"formula"`
+/// for `{ type, formula }`. Any other `type` is rejected instead of being
+/// stored as a date or a live formula.
 pub(crate) fn js_value_to_cell_value(v: JsCellInputValue) -> Result<CellValue> {
     Ok(match v {
         Either6::A(s) => CellValue::String(s),
         Either6::B(n) => CellValue::Number(n),
         Either6::C(b) => CellValue::Bool(b),
-        Either6::D(d) => CellValue::Date(d.serial),
+        Either6::D(d) if d.kind == "date" => CellValue::Date(d.serial),
+        Either6::D(_) => {
+            return Err(Error::from_reason(
+                "cell value with a serial must have type \"date\"",
+            ))
+        }
+        Either6::E(formula) if formula.kind != "formula" => {
+            return Err(Error::from_reason(
+                "cell value with a formula must have type \"formula\"",
+            ))
+        }
         Either6::E(formula) => CellValue::Formula {
             expr: formula.formula,
             result: formula

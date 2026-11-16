@@ -36,6 +36,8 @@ const value = wb.getCellValue("Sheet1", "B3");
 
 Write a value to a cell. Accepts strings, numbers, booleans, date values, or empty/null to clear.
 
+Numbers, date serials, and number or date formula cached results must be finite: `NaN` and infinities return `Error::StreamNonFiniteValue` ("streamed numeric values must be finite"), the error the stream writer uses. `set_cell_values`, `set_row_values`, `set_sheet_data`, and buffer transfers apply the same rule. Rich-text run sizes must be finite and greater than 0. In Node.js, an object value needs its own `type` property: `"date"` with an own `serial`, or `"formula"` with an own `formula`. Any other `type`, or one inherited from a prototype, throws instead of writing a date or a formula.
+
 **Rust:**
 
 ```rust

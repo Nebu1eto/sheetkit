@@ -664,7 +664,7 @@ wb.removeAutoFilter("Sheet1");
 
 ### `set_conditional_format` / `setConditionalFormat`
 
-셀 범위에 조건부 서식 규칙을 설정합니다.
+셀 범위에 조건부 서식 규칙을 설정합니다. 범위(`sqref`)는 `"A1:B10 D1"`처럼 공백으로 구분한 하나 이상의 셀 참조 또는 범위여야 하며, 그렇지 않으면 `InvalidReference`를 반환합니다.
 
 사용자 지정 숫자 서식을 가진 규칙은 스타일시트에 숫자 서식, 셀 스타일 서식 또는 차등 서식이 이미 130,860개를 넘으면 통합 문서를 변경하지 않고 `CellStylesExceeded` 오류로 실패합니다.
 
