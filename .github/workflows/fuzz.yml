@@ -1,0 +1,178 @@
+name: Fuzz
+
+# Scheduled fuzzing, not per-PR. Every pull request already runs the bounded
+# stable replay (security_fuzz_corpus_replay and security_structured_fuzz)
+# through the regular test steps. This workflow runs long campaigns and reports
+# crashes, per-input timeouts and memory blow-ups, because most security bugs
+# in this library are CPU or memory amplification, which a crash-only fuzzer
+# never sees.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: Seconds of libFuzzer time per target
+        required: false
+        default: "1800"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  libfuzzer:
+    name: libFuzzer (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - package_api
+          - encrypted_open
+          - vba
+          - numfmt
+          - workbook_open
+          - worksheet_xml
+          - formula
+          - transfer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+
+      - name: Use the workspace dependency versions
+        run: |
+          if [ -f Cargo.lock ]; then cp Cargo.lock fuzz/Cargo.lock; fi
+
+      # A build failure fails the job: the fuzz crate must not rot.
+      - name: Build the target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +nightly fuzz build "$TARGET"
+
+      # -timeout reports a slow input; -rss_limit_mb does the same for memory.
+      # Fork mode with the ignore flags keeps fuzzing after a crash, timeout or
+      # out-of-memory input, so one known crash does not end the campaign.
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          MAX_TOTAL_TIME: ${{ inputs.max_total_time || '1800' }}
+        run: |
+          case "$MAX_TOTAL_TIME" in
+            '' | *[!0-9]*) echo "max_total_time must be a number of seconds" >&2; exit 1 ;;
+          esac
+          mkdir -p fuzz-work/corpus fuzz-work/artifacts
+          cp security/fuzz-corpus/"$TARGET"/* fuzz-work/corpus/
+          status=0
+          cargo +nightly fuzz run "$TARGET" fuzz-work/corpus -- \
+            -max_total_time="$MAX_TOTAL_TIME" \
+            -timeout=10 \
+            -rss_limit_mb=2048 \
+            -max_len=262144 \
+            -fork=2 \
+            -ignore_crashes=1 \
+            -ignore_timeouts=1 \
+            -ignore_ooms=1 \
+            -artifact_prefix="$PWD/fuzz-work/artifacts/" || status=$?
+          echo "libFuzzer exit status: $status"
+
+      - name: Upload crashes, timeouts and out-of-memory inputs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz-work/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Fail on crashes, timeouts or out-of-memory inputs
+        run: |
+          if [ -n "$(ls -A fuzz-work/artifacts 2>/dev/null)" ]; then
+            ls -l fuzz-work/artifacts
+            echo "::error::libFuzzer reported crashes, timeouts or out-of-memory inputs"
+            exit 1
+          fi
+
+  # The same structure-aware drivers on stable Rust in a release build, with
+  # the full libFuzzer magnitudes and a new plan sequence per run.
+  stable-campaign:
+    name: Stable structured campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
+
+      - name: Run the campaign
+        env:
+          SHEETKIT_FUZZ_PROFILE: full
+          SHEETKIT_FUZZ_ITERATIONS: "2000"
+          SHEETKIT_FUZZ_SEED: ${{ github.run_id }}
+          SHEETKIT_FUZZ_CURRENT: ${{ github.workspace }}/fuzz-current
+        run: >-
+          cargo test --locked --release -p sheetkit-core --features encryption
+          --test security_structured_fuzz bounded_structured_campaign
+          -- --nocapture
+
+      # When the process aborts (stack overflow, abort in a destructor) or the
+      # job times out, fuzz-current holds the target name and plan in progress.
+      - name: Upload the plan in progress
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stable-campaign-current-plan
+          path: fuzz-current
+          if-no-files-found: ignore
+          retention-days: 30
+
+  node-codec:
+    name: Node.js row-buffer codec
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
+        with:
+          cache-key-suffix: node
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The napi build resolves crates through Cargo.lock; this fails first
+      # if the lockfile does not match the manifests.
+      - name: Check Cargo.lock
+        run: cargo fetch --locked
+
+      - name: Build the binding
+        run: pnpm --filter @sheetkit/node build
+
+      - name: Fuzz the codec
+        env:
+          SHEETKIT_FUZZ_ITERATIONS: "300000"
+          SHEETKIT_FUZZ_SEED: ${{ github.run_id }}
+        run: pnpm --filter @sheetkit/node exec vitest run __test__/security-codec-fuzz.spec.ts

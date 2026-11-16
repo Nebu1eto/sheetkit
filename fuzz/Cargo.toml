@@ -14,6 +14,11 @@ sheetkit-core = { path = "../crates/sheetkit-core" }
 sheetkit-xml = { path = "../crates/sheetkit-xml" }
 zip = { package = "sheetkit-zip", path = "../vendor/zip", default-features = false, features = ["deflate"] }
 
+[features]
+default = ["encryption"]
+# Office encryption (encrypted_open target); on by default like the Node binding.
+encryption = ["sheetkit-core/encryption"]
+
 [workspace]
 members = ["."]
 
@@ -41,6 +46,34 @@ bench = false
 [[bin]]
 name = "transfer"
 path = "fuzz_targets/transfer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package_api"
+path = "fuzz_targets/package_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "encrypted_open"
+path = "fuzz_targets/encrypted_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vba"
+path = "fuzz_targets/vba.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numfmt"
+path = "fuzz_targets/numfmt.rs"
 test = false
 doc = false
 bench = false

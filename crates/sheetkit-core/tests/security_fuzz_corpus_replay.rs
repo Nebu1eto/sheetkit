@@ -104,6 +104,7 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
             &[
                 "entry-count-exact.seed",
                 "entry-count-over.seed",
+                "eocd-flood-64k.seed",
                 "minimal-workbook.seed",
                 "misleading-declared-size.seed",
                 "zip64-sector-exact.seed",
