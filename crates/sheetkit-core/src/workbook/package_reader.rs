@@ -23,13 +23,34 @@ impl<'budget, R: Read + Seek> PackageReader<'budget, R> {
     }
 
     fn preflight(&mut self) -> Result<()> {
+        let mut ranges = Vec::with_capacity(self.archive.len());
         for index in 0..self.archive.len() {
             let entry = self.archive.by_index(index).map_err(map_zip_error)?;
             self.budget
                 .preflight_entry(entry.size(), entry.compressed_size())?;
+            // The archive parser resolved every local header and bounded
+            // each data range by the central directory start.
+            ranges.push((
+                entry.header_start(),
+                entry.data_start().saturating_add(entry.compressed_size()),
+            ));
         }
-        Ok(())
+        reject_overlapping_entries(&mut ranges)
     }
+}
+
+/// Reject central entries whose local header and data ranges overlap.
+/// Aliased entries would let one stored payload be decompressed and retained
+/// many times, and the compression ratio is only meaningful when each entry's
+/// compressed bytes belong to it alone. Sorting once keeps this O(n log n).
+fn reject_overlapping_entries(ranges: &mut [(u64, u64)]) -> Result<()> {
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(Error::Zip(
+            "ZIP archive contains entries that share or overlap file data".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) struct BudgetedEntry<'archive> {

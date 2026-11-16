@@ -28,6 +28,7 @@ exclude = [
     "fuzz_write/**",
     "tests/data/pandoc_soft_links.zip",
     "Cargo.toml.orig",
+    "SECURITY.md",
     ".cargo-ok",
     ".cargo_vcs_info.json",
 ]
@@ -37,7 +38,8 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = """
-Library to support the reading and writing of zip files.
+SheetKit's internal fork of zip 2.4.2 for reading and writing xlsx packages. \
+Not maintained as a general-purpose ZIP library; see SHEETKIT_PATCH.md.
 """
 readme = "README.md"
 keywords = [
@@ -71,7 +73,6 @@ aes-crypto = [
 ]
 chrono = ["chrono/default"]
 default = [
-    "aes-crypto",
     "bzip2",
     "deflate64",
     "deflate",
@@ -86,6 +87,7 @@ deflate = [
     "deflate-flate2",
 ]
 deflate-flate2 = ["_deflate-any"]
+extract = []
 deflate-miniz = [
     "deflate",
     "deflate-flate2",

@@ -5,6 +5,12 @@ use crate::resource::{
 
 const MIB: u64 = 1024 * 1024;
 
+/// Central-directory bytes allowed per permitted archive entry. A typical
+/// package entry uses well under 200 bytes (46 fixed bytes plus its name and
+/// a few small extra fields), so 1 KiB leaves wide margin while bounding the
+/// names, extra fields and comments the archive index retains.
+const CENTRAL_DIRECTORY_BYTES_PER_ENTRY: u64 = 1024;
+
 /// Finite limits applied to one workbook-open operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenLimits {
@@ -53,6 +59,13 @@ impl Default for OpenLimits {
 }
 
 impl OpenLimits {
+    /// Largest central directory accepted before any entry is parsed,
+    /// derived from the entry-count limit.
+    pub(crate) const fn central_directory_bytes(self) -> u64 {
+        self.archive_entries
+            .saturating_mul(CENTRAL_DIRECTORY_BYTES_PER_ENTRY)
+    }
+
     /// Largest supported finite values. These ceilings cannot be disabled.
     pub const fn hard_ceiling() -> Self {
         Self {

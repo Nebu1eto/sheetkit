@@ -124,6 +124,14 @@ The per-entry compression ratio limit (default 100:1) applies only to ZIP entrie
 - **Workaround**: for trusted files, raise the floor with `OpenOptions::compression_ratio_floor_bytes` (Node: `compressionRatioFloorBytes`), or raise the ratio with `OpenOptions::max_compression_ratio` (Rust only), to a larger finite value.
 - **Status**: Behaves as designed. No change is scheduled.
 
+### ZIP structure is checked before any part is read
+
+Opening rejects an archive whose central directory is larger than 1 KiB per allowed entry (4 MiB at the default `max_zip_entries` of 4,096), whose entries share or overlap local header and data bytes, or whose declared compressed size reaches past the start of the central directory. A ZIP64 extra field supplies only the sizes and offset whose 32-bit fields hold `0xFFFFFFFF`, as APPNOTE 4.5.3 specifies, and an entry with more than one ZIP64 extra field is rejected. Every read mode stops an entry as soon as it decompresses to more bytes than the central directory declares. These failures are reported as ZIP errors, not resource-limit errors.
+
+- **Impact**: a conforming ZIP writer gives each entry its own local header and data and stays far below 1 KiB of central-directory metadata per entry, so these checks target malformed or hostile files.
+- **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) also raises the central-directory size bound.
+- **Status**: Behaves as designed.
+
 ### Resolved: prefixed SpreadsheetML namespace
 
 Worksheets, workbook parts, shared strings, and styles whose root uses a prefixed main namespace (for example `<x:worksheet xmlns:x="…">`) open in eager, lazy, and stream read modes, and they read and save correctly. Parts that omit the relationship namespace declaration also open. This is covered by the namespace compatibility regression tests.

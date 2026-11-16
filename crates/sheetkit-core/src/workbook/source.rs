@@ -96,6 +96,7 @@ pub(crate) fn open_package_archive(
 ) -> Result<zip::ZipArchive<PackageInput>> {
     let config = zip::read::Config {
         max_entries: Some(limits.archive_entries),
+        max_central_directory_size: Some(limits.central_directory_bytes()),
         ..zip::read::Config::default()
     };
     zip::ZipArchive::with_config(config, input).map_err(map_zip_error)

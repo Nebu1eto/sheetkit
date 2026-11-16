@@ -151,6 +151,14 @@ fn assert_xml_limit(error: Error, limit: u64) {
     assert!(metadata.observed() > limit);
 }
 
+/// An understated entry stops at its declared size, before any XML limit.
+fn assert_declared_size_exceeded(error: Error) {
+    assert!(
+        matches!(&error, Error::Zip(message) if message.contains("larger than its declared size")),
+        "expected declared-size error, got {error}"
+    );
+}
+
 const SHEET1: &str = "xl/worksheets/sheet1.xml";
 
 #[test]
@@ -165,7 +173,7 @@ fn io_f1_lazy_clean_save_counts_actual_worksheet_bytes() {
         ..SaveLimits::default()
     };
     let error = expect_err(workbook.save_to_buffer_with_limits(limits), "lazy save");
-    assert_xml_limit(error, 200_000);
+    assert_declared_size_exceeded(error);
 }
 
 #[test]
@@ -182,7 +190,7 @@ fn io_f1_eager_filtered_sheet_save_counts_actual_worksheet_bytes() {
         ..SaveLimits::default()
     };
     let error = expect_err(workbook.save_to_buffer_with_limits(limits), "eager save");
-    assert_xml_limit(error, 200_000);
+    assert_declared_size_exceeded(error);
 }
 
 #[test]

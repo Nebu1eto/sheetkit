@@ -19,12 +19,15 @@ use crate::ZIP64_BYTES_THR;
 use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::ffi::OsStr;
+#[cfg(feature = "extract")]
 use std::fs::create_dir_all;
 use std::io::{self, copy, prelude::*, sink, SeekFrom};
 use std::mem;
 use std::mem::size_of;
 use std::ops::Deref;
-use std::path::{Component, Path, PathBuf};
+#[cfg(feature = "extract")]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 mod config;
@@ -207,7 +210,7 @@ fn invalid_state<T>() -> io::Result<T> {
 pub(crate) enum ZipFileReader<'a> {
     NoReader,
     Raw(io::Take<&'a mut dyn Read>),
-    Compressed(Box<Crc32Reader<Decompressor<io::BufReader<CryptoReader<'a>>>>>),
+    Compressed(Box<Crc32Reader<DeclaredSizeReader<Decompressor<io::BufReader<CryptoReader<'a>>>>>>),
 }
 
 impl Read for ZipFileReader<'_> {
@@ -249,8 +252,63 @@ impl<'a> ZipFileReader<'a> {
         match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => Ok(r),
-            ZipFileReader::Compressed(r) => {
-                Ok(r.into_inner().into_inner().into_inner().into_inner())
+            ZipFileReader::Compressed(r) => Ok(r
+                .into_inner()
+                .into_inner()
+                .into_inner()
+                .into_inner()
+                .into_inner()),
+        }
+    }
+}
+
+/// Fails a decompressed read as soon as it yields more bytes than the entry
+/// declares. Each call asks the inner reader for at most one byte past the
+/// declared size, so an understated size costs no extra decompression.
+pub(crate) struct DeclaredSizeReader<R> {
+    inner: R,
+    remaining: u64,
+    exceeded: bool,
+}
+
+impl<R> DeclaredSizeReader<R> {
+    fn new(inner: R, declared_size: u64) -> Self {
+        Self {
+            inner,
+            remaining: declared_size,
+            exceeded: false,
+        }
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+#[cold]
+fn declared_size_exceeded<T>() -> io::Result<T> {
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "ZIP entry is larger than its declared size",
+    ))
+}
+
+impl<R: Read> Read for DeclaredSizeReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.exceeded {
+            return declared_size_exceeded();
+        }
+        let allowed = usize::try_from(self.remaining.saturating_add(1)).unwrap_or(usize::MAX);
+        let len = buf.len().min(allowed);
+        let count = self.inner.read(&mut buf[..len])?;
+        match self.remaining.checked_sub(count as u64) {
+            Some(remaining) => {
+                self.remaining = remaining;
+                Ok(count)
+            }
+            None => {
+                self.exceeded = true;
+                declared_size_exceeded()
             }
         }
     }
@@ -326,6 +384,7 @@ impl<R: Read> Read for SeekableTake<'_, R> {
     }
 }
 
+#[cfg(feature = "extract")]
 pub(crate) fn make_writable_dir_all<T: AsRef<Path>>(outpath: T) -> Result<(), ZipError> {
     create_dir_all(outpath.as_ref())?;
     #[cfg(unix)]
@@ -446,17 +505,22 @@ pub(crate) fn make_crypto_reader<'a>(
 pub(crate) fn make_reader(
     compression_method: CompressionMethod,
     crc32: u32,
+    uncompressed_size: u64,
     reader: CryptoReader,
 ) -> ZipResult<ZipFileReader> {
     let ae2_encrypted = reader.is_ae2_encrypted();
 
     Ok(ZipFileReader::Compressed(Box::new(Crc32Reader::new(
-        Decompressor::new(io::BufReader::new(reader), compression_method)?,
+        DeclaredSizeReader::new(
+            Decompressor::new(io::BufReader::new(reader), compression_method)?,
+            uncompressed_size,
+        ),
         crc32,
         ae2_encrypted,
     ))))
 }
 
+#[cfg(feature = "extract")]
 pub(crate) fn make_symlink<T>(
     outpath: &Path,
     target: &[u8],
@@ -626,6 +690,7 @@ impl<R> ZipArchive<R> {
                 archive_offset: ArchiveOffset::Known(initial_offset),
                 max_entries: None,
                 max_zip64_extensible_data_size: None,
+                max_central_directory_size: None,
             },
             comment,
             zip64_comment,
@@ -771,6 +836,18 @@ impl<R: Read + Seek> ZipArchive<R> {
         let number_of_files = usize::try_from(dir_info.number_of_files)
             .map_err(|_| InvalidArchive("ZIP file count exceeds the platform limit"))?;
 
+        if let Some(limit) = config.max_central_directory_size {
+            if dir_info
+                .directory_end
+                .saturating_sub(dir_info.directory_start)
+                > limit
+            {
+                return Err(InvalidArchive(
+                    "Central directory exceeds the configured size limit",
+                ));
+            }
+        }
+
         // If the parsed number of files is greater than the offset then
         // something fishy is going on and we shouldn't trust number_of_files.
         let file_capacity = if dir_info.number_of_files > dir_info.directory_start {
@@ -872,6 +949,7 @@ impl<R: Read + Seek> ZipArchive<R> {
     /// On Unix and Windows, symbolic links are extracted correctly. On other platforms such as
     /// WebAssembly, symbolic links aren't supported, so they're extracted as normal files
     /// containing the target path in UTF-8.
+    #[cfg(feature = "extract")]
     pub fn extract<P: AsRef<Path>>(&mut self, directory: P) -> ZipResult<()> {
         self.extract_internal(directory, None::<fn(&Path) -> bool>)
     }
@@ -934,6 +1012,7 @@ impl<R: Read + Seek> ZipArchive<R> {
     /// Due to the presence of the `other` directory,
     /// [`ZipArchive::extract_unwrapped_root_dir`] will extract this in the same
     /// fashion as [`ZipArchive::extract`] as there is now no "root directory."
+    #[cfg(feature = "extract")]
     pub fn extract_unwrapped_root_dir<P: AsRef<Path>>(
         &mut self,
         directory: P,
@@ -942,6 +1021,7 @@ impl<R: Read + Seek> ZipArchive<R> {
         self.extract_internal(directory, Some(root_dir_filter))
     }
 
+    #[cfg(feature = "extract")]
     fn extract_internal<P: AsRef<Path>>(
         &mut self,
         directory: P,
@@ -1214,7 +1294,12 @@ impl<R: Read + Seek> ZipArchive<R> {
 
         Ok(ZipFile {
             data: Cow::Borrowed(data),
-            reader: make_reader(data.compression_method, data.crc32, crypto_reader)?,
+            reader: make_reader(
+                data.compression_method,
+                data.crc32,
+                data.uncompressed_size,
+                crypto_reader,
+            )?,
         })
     }
 
@@ -1349,6 +1434,17 @@ pub(crate) fn central_header_to_zip_file<R: Read + Seek>(
         ));
     }
 
+    // The declared compressed size must be backed by bytes before the
+    // central directory, so callers can trust it as a real input length.
+    let data_end = data_start
+        .checked_add(file.compressed_size)
+        .ok_or(InvalidArchive("File data end overflows"))?;
+    if data_end > central_directory.directory_start {
+        return Err(InvalidArchive(
+            "File data can't extend past the start of the central directory",
+        ));
+    }
+
     reader.seek(SeekFrom::Start(central_header_end))?;
     Ok(file)
 }
@@ -1458,13 +1554,14 @@ fn central_header_to_zip_file_inner<R: Read>(
 }
 
 pub(crate) fn parse_extra_field(file: &mut ZipFileData) -> ZipResult<Option<Arc<Vec<u8>>>> {
-    let Some(ref extra_field) = file.extra_field else {
+    let Some(extra_field) = file.extra_field.clone() else {
         return Ok(None);
     };
-    let extra_field = extra_field.clone();
-    let mut processed_extra_field = extra_field.clone();
     let len = extra_field.len();
     let mut reader = io::Cursor::new(&**extra_field);
+    // Records kept once the ZIP64 record is removed. Built in one pass, and
+    // only when a ZIP64 record exists.
+    let mut kept: Option<Vec<u8>> = None;
 
     /* TODO: codify this structure into Zip64ExtraFieldBlock fields! */
     let mut position = reader.position() as usize;
@@ -1473,17 +1570,23 @@ pub(crate) fn parse_extra_field(file: &mut ZipFileData) -> ZipResult<Option<Arc<
         let remove = parse_single_extra_field(file, &mut reader, position as u64, false)?;
         position = reader.position() as usize;
         if remove {
-            let remaining = len - (position - old_position);
-            if remaining == 0 {
-                return Ok(None);
+            if kept.is_some() {
+                return Err(InvalidArchive(
+                    "Extra data contains more than one ZIP64 extra-data field",
+                ));
             }
-            let mut new_extra_field = Vec::with_capacity(remaining);
-            new_extra_field.extend_from_slice(&extra_field[0..old_position]);
-            new_extra_field.extend_from_slice(&extra_field[position..]);
-            processed_extra_field = Arc::new(new_extra_field);
+            let mut new_extra_field = Vec::with_capacity(len - (position - old_position));
+            new_extra_field.extend_from_slice(&extra_field[..old_position]);
+            kept = Some(new_extra_field);
+        } else if let Some(kept) = kept.as_mut() {
+            kept.extend_from_slice(&extra_field[old_position..position]);
         }
     }
-    Ok(Some(processed_extra_field))
+    match kept {
+        None => Ok(Some(extra_field)),
+        Some(kept) if kept.is_empty() => Ok(None),
+        Some(kept) => Ok(Some(Arc::new(kept))),
+    }
 }
 
 pub(crate) fn parse_single_extra_field<R: Read>(
@@ -1503,22 +1606,28 @@ pub(crate) fn parse_single_extra_field<R: Read>(
                 ));
             }
             file.large_file = true;
-            let mut consumed_len = 0;
-            if len >= 24 || file.uncompressed_size == spec::ZIP64_BYTES_THR {
-                file.uncompressed_size = reader.read_u64_le()?;
-                consumed_len += size_of::<u64>();
-            }
-            if len >= 24 || file.compressed_size == spec::ZIP64_BYTES_THR {
-                file.compressed_size = reader.read_u64_le()?;
-                consumed_len += size_of::<u64>();
-            }
-            if len >= 24 || file.header_start == spec::ZIP64_BYTES_THR {
-                file.header_start = reader.read_u64_le()?;
-                consumed_len += size_of::<u64>();
-            }
+            // APPNOTE 4.5.3: a ZIP64 value is present, in this order, only
+            // for each 32-bit field that holds the 0xFFFFFFFF sentinel. Any
+            // other value in the record is ignored, as other readers do.
+            let read_uncompressed = file.uncompressed_size == spec::ZIP64_BYTES_THR;
+            let read_compressed = file.compressed_size == spec::ZIP64_BYTES_THR;
+            let read_header_start = file.header_start == spec::ZIP64_BYTES_THR;
+            let consumed_len = size_of::<u64>()
+                * (usize::from(read_uncompressed)
+                    + usize::from(read_compressed)
+                    + usize::from(read_header_start));
             let Some(leftover_len) = (len as usize).checked_sub(consumed_len) else {
                 return Err(InvalidArchive("ZIP64 extra-data field is the wrong length"));
             };
+            if read_uncompressed {
+                file.uncompressed_size = reader.read_u64_le()?;
+            }
+            if read_compressed {
+                file.compressed_size = reader.read_u64_le()?;
+            }
+            if read_header_start {
+                file.header_start = reader.read_u64_le()?;
+            }
             reader.read_exact(&mut vec![0u8; leftover_len])?;
             return Ok(true);
         }
@@ -1677,6 +1786,7 @@ impl<'a> ZipFile<'a> {
         self.get_metadata().enclosed_name()
     }
 
+    #[cfg(feature = "extract")]
     pub(crate) fn simplified_components(&self) -> Option<Vec<&OsStr>> {
         self.get_metadata().simplified_components()
     }
@@ -1684,6 +1794,7 @@ impl<'a> ZipFile<'a> {
     /// Prepare the path for extraction by creating necessary missing directories and checking for symlinks to be contained within the base path.
     ///
     /// `base_path` parameter is assumed to be canonicalized.
+    #[cfg(feature = "extract")]
     pub(crate) fn safe_prepare_path(
         &self,
         base_path: &Path,
@@ -2000,11 +2111,17 @@ pub fn read_zipfile_from_stream<R: Read>(reader: &mut R) -> ZipResult<Option<Zip
 
     let result_crc32 = result.crc32;
     let result_compression_method = result.compression_method;
+    let result_uncompressed_size = result.uncompressed_size;
     let crypto_reader = make_crypto_reader(&result, limit_reader, None, None)?;
 
     Ok(Some(ZipFile {
         data: Cow::Owned(result),
-        reader: make_reader(result_compression_method, result_crc32, crypto_reader)?,
+        reader: make_reader(
+            result_compression_method,
+            result_crc32,
+            result_uncompressed_size,
+            crypto_reader,
+        )?,
     }))
 }
 
@@ -2068,7 +2185,157 @@ mod test {
     use crate::CompressionMethod::Stored;
     use crate::{ZipArchive, ZipWriter};
     use std::io::{Cursor, Read, Write};
+    #[cfg(feature = "extract")]
     use tempfile::TempDir;
+
+    /// Stored local header plus payload.
+    fn local_entry(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04034b50_u32.to_le_bytes());
+        out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(data);
+        out
+    }
+
+    /// Stored central entry named `x` with explicit 32-bit fields.
+    fn central_entry(
+        crc: u32,
+        compressed: u32,
+        uncompressed: u32,
+        offset: u32,
+        extra: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x02014b50_u32.to_le_bytes());
+        out.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&compressed.to_le_bytes());
+        out.extend_from_slice(&uncompressed.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0; 10]);
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.push(b'x');
+        out.extend_from_slice(extra);
+        out
+    }
+
+    /// Archive of the given local bytes followed by one central entry.
+    fn archive(locals: &[u8], central: &[u8]) -> Vec<u8> {
+        let mut out = locals.to_vec();
+        out.extend_from_slice(central);
+        out.extend_from_slice(&0x06054b50_u32.to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(locals.len() as u32).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
+    }
+
+    fn zip64_extra(values: &[u64]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&((values.len() * 8) as u16).to_le_bytes());
+        for value in values {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    fn read_entry(data: Vec<u8>) -> ZipResult<Vec<u8>> {
+        let mut archive = ZipArchive::new(Cursor::new(data))?;
+        let mut content = Vec::new();
+        archive.by_name("x")?.read_to_end(&mut content)?;
+        Ok(content)
+    }
+
+    #[test]
+    fn zip64_extra_without_sentinels_does_not_redirect_the_entry() {
+        let first = local_entry(b"first payload");
+        let second = local_entry(b"second payload, longer");
+        let mut locals = first.clone();
+        locals.extend_from_slice(&second);
+        let extra = zip64_extra(&[22, 22, first.len() as u64]);
+        let central = central_entry(crc32fast::hash(b"first payload"), 13, 13, 0, &extra);
+        assert_eq!(
+            read_entry(archive(&locals, &central)).unwrap(),
+            b"first payload"
+        );
+    }
+
+    #[test]
+    fn zip64_extra_values_apply_only_to_sentinel_fields() {
+        let locals = local_entry(b"payload");
+        let crc = crc32fast::hash(b"payload");
+        let both = central_entry(crc, u32::MAX, u32::MAX, 0, &zip64_extra(&[7, 7]));
+        assert_eq!(read_entry(archive(&locals, &both)).unwrap(), b"payload");
+        let compressed_only = central_entry(crc, u32::MAX, 7, 0, &zip64_extra(&[7]));
+        assert_eq!(
+            read_entry(archive(&locals, &compressed_only)).unwrap(),
+            b"payload"
+        );
+        let short = central_entry(crc, u32::MAX, u32::MAX, 0, &zip64_extra(&[7]));
+        assert!(ZipArchive::new(Cursor::new(archive(&locals, &short))).is_err());
+    }
+
+    #[test]
+    fn repeated_zip64_extra_field_is_rejected() {
+        let locals = local_entry(b"payload");
+        let mut extra = zip64_extra(&[]);
+        extra.extend_from_slice(&zip64_extra(&[]));
+        let central = central_entry(crc32fast::hash(b"payload"), 7, 7, 0, &extra);
+        assert!(ZipArchive::new(Cursor::new(archive(&locals, &central))).is_err());
+    }
+
+    #[test]
+    fn extra_field_parse_keeps_other_records_in_one_pass() {
+        let locals = local_entry(b"payload");
+        let mut extra = vec![0xfe, 0xca, 2, 0, 1, 2];
+        extra.extend_from_slice(&zip64_extra(&[]));
+        extra.extend_from_slice(&[0xfe, 0xca, 1, 0, 3]);
+        let central = central_entry(crc32fast::hash(b"payload"), 7, 7, 0, &extra);
+        let mut archive = ZipArchive::new(Cursor::new(archive(&locals, &central))).unwrap();
+        let entry = archive.by_name("x").unwrap();
+        assert_eq!(
+            entry.extra_data(),
+            Some(&[0xfe, 0xca, 2, 0, 1, 2, 0xfe, 0xca, 1, 0, 3][..])
+        );
+    }
+
+    #[test]
+    fn compressed_size_past_the_central_directory_is_rejected() {
+        let locals = local_entry(b"payload");
+        let crc = crc32fast::hash(b"payload");
+        let exact = central_entry(crc, 7, 7, 0, &[]);
+        assert!(ZipArchive::new(Cursor::new(archive(&locals, &exact))).is_ok());
+        let past_end = central_entry(crc, 0x7fff_ffff, 7, 0, &[]);
+        assert!(ZipArchive::new(Cursor::new(archive(&locals, &past_end))).is_err());
+    }
+
+    #[test]
+    fn read_fails_once_output_exceeds_the_declared_size() {
+        let locals = local_entry(b"payload");
+        let central = central_entry(crc32fast::hash(b"payload"), 7, 3, 0, &[]);
+        let error = read_entry(archive(&locals, &central)).unwrap_err();
+        assert!(error.to_string().contains("larger than its declared size"));
+    }
+
+    #[test]
+    fn central_directory_size_limit_is_inclusive() {
+        let locals = local_entry(b"payload");
+        let central = central_entry(crc32fast::hash(b"payload"), 7, 7, 0, &[]);
+        let data = archive(&locals, &central);
+        let config = |limit: usize| crate::read::Config {
+            max_central_directory_size: Some(limit as u64),
+            ..crate::read::Config::default()
+        };
+        assert!(ZipArchive::with_config(config(central.len()), Cursor::new(data.clone())).is_ok());
+        assert!(ZipArchive::with_config(config(central.len() - 1), Cursor::new(data)).is_err());
+    }
 
     #[test]
     fn invalid_offset() {
@@ -2238,7 +2505,11 @@ mod test {
         v.extend_from_slice(include_bytes!(
             "../tests/data/raw_deflate64_index_out_of_bounds.zip"
         ));
-        let mut reader = ZipArchive::new(Cursor::new(v))?;
+        // The declared compressed size runs past the central directory, so
+        // the archive is now rejected before any decompression.
+        let Ok(mut reader) = ZipArchive::new(Cursor::new(v)) else {
+            return Ok(());
+        };
         std::io::copy(&mut reader.by_index(0)?, &mut std::io::sink()).expect_err("Invalid file");
         Ok(())
     }
@@ -2265,6 +2536,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "extract")]
     fn test_is_symlink() -> std::io::Result<()> {
         let mut v = Vec::new();
         v.extend_from_slice(include_bytes!("../tests/data/symlink.zip"));
@@ -2334,6 +2606,7 @@ mod test {
 
     /// Symlinks being extracted shouldn't be followed out of the destination directory.
     #[test]
+    #[cfg(feature = "extract")]
     fn test_cannot_symlink_outside_destination() -> ZipResult<()> {
         use std::fs::create_dir;
 
@@ -2353,6 +2626,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "extract")]
     fn test_can_create_destination() -> ZipResult<()> {
         let mut v = Vec::new();
         v.extend_from_slice(include_bytes!("../tests/data/mimetype.zip"));

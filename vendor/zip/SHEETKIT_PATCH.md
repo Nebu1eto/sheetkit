@@ -47,3 +47,38 @@ it with the SheetKit crates in one `cargo publish` run, which uploads it first.
 The workflow verifies that the fork version and the exact dependency
 requirement match the SheetKit workspace version, and skips any crate whose
 version already exists on crates.io.
+
+## Entry bounds and scope
+
+- A ZIP64 extended-information extra field supplies only the values whose
+  32-bit field holds the `0xFFFFFFFF` sentinel (APPNOTE 4.5.3). Upstream
+  2.4.2 overwrote all three values whenever the record was 24 bytes long,
+  so an entry could read a different payload than other readers. A record
+  shorter than the sentinels require is rejected, and an entry with a
+  second ZIP64 record is rejected.
+- `parse_extra_field` builds the stripped extra field in one pass instead
+  of copying the remaining field once per ZIP64 record.
+- Central-directory parsing rejects an entry whose data range,
+  `data_start + compressed_size`, reaches past the start of the central
+  directory, so the declared compressed size is backed by archive bytes.
+- Decompressing reads fail as soon as an entry yields more bytes than its
+  declared uncompressed size (`DeclaredSizeReader`, one comparison per
+  read call). Upstream zip 9.0.1 added the same check.
+- `Config::max_central_directory_size` (default `None`) bounds the
+  central directory before any entry is parsed.
+- The upstream test `deflate64_index_out_of_bounds` now accepts rejection
+  at open, because its fixture declares compressed data past the central
+  directory.
+- The upstream extraction API (`ZipArchive::extract`,
+  `ZipArchive::extract_unwrapped_root_dir`, `ZipStreamReader::extract`)
+  and its helpers are compiled only with the new non-default `extract`
+  feature. SheetKit never extracts archives, and upstream advisories
+  against 2.4.2 (RUSTSEC-2026-0367, -0368, -0369, -0429, and the Windows
+  path advisories) apply to that code. The code is gated, not deleted, to
+  keep upstream syncs simple; SheetKit does not maintain it.
+- `aes-crypto` is no longer a default feature (GHSA-8hxf-qr8p-62x4
+  affects it); it remains available on request. The package description
+  marks the crate as SheetKit's internal fork, and the upstream
+  `SECURITY.md`, which directs reports to zip-rs, is excluded from the
+  published package. Report security issues through the SheetKit
+  repository.

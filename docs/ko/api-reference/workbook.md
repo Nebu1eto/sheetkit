@@ -256,7 +256,7 @@ await wb.save("with_macros.xlsm"); // VBA가 보존됩니다
 | `sheet_rows` / `sheetRows` | `Option<u32>` | `number?` | 무제한 | 시트당 읽을 최대 행 수입니다. 초과 행은 무시됩니다. |
 | `sheets` | `Option<Vec<String>>` | `string[]?` | 전체 | 이 목록에 포함된 시트만 파싱합니다. 선택되지 않은 시트는 워크북에 존재하지만 데이터가 없습니다. |
 | `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 무제한 | ZIP 아카이브의 전체 압축 해제 크기 제한(바이트)입니다. zip bomb을 방지합니다. |
-| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 무제한 | ZIP 아카이브의 최대 엔트리 수입니다. zip bomb을 방지합니다. |
+| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 무제한 | ZIP 아카이브의 최대 엔트리 수입니다. zip bomb을 방지합니다. Central directory 크기도 허용 엔트리당 1 KiB로 제한됩니다. |
 | `limits` | `OpenLimits` | `JsOpenLimits?` | 유한한 secure 기본값 | 입력, 엔트리, XML, 압축 비율, retained package byte를 각각 제한합니다. retained byte 제한(512 MiB)은 한 번의 open 또는 lazy 시트 hydration 중 typed XML 파싱이 만드는 list 요소(styles, shared strings, relationships, worksheet 메타데이터 목록 등)의 고정 크기 메모리도 별도로 제한합니다. worksheet 행과 셀은 포함하지 않습니다. 초과하면 `xml` category의 `retained_bytes` resource-limit 오류가 발생합니다. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | 날짜 서식이 적용된 숫자 셀을 어떻게 해석할지 제어합니다. |
 

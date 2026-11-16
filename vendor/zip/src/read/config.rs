@@ -14,6 +14,13 @@ pub struct Config {
     /// `None` is rejected. Values above [`MAX_ZIP64_EXTENSIBLE_DATA_SIZE`]
     /// are also rejected.
     pub max_zip64_extensible_data_size: Option<u64>,
+
+    /// Maximum central-directory size in bytes, checked before any entry is
+    /// parsed. Entry names, extra fields and comments are retained in memory,
+    /// so this bounds the metadata an archive can make the reader hold.
+    ///
+    /// `None` disables the limit.
+    pub max_central_directory_size: Option<u64>,
 }
 
 /// Non-overridable maximum retained ZIP64 extensible data sector size.
@@ -25,6 +32,7 @@ impl Default for Config {
             archive_offset: ArchiveOffset::default(),
             max_entries: None,
             max_zip64_extensible_data_size: Some(MAX_ZIP64_EXTENSIBLE_DATA_SIZE),
+            max_central_directory_size: None,
         }
     }
 }

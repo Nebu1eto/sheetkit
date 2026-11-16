@@ -124,6 +124,14 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 - **우회 방법**: 신뢰할 수 있는 파일에는 `OpenOptions::compression_ratio_floor_bytes`(Node: `compressionRatioFloorBytes`)로 하한을 높이거나 `OpenOptions::max_compression_ratio`(Rust 전용)로 비율을 더 큰 유한 값으로 높이세요.
 - **상태**: 설계대로 동작합니다. 변경 예정은 없습니다.
 
+### ZIP 구조는 part를 읽기 전에 검사됩니다
+
+Central directory가 허용된 entry당 1 KiB(기본 `max_zip_entries` 4,096에서는 4 MiB)보다 크거나, entry끼리 local header와 data byte를 공유하거나 겹치거나, 선언된 압축 크기가 central directory 시작 위치를 넘어가는 archive는 열 때 거부됩니다. ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 field가 `0xFFFFFFFF`인 크기와 offset에만 값을 제공하며, ZIP64 extra field가 둘 이상인 entry는 거부됩니다. 모든 read mode에서 entry가 central directory에 선언된 크기보다 많은 byte로 압축 해제되면 즉시 읽기를 중단합니다. 이 실패는 resource limit 오류가 아니라 ZIP 오류로 보고됩니다.
+
+- **영향**: 규격을 따르는 ZIP writer는 entry마다 별도의 local header와 data를 쓰고 entry당 central directory metadata가 1 KiB보다 훨씬 작으므로, 이 검사는 손상되었거나 악의적인 파일을 대상으로 합니다.
+- **우회 방법**: `max_zip_entries`(Node: `maxZipEntries`)를 높이면 central directory 크기 한도도 함께 높아집니다.
+- **상태**: 설계대로 동작합니다.
+
 ### 해결됨: prefix가 있는 SpreadsheetML namespace
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.

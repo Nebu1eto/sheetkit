@@ -3,6 +3,7 @@ use crate::cp437::FromCp437;
 use crate::write::{FileOptionExtension, FileOptions};
 use path::{Component, Path, PathBuf};
 use std::cmp::Ordering;
+#[cfg(feature = "extract")]
 use std::ffi::OsStr;
 use std::fmt;
 use std::fmt::{Debug, Formatter};
@@ -526,6 +527,7 @@ impl ZipFileData {
     }
 
     /// Simplify the file name by removing the prefix and parent directories and only return normal components
+    #[cfg(feature = "extract")]
     pub(crate) fn simplified_components(&self) -> Option<Vec<&OsStr>> {
         if self.file_name.contains('\0') {
             return None;

@@ -1,13 +1,22 @@
+#[cfg(feature = "extract")]
+use super::make_symlink;
 use super::{
-    central_header_to_zip_file_inner, make_symlink, read_zipfile_from_stream, ZipCentralEntryBlock,
-    ZipFile, ZipFileData, ZipResult,
+    central_header_to_zip_file_inner, read_zipfile_from_stream, ZipCentralEntryBlock, ZipFile,
+    ZipFileData, ZipResult,
 };
 use crate::spec::FixedSizeBlock;
+#[cfg(feature = "extract")]
 use indexmap::IndexMap;
+#[cfg(feature = "extract")]
 use std::fs;
+#[cfg(feature = "extract")]
 use std::fs::create_dir_all;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "extract")]
+use std::io;
+use std::io::Read;
+#[cfg(feature = "extract")]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Stream decoder for zip.
 #[derive(Debug)]
@@ -57,6 +66,7 @@ impl<R: Read> ZipStreamReader<R> {
     ///
     /// Extraction is not atomic; If an error is encountered, some of the files
     /// may be left on disk.
+    #[cfg(feature = "extract")]
     pub fn extract<P: AsRef<Path>>(self, directory: P) -> ZipResult<()> {
         create_dir_all(&directory)?;
         let directory = directory.as_ref().canonicalize()?;
@@ -169,7 +179,7 @@ impl ZipStreamFileMetadata {
         self.0.file_name_sanitized()
     }
 
-    /// Ensure the file path is safe to use as a [`Path`].
+    /// Ensure the file path is safe to use as a [`Path`](std::path::Path).
     ///
     /// - It can't contain NULL bytes
     /// - It can't resolve to a path outside the current directory
@@ -209,12 +219,17 @@ impl ZipStreamFileMetadata {
 
 #[cfg(test)]
 mod test {
+    #[cfg(feature = "extract")]
     use tempfile::TempDir;
 
     use super::*;
+    #[cfg(feature = "extract")]
     use crate::write::SimpleFileOptions;
+    #[cfg(feature = "extract")]
     use crate::ZipWriter;
     use std::collections::BTreeSet;
+    use std::io;
+    #[cfg(feature = "extract")]
     use std::io::Cursor;
 
     struct DummyVisitor;
@@ -374,6 +389,7 @@ mod test {
 
     /// Symlinks being extracted shouldn't be followed out of the destination directory.
     #[test]
+    #[cfg(feature = "extract")]
     fn test_cannot_symlink_outside_destination() -> ZipResult<()> {
         use std::fs::create_dir;
 
@@ -392,6 +408,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "extract")]
     fn test_can_create_destination() -> ZipResult<()> {
         let mut v = Vec::new();
         v.extend_from_slice(include_bytes!("../../tests/data/mimetype.zip"));
