@@ -9,11 +9,14 @@
 //! [`SharedStringTable`]. Cell types (string, number, boolean, date, formula,
 //! error, inline string) are handled according to the OOXML specification.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, Read};
 
 use quick_xml::events::Event;
 use quick_xml::name::QName;
+use sheetkit_xml::cell_ref::{parse_a1_reference, CellRefError};
+use sheetkit_xml::worksheet::CellTypeTag;
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
@@ -21,7 +24,6 @@ use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
 use crate::sst::SharedStringTable;
-use crate::utils::cell_ref::cell_name_to_coordinates;
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::workbook::open_options::DateInterpretation;
 
@@ -113,6 +115,9 @@ pub struct SheetStreamReader<'a, R: BufRead> {
     date_interpretation: DateInterpretation,
     style_is_date: Vec<bool>,
     last_row_number: u32,
+    depth: u32,
+    in_sheet_data: bool,
+    failed: bool,
 }
 
 impl<'a, R: BufRead> SheetStreamReader<'a, R> {
@@ -133,6 +138,9 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             date_interpretation: DateInterpretation::default(),
             style_is_date: Vec::new(),
             last_row_number: 0,
+            depth: 0,
+            in_sheet_data: false,
+            failed: false,
         }
     }
 
@@ -175,7 +183,21 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
 
     /// Read the next batch of rows. Returns an empty `Vec` when there are no
     /// more rows to read.
+    ///
+    /// An invalid batch size is rejected without changing the reader. Any
+    /// other error ends the stream: the reader stops at an unknown position
+    /// inside the worksheet, so every later call returns an error too.
     pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
+        validate_stream_batch_size(batch_size)?;
+        if self.failed {
+            return Err(stopped_after_error());
+        }
+        let result = self.read_batch(batch_size);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn read_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
         let mut rows = prepare_batch(batch_size)?;
         if self.done {
             return Ok(rows);
@@ -200,7 +222,11 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Start(ref e) if is_element(e.name(), b"row") => {
+                // Only rows that are direct children of the root's sheetData
+                // are worksheet rows, as in the typed reader.
+                Event::Start(ref e)
+                    if self.depth == 2 && self.in_sheet_data && is_element(e.name(), b"row") =>
+                {
                     let row_number =
                         resolve_row_number(extract_row_number(e)?, self.last_row_number)?;
                     let row = self.parse_row_body(row_number)?;
@@ -210,8 +236,28 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                         rows.push(row);
                     }
                 }
+                Event::Start(ref e) => {
+                    if self.depth == 1 && is_element(e.name(), b"sheetData") {
+                        self.in_sheet_data = true;
+                    }
+                    self.depth = self.depth.saturating_add(1);
+                }
+                Event::End(_) => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth <= 1 {
+                        self.in_sheet_data = false;
+                    }
+                    if self.depth == 0 {
+                        // Content after the root element is not worksheet data.
+                        self.done = true;
+                        break;
+                    }
+                }
                 Event::Eof => {
                     self.done = true;
+                    if self.depth > 0 {
+                        return Err(unexpected_eof("worksheet"));
+                    }
                     break;
                 }
                 _ => {}
@@ -236,6 +282,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
     fn parse_row_body(&mut self, row_number: u32) -> Result<StreamRow> {
         let mut cells = Vec::new();
         let mut last_col = 0;
+        let mut depth = 0u32;
         let mut buf = Vec::with_capacity(1024);
 
         loop {
@@ -245,30 +292,31 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Start(ref e) if is_element(e.name(), b"c") => {
-                    let (explicit_col, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col = resolve_cell_column(explicit_col, last_col)?;
+                Event::Start(ref e) if depth == 0 && is_element(e.name(), b"c") => {
+                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
+                    let col =
+                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
                     let promote = self.should_promote_to_date(style_idx);
-                    let cv = self.parse_cell_body(cell_type.as_deref(), promote)?;
+                    let cv = self.parse_cell_body(cell_type, promote)?;
                     last_col = col;
                     cells.push((col, cv));
                 }
-                Event::Empty(ref e) if is_element(e.name(), b"c") => {
-                    let (explicit_col, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col = resolve_cell_column(explicit_col, last_col)?;
+                Event::Empty(ref e) if depth == 0 && is_element(e.name(), b"c") => {
+                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
+                    let col =
+                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
                     let promote = self.should_promote_to_date(style_idx);
-                    let cv = resolve_cell_value(
-                        self.sst,
-                        cell_type.as_deref(),
-                        None,
-                        None,
-                        None,
-                        promote,
-                    )?;
+                    let cv = resolve_cell_value(self.sst, cell_type, None, None, None, promote)?;
                     last_col = col;
                     cells.push((col, cv));
                 }
-                Event::End(ref e) if is_element(e.name(), b"row") => break,
+                Event::Start(_) => depth = depth.saturating_add(1),
+                Event::End(_) => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("row"));
@@ -284,15 +332,18 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
     /// elements) after the cell attributes have been extracted.
     fn parse_cell_body(
         &mut self,
-        cell_type: Option<&str>,
+        cell_type: CellTypeTag,
         promote_to_date: bool,
     ) -> Result<CellValue> {
         let mut value_text: Option<String> = None;
         let mut formula_text: Option<String> = None;
         let mut inline_string: Option<String> = None;
         let mut buf = Vec::with_capacity(512);
+        // Depth below <c>. Inline text is read from <is><t> (depth 1) and
+        // <is><r><t> (depth 2); phonetic runs and other markup are skipped.
+        let mut depth = 0u32;
         let mut in_is = false;
-        let mut in_phonetic = false;
+        let mut in_run = false;
 
         loop {
             buf.clear();
@@ -303,31 +354,48 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             {
                 Event::Start(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref().as_bytes() == b"v" {
+                    let local = local.as_ref();
+                    if depth == 0 && local == "v" {
+                        reject_duplicate_child(value_text.is_some(), "v")?;
                         value_text = Some(self.read_text_content(b"v")?);
-                    } else if local.as_ref().as_bytes() == b"f" {
+                    } else if depth == 0 && local == "f" {
+                        reject_duplicate_child(formula_text.is_some(), "f")?;
                         formula_text = Some(self.read_text_content(b"f")?);
-                    } else if local.as_ref().as_bytes() == b"is" {
-                        in_is = true;
-                        inline_string = Some(String::new());
-                    } else if local.as_ref().as_bytes() == b"rPh" && in_is {
-                        in_phonetic = true;
-                    } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
+                    } else if local == "t" && in_is && (depth == 1 || (depth == 2 && in_run)) {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
                             is.push_str(&sheetkit_xml::xstring::decode(&t));
                         }
+                    } else {
+                        if depth == 0 && local == "is" {
+                            reject_duplicate_child(inline_string.is_some(), "is")?;
+                            in_is = true;
+                            inline_string = Some(String::new());
+                        } else if depth == 1 && in_is && local == "r" {
+                            in_run = true;
+                        }
+                        depth = depth.saturating_add(1);
                     }
                 }
-                Event::End(ref e) => {
+                Event::Empty(ref e) if depth == 0 => {
                     let local = e.local_name();
-                    if local.as_ref().as_bytes() == b"c" {
+                    if local.as_ref() == "v" {
+                        reject_duplicate_child(value_text.is_some(), "v")?;
+                        value_text = Some(String::new());
+                    } else if local.as_ref() == "is" {
+                        reject_duplicate_child(inline_string.is_some(), "is")?;
+                        inline_string = Some(String::new());
+                    }
+                }
+                Event::End(_) => {
+                    if depth == 0 {
                         break;
                     }
-                    if local.as_ref().as_bytes() == b"is" {
+                    depth -= 1;
+                    if depth == 0 {
                         in_is = false;
-                    } else if local.as_ref().as_bytes() == b"rPh" {
-                        in_phonetic = false;
+                    } else if depth == 1 {
+                        in_run = false;
                     }
                 }
                 Event::Eof => {
@@ -362,7 +430,17 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 Event::Text(ref e) => text.push_str(&e.xml10_content()),
                 Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
                     .map_err(|e| Error::XmlParse(e.to_string()))?,
-                Event::End(ref e) if e.local_name().as_ref().as_bytes() == end_tag => break,
+                // CDATA is character data, exactly like escaped text.
+                Event::CData(ref e) => text.push_str(&e.xml10_content()),
+                // Value elements hold text only, so the next end tag closes
+                // this element (the parser checks end tag names).
+                Event::End(_) => break,
+                Event::Start(_) | Event::Empty(_) => {
+                    return Err(Error::XmlParse(format!(
+                        "unexpected element inside <{}>",
+                        String::from_utf8_lossy(end_tag)
+                    )));
+                }
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("element"));
@@ -389,6 +467,9 @@ pub struct OwnedSheetStreamReader {
     date_interpretation: DateInterpretation,
     style_is_date: Vec<bool>,
     last_row_number: u32,
+    depth: u32,
+    in_sheet_data: bool,
+    failed: bool,
 }
 
 impl OwnedSheetStreamReader {
@@ -411,6 +492,9 @@ impl OwnedSheetStreamReader {
             date_interpretation: DateInterpretation::default(),
             style_is_date: Vec::new(),
             last_row_number: 0,
+            depth: 0,
+            in_sheet_data: false,
+            failed: false,
         }
     }
 
@@ -446,7 +530,21 @@ impl OwnedSheetStreamReader {
 
     /// Read the next batch of rows. Returns an empty `Vec` when there are no
     /// more rows to read.
+    ///
+    /// An invalid batch size is rejected without changing the reader. Any
+    /// other error ends the stream: the reader stops at an unknown position
+    /// inside the worksheet, so every later call returns an error too.
     pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
+        validate_stream_batch_size(batch_size)?;
+        if self.failed {
+            return Err(stopped_after_error());
+        }
+        let result = self.read_batch(batch_size);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn read_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
         let mut rows = prepare_batch(batch_size)?;
         if self.done {
             return Ok(rows);
@@ -471,7 +569,11 @@ impl OwnedSheetStreamReader {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Start(ref e) if is_element(e.name(), b"row") => {
+                // Only rows that are direct children of the root's sheetData
+                // are worksheet rows, as in the typed reader.
+                Event::Start(ref e)
+                    if self.depth == 2 && self.in_sheet_data && is_element(e.name(), b"row") =>
+                {
                     let row_number =
                         resolve_row_number(extract_row_number(e)?, self.last_row_number)?;
                     let row = self.parse_row_body(row_number)?;
@@ -481,8 +583,28 @@ impl OwnedSheetStreamReader {
                         rows.push(row);
                     }
                 }
+                Event::Start(ref e) => {
+                    if self.depth == 1 && is_element(e.name(), b"sheetData") {
+                        self.in_sheet_data = true;
+                    }
+                    self.depth = self.depth.saturating_add(1);
+                }
+                Event::End(_) => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth <= 1 {
+                        self.in_sheet_data = false;
+                    }
+                    if self.depth == 0 {
+                        // Content after the root element is not worksheet data.
+                        self.done = true;
+                        break;
+                    }
+                }
                 Event::Eof => {
                     self.done = true;
+                    if self.depth > 0 {
+                        return Err(unexpected_eof("worksheet"));
+                    }
                     break;
                 }
                 _ => {}
@@ -505,6 +627,7 @@ impl OwnedSheetStreamReader {
     fn parse_row_body(&mut self, row_number: u32) -> Result<StreamRow> {
         let mut cells = Vec::new();
         let mut last_col = 0;
+        let mut depth = 0u32;
         let mut buf = Vec::with_capacity(1024);
 
         loop {
@@ -514,30 +637,31 @@ impl OwnedSheetStreamReader {
                 .read_event_into(&mut buf)
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
-                Event::Start(ref e) if is_element(e.name(), b"c") => {
-                    let (explicit_col, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col = resolve_cell_column(explicit_col, last_col)?;
+                Event::Start(ref e) if depth == 0 && is_element(e.name(), b"c") => {
+                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
+                    let col =
+                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
                     let promote = self.should_promote_to_date(style_idx);
-                    let cv = self.parse_cell_body(cell_type.as_deref(), promote)?;
+                    let cv = self.parse_cell_body(cell_type, promote)?;
                     last_col = col;
                     cells.push((col, cv));
                 }
-                Event::Empty(ref e) if is_element(e.name(), b"c") => {
-                    let (explicit_col, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col = resolve_cell_column(explicit_col, last_col)?;
+                Event::Empty(ref e) if depth == 0 && is_element(e.name(), b"c") => {
+                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
+                    let col =
+                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
                     let promote = self.should_promote_to_date(style_idx);
-                    let cv = resolve_cell_value(
-                        &self.sst,
-                        cell_type.as_deref(),
-                        None,
-                        None,
-                        None,
-                        promote,
-                    )?;
+                    let cv = resolve_cell_value(&self.sst, cell_type, None, None, None, promote)?;
                     last_col = col;
                     cells.push((col, cv));
                 }
-                Event::End(ref e) if is_element(e.name(), b"row") => break,
+                Event::Start(_) => depth = depth.saturating_add(1),
+                Event::End(_) => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("row"));
@@ -551,15 +675,18 @@ impl OwnedSheetStreamReader {
 
     fn parse_cell_body(
         &mut self,
-        cell_type: Option<&str>,
+        cell_type: CellTypeTag,
         promote_to_date: bool,
     ) -> Result<CellValue> {
         let mut value_text: Option<String> = None;
         let mut formula_text: Option<String> = None;
         let mut inline_string: Option<String> = None;
         let mut buf = Vec::with_capacity(512);
+        // Depth below <c>. Inline text is read from <is><t> (depth 1) and
+        // <is><r><t> (depth 2); phonetic runs and other markup are skipped.
+        let mut depth = 0u32;
         let mut in_is = false;
-        let mut in_phonetic = false;
+        let mut in_run = false;
 
         loop {
             buf.clear();
@@ -570,31 +697,48 @@ impl OwnedSheetStreamReader {
             {
                 Event::Start(ref e) => {
                     let local = e.local_name();
-                    if local.as_ref().as_bytes() == b"v" {
+                    let local = local.as_ref();
+                    if depth == 0 && local == "v" {
+                        reject_duplicate_child(value_text.is_some(), "v")?;
                         value_text = Some(self.read_text_content(b"v")?);
-                    } else if local.as_ref().as_bytes() == b"f" {
+                    } else if depth == 0 && local == "f" {
+                        reject_duplicate_child(formula_text.is_some(), "f")?;
                         formula_text = Some(self.read_text_content(b"f")?);
-                    } else if local.as_ref().as_bytes() == b"is" {
-                        in_is = true;
-                        inline_string = Some(String::new());
-                    } else if local.as_ref().as_bytes() == b"rPh" && in_is {
-                        in_phonetic = true;
-                    } else if local.as_ref().as_bytes() == b"t" && in_is && !in_phonetic {
+                    } else if local == "t" && in_is && (depth == 1 || (depth == 2 && in_run)) {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {
                             is.push_str(&sheetkit_xml::xstring::decode(&t));
                         }
+                    } else {
+                        if depth == 0 && local == "is" {
+                            reject_duplicate_child(inline_string.is_some(), "is")?;
+                            in_is = true;
+                            inline_string = Some(String::new());
+                        } else if depth == 1 && in_is && local == "r" {
+                            in_run = true;
+                        }
+                        depth = depth.saturating_add(1);
                     }
                 }
-                Event::End(ref e) => {
+                Event::Empty(ref e) if depth == 0 => {
                     let local = e.local_name();
-                    if local.as_ref().as_bytes() == b"c" {
+                    if local.as_ref() == "v" {
+                        reject_duplicate_child(value_text.is_some(), "v")?;
+                        value_text = Some(String::new());
+                    } else if local.as_ref() == "is" {
+                        reject_duplicate_child(inline_string.is_some(), "is")?;
+                        inline_string = Some(String::new());
+                    }
+                }
+                Event::End(_) => {
+                    if depth == 0 {
                         break;
                     }
-                    if local.as_ref().as_bytes() == b"is" {
+                    depth -= 1;
+                    if depth == 0 {
                         in_is = false;
-                    } else if local.as_ref().as_bytes() == b"rPh" {
-                        in_phonetic = false;
+                    } else if depth == 1 {
+                        in_run = false;
                     }
                 }
                 Event::Eof => {
@@ -628,7 +772,17 @@ impl OwnedSheetStreamReader {
                 Event::Text(ref e) => text.push_str(&e.xml10_content()),
                 Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
                     .map_err(|e| Error::XmlParse(e.to_string()))?,
-                Event::End(ref e) if e.local_name().as_ref().as_bytes() == end_tag => break,
+                // CDATA is character data, exactly like escaped text.
+                Event::CData(ref e) => text.push_str(&e.xml10_content()),
+                // Value elements hold text only, so the next end tag closes
+                // this element (the parser checks end tag names).
+                Event::End(_) => break,
+                Event::Start(_) | Event::Empty(_) => {
+                    return Err(Error::XmlParse(format!(
+                        "unexpected element inside <{}>",
+                        String::from_utf8_lossy(end_tag)
+                    )));
+                }
                 Event::Eof => {
                     self.done = true;
                     return Err(unexpected_eof("element"));
@@ -699,6 +853,11 @@ fn is_element(name: QName<'_>, local: &[u8]) -> bool {
         && !name[..prefix_len].contains(&b':')
 }
 
+/// Build the error returned by a streaming reader after an earlier error.
+fn stopped_after_error() -> Error {
+    Error::XmlParse("worksheet stream stopped after an earlier error".to_string())
+}
+
 /// Build the error returned when the worksheet XML ends inside an open
 /// `<row>`, `<c>`, or value element.
 fn unexpected_eof(context: &str) -> Error {
@@ -708,17 +867,23 @@ fn unexpected_eof(context: &str) -> Error {
 }
 
 /// Extract the `r` (row number) attribute from a `<row>` element.
+///
+/// Every attribute is checked, so malformed or duplicate attributes are
+/// errors as in the typed reader, and values are unescaped.
 fn extract_row_number(start: &quick_xml::events::BytesStart<'_>) -> Result<Option<u32>> {
-    for attr in start.attributes().flatten() {
+    let mut row_number = None;
+    for attr in start.attributes() {
+        let attr = attr.map_err(|e| Error::XmlParse(e.to_string()))?;
         if attr.key == QName("r") {
-            let val = &*attr.value;
-            return val
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|e| Error::XmlParse(format!("invalid row number: {e}")));
+            let val = quick_xml::escape::unescape(&attr.value)
+                .map_err(|e| Error::XmlParse(e.to_string()))?;
+            row_number = Some(
+                val.parse::<u32>()
+                    .map_err(|e| Error::XmlParse(format!("invalid row number: {e}")))?,
+            );
         }
     }
-    Ok(None)
+    Ok(row_number)
 }
 
 fn resolve_row_number(explicit: Option<u32>, previous: u32) -> Result<u32> {
@@ -741,102 +906,99 @@ fn resolve_cell_column(explicit: Option<u32>, previous: u32) -> Result<u32> {
     Ok(col)
 }
 
-/// Extract the cell reference (column index), type attribute, and style
-/// index from a `<c>` element.
-fn extract_cell_attrs(
-    start: &quick_xml::events::BytesStart<'_>,
-) -> Result<(Option<u32>, Option<String>, Option<u32>)> {
-    let mut cell_ref: Option<String> = None;
-    let mut cell_type: Option<String> = None;
+/// Attributes read from a `<c>` element: the reference as `(column, row)`,
+/// the type, and the style index.
+type CellAttrs = (Option<(u32, u32)>, CellTypeTag, Option<u32>);
+
+/// Extract the cell reference (as `(column, row)`), type, and style index
+/// from a `<c>` element.
+///
+/// Values are unescaped and parsed as the typed reader parses them: the
+/// reference must be a canonical A1 reference, the type maps through
+/// [`crate::row::cell_type_tag_from_attr`], and the style index must be an
+/// integer. Malformed or duplicate attributes are errors.
+fn extract_cell_attrs(start: &quick_xml::events::BytesStart<'_>) -> Result<CellAttrs> {
+    let mut cell_ref: Option<(u32, u32)> = None;
+    let mut cell_type = CellTypeTag::None;
     let mut style_idx: Option<u32> = None;
 
-    for attr in start.attributes().flatten() {
+    for attr in start.attributes() {
+        let attr = attr.map_err(|e| Error::XmlParse(e.to_string()))?;
+        match attr.key {
+            QName("r") | QName("t") | QName("s") => {}
+            _ => continue,
+        }
+        let value =
+            quick_xml::escape::unescape(&attr.value).map_err(|e| Error::XmlParse(e.to_string()))?;
         match attr.key {
             QName("r") => {
-                cell_ref = Some(attr.value.to_string());
+                let parsed = parse_a1_reference(&value)
+                    .map_err(|e| Error::InvalidCellReference(e.to_string()))?;
+                if !parsed.is_canonical() {
+                    return Err(Error::InvalidCellReference(
+                        CellRefError::NonCanonical.to_string(),
+                    ));
+                }
+                cell_ref = Some((parsed.column(), parsed.row()));
             }
-            QName("t") => {
-                cell_type = Some(attr.value.to_string());
+            QName("t") => cell_type = crate::row::cell_type_tag_from_attr(&value),
+            _ => {
+                style_idx = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|e| Error::XmlParse(format!("invalid style index: {e}")))?,
+                );
             }
-            QName("s") => {
-                let raw = &*attr.value;
-                style_idx = raw.parse::<u32>().ok();
-            }
-            _ => {}
         }
     }
 
-    let col = match &cell_ref {
-        Some(r) => Some(cell_name_to_coordinates(r)?.0),
-        None => None,
-    };
-
-    Ok((col, cell_type, style_idx))
+    Ok((cell_ref, cell_type, style_idx))
 }
 
-/// Resolve cell type, value text, formula, and inline string into a `CellValue`.
+/// Return the column of an explicit cell reference after checking that it
+/// names a cell in `row_number`, as the typed reader requires.
+fn cell_column_in_row(cell_ref: Option<(u32, u32)>, row_number: u32) -> Result<Option<u32>> {
+    match cell_ref {
+        Some((_, row)) if row != row_number => Err(Error::InvalidCellReference(format!(
+            "cell in row {row} does not belong to worksheet row {row_number}"
+        ))),
+        Some((col, _)) => Ok(Some(col)),
+        None => Ok(None),
+    }
+}
+
+/// Reject a second `<v>`, `<f>`, or `<is>` child of one cell, which the
+/// typed reader reports as a duplicate field.
+fn reject_duplicate_child(seen: bool, name: &str) -> Result<()> {
+    if seen {
+        return Err(Error::XmlParse(format!("duplicate <{name}> in a cell")));
+    }
+    Ok(())
+}
+
+/// Resolve cell type, value text, formula, and inline string into a `CellValue`
+/// through the classification every read API shares
+/// ([`crate::row::try_parse_cell_type_value`]).
 ///
-/// `promote_to_date` is honored only for non-formula numeric cells (`t="n"`
-/// or untyped). When true, such cells are returned as [`CellValue::Date`]
-/// instead of [`CellValue::Number`], used by the
+/// `promote_to_date` turns numeric values (and numeric cached formula
+/// results) into [`CellValue::Date`], used by the
 /// [`DateInterpretation::NumFmt`] path of the streaming reader.
 fn resolve_cell_value(
     sst: &SharedStringTable,
-    cell_type: Option<&str>,
+    cell_type: CellTypeTag,
     value_text: Option<&str>,
     formula_text: Option<String>,
     inline_string: Option<String>,
     promote_to_date: bool,
 ) -> Result<CellValue> {
-    if let Some(formula) = formula_text {
-        let cached = match (cell_type, value_text) {
-            (Some("b"), Some(v)) => Some(Box::new(CellValue::Bool(v == "1"))),
-            (Some("e"), Some(v)) => Some(Box::new(CellValue::Error(v.to_string()))),
-            (Some("str"), Some(v)) => Some(Box::new(CellValue::String(v.to_string()))),
-            (_, Some(v)) => v
-                .parse::<f64>()
-                .ok()
-                .map(|n| Box::new(CellValue::Number(n))),
-            _ => None,
-        };
-        return Ok(CellValue::Formula {
-            expr: formula,
-            result: cached,
-        });
-    }
-
-    match (cell_type, value_text) {
-        (Some("s"), Some(v)) => {
-            let idx: usize = v
-                .parse()
-                .map_err(|_| Error::Internal(format!("invalid SST index: {v}")))?;
-            let s = sst
-                .get(idx)
-                .ok_or_else(|| Error::Internal(format!("SST index {idx} out of bounds")))?;
-            Ok(CellValue::String(s.to_string()))
-        }
-        (Some("b"), Some(v)) => Ok(CellValue::Bool(v == "1")),
-        (Some("e"), Some(v)) => Ok(CellValue::Error(v.to_string())),
-        (Some("inlineStr"), _) => Ok(CellValue::String(inline_string.unwrap_or_default())),
-        (Some("str"), Some(v)) => Ok(CellValue::String(v.to_string())),
-        (Some("d"), Some(v)) => {
-            let n: f64 = v
-                .parse()
-                .map_err(|_| Error::Internal(format!("invalid date value: {v}")))?;
-            Ok(CellValue::Date(n))
-        }
-        (Some("n") | None, Some(v)) => {
-            let n: f64 = v
-                .parse()
-                .map_err(|_| Error::Internal(format!("invalid number: {v}")))?;
-            if promote_to_date {
-                Ok(CellValue::Date(n))
-            } else {
-                Ok(CellValue::Number(n))
-            }
-        }
-        _ => Ok(CellValue::Empty),
-    }
+    crate::row::classify_cell_value(
+        cell_type,
+        value_text,
+        formula_text,
+        inline_string.map(Cow::Owned),
+        sst,
+        promote_to_date,
+    )
 }
 
 #[cfg(test)]
@@ -1560,5 +1722,189 @@ mod tests {
                 "owned reader accepted truncated XML {xml:?}: {result:?}"
             );
         }
+    }
+
+    /// Read every row through both reader variants and require identical
+    /// results.
+    fn read_both(xml: &str, sst: &SharedStringTable) -> Result<Vec<StreamRow>> {
+        let mut borrowed = SheetStreamReader::new(Cursor::new(xml.as_bytes()), sst);
+        let mut owned = {
+            use std::io::{Seek, Write};
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(xml.as_bytes()).unwrap();
+            file.seek(std::io::SeekFrom::Start(0)).unwrap();
+            OwnedSheetStreamReader::from_spool(file, sst.clone_for_read())
+        };
+        let mut borrowed_rows = Vec::new();
+        let mut owned_rows = Vec::new();
+        let borrowed_result = loop {
+            match borrowed.next_batch(2) {
+                Ok(batch) if batch.is_empty() => break Ok(()),
+                Ok(batch) => borrowed_rows.extend(batch),
+                Err(error) => break Err(error),
+            }
+        };
+        let owned_result = loop {
+            match owned.next_batch(2) {
+                Ok(batch) if batch.is_empty() => break Ok(()),
+                Ok(batch) => owned_rows.extend(batch),
+                Err(error) => break Err(error),
+            }
+        };
+        assert_eq!(borrowed_result.is_ok(), owned_result.is_ok());
+        borrowed_result.map(|()| {
+            assert_eq!(borrowed_rows, owned_rows);
+            borrowed_rows
+        })
+    }
+
+    #[test]
+    fn cdata_is_read_as_character_data() {
+        let sst = make_sst(&[]);
+        let xml = worksheet_xml(
+            r#"<row r="1">
+<c r="A1" t="inlineStr"><is><t>benign<![CDATA[-hidden]]></t></is></c>
+<c r="B1" t="str"><v><![CDATA[cdata-str]]></v></c>
+<c r="C1"><f>1+1<![CDATA[+HYPERLINK("http://evil")]]></f><v>2</v></c>
+<c r="D1"><v><![CDATA[42]]></v></c>
+</row>"#,
+        );
+        let rows = read_both(&xml, &sst).unwrap();
+        assert_eq!(
+            rows[0].cells,
+            vec![
+                (1, CellValue::String("benign-hidden".to_string())),
+                (2, CellValue::String("cdata-str".to_string())),
+                (
+                    3,
+                    CellValue::Formula {
+                        expr: "1+1+HYPERLINK(\"http://evil\")".to_string(),
+                        result: Some(Box::new(CellValue::Number(2.0))),
+                    }
+                ),
+                (4, CellValue::Number(42.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn escaped_attributes_are_unescaped() {
+        let sst = make_sst(&["hello"]);
+        let xml = worksheet_xml(
+            r#"<row r="&#49;"><c r="A&#49;" t="&#115;"><v>0</v></c>
+<c r="B1" t="inlineSt&#114;"><is><t>hidden</t></is></c><c r="C1" t="zz"><v>5</v></c></row>"#,
+        );
+        let rows = read_both(&xml, &sst).unwrap();
+        assert_eq!(rows[0].row_number, 1);
+        assert_eq!(
+            rows[0].cells,
+            vec![
+                (1, CellValue::String("hello".to_string())),
+                (2, CellValue::String("hidden".to_string())),
+                (3, CellValue::Number(5.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_rows_directly_under_sheet_data_are_read() {
+        let sst = make_sst(&[]);
+        let xml = r#"<worksheet><row r="5"><c r="A5"><v>5</v></c></row><sheetData>
+<row r="1"><foo><row r="7"><c r="A7"><v>7</v></c></row></foo><c r="A1"><v>1</v></c></row>
+<group><row r="8"><c r="A8"><v>8</v></c></row></group>
+<row r="2"><c r="A2"><v>2</v></c></row>
+</sheetData><extLst><ext><row r="9"><c r="A9"><v>9</v></c></row></ext></extLst></worksheet>
+<worksheet><sheetData><row r="10"><c r="A10"><v>10</v></c></row></sheetData></worksheet>"#;
+        let rows = read_both(xml, &sst).unwrap();
+        let numbers: Vec<u32> = rows.iter().map(|row| row.row_number).collect();
+        assert_eq!(numbers, vec![1, 2]);
+        assert_eq!(rows[0].cells, vec![(1, CellValue::Number(1.0))]);
+    }
+
+    #[test]
+    fn worksheet_truncated_between_rows_is_an_error() {
+        let sst = make_sst(&[]);
+        for xml in [
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row>"#,
+            r#"<worksheet><sheetData></sheetData>"#,
+        ] {
+            assert!(
+                matches!(read_both(xml, &sst), Err(Error::XmlParse(_))),
+                "{xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn structure_rejected_by_the_typed_reader_is_an_error() {
+        let sst = make_sst(&[]);
+        for body in [
+            r#"<row r="1"><c r="A5"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="a1"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="$A$1"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="A1" t="str" t="n"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="A1" t=str><v>1</v></c></row>"#,
+            r#"<row r="1" r="2"><c r="A1"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="A1" s="x"><v>1</v></c></row>"#,
+            r#"<row r="1"><c r="A1"><v>1<x>2</x>3</v></c></row>"#,
+            r#"<row r="1"><c r="A1"><v>1</v><v>2</v></c></row>"#,
+            r#"<row r="1"><c r="A1"><f>1</f><f>2</f></c></row>"#,
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is><is><t>b</t></is></c></row>"#,
+        ] {
+            let result = read_both(&worksheet_xml(body), &sst);
+            assert!(result.is_err(), "{body}: {result:?}");
+        }
+    }
+
+    #[test]
+    fn non_finite_numbers_are_invalid() {
+        let sst = make_sst(&[]);
+        for value in ["NaN", "nan", "inf", "-inf", "Infinity", "1e999", "-1e999"] {
+            let xml = worksheet_xml(&format!(r#"<row r="1"><c r="A1"><v>{value}</v></c></row>"#));
+            let result = read_both(&xml, &sst);
+            assert!(
+                matches!(&result, Err(Error::Internal(message)) if message.starts_with("invalid number")),
+                "{value}: {result:?}"
+            );
+        }
+        let xml = worksheet_xml(r#"<row r="1"><c r="A1"><f>1/0</f><v>NaN</v></c></row>"#);
+        assert_eq!(
+            read_both(&xml, &sst).unwrap()[0].cells,
+            vec![(
+                1,
+                CellValue::Formula {
+                    expr: "1/0".to_string(),
+                    result: None,
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn inline_rich_text_skips_phonetic_runs_and_foreign_markup() {
+        let sst = make_sst(&[]);
+        let xml = worksheet_xml(
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>lead</t><r><rPr><b/></rPr><t>-run</t></r>
+<rPh sb="0" eb="1"><t>PH</t></rPh><foo><t>hidden</t></foo></is></c></row>"#,
+        );
+        assert_eq!(
+            read_both(&xml, &sst).unwrap()[0].cells,
+            vec![(1, CellValue::String("lead-run".to_string()))]
+        );
+    }
+
+    #[test]
+    fn errors_end_the_stream() {
+        let sst = make_sst(&[]);
+        let xml = worksheet_xml(
+            r#"<row r="1"><c r="A1"><v>NaN</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#,
+        );
+        let mut borrowed = SheetStreamReader::new(Cursor::new(xml.as_bytes()), &sst);
+        assert!(borrowed.next_batch(0).is_err());
+        assert!(borrowed.next_batch(10).is_err());
+        assert!(borrowed.next_batch(10).is_err());
+        let mut owned = owned_reader_for(&xml);
+        assert!(owned.next_batch(10).is_err());
+        assert!(owned.next_batch(10).is_err());
     }
 }

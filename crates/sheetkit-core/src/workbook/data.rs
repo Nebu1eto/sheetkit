@@ -988,11 +988,10 @@ impl Workbook {
                     .map(str::len)
                     .ok_or_else(|| Error::Internal(format!("SST index {index} out of bounds")))
             }
-            CellTypeTag::InlineString => Ok(cell
-                .is
-                .as_ref()
-                .and_then(|inline| inline.t.as_ref())
-                .map_or(0, String::len)),
+            CellTypeTag::InlineString => Ok(cell.is.as_deref().map_or_else(
+                || cell.v.as_ref().map_or(0, String::len),
+                crate::row::inline_string_text_len,
+            )),
             CellTypeTag::Error | CellTypeTag::FormulaString => {
                 Ok(cell.v.as_ref().map_or(0, String::len))
             }

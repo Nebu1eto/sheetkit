@@ -63,6 +63,19 @@ const value = wb.getCellValue("Sheet1", "A1");
 // 수식 셀은 캐시된 결과와 함께 { type: "formula", formula, result? }를 반환합니다.
 ```
 
+#### 저장된 값을 읽는 규칙
+
+`get_cell_value`, `get_rows`, `get_cols`, streaming reader, 그리고 `getRows`, `toJSON`, `toCSV`가 사용하는 row buffer는 같은 분류 규칙을 공유합니다. 따라서 같은 셀은 어떤 API로 읽어도 같은 값을 반환합니다.
+
+- 숫자 셀(`t="n"`, 타입 없음, 알 수 없는 타입)은 유한한 숫자여야 합니다. `NaN`, 무한대, `1e999`처럼 범위를 넘는 리터럴, 그 밖의 숫자가 아닌 텍스트는 `invalid number` 오류가 됩니다. 앞뒤의 XML 공백은 무시됩니다.
+- 공유 문자열 셀(`t="s"`)은 공유 문자열 테이블의 인덱스여야 합니다. 형식이 잘못되었거나 범위를 벗어난 인덱스는 오류입니다.
+- 오류 셀(`t="e"`)의 텍스트가 `#N/A` 같은 Excel 오류 토큰이 아니면 문자열로 읽습니다.
+- 불리언 셀은 `1` 또는 `true`이면 `true`, 그 밖에는 `false`로 읽습니다.
+- 인라인 문자열은 직접 텍스트 뒤에 모든 rich text run을 이어 붙인 값으로 읽습니다. 윗주(phonetic) run은 값에 포함되지 않습니다. CDATA 구간과 문자 참조는 일반 텍스트입니다.
+- 수식의 캐시된 결과도 같은 규칙을 따릅니다. 규칙에 맞지 않는 캐시 값은 캐시된 결과가 없는 것으로 읽습니다.
+
+이 규칙에 맞지 않는 값을 만나면 일부나 빈 값을 반환하지 않고 읽기 전체가 실패합니다.
+
 ### `set_cell_value(sheet, cell, value)` / `setCellValue(sheet, cell, value)`
 
 셀에 값을 설정합니다. null을 전달하면 셀이 비워집니다.

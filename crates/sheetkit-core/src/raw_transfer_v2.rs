@@ -46,6 +46,7 @@ use std::collections::HashMap;
 use crate::error::{Error, Result};
 use crate::raw_transfer::{inline_string_visible_text, RawValueBudget, SharedFormulaResolver};
 use crate::resource::ResourceDimension;
+use crate::row::CellScalar;
 use crate::sst::SharedStringTable;
 use crate::traversal::{
     check_limit, checked_output_add, checked_output_mul, CheckedRect, TraversalLimits,
@@ -533,99 +534,54 @@ fn encode_cell_value_v2<'a>(
         }
     }
 
-    match cell.t {
-        CellTypeTag::SharedString => {
-            if let Some(ref v) = cell.v {
-                if let Ok(sst_idx) = v.parse::<usize>() {
-                    let text = sst.get(sst_idx).unwrap_or("");
-                    let type_tag = if sst.get_rich_text(sst_idx).is_some() {
-                        TYPE_RICH_STRING
-                    } else {
-                        TYPE_STRING
-                    };
-                    // Shared text is borrowed and may become a 4-byte
-                    // reference, so it is charged once per output record
-                    // when the final sizes are computed, not per cell here.
-                    let sst_index = match u32::try_from(sst_idx) {
-                        Ok(index) if !text.is_empty() && index != NO_SST_INDEX => index,
-                        _ => NO_SST_INDEX,
-                    };
-                    return Ok((type_tag, CellPayload::Str(Cow::Borrowed(text)), sst_index));
-                }
-            }
-            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
+    let promote_number_to_date = matches!(cell.t, CellTypeTag::None | CellTypeTag::Number)
+        && cell
+            .s
+            .and_then(|idx| style_is_date.get(idx as usize).copied())
+            .unwrap_or(false);
+    let inline_text = match (cell.t, cell.is.as_deref()) {
+        (CellTypeTag::InlineString, Some(inline)) => {
+            Some(inline_string_visible_text(inline, raw_value_budget)?)
         }
-        CellTypeTag::Boolean => {
-            let b = if let Some(ref v) = cell.v {
-                if v == "1" || v.eq_ignore_ascii_case("true") {
-                    1u8
-                } else {
-                    0u8
-                }
+        _ => None,
+    };
+    let scalar = crate::row::classify_cell_scalar(
+        cell.t,
+        cell.v.as_deref(),
+        inline_text,
+        sst,
+        promote_number_to_date,
+    )?;
+    let (type_tag, text) = match scalar {
+        CellScalar::Empty => return Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX)),
+        CellScalar::Number(n) => return Ok((TYPE_NUMBER, CellPayload::Number(n), NO_SST_INDEX)),
+        CellScalar::Date(n) => return Ok((TYPE_DATE, CellPayload::Number(n), NO_SST_INDEX)),
+        CellScalar::Bool(b) => {
+            return Ok((TYPE_BOOL, CellPayload::Bool(u8::from(b)), NO_SST_INDEX));
+        }
+        CellScalar::Text(text) => (TYPE_STRING, text),
+        CellScalar::SharedString { index, text } => {
+            let type_tag = if sst.get_rich_text(index).is_some() {
+                TYPE_RICH_STRING
             } else {
-                0u8
+                TYPE_STRING
             };
-            Ok((TYPE_BOOL, CellPayload::Bool(b), NO_SST_INDEX))
-        }
-        CellTypeTag::Error => {
-            let error_text = cell.v.as_deref().unwrap_or("#VALUE!");
-            Ok((
-                TYPE_ERROR,
-                CellPayload::Str(bounded_string(
-                    Cow::Borrowed(error_text),
-                    limits,
-                    payload_bytes,
-                )?),
-                NO_SST_INDEX,
-            ))
-        }
-        CellTypeTag::InlineString => {
-            let text = if let Some(inline) = cell.is.as_deref() {
-                inline_string_visible_text(inline, raw_value_budget)?
-            } else {
-                Cow::Borrowed(cell.v.as_deref().unwrap_or(""))
+            // Shared text is borrowed and may become a 4-byte reference, so
+            // it is charged once per output record when the final sizes are
+            // computed, not per cell here.
+            let sst_index = match u32::try_from(index) {
+                Ok(index) if !text.is_empty() && index != NO_SST_INDEX => index,
+                _ => NO_SST_INDEX,
             };
-            Ok((
-                TYPE_STRING,
-                CellPayload::Str(bounded_string(text, limits, payload_bytes)?),
-                NO_SST_INDEX,
-            ))
+            return Ok((type_tag, CellPayload::Str(Cow::Borrowed(text)), sst_index));
         }
-        CellTypeTag::Date => {
-            if let Some(ref v) = cell.v {
-                if let Ok(n) = v.parse::<f64>() {
-                    return Ok((TYPE_DATE, CellPayload::Number(n), NO_SST_INDEX));
-                }
-            }
-            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
-        }
-        CellTypeTag::FormulaString => {
-            if let Some(ref v) = cell.v {
-                return Ok((
-                    TYPE_STRING,
-                    CellPayload::Str(bounded_string(Cow::Borrowed(v), limits, payload_bytes)?),
-                    NO_SST_INDEX,
-                ));
-            }
-            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
-        }
-        CellTypeTag::None | CellTypeTag::Number => {
-            if let Some(ref v) = cell.v {
-                if let Ok(n) = v.parse::<f64>() {
-                    let is_date = cell
-                        .s
-                        .and_then(|idx| style_is_date.get(idx as usize).copied())
-                        .unwrap_or(false);
-                    return Ok((
-                        if is_date { TYPE_DATE } else { TYPE_NUMBER },
-                        CellPayload::Number(n),
-                        NO_SST_INDEX,
-                    ));
-                }
-            }
-            Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX))
-        }
-    }
+        CellScalar::Error(text) => (TYPE_ERROR, Cow::Borrowed(text)),
+    };
+    Ok((
+        type_tag,
+        CellPayload::Str(bounded_string(text, limits, payload_bytes)?),
+        NO_SST_INDEX,
+    ))
 }
 
 /// Charge one string payload against the output budget. The payload is
@@ -1554,15 +1510,13 @@ mod tests {
     }
 
     #[test]
-    fn repeated_empty_and_out_of_range_shared_strings_stay_inline() {
+    fn repeated_empty_shared_strings_stay_inline() {
         let sst = make_sst(&[""]);
         let ws = make_worksheet(vec![make_row(
             1,
             vec![
                 make_cell("A1", 1, CellTypeTag::SharedString, Some("0")),
                 make_cell("B1", 2, CellTypeTag::SharedString, Some("0")),
-                make_cell("C1", 3, CellTypeTag::SharedString, Some("9")),
-                make_cell("D1", 4, CellTypeTag::SharedString, Some("9")),
             ],
         )]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
@@ -1572,6 +1526,20 @@ mod tests {
         assert!(cells
             .iter()
             .all(|cell| cell.1 == TYPE_STRING && cell.2.is_empty()));
+    }
+
+    #[test]
+    fn repeated_out_of_range_shared_string_index_fails() {
+        let sst = make_sst(&[""]);
+        let ws = make_worksheet(vec![make_row(
+            1,
+            vec![
+                make_cell("A1", 1, CellTypeTag::SharedString, Some("9")),
+                make_cell("B1", 2, CellTypeTag::SharedString, Some("9")),
+            ],
+        )]);
+
+        assert!(sheet_to_raw_buffer_v2(&ws, &sst).is_err());
     }
 
     #[test]

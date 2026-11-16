@@ -397,6 +397,8 @@ let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 
 일반 Rust 워크로드에서는 `open_sheet_reader`를 사용하고, 독립적인 reader 객체가 필요한 경우에는 `open_sheet_reader_owned`를 사용하면 됩니다.
 
+reader는 `sheetData`의 직계 자식인 row만 반환하고 루트 요소 뒤의 내용은 무시합니다. 루트 요소가 닫히기 전에 끝나는 워크시트 XML, 형식이 잘못되었거나 중복된 속성, canonical 형식이 아닌 셀 참조, 다른 row를 가리키는 셀 참조는 다른 읽기 API와 마찬가지로 오류로 보고합니다. 셀 값은 [저장된 값을 읽는 규칙](./cell.md#저장된-값을-읽는-규칙)을 따릅니다.
+
 ### `SheetStreamReader`
 
 워크시트 데이터를 위한 순방향 전용 streaming reader입니다. `Workbook.openSheetReader()`를 통해 생성됩니다.

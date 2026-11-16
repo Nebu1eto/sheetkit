@@ -32,6 +32,19 @@ const value = wb.getCellValue("Sheet1", "B3");
 // A formula cell returns { type: "formula", formula, result? } with its cached result.
 ```
 
+#### How stored values are read
+
+`get_cell_value`, `get_rows`, `get_cols`, the streaming reader, and the row buffers behind `getRows`, `toJSON`, and `toCSV` share one classification, so a cell reads the same through every API:
+
+- A number cell (`t="n"`, no type, or an unknown type) must hold a finite number. `NaN`, infinities, overflowing literals such as `1e999`, and other non-numeric text fail with an `invalid number` error. Surrounding XML whitespace is ignored.
+- A shared-string cell (`t="s"`) must hold an index into the shared string table. A malformed or out-of-range index is an error.
+- An error cell (`t="e"`) whose text is not an Excel error token such as `#N/A` reads as a string.
+- A boolean cell reads `true` for `1` or `true`, and `false` otherwise.
+- An inline string reads as its direct text followed by every rich-text run. Phonetic runs are not part of the value. CDATA sections and character references are ordinary text.
+- A cached formula result follows the same rules. A cached value they reject reads as no cached result.
+
+A read that meets a value these rules reject fails as a whole instead of returning a partial or empty value.
+
 ### `set_cell_value` / `setCellValue`
 
 Write a value to a cell. Accepts strings, numbers, booleans, date values, or empty/null to clear.

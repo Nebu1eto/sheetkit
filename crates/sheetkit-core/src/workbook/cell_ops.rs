@@ -152,79 +152,28 @@ impl Workbook {
         Ok(())
     }
 
-    /// Convert an XML Cell to a CellValue.
+    /// Convert an XML Cell to a CellValue through the shared read
+    /// classification ([`crate::row::try_parse_cell_type_value`]), so every
+    /// read API returns the same value. Numbers, including cached formula
+    /// numbers, become dates when [`DateInterpretation::NumFmt`] is active and
+    /// the cell's style is a date format.
+    ///
+    /// [`DateInterpretation::NumFmt`]: super::open_options::DateInterpretation::NumFmt
     pub(crate) fn xml_cell_to_value(&self, xml_cell: &Cell) -> Result<CellValue> {
-        // Check for formula first.
-        if let Some(ref formula) = xml_cell.f {
-            let expr = formula.value.clone().unwrap_or_default();
-            let result = match (xml_cell.t, &xml_cell.v) {
-                (CellTypeTag::Boolean, Some(v)) => Some(Box::new(CellValue::Bool(v == "1"))),
-                (CellTypeTag::Error, Some(v)) => Some(Box::new(CellValue::Error(v.clone()))),
-                (CellTypeTag::FormulaString, Some(v)) => {
-                    Some(Box::new(CellValue::String(v.clone())))
-                }
-                (CellTypeTag::Date, Some(v)) => {
-                    Some(Box::new(CellValue::Date(parse_date_cell_value(v)?)))
-                }
-                (_, Some(v)) => v
-                    .parse::<f64>()
-                    .ok()
-                    .map(|n| Box::new(CellValue::Number(n))),
-                _ => None,
-            };
-            return Ok(CellValue::Formula { expr, result });
-        }
-
-        let cell_value = xml_cell.v.as_deref();
-
-        match (xml_cell.t, cell_value) {
-            // Shared string
-            (CellTypeTag::SharedString, Some(v)) => {
-                let idx: usize = v
-                    .parse()
-                    .map_err(|_| Error::Internal(format!("invalid SST index: {v}")))?;
-                let s = self
-                    .sst_runtime
-                    .get(idx)
-                    .ok_or_else(|| Error::Internal(format!("SST index {idx} out of bounds")))?;
-                Ok(CellValue::String(s.to_string()))
-            }
-            // Boolean
-            (CellTypeTag::Boolean, Some(v)) => Ok(CellValue::Bool(v == "1")),
-            // Error
-            (CellTypeTag::Error, Some(v)) => Ok(CellValue::Error(v.to_string())),
-            // Inline string
-            (CellTypeTag::InlineString, _) => {
-                let s = xml_cell
-                    .is
-                    .as_ref()
-                    .and_then(|is| is.t.clone())
-                    .unwrap_or_default();
-                Ok(CellValue::String(s))
-            }
-            // Formula string (cached string result)
-            (CellTypeTag::FormulaString, Some(v)) => Ok(CellValue::String(v.to_string())),
-            // ISO 8601 date/time values are used by explicit OOXML `t="d"`
-            // cells. Numeric serials are accepted for interoperability.
-            (CellTypeTag::Date, Some(v)) => Ok(CellValue::Date(parse_date_cell_value(v)?)),
-            // Number (explicit or default type) -- may be a date if styled
-            // and `DateInterpretation::NumFmt` is active.
-            (CellTypeTag::None | CellTypeTag::Number, Some(v)) => {
-                let n: f64 = v
-                    .parse()
-                    .map_err(|_| Error::Internal(format!("invalid number: {v}")))?;
-                if matches!(
-                    self.date_interpretation,
-                    super::open_options::DateInterpretation::NumFmt
-                ) && self.is_date_styled_cell(xml_cell)
-                {
-                    return Ok(CellValue::Date(n));
-                }
-                Ok(CellValue::Number(n))
-            }
-            // No value
-            _ => Ok(CellValue::Empty),
-        }
+        let promote_number_to_date = matches!(xml_cell.t, CellTypeTag::None | CellTypeTag::Number)
+            && matches!(
+                self.date_interpretation,
+                super::open_options::DateInterpretation::NumFmt
+            )
+            && self.is_date_styled_cell(xml_cell);
+        crate::row::try_parse_cell_type_value(
+            xml_cell.t,
+            xml_cell.v.as_deref(),
+            xml_cell.f.as_deref(),
+            xml_cell.is.as_deref(),
+            &self.sst_runtime,
+            promote_number_to_date,
+        )
     }
 
     /// Check whether a cell's style indicates a date/time number format.
@@ -1033,23 +982,6 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
     };
     u64::try_from(length)
         .map_err(|_| Error::Internal("formula cached result is not addressable".to_string()))
-}
-
-fn parse_date_cell_value(value: &str) -> Result<f64> {
-    value
-        .parse::<f64>()
-        .ok()
-        .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-                .ok()
-                .map(crate::cell::datetime_to_serial)
-        })
-        .or_else(|| {
-            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .ok()
-                .map(crate::cell::date_to_serial)
-        })
-        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {value}")))
 }
 
 /// Write a CellValue into an XML Cell (mutating it in place).

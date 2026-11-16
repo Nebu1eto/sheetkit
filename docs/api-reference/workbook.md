@@ -395,6 +395,8 @@ let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 
 Use `open_sheet_reader` for normal Rust workflows and `open_sheet_reader_owned` for contexts where a self-contained reader object is required.
 
+The reader returns only rows that are direct children of `sheetData`, ignores content after the root element, and reports worksheet XML that ends before the root element closes, malformed or duplicate attributes, non-canonical cell references, and a cell whose reference names another row as errors, as the other read APIs do. Cell values follow [How stored values are read](./cell.md#how-stored-values-are-read).
+
 ### `SheetStreamReader`
 
 Forward-only streaming reader for worksheet data. Created via `Workbook.openSheetReader()`.

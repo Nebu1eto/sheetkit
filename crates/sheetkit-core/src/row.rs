@@ -4,6 +4,8 @@
 //! business logic decoupled from the [`Workbook`](crate::workbook::Workbook)
 //! wrapper.
 
+use std::borrow::Cow;
+
 use sheetkit_xml::worksheet::{CellTypeTag, Row, WorksheetXml};
 
 use crate::cell::CellValue;
@@ -125,7 +127,7 @@ pub fn get_rows_with_limits(
             } else {
                 cell_name_to_coordinates(cell.r.as_str())?.0
             };
-            let mut value = resolve_cell_value(cell, sst, style_is_date);
+            let mut value = try_resolve_cell_value(cell, sst, style_is_date)?;
             followers.resolve(&mut value, cell)?;
             cells.push((col_num, value));
         }
@@ -158,11 +160,10 @@ pub(crate) fn cell_cloned_payload_bytes(
         (CellTypeTag::FormulaString | CellTypeTag::Error, Some(value)) => {
             u64::try_from(value.len()).unwrap_or(u64::MAX)
         }
-        (CellTypeTag::InlineString, _) => cell
-            .is
-            .as_ref()
-            .and_then(|value| value.t.as_ref())
-            .map_or(0u64, |value| u64::try_from(value.len()).unwrap_or(u64::MAX)),
+        (CellTypeTag::InlineString, value) => cell.is.as_deref().map_or_else(
+            || value.map_or(0u64, |value| u64::try_from(value.len()).unwrap_or(u64::MAX)),
+            |inline| u64::try_from(inline_string_text_len(inline)).unwrap_or(u64::MAX),
+        ),
         _ => 0,
     };
     bytes.saturating_add(value_bytes)
@@ -170,26 +171,28 @@ pub(crate) fn cell_cloned_payload_bytes(
 
 /// Look up a shared string by index string. Returns `CellValue::Empty` if the
 /// index is not a valid integer or the SST does not contain the entry.
+///
+/// Lenient form kept for API compatibility; the read paths use
+/// [`try_resolve_cell_value`], which reports a malformed index as an error.
 pub fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
-    let idx: usize = match index.parse() {
-        Ok(i) => i,
-        Err(_) => return CellValue::Empty,
-    };
-    let s = sst.get(idx).unwrap_or("").to_string();
-    CellValue::String(s)
+    match shared_string_index(sst, index) {
+        Ok(idx) => CellValue::String(sst.get(idx).unwrap_or("").to_string()),
+        Err(_) => CellValue::Empty,
+    }
 }
 
 /// Resolve a cell's typed value from its raw XML components.
 ///
-/// Handles all cell type tags (shared string, boolean, error, inline string,
-/// formula string, number) and SST lookup. This is the core dispatch that both
-/// `resolve_cell_value` and future buffer-pack paths share.
+/// Lenient form of [`try_parse_cell_type_value`]: a value that the shared
+/// classification rejects (an invalid or non-finite number, a malformed or
+/// out-of-range shared string index, an invalid date) yields
+/// [`CellValue::Empty`] instead of an error.
 ///
-/// When `promote_number_to_date` is `true`, non-formula numeric cells are
-/// returned as [`CellValue::Date`] rather than [`CellValue::Number`]. The
-/// caller decides whether promotion applies by consulting the cell's style
-/// index against its precomputed date-style lookup; this function stays
-/// style-agnostic.
+/// When `promote_number_to_date` is `true`, numeric cells (and numeric cached
+/// formula results) are returned as [`CellValue::Date`] rather than
+/// [`CellValue::Number`]. The caller decides whether promotion applies by
+/// consulting the cell's style index against its precomputed date-style
+/// lookup; this function stays style-agnostic.
 pub fn parse_cell_type_value(
     cell_type: CellTypeTag,
     value: Option<&str>,
@@ -198,76 +201,264 @@ pub fn parse_cell_type_value(
     sst: &SharedStringTable,
     promote_number_to_date: bool,
 ) -> CellValue {
-    if let Some(f) = formula {
-        let expr = f.value.clone().unwrap_or_default();
-        let cached = match (cell_type, value) {
-            (CellTypeTag::Boolean, Some(v)) => Some(Box::new(CellValue::Bool(v == "1"))),
-            (CellTypeTag::Error, Some(v)) => Some(Box::new(classify_error_value(v))),
-            (CellTypeTag::FormulaString, Some(v)) => {
-                Some(Box::new(CellValue::String(v.to_string())))
-            }
-            (CellTypeTag::SharedString, Some(v)) => Some(Box::new(resolve_sst_value(sst, v))),
-            (CellTypeTag::InlineString, _) => Some(Box::new(CellValue::String(
-                inline_str
-                    .and_then(|value| value.t.clone())
-                    .unwrap_or_default(),
-            ))),
-            (CellTypeTag::None | CellTypeTag::Number, Some(v)) => {
-                v.parse::<f64>().ok().map(|number| {
-                    Box::new(if promote_number_to_date {
-                        CellValue::Date(number)
-                    } else {
-                        CellValue::Number(number)
-                    })
-                })
-            }
-            (_, Some(v)) => v
-                .parse::<f64>()
-                .ok()
-                .map(|number| Box::new(CellValue::Number(number))),
-            _ => None,
-        };
-        return CellValue::Formula {
-            expr,
-            result: cached,
-        };
-    }
+    try_parse_cell_type_value(
+        cell_type,
+        value,
+        formula,
+        inline_str,
+        sst,
+        promote_number_to_date,
+    )
+    .unwrap_or(CellValue::Empty)
+}
 
-    match (cell_type, value) {
-        (CellTypeTag::SharedString, Some(v)) => resolve_sst_value(sst, v),
-        (CellTypeTag::Boolean, Some(v)) => CellValue::Bool(v == "1"),
-        (CellTypeTag::Error, Some(v)) => classify_error_value(v),
-        (CellTypeTag::InlineString, _) => {
-            let s = inline_str.and_then(|is| is.t.clone()).unwrap_or_default();
-            CellValue::String(s)
+/// Resolve a cell's typed value from its raw XML components.
+///
+/// This is the single classification shared by `get_cell_value`, `get_rows`,
+/// `get_cols`, the streaming reader, and the raw-transfer encoders, so every
+/// read API returns the same value for the same cell:
+///
+/// - `s`: the shared string at the index; a malformed or out-of-range index
+///   is an error.
+/// - `n` or no type (unknown types are read as no type): a finite number;
+///   anything else, including `NaN` and infinities, is an `invalid number`
+///   error. With `promote_number_to_date` the number is a [`CellValue::Date`].
+/// - `d`: a numeric serial or an ISO 8601 date or date-time.
+/// - `b`: `true` for `1` or `true` (ASCII case-insensitive), else `false`.
+/// - `e`: a [`CellValue::Error`] for an Excel error token, otherwise the text
+///   as a [`CellValue::String`].
+/// - `str`: the text.
+/// - `inlineStr`: the direct text followed by every rich-text run (phonetic
+///   runs excluded), or the `v` text when there is no inline string.
+///
+/// Numeric, date, and index values may carry surrounding XML whitespace.
+/// An empty numeric, date, or index value reads as [`CellValue::Empty`].
+/// A formula cell returns [`CellValue::Formula`]; its cached result follows
+/// the same rules, and a cached value they reject is reported as no cached
+/// result.
+pub fn try_parse_cell_type_value(
+    cell_type: CellTypeTag,
+    value: Option<&str>,
+    formula: Option<&sheetkit_xml::worksheet::CellFormula>,
+    inline_str: Option<&sheetkit_xml::worksheet::InlineString>,
+    sst: &SharedStringTable,
+    promote_number_to_date: bool,
+) -> Result<CellValue> {
+    let inline_text = if cell_type == CellTypeTag::InlineString {
+        inline_str.map(inline_string_text)
+    } else {
+        None
+    };
+    classify_cell_value(
+        cell_type,
+        value,
+        formula.map(|f| f.value.clone().unwrap_or_default()),
+        inline_text,
+        sst,
+        promote_number_to_date,
+    )
+}
+
+/// Build a [`CellValue`] from classified cell parts. `formula` is the
+/// formula expression when the cell has one; `inline_text` is the visible
+/// inline-string text when the cell has an inline string.
+pub(crate) fn classify_cell_value(
+    cell_type: CellTypeTag,
+    value: Option<&str>,
+    formula: Option<String>,
+    inline_text: Option<Cow<'_, str>>,
+    sst: &SharedStringTable,
+    promote_number_to_date: bool,
+) -> Result<CellValue> {
+    let scalar = classify_cell_scalar(cell_type, value, inline_text, sst, promote_number_to_date);
+    if let Some(expr) = formula {
+        let result = match scalar {
+            Ok(CellScalar::Empty) | Err(_) => None,
+            Ok(scalar) => Some(Box::new(scalar.into_cell_value())),
+        };
+        return Ok(CellValue::Formula { expr, result });
+    }
+    scalar.map(CellScalar::into_cell_value)
+}
+
+/// A cell's scalar value, borrowing its text from the worksheet or the
+/// shared string table.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CellScalar<'a> {
+    Empty,
+    Number(f64),
+    Date(f64),
+    Bool(bool),
+    Text(Cow<'a, str>),
+    SharedString { index: usize, text: &'a str },
+    Error(&'a str),
+}
+
+impl CellScalar<'_> {
+    fn into_cell_value(self) -> CellValue {
+        match self {
+            CellScalar::Empty => CellValue::Empty,
+            CellScalar::Number(n) => CellValue::Number(n),
+            CellScalar::Date(n) => CellValue::Date(n),
+            CellScalar::Bool(b) => CellValue::Bool(b),
+            CellScalar::Text(text) => CellValue::String(text.into_owned()),
+            CellScalar::SharedString { text, .. } => CellValue::String(text.to_string()),
+            CellScalar::Error(text) => CellValue::Error(text.to_string()),
         }
-        (CellTypeTag::FormulaString, Some(v)) => CellValue::String(v.to_string()),
-        (CellTypeTag::None | CellTypeTag::Number, Some(v)) => match v.parse::<f64>() {
-            Ok(n) => {
-                if promote_number_to_date {
-                    CellValue::Date(n)
-                } else {
-                    CellValue::Number(n)
-                }
-            }
-            Err(_) => CellValue::Empty,
-        },
-        _ => CellValue::Empty,
     }
 }
 
-fn classify_error_value(value: &str) -> CellValue {
-    if crate::output::is_excel_error_token(value) {
-        CellValue::Error(value.to_string())
-    } else {
-        CellValue::String(value.to_string())
+/// Classify a cell's non-formula value. See [`try_parse_cell_type_value`]
+/// for the rules.
+pub(crate) fn classify_cell_scalar<'a>(
+    cell_type: CellTypeTag,
+    value: Option<&'a str>,
+    inline_text: Option<Cow<'a, str>>,
+    sst: &'a SharedStringTable,
+    promote_number_to_date: bool,
+) -> Result<CellScalar<'a>> {
+    if cell_type == CellTypeTag::InlineString {
+        return Ok(CellScalar::Text(
+            inline_text.unwrap_or(Cow::Borrowed(value.unwrap_or(""))),
+        ));
     }
+    let Some(value) = value else {
+        return Ok(CellScalar::Empty);
+    };
+    match cell_type {
+        CellTypeTag::Boolean => Ok(CellScalar::Bool(parse_cell_bool(value))),
+        CellTypeTag::Error => Ok(if crate::output::is_excel_error_token(value) {
+            CellScalar::Error(value)
+        } else {
+            CellScalar::Text(Cow::Borrowed(value))
+        }),
+        CellTypeTag::FormulaString | CellTypeTag::InlineString => {
+            Ok(CellScalar::Text(Cow::Borrowed(value)))
+        }
+        _ if trim_xml_whitespace(value).is_empty() => Ok(CellScalar::Empty),
+        CellTypeTag::SharedString => {
+            let index = shared_string_index(sst, value)?;
+            Ok(CellScalar::SharedString {
+                index,
+                text: sst.get(index).unwrap_or(""),
+            })
+        }
+        CellTypeTag::Date => Ok(CellScalar::Date(parse_date_cell_value(value)?)),
+        CellTypeTag::None | CellTypeTag::Number => {
+            let number = parse_cell_number(value)?;
+            Ok(if promote_number_to_date {
+                CellScalar::Date(number)
+            } else {
+                CellScalar::Number(number)
+            })
+        }
+    }
+}
+
+/// Map a `t` attribute value to its [`CellTypeTag`], exactly as the worksheet
+/// deserializer does: unknown values read as no type.
+pub(crate) fn cell_type_tag_from_attr(value: &str) -> CellTypeTag {
+    match value {
+        "s" => CellTypeTag::SharedString,
+        "n" => CellTypeTag::Number,
+        "b" => CellTypeTag::Boolean,
+        "e" => CellTypeTag::Error,
+        "inlineStr" => CellTypeTag::InlineString,
+        "str" => CellTypeTag::FormulaString,
+        "d" => CellTypeTag::Date,
+        _ => CellTypeTag::None,
+    }
+}
+
+/// Strip leading and trailing XML whitespace (space, tab, CR, LF).
+fn trim_xml_whitespace(value: &str) -> &str {
+    value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
+/// Parse a numeric cell value. Non-finite results (`NaN`, `inf`, or an
+/// overflowing literal such as `1e999`) are rejected like any other invalid
+/// number.
+pub(crate) fn parse_cell_number(value: &str) -> Result<f64> {
+    match trim_xml_whitespace(value).parse::<f64>() {
+        Ok(number) if number.is_finite() => Ok(number),
+        _ => Err(Error::Internal(format!("invalid number: {value}"))),
+    }
+}
+
+/// Parse a boolean cell value: `1` or `true` (ASCII case-insensitive) is
+/// `true`, anything else is `false`.
+fn parse_cell_bool(value: &str) -> bool {
+    let value = trim_xml_whitespace(value);
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// Parse a shared string index and check that the table contains it.
+fn shared_string_index(sst: &SharedStringTable, value: &str) -> Result<usize> {
+    let index: usize = trim_xml_whitespace(value)
+        .parse()
+        .map_err(|_| Error::Internal(format!("invalid SST index: {value}")))?;
+    if sst.get(index).is_none() {
+        return Err(Error::Internal(format!("SST index {index} out of bounds")));
+    }
+    Ok(index)
+}
+
+/// Parse a `t="d"` cell value: a numeric serial, an ISO 8601 date-time, or an
+/// ISO 8601 date.
+pub(crate) fn parse_date_cell_value(value: &str) -> Result<f64> {
+    let trimmed = trim_xml_whitespace(value);
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|serial| serial.is_finite())
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()
+                .map(crate::cell::datetime_to_serial)
+        })
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+                .ok()
+                .map(crate::cell::date_to_serial)
+        })
+        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {value}")))
+}
+
+/// Visible text of an inline string: the direct text followed by every
+/// rich-text run, the same rule the shared string table uses. Phonetic runs
+/// are not visible text. Borrows when there is at most one text part.
+pub(crate) fn inline_string_text(inline: &sheetkit_xml::worksheet::InlineString) -> Cow<'_, str> {
+    match (inline.t.as_deref(), inline.r.as_slice()) {
+        (text, []) => Cow::Borrowed(text.unwrap_or("")),
+        (None, [run]) => Cow::Borrowed(run.t.value.as_str()),
+        (text, runs) => {
+            let mut visible = String::with_capacity(inline_string_text_len(inline));
+            visible.push_str(text.unwrap_or(""));
+            for run in runs {
+                visible.push_str(&run.t.value);
+            }
+            Cow::Owned(visible)
+        }
+    }
+}
+
+/// Byte length of [`inline_string_text`] without building it.
+pub(crate) fn inline_string_text_len(inline: &sheetkit_xml::worksheet::InlineString) -> usize {
+    inline
+        .r
+        .iter()
+        .fold(inline.t.as_ref().map_or(0, String::len), |total, run| {
+            total.saturating_add(run.t.value.len())
+        })
 }
 
 /// Resolve the value of an XML cell to a [`CellValue`], using the SST for
 /// shared string lookups. Thin wrapper over [`parse_cell_type_value`] that
 /// also consults `style_is_date` (indexed by `cell.s`) to decide whether a
 /// numeric cell should be surfaced as a date.
+///
+/// Lenient form of [`try_resolve_cell_value`]: a malformed value yields
+/// [`CellValue::Empty`].
 ///
 /// Pass an empty slice to disable date promotion; the returned values will
 /// then be spec-literal (`CellValue::Number` for `t="n"` cells regardless
@@ -277,11 +468,21 @@ pub fn resolve_cell_value(
     sst: &SharedStringTable,
     style_is_date: &[bool],
 ) -> CellValue {
+    try_resolve_cell_value(cell, sst, style_is_date).unwrap_or(CellValue::Empty)
+}
+
+/// Resolve the value of an XML cell like [`resolve_cell_value`], reporting a
+/// value that [`try_parse_cell_type_value`] rejects as an error.
+pub fn try_resolve_cell_value(
+    cell: &sheetkit_xml::worksheet::Cell,
+    sst: &SharedStringTable,
+    style_is_date: &[bool],
+) -> Result<CellValue> {
     let promote_number_to_date = cell
         .s
         .and_then(|idx| style_is_date.get(idx as usize).copied())
         .unwrap_or(false);
-    parse_cell_type_value(
+    try_parse_cell_type_value(
         cell.t,
         cell.v.as_deref(),
         cell.f.as_deref(),
@@ -1494,5 +1695,85 @@ mod tests {
         let mut ws = WorksheetXml::default();
         let result = set_row_style(&mut ws, 0, 1);
         assert!(result.is_err());
+    }
+
+    fn single_cell_sheet(cell: Cell) -> WorksheetXml {
+        let mut ws = WorksheetXml::default();
+        ws.sheet_data = SheetData {
+            rows: vec![Row {
+                r: 1,
+                spans: None,
+                s: None,
+                custom_format: None,
+                ht: None,
+                hidden: None,
+                custom_height: None,
+                outline_level: None,
+                cells: vec![cell],
+            }],
+        };
+        ws
+    }
+
+    fn value_cell(t: CellTypeTag, v: &str) -> Cell {
+        Cell {
+            r: "A1".try_into().unwrap(),
+            col: 1,
+            s: None,
+            t,
+            v: Some(v.to_string()),
+            f: None,
+            is: None,
+        }
+    }
+
+    #[test]
+    fn get_rows_rejects_values_the_cell_api_rejects() {
+        let sst = SharedStringTable::new();
+        for (t, v) in [
+            (CellTypeTag::None, "NaN"),
+            (CellTypeTag::Number, "inf"),
+            (CellTypeTag::None, "1e999"),
+            (CellTypeTag::None, "abc"),
+            (CellTypeTag::SharedString, "0"),
+            (CellTypeTag::SharedString, "-1"),
+            (CellTypeTag::Date, "NaN"),
+        ] {
+            let ws = single_cell_sheet(value_cell(t, v));
+            assert!(get_rows(&ws, &sst, &[]).is_err(), "{t:?} {v}");
+            assert_eq!(
+                parse_cell_type_value(t, Some(v), None, None, &sst, false),
+                CellValue::Empty
+            );
+        }
+    }
+
+    #[test]
+    fn inline_rich_text_is_visible_text() {
+        let sst = SharedStringTable::new();
+        let run = |text: &str| sheetkit_xml::shared_strings::R {
+            r_pr: None,
+            t: sheetkit_xml::shared_strings::T {
+                xml_space: None,
+                value: text.to_string(),
+            },
+        };
+        let mut cell = value_cell(CellTypeTag::InlineString, "ignored");
+        cell.v = None;
+        cell.is = Some(Box::new(sheetkit_xml::worksheet::InlineString {
+            t: Some("lead".to_string()),
+            r: vec![run("-rich"), run("-inline")],
+            r_ph: vec![],
+        }));
+        let ws = single_cell_sheet(cell.clone());
+        let rows = get_rows(&ws, &sst, &[]).unwrap();
+        assert_eq!(
+            rows[0].1[0].1,
+            CellValue::String("lead-rich-inline".to_string())
+        );
+        assert_eq!(
+            cell_cloned_payload_bytes(&cell, &sst),
+            "lead-rich-inline".len() as u64
+        );
     }
 }

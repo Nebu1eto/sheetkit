@@ -41,6 +41,7 @@ use crate::cell_ref_shift::{
 };
 use crate::error::{Error, Result};
 use crate::resource::ResourceDimension;
+use crate::row::CellScalar;
 use crate::sst::SharedStringTable;
 use crate::traversal::{
     check_limit, checked_output_add, checked_output_mul, CheckedRect, TraversalLimits,
@@ -361,7 +362,8 @@ pub(crate) fn inline_string_visible_text<'a>(
         return Ok(Cow::Borrowed(inline.t.as_deref().unwrap_or("")));
     }
     budget.charge(inline.r.len())?;
-    let visible_len = inline.r.iter().try_fold(0usize, |total, run| {
+    let direct_text = inline.t.as_deref().unwrap_or("");
+    let visible_len = inline.r.iter().try_fold(direct_text.len(), |total, run| {
         total
             .checked_add(run.t.value.len())
             .ok_or_else(|| Error::Internal("inline rich text length overflow".to_string()))
@@ -371,6 +373,7 @@ pub(crate) fn inline_string_visible_text<'a>(
     visible
         .try_reserve_exact(visible_len)
         .map_err(|_| Error::Internal("inline rich text allocation failed".to_string()))?;
+    visible.push_str(direct_text);
     for run in &inline.r {
         visible.push_str(&run.t.value);
     }
@@ -650,78 +653,52 @@ fn encode_cell_value(
         }
     }
 
-    match cell.t {
-        CellTypeTag::SharedString => {
-            if let Some(ref v) = cell.v {
-                if let Ok(sst_idx) = v.parse::<usize>() {
-                    let text = sst.get(sst_idx).unwrap_or("");
-                    let idx = string_table.intern(text, limits)?;
-                    payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
-                    if sst.get_rich_text(sst_idx).is_some() {
-                        return Ok((TYPE_RICH_STRING, payload));
-                    }
-                    return Ok((TYPE_STRING, payload));
-                }
-            }
-            Ok((TYPE_EMPTY, payload))
+    let promote_number_to_date = matches!(cell.t, CellTypeTag::None | CellTypeTag::Number)
+        && cell
+            .s
+            .and_then(|idx| style_is_date.get(idx as usize).copied())
+            .unwrap_or(false);
+    let inline_text = match (cell.t, cell.is.as_deref()) {
+        (CellTypeTag::InlineString, Some(inline)) => {
+            Some(inline_string_visible_text(inline, raw_value_budget)?)
         }
-        CellTypeTag::Boolean => {
-            if let Some(ref v) = cell.v {
-                payload[0] = if v == "1" || v.eq_ignore_ascii_case("true") {
-                    1
-                } else {
-                    0
-                };
-            }
-            Ok((TYPE_BOOL, payload))
+        _ => None,
+    };
+    let scalar = crate::row::classify_cell_scalar(
+        cell.t,
+        cell.v.as_deref(),
+        inline_text,
+        sst,
+        promote_number_to_date,
+    )?;
+    let (type_tag, text) = match scalar {
+        CellScalar::Empty => return Ok((TYPE_EMPTY, payload)),
+        CellScalar::Number(n) => {
+            payload.copy_from_slice(&n.to_le_bytes());
+            return Ok((TYPE_NUMBER, payload));
         }
-        CellTypeTag::Error => {
-            let error_text = cell.v.as_deref().unwrap_or("#VALUE!");
-            let idx = string_table.intern(error_text, limits)?;
-            payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
-            Ok((TYPE_ERROR, payload))
+        CellScalar::Date(n) => {
+            payload.copy_from_slice(&n.to_le_bytes());
+            return Ok((TYPE_DATE, payload));
         }
-        CellTypeTag::InlineString => {
-            let text = if let Some(inline) = cell.is.as_deref() {
-                inline_string_visible_text(inline, raw_value_budget)?
+        CellScalar::Bool(b) => {
+            payload[0] = u8::from(b);
+            return Ok((TYPE_BOOL, payload));
+        }
+        CellScalar::Text(text) => (TYPE_STRING, text),
+        CellScalar::SharedString { index, text } => {
+            let type_tag = if sst.get_rich_text(index).is_some() {
+                TYPE_RICH_STRING
             } else {
-                Cow::Borrowed(cell.v.as_deref().unwrap_or(""))
+                TYPE_STRING
             };
-            let idx = string_table.intern(text.as_ref(), limits)?;
-            payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
-            Ok((TYPE_STRING, payload))
+            (type_tag, Cow::Borrowed(text))
         }
-        CellTypeTag::Date => {
-            if let Some(ref v) = cell.v {
-                if let Ok(n) = v.parse::<f64>() {
-                    payload.copy_from_slice(&n.to_le_bytes());
-                    return Ok((TYPE_DATE, payload));
-                }
-            }
-            Ok((TYPE_EMPTY, payload))
-        }
-        CellTypeTag::FormulaString => {
-            if let Some(ref v) = cell.v {
-                let idx = string_table.intern(v, limits)?;
-                payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
-                return Ok((TYPE_STRING, payload));
-            }
-            Ok((TYPE_EMPTY, payload))
-        }
-        CellTypeTag::None | CellTypeTag::Number => {
-            if let Some(ref v) = cell.v {
-                if let Ok(n) = v.parse::<f64>() {
-                    payload.copy_from_slice(&n.to_le_bytes());
-                    let is_date = cell
-                        .s
-                        .and_then(|idx| style_is_date.get(idx as usize).copied())
-                        .unwrap_or(false);
-                    return Ok((if is_date { TYPE_DATE } else { TYPE_NUMBER }, payload));
-                }
-            }
-            Ok((TYPE_EMPTY, payload))
-        }
-    }
+        CellScalar::Error(text) => (TYPE_ERROR, Cow::Borrowed(text)),
+    };
+    let idx = string_table.intern(text.as_ref(), limits)?;
+    payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
+    Ok((type_tag, payload))
 }
 
 struct StringTableBuilder {
