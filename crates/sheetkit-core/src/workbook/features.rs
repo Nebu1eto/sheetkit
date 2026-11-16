@@ -67,14 +67,16 @@ impl Workbook {
     /// `deferred_parts` so they are not written as duplicates on save.
     ///
     /// This is called automatically before any comment mutation or query to
-    /// ensure pre-existing comments are preserved.
-    fn hydrate_comments(&mut self, sheet_idx: usize) {
+    /// ensure pre-existing comments are preserved. When the comments part
+    /// cannot be decoded or parsed, returns its typed error and leaves the
+    /// comment and VML parts deferred, so save writes the original bytes back.
+    fn hydrate_comments(&mut self, sheet_idx: usize) -> Result<()> {
         use crate::workbook::aux::AuxCategory;
 
         if !self.deferred_parts.has_category(AuxCategory::Comments)
             && !self.deferred_parts.has_category(AuxCategory::Vml)
         {
-            return;
+            return Ok(());
         }
 
         let comment_path = self
@@ -91,50 +93,49 @@ impl Workbook {
             });
 
         if let Some(ref path) = comment_path {
-            if let Some(raw_bytes) = self.deferred_parts.remove_path(AuxCategory::Comments, path) {
-                let xml_str = String::from_utf8_lossy(&raw_bytes);
-                if let Ok(parsed) =
-                    super::io::xml_from_str::<sheetkit_xml::comments::Comments>(&xml_str)
-                {
-                    match &mut self.sheet_comments[sheet_idx] {
-                        Some(existing) => {
-                            let mut merged = parsed;
-                            for comment in std::mem::take(&mut existing.comment_list.comments) {
-                                let author_name = existing
-                                    .authors
-                                    .authors
-                                    .get(comment.author_id as usize)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let new_author_id = match merged
-                                    .authors
-                                    .authors
-                                    .iter()
-                                    .position(|a| a == &author_name)
-                                {
-                                    Some(idx) => idx as u32,
-                                    None => {
-                                        merged.authors.authors.push(author_name);
-                                        (merged.authors.authors.len() - 1) as u32
-                                    }
-                                };
-                                merged
-                                    .comment_list
-                                    .comments
-                                    .retain(|c| c.r#ref != comment.r#ref);
-                                merged.comment_list.comments.push(
-                                    sheetkit_xml::comments::Comment {
-                                        r#ref: comment.r#ref,
-                                        author_id: new_author_id,
-                                        text: comment.text,
-                                    },
-                                );
-                            }
-                            self.sheet_comments[sheet_idx] = Some(merged);
+            if let Some(raw_bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
+                let parsed: sheetkit_xml::comments::Comments =
+                    crate::workbook::aux::parse_aux_xml(path, raw_bytes)?;
+                self.deferred_parts.remove_path(AuxCategory::Comments, path);
+                match &mut self.sheet_comments[sheet_idx] {
+                    Some(existing) => {
+                        let mut merged = parsed;
+                        for comment in std::mem::take(&mut existing.comment_list.comments) {
+                            let author_name = existing
+                                .authors
+                                .authors
+                                .get(comment.author_id as usize)
+                                .cloned()
+                                .unwrap_or_default();
+                            let new_author_id = match merged
+                                .authors
+                                .authors
+                                .iter()
+                                .position(|a| a == &author_name)
+                            {
+                                Some(idx) => idx as u32,
+                                None => {
+                                    merged.authors.authors.push(author_name);
+                                    (merged.authors.authors.len() - 1) as u32
+                                }
+                            };
+                            merged
+                                .comment_list
+                                .comments
+                                .retain(|c| c.r#ref != comment.r#ref);
+                            merged
+                                .comment_list
+                                .comments
+                                .push(sheetkit_xml::comments::Comment {
+                                    r#ref: comment.r#ref,
+                                    author_id: new_author_id,
+                                    text: comment.text,
+                                });
                         }
-                        None => {
-                            self.sheet_comments[sheet_idx] = Some(parsed);
-                        }
+                        self.sheet_comments[sheet_idx] = Some(merged);
+                    }
+                    None => {
+                        self.sheet_comments[sheet_idx] = Some(parsed);
                     }
                 }
                 self.deferred_parts.mark_dirty(AuxCategory::Comments);
@@ -162,6 +163,7 @@ impl Workbook {
                 self.deferred_parts.mark_dirty(AuxCategory::Vml);
             }
         }
+        Ok(())
     }
 
     /// Add a comment to a cell on the given sheet.
@@ -170,7 +172,7 @@ impl Workbook {
     /// the comment renders correctly in Excel.
     pub fn add_comment(&mut self, sheet: &str, config: &CommentConfig) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
         // One scan serves both the thread-twin check and the replacement.
         let existing = crate::comment::find_comment_index(&self.sheet_comments[idx], &config.cell);
@@ -202,7 +204,7 @@ impl Workbook {
     /// Excel, which lists them as threaded comments rather than notes.
     pub fn get_comments(&mut self, sheet: &str) -> Result<Vec<CommentConfig>> {
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         crate::comment::check_all_comments_output(&self.sheet_comments[idx])?;
         Ok(crate::comment::get_all_comments(&self.sheet_comments[idx])
             .into_iter()
@@ -216,7 +218,7 @@ impl Workbook {
     /// cleaned up automatically during save.
     pub fn remove_comment(&mut self, sheet: &str, cell: &str) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
         self.reject_note_change_on_threaded_cell(idx, cell)?;
         if crate::comment::remove_comment(&mut self.sheet_comments[idx], cell) {
@@ -243,9 +245,9 @@ impl Workbook {
         cell: &str,
         input: &ThreadedCommentInput,
     ) -> Result<String> {
-        self.hydrate_threaded_comments();
+        self.hydrate_threaded_comments()?;
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         if let Some(existing) = crate::comment::get_comment(&self.sheet_comments[idx], cell) {
             if !crate::threaded_comment::is_legacy_twin(&existing.author, &existing.text) {
                 return Err(Error::InvalidArgument(format!(
@@ -259,7 +261,7 @@ impl Workbook {
             cell,
             input,
         )?;
-        self.sync_threaded_comment_legacy_twin(idx, cell);
+        self.sync_threaded_comment_legacy_twin(idx, cell)?;
         Ok(id)
     }
 
@@ -280,8 +282,8 @@ impl Workbook {
     /// Excel ignores threaded comments without a legacy twin carrying the
     /// `[Threaded comment]` placeholder. When the cell has no thread left,
     /// only a placeholder twin is removed; ordinary notes are kept.
-    fn sync_threaded_comment_legacy_twin(&mut self, idx: usize, cell: &str) {
-        self.hydrate_comments(idx);
+    fn sync_threaded_comment_legacy_twin(&mut self, idx: usize, cell: &str) -> Result<()> {
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
         match crate::threaded_comment::legacy_comment_for_cell(
             &self.sheet_threaded_comments[idx],
@@ -299,7 +301,7 @@ impl Workbook {
                 let is_twin = crate::comment::get_comment(&self.sheet_comments[idx], cell)
                     .is_some_and(|c| crate::threaded_comment::is_legacy_twin(&c.author, &c.text));
                 if !is_twin {
-                    return;
+                    return Ok(());
                 }
                 crate::comment::remove_comment(&mut self.sheet_comments[idx], cell);
             }
@@ -310,12 +312,13 @@ impl Workbook {
                 .as_deref()
                 .and_then(crate::vml::strip_vml_comment_shapes_from_vml);
         }
+        Ok(())
     }
 
     /// Get all threaded comments for a sheet.
     pub fn get_threaded_comments(&self, sheet: &str) -> Result<Vec<ThreadedCommentData>> {
         let idx = self.sheet_index(sheet)?;
-        let (threaded_comments, person_list) = self.threaded_comment_view(idx);
+        let (threaded_comments, person_list) = self.threaded_comment_view(idx)?;
         crate::threaded_comment::check_threaded_comments_output(
             &threaded_comments,
             &person_list,
@@ -334,7 +337,7 @@ impl Workbook {
         cell: &str,
     ) -> Result<Vec<ThreadedCommentData>> {
         let idx = self.sheet_index(sheet)?;
-        let (threaded_comments, person_list) = self.threaded_comment_view(idx);
+        let (threaded_comments, person_list) = self.threaded_comment_view(idx)?;
         crate::threaded_comment::check_threaded_comments_output(
             &threaded_comments,
             &person_list,
@@ -351,8 +354,9 @@ impl Workbook {
     ///
     /// Returns an error if the comment was not found.
     pub fn delete_threaded_comment(&mut self, sheet: &str, comment_id: &str) -> Result<()> {
-        self.hydrate_threaded_comments();
+        self.hydrate_threaded_comments()?;
         let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
         let cell = self.sheet_threaded_comments[idx].as_ref().and_then(|tc| {
             tc.comments
                 .iter()
@@ -364,7 +368,7 @@ impl Workbook {
             comment_id,
         )?;
         if let Some(cell) = cell {
-            self.sync_threaded_comment_legacy_twin(idx, &cell);
+            self.sync_threaded_comment_legacy_twin(idx, &cell)?;
         }
         Ok(())
     }
@@ -378,7 +382,7 @@ impl Workbook {
         comment_id: &str,
         done: bool,
     ) -> Result<()> {
-        self.hydrate_threaded_comments();
+        self.hydrate_threaded_comments()?;
         let idx = self.sheet_index(sheet)?;
         crate::threaded_comment::resolve_threaded_comment(
             &mut self.sheet_threaded_comments[idx],
@@ -405,68 +409,65 @@ impl Workbook {
             .deferred_parts
             .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
             .and_then(|bytes| {
-                let xml_str = String::from_utf8_lossy(bytes);
-                super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str).ok()
+                crate::workbook::aux::parse_aux_xml("xl/persons/person.xml", bytes).ok()
             })
             .unwrap_or_else(|| self.person_list.clone());
         crate::threaded_comment::get_persons(&persons)
     }
 
     /// Build a read-only threaded-comment view for a sheet, including deferred
-    /// threaded comments and person list when present.
+    /// threaded comments and person list when present. Returns the typed
+    /// error of a deferred part that cannot be decoded or parsed.
     fn threaded_comment_view(
         &self,
         sheet_idx: usize,
-    ) -> (
+    ) -> Result<(
         Option<sheetkit_xml::threaded_comment::ThreadedComments>,
         sheetkit_xml::threaded_comment::PersonList,
-    ) {
-        use crate::workbook::aux::AuxCategory;
+    )> {
+        use crate::workbook::aux::{parse_aux_xml, AuxCategory};
 
-        let threaded = self
+        let mut threaded = self
             .sheet_threaded_comments
             .get(sheet_idx)
             .cloned()
-            .flatten()
-            .or_else(|| {
-                let tc_path = self
-                    .worksheet_rels
-                    .get(&sheet_idx)
-                    .and_then(|rels| {
-                        rels.relationships.iter().find(|r| {
-                            r.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT
-                        })
+            .flatten();
+        if threaded.is_none() {
+            let tc_path = self
+                .worksheet_rels
+                .get(&sheet_idx)
+                .and_then(|rels| {
+                    rels.relationships.iter().find(|r| {
+                        r.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT
                     })
-                    .map(|rel| {
-                        let sheet_path = self.sheet_part_path(sheet_idx);
-                        resolve_relationship_target(&sheet_path, &rel.target)
-                    })?;
-
-                self.deferred_parts
+                })
+                .map(|rel| {
+                    let sheet_path = self.sheet_part_path(sheet_idx);
+                    resolve_relationship_target(&sheet_path, &rel.target)
+                });
+            if let Some(tc_path) = tc_path {
+                if let Some(bytes) = self
+                    .deferred_parts
                     .get_path(AuxCategory::ThreadedComments, &tc_path)
-                    .and_then(|bytes| {
-                        let xml_str = String::from_utf8_lossy(bytes);
-                        super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
-                            &xml_str,
-                        )
-                        .ok()
-                    })
-            });
+                {
+                    threaded = Some(parse_aux_xml(&tc_path, bytes)?);
+                }
+            }
+        }
 
         let persons = if self.person_list.persons.is_empty() {
-            self.deferred_parts
+            match self
+                .deferred_parts
                 .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
-                .and_then(|bytes| {
-                    let xml_str = String::from_utf8_lossy(bytes);
-                    super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
-                        .ok()
-                })
-                .unwrap_or_else(|| self.person_list.clone())
+            {
+                Some(bytes) => parse_aux_xml("xl/persons/person.xml", bytes)?,
+                None => self.person_list.clone(),
+            }
         } else {
             self.person_list.clone()
         };
 
-        (threaded, persons)
+        Ok((threaded, persons))
     }
 
     /// Set an auto-filter on a sheet for the given cell range.
@@ -496,7 +497,7 @@ impl Workbook {
         let header_cells = crate::table::table_header_cells(config)?;
         let totals_cells = crate::table::table_totals_cells(config)?;
         let sheet_idx = self.sheet_index(sheet)?;
-        self.hydrate_tables();
+        self.hydrate_tables()?;
 
         // Table names share one case-insensitive namespace with every other
         // table name, table display name, and defined name in the workbook.
@@ -584,13 +585,10 @@ impl Workbook {
                 if tables.iter().any(|(existing, _, _)| existing == path) {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(table_xml) =
-                    super::io::xml_from_str::<sheetkit_xml::table::TableXml>(&xml_str)
-                {
-                    if let Some(idx) = resolve_table_sheet_idx(path) {
-                        tables.push((path.clone(), table_xml, idx));
-                    }
+                let table_xml: sheetkit_xml::table::TableXml =
+                    crate::workbook::aux::parse_aux_xml(path, bytes)?;
+                if let Some(idx) = resolve_table_sheet_idx(path) {
+                    tables.push((path.clone(), table_xml, idx));
                 }
             }
         }
@@ -609,7 +607,7 @@ impl Workbook {
     pub fn delete_table(&mut self, sheet: &str, table_name: &str) -> Result<()> {
         use crate::workbook::aux::AuxCategory;
 
-        self.hydrate_tables();
+        self.hydrate_tables()?;
         let sheet_idx = self.sheet_index(sheet)?;
 
         let pos = self
@@ -1133,7 +1131,7 @@ impl Workbook {
     ) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
         config.validate()?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
         self.sheet_form_controls[idx].push(config);
         self.sheet_controls_dirty[idx] = true;
@@ -1150,7 +1148,7 @@ impl Workbook {
         sheet: &str,
     ) -> Result<Vec<crate::control::FormControlInfo>> {
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
 
         let controls = &self.sheet_form_controls[idx];
@@ -1165,7 +1163,7 @@ impl Workbook {
     /// Delete a form control from a sheet by its 0-based index.
     pub fn delete_form_control(&mut self, sheet: &str, index: usize) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
-        self.hydrate_comments(idx);
+        self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
         if index >= self.sheet_form_controls[idx].len() {
             return Err(Error::InvalidArgument(format!(

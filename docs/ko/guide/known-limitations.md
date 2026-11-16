@@ -132,6 +132,22 @@ Central directory가 허용된 entry당 1 KiB(기본 `max_zip_entries` 4,096에�
 - **우회 방법**: `max_zip_entries`(Node: `maxZipEntries`)를 높이면 central directory 크기 한도도 함께 높아집니다.
 - **상태**: 설계대로 동작합니다.
 
+### 보조 part는 UTF-8이고 well-formed여야 합니다
+
+Comment, threaded comment, person list, table, 문서 속성, pivot table, slicer, drawing, chart는 worksheet와 shared string과 같은 방식으로 엄격한 UTF-8로 decode됩니다. UTF-16 등 다른 encoding의 part나 well-formed가 아닌 part(예: `&foo;`처럼 선언되지 않은 entity reference가 있는 part)는 읽지 않습니다. 그렇다고 버리지도 않습니다. Workbook은 그대로 열리고, 저장하면 그 part의 원래 byte가 바뀌지 않고 다시 기록됩니다.
+
+- **영향**: 그 part가 필요한 작업은 모든 읽기 mode에서 part 경로로 시작하는 message와 함께 `XmlDeserialize`를 반환합니다. Comment에서는 `get_comments`, `add_comment`, `remove_comment`, form control 작업이, threaded comment와 person list에서는 `get_threaded_comments`, `add_threaded_comment`, `delete_threaded_comment`, `resolve_threaded_comment`가, table에서는 `get_tables`, `add_table`, `delete_table`, `add_slicer`가 해당합니다. 행이나 열의 삽입과 삭제, sheet 삭제도 그 part를 갱신해야 할 때 같은 방식으로 실패합니다. Node.js method는 같은 오류를 throw합니다. 오류 결과가 없는 getter(`get_doc_props`, `get_app_props`, `get_custom_property`, `get_persons`, `get_pivot_tables`, picture와 chart getter)는 그 part를 없는 것으로 취급합니다. `set_doc_props`, `set_app_props`, `set_custom_property`는 읽을 수 없는 속성 part를 전달받은 값으로 바꿉니다.
+- **우회 방법**: SheetKit으로 열기 전에 다른 도구로 그 part를 UTF-8로 변환하세요.
+- **상태**: 예정된 작업이 없습니다.
+
+### Markup Compatibility는 해석되지 않습니다
+
+SheetKit은 worksheet cell data 안의 `mc:AlternateContent`와 `mc:Ignorable`(ECMA-376 Part 3)을 처리하지 않습니다. `sheetData` 아래에서 `get_rows`는 `mc:AlternateContent`로 감싼 행을 건너뛰고, streaming reader는 모든 branch의 행을 반환하며, workbook을 저장하면 그 행은 사라집니다. `mc:Ignorable`에 나열된 namespace의 cell 값 element는 Markup Compatibility를 따르는 application이 무시하지만, 두 reader 모두 이를 cell 값으로 읽고 저장할 때 일반 값으로 기록합니다. 저장소에 있는 Excel 작성 fixture는 `x14ac:dyDescent` 같은 무시 가능한 attribute에만 Markup Compatibility를 쓰며, 이 attribute는 cell 값에 영향을 주지 않고 정상적으로 읽힙니다.
+
+- **영향**: 조작된 파일에서는 SheetKit이 Excel에 보이는 것과 다른 cell 내용을 보고할 수 있고, SheetKit으로 한 번 저장하면 Excel에 보이는 내용이 바뀔 수 있습니다.
+- **우회 방법**: SheetKit에는 없습니다. `sheetData` 안에서 Markup Compatibility를 쓰는 신뢰할 수 없는 파일에서는 SheetKit이 읽은 cell data에 의존하지 마세요.
+- **상태**: 예정된 작업이 없습니다.
+
 ### 해결됨: prefix가 있는 SpreadsheetML namespace
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.

@@ -132,6 +132,22 @@ Opening rejects an archive whose central directory is larger than 1 KiB per allo
 - **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) also raises the central-directory size bound.
 - **Status**: Behaves as designed.
 
+### Auxiliary parts must be UTF-8 and well-formed
+
+Comments, threaded comments, the person list, tables, document properties, pivot tables, slicers, drawings, and charts are decoded as strict UTF-8, the same way worksheets and shared strings are. A part in UTF-16 or another encoding, or one that is not well-formed (for example one with an undeclared entity reference such as `&foo;`), is not read. It is not dropped either: the workbook still opens, and saving writes the part's original bytes back unchanged.
+
+- **Impact**: the operations that need the part return `XmlDeserialize` with a message that starts with the part path, in every read mode. For comments these are `get_comments`, `add_comment`, `remove_comment`, and the form control operations; for threaded comments and the person list, `get_threaded_comments`, `add_threaded_comment`, `delete_threaded_comment`, and `resolve_threaded_comment`; for tables, `get_tables`, `add_table`, `delete_table`, and `add_slicer`. Row and column insertion or removal and sheet deletion fail the same way when they have to update the part. The Node.js methods throw the same error. Getters without an error result (`get_doc_props`, `get_app_props`, `get_custom_property`, `get_persons`, `get_pivot_tables`, and the picture and chart getters) treat the part as absent. `set_doc_props`, `set_app_props`, and `set_custom_property` replace an unreadable properties part with the values they are given.
+- **Workaround**: convert the part to UTF-8 with another tool before opening the file with SheetKit.
+- **Status**: Not scheduled.
+
+### Markup Compatibility is not interpreted
+
+SheetKit does not process `mc:AlternateContent` or `mc:Ignorable` (ECMA-376 Part 3) in worksheet cell data. Under `sheetData`, `get_rows` skips rows wrapped in `mc:AlternateContent`, the streaming reader returns the rows of every branch, and saving the workbook drops them. A cell value element in a namespace listed in `mc:Ignorable`, which an application that follows Markup Compatibility ignores, is read as the cell value by both readers and is saved as an ordinary value. The Excel-written fixture in the repository uses Markup Compatibility only for ignorable attributes such as `x14ac:dyDescent`, which do not affect cell values and are read normally.
+
+- **Impact**: for a crafted file, SheetKit can report different cell content than Excel shows, and a SheetKit round trip can change what Excel shows.
+- **Workaround**: none in SheetKit. Do not rely on SheetKit's view of cell data in untrusted files that use Markup Compatibility inside `sheetData`.
+- **Status**: Not scheduled.
+
 ### Resolved: prefixed SpreadsheetML namespace
 
 Worksheets, workbook parts, shared strings, and styles whose root uses a prefixed main namespace (for example `<x:worksheet xmlns:x="…">`) open in eager, lazy, and stream read modes, and they read and save correctly. Parts that omit the relationship namespace declaration also open. This is covered by the namespace compatibility regression tests.

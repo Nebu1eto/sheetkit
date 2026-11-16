@@ -954,8 +954,8 @@ impl Workbook {
             self.deferred_parts.mark_dirty(AuxCategory::Comments);
             self.deferred_parts.mark_dirty(AuxCategory::Vml);
         }
-        self.hydrate_tables();
-        self.hydrate_threaded_comments();
+        self.hydrate_tables()?;
+        self.hydrate_threaded_comments()?;
         self.hydrate_drawings();
         Ok(())
     }
@@ -2200,12 +2200,12 @@ impl Workbook {
             self.ensure_hydrated(idx)?;
         }
         self.hydrate_drawings();
-        self.hydrate_tables();
+        self.hydrate_tables()?;
         self.validate_typed_chart_ownership()?;
         self.validate_retained_raw_graph_patches(target_sheet_idx, edit)?;
         self.validate_comment_shift(target_sheet_idx, edit)?;
         self.hydrate_comments_for_structural_edit(target_sheet_idx)?;
-        self.hydrate_threaded_comments();
+        self.hydrate_threaded_comments()?;
         Ok(())
     }
 
@@ -2268,8 +2268,7 @@ impl Workbook {
         let (comments, _, threaded) = self.owned_comment_part_paths(sheet_idx);
         for path in &comments {
             if let Some(bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
-                super::io::xml_from_str::<Comments>(&String::from_utf8_lossy(bytes))
-                    .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
+                crate::workbook::aux::parse_aux_xml::<Comments>(path, bytes)?;
             }
         }
         for path in &threaded {
@@ -2277,10 +2276,9 @@ impl Workbook {
                 .deferred_parts
                 .get_path(AuxCategory::ThreadedComments, path)
             {
-                super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(
-                    &String::from_utf8_lossy(bytes),
-                )
-                .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
+                crate::workbook::aux::parse_aux_xml::<
+                    sheetkit_xml::threaded_comment::ThreadedComments,
+                >(path, bytes)?;
             }
         }
         Ok(())
@@ -2298,8 +2296,7 @@ impl Workbook {
                 .deferred_parts
                 .remove_path(AuxCategory::Comments, &path)
             {
-                let parsed: Comments = super::io::xml_from_str(&String::from_utf8_lossy(&bytes))
-                    .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
+                let parsed: Comments = crate::workbook::aux::parse_aux_xml(&path, &bytes)?;
                 if self.sheet_comments[sheet_idx].is_none() {
                     self.sheet_comments[sheet_idx] = Some(parsed);
                 }
@@ -2486,16 +2483,14 @@ impl Workbook {
             .map(|_| ())
         };
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::DrawingRels) {
-            for (_, bytes) in entries {
-                super::io::xml_from_str::<Relationships>(&String::from_utf8_lossy(bytes))
-                    .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
+            for (path, bytes) in entries {
+                crate::workbook::aux::parse_aux_xml::<Relationships>(path, bytes)?;
             }
         }
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Drawings) {
             let owners = self.sheets_referencing_parts(rel_types::DRAWING, entries);
-            for ((_, bytes), sheets) in entries.iter().zip(owners) {
-                let drawing = super::io::xml_from_str::<WsDr>(&String::from_utf8_lossy(bytes))
-                    .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
+            for ((path, bytes), sheets) in entries.iter().zip(owners) {
+                let drawing = crate::workbook::aux::parse_aux_xml::<WsDr>(path, bytes)?;
                 let owner = sheets.first().copied();
                 if owner == Some(target_sheet_idx) {
                     for anchor in &drawing.one_cell_anchors {
@@ -2516,9 +2511,7 @@ impl Workbook {
                         "cannot structurally edit a workbook with an unresolved chart owner '{path}'"
                     ))
                 })?;
-                let mut chart =
-                    super::io::xml_from_str::<ChartSpace>(&String::from_utf8_lossy(bytes))
-                        .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
+                let mut chart = crate::workbook::aux::parse_aux_xml::<ChartSpace>(path, bytes)?;
                 visit_chart_references(&mut chart, |formula| validate(formula, owner_sheet_idx))?;
             }
         }
@@ -2799,8 +2792,10 @@ impl Workbook {
                 }
             }
             for (path, bytes) in entries {
-                let table = sheetkit_xml::table::parse_table_xml(&String::from_utf8_lossy(bytes))
-                    .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
+                let table = sheetkit_xml::table::parse_table_xml(
+                    crate::workbook::aux::decode_aux_xml(path, bytes)?,
+                )
+                .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
                 let owner_sheet_idx = table_owners.get(path.as_str()).copied().unwrap_or(0);
                 if owner_sheet_idx != target_sheet_idx {
                     continue;

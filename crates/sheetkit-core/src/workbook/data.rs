@@ -299,10 +299,9 @@ impl Workbook {
                 if pivot_tables.iter().any(|(existing, _)| existing == path) {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(pt) = super::io::xml_from_str::<
+                if let Ok(pt) = crate::workbook::aux::parse_aux_xml::<
                     sheetkit_xml::pivot_table::PivotTableDefinition,
-                >(&xml_str)
+                >(path, bytes)
                 {
                     pivot_tables.push((path.clone(), pt));
                 }
@@ -319,10 +318,9 @@ impl Workbook {
                 {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(pcd) = super::io::xml_from_str::<
+                if let Ok(pcd) = crate::workbook::aux::parse_aux_xml::<
                     sheetkit_xml::pivot_cache::PivotCacheDefinition,
-                >(&xml_str)
+                >(path, bytes)
                 {
                     pivot_cache_defs.push((path.clone(), pcd));
                 }
@@ -1183,10 +1181,8 @@ impl Workbook {
 
         self.deferred_parts
             .get_path(AuxCategory::DocProperties, "docProps/core.xml")
-            .and_then(|bytes| {
-                let xml_str = String::from_utf8_lossy(bytes);
-                sheetkit_xml::doc_props::deserialize_core_properties(&xml_str).ok()
-            })
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|xml| sheetkit_xml::doc_props::deserialize_core_properties(xml).ok())
             .as_ref()
             .map(crate::doc_props::DocProperties::from)
             .unwrap_or_default()
@@ -1211,9 +1207,11 @@ impl Workbook {
         self.deferred_parts
             .get_path(AuxCategory::DocProperties, "docProps/app.xml")
             .and_then(|bytes| {
-                let xml_str = String::from_utf8_lossy(bytes);
-                super::io::xml_from_str::<sheetkit_xml::doc_props::ExtendedProperties>(&xml_str)
-                    .ok()
+                crate::workbook::aux::parse_aux_xml::<sheetkit_xml::doc_props::ExtendedProperties>(
+                    "docProps/app.xml",
+                    bytes,
+                )
+                .ok()
             })
             .as_ref()
             .map(crate::doc_props::AppProperties::from)
@@ -1253,10 +1251,8 @@ impl Workbook {
 
         self.deferred_parts
             .get_path(AuxCategory::DocProperties, "docProps/custom.xml")
-            .and_then(|bytes| {
-                let xml_str = String::from_utf8_lossy(bytes);
-                sheetkit_xml::doc_props::deserialize_custom_properties(&xml_str).ok()
-            })
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|xml| sheetkit_xml::doc_props::deserialize_custom_properties(xml).ok())
             .as_ref()
             .and_then(|props| crate::doc_props::find_custom_property(props, name))
     }
@@ -1362,7 +1358,7 @@ impl Workbook {
         };
 
         self.hydrate_slicers();
-        self.hydrate_tables();
+        self.hydrate_tables()?;
         crate::slicer::validate_slicer_config(config)?;
 
         let sheet_idx = self.sheet_index(sheet)?;
@@ -1550,9 +1546,9 @@ impl Workbook {
                 if slicer_defs.iter().any(|(existing, _)| existing == path) {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(sd) =
-                    super::io::xml_from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
+                if let Ok(sd) = crate::workbook::aux::parse_aux_xml::<
+                    sheetkit_xml::slicer::SlicerDefinitions,
+                >(path, bytes)
                 {
                     slicer_defs.push((path.clone(), sd));
                 }
@@ -1564,8 +1560,10 @@ impl Workbook {
                 if slicer_caches.iter().any(|(existing, _)| existing == path) {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Some(cache) = sheetkit_xml::slicer::parse_slicer_cache(&xml_str) {
+                if let Some(cache) = std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(sheetkit_xml::slicer::parse_slicer_cache)
+                {
                     slicer_caches.push((path.clone(), cache));
                 }
             }
@@ -1594,9 +1592,9 @@ impl Workbook {
                 if tables.iter().any(|(existing, _, _)| existing == path) {
                     continue;
                 }
-                let xml_str = String::from_utf8_lossy(bytes);
-                if let Ok(table_xml) =
-                    super::io::xml_from_str::<sheetkit_xml::table::TableXml>(&xml_str)
+                if let Ok(table_xml) = crate::workbook::aux::parse_aux_xml::<
+                    sheetkit_xml::table::TableXml,
+                >(path, bytes)
                 {
                     let table_sheet_idx = resolve_table_sheet_idx(path);
                     tables.push((path.clone(), table_xml, table_sheet_idx));

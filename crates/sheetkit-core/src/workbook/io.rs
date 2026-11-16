@@ -383,6 +383,10 @@ impl Workbook {
         let mut vba_blob: Option<Vec<u8>> = None;
         let mut tables: Vec<(String, sheetkit_xml::table::TableXml, usize)> = Vec::new();
 
+        // Auxiliary parts that failed to decode or parse during an eager load.
+        // They are kept deferred, as in Lazy mode, so the feature getter
+        // reports the error and save writes the original bytes back.
+        let mut unparsed_aux_parts: HashSet<String> = HashSet::new();
         if !skip_aux {
             let mut drawing_path_to_idx: HashMap<String, usize> = HashMap::new();
             let mut drawing_paths: HashSet<String> = HashSet::new();
@@ -398,11 +402,19 @@ impl Workbook {
                     .find(|r| r.rel_type == rel_types::COMMENTS)
                 {
                     let comment_path = resolve_relationship_target(sheet_path, &comment_rel.target);
-                    if let Some(comments) =
-                        read_optional_xml_part::<Comments, _>(archive, &comment_path)?
-                    {
-                        sheet_comments[sheet_idx] = Some(comments);
-                        known_paths.insert(comment_path);
+                    match read_xml_entry::<Comments, _>(
+                        archive,
+                        &comment_path,
+                        PartPresence::Optional,
+                    )? {
+                        Some(Ok(comments)) => {
+                            sheet_comments[sheet_idx] = Some(comments);
+                            known_paths.insert(comment_path);
+                        }
+                        Some(Err(_)) => {
+                            unparsed_aux_parts.insert(comment_path);
+                        }
+                        None => {}
                     }
                 }
 
@@ -545,8 +557,9 @@ impl Workbook {
             // Parse each document-property part independently while retaining
             // its original bytes, including malformed or unsupported content.
             if let Some(bytes) = read_optional_bytes_part(archive, "docProps/core.xml")? {
-                let xml = String::from_utf8_lossy(&bytes);
-                core_properties = sheetkit_xml::doc_props::deserialize_core_properties(&xml).ok();
+                core_properties = std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|xml| sheetkit_xml::doc_props::deserialize_core_properties(xml).ok());
                 raw_doc_props.insert("docProps/core.xml".to_string(), bytes);
                 known_paths.insert("docProps/core.xml".to_string());
             }
@@ -556,9 +569,9 @@ impl Workbook {
                 known_paths.insert("docProps/app.xml".to_string());
             }
             if let Some(bytes) = read_optional_bytes_part(archive, "docProps/custom.xml")? {
-                let xml = String::from_utf8_lossy(&bytes);
-                custom_properties =
-                    sheetkit_xml::doc_props::deserialize_custom_properties(&xml).ok();
+                custom_properties = std::str::from_utf8(&bytes).ok().and_then(|xml| {
+                    sheetkit_xml::doc_props::deserialize_custom_properties(xml).ok()
+                });
                 raw_doc_props.insert("docProps/custom.xml".to_string(), bytes);
                 known_paths.insert("docProps/custom.xml".to_string());
             }
@@ -622,6 +635,10 @@ impl Workbook {
             }
 
             // Parse threaded comments per-sheet and the workbook-level person list.
+            // Lazy hydration is all-or-nothing for these parts, so one failure
+            // keeps all of them deferred.
+            let mut threaded_paths: Vec<String> = Vec::new();
+            let mut threaded_parse_failed = false;
             for (sheet_idx, sheet_path) in worksheet_paths.iter().enumerate() {
                 let Some(rels) = worksheet_rels.get(&sheet_idx) else {
                     continue;
@@ -630,14 +647,21 @@ impl Workbook {
                     r.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT
                 }) {
                     let tc_path = resolve_relationship_target(sheet_path, &tc_rel.target);
-                    if let Some(tc) = read_optional_xml_part::<
-                        sheetkit_xml::threaded_comment::ThreadedComments,
-                        _,
-                    >(archive, &tc_path)?
-                    {
-                        sheet_threaded_comments[sheet_idx] = Some(tc);
-                        known_paths.insert(tc_path);
+                    match read_xml_entry::<sheetkit_xml::threaded_comment::ThreadedComments, _>(
+                        archive,
+                        &tc_path,
+                        PartPresence::Optional,
+                    )? {
+                        Some(Ok(tc)) => {
+                            sheet_threaded_comments[sheet_idx] = Some(tc);
+                            known_paths.insert(tc_path.clone());
+                        }
+                        Some(Err(_)) => {
+                            threaded_parse_failed = true;
+                        }
+                        None => {}
                     }
+                    threaded_paths.push(tc_path);
                 }
             }
 
@@ -651,27 +675,49 @@ impl Workbook {
                 {
                     let person_path =
                         resolve_relationship_target("xl/workbook.xml", &person_rel.target);
-                    if let Some(pl) = read_optional_xml_part::<
-                        sheetkit_xml::threaded_comment::PersonList,
-                        _,
-                    >(archive, &person_path)?
-                    {
-                        known_paths.insert(person_path);
-                        found = Some(pl);
+                    match read_xml_entry::<sheetkit_xml::threaded_comment::PersonList, _>(
+                        archive,
+                        &person_path,
+                        PartPresence::Optional,
+                    )? {
+                        Some(Ok(pl)) => {
+                            known_paths.insert(person_path);
+                            found = Some(pl);
+                        }
+                        Some(Err(_)) => {
+                            threaded_parse_failed = true;
+                            threaded_paths.push(person_path);
+                        }
+                        None => {}
                     }
                 }
-                if found.is_none() {
-                    if let Some(pl) = read_optional_xml_part::<
-                        sheetkit_xml::threaded_comment::PersonList,
-                        _,
-                    >(archive, "xl/persons/person.xml")?
-                    {
-                        known_paths.insert("xl/persons/person.xml".to_string());
-                        found = Some(pl);
+                if found.is_none() && !threaded_parse_failed {
+                    match read_xml_entry::<sheetkit_xml::threaded_comment::PersonList, _>(
+                        archive,
+                        "xl/persons/person.xml",
+                        PartPresence::Optional,
+                    )? {
+                        Some(Ok(pl)) => {
+                            known_paths.insert("xl/persons/person.xml".to_string());
+                            found = Some(pl);
+                        }
+                        Some(Err(_)) => {
+                            threaded_parse_failed = true;
+                            threaded_paths.push("xl/persons/person.xml".to_string());
+                        }
+                        None => {}
                     }
                 }
                 found.unwrap_or_default()
             };
+            if threaded_parse_failed {
+                for path in threaded_paths {
+                    known_paths.remove(&path);
+                    unparsed_aux_parts.insert(path);
+                }
+                sheet_threaded_comments.fill(None);
+                person_list = sheetkit_xml::threaded_comment::PersonList::default();
+            }
 
             // Parse table parts referenced from worksheet relationships.
             for (sheet_idx, sheet_path) in worksheet_paths.iter().enumerate() {
@@ -685,12 +731,17 @@ impl Workbook {
                     let table_path = resolve_relationship_target(sheet_path, &rel.target);
                     // parse_table_xml keeps extLst/sortState and the source
                     // snapshot used for byte-identical passthrough.
-                    let parsed = read_optional_part(archive, &table_path, true, false)?
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .and_then(|xml| sheetkit_xml::table::parse_table_xml(&xml).ok());
+                    let Some(bytes) = read_optional_part(archive, &table_path, true, false)? else {
+                        continue;
+                    };
+                    let parsed = std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(|xml| sheetkit_xml::table::parse_table_xml(xml).ok());
                     if let Some(table_xml) = parsed {
                         known_paths.insert(table_path.clone());
                         tables.push((table_path, table_xml, sheet_idx));
+                    } else {
+                        unparsed_aux_parts.insert(table_path);
                     }
                 }
             }
@@ -741,7 +792,9 @@ impl Workbook {
                 // Every remaining entry is preserved, so a corrupt one must
                 // fail the open instead of disappearing on the next save.
                 let bytes = read_bytes_part(archive, &name)?;
-                if skip_aux && crate::workbook::aux::classify_deferred_path(&name).is_some() {
+                if (skip_aux || unparsed_aux_parts.contains(&name))
+                    && crate::workbook::aux::classify_deferred_path(&name).is_some()
+                {
                     deferred_parts.insert(name, bytes);
                 } else {
                     unknown_parts.push((name, bytes));

@@ -284,7 +284,34 @@ fn category_bit(cat: AuxCategory) -> u32 {
 }
 
 use super::Workbook;
+use crate::error::{Error, Result};
 use sheetkit_xml::relationships::rel_types;
+
+/// Decode an auxiliary XML part as strict UTF-8, the encoding the main parts
+/// are read with. Returns the text, or `Error::XmlDeserialize` naming
+/// `path` when the bytes are not valid UTF-8 (UTF-16 parts included).
+pub(crate) fn decode_aux_xml<'a>(path: &str, bytes: &'a [u8]) -> Result<&'a str> {
+    std::str::from_utf8(bytes).map_err(|error| aux_part_error(path, error))
+}
+
+/// Build the typed error for an auxiliary part at `path` that could not be
+/// decoded or parsed.
+pub(crate) fn aux_part_error(path: &str, error: impl std::fmt::Display) -> Error {
+    Error::XmlDeserialize(format!("{path}: {error}"))
+}
+
+/// Strictly decode and deserialize an auxiliary XML part at `path` with the
+/// bounded deserializer. Returns the typed value, the resource-limit error
+/// when the active element budget is exhausted, or otherwise the error from
+/// [`aux_part_error`].
+pub(crate) fn parse_aux_xml<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
+    super::io::xml_from_str(decode_aux_xml(path, bytes)?).map_err(|error| {
+        match sheetkit_xml::element_budget::violation() {
+            Some(violation) => super::budget::typed_element_limit_error(violation),
+            None => aux_part_error(path, error),
+        }
+    })
+}
 
 /// Inverse of `relationship_part_path`: given a rels path like
 /// `xl/drawings/_rels/drawing1.xml.rels`, return the owner part path
@@ -318,27 +345,24 @@ impl Workbook {
         for (path, bytes) in self.deferred_parts.take(AuxCategory::DocProperties) {
             match path.as_str() {
                 "docProps/core.xml" => {
-                    let xml = String::from_utf8_lossy(&bytes);
                     if self.core_properties.is_none() {
-                        self.core_properties =
-                            sheetkit_xml::doc_props::deserialize_core_properties(&xml).ok();
+                        self.core_properties = decode_aux_xml(&path, &bytes).ok().and_then(|xml| {
+                            sheetkit_xml::doc_props::deserialize_core_properties(xml).ok()
+                        });
                     }
                 }
                 "docProps/app.xml" => {
-                    let xml = String::from_utf8_lossy(&bytes);
                     if self.app_properties.is_none() {
-                        self.app_properties = super::io::xml_from_str::<
+                        self.app_properties = parse_aux_xml::<
                             sheetkit_xml::doc_props::ExtendedProperties,
-                        >(&xml)
+                        >(&path, &bytes)
                         .ok();
                     }
                 }
-                "docProps/custom.xml" => {
-                    let xml = String::from_utf8_lossy(&bytes);
-                    if self.custom_properties.is_none() {
-                        self.custom_properties =
-                            sheetkit_xml::doc_props::deserialize_custom_properties(&xml).ok();
-                    }
+                "docProps/custom.xml" if self.custom_properties.is_none() => {
+                    self.custom_properties = decode_aux_xml(&path, &bytes).ok().and_then(|xml| {
+                        sheetkit_xml::doc_props::deserialize_custom_properties(xml).ok()
+                    });
                 }
                 _ => {}
             }
@@ -350,23 +374,34 @@ impl Workbook {
     ///
     /// Parses deferred table XML parts and associates them with sheets via
     /// worksheet relationships. Called before table queries or mutations.
-    pub(crate) fn hydrate_tables(&mut self) {
+    /// When any table part cannot be decoded or parsed, returns its typed
+    /// error and leaves every deferred table part in place, so save writes
+    /// the original bytes back.
+    pub(crate) fn hydrate_tables(&mut self) -> Result<()> {
         if !self.deferred_parts.has_category(AuxCategory::Tables) {
-            return;
+            return Ok(());
         }
 
-        let table_entries = self.deferred_parts.take(AuxCategory::Tables);
-        let owners = self.sheets_referencing_parts(rel_types::TABLE, &table_entries);
-        for ((path, bytes), sheets) in table_entries.into_iter().zip(owners) {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(table_xml) = sheetkit_xml::table::parse_table_xml(&xml_str) {
-                if let Some(&sheet_idx) = sheets.first() {
-                    self.tables.push((path, table_xml, sheet_idx));
-                }
+        let entries = self
+            .deferred_parts
+            .entries(AuxCategory::Tables)
+            .unwrap_or(&[]);
+        let mut parsed = Vec::with_capacity(entries.len());
+        for (path, bytes) in entries {
+            let table_xml = sheetkit_xml::table::parse_table_xml(decode_aux_xml(path, bytes)?)
+                .map_err(|error| aux_part_error(path, error))?;
+            parsed.push((path.clone(), table_xml));
+        }
+        let owners = self.sheets_referencing_parts(rel_types::TABLE, entries);
+        self.deferred_parts.take(AuxCategory::Tables);
+        for ((path, table_xml), sheets) in parsed.into_iter().zip(owners) {
+            if let Some(&sheet_idx) = sheets.first() {
+                self.tables.push((path, table_xml, sheet_idx));
             }
         }
 
         self.deferred_parts.mark_dirty(AuxCategory::Tables);
+        Ok(())
     }
 
     /// Hydrate deferred pivot table and cache parts into typed fields.
@@ -389,11 +424,11 @@ impl Workbook {
 
         let pt_entries = self.deferred_parts.take(AuxCategory::PivotTables);
         for (path, bytes) in pt_entries {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(pt) =
-                super::io::xml_from_str::<sheetkit_xml::pivot_table::PivotTableDefinition>(&xml_str)
-            {
-                self.pivot_tables.push((path, pt));
+            match parse_aux_xml::<sheetkit_xml::pivot_table::PivotTableDefinition>(&path, &bytes) {
+                Ok(pt) => self.pivot_tables.push((path, pt)),
+                Err(_) => {
+                    self.deferred_parts.insert(path, bytes);
+                }
             }
         }
 
@@ -403,11 +438,11 @@ impl Workbook {
                 self.deferred_parts.insert(path, bytes);
                 continue;
             }
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(pcd) =
-                super::io::xml_from_str::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&xml_str)
-            {
-                self.pivot_cache_defs.push((path, pcd));
+            match parse_aux_xml::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&path, &bytes) {
+                Ok(pcd) => self.pivot_cache_defs.push((path, pcd)),
+                Err(_) => {
+                    self.deferred_parts.insert(path, bytes);
+                }
             }
         }
 
@@ -425,9 +460,7 @@ impl Workbook {
 
         let slicer_entries = self.deferred_parts.take(AuxCategory::Slicers);
         for (path, bytes) in slicer_entries {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(sd) =
-                super::io::xml_from_str::<sheetkit_xml::slicer::SlicerDefinitions>(&xml_str)
+            if let Ok(sd) = parse_aux_xml::<sheetkit_xml::slicer::SlicerDefinitions>(&path, &bytes)
             {
                 self.slicer_defs.push((path, sd));
             } else {
@@ -437,8 +470,10 @@ impl Workbook {
 
         let cache_entries = self.deferred_parts.take(AuxCategory::SlicerCaches);
         for (path, bytes) in cache_entries {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Some(scd) = sheetkit_xml::slicer::parse_slicer_cache(&xml_str) {
+            let parsed = decode_aux_xml(&path, &bytes)
+                .ok()
+                .and_then(sheetkit_xml::slicer::parse_slicer_cache);
+            if let Some(scd) = parsed {
                 self.slicer_caches.push((path, scd));
             } else {
                 self.deferred_parts.insert(path, bytes);
@@ -447,47 +482,61 @@ impl Workbook {
     }
 
     /// Hydrate deferred threaded comments and person list.
-    pub(crate) fn hydrate_threaded_comments(&mut self) {
+    ///
+    /// When any threaded-comment or person part cannot be decoded or parsed,
+    /// returns its typed error and leaves all of these parts deferred, so
+    /// save writes the original bytes back.
+    pub(crate) fn hydrate_threaded_comments(&mut self) -> Result<()> {
         if !self
             .deferred_parts
             .has_category(AuxCategory::ThreadedComments)
             && !self.deferred_parts.has_category(AuxCategory::PersonList)
         {
-            return;
+            return Ok(());
         }
 
-        let tc_entries = self.deferred_parts.take(AuxCategory::ThreadedComments);
+        let tc_entries = self
+            .deferred_parts
+            .entries(AuxCategory::ThreadedComments)
+            .unwrap_or(&[]);
+        let mut threaded = Vec::with_capacity(tc_entries.len());
+        for (path, bytes) in tc_entries {
+            threaded.push(parse_aux_xml::<
+                sheetkit_xml::threaded_comment::ThreadedComments,
+            >(path, bytes)?);
+        }
         let owners = self.sheets_referencing_parts(
             sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
-            &tc_entries,
+            tc_entries,
         );
-        for ((_path, bytes), sheets) in tc_entries.into_iter().zip(owners) {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(tc) = super::io::xml_from_str::<
-                sheetkit_xml::threaded_comment::ThreadedComments,
-            >(&xml_str)
-            {
-                if let Some(&idx) = sheets.first() {
-                    if idx < self.sheet_threaded_comments.len() {
-                        self.sheet_threaded_comments[idx] = Some(tc);
-                    }
+        let mut person_list = None;
+        for (path, bytes) in self
+            .deferred_parts
+            .entries(AuxCategory::PersonList)
+            .unwrap_or(&[])
+        {
+            person_list = Some(parse_aux_xml::<sheetkit_xml::threaded_comment::PersonList>(
+                path, bytes,
+            )?);
+        }
+        self.deferred_parts.take(AuxCategory::ThreadedComments);
+        self.deferred_parts.take(AuxCategory::PersonList);
+
+        for (tc, sheets) in threaded.into_iter().zip(owners) {
+            if let Some(&idx) = sheets.first() {
+                if idx < self.sheet_threaded_comments.len() {
+                    self.sheet_threaded_comments[idx] = Some(tc);
                 }
             }
         }
-
-        let person_entries = self.deferred_parts.take(AuxCategory::PersonList);
-        for (_path, bytes) in person_entries {
-            let xml_str = String::from_utf8_lossy(&bytes);
-            if let Ok(pl) =
-                super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(&xml_str)
-            {
-                self.person_list = pl;
-            }
+        if let Some(pl) = person_list {
+            self.person_list = pl;
         }
 
         self.deferred_parts
             .mark_dirty(AuxCategory::ThreadedComments);
         self.deferred_parts.mark_dirty(AuxCategory::PersonList);
+        Ok(())
     }
 
     /// Hydrate deferred VBA project binary.
@@ -533,8 +582,7 @@ impl Workbook {
             let sheets_by_entry =
                 self.sheets_referencing_parts(rel_types::DRAWING, &drawing_entries);
             for ((path, bytes), sheets) in drawing_entries.into_iter().zip(sheets_by_entry) {
-                let xml_str = String::from_utf8_lossy(&bytes);
-                let parsed = super::io::xml_from_str::<WsDr>(&xml_str);
+                let parsed = parse_aux_xml::<WsDr>(&path, &bytes);
                 self.remember_raw_graph_part(path.clone(), bytes);
                 if let Ok(drawing) = parsed {
                     let idx = self.drawings.len();
@@ -557,8 +605,7 @@ impl Workbook {
                 drawing_positions.entry(path.clone()).or_insert(position);
             }
             for (path, bytes) in rels_entries {
-                let xml_str = String::from_utf8_lossy(&bytes);
-                let parsed = super::io::xml_from_str::<Relationships>(&xml_str);
+                let parsed = parse_aux_xml::<Relationships>(&path, &bytes);
                 self.remember_raw_graph_part(path.clone(), bytes);
                 if let Ok(rels) = parsed {
                     // Find the drawing index this .rels file belongs to.
@@ -573,8 +620,7 @@ impl Workbook {
         if needs_charts {
             let chart_entries = self.deferred_parts.take(AuxCategory::Charts);
             for (path, bytes) in chart_entries {
-                let xml_str = String::from_utf8_lossy(&bytes);
-                match super::io::xml_from_str::<ChartSpace>(&xml_str) {
+                match parse_aux_xml::<ChartSpace>(&path, &bytes) {
                     Ok(chart) => {
                         self.remember_raw_graph_part(path.clone(), bytes);
                         self.charts.push((path, chart));
@@ -1183,5 +1229,57 @@ mod tests {
         assert!(orig.is_some(), "Original custom property must survive");
         let new_val = wb3.get_custom_property("NewProp");
         assert!(new_val.is_some(), "New custom property must be present");
+    }
+
+    #[test]
+    fn unparseable_pivot_parts_stay_deferred_after_hydration() {
+        let mut wb = Workbook::new();
+        // UTF-16LE with a byte order mark: well-formed XML, not UTF-8.
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "<pivotTableDefinition/>".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let entity = b"<pivotCacheDefinition>&foo;</pivotCacheDefinition>".to_vec();
+        for (path, bytes) in [
+            ("xl/pivotTables/pivotTable1.xml", utf16.clone()),
+            ("xl/pivotCache/pivotCacheDefinition1.xml", entity.clone()),
+            ("xl/pivotCache/pivotCacheRecords1.xml", vec![0xFF, 0xFE]),
+        ] {
+            assert!(wb.deferred_parts.insert(path.to_string(), bytes));
+        }
+
+        wb.hydrate_pivot_tables();
+
+        assert!(wb.pivot_tables.is_empty());
+        assert!(wb.pivot_cache_defs.is_empty());
+        assert!(wb.pivot_cache_records.is_empty());
+        assert_eq!(
+            wb.deferred_parts
+                .get_path(AuxCategory::PivotTables, "xl/pivotTables/pivotTable1.xml"),
+            Some(utf16.as_slice())
+        );
+        assert_eq!(
+            wb.deferred_parts.get_path(
+                AuxCategory::PivotCaches,
+                "xl/pivotCache/pivotCacheDefinition1.xml"
+            ),
+            Some(entity.as_slice())
+        );
+        assert!(wb
+            .deferred_parts
+            .get_path(
+                AuxCategory::PivotCaches,
+                "xl/pivotCache/pivotCacheRecords1.xml"
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn decode_aux_xml_rejects_lossy_input_and_names_the_part() {
+        assert_eq!(decode_aux_xml("xl/a.xml", b"<a/>").unwrap(), "<a/>");
+        match decode_aux_xml("xl/a.xml", &[b'<', 0xFF, b'>']) {
+            Err(Error::XmlDeserialize(message)) => assert!(message.starts_with("xl/a.xml: ")),
+            other => panic!("expected a typed decode error, got {other:?}"),
+        }
     }
 }
