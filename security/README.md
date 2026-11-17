@@ -5,9 +5,9 @@ crates/sheetkit-core/tests and the cargo-fuzz targets in fuzz/.
 
 ## Layout
 
-- fuzz_support.rs: byte-level entry points for the original targets
-  (workbook_open, worksheet_xml, formula, transfer). Replayed on every change
-  by crates/sheetkit-core/tests/security_fuzz_corpus_replay.rs.
+- fuzz_support.rs: byte-level entry points for workbook_open, worksheet_xml,
+  worksheet_write, formula and transfer. Replayed on every change by
+  crates/sheetkit-core/tests/security_fuzz_corpus_replay.rs.
 - fuzz_package.rs: structure-aware drivers for package_api, encrypted_open,
   vba and numfmt. Each input is a plan whose bytes choose a seed workbook, the
   mutations applied to the XML inside its parts, the open mode and the API
@@ -22,6 +22,7 @@ crates/sheetkit-core/tests and the cargo-fuzz targets in fuzz/.
 | --- | --- |
 | workbook_open | ZIP metadata and package open, eager and lazy |
 | worksheet_xml | worksheet XML deserialization and A1 parsing |
+| worksheet_write | the direct worksheet writer against quick-xml's serializer, with and without characters XML 1.0 cannot carry |
 | formula | formula parser and budgeted evaluator |
 | transfer | raw row-transfer decoder and encoder |
 | package_api | mutated XML inside every package part, opened in lazy, eager, eager-auxiliary and stream modes, then every getter, the stream reader, raw transfer, render, CSV, structural edits, copy_sheet, adders and removers, calculate_all, save and an eager reopen of the saved copy |

@@ -43,6 +43,7 @@ jobs:
           - numfmt
           - workbook_open
           - worksheet_xml
+          - worksheet_write
           - formula
           - transfer
     steps:

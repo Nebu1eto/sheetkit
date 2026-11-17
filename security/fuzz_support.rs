@@ -341,3 +341,85 @@ fn transfer_duplicate_columns(v2: bool) -> Vec<u8> {
     }
     bytes
 }
+
+/// Exercises the direct worksheet writer against quick-xml's serializer.
+///
+/// For a worksheet that deserializes, the writer under
+/// `CharPolicy::Keep` must equal quick-xml's output, and under
+/// `CharPolicy::Drop` it must equal that output without the characters
+/// XML 1.0 cannot carry, parse to the end and hold only such characters.
+pub fn exercise_worksheet_write_input(data: &[u8]) -> Outcome {
+    /// Removes characters outside XML 1.0 `Char` from serialized pieces only.
+    struct FilterSink(String);
+
+    impl sheetkit_xml::sheet_writer::WorksheetSink for FilterSink {
+        fn serialized(&mut self, xml: &str) -> std::fmt::Result {
+            self.0.extend(
+                xml.chars()
+                    .filter(|&ch| sheetkit_xml::xstring::is_xml_char(ch)),
+            );
+            Ok(())
+        }
+
+        fn direct(&mut self, xml: &str) -> std::fmt::Result {
+            self.0.push_str(xml);
+            Ok(())
+        }
+    }
+
+    if data.len() > MAX_XML_INPUT_BYTES {
+        return Outcome::HarnessLimit;
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return Outcome::Rejected;
+    };
+    let Ok(worksheet) = quick_xml::de::from_str::<WorksheetXml>(text) else {
+        return Outcome::Rejected;
+    };
+
+    let keep = sheetkit_xml::sheet_writer::worksheet_to_string(&worksheet);
+    let expected = quick_xml::se::to_string(&worksheet);
+    let expected = match (keep, expected) {
+        (Ok(keep), Ok(expected)) => {
+            assert_eq!(
+                keep, expected,
+                "the writer must equal quick-xml's serializer"
+            );
+            expected
+        }
+        (Err(_), Err(_)) => return Outcome::Accepted,
+        (keep, expected) => panic!(
+            "only one serializer failed: writer {:?}, quick-xml {:?}",
+            keep.err(),
+            expected.err()
+        ),
+    };
+
+    let mut sink = FilterSink(String::new());
+    sheetkit_xml::sheet_writer::write_worksheet(
+        &worksheet,
+        sheetkit_xml::sheet_writer::CharPolicy::Drop,
+        &mut sink,
+    )
+    .expect("a string sink cannot fail");
+    let drop = sink.0;
+    let filtered: String = expected
+        .chars()
+        .filter(|&ch| sheetkit_xml::xstring::is_xml_char(ch))
+        .collect();
+    assert_eq!(
+        drop, filtered,
+        "Drop must remove exactly the non-XML characters"
+    );
+    assert!(drop.chars().all(sheetkit_xml::xstring::is_xml_char));
+    let mut reader = quick_xml::Reader::from_str(&drop);
+    reader.config_mut().check_end_names = true;
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("the written worksheet is not well-formed: {error}"),
+        }
+    }
+    Outcome::Accepted
+}

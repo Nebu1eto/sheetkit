@@ -37,6 +37,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "worksheet_write"
+path = "fuzz_targets/worksheet_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "formula"
 path = "fuzz_targets/formula.rs"
 test = false

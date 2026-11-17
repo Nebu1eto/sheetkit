@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fuzz_support::{
-    exercise_formula_input, exercise_transfer_input, exercise_xml_input, exercise_zip_input,
-    materialize_seed, Outcome,
+    exercise_formula_input, exercise_transfer_input, exercise_worksheet_write_input,
+    exercise_xml_input, exercise_zip_input, materialize_seed, Outcome,
 };
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::raw_transfer_write::{cells_to_raw_buffer, raw_buffer_to_cells};
@@ -169,6 +169,22 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
                 "v2-valid-number.seed",
             ],
         ),
+        (
+            4,
+            "worksheet_write",
+            &[
+                "cell-forms.seed",
+                "character-references.seed",
+                "head-and-tail-fields.seed",
+                "malformed.seed",
+                "markup-escapes.seed",
+                "raw-control-characters.seed",
+                "rich-inline-text.seed",
+                "shared-formulas.seed",
+                "wide-row-2000-cells.seed",
+                "xstring-escapes.seed",
+            ],
+        ),
     ] {
         let entries: Vec<_> = fs::read_dir(root.join(directory))
             .unwrap()
@@ -211,6 +227,7 @@ fn exercise(target: usize, input: &[u8]) -> Vec<Outcome> {
             vec![parse, evaluate]
         }
         3 => vec![exercise_transfer_input(input)],
+        4 => vec![exercise_worksheet_write_input(input)],
         _ => unreachable!(),
     }
 }
@@ -263,6 +280,10 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
                 assert_eq!(outcomes[0], Outcome::Accepted, "{}", path.display());
             }
             _ => assert_eq!(outcomes[0], Outcome::Rejected, "{}", path.display()),
+        },
+        4 => match name.as_ref() {
+            "malformed.seed" => assert_eq!(outcomes, [Outcome::Rejected], "{}", path.display()),
+            _ => assert_eq!(outcomes, [Outcome::Accepted], "{}", path.display()),
         },
         _ => unreachable!(),
     }
