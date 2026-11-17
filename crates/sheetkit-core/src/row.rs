@@ -310,6 +310,10 @@ impl CellScalar<'_> {
 
 /// Classify a cell's non-formula value. See [`try_parse_cell_type_value`]
 /// for the rules.
+///
+/// Inlined so the per-cell encoders match the returned variant without a
+/// call and an intermediate value; the cold paths stay out of line.
+#[inline(always)]
 pub(crate) fn classify_cell_scalar<'a>(
     cell_type: CellTypeTag,
     value: Option<&'a str>,
@@ -407,8 +411,15 @@ fn trim_padded_xml_whitespace(value: &str) -> &str {
 fn parse_number_trimmed(trimmed: &str, original: &str) -> Result<f64> {
     match trimmed.parse::<f64>() {
         Ok(number) if number.is_finite() => Ok(number),
-        _ => Err(Error::Internal(format!("invalid number: {original}"))),
+        _ => Err(invalid_number(original)),
     }
+}
+
+/// Error for a rejected numeric cell value, kept out of line.
+#[cold]
+#[inline(never)]
+fn invalid_number(original: &str) -> Error {
+    Error::Internal(format!("invalid number: {original}"))
 }
 
 /// Parse a boolean cell value: `1` or `true` (ASCII case-insensitive) is
@@ -427,18 +438,33 @@ fn shared_string_trimmed<'a>(
     trimmed: &str,
     original: &str,
 ) -> Result<(usize, &'a str)> {
-    let index: usize = trimmed
-        .parse()
-        .map_err(|_| Error::Internal(format!("invalid SST index: {original}")))?;
+    let Ok(index) = trimmed.parse::<usize>() else {
+        return Err(invalid_sst_index(original));
+    };
     match sst.get(index) {
         Some(text) => Ok((index, text)),
-        None => Err(Error::Internal(format!("SST index {index} out of bounds"))),
+        None => Err(sst_index_out_of_bounds(index)),
     }
+}
+
+/// Error for a malformed shared string index, kept out of line.
+#[cold]
+#[inline(never)]
+fn invalid_sst_index(original: &str) -> Error {
+    Error::Internal(format!("invalid SST index: {original}"))
+}
+
+/// Error for a shared string index past the table, kept out of line.
+#[cold]
+#[inline(never)]
+fn sst_index_out_of_bounds(index: usize) -> Error {
+    Error::Internal(format!("SST index {index} out of bounds"))
 }
 
 /// Parse an already trimmed `t="d"` cell value: a numeric serial, an ISO 8601
 /// date-time, or an ISO 8601 date. The error quotes `original`, the untrimmed
 /// value.
+#[inline(never)]
 fn parse_date_trimmed(trimmed: &str, original: &str) -> Result<f64> {
     trimmed
         .parse::<f64>()

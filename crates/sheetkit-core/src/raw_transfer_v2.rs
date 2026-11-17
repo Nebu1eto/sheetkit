@@ -49,7 +49,7 @@ use std::collections::HashMap;
 
 use crate::error::{Error, Result};
 use crate::raw_transfer::{
-    format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver,
+    format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver, SheetScan,
 };
 use crate::resource::ResourceDimension;
 use crate::row::CellScalar;
@@ -116,6 +116,18 @@ impl CellPayload<'_> {
         }
     }
 
+    /// Payload size without limit checks.
+    #[inline]
+    fn unchecked_size(&self) -> u64 {
+        match self {
+            CellPayload::Empty => 0,
+            CellPayload::Number(_) => 8,
+            CellPayload::Bool(_) => 1,
+            CellPayload::Str(s) => 4 + s.len() as u64,
+            CellPayload::Ref(_) => 4,
+        }
+    }
+
     fn write_to(&self, buf: &mut Vec<u8>) -> Result<()> {
         match self {
             CellPayload::Empty => {}
@@ -137,21 +149,104 @@ impl CellPayload<'_> {
     }
 }
 
+/// One occupied row: its number and the range of its cells in
+/// [`SheetEntriesV2::cells`].
+struct RowSpan {
+    row_num: u32,
+    start: usize,
+    end: usize,
+}
+
+/// The cells of all occupied rows in one list with one span per row, so
+/// collecting a sheet allocates twice instead of once per row.
+struct SheetEntriesV2<'a> {
+    rows: Vec<RowSpan>,
+    cells: Vec<CellEntryV2<'a>>,
+}
+
+/// A row with its own cell list. Used only to order rows that are not
+/// strictly ascending exactly as the row-per-allocation layout was ordered.
 struct RowEntriesV2<'a> {
     row_num: u32,
     cells: Vec<CellEntryV2<'a>>,
 }
 
-impl RowEntriesV2<'_> {
-    /// Byte size of the cell data for this row (cell_count u16 + all cells).
-    fn byte_size(&self, limits: TraversalLimits) -> Result<u64> {
-        let mut size = 2u64;
-        for cell in &self.cells {
-            size = checked_output_add(size, 3, limits)?;
-            size = checked_output_add(size, cell.payload.byte_size(limits)?, limits)?;
-        }
-        Ok(size)
+impl<'a> SheetEntriesV2<'a> {
+    fn row_cells(&self, row: &RowSpan) -> &[CellEntryV2<'a>] {
+        &self.cells[row.start..row.end]
     }
+
+    /// Orders rows by row number. Strictly ascending rows are already in
+    /// order. Otherwise the rows are moved into [`RowEntriesV2`] values and
+    /// sorted with `sort_unstable_by_key`, which places rows with equal
+    /// numbers exactly as sorting that layout always has.
+    fn sort_rows(&mut self) -> Result<()> {
+        if self
+            .rows
+            .windows(2)
+            .all(|pair| pair[0].row_num < pair[1].row_num)
+        {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(self.rows.len())
+            .map_err(|_| Error::Internal("raw transfer v2 row allocation failed".to_string()))?;
+        let total_cells = self.cells.len();
+        let mut cells = std::mem::take(&mut self.cells).into_iter();
+        for row in &self.rows {
+            let len = row.end - row.start;
+            let mut row_cells = Vec::new();
+            row_cells.try_reserve_exact(len).map_err(|_| {
+                Error::Internal("raw transfer v2 cell allocation failed".to_string())
+            })?;
+            row_cells.extend(cells.by_ref().take(len));
+            rows.push(RowEntriesV2 {
+                row_num: row.row_num,
+                cells: row_cells,
+            });
+        }
+        rows.sort_unstable_by_key(|row| row.row_num);
+        let mut flat = Vec::new();
+        flat.try_reserve_exact(total_cells)
+            .map_err(|_| Error::Internal("raw transfer v2 cell allocation failed".to_string()))?;
+        self.rows.clear();
+        for row in rows {
+            let start = flat.len();
+            flat.extend(row.cells);
+            self.rows.push(RowSpan {
+                row_num: row.row_num,
+                start,
+                end: flat.len(),
+            });
+        }
+        self.cells = flat;
+        Ok(())
+    }
+}
+
+/// Byte size of one row's cell data (cell_count u16 + all cells).
+///
+/// Every partial sum the checked computation tests is at most the plain
+/// total, so a total within `max_output_bytes` passes all of those checks
+/// and is returned directly. Otherwise the checked computation runs and
+/// reports the same error at the same point.
+fn row_byte_size(cells: &[CellEntryV2<'_>], limits: TraversalLimits) -> Result<u64> {
+    let total = cells.iter().try_fold(2u64, |size, cell| {
+        size.checked_add(3 + cell.payload.unchecked_size())
+    });
+    match total {
+        Some(total) if total <= limits.max_output_bytes() => Ok(total),
+        _ => checked_row_byte_size(cells, limits),
+    }
+}
+
+fn checked_row_byte_size(cells: &[CellEntryV2<'_>], limits: TraversalLimits) -> Result<u64> {
+    let mut size = 2u64;
+    for cell in cells {
+        size = checked_output_add(size, 3, limits)?;
+        size = checked_output_add(size, cell.payload.byte_size(limits)?, limits)?;
+    }
+    Ok(size)
 }
 
 /// Serialize a worksheet's cell data into a compact binary buffer using v2 format.
@@ -213,7 +308,14 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         return write_empty_buffer(limits);
     }
 
-    let (min_row, max_row, min_col, max_col, total_cells) = scan_dimensions(ws, limits)?;
+    let SheetScan {
+        min_row,
+        max_row,
+        min_col,
+        max_col,
+        total_cells,
+        has_formula,
+    } = scan_dimensions(ws, limits)?;
 
     if total_cells == 0 {
         return write_empty_buffer(limits);
@@ -235,8 +337,12 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     let col_count = rect.column_count();
 
     let mut raw_value_budget = RawValueBudget::new(limits);
-    let shared_formulas = SharedFormulaResolver::new(ws, &mut raw_value_budget)?;
-    let (mut cell_entries, shared_strings) = collect_cell_entries_v2(
+    let shared_formulas = if has_formula {
+        SharedFormulaResolver::new(ws, &mut raw_value_budget)?
+    } else {
+        SharedFormulaResolver::without_formulas()
+    };
+    let (mut entries, shared_strings) = collect_cell_entries_v2(
         ws,
         sst,
         &shared_formulas,
@@ -245,10 +351,11 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         style_is_date,
         limits,
         occupied_rows,
+        total_cells,
     )?;
-    cell_entries.sort_unstable_by_key(|row| row.row_num);
+    entries.sort_rows()?;
     let has_string_refs = if options.string_references() {
-        apply_shared_string_refs(&mut cell_entries, shared_strings)?
+        apply_shared_string_refs(&mut entries, shared_strings)?
     } else {
         false
     };
@@ -263,10 +370,10 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     let row_index_size = checked_output_mul(row_count, 8, limits)?;
     let mut row_sizes = Vec::new();
     row_sizes
-        .try_reserve_exact(cell_entries.len())
+        .try_reserve_exact(entries.rows.len())
         .map_err(|_| Error::Internal("raw transfer v2 row size allocation failed".to_string()))?;
-    let cell_data_size = cell_entries.iter().try_fold(0u64, |total, row| {
-        let row_size = row.byte_size(limits)?;
+    let cell_data_size = entries.rows.iter().try_fold(0u64, |total, row| {
+        let row_size = row_byte_size(entries.row_cells(row), limits)?;
         row_sizes.push(row_size);
         checked_output_add(total, row_size, limits)
     })?;
@@ -278,7 +385,7 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     let total_size = usize::try_from(total_size)
         .map_err(|_| Error::Internal("raw transfer v2 output is not addressable".to_string()))?;
 
-    validate_cell_data_v2(&cell_entries, cell_data_size)?;
+    validate_cell_data_v2(&entries, cell_data_size)?;
     validate_row_index_v2(&row_sizes, row_index_size)?;
 
     let mut buf = Vec::new();
@@ -291,8 +398,8 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     buf.extend_from_slice(&(col_count as u16).to_le_bytes());
     buf.extend_from_slice(&flags.to_le_bytes());
 
-    write_row_index_v2(&mut buf, &cell_entries, &row_sizes)?;
-    write_cell_data_v2(&mut buf, &cell_entries)?;
+    write_row_index_v2(&mut buf, &entries.rows, &row_sizes)?;
+    write_cell_data_v2(&mut buf, &entries)?;
     debug_assert_eq!(buf.len(), total_size);
 
     Ok(buf)
@@ -311,15 +418,13 @@ fn write_empty_buffer(limits: TraversalLimits) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn scan_dimensions(
-    ws: &WorksheetXml,
-    limits: TraversalLimits,
-) -> Result<(u32, u32, u32, u32, u64)> {
+fn scan_dimensions(ws: &WorksheetXml, limits: TraversalLimits) -> Result<SheetScan> {
     let mut min_row = u32::MAX;
     let mut max_row = 0u32;
     let mut min_col = u32::MAX;
     let mut max_col = 0u32;
     let mut total_cells = 0u64;
+    let mut has_formula = false;
 
     for row in &ws.sheet_data.rows {
         if row.cells.is_empty() {
@@ -339,14 +444,29 @@ fn scan_dimensions(
             let col = resolve_col(cell)?;
             min_col = min_col.min(col);
             max_col = max_col.max(col);
+            has_formula |= cell.f.is_some();
         }
     }
 
     if total_cells == 0 {
-        return Ok((1, 1, 1, 1, 0));
+        return Ok(SheetScan {
+            min_row: 1,
+            max_row: 1,
+            min_col: 1,
+            max_col: 1,
+            total_cells: 0,
+            has_formula: false,
+        });
     }
 
-    Ok((min_row, max_row, min_col, max_col, total_cells))
+    Ok(SheetScan {
+        min_row,
+        max_row,
+        min_col,
+        max_col,
+        total_cells,
+        has_formula,
+    })
 }
 
 fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
@@ -432,7 +552,7 @@ impl FirstOccurrences {
 /// output order, with a reference to that cell's record. Returns whether a
 /// reference was written.
 fn apply_shared_string_refs(
-    rows: &mut [RowEntriesV2<'_>],
+    entries: &mut SheetEntriesV2<'_>,
     cells: SharedStringCells,
 ) -> Result<bool> {
     let Some(mut first) = FirstOccurrences::new(&cells)? else {
@@ -442,9 +562,9 @@ fn apply_shared_string_refs(
     // Offsets only grow; sizes are checked against the output limits later,
     // and an offset past u32 is simply not recorded as a target.
     let mut position = 0u64;
-    for row in rows {
+    for row in &entries.rows {
         position = position.saturating_add(2);
-        for cell in &mut row.cells {
+        for cell in &mut entries.cells[row.start..row.end] {
             let cell_offset = position;
             if cell.sst_index != NO_SST_INDEX {
                 if let Some(target) = first.get(cell.sst_index) {
@@ -478,13 +598,20 @@ fn collect_cell_entries_v2<'a>(
     style_is_date: &[bool],
     limits: TraversalLimits,
     occupied_rows: u64,
-) -> Result<(Vec<RowEntriesV2<'a>>, SharedStringCells)> {
-    let mut result = Vec::new();
+    total_cells: u64,
+) -> Result<(SheetEntriesV2<'a>, SharedStringCells)> {
+    let mut rows = Vec::new();
     let occupied_rows = usize::try_from(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer v2 row count is not addressable".to_string()))?;
-    result
-        .try_reserve_exact(occupied_rows)
+    rows.try_reserve_exact(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer v2 row allocation failed".to_string()))?;
+    let mut cells = Vec::new();
+    let total_cells = usize::try_from(total_cells).map_err(|_| {
+        Error::Internal("raw transfer v2 cell count is not addressable".to_string())
+    })?;
+    cells
+        .try_reserve_exact(total_cells)
+        .map_err(|_| Error::Internal("raw transfer v2 cell allocation failed".to_string()))?;
     let mut payload_bytes = 0u64;
     let mut shared_strings = SharedStringCells::default();
 
@@ -498,10 +625,7 @@ fn collect_cell_entries_v2<'a>(
             limits.max_columns(),
             row.cells.len() as u64,
         )?;
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(row.cells.len())
-            .map_err(|_| Error::Internal("raw transfer v2 cell allocation failed".to_string()))?;
+        let start = cells.len();
         for cell in &row.cells {
             let col = resolve_col(cell)?;
             let relative_col = (col - min_col) as u16;
@@ -526,13 +650,14 @@ fn collect_cell_entries_v2<'a>(
             });
         }
 
-        result.push(RowEntriesV2 {
+        rows.push(RowSpan {
             row_num: row.r,
-            cells,
+            start,
+            end: cells.len(),
         });
     }
 
-    Ok((result, shared_strings))
+    Ok((SheetEntriesV2 { rows, cells }, shared_strings))
 }
 
 /// Encode one cell. Returns the type tag, the payload, and the shared
@@ -615,11 +740,11 @@ fn bounded_string<'a>(
 }
 
 /// Check every cell-data conversion before the single output write.
-fn validate_cell_data_v2(row_entries: &[RowEntriesV2<'_>], total: u64) -> Result<()> {
+fn validate_cell_data_v2(entries: &SheetEntriesV2<'_>, total: u64) -> Result<()> {
     usize::try_from(total)
         .map_err(|_| Error::Internal("raw transfer v2 cell data is too large".to_string()))?;
-    for row in row_entries {
-        u16::try_from(row.cells.len())
+    for row in &entries.rows {
+        u16::try_from(row.end - row.start)
             .map_err(|_| Error::Internal("raw transfer v2 row has too many cells".to_string()))?;
     }
     Ok(())
@@ -642,13 +767,9 @@ fn validate_row_index_v2(row_sizes: &[u64], total: u64) -> Result<()> {
 
 /// Write the row index. [`validate_row_index_v2`] checked the conversions
 /// before allocation; they are checked again here instead of truncated.
-fn write_row_index_v2(
-    buf: &mut Vec<u8>,
-    row_entries: &[RowEntriesV2<'_>],
-    row_sizes: &[u64],
-) -> Result<()> {
+fn write_row_index_v2(buf: &mut Vec<u8>, rows: &[RowSpan], row_sizes: &[u64]) -> Result<()> {
     let mut byte_offset = 0u32;
-    for (row, row_size) in row_entries.iter().zip(row_sizes) {
+    for (row, row_size) in rows.iter().zip(row_sizes) {
         buf.extend_from_slice(&row.row_num.to_le_bytes());
         buf.extend_from_slice(&byte_offset.to_le_bytes());
         byte_offset = byte_offset
@@ -664,12 +785,13 @@ fn write_row_index_v2(
 
 /// Write the cell data. Row cell counts were checked by
 /// [`validate_cell_data_v2`]; string lengths are checked as they are written.
-fn write_cell_data_v2(buf: &mut Vec<u8>, row_entries: &[RowEntriesV2<'_>]) -> Result<()> {
-    for row in row_entries {
-        let count = u16::try_from(row.cells.len())
+fn write_cell_data_v2(buf: &mut Vec<u8>, entries: &SheetEntriesV2<'_>) -> Result<()> {
+    for row in &entries.rows {
+        let cells = entries.row_cells(row);
+        let count = u16::try_from(cells.len())
             .map_err(|_| Error::Internal("raw transfer v2 row has too many cells".to_string()))?;
         buf.extend_from_slice(&count.to_le_bytes());
-        for cell in &row.cells {
+        for cell in cells {
             buf.extend_from_slice(&cell.col.to_le_bytes());
             buf.push(cell.type_tag);
             cell.payload.write_to(buf)?;
@@ -1792,5 +1914,139 @@ mod tests {
             ],
         );
         assert!(raw_buffer_to_cells(&to_reference).is_err());
+    }
+
+    /// A row whose cells are shared strings 0 and 1 and the number `marker`.
+    fn marked_row(row_num: u32, marker: u32) -> Row {
+        make_row(
+            row_num,
+            vec![
+                make_cell(
+                    &format!("A{row_num}"),
+                    1,
+                    CellTypeTag::SharedString,
+                    Some("0"),
+                ),
+                make_cell(
+                    &format!("B{row_num}"),
+                    2,
+                    CellTypeTag::SharedString,
+                    Some("1"),
+                ),
+                make_cell(
+                    &format!("C{row_num}"),
+                    3,
+                    CellTypeTag::Number,
+                    Some(&marker.to_string()),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn unordered_rows_encode_like_ordered_rows() {
+        let sst = make_sst(&["first", "second"]);
+        let order = [5u32, 2, 9, 1, 7];
+        let unordered = make_worksheet(order.iter().map(|&r| marked_row(r, r)).collect());
+        let mut sorted_order = order;
+        sorted_order.sort_unstable();
+        let ordered = make_worksheet(sorted_order.iter().map(|&r| marked_row(r, r)).collect());
+        for options in [TraversalOptions::default(), with_string_references()] {
+            assert_eq!(
+                sheet_to_raw_buffer_v2_with_options(&unordered, &sst, options).unwrap(),
+                sheet_to_raw_buffer_v2_with_options(&ordered, &sst, options).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_row_numbers_keep_the_per_row_sort_order() {
+        let sst = make_sst(&["first", "second"]);
+        // 40 rows numbered 20, 20, 19, 19, ..., 1, 1; markers are document
+        // positions, so the output shows how equal row numbers were placed.
+        let numbers: Vec<u32> = (0..40u32).map(|index| 20 - index / 2).collect();
+        let ws = make_worksheet(
+            numbers
+                .iter()
+                .enumerate()
+                .map(|(index, &r)| marked_row(r, index as u32))
+                .collect(),
+        );
+
+        let mut expected: Vec<RowEntriesV2<'_>> = numbers
+            .iter()
+            .enumerate()
+            .map(|(index, &row_num)| RowEntriesV2 {
+                row_num,
+                cells: vec![CellEntryV2 {
+                    col: 0,
+                    type_tag: TYPE_NUMBER,
+                    sst_index: NO_SST_INDEX,
+                    payload: CellPayload::Number(index as f64),
+                }],
+            })
+            .collect();
+        expected.sort_unstable_by_key(|row| row.row_num);
+        let expected: Vec<(u32, String)> = expected
+            .iter()
+            .map(|row| match row.cells[0].payload {
+                CellPayload::Number(marker) => (row.row_num, format!("{marker}")),
+                _ => unreachable!(),
+            })
+            .collect();
+
+        for options in [TraversalOptions::default(), with_string_references()] {
+            let buf = sheet_to_raw_buffer_v2_with_options(&ws, &sst, options).unwrap();
+            let row_count = read_u32_le(&buf, 6) as usize;
+            assert_eq!(row_count, 40);
+            let cell_data_start = HEADER_SIZE + row_count * 8;
+            let actual: Vec<(u32, String)> = (0..row_count)
+                .map(|index| {
+                    let entry = HEADER_SIZE + index * 8;
+                    let offset = read_u32_le(&buf, entry + 4) as usize;
+                    let cells = read_v2_row_cells(&buf, cell_data_start + offset);
+                    assert_eq!(cells[0].2, "first");
+                    assert_eq!(cells[1].2, "second");
+                    (read_u32_le(&buf, entry), cells[2].2.clone())
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn row_size_limit_reports_the_first_exceeding_partial_sum() {
+        let sst = SharedStringTable::new();
+        // Number cell: the row is 2 + 3 = 5 bytes before its payload and 13
+        // after it. A limit of 12 admits the 8-byte row index and fails at 13.
+        let number = make_worksheet(vec![make_row(
+            1,
+            vec![make_cell("A1", 1, CellTypeTag::None, Some("1"))],
+        )]);
+        // String cell: its payload of 4 + 6 bytes is checked before it is
+        // added to the row, so a limit of 9 fails at 10.
+        let string = make_worksheet(vec![make_row(
+            1,
+            vec![make_cell(
+                "A1",
+                1,
+                CellTypeTag::FormulaString,
+                Some("abcdef"),
+            )],
+        )]);
+        for (ws, limit, observed) in [(&number, 12, 13), (&string, 9, 10)] {
+            let error = sheet_to_raw_buffer_v2_with_options(
+                ws,
+                &sst,
+                TraversalOptions::default()
+                    .with_limits(TraversalLimits::new(1, 1, 1, limit).unwrap()),
+            )
+            .unwrap_err();
+            let Error::ResourceLimitExceeded(metadata) = error else {
+                panic!("expected resource limit error");
+            };
+            assert_eq!(metadata.dimension(), ResourceDimension::OutputBytes);
+            assert_eq!(metadata.observed(), observed);
+        }
     }
 }

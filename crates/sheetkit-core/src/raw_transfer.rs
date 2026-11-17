@@ -127,7 +127,15 @@ pub fn sheet_to_raw_buffer_with_date_styles_and_options(
         return write_empty_buffer(limits);
     }
 
-    let (min_row, max_row, min_col, max_col, total_cells) = scan_dimensions(ws, limits)?;
+    let scan = scan_dimensions(ws, limits)?;
+    let SheetScan {
+        min_row,
+        max_row,
+        min_col,
+        max_col,
+        total_cells,
+        ..
+    } = scan;
 
     if total_cells == 0 {
         return write_empty_buffer(limits);
@@ -162,7 +170,7 @@ pub fn sheet_to_raw_buffer_with_date_styles_and_options(
     let mut cell_entries = collect_cell_entries(
         ws,
         sst,
-        min_col,
+        scan,
         &mut string_table,
         style_is_date,
         limits,
@@ -263,7 +271,14 @@ pub fn sheet_formula_cells(
     consumed_output_bytes: u64,
 ) -> Result<Vec<FormulaCell>> {
     let limits = options.limits();
-    let (min_row, max_row, min_col, max_col, total_cells) = scan_dimensions(ws, limits)?;
+    let SheetScan {
+        min_row,
+        max_row,
+        min_col,
+        max_col,
+        total_cells,
+        ..
+    } = scan_dimensions(ws, limits)?;
     if total_cells == 0 {
         return Ok(Vec::new());
     }
@@ -394,6 +409,14 @@ pub(crate) fn inline_string_visible_text<'a>(
 impl SharedFormulaResolver {
     pub(crate) fn new(ws: &WorksheetXml, budget: &mut RawValueBudget) -> Result<Self> {
         Self::with_index(ws, None, budget)
+    }
+
+    /// Resolver of a sheet without formula cells, equal to what [`Self::new`]
+    /// builds for it: no masters, nothing charged, no scan.
+    pub(crate) fn without_formulas() -> Self {
+        Self {
+            masters: HashMap::new(),
+        }
     }
 
     /// Collects shared-formula masters, limited to index `only` when set.
@@ -539,15 +562,28 @@ impl<'a> SharedFollowers<'a> {
     }
 }
 
-fn scan_dimensions(
-    ws: &WorksheetXml,
-    limits: TraversalLimits,
-) -> Result<(u32, u32, u32, u32, u64)> {
+/// Occupied bounds and cell count of a sheet, as the row transfer encoders
+/// scan it. All bounds are 1 and `total_cells` is 0 for a sheet without
+/// cells.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SheetScan {
+    pub(crate) min_row: u32,
+    pub(crate) max_row: u32,
+    pub(crate) min_col: u32,
+    pub(crate) max_col: u32,
+    pub(crate) total_cells: u64,
+    /// Whether any cell has a formula element; without one, no shared
+    /// formula master exists and the master scan can be skipped.
+    pub(crate) has_formula: bool,
+}
+
+fn scan_dimensions(ws: &WorksheetXml, limits: TraversalLimits) -> Result<SheetScan> {
     let mut min_row = u32::MAX;
     let mut max_row = 0u32;
     let mut min_col = u32::MAX;
     let mut max_col = 0u32;
     let mut total_cells = 0u64;
+    let mut has_formula = false;
 
     for row in &ws.sheet_data.rows {
         if row.cells.is_empty() {
@@ -567,14 +603,29 @@ fn scan_dimensions(
             let col = resolve_col(cell)?;
             min_col = min_col.min(col);
             max_col = max_col.max(col);
+            has_formula |= cell.f.is_some();
         }
     }
 
     if total_cells == 0 {
-        return Ok((1, 1, 1, 1, 0));
+        return Ok(SheetScan {
+            min_row: 1,
+            max_row: 1,
+            min_col: 1,
+            max_col: 1,
+            total_cells: 0,
+            has_formula: false,
+        });
     }
 
-    Ok((min_row, max_row, min_col, max_col, total_cells))
+    Ok(SheetScan {
+        min_row,
+        max_row,
+        min_col,
+        max_col,
+        total_cells,
+        has_formula,
+    })
 }
 
 fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
@@ -588,12 +639,13 @@ fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
 fn collect_cell_entries(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
-    min_col: u32,
+    scan: SheetScan,
     string_table: &mut StringTableBuilder,
     style_is_date: &[bool],
     limits: TraversalLimits,
     occupied_rows: u64,
 ) -> Result<Vec<RowEntries>> {
+    let min_col = scan.min_col;
     let mut result = Vec::new();
     let occupied_rows = usize::try_from(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer row count is not addressable".to_string()))?;
@@ -601,7 +653,11 @@ fn collect_cell_entries(
         .try_reserve_exact(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer row allocation failed".to_string()))?;
     let mut raw_value_budget = RawValueBudget::new(limits);
-    let shared_formulas = SharedFormulaResolver::new(ws, &mut raw_value_budget)?;
+    let shared_formulas = if scan.has_formula {
+        SharedFormulaResolver::new(ws, &mut raw_value_budget)?
+    } else {
+        SharedFormulaResolver::without_formulas()
+    };
 
     for row in &ws.sheet_data.rows {
         if row.cells.is_empty() {
