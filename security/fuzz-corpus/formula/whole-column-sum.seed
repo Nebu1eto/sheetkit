@@ -1,0 +1,1 @@
+SUM(A:A)+SUM($B:$C)

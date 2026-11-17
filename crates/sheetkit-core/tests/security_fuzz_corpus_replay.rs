@@ -132,6 +132,8 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
             &[
                 "binary-chain-exact.seed",
                 "binary-chain-over.seed",
+                "column-out-of-range.seed",
+                "countif-wildcard-column.seed",
                 "date-day-overflow.seed",
                 "depth-exact.seed",
                 "depth-over.seed",
@@ -143,6 +145,9 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
                 "text-fraction-huge-denominator.seed",
                 "text-fraction-huge-value.seed",
                 "text-multibyte-exponent.seed",
+                "whole-column-sum.seed",
+                "whole-row.seed",
+                "whole-sheet.seed",
                 "wildcard-near-limit.seed",
                 "workday-consecutive-holidays.seed",
                 "workday-huge-days.seed",
@@ -208,7 +213,7 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
         files.extend(target_files.into_iter().map(|path| (target, path)));
     }
     let formula_seeds = files.iter().filter(|(target, _)| *target == 2).count();
-    assert_eq!(formula_seeds, 16, "formula corpus must include regressions");
+    assert_eq!(formula_seeds, 21, "formula corpus must include regressions");
     files
 }
 
@@ -267,6 +272,27 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
             _ => assert_eq!(outcomes[2], Outcome::Rejected, "{}", path.display()),
         },
         2 => match name.as_ref() {
+            "whole-column-sum.seed" | "whole-row.seed" | "countif-wildcard-column.seed" => {
+                assert_eq!(
+                    outcomes,
+                    [Outcome::Accepted, Outcome::Accepted],
+                    "{}",
+                    path.display()
+                );
+            }
+            // Parsed, then stopped by the default cumulative range limit.
+            "whole-sheet.seed" => assert_eq!(
+                outcomes,
+                [Outcome::Accepted, Outcome::Rejected],
+                "{}",
+                path.display()
+            ),
+            "column-out-of-range.seed" => assert_eq!(
+                outcomes,
+                [Outcome::Rejected, Outcome::Rejected],
+                "{}",
+                path.display()
+            ),
             "depth-over.seed" | "binary-chain-over.seed" => {
                 assert_eq!(outcomes[0], Outcome::Rejected, "{}", path.display());
             }

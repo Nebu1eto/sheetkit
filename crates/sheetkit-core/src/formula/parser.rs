@@ -461,6 +461,7 @@ fn parse_primary(input: &str) -> IResult<&str, Expr> {
         parse_function_call,
         parse_bool_literal,
         parse_cell_ref_or_range,
+        parse_line_range,
         parse_number_literal,
     ))(input)
 }
@@ -606,6 +607,134 @@ fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
             abs_col,
             abs_row,
             sheet,
+        },
+    ))
+}
+
+/// Last column of a worksheet, XFD.
+const MAX_SHEET_COLUMN: u32 = 16_384;
+/// Last row of a worksheet.
+const MAX_SHEET_ROW: u32 = 1_048_576;
+
+fn reference_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
+    nom::Err::Error(nom::error::Error::new(input, ErrorKind::Verify))
+}
+
+/// Succeeds when no letter, digit, `_`, `$`, `!` or `(` follows, so that
+/// `A:B1`, `A:B(` and `1:2A` are not read as whole-column or whole-row
+/// references.
+fn reference_end(input: &str) -> IResult<&str, ()> {
+    match input.chars().next() {
+        Some(c) if c.is_alphanumeric() || matches!(c, '_' | '$' | '!' | '(') => {
+            Err(reference_error(input))
+        }
+        _ => Ok((input, ())),
+    }
+}
+
+/// One to three column letters in either case, at most XFD, with an
+/// optional `$`. Returns whether the `$` was present and the upper-case
+/// column name.
+fn parse_column_part(input: &str) -> IResult<&str, (bool, String)> {
+    let (input, absolute) = map(opt(tag("$")), |o| o.is_some())(input)?;
+    let (rest, letters) = take_while1(|c: char| c.is_ascii_alphabetic())(input)?;
+    if letters.len() > 3 {
+        return Err(reference_error(input));
+    }
+    let column = letters.bytes().fold(0_u32, |number, byte| {
+        number * 26 + u32::from(byte.to_ascii_uppercase() - b'A' + 1)
+    });
+    if column > MAX_SHEET_COLUMN {
+        return Err(reference_error(input));
+    }
+    Ok((rest, (absolute, letters.to_ascii_uppercase())))
+}
+
+/// Row digits from 1 to 1,048,576, with an optional `$`. Returns whether
+/// the `$` was present and the row.
+fn parse_row_part(input: &str) -> IResult<&str, (bool, u32)> {
+    let (input, absolute) = map(opt(tag("$")), |o| o.is_some())(input)?;
+    let (rest, digits) = take_while1(|c: char| c.is_ascii_digit())(input)?;
+    match digits.parse::<u32>() {
+        Ok(row) if (1..=MAX_SHEET_ROW).contains(&row) => Ok((rest, (absolute, row))),
+        _ => Err(reference_error(input)),
+    }
+}
+
+/// Parse a whole-column or whole-row reference. A first character check
+/// keeps number literals and names from being scanned again.
+fn parse_line_range(input: &str) -> IResult<&str, Expr> {
+    let mut chars = input.chars();
+    let candidate = match chars.next() {
+        Some('\'' | '$') => true,
+        Some(first) if first.is_alphanumeric() || first == '_' => {
+            let rest = chars.as_str();
+            let rest = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+            rest.starts_with([':', '!'])
+        }
+        _ => false,
+    };
+    if !candidate {
+        return Err(reference_error(input));
+    }
+    alt((parse_column_range, parse_row_range))(input)
+}
+
+/// Parse a whole-column reference such as `A:A`, `$A:$C` or
+/// `Sheet1!B:B`, as a range over every row of those columns. The written
+/// order is kept.
+fn parse_column_range(input: &str) -> IResult<&str, Expr> {
+    let (input, sheet) = opt(parse_sheet_prefix)(input)?;
+    let (input, (first_absolute, first)) = parse_column_part(input)?;
+    let (input, _) = char(':')(input)?;
+    let (input, (second_absolute, second)) = parse_column_part(input)?;
+    let (input, ()) = reference_end(input)?;
+    Ok((
+        input,
+        Expr::Range {
+            start: CellReference {
+                col: first,
+                row: 1,
+                abs_col: first_absolute,
+                abs_row: false,
+                sheet,
+            },
+            end: CellReference {
+                col: second,
+                row: MAX_SHEET_ROW,
+                abs_col: second_absolute,
+                abs_row: false,
+                sheet: None,
+            },
+        },
+    ))
+}
+
+/// Parse a whole-row reference such as `1:1`, `$2:3` or `Sheet1!1:3`, as
+/// a range over every column of those rows. The written order is kept.
+fn parse_row_range(input: &str) -> IResult<&str, Expr> {
+    let (input, sheet) = opt(parse_sheet_prefix)(input)?;
+    let (input, (first_absolute, first)) = parse_row_part(input)?;
+    let (input, _) = char(':')(input)?;
+    let (input, (second_absolute, second)) = parse_row_part(input)?;
+    let (input, ()) = reference_end(input)?;
+    Ok((
+        input,
+        Expr::Range {
+            start: CellReference {
+                col: "A".to_string(),
+                row: first,
+                abs_col: false,
+                abs_row: first_absolute,
+                sheet,
+            },
+            end: CellReference {
+                col: "XFD".to_string(),
+                row: second,
+                abs_col: false,
+                abs_row: second_absolute,
+                sheet: None,
+            },
         },
     ))
 }
@@ -2056,5 +2185,149 @@ mod tests {
                 sheet: Some("Sheet1".to_string()),
             })
         );
+    }
+
+    fn reference(
+        col: &str,
+        row: u32,
+        abs_col: bool,
+        abs_row: bool,
+        sheet: Option<&str>,
+    ) -> CellReference {
+        CellReference {
+            col: col.to_string(),
+            row,
+            abs_col,
+            abs_row,
+            sheet: sheet.map(str::to_string),
+        }
+    }
+
+    fn range(start: CellReference, end: CellReference) -> Expr {
+        Expr::Range { start, end }
+    }
+
+    #[test]
+    fn whole_column_and_row_references_parse_as_ranges() {
+        let cases = [
+            (
+                "A:A",
+                range(
+                    reference("A", 1, false, false, None),
+                    reference("A", 1_048_576, false, false, None),
+                ),
+            ),
+            (
+                "$A:$C",
+                range(
+                    reference("A", 1, true, false, None),
+                    reference("C", 1_048_576, true, false, None),
+                ),
+            ),
+            (
+                "b:a",
+                range(
+                    reference("B", 1, false, false, None),
+                    reference("A", 1_048_576, false, false, None),
+                ),
+            ),
+            (
+                "Sheet1!A:B",
+                range(
+                    reference("A", 1, false, false, Some("Sheet1")),
+                    reference("B", 1_048_576, false, false, None),
+                ),
+            ),
+            (
+                "'My Sheet'!$B:$B",
+                range(
+                    reference("B", 1, true, false, Some("My Sheet")),
+                    reference("B", 1_048_576, true, false, None),
+                ),
+            ),
+            (
+                "A:XFD",
+                range(
+                    reference("A", 1, false, false, None),
+                    reference("XFD", 1_048_576, false, false, None),
+                ),
+            ),
+            (
+                "1:1",
+                range(
+                    reference("A", 1, false, false, None),
+                    reference("XFD", 1, false, false, None),
+                ),
+            ),
+            (
+                "$2:3",
+                range(
+                    reference("A", 2, false, true, None),
+                    reference("XFD", 3, false, false, None),
+                ),
+            ),
+            (
+                "5:2",
+                range(
+                    reference("A", 5, false, false, None),
+                    reference("XFD", 2, false, false, None),
+                ),
+            ),
+            (
+                "Sheet1!1:3",
+                range(
+                    reference("A", 1, false, false, Some("Sheet1")),
+                    reference("XFD", 3, false, false, None),
+                ),
+            ),
+            (
+                "1:1048576",
+                range(
+                    reference("A", 1, false, false, None),
+                    reference("XFD", 1_048_576, false, false, None),
+                ),
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(parse_formula(text).unwrap(), expected, "{text}");
+        }
+        let sum = parse_formula("SUM(A:A, 1:2)+1").unwrap();
+        let Expr::BinaryOp { left, .. } = sum else {
+            panic!("expected a binary operation");
+        };
+        let Expr::Function { args, .. } = *left else {
+            panic!("expected a function call");
+        };
+        assert!(matches!(
+            args.as_slice(),
+            [Expr::Range { .. }, Expr::Range { .. }]
+        ));
+    }
+
+    #[test]
+    fn malformed_whole_column_and_row_references_stay_errors() {
+        for text in [
+            "XFE:XFE",
+            "A:XFE",
+            "AAAA:A",
+            "0:0",
+            "1048577:1",
+            "1:1048577",
+            "A:1",
+            "1:A",
+            "A1:B",
+            "A:B1",
+            "A:B(",
+            "1:2A",
+            "A:B_",
+            "A:$",
+            "A:B!",
+            "Sheet1!A:Sheet1!B",
+            "A:",
+            ":A",
+            "1:",
+        ] {
+            assert!(parse_formula(text).is_err(), "{text} should not parse");
+        }
     }
 }

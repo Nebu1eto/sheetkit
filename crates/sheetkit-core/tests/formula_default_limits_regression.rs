@@ -669,3 +669,26 @@ fn formula_count_ceilings_are_enforced() {
     })
     .unwrap();
 }
+
+/// The workload of `sumifs_over_10000_rows` over whole columns, on a
+/// trusted workbook: each range reads its 10,000 values, not its
+/// 1,048,576-cell area. Untrusted, the area of 20,000 whole-column ranges
+/// would exceed the cumulative range limit. Release-only like that test.
+#[test]
+#[ignore = "release-only workload; see the doc comment"]
+fn sumif_whole_columns_over_10000_rows() {
+    let mut wb = Workbook::new();
+    for row in 1..=10_000 {
+        set(&mut wb, &format!("A{row}"), format!("key{}", row % 100));
+        set(&mut wb, &format!("B{row}"), 1.0);
+    }
+    for row in 1..=10_000 {
+        formula(
+            &mut wb,
+            &format!("C{row}"),
+            &format!("SUMIF($A:$A,\"key{}\",$B:$B)", row % 100),
+        );
+    }
+    wb.calculate_all().unwrap();
+    assert_eq!(result(&wb, "C10000"), CellValue::Number(100.0));
+}
