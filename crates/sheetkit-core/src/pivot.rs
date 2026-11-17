@@ -249,6 +249,7 @@ pub(crate) fn build_pivot_table_xml_with_items(
         xmlns: ns.to_string(),
         name: config.name.clone(),
         cache_id,
+        data_caption: Some("Values".to_string()),
         data_on_rows: Some(false),
         apply_number_formats: Some(false),
         apply_border_formats: Some(false),
@@ -292,6 +293,10 @@ pub fn build_pivot_cache_definition(
                     contains_string: None,
                     contains_number: None,
                     contains_blank: None,
+                    contains_mixed_types: None,
+                    contains_integer: None,
+                    min_value: None,
+                    max_value: None,
                     count: Some(0),
                     string_items: vec![],
                     number_items: vec![],
@@ -366,7 +371,6 @@ pub(crate) fn build_pivot_cache_parts(
     let mut fields = Vec::with_capacity(field_names.len());
     let mut item_counts = Vec::with_capacity(field_names.len());
     let mut field_indexes = Vec::with_capacity(field_names.len());
-    let mut numeric_columns = Vec::with_capacity(field_names.len());
 
     for (column, name) in field_names.iter().enumerate() {
         let mut strings = Vec::<String>::new();
@@ -412,17 +416,33 @@ pub(crate) fn build_pivot_cache_parts(
             })
             .collect::<Vec<_>>();
         let count = strings.len() + numbers.len();
-        numeric_columns.push(strings.is_empty() && !numbers.is_empty());
         item_counts.push(count as u32);
         field_indexes.push(indexes);
+        let has_strings = !strings.is_empty();
+        let has_numbers = !numbers.is_empty();
+        let numeric_only = has_numbers && !has_strings;
+        let (min_value, max_value) = if has_numbers {
+            let min = numbers.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (Some(min), Some(max))
+        } else {
+            (None, None)
+        };
+        // Attributes follow Excel's output: defaults (semi-mixed types and
+        // strings present) are omitted, flags that do not apply are omitted.
         fields.push(CacheField {
             name: name.clone(),
             num_fmt_id: Some(0),
             shared_items: Some(SharedItems {
-                contains_semi_mixed_types: Some(!strings.is_empty() && !numbers.is_empty()),
-                contains_string: Some(!strings.is_empty()),
-                contains_number: Some(!numbers.is_empty()),
-                contains_blank: Some(contains_blank),
+                contains_semi_mixed_types: numeric_only.then_some(false),
+                contains_string: numeric_only.then_some(false),
+                contains_number: has_numbers.then_some(true),
+                contains_blank: contains_blank.then_some(true),
+                contains_mixed_types: (has_strings && has_numbers).then_some(true),
+                contains_integer: (has_numbers && numbers.iter().all(|value| value.fract() == 0.0))
+                    .then_some(true),
+                min_value,
+                max_value,
                 count: Some(count as u32),
                 string_items: strings
                     .into_iter()
@@ -436,25 +456,17 @@ pub(crate) fn build_pivot_cache_parts(
         });
     }
 
+    // Every column is written as shared items referenced by index, so record
+    // children keep the column order and numeric fields can sit on an axis.
     let records = (0..values.len())
         .map(|row| {
-            let mut index_fields = Vec::new();
-            let mut number_fields = Vec::new();
-            for (column, value) in values[row].iter().enumerate() {
-                if numeric_columns[column] {
-                    let CacheValue::Number(value) = value else {
-                        unreachable!("numeric pivot cache columns contain only numbers")
-                    };
-                    number_fields.push(NumberField { v: *value });
-                } else {
-                    index_fields.push(IndexField {
-                        v: field_indexes[column][row],
-                    });
-                }
-            }
+            let index_fields = field_indexes
+                .iter()
+                .map(|indexes| IndexField { v: indexes[row] })
+                .collect();
             CacheRecord {
                 index_fields,
-                number_fields,
+                number_fields: vec![],
                 string_fields: vec![],
                 bool_fields: vec![],
             }
@@ -629,6 +641,7 @@ mod tests {
         let def = build_pivot_table_xml(&config, 0, &field_names).unwrap();
         assert_eq!(def.name, "PivotTable1");
         assert_eq!(def.cache_id, 0);
+        assert_eq!(def.data_caption.as_deref(), Some("Values"));
         assert_eq!(def.pivot_fields.count, Some(3));
         assert_eq!(def.pivot_fields.fields.len(), 3);
 
@@ -808,11 +821,111 @@ mod tests {
             .shared_items
             .as_ref()
             .unwrap();
-        assert_eq!(mixed_items.contains_semi_mixed_types, Some(true));
+        assert_eq!(mixed_items.contains_semi_mixed_types, None);
+        assert_eq!(mixed_items.contains_string, None);
+        assert_eq!(mixed_items.contains_mixed_types, Some(true));
+        assert_eq!(mixed_items.contains_number, Some(true));
+        assert_eq!(mixed_items.contains_integer, Some(true));
+        assert_eq!(mixed_items.min_value, Some(1.0));
+        assert_eq!(mixed_items.max_value, Some(1.0));
         assert!(records
             .records
             .iter()
             .all(|record| { record.index_fields.len() == 2 && record.number_fields.is_empty() }));
+    }
+
+    #[test]
+    fn pivot_cache_text_column_omits_default_type_flags() {
+        use crate::cell::CellValue;
+
+        let field_names = vec!["Region".to_string()];
+        let rows = vec![
+            vec![CellValue::String("North".to_string())],
+            vec![CellValue::String("South".to_string())],
+        ];
+        let (definition, _, _) =
+            build_pivot_cache_parts("Sheet1", "A1:A3", &field_names, &rows, "rId1".to_string());
+        let items = definition.cache_fields.fields[0]
+            .shared_items
+            .as_ref()
+            .unwrap();
+        assert_eq!(items.contains_semi_mixed_types, None);
+        assert_eq!(items.contains_string, None);
+        assert_eq!(items.contains_number, None);
+        assert_eq!(items.contains_blank, None);
+        assert_eq!(items.contains_mixed_types, None);
+        assert_eq!(items.contains_integer, None);
+        assert_eq!(items.min_value, None);
+        assert_eq!(items.max_value, None);
+        assert_eq!(items.string_items.len(), 2);
+    }
+
+    #[test]
+    fn pivot_cache_numeric_column_declares_numeric_only_flags() {
+        use crate::cell::CellValue;
+
+        let field_names = vec!["Sales".to_string(), "Region".to_string()];
+        let rows = vec![
+            vec![
+                CellValue::Number(30.0),
+                CellValue::String("North".to_string()),
+            ],
+            vec![
+                CellValue::Number(10.0),
+                CellValue::String("South".to_string()),
+            ],
+            vec![
+                CellValue::Number(30.0),
+                CellValue::String("North".to_string()),
+            ],
+        ];
+        let (definition, records, item_counts) =
+            build_pivot_cache_parts("Sheet1", "A1:B4", &field_names, &rows, "rId1".to_string());
+        let items = definition.cache_fields.fields[0]
+            .shared_items
+            .as_ref()
+            .unwrap();
+        assert_eq!(items.contains_semi_mixed_types, Some(false));
+        assert_eq!(items.contains_string, Some(false));
+        assert_eq!(items.contains_number, Some(true));
+        assert_eq!(items.contains_integer, Some(true));
+        assert_eq!(items.contains_mixed_types, None);
+        assert_eq!(items.min_value, Some(10.0));
+        assert_eq!(items.max_value, Some(30.0));
+        assert_eq!(items.count, Some(2));
+        assert_eq!(item_counts, vec![2, 2]);
+
+        // Records reference shared items by index in column order.
+        let indexes = records
+            .records
+            .iter()
+            .map(|record| {
+                assert!(record.number_fields.is_empty());
+                record
+                    .index_fields
+                    .iter()
+                    .map(|field| field.v)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(indexes, vec![vec![0, 0], vec![1, 1], vec![0, 0]]);
+    }
+
+    #[test]
+    fn pivot_cache_fractional_numbers_omit_integer_flag() {
+        use crate::cell::CellValue;
+
+        let field_names = vec!["Price".to_string()];
+        let rows = vec![vec![CellValue::Number(1.5)], vec![CellValue::Number(-2.0)]];
+        let (definition, _, _) =
+            build_pivot_cache_parts("Sheet1", "A1:A3", &field_names, &rows, "rId1".to_string());
+        let items = definition.cache_fields.fields[0]
+            .shared_items
+            .as_ref()
+            .unwrap();
+        assert_eq!(items.contains_integer, None);
+        assert_eq!(items.min_value, Some(-2.0));
+        assert_eq!(items.max_value, Some(1.5));
     }
 
     #[test]

@@ -3304,8 +3304,13 @@ fn serialize_pivot_cache_records(
         .iter()
         .map(|field| {
             let items = field.shared_items.as_ref();
+            // Fields with shared items are referenced by index in records;
+            // numeric fields without items store their values directly.
             items.is_some_and(|items| {
-                items.contains_number == Some(true) && items.contains_string != Some(true)
+                items.contains_number == Some(true)
+                    && items.contains_string != Some(true)
+                    && items.string_items.is_empty()
+                    && items.number_items.is_empty()
             })
         })
         .collect::<Vec<_>>();

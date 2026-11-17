@@ -17,6 +17,14 @@ pub struct PivotTableDefinition {
     #[serde(rename = "@cacheId")]
     pub cache_id: u32,
 
+    /// Caption of the values field; required by the schema, absent in some files.
+    #[serde(
+        rename = "@dataCaption",
+        skip_serializing_if = "Option::is_none",
+        default
+    )]
+    pub data_caption: Option<String>,
+
     #[serde(
         rename = "@dataOnRows",
         skip_serializing_if = "Option::is_none",
@@ -403,6 +411,7 @@ mod tests {
             xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main".to_string(),
             name: "PivotTable1".to_string(),
             cache_id: 0,
+            data_caption: None,
             data_on_rows: None,
             apply_number_formats: None,
             apply_border_formats: None,
@@ -460,6 +469,7 @@ mod tests {
             xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main".to_string(),
             name: "SalesReport".to_string(),
             cache_id: 1,
+            data_caption: None,
             data_on_rows: Some(false),
             apply_number_formats: Some(false),
             apply_border_formats: Some(false),
@@ -538,6 +548,7 @@ mod tests {
             xmlns: "http://schemas.openxmlformats.org/spreadsheetml/2006/main".to_string(),
             name: "TestPivot".to_string(),
             cache_id: 0,
+            data_caption: None,
             data_on_rows: Some(false),
             apply_number_formats: None,
             apply_border_formats: None,
@@ -604,5 +615,23 @@ mod tests {
         let parsed: DataFields = quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(parsed.count, Some(0));
         assert!(parsed.fields.is_empty());
+    }
+
+    #[test]
+    fn test_pivot_table_definition_without_data_caption_parses() {
+        let xml = r#"<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PivotTable1" cacheId="0"><location ref="A3:B7" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="0"/></pivotTableDefinition>"#;
+        let parsed: PivotTableDefinition = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(parsed.data_caption, None);
+        let written = quick_xml::se::to_string(&parsed).unwrap();
+        assert!(!written.contains("dataCaption"));
+    }
+
+    #[test]
+    fn test_pivot_table_definition_data_caption_roundtrip() {
+        let xml = r#"<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PivotTable1" cacheId="0" dataCaption="Values"><location ref="A3:B7" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="0"/></pivotTableDefinition>"#;
+        let parsed: PivotTableDefinition = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(parsed.data_caption.as_deref(), Some("Values"));
+        let written = quick_xml::se::to_string(&parsed).unwrap();
+        assert!(written.contains(r#"dataCaption="Values""#));
     }
 }

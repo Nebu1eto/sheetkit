@@ -122,6 +122,28 @@ pub struct SharedItems {
     )]
     pub contains_blank: Option<bool>,
 
+    #[serde(
+        rename = "@containsMixedTypes",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    pub contains_mixed_types: Option<bool>,
+
+    #[serde(
+        rename = "@containsInteger",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    pub contains_integer: Option<bool>,
+
+    #[serde(rename = "@minValue", skip_serializing_if = "Option::is_none", default)]
+    pub min_value: Option<f64>,
+
+    #[serde(rename = "@maxValue", skip_serializing_if = "Option::is_none", default)]
+    pub max_value: Option<f64>,
+
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
 
@@ -306,6 +328,10 @@ mod tests {
             contains_string: Some(true),
             contains_number: Some(false),
             contains_blank: None,
+            contains_mixed_types: None,
+            contains_integer: None,
+            min_value: None,
+            max_value: None,
             count: Some(3),
             string_items: vec![
                 StringItem {
@@ -332,6 +358,10 @@ mod tests {
             contains_string: Some(false),
             contains_number: Some(true),
             contains_blank: None,
+            contains_mixed_types: None,
+            contains_integer: None,
+            min_value: None,
+            max_value: None,
             count: Some(2),
             string_items: vec![],
             number_items: vec![NumberItem { value: 100.0 }, NumberItem { value: 200.0 }],
@@ -348,6 +378,10 @@ mod tests {
             contains_string: None,
             contains_number: None,
             contains_blank: None,
+            contains_mixed_types: None,
+            contains_integer: None,
+            min_value: None,
+            max_value: None,
             count: Some(0),
             string_items: vec![],
             number_items: vec![],
@@ -367,6 +401,10 @@ mod tests {
                 contains_string: Some(true),
                 contains_number: None,
                 contains_blank: None,
+                contains_mixed_types: None,
+                contains_integer: None,
+                min_value: None,
+                max_value: None,
                 count: Some(2),
                 string_items: vec![
                     StringItem {

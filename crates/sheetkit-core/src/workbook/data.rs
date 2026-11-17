@@ -2890,7 +2890,7 @@ mod tests {
         assert!(records
             .records
             .iter()
-            .all(|record| { record.index_fields.len() == 2 && record.number_fields.len() == 1 }));
+            .all(|record| { record.index_fields.len() == 3 && record.number_fields.is_empty() }));
     }
 
     #[test]

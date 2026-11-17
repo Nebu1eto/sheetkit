@@ -261,10 +261,10 @@ fn saved_pivot_cache_is_populated_and_linked_as_an_ooxml_package() {
         &[("count", "3")]
     ));
     assert_eq!(elements(&cache_records, "r").len(), 3);
-    assert_eq!(elements(&cache_records, "n").len(), 3);
+    assert_eq!(elements(&cache_records, "n").len(), 0);
     for fields in cache_record_field_order(&cache_records) {
         assert_eq!(fields.len(), 4);
-        assert_eq!(fields[2], "n");
+        assert!(fields.iter().all(|field| field == "x"));
     }
 
     let cache_rels = xml_part(
@@ -291,6 +291,11 @@ fn saved_pivot_cache_is_populated_and_linked_as_an_ooxml_package() {
     ));
 
     let pivot_table = xml_part(&mut archive, "xl/pivotTables/pivotTable1.xml");
+    assert!(has_element(
+        &pivot_table,
+        "pivotTableDefinition",
+        &[("dataCaption", "Values")],
+    ));
     let location = elements(&pivot_table, "location");
     assert_eq!(location.len(), 1);
     assert_ne!(location[0].get("ref").map(String::as_str), Some("B3"));
