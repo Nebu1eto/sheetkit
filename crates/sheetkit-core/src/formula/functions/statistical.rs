@@ -7,8 +7,8 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
-    aligned_segments, check_arg_count, matches_prepared_criteria, prepare_criteria, range_arg,
-    EmptyGaps, Segment,
+    aligned_segments, check_arg_count, is_empty_text, matches_prepared_criteria, prepare_criteria,
+    range_arg, EmptyGaps, Segment,
 };
 
 /// AVERAGEIF(range, criteria, \[average_range\])
@@ -101,7 +101,11 @@ pub fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_countblank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTBLANK", args, 1, 1)?;
     let values = range_arg(&args[0], ctx)?;
-    let count = values.len() - values.non_empty_count();
+    let empty_text = values
+        .non_empty()
+        .filter(|(_, value)| is_empty_text(value))
+        .count() as u64;
+    let count = values.len() - values.non_empty_count() + empty_text;
     Ok(CellValue::Number(count as f64))
 }
 

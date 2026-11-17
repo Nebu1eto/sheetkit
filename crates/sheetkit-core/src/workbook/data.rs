@@ -845,7 +845,10 @@ impl Workbook {
                 let mut evaluator =
                     crate::formula::eval::Evaluator::with_budget(&provider, budget.clone());
                 evaluator.set_position(coord.col, coord.row);
-                let evaluated = evaluator.eval_expr(parsed);
+                // A formula cell never holds a blank: a blank result is 0.
+                let evaluated = evaluator
+                    .eval_expr(parsed)
+                    .map(crate::formula::eval::blank_as_zero);
                 provider.take_error()?;
                 let result = match evaluated {
                     Ok(result) => result,

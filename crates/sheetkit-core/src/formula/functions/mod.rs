@@ -23,7 +23,7 @@ use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{
     coerce_to_number, coerce_to_string, range_allocation_error, split_gaps, CountNumbersSink,
-    Evaluator, RangeView, EMPTY_CELL,
+    Evaluator, RangeView, ScalarRange, EMPTY_CELL,
 };
 
 /// Signature for a built-in function implementation.
@@ -34,7 +34,14 @@ pub type FunctionFn = fn(&[Expr], &mut Evaluator) -> Result<CellValue>;
 
 /// Resolve a function name (case-insensitive) to its implementation.
 pub fn lookup_function(name: &str) -> Option<FunctionFn> {
-    match name.to_ascii_uppercase().as_str() {
+    lookup_function_with_ranges(name).map(|(func, _)| func)
+}
+
+/// Resolve a function name (case-insensitive) to its implementation and to
+/// how its direct arguments read a range where one value is expected.
+pub(crate) fn lookup_function_with_ranges(name: &str) -> Option<(FunctionFn, ScalarRange)> {
+    let name = name.to_ascii_uppercase();
+    let func: Option<FunctionFn> = match name.as_str() {
         "SUM" => Some(fn_sum),
         "AVERAGE" => Some(fn_average),
         "COUNT" => Some(fn_count),
@@ -200,6 +207,26 @@ pub fn lookup_function(name: &str) -> Option<FunctionFn> {
         "BESSELK" => Some(engineering::fn_besselk),
         "BESSELY" => Some(engineering::fn_bessely),
         _ => None,
+    };
+    Some((func?, scalar_ranges(&name)))
+}
+
+/// How the direct arguments of the function `name` (uppercase) read a
+/// multi-cell range where one value is expected, as Excel calculates a
+/// formula stored in a cell.
+fn scalar_ranges(name: &str) -> ScalarRange {
+    match name {
+        "N" | "T" => ScalarRange::FirstCell,
+        // Analysis ToolPak functions take references and accept one cell
+        // only; their range parameters read ranges directly.
+        "BESSELI" | "BESSELJ" | "BESSELK" | "BESSELY" | "BIN2DEC" | "BIN2HEX" | "BIN2OCT"
+        | "COMPLEX" | "CONVERT" | "CUMIPMT" | "CUMPRINC" | "DEC2BIN" | "DEC2HEX" | "DEC2OCT"
+        | "DELTA" | "DOLLARDE" | "DOLLARFR" | "EDATE" | "EFFECT" | "EOMONTH" | "ERF" | "ERFC"
+        | "GESTEP" | "HEX2BIN" | "HEX2DEC" | "HEX2OCT" | "IMABS" | "IMAGINARY" | "IMARGUMENT"
+        | "IMCONJUGATE" | "IMDIV" | "IMPOWER" | "IMREAL" | "IMSQRT" | "IMSUB" | "ISEVEN"
+        | "ISODD" | "NETWORKDAYS" | "NOMINAL" | "OCT2BIN" | "OCT2DEC" | "OCT2HEX" | "QUOTIENT"
+        | "RANDBETWEEN" | "WEEKNUM" | "WORKDAY" | "XIRR" | "XNPV" => ScalarRange::Reject,
+        _ => ScalarRange::Intersect,
     }
 }
 
@@ -322,21 +349,39 @@ pub(crate) fn prepare_criteria(
 
 /// Match one cell against prepared criteria.
 ///
-/// Numeric comparisons are used when both sides parse as numbers; otherwise
-/// text compares case-insensitively with `str::to_lowercase` semantics.
-/// Wildcard operands use Excel's `*`, `?`, and `~` rules.
+/// Blank cells follow Excel: the criterion `""` matches blank cells and
+/// empty text, `"="` only blank cells, `"<>"` every cell that is not
+/// blank, and a comparison without an operand nothing. With an operand, a
+/// blank cell matches `<>` and nothing else; a wildcard operand still
+/// charges its match work for it. A boolean likewise matches a numeric
+/// operand only through `<>`, so that a blank criterion, which means 0,
+/// does not match FALSE. Otherwise numeric comparisons are used when both
+/// sides parse as numbers, and text compares case-insensitively with
+/// `str::to_lowercase` semantics. Wildcard operands use Excel's `*`, `?`,
+/// and `~` rules.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
     criteria: &PreparedCriteria<'_>,
     ctx: &Evaluator,
 ) -> Result<bool> {
     if criteria.text.is_empty() {
-        return Ok(matches!(cell_value, CellValue::Empty));
+        return Ok(matches!(cell_value, CellValue::Empty) || is_empty_text(cell_value));
+    }
+    let blank = matches!(cell_value, CellValue::Empty);
+    if criteria.operand_start == criteria.text.len() {
+        return Ok(match criteria.op {
+            CriteriaOp::Eq => blank,
+            CriteriaOp::Ne => !blank,
+            _ => false,
+        });
+    }
+    if blank && !criteria.wildcard {
+        return Ok(criteria.op == CriteriaOp::Ne);
     }
 
     if let Some(crn) = criteria.number {
-        if matches!(cell_value, CellValue::Empty) {
-            return Ok(false);
+        if matches!(cell_value, CellValue::Bool(_)) {
+            return Ok(criteria.op == CriteriaOp::Ne);
         }
         if let Ok(cn) = coerce_to_number(cell_value) {
             return Ok(match criteria.op {
@@ -361,7 +406,9 @@ pub(crate) fn matches_prepared_criteria(
             prepaid_decode_bytes,
             ctx,
         )?;
-        return Ok(if criteria.op == CriteriaOp::Eq {
+        return Ok(if blank {
+            criteria.op == CriteriaOp::Ne
+        } else if criteria.op == CriteriaOp::Eq {
             matched
         } else {
             !matched
@@ -421,28 +468,22 @@ pub(crate) fn empty_cell_match(criteria: &PreparedCriteria<'_>) -> EmptyMatch {
             outcome: Ok(true),
         };
     }
-    if criteria.number.is_some() {
+    if criteria.operand_start == criteria.text.len() {
         return EmptyMatch {
             charges: None,
-            outcome: Ok(false),
+            outcome: Ok(criteria.op == CriteriaOp::Eq),
         };
     }
     if criteria.wildcard {
         let pattern = criteria.operand();
         return EmptyMatch {
             charges: Some(wildcard_costs("", pattern, criteria.prepaid_match_bytes)),
-            outcome: wildcard_run("", pattern).map(|matched| {
-                if criteria.op == CriteriaOp::Eq {
-                    matched
-                } else {
-                    !matched
-                }
-            }),
+            outcome: wildcard_run("", pattern).map(|_| criteria.op == CriteriaOp::Ne),
         };
     }
     EmptyMatch {
         charges: None,
-        outcome: Ok(text_criteria_matches("", criteria)),
+        outcome: Ok(criteria.op == CriteriaOp::Ne),
     }
 }
 
@@ -648,6 +689,27 @@ impl FlatArgs {
             .iter()
             .any(|segment| segment.non_empty_count() < segment.len())
     }
+
+    /// Whether any position holds a value other than `Empty`.
+    pub(crate) fn holds_value(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| segment.non_empty_count() > 0)
+    }
+}
+
+/// Whether `value` is text without characters, such as a formula result
+/// `""`; Excel's blank criteria and COUNTBLANK treat it like a blank cell.
+pub(crate) fn is_empty_text(value: &CellValue) -> bool {
+    match value {
+        CellValue::String(text) => text.is_empty(),
+        CellValue::RichString(runs) => runs.iter().all(|run| run.text.is_empty()),
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => is_empty_text(result),
+        _ => false,
+    }
 }
 
 fn cell_value_as_text(value: &CellValue) -> Cow<'_, str> {
@@ -669,7 +731,9 @@ fn cell_value_into_criteria_text(value: CellValue, ctx: &Evaluator) -> Result<(S
             result: Some(result),
             ..
         } => cell_value_into_criteria_text(*result, ctx),
-        CellValue::Empty | CellValue::Formula { result: None, .. } => Ok((String::new(), 0)),
+        // A blank criterion, such as a reference to a blank cell, means 0.
+        CellValue::Empty => Ok(("0".to_string(), 0)),
+        CellValue::Formula { result: None, .. } => Ok((String::new(), 0)),
         CellValue::RichString(runs) => flatten_rich_text_with_budget(&runs, ctx),
         other => Ok((coerce_to_string(&other), 0)),
     }
@@ -1075,6 +1139,9 @@ fn fn_if(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AND", args, 1, 255)?;
     let values = FlatArgs::read(args, ctx)?;
+    if !values.holds_value() {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
     for v in values.values() {
         if !crate::formula::eval::coerce_to_bool(v)? {
             return Ok(CellValue::Bool(false));
@@ -1086,6 +1153,9 @@ fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("OR", args, 1, 255)?;
     let values = FlatArgs::read(args, ctx)?;
+    if !values.holds_value() {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
     for v in values.values() {
         if crate::formula::eval::coerce_to_bool(v)? {
             return Ok(CellValue::Bool(true));
@@ -1650,8 +1720,9 @@ mod tests {
     /// prepared once per range.
     fn reference_text_criteria(cell_value: &CellValue, criteria: &str) -> bool {
         use crate::formula::eval::coerce_to_number;
+        let blank = matches!(cell_value, CellValue::Empty);
         if criteria.is_empty() {
-            return matches!(cell_value, CellValue::Empty);
+            return blank || super::is_empty_text(cell_value);
         }
         let (op, val_str) = if let Some(rest) = criteria.strip_prefix("<=") {
             ("<=", rest)
@@ -1668,10 +1739,20 @@ mod tests {
         } else {
             ("=", criteria)
         };
+        if val_str.is_empty() {
+            return match op {
+                "=" => blank,
+                "<>" => !blank,
+                _ => false,
+            };
+        }
+        if blank {
+            return op == "<>";
+        }
         let cell_num = coerce_to_number(cell_value).ok();
         let crit_num: Option<f64> = val_str.parse().ok();
-        if crit_num.is_some() && matches!(cell_value, CellValue::Empty) {
-            return false;
+        if crit_num.is_some() && matches!(cell_value, CellValue::Bool(_)) {
+            return op == "<>";
         }
         if let (Some(cn), Some(crn)) = (cell_num, crit_num) {
             return match op {

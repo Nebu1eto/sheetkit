@@ -3,10 +3,10 @@
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, Evaluator};
+use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_count;
 use crate::formula::functions::{
-    check_arg_count, check_text_bytes, eval_text_arg, finished_text, wildcard_search,
+    check_arg_count, check_text_bytes, error_value, eval_text_arg, finished_text, wildcard_search,
 };
 
 /// Evaluate a text argument, returning its error value from the caller.
@@ -22,11 +22,24 @@ macro_rules! text_arg {
 /// Largest REPLACE start position or length Excel accepts.
 const REPLACE_MAX_ARGUMENT: usize = 32_767;
 
-/// CONCAT(text1, \[text2\], ...) - concatenates multiple values.
+/// CONCAT(text1, \[text2\], ...) - concatenates multiple values; a range
+/// gives each of its cells in row-major order, a blank cell as "".
 pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONCAT", args, 1, 255)?;
     let mut result = String::new();
     for arg in args {
+        if let Expr::Range { start, end } = arg {
+            let view = ctx.read_range(start, end)?;
+            for (_, value) in view.non_empty() {
+                if let Some(error) = error_value(value) {
+                    return Ok(error);
+                }
+                let text = coerce_to_string(value);
+                check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
+                result.push_str(&text);
+            }
+            continue;
+        }
         let text = text_arg!(arg, ctx);
         check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
         result.push_str(&text);

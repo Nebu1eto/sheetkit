@@ -292,8 +292,8 @@ pub(crate) struct RangeView {
 pub(crate) enum Run<'v> {
     /// A non-empty value at walk index `index`.
     Value { index: u64, value: &'v CellValue },
-    /// `len` empty positions starting at walk index `start`.
-    Empty { start: u64, len: u64 },
+    /// A run of empty positions.
+    Empty,
 }
 
 impl RangeView {
@@ -433,10 +433,9 @@ impl<'v> Iterator for StridedRuns<'v> {
             self.next += 1;
             return Some(Run::Value { index: hit, value });
         }
-        let start = self.next;
-        let len = if self.split { 1 } else { hit - start };
+        let len = if self.split { 1 } else { hit - self.next };
         self.next += len;
-        Some(Run::Empty { start, len })
+        Some(Run::Empty)
     }
 }
 
@@ -484,16 +483,33 @@ impl RangeSink for CountNumbersSink {
     }
 }
 
-/// Keeps the value at the first position of a range.
-struct FirstCellSink(Option<CellValue>);
+/// Keeps the value at one position of a range, if any.
+struct CellAtSink {
+    offset: Option<u64>,
+    value: Option<CellValue>,
+}
 
-impl RangeSink for FirstCellSink {
+impl RangeSink for CellAtSink {
     fn accept(&mut self, offset: u64, value: CellValue) -> Result<()> {
-        if offset == 0 {
-            self.0 = Some(value);
+        if self.offset == Some(offset) {
+            self.value = Some(value);
         }
         Ok(())
     }
+}
+
+/// How a function parameter reads a range given where one value is
+/// expected, in a formula that belongs to a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarRange {
+    /// The cell in the formula's row (one column) or column (one row), or
+    /// both for a rectangle; #VALUE! when there is none (implicit
+    /// intersection).
+    Intersect,
+    /// The top-left cell (N and T).
+    FirstCell,
+    /// #VALUE! unless the range is one cell (Analysis ToolPak functions).
+    Reject,
 }
 
 /// Stateful evaluator that tracks recursion depth and circular references.
@@ -501,11 +517,25 @@ impl RangeSink for FirstCellSink {
 /// Unqualified references resolve against the evaluator's current sheet. That
 /// is the provider's sheet for the top-level formula and the owning sheet of
 /// any referenced formula cell while that cell's formula is being evaluated.
+///
+/// A range where one value is expected reads its first cell when the formula
+/// has no cell. Once a position is set it reads the cell in the formula's
+/// row or column (implicit intersection), or #VALUE! when there is none;
+/// N and T read the first cell, and Analysis ToolPak functions give
+/// #VALUE! for a range of more than one cell.
 pub struct Evaluator<'a> {
     provider: &'a dyn CellDataProvider,
     eval_stack: HashSet<(String, u32, u32)>,
     depth: usize,
     position: (u32, u32),
+    /// Whether `position` is the cell of the formula being evaluated.
+    in_cell: bool,
+    /// The depth of the direct arguments of the function being called, and
+    /// how a range there reads.
+    direct_ranges: (usize, ScalarRange),
+    /// Whether a direct argument of the function being called was a range
+    /// it rejects.
+    rejected_range: bool,
     sheet_override: Option<String>,
     budget: FormulaBudget,
 }
@@ -523,14 +553,21 @@ impl<'a> Evaluator<'a> {
             eval_stack: HashSet::new(),
             depth: 0,
             position: (1, 1),
+            in_cell: false,
+            direct_ranges: (0, ScalarRange::Intersect),
+            rejected_range: false,
             sheet_override: None,
             budget,
         }
     }
 
     /// Set the 1-based `(column, row)` coordinate of the formula being evaluated.
+    ///
+    /// From then on a range where one value is expected reads the cell of
+    /// that row or column (implicit intersection).
     pub fn set_position(&mut self, col: u32, row: u32) {
         self.position = (col, row);
+        self.in_cell = true;
     }
 
     /// Return the 1-based `(column, row)` coordinate of the formula being evaluated.
@@ -845,7 +882,7 @@ impl<'a> Evaluator<'a> {
                 if range_read_mode() == RangeReadMode::Reference {
                     return functions::dense_reference::scalar_range(self, start, end);
                 }
-                self.first_cell_of_range(start, end)
+                self.range_as_value(start, end)
             }
             Expr::Paren(inner) => self.eval_expr(inner),
             Expr::BinaryOp { op, left, right } => self.eval_binary(*op, left, right),
@@ -865,25 +902,74 @@ impl<'a> Evaluator<'a> {
         self.resolve_cell(&sheet, col, row)
     }
 
-    /// A range in a scalar context returns its first cell, after every cell
-    /// has been resolved. Kept out of line so that the range read does not
-    /// grow the frame of every expression evaluation.
+    /// A range where one value is expected: every cell is resolved, with the
+    /// charges of any range read, then the cell that
+    /// [`scalar_range_offset`](Self::scalar_range_offset) picks is returned
+    /// (`Empty` when blank), or #VALUE! when it picks none. Kept out of line
+    /// so that the range read does not grow the frame of every expression
+    /// evaluation.
     #[inline(never)]
-    fn first_cell_of_range(
-        &mut self,
-        start: &CellReference,
-        end: &CellReference,
-    ) -> Result<CellValue> {
-        let mut sink = FirstCellSink(None);
+    fn range_as_value(&mut self, start: &CellReference, end: &CellReference) -> Result<CellValue> {
+        let offset = range_area(start, end).and_then(|area| self.scalar_range_offset(area));
+        let mut sink = CellAtSink {
+            offset,
+            value: None,
+        };
         self.read_range_into(start, end, &mut sink)?;
-        Ok(sink.0.unwrap_or(CellValue::Empty))
+        Ok(match offset {
+            Some(_) => sink.value.unwrap_or(CellValue::Empty),
+            None => CellValue::Error("#VALUE!".to_string()),
+        })
+    }
+
+    /// The row-major offset in `area` of the cell that a range evaluated as
+    /// one value reads, or `None` for #VALUE!. Without a formula cell this is
+    /// the first cell; otherwise [`ScalarRange`] of the function whose direct
+    /// argument the range is, and implicit intersection anywhere else. A
+    /// rejected range makes that function's result #VALUE!.
+    pub(crate) fn scalar_range_offset(&mut self, area: CellArea) -> Option<u64> {
+        if !self.in_cell || area.len() == 1 {
+            return Some(0);
+        }
+        let mode = if self.direct_ranges.0 == self.depth {
+            self.direct_ranges.1
+        } else {
+            ScalarRange::Intersect
+        };
+        match mode {
+            ScalarRange::FirstCell => Some(0),
+            ScalarRange::Reject => {
+                self.rejected_range = true;
+                None
+            }
+            ScalarRange::Intersect => {
+                let (col, row) = self.position;
+                let col_offset = if area.width() == 1 {
+                    0
+                } else if (area.min_col..=area.max_col).contains(&col) {
+                    u64::from(col - area.min_col)
+                } else {
+                    return None;
+                };
+                let row_offset = if area.height() == 1 {
+                    0
+                } else if (area.min_row..=area.max_row).contains(&row) {
+                    u64::from(row - area.min_row)
+                } else {
+                    return None;
+                };
+                Some(row_offset * area.width() + col_offset)
+            }
+        }
     }
 
     /// Resolve a single cell, following formula values and detecting cycles.
     ///
     /// A referenced formula is evaluated with the referenced cell's sheet and
     /// position as context; the caller's context is restored afterwards on
-    /// both success and error. Cycle keys are sheet-qualified.
+    /// both success and error. Cycle keys are sheet-qualified. A formula
+    /// whose result is blank reads as 0, as a formula cell never holds a
+    /// blank.
     fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32) -> Result<CellValue> {
         // The stack is empty unless a referenced formula is being evaluated,
         // so plain range reads build no key.
@@ -900,10 +986,13 @@ impl<'a> Evaluator<'a> {
                 self.eval_stack.insert(key.clone());
                 let saved_sheet = self.sheet_override.replace(sheet.to_string());
                 let saved_position = std::mem::replace(&mut self.position, (col, row));
+                let saved_in_cell = std::mem::replace(&mut self.in_cell, true);
                 let result = crate::formula::parser::parse_formula_with_budget(expr, &self.budget)
-                    .and_then(|parsed| self.eval_expr(&parsed));
+                    .and_then(|parsed| self.eval_expr(&parsed))
+                    .map(blank_as_zero);
                 self.sheet_override = saved_sheet;
                 self.position = saved_position;
+                self.in_cell = saved_in_cell;
                 self.eval_stack.remove(&key);
                 result
             }
@@ -996,17 +1085,50 @@ impl<'a> Evaluator<'a> {
     }
 
     fn eval_function(&mut self, name: &str, args: &[Expr]) -> Result<CellValue> {
-        let func = functions::lookup_function(name).ok_or_else(|| Error::UnknownFunction {
-            name: name.to_string(),
-        })?;
+        let (func, ranges) =
+            functions::lookup_function_with_ranges(name).ok_or_else(|| Error::UnknownFunction {
+                name: name.to_string(),
+            })?;
         #[cfg(test)]
-        if range_read_mode() == RangeReadMode::Reference {
-            if let Some(dense) = functions::dense_reference::lookup(&name.to_ascii_uppercase()) {
-                return dense(args, self);
+        let func = match range_read_mode() {
+            RangeReadMode::Reference => {
+                functions::dense_reference::lookup(&name.to_ascii_uppercase()).unwrap_or(func)
             }
+            _ => func,
+        };
+        let saved = std::mem::replace(&mut self.direct_ranges, (self.depth + 1, ranges));
+        let saved_rejected = std::mem::replace(&mut self.rejected_range, false);
+        let result = func(args, self);
+        let rejected = std::mem::replace(&mut self.rejected_range, saved_rejected);
+        self.direct_ranges = saved;
+        match result {
+            Ok(_) | Err(Error::FormulaError(_)) if rejected => {
+                Ok(CellValue::Error("#VALUE!".to_string()))
+            }
+            result => result,
         }
-        func(args, self)
     }
+}
+
+/// The value a formula gives in a cell: a blank result reads as 0.
+pub(crate) fn blank_as_zero(value: CellValue) -> CellValue {
+    match value {
+        CellValue::Empty => CellValue::Number(0.0),
+        other => other,
+    }
+}
+
+/// The rectangle of a range reference, or `None` when a column name is
+/// invalid (reading the range then reports the error).
+pub(crate) fn range_area(start: &CellReference, end: &CellReference) -> Option<CellArea> {
+    let start_col = column_name_to_number(&start.col).ok()?;
+    let end_col = column_name_to_number(&end.col).ok()?;
+    Some(CellArea {
+        min_col: start_col.min(end_col),
+        min_row: start.row.min(end.row),
+        max_col: start_col.max(end_col),
+        max_row: start.row.max(end.row),
+    })
 }
 
 // -- Type coercion helpers (pub for use by function implementations) --
@@ -1128,10 +1250,18 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
 
 /// Compare two CellValues for ordering. Uses Excel comparison semantics:
 /// numbers compare numerically, strings compare case-insensitively,
-/// mixed types rank as: empty < number < string < bool.
+/// mixed types rank as: empty < number < string < bool. Empty compares as
+/// 0 with a number, as "" with text, and as FALSE with a boolean.
 pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
+    fn is_empty_text(value: &CellValue) -> bool {
+        match value {
+            CellValue::String(text) => text.is_empty(),
+            CellValue::RichString(runs) => runs.iter().all(|run| run.text.is_empty()),
+            _ => false,
+        }
+    }
     match (lhs, rhs) {
         (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => {
             return 0.0_f64.partial_cmp(n).unwrap_or(Ordering::Equal);
@@ -1139,6 +1269,22 @@ pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> std::cmp::Ordering {
         (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => {
             return n.partial_cmp(&0.0).unwrap_or(Ordering::Equal);
         }
+        (CellValue::Empty, CellValue::String(_) | CellValue::RichString(_)) => {
+            return if is_empty_text(rhs) {
+                Ordering::Equal
+            } else {
+                Ordering::Less
+            };
+        }
+        (CellValue::String(_) | CellValue::RichString(_), CellValue::Empty) => {
+            return if is_empty_text(lhs) {
+                Ordering::Equal
+            } else {
+                Ordering::Greater
+            };
+        }
+        (CellValue::Empty, CellValue::Bool(b)) => return false.cmp(b),
+        (CellValue::Bool(b), CellValue::Empty) => return b.cmp(&false),
         _ => {}
     }
 

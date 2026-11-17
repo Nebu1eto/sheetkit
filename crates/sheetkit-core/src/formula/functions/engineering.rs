@@ -320,17 +320,12 @@ pub fn fn_imconjugate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// IMSUM(inumber1, \[inumber2\], ...)
+/// IMSUM(inumber1, \[inumber2\], ...); a blank cell counts as 0.
 pub fn fn_imsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMSUM", args, 1, 255)?;
     let mut real_sum = 0.0;
     let mut imag_sum = 0.0;
     let values = FlatArgs::read(args, ctx)?;
-    // An empty value parses as no number, like an invalid one; both give
-    // #NUM!, so the first of them in argument order need not be found.
-    if values.holds_empty() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     for v in values.values() {
         let s = coerce_to_string(v);
         match parse_complex(&s) {
@@ -357,15 +352,11 @@ pub fn fn_imsub(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// IMPRODUCT(inumber1, \[inumber2\], ...)
+/// IMPRODUCT(inumber1, \[inumber2\], ...); a blank cell counts as 0, so
+/// the product of valid numbers with a blank among them is 0.
 pub fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMPRODUCT", args, 1, 255)?;
     let values = FlatArgs::read(args, ctx)?;
-    // An empty value parses as no number, like an invalid one; both give
-    // #NUM!, so the first of them in argument order need not be found.
-    if values.holds_empty() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     let mut real = 1.0;
     let mut imag = 0.0;
     for v in values.values() {
@@ -379,6 +370,9 @@ pub fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             }
             None => return Ok(CellValue::Error("#NUM!".to_string())),
         }
+    }
+    if values.holds_empty() {
+        return Ok(CellValue::String(format_complex(0.0, 0.0, "i")));
     }
     Ok(CellValue::String(format_complex(real, imag, "i")))
 }

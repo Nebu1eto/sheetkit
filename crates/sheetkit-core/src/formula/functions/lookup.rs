@@ -7,7 +7,7 @@ use crate::formula::ast::{CellReference, Expr};
 use std::cmp::Ordering;
 
 use crate::formula::eval::{
-    coerce_to_number, coerce_to_string, compare_values, Evaluator, RangeView, Run, EMPTY_CELL,
+    blank_as_zero, coerce_to_number, coerce_to_string, compare_values, Evaluator, RangeView, Run,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
@@ -42,22 +42,21 @@ fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, usize, usi
 
 /// The walk index of the last position, in `runs` order, whose value
 /// compares to `lookup` other than `skip`; with `stop_early`, the walk
-/// ends at the first value that compares as `skip`. Empty runs compare once.
+/// ends at the first value that compares as `skip`. Blank cells are passed
+/// over, as in Excel's approximate lookups.
 fn last_not<'v>(
     runs: impl Iterator<Item = Run<'v>>,
     lookup: &CellValue,
     skip: Ordering,
     stop_early: bool,
 ) -> Option<u64> {
-    let empty_order = compare_values(&EMPTY_CELL, lookup);
     let mut best = None;
     for run in runs {
-        let (order, last) = match run {
-            Run::Value { index, value } => (compare_values(value, lookup), index),
-            Run::Empty { start, len } => (empty_order, start + len - 1),
+        let Run::Value { index, value } = run else {
+            continue;
         };
-        if order != skip {
-            best = Some(last);
+        if compare_values(value, lookup) != skip {
+            best = Some(index);
         } else if stop_early {
             break;
         }
@@ -66,30 +65,23 @@ fn last_not<'v>(
 }
 
 /// The walk index of the first position, in `runs` order, whose value
-/// equals `lookup`. Empty runs compare once.
+/// equals `lookup`. A blank cell equals nothing.
 fn first_equal<'v>(runs: impl Iterator<Item = Run<'v>>, lookup: &CellValue) -> Option<u64> {
-    let empty_order = compare_values(&EMPTY_CELL, lookup);
     for run in runs {
-        match run {
-            Run::Value { index, value } => {
-                if compare_values(value, lookup) == Ordering::Equal {
-                    return Some(index);
-                }
-            }
-            Run::Empty { start, .. } => {
-                if empty_order == Ordering::Equal {
-                    return Some(start);
-                }
+        if let Run::Value { index, value } = run {
+            if compare_values(value, lookup) == Ordering::Equal {
+                return Some(index);
             }
         }
     }
     None
 }
 
-/// VLOOKUP(lookup_value, table_array, col_index_num, \[range_lookup\])
+/// VLOOKUP(lookup_value, table_array, col_index_num, \[range_lookup\]); a
+/// blank lookup value means 0, and blank keys never match.
 pub fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("VLOOKUP", args, 3, 4)?;
-    let lookup_val = ctx.eval_expr(&args[0])?;
+    let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let col_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
@@ -121,10 +113,11 @@ pub fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// HLOOKUP(lookup_value, table_array, row_index_num, \[range_lookup\])
+/// HLOOKUP(lookup_value, table_array, row_index_num, \[range_lookup\]); blanks
+/// as in VLOOKUP.
 pub fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("HLOOKUP", args, 3, 4)?;
-    let lookup_val = ctx.eval_expr(&args[0])?;
+    let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let row_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
@@ -172,10 +165,10 @@ pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .clone())
 }
 
-/// MATCH(lookup_value, lookup_array, \[match_type\])
+/// MATCH(lookup_value, lookup_array, \[match_type\]); blanks as in VLOOKUP.
 pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MATCH", args, 2, 3)?;
-    let lookup_val = ctx.eval_expr(&args[0])?;
+    let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let match_type = if args.len() > 2 {
         let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
@@ -207,10 +200,11 @@ pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// LOOKUP(lookup_value, lookup_vector, \[result_vector\]) - vector form.
+/// LOOKUP(lookup_value, lookup_vector, \[result_vector\]) - vector form;
+/// blanks as in VLOOKUP.
 pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOOKUP", args, 2, 3)?;
-    let lookup_val = ctx.eval_expr(&args[0])?;
+    let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (lookup_values, _, _) = read_range(&args[1], ctx)?;
 
     // Find largest value <= lookup_val (assumes sorted ascending)

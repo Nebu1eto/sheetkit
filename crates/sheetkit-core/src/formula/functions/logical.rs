@@ -110,6 +110,9 @@ fn values_equal(a: &CellValue, b: &CellValue) -> bool {
 pub fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XOR", args, 1, 255)?;
     let values = FlatArgs::read(args, ctx)?;
+    if !values.holds_value() {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
     let mut true_count = 0u32;
     for v in values.values() {
         if coerce_to_bool(v)? {
