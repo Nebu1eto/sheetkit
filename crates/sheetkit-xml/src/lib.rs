@@ -30,6 +30,7 @@ pub mod relationships;
 mod serde_emulation;
 pub mod shared_strings;
 pub mod sheet_reader;
+pub mod sheet_writer;
 pub mod slicer;
 pub mod sparkline;
 pub mod sst_reader;

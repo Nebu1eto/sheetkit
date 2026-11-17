@@ -2267,7 +2267,7 @@ impl Workbook {
                 || self.sheet_controls_dirty.get(i).copied().unwrap_or(false);
 
             if !has_extras {
-                write_xml_part(zip, &entry_name, ws, options, limits.xml_part_bytes)?;
+                write_worksheet_part(zip, &entry_name, ws, options, limits.xml_part_bytes)?;
             } else {
                 let ws_to_serialize;
                 let ws_ref = if let Some(rids) = sheet_table_rids {
@@ -4673,7 +4673,7 @@ pub(crate) fn serialize_worksheet_with_extras(
     sparklines: &[crate::sparkline::SparklineConfig],
     legacy_drawing_rid: Option<&str>,
 ) -> Result<String> {
-    let body = quick_xml::se::to_string(ws).map_err(|e| Error::XmlParse(e.to_string()))?;
+    let body = worksheet_body(ws)?;
 
     let closing = "</worksheet>";
     let ext_xml = if sparklines.is_empty() {
@@ -5626,51 +5626,9 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
 ) -> Result<()> {
     use std::fmt::Write as _;
 
-    struct XmlPartWriter<'a, W: std::io::Write + std::io::Seek> {
-        zip: &'a mut zip::ZipWriter<W>,
-        limit: u64,
-        written: u64,
-        error: Option<Error>,
-        sanitizer: crate::utils::xml_output::XmlOutputSanitizer,
-    }
-
-    impl<W: std::io::Write + std::io::Seek> std::fmt::Write for XmlPartWriter<'_, W> {
-        fn write_str(&mut self, value: &str) -> std::fmt::Result {
-            if self.error.is_some() {
-                return Err(std::fmt::Error);
-            }
-            let value = self.sanitizer.sanitize(value);
-            let amount = u64::try_from(value.len()).unwrap_or(u64::MAX);
-            let observed = self.written.saturating_add(amount);
-            if observed > self.limit {
-                self.error = Some(crate::save::resource_limit(
-                    crate::resource::ResourceOperation::WorkbookSave,
-                    crate::resource::ResourceCategory::Output,
-                    crate::resource::ResourceDimension::XmlBytes,
-                    self.limit,
-                    observed,
-                    crate::resource::ResourceStage::Serialize,
-                ));
-                return Err(std::fmt::Error);
-            }
-            if let Err(error) = self.zip.write_all(value.as_bytes()) {
-                self.error = Some(Error::Io(error));
-                return Err(std::fmt::Error);
-            }
-            self.written = observed;
-            Ok(())
-        }
-    }
-
     zip.start_file(name, options)
         .map_err(|error| Error::Zip(error.to_string()))?;
-    let mut output = XmlPartWriter {
-        zip,
-        limit,
-        written: 0,
-        error: None,
-        sanitizer: crate::utils::xml_output::XmlOutputSanitizer::new(),
-    };
+    let mut output = XmlPartWriter::new(zip, limit);
     let declaration = writeln!(output, "{XML_DECLARATION}");
     if let Some(error) = output.error.take() {
         return Err(error);
@@ -5683,6 +5641,132 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
     result
         .map(|_| ())
         .map_err(|error| Error::XmlParse(error.to_string()))
+}
+
+/// Write a worksheet as a ZIP entry: the rows and cells directly, every other
+/// element through quick-xml's serializer and the save filter. The bytes
+/// equal those [`write_xml_part`] writes for the same worksheet.
+fn write_worksheet_part<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    worksheet: &WorksheetXml,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
+    #[cfg(test)]
+    if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
+        return write_xml_part(zip, name, worksheet, options, limit);
+    }
+    zip.start_file(name, options)
+        .map_err(|error| Error::Zip(error.to_string()))?;
+    let mut output = XmlPartWriter::new(zip, limit);
+    let declaration = std::fmt::Write::write_fmt(&mut output, format_args!("{XML_DECLARATION}\n"));
+    if let Some(error) = output.error.take() {
+        return Err(error);
+    }
+    declaration.map_err(|_| Error::Internal("XML declaration serialization failed".to_string()))?;
+    let result = sheetkit_xml::sheet_writer::write_worksheet(
+        worksheet,
+        sheetkit_xml::sheet_writer::CharPolicy::Drop,
+        &mut output,
+    );
+    if let Some(error) = output.error {
+        return Err(error);
+    }
+    // A serializer error displays as quick-xml's own text, as today.
+    result.map_err(|error| Error::XmlParse(error.to_string()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes worksheet saves on this thread use quick-xml's serializer, the
+    /// oracle of the writer's differential tests.
+    static FORCE_SERDE_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod writer_differential;
+
+/// The worksheet XML without the declaration, as quick-xml's serializer
+/// writes it.
+fn worksheet_body(ws: &WorksheetXml) -> Result<String> {
+    #[cfg(test)]
+    if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
+        return quick_xml::se::to_string(ws).map_err(|e| Error::XmlParse(e.to_string()));
+    }
+    sheetkit_xml::sheet_writer::worksheet_to_string(ws).map_err(|e| Error::XmlParse(e.to_string()))
+}
+
+/// Writes the XML of one ZIP entry: counts every byte against the part limit,
+/// records the first error, and passes serialized markup through the save
+/// filter first.
+struct XmlPartWriter<'a, W: std::io::Write + std::io::Seek> {
+    zip: &'a mut zip::ZipWriter<W>,
+    limit: u64,
+    written: u64,
+    error: Option<Error>,
+    sanitizer: crate::utils::xml_output::XmlOutputSanitizer,
+}
+
+impl<'a, W: std::io::Write + std::io::Seek> XmlPartWriter<'a, W> {
+    /// A writer for the entry just started in `zip`, limited to `limit` bytes.
+    fn new(zip: &'a mut zip::ZipWriter<W>, limit: u64) -> Self {
+        Self {
+            zip,
+            limit,
+            written: 0,
+            error: None,
+            sanitizer: crate::utils::xml_output::XmlOutputSanitizer::new(),
+        }
+    }
+
+    /// Checks the part limit, then writes `value` to the entry unfiltered.
+    fn write_counted(&mut self, value: &str) -> std::fmt::Result {
+        if self.error.is_some() {
+            return Err(std::fmt::Error);
+        }
+        let amount = u64::try_from(value.len()).unwrap_or(u64::MAX);
+        let observed = self.written.saturating_add(amount);
+        if observed > self.limit {
+            self.error = Some(crate::save::resource_limit(
+                crate::resource::ResourceOperation::WorkbookSave,
+                crate::resource::ResourceCategory::Output,
+                crate::resource::ResourceDimension::XmlBytes,
+                self.limit,
+                observed,
+                crate::resource::ResourceStage::Serialize,
+            ));
+            return Err(std::fmt::Error);
+        }
+        if let Err(error) = self.zip.write_all(value.as_bytes()) {
+            self.error = Some(Error::Io(error));
+            return Err(std::fmt::Error);
+        }
+        self.written = observed;
+        Ok(())
+    }
+}
+
+impl<W: std::io::Write + std::io::Seek> std::fmt::Write for XmlPartWriter<'_, W> {
+    fn write_str(&mut self, value: &str) -> std::fmt::Result {
+        if self.error.is_some() {
+            return Err(std::fmt::Error);
+        }
+        let value = self.sanitizer.sanitize(value);
+        self.write_counted(&value)
+    }
+}
+
+impl<W: std::io::Write + std::io::Seek> sheetkit_xml::sheet_writer::WorksheetSink
+    for XmlPartWriter<'_, W>
+{
+    fn serialized(&mut self, xml: &str) -> std::fmt::Result {
+        std::fmt::Write::write_str(self, xml)
+    }
+
+    fn direct(&mut self, xml: &str) -> std::fmt::Result {
+        self.write_counted(xml)
+    }
 }
 
 fn write_bytes_part<W: std::io::Write + std::io::Seek>(
