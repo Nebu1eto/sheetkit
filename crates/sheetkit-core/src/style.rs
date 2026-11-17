@@ -1043,28 +1043,32 @@ fn add_or_find_border(borders: &mut Borders, border: &BorderStyle) -> u32 {
 pub(crate) const MAX_SCANNED_STYLE_ENTRIES: usize = 2 * MAX_CELL_XFS;
 
 /// Returns `Error::CellStylesExceeded` when a style table that a mutation
-/// would scan holds more than [`MAX_SCANNED_STYLE_ENTRIES`] entries.
-pub(crate) fn check_scanned_style_table(len: usize) -> Result<()> {
-    if len > MAX_SCANNED_STYLE_ENTRIES {
-        return Err(Error::CellStylesExceeded {
-            max: MAX_SCANNED_STYLE_ENTRIES,
-        });
+/// would scan holds more than `limit` entries ([`MAX_SCANNED_STYLE_ENTRIES`]
+/// for untrusted workbooks).
+pub(crate) fn check_scanned_style_table(len: usize, limit: usize) -> Result<()> {
+    if len > limit {
+        return Err(Error::CellStylesExceeded { max: limit });
     }
     Ok(())
 }
 
 /// Bounds the tables scanned to find or allocate a custom number format ID:
 /// number formats, cell style formats, and differential formats. Cell
-/// formats are already capped by `MAX_CELL_XFS`.
-pub(crate) fn check_num_fmt_scan(stylesheet: &StyleSheet) -> Result<()> {
-    check_scanned_style_table(stylesheet.num_fmts.as_ref().map_or(0, |n| n.num_fmts.len()))?;
+/// formats are already capped by `MAX_CELL_XFS`. Each table may hold at
+/// most `limit` entries.
+pub(crate) fn check_num_fmt_scan(stylesheet: &StyleSheet, limit: usize) -> Result<()> {
+    check_scanned_style_table(
+        stylesheet.num_fmts.as_ref().map_or(0, |n| n.num_fmts.len()),
+        limit,
+    )?;
     check_scanned_style_table(
         stylesheet
             .cell_style_xfs
             .as_ref()
             .map_or(0, |c| c.xfs.len()),
+        limit,
     )?;
-    check_scanned_style_table(stylesheet.dxfs.as_ref().map_or(0, |d| d.dxfs.len()))
+    check_scanned_style_table(stylesheet.dxfs.as_ref().map_or(0, |d| d.dxfs.len()), limit)
 }
 
 /// Register a custom number format, return its ID (164 or greater).
@@ -1124,22 +1128,32 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
 /// Convert a high-level `Style` to XML components and register in the stylesheet.
 /// Returns the style ID (index into cellXfs).
 pub fn add_style(stylesheet: &mut StyleSheet, style: &Style) -> Result<u32> {
+    add_style_with_scan_limit(stylesheet, style, MAX_SCANNED_STYLE_ENTRIES)
+}
+
+/// [`add_style`] with an explicit bound on the style tables deduplication
+/// scans.
+pub(crate) fn add_style_with_scan_limit(
+    stylesheet: &mut StyleSheet,
+    style: &Style,
+    scan_limit: usize,
+) -> Result<u32> {
     if stylesheet.cell_xfs.xfs.len() >= MAX_CELL_XFS {
         return Err(Error::CellStylesExceeded { max: MAX_CELL_XFS });
     }
     // Deduplication scans every table it touches, so bound those tables
     // before any mutation.
     if style.font.is_some() {
-        check_scanned_style_table(stylesheet.fonts.fonts.len())?;
+        check_scanned_style_table(stylesheet.fonts.fonts.len(), scan_limit)?;
     }
     if style.fill.is_some() {
-        check_scanned_style_table(stylesheet.fills.fills.len())?;
+        check_scanned_style_table(stylesheet.fills.fills.len(), scan_limit)?;
     }
     if style.border.is_some() {
-        check_scanned_style_table(stylesheet.borders.borders.len())?;
+        check_scanned_style_table(stylesheet.borders.borders.len(), scan_limit)?;
     }
     if matches!(style.num_fmt, Some(NumFmtStyle::Custom(_))) {
-        check_num_fmt_scan(stylesheet)?;
+        check_num_fmt_scan(stylesheet, scan_limit)?;
     }
 
     // Resolve the fallible number format first so an error leaves the

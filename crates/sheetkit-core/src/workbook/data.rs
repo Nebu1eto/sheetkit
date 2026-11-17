@@ -88,15 +88,17 @@ impl Workbook {
     /// `config.source_range` and places its output on `config.target_sheet`
     /// starting at `config.target_cell`.
     pub fn add_pivot_table(&mut self, config: &PivotTableConfig) -> Result<()> {
-        self.add_pivot_table_with_limits(config, TraversalLimits::default())
+        self.add_pivot_table_with_limits(config, self.default_traversal_limits())
     }
 
-    /// Add a pivot table with explicit finite source traversal limits.
+    /// Add a pivot table with explicit source traversal limits, validated for
+    /// the workbook's trust level.
     pub fn add_pivot_table_with_limits(
         &mut self,
         config: &PivotTableConfig,
         limits: TraversalLimits,
     ) -> Result<()> {
+        let limits = limits.validate_for(self.trust())?;
         let mut output_budget = PivotOutputBudget::new(limits);
         Self::charge_pivot_config(config, &mut output_budget)?;
         self.sheet_index(&config.source_sheet)?;
@@ -293,6 +295,7 @@ impl Workbook {
 
     /// Get information about all pivot tables in the workbook.
     pub fn get_pivot_tables(&self) -> Vec<PivotTableInfo> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let mut pivot_tables = self.pivot_tables.clone();
@@ -603,7 +606,10 @@ impl Workbook {
                 .as_ref()
                 .and_then(|source| {
                     source
-                        .worksheet_extension_fragment(&self.sheet_part_path(sheet_idx))
+                        .worksheet_extension_fragment(
+                            &self.sheet_part_path(sheet_idx),
+                            &self.limits().open,
+                        )
                         .ok()
                         .flatten()
                 })
@@ -644,7 +650,10 @@ impl Workbook {
             {
                 self.package_source.as_ref().and_then(|source| {
                     source
-                        .worksheet_extension_fragment(&self.sheet_part_path(sheet_idx))
+                        .worksheet_extension_fragment(
+                            &self.sheet_part_path(sheet_idx),
+                            &self.limits().open,
+                        )
                         .ok()
                         .flatten()
                 })
@@ -667,14 +676,11 @@ impl Workbook {
     /// Cell references are read directly from the current workbook state when
     /// the formula needs them; unreferenced cells are never materialized.
     pub fn evaluate_formula(&self, sheet: &str, formula: &str) -> Result<CellValue> {
-        self.evaluate_formula_with_limits(
-            sheet,
-            formula,
-            crate::formula::budget::FormulaLimits::secure_default(),
-        )
+        self.evaluate_formula_with_limits(sheet, formula, self.default_formula_limits())
     }
 
-    /// Evaluates one formula with finite, validated resource limits.
+    /// Evaluates one formula with explicit resource limits, validated for
+    /// the workbook's trust level.
     pub fn evaluate_formula_with_limits(
         &self,
         sheet: &str,
@@ -683,7 +689,10 @@ impl Workbook {
     ) -> Result<CellValue> {
         // Validate the sheet exists.
         let _ = self.sheet_index(sheet)?;
-        let budget = crate::formula::budget::FormulaBudget::for_calculation(limits)?;
+        let budget = crate::formula::budget::FormulaBudget::for_calculation_with_trust(
+            limits,
+            self.trust(),
+        )?;
         let parsed = crate::formula::parser::parse_formula_with_budget(formula, &budget)?;
         WorkbookCellProvider::hydrate_sheets(self)?;
         let provider = WorkbookCellProvider::for_hydrated(self, sheet, budget.clone());
@@ -697,12 +706,14 @@ impl Workbook {
     /// computed result back into each cell. Uses a dependency graph and
     /// topological sort so formulas are evaluated after their dependencies.
     ///
-    /// Uses [`FormulaLimits::secure_default`](crate::formula::FormulaLimits::secure_default).
+    /// Uses the workbook's formula limits
+    /// ([`Workbook::default_formula_limits`]).
     pub fn calculate_all(&mut self) -> Result<()> {
-        self.calculate_all_with_limits(crate::formula::budget::FormulaLimits::secure_default())
+        self.calculate_all_with_limits(self.default_formula_limits())
     }
 
-    /// Recalculate all formulas with finite, validated resource limits.
+    /// Recalculate all formulas with explicit resource limits, validated for
+    /// the workbook's trust level.
     ///
     /// Formulas are ordered by the formula cells they reference, so the
     /// ordering cost grows with references between formula cells, not with
@@ -718,7 +729,10 @@ impl Workbook {
     ) -> Result<()> {
         use crate::formula::eval::{order_formula_cells, CellCoord};
 
-        let budget = crate::formula::budget::FormulaBudget::for_calculation(limits)?;
+        let budget = crate::formula::budget::FormulaBudget::for_calculation_with_trust(
+            limits,
+            self.trust(),
+        )?;
 
         let sheet_names: Vec<String> = self.sheet_names().iter().map(|s| s.to_string()).collect();
 
@@ -1232,6 +1246,7 @@ impl Workbook {
 
     /// Get the application properties.
     pub fn get_app_props(&self) -> crate::doc_props::AppProperties {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         if let Some(props) = self.app_properties.as_ref() {
@@ -1567,6 +1582,7 @@ impl Workbook {
 
     /// Get information about all slicers on a sheet.
     pub fn get_slicers(&self, sheet: &str) -> Result<Vec<crate::slicer::SlicerInfo>> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let sheet_idx = self.sheet_index(sheet)?;
@@ -3551,6 +3567,12 @@ mod tests {
         }
     }
 
+    /// An empty workbook opened as untrusted, so it has the default limits.
+    fn untrusted_workbook() -> Workbook {
+        let bytes = Workbook::new().save_to_buffer().unwrap();
+        Workbook::open_from_buffer(&bytes).unwrap()
+    }
+
     fn formula_limits(
         read_bytes: u64,
         per_formula_read_bytes: u64,
@@ -3564,7 +3586,7 @@ mod tests {
 
     #[test]
     fn test_one_shared_string_cannot_amplify_formula_reads() {
-        let mut wb = Workbook::new();
+        let mut wb = untrusted_workbook();
         let text = "x".repeat(crate::utils::constants::MAX_CELL_CHARS);
         fill_column_with_shared_string(&mut wb, &text, 131_072);
         let window = crate::formula::budget::FormulaLimits::secure_default().per_formula_read_bytes;
@@ -3586,7 +3608,7 @@ mod tests {
 
     #[test]
     fn test_large_range_is_rejected_before_it_is_materialized() {
-        let mut wb = Workbook::new();
+        let mut wb = untrusted_workbook();
         wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
         // 26 million slots fit the cumulative range limit but not the
         // per-formula read window.
@@ -3608,7 +3630,7 @@ mod tests {
 
     #[test]
     fn test_formula_read_limits_are_exact() {
-        let mut wb = Workbook::new();
+        let mut wb = untrusted_workbook();
         wb.set_cell_value("Sheet1", "A1", "abcd").unwrap();
         wb.set_cell_formula("Sheet1", "B1", "LEN(A1)").unwrap();
         wb.set_cell_formula("Sheet1", "B2", "LEN(A1)").unwrap();
@@ -3646,7 +3668,7 @@ mod tests {
 
     #[test]
     fn test_one_text_result_is_capped_by_per_formula_output_bytes() {
-        let wb = Workbook::new();
+        let wb = untrusted_workbook();
         let cap = crate::formula::budget::FormulaLimits::secure_default().per_formula_output_bytes;
         // 64 replacements of 16,384 bytes make exactly 1 MiB.
         let exact = wb

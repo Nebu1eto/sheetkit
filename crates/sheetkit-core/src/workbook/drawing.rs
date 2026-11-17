@@ -644,7 +644,7 @@ impl Workbook {
         if pending.is_empty() {
             return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
         }
-        finish_pictures(pending, cell)
+        finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
     }
 
     /// Extract picture info from a Picture element by resolving its relationship.
@@ -841,7 +841,7 @@ impl Workbook {
         if pending.is_empty() {
             return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
         }
-        finish_pictures(pending, cell)
+        finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
     }
 
     fn get_deferred_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
@@ -985,7 +985,7 @@ impl Workbook {
                 height_px: (anchor.cy / crate::image::EMU_PER_PIXEL as i64) as u32,
             });
         }
-        finish_pictures(pending, cell)
+        finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
     }
 
     fn get_raw_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
@@ -1047,15 +1047,16 @@ struct PendingPicture<'a> {
 /// Copy the media bytes of the found pictures into the getter result.
 ///
 /// Before copying anything, charges every copy of a media part after its
-/// first against the shared repeated getter output budget, so many anchors
+/// first against the repeated getter output budget `limit`, so many anchors
 /// that reference one large image cannot expand a small file into gigabytes.
 /// O(pictures) hash lookups by media path.
 fn finish_pictures(
     pending: Vec<PendingPicture<'_>>,
     cell: &str,
+    limit: u64,
 ) -> Result<Vec<crate::image::PictureInfo>> {
     let mut seen = std::collections::HashSet::with_capacity(pending.len());
-    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    let mut budget = crate::comment::RepeatedOutputBudget::new(limit);
     for picture in &pending {
         budget.charge(seen.insert(picture.image_path.as_str()), picture.data.len())?;
     }

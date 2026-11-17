@@ -109,6 +109,14 @@ pub struct OpenOptions {
     /// files in practice. Use [`DateInterpretation::CellType`] when you
     /// want spec-literal behavior.
     pub date_interpretation: DateInterpretation,
+
+    /// Trust level of the opened workbook. Defaults to
+    /// [`Trust::Untrusted`](crate::trust::Trust::Untrusted), which keeps the
+    /// finite default limits. [`Trust::Trusted`](crate::trust::Trust::Trusted)
+    /// lifts SheetKit's quantity limits; any limit field set to a value other
+    /// than its untrusted default, `max_unzip_size`, and `max_zip_entries`
+    /// still apply as given.
+    pub trust: crate::trust::Trust,
 }
 
 impl OpenOptions {
@@ -228,16 +236,10 @@ impl OpenOptions {
         self
     }
 
-    pub(crate) fn resolved_limits(&self) -> crate::error::Result<super::OpenLimits> {
-        let mut limits = self.limits;
-        if let Some(entries) = self.max_zip_entries {
-            limits.archive_entries = entries as u64;
-        }
-        if let Some(bytes) = self.max_unzip_size {
-            limits.aggregate_declared_bytes = bytes;
-            limits.aggregate_actual_bytes = bytes;
-        }
-        limits.validate()
+    /// Set the trust level of the opened workbook. See the `trust` field.
+    pub fn trust(mut self, trust: crate::trust::Trust) -> Self {
+        self.trust = trust;
+        self
     }
 
     /// Set the read mode. `Lazy` skips auxiliary parts for faster
@@ -300,6 +302,7 @@ mod tests {
         assert_eq!(opts.read_mode, ReadMode::Lazy);
         assert!(opts.skip_aux_parts());
         assert_eq!(opts.date_interpretation, DateInterpretation::NumFmt);
+        assert_eq!(opts.trust, crate::trust::Trust::Untrusted);
     }
 
     #[test]

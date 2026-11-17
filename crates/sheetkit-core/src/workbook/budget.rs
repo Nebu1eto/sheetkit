@@ -2,6 +2,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{bound_violation, Trust, UNLIMITED};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -51,23 +52,46 @@ pub struct OpenLimits {
 
 impl Default for OpenLimits {
     fn default() -> Self {
-        Self {
-            outer_input_bytes: 128 * MIB,
-            archive_entries: 4_096,
-            entry_declared_bytes: 256 * MIB,
-            entry_actual_bytes: 256 * MIB,
-            aggregate_declared_bytes: 512 * MIB,
-            aggregate_actual_bytes: 512 * MIB,
-            compression_ratio: 100,
-            compression_ratio_floor_bytes: 8 * MIB,
-            xml_bytes: 256 * MIB,
-            retained_package_bytes: 512 * MIB,
-            parsed_element_bytes: 1024 * MIB,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl OpenLimits {
+    /// Limits selected by `trust` when nothing is set explicitly.
+    /// Untrusted returns the finite defaults; Trusted lifts every limit
+    /// except the compression-ratio floor, which has no effect while the
+    /// ratio is unlimited.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                outer_input_bytes: 128 * MIB,
+                archive_entries: 4_096,
+                entry_declared_bytes: 256 * MIB,
+                entry_actual_bytes: 256 * MIB,
+                aggregate_declared_bytes: 512 * MIB,
+                aggregate_actual_bytes: 512 * MIB,
+                compression_ratio: 100,
+                compression_ratio_floor_bytes: 8 * MIB,
+                xml_bytes: 256 * MIB,
+                retained_package_bytes: 512 * MIB,
+                parsed_element_bytes: 1024 * MIB,
+            },
+            Trust::Trusted => Self {
+                outer_input_bytes: UNLIMITED,
+                archive_entries: UNLIMITED,
+                entry_declared_bytes: UNLIMITED,
+                entry_actual_bytes: UNLIMITED,
+                aggregate_declared_bytes: UNLIMITED,
+                aggregate_actual_bytes: UNLIMITED,
+                compression_ratio: UNLIMITED,
+                compression_ratio_floor_bytes: 8 * MIB,
+                xml_bytes: UNLIMITED,
+                retained_package_bytes: UNLIMITED,
+                parsed_element_bytes: UNLIMITED,
+            },
+        }
+    }
+
     /// Largest central directory accepted before any entry is parsed,
     /// derived from the entry-count limit.
     pub(crate) const fn central_directory_bytes(self) -> u64 {
@@ -92,10 +116,15 @@ impl OpenLimits {
         }
     }
 
-    pub(crate) fn validate(self) -> Result<Self> {
+    /// Validates explicit values for `trust`. Untrusted accepts each count
+    /// and byte limit in `1..=` its hard ceiling and the ratio floor up to
+    /// its ceiling; Trusted accepts any value of at least 1 and any floor.
+    pub(crate) fn validate_for(self, trust: Trust) -> Result<Self> {
         let ceiling = Self::hard_ceiling();
         // The floor only relaxes enforcement, so zero (strictest) is allowed.
-        if self.compression_ratio_floor_bytes > ceiling.compression_ratio_floor_bytes {
+        if trust == Trust::Untrusted
+            && self.compression_ratio_floor_bytes > ceiling.compression_ratio_floor_bytes
+        {
             return Err(limit_error(
                 ResourceDimension::CompressionRatioFloorBytes,
                 ceiling.compression_ratio_floor_bytes,
@@ -150,22 +179,24 @@ impl OpenLimits {
                 ceiling.retained_package_bytes,
             ),
         ] {
-            if value == 0 || value > maximum {
+            if let Some((limit, observed)) = bound_violation(trust, value, maximum, UNLIMITED) {
                 return Err(limit_error(
                     dimension,
-                    maximum,
-                    value.max(maximum.saturating_add(1)),
+                    limit,
+                    observed,
                     ResourceStage::Validate,
                 ));
             }
         }
-        if self.parsed_element_bytes == 0
-            || self.parsed_element_bytes > ceiling.parsed_element_bytes
-        {
+        if let Some((limit, observed)) = bound_violation(
+            trust,
+            self.parsed_element_bytes,
+            ceiling.parsed_element_bytes,
+            UNLIMITED,
+        ) {
             return Err(parsed_element_limit_error(
-                ceiling.parsed_element_bytes,
-                self.parsed_element_bytes
-                    .max(ceiling.parsed_element_bytes.saturating_add(1)),
+                limit,
+                observed,
                 ResourceStage::Validate,
             ));
         }
@@ -183,9 +214,16 @@ pub(crate) struct OpenBudget {
 }
 
 impl OpenBudget {
+    /// Creates a budget whose limits are validated for untrusted workbooks.
+    #[cfg(test)]
     pub(crate) fn new(limits: OpenLimits) -> Result<Self> {
+        Self::new_for(limits, Trust::Untrusted)
+    }
+
+    /// Creates a budget whose limits are validated for `trust`.
+    pub(crate) fn new_for(limits: OpenLimits, trust: Trust) -> Result<Self> {
         Ok(Self {
-            limits: limits.validate()?,
+            limits: limits.validate_for(trust)?,
             aggregate_declared: 0,
             aggregate_actual: 0,
             retained: 0,
@@ -321,7 +359,9 @@ fn check(
 }
 
 /// Enforce the per-entry ratio once `actual` exceeds the configured floor.
-/// A non-empty entry with zero compressed bytes is rejected regardless.
+/// A non-empty entry with zero compressed bytes is rejected regardless: as
+/// a ratio resource error while the ratio is finite, and as a ZIP integrity
+/// error when the ratio is unlimited.
 fn check_ratio(
     actual: u64,
     compressed: u64,
@@ -330,6 +370,11 @@ fn check_ratio(
 ) -> Result<()> {
     if compressed != 0 && actual <= limits.compression_ratio_floor_bytes {
         return Ok(());
+    }
+    if compressed == 0 && actual > 0 && limits.compression_ratio == UNLIMITED {
+        return Err(Error::Zip(format!(
+            "archive entry declares {actual} bytes but holds no compressed data"
+        )));
     }
     let observed = if actual == 0 {
         0
@@ -508,13 +553,13 @@ mod tests {
             parsed_element_bytes: 4 * 1024 * MIB,
             ..OpenLimits::default()
         };
-        assert_eq!(ceiling.validate().unwrap(), ceiling);
+        assert_eq!(ceiling.validate_for(Trust::Untrusted).unwrap(), ceiling);
         for value in [0, 4 * 1024 * MIB + 1] {
             let error = OpenLimits {
                 parsed_element_bytes: value,
                 ..OpenLimits::default()
             }
-            .validate()
+            .validate_for(Trust::Untrusted)
             .unwrap_err();
             let metadata = error.resource_metadata().copied().unwrap();
             assert_eq!(metadata.category(), ResourceCategory::Xml);
@@ -522,5 +567,97 @@ mod tests {
             assert_eq!(metadata.limit(), 4 * 1024 * MIB);
             assert_eq!(metadata.stage(), Some(ResourceStage::Validate));
         }
+    }
+
+    #[test]
+    fn zero_compressed_entry_rejected_when_ratio_unlimited() {
+        let trusted = OpenLimits::for_trust(Trust::Trusted);
+        let mut budget = OpenBudget::new_for(trusted, Trust::Trusted).unwrap();
+        let declared = budget.preflight_entry(7, 0).unwrap_err();
+        assert!(declared.resource_metadata().is_none());
+        assert_eq!(
+            declared.to_string(),
+            "ZIP error: archive entry declares 7 bytes but holds no compressed data"
+        );
+        let actual = budget.charge_actual(0, 3, 0, true).unwrap_err();
+        assert_eq!(
+            actual.to_string(),
+            "ZIP error: archive entry declares 3 bytes but holds no compressed data"
+        );
+        budget.preflight_entry(0, 0).unwrap();
+
+        // A finite ratio keeps the ratio resource error.
+        let mut finite = OpenBudget::new_for(
+            OpenLimits {
+                compression_ratio: 1_000_000,
+                ..trusted
+            },
+            Trust::Trusted,
+        )
+        .unwrap();
+        let error = finite.preflight_entry(7, 0).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.dimension(), ResourceDimension::CompressionRatio);
+        assert_eq!(metadata.observed(), u64::MAX);
+        let mut untrusted = OpenBudget::new(OpenLimits::default()).unwrap();
+        let error = untrusted.preflight_entry(7, 0).unwrap_err();
+        assert_eq!(
+            error.resource_metadata().unwrap().dimension(),
+            ResourceDimension::CompressionRatio
+        );
+    }
+
+    #[test]
+    fn validate_for_trusted_lifts_ceilings_but_keeps_the_floor_of_one() {
+        let trusted = OpenLimits::for_trust(Trust::Trusted);
+        assert_eq!(trusted.validate_for(Trust::Trusted).unwrap(), trusted);
+        assert!(trusted.validate_for(Trust::Untrusted).is_err());
+        let any_floor = OpenLimits {
+            compression_ratio_floor_bytes: u64::MAX,
+            ..trusted
+        };
+        assert_eq!(any_floor.validate_for(Trust::Trusted).unwrap(), any_floor);
+        for (zero, dimension) in [
+            (
+                OpenLimits {
+                    xml_bytes: 0,
+                    ..trusted
+                },
+                ResourceDimension::XmlBytes,
+            ),
+            (
+                OpenLimits {
+                    archive_entries: 0,
+                    ..trusted
+                },
+                ResourceDimension::EntryCount,
+            ),
+        ] {
+            let trusted_error = zero.validate_for(Trust::Trusted).unwrap_err();
+            let untrusted_error = OpenLimits {
+                xml_bytes: zero.xml_bytes.min(OpenLimits::default().xml_bytes),
+                archive_entries: zero
+                    .archive_entries
+                    .min(OpenLimits::default().archive_entries),
+                ..OpenLimits::default()
+            }
+            .validate_for(Trust::Untrusted)
+            .unwrap_err();
+            assert_eq!(trusted_error.to_string(), untrusted_error.to_string());
+            assert_eq!(
+                trusted_error.resource_metadata().unwrap().dimension(),
+                dimension
+            );
+        }
+        let error = OpenLimits {
+            parsed_element_bytes: 0,
+            ..trusted
+        }
+        .validate_for(Trust::Trusted)
+        .unwrap_err();
+        assert_eq!(
+            error.resource_metadata().unwrap().limit(),
+            OpenLimits::hard_ceiling().parsed_element_bytes
+        );
     }
 }

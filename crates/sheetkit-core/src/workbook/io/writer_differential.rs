@@ -244,6 +244,18 @@ fn assert_same_archive(label: &str, writer: &[u8], oracle: &[u8]) {
     }
 }
 
+/// The archive opens, as trusted SheetKit output, as a workbook with the
+/// sheets of the saved workbook.
+fn assert_opens(label: &str, archive: &[u8], workbook: &Workbook) {
+    let options = crate::workbook::OpenOptions::new().trust(crate::trust::Trust::Trusted);
+    let reopened = Workbook::open_from_buffer_with_options(archive, &options)
+        .unwrap_or_else(|error| panic!("{label}: the saved archive does not open: {error}"));
+    assert_eq!(
+        reopened.sheet_names(),
+        workbook.sheet_names(),
+        "{label}: sheet lists differ after reopening"
+    );
+}
 
 /// Every worksheet part parses to the end with end-name checks and holds
 /// only characters XML 1.0 can carry.
@@ -275,7 +287,9 @@ fn assert_well_formed(label: &str, name: &str, text: &str) {
 }
 
 /// Saves `workbook` with the writer and with the oracle and compares the
-/// results. Returns the writer's archive when both saves succeed.
+/// results, then checks that a second writer save gives the same bytes and
+/// that the archive opens. Returns the writer's archive when both saves
+/// succeed.
 fn assert_same_save(label: &str, workbook: &Workbook) -> Option<Vec<u8>> {
     let writer = workbook.save_to_buffer();
     let oracle = with_oracle(|| workbook.save_to_buffer());
@@ -284,6 +298,7 @@ fn assert_same_save(label: &str, workbook: &Workbook) -> Option<Vec<u8>> {
             assert_same_archive(label, &writer, &oracle);
             let again = workbook.save_to_buffer().unwrap();
             assert!(writer == again, "{label}: two saves differ");
+            assert_opens(label, &writer, workbook);
             assert_worksheets_well_formed(label, &writer);
             Some(writer)
         }
@@ -878,6 +893,7 @@ fn worksheet_writer_matches_serde_for_api_workbooks() {
         writer == std::fs::read(&again_path).unwrap(),
         "file save: two saves differ"
     );
+    assert_opens("file save", &writer, &workbook);
 }
 
 #[test]

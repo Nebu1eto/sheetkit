@@ -462,11 +462,15 @@ struct DecodeBudget {
 
 impl DecodeBudget {
     fn new(limits: TraversalLimits) -> Self {
+        Self::with_formula(limits, FormulaBudget::secure_mutation())
+    }
+
+    fn with_formula(limits: TraversalLimits, formula: FormulaBudget) -> Self {
         Self {
             output_bytes: 0,
             cells: 0,
             limits,
-            formula: FormulaBudget::secure_mutation(),
+            formula,
         }
     }
 
@@ -863,8 +867,27 @@ fn raw_buffer_to_validated_cell_transfer_with_limits(
     start_col: u32,
     limits: TraversalLimits,
 ) -> Result<ValidatedCellTransfer> {
+    raw_buffer_to_validated_cell_transfer_with_budget(
+        buf,
+        start_row,
+        start_col,
+        limits,
+        FormulaBudget::secure_mutation(),
+    )
+}
+
+/// Like [`raw_buffer_to_validated_cell_transfer`] with explicit traversal
+/// limits and formula mutation budget, both already validated for the
+/// target workbook's trust level.
+pub(crate) fn raw_buffer_to_validated_cell_transfer_with_budget(
+    buf: &[u8],
+    start_row: u32,
+    start_col: u32,
+    limits: TraversalLimits,
+    formula: FormulaBudget,
+) -> Result<ValidatedCellTransfer> {
     preflight_shifted_transfer_bounds(buf, start_row, start_col, limits)?;
-    let mut budget = DecodeBudget::new(limits);
+    let mut budget = DecodeBudget::with_formula(limits, formula);
     let rows = raw_buffer_to_cells_with_budget(buf, &mut budget)?;
     let mut cell_count = 0u64;
     let mut previous = None;

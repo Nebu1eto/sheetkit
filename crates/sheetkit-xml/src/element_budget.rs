@@ -7,18 +7,33 @@
 //! [`ElementBudgetScope`]. Once the budget is exhausted, the list fails to
 //! deserialize and [`violation`] reports the limit and the observed total.
 //! Without an active scope, nothing is charged.
+//!
+//! A scope also carries the skipped-event budget that typed readers on its
+//! thread apply ([`event_buffer_limit`]).
 
 use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroUsize;
 
 use serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
+
+/// Most events a serde deserializer may buffer while it looks past
+/// unrelated siblings for further items of a list field, unless the active
+/// scope says otherwise. A mixed-type pivot field may hold Excel's maximum
+/// of 1,048,576 unique shared items, which buffers up to two events per
+/// item; this bound leaves twice that margin.
+pub const DEFAULT_EVENT_BUFFER_LIMIT: NonZeroUsize = match NonZeroUsize::new(1 << 22) {
+    Some(limit) => limit,
+    None => unreachable!(),
+};
 
 /// Fixed-size bytes charged so far against the limit of the active scope.
 #[derive(Clone, Copy)]
 struct BudgetState {
     limit: u64,
     used: u64,
+    event_buffer: Option<NonZeroUsize>,
 }
 
 thread_local! {
@@ -48,9 +63,23 @@ pub struct ElementBudgetScope {
 
 impl ElementBudgetScope {
     /// Start a budget of `limit` bytes, replacing any active budget until
-    /// the guard is dropped.
+    /// the guard is dropped. The skipped-event budget is
+    /// [`DEFAULT_EVENT_BUFFER_LIMIT`].
     pub fn enter(limit: u64) -> Self {
-        let previous = STATE.with(|state| state.replace(Some(BudgetState { limit, used: 0 })));
+        Self::enter_with(limit, Some(DEFAULT_EVENT_BUFFER_LIMIT))
+    }
+
+    /// Start a budget of `limit` bytes with a skipped-event budget of
+    /// `event_buffer` events (`None`: unbounded), replacing any active
+    /// budget until the guard is dropped.
+    pub fn enter_with(limit: u64, event_buffer: Option<NonZeroUsize>) -> Self {
+        let previous = STATE.with(|state| {
+            state.replace(Some(BudgetState {
+                limit,
+                used: 0,
+                event_buffer,
+            }))
+        });
         Self {
             previous,
             _not_send: PhantomData,
@@ -60,10 +89,16 @@ impl ElementBudgetScope {
     /// Start a budget of `limit` bytes only when no budget is active.
     /// Returns `None` when an enclosing budget already applies.
     pub fn enter_if_absent(limit: u64) -> Option<Self> {
+        Self::enter_if_absent_with(limit, Some(DEFAULT_EVENT_BUFFER_LIMIT))
+    }
+
+    /// [`Self::enter_with`] only when no budget is active. Returns `None`
+    /// when an enclosing budget, with its own event budget, already applies.
+    pub fn enter_if_absent_with(limit: u64, event_buffer: Option<NonZeroUsize>) -> Option<Self> {
         if STATE.with(Cell::get).is_some() {
             None
         } else {
-            Some(Self::enter(limit))
+            Some(Self::enter_with(limit, event_buffer))
         }
     }
 }
@@ -72,6 +107,15 @@ impl Drop for ElementBudgetScope {
     fn drop(&mut self) {
         STATE.with(|state| state.set(self.previous));
     }
+}
+
+/// The skipped-event budget of the active scope: its configured value
+/// (`None`: unbounded), or [`DEFAULT_EVENT_BUFFER_LIMIT`] when no scope
+/// is active.
+pub fn event_buffer_limit() -> Option<NonZeroUsize> {
+    STATE
+        .with(Cell::get)
+        .map_or(Some(DEFAULT_EVENT_BUFFER_LIMIT), |state| state.event_buffer)
 }
 
 /// The exhausted budget of the active scope, if its charges exceed the limit.
@@ -210,5 +254,33 @@ mod tests {
         let items = parse("<root/>").unwrap();
         assert!(items.items.is_empty());
         assert!(violation().is_none());
+    }
+
+    #[test]
+    fn event_buffer_follows_the_active_scope() {
+        assert_eq!(event_buffer_limit(), Some(DEFAULT_EVENT_BUFFER_LIMIT));
+        assert_eq!(DEFAULT_EVENT_BUFFER_LIMIT.get(), 4_194_304);
+        let small = NonZeroUsize::new(8);
+        {
+            let _outer = ElementBudgetScope::enter_with(64, None);
+            assert_eq!(event_buffer_limit(), None);
+            // An enclosing scope keeps its own event budget.
+            assert!(ElementBudgetScope::enter_if_absent_with(1, small).is_none());
+            assert_eq!(event_buffer_limit(), None);
+            {
+                let _inner = ElementBudgetScope::enter_with(64, small);
+                assert_eq!(event_buffer_limit(), small);
+            }
+            assert_eq!(event_buffer_limit(), None);
+        }
+        {
+            let _plain = ElementBudgetScope::enter(1);
+            assert_eq!(event_buffer_limit(), Some(DEFAULT_EVENT_BUFFER_LIMIT));
+        }
+        let scope = ElementBudgetScope::enter_if_absent_with(1, small);
+        assert!(scope.is_some());
+        assert_eq!(event_buffer_limit(), small);
+        drop(scope);
+        assert_eq!(event_buffer_limit(), Some(DEFAULT_EVENT_BUFFER_LIMIT));
     }
 }

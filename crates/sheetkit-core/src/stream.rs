@@ -210,8 +210,20 @@ impl StreamWriter {
 
     /// Create a StreamWriter with explicit finite operation limits.
     pub fn new_with_limits(sheet_name: &str, limits: StreamLimits) -> Result<Self> {
-        let limits = limits.validate()?;
-        Ok(Self {
+        Ok(Self::with_validated_limits(sheet_name, limits.validate()?))
+    }
+
+    /// Create a StreamWriter with limits already validated for the trust
+    /// level of the workbook that creates it, and initialize its temporary
+    /// file eagerly.
+    pub(crate) fn try_new_validated(sheet_name: &str, limits: StreamLimits) -> Result<Self> {
+        let mut writer = Self::with_validated_limits(sheet_name, limits);
+        writer.ensure_temp_file()?;
+        Ok(writer)
+    }
+
+    fn with_validated_limits(sheet_name: &str, limits: StreamLimits) -> Self {
+        Self {
             sheet_name: sheet_name.to_string(),
             writer: None,
             bytes_written: 0,
@@ -232,7 +244,7 @@ impl StreamWriter {
             merge_cells: Vec::new(),
             freeze_pane: None,
             max_row_style_id: None,
-        })
+        }
     }
 
     /// Create a limited StreamWriter and initialize its temporary file eagerly.

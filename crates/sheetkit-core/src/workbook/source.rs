@@ -174,27 +174,27 @@ pub(crate) fn open_package_archive(
 ///
 /// The central directory is parsed once, under the open-time limits, and the
 /// same index serves every later lazy read and clean-part passthrough.
+/// Later reads take the workbook's limits at call time, so raising trust
+/// applies to them; the source itself holds no limits.
 /// File-backed workbooks retain an open file description rather than a path,
 /// so renaming or replacing the original path cannot redirect those reads,
 /// and an in-place rewrite cannot introduce entries the index never listed.
 #[derive(Clone)]
 pub(crate) struct PackageSource {
     archive: zip::ZipArchive<PackageInput>,
-    limits: OpenLimits,
     worksheet_metrics: WorksheetMetricsCache,
     /// Backing file for change detection; `None` for immutable buffers.
     file: Option<Arc<File>>,
 }
 
 impl PackageSource {
-    pub(crate) fn new(archive: zip::ZipArchive<PackageInput>, limits: OpenLimits) -> Self {
+    pub(crate) fn new(archive: zip::ZipArchive<PackageInput>) -> Self {
         let file = match archive.clone().into_inner() {
             PackageInput::File { file, .. } => Some(file),
             PackageInput::Buffer(_) => None,
         };
         Self {
             archive,
-            limits,
             worksheet_metrics: Arc::new(Mutex::new(HashMap::new())),
             file,
         }
@@ -209,12 +209,13 @@ impl PackageSource {
     }
 
     /// Decompress one XML part into an anonymous disk spool with a finite
-    /// actual-byte boundary. Memory usage remains independent of part size.
-    pub(crate) fn spool_xml_part(&self, path: &str) -> Result<File> {
+    /// actual-byte boundary from `limits`. Memory usage remains independent
+    /// of part size.
+    pub(crate) fn spool_xml_part(&self, path: &str, limits: &OpenLimits) -> Result<File> {
         let mut archive = self.archive.clone();
         let mut entry = archive.by_name(path).map_err(map_zip_error)?;
         let declared = entry.size();
-        let limit = self.limits.xml_bytes.min(self.limits.entry_actual_bytes);
+        let limit = limits.xml_bytes.min(limits.entry_actual_bytes);
         let mut spool = tempfile::tempfile()?;
         let observed = std::io::copy(
             &mut entry.by_ref().take(limit.saturating_add(1)),
@@ -234,15 +235,20 @@ impl PackageSource {
     /// is still read to its end under the same byte limit, and an archive
     /// read error, then the byte limit, then the declared size take
     /// precedence over the parse result. Nothing is spooled to disk.
+    /// Typed list elements of the part share a budget of
+    /// `limits.parsed_element_bytes`, and typed readers skip at most
+    /// `event_buffer` events (`None`: unbounded).
     pub(crate) fn parse_xml_part<T>(
         &self,
         path: &str,
+        limits: &OpenLimits,
+        event_buffer: Option<std::num::NonZeroUsize>,
         parse: impl FnOnce(&mut std::io::BufReader<&mut dyn Read>) -> Result<T>,
     ) -> Result<T> {
         let mut archive = self.archive.clone();
         let mut entry = archive.by_name(path).map_err(map_zip_error)?;
         let declared = entry.size();
-        let limit = self.limits.xml_bytes.min(self.limits.entry_actual_bytes);
+        let limit = limits.xml_bytes.min(limits.entry_actual_bytes);
         let mut source = CountingReader {
             inner: entry.by_ref().take(limit.saturating_add(1)),
             count: 0,
@@ -250,8 +256,9 @@ impl PackageSource {
         };
         let parsed = {
             // Typed list elements of this part share the parsed-element limit.
-            let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter(
-                self.limits.parsed_element_bytes,
+            let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_with(
+                limits.parsed_element_bytes,
+                event_buffer,
             );
             // Only the refill read is dynamic; the parser's per-event buffer
             // calls stay on a concrete `BufReader`.
@@ -401,9 +408,14 @@ impl PackageSource {
 
     /// Read only the worksheet-level extension list from a package-backed
     /// sheet. This preserves opaque extensions during typed mutations without
-    /// allocating a second copy of the complete worksheet.
-    pub(crate) fn worksheet_extension_fragment(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        let spool = self.spool_xml_part(path)?;
+    /// allocating a second copy of the complete worksheet. The part is read
+    /// under `limits`, as [`Self::spool_xml_part`] reads it.
+    pub(crate) fn worksheet_extension_fragment(
+        &self,
+        path: &str,
+        limits: &OpenLimits,
+    ) -> Result<Option<Vec<u8>>> {
+        let spool = self.spool_xml_part(path, limits)?;
         extract_worksheet_extension_fragment(std::io::BufReader::new(spool))
     }
 }
@@ -761,17 +773,20 @@ mod tests {
         bytes
     }
 
-    fn source_for(bytes: Vec<u8>, xml_bytes: u64) -> PackageSource {
+    fn source_for(bytes: Vec<u8>, xml_bytes: u64) -> (PackageSource, OpenLimits) {
         let limits = OpenLimits {
             xml_bytes,
             ..OpenLimits::default()
         };
         let archive = open_package_archive(PackageInput::buffer(bytes.into()), limits).unwrap();
-        PackageSource::new(archive, limits)
+        (PackageSource::new(archive), limits)
     }
 
     /// Parse as the streaming path does, and as the former spool path did.
-    fn both_paths(source: &PackageSource, stop_early: bool) -> (String, String) {
+    fn both_paths(
+        (source, limits): &(PackageSource, OpenLimits),
+        stop_early: bool,
+    ) -> (String, String) {
         let parse = |reader: &mut std::io::BufReader<&mut dyn Read>| -> Result<String> {
             let mut text = String::new();
             if stop_early {
@@ -786,11 +801,13 @@ mod tests {
             }
             Ok(text)
         };
-        let streamed = source.parse_xml_part("part.xml", parse);
-        let spooled = source.spool_xml_part("part.xml").and_then(|mut spool| {
-            let spool: &mut dyn Read = &mut spool;
-            parse(&mut std::io::BufReader::new(spool))
-        });
+        let streamed = source.parse_xml_part("part.xml", limits, None, parse);
+        let spooled = source
+            .spool_xml_part("part.xml", limits)
+            .and_then(|mut spool| {
+                let spool: &mut dyn Read = &mut spool;
+                parse(&mut std::io::BufReader::new(spool))
+            });
         let show = |result: Result<String>| match result {
             Ok(text) => format!("ok:{text}"),
             Err(error) => format!("err:{error:?}"),
@@ -977,7 +994,7 @@ mod tests {
         let reader = file.try_clone().unwrap();
         let archive =
             open_package_archive(PackageInput::file(reader), OpenLimits::default()).unwrap();
-        let source = PackageSource::new(archive, OpenLimits::default());
+        let source = PackageSource::new(archive);
         let copy = |source: &PackageSource| {
             let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
             source.raw_copy_part("part.xml", &mut zip)
@@ -1017,7 +1034,7 @@ mod tests {
             OpenLimits::default(),
         )
         .unwrap();
-        let source = PackageSource::new(archive, OpenLimits::default());
+        let source = PackageSource::new(archive);
         source.worksheet_save_metrics("part.xml", u64::MAX).unwrap();
 
         // Saving over the source renames a new file onto its path, which

@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{bound_violation, Trust, UNLIMITED};
 
 const MIB: u64 = 1024 * 1024;
 const MAX_WARNINGS: usize = 32;
@@ -48,25 +49,48 @@ pub struct VbaLimits {
 
 impl Default for VbaLimits {
     fn default() -> Self {
-        Self {
-            input_bytes: 64 * MIB,
-            cfb_stream_count: 1_024,
-            cfb_stream_declared_bytes: 32 * MIB,
-            cfb_aggregate_declared_bytes: 64 * MIB,
-            cfb_stream_read_bytes: 32 * MIB,
-            cfb_aggregate_read_bytes: 64 * MIB,
-            compressed_bytes: 64 * MIB,
-            module_count: 1_024,
-            chunk_count: 65_536,
-            module_decoded_bytes: 16 * MIB,
-            aggregate_decoded_bytes: 64 * MIB,
-            retained_bytes: 64 * MIB,
-            output_bytes: 64 * MIB,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl VbaLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns the finite defaults; Trusted lifts every limit.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                input_bytes: 64 * MIB,
+                cfb_stream_count: 1_024,
+                cfb_stream_declared_bytes: 32 * MIB,
+                cfb_aggregate_declared_bytes: 64 * MIB,
+                cfb_stream_read_bytes: 32 * MIB,
+                cfb_aggregate_read_bytes: 64 * MIB,
+                compressed_bytes: 64 * MIB,
+                module_count: 1_024,
+                chunk_count: 65_536,
+                module_decoded_bytes: 16 * MIB,
+                aggregate_decoded_bytes: 64 * MIB,
+                retained_bytes: 64 * MIB,
+                output_bytes: 64 * MIB,
+            },
+            Trust::Trusted => Self {
+                input_bytes: UNLIMITED,
+                cfb_stream_count: UNLIMITED,
+                cfb_stream_declared_bytes: UNLIMITED,
+                cfb_aggregate_declared_bytes: UNLIMITED,
+                cfb_stream_read_bytes: UNLIMITED,
+                cfb_aggregate_read_bytes: UNLIMITED,
+                compressed_bytes: UNLIMITED,
+                module_count: UNLIMITED,
+                chunk_count: UNLIMITED,
+                module_decoded_bytes: UNLIMITED,
+                aggregate_decoded_bytes: UNLIMITED,
+                retained_bytes: UNLIMITED,
+                output_bytes: UNLIMITED,
+            },
+        }
+    }
+
     /// Largest supported finite values. These ceilings cannot be disabled.
     pub const fn hard_ceiling() -> Self {
         Self {
@@ -86,7 +110,9 @@ impl VbaLimits {
         }
     }
 
-    fn validate(self) -> Result<Self> {
+    /// Validates explicit limits for `trust`: Untrusted accepts each value
+    /// in `1..=` its hard ceiling, Trusted any value of at least 1.
+    pub(crate) fn validate_for(self, trust: Trust) -> Result<Self> {
         let ceiling = Self::hard_ceiling();
         for (dimension, value, maximum) in [
             (
@@ -155,11 +181,11 @@ impl VbaLimits {
                 ceiling.output_bytes,
             ),
         ] {
-            if value == 0 || value > maximum {
+            if let Some((limit, observed)) = bound_violation(trust, value, maximum, UNLIMITED) {
                 return Err(vba_limit(
                     dimension,
-                    maximum,
-                    value.max(maximum.saturating_add(1)),
+                    limit,
+                    observed,
                     ResourceStage::Validate,
                 ));
             }
@@ -183,8 +209,12 @@ struct VbaBudget {
 
 impl VbaBudget {
     fn new(limits: VbaLimits) -> Result<Self> {
+        Self::new_for(limits, Trust::Untrusted)
+    }
+
+    fn new_for(limits: VbaLimits, trust: Trust) -> Result<Self> {
         Ok(Self {
-            limits: limits.validate()?,
+            limits: limits.validate_for(trust)?,
             stream_count: 0,
             aggregate_declared: 0,
             aggregate_read: 0,
@@ -431,16 +461,30 @@ pub fn extract_vba_modules(vba_bin: &[u8]) -> Result<VbaProject> {
     extract_vba_modules_with_limits(vba_bin, VbaLimits::default())
 }
 
-/// Validates a raw VBA project against finite input and hard-ceiling limits.
-pub(crate) fn validate_vba_input(vba_bin: &[u8], limits: VbaLimits) -> Result<()> {
-    let budget = VbaBudget::new(limits)?;
+/// Validates a raw VBA project against its input limit, with `limits`
+/// validated for `trust`.
+pub(crate) fn validate_vba_input_for(
+    vba_bin: &[u8],
+    limits: VbaLimits,
+    trust: Trust,
+) -> Result<()> {
+    let budget = VbaBudget::new_for(limits, trust)?;
     budget.check_input(u64::try_from(vba_bin.len()).unwrap_or(u64::MAX))
 }
 
 /// Extract VBA modules using explicit finite limits.
 pub fn extract_vba_modules_with_limits(vba_bin: &[u8], limits: VbaLimits) -> Result<VbaProject> {
-    validate_vba_input(vba_bin, limits)?;
-    let mut budget = VbaBudget::new(limits)?;
+    extract_vba_modules_for(vba_bin, limits, Trust::Untrusted)
+}
+
+/// Extract VBA modules with `limits` validated for `trust`.
+pub(crate) fn extract_vba_modules_for(
+    vba_bin: &[u8],
+    limits: VbaLimits,
+    trust: Trust,
+) -> Result<VbaProject> {
+    validate_vba_input_for(vba_bin, limits, trust)?;
+    let mut budget = VbaBudget::new_for(limits, trust)?;
     if !cfb_fat_is_bounded(vba_bin) {
         return Err(Error::Internal(
             "failed to open VBA project as CFB".to_string(),
@@ -1461,6 +1505,30 @@ fn refine_module_type(base_type: &VbaModuleType, name: &str) -> VbaModuleType {
         // Remains as Class (could be a class module or UserForm).
         VbaModuleType::Class
     }
+}
+
+#[cfg(test)]
+/// Charges every VBA budget counter with `max` under unlimited limits and
+/// asserts that nothing overflows or fails.
+pub(crate) fn assert_unlimited_budget_does_not_overflow(max: u64) {
+    let mut budget = VbaBudget::new_for(VbaLimits::for_trust(Trust::Trusted), Trust::Trusted)
+        .expect("unlimited VBA limits are valid when trusted");
+    budget.check_input(max).unwrap();
+    budget.inspect_stream(max).unwrap();
+    budget.inspect_stream(max).unwrap();
+    budget.charge_stream_read(max, max).unwrap();
+    budget.charge_stream_read(max, max).unwrap();
+    budget.charge_compressed(max).unwrap();
+    budget.charge_compressed(max).unwrap();
+    budget.charge_module().unwrap();
+    budget.charge_chunk().unwrap();
+    let (_, aggregate) = budget.check_decoded(max, max).unwrap();
+    budget.commit_decoded(aggregate);
+    budget.check_decoded(max, max).unwrap();
+    budget.charge_retained(max).unwrap();
+    budget.charge_retained(max).unwrap();
+    budget.charge_output(max).unwrap();
+    budget.charge_output(max).unwrap();
 }
 
 #[cfg(test)]

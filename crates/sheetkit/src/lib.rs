@@ -40,7 +40,8 @@ pub use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkPolicy, HyperlinkType
 pub use sheetkit_core::image::{ImageConfig, ImageFormat, PictureInfo};
 pub use sheetkit_core::numfmt::{builtin_format_code, format_number, format_with_builtin};
 pub use sheetkit_core::output::{
-    serialize_csv, serialize_csv_with_policy, CsvFormulaPolicy, MAX_CSV_OUTPUT_BYTES,
+    serialize_csv, serialize_csv_with_limit, serialize_csv_with_policy, CsvFormulaPolicy,
+    MAX_CSV_OUTPUT_BYTES,
 };
 pub use sheetkit_core::page_layout::{Orientation, PageMarginsConfig, PaperSize};
 pub use sheetkit_core::pivot::{
@@ -61,6 +62,7 @@ pub use sheetkit_core::threaded_comment::{
     PersonData, PersonInput, ThreadedCommentData, ThreadedCommentInput,
 };
 pub use sheetkit_core::traversal::{TraversalLimits, TraversalMode, TraversalOptions};
+pub use sheetkit_core::trust::Trust;
 pub use sheetkit_core::validation::{
     DataValidationConfig, ErrorStyle, ValidationOperator, ValidationType,
 };

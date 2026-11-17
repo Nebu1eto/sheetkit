@@ -52,7 +52,12 @@ fn open_sheet_data(content: &str) -> String {
 
 fn read_sheet(xml: &str, row_limit: Option<u32>, reader: ForcedReader) -> Result<WorksheetXml> {
     let _force = force(reader);
-    deserialize_worksheet_xml_with_row_limit(xml.as_bytes(), row_limit)
+    deserialize_worksheet_xml_with_row_limit(
+        xml.as_bytes(),
+        row_limit,
+        &OpenLimits::default(),
+        Some(XML_EVENT_BUFFER_LIMIT),
+    )
 }
 
 fn error_text(error: &Error) -> String {
@@ -1063,7 +1068,13 @@ fn set_aside_events(count: usize) -> String {
 }
 
 fn limit_error(limit: usize) -> String {
-    format!("Err XmlDeserialize(\"deserializer buffered {limit} events, limit exceeded\")")
+    // Only the untrusted production limit carries the trust hint.
+    let hint = if limit == XML_EVENT_BUFFER_LIMIT.get() {
+        crate::trust::TRUST_HINT_SUFFIX
+    } else {
+        ""
+    };
+    format!("Err XmlDeserialize(\"deserializer buffered {limit} events, limit exceeded{hint}\")")
 }
 
 #[test]

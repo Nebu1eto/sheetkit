@@ -338,6 +338,7 @@ impl Workbook {
     /// `docProps/custom.xml` from the deferred parts index. Called automatically
     /// before any doc prop mutation to preserve existing values.
     pub(crate) fn hydrate_doc_props(&mut self) {
+        let _scope = self.aux_parse_scope();
         if !self.deferred_parts.has_category(AuxCategory::DocProperties) {
             return;
         }
@@ -378,6 +379,7 @@ impl Workbook {
     /// error and leaves every deferred table part in place, so save writes
     /// the original bytes back.
     pub(crate) fn hydrate_tables(&mut self) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         if !self.deferred_parts.has_category(AuxCategory::Tables) {
             return Ok(());
         }
@@ -410,6 +412,7 @@ impl Workbook {
     /// typed form is many times larger than their XML. Save writes them
     /// back unchanged.
     pub(crate) fn hydrate_pivot_tables(&mut self) {
+        let _scope = self.aux_parse_scope();
         let has_cache_definitions = self
             .deferred_parts
             .entries(AuxCategory::PivotCaches)
@@ -452,6 +455,7 @@ impl Workbook {
 
     /// Hydrate deferred slicer and slicer cache parts.
     pub(crate) fn hydrate_slicers(&mut self) {
+        let _scope = self.aux_parse_scope();
         if !self.deferred_parts.has_category(AuxCategory::Slicers)
             && !self.deferred_parts.has_category(AuxCategory::SlicerCaches)
         {
@@ -487,6 +491,7 @@ impl Workbook {
     /// returns its typed error and leaves all of these parts deferred, so
     /// save writes the original bytes back.
     pub(crate) fn hydrate_threaded_comments(&mut self) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         if !self
             .deferred_parts
             .has_category(AuxCategory::ThreadedComments)
@@ -564,6 +569,7 @@ impl Workbook {
     /// images through relationship files. The method parses all drawing XML,
     /// drawing relationship files, chart XML, and image binary data.
     pub(crate) fn hydrate_drawings(&mut self) {
+        let _scope = self.aux_parse_scope();
         use sheetkit_xml::chart::ChartSpace;
         use sheetkit_xml::drawing::WsDr;
         use sheetkit_xml::relationships::Relationships;

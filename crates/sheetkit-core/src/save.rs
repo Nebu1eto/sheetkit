@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{bound_violation, Trust, UNLIMITED};
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -57,16 +58,30 @@ pub struct SaveLimits {
 
 impl Default for SaveLimits {
     fn default() -> Self {
-        Self {
-            output_bytes: DEFAULT_SAVE_OUTPUT_BYTES,
-            xml_part_bytes: DEFAULT_SAVE_XML_PART_BYTES,
-            row_count: DEFAULT_SAVE_ROWS,
-            cell_count: DEFAULT_SAVE_CELLS,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl SaveLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns the finite defaults; Trusted lifts every limit.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                output_bytes: DEFAULT_SAVE_OUTPUT_BYTES,
+                xml_part_bytes: DEFAULT_SAVE_XML_PART_BYTES,
+                row_count: DEFAULT_SAVE_ROWS,
+                cell_count: DEFAULT_SAVE_CELLS,
+            },
+            Trust::Trusted => Self {
+                output_bytes: UNLIMITED,
+                xml_part_bytes: UNLIMITED,
+                row_count: UNLIMITED,
+                cell_count: UNLIMITED,
+            },
+        }
+    }
+
     /// Largest supported finite values. These ceilings cannot be disabled.
     pub const fn hard_ceiling() -> Self {
         Self {
@@ -79,24 +94,40 @@ impl SaveLimits {
 
     /// Validates the limits against the non-overridable hard ceilings.
     pub fn validate(self) -> Result<Self> {
+        self.validate_for(Trust::Untrusted)
+    }
+
+    /// Validates explicit limits for `trust`: Untrusted accepts each value
+    /// in `1..=` its hard ceiling, Trusted any value of at least 1. Returns
+    /// the limits unchanged or a validation resource limit error.
+    pub fn validate_for(self, trust: Trust) -> Result<Self> {
         validate_limits(
             ResourceOperation::WorkbookSave,
+            trust,
             &[
                 (
                     ResourceDimension::OutputBytes,
                     self.output_bytes,
                     HARD_SAVE_OUTPUT_BYTES,
+                    UNLIMITED,
                 ),
                 (
                     ResourceDimension::XmlBytes,
                     self.xml_part_bytes,
                     HARD_SAVE_XML_PART_BYTES,
+                    UNLIMITED,
                 ),
-                (ResourceDimension::RowCount, self.row_count, HARD_SAVE_ROWS),
+                (
+                    ResourceDimension::RowCount,
+                    self.row_count,
+                    HARD_SAVE_ROWS,
+                    UNLIMITED,
+                ),
                 (
                     ResourceDimension::CellCount,
                     self.cell_count,
                     HARD_SAVE_CELLS,
+                    UNLIMITED,
                 ),
             ],
         )?;
@@ -177,18 +208,35 @@ pub struct StreamLimits {
 
 impl Default for StreamLimits {
     fn default() -> Self {
-        Self {
-            row_count: DEFAULT_STREAM_ROWS,
-            cell_count: DEFAULT_STREAM_CELLS,
-            row_xml_bytes: DEFAULT_STREAM_ROW_XML_BYTES,
-            output_bytes: DEFAULT_STREAM_OUTPUT_BYTES,
-            config_count: DEFAULT_STREAM_CONFIG_COUNT,
-            config_bytes: DEFAULT_STREAM_CONFIG_BYTES,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl StreamLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns the finite defaults; Trusted keeps Excel's row count and
+    /// lifts every other limit.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                row_count: DEFAULT_STREAM_ROWS,
+                cell_count: DEFAULT_STREAM_CELLS,
+                row_xml_bytes: DEFAULT_STREAM_ROW_XML_BYTES,
+                output_bytes: DEFAULT_STREAM_OUTPUT_BYTES,
+                config_count: DEFAULT_STREAM_CONFIG_COUNT,
+                config_bytes: DEFAULT_STREAM_CONFIG_BYTES,
+            },
+            Trust::Trusted => Self {
+                row_count: HARD_STREAM_ROWS,
+                cell_count: UNLIMITED,
+                row_xml_bytes: UNLIMITED,
+                output_bytes: UNLIMITED,
+                config_count: UNLIMITED,
+                config_bytes: UNLIMITED,
+            },
+        }
+    }
+
     /// Largest supported finite values. These ceilings cannot be disabled.
     pub const fn hard_ceiling() -> Self {
         Self {
@@ -203,38 +251,53 @@ impl StreamLimits {
 
     /// Validates the limits against the non-overridable hard ceilings.
     pub fn validate(self) -> Result<Self> {
+        self.validate_for(Trust::Untrusted)
+    }
+
+    /// Validates explicit limits for `trust`: the row count must be in
+    /// `1..=1,048,576` in both modes; Untrusted accepts every other value in
+    /// `1..=` its hard ceiling, Trusted any value of at least 1. Returns the
+    /// limits unchanged or a validation resource limit error.
+    pub fn validate_for(self, trust: Trust) -> Result<Self> {
         validate_limits(
             ResourceOperation::StreamWrite,
+            trust,
             &[
                 (
                     ResourceDimension::RowCount,
                     self.row_count,
+                    HARD_STREAM_ROWS,
                     HARD_STREAM_ROWS,
                 ),
                 (
                     ResourceDimension::CellCount,
                     self.cell_count,
                     HARD_STREAM_CELLS,
+                    UNLIMITED,
                 ),
                 (
                     ResourceDimension::XmlBytes,
                     self.row_xml_bytes,
                     HARD_STREAM_ROW_XML_BYTES,
+                    UNLIMITED,
                 ),
                 (
                     ResourceDimension::OutputBytes,
                     self.output_bytes,
                     HARD_STREAM_OUTPUT_BYTES,
+                    UNLIMITED,
                 ),
                 (
                     ResourceDimension::CollectionCount,
                     self.config_count,
                     HARD_STREAM_CONFIG_COUNT,
+                    UNLIMITED,
                 ),
                 (
                     ResourceDimension::RetainedBytes,
                     self.config_bytes,
                     HARD_STREAM_CONFIG_BYTES,
+                    UNLIMITED,
                 ),
             ],
         )?;
@@ -264,16 +327,17 @@ pub(crate) fn resource_limit(
 
 fn validate_limits(
     operation: ResourceOperation,
-    limits: &[(ResourceDimension, u64, u64)],
+    trust: Trust,
+    limits: &[(ResourceDimension, u64, u64, u64)],
 ) -> Result<()> {
-    for &(dimension, value, maximum) in limits {
-        if value == 0 || value > maximum {
+    for &(dimension, value, untrusted, trusted) in limits {
+        if let Some((limit, observed)) = bound_violation(trust, value, untrusted, trusted) {
             return Err(resource_limit(
                 operation,
                 ResourceCategory::Output,
                 dimension,
-                maximum,
-                value.max(maximum.saturating_add(1)),
+                limit,
+                observed,
                 ResourceStage::Validate,
             ));
         }

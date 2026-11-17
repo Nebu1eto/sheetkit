@@ -41,7 +41,13 @@ impl Workbook {
         self.ensure_hydrated(idx)?;
         self.mark_sheet_dirty(idx);
         let ws = self.worksheets[idx].1.get_mut().unwrap();
-        crate::conditional::set_conditional_format(ws, &mut self.stylesheet, sqref, rules)
+        crate::conditional::set_conditional_format_with_scan_limit(
+            ws,
+            &mut self.stylesheet,
+            sqref,
+            rules,
+            self.limits.style_scan_entries,
+        )
     }
 
     /// Get all conditional formatting rules for a sheet.
@@ -52,7 +58,11 @@ impl Workbook {
         sheet: &str,
     ) -> Result<Vec<(String, Vec<ConditionalFormatRule>)>> {
         let ws = self.worksheet_ref(sheet)?;
-        crate::conditional::check_conditional_formats_output(ws, &self.stylesheet)?;
+        crate::conditional::check_conditional_formats_output(
+            ws,
+            &self.stylesheet,
+            self.limits.repeated_getter_bytes,
+        )?;
         Ok(crate::conditional::get_conditional_formats(
             ws,
             &self.stylesheet,
@@ -81,6 +91,7 @@ impl Workbook {
     /// cannot be decoded or parsed, returns its typed error and leaves the
     /// comment and VML parts deferred, so save writes the original bytes back.
     fn hydrate_comments(&mut self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         if !self.deferred_parts.has_category(AuxCategory::Comments)
@@ -215,7 +226,10 @@ impl Workbook {
     pub fn get_comments(&mut self, sheet: &str) -> Result<Vec<CommentConfig>> {
         let idx = self.sheet_index(sheet)?;
         self.hydrate_comments(idx)?;
-        crate::comment::check_all_comments_output(&self.sheet_comments[idx])?;
+        crate::comment::check_all_comments_output(
+            &self.sheet_comments[idx],
+            self.limits.repeated_getter_bytes,
+        )?;
         Ok(crate::comment::get_all_comments(&self.sheet_comments[idx])
             .into_iter()
             .filter(|c| !crate::threaded_comment::is_legacy_twin(&c.author, &c.text))
@@ -333,6 +347,7 @@ impl Workbook {
             &threaded_comments,
             &person_list,
             None,
+            self.limits.repeated_getter_bytes,
         )?;
         Ok(crate::threaded_comment::get_threaded_comments(
             &threaded_comments,
@@ -352,6 +367,7 @@ impl Workbook {
             &threaded_comments,
             &person_list,
             Some(cell),
+            self.limits.repeated_getter_bytes,
         )?;
         Ok(crate::threaded_comment::get_threaded_comments_by_cell(
             &threaded_comments,
@@ -409,6 +425,7 @@ impl Workbook {
 
     /// Get all persons in the person list.
     pub fn get_persons(&self) -> Vec<PersonData> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         if !self.person_list.persons.is_empty() {
@@ -435,6 +452,7 @@ impl Workbook {
         Option<sheetkit_xml::threaded_comment::ThreadedComments>,
         sheetkit_xml::threaded_comment::PersonList,
     )> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::{parse_aux_xml, AuxCategory};
 
         let mut threaded = self
@@ -569,6 +587,7 @@ impl Workbook {
     ///
     /// Returns metadata for each table associated with the given sheet.
     pub fn get_tables(&self, sheet: &str) -> Result<Vec<crate::table::TableInfo>> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let sheet_idx = self.sheet_index(sheet)?;
@@ -1096,10 +1115,11 @@ impl Workbook {
     /// Returns `Ok(Some(project))` with the extracted modules and any warnings.
     /// Returns `Err` if the VBA project exists but is corrupt or unreadable.
     pub fn get_vba_modules(&self) -> Result<Option<crate::vba::VbaProject>> {
-        self.get_vba_modules_with_limits(crate::vba::VbaLimits::default())
+        self.get_vba_modules_with_limits(self.default_vba_limits())
     }
 
-    /// Extract VBA modules using explicit finite parsing limits.
+    /// Extract VBA modules using explicit parsing limits, validated for the
+    /// workbook's trust level.
     pub fn get_vba_modules_with_limits(
         &self,
         limits: crate::vba::VbaLimits,
@@ -1107,7 +1127,7 @@ impl Workbook {
         match &self.vba_blob {
             None => Ok(None),
             Some(bin) => {
-                let project = crate::vba::extract_vba_modules_with_limits(bin, limits)?;
+                let project = crate::vba::extract_vba_modules_for(bin, limits, self.trust())?;
                 Ok(Some(project))
             }
         }
@@ -1217,22 +1237,18 @@ impl Workbook {
     /// and headers. The `options` parameter controls which sheet, range, and
     /// visual features to include.
     pub fn render_to_svg(&self, options: &crate::render::RenderOptions) -> Result<String> {
-        let ws = self.worksheet_ref(&options.sheet_name)?;
-        crate::render::render_to_svg_with_theme(
-            ws,
-            &self.sst_runtime,
-            &self.stylesheet,
-            &self.theme_colors,
-            options,
-        )
+        self.render_to_svg_with_limits(options, self.default_traversal_limits())
     }
 
-    /// Renders a worksheet using explicit finite dense traversal limits.
+    /// Renders a worksheet using explicit dense traversal limits, validated
+    /// for the workbook's trust level. The SVG size is also bounded by the
+    /// workbook's SVG output limit (64 MiB for untrusted workbooks).
     pub fn render_to_svg_with_limits(
         &self,
         options: &crate::render::RenderOptions,
         limits: crate::traversal::TraversalLimits,
     ) -> Result<String> {
+        let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(&options.sheet_name)?;
         crate::render::render_to_svg_with_theme_and_limits(
             ws,
@@ -1241,6 +1257,7 @@ impl Workbook {
             &self.theme_colors,
             options,
             limits,
+            self.limits.svg_output_bytes,
         )
     }
 }

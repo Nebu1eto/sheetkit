@@ -177,6 +177,10 @@ impl ResourceStage {
 /// Instances can only be created when `observed` is strictly greater than
 /// `limit`. All textual fields are selected from closed enums, so error output
 /// cannot echo attacker-controlled content.
+///
+/// When `limit` is the untrusted default of a limit that
+/// [`Trust::Trusted`](crate::trust::Trust::Trusted) lifts, the error suggests
+/// opening the file as trusted: see [`ResourceLimitError::suggests_trust`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResourceLimitError {
     operation: ResourceOperation,
@@ -185,6 +189,7 @@ pub struct ResourceLimitError {
     limit: u64,
     observed: u64,
     stage: Option<ResourceStage>,
+    trust_hint: bool,
 }
 
 impl ResourceLimitError {
@@ -192,6 +197,8 @@ impl ResourceLimitError {
     pub const CODE: &'static str = "resource_limit_exceeded";
 
     /// Creates metadata for a value that exceeded a finite resource limit.
+    /// Returns `None` unless `observed` is greater than `limit`.
+    #[cfg(not(test))]
     pub const fn exceeded(
         operation: ResourceOperation,
         category: ResourceCategory,
@@ -199,6 +206,42 @@ impl ResourceLimitError {
         limit: u64,
         observed: u64,
         stage: Option<ResourceStage>,
+    ) -> Option<Self> {
+        let trust_hint = crate::trust::is_untrusted_default(operation, category, dimension, limit);
+        Self::with_hint(
+            operation, category, dimension, limit, observed, stage, trust_hint,
+        )
+    }
+
+    /// Creates metadata for a value that exceeded a finite resource limit.
+    /// Returns `None` unless `observed` is greater than `limit`. Test builds
+    /// also mark defaults lowered through the trust test hooks.
+    #[cfg(test)]
+    pub fn exceeded(
+        operation: ResourceOperation,
+        category: ResourceCategory,
+        dimension: ResourceDimension,
+        limit: u64,
+        observed: u64,
+        stage: Option<ResourceStage>,
+    ) -> Option<Self> {
+        let trust_hint = crate::trust::is_untrusted_default(operation, category, dimension, limit)
+            || crate::trust::test_support::is_overridden_default(
+                operation, category, dimension, limit,
+            );
+        Self::with_hint(
+            operation, category, dimension, limit, observed, stage, trust_hint,
+        )
+    }
+
+    const fn with_hint(
+        operation: ResourceOperation,
+        category: ResourceCategory,
+        dimension: ResourceDimension,
+        limit: u64,
+        observed: u64,
+        stage: Option<ResourceStage>,
+        trust_hint: bool,
     ) -> Option<Self> {
         if observed <= limit {
             return None;
@@ -211,6 +254,7 @@ impl ResourceLimitError {
             limit,
             observed,
             stage,
+            trust_hint,
         })
     }
 
@@ -256,6 +300,15 @@ impl ResourceLimitError {
             None => None,
         }
     }
+
+    /// Returns true when the exceeded limit equals the untrusted default of
+    /// a limit that [`Trust::Trusted`](crate::trust::Trust::Trusted) lifts,
+    /// so opening the file as trusted would remove it. Decided when the
+    /// error is created; an explicit limit equal to that default also
+    /// returns true.
+    pub const fn suggests_trust(&self) -> bool {
+        self.trust_hint
+    }
 }
 
 impl fmt::Display for ResourceLimitError {
@@ -271,6 +324,9 @@ impl fmt::Display for ResourceLimitError {
         )?;
         if let Some(stage) = self.stage {
             write!(formatter, " stage={}", stage.code())?;
+        }
+        if self.trust_hint {
+            formatter.write_str(crate::trust::TRUST_HINT_SUFFIX)?;
         }
         Ok(())
     }

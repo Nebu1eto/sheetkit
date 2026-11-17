@@ -48,7 +48,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
-use crate::raw_transfer::{inline_string_visible_text, RawValueBudget, SharedFormulaResolver};
+use crate::raw_transfer::{
+    format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver,
+};
 use crate::resource::ResourceDimension;
 use crate::row::CellScalar;
 use crate::sst::SharedStringTable;
@@ -114,7 +116,7 @@ impl CellPayload<'_> {
         }
     }
 
-    fn write_to(&self, buf: &mut Vec<u8>) {
+    fn write_to(&self, buf: &mut Vec<u8>) -> Result<()> {
         match self {
             CellPayload::Empty => {}
             CellPayload::Number(n) => {
@@ -124,13 +126,14 @@ impl CellPayload<'_> {
                 buf.push(*b);
             }
             CellPayload::Str(s) => {
-                buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&format_u32(s.len(), "string length")?.to_le_bytes());
                 buf.extend_from_slice(s.as_bytes());
             }
             CellPayload::Ref(offset) => {
                 buf.extend_from_slice(&offset.to_le_bytes());
             }
         }
+        Ok(())
     }
 }
 
@@ -284,12 +287,12 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
 
     buf.extend_from_slice(&MAGIC_V2.to_le_bytes());
     buf.extend_from_slice(&version.to_le_bytes());
-    buf.extend_from_slice(&(row_count as u32).to_le_bytes());
+    buf.extend_from_slice(&format_u32(row_count, "row count")?.to_le_bytes());
     buf.extend_from_slice(&(col_count as u16).to_le_bytes());
     buf.extend_from_slice(&flags.to_le_bytes());
 
-    write_row_index_v2(&mut buf, &cell_entries, &row_sizes);
-    write_cell_data_v2(&mut buf, &cell_entries);
+    write_row_index_v2(&mut buf, &cell_entries, &row_sizes)?;
+    write_cell_data_v2(&mut buf, &cell_entries)?;
     debug_assert_eq!(buf.len(), total_size);
 
     Ok(buf)
@@ -637,26 +640,42 @@ fn validate_row_index_v2(row_sizes: &[u64], total: u64) -> Result<()> {
     Ok(())
 }
 
-/// Write the row index. Conversions were checked by [`validate_row_index_v2`].
-fn write_row_index_v2(buf: &mut Vec<u8>, row_entries: &[RowEntriesV2<'_>], row_sizes: &[u64]) {
+/// Write the row index. [`validate_row_index_v2`] checked the conversions
+/// before allocation; they are checked again here instead of truncated.
+fn write_row_index_v2(
+    buf: &mut Vec<u8>,
+    row_entries: &[RowEntriesV2<'_>],
+    row_sizes: &[u64],
+) -> Result<()> {
     let mut byte_offset = 0u32;
     for (row, row_size) in row_entries.iter().zip(row_sizes) {
         buf.extend_from_slice(&row.row_num.to_le_bytes());
         buf.extend_from_slice(&byte_offset.to_le_bytes());
-        byte_offset = byte_offset.wrapping_add(*row_size as u32);
+        byte_offset = byte_offset
+            .checked_add(format_u32(*row_size, "row size")?)
+            .ok_or_else(|| {
+                Error::Internal(
+                    "row buffer row offset exceeds the 4 GiB range of its format".to_string(),
+                )
+            })?;
     }
+    Ok(())
 }
 
-/// Write the cell data. Conversions were checked by [`validate_cell_data_v2`].
-fn write_cell_data_v2(buf: &mut Vec<u8>, row_entries: &[RowEntriesV2<'_>]) {
+/// Write the cell data. Row cell counts were checked by
+/// [`validate_cell_data_v2`]; string lengths are checked as they are written.
+fn write_cell_data_v2(buf: &mut Vec<u8>, row_entries: &[RowEntriesV2<'_>]) -> Result<()> {
     for row in row_entries {
-        buf.extend_from_slice(&(row.cells.len() as u16).to_le_bytes());
+        let count = u16::try_from(row.cells.len())
+            .map_err(|_| Error::Internal("raw transfer v2 row has too many cells".to_string()))?;
+        buf.extend_from_slice(&count.to_le_bytes());
         for cell in &row.cells {
             buf.extend_from_slice(&cell.col.to_le_bytes());
             buf.push(cell.type_tag);
-            cell.payload.write_to(buf);
+            cell.payload.write_to(buf)?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

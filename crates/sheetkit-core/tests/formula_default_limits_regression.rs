@@ -1,11 +1,18 @@
 //! Common calculation workloads that must finish under the default formula
-//! limits, and hostile ones that the defaults must still stop.
+//! limits, and hostile ones that the defaults must still stop. The defaults
+//! are those of untrusted workbooks; new workbooks are trusted.
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::formula::FormulaLimits;
 use sheetkit_core::workbook::Workbook;
 
 const SHEET: &str = "Sheet1";
+
+/// An empty workbook opened as untrusted, so it has the default limits.
+fn untrusted_workbook() -> Workbook {
+    let bytes = Workbook::new().save_to_buffer().unwrap();
+    Workbook::open_from_buffer(&bytes).unwrap()
+}
 
 fn set(wb: &mut Workbook, cell: &str, value: impl Into<CellValue>) {
     wb.set_cell_value(SHEET, cell, value).unwrap();
@@ -28,7 +35,7 @@ fn result(wb: &Workbook, cell: &str) -> CellValue {
 
 /// `count` VLOOKUPs over a `rows`-row two-column table.
 fn vlookup_workload(rows: u32, count: u32) {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=rows {
         set(&mut wb, &format!("A{row}"), format!("k{row}"));
         set(&mut wb, &format!("B{row}"), f64::from(row));
@@ -64,7 +71,7 @@ fn vlookups_over_a_2000_row_table() {
 
 #[test]
 fn countifs_over_1000_rows() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=1_000 {
         set(&mut wb, &format!("A{row}"), format!("k{}", row % 10));
     }
@@ -82,7 +89,7 @@ fn countifs_over_1000_rows() {
 
 #[test]
 fn index_match_over_1000_rows_of_long_text() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=1_000 {
         set(&mut wb, &format!("A{row}"), format!("{row:0>200}"));
         set(&mut wb, &format!("B{row}"), f64::from(row));
@@ -103,7 +110,7 @@ fn index_match_over_1000_rows_of_long_text() {
 fn wildcard_countifs_over_long_text() {
     // 1,100 formulas over 100 cells of 200 characters copy about 22 MB of
     // text and do about 89 million matcher steps.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     let text = format!("x{}", "y".repeat(199));
     for row in 1..=100 {
         set(&mut wb, &format!("A{row}"), text.as_str());
@@ -119,7 +126,7 @@ fn wildcard_countifs_over_long_text() {
 fn running_sum_over_5000_rows() {
     // Each range was charged as one dependency edge per cell, so the
     // column cost n * (n + 1) / 2 edges.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=5_000 {
         set(&mut wb, &format!("B{row}"), 1.0);
         formula(&mut wb, &format!("C{row}"), &format!("SUM($B$1:B{row})"));
@@ -130,7 +137,7 @@ fn running_sum_over_5000_rows() {
 
 #[test]
 fn running_total_column_over_100000_rows() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     set(&mut wb, "B1", 1.0);
     formula(&mut wb, "C1", "B1");
     for row in 2..=100_000 {
@@ -147,7 +154,7 @@ fn running_total_column_over_100000_rows() {
 #[test]
 #[ignore = "release-only workload; see the doc comment"]
 fn sumifs_over_10000_rows() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=10_000 {
         set(&mut wb, &format!("A{row}"), format!("key{}", row % 100));
         set(&mut wb, &format!("B{row}"), 1.0);
@@ -167,7 +174,7 @@ fn sumifs_over_10000_rows() {
 fn ranges_over_formula_cells_still_charge_their_edges() {
     // A running sum over a formula column needs n * (n + 1) / 2 real
     // edges; a tight edge limit must stop it before evaluation.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=100 {
         formula(&mut wb, &format!("A{row}"), "1");
         formula(&mut wb, &format!("B{row}"), &format!("SUM($A$1:A{row})"));
@@ -187,7 +194,7 @@ fn ranges_over_formula_cells_still_charge_their_edges() {
 
 #[test]
 fn many_large_ranges_stop_at_the_cumulative_range_limit() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     set(&mut wb, "A1", 1.0);
     for row in 1..=50 {
         formula(&mut wb, &format!("B{row}"), "SUM(A1:A10000)");
@@ -209,7 +216,7 @@ const FILL_FORMULA: &str = "IF(A2>=0,ROUND(A2*B2,2),C2-D2)";
 
 fn fill_formula_rows(rows: u32) {
     assert_eq!(FILL_FORMULA.len(), 30);
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     let last = rows + 1;
     wb.fill_formula(SHEET, &format!("F2:F{last}"), FILL_FORMULA)
         .unwrap();
@@ -240,7 +247,7 @@ fn fill_formula_over_a_whole_column() {
 
 /// `count` formulas joining two copies of a 40-character text cell.
 fn concatenation_workload(count: u32, limits: FormulaLimits) {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=count {
         set(&mut wb, &format!("A{row}"), format!("{row:0>40}"));
         formula(&mut wb, &format!("B{row}"), &format!("A{row}&\"-\"&A{row}"));
@@ -275,7 +282,7 @@ fn concatenation_formulas_over_1000000_rows() {
 #[test]
 #[ignore = "release-only workload; see the doc comment"]
 fn eleven_node_formulas_over_1000000_rows() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=1_000_000 {
         set(&mut wb, &format!("A{row}"), 2.0);
         set(&mut wb, &format!("B{row}"), 3.0);
@@ -295,7 +302,7 @@ fn output_limit_error(error: sheetkit_core::error::Error) -> (u64, u64) {
 
 #[test]
 fn excel_sized_text_results_fit_one_value() {
-    let wb = Workbook::new();
+    let wb = untrusted_workbook();
     // 32,767 characters is Excel's cell maximum; these take 3 and 4 bytes
     // per character in UTF-8.
     for (formula, bytes) in [
@@ -317,7 +324,7 @@ fn excel_sized_text_results_fit_one_value() {
 fn one_text_value_is_capped_at_the_per_formula_output_default() {
     let cap = FormulaLimits::secure_default().per_formula_output_bytes;
     assert_eq!(cap, 1024 * 1024);
-    let wb = Workbook::new();
+    let wb = untrusted_workbook();
     // 64 replacements of 16,384 bytes make exactly 1 MiB.
     let exact = wb
         .evaluate_formula(SHEET, "SUBSTITUTE(REPT(\"a\",64),\"a\",REPT(\"b\",16384))")
@@ -332,7 +339,7 @@ fn one_text_value_is_capped_at_the_per_formula_output_default() {
     assert_eq!(output_limit_error(error), (cap, cap + 1));
 
     // A calculation stops at the same value instead of caching it.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     formula(
         &mut wb,
         "A1",
@@ -345,7 +352,7 @@ fn one_text_value_is_capped_at_the_per_formula_output_default() {
 #[test]
 fn joining_text_is_capped_at_the_per_formula_output_default() {
     let cap = FormulaLimits::secure_default().per_formula_output_bytes;
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     set(&mut wb, "A1", "x".repeat(32_767));
     let args = |count: usize| vec!["A1"; count].join(",");
     // 32 copies fit in 1 MiB; 33 do not.
@@ -369,7 +376,7 @@ fn joining_text_is_capped_at_the_per_formula_output_default() {
 #[test]
 fn self_substitution_is_refused_before_allocation() {
     // 32,767 replacements of 32,767 bytes would build a 1 GiB string.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     set(&mut wb, "A1", "x".repeat(32_767));
     let error = wb
         .evaluate_formula(SHEET, "SUBSTITUTE(A1,\"x\",A1)")
@@ -383,7 +390,7 @@ fn self_substitution_is_refused_before_allocation() {
 fn string_churn_stops_at_the_cumulative_output_default() {
     // Each formula builds and discards a value just under 1 MiB, so it
     // holds almost nothing, but 1,100 of them produce more than 1 GiB.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for row in 1..=1_100 {
         formula(
             &mut wb,
@@ -404,7 +411,7 @@ fn string_churn_stops_at_the_cumulative_output_default() {
 
 #[test]
 fn per_formula_output_limit_is_exact() {
-    let wb = Workbook::new();
+    let wb = untrusted_workbook();
     let limits = |bytes| FormulaLimits {
         per_formula_output_bytes: bytes,
         ..FormulaLimits::secure_default()
@@ -423,7 +430,7 @@ fn per_formula_output_limit_is_exact() {
 /// Three formulas of 9 bytes; each produces 8 bytes of strings: two
 /// 2-byte literals and the 4-byte result.
 fn three_small_concatenations() -> Workbook {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     for cell in ["A1", "A2", "A3"] {
         formula(&mut wb, cell, "\"ab\"&\"cd\"");
     }
@@ -462,7 +469,7 @@ fn operation_input_limit_is_exact_for_calculation_and_fill() {
 
     // A fill scans the formula three times per row after the first: 30
     // bytes * (3 * 10 - 2) for ten rows.
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     let error = wb
         .fill_formula_with_limits(SHEET, "F2:F11", FILL_FORMULA, limits(839))
         .unwrap_err();
@@ -518,14 +525,14 @@ fn text_limit_ceilings_are_enforced() {
         assert_eq!(metadata.stage_code(), Some("validate"));
         assert_eq!(metadata.dimension_code(), dimension);
         assert_eq!(metadata.observed(), metadata.limit() + 1);
-        let mut wb = Workbook::new();
+        let mut wb = untrusted_workbook();
         assert!(wb.calculate_all_with_limits(over).is_err());
     }
 }
 
 #[test]
 fn results_are_written_back_and_read_by_later_formulas() {
-    let mut wb = Workbook::new();
+    let mut wb = untrusted_workbook();
     wb.new_sheet("Other").unwrap();
     // Listed so that dependents come before what they read.
     formula(&mut wb, "A3", "LEN(A2)");

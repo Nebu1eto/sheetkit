@@ -4,6 +4,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{explicit_ceiling, Trust, UNLIMITED};
 
 /// Default maximum number of rows visited by one traversal.
 pub const DEFAULT_MAX_ROWS: u64 = 1_048_576;
@@ -44,18 +45,53 @@ pub struct TraversalLimits {
 
 impl Default for TraversalLimits {
     fn default() -> Self {
-        Self {
-            max_rows: DEFAULT_MAX_ROWS,
-            max_columns: DEFAULT_MAX_COLUMNS,
-            max_cells: DEFAULT_MAX_CELLS,
-            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl TraversalLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns the finite defaults; Trusted keeps Excel's row and column
+    /// counts and lifts the cell and output-byte limits.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                max_rows: DEFAULT_MAX_ROWS,
+                max_columns: DEFAULT_MAX_COLUMNS,
+                max_cells: DEFAULT_MAX_CELLS,
+                max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            },
+            Trust::Trusted => Self {
+                max_rows: HARD_MAX_ROWS,
+                max_columns: HARD_MAX_COLUMNS,
+                max_cells: UNLIMITED,
+                max_output_bytes: UNLIMITED,
+            },
+        }
+    }
+
     /// Creates limits, rejecting zero values and values above hard ceilings.
     pub fn new(
+        max_rows: u64,
+        max_columns: u64,
+        max_cells: u64,
+        max_output_bytes: u64,
+    ) -> Result<Self> {
+        Self::new_for(
+            Trust::Untrusted,
+            max_rows,
+            max_columns,
+            max_cells,
+            max_output_bytes,
+        )
+    }
+
+    /// Creates limits validated for `trust`. Zero values are rejected in
+    /// both modes, and rows and columns must not exceed 1,048,576 and
+    /// 16,384. Untrusted also rejects cells above 100,000,000 and output
+    /// bytes above 2 GiB; Trusted accepts any cell and byte count.
+    pub fn new_for(
+        trust: Trust,
         max_rows: u64,
         max_columns: u64,
         max_cells: u64,
@@ -67,11 +103,15 @@ impl TraversalLimits {
             max_columns,
             HARD_MAX_COLUMNS,
         )?;
-        validate_config(ResourceDimension::CellCount, max_cells, HARD_MAX_CELLS)?;
+        validate_config(
+            ResourceDimension::CellCount,
+            max_cells,
+            explicit_ceiling(trust, HARD_MAX_CELLS, UNLIMITED),
+        )?;
         validate_config(
             ResourceDimension::OutputBytes,
             max_output_bytes,
-            HARD_MAX_OUTPUT_BYTES,
+            explicit_ceiling(trust, HARD_MAX_OUTPUT_BYTES, UNLIMITED),
         )?;
         Ok(Self {
             max_rows,
@@ -79,6 +119,18 @@ impl TraversalLimits {
             max_cells,
             max_output_bytes,
         })
+    }
+
+    /// Validates these limits for `trust` as [`TraversalLimits::new_for`]
+    /// does and returns them unchanged.
+    pub fn validate_for(self, trust: Trust) -> Result<Self> {
+        Self::new_for(
+            trust,
+            self.max_rows,
+            self.max_columns,
+            self.max_cells,
+            self.max_output_bytes,
+        )
     }
 
     /// Returns the maximum row count.

@@ -249,20 +249,21 @@ fn collect_threaded_comments(
 
 /// Checks that [`get_threaded_comments`] (or, with `cell`,
 /// [`get_threaded_comments_by_cell`]) stays within the repeated getter output
-/// budget: each returned comment copies its author's display name, so one
-/// long name shared by many comments is charged once per extra comment.
+/// budget `limit`: each returned comment copies its author's display name, so
+/// one long name shared by many comments is charged once per extra comment.
 /// O(comments + persons).
 pub(crate) fn check_threaded_comments_output(
     threaded_comments: &Option<ThreadedComments>,
     person_list: &PersonList,
     cell: Option<&str>,
+    limit: u64,
 ) -> Result<()> {
     let Some(tc) = threaded_comments.as_ref() else {
         return Ok(());
     };
     let persons = person_index(person_list);
     let mut seen = vec![false; person_list.persons.len()];
-    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    let mut budget = crate::comment::RepeatedOutputBudget::new(limit);
     for comment in tc
         .comments
         .iter()

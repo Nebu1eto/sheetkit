@@ -807,14 +807,9 @@ fn filter_root_attributes(
 /// Parse a table part, preserving content that the serde schema does not
 /// model and recording the source text for verbatim write-back.
 pub fn parse_table_xml(xml: &str) -> Result<TableXml, quick_xml::DeError> {
-    // Same bound as sheetkit-core's XML_EVENT_BUFFER_LIMIT: the skipped
-    // sibling buffer may not grow with the part size.
-    const EVENT_BUFFER_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(1 << 22) {
-        Some(limit) => limit,
-        None => unreachable!(),
-    };
     let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
-    deserializer.event_buffer_size(Some(EVENT_BUFFER_LIMIT));
+    // The skipped sibling buffer is bounded by the active budget scope.
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
     let mut table = TableXml::deserialize(&mut deserializer)?;
     let extras = collect_table_extras(xml)?;
 

@@ -112,6 +112,8 @@ pub mod open_options;
 pub(crate) mod package_reader;
 mod sheet_ops;
 mod source;
+#[cfg(test)]
+mod trust_tests;
 
 pub use budget::OpenLimits;
 pub use open_options::{AuxParts, DateInterpretation, OpenOptions, ReadMode};
@@ -319,9 +321,6 @@ pub struct Workbook {
     /// Optional row limit from `OpenOptions::sheet_rows`, applied during
     /// on-demand hydration of deferred sheets.
     sheet_rows_limit: Option<u32>,
-    /// Finite ceiling for serializing a dirty or new worksheet into a
-    /// streaming-reader spool.
-    worksheet_spool_limit: u64,
     /// Controls whether number cells carrying a date-like number format
     /// should be surfaced as [`CellValue::Date`](crate::cell::CellValue::Date).
     /// Sourced from [`OpenOptions::date_interpretation`].
@@ -330,12 +329,102 @@ pub struct Workbook {
     /// `None` when it was not opened from an encrypted container.
     #[cfg(feature = "encryption")]
     encryption_type: Option<crate::crypt::EncryptionType>,
+    /// Limits requested at open, kept so that raising trust keeps explicit
+    /// values. Default for workbooks that were not opened.
+    limit_request: crate::trust::LimitRequest,
+    /// Limits resolved for the workbook's trust level, which they record.
+    limits: crate::trust::LimitProfile,
 }
 
 impl Workbook {
     /// Return the detected or assigned workbook format.
     pub fn format(&self) -> WorkbookFormat {
         self.format
+    }
+
+    /// Return the trust level: [`Trust::Untrusted`](crate::trust::Trust)
+    /// for opened files unless
+    /// [`OpenOptions::trust`](crate::workbook::OpenOptions::trust) says
+    /// otherwise, [`Trust::Trusted`](crate::trust::Trust) for
+    /// [`Workbook::new`].
+    pub fn trust(&self) -> crate::trust::Trust {
+        self.limits.trust
+    }
+
+    /// Raise the trust level. Every operation started afterwards uses the
+    /// limits of `trust`; limits set explicitly at open keep their values,
+    /// and checks already made during open stay final. The same level is a
+    /// no-op. Lowering returns [`Error::InvalidArgument`] and leaves the
+    /// workbook unchanged.
+    pub fn set_trust(&mut self, trust: crate::trust::Trust) -> Result<()> {
+        self.limits = self.limits.raised(trust, &self.limit_request)?;
+        Ok(())
+    }
+
+    /// Limits for parts of the package read after open, such as lazily
+    /// hydrated worksheets, resolved for the workbook's trust level.
+    pub fn default_open_limits(&self) -> OpenLimits {
+        self.limits().open
+    }
+
+    /// Encryption limits used by encrypted saves of this workbook.
+    #[cfg(feature = "encryption")]
+    pub fn default_crypt_limits(&self) -> crate::crypt::CryptLimits {
+        self.limits().crypt
+    }
+
+    /// VBA limits used by
+    /// [`Workbook::get_vba_modules`](crate::workbook::Workbook::get_vba_modules).
+    pub fn default_vba_limits(&self) -> crate::vba::VbaLimits {
+        self.limits().vba
+    }
+
+    /// Save limits used by saves without explicit limits.
+    pub fn default_save_limits(&self) -> crate::save::SaveLimits {
+        self.limits().save
+    }
+
+    /// Limits for new stream writers without explicit limits.
+    pub fn default_stream_limits(&self) -> crate::save::StreamLimits {
+        self.limits().stream
+    }
+
+    /// Limits for traversals without explicit limits.
+    pub fn default_traversal_limits(&self) -> crate::traversal::TraversalLimits {
+        self.limits().traversal
+    }
+
+    /// Limits for formula parsing, mutation and calculation without explicit
+    /// limits.
+    pub fn default_formula_limits(&self) -> crate::formula::FormulaLimits {
+        self.limits().formula
+    }
+
+    /// Every limit the workbook's operations inherit.
+    pub(crate) fn limits(&self) -> &crate::trust::LimitProfile {
+        &self.limits
+    }
+
+    /// Enter the typed element budget and skipped-event budget of the
+    /// current limits for auxiliary parts parsed after open. Returns `None`
+    /// when an enclosing operation already holds a budget, which then
+    /// applies.
+    pub(crate) fn aux_parse_scope(
+        &self,
+    ) -> Option<sheetkit_xml::element_budget::ElementBudgetScope> {
+        sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent_with(
+            self.limits.open.parsed_element_bytes,
+            self.limits.event_buffer,
+        )
+    }
+
+    /// Ceiling for serializing a dirty or new worksheet into a
+    /// streaming-reader spool, from the current open limits.
+    fn worksheet_spool_limit(&self) -> u64 {
+        self.limits
+            .open
+            .xml_bytes
+            .min(self.limits.open.entry_actual_bytes)
     }
 
     /// Return the encryption scheme of the container this workbook was
@@ -478,6 +567,8 @@ impl Workbook {
             let ws = io::deserialize_worksheet_xml_with_row_limit(
                 std::io::Cursor::new(bytes.as_slice()),
                 self.sheet_rows_limit,
+                &self.limits.open,
+                self.limits.event_buffer,
             )?;
             Ok(self.worksheets[idx].1.get_or_init(|| ws))
         } else if self.sheet_package_backed.get(idx).copied().unwrap_or(false)
@@ -526,6 +617,8 @@ impl Workbook {
                     let ws = io::deserialize_worksheet_xml_with_row_limit(
                         std::io::Cursor::new(bytes.as_slice()),
                         self.sheet_rows_limit,
+                        &self.limits.open,
+                        self.limits.event_buffer,
                     )?;
                     *self.worksheets[idx].1.get_mut().unwrap() = ws;
                     self.sheet_materialized[idx] = true;
@@ -547,6 +640,8 @@ impl Workbook {
             let ws = io::deserialize_worksheet_xml_with_row_limit(
                 std::io::Cursor::new(bytes.as_slice()),
                 self.sheet_rows_limit,
+                &self.limits.open,
+                self.limits.event_buffer,
             )?;
             let _ = self.worksheets[idx].1.set(ws);
             self.sheet_materialized[idx] = true;
@@ -580,9 +675,20 @@ impl Workbook {
             Error::Internal(format!("sheet at index {idx} has no package source"))
         })?;
         let row_limit = self.sheet_rows_limit;
-        let worksheet = source.parse_xml_part(&self.sheet_part_path(idx), |reader| {
-            io::deserialize_worksheet_xml_with_row_limit(reader, row_limit)
-        })?;
+        let limits = &self.limits;
+        let worksheet = source.parse_xml_part(
+            &self.sheet_part_path(idx),
+            &limits.open,
+            limits.event_buffer,
+            |reader| {
+                io::deserialize_worksheet_xml_with_row_limit(
+                    reader,
+                    row_limit,
+                    &limits.open,
+                    limits.event_buffer,
+                )
+            },
+        )?;
         io::validate_materialized_worksheet_table_parts(
             &worksheet,
             self.worksheet_rels.get(&idx),
@@ -595,9 +701,20 @@ impl Workbook {
         let source = self.package_source.as_ref().ok_or_else(|| {
             Error::Internal(format!("sheet at index {idx} has no package source"))
         })?;
-        let worksheet = source.parse_xml_part(&self.sheet_part_path(idx), |reader| {
-            io::deserialize_worksheet_xml_with_row_limit(reader, None)
-        })?;
+        let limits = &self.limits;
+        let worksheet = source.parse_xml_part(
+            &self.sheet_part_path(idx),
+            &limits.open,
+            limits.event_buffer,
+            |reader| {
+                io::deserialize_worksheet_xml_with_row_limit(
+                    reader,
+                    None,
+                    &limits.open,
+                    limits.event_buffer,
+                )
+            },
+        )?;
         io::validate_materialized_worksheet_table_parts(
             &worksheet,
             self.worksheet_rels.get(&idx),
@@ -633,6 +750,7 @@ impl Workbook {
     }
 
     fn ensure_owned_drawing_hydratable(&self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         let Some(owned_path) = self.owned_drawing_path(sheet_idx) else {
             return Ok(());
         };
@@ -651,9 +769,9 @@ impl Workbook {
             return io::xml_from_reader::<_, WsDr>(bytes)
                 .map(|_| ())
                 .map_err(|_| {
-                    Error::InvalidArgument(format!(
+                    io::budget_error_or(Error::InvalidArgument(format!(
                         "cannot modify worksheet drawing '{owned_path}' because it is not parsed"
-                    ))
+                    )))
                 });
         }
         Err(Error::InvalidArgument(format!(
@@ -662,6 +780,7 @@ impl Workbook {
     }
 
     fn ensure_drawing_relationships_hydratable(&self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         self.ensure_owned_drawing_hydratable(sheet_idx)?;
         let Some(drawing_path) = self.owned_drawing_path(sheet_idx) else {
             return Ok(());
@@ -681,9 +800,9 @@ impl Workbook {
             return io::xml_from_reader::<_, Relationships>(bytes)
                 .map(|_| ())
                 .map_err(|_| {
-                    Error::InvalidArgument(format!(
+                    io::budget_error_or(Error::InvalidArgument(format!(
                         "cannot modify drawing relationships '{rels_path}' because they are not parsed"
-                    ))
+                    )))
                 });
         }
         if self.clean_raw_graph_part(&rels_path).is_some() {
@@ -811,7 +930,8 @@ impl Workbook {
             }
             if self.sheet_package_backed.get(idx).copied().unwrap_or(false) {
                 if let Some(source) = &self.package_source {
-                    let spool = source.spool_xml_part(&self.sheet_part_path(idx))?;
+                    let spool =
+                        source.spool_xml_part(&self.sheet_part_path(idx), &self.limits.open)?;
                     return Ok(crate::stream_reader::SheetReaderInput::Spool(
                         std::io::BufReader::new(spool),
                     ));
@@ -822,7 +942,7 @@ impl Workbook {
         Ok(crate::stream_reader::SheetReaderInput::Spool(
             std::io::BufReader::new(spool_worksheet_xml(
                 self.worksheet_ref_by_index(idx)?,
-                self.worksheet_spool_limit,
+                self.worksheet_spool_limit(),
             )?),
         ))
     }
@@ -840,13 +960,13 @@ impl Workbook {
             }
             if self.sheet_package_backed.get(idx).copied().unwrap_or(false) {
                 if let Some(source) = &self.package_source {
-                    return source.spool_xml_part(&self.sheet_part_path(idx));
+                    return source.spool_xml_part(&self.sheet_part_path(idx), &self.limits.open);
                 }
             }
         }
         spool_worksheet_xml(
             self.worksheet_ref_by_index(idx)?,
-            self.worksheet_spool_limit,
+            self.worksheet_spool_limit(),
         )
     }
 }

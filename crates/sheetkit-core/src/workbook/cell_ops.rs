@@ -6,11 +6,23 @@ impl Workbook {
     /// Returns [`CellValue::Empty`] for cells that have no value or do not
     /// exist in the sheet data.
     pub fn get_cell_value(&self, sheet: &str, cell: &str) -> Result<CellValue> {
-        self.get_cell_value_with_limits(sheet, cell, crate::traversal::TraversalLimits::default())
+        // The workbook's own limits are valid for its trust level.
+        self.get_cell_value_validated(sheet, cell, self.default_traversal_limits())
     }
 
-    /// Gets one cell value with an explicit retained-value limit.
+    /// Gets one cell value with an explicit retained-value limit, validated
+    /// for the workbook's trust level.
     pub fn get_cell_value_with_limits(
+        &self,
+        sheet: &str,
+        cell: &str,
+        limits: crate::traversal::TraversalLimits,
+    ) -> Result<CellValue> {
+        let limits = limits.validate_for(self.trust())?;
+        self.get_cell_value_validated(sheet, cell, limits)
+    }
+
+    fn get_cell_value_validated(
         &self,
         sheet: &str,
         cell: &str,
@@ -67,7 +79,8 @@ impl Workbook {
         cell_name_to_coordinates(cell)?;
         validate_formula_values_for_mutation(
             std::iter::once(&value),
-            crate::formula::FormulaLimits::secure_default(),
+            self.default_formula_limits(),
+            self.trust(),
         )?;
         self.set_cell_value_prevalidated(sheet, cell, value)
     }
@@ -288,7 +301,11 @@ impl Workbook {
         if let Some(size) = style.font.as_ref().and_then(|font| font.size) {
             crate::rich_text::validate_font_size(size)?;
         }
-        crate::style::add_style(&mut self.stylesheet, style)
+        crate::style::add_style_with_scan_limit(
+            &mut self.stylesheet,
+            style,
+            self.limits.style_scan_entries,
+        )
     }
 
     /// Get the style ID applied to a cell.
@@ -396,15 +413,11 @@ impl Workbook {
     /// This is a convenience wrapper around [`Self::set_cell_value`] with
     /// [`CellValue::Formula`].
     pub fn set_cell_formula(&mut self, sheet: &str, cell: &str, formula: &str) -> Result<()> {
-        self.set_cell_formula_with_limits(
-            sheet,
-            cell,
-            formula,
-            crate::formula::FormulaLimits::secure_default(),
-        )
+        self.set_cell_formula_with_limits(sheet, cell, formula, self.default_formula_limits())
     }
 
-    /// Set a formula using caller-selected finite limits for this mutation.
+    /// Set a formula using caller-selected limits for this mutation,
+    /// validated for the workbook's trust level.
     pub fn set_cell_formula_with_limits(
         &mut self,
         sheet: &str,
@@ -415,7 +428,7 @@ impl Workbook {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
         cell_name_to_coordinates(cell)?;
-        let budget = crate::formula::FormulaBudget::for_mutation(limits)?;
+        let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, self.trust())?;
         budget.charge_mutation_cells(1)?;
         let formula_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
         budget.charge_mutation_formula(formula_bytes, formula_bytes)?;
@@ -438,15 +451,11 @@ impl Workbook {
     /// row references in the formula are shifted by the row offset. Absolute
     /// row references (`$1`) are left unchanged.
     pub fn fill_formula(&mut self, sheet: &str, range: &str, formula: &str) -> Result<()> {
-        self.fill_formula_with_limits(
-            sheet,
-            range,
-            formula,
-            crate::formula::FormulaLimits::secure_default(),
-        )
+        self.fill_formula_with_limits(sheet, range, formula, self.default_formula_limits())
     }
 
-    /// Fill a single-column range using caller-selected finite limits.
+    /// Fill a single-column range using caller-selected limits, validated
+    /// for the workbook's trust level.
     pub fn fill_formula_with_limits(
         &mut self,
         sheet: &str,
@@ -481,7 +490,7 @@ impl Workbook {
         }
 
         let cell_count = u64::from(end_row - start_row) + 1;
-        let budget = crate::formula::FormulaBudget::for_mutation(limits)?;
+        let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, self.trust())?;
         budget.charge_mutation_cells(cell_count)?;
         let input_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
         budget.check_mutation_input(input_bytes)?;
@@ -620,13 +629,44 @@ impl Workbook {
         self.reject_streamed_mutation(sheet_idx)?;
         validate_formula_values_for_mutation(
             entries.iter().map(|(_, value)| value),
-            crate::formula::FormulaLimits::secure_default(),
+            self.default_formula_limits(),
+            self.trust(),
         )?;
         for (cell, value) in &entries {
             validate_stored_string(value)?;
             cell_name_to_coordinates(cell)?;
         }
         self.set_cell_values_prevalidated(sheet_idx, entries)
+    }
+
+    /// Decodes a raw transfer buffer (the `raw_transfer` or
+    /// `raw_transfer_v2` format) and writes its cells to `sheet`, with the
+    /// buffer's first cell placed at `start_cell` (for example `"A1"`).
+    ///
+    /// Decoding uses the workbook's traversal and formula limits, so a
+    /// trusted workbook accepts buffers beyond the untrusted defaults. On
+    /// error the sheet is unchanged.
+    pub fn set_sheet_data_buffer(
+        &mut self,
+        sheet: &str,
+        buf: &[u8],
+        start_cell: &str,
+    ) -> Result<()> {
+        let (start_col, start_row) = cell_name_to_coordinates(start_cell)?;
+        crate::raw_transfer_write::validate_cell_transfer_target(self, sheet)?;
+        let formula = crate::formula::FormulaBudget::for_mutation_with_trust(
+            self.default_formula_limits(),
+            self.trust(),
+        )?;
+        let transfer =
+            crate::raw_transfer_write::raw_buffer_to_validated_cell_transfer_with_budget(
+                buf,
+                start_row,
+                start_col,
+                self.default_traversal_limits(),
+                formula,
+            )?;
+        self.set_validated_cell_transfer(sheet, transfer)
     }
 
     /// Apply an opaque raw transfer without resetting its formula budget.
@@ -829,7 +869,8 @@ impl Workbook {
 
         validate_formula_values_for_mutation(
             data.iter().flat_map(|row| row.iter()),
-            crate::formula::FormulaLimits::secure_default(),
+            self.default_formula_limits(),
+            self.trust(),
         )?;
         for value in data.iter().flat_map(|row| row.iter()) {
             validate_stored_string(value)?;
@@ -880,8 +921,9 @@ impl Workbook {
 fn validate_formula_values_for_mutation<'a>(
     values: impl IntoIterator<Item = &'a CellValue>,
     limits: crate::formula::FormulaLimits,
+    trust: crate::trust::Trust,
 ) -> Result<()> {
-    let budget = crate::formula::FormulaBudget::for_mutation(limits)?;
+    let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, trust)?;
     for value in values {
         validate_finite_cell_value(value)?;
         if let CellValue::Formula { expr, result } = value {
@@ -2166,13 +2208,19 @@ mod tests {
             operation_output_bytes: 6,
             ..crate::formula::FormulaLimits::secure_default()
         };
-        validate_formula_values_for_mutation(values.iter(), exact).unwrap();
+        validate_formula_values_for_mutation(values.iter(), exact, crate::trust::Trust::Untrusted)
+            .unwrap();
 
         let over = crate::formula::FormulaLimits {
             operation_output_bytes: 5,
             ..exact
         };
-        let error = validate_formula_values_for_mutation(values.iter(), over).unwrap_err();
+        let error = validate_formula_values_for_mutation(
+            values.iter(),
+            over,
+            crate::trust::Trust::Untrusted,
+        )
+        .unwrap_err();
         let Error::ResourceLimitExceeded(metadata) = error else {
             panic!("expected a structured formula mutation limit error");
         };
@@ -2836,6 +2884,257 @@ mod tests {
         assert_eq!(
             reopened.get_cell_value("Sheet1", "A1").unwrap(),
             CellValue::Empty
+        );
+    }
+}
+
+/// Trust wiring of workbook operations, checked with lowered untrusted
+/// defaults so that each limit is reachable with small inputs.
+#[cfg(test)]
+mod trust_operation_tests {
+    use super::*;
+    use crate::trust::test_support::with_untrusted_defaults;
+    use crate::trust::Trust;
+    use crate::workbook::open_options::OpenOptions;
+
+    const HINT: &str = "; this is the default limit for untrusted workbooks: if the file comes from a trusted source, open it as trusted";
+
+    /// Saves `wb` and opens the bytes again as untrusted, then raises the
+    /// copy to `trust`.
+    fn reopened(wb: &Workbook, trust: Trust) -> Workbook {
+        let bytes = wb.save_to_buffer().unwrap();
+        let mut copy = Workbook::open_from_buffer_with_options(
+            &bytes,
+            &OpenOptions::new().trust(Trust::Untrusted),
+        )
+        .unwrap();
+        copy.set_trust(trust).unwrap();
+        copy
+    }
+
+    fn assert_hinted(error: Error) {
+        match &error {
+            Error::ResourceLimitExceeded(metadata) => assert!(metadata.suggests_trust(), "{error}"),
+            other => panic!("expected a resource limit error, got {other}"),
+        }
+        assert!(error.to_string().ends_with(HINT), "{error}");
+    }
+
+    fn lowered_cells(max_cells: u64) -> crate::traversal::TraversalLimits {
+        crate::traversal::TraversalLimits::new(
+            crate::traversal::DEFAULT_MAX_ROWS,
+            crate::traversal::DEFAULT_MAX_COLUMNS,
+            max_cells,
+            crate::traversal::DEFAULT_MAX_OUTPUT_BYTES,
+        )
+        .unwrap()
+    }
+
+    fn column_of_numbers(count: u32) -> Workbook {
+        let mut wb = Workbook::new();
+        for row in 1..=count {
+            wb.set_cell_value("Sheet1", &format!("A{row}"), f64::from(row))
+                .unwrap();
+        }
+        wb
+    }
+
+    fn svg_options() -> crate::render::RenderOptions {
+        crate::render::RenderOptions {
+            sheet_name: "Sheet1".to_string(),
+            ..crate::render::RenderOptions::default()
+        }
+    }
+
+    #[test]
+    fn trusted_traversal_lifts_cell_limit() {
+        let base = column_of_numbers(11);
+        with_untrusted_defaults(
+            |profile| profile.traversal = lowered_cells(10),
+            || {
+                let untrusted = reopened(&base, Trust::Untrusted);
+                assert_eq!(untrusted.default_traversal_limits().max_cells(), 10);
+                assert_hinted(untrusted.render_to_svg(&svg_options()).unwrap_err());
+
+                let trusted = reopened(&base, Trust::Trusted);
+                assert_eq!(trusted.default_traversal_limits().max_cells(), u64::MAX);
+                trusted.render_to_svg(&svg_options()).unwrap();
+                assert_eq!(
+                    trusted.get_cell_value("Sheet1", "A11").unwrap(),
+                    CellValue::Number(11.0)
+                );
+
+                assert_eq!(trusted.trust(), Trust::Trusted);
+            },
+        );
+    }
+
+    #[test]
+    fn trusted_svg_and_getter_caps_lift() {
+        let mut base = column_of_numbers(40);
+        let author = "an author name of 32 bytes total".to_string();
+        assert_eq!(author.len(), 32);
+        for cell in ["B1", "B2"] {
+            base.add_comment(
+                "Sheet1",
+                &CommentConfig {
+                    cell: cell.to_string(),
+                    author: author.clone(),
+                    text: "note".to_string(),
+                },
+            )
+            .unwrap();
+        }
+        with_untrusted_defaults(
+            |profile| {
+                profile.svg_output_bytes = 4_096;
+                profile.repeated_getter_bytes = 16;
+            },
+            || {
+                let mut untrusted = reopened(&base, Trust::Untrusted);
+                assert_hinted(untrusted.render_to_svg(&svg_options()).unwrap_err());
+                assert_hinted(untrusted.get_comments("Sheet1").unwrap_err());
+
+                let mut trusted = reopened(&base, Trust::Trusted);
+                assert!(trusted.render_to_svg(&svg_options()).unwrap().len() > 4_096);
+                assert_eq!(trusted.get_comments("Sheet1").unwrap().len(), 2);
+            },
+        );
+    }
+
+    #[test]
+    fn new_workbook_raw_buffer_uses_trusted_limits() {
+        let rows: Vec<(u32, Vec<(u32, CellValue)>)> = (1..=11)
+            .map(|row| (row, vec![(1, CellValue::Number(f64::from(row)))]))
+            .collect();
+        let buffer = crate::raw_transfer_write::cells_to_raw_buffer(&rows).unwrap();
+        with_untrusted_defaults(
+            |profile| profile.traversal = lowered_cells(10),
+            || {
+                let mut untrusted = reopened(&Workbook::new(), Trust::Untrusted);
+                assert_hinted(
+                    untrusted
+                        .set_sheet_data_buffer("Sheet1", &buffer, "A1")
+                        .unwrap_err(),
+                );
+                assert_eq!(
+                    untrusted.get_cell_value("Sheet1", "A1").unwrap(),
+                    CellValue::Empty
+                );
+
+                let mut trusted = Workbook::new();
+                trusted
+                    .set_sheet_data_buffer("Sheet1", &buffer, "B2")
+                    .unwrap();
+                assert_eq!(
+                    trusted.get_cell_value("Sheet1", "B12").unwrap(),
+                    CellValue::Number(11.0)
+                );
+            },
+        );
+    }
+
+    fn vba_project() -> Vec<u8> {
+        fn record(output: &mut Vec<u8>, id: u16, data: &[u8]) {
+            output.extend_from_slice(&id.to_le_bytes());
+            output.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+            output.extend_from_slice(data);
+        }
+        fn uncompressed(data: &[u8]) -> Vec<u8> {
+            let mut output = vec![0x01];
+            let header = u16::try_from(data.len() - 1).unwrap();
+            output.extend_from_slice(&header.to_le_bytes());
+            output.extend_from_slice(data);
+            output
+        }
+        let mut dir = Vec::new();
+        record(&mut dir, 0x0003, &1252_u16.to_le_bytes());
+        record(&mut dir, 0x0019, b"Module1");
+        record(&mut dir, 0x001A, b"Module1");
+        record(&mut dir, 0x0031, &0_u32.to_le_bytes());
+        record(&mut dir, 0x0021, &[]);
+        record(&mut dir, 0x002B, &[]);
+        let streams = [
+            ("dir", uncompressed(&dir)),
+            ("Module1", uncompressed(b"Sub Hello()\r\nEnd Sub\r\n")),
+            ("_VBA_PROJECT", vec![0xCC, 0x61]),
+        ];
+        let mut output = Vec::new();
+        let mut compound = cfb::CompoundFile::create(std::io::Cursor::new(&mut output)).unwrap();
+        compound.create_storage("/VBA").unwrap();
+        for (name, bytes) in &streams {
+            let mut stream = compound.create_stream(format!("/VBA/{name}")).unwrap();
+            std::io::Write::write_all(&mut stream, bytes).unwrap();
+        }
+        compound.flush().unwrap();
+        drop(compound);
+        output
+    }
+
+    #[test]
+    fn workbook_vba_modules_use_workbook_limits() {
+        let project = vba_project();
+        with_untrusted_defaults(
+            |profile| profile.vba.output_bytes = 4,
+            || {
+                let mut untrusted = reopened(&Workbook::new(), Trust::Untrusted);
+                untrusted.vba_blob = Some(project.clone());
+                assert_hinted(untrusted.get_vba_modules().unwrap_err());
+
+                let mut trusted = Workbook::new();
+                trusted.vba_blob = Some(project.clone());
+                let modules = trusted.get_vba_modules().unwrap().unwrap();
+                assert_eq!(modules.modules.len(), 1);
+            },
+        );
+
+        // Explicit limits above the untrusted ceiling need a trusted workbook.
+        let above_ceiling = crate::vba::VbaLimits {
+            module_count: crate::vba::VbaLimits::hard_ceiling().module_count + 1,
+            ..crate::vba::VbaLimits::default()
+        };
+        let mut untrusted = reopened(&Workbook::new(), Trust::Untrusted);
+        untrusted.vba_blob = Some(project.clone());
+        assert!(untrusted
+            .get_vba_modules_with_limits(above_ceiling)
+            .is_err());
+        assert!(untrusted.get_vba_modules().unwrap().is_some());
+        let mut trusted = Workbook::new();
+        trusted.vba_blob = Some(project);
+        assert!(trusted
+            .get_vba_modules_with_limits(above_ceiling)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn style_scan_cap_lifts_when_trusted() {
+        let font = |bold: bool, italic: bool| crate::style::Style {
+            font: Some(crate::style::FontStyle {
+                bold,
+                italic,
+                ..crate::style::FontStyle::default()
+            }),
+            ..crate::style::Style::default()
+        };
+        let mut base = Workbook::new();
+        base.add_style(&font(true, false)).unwrap();
+        base.add_style(&font(false, true)).unwrap();
+        assert_eq!(base.stylesheet.fonts.fonts.len(), 3);
+        with_untrusted_defaults(
+            |profile| profile.style_scan_entries = 2,
+            || {
+                let mut untrusted = reopened(&base, Trust::Untrusted);
+                let error = untrusted.add_style(&font(true, true)).unwrap_err();
+                assert!(
+                    matches!(error, Error::CellStylesExceeded { max: 2 }),
+                    "{error}"
+                );
+
+                let mut trusted = reopened(&base, Trust::Trusted);
+                trusted.add_style(&font(true, true)).unwrap();
+                assert_eq!(trusted.stylesheet.fonts.fonts.len(), 4);
+            },
         );
     }
 }

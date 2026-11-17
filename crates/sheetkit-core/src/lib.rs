@@ -41,6 +41,7 @@ pub mod table;
 pub mod theme;
 pub mod threaded_comment;
 pub mod traversal;
+pub mod trust;
 pub mod utils;
 pub mod validation;
 pub mod vba;
@@ -51,3 +52,4 @@ pub(crate) mod workbook_paths;
 pub use resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+pub use trust::Trust;

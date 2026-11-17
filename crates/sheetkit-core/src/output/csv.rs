@@ -45,7 +45,12 @@ pub fn serialize_csv_with_policy(
     serialize_csv_with_limit(rows, formula_policy, MAX_CSV_OUTPUT_BYTES)
 }
 
-fn serialize_csv_with_limit(
+/// Serializes sparse typed rows as CSV with an explicit output limit.
+///
+/// Behaves like [`serialize_csv_with_policy`] but fails once the output
+/// would exceed `limit` bytes instead of [`MAX_CSV_OUTPUT_BYTES`]; pass
+/// `u64::MAX` for trusted input. Allocation failures still return errors.
+pub fn serialize_csv_with_limit(
     rows: &[(u32, Vec<(u32, CellValue)>)],
     formula_policy: CsvFormulaPolicy,
     limit: u64,

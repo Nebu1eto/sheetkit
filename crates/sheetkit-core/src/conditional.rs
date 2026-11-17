@@ -1195,6 +1195,24 @@ pub fn set_conditional_format(
     sqref: &str,
     rules: &[ConditionalFormatRule],
 ) -> Result<()> {
+    set_conditional_format_with_scan_limit(
+        ws,
+        stylesheet,
+        sqref,
+        rules,
+        crate::style::MAX_SCANNED_STYLE_ENTRIES,
+    )
+}
+
+/// [`set_conditional_format`] with an explicit bound on the style tables a
+/// custom number format scans.
+pub(crate) fn set_conditional_format_with_scan_limit(
+    ws: &mut WorksheetXml,
+    stylesheet: &mut StyleSheet,
+    sqref: &str,
+    rules: &[ConditionalFormatRule],
+    scan_limit: usize,
+) -> Result<()> {
     let sqref = normalize_sqref(sqref)?;
     // A custom number format scans the number and differential format
     // tables for an ID; bound them before any mutation.
@@ -1206,7 +1224,7 @@ pub fn set_conditional_format(
             Some(NumFmtStyle::Custom(_))
         )
     }) {
-        crate::style::check_num_fmt_scan(stylesheet)?;
+        crate::style::check_num_fmt_scan(stylesheet, scan_limit)?;
     }
     let mut priorities = Vec::with_capacity(rules.len());
     let mut auto_priority = next_priority(ws);
@@ -1289,18 +1307,19 @@ fn dxf_output_bytes(dxf: &Dxf) -> usize {
 }
 
 /// Checks that [`get_conditional_formats`] stays within the repeated getter
-/// output budget: each rule copies the strings of the differential format it
-/// references, so one large format shared by many rules is charged once per
-/// extra rule. O(rules + dxfs).
+/// output budget `limit`: each rule copies the strings of the differential
+/// format it references, so one large format shared by many rules is charged
+/// once per extra rule. O(rules + dxfs).
 pub(crate) fn check_conditional_formats_output(
     ws: &WorksheetXml,
     stylesheet: &StyleSheet,
+    limit: u64,
 ) -> Result<()> {
     let Some(dxfs) = stylesheet.dxfs.as_ref() else {
         return Ok(());
     };
     let mut seen = vec![false; dxfs.dxfs.len()];
-    let mut budget = crate::comment::RepeatedOutputBudget::default();
+    let mut budget = crate::comment::RepeatedOutputBudget::new(limit);
     for cf_rule in ws
         .conditional_formatting
         .iter()

@@ -509,7 +509,7 @@ fn public_workbook_methods() -> BTreeSet<String> {
 }
 
 /// Methods the package driver does not call, with the reason.
-const NOT_DRIVEN: [(&str, &str); 16] = [
+const NOT_DRIVEN: [(&str, &str); 25] = [
     ("new", "constructs the seeds"),
     ("open", "path-based; open_from_buffer is driven"),
     ("open_with_options", "path-based; the buffer form is driven"),
@@ -555,6 +555,24 @@ const NOT_DRIVEN: [(&str, &str); 16] = [
     (
         "open_from_buffer_with_password_with_options",
         "driven by the encrypted_open target",
+    ),
+    ("trust", "trust state; fuzzed workbooks stay untrusted"),
+    (
+        "set_trust",
+        "raising trust would lift the limits under test",
+    ),
+    ("default_open_limits", "returns the resolved profile only"),
+    ("default_crypt_limits", "returns the resolved profile only"),
+    ("default_vba_limits", "returns the resolved profile only"),
+    ("default_save_limits", "returns the resolved profile only"),
+    ("default_stream_limits", "returns the resolved profile only"),
+    (
+        "default_traversal_limits",
+        "returns the resolved profile only",
+    ),
+    (
+        "default_formula_limits",
+        "returns the resolved profile only",
     ),
 ];
 

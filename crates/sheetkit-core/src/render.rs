@@ -456,10 +456,12 @@ pub fn render_to_svg_with_limits(
         &default_theme_colors(),
         options,
         limits,
+        MAX_SVG_OUTPUT_BYTES,
     )
 }
 
 /// Render a worksheet to SVG using the supplied theme colors.
+#[cfg(test)]
 pub(crate) fn render_to_svg_with_theme(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -474,9 +476,13 @@ pub(crate) fn render_to_svg_with_theme(
         theme,
         options,
         TraversalLimits::default(),
+        MAX_SVG_OUTPUT_BYTES,
     )
 }
 
+/// Renders with explicit traversal limits and an SVG size limit
+/// (`svg_limit`, [`MAX_SVG_OUTPUT_BYTES`] for untrusted workbooks); the
+/// smaller of `svg_limit` and `limits.max_output_bytes()` applies.
 pub(crate) fn render_to_svg_with_theme_and_limits(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -484,13 +490,14 @@ pub(crate) fn render_to_svg_with_theme_and_limits(
     theme: &ThemeColors,
     options: &RenderOptions,
     limits: TraversalLimits,
+    svg_limit: u64,
 ) -> Result<String> {
     validate_positive_finite(options.scale, "render scale must be positive and finite")?;
     validate_positive_finite(
         options.default_font_size,
         "default font size must be positive and finite",
     )?;
-    let output_limit = MAX_SVG_OUTPUT_BYTES.min(limits.max_output_bytes());
+    let output_limit = svg_limit.min(limits.max_output_bytes());
     let mut svg = SvgOutput::new(output_limit);
     let default_font_family = css_font_family_attribute(&options.default_font_family, &svg)?;
 

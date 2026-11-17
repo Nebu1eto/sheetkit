@@ -1646,6 +1646,7 @@ pub(crate) fn js_open_options_to_core(
         read_mode,
         aux_parts,
         date_interpretation,
+        trust: defaults.trust,
     })
 }
 

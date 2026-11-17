@@ -123,12 +123,11 @@ impl Workbook {
             package_source: None,
             read_mode: ReadMode::default(),
             sheet_rows_limit: None,
-            worksheet_spool_limit: OpenLimits::default()
-                .xml_bytes
-                .min(OpenLimits::default().entry_actual_bytes),
             date_interpretation: super::DateInterpretation::default(),
             #[cfg(feature = "encryption")]
             encryption_type: None,
+            limit_request: crate::trust::LimitRequest::default(),
+            limits: crate::trust::LimitProfile::trusted(),
         }
     }
 
@@ -168,25 +167,30 @@ impl Workbook {
 
         let file = std::fs::File::open(file_path)?;
         let outer_size = file.metadata()?.len();
-        let limits = options.resolved_limits()?;
-        let mut budget = OpenBudget::new(limits)?;
+        let profile = crate::trust::LimitProfile::resolve_options(options)?;
+        let mut budget = OpenBudget::new_for(profile.open, profile.trust)?;
         budget.check_outer_input(outer_size)?;
         // One central-directory parse serves both open and later lazy reads.
-        let package = open_package_archive(PackageInput::file(file), limits)?;
+        let package = open_package_archive(PackageInput::file(file), profile.open)?;
         let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
-        let mut wb = Self::from_archive(&mut archive, options)?;
-        wb.package_source = Some(PackageSource::new(package, limits));
+        let mut wb = Self::from_archive(&mut archive, options, &profile)?;
+        wb.package_source = Some(PackageSource::new(package));
         wb.read_mode = options.read_mode;
         Ok(wb)
     }
 
-    /// Build a Workbook from an already-opened ZIP archive.
-    fn from_archive<A: ArchiveAccess>(archive: &mut A, options: &OpenOptions) -> Result<Self> {
-        let resolved_limits = options.resolved_limits()?;
+    /// Build a Workbook from an already-opened ZIP archive under `profile`,
+    /// the limits resolved from `options`.
+    fn from_archive<A: ArchiveAccess>(
+        archive: &mut A,
+        options: &OpenOptions,
+        profile: &crate::trust::LimitProfile,
+    ) -> Result<Self> {
         // List elements of every typed part parsed during this open share one
         // budget bounded by the parsed-element limit.
-        let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter(
-            resolved_limits.parsed_element_bytes,
+        let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_with(
+            profile.open.parsed_element_bytes,
+            profile.event_buffer,
         );
         // Track all ZIP entry paths that are explicitly handled so that the
         // remaining entries can be preserved as unknown parts.
@@ -289,8 +293,13 @@ impl Workbook {
                 // checks reuse a spool captured by the same decompression.
                 let table_ids = table_relationship_ids(worksheet_rels.get(&sheet_idx));
                 let capture = !skip_aux || !table_ids.is_empty();
-                let (ws, spool) =
-                    read_eager_worksheet(archive, sheet_path, options.sheet_rows, capture)?;
+                let (ws, spool) = read_eager_worksheet(
+                    archive,
+                    sheet_path,
+                    options.sheet_rows,
+                    capture,
+                    profile,
+                )?;
                 if let Some(mut spool) = spool {
                     if !table_ids.is_empty() {
                         validate_worksheet_table_part_stream(
@@ -789,7 +798,7 @@ impl Workbook {
         }
         for path in vba_candidates {
             if let Some(bytes) = read_optional_part(archive, &path, false, true)? {
-                crate::vba::validate_vba_input(&bytes, options.vba_limits)?;
+                crate::vba::validate_vba_input_for(&bytes, profile.vba, profile.trust)?;
                 known_paths.insert(path);
                 vba_blob = Some(bytes);
                 break;
@@ -908,17 +917,16 @@ impl Workbook {
             package_source: None,
             read_mode: options.read_mode,
             sheet_rows_limit: options.sheet_rows,
-            worksheet_spool_limit: resolved_limits
-                .xml_bytes
-                .min(resolved_limits.entry_actual_bytes),
             date_interpretation: options.date_interpretation,
             #[cfg(feature = "encryption")]
             encryption_type: None,
+            limit_request: crate::trust::LimitRequest::from_options(options),
+            limits: *profile,
         })
     }
 
     fn validate_save_model(&self, limits: crate::save::SaveLimits) -> Result<()> {
-        let limits = limits.validate()?;
+        let limits = limits.validate_for(self.trust())?;
         self.validate_streamed_style_ids()?;
         let mut rows = 0u64;
         let mut cells = 0u64;
@@ -1013,7 +1021,7 @@ impl Workbook {
         format_override: Option<WorkbookFormat>,
         limits: crate::save::SaveLimits,
     ) -> Result<W> {
-        let limits = limits.validate()?;
+        let limits = limits.validate_for(self.trust())?;
         self.validate_save_model(limits)?;
         // The zip crate stamps entries with the current time when its `time`
         // feature is enabled by any crate in the build. A fixed time keeps the
@@ -1050,7 +1058,7 @@ impl Workbook {
     /// added with [`apply_stream_writer`](Self::apply_stream_writer)
     /// references a style ID that the stylesheet does not contain.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
-        self.save_with_limits(path, crate::save::SaveLimits::default())
+        self.save_with_limits(path, self.default_save_limits())
     }
 
     /// Save the workbook to a file with explicit finite output limits.
@@ -1107,7 +1115,7 @@ impl Workbook {
 
     /// Serialize the workbook to an in-memory buffer using the stored format.
     pub fn save_to_buffer(&self) -> Result<Vec<u8>> {
-        self.save_to_buffer_with_limits(crate::save::SaveLimits::default())
+        self.save_to_buffer_with_limits(self.default_save_limits())
     }
 
     /// Serialize the workbook to a buffer with explicit finite output limits.
@@ -1136,14 +1144,14 @@ impl Workbook {
         }
 
         let outer_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
-        let limits = options.resolved_limits()?;
-        let mut budget = OpenBudget::new(limits)?;
+        let profile = crate::trust::LimitProfile::resolve_options(options)?;
+        let mut budget = OpenBudget::new_for(profile.open, profile.trust)?;
         budget.check_outer_input(outer_size)?;
         budget.charge_retained(outer_size)?;
-        let package = open_package_archive(PackageInput::buffer(data.into()), limits)?;
+        let package = open_package_archive(PackageInput::buffer(data.into()), profile.open)?;
         let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
-        let mut wb = Self::from_archive(&mut archive, options)?;
-        wb.package_source = Some(PackageSource::new(package, limits));
+        let mut wb = Self::from_archive(&mut archive, options, &profile)?;
+        wb.package_source = Some(PackageSource::new(package));
         wb.read_mode = options.read_mode;
         Ok(wb)
     }
@@ -1166,9 +1174,10 @@ impl Workbook {
         options: &OpenOptions,
     ) -> Result<Self> {
         let path = path.as_ref();
-        let budget = OpenBudget::new(options.resolved_limits()?)?;
-        let data = read_bounded_file(path, &budget, options.crypt_limits)?;
-        Self::open_encrypted_bytes(data, password, options, budget)
+        let profile = crate::trust::LimitProfile::resolve_options(options)?;
+        let budget = OpenBudget::new_for(profile.open, profile.trust)?;
+        let data = read_bounded_file(path, &budget, profile.crypt, profile.trust)?;
+        Self::open_encrypted_bytes(data, password, options, &profile, budget)
     }
 
     /// Open an encrypted workbook from an in-memory CFB container.
@@ -1184,11 +1193,12 @@ impl Workbook {
         password: &str,
         options: &OpenOptions,
     ) -> Result<Self> {
-        let budget = OpenBudget::new(options.resolved_limits()?)?;
+        let profile = crate::trust::LimitProfile::resolve_options(options)?;
+        let budget = OpenBudget::new_for(profile.open, profile.trust)?;
         let observed = u64::try_from(data.len()).unwrap_or(u64::MAX);
         budget.check_outer_input(observed)?;
-        crate::crypt::validate_decrypt_outer_cfb(options.crypt_limits, observed)?;
-        Self::open_encrypted_bytes(data.to_vec(), password, options, budget)
+        crate::crypt::validate_decrypt_outer_cfb_for(profile.crypt, observed, profile.trust)?;
+        Self::open_encrypted_bytes(data.to_vec(), password, options, &profile, budget)
     }
 
     #[cfg(feature = "encryption")]
@@ -1196,13 +1206,15 @@ impl Workbook {
         encrypted: Vec<u8>,
         password: &str,
         options: &OpenOptions,
+        profile: &crate::trust::LimitProfile,
         mut budget: OpenBudget,
     ) -> Result<Self> {
-        let (decrypted_zip, encryption_type) = crate::crypt::decrypt_xlsx_with_policy(
+        let (decrypted_zip, encryption_type) = crate::crypt::decrypt_xlsx_with_policy_for(
             &encrypted,
             password,
-            options.crypt_limits,
+            profile.crypt,
             options.require_authenticated_encryption,
+            profile.trust,
         )?;
         let decrypted_size = u64::try_from(decrypted_zip.len()).unwrap_or(u64::MAX);
         budget.check_outer_input(decrypted_size)?;
@@ -1212,9 +1224,9 @@ impl Workbook {
         let package = open_package_archive(PackageInput::buffer(decrypted_zip.into()), limits)?;
         let mut workbook = {
             let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
-            Self::from_archive(&mut archive, options)?
+            Self::from_archive(&mut archive, options, profile)?
         };
-        workbook.package_source = Some(PackageSource::new(package, limits));
+        workbook.package_source = Some(PackageSource::new(package));
         workbook.read_mode = options.read_mode;
         workbook.encryption_type = Some(encryption_type);
         Ok(workbook)
@@ -1227,8 +1239,8 @@ impl Workbook {
         self.save_with_password_with_output_limits(
             path,
             password,
-            crate::crypt::CryptLimits::default(),
-            crate::save::SaveLimits::default(),
+            self.default_crypt_limits(),
+            self.default_save_limits(),
         )
     }
 
@@ -1244,7 +1256,7 @@ impl Workbook {
             path,
             password,
             limits,
-            crate::save::SaveLimits::default(),
+            self.default_save_limits(),
         )
     }
 
@@ -1320,7 +1332,8 @@ impl Workbook {
             .into_inner();
 
         // Encrypt and write to CFB container
-        let cfb_data = crate::crypt::encrypt_xlsx_with_limits(&zip_buf, password, crypt_limits)?;
+        let cfb_data =
+            crate::crypt::encrypt_xlsx_for(&zip_buf, password, crypt_limits, self.trust())?;
         let observed = u64::try_from(cfb_data.len()).unwrap_or(u64::MAX);
         if observed > save_limits.output_bytes {
             return Err(crate::save::resource_limit(
@@ -1544,7 +1557,7 @@ impl Workbook {
                     let source = self.package_source.as_ref().ok_or_else(|| {
                         Error::Internal("package-backed sheet has no source".to_string())
                     })?;
-                    let spool = source.spool_xml_part(&sheet_path)?;
+                    let spool = source.spool_xml_part(&sheet_path, &self.limits.open)?;
                     parse_worksheet_control_entries_reader(std::io::BufReader::new(spool))?
                 } else {
                     Vec::new()
@@ -2149,7 +2162,11 @@ impl Workbook {
                     zip,
                     &entry_name,
                     streamed,
-                    options,
+                    part_options(
+                        options,
+                        streamed_worksheet_xml_bytes(streamed),
+                        limits.xml_part_bytes,
+                    ),
                     limits.xml_part_bytes,
                 )?;
                 continue;
@@ -2214,7 +2231,11 @@ impl Workbook {
             let hydrated_for_save: WorksheetXml;
             let ws = if !dirty {
                 if let Some(Some(raw_bytes)) = self.raw_sheet_xml.get(i) {
-                    hydrated_for_save = deserialize_worksheet_xml(raw_bytes)?;
+                    hydrated_for_save = deserialize_worksheet_xml(
+                        raw_bytes,
+                        &self.limits.open,
+                        self.limits.event_buffer,
+                    )?;
                     &hydrated_for_save
                 } else if package_backed && self.package_source.is_some() && included {
                     hydrated_for_save = self.deserialize_package_sheet_for_save(i)?;
@@ -2241,7 +2262,11 @@ impl Workbook {
                     Some(ws) => ws,
                     None => {
                         if let Some(Some(raw_bytes)) = self.raw_sheet_xml.get(i) {
-                            hydrated_for_save = deserialize_worksheet_xml(raw_bytes)?;
+                            hydrated_for_save = deserialize_worksheet_xml(
+                                raw_bytes,
+                                &self.limits.open,
+                                self.limits.event_buffer,
+                            )?;
                             &hydrated_for_save
                         } else if package_backed && self.package_source.is_some() && included {
                             hydrated_for_save = self.deserialize_package_sheet_for_save(i)?;
@@ -2306,7 +2331,9 @@ impl Workbook {
                 let package_extension = if retained_extension.is_none() && package_backed {
                     self.package_source
                         .as_ref()
-                        .map(|source| source.worksheet_extension_fragment(&entry_name))
+                        .map(|source| {
+                            source.worksheet_extension_fragment(&entry_name, &self.limits.open)
+                        })
                         .transpose()?
                         .flatten()
                 } else {
@@ -2777,11 +2804,12 @@ fn read_bounded_file(
     path: &Path,
     budget: &OpenBudget,
     crypt_limits: crate::crypt::CryptLimits,
+    trust: crate::trust::Trust,
 ) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     let declared = file.metadata()?.len();
     budget.check_outer_input(declared)?;
-    let crypt_limit = crate::crypt::validate_decrypt_outer_cfb(crypt_limits, declared)?;
+    let crypt_limit = crate::crypt::validate_decrypt_outer_cfb_for(crypt_limits, declared, trust)?;
 
     let limit = budget.limits().outer_input_bytes.min(crypt_limit);
     let mut reader = file.take(limit.saturating_add(1));
@@ -2797,7 +2825,7 @@ fn read_bounded_file(
     reader.read_to_end(&mut data)?;
     let observed = u64::try_from(data.len()).unwrap_or(u64::MAX);
     budget.check_outer_input(observed)?;
-    crate::crypt::validate_decrypt_outer_cfb(crypt_limits, observed)?;
+    crate::crypt::validate_decrypt_outer_cfb_for(crypt_limits, observed, trust)?;
     Ok(data)
 }
 
@@ -3212,26 +3240,36 @@ fn serialize_pivot_cache_records(
 /// that was stored as raw bytes during open (lazy mode or filtered-out sheets).
 /// After deserialization, cell column numbers are populated and rows/cells
 /// are sorted for binary-search correctness.
-pub(super) fn deserialize_worksheet_xml(bytes: &[u8]) -> Result<WorksheetXml> {
+pub(super) fn deserialize_worksheet_xml(
+    bytes: &[u8],
+    limits: &OpenLimits,
+    event_buffer: Option<std::num::NonZeroUsize>,
+) -> Result<WorksheetXml> {
     let buf_cap = bytes.len().clamp(8192, LARGE_BUF_CAPACITY);
     let reader = std::io::BufReader::with_capacity(buf_cap, bytes);
-    deserialize_worksheet_xml_with_row_limit(reader, None)
+    deserialize_worksheet_xml_with_row_limit(reader, None, limits, event_buffer)
 }
 
 /// Incrementally filter worksheet rows before typed deserialization.
 ///
 /// Rows beyond `row_limit` are scanned but never copied into the bounded
 /// intermediate spool and therefore cannot create typed row/cell allocations.
+/// Without an enclosing budget scope, typed list elements are bounded by
+/// `limits.parsed_element_bytes` and skipped events by `event_buffer`
+/// (`None`: unbounded).
 pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
     source: R,
     row_limit: Option<u32>,
+    limits: &OpenLimits,
+    event_buffer: Option<std::num::NonZeroUsize>,
 ) -> Result<WorksheetXml> {
     use sheetkit_xml::sheet_reader::{self, ReaderMode, WorksheetReadError, WorksheetReadOptions};
 
     // Hydration outside an open still bounds typed list elements; the
     // package-backed path enters a scope with the configured limit first.
-    let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
-        OpenLimits::default().parsed_element_bytes,
+    let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent_with(
+        limits.parsed_element_bytes,
+        event_buffer,
     );
     #[cfg(test)]
     if FORCE_READER.with(std::cell::Cell::get) == ForcedReader::Legacy {
@@ -3953,6 +3991,7 @@ fn read_eager_worksheet<A: ArchiveAccess>(
     path: &str,
     row_limit: Option<u32>,
     capture: bool,
+    profile: &crate::trust::LimitProfile,
 ) -> Result<(WorksheetXml, Option<std::fs::File>)> {
     let spool = if capture {
         Some(tempfile::tempfile()?)
@@ -3964,7 +4003,12 @@ fn read_eager_worksheet<A: ArchiveAccess>(
         let mut source = PartReader::new(entry, spool);
         let parsed = {
             let mut reader = std::io::BufReader::with_capacity(LARGE_BUF_CAPACITY, &mut source);
-            let parsed = deserialize_worksheet_xml_with_row_limit(&mut reader, row_limit);
+            let parsed = deserialize_worksheet_xml_with_row_limit(
+                &mut reader,
+                row_limit,
+                &profile.open,
+                profile.event_buffer,
+            );
             if parsed.is_ok() {
                 let _ = std::io::copy(&mut reader, &mut std::io::sink());
             }
@@ -4295,22 +4339,20 @@ fn relationship_target_escapes(source_part: &str, target: &str) -> bool {
     false
 }
 
-/// Most events the serde deserializer may buffer while it looks past
-/// unrelated siblings for further items of a list field. A mixed-type pivot
-/// field may hold Excel's maximum of 1,048,576 unique shared items, which
-/// buffers up to two events per item; this bound leaves twice that margin.
-const XML_EVENT_BUFFER_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUsize::new(1 << 22) {
-    Some(limit) => limit,
-    None => unreachable!(),
-};
+/// The untrusted skipped-event bound of the serde deserializer, defined
+/// with the element budget scopes that carry it.
+const XML_EVENT_BUFFER_LIMIT: std::num::NonZeroUsize =
+    sheetkit_xml::element_budget::DEFAULT_EVENT_BUFFER_LIMIT;
 
-/// The skipped-event bound that typed XML readers apply.
+/// The skipped-event bound that typed XML readers apply: the bound of the
+/// active budget scope (`None` under Trusted), or
+/// [`XML_EVENT_BUFFER_LIMIT`] without a scope.
 fn xml_event_buffer_limit() -> Option<std::num::NonZeroUsize> {
     #[cfg(test)]
     if let Some(limit) = TEST_EVENT_BUFFER_LIMIT.with(std::cell::Cell::get) {
         return Some(limit);
     }
-    Some(XML_EVENT_BUFFER_LIMIT)
+    sheetkit_xml::element_budget::event_buffer_limit()
 }
 
 /// Which worksheet and shared-string reader a test forces.
@@ -4334,7 +4376,7 @@ thread_local! {
 }
 
 /// `xml_from_str` with the skipped-event buffer bounded by
-/// `XML_EVENT_BUFFER_LIMIT`. Exceeding the bound is a deserialization error.
+/// `xml_event_buffer_limit()`. Exceeding the bound is a deserialization error.
 pub(crate) fn xml_from_str<'de, T: serde::Deserialize<'de>>(
     xml: &'de str,
 ) -> std::result::Result<T, quick_xml::DeError> {
@@ -4344,7 +4386,7 @@ pub(crate) fn xml_from_str<'de, T: serde::Deserialize<'de>>(
 }
 
 /// `xml_from_reader` with the skipped-event buffer bounded by
-/// `XML_EVENT_BUFFER_LIMIT`. Exceeding the bound is a deserialization error.
+/// `xml_event_buffer_limit()`. Exceeding the bound is a deserialization error.
 pub(crate) fn xml_from_reader<R: std::io::BufRead, T: serde::de::DeserializeOwned>(
     reader: R,
 ) -> std::result::Result<T, quick_xml::DeError> {
@@ -4367,20 +4409,36 @@ pub(crate) fn deserialize_xml_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]
 }
 
 /// Map a typed XML deserialization failure. When the active element budget
-/// is exhausted, the failure is reported as a resource-limit error.
+/// is exhausted, the failure is reported as a resource-limit error. An
+/// exhausted untrusted skipped-event budget carries the trust hint.
 fn typed_xml_error(error: quick_xml::DeError) -> Error {
     match sheetkit_xml::element_budget::violation() {
         Some(violation) => typed_element_limit_error(violation),
-        None => Error::XmlDeserialize(error.to_string()),
+        None => match error {
+            quick_xml::DeError::TooManyEvents(limit) if limit == XML_EVENT_BUFFER_LIMIT => {
+                Error::XmlDeserialize(format!("{error}{}", crate::trust::TRUST_HINT_SUFFIX))
+            }
+            error => Error::XmlDeserialize(error.to_string()),
+        },
     }
 }
 
 /// Fail when the active element budget was exhausted by a parse whose
 /// error was tolerated.
-fn check_element_budget() -> Result<()> {
+pub(crate) fn check_element_budget() -> Result<()> {
     match sheetkit_xml::element_budget::violation() {
         Some(violation) => Err(typed_element_limit_error(violation)),
         None => Ok(()),
+    }
+}
+
+/// The resource-limit error of an exhausted element budget, or `error`
+/// when the budget still holds. For parse failures reported with their own
+/// error text.
+pub(crate) fn budget_error_or(error: Error) -> Error {
+    match sheetkit_xml::element_budget::violation() {
+        Some(violation) => typed_element_limit_error(violation),
+        None => error,
     }
 }
 
@@ -5616,8 +5674,48 @@ pub(crate) fn extract_xml_element(xml: &str, tag: &str) -> Option<String> {
         .ok()
 }
 
-/// Serialize a value to XML and write it as a ZIP entry.
+/// Whether an entry of `uncompressed` bytes may need ZIP64 size fields.
+/// The margin covers deflate's worst-case stored-block overhead, so the
+/// compressed size is covered too.
+fn needs_zip64(uncompressed: u64) -> bool {
+    uncompressed.saturating_add(uncompressed / 16_384 * 5 + 64) > zip::ZIP64_BYTES_THR
+}
+
+/// Entry options for a part of `len` bytes written under the part limit
+/// `limit`. ZIP64 fields are used only for parts that may need them, and
+/// only when the limit admits such parts; untrusted limits never do, so
+/// their entries never carry ZIP64 fields.
+fn part_options(options: SimpleFileOptions, len: u64, limit: u64) -> SimpleFileOptions {
+    options.large_file(needs_zip64(limit) && needs_zip64(len))
+}
+
+/// Whether `error` is the writer's report that an entry started without
+/// ZIP64 fields outgrew them; the entry was then removed again.
+fn is_large_file_required(error: &Error) -> bool {
+    matches!(error, Error::Io(error) if error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<zip::write::LargeFileRequired>()))
+}
+
+/// Serialize a value to XML and write it as a ZIP entry. An entry that
+/// outgrows the ZIP32 range, which only a part limit beyond that range
+/// admits, is written again from its start with ZIP64 fields.
 pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    value: &T,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
+    match write_xml_part_once(zip, name, value, options, limit) {
+        Err(error) if needs_zip64(limit) && is_large_file_required(&error) => {
+            write_xml_part_once(zip, name, value, options.large_file(true), limit)
+        }
+        result => result,
+    }
+}
+
+fn write_xml_part_once<T: Serialize, W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     name: &str,
     value: &T,
@@ -5645,7 +5743,8 @@ pub(crate) fn write_xml_part<T: Serialize, W: std::io::Write + std::io::Seek>(
 
 /// Write a worksheet as a ZIP entry: the rows and cells directly, every other
 /// element through quick-xml's serializer and the save filter. The bytes
-/// equal those [`write_xml_part`] writes for the same worksheet.
+/// equal those [`write_xml_part`] writes for the same worksheet, and an
+/// entry that outgrows the ZIP32 range is written again the same way.
 fn write_worksheet_part<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     name: &str,
@@ -5657,6 +5756,21 @@ fn write_worksheet_part<W: std::io::Write + std::io::Seek>(
     if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
         return write_xml_part(zip, name, worksheet, options, limit);
     }
+    match write_worksheet_part_once(zip, name, worksheet, options, limit) {
+        Err(error) if needs_zip64(limit) && is_large_file_required(&error) => {
+            write_worksheet_part_once(zip, name, worksheet, options.large_file(true), limit)
+        }
+        result => result,
+    }
+}
+
+fn write_worksheet_part_once<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    worksheet: &WorksheetXml,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
     zip.start_file(name, options)
         .map_err(|error| Error::Zip(error.to_string()))?;
     let mut output = XmlPartWriter::new(zip, limit);
@@ -5776,12 +5890,9 @@ fn write_bytes_part<W: std::io::Write + std::io::Seek>(
     options: SimpleFileOptions,
     limit: u64,
 ) -> Result<()> {
-    reject_save_metric(
-        crate::resource::ResourceDimension::XmlBytes,
-        u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        limit,
-    )?;
-    zip.start_file(name, options)
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    reject_save_metric(crate::resource::ResourceDimension::XmlBytes, len, limit)?;
+    zip.start_file(name, part_options(options, len, limit))
         .map_err(|e| Error::Zip(e.to_string()))?;
     zip.write_all(bytes)?;
     Ok(())
@@ -5815,7 +5926,8 @@ fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(
     }) {
         return write_bytes_part(zip, name, bytes, options, xml_limit);
     }
-    zip.start_file(name, options)
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    zip.start_file(name, part_options(options, len, xml_limit))
         .map_err(|error| Error::Zip(error.to_string()))?;
     zip.write_all(bytes)?;
     Ok(())
@@ -5838,8 +5950,10 @@ mod tests {
             "<col min=\"1\" max=\"1\" width=\"9\"/>".repeat(100)
         );
         // Outside any open, the default parsed-element budget applies.
+        let untrusted = OpenLimits::default();
+        let events = Some(XML_EVENT_BUFFER_LIMIT);
         assert_eq!(
-            deserialize_worksheet_xml(xml.as_bytes())
+            deserialize_worksheet_xml(xml.as_bytes(), &untrusted, events)
                 .unwrap()
                 .cols
                 .unwrap()
@@ -5850,7 +5964,7 @@ mod tests {
         // A package-backed hydration enters its configured budget first,
         // and the worksheet parse charges that budget instead.
         let _scope = sheetkit_xml::element_budget::ElementBudgetScope::enter(16);
-        let error = deserialize_worksheet_xml(xml.as_bytes()).unwrap_err();
+        let error = deserialize_worksheet_xml(xml.as_bytes(), &untrusted, events).unwrap_err();
         let metadata = error.resource_metadata().copied().unwrap();
         assert_eq!(metadata.limit(), 16);
         assert_eq!(

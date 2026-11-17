@@ -26,6 +26,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{bound_violation, Trust, UNLIMITED};
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -56,19 +57,37 @@ pub struct CryptLimits {
 
 impl Default for CryptLimits {
     fn default() -> Self {
-        Self {
-            outer_cfb_bytes: 128 * MIB,
-            named_stream_count: 256,
-            named_stream_declared_bytes: 512 * MIB,
-            named_stream_read_bytes: 128 * MIB,
-            encrypted_package_bytes: 128 * MIB,
-            kdf_iterations: 1_000_000,
-            kdf_work: 3_000_000,
-        }
+        Self::for_trust(Trust::Untrusted)
     }
 }
 
 impl CryptLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns the finite defaults; Trusted lifts every limit, including
+    /// the KDF iteration counts.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self {
+                outer_cfb_bytes: 128 * MIB,
+                named_stream_count: 256,
+                named_stream_declared_bytes: 512 * MIB,
+                named_stream_read_bytes: 128 * MIB,
+                encrypted_package_bytes: 128 * MIB,
+                kdf_iterations: 1_000_000,
+                kdf_work: 3_000_000,
+            },
+            Trust::Trusted => Self {
+                outer_cfb_bytes: UNLIMITED,
+                named_stream_count: UNLIMITED,
+                named_stream_declared_bytes: UNLIMITED,
+                named_stream_read_bytes: UNLIMITED,
+                encrypted_package_bytes: UNLIMITED,
+                kdf_iterations: UNLIMITED,
+                kdf_work: UNLIMITED,
+            },
+        }
+    }
+
     /// Largest supported finite values. These ceilings cannot be disabled.
     ///
     /// The ceilings are 2 GiB outer/read/package bytes, 65,536 streams, 4 GiB
@@ -86,7 +105,10 @@ impl CryptLimits {
         }
     }
 
-    fn validate(self, operation: ResourceOperation) -> Result<Self> {
+    /// Validates explicit limits for `trust`: Untrusted accepts each value
+    /// in `1..=` its hard ceiling, Trusted any value of at least 1. Errors
+    /// carry `operation`.
+    pub(crate) fn validate_for(self, operation: ResourceOperation, trust: Trust) -> Result<Self> {
         let ceiling = Self::hard_ceiling();
         for (category, dimension, value, maximum) in [
             (
@@ -132,13 +154,13 @@ impl CryptLimits {
                 ceiling.kdf_work,
             ),
         ] {
-            if value == 0 || value > maximum {
+            if let Some((limit, observed)) = bound_violation(trust, value, maximum, UNLIMITED) {
                 return Err(limit_error(
                     operation,
                     category,
                     dimension,
-                    maximum,
-                    value.max(maximum.saturating_add(1)),
+                    limit,
+                    observed,
                     ResourceStage::Validate,
                 ));
             }
@@ -277,9 +299,18 @@ pub(crate) struct CryptBudget {
 
 impl CryptBudget {
     pub(crate) fn new(operation: ResourceOperation, limits: CryptLimits) -> Result<Self> {
+        Self::new_for(operation, limits, Trust::Untrusted)
+    }
+
+    /// Creates a budget whose limits are validated for `trust`.
+    pub(crate) fn new_for(
+        operation: ResourceOperation,
+        limits: CryptLimits,
+        trust: Trust,
+    ) -> Result<Self> {
         Ok(Self {
             operation,
-            limits: limits.validate(operation)?,
+            limits: limits.validate_for(operation, trust)?,
             stream_read_bytes: 0,
             kdf_work: 0,
         })
@@ -397,8 +428,14 @@ impl CryptBudget {
     }
 }
 
-pub(crate) fn validate_decrypt_outer_cfb(limits: CryptLimits, observed: u64) -> Result<u64> {
-    let budget = CryptBudget::new(ResourceOperation::Decrypt, limits)?;
+/// Checks the outer CFB size `observed` against `limits`, validated for
+/// `trust`. Returns the outer CFB byte limit.
+pub(crate) fn validate_decrypt_outer_cfb_for(
+    limits: CryptLimits,
+    observed: u64,
+    trust: Trust,
+) -> Result<u64> {
+    let budget = CryptBudget::new_for(ResourceOperation::Decrypt, limits, trust)?;
     budget.check_outer_cfb(observed)?;
     Ok(limits.outer_cfb_bytes)
 }
@@ -542,7 +579,24 @@ pub(crate) fn decrypt_xlsx_with_policy(
     limits: CryptLimits,
     require_authenticated_encryption: bool,
 ) -> Result<(Vec<u8>, EncryptionType)> {
-    let mut budget = CryptBudget::new(ResourceOperation::Decrypt, limits)?;
+    decrypt_xlsx_with_policy_for(
+        data,
+        password,
+        limits,
+        require_authenticated_encryption,
+        Trust::Untrusted,
+    )
+}
+
+/// [`decrypt_xlsx_with_policy`] with `limits` validated for `trust`.
+pub(crate) fn decrypt_xlsx_with_policy_for(
+    data: &[u8],
+    password: &str,
+    limits: CryptLimits,
+    require_authenticated_encryption: bool,
+    trust: Trust,
+) -> Result<(Vec<u8>, EncryptionType)> {
+    let mut budget = CryptBudget::new_for(ResourceOperation::Decrypt, limits, trust)?;
     let mut container = cfb_io::CfbReader::open(data, &budget)?;
     let info_data = container.read_encryption_info(&mut budget)?;
     let info = parse_encryption_info(&info_data)?;
@@ -601,7 +655,17 @@ pub fn encrypt_xlsx_with_limits(
     password: &str,
     limits: CryptLimits,
 ) -> Result<Vec<u8>> {
-    let mut budget = CryptBudget::new(ResourceOperation::Encrypt, limits)?;
+    encrypt_xlsx_for(zip_data, password, limits, Trust::Untrusted)
+}
+
+/// [`encrypt_xlsx_with_limits`] with `limits` validated for `trust`.
+pub(crate) fn encrypt_xlsx_for(
+    zip_data: &[u8],
+    password: &str,
+    limits: CryptLimits,
+    trust: Trust,
+) -> Result<Vec<u8>> {
+    let mut budget = CryptBudget::new_for(ResourceOperation::Encrypt, limits, trust)?;
     budget.check_encrypted_package(zip_data.len() as u64)?;
     let (encrypted_package, encryption_info) =
         agile::encrypt_package_agile_with_budget(zip_data, password, &mut budget)?;

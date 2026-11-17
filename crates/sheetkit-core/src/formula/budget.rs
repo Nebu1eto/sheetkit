@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
+use crate::trust::{explicit_ceiling, Trust, UNLIMITED};
 
 /// Finite limits for one formula parse, mutation, or calculation operation.
 ///
@@ -138,6 +139,38 @@ impl Default for FormulaLimits {
     }
 }
 
+impl FormulaLimits {
+    /// Limits selected by `trust` when nothing is set explicitly. Untrusted
+    /// returns [`FormulaLimits::secure_default`]. Trusted keeps the
+    /// per-formula input size at 32,768 bytes (Excel's 8,192 characters),
+    /// raises nesting to 128, binary chains to 4,096, tokens to 65,536 and
+    /// syntax-tree nodes to 32,768 per formula, and lifts every other limit.
+    pub const fn for_trust(trust: Trust) -> Self {
+        match trust {
+            Trust::Untrusted => Self::secure_default(),
+            Trust::Trusted => Self {
+                per_formula_input_bytes: 32_768,
+                per_formula_nesting_depth: FormulaBudget::HARD_PER_FORMULA_NESTING_DEPTH,
+                per_formula_binary_chain_depth: FormulaBudget::HARD_PER_FORMULA_BINARY_CHAIN_DEPTH,
+                per_formula_tokens: FormulaBudget::HARD_PER_FORMULA_TOKENS,
+                per_formula_ast_nodes: FormulaBudget::HARD_PER_FORMULA_AST_NODES,
+                per_formula_read_bytes: UNLIMITED,
+                per_formula_output_bytes: UNLIMITED,
+                operation_input_bytes: UNLIMITED,
+                operation_tokens: UNLIMITED,
+                operation_ast_nodes: UNLIMITED,
+                operation_range_cells: UNLIMITED,
+                operation_dependency_edges: UNLIMITED,
+                operation_ready_queue_ops: UNLIMITED,
+                operation_evaluation_steps: UNLIMITED,
+                operation_match_work: UNLIMITED,
+                operation_output_bytes: UNLIMITED,
+                operation_read_bytes: UNLIMITED,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct FormulaCounters {
     input_bytes: u64,
@@ -221,12 +254,22 @@ impl FormulaBudget {
 
     /// Create a parsing budget, rejecting limits above hard ceilings.
     pub fn for_parse(limits: FormulaLimits) -> Result<Self> {
-        Self::new(ResourceOperation::FormulaParse, limits)
+        Self::for_parse_with_trust(limits, Trust::Untrusted)
+    }
+
+    /// Create a parsing budget with limits validated for `trust`.
+    pub(crate) fn for_parse_with_trust(limits: FormulaLimits, trust: Trust) -> Result<Self> {
+        Self::new(ResourceOperation::FormulaParse, limits, trust)
     }
 
     /// Create a formula-mutation budget, rejecting limits above hard ceilings.
     pub fn for_mutation(limits: FormulaLimits) -> Result<Self> {
-        Self::new(ResourceOperation::FormulaMutate, limits)
+        Self::for_mutation_with_trust(limits, Trust::Untrusted)
+    }
+
+    /// Create a formula-mutation budget with limits validated for `trust`.
+    pub(crate) fn for_mutation_with_trust(limits: FormulaLimits, trust: Trust) -> Result<Self> {
+        Self::new(ResourceOperation::FormulaMutate, limits, trust)
     }
 
     pub(crate) fn secure_mutation() -> Self {
@@ -239,7 +282,12 @@ impl FormulaBudget {
 
     /// Create a calculation budget, rejecting limits above hard ceilings.
     pub fn for_calculation(limits: FormulaLimits) -> Result<Self> {
-        Self::new(ResourceOperation::FormulaCalculate, limits)
+        Self::for_calculation_with_trust(limits, Trust::Untrusted)
+    }
+
+    /// Create a calculation budget with limits validated for `trust`.
+    pub(crate) fn for_calculation_with_trust(limits: FormulaLimits, trust: Trust) -> Result<Self> {
+        Self::new(ResourceOperation::FormulaCalculate, limits, trust)
     }
 
     pub(crate) fn secure_calculation() -> Self {
@@ -250,94 +298,115 @@ impl FormulaBudget {
         }
     }
 
-    fn new(operation: ResourceOperation, limits: FormulaLimits) -> Result<Self> {
-        for (dimension, limit, ceiling) in [
+    /// Validates `limits` for `trust`. Untrusted rejects any value above its
+    /// hard ceiling. Trusted keeps only the stack-bound ceilings, nesting
+    /// depth 128 and binary chain depth 4,096.
+    fn new(operation: ResourceOperation, limits: FormulaLimits, trust: Trust) -> Result<Self> {
+        for (dimension, limit, untrusted, trusted) in [
             (
                 ResourceDimension::InputBytes,
                 limits.per_formula_input_bytes,
                 Self::HARD_PER_FORMULA_INPUT_BYTES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::NestingDepth,
                 limits.per_formula_nesting_depth,
+                Self::HARD_PER_FORMULA_NESTING_DEPTH,
                 Self::HARD_PER_FORMULA_NESTING_DEPTH,
             ),
             (
                 ResourceDimension::NestingDepth,
                 limits.per_formula_binary_chain_depth,
                 Self::HARD_PER_FORMULA_BINARY_CHAIN_DEPTH,
+                Self::HARD_PER_FORMULA_BINARY_CHAIN_DEPTH,
             ),
             (
                 ResourceDimension::TokenCount,
                 limits.per_formula_tokens,
                 Self::HARD_PER_FORMULA_TOKENS,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::NodeCount,
                 limits.per_formula_ast_nodes,
                 Self::HARD_PER_FORMULA_AST_NODES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::RetainedBytes,
                 limits.per_formula_read_bytes,
                 Self::HARD_PER_FORMULA_READ_BYTES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::OutputBytes,
                 limits.per_formula_output_bytes,
                 Self::HARD_PER_FORMULA_OUTPUT_BYTES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::InputBytes,
                 limits.operation_input_bytes,
                 Self::HARD_OPERATION_INPUT_BYTES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::TokenCount,
                 limits.operation_tokens,
                 Self::HARD_OPERATION_TOKENS,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::NodeCount,
                 limits.operation_ast_nodes,
                 Self::HARD_OPERATION_AST_NODES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::RangeCellCount,
                 limits.operation_range_cells,
                 Self::HARD_OPERATION_RANGE_CELLS,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::DependencyEdgeCount,
                 limits.operation_dependency_edges,
                 Self::HARD_OPERATION_DEPENDENCY_EDGES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::OperationCount,
                 limits.operation_ready_queue_ops,
                 Self::HARD_OPERATION_READY_QUEUE_OPS,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::OperationCount,
                 limits.operation_evaluation_steps,
                 Self::HARD_OPERATION_EVALUATION_STEPS,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::MatchWork,
                 limits.operation_match_work,
                 Self::HARD_OPERATION_MATCH_WORK,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::OutputBytes,
                 limits.operation_output_bytes,
                 Self::HARD_OPERATION_OUTPUT_BYTES,
+                UNLIMITED,
             ),
             (
                 ResourceDimension::OutputBytes,
                 limits.operation_read_bytes,
                 Self::HARD_OPERATION_READ_BYTES,
+                UNLIMITED,
             ),
         ] {
+            let ceiling = explicit_ceiling(trust, untrusted, trusted);
             if limit > ceiling {
                 return Err(resource_error(
                     operation,

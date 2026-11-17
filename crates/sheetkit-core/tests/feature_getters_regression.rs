@@ -194,7 +194,9 @@ fn get_threaded_comments_rejects_one_long_person_name_shared_by_many() {
         )
         .unwrap();
     }
-    assert_output_budget_error(wb.get_threaded_comments("Sheet1").unwrap_err());
+    // A new workbook is trusted, so its getters have no repeated-output
+    // budget; the untrusted copy opened below enforces it.
+    assert_eq!(wb.trust(), sheetkit_core::Trust::Trusted);
     // One cell copies the name once and stays within the budget.
     let one = wb.get_threaded_comments_by_cell("Sheet1", "A1").unwrap();
     assert_eq!(one.len(), 1);

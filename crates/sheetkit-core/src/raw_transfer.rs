@@ -71,6 +71,17 @@ pub const FLAG_SPARSE: u32 = 0x01;
 const EMPTY_ROW_OFFSET: u32 = 0xFFFF_FFFF;
 const SPARSE_CELL_STRIDE: usize = 11;
 
+/// Converts a count, length or offset written into a row buffer to the
+/// format's `u32` field. Returns `Error::Internal` naming `what` when the
+/// value is 4 GiB or more instead of truncating it.
+pub(crate) fn format_u32<T: TryInto<u32>>(value: T, what: &'static str) -> Result<u32> {
+    value.try_into().map_err(|_| {
+        Error::Internal(format!(
+            "row buffer {what} exceeds the 4 GiB range of its format"
+        ))
+    })
+}
+
 /// Serialize a worksheet's cell data into a compact binary buffer.
 ///
 /// Reads cell data directly from `WorksheetXml` sheet data, resolving shared
@@ -201,7 +212,7 @@ pub fn sheet_to_raw_buffer_with_date_styles_and_options(
 
     buf.extend_from_slice(&MAGIC.to_le_bytes());
     buf.extend_from_slice(&VERSION.to_le_bytes());
-    buf.extend_from_slice(&(row_count as u32).to_le_bytes());
+    buf.extend_from_slice(&format_u32(row_count, "row count")?.to_le_bytes());
     buf.extend_from_slice(&(col_count as u16).to_le_bytes());
     buf.extend_from_slice(&flags.to_le_bytes());
 
@@ -648,7 +659,7 @@ fn encode_cell_value(
     if cell.f.is_some() {
         if let Some(formula_expr) = shared_formulas.formula_for(cell, raw_value_budget)? {
             let idx = string_table.intern(formula_expr.as_ref(), limits)?;
-            payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
+            payload[..4].copy_from_slice(&format_u32(idx, "string index")?.to_le_bytes());
             return Ok((TYPE_FORMULA, payload));
         }
     }
@@ -697,7 +708,7 @@ fn encode_cell_value(
         CellScalar::Error(text) => (TYPE_ERROR, Cow::Borrowed(text)),
     };
     let idx = string_table.intern(text.as_ref(), limits)?;
-    payload[..4].copy_from_slice(&(idx as u32).to_le_bytes());
+    payload[..4].copy_from_slice(&format_u32(idx, "string index")?.to_le_bytes());
     Ok((type_tag, payload))
 }
 
@@ -767,7 +778,7 @@ impl StringTableBuilder {
     fn encode(&self, limits: TraversalLimits) -> Result<Vec<u8>> {
         let total = usize::try_from(self.encoded_size(limits)?)
             .map_err(|_| Error::Internal("raw transfer string table is too large".to_string()))?;
-        let count = self.strings.len() as u32;
+        let count = format_u32(self.strings.len(), "string count")?;
         if count == 0 {
             let mut buf = Vec::new();
             buf.try_reserve_exact(8).map_err(|_| {
@@ -789,10 +800,10 @@ impl StringTableBuilder {
             Error::Internal("raw transfer string offsets allocation failed".to_string())
         })?;
         for s in &self.strings {
-            offsets.push(blob.len() as u32);
+            offsets.push(format_u32(blob.len(), "string offset")?);
             blob.extend_from_slice(s.as_bytes());
         }
-        let blob_size = blob.len() as u32;
+        let blob_size = format_u32(blob.len(), "string blob size")?;
 
         let mut buf = Vec::new();
         buf.try_reserve_exact(total).map_err(|_| {
@@ -2303,5 +2314,27 @@ mod tests {
             panic!("expected resource limit error");
         };
         assert_eq!(cell_metadata.dimension(), ResourceDimension::CellCount);
+    }
+
+    #[test]
+    fn row_buffer_offsets_are_checked() {
+        assert_eq!(
+            format_u32(u64::from(u32::MAX), "string offset").unwrap(),
+            u32::MAX
+        );
+        let error = format_u32(u64::from(u32::MAX) + 1, "string offset").unwrap_err();
+        assert!(matches!(error, Error::Internal(_)));
+        assert_eq!(
+            error.to_string(),
+            Error::Internal(
+                "row buffer string offset exceeds the 4 GiB range of its format".to_string()
+            )
+            .to_string()
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let length = usize::try_from(u64::from(u32::MAX) + 1).unwrap();
+            assert!(format_u32(length, "string length").is_err());
+        }
     }
 }

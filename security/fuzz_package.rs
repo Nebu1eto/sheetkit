@@ -2269,6 +2269,11 @@ fn mutate_step(
                 ],
             )];
             if let Ok(buffer) = sheetkit_core::raw_transfer_write::cells_to_raw_buffer(&rows) {
+                let _ = call!(
+                    trace,
+                    "set_sheet_data_buffer",
+                    wb.set_sheet_data_buffer(sheet, &buffer, "A1")
+                );
                 if let Ok(transfer) =
                     sheetkit_core::raw_transfer_write::raw_buffer_to_validated_cell_transfer(
                         &buffer,

@@ -870,6 +870,7 @@ impl Workbook {
     }
 
     fn hydrate_lifecycle_parts_for_delete(&mut self, deleted_sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let parse_entries = |category, validate: &dyn Fn(&str) -> bool| -> Result<()> {
@@ -878,6 +879,7 @@ impl Workbook {
                     let xml = std::str::from_utf8(bytes)
                         .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
                     if !validate(xml) {
+                        super::io::check_element_budget()?;
                         return Err(Error::XmlDeserialize(format!(
                             "cannot hydrate lifecycle part '{path}'"
                         )));
@@ -911,9 +913,9 @@ impl Workbook {
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
                 super::io::xml_from_str::<WsDr>(xml).map_err(|error| {
-                    Error::XmlDeserialize(format!(
+                    super::io::budget_error_or(Error::XmlDeserialize(format!(
                         "cannot hydrate lifecycle part '{path}': {error}"
-                    ))
+                    )))
                 })?;
             }
             for (path, bytes) in self
@@ -926,9 +928,9 @@ impl Workbook {
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
                 super::io::xml_from_str::<Relationships>(xml).map_err(|error| {
-                    Error::XmlDeserialize(format!(
+                    super::io::budget_error_or(Error::XmlDeserialize(format!(
                         "cannot hydrate lifecycle part '{path}': {error}"
-                    ))
+                    )))
                 })?;
             }
         }
@@ -959,6 +961,9 @@ impl Workbook {
         self.hydrate_tables()?;
         self.hydrate_threaded_comments()?;
         self.hydrate_drawings();
+        // Drawing parts that fail to parse stay raw; an exhausted budget
+        // still fails the operation.
+        super::io::check_element_budget()?;
         Ok(())
     }
 
@@ -990,6 +995,7 @@ impl Workbook {
     /// contain unrelated malformed or opaque deferred parts which must remain
     /// byte-for-byte pass-through when copying a different sheet.
     fn hydrate_owned_parts_for_copy(&mut self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let sheet_path = self.sheet_part_path(sheet_idx);
@@ -1035,6 +1041,7 @@ impl Workbook {
                         _ => super::io::xml_from_str::<WsDr>(xml).is_ok(),
                     };
                 if !valid {
+                    super::io::check_element_budget()?;
                     return Err(Error::XmlDeserialize(format!(
                         "cannot hydrate copied sheet part '{path}'"
                     )));
@@ -1155,6 +1162,7 @@ impl Workbook {
                 }
             }
         }
+        super::io::check_element_budget()?;
         Ok(())
     }
 
@@ -1324,6 +1332,7 @@ impl Workbook {
 
     /// Copy a sheet, returning the 0-based index of the new copy.
     pub fn copy_sheet(&mut self, source: &str, target: &str) -> Result<usize> {
+        let _scope = self.aux_parse_scope();
         let src_idx = self.sheet_index(source)?;
         crate::sheet::validate_sheet_name(target)?;
         if self.worksheets.iter().any(|(name, _)| name == target) {
@@ -1828,24 +1837,28 @@ impl Workbook {
     ///
     /// The sheet will be added to the workbook when the StreamWriter is applied
     /// via [`apply_stream_writer`](Self::apply_stream_writer).
+    /// The writer uses the workbook's stream limits
+    /// ([`default_stream_limits`](Self::default_stream_limits)).
     pub fn new_stream_writer(&self, sheet_name: &str) -> Result<crate::stream::StreamWriter> {
-        self.new_stream_writer_with_limits(sheet_name, crate::save::StreamLimits::default())
+        self.new_stream_writer_with_limits(sheet_name, self.default_stream_limits())
     }
 
     /// Create a [`StreamWriter`](crate::stream::StreamWriter) with explicit
-    /// finite row, cell, XML, and output limits.
+    /// row, cell, XML, and output limits, validated for the workbook's trust
+    /// level.
     pub fn new_stream_writer_with_limits(
         &self,
         sheet_name: &str,
         limits: crate::save::StreamLimits,
     ) -> Result<crate::stream::StreamWriter> {
+        let limits = limits.validate_for(self.trust())?;
         crate::sheet::validate_sheet_name(sheet_name)?;
         if self.worksheets.iter().any(|(n, _)| n == sheet_name) {
             return Err(Error::SheetAlreadyExists {
                 name: sheet_name.to_string(),
             });
         }
-        crate::stream::StreamWriter::try_new_with_limits(sheet_name, limits)
+        crate::stream::StreamWriter::try_new_validated(sheet_name, limits)
     }
 
     /// Apply a completed [`StreamWriter`](crate::stream::StreamWriter) to the
@@ -2013,16 +2026,18 @@ impl Workbook {
     /// least one cell are included (sparse).
     #[allow(clippy::type_complexity)]
     pub fn get_rows(&self, sheet: &str) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
-        self.get_rows_with_limits(sheet, crate::traversal::TraversalLimits::default())
+        self.get_rows_with_limits(sheet, self.default_traversal_limits())
     }
 
-    /// Gets sparse rows with explicit finite materialization limits.
+    /// Gets sparse rows with explicit materialization limits, validated for
+    /// the workbook's trust level.
     #[allow(clippy::type_complexity)]
     pub fn get_rows_with_limits(
         &self,
         sheet: &str,
         limits: crate::traversal::TraversalLimits,
     ) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+        let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();
         crate::row::get_rows_with_limits(ws, &self.sst_runtime, &style_is_date, limits)
@@ -2034,16 +2049,18 @@ impl Workbook {
     /// Only columns that have data are included (sparse).
     #[allow(clippy::type_complexity)]
     pub fn get_cols(&self, sheet: &str) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
-        self.get_cols_with_limits(sheet, crate::traversal::TraversalLimits::default())
+        self.get_cols_with_limits(sheet, self.default_traversal_limits())
     }
 
-    /// Gets sparse columns with explicit finite materialization limits.
+    /// Gets sparse columns with explicit materialization limits, validated
+    /// for the workbook's trust level.
     #[allow(clippy::type_complexity)]
     pub fn get_cols_with_limits(
         &self,
         sheet: &str,
         limits: crate::traversal::TraversalLimits,
     ) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+        let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();
         crate::col::get_cols_with_limits(ws, &self.sst_runtime, &style_is_date, limits)
@@ -2273,6 +2290,7 @@ impl Workbook {
     /// Reject a structural edit when a deferred comment part of the target
     /// sheet cannot be parsed, so its anchors cannot silently go stale.
     fn validate_deferred_comment_parts(&self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let (comments, _, threaded) = self.owned_comment_part_paths(sheet_idx);
@@ -2297,6 +2315,7 @@ impl Workbook {
     /// Move the target sheet's deferred comments and VML into memory so the
     /// structural edit can shift their anchors.
     fn hydrate_comments_for_structural_edit(&mut self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let (comments, vml, _) = self.owned_comment_part_paths(sheet_idx);
@@ -2478,6 +2497,7 @@ impl Workbook {
         target_sheet_idx: usize,
         edit: StructuralShift,
     ) -> Result<()> {
+        let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
         let shift_cell = |col: u32, row: u32| edit.shift_point(col, row);
@@ -2515,6 +2535,7 @@ impl Workbook {
         }
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Charts) {
             let chart_owners = self.deferred_chart_owners();
+            super::io::check_element_budget()?;
             for (path, bytes) in entries {
                 let owner_sheet_idx = chart_owners.get(path).copied().ok_or_else(|| {
                     Error::InvalidArgument(format!(
@@ -2819,7 +2840,11 @@ impl Workbook {
     fn preflight_worksheet(&self, sheet_idx: usize) -> Result<WorksheetXml> {
         if !self.sheet_dirty.get(sheet_idx).copied().unwrap_or(true) {
             if let Some(bytes) = self.raw_sheet_xml.get(sheet_idx).and_then(Option::as_deref) {
-                return io::deserialize_worksheet_xml(bytes);
+                return io::deserialize_worksheet_xml(
+                    bytes,
+                    &self.limits().open,
+                    self.limits().event_buffer,
+                );
             }
             if self
                 .sheet_package_backed
