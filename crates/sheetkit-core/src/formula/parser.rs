@@ -80,16 +80,83 @@ fn lexical_metrics(input: &str) -> (u64, u64, u64) {
     }
 }
 
+/// Highest frame index the lexical scan opens; a `(` at this frame still
+/// adds depth but does not open a frame.
+const MAX_LEXICAL_FRAME: usize = 128;
+
+/// Frames kept inline before the lexical scan spills to the heap.
+const INLINE_LEXICAL_FRAMES: usize = 16;
+
+/// Lexical state of one parenthesized group (frame 0 is the whole formula).
+#[derive(Clone, Copy)]
+struct LexicalFrame {
+    /// Binary operators chained so far in this frame.
+    binary_chain: u64,
+    /// Whether the next token starts an operand (a `+`/`-` is then unary).
+    expects_operand: bool,
+    /// Depth of an operand that starts fresh in this frame.
+    operand_base: u64,
+    /// Depth of the node that opened this frame.
+    opener_depth: u64,
+    /// Deepest node seen in this frame.
+    peak: u64,
+}
+
+impl LexicalFrame {
+    const ROOT: Self = Self {
+        binary_chain: 0,
+        expects_operand: true,
+        operand_base: 1,
+        opener_depth: 1,
+        peak: 1,
+    };
+}
+
+/// Frames `0..=MAX_LEXICAL_FRAME`: the first `INLINE_LEXICAL_FRAMES` inline,
+/// deeper ones in a vector allocated only when a formula nests that deep.
+struct FrameStack {
+    inline: [LexicalFrame; INLINE_LEXICAL_FRAMES],
+    spill: Vec<LexicalFrame>,
+}
+
+impl FrameStack {
+    fn new() -> Self {
+        Self {
+            inline: [LexicalFrame::ROOT; INLINE_LEXICAL_FRAMES],
+            spill: Vec::new(),
+        }
+    }
+
+    /// Returns frame `index`, which must be frame 0 or an opened frame.
+    #[inline]
+    fn at(&mut self, index: usize) -> &mut LexicalFrame {
+        if index < INLINE_LEXICAL_FRAMES {
+            &mut self.inline[index]
+        } else {
+            &mut self.spill[index - INLINE_LEXICAL_FRAMES]
+        }
+    }
+
+    /// Sets frame `index`, one above the current frame, to `frame`.
+    #[inline]
+    fn open(&mut self, index: usize, frame: LexicalFrame) {
+        if index < INLINE_LEXICAL_FRAMES {
+            self.inline[index] = frame;
+        } else {
+            let spilled = index - INLINE_LEXICAL_FRAMES;
+            if spilled < self.spill.len() {
+                self.spill[spilled] = frame;
+            } else {
+                self.spill.push(frame);
+            }
+        }
+    }
+}
+
 fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
     let mut tokens = 0_u64;
     let mut max_binary_chain = 0_u64;
-    let mut binary_chains = [0_u64; 129];
-    let mut expects_operand = [true; 129];
-    // Depth of an operand that starts fresh in each frame, the depth of the
-    // node that opened each frame, and the deepest node seen in each frame.
-    let mut operand_base = [1_u64; 129];
-    let mut opener_depth = [1_u64; 129];
-    let mut frame_peak = [1_u64; 129];
+    let mut frames = FrameStack::new();
     // Depth of the next primary in the current frame (base plus prefixes),
     // the deepest node of the last completed operand (postfix `%` wraps
     // it), and the deepest node overall.
@@ -103,7 +170,8 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
     macro_rules! complete_primary {
         () => {{
             operand_peak = depth;
-            frame_peak[frame] = frame_peak[frame].max(depth);
+            let current = frames.at(frame);
+            current.peak = current.peak.max(depth);
             max_depth = max_depth.max(depth);
         }};
     }
@@ -125,7 +193,7 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                     }
                 }
                 complete_primary!();
-                expects_operand[frame] = false;
+                frames.at(frame).expects_operand = false;
             }
             '\'' => {
                 while let Some(current) = chars.next() {
@@ -141,39 +209,47 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                     chars.next();
                 }
                 complete_primary!();
-                expects_operand[frame] = false;
+                frames.at(frame).expects_operand = false;
             }
             '(' => {
                 let opener = depth;
                 depth = depth.saturating_add(1);
                 max_depth = max_depth.max(depth);
-                if frame < 128 {
+                if frame < MAX_LEXICAL_FRAME {
                     frame += 1;
-                    binary_chains[frame] = 0;
-                    expects_operand[frame] = true;
-                    operand_base[frame] = depth;
-                    opener_depth[frame] = opener;
-                    frame_peak[frame] = depth;
+                    frames.open(
+                        frame,
+                        LexicalFrame {
+                            binary_chain: 0,
+                            expects_operand: true,
+                            operand_base: depth,
+                            opener_depth: opener,
+                            peak: depth,
+                        },
+                    );
                 }
             }
             ')' => {
-                max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                let closed = *frames.at(frame);
+                max_binary_chain = max_binary_chain.max(closed.binary_chain);
                 // The closed group is the operand that a following `%` wraps.
-                operand_peak = frame_peak[frame];
-                depth = opener_depth[frame];
+                operand_peak = closed.peak;
+                depth = closed.opener_depth;
                 frame = frame.saturating_sub(1);
-                frame_peak[frame] = frame_peak[frame].max(operand_peak);
-                expects_operand[frame] = false;
+                let current = frames.at(frame);
+                current.peak = current.peak.max(operand_peak);
+                current.expects_operand = false;
             }
             '+' | '-' => {
-                if expects_operand[frame] {
+                let current = frames.at(frame);
+                if current.expects_operand {
                     depth = depth.saturating_add(1);
                     max_depth = max_depth.max(depth);
                 } else {
-                    binary_chains[frame] = binary_chains[frame].saturating_add(1);
-                    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
-                    expects_operand[frame] = true;
-                    depth = operand_base[frame];
+                    current.binary_chain = current.binary_chain.saturating_add(1);
+                    max_binary_chain = max_binary_chain.max(current.binary_chain);
+                    current.expects_operand = true;
+                    depth = current.operand_base;
                 }
             }
             '#' => {
@@ -183,7 +259,7 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                     chars.next();
                 }
                 complete_primary!();
-                expects_operand[frame] = false;
+                frames.at(frame).expects_operand = false;
             }
             c if c.is_alphanumeric() || matches!(c, '_' | '$' | '.') => {
                 while chars.peek().is_some_and(|next| {
@@ -193,43 +269,47 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                     chars.next();
                 }
                 complete_primary!();
-                expects_operand[frame] = false;
+                frames.at(frame).expects_operand = false;
             }
             '<' | '>' => {
-                binary_chains[frame] = binary_chains[frame].saturating_add(1);
-                max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                let current = frames.at(frame);
+                current.binary_chain = current.binary_chain.saturating_add(1);
+                max_binary_chain = max_binary_chain.max(current.binary_chain);
                 if chars.peek().is_some_and(|next| matches!(*next, '=' | '>')) {
                     chars.next();
                 }
-                depth = operand_base[frame];
-                expects_operand[frame] = true;
+                depth = current.operand_base;
+                current.expects_operand = true;
             }
             '*' | '/' | '^' | '&' | '=' => {
-                binary_chains[frame] = binary_chains[frame].saturating_add(1);
-                max_binary_chain = max_binary_chain.max(binary_chains[frame]);
-                depth = operand_base[frame];
-                expects_operand[frame] = true;
+                let current = frames.at(frame);
+                current.binary_chain = current.binary_chain.saturating_add(1);
+                max_binary_chain = max_binary_chain.max(current.binary_chain);
+                depth = current.operand_base;
+                current.expects_operand = true;
             }
             ',' => {
-                max_binary_chain = max_binary_chain.max(binary_chains[frame]);
-                binary_chains[frame] = 0;
-                expects_operand[frame] = true;
-                depth = operand_base[frame];
+                let current = frames.at(frame);
+                max_binary_chain = max_binary_chain.max(current.binary_chain);
+                current.binary_chain = 0;
+                current.expects_operand = true;
+                depth = current.operand_base;
             }
             ':' => {
                 // A range is one primary, so its end keeps the start's depth.
-                expects_operand[frame] = true;
+                frames.at(frame).expects_operand = true;
             }
             '%' => {
-                expects_operand[frame] = false;
+                let current = frames.at(frame);
+                current.expects_operand = false;
                 operand_peak = operand_peak.saturating_add(1);
-                frame_peak[frame] = frame_peak[frame].max(operand_peak);
+                current.peak = current.peak.max(operand_peak);
                 max_depth = max_depth.max(operand_peak);
             }
             _ => {}
         }
     }
-    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+    max_binary_chain = max_binary_chain.max(frames.at(frame).binary_chain);
 
     (tokens, max_depth, max_binary_chain)
 }
@@ -598,7 +678,7 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
         ));
     }
 
-    let mut args = Vec::new();
+    let mut args = FunctionArgs::new();
     let mut expecting_arg = true;
     loop {
         input = input.trim_start();
@@ -629,16 +709,68 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
             break;
         }
     }
-    // A calculation keeps every parsed tree until it finishes; drop the
-    // growth slack, which would otherwise hold up to three unused slots.
-    args.shrink_to_fit();
     Ok((
         input,
         Expr::Function {
             name: name.to_uppercase(),
-            args,
+            args: args.finish(),
         },
     ))
+}
+
+/// Arguments of one function call, collected without growth slack.
+///
+/// A calculation keeps every parsed tree until it finishes, so the finished
+/// vector's capacity equals its length. Up to `INLINE_ARGS` arguments wait
+/// inline and move into one exact allocation; longer lists grow a vector
+/// that is shrunk once at the end.
+struct FunctionArgs {
+    inline: [Expr; INLINE_ARGS],
+    len: usize,
+    spilled: Vec<Expr>,
+}
+
+/// Arguments a call holds inline before `FunctionArgs` spills to the heap.
+const INLINE_ARGS: usize = 4;
+
+impl FunctionArgs {
+    fn new() -> Self {
+        Self {
+            inline: [Expr::Missing, Expr::Missing, Expr::Missing, Expr::Missing],
+            len: 0,
+            spilled: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, arg: Expr) {
+        if self.len < INLINE_ARGS {
+            self.inline[self.len] = arg;
+        } else {
+            if self.len == INLINE_ARGS {
+                self.spilled.reserve(INLINE_ARGS * 2);
+                self.spilled.extend(
+                    self.inline
+                        .iter_mut()
+                        .map(|slot| std::mem::replace(slot, Expr::Missing)),
+                );
+            }
+            self.spilled.push(arg);
+        }
+        self.len += 1;
+    }
+
+    /// Returns the arguments in order in a vector without spare capacity.
+    fn finish(self) -> Vec<Expr> {
+        if self.len <= INLINE_ARGS {
+            let mut args = Vec::with_capacity(self.len);
+            args.extend(self.inline.into_iter().take(self.len));
+            args
+        } else {
+            let mut args = self.spilled;
+            args.shrink_to_fit();
+            args
+        }
+    }
 }
 
 /// Parse a parenthesized expression.
@@ -742,6 +874,257 @@ mod tests {
         assert_eq!(
             lexical_metrics(unicode),
             lexical_metrics_chars(unicode.chars())
+        );
+    }
+
+    /// The lexical scan as it was with one fixed 129-entry array per frame
+    /// field; the oracle for `lexical_metrics_chars`.
+    fn reference_lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
+        let mut tokens = 0_u64;
+        let mut max_binary_chain = 0_u64;
+        let mut binary_chains = [0_u64; 129];
+        let mut expects_operand = [true; 129];
+        // Depth of an operand that starts fresh in each frame, the depth of the
+        // node that opened each frame, and the deepest node seen in each frame.
+        let mut operand_base = [1_u64; 129];
+        let mut opener_depth = [1_u64; 129];
+        let mut frame_peak = [1_u64; 129];
+        // Depth of the next primary in the current frame (base plus prefixes),
+        // the deepest node of the last completed operand (postfix `%` wraps
+        // it), and the deepest node overall.
+        let mut depth = 1_u64;
+        let mut operand_peak = 1_u64;
+        let mut max_depth = 1_u64;
+        let mut frame = 0_usize;
+        let mut chars = chars.peekable();
+
+        // A completed primary sits at the current depth.
+        macro_rules! complete_primary {
+            () => {{
+                operand_peak = depth;
+                frame_peak[frame] = frame_peak[frame].max(depth);
+                max_depth = max_depth.max(depth);
+            }};
+        }
+
+        while let Some(ch) = chars.next() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            tokens = tokens.saturating_add(1);
+            match ch {
+                '"' => {
+                    while let Some(current) = chars.next() {
+                        if current == '"' {
+                            if chars.peek().is_some_and(|next| *next == '"') {
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    complete_primary!();
+                    expects_operand[frame] = false;
+                }
+                '\'' => {
+                    while let Some(current) = chars.next() {
+                        if current == '\'' {
+                            if chars.peek().is_some_and(|next| *next == '\'') {
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if chars.peek().is_some_and(|next| *next == '!') {
+                        chars.next();
+                    }
+                    complete_primary!();
+                    expects_operand[frame] = false;
+                }
+                '(' => {
+                    let opener = depth;
+                    depth = depth.saturating_add(1);
+                    max_depth = max_depth.max(depth);
+                    if frame < 128 {
+                        frame += 1;
+                        binary_chains[frame] = 0;
+                        expects_operand[frame] = true;
+                        operand_base[frame] = depth;
+                        opener_depth[frame] = opener;
+                        frame_peak[frame] = depth;
+                    }
+                }
+                ')' => {
+                    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                    // The closed group is the operand that a following `%` wraps.
+                    operand_peak = frame_peak[frame];
+                    depth = opener_depth[frame];
+                    frame = frame.saturating_sub(1);
+                    frame_peak[frame] = frame_peak[frame].max(operand_peak);
+                    expects_operand[frame] = false;
+                }
+                '+' | '-' => {
+                    if expects_operand[frame] {
+                        depth = depth.saturating_add(1);
+                        max_depth = max_depth.max(depth);
+                    } else {
+                        binary_chains[frame] = binary_chains[frame].saturating_add(1);
+                        max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                        expects_operand[frame] = true;
+                        depth = operand_base[frame];
+                    }
+                }
+                '#' => {
+                    while chars.peek().is_some_and(|next| {
+                        next.is_alphanumeric() || matches!(*next, '#' | '/' | '!' | '?')
+                    }) {
+                        chars.next();
+                    }
+                    complete_primary!();
+                    expects_operand[frame] = false;
+                }
+                c if c.is_alphanumeric() || matches!(c, '_' | '$' | '.') => {
+                    while chars.peek().is_some_and(|next| {
+                        next.is_alphanumeric()
+                            || matches!(*next, '_' | '$' | '.' | '\'' | '!' | '?' | '#')
+                    }) {
+                        chars.next();
+                    }
+                    complete_primary!();
+                    expects_operand[frame] = false;
+                }
+                '<' | '>' => {
+                    binary_chains[frame] = binary_chains[frame].saturating_add(1);
+                    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                    if chars.peek().is_some_and(|next| matches!(*next, '=' | '>')) {
+                        chars.next();
+                    }
+                    depth = operand_base[frame];
+                    expects_operand[frame] = true;
+                }
+                '*' | '/' | '^' | '&' | '=' => {
+                    binary_chains[frame] = binary_chains[frame].saturating_add(1);
+                    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                    depth = operand_base[frame];
+                    expects_operand[frame] = true;
+                }
+                ',' => {
+                    max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+                    binary_chains[frame] = 0;
+                    expects_operand[frame] = true;
+                    depth = operand_base[frame];
+                }
+                ':' => {
+                    // A range is one primary, so its end keeps the start's depth.
+                    expects_operand[frame] = true;
+                }
+                '%' => {
+                    expects_operand[frame] = false;
+                    operand_peak = operand_peak.saturating_add(1);
+                    frame_peak[frame] = frame_peak[frame].max(operand_peak);
+                    max_depth = max_depth.max(operand_peak);
+                }
+                _ => {}
+            }
+        }
+        max_binary_chain = max_binary_chain.max(binary_chains[frame]);
+
+        (tokens, max_depth, max_binary_chain)
+    }
+
+    #[test]
+    fn lexical_metrics_match_reference() {
+        const ALPHABET: [char; 10] = ['(', ')', '+', '-', '1', 'A', '%', ',', '"', '*'];
+        let mut checked = 0_u64;
+        let mut buffer = ['\0'; 7];
+        for len in 0..=buffer.len() {
+            let mut digits = [0_usize; 7];
+            loop {
+                for (slot, &digit) in buffer.iter_mut().zip(&digits[..len]) {
+                    *slot = ALPHABET[digit];
+                }
+                let formula = &buffer[..len];
+                assert_eq!(
+                    lexical_metrics_chars(formula.iter().copied()),
+                    reference_lexical_metrics_chars(formula.iter().copied()),
+                    "{formula:?}"
+                );
+                checked += 1;
+                let mut position = 0;
+                while position < len && digits[position] == ALPHABET.len() - 1 {
+                    digits[position] = 0;
+                    position += 1;
+                }
+                if position == len {
+                    break;
+                }
+                digits[position] += 1;
+            }
+        }
+        assert_eq!(checked, 11_111_111);
+
+        const RANDOM_ALPHABET: [char; 30] = [
+            '(', ')', '+', '-', '1', 'A', '%', ',', '"', '*', '\'', '!', '#', '/', ':', '<', '>',
+            '=', '&', '^', ' ', '\t', '$', '.', '_', '?', 'x', '\u{3000}', '\u{d55c}', '\u{e9}',
+        ];
+        let mut generator = FormulaGenerator(0x5eed_f0a1_u64);
+        for _ in 0..100_000 {
+            let mut formula = String::new();
+            let (open, close) = match generator.below(4) {
+                0 => (0, 0),
+                1 => (200, 0),
+                2 => (200, generator.below(101) as usize),
+                _ => {
+                    let depth = generator.below(141) as usize;
+                    (depth, depth)
+                }
+            };
+            formula.push_str(&"(".repeat(open));
+            let body = generator.below((301 - open - close) as u64);
+            for _ in 0..body {
+                formula.push(RANDOM_ALPHABET[generator.below(30) as usize]);
+            }
+            formula.push_str(&")".repeat(close));
+            assert!(formula.chars().count() <= 300);
+            let expected = reference_lexical_metrics_chars(formula.chars());
+            assert_eq!(lexical_metrics(&formula), expected, "{formula:?}");
+            assert_eq!(
+                lexical_metrics_chars(formula.chars()),
+                expected,
+                "{formula:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_parentheses_rejected_before_parse() {
+        let (deep, widest) = on_small_stack(64, || {
+            let deep = "(".repeat(100_000);
+            let metrics = lexical_metrics(&deep);
+            assert_eq!(metrics, reference_lexical_metrics_chars(deep.chars()));
+            assert_eq!(metrics, (100_000, 100_001, 0));
+            let default_error = parse_formula(&deep).unwrap_err();
+
+            // The widest input the ceilings allow reaches the nesting check.
+            let limits = FormulaLimits {
+                per_formula_input_bytes: FormulaBudget::HARD_PER_FORMULA_INPUT_BYTES,
+                ..FormulaLimits::secure_default()
+            };
+            let budget = FormulaBudget::for_parse(limits).unwrap();
+            let widest = "(".repeat(65_536);
+            let widest_error = parse_formula_with_budget(&widest, &budget).unwrap_err();
+            (default_error, widest_error)
+        });
+        let deep = deep.resource_metadata().unwrap();
+        assert_eq!(
+            (deep.dimension_code(), deep.limit(), deep.observed()),
+            ("input_bytes", 32_768, 100_000)
+        );
+        let widest = widest.resource_metadata().unwrap();
+        assert_eq!(
+            (widest.dimension_code(), widest.limit(), widest.observed()),
+            ("nesting_depth", 64, 65_537)
         );
     }
 
@@ -1313,6 +1696,57 @@ mod tests {
                     stack.extend(args);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn function_arguments_keep_order_and_exact_capacity_at_every_count() {
+        for count in 1..=12_u32 {
+            let numbers = (1..=count).map(|n| n.to_string()).collect::<Vec<_>>();
+            let formula = format!("F({})", numbers.join(","));
+            let Expr::Function { args, .. } = parse_formula(&formula).unwrap() else {
+                panic!("{formula}");
+            };
+            assert_eq!(args.capacity(), args.len(), "{formula}");
+            let expected = (1..=count)
+                .map(|n| Expr::Number(f64::from(n)))
+                .collect::<Vec<_>>();
+            assert_eq!(args, expected, "{formula}");
+
+            // `F()` has no arguments; from two upwards, `count - 1` commas
+            // give `count` omitted arguments.
+            if count < 2 {
+                continue;
+            }
+            let missing = format!("F({})", ",".repeat(count as usize - 1));
+            let Expr::Function { args, .. } = parse_formula(&missing).unwrap() else {
+                panic!("{missing}");
+            };
+            assert_eq!(args.capacity(), args.len(), "{missing}");
+            assert_eq!(args, vec![Expr::Missing; count as usize], "{missing}");
+        }
+        let Expr::Function { args, .. } = parse_formula("F(,1,,G(2,,3,4,5),,)").unwrap() else {
+            panic!("mixed");
+        };
+        assert_eq!(args.capacity(), args.len());
+        assert_eq!(args.len(), 6);
+        assert_eq!(args[1], Expr::Number(1.0));
+        let Expr::Function { args: inner, .. } = &args[3] else {
+            panic!("inner");
+        };
+        assert_eq!(inner.capacity(), inner.len());
+        assert_eq!(
+            inner,
+            &vec![
+                Expr::Number(2.0),
+                Expr::Missing,
+                Expr::Number(3.0),
+                Expr::Number(4.0),
+                Expr::Number(5.0),
+            ]
+        );
+        for index in [0, 2, 4, 5] {
+            assert_eq!(args[index], Expr::Missing);
         }
     }
 

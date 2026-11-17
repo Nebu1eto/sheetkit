@@ -685,7 +685,8 @@ impl Workbook {
         let _ = self.sheet_index(sheet)?;
         let budget = crate::formula::budget::FormulaBudget::for_calculation(limits)?;
         let parsed = crate::formula::parser::parse_formula_with_budget(formula, &budget)?;
-        let provider = WorkbookCellProvider::new(self, sheet, budget.clone())?;
+        WorkbookCellProvider::hydrate_sheets(self)?;
+        let provider = WorkbookCellProvider::for_hydrated(self, sheet, budget.clone());
         let mut evaluator = crate::formula::eval::Evaluator::with_budget(&provider, budget);
         let result = evaluator.eval_expr(&parsed);
         provider.take_error()?;
@@ -1934,56 +1935,93 @@ struct FormulaCellSlot {
 /// return errors, so the first conversion or limit failure is recorded, later
 /// reads return [`CellValue::Empty`], and [`WorkbookCellProvider::take_error`]
 /// reports the failure once evaluation finishes.
-struct WorkbookCellProvider<'a> {
+struct WorkbookCellProvider<'a, 's> {
     workbook: &'a Workbook,
-    sheets: Vec<&'a WorksheetXml>,
-    sheet_lookup: HashMap<&'a str, usize>,
+    /// Sheets and their name lookup, built on the first cell read.
+    sheets: std::cell::OnceCell<ProviderSheets<'a>>,
     /// Index into `values` of the latest result for `(sheet, col, row)`.
     results: HashMap<(usize, u32, u32), usize>,
     /// Results in the order they were computed, with their write-back slots.
     values: Vec<(FormulaCellSlot, u32, u32, CellValue)>,
-    current_sheet: String,
+    current_sheet: &'s str,
     budget: crate::formula::budget::FormulaBudget,
     error: std::cell::RefCell<Option<Error>>,
 }
 
-impl<'a> WorkbookCellProvider<'a> {
+/// Every worksheet of the provider's workbook, by index and by name.
+struct ProviderSheets<'a> {
+    sheets: Vec<&'a WorksheetXml>,
+    lookup: HashMap<&'a str, usize>,
+}
+
+impl<'a, 's> WorkbookCellProvider<'a, 's> {
     /// Hydrates every sheet and returns a provider whose unqualified
     /// references resolve against `current_sheet` and whose reads charge
     /// `budget`, normally a clone sharing the calculation's counters.
     fn new(
         workbook: &'a Workbook,
-        current_sheet: &str,
+        current_sheet: &'s str,
         budget: crate::formula::budget::FormulaBudget,
     ) -> Result<Self> {
+        Self::hydrate_sheets(workbook)?;
+        Ok(Self::for_hydrated(workbook, current_sheet, budget))
+    }
+
+    /// Hydrates every sheet of `workbook`, so hydration errors surface
+    /// before evaluation starts.
+    fn hydrate_sheets(workbook: &Workbook) -> Result<()> {
+        for idx in 0..workbook.worksheets.len() {
+            workbook.worksheet_ref_by_index(idx)?;
+        }
+        Ok(())
+    }
+
+    /// Returns a provider for a workbook whose sheets
+    /// [`hydrate_sheets`](Self::hydrate_sheets) has hydrated. The sheet lookup
+    /// that reads need is built on the first read.
+    fn for_hydrated(
+        workbook: &'a Workbook,
+        current_sheet: &'s str,
+        budget: crate::formula::budget::FormulaBudget,
+    ) -> Self {
+        Self {
+            workbook,
+            sheets: std::cell::OnceCell::new(),
+            results: HashMap::new(),
+            values: Vec::new(),
+            current_sheet,
+            budget,
+            error: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Returns the sheets and their lookup, building them on first use.
+    fn sheets(&self) -> Result<&ProviderSheets<'a>> {
+        if let Some(sheets) = self.sheets.get() {
+            return Ok(sheets);
+        }
+        let workbook = self.workbook;
+        let allocation = || Error::Internal("formula sheet allocation failed".to_string());
         let mut sheets = Vec::new();
         sheets
             .try_reserve_exact(workbook.worksheets.len())
-            .map_err(|_| Error::Internal("formula sheet allocation failed".to_string()))?;
-        let mut sheet_lookup = HashMap::new();
-        sheet_lookup
+            .map_err(|_| allocation())?;
+        let mut lookup = HashMap::new();
+        lookup
             .try_reserve(workbook.worksheets.len())
-            .map_err(|_| Error::Internal("formula sheet allocation failed".to_string()))?;
+            .map_err(|_| allocation())?;
         for (idx, (name, _)) in workbook.worksheets.iter().enumerate() {
             sheets.push(workbook.worksheet_ref_by_index(idx)?);
-            sheet_lookup.insert(name.as_str(), idx);
+            lookup.insert(name.as_str(), idx);
         }
-        Ok(Self {
-            workbook,
-            sheets,
-            sheet_lookup,
-            results: HashMap::new(),
-            values: Vec::new(),
-            current_sheet: current_sheet.to_string(),
-            budget,
-            error: std::cell::RefCell::new(None),
-        })
+        Ok(self
+            .sheets
+            .get_or_init(|| ProviderSheets { sheets, lookup }))
     }
 
     /// Changes the sheet that unqualified references resolve against.
-    fn set_current_sheet(&mut self, sheet: &str) {
-        self.current_sheet.clear();
-        self.current_sheet.push_str(sheet);
+    fn set_current_sheet(&mut self, sheet: &'s str) {
+        self.current_sheet = sheet;
     }
 
     /// Reserves room for `count` results so recording them never reallocates.
@@ -2037,12 +2075,19 @@ impl<'a> WorkbookCellProvider<'a> {
     }
 }
 
-impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_> {
+impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
     fn get_cell(&self, sheet: &str, col: u32, row: u32) -> CellValue {
         if self.error.borrow().is_some() {
             return CellValue::Empty;
         }
-        let Some(&sheet_idx) = self.sheet_lookup.get(sheet) else {
+        let sheets = match self.sheets() {
+            Ok(sheets) => sheets,
+            Err(error) => {
+                self.record_error(error);
+                return CellValue::Empty;
+            }
+        };
+        let Some(&sheet_idx) = sheets.lookup.get(sheet) else {
             return CellValue::Empty;
         };
         if let Some((_, _, _, value)) = self
@@ -2063,7 +2108,7 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_> {
             }
             return value.clone();
         }
-        let rows = &self.sheets[sheet_idx].sheet_data.rows;
+        let rows = &sheets.sheets[sheet_idx].sheet_data.rows;
         let Ok(row_pos) = rows.binary_search_by_key(&row, |r| r.r) else {
             return CellValue::Empty;
         };
@@ -2088,7 +2133,7 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_> {
     }
 
     fn current_sheet(&self) -> &str {
-        &self.current_sheet
+        self.current_sheet
     }
 }
 
