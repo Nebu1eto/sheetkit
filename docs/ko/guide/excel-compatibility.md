@@ -118,7 +118,7 @@ Sheet1의 5행과 6행을 삭제했습니다(SheetKit에서는 `remove_row`를 �
 | 동작 | SheetKit | Excel | 상태 | Notes |
 | --- | --- | --- | --- | --- |
 | 열 전체 참조: `SUM(A:A)`, `SUM(Sheet1!B:B)`, `SUM(Sheet1!A:B)` | `SUM(B:B)`, `SUM(Sheet1!C:C)`, `SUM(Sheet1!B:C)` | 같습니다. | MATCH | |
-| 행 전체 참조: `SUM(2:2)`, `SUM(Sheet1!1:1)`, `SUM(Sheet1!4:5)` | `SUM(3:3)`, `SUM(Sheet1!2:2)`, `SUM(Sheet1!5:6)` | 같습니다. | MATCH | 열 전체와 행 전체 참조는 이동하지만 평가되지는 않습니다. [알려진 제한 사항](./known-limitations.md)을 참고하세요. |
+| 행 전체 참조: `SUM(2:2)`, `SUM(Sheet1!1:1)`, `SUM(Sheet1!4:5)` | `SUM(3:3)`, `SUM(Sheet1!2:2)`, `SUM(Sheet1!5:6)` | 같습니다. | MATCH | 열 전체와 행 전체 참조는 이동하고 평가도 됩니다. [열 전체와 행 전체 참조](../api-reference/advanced.md#열-전체와-행-전체-참조)를 참고하세요. |
 | 병합, 조건부 서식, hyperlink, comment, page break | `F5:F6`, `G7:H8`; `J5:J7`; `K7`; `M7`; 7행 아래 | 같습니다. | MATCH | 데이터 유효성은 같은 cell을 포함하며, Excel은 이번에도 같은 규칙을 합칩니다. |
 
 ## Table

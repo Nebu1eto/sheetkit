@@ -67,9 +67,9 @@ Pass `durable: true` when a save must survive a power loss. SheetKit then flushe
 **Rust:**
 
 ```rust
-use sheetkit::{SaveLimits, SaveOptions};
+use sheetkit::SaveOptions;
 
-wb.save_with_options("output.xlsx", SaveLimits::default(), SaveOptions { durable: true })?;
+wb.save_with_options("output.xlsx", wb.default_save_limits(), SaveOptions { durable: true })?;
 ```
 
 **TypeScript:**
@@ -93,11 +93,11 @@ Following links means that anyone who can create files in the destination direct
 **Rust:**
 
 ```rust
-use sheetkit::{SaveLimits, SaveOptions, SaveSymlinkPolicy};
+use sheetkit::{SaveOptions, SaveSymlinkPolicy};
 
 wb.save_with_symlink_policy(
     "/srv/shared/report.xlsx",
-    SaveLimits::default(),
+    wb.default_save_limits(),
     SaveOptions::default(),
     SaveSymlinkPolicy::Refuse,
 )?;
@@ -219,6 +219,68 @@ wb.format = "xlsm";
 await wb.save("macros.xlsm");
 ```
 
+### `wb.trust()` / `wb.trust`
+
+Return the workbook's trust level: untrusted for opened files unless the open options say otherwise, trusted for `Workbook::new()` / `new Workbook()`. The level selects the default limits of every operation. See [Trust Levels](../guide/trust-levels.md).
+
+**Rust:**
+
+```rust
+use sheetkit::{Trust, Workbook};
+
+let wb = Workbook::open("report.xlsx")?;
+assert_eq!(wb.trust(), Trust::Untrusted);
+assert_eq!(Workbook::new().trust(), Trust::Trusted);
+```
+
+**TypeScript:**
+
+```typescript
+const wb = await Workbook.open("report.xlsx");
+wb.trust; // 'untrusted'
+new Workbook().trust; // 'trusted'
+```
+
+> Note: In TypeScript, `trust` is a read-only getter. Change it with `setTrust`.
+
+### `wb.set_trust(level)` / `wb.setTrust(level)`
+
+Raise the trust level. Operations started afterwards, including sheets and auxiliary parts loaded lazily, use the limits of the new level. Limits set explicitly at open keep their values, and checks made during open stay final. Setting the current level again does nothing.
+
+Lowering trust fails with `workbook trust cannot be lowered from trusted to untrusted` (`Error::InvalidArgument` in Rust; in Node.js an error whose message starts with `invalid argument:`) and leaves the workbook unchanged. In Node.js, a value other than `'trusted'` or `'untrusted'` throws `invalid argument: trust must be trusted or untrusted`, and the call also throws while an asynchronous save of the workbook is running.
+
+**Rust:**
+
+```rust
+use sheetkit::{Trust, Workbook};
+
+let mut wb = Workbook::open("upload.xlsx")?;
+wb.set_trust(Trust::Trusted)?;
+```
+
+**TypeScript:**
+
+```typescript
+const wb = await Workbook.open("upload.xlsx");
+wb.setTrust("trusted");
+```
+
+### Default limits (Rust)
+
+These methods return the limits that operations without explicit limits use, resolved for the workbook's trust level. Build explicit limits from them with struct update syntax so the fields you do not set follow the workbook, for example `FormulaLimits { operation_range_cells: 1_000_000, ..wb.default_formula_limits() }`.
+
+| Method | Used by |
+| --- | --- |
+| `default_open_limits()` | Parts read after open, such as lazily loaded sheets |
+| `default_crypt_limits()` | Encrypted saves (requires the `encryption` feature) |
+| `default_vba_limits()` | `get_vba_modules` |
+| `default_save_limits()` | Saves without explicit limits |
+| `default_stream_limits()` | New stream writers without explicit limits |
+| `default_traversal_limits()` | Traversals without explicit limits (`get_rows`, raw buffers, rendering) |
+| `default_formula_limits()` | Formula parsing, editing, and calculation without explicit limits |
+
+In Node.js, every limit object you pass starts from these defaults, and the fields you set replace only those fields.
+
 ### WorkbookFormat
 
 | Rust | TypeScript | Extension | Description |
@@ -270,21 +332,28 @@ await wb.save("with_macros.xlsm"); // VBA preserved
 
 ### `OpenOptions`
 
-Options for controlling how a workbook is opened and parsed. All fields are optional.
+Options for controlling how a workbook is opened and parsed. All fields are optional. The limit defaults in this table apply to untrusted workbooks. With `trust` set to trusted, every limit you leave unset, or set to its untrusted default, is unlimited; `maxUnzipSize` and `maxZipEntries` apply as given, and `compressionRatioFloorBytes` keeps its value. See [Trust Levels](../guide/trust-levels.md).
 
 | Field | Rust type | TypeScript type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `trust` | `Trust` | `'trusted' \| 'untrusted'?` | `'untrusted'` | Trust level of the opened workbook. Rust also offers `OpenOptions::trust`. |
 | `read_mode` / `readMode` | `ReadMode` | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'` | Controls how much of the file is parsed during open. |
 | `aux_parts` / `auxParts` | `AuxParts` | `'deferred' \| 'eager'?` | `'deferred'` | Controls when auxiliary parts (comments, charts, images) are parsed. |
 | `sheet_rows` / `sheetRows` | `Option<u32>` | `number?` | no row filter | Maximum number of rows to read per sheet. Rows beyond this limit are discarded; the finite open limits still apply when omitted. |
 | `sheets` | `Option<Vec<String>>` | `string[]?` | all | Only parse sheets whose names are in this list. Unselected sheets exist in the workbook but contain no data. |
-| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | Compatibility override for aggregate declared and actual ZIP bytes. |
-| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | Compatibility override for the archive entry limit. The central directory is also limited to 1 KiB per allowed entry. |
+| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | Compatibility override for aggregate declared and actual ZIP bytes. Sets both aggregate limits and wins over them; applies as given in both trust modes. |
+| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | Compatibility override for the archive entry limit. The central directory is also limited to 1 KiB per allowed entry. Applies as given in both trust modes. |
 | `limits` | `OpenLimits` | n/a | finite secure defaults | Rust only. Independent limits for input, entries, XML, compression ratio, retained package bytes, and parsed XML elements. Node.js sets the fields below as top-level options. |
 | `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB | Bytes accepted from the outer ZIP or encrypted container. |
+| `limits.entry_declared_bytes` / `maxEntryDeclaredBytes` | `u64` | `number?` | 256 MiB | Size one archive entry may declare. Ceiling 1 GiB when untrusted. Rust also offers `OpenOptions::max_entry_declared_bytes`. |
+| `limits.entry_actual_bytes` / `maxEntryActualBytes` | `u64` | `number?` | 256 MiB | Bytes actually read from one archive entry. Ceiling 1 GiB when untrusted. Rust also offers `OpenOptions::max_entry_actual_bytes`. |
+| `limits.aggregate_declared_bytes` / `maxAggregateDeclaredBytes` | `u64` | `number?` | 512 MiB | Sum of the sizes archive entries declare. Ceiling 4 GiB when untrusted. `maxUnzipSize` wins when both are given. Rust also offers `OpenOptions::max_aggregate_declared_bytes`. |
+| `limits.aggregate_actual_bytes` / `maxAggregateActualBytes` | `u64` | `number?` | 512 MiB | Bytes actually read from all archive entries. Ceiling 4 GiB when untrusted. `maxUnzipSize` wins when both are given. Rust also offers `OpenOptions::max_aggregate_actual_bytes`. |
+| `limits.compression_ratio` / `maxCompressionRatio` | `u64` | `number?` | 100 | Uncompressed-to-compressed ratio of one entry above `compressionRatioFloorBytes`. Ceiling 1,000 when untrusted. Rust also offers `OpenOptions::max_compression_ratio`. |
+| `limits.retained_package_bytes` / `maxRetainedPackageBytes` | `u64` | `number?` | 512 MiB | Raw package bytes the opened workbook retains. Ceiling 2 GiB when untrusted. Rust also offers `OpenOptions::max_retained_package_bytes`. |
 | `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB | Bytes read from one XML part, including parts loaded lazily. |
-| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | Memory of the list elements that XML parsing creates during one open or one lazy sheet load, such as shared strings and their runs, style records, and relationships. Worksheet rows and cells are not counted. Must be from 1 byte to 4 GiB. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. Rust also offers `OpenOptions::max_parsed_element_bytes`. |
-| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB. Non-empty entries with zero compressed bytes always reject. |
+| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | Memory of the list elements that XML parsing creates during one open or one lazy sheet load, such as shared strings and their runs, style records, and relationships. Worksheet rows and cells are not counted. Must be from 1 byte to 4 GiB when untrusted, and at least 1 byte when trusted. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. Rust also offers `OpenOptions::max_parsed_element_bytes`. |
+| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB when untrusted. Has no effect on a trusted workbook unless the ratio is set explicitly. Non-empty entries with zero compressed bytes always reject. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | Controls how date-formatted number cells are surfaced while reading. |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | Reject password-protected files that use Standard Encryption, which has no integrity check. Requires the `encryption` feature in Rust. See [File Encryption](./advanced.md#file-encryption). |
 

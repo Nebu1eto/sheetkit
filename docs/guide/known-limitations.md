@@ -1,16 +1,44 @@
 # Known Limitations
 
-This page lists known gaps in SheetKit 1.0 that affect results users can observe. Each entry gives the impact, a workaround where one exists, and the plan status. None of these items is in a current plan, so all are marked **Not scheduled**. Formula results that differ from Excel are listed in [Excel Compatibility](./excel-compatibility.md); only the larger formula engine gaps are repeated here.
+This page lists known gaps in SheetKit that affect results users can observe. Each entry gives the impact, a workaround where one exists, and its status, such as **Not scheduled** for gaps no current plan addresses or **Behaves as designed** for limits SheetKit keeps on purpose. Formula results that differ from Excel are listed in [Excel Compatibility](./excel-compatibility.md); only the larger formula engine gaps are repeated here.
 
 ## Formula engine
 
-### Whole-column and whole-row references are not evaluated
+### Whole-column references on untrusted workbooks are bounded by area
 
-`SUM(A:A)` and `SUM(1:1)` can be stored in a cell, and insert and remove operations shift them the same way Excel does. The calculator cannot parse them: `evaluate_formula("Sheet1", "SUM(A:A)")` returns a formula parse error, and `calculate_all` stores `#VALUE!` as the cached result.
+`SUM(A:A)`, `SUM(1:1)`, and the other whole-column and whole-row forms are evaluated. The formula limits charge each range by its area, so on an untrusted workbook one calculation can read about 256 whole columns and one formula about 8 at the default limits, and a whole-sheet range is rejected. The values read are only the occupied cells.
 
-- **Impact**: the cached value SheetKit stores for these formulas is wrong until another application, such as Excel, recalculates the workbook. The formula text itself is correct.
-- **Workaround**: use a bounded range such as `SUM(A1:A1000)` when SheetKit must calculate the value.
+- **Impact**: a large untrusted workbook that uses many whole-column references fails with a resource-limit error that carries the trust hint.
+- **Workaround**: open files from trusted sources as trusted, or pass higher `operation_range_cells` and `per_formula_read_bytes` limits.
+- **Status**: Behaves as designed.
+
+### Criteria, lookups, and logical functions on non-blank cells
+
+Blank cells follow Excel (see [Migrating to 1.1](./migration-v1-1.md#blank-cells-in-formulas)). These differences from Excel remain for cells that are not blank:
+
+- Text and wildcard criteria also match numbers, booleans, and errors.
+- Numeric criteria compare text cells as text.
+- `"<>5"` does not count the text `"5"`.
+- Text inside a reference passed to `AND` or `OR` is not ignored.
+- Approximate lookups compare values of different types; Excel compares only values of the lookup value's type. They also walk the range in order, which gives Excel's binary-search result only on sorted data.
+- `LOOKUP` with a result vector shorter than the match position returns `#N/A`; Excel extends the vector.
+- `SUMIFS` and `COUNTIFS` with ranges of different shapes calculate; Excel returns `#VALUE!`.
+- `HOUR`, `MINUTE`, and `SECOND` of a number return `#VALUE!`.
+- `evaluate_formula` does not evaluate arrays, so `SUM(A1:A3+1)` differs from Excel's evaluation.
+
+These differences were found in the comparison with Microsoft Excel 16.115 for Mac that [Migrating to 1.1](./migration-v1-1.md#blank-cells-in-formulas) describes.
+
+- **Impact**: cached results for such formulas differ from Excel until Excel recalculates the workbook.
+- **Workaround**: none in SheetKit.
 - **Status**: Not scheduled.
+
+### Custom data providers without `occupied_cells` read every cell
+
+A `CellDataProvider` that does not implement `occupied_cells` is read cell by cell over the whole area of each range. A whole-sheet range then costs 17,179,869,184 calls to `get_cell`. The public helpers `Evaluator::expand_range`, `Evaluator::flatten_args_to_values`, and `functions::collect_criteria_range_values` also build a value for every cell in the area. On systems that overcommit memory, a trusted call to these helpers over a huge area can be killed by the operating system instead of failing with an error.
+
+- **Impact**: such providers and helpers do work for every cell of a range, occupied or not.
+- **Workaround**: implement `occupied_cells`; see [Custom cell data providers](../api-reference/advanced.md#custom-cell-data-providers).
+- **Status**: Behaves as designed.
 
 ### Array constants are not evaluated
 
@@ -70,6 +98,22 @@ Frozen panes, selections, drawing anchors (charts, images, shapes), sparkline lo
 - **Workaround**: check internal hyperlinks and sparklines that point into the deleted area, and reset them after the edit.
 - **Status**: Not scheduled.
 
+### Some chart references are not updated by row and column insertion or removal
+
+`insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`, and `remove_col` shift chart series references: series names, categories, values, X values, Y values, and bubble sizes. They do not update chart title references, multi-level category references, data label ranges, error bar ranges, or Excel 2013 extension references (the `c15` namespace). This applies to charts created with `add_chart` and to charts read from a file.
+
+- **Impact**: after rows or columns are inserted or removed above or to the left of the referenced cells, these references still point at the old cells.
+- **Workaround**: correct these references in Excel after the edit.
+- **Status**: Not scheduled.
+
+### Deleting the whole category column of a chart writes `#REF!`
+
+When `remove_col` deletes the column that holds all of a series' categories, the series category reference becomes `#REF!`, for example `Sheet1!#REF!`. Excel opens the file and shows the category reference as empty. When the same column is deleted in Excel, Excel removes the categories from the series instead.
+
+- **Impact**: the series keeps an invalid category reference.
+- **Workaround**: set the categories again in Excel, or, for a chart created with `add_chart`, delete it with `delete_chart` and add it again without the deleted column.
+- **Status**: Not scheduled.
+
 ### Deleting a table leaves its totals row content
 
 `delete_table` removes the table definition but leaves the totals row cells, including `SUBTOTAL(…,[Column])` formulas. Opened in Excel 16.114, such a leftover formula showed as `=SUBTOTAL(102,#REF!)`.
@@ -121,7 +165,7 @@ Excel stores each threaded comment with a legacy note that holds a `[Threaded co
 The per-entry compression ratio limit (default 100:1) applies only to ZIP entries that decompress to more than the floor (default 8 MiB). Smaller entries are not ratio checked, though they still count toward the entry and aggregate size limits. Above the floor, the ratio applies to the whole entry. A non-empty entry with zero compressed bytes is always rejected, and a floor of `0` checks every entry.
 
 - **Impact**: a legitimate file with a large, highly repetitive part (more than 8 MiB and above 100:1) is rejected at the defaults.
-- **Workaround**: for trusted files, raise the floor with `OpenOptions::compression_ratio_floor_bytes` (Node: `compressionRatioFloorBytes`), or raise the ratio with `OpenOptions::max_compression_ratio` (Rust only), to a larger finite value.
+- **Workaround**: open trusted files as trusted, which lifts the ratio limit. Otherwise raise the floor with `OpenOptions::compression_ratio_floor_bytes` (Node: `compressionRatioFloorBytes`), or raise the ratio with `OpenOptions::max_compression_ratio` (Node: `maxCompressionRatio`), to a larger finite value.
 - **Status**: Behaves as designed. No change is scheduled.
 
 ### ZIP structure is checked before any part is read
@@ -151,6 +195,56 @@ SheetKit does not process `mc:AlternateContent` or `mc:Ignorable` (ECMA-376 Part
 ### Resolved: prefixed SpreadsheetML namespace
 
 Worksheets, workbook parts, shared strings, and styles whose root uses a prefixed main namespace (for example `<x:worksheet xmlns:x="…">`) open in eager, lazy, and stream read modes, and they read and save correctly. Parts that omit the relationship namespace declaration also open. This is covered by the namespace compatibility regression tests.
+
+### Some worksheets are read through the slower general path
+
+Worksheets in the layout Excel and SheetKit write are read by a direct reader. XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData` are read through quick-xml's serde deserializer instead, with `sheetData` spooled to a temporary file. Both paths return the same values and parse errors; the general path also needs a writable temporary directory (see the next entry).
+
+- **Impact**: these worksheets open more slowly. When such a worksheet has several faults, the error reported can be a different one of them than the direct reader would report first.
+- **Workaround**: save the file again in Excel, which writes XML 1.0 in schema order.
+- **Status**: Behaves as designed. See [Architecture](../architecture.md#how-worksheets-are-read).
+
+### Some worksheets need a writable temporary directory
+
+Worksheets read through the general path (XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData`) spool `sheetData` to a temporary file. SheetKit 1.0 read them without one.
+
+- **Impact**: when the temporary directory is missing or not writable, reading such a worksheet fails with an I/O error. Worksheets read by the direct reader are not affected.
+- **Workaround**: set `TMPDIR` to a writable directory.
+- **Status**: Not scheduled.
+
+### Whitespace-only rich-text runs lose their whitespace on save
+
+A rich-text run whose text is only whitespace and that was read without `xml:space="preserve"`, for example from a CDATA section, is saved without that whitespace. After saving and reopening, runs "a", "  ", "b" read back as "ab" instead of "a  b".
+
+- **Impact**: spacing carried by such runs is lost after a save and reopen.
+- **Workaround**: none.
+- **Status**: Not scheduled.
+
+## Trusted workbooks
+
+### Platform limits still apply
+
+Trusted workbooks have no SheetKit quantity limits, but memory, temporary disk, the 4 GiB offset range of raw row buffers, V8's string and array limits, and Node.js's maximum `Buffer` length still apply. An Agile file with a very large key-derivation iteration count is derived to the end.
+
+- **Impact**: a trusted operation on very large input can fail with an allocation, `RangeError`, or format error instead of a resource-limit error, or take a long time.
+- **Workaround**: pass explicit per-call limits where you need a bound; see [Trust Levels](./trust-levels.md#explicit-limits).
+- **Status**: Behaves as designed.
+
+### Saves above 4 GiB need a ZIP64 reader
+
+A trusted save writes ZIP64 fields for entries and archives beyond the 4 GiB ZIP32 range.
+
+- **Impact**: tools without ZIP64 support cannot open such files. Microsoft Excel 16.115 for Mac opened a 4.94 GB file saved this way on 2026-11-18; other applications have not been checked. Smaller files are written in ZIP32 form as before.
+- **Workaround**: none for files that large.
+- **Status**: Behaves as designed.
+
+### Large encrypted workbooks need temporary disk space
+
+Trusted saves and opens of encrypted packages larger than 256 MiB go through temporary files. A save needs free temporary disk of about twice the package size, and an open about the package size. On 2026-11-18, Microsoft Excel 16.115 for Mac opened a 4.94 GB encrypted workbook saved by SheetKit, and its first and last cell values matched what was written; other applications have not been checked.
+
+- **Impact**: a save or open of a large encrypted workbook fails when the temporary directory runs out of space.
+- **Workaround**: point the system temporary directory (`TMPDIR` on Unix) at a volume with enough free space.
+- **Status**: Behaves as designed.
 
 ## Node.js binding
 

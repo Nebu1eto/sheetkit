@@ -118,7 +118,7 @@ After the deletion above, one column was inserted before column A and one row be
 | Behavior | SheetKit | Excel | Status | Notes |
 | --- | --- | --- | --- | --- |
 | Whole-column references: `SUM(A:A)`, `SUM(Sheet1!B:B)`, `SUM(Sheet1!A:B)` | `SUM(B:B)`, `SUM(Sheet1!C:C)`, `SUM(Sheet1!B:C)` | same | MATCH | |
-| Whole-row references: `SUM(2:2)`, `SUM(Sheet1!1:1)`, `SUM(Sheet1!4:5)` | `SUM(3:3)`, `SUM(Sheet1!2:2)`, `SUM(Sheet1!5:6)` | same | MATCH | Whole-column and whole-row references shift but are not evaluated. See [Known Limitations](./known-limitations.md). |
+| Whole-row references: `SUM(2:2)`, `SUM(Sheet1!1:1)`, `SUM(Sheet1!4:5)` | `SUM(3:3)`, `SUM(Sheet1!2:2)`, `SUM(Sheet1!5:6)` | same | MATCH | Whole-column and whole-row references shift and are evaluated. See [Whole-column and whole-row references](../api-reference/advanced.md#whole-column-and-whole-row-references). |
 | Merges, conditional formats, hyperlinks, comments, page breaks | `F5:F6`, `G7:H8`; `J5:J7`; `K7`; `M7`; below row 7 | same | MATCH | Data validations cover the same cells; Excel again merges identical rules. |
 
 ## Tables

@@ -5,6 +5,7 @@ Freeze panes lock rows and/or columns so they remain visible while scrolling.
 ### `set_panes(sheet, cell)` / `setPanes(sheet, cell)`
 
 Freeze rows and columns. The `cell` argument identifies the top-left cell of the scrollable area:
+
 - `"A2"` freezes row 1
 - `"B1"` freezes column A
 - `"B2"` freezes row 1 and column A
@@ -185,6 +186,7 @@ const opts = wb.getPrintOptions("Sheet1");
 #### `set_header_footer` / `setHeaderFooter`
 
 Set header and/or footer text for printing. Uses Excel formatting codes:
+
 - `&L` left section
 - `&C` center section
 - `&R` right section
@@ -384,7 +386,7 @@ wb.deleteDefinedName("LocalRange", "Sheet1");
 ### DefinedNameInfo
 
 | Field | Rust Type | TypeScript Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `name` | `String` | `string` | The defined name |
 | `value` | `String` | `string` | The reference or formula |
 | `scope` | `DefinedNameScope` | `string?` | Sheet name if sheet-scoped, or `None`/`undefined` if workbook-scoped |
@@ -446,7 +448,7 @@ const props = wb.getDocProps();
 #### Core Properties Fields
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `title` | `Option<String>` / `string?` | Document title |
 | `subject` | `Option<String>` / `string?` | Subject |
 | `creator` | `Option<String>` / `string?` | Author name |
@@ -493,7 +495,7 @@ Get application properties.
 #### Application Properties Fields
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `application` | `Option<String>` / `string?` | Application name |
 | `doc_security` | `Option<u32>` / `number?` | Document security level |
 | `company` | `Option<String>` / `string?` | Company name |
@@ -633,7 +635,7 @@ const isProtected: boolean = wb.isWorkbookProtected();
 ### WorkbookProtectionConfig
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `password` | `Option<String>` / `string?` | Password (hashed with legacy Excel algorithm) |
 | `lock_structure` | `bool` / `boolean?` | Prevent adding/removing/renaming sheets |
 | `lock_windows` | `bool` / `boolean?` | Prevent moving/resizing workbook windows |
@@ -714,7 +716,7 @@ const isProtected: boolean = wb.isSheetProtected("Sheet1");
 ### SheetProtectionConfig
 
 | Field | Rust Type | TypeScript Type | Default | Description |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `password` | `Option<String>` | `string?` | `None` | Password (hashed with legacy Excel algorithm) |
 | `select_locked_cells` / `selectLockedCells` | `bool` | `boolean?` | `false` | Allow selecting locked cells |
 | `select_unlocked_cells` / `selectUnlockedCells` | `bool` | `boolean?` | `false` | Allow selecting unlocked cells |
@@ -811,35 +813,67 @@ wb.calculate_all()?;
 wb.calculateAll();
 ```
 
+### Whole-column and whole-row references
+
+Formulas can refer to whole columns and whole rows: `A:A`, `$A:$C`, `b:a`, `Sheet1!A:B`, `'My Sheet'!$B:$B`, `1:1`, `$2:3`, and `Sheet1!1:3`. A column range covers rows 1 to 1,048,576 and a row range columns `A` to `XFD`, so `ROWS(A:A)` is 1,048,576 and `COLUMNS(1:1)` is 16,384. Columns beyond `XFD`, row 0, rows beyond 1,048,576, and mixed forms such as `A:B1` or `A:1` are parse errors.
+
+**Rust:**
+
+```rust
+let total = wb.evaluate_formula("Sheet1", "SUM(A:A)")?;
+let hits = wb.evaluate_formula("Sheet1", "COUNTIF(Data!B:B,\">100\")")?;
+```
+
+**TypeScript:**
+
+```typescript
+const total = wb.evaluateFormula("Sheet1", "SUM(A:A)");
+const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
+```
+
+A range read visits only the cells that hold values. The limits still charge each range by its area, as described below.
+
+### Blank cells and ranges in one-value positions
+
+Blank cells follow Excel's rules. In criteria, `""` matches blank cells and empty text, `"="` only blank cells, and `"<>"` every cell that is not blank; with an operand, a blank cell matches only `<>`. A blank lookup value means 0, and lookups pass over blank cells. A formula whose result is blank stores 0, and comparisons treat a blank as 0, `""`, or `FALSE` according to the other operand.
+
+When a formula cell uses a range where one value is expected, such as `=A1:A5*2`, `calculate_all` takes the cell in the formula's row or column (both for a rectangle) and gives `#VALUE!` when there is none, as Excel's implicit intersection does. `evaluate_formula` has no formula cell and reads the first cell of the range. [Migrating to 1.1](../guide/migration-v1-1.md#blank-cells-in-formulas) lists the verified cases.
+
 ### Formula Limits
 
-Every formula operation runs under a `FormulaLimits` budget. In Rust, `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, and `calculate_all_with_limits` take it as their last argument; the methods without `_with_limits` use `FormulaLimits::secure_default()`. In Node.js, `setCellFormula`, `fillFormula`, `evaluateFormula`, and `calculateAll` take an optional `FormulaLimits` object as their last argument, and omitted fields use the defaults.
+Every formula operation runs under a `FormulaLimits` budget. In Rust, `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, and `calculate_all_with_limits` take it as their last argument; the methods without `_with_limits` use `wb.default_formula_limits()`, the defaults for the workbook's [trust level](../guide/trust-levels.md). `FormulaLimits::secure_default()` and `FormulaLimits::default()` return the untrusted defaults. In Node.js, `setCellFormula`, `fillFormula`, `evaluateFormula`, and `calculateAll` take an optional `FormulaLimits` object as their last argument, and omitted fields use the workbook's defaults.
 
-`per_formula_*` limits apply to one formula. `operation_*` limits add up over one operation: a whole `calculate_all`, one `evaluate_formula` call, or one formula edit. Node.js requires each value to be a finite, non-negative safe integer. A value above its ceiling is rejected with a resource-limit error before anything runs.
+`per_formula_*` limits apply to one formula. `operation_*` limits add up over one operation: a whole `calculate_all`, one `evaluate_formula` call, or one formula edit. Node.js requires each value to be a finite, non-negative safe integer. On an untrusted workbook, a value above its ceiling is rejected with a resource-limit error before anything runs. A trusted workbook has no ceilings except that nesting depth stays at most 128 and binary chain depth at most 4,096.
 
-| Rust field | Node.js field | Default | Ceiling | Bounds |
-|---|---|---|---|---|
-| `per_formula_input_bytes` | `perFormulaInputBytes` | 32,768 | 65,536 | UTF-8 bytes of one formula's text |
-| `per_formula_nesting_depth` | `perFormulaNestingDepth` | 64 | 128 | Nested functions, parentheses, and unary operators in one formula |
-| `per_formula_binary_chain_depth` | `perFormulaBinaryChainDepth` | 512 | 4,096 | Binary operators chained in one formula |
-| `per_formula_tokens` | `perFormulaTokens` | 16,384 | 65,536 | Tokens in one formula |
-| `per_formula_ast_nodes` | `perFormulaAstNodes` | 16,384 | 32,768 | Parsed nodes in one formula |
-| `per_formula_read_bytes` | `perFormulaReadBytes` | 256 MiB | 4 GiB | Memory one formula holds in values copied from the cells it reads, including expanded ranges |
-| `per_formula_output_bytes` | `perFormulaOutputBytes` | 1 MiB | 64 MiB | UTF-8 bytes of one text value a formula builds, for example with `&`, `CONCAT`, `REPT`, `SUBSTITUTE`, or `TEXT` |
-| `operation_input_bytes` | `operationInputBytes` | 256 MiB | 4 GiB | Formula text parsed or scanned |
-| `operation_tokens` | `operationTokens` | 268,435,456 | 4,294,967,296 | Tokens across all formulas |
-| `operation_ast_nodes` | `operationAstNodes` | 16,777,216 | 67,108,864 | Parsed nodes kept during one calculation |
-| `operation_range_cells` | `operationRangeCells` | 268,435,456 | 4,294,967,296 | Cells visited by range references, or targeted by a formula edit |
-| `operation_dependency_edges` | `operationDependencyEdges` | 67,108,864 | 1,073,741,824 | References between formula cells while ordering a calculation |
-| `operation_ready_queue_ops` | `operationReadyQueueOps` | 8,388,608 | 33,554,432 | Ordering work, two per formula |
-| `operation_evaluation_steps` | `operationEvaluationSteps` | 67,108,864 | 1,073,741,824 | Evaluated nodes plus loop work inside functions |
-| `operation_match_work` | `operationMatchWork` | 4,294,967,296 | 68,719,476,736 | Wildcard and criteria matching |
-| `operation_output_bytes` | `operationOutputBytes` | 1 GiB | 16 GiB | All text that evaluation produces, including intermediate values, plus the formula text and results a formula edit writes |
-| `operation_read_bytes` | `operationReadBytes` | 4 GiB | 64 GiB | All cell text copied into formula evaluation, counted separately from `operation_output_bytes` |
+| Rust field | Node.js field | Default | Trusted | Ceiling | Bounds |
+| --- | --- | --- | --- | --- | --- |
+| `per_formula_input_bytes` | `perFormulaInputBytes` | 32,768 | 32,768 | 65,536 | UTF-8 bytes of one formula's text |
+| `per_formula_nesting_depth` | `perFormulaNestingDepth` | 64 | 128 | 128 | Nested functions, parentheses, and unary operators in one formula |
+| `per_formula_binary_chain_depth` | `perFormulaBinaryChainDepth` | 512 | 4,096 | 4,096 | Binary operators chained in one formula |
+| `per_formula_tokens` | `perFormulaTokens` | 16,384 | 65,536 | 65,536 | Tokens in one formula |
+| `per_formula_ast_nodes` | `perFormulaAstNodes` | 16,384 | 32,768 | 32,768 | Parsed nodes in one formula |
+| `per_formula_read_bytes` | `perFormulaReadBytes` | 256 MiB | unlimited | 4 GiB | Memory one formula holds in values copied from the cells it reads, charged by range area |
+| `per_formula_output_bytes` | `perFormulaOutputBytes` | 1 MiB | unlimited | 64 MiB | UTF-8 bytes of one text value a formula builds, for example with `&`, `CONCAT`, `REPT`, `SUBSTITUTE`, or `TEXT` |
+| `operation_input_bytes` | `operationInputBytes` | 256 MiB | unlimited | 4 GiB | Formula text parsed or scanned |
+| `operation_tokens` | `operationTokens` | 268,435,456 | unlimited | 4,294,967,296 | Tokens across all formulas |
+| `operation_ast_nodes` | `operationAstNodes` | 16,777,216 | unlimited | 67,108,864 | Parsed nodes kept during one calculation |
+| `operation_range_cells` | `operationRangeCells` | 268,435,456 | unlimited | 4,294,967,296 | Cells in the area of each range read, empty cells included, or targeted by a formula edit |
+| `operation_dependency_edges` | `operationDependencyEdges` | 67,108,864 | unlimited | 1,073,741,824 | References between formula cells while ordering a calculation |
+| `operation_ready_queue_ops` | `operationReadyQueueOps` | 8,388,608 | unlimited | 33,554,432 | Ordering work, two per formula |
+| `operation_evaluation_steps` | `operationEvaluationSteps` | 67,108,864 | unlimited | 1,073,741,824 | Evaluated nodes plus loop work inside functions |
+| `operation_match_work` | `operationMatchWork` | 4,294,967,296 | unlimited | 68,719,476,736 | Wildcard and criteria matching |
+| `operation_output_bytes` | `operationOutputBytes` | 1 GiB | unlimited | 16 GiB | All text that evaluation produces, including intermediate values, plus the formula text and results a formula edit writes |
+| `operation_read_bytes` | `operationReadBytes` | 4 GiB | unlimited | 64 GiB | All cell text copied into formula evaluation, counted separately from `operation_output_bytes` |
+
+The Default column applies to untrusted workbooks, the Trusted column to trusted ones (including every new workbook), and the Ceiling column to explicit values on untrusted workbooks. Explicit values still apply on trusted workbooks.
 
 `calculate_all` counts the formula cells before parsing any and checks two ready-queue operations per formula, so one calculation holds at most 4,194,304 formulas at the default.
 
+Each range read is charged by its area before any cell is read: one unit of `operation_range_cells` and one `CellValue` slot (32 bytes on 64-bit builds) of `per_formula_read_bytes` per cell in the rectangle, empty cells included. The cells actually read are only those that hold values, so the charge is an upper bound on the work. On an untrusted workbook, one whole column costs 1,048,576 range cells and 32 MiB of the formula's read window. At the defaults, one calculation can read about 256 whole columns and one formula about 8, and a whole-sheet range such as `A1:XFD1048576` is rejected before any cell is read. A whole row costs 16,384 cells.
+
 Exceeding a limit raises a resource-limit error (`Error::ResourceLimitExceeded` in Rust; check it with `isResourceLimitError` in Node.js) that carries the category, dimension, limit, observed value, and stage. `per_formula_read_bytes` reports the dimension `retained_bytes`; `per_formula_output_bytes`, `operation_read_bytes`, and `operation_output_bytes` report `output_bytes`; too many formulas reports `operation_count`. A failed operation changes no cell.
+
+When the exceeded limit is an untrusted default, the message ends with the [trust hint](../guide/trust-levels.md#the-error-hint).
 
 The defaults admit large workbooks, and evaluating a hostile file under them can use several gigabytes of memory. For untrusted files, pass lower limits; [Migrating to 1.1](../guide/migration-v1-1.md#untrusted-input) shows a conservative profile.
 
@@ -851,7 +885,7 @@ use sheetkit::FormulaLimits;
 let limits = FormulaLimits {
     operation_range_cells: 1_000_000,
     operation_output_bytes: 64 * 1024 * 1024,
-    ..FormulaLimits::secure_default()
+    ..wb.default_formula_limits()
 };
 wb.calculate_all_with_limits(limits)?;
 ```
@@ -861,6 +895,16 @@ wb.calculate_all_with_limits(limits)?;
 ```typescript
 wb.calculateAll({ operationRangeCells: 1_000_000, operationOutputBytes: 64 * 1024 * 1024 });
 ```
+
+### Custom cell data providers
+
+The evaluator reads cells through the `CellDataProvider` trait in `sheetkit_core::formula`. Workbook methods use a built-in provider; implement the trait to evaluate formulas against your own data with `sheetkit_core::formula::evaluate`.
+
+`occupied_cells(sheet, area, out)` lets the evaluator read a large range over its occupied cells only. An implementation appends to `out`, in row-major order (row, then column), the `(col, row)` of every cell in `area` (a `CellArea` with inclusive 1-based `min_col`, `min_row`, `max_col`, and `max_row`) that can read as anything other than `CellValue::Empty`, and returns `OccupiedCells::Listed`. A position it does not append must read as `Empty` and must not hold a formula; listing extra positions is allowed. Grow `out` with `try_reserve` and return an error when allocation fails.
+
+The default implementation returns `OccupiedCells::Unsupported`, and the evaluator then reads every position of the area through `get_cell`, as before. Existing implementations compile and behave unchanged, but a whole-sheet range then costs 17,179,869,184 calls to `get_cell`. Implement `occupied_cells` when your formulas use large or whole-column ranges.
+
+Some public helpers still read every position of a range: `Evaluator::expand_range`, `Evaluator::flatten_args_to_values`, and `functions::collect_criteria_range_values` build a value for every cell in the area, and `build_dependency_graph` and `build_dependency_graph_from_parsed` count each cell of a range against the untrusted default dependency-edge limit. The evaluator's own functions and `calculate_all` do not use them.
 
 ### Supported Functions (164)
 
@@ -900,7 +944,7 @@ wb.calculateAll({ operationRangeCells: 1_000_000, operationOutputBytes: 64 * 102
 
 `BIN2DEC`, `BIN2HEX`, `BIN2OCT`, `DEC2BIN`, `DEC2HEX`, `DEC2OCT`, `HEX2BIN`, `HEX2DEC`, `HEX2OCT`, `OCT2BIN`, `OCT2DEC`, `OCT2HEX`, `DELTA`, `GESTEP`, `ERF`, `ERFC`, `COMPLEX`, `IMREAL`, `IMAGINARY`, `IMABS`, `IMARGUMENT`, `IMCONJUGATE`, `IMSUM`, `IMSUB`, `IMPRODUCT`, `IMDIV`, `IMPOWER`, `IMSQRT`, `CONVERT`, `BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`
 
-> Note: Function names are case-insensitive. Unsupported functions return an error. The evaluator supports cell references (A1, $B$2), range references (A1:C10), cross-sheet references (Sheet2!A1), and standard arithmetic operators (+, -, *, /, ^, &, comparison operators).
+> Note: Function names are case-insensitive. Unsupported functions return an error. The evaluator supports cell references (A1, $B$2), range references (A1:C10), whole-column and whole-row references (A:A, 1:1), cross-sheet references (Sheet2!A1), and standard arithmetic operators (+, -, *, /, ^, &, comparison operators).
 
 ---
 
@@ -993,7 +1037,7 @@ wb.deletePivotTable("SalesPivot");
 ### PivotTableConfig
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `name` | `String` / `string` | Pivot table name |
 | `source_sheet` | `String` / `string` | Source data sheet name |
 | `source_range` | `String` / `string` | Source data range (e.g., "A1:D100") |
@@ -1006,7 +1050,7 @@ wb.deletePivotTable("SalesPivot");
 ### PivotDataField
 
 | Field | Type | Description |
-|---|---|---|
+| --- | --- | --- |
 | `name` | `String` / `string` | Column name from source data header |
 | `function` | `AggregateFunction` / `string` | Aggregate function |
 | `display_name` | `Option<String>` / `string?` | Custom display name |
@@ -1014,7 +1058,7 @@ wb.deletePivotTable("SalesPivot");
 ### Aggregate Functions
 
 | Rust | TypeScript | Description |
-|---|---|---|
+| --- | --- | --- |
 | `AggregateFunction::Sum` | `"sum"` | Sum of values |
 | `AggregateFunction::Count` | `"count"` | Count of entries |
 | `AggregateFunction::Average` | `"average"` | Average |
@@ -1310,7 +1354,7 @@ Sparklines are stored as x14 worksheet extensions in the OOXML package and persi
 #### `SparklineType` (Rust) / `sparklineType` (TypeScript)
 
 | Value | Rust | TypeScript | OOXML |
-|-------|------|------------|-------|
+| ------- | ------ | ------------ | ------- |
 | Line | `SparklineType::Line` | `"line"` | (default, omitted) |
 | Column | `SparklineType::Column` | `"column"` | `"column"` |
 | Win/Loss | `SparklineType::WinLoss` | `"winloss"` or `"stacked"` | `"stacked"` |
@@ -1326,7 +1370,7 @@ let config = SparklineConfig::new("Sheet1!A1:A10", "B1");
 Fields:
 
 | Field | Type | Default | Description |
-|-------|------|---------|-------------|
+| ------- | ------ | --------- | ------------- |
 | `data_range` | `String` | (required) | Data source range (e.g., `"Sheet1!A1:A10"`) |
 | `location` | `String` | (required) | Cell where sparkline is rendered (e.g., `"B1"`) |
 | `sparkline_type` | `SparklineType` | `Line` | Sparkline chart type |
@@ -1434,6 +1478,7 @@ wb.removeSparkline('Sheet1', 'B1');
 ### Validation
 
 The `validate_sparkline_config` function (Rust) checks that:
+
 - `data_range` is not empty
 - `location` is not empty
 - `line_weight` (if set) is finite and positive
@@ -1775,10 +1820,20 @@ await wb.saveWithPassword("encrypted.xlsx", "secret");
 
 Like plain path saves, encrypted saves replace the destination atomically but do not flush it to storage by default. Use `save_with_password_with_options` with `SaveOptions { durable: true }` in Rust, or pass `{ durable: true }` as the fourth argument in Node.js, to flush the file and sync its directory. See [Opt-in save durability](../guide/migration-v1.md#durable-saves).
 
+### Large encrypted workbooks
+
+Encrypted saves and opens use the encryption limits of the workbook's [trust level](../guide/trust-levels.md). Untrusted workbooks process the package in memory, with a 128 MiB default and 2 GiB ceilings. Trusted workbooks have no default limits and stream the package, so files with an encrypted package above 4 GiB can be saved and opened again:
+
+- A trusted save writes the unencrypted package to a temporary file (in memory up to 256 MiB), encrypts it in 4 KiB segments into the destination's temporary file, then checks the output limit and renames the file into place. It needs free temporary disk of about twice the package size. The temporary files are removed when the save fails.
+- A trusted open, from a path or a buffer, decrypts into memory up to 256 MiB and into a temporary file above that, about the package size on disk. An Agile package is verified against its HMAC before any of it is parsed. A workbook opened from the temporary file reads its parts from that file, not from the source.
+- Explicit encryption limits (`crypt_limits` / `cryptLimits`) and `require_authenticated_encryption` apply in both modes.
+
+In Node.js, `openBufferWithPassword` is also bounded by the largest `Buffer` the runtime allows. On 2026-11-18, Microsoft Excel 16.115 for Mac opened a 4.94 GB workbook saved by SheetKit, once as a plain file and once with a password, and its first and last cell values matched what was written. Other applications have not been checked.
+
 ### Error Types
 
 | Error | Rust | TypeScript | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | File is encrypted | `Error::FileEncrypted` | Error message: `"file is encrypted, password required"` | Returned by `open()` when the file is encrypted |
 | Wrong password | `Error::IncorrectPassword` | Error message: `"incorrect password"` | Returned by `open_with_password()` with wrong password |
 | Unsupported method | `Error::UnsupportedEncryption(String)` | Error message: `"unsupported encryption method: ..."` | The encryption version is not supported |
@@ -1816,7 +1871,7 @@ try {
 ### Encryption Details
 
 | Property | Value |
-|---|---|
+| --- | --- |
 | Algorithm | AES-256-CBC |
 | Hash | SHA-512 |
 | Key derivation iterations | 100,000 |
@@ -1911,6 +1966,12 @@ Decodes all rows and returns a 2D array. Each element has the shape that `getRow
 
 For a sparse buffer, `toArray()` and `rows()` throw a `ResourceLimitError` (`dimension: 'cell_count'`) when the positional rows would hold more than 10,000,000 entries and more than four entries per occupied cell. A few distant cells cannot make them build a large grid. Use `occupiedRows()` for such sheets, or request a dense buffer with explicit limits.
 
+Pass `{ maxPositionalCells }` as the second constructor argument (`SheetDataOptions`) to set another limit: a positive safe integer, or `Infinity` for none. Any other value throws a `TypeError`. `toJSON`, `toCSV`, and `toHTML` on a trusted workbook decode with `Infinity`. When the default limit is exceeded, the message ends with the [trust hint](../guide/trust-levels.md#the-error-hint).
+
+```typescript
+const sheet = new SheetData(wb.getRowsBuffer('Sheet1'), { maxPositionalCells: Infinity });
+```
+
 ```typescript
 const data = sheet.toArray();
 for (const row of data) {
@@ -1940,10 +2001,26 @@ sheet.columnName(25);  // 'Z'
 ### When to use each API
 
 | API | Memory | Latency | Best for |
-|-----|--------|---------|----------|
+| ----- | -------- | --------- | ---------- |
 | `getRows()` | Moderate (all cells decoded to objects) | All upfront | Backward compatibility, iterating all cells |
 | `getRowsBuffer()` + `SheetData` | Low (buffer + on-demand decode) | Per-access | Large sheets, random access, reading a subset of cells |
 | `getRowsBuffer()` (raw) | Minimal (buffer only) | None | Custom decoders, network transfer, caching |
+
+### `set_sheet_data_buffer(sheet, buf, start_cell)` / `setSheetDataBuffer(sheet, buf, startCell?)`
+
+Write the cells of a raw row buffer (the `getRowsBuffer` or `getRowsBufferV2` format) into `sheet`, with the buffer's first cell placed at `start_cell` (Node.js default `"A1"`). The buffer is decoded under the workbook's traversal and formula limits, so a trusted workbook accepts buffers beyond the untrusted defaults. On error the sheet is unchanged.
+
+**Rust:**
+
+```rust
+wb.set_sheet_data_buffer("Sheet2", &buf, "A1")?;
+```
+
+**TypeScript:**
+
+```typescript
+wb.setSheetDataBuffer("Sheet2", wb.getRowsBuffer("Sheet1"), "A1");
+```
 
 ---
 
@@ -2003,7 +2080,7 @@ console.log("Zoom:", opts.zoomScale);
 ### SheetViewOptions
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `show_gridlines` / `showGridlines` | `Option<bool>` | `boolean?` | Show gridlines (default: true) |
 | `show_formulas` / `showFormulas` | `Option<bool>` | `boolean?` | Show formulas instead of results (default: false) |
 | `show_row_col_headers` / `showRowColHeaders` | `Option<bool>` | `boolean?` | Show row/column headers (default: true) |
@@ -2014,7 +2091,7 @@ console.log("Zoom:", opts.zoomScale);
 ### ViewMode
 
 | Rust | TypeScript | Description |
-|---|---|---|
+| --- | --- | --- |
 | `ViewMode::Normal` | `"normal"` | Normal editing view (default) |
 | `ViewMode::PageBreak` | `"pageBreak"` | Page break preview |
 | `ViewMode::PageLayout` | `"pageLayout"` | Page layout view |
@@ -2073,7 +2150,7 @@ const vis = wb.getSheetVisibility("Hidden"); // "hidden"
 ### SheetVisibility
 
 | Rust | TypeScript | Description |
-|---|---|---|
+| --- | --- | --- |
 | `SheetVisibility::Visible` | `"visible"` | Sheet tab is visible (default) |
 | `SheetVisibility::Hidden` | `"hidden"` | Hidden, user can unhide via UI |
 | `SheetVisibility::VeryHidden` | `"veryHidden"` | Hidden, can only be unhidden via code |
@@ -2136,7 +2213,7 @@ if (modules) {
 ### VbaModule / JsVbaModule
 
 | Field | Rust type | TypeScript type | Description |
-|-------|-----------|----------------|-------------|
+| ------- | ----------- | ---------------- | ------------- |
 | `name` | `String` | `string` | Module name |
 | `source_code` / `sourceCode` | `String` | `string` | Decompressed VBA source |
 | `module_type` / `moduleType` | `VbaModuleType` | `string` | One of: `standard`, `class`, `form`, `document`, `thisWorkbook` |
@@ -2310,7 +2387,7 @@ const persons = wb.getPersons();
 ### ThreadedCommentInput / JsThreadedCommentInput
 
 | Field | Rust type | TypeScript type | Description |
-|-------|-----------|----------------|-------------|
+| ------- | ----------- | ---------------- | ------------- |
 | `author` | `String` | `string` | Author display name (auto-added to person list) |
 | `text` | `String` | `string` | Comment text |
 | `parent_id` / `parentId` | `Option<String>` | `string?` | Parent comment ID for replies |
@@ -2318,7 +2395,7 @@ const persons = wb.getPersons();
 ### ThreadedCommentData / JsThreadedCommentData
 
 | Field | Rust type | TypeScript type | Description |
-|-------|-----------|----------------|-------------|
+| ------- | ----------- | ---------------- | ------------- |
 | `id` | `String` | `string` | Unique comment ID |
 | `cell_ref` / `cellRef` | `String` | `string` | Cell reference (e.g., "A1") |
 | `text` | `String` | `string` | Comment text |
@@ -2331,7 +2408,7 @@ const persons = wb.getPersons();
 ### PersonInput / JsPersonInput
 
 | Field | Rust type | TypeScript type | Description |
-|-------|-----------|----------------|-------------|
+| ------- | ----------- | ---------------- | ------------- |
 | `display_name` / `displayName` | `String` | `string` | Person display name |
 | `user_id` / `userId` | `Option<String>` | `string?` | User identifier (e.g., email) |
 | `provider_id` / `providerId` | `Option<String>` | `string?` | Identity provider ID |
@@ -2339,7 +2416,7 @@ const persons = wb.getPersons();
 ### PersonData / JsPersonData
 
 | Field | Rust type | TypeScript type | Description |
-|-------|-----------|----------------|-------------|
+| ------- | ----------- | ---------------- | ------------- |
 | `id` | `String` | `string` | Unique person ID |
 | `display_name` / `displayName` | `String` | `string` | Person display name |
 | `user_id` / `userId` | `Option<String>` | `string?` | User identifier |
@@ -2356,7 +2433,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Cell and Reference Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `InvalidCellReference(String)` | `invalid cell reference: {0}` | Not a valid A1-style reference |
 | `InvalidRowNumber(u32)` | `invalid row number: {0}` | Row outside 1..=1,048,576 |
 | `InvalidColumnNumber(u32)` | `invalid column number: {0}` | Column outside 1..=16,384 |
@@ -2367,7 +2444,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Sheet Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `SheetNotFound { name }` | `sheet '{name}' does not exist` | Named sheet not in workbook |
 | `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | Duplicate sheet name |
 | `InvalidSheetName(String)` | `invalid sheet name: {0}` | Name violates Excel rules |
@@ -2375,7 +2452,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Style Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `StyleNotFound { id }` | `style not found: {id}` | Style ID not in stylesheet |
 | `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered, or a style table that `add_style` or `set_conditional_format` scans holds more than 130,860 entries |
 | `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | Width > 255 |
@@ -2392,7 +2469,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Formula Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `CircularReference { cell }` | `circular reference detected at {cell}` | Dependency cycle in formulas |
 | `UnknownFunction { name }` | `unknown function: {name}` | Unrecognized function name |
 | `WrongArgCount { name, expected, got }` | `function {name} expects {expected} arguments, got {got}` | Incorrect argument count |
@@ -2408,7 +2485,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Feature-Specific Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `PivotTableNotFound { name }` | `pivot table '{name}' not found` | Pivot table does not exist |
 | `PivotTableAlreadyExists { name }` | `pivot table '{name}' already exists` | Duplicate pivot table name |
 | `TableNotFound { name }` | `table '{name}' not found` | Table does not exist |
@@ -2425,7 +2502,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Stream Writer Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `StreamRowAlreadyWritten { row }` | `row {row} has already been written` | Rows must be in ascending order |
 | `StreamAlreadyFinished` | `stream writer already finished` | Writer was already finalized |
 | `StreamColumnsAfterRows` | `cannot set column width after rows have been written` | Column settings must precede rows |
@@ -2433,7 +2510,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### File I/O and ZIP Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `Io(std::io::Error)` | `I/O error: {0}` | Underlying OS I/O error |
 | `Zip(String)` | `ZIP error: {0}` | ZIP archive read/write error |
 | `XmlParse(String)` | `XML parse error: {0}` | Malformed XML |
@@ -2445,7 +2522,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Encryption Errors
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `FileEncrypted` | `file is encrypted, password required` | File needs password |
 | `IncorrectPassword` | `incorrect password` | Wrong decryption password |
 | `UnsupportedEncryption(String)` | `unsupported encryption method: {0}` | Unknown encryption algorithm |
@@ -2453,8 +2530,9 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 #### Other
 
 | Variant | Message | Description |
-|---------|---------|-------------|
+| --------- | --------- | ------------- |
 | `InvalidArgument(String)` | `invalid argument: {0}` | General invalid parameter |
+| `ResourceLimitExceeded(ResourceLimitError)` | `resource limit exceeded: operation=... category=... dimension=... limit=... observed=... stage=...` | A size, count, or work limit was exceeded. `stage=...` is omitted when the error has no stage. The message ends with the [trust hint](../guide/trust-levels.md#the-error-hint) when the limit is an untrusted default; `ResourceLimitError::suggests_trust()` then returns `true`. |
 | `Internal(String)` | `internal error: {0}` | Unclassified internal error |
 
 ### TypeScript Error Handling

@@ -611,6 +611,18 @@ const result = wb.evaluateFormula('Sheet1', 'SUM(A1:A2)');
 wb.calculateAll();
 ```
 
+#### 열 전체와 행 전체 참조
+
+`SUM(A:A)`, `COUNTIF(Sheet1!B:B,">0")`, `SUM(1:1)`처럼 열 전체나 행 전체를 가리키는 참조도 계산합니다. 평가기는 신뢰 수준과 관계없이 범위 안에서 값이 있는 셀만 방문합니다. 다만 수식 제한은 범위 넓이로 사용량을 세므로, untrusted 워크북의 기본값에서 열 전체 참조는 수식 하나에 약 8개, 계산 한 번에 약 256개까지 쓸 수 있습니다. 새 워크북을 포함한 trusted 워크북에는 이 제한이 없으므로, 열 전체 참조를 쓰는 큰 파일이 신뢰할 수 있는 출처에서 왔다면 `trust: 'trusted'`로 여세요. [신뢰 수준](./trust-levels.md)과 [수식 리소스 제한](../api-reference/advanced.md#수식-리소스-제한-formulalimits)을 참고하세요.
+
+```typescript
+const wb = await Workbook.open('sales.xlsx', { trust: 'trusted' });
+wb.setCellFormula('Summary', 'B1', 'SUM(Data!C:C)');
+wb.calculateAll();
+```
+
+빈 셀은 Excel과 같은 방식으로 다룹니다. 자세한 규칙은 [1.1 마이그레이션](./migration-v1-1.md#빈-셀-처리)과 [수식 리소스 제한](../api-reference/advanced.md#열-전체와-행-전체-참조)에 있습니다.
+
 ---
 
 ### 피벗 테이블
@@ -741,6 +753,8 @@ console.log(wb4.encryptionType); // 'agile'
 
 > Rust에서는 `encryption` feature를 활성화해야 합니다 (`sheetkit = { features = ["encryption"] }`). Node.js 바인딩에는 항상 암호화 지원이 포함됩니다.
 
+trusted 워크북은 package가 4 GiB를 넘는 암호화 파일도 저장하고 열 수 있습니다. 암호화와 복호화는 package를 메모리에 두지 않고 임시 파일을 거쳐 스트림으로 처리합니다. untrusted 워크북에는 유한한 제한이 그대로 적용됩니다. [큰 암호화 파일](./trust-levels.md#큰-암호화-파일)을 참고하세요.
+
 ---
 
 ### 스파크라인
@@ -805,7 +819,7 @@ wb.removeSparkline('Sheet1', 'B1');
 #### SparklineConfig 필드
 
 | 필드 | Rust 타입 | TS 타입 | 설명 |
-|------|-----------|---------|------|
+| ------ | ----------- | --------- | ------ |
 | `data_range` / `dataRange` | `String` | `string` | 데이터 소스 범위 (예: `"Sheet1!A1:A10"`) |
 | `location` | `String` | `string` | 스파크라인이 렌더링되는 셀 |
 | `sparkline_type` / `sparklineType` | `SparklineType` | `string?` | `"line"`, `"column"`, `"stacked"` (승패) |
@@ -933,7 +947,7 @@ wb.unprotectSheet('Sheet1');
 #### SheetProtectionConfig 필드
 
 | 필드 | Rust 타입 | TS 타입 | 설명 |
-|------|-----------|---------|------|
+| ------ | ----------- | --------- | ------ |
 | `password` | `Option<String>` | `string?` | 선택적 비밀번호 (레거시 Excel 해시) |
 | `select_locked_cells` / `selectLockedCells` | `bool` | `boolean?` | 잠긴 셀 선택 허용 |
 | `select_unlocked_cells` / `selectUnlockedCells` | `bool` | `boolean?` | 잠기지 않은 셀 선택 허용 |
@@ -1333,7 +1347,7 @@ const wb2 = Workbook.openWithPasswordSync('encrypted.xlsx', 'secret');
 const wb3 = await Workbook.openWithPassword('encrypted.xlsx', 'secret');
 ```
 
-에러 타입 및 암호화 사양을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#파일-암호화)를 참조하세요.
+에러 타입 및 암호화 사양을 포함한 자세한 내용은 [API 레퍼런스](../api-reference/advanced.md#파일-암호화)를 참조하세요
 ---
 
 ### 성능 최적화
@@ -1392,7 +1406,7 @@ const buf = wb.getRowsBuffer('Sheet1');
 50,000행 x 20열 시트 읽기 시 예상 메모리 사용량:
 
 | API | Node.js 메모리 | 비고 |
-|-----|---------------|------|
+| ----- | --------------- | ------ |
 | `getRows()` (이전 버전) | ~400MB | 100만 napi 객체 생성 |
 | `getRows()` (Buffer 기반) | ~80MB | Buffer 디코딩 후 JS 객체 생성 |
 | `getRowsBuffer()` + `SheetData` | ~50MB | Buffer만 유지, 필요 시 디코딩 |
@@ -1518,7 +1532,7 @@ console.log(wb2.getVbaModules());  // null
 각 VBA 모듈에는 종류를 나타내는 `moduleType` 필드가 있습니다.
 
 | 유형 | 설명 |
-|------|------|
+| ------ | ------ |
 | `standard` | 표준 코드 모듈 (`.bas`) |
 | `class` | 클래스 모듈 (`.cls`) |
 | `form` | UserForm 모듈 |

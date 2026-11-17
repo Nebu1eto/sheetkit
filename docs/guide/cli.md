@@ -109,6 +109,7 @@ sheetkit set report.xlsx Sheet1 A1 "New Title" -o updated.xlsx
 ```
 
 The value is automatically interpreted:
+
 - `TRUE` / `FALSE` (case-insensitive) are stored as booleans.
 - Valid numbers are stored as numeric values.
 - Everything else is stored as a string.
@@ -134,10 +135,33 @@ sheetkit convert report.xlsx -f csv -o data.csv --sheet Data
 Options:
 
 | Flag | Short | Description |
-|------|-------|-------------|
+| ------ | ------- | ------------- |
 | `--format <fmt>` | `-f` | Target format: `csv` (required) |
 | `--output <path>` | `-o` | Output file path (required) |
 | `--sheet <name>` | `-s` | Sheet to convert (default: active sheet) |
+
+## Trusted input
+
+Every command opens its input file as untrusted, with SheetKit's default limits. For a file from a trusted source, pass the global `--trusted` flag, before or after the subcommand:
+
+```bash
+sheetkit --trusted info big-export.xlsx
+sheetkit convert big-export.xlsx -f csv -o big-export.csv --trusted
+```
+
+| Flag | Description |
+|------|-------------|
+| `--trusted` | Treat the input file as coming from a trusted source and lift SheetKit's default quantity limits |
+
+`--trusted` applies to `info`, `sheets`, `read`, `get`, `set`, and `convert`. With it, `set` saves under the trusted save limits, and `convert` writes CSV with no output limit. `read` and `get` keep the 64 MiB cap on what they print, because their output goes to a terminal or pipe.
+
+When an untrusted command fails on a limit that `--trusted` would lift, stderr shows the error (for SheetKit's default limits it ends with the [trust hint](./trust-levels.md#the-error-hint)), followed by:
+
+```text
+hint: if the file comes from a trusted source, rerun with --trusted
+```
+
+The line is not printed when the limit is one that `--trusted` keeps, such as the output cap of `read` and `get`.
 
 ## Exit Codes
 

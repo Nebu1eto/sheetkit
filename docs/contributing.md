@@ -64,6 +64,42 @@ pnpm test
 
 The `pnpm build` pipeline runs three steps in order: `build:napi` (compiles Rust and generates `binding.js`/`binding.d.ts`), `typecheck` (tsc --noEmit), and `build:ts` (tsdown transpiles `.ts` to `.js` and generates `.d.ts` declarations). The generated `.js` and `.d.ts` files are gitignored -- only TypeScript sources are committed.
 
+## Heavy Tests
+
+Some tests generate inputs of several gigabytes, such as worksheets and encrypted packages above 4 GiB. They are not part of CI or the regular gates, and they run only on demand with `SHEETKIT_HEAVY_TESTS=1`. Run them from the repository root:
+
+```bash
+pnpm test:heavy        # Rust heavy tests, then Node.js heavy tests
+pnpm test:heavy:rust   # Rust only
+pnpm test:heavy:node   # Builds the binding, then runs the Node.js heavy specs
+```
+
+`test:heavy:rust` runs `SHEETKIT_HEAVY_TESTS=1 cargo test --workspace --release --features sheetkit-core/encryption -- --ignored`, so it runs every ignored Rust test in the workspace. Ignored tests need `--release`; their inputs are too large for a debug build. Extra arguments are passed to the test binaries, so one test runs with:
+
+```bash
+pnpm test:heavy:rust heavy_reader_event_limit_matrix --exact
+```
+
+How the tests are marked:
+
+- **Rust**: `#[ignore = "heavy: ..."]` plus a guard on the first line. Without `SHEETKIT_HEAVY_TESTS=1`, a heavy test run with `--ignored` fails at once with `heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)`. Ignored tests still compile in every `cargo test`.
+- **Node.js**: files named `__test__/*.heavy.spec.ts` wrap their suites in `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`. `pnpm test` type-checks them and reports them as skipped.
+
+The tests write their files to the system temporary directory. Set `TMPDIR` to a volume with at least 40 GiB free, and expect a long run. `SHEETKIT_HEAVY_KEEP_DIR` (optional) makes `heavy_trusted_encrypted_round_trip_above_4_gib` move its encrypted workbook into that directory instead of deleting it, so it can be opened in another application.
+
+| Test | Location | What it checks |
+| --- | --- | --- |
+| `heavy_reader_event_limit_matrix` | `crates/sheetkit-core/tests/heavy_reader_limits_regression.rs` | The skipped-event budget at its limit on every reader path |
+| `heavy_trusted_full_sheet_round_trip` | `crates/sheetkit-core/tests/heavy_trust_regression.rs` | A trusted sheet of 1,048,576 rows saves and reopens |
+| `heavy_trusted_part_above_4_gib_uses_zip64` | `crates/sheetkit-core/tests/heavy_trust_regression.rs` | A part above 4 GiB is saved with ZIP64 |
+| `heavy_serialized_part_above_4_gib_is_written_again_with_zip64` | `crates/sheetkit-core/src/workbook/trust_tests.rs` | A serialized part that passes 4 GiB is written again with ZIP64 |
+| `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs` | Streaming encryption and decryption above 4 GiB |
+| `heavy_trusted_encrypted_round_trip_above_4_gib` | `crates/sheetkit-core/tests/heavy_encryption_regression.rs` | A trusted encrypted save and open above 4 GiB, and the untrusted refusal with the trust hint |
+| `heavy_trusted_whole_column_workloads` | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | Whole-column formulas over a full column of a trusted workbook |
+| `trust-large-output.heavy.spec.ts` | `packages/sheetkit/__test__/` | Node.js outputs above the untrusted defaults, such as CSV above 64 MiB, on trusted workbooks, and the trust hint on untrusted ones |
+
+`test:heavy:rust` also runs the release-only formula workloads in `crates/sheetkit-core/tests/formula_default_limits_regression.rs`. They are marked ignored because a debug build runs them too slowly, and they do not check `SHEETKIT_HEAVY_TESTS`.
+
 ## Development Workflow
 
 SheetKit follows a TDD (Test-Driven Development) approach:
@@ -81,6 +117,8 @@ Every change must pass all of the following before submission:
 - [ ] `cargo clippy --workspace` -- no warnings
 - [ ] `cargo fmt --check` -- formatting is correct
 - [ ] `cd packages/sheetkit && npx vitest run` -- Node.js tests pass (if bindings were changed)
+
+Optional, not a gate (CI does not run it): `pnpm test:heavy` when a change touches large-input behavior, such as trust limits, ZIP64, encryption streaming, or the worksheet reader and writer.
 
 ## Code Style
 

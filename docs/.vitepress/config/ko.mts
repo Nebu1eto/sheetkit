@@ -69,6 +69,7 @@ function sidebarGuide(): DefaultTheme.SidebarItem[] {
         { text: 'Async-First 마이그레이션 (v0.5+)', link: '/ko/guide/migration-async-first' },
         { text: '1.0 마이그레이션', link: '/ko/guide/migration-v1' },
         { text: '1.1 마이그레이션', link: '/ko/guide/migration-v1-1' },
+        { text: '신뢰 수준', link: '/ko/guide/trust-levels' },
         { text: 'Excel 호환성', link: '/ko/guide/excel-compatibility' },
         { text: '알려진 제한 사항', link: '/ko/guide/known-limitations' },
         { text: 'CLI', link: '/ko/guide/cli' },

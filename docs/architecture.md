@@ -186,6 +186,42 @@ The Node.js bindings follow the `inner` field pattern: the napi `Workbook` class
 
 napi v3 `Either` types are used for polymorphic values instead of `JsUnknown`, providing type safety on both the Rust and TypeScript sides.
 
+### Trust Levels
+
+Each `Workbook` holds one resolved set of limits for its trust level: open, encryption, VBA, save, stream, traversal, formula, output, and the skipped-event budget. Opening resolves it from `OpenOptions`: under `Trust::Trusted`, every open, encryption, and VBA limit left at its untrusted default becomes unlimited, while other explicit values are kept. `Workbook::new()` starts trusted. `set_trust` resolves the set again from the limits requested at open, so explicit values survive a raise. Operations read the set when they start, so lazy sheet loads and auxiliary parts loaded after a raise use the new limits. A resource-limit error records at creation whether its limit is an untrusted default that trust lifts; that flag drives the trust hint. See [Trust Levels](./guide/trust-levels.md).
+
+### How worksheets are read
+
+A worksheet part is read in one pass with quick-xml's low-level event reader. Rows and cells inside `sheetData` are turned into the typed model directly. Everything before `sheetData` is collected into a small head document and everything after it into a tail document, and both are parsed with quick-xml's serde deserializer, as are a few unusual cells (fallback cells) that the direct reader hands over as fragments. The direct reader implements XML 1.0 text and attribute normalization and the schema order Excel writes, in which `conditionalFormatting` follows `sheetData`.
+
+XML 1.1 worksheets and worksheets with `conditionalFormatting` before `sheetData` take the serde path: `sheetData` is spooled to a temporary file and parsed as its own document, and the rest of the worksheet as another. Both paths produce the same model and the same parse errors, because the direct reader reproduces serde's handling of each element, attribute, and text run, and differential tests compare the two paths. The serde path differs in two ways: it is slower, and it needs a writable temporary directory. If the temporary file cannot be created or written, reading the worksheet fails with an I/O error. SheetKit 1.0 read these worksheets without a temporary file.
+
+When a document has several faults, the direct reader reports them in document order, except that the elements before `sheetData` are parsed when `sheetData` starts, so a syntax error located there is found before an earlier value error. The serde path parses `sheetData` when it ends and the rest of the worksheet last, so it can report a different one of several faults. On that path, a typed-element budget error can also show a different observed value.
+
+#### Skipped-event budget
+
+quick-xml's serde deserializer buffers XML events it has to set aside, for example the children of an element that appear after one of its lists has started. SheetKit bounds that buffer per scope. A worksheet has two scopes: its `sheetData` (after row-limit filtering), and the rest of the worksheet with `sheetData` replaced by an empty element. The shared-strings part and every other typed part are one scope each.
+
+Start and end tags and text runs count as events; blank text, comments, and processing instructions do not. Once the first item of a list field has been read in an element, every later child of that element that is not an item of that list is set aside until the element ends, and the buffer then shrinks back. A push onto a buffer that already holds the limit fails with `deserializer buffered 4194304 events, limit exceeded` (with the [trust hint](./guide/trust-levels.md#the-error-hint)). The limit is 4,194,304 events for untrusted workbooks and none for trusted ones.
+
+Every reader path counts exactly this way, so the same document passes or fails the same way on the direct and serde paths. Because `sheetData` is its own scope, a worksheet with `conditionalFormatting` before a large `sheetData` now opens; a whole-document parse used to set aside every `sheetData` event.
+
+### How worksheets are written
+
+A save writes `sheetData` directly: each row and cell is formatted into a buffer that is flushed into the ZIP entry as it grows. Every other worksheet element is written through quick-xml's serializer, field by field, in schema order, and so are cells with rich inline text. The direct output is exactly what quick-xml's serializer writes for the same model, which differential tests and a fuzz target check byte for byte.
+
+Characters are handled in one pass for `sheetData`: values are escaped, and characters XML 1.0 cannot carry are removed as they are written. The serialized markup of the other elements goes through the save-time character filter, as before. The part-size limit is checked as bytes are written, so an oversized worksheet stops at the limit. A part that outgrows the ZIP32 range under trusted limits is written again with ZIP64. The stream writer keeps its own row format.
+
+### Encrypted packages
+
+Encrypted saves and opens use one streaming implementation of Agile and Standard decryption and Agile encryption. A trusted save writes the unencrypted package to a spooled temporary file, encrypts it in 4 KiB segments into the destination's temporary file, writes the compound-file container around it, and then fills in the encryption info and HMAC. A trusted open decrypts into memory up to 256 MiB and into a temporary file above that. An Agile package's HMAC over the whole encrypted stream is verified before any of the plaintext is parsed. Untrusted workbooks use the same code with in-memory buffers under their finite limits.
+
+### Formula range reads
+
+A range read first charges the formula limits by the range's area: `operation_range_cells` per cell and one `CellValue` slot of `per_formula_read_bytes` per cell, empty cells included. It then asks the `CellDataProvider` for the occupied cells of the area through `occupied_cells`. The workbook's provider answers with binary searches over its sorted rows and cells. Small areas are walked cell by cell instead. The values go to a sink chosen by the function: a sparse view for criteria functions and lookups, a number list for `SUM`-like functions, a counter for `COUNT`, or the one cell a scalar position needs.
+
+The provider contract guarantees that a position it does not list reads as empty and holds no formula, so skipping it has no effect a full walk would have, and the charges are made before any cell is read in both cases. Results and errors are therefore those of a full walk, which differential tests confirm against a dense reference implementation under several limit sets.
+
 ## Data Flow
 
 ### Reading an .xlsx file

@@ -144,7 +144,7 @@ const opts = wb.getPrintOptions("Sheet1");
 ```
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `grid_lines` / `gridLines` | `bool?` / `boolean?` | 눈금선 인쇄 |
 | `headings` | `bool?` / `boolean?` | 행/열 머리글 인쇄 |
 | `horizontal_centered` / `horizontalCentered` | `bool?` / `boolean?` | 가로 가운데 정렬 |
@@ -289,7 +289,7 @@ wb.deleteDefinedName("LocalRange", "Sheet1");
 ### DefinedNameInfo
 
 | 속성 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|-----------------|------|
+| ------ | ----------- | ----------------- | ------ |
 | `name` | `String` | `string` | 정의된 이름 |
 | `value` | `String` | `string` | 참조 또는 수식 |
 | `scope` | `DefinedNameScope` | `string?` | 시트 이름(시트 범위) 또는 `None`/`undefined`(워크북 범위) |
@@ -352,7 +352,7 @@ const props = wb.getDocProps();
 **DocProperties 속성:**
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `title` | `string?` | 제목 |
 | `subject` | `string?` | 주제 |
 | `creator` | `string?` | 작성자 |
@@ -403,7 +403,7 @@ const appProps = wb.getAppProps();
 **AppProperties 속성:**
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `application` | `string?` | 애플리케이션 이름 |
 | `doc_security` / `docSecurity` | `u32?` / `number?` | 보안 수준 |
 | `company` | `string?` | 회사 이름 |
@@ -517,7 +517,7 @@ const isProtected: boolean = wb.isWorkbookProtected();
 ### WorkbookProtectionConfig 속성
 
 | 속성 | 타입 | 기본값 | 설명 |
-|------|------|--------|------|
+| ------ | ------ | -------- | ------ |
 | `password` | `string?` | `None` | 보호 비밀번호 (레거시 해시로 저장) |
 | `lock_structure` / `lockStructure` | `bool` / `boolean?` | `false` | 시트 추가/삭제/이름 변경 차단 |
 | `lock_windows` / `lockWindows` | `bool` / `boolean?` | `false` | 창 위치/크기 변경 차단 |
@@ -598,7 +598,7 @@ const isProtected: boolean = wb.isSheetProtected("Sheet1");
 ### SheetProtectionConfig 속성
 
 | 속성 | Rust 타입 | TypeScript 타입 | 기본값 | 설명 |
-|------|-----------|-----------------|--------|------|
+| ------ | ----------- | ----------------- | -------- | ------ |
 | `password` | `Option<String>` | `string?` | `None` | 보호 비밀번호 (레거시 해시로 저장) |
 | `select_locked_cells` / `selectLockedCells` | `bool` | `boolean?` | `false` | 잠긴 셀 선택 허용 |
 | `select_unlocked_cells` / `selectUnlockedCells` | `bool` | `boolean?` | `false` | 잠기지 않은 셀 선택 허용 |
@@ -702,37 +702,41 @@ wb.calculate_all()?;
 wb.calculateAll();
 ```
 
-> 순환 참조가 발견되면 오류가 발생합니다. 최대 재귀 깊이는 256입니다.
+> 순환 참조가 발견되면 오류가 발생합니다. 최대 재귀 깊이는 1,024입니다.
 
 ### 수식 리소스 제한 (`FormulaLimits`)
 
-수식 파싱, 수식 편집, 계산은 작업마다 `FormulaLimits` 하나를 사용합니다. Rust에서는 `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, `calculate_all_with_limits`의 마지막 인수로 전달하고, `_with_limits`가 없는 메서드는 `FormulaLimits::secure_default()`를 사용합니다. Node.js에서는 `setCellFormula`, `fillFormula`, `evaluateFormula`, `calculateAll`의 마지막 `limits` 인수로 전달하며, 지정하지 않은 필드는 기본값을 따릅니다.
+수식 파싱, 수식 편집, 계산은 작업마다 `FormulaLimits` 하나를 사용합니다. Rust에서는 `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evaluate_formula_with_limits`, `calculate_all_with_limits`의 마지막 인수로 전달하고, `_with_limits`가 없는 메서드는 워크북의 신뢰 수준에 맞는 `wb.default_formula_limits()`를 사용합니다. Node.js에서는 `setCellFormula`, `fillFormula`, `evaluateFormula`, `calculateAll`의 마지막 `limits` 인수로 전달하며, 지정하지 않은 필드는 워크북의 기본 제한을 따릅니다. `FormulaLimits::secure_default()`와 `FormulaLimits::default()`는 untrusted 기본값을 반환합니다.
 
-`per_formula_*`는 수식 하나에, `operation_*`은 `calculateAll` 한 번, `evaluateFormula` 한 번, 또는 수식 편집 한 번 전체에 누적으로 적용됩니다. Node.js 필드 이름은 Rust 이름의 camelCase입니다. 각 값은 음수가 아닌 안전한 정수여야 하고 상한 이하여야 합니다. 상한을 넘는 값은 작업을 시작하기 전에 리소스 제한 오류로 거부됩니다.
+`per_formula_*`는 수식 하나에, `operation_*`은 `calculateAll` 한 번, `evaluateFormula` 한 번, 또는 수식 편집 한 번 전체에 누적으로 적용됩니다. Node.js 필드 이름은 Rust 이름의 camelCase입니다. 각 값은 음수가 아닌 안전한 정수여야 하고 상한 이하여야 합니다. 상한을 넘는 값은 작업을 시작하기 전에 리소스 제한 오류로 거부됩니다. 표의 상한은 untrusted 워크북의 상한입니다. trusted 워크북에는 `per_formula_nesting_depth`(128)와 `per_formula_binary_chain_depth`(4,096)를 제외하면 상한이 없습니다.
 
-| Rust / Node.js | 기본값 | 상한 | 설명 |
-|---|---|---|---|
-| `per_formula_input_bytes` / `perFormulaInputBytes` | 32,768 | 65,536 | 수식 하나의 UTF-8 텍스트 바이트 |
-| `per_formula_nesting_depth` / `perFormulaNestingDepth` | 64 | 128 | 중첩된 함수, 괄호, 단항 연산자 깊이 |
-| `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | 512 | 4,096 | 이어진 이항 연산자 수 |
-| `per_formula_tokens` / `perFormulaTokens` | 16,384 | 65,536 | 수식 하나의 token 수 |
-| `per_formula_ast_nodes` / `perFormulaAstNodes` | 16,384 | 32,768 | 수식 하나의 구문 트리 노드 수 |
-| `per_formula_read_bytes` / `perFormulaReadBytes` | 256 MiB | 4 GiB | 수식 하나를 평가하는 동안 셀에서 복사해 보관하는 값의 메모리(펼친 범위 포함). 넘으면 dimension `retained_bytes` |
-| `per_formula_output_bytes` / `perFormulaOutputBytes` | 1 MiB | 64 MiB | 수식 하나가 만드는 텍스트 값 하나의 UTF-8 바이트(`&`, `CONCAT`, `REPT`, `SUBSTITUTE`, `TEXT` 등). 넘으면 dimension `output_bytes` |
-| `operation_input_bytes` / `operationInputBytes` | 256 MiB | 4 GiB | 파싱하거나 검사하는 수식 텍스트 바이트 |
-| `operation_tokens` / `operationTokens` | 268,435,456 | 4,294,967,296 | 모든 수식의 token 수 |
-| `operation_ast_nodes` / `operationAstNodes` | 16,777,216 | 67,108,864 | 한 계산 동안 보관하는 구문 트리 노드 수 |
-| `operation_range_cells` / `operationRangeCells` | 268,435,456 | 4,294,967,296 | 범위 참조가 방문하거나 수식 편집이 대상으로 하는 셀 수 |
-| `operation_dependency_edges` / `operationDependencyEdges` | 67,108,864 | 1,073,741,824 | 계산 순서를 정할 때 세는 수식 셀 사이의 참조 수. 값만 있는 셀을 가리키는 범위는 셀마다 세지 않습니다 |
-| `operation_ready_queue_ops` / `operationReadyQueueOps` | 8,388,608 | 33,554,432 | 수식당 2회. 파싱 전에 검사하므로 한 계산이 다루는 수식 수도 제한합니다 |
-| `operation_evaluation_steps` / `operationEvaluationSteps` | 67,108,864 | 1,073,741,824 | 평가한 구문 트리 노드와 함수 내부 반복 작업 |
-| `operation_match_work` / `operationMatchWork` | 4,294,967,296 | 68,719,476,736 | 와일드카드와 조건 비교 작업량 |
-| `operation_output_bytes` / `operationOutputBytes` | 1 GiB | 16 GiB | 평가가 만드는 모든 텍스트의 바이트. 중간 값, 그리고 수식 편집이 쓰는 수식 텍스트와 결과를 포함합니다 |
-| `operation_read_bytes` / `operationReadBytes` | 4 GiB | 64 GiB | 평가를 위해 셀에서 복사하는 텍스트 바이트. `operationOutputBytes`와 따로 셉니다. 넘으면 dimension `output_bytes` |
+| Rust / Node.js | 기본값 | Trusted | 상한 | 설명 |
+| --- | --- | --- | --- | --- |
+| `per_formula_input_bytes` / `perFormulaInputBytes` | 32,768 | 32,768 | 65,536 | 수식 하나의 UTF-8 텍스트 바이트 |
+| `per_formula_nesting_depth` / `perFormulaNestingDepth` | 64 | 128 | 128 | 중첩된 함수, 괄호, 단항 연산자 깊이 |
+| `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | 512 | 4,096 | 4,096 | 이어진 이항 연산자 수 |
+| `per_formula_tokens` / `perFormulaTokens` | 16,384 | 65,536 | 65,536 | 수식 하나의 token 수 |
+| `per_formula_ast_nodes` / `perFormulaAstNodes` | 16,384 | 32,768 | 32,768 | 수식 하나의 구문 트리 노드 수 |
+| `per_formula_read_bytes` / `perFormulaReadBytes` | 256 MiB | 제한 없음 | 4 GiB | 수식 하나를 평가하는 동안 셀에서 복사해 보관하는 값의 메모리(펼친 범위 포함). 범위는 넓이로 셉니다. 넘으면 dimension `retained_bytes` |
+| `per_formula_output_bytes` / `perFormulaOutputBytes` | 1 MiB | 제한 없음 | 64 MiB | 수식 하나가 만드는 텍스트 값 하나의 UTF-8 바이트(`&`, `CONCAT`, `REPT`, `SUBSTITUTE`, `TEXT` 등). 넘으면 dimension `output_bytes` |
+| `operation_input_bytes` / `operationInputBytes` | 256 MiB | 제한 없음 | 4 GiB | 파싱하거나 검사하는 수식 텍스트 바이트 |
+| `operation_tokens` / `operationTokens` | 268,435,456 | 제한 없음 | 4,294,967,296 | 모든 수식의 token 수 |
+| `operation_ast_nodes` / `operationAstNodes` | 16,777,216 | 제한 없음 | 67,108,864 | 한 계산 동안 보관하는 구문 트리 노드 수 |
+| `operation_range_cells` / `operationRangeCells` | 268,435,456 | 제한 없음 | 4,294,967,296 | 범위 참조가 방문하거나 수식 편집이 대상으로 하는 셀 수. 범위는 넓이로 셉니다 |
+| `operation_dependency_edges` / `operationDependencyEdges` | 67,108,864 | 제한 없음 | 1,073,741,824 | 계산 순서를 정할 때 세는 수식 셀 사이의 참조 수. 값만 있는 셀을 가리키는 범위는 셀마다 세지 않습니다 |
+| `operation_ready_queue_ops` / `operationReadyQueueOps` | 8,388,608 | 제한 없음 | 33,554,432 | 수식당 2회. 파싱 전에 검사하므로 한 계산이 다루는 수식 수도 제한합니다 |
+| `operation_evaluation_steps` / `operationEvaluationSteps` | 67,108,864 | 제한 없음 | 1,073,741,824 | 평가한 구문 트리 노드와 함수 내부 반복 작업 |
+| `operation_match_work` / `operationMatchWork` | 4,294,967,296 | 제한 없음 | 68,719,476,736 | 와일드카드와 조건 비교 작업량 |
+| `operation_output_bytes` / `operationOutputBytes` | 1 GiB | 제한 없음 | 16 GiB | 평가가 만드는 모든 텍스트의 바이트. 중간 값, 그리고 수식 편집이 쓰는 수식 텍스트와 결과를 포함합니다 |
+| `operation_read_bytes` / `operationReadBytes` | 4 GiB | 제한 없음 | 64 GiB | 평가를 위해 셀에서 복사하는 텍스트 바이트. `operationOutputBytes`와 따로 셉니다. 넘으면 dimension `output_bytes` |
+
+기본값 열은 untrusted 워크북, Trusted 열은 trusted 워크북이 제한을 지정하지 않았을 때 쓰는 값입니다. 명시적으로 지정한 값은 신뢰 수준과 관계없이 그대로 적용됩니다.
 
 `calculate_all`은 수식을 파싱하기 전에 수식 셀 수를 세고 수식마다 ready queue 작업 2회를 검사합니다. 따라서 기본값에서 한 계산은 최대 4,194,304개의 수식을 다룹니다.
 
 제한을 넘으면 category, dimension, limit, observed, stage를 담은 리소스 제한 오류가 발생합니다. Rust에서는 `Error::ResourceLimitExceeded`이고, Node.js에서는 `isResourceLimitError`로 판별합니다. `per_formula_read_bytes`는 dimension `retained_bytes`를, `per_formula_output_bytes`, `operation_read_bytes`, `operation_output_bytes`는 `output_bytes`를 보고하고, 수식이 너무 많으면 `operation_count`를 보고합니다. 실패한 작업은 셀을 하나도 바꾸지 않습니다.
+
+넘은 제한이 untrusted 기본값이면 메시지 끝에 [안내 문구](../guide/trust-levels.md#제한-오류의-안내-문구)가 붙습니다.
 
 기본값은 큰 워크북을 처리할 수 있게 정했으므로, 악의적인 파일을 이 값으로 계산하면 제한에 걸리기 전까지 수 GB의 메모리와 수십 초의 CPU를 쓸 수 있습니다. 신뢰할 수 없는 파일에는 더 낮은 값을 지정하세요. [1.1 마이그레이션](../guide/migration-v1-1.md#신뢰할-수-없는-파일-다루기)에 보수적인 설정 예가 있습니다.
 
@@ -744,7 +748,7 @@ use sheetkit::FormulaLimits;
 let limits = FormulaLimits {
     operation_range_cells: 1 << 20,
     operation_read_bytes: 256 * 1024 * 1024,
-    ..FormulaLimits::secure_default()
+    ..wb.default_formula_limits()
 };
 wb.calculate_all_with_limits(limits)?;
 ```
@@ -755,12 +759,61 @@ wb.calculate_all_with_limits(limits)?;
 wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024 * 1024 });
 ```
 
+### 열 전체와 행 전체 참조
+
+수식에 `A:A`, `$A:$C`, `b:a`, `Sheet1!A:B`, `'My Sheet'!$B:$B` 같은 열 전체 참조와 `1:1`, `$2:3`, `Sheet1!1:3` 같은 행 전체 참조를 쓸 수 있습니다. 열 범위는 1행부터 1,048,576행까지, 행 범위는 `A`열부터 `XFD`열까지이므로 `ROWS(A:A)`는 1,048,576이고 `COLUMNS(1:1)`은 16,384입니다. `XFD`를 넘는 열(`XFE:XFE`), 0행(`0:0`), 1,048,576을 넘는 행, `A:B1`, `A:1`, `1:2A` 같은 혼합 형태는 parse 오류입니다.
+
+**Rust:**
+
+```rust
+let total = wb.evaluate_formula("Sheet1", "SUM(A:A)")?;
+let hits = wb.evaluate_formula("Sheet1", "COUNTIF(Data!B:B,\">100\")")?;
+```
+
+**TypeScript:**
+
+```typescript
+const total = wb.evaluateFormula("Sheet1", "SUM(A:A)");
+const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
+```
+
+범위를 읽을 때 평가기는 신뢰 수준과 관계없이 범위 안에서 값이 있는 셀만 방문합니다. 결과는 범위의 모든 칸을 읽을 때와 같습니다.
+
+다만 수식 제한은 셀을 읽기 전에 범위 넓이로 사용량을 셉니다. 빈 셀을 포함해 사각형 안의 셀마다 `operation_range_cells` 1칸과 `per_formula_read_bytes`의 `CellValue` 한 칸(64비트 빌드에서 32바이트)을 씁니다. untrusted 기본값에서 열 전체 참조 하나는 `operation_range_cells`의 1,048,576칸과 `per_formula_read_bytes`의 32 MiB를 쓰므로, 수식 하나에 약 8개, 계산 한 번 전체에 약 256개까지 들어갑니다. `A1:XFD1048576` 같은 시트 전체 범위는 셀을 읽기 전에 거부됩니다. 행 전체 참조 하나는 16,384칸입니다. trusted 워크북에는 이 제한이 없습니다.
+
+### 빈 셀과 하나의 값이 필요한 자리의 범위
+
+빈 셀은 Excel의 규칙을 따릅니다. 조건에서 `""`는 빈 셀과 빈 텍스트에, `"="`는 빈 셀에만, `"<>"`는 비어 있지 않은 모든 셀에 맞습니다. 피연산자가 있으면 빈 셀은 `<>` 조건에만 맞습니다. 빈 조회 값은 0이며, 조회는 빈 셀을 건너뜁니다. 결과가 빈 값인 수식은 0을 저장하고, 비교에서 빈 셀은 상대 피연산자에 따라 0, `""`, `FALSE`로 봅니다.
+
+`=A1:A5*2`처럼 셀 수식이 하나의 값이 필요한 자리에 범위를 쓰면, `calculate_all`은 Excel의 암시적 교집합처럼 수식이 있는 행이나 열(사각형이면 둘 다)과 겹치는 셀을 사용하고, 겹치는 셀이 없으면 `#VALUE!`를 반환합니다. `evaluate_formula`는 수식이 놓인 셀이 없으므로 범위의 첫 셀을 읽습니다. 확인한 경우는 [1.1 마이그레이션](../guide/migration-v1-1.md#빈-셀-처리)에 있습니다.
+
+### 사용자 정의 셀 데이터 provider
+
+평가기는 `sheetkit_core::formula`의 `CellDataProvider` trait을 통해 셀을 읽습니다. 워크북 메서드는 내장 provider를 사용합니다. 직접 가진 데이터로 수식을 계산하려면 이 trait을 구현하고 `sheetkit_core::formula::evaluate`를 호출하세요.
+
+`occupied_cells`를 구현하면 평가기가 큰 범위를 값이 있는 셀만 읽을 수 있습니다.
+
+```rust
+fn occupied_cells(
+    &self,
+    sheet: &str,
+    area: CellArea,
+    out: &mut Vec<(u32, u32)>,
+) -> Result<OccupiedCells>;
+```
+
+이 메서드는 `area`(1부터 시작하는 `min_col`, `min_row`, `max_col`, `max_row`를 양 끝 포함으로 갖는 `CellArea`) 안에서 `CellValue::Empty`가 아닌 값으로 읽힐 수 있는 모든 셀의 `(col, row)`를 행 우선 순서(행, 그다음 열)로 `out`에 추가하고 `OccupiedCells::Listed`를 반환해야 합니다. 추가하지 않은 위치는 `Empty`로 읽혀야 하고 수식을 담아서는 안 됩니다. 필요 없는 위치를 더 넣는 것은 허용됩니다. `out`은 `try_reserve`로 늘리고 할당에 실패하면 오류를 반환하세요.
+
+기본 구현은 `OccupiedCells::Unsupported`를 반환하며, 이때 평가기는 이전처럼 범위의 모든 위치를 `get_cell`로 읽습니다. 기존 구현은 그대로 컴파일되고 동작도 같지만, 시트 전체 범위 하나에 `get_cell`을 17,179,869,184번 호출합니다. 수식에 큰 범위나 열 전체 범위를 쓴다면 `occupied_cells`를 구현하세요.
+
+일부 공개 helper는 여전히 범위의 모든 위치를 읽습니다. `Evaluator::expand_range`, `Evaluator::flatten_args_to_values`, `functions::collect_criteria_range_values`는 범위의 모든 칸에 값을 만들고, `build_dependency_graph`와 `build_dependency_graph_from_parsed`는 범위의 셀마다 untrusted 기본 dependency edge 제한에 사용량을 셉니다. 평가기 자체의 함수와 `calculate_all`은 이 helper를 쓰지 않습니다.
+
 ### 지원 함수 목록 (164개, 10개 카테고리)
 
 #### 수학 함수 (Math) -- 20개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `SUM` | 합계 |
 | `PRODUCT` | 곱 |
 | `ABS` | 절대값 |
@@ -789,7 +842,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 통계 함수 (Statistical) -- 16개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `AVERAGE` | 평균 |
 | `COUNT` | 숫자 셀 개수 |
 | `COUNTA` | 비어 있지 않은 셀 개수 |
@@ -809,7 +862,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 논리 함수 (Logical) -- 10개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `IF` | 조건 분기 |
 | `AND` | 논리곱 |
 | `OR` | 논리합 |
@@ -825,7 +878,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 텍스트 함수 (Text) -- 15개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `LEN` | 문자열 길이 |
 | `LOWER` | 소문자 변환 |
 | `UPPER` | 대문자 변환 |
@@ -847,7 +900,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 정보 함수 (Information) -- 11개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `ISNUMBER` | 숫자 여부 |
 | `ISTEXT` | 텍스트 여부 |
 | `ISBLANK` | 빈 셀 여부 |
@@ -872,7 +925,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 날짜/시각 함수 (Date/Time) -- 17개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `DATE` | 연/월/일로 날짜 생성 |
 | `TODAY` | 오늘 날짜 |
 | `NOW` | 현재 날짜 및 시각 |
@@ -894,7 +947,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 찾기/참조 함수 (Lookup) -- 11개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `VLOOKUP` | 세로 방향 조회 |
 | `HLOOKUP` | 가로 방향 조회 |
 | `INDEX` | 범위에서 값 추출 |
@@ -910,7 +963,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 재무 함수 (Financial) -- 21개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `FV` | 미래 가치 |
 | `PV` | 현재 가치 |
 | `NPV` | 순현재가치 |
@@ -936,7 +989,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 #### 공학 함수 (Engineering) -- 33개
 
 | 함수 | 설명 |
-|------|------|
+| ------ | ------ |
 | `BIN2DEC` | 2진수를 10진수로 변환 |
 | `BIN2HEX` | 2진수를 16진수로 변환 |
 | `BIN2OCT` | 2진수를 8진수로 변환 |
@@ -970,6 +1023,8 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 | `BESSELJ` | Bessel 함수 J |
 | `BESSELK` | 수정 Bessel 함수 K |
 | `BESSELY` | Bessel 함수 Y |
+
+> 참고: 함수 이름은 대소문자를 구분하지 않으며, 지원하지 않는 함수는 오류를 반환합니다. 평가기는 셀 참조(A1, $B$2), 범위 참조(A1:C10), 열 전체와 행 전체 참조(A:A, 1:1), 다른 시트 참조(Sheet2!A1), 표준 연산자(+, -, *, /, ^, &, 비교 연산자)를 지원합니다.
 
 ---
 
@@ -1064,7 +1119,7 @@ for (const t of tables) {
 **PivotTableInfo 구조:**
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `name` | `string` | 피벗 테이블 이름 |
 | `source_sheet` / `sourceSheet` | `string` | 소스 데이터 시트 이름 |
 | `source_range` / `sourceRange` | `string` | 소스 데이터 범위 |
@@ -1090,7 +1145,7 @@ wb.deletePivotTable("SalesPivot");
 ### PivotTableConfig 구조
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `name` | `string` | 피벗 테이블 이름 |
 | `source_sheet` / `sourceSheet` | `string` | 소스 데이터가 있는 시트 |
 | `source_range` / `sourceRange` | `string` | 소스 데이터 범위 (예: "A1:D100") |
@@ -1103,7 +1158,7 @@ wb.deletePivotTable("SalesPivot");
 ### AggregateFunction (집계 함수)
 
 | 값 | 설명 |
-|----|------|
+| ---- | ------ |
 | `sum` | 합계 |
 | `count` | 개수 |
 | `average` | 평균 |
@@ -1259,7 +1314,7 @@ try {
 Rust에서는 `write_row_with_options`를 사용하여 행별 옵션을 지정할 수 있습니다.
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `height` | `Option<f64>` | 행 높이 (포인트) |
 | `visible` | `Option<bool>` | 행 표시 여부 |
 | `outline_level` | `Option<u8>` | 아웃라인 수준 (0-7) |
@@ -1366,14 +1421,14 @@ assert!(!is_date_format_code("0%"));
 ## 부록: 제한 사항
 
 | 항목 | 제한 |
-|------|------|
+| ------ | ------ |
 | 최대 열 수 | 16,384 (XFD) |
 | 최대 행 수 | 1,048,576 |
 | 최대 셀 문자 수 | 32,767 |
 | 최대 행 높이 | 409 포인트 |
 | 최대 아웃라인 수준 | 7 |
 | 최대 스타일 XF 수 | 65,430 |
-| 수식 최대 재귀 깊이 | 256 |
+| 수식 최대 재귀 깊이 | 1,024 |
 | 지원 수식 함수 수 | 164 / 456 |
 
 ---
@@ -1389,7 +1444,7 @@ assert!(!is_date_format_code("0%"));
 #### `SparklineType` (Rust) / `sparklineType` (TypeScript)
 
 | 값 | Rust | TypeScript | OOXML |
-|------|------|------------|-------|
+| ------ | ------ | ------------ | ------- |
 | Line | `SparklineType::Line` | `"line"` | (default, omitted) |
 | Column | `SparklineType::Column` | `"column"` | `"column"` |
 | Win/Loss | `SparklineType::WinLoss` | `"winloss"` or `"stacked"` | `"stacked"` |
@@ -1405,7 +1460,7 @@ let config = SparklineConfig::new("Sheet1!A1:A10", "B1");
 필드:
 
 | 필드 | 타입 | 기본값 | 설명 |
-|------|------|--------|------|
+| ------ | ------ | -------- | ------ |
 | `data_range` | `String` | (필수) | 데이터 소스 범위 (예: `"Sheet1!A1:A10"`) |
 | `location` | `String` | (필수) | 스파크라인이 렌더링되는 셀 (예: `"B1"`) |
 | `sparkline_type` | `SparklineType` | `Line` | 스파크라인 차트 유형 |
@@ -1513,6 +1568,7 @@ wb.removeSparkline('Sheet1', 'B1');
 ### 유효성 검사
 
 `validate_sparkline_config` 함수(Rust)는 다음을 확인합니다:
+
 - `data_range`가 비어 있지 않음
 - `location`이 비어 있지 않음
 - `line_weight`(설정된 경우) 유한한 양수 여부
@@ -1854,10 +1910,23 @@ await wb.saveWithPassword("encrypted.xlsx", "secret");
 
 일반 path 저장과 마찬가지로 암호화 저장도 대상 파일을 원자적으로 교체하지만, 기본값에서는 storage flush를 요청하지 않습니다. 파일을 flush하고 디렉터리를 sync하려면 Rust에서는 `SaveOptions { durable: true }`와 함께 `save_with_password_with_options`를 사용하고, Node.js에서는 네 번째 인수로 `{ durable: true }`를 전달하세요. 자세한 내용은 [opt-in 저장 durability](../guide/migration-v1.md#opt-in-save-durability)를 참고하세요.
 
+암호화 저장은 워크북의 `default_crypt_limits()`와 `default_save_limits()`를 사용합니다. untrusted 워크북은 package를 메모리에서 처리하며 암호화된 package를 기본 128 MiB, 상한 2 GiB로 제한합니다. trusted 워크북에서는 `CryptLimits`와 `SaveLimits`의 기본 제한이 모두 해제됩니다.
+
+### 큰 암호화 파일
+
+trusted 워크북은 암호화된 package가 4 GiB를 넘는 파일도 저장하고 다시 엽니다. untrusted 워크북의 동작은 바뀌지 않습니다.
+
+- **저장:** 암호화하지 않은 package를 256 MiB까지는 메모리에, 그보다 크면 임시 파일에 씁니다. 그런 다음 package를 4 KiB 단위로 암호화해 대상 위치의 임시 파일에 쓰고, 완성된 컨테이너의 크기로 출력 제한을 검사한 뒤 대상 파일을 교체합니다. 실패하면 임시 파일을 지웁니다. package 크기의 약 두 배만큼 임시 디스크 공간이 필요합니다.
+- **열기:** 파일이나 버퍼의 컨테이너를 제자리에서 읽으며 스트림으로 복호화합니다. 복호화한 package가 256 MiB를 넘으면 임시 파일에 보관하므로 package 크기만큼 임시 디스크 공간이 필요합니다. 이렇게 연 워크북은 part를 원본 파일이 아니라 그 임시 파일에서 읽습니다. Agile 파일은 전체 stream의 HMAC 검증이 끝난 뒤에만 파싱합니다. Standard Encryption에는 무결성 검사가 없습니다.
+- **명시적 제한:** 명시적으로 지정한 암호화 제한(`crypt_limits` / `cryptLimits`)과 `require_authenticated_encryption`은 두 신뢰 수준 모두에 적용됩니다.
+- **ZIP64:** 내부 package에서 ZIP64가 필요한 entry에만 ZIP64 필드를 씁니다.
+
+Node.js의 `openBufferWithPassword`는 런타임이 허용하는 가장 큰 `Buffer` 크기의 제한도 받습니다. 2026-11-18에 Microsoft Excel 16.115 for Mac에서 SheetKit으로 저장한 4.94 GB의 워크북을 암호 없이 한 번, 암호를 지정해 한 번 열었고, 첫 셀과 마지막 셀의 값이 저장한 값과 같았습니다. 다른 애플리케이션에서는 확인하지 않았습니다.
+
 ### 에러 타입
 
 | 에러 | Rust | TypeScript | 설명 |
-|------|------|-----------|------|
+| ------ | ------ | ----------- | ------ |
 | 파일 암호화됨 | `Error::FileEncrypted` | 에러 메시지: `"file is encrypted, password required"` | `open()`으로 암호화된 파일을 열 때 반환 |
 | 잘못된 비밀번호 | `Error::IncorrectPassword` | 에러 메시지: `"incorrect password"` | `open_with_password()`에 잘못된 비밀번호 전달 시 반환 |
 | 미지원 방식 | `Error::UnsupportedEncryption(String)` | 에러 메시지: `"unsupported encryption method: ..."` | 지원하지 않는 암호화 버전 |
@@ -1895,7 +1964,7 @@ try {
 ### 암호화 상세 사양
 
 | 항목 | 값 |
-|------|------|
+| ------ | ------ |
 | 알고리즘 | AES-256-CBC |
 | 해시 | SHA-512 |
 | 키 유도 반복 횟수 | 100,000 |
@@ -1946,6 +2015,12 @@ const sheet = new SheetData(buf);
 ```
 
 `new SheetData(null)`은 빈 시트입니다. 길이가 0이거나 형식이 잘못된 버퍼는 Rust 디코더와 마찬가지로 예외를 던집니다. 버전 2와 버전 3(문자열 참조 포함) v2 버퍼를 모두 읽습니다.
+
+두 번째 인수 `SheetDataOptions`의 `maxPositionalCells`는 `toArray()`와 `rows()`가 sparse 버퍼에서 만드는 위치 배열의 칸 수를 제한합니다. 양의 안전한 정수나 `Infinity`(제한 없음)를 받고, 다른 값은 `TypeError`를 던집니다. 기본값은 10,000,000과 값이 있는 셀 수의 4배 중 큰 값입니다. trusted 워크북의 `toJSON`, `toCSV`, `toHTML`은 이 제한 없이 디코딩합니다.
+
+```typescript
+const sheet = new SheetData(buf, { maxPositionalCells: Infinity });
+```
 
 **속성:**
 
@@ -2019,7 +2094,7 @@ sheet.columnName(25);  // 'Z'
 ### API 사용 시기
 
 | API | 메모리 | 지연 시간 | 적합한 경우 |
-|-----|--------|-----------|-------------|
+| ----- | -------- | ----------- | ------------- |
 | `getRows()` | 중간 (모든 셀을 객체로 디코딩) | 전체를 한 번에 | 하위 호환성, 모든 셀 순회 |
 | `getRowsBuffer()` + `SheetData` | 낮음 (Buffer + 필요 시 디코딩) | 접근 시마다 | 대용량 시트, 임의 접근, 셀 일부만 읽기 |
 | `getRowsBuffer()` (raw) | 최소 (Buffer만) | 없음 | 커스텀 디코더, 네트워크 전송, 캐싱 |
@@ -2082,7 +2157,7 @@ console.log("Zoom:", opts.zoomScale);
 ### SheetViewOptions
 
 | 필드 | Rust 타입 | TS 타입 | 설명 |
-|------|-----------|---------|------|
+| ------ | ----------- | --------- | ------ |
 | `show_gridlines` / `showGridlines` | `Option<bool>` | `boolean?` | 눈금선 표시 (기본값: true) |
 | `show_formulas` / `showFormulas` | `Option<bool>` | `boolean?` | 결과 대신 수식 표시 (기본값: false) |
 | `show_row_col_headers` / `showRowColHeaders` | `Option<bool>` | `boolean?` | 행/열 헤더 표시 (기본값: true) |
@@ -2093,7 +2168,7 @@ console.log("Zoom:", opts.zoomScale);
 ### ViewMode
 
 | Rust | TypeScript | 설명 |
-|---|---|---|
+| --- | --- | --- |
 | `ViewMode::Normal` | `"normal"` | 일반 편집 보기 (기본값) |
 | `ViewMode::PageBreak` | `"pageBreak"` | 페이지 나누기 미리 보기 |
 | `ViewMode::PageLayout` | `"pageLayout"` | 페이지 레이아웃 보기 |
@@ -2152,7 +2227,7 @@ const vis = wb.getSheetVisibility("Hidden"); // "hidden"
 ### SheetVisibility
 
 | Rust | TypeScript | 설명 |
-|---|---|---|
+| --- | --- | --- |
 | `SheetVisibility::Visible` | `"visible"` | 시트 탭이 표시됩니다 (기본값) |
 | `SheetVisibility::Hidden` | `"hidden"` | 숨김 상태이며 사용자가 UI를 통해 숨김 해제할 수 있습니다 |
 | `SheetVisibility::VeryHidden` | `"veryHidden"` | 숨김 상태이며 코드를 통해서만 숨김 해제할 수 있습니다 |
@@ -2215,7 +2290,7 @@ if (modules) {
 ### VbaModule / JsVbaModule
 
 | 필드 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|----------------|------|
+| ------ | ----------- | ---------------- | ------ |
 | `name` | `String` | `string` | 모듈 이름 |
 | `source_code` / `sourceCode` | `String` | `string` | 압축 해제된 VBA 소스 코드 |
 | `module_type` / `moduleType` | `VbaModuleType` | `string` | `standard`, `class`, `form`, `document`, `thisWorkbook` 중 하나 |
@@ -2389,7 +2464,7 @@ const persons = wb.getPersons();
 ### ThreadedCommentInput / JsThreadedCommentInput
 
 | 필드 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|----------------|------|
+| ------ | ----------- | ---------------- | ------ |
 | `author` | `String` | `string` | 작성자 표시 이름 (person list에 자동 추가) |
 | `text` | `String` | `string` | 댓글 텍스트 |
 | `parent_id` / `parentId` | `Option<String>` | `string?` | 답글 시 부모 댓글 ID |
@@ -2397,7 +2472,7 @@ const persons = wb.getPersons();
 ### ThreadedCommentData / JsThreadedCommentData
 
 | 필드 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|----------------|------|
+| ------ | ----------- | ---------------- | ------ |
 | `id` | `String` | `string` | 고유 댓글 ID |
 | `cell_ref` / `cellRef` | `String` | `string` | 셀 참조 (예: "A1") |
 | `text` | `String` | `string` | 댓글 텍스트 |
@@ -2410,7 +2485,7 @@ const persons = wb.getPersons();
 ### PersonInput / JsPersonInput
 
 | 필드 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|----------------|------|
+| ------ | ----------- | ---------------- | ------ |
 | `display_name` / `displayName` | `String` | `string` | 사람 표시 이름 |
 | `user_id` / `userId` | `Option<String>` | `string?` | 사용자 식별자 (예: 이메일) |
 | `provider_id` / `providerId` | `Option<String>` | `string?` | ID 공급자 식별자 |
@@ -2418,7 +2493,7 @@ const persons = wb.getPersons();
 ### PersonData / JsPersonData
 
 | 필드 | Rust 타입 | TypeScript 타입 | 설명 |
-|------|-----------|----------------|------|
+| ------ | ----------- | ---------------- | ------ |
 | `id` | `String` | `string` | 고유 사람 ID |
 | `display_name` / `displayName` | `String` | `string` | 사람 표시 이름 |
 | `user_id` / `userId` | `Option<String>` | `string?` | 사용자 식별자 |
@@ -2435,7 +2510,7 @@ const persons = wb.getPersons();
 #### 셀 및 참조 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `InvalidCellReference(String)` | `invalid cell reference: {0}` | 유효하지 않은 A1 스타일 참조 |
 | `InvalidRowNumber(u32)` | `invalid row number: {0}` | 행 번호가 1..=1,048,576 범위 밖 |
 | `InvalidColumnNumber(u32)` | `invalid column number: {0}` | 열 번호가 1..=16,384 범위 밖 |
@@ -2446,7 +2521,7 @@ const persons = wb.getPersons();
 #### 시트 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `SheetNotFound { name }` | `sheet '{name}' does not exist` | 해당 이름의 시트가 워크북에 없음 |
 | `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | 중복된 시트 이름 |
 | `InvalidSheetName(String)` | `invalid sheet name: {0}` | Excel 이름 규칙을 위반 |
@@ -2454,7 +2529,7 @@ const persons = wb.getPersons();
 #### 스타일 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `StyleNotFound { id }` | `style not found: {id}` | 스타일 ID가 스타일시트에 없음 |
 | `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | 등록된 스타일 수가 너무 많음 |
 | `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | 열 너비 > 255 |
@@ -2471,7 +2546,7 @@ const persons = wb.getPersons();
 #### 수식 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `CircularReference { cell }` | `circular reference detected at {cell}` | 수식에서 순환 참조 감지 |
 | `UnknownFunction { name }` | `unknown function: {name}` | 인식할 수 없는 함수 이름 |
 | `WrongArgCount { name, expected, got }` | `function {name} expects {expected} arguments, got {got}` | 잘못된 인수 개수 |
@@ -2487,7 +2562,7 @@ const persons = wb.getPersons();
 #### 기능별 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `PivotTableNotFound { name }` | `pivot table '{name}' not found` | 피벗 테이블이 존재하지 않음 |
 | `PivotTableAlreadyExists { name }` | `pivot table '{name}' already exists` | 중복된 피벗 테이블 이름 |
 | `TableNotFound { name }` | `table '{name}' not found` | 테이블이 존재하지 않음 |
@@ -2504,7 +2579,7 @@ const persons = wb.getPersons();
 #### StreamWriter 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `StreamRowAlreadyWritten { row }` | `row {row} has already been written` | 행은 오름차순으로 작성해야 합니다 |
 | `StreamAlreadyFinished` | `stream writer already finished` | Writer가 이미 완료됨 |
 | `StreamColumnsAfterRows` | `cannot set column width after rows have been written` | 열 설정은 행 작성 전에 해야 합니다 |
@@ -2512,7 +2587,7 @@ const persons = wb.getPersons();
 #### 파일 I/O 및 ZIP 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `Io(std::io::Error)` | `I/O error: {0}` | OS 수준의 I/O 에러 |
 | `Zip(String)` | `ZIP error: {0}` | ZIP 아카이브 읽기/쓰기 에러 |
 | `XmlParse(String)` | `XML parse error: {0}` | 잘못된 형식의 XML |
@@ -2524,7 +2599,7 @@ const persons = wb.getPersons();
 #### 암호화 에러
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `FileEncrypted` | `file is encrypted, password required` | 파일에 비밀번호가 필요합니다 |
 | `IncorrectPassword` | `incorrect password` | 잘못된 복호화 비밀번호 |
 | `UnsupportedEncryption(String)` | `unsupported encryption method: {0}` | 알 수 없는 암호화 알고리즘 |
@@ -2532,8 +2607,9 @@ const persons = wb.getPersons();
 #### 기타
 
 | Variant | 메시지 | 설명 |
-|---------|--------|------|
+| --------- | -------- | ------ |
 | `InvalidArgument(String)` | `invalid argument: {0}` | 일반적인 유효하지 않은 매개변수 |
+| `ResourceLimitExceeded(ResourceLimitError)` | `resource limit exceeded: operation=... category=... dimension=... limit=... observed=...` | 크기, 개수, 작업량 제한을 넘었습니다. 제한이 untrusted 기본값이면 메시지 끝에 [안내 문구](../guide/trust-levels.md#제한-오류의-안내-문구)가 붙고 `ResourceLimitError::suggests_trust()`가 `true`를 반환합니다. |
 | `Internal(String)` | `internal error: {0}` | 분류되지 않은 내부 에러 |
 
 ### TypeScript 에러 처리

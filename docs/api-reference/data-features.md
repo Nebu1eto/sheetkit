@@ -971,6 +971,8 @@ Convert a sheet to a CSV string. Values are quoted as needed and separated by co
 
 Every record spans columns 1 through the last used column, with an empty field for each column that has no value, so every value stays under its header. The output matches the Rust `serialize_csv` and the CLI byte for byte.
 
+On an untrusted workbook the CSV is limited to 64 MiB (`MAX_CSV_OUTPUT_BYTES`), and a larger `limits.maxOutputBytes` is capped at that value. A trusted workbook has no default CSV limit and honors any `maxOutputBytes` you pass. In Rust, `serialize_csv` and `serialize_csv_with_policy` keep the 64 MiB limit, and `serialize_csv_with_limit(rows, policy, limit)` takes the limit as an argument; pass `u64::MAX` for trusted data.
+
 ```typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
@@ -984,6 +986,8 @@ const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 Convert a sheet to an HTML `<table>` string. All text content is XSS-safe (HTML-escaped).
 
 Each row keeps its values in their columns. In the default sparse mode, one empty `<td>` (with `colspan` when it covers more than one column) fills each gap, so the size of the output tracks the occupied cells. `limits.maxOutputBytes` is checked before each cell is added.
+
+Without `limits.maxOutputBytes`, the HTML is limited to 512 MiB on an untrusted workbook and is unlimited on a trusted one.
 
 ```typescript
 const html = wb.toHTML("Sheet1");
@@ -1029,7 +1033,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 | `quote` | `string` | `"\""` | Quote character |
 | `lineEnding` | `string` | `"\n"` | Line ending |
 | `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | Neutralize formula-capable text by default and quote fields containing `,`, `;`, or TAB whatever the delimiter, so a spreadsheet that splits on another list separator still sees one field; raw exchange requires an explicit opt-in |
-| `limits` | `TraversalLimits?` | finite secure defaults | Bounds traversal and returned UTF-8 output bytes |
+| `limits` | `TraversalLimits?` | the workbook's defaults | Bounds traversal and returned UTF-8 output bytes. Fields you omit follow the workbook's [trust level](../guide/trust-levels.md). |
 
 **ToHTMLOptions:**
 

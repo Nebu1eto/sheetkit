@@ -394,6 +394,20 @@ const result = wb.evaluateFormula('Sheet1', 'SUM(A1:A3)');
 wb.calculateAll();
 ```
 
+#### Whole-column and whole-row references
+
+Formulas can refer to whole columns (`A:A`, `$B:$D`, `Sheet2!C:C`) and whole rows (`1:1`, `Sheet2!2:5`). A range read visits only the cells that hold values.
+
+```rust
+let total = wb.evaluate_formula("Sheet1", "SUM(A:A)")?;
+```
+
+```typescript
+const total = wb.evaluateFormula('Sheet1', 'SUM(A:A)');
+```
+
+The formula limits charge each range by its area. On an untrusted workbook at the default limits, one calculation can read about 256 whole columns and one formula about 8 before a limit stops it. Trusted workbooks, including every new workbook, have no such limit; open a large file from a trusted source with `trust: 'trusted'` when its formulas use whole columns. See [Trust Levels](./trust-levels.md) and [Formula Limits](../api-reference/advanced.md#formula-limits).
+
 ---
 
 ### Pivot Tables
@@ -765,6 +779,8 @@ console.log(wb4.encryptionType); // 'agile'
 > Note: In Node.js, a password string that contains an unpaired UTF-16 surrogate is rejected with `invalid argument: password contains an unpaired UTF-16 surrogate`, on both open and save. Rust strings cannot hold such values, so both APIs accept the same set of passwords.
 
 > Note: The `encryption` feature must be enabled in Rust (`sheetkit = { features = ["encryption"] }`). Node.js bindings always include encryption support.
+
+Trusted workbooks can save and open encrypted files whose package is larger than 4 GiB: encryption and decryption are streamed through temporary files instead of held in memory. Untrusted workbooks keep finite limits. See [Large encrypted workbooks](./trust-levels.md#large-encrypted-workbooks).
 
 ---
 

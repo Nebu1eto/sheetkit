@@ -64,6 +64,43 @@ pnpm test
 
 `pnpm build` 파이프라인은 세 단계를 순서대로 실행합니다: `build:napi` (Rust 컴파일 및 `binding.js`/`binding.d.ts` 생성), `typecheck` (tsc --noEmit), `build:ts` (tsdown으로 `.ts`를 `.js`로 트랜스파일하고 `.d.ts` 선언 생성). 생성된 `.js`와 `.d.ts` 파일은 gitignore 처리되며, TypeScript 소스만 커밋됩니다.
 
+## 대용량 테스트
+
+GiB 단위 입력을 만드는 테스트는 시간이 오래 걸리고 디스크를 많이 쓰므로 CI에서 실행하지 않습니다. 대용량 입력이 필요한 경로(4 GiB를 넘는 part와 암호화 파일, trusted 워크북의 큰 출력, 열 전체 수식 등)를 바꿨을 때 직접 실행하세요. 검증 게이트가 아닙니다.
+
+```bash
+pnpm test:heavy        # Rust와 Node.js 대용량 테스트를 차례로 실행
+pnpm test:heavy:rust   # SHEETKIT_HEAVY_TESTS=1 cargo test --workspace --release --features sheetkit-core/encryption -- --ignored
+pnpm test:heavy:node   # Node.js 바인딩을 빌드한 뒤 SHEETKIT_HEAVY_TESTS=1로 *.heavy.spec.ts만 실행
+```
+
+- 두 언어 모두 환경 변수 `SHEETKIT_HEAVY_TESTS=1`로 켭니다. 위 명령은 이 변수를 직접 설정합니다.
+- Rust 대용량 테스트는 `#[ignore]`로 표시되어 있으므로 `--ignored`로 실행합니다. 입력이 크므로 `--release`로 빌드하세요. `SHEETKIT_HEAVY_TESTS=1` 없이 `--ignored`로 실행하면 테스트가 `heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)` 메시지와 함께 바로 실패합니다.
+- `#[ignore]`로 표시한 테스트도 `cargo test`를 실행할 때마다 컴파일됩니다.
+- `pnpm test:heavy:rust`는 workspace의 `#[ignore]` 테스트를 모두 실행하므로 `crates/sheetkit-core/tests/formula_default_limits_regression.rs`의 수식 작업량 테스트도 함께 실행합니다. 이 테스트는 debug 빌드에서 너무 느려 항상 `#[ignore]`로 표시되어 있으며, `SHEETKIT_HEAVY_TESTS`는 확인하지 않습니다.
+- Node.js 대용량 테스트는 `__test__/*.heavy.spec.ts` 파일이며, suite를 `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`로 감쌉니다. `pnpm test`는 이 파일의 타입을 검사하고 skipped로 표시합니다.
+- 테스트는 입력을 직접 만들어 시스템 임시 디렉터리에 씁니다. `TMPDIR`을 여유 공간이 40 GiB 이상인 볼륨으로 지정하세요.
+- `SHEETKIT_HEAVY_KEEP_DIR`을 지정하면 `heavy_trusted_encrypted_round_trip_above_4_gib`가 만든 암호화 워크북을 지우지 않고 그 디렉터리로 옮깁니다.
+
+테스트 하나만 실행하려면 테스트 이름을 넘기세요.
+
+```bash
+pnpm test:heavy:rust heavy_reader_event_limit_matrix --exact
+SHEETKIT_HEAVY_TESTS=1 cargo test -p sheetkit-core --release --features encryption --test heavy_encryption_regression -- --ignored --exact heavy_trusted_encrypted_round_trip_above_4_gib
+```
+
+대용량 테스트 목록은 다음과 같습니다.
+
+| 테스트 | 위치 | 내용 |
+| --- | --- | --- |
+| `heavy_reader_event_limit_matrix` | `crates/sheetkit-core/tests/heavy_reader_limits_regression.rs` | 모든 워크시트 읽기 경로에서 건너뛴 XML 이벤트 한도의 경계 |
+| `heavy_trusted_full_sheet_round_trip`, `heavy_trusted_part_above_4_gib_uses_zip64` | `crates/sheetkit-core/tests/heavy_trust_regression.rs` | trusted 워크북의 전체 높이 시트와 4 GiB를 넘는 part(ZIP64) |
+| `heavy_serialized_part_above_4_gib_is_written_again_with_zip64` | `crates/sheetkit-core/src/workbook/trust_tests.rs` | 크기를 미리 알 수 없는 part가 4 GiB를 넘을 때 ZIP64로 다시 쓰기 |
+| `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs` | 4 GiB를 넘는 스트림의 암호화와 복호화 |
+| `heavy_trusted_encrypted_round_trip_above_4_gib` | `crates/sheetkit-core/tests/heavy_encryption_regression.rs` | 4 GiB를 넘는 암호화 워크북의 저장과 다시 열기 |
+| `heavy_trusted_whole_column_workloads` | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | trusted 워크북에서 값이 가득 찬 열에 대한 열 전체 수식 |
+| `trust-large-output.heavy.spec.ts` | `packages/sheetkit/__test__/` | trusted 워크북의 64 MiB를 넘는 CSV 출력과 untrusted 오류의 안내 문구 |
+
 ## 개발 워크플로우
 
 SheetKit은 TDD (테스트 주도 개발) 접근 방식을 따릅니다:
@@ -81,6 +118,8 @@ SheetKit은 TDD (테스트 주도 개발) 접근 방식을 따릅니다:
 - [ ] `cargo clippy --workspace` -- 경고 없음
 - [ ] `cargo fmt --check` -- 포매팅 올바름
 - [ ] `cd packages/sheetkit && npx vitest run` -- Node.js 테스트 통과 (바인딩이 변경된 경우)
+
+선택 사항이며 게이트가 아닙니다: 대용량 입력 경로를 바꿨다면 `pnpm test:heavy`를 실행하세요([대용량 테스트](#대용량-테스트)).
 
 ## 코드 스타일
 

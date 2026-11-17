@@ -186,6 +186,42 @@ Node.js 바인딩은 `inner` 필드 패턴을 따릅니다: napi `Workbook` 클�
 
 napi v3의 `Either` 타입은 `JsUnknown` 대신 다형 값에 사용되어 Rust와 TypeScript 양쪽에서 타입 안전성을 제공합니다.
 
+### 신뢰 수준
+
+각 `Workbook`은 신뢰 수준에 맞게 확정한 제한 한 벌을 가집니다. 열기, 암호화, VBA, 저장, 스트림, 순회, 수식, 출력 제한과 건너뛴 XML 이벤트 한도가 여기에 들어갑니다. 파일을 열 때는 `OpenOptions`에서 이 값을 정합니다. `Trust::Trusted`이면 열기, 암호화, VBA 제한 가운데 untrusted 기본값 그대로인 것은 제한 없음이 되고, 다른 값으로 지정한 제한은 유지됩니다. `Workbook::new()`는 trusted로 시작합니다. `set_trust`는 열 때 요청한 제한에서 다시 값을 정하므로, 신뢰 수준을 올려도 명시적인 값은 남습니다. 작업은 시작할 때 이 제한을 읽으므로, 신뢰 수준을 올린 뒤에 lazy 방식으로 읽는 시트와 보조 part는 새 제한을 사용합니다. 리소스 제한 오류는 만들어질 때 그 limit이 trusted가 해제하는 untrusted 기본값인지 기록하며, 이 표시에 따라 안내 문구가 붙습니다. [신뢰 수준](./guide/trust-levels.md)을 참고하세요.
+
+### 워크시트 읽기
+
+워크시트 part는 quick-xml의 저수준 이벤트 reader로 한 번에 읽습니다. `sheetData` 안의 행과 셀은 바로 타입이 있는 모델로 만듭니다. `sheetData` 앞의 요소는 작은 head 문서로, 뒤의 요소는 tail 문서로 모아 quick-xml의 serde 역직렬화기로 파싱합니다. 전용 reader가 조각으로 넘기는 일부 특이한 셀(fallback 셀)도 같은 방식으로 파싱합니다. 전용 reader는 XML 1.0의 텍스트와 속성 정규화, 그리고 `conditionalFormatting`이 `sheetData` 뒤에 오는 Excel의 스키마 순서를 구현합니다.
+
+XML 1.1 워크시트와 `conditionalFormatting`이 `sheetData` 앞에 있는 워크시트는 serde 경로로 읽습니다. 이 경로는 `sheetData`를 임시 파일에 옮겨 별도 문서로 파싱하고, 워크시트의 나머지를 또 하나의 문서로 파싱합니다. 전용 reader가 요소, 속성, 텍스트마다 serde의 처리를 그대로 재현하므로 두 경로는 같은 모델과 같은 파싱 오류를 만들며, differential test가 두 경로를 비교합니다. 차이는 두 가지입니다. serde 경로는 더 느리고, 쓰기 가능한 임시 디렉터리가 필요합니다. 임시 파일을 만들거나 쓸 수 없으면 워크시트를 읽을 때 I/O 오류로 실패합니다. 1.0은 이런 워크시트를 임시 파일 없이 읽었습니다.
+
+문서에 오류가 여러 개 있으면 전용 reader는 문서 순서대로 보고합니다. 다만 `sheetData` 앞의 요소는 `sheetData`가 시작될 때 파싱하므로, 그 부분의 구문 오류가 더 앞에 있는 값 오류보다 먼저 발견됩니다. serde 경로는 `sheetData`를 그 끝에서, 워크시트의 나머지를 마지막에 파싱하므로 여러 오류 가운데 다른 것을 보고할 수 있습니다. 이 경로에서는 타입 요소 한도 오류의 observed 값도 다를 수 있습니다.
+
+#### 건너뛴 XML 이벤트 한도
+
+quick-xml의 serde 역직렬화기는 잠시 미뤄 두어야 하는 XML 이벤트를 버퍼에 담습니다. 예를 들어 어떤 요소의 목록이 시작된 뒤에 나오는 그 요소의 다른 자식이 그렇습니다. SheetKit은 이 버퍼를 범위마다 제한합니다. 워크시트에는 두 범위가 있습니다. 행 수 제한을 적용한 뒤의 `sheetData`, 그리고 `sheetData`를 빈 요소로 바꾼 나머지 워크시트입니다. shared strings part와 그 밖의 타입 part는 각각 하나의 범위입니다.
+
+시작 태그, 끝 태그, 텍스트가 이벤트로 세어지며, 공백 텍스트, 주석, 처리 명령은 세지 않습니다. 한 요소 안에서 목록 필드의 첫 항목을 읽은 뒤에는, 그 목록의 항목이 아닌 이후 자식을 요소가 끝날 때까지 모두 미뤄 두며, 요소가 끝나면 버퍼가 다시 줄어듭니다. 이미 한도만큼 찬 버퍼에 이벤트를 더 넣으려 하면 `deserializer buffered 4194304 events, limit exceeded` 오류(끝에 [안내 문구](./guide/trust-levels.md#제한-오류의-안내-문구)가 붙습니다)가 납니다. 한도는 untrusted 워크북에서 4,194,304개이고 trusted 워크북에는 없습니다.
+
+모든 읽기 경로가 정확히 같은 방식으로 세므로, 같은 문서는 전용 reader와 serde 경로에서 똑같이 통과하거나 실패합니다. `sheetData`가 별도 범위이므로, 큰 `sheetData` 앞에 `conditionalFormatting`이 있는 워크시트도 이제 열립니다. 이전에는 문서 전체를 한 번에 파싱하면서 `sheetData`의 모든 이벤트를 미뤄 두었습니다.
+
+### 워크시트 쓰기
+
+저장할 때 `sheetData`는 직접 씁니다. 행과 셀을 버퍼에 서식화하고, 버퍼가 커지면 ZIP entry로 내보냅니다. 그 밖의 워크시트 요소와 서식 있는 인라인 텍스트가 든 셀은 quick-xml의 serializer로 스키마 순서에 따라 필드마다 씁니다. 직접 쓴 결과는 같은 모델을 quick-xml의 serializer로 쓴 결과와 정확히 같으며, differential test와 fuzz target이 이를 바이트 단위로 확인합니다.
+
+`sheetData`의 문자는 한 번에 처리합니다. 값을 escape하고, XML 1.0에 담을 수 없는 문자는 쓰는 동안 제거합니다. 다른 요소의 직렬화 결과는 이전과 같이 저장 시 문자 필터를 거칩니다. part 크기 제한은 바이트를 쓰는 동안 검사하므로, 너무 큰 워크시트는 제한에 이른 시점에 멈춥니다. trusted 제한에서 ZIP32 범위를 넘어선 part는 ZIP64로 다시 씁니다. StreamWriter는 자체 행 형식을 유지합니다.
+
+### 암호화 package
+
+암호화 저장과 열기는 Agile과 Standard 복호화, Agile 암호화를 하나의 스트림 구현으로 처리합니다. trusted 워크북을 저장할 때는 암호화하지 않은 package를 임시 파일(작으면 메모리)에 쓰고, 4 KiB 단위로 암호화해 대상 위치의 임시 파일에 쓴 뒤, 그 둘레에 compound file 컨테이너를 쓰고 마지막으로 암호화 정보와 HMAC을 채웁니다. trusted 워크북을 열 때는 256 MiB까지 메모리에, 그보다 크면 임시 파일에 복호화합니다. Agile package는 암호화된 stream 전체에 대한 HMAC을 평문을 파싱하기 전에 검증합니다. untrusted 워크북도 같은 코드를 쓰지만, 유한한 제한 안에서 메모리 버퍼만 사용합니다.
+
+### 수식 범위 읽기
+
+범위를 읽을 때는 먼저 범위 넓이로 수식 제한의 사용량을 셉니다. 빈 셀을 포함해 셀마다 `operation_range_cells` 1과 `per_formula_read_bytes`의 `CellValue` 한 칸입니다. 그런 다음 `CellDataProvider`의 `occupied_cells`로 범위 안의 값이 있는 셀을 요청합니다. 워크북의 provider는 정렬된 행과 셀을 이진 탐색해 답합니다. 작은 범위는 목록을 만들지 않고 한 칸씩 읽습니다. 값은 함수가 고른 sink로 갑니다. 조건 함수와 조회 함수는 sparse view, `SUM` 계열 함수는 숫자 목록, `COUNT`는 counter, 하나의 값이 필요한 자리는 그 셀 하나를 받습니다.
+
+provider 계약에 따라 목록에 없는 위치는 빈 값으로 읽히고 수식을 담지 않으므로, 그 위치를 건너뛰어도 모든 칸을 읽을 때와 결과가 같습니다. 사용량은 두 경우 모두 셀을 읽기 전에 셉니다. 따라서 결과와 오류는 모든 칸을 읽을 때와 같으며, differential test가 여러 제한 조합에서 dense 참조 구현과 비교해 이를 확인합니다.
+
 ## 데이터 흐름
 
 ### .xlsx 파일 읽기

@@ -50,7 +50,7 @@ wb.addChart("Sheet1", "E1", "L15", {
 ### ChartSeries 구조
 
 | 속성 | 타입 | 필수 | 설명 |
-|------|------|------|------|
+| ------ | ------ | ------ | ------ |
 | `name` | `string` | O | 시리즈 이름 또는 셀 참조 |
 | `categories` | `string` | O | 카테고리 데이터 범위 |
 | `values` | `string` | O | 값 데이터 범위 |
@@ -82,12 +82,20 @@ wb.delete_chart("Sheet1", "D1")?;
 wb.deleteChart("Sheet1", "D1");
 ```
 
+### 차트와 행, 열 편집
+
+`insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`, `remove_col`(Node.js에서는 `insertRows`, `removeRow`, `duplicateRow`, `insertCols`, `removeCol`)은 편집한 시트를 참조하는 모든 차트의 series 참조(series 이름, category, 값, X 값, Y 값, bubble 크기)를 이동합니다. `add_chart`로 추가한 차트와 파일에서 읽은 차트 모두 해당합니다. 파일에서 읽은 차트에서는 이 수식의 텍스트만 고쳐 쓰고, 차트 part의 나머지 바이트는 읽은 그대로 저장합니다. 편집한 시트를 참조하지 않는 차트는 바뀌지 않습니다. 차트 part를 읽을 수 없으면 워크북을 바꾸기 전에 편집이 실패합니다.
+
+차트 제목, 다단계 category 참조, data label 범위, 오차 막대, Excel 2013 확장 참조는 갱신되지 않습니다. series의 category 열 전체를 삭제하면 category 참조에 `#REF!`가 기록됩니다. [알려진 제한 사항](../guide/known-limitations.md#구조-편집)을 참고하세요.
+
+차트 part는 `c:chartSpace` root로, drawing part는 `xdr:wsDr` root로 저장합니다. SheetKit 1.0이 쓴 prefix 없는 root도 읽습니다.
+
 ### View3DConfig 구조
 
 3D 차트의 시점을 설정합니다. 3D 차트 유형에서는 지정하지 않으면 자동으로 기본값이 적용됩니다.
 
 | 속성 | 타입 | 설명 |
-|------|------|------|
+| ------ | ------ | ------ |
 | `rot_x` / `rotX` | `i32?` / `number?` | X축 회전 각도 |
 | `rot_y` / `rotY` | `i32?` / `number?` | Y축 회전 각도 |
 | `depth_percent` / `depthPercent` | `u32?` / `number?` | 깊이 비율 (100 = 기본) |
@@ -99,7 +107,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 세로 막대 (Column) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `col` | `ChartType::Col` | 세로 막대 |
 | `colStacked` | `ChartType::ColStacked` | 누적 세로 막대 |
 | `colPercentStacked` | `ChartType::ColPercentStacked` | 100% 누적 세로 막대 |
@@ -119,7 +127,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 가로 막대 (Bar) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `bar` | `ChartType::Bar` | 가로 막대 |
 | `barStacked` | `ChartType::BarStacked` | 누적 가로 막대 |
 | `barPercentStacked` | `ChartType::BarPercentStacked` | 100% 누적 가로 막대 |
@@ -130,7 +138,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 꺾은선 (Line) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `line` | `ChartType::Line` | 꺾은선 |
 | `lineStacked` | `ChartType::LineStacked` | 누적 꺾은선 |
 | `linePercentStacked` | `ChartType::LinePercentStacked` | 100% 누적 꺾은선 |
@@ -139,7 +147,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 원형 (Pie) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `pie` | `ChartType::Pie` | 원형 |
 | `pie3D` | `ChartType::Pie3D` | 3D 원형 |
 | `doughnut` | `ChartType::Doughnut` | 도넛형 |
@@ -149,7 +157,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 영역 (Area) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `area` | `ChartType::Area` | 영역 |
 | `areaStacked` | `ChartType::AreaStacked` | 누적 영역 |
 | `areaPercentStacked` | `ChartType::AreaPercentStacked` | 100% 누적 영역 |
@@ -160,7 +168,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 분산형 (Scatter) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `scatter` | `ChartType::Scatter` | 분산형 (표식만) |
 | `scatterSmooth` | `ChartType::ScatterSmooth` | 부드러운 선 |
 | `scatterStraight` | `ChartType::ScatterLine` | 직선 |
@@ -168,7 +176,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 방사형 (Radar) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `radar` | `ChartType::Radar` | 방사형 |
 | `radarFilled` | `ChartType::RadarFilled` | 채워진 방사형 |
 | `radarMarker` | `ChartType::RadarMarker` | 표식이 있는 방사형 |
@@ -176,7 +184,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 주식 (Stock) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `stockHLC` | `ChartType::StockHLC` | 고가-저가-종가 |
 | `stockOHLC` | `ChartType::StockOHLC` | 시가-고가-저가-종가 |
 | `stockVHLC` | `ChartType::StockVHLC` | 거래량-고가-저가-종가 |
@@ -187,7 +195,7 @@ wb.deleteChart("Sheet1", "D1");
 #### 표면형 및 등고선 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `surface` | `ChartType::Surface` | 표면형 |
 | `surfaceTop` | `ChartType::Surface3D` | 3D 표면형 |
 | `surfaceWireframe` | `ChartType::SurfaceWireframe` | 와이어프레임 표면형 |
@@ -198,14 +206,14 @@ wb.deleteChart("Sheet1", "D1");
 #### 기타 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `bubble` | `ChartType::Bubble` | 거품형 |
 | `bubble3D` | `ChartType::Bubble3D` | 3D 거품형 |
 
 #### 콤보 (Combo) 차트
 
 | 타입 문자열 | Rust Enum | 설명 |
-|------------|-----------|------|
+| ------------ | ----------- | ------ |
 | `colLine` | `ChartType::ColLine` | 세로 막대 + 꺾은선 |
 | `colLineStacked` | `ChartType::ColLineStacked` | 누적 세로 막대 + 꺾은선 |
 | `colLinePercentStacked` | `ChartType::ColLinePercentStacked` | 100% 누적 세로 막대 + 꺾은선 |

@@ -2,6 +2,66 @@
 
 SheetKit delivers native Rust performance to both Rust and TypeScript applications. This page demonstrates how fast SheetKit is and explains the optimizations that make it possible.
 
+## 1.1 compared with 1.0.1 {#v1-1-vs-1-0-1}
+
+These figures compare release builds of 1.0.1 and 1.1 on one Apple Silicon Mac. Runs of the two versions were interleaved, and the 1-minute load average stayed below 3.0 during every run. They are one machine's measurements, not a guarantee: other hardware and other data give other numbers. The tables further down this page come from separate measurements and are not comparable with these.
+
+### Rust: reading a large file and writing a generated workbook
+
+Open, Hydrate, and Read rows use `large-data.xlsx` from the Node.js benchmark fixtures. Build, Save to a buffer, and Save to a file use a workbook generated in memory with 50,000 rows and 20 columns of numbers and short strings: Build creates it with `set_cell_value`, and the two save phases write it. Each phase was timed in 5 interleaved pairs of 15 iterations. The table shows the median time in milliseconds; a ratio below 1 means 1.1 is faster.
+
+| Phase | Workload | 1.0.1 (ms) | 1.1 (ms) | 1.1 / 1.0.1 |
+| --- | --- | --- | --- | --- |
+| Open (read the package and shared strings) | `large-data.xlsx` | 70.94 | 41.14 | 0.58 |
+| Hydrate (read the worksheets into the model) | `large-data.xlsx` | 415.36 | 357.43 | 0.86 |
+| Read rows (`get_rows` over the sheet) | `large-data.xlsx` | 16.05 | 16.21 | 1.01 |
+| Build (create the workbook) | Generated 50,000 x 20 | 224.18 | 204.99 | 0.91 |
+| Save to a buffer (`save_to_buffer`) | Generated 50,000 x 20 | 770.42 | 653.39 | 0.85 |
+| Save to a file | Generated 50,000 x 20 | 199.14 | 83.87 | 0.42 |
+
+The Read rows difference is within the run-to-run range: 15.87 to 16.62 ms for 1.0.1 and 15.89 to 16.60 ms for 1.1.
+
+The peak memory (resident set size) of a process that opens `large-data.xlsx`, builds the generated workbook, and saves it to a file five times fell from 506 MB in 1.0.1 to 229 MB in 1.1. This is the peak of the whole process, not of the save step alone.
+
+Across the 42 scenarios of the Rust benchmark suite (3 interleaved runs, median of medians), the median 1.1 / 1.0.1 time ratio is 0.86 and the lowest is 0.63. Streaming write of 50,000 rows is the only scenario above 1.00, at 1.03.
+
+### Node.js
+
+Each operation ran on 12 fixtures with 30 samples, in 2 runs. For each fixture and run, the change is the difference in median time from 1.0.1. Median is the median of these changes, and Range gives the lowest and highest. Negative means 1.1 is faster.
+
+| Operation | Median | Range |
+| --- | --- | --- |
+| Open (`ordinary-open`) | -33% | -46% to +11% |
+| Open an encrypted file (`encrypted-open`) | -64% | -65% to -64% |
+| Evaluate one formula (`scalar-calculation`) | -8% | -11% to -6% |
+| Dense traversal (`dense-traversal`) | -3% | -15% to +5% |
+| Streaming write with `StreamWriter` (`streaming`) | -7% | -11% to -4% |
+| CSV output (`output-csv`) | -25% | -48% to +3% |
+| JSON output (`output-json`) | -49% | -70% to -2% |
+| HTML output (`output-html`) | -27% | -43% to -12% |
+| SVG output (`output-svg`) | -15% | -22% to -5% |
+
+- **Open**: the highest changes come from some very small files, for example `formulas.xlsx` at +11% (0.166 to 0.184 ms in the first run). See [Opening small files](#small-file-open).
+- **Encrypted open**: every fixture's measurement opens the same file, an encrypted copy of the first fixture.
+- **Dense traversal**: the direction of the change varies between runs.
+- **SVG output**: two large fixtures exceed the 64 MiB SVG limit for untrusted workbooks in both versions and are not compared.
+
+### Opening small files {#small-file-open}
+
+In Node.js, opening some very small files takes about 9 to 18 microseconds longer than in 1.0.1, depending on the measurement. The revision comparison above measured `formulas.xlsx` at 0.184 instead of 0.166 ms (+11%). A focused measurement in separate processes gave 113.3 instead of 104.5 microseconds (+8%), while `merged-cells.xlsx`, also small, was essentially unchanged at 130.8 instead of 130.3 microseconds. The cost comes from quick-xml 0.42 checking UTF-8 on every XML event and from the checks 1.1 adds while opening a package. It is a fixed cost per file, spread across the small parts every package has: styles, relationships, workbook, and theme. Files of about 1,000 rows and larger open faster than in 1.0.1. The cost was kept rather than removed by weakening the checks.
+
+### Repeating the comparison
+
+The Node.js figures come from the revision comparison script; [`benchmarks/COMPARISON.md`](https://github.com/Nebu1eto/sheetkit/blob/main/benchmarks/COMPARISON.md#comparing-revisions) documents its options and how to read its report. Run it from a 1.1 checkout. `SHEETKIT_COMPARE_PASSWORD` enables `encrypted-open`, and `pnpm generate` creates the fixtures if `benchmarks/node/fixtures` is empty:
+
+```bash
+cd benchmarks/node
+SHEETKIT_COMPARE_BASE=v1.0.1 SHEETKIT_COMPARE_SAMPLES=30 \
+SHEETKIT_COMPARE_PASSWORD=<password> pnpm bench:compare
+```
+
+The Rust suite figures come from `cargo run --release` in `benchmarks/rust`, run on a checkout of each version. The phase table has no script in the repository.
+
 ## How Fast is SheetKit?
 
 ### Compared with ExcelJS and SheetJS (Node.js)
@@ -128,9 +188,27 @@ These optimizations benefit both Rust and Node.js performance.
 
 The buffer layout follows the traversal mode. The default sparse layout stores only occupied cells, so its size tracks the data rather than the bounding rectangle. The dense layout stores a slot for every cell in the rectangle and is used only when requested with `mode: 'dense'`.
 
+### Reader Paths
+
+Worksheet rows and cells are read by a direct reader built on quick-xml's low-level event reader, without quick-xml's serde layer. It handles worksheets in XML 1.0 whose elements follow the schema order, the layout Excel and SheetKit write. The other worksheet elements still go through serde, as small separate documents. The shared-strings part also has a direct reader; shapes it does not handle are read again through serde.
+
+Two kinds of worksheet are read entirely through quick-xml's serde deserializer: XML 1.1 documents, which normalize line ends differently, and worksheets that place `conditionalFormatting` before `sheetData`. Their `sheetData` is spooled to a temporary file and parsed as its own document. Both paths return the same values and parse errors. The serde path is slower, and it fails with an I/O error when the temporary directory is not writable. See [Architecture](./architecture.md#how-worksheets-are-read).
+
+### Writer Paths
+
+Saving writes `sheetData` directly and every other worksheet element through quick-xml's serializer. The output is byte for byte what the serializer alone would write. Rows and cells are streamed into the ZIP entry as they are written, so a save no longer builds the XML of a whole worksheet in memory first. The save limit for one XML part is checked as the bytes are written.
+
+### SVG Rendering
+
+SVG rendering visits only the rows and cells that have a value or a drawn style, and keeps row heights only for rows whose height is not the default. Its work follows the cells it draws and the size of its output, not the area of the range, so rendering `A1:XFD1048576` on a trusted workbook with little data does little work. Headers and gridlines produce output for every row and column, so with them the work follows that output. The SVG is byte for byte the same as before.
+
+### Encrypted Workbooks
+
+Trusted encrypted saves and opens stream the package through temporary files in fixed-size segments instead of holding several copies of it in memory. Above the in-memory threshold, the package's size shows up in temporary disk use rather than memory. Untrusted encrypted workbooks are still processed in memory under their finite limits. See [Large encrypted workbooks](./guide/trust-levels.md#large-encrypted-workbooks).
+
 ## Benchmark Environment
 
-All benchmarks were performed on:
+The library comparison and overhead tables on this page were measured on:
 
 | Component | Version |
 | ----------- | --------- |
@@ -144,7 +222,7 @@ Results are median values from 5 runs with 1 warmup run per scenario. The latest
 
 ## Benchmark Scope and Data
 
-The numbers on this page are from SheetKit's own Rust and Node.js benchmark suites in this repository. Results vary based on data shape, feature usage, and runtime environment.
+The numbers on this page are from SheetKit's own Rust and Node.js benchmark suites in this repository, except the phase table in [1.1 compared with 1.0.1](#v1-1-vs-1-0-1), which has no script in the repository. Results vary based on data shape, feature usage, and runtime environment.
 
 For benchmark methodology and raw data, see [`benchmarks/COMPARISON.md`](https://github.com/Nebu1eto/sheetkit/blob/main/benchmarks/COMPARISON.md) in the repository.
 
@@ -267,6 +345,10 @@ wb.applyStreamWriter(sw);
 ```
 
 > **Note:** Cell values in streamed sheets cannot be read directly after `applyStreamWriter`. Save the workbook and reopen it to read the data.
+
+### Large Files from Trusted Sources
+
+Opened files are untrusted by default, and large legitimate files can hit the default limits. Open files from trusted sources with `trust: 'trusted'` (`OpenOptions::trust(Trust::Trusted)` in Rust) so that size, count, and work limits do not stop them. See [Trust Levels](./guide/trust-levels.md).
 
 ## Performance KPIs and Regression Criteria
 

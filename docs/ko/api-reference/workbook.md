@@ -22,9 +22,11 @@ import { Workbook } from "@sheetkit/node";
 const wb = new Workbook();
 ```
 
+새 워크북의 신뢰 수준은 `trusted`입니다. SheetKit의 수량 제한 없이 저장, 계산, 출력하므로, 외부에서 받은 데이터로 워크북을 채운다면 작업마다 제한을 지정하세요. [신뢰 수준](../guide/trust-levels.md)을 참고하세요.
+
 ### `Workbook::open(path)` / `Workbook.open(path)`
 
-기존 .xlsx 파일을 열어 메모리에 로드합니다.
+기존 .xlsx 파일을 열어 메모리에 로드합니다. 연 워크북의 신뢰 수준은 `untrusted`이며, 유한한 기본 제한을 적용합니다.
 
 **Rust:**
 
@@ -85,6 +87,8 @@ await wb.save("output.xlsx", undefined, { durable: true });
 ```
 
 암호화 저장도 같은 옵션을 지원합니다. Rust에서는 `save_with_password_with_options`를, Node.js에서는 `saveWithPasswordSync`와 `saveWithPassword`의 마지막 `options` 인수를 사용하세요.
+
+`SaveLimits::default()`는 untrusted 기본값입니다. 워크북의 신뢰 수준에 맞는 기본 제한을 쓰려면 `wb.default_save_limits()`를 넘기세요. Node.js에서 `undefined`를 넘기면 워크북의 기본 제한을 사용합니다.
 
 #### Symbolic link와 대상 디렉터리
 
@@ -226,7 +230,7 @@ await wb.save("macros.xlsm");
 ### WorkbookFormat
 
 | Rust | TypeScript | 확장자 | 설명 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `WorkbookFormat::Xlsx` | `"xlsx"` | `.xlsx` | 표준 스프레드시트 (기본값) |
 | `WorkbookFormat::Xlsm` | `"xlsm"` | `.xlsm` | 매크로 사용 스프레드시트 |
 | `WorkbookFormat::Xltx` | `"xltx"` | `.xltx` | 템플릿 |
@@ -274,28 +278,35 @@ await wb.save("with_macros.xlsm"); // VBA가 보존됩니다
 
 ### `OpenOptions`
 
-워크북을 열 때 파싱 방식을 제어하는 옵션입니다. 모든 필드는 선택 사항입니다.
+워크북을 열 때 파싱 방식, 신뢰 수준, 제한을 정하는 옵션입니다. 모든 필드는 선택 사항입니다. 제한의 기본값은 untrusted 값이며, `trust`가 `'trusted'`이면 괄호 안의 값을 사용합니다. trusted에서는 지정하지 않았거나 untrusted 기본값과 같은 값으로 지정한 제한이 해제되지만, `max_unzip_size` / `maxUnzipSize`와 `max_zip_entries` / `maxZipEntries`는 지정한 값이 항상 그대로 적용됩니다. 각 `limits.*` 필드는 Rust에서 대응하는 `OpenOptions` builder 메서드(예: `OpenOptions::max_entry_declared_bytes`, `max_compression_ratio`, `max_retained_package_bytes`, `compression_ratio_floor_bytes`)로도 지정할 수 있습니다.
 
 | 필드 | Rust 타입 | TypeScript 타입 | 기본값 | 설명 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
+| `trust` | `Trust` | `'trusted' \| 'untrusted'?` | `'untrusted'` | 워크북의 신뢰 수준입니다. `'trusted'`이면 지정하지 않았거나 untrusted 기본값과 같은 값으로 지정한 제한을 해제합니다. 다른 값으로 지정한 제한, `max_unzip_size`, `max_zip_entries`는 그대로 적용합니다. [신뢰 수준](../guide/trust-levels.md)을 참고하세요. |
 | `read_mode` / `readMode` | `ReadMode` | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'` | open 시 파싱 범위를 제어합니다. |
 | `aux_parts` / `auxParts` | `AuxParts` | `'deferred' \| 'eager'?` | `'deferred'` | 보조 파트(comments, charts, images)의 파싱 시점을 제어합니다. |
 | `sheet_rows` / `sheetRows` | `Option<u32>` | `number?` | 무제한 | 시트당 읽을 최대 행 수입니다. 초과 행은 무시됩니다. |
 | `sheets` | `Option<Vec<String>>` | `string[]?` | 전체 | 이 목록에 포함된 시트만 파싱합니다. 선택되지 않은 시트는 워크북에 존재하지만 데이터가 없습니다. |
-| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | ZIP 아카이브의 전체 압축 해제 크기 제한(바이트)입니다. 선언된 크기와 실제 크기의 합계 제한을 함께 바꿉니다. |
-| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | ZIP 아카이브의 최대 엔트리 수입니다. Central directory 크기도 허용 엔트리당 1 KiB로 제한됩니다. |
+| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB (trusted: 제한 없음) | ZIP 아카이브의 전체 압축 해제 크기 제한(바이트)입니다. 선언된 크기와 실제 크기의 합계 제한을 함께 바꾸며, 두 합계 제한을 따로 지정해도 이 값이 우선합니다. 지정하면 신뢰 수준과 관계없이 적용합니다. |
+| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 (trusted: 제한 없음) | ZIP 아카이브의 최대 엔트리 수입니다. Central directory 크기도 허용 엔트리당 1 KiB로 제한됩니다. 지정하면 신뢰 수준과 관계없이 적용합니다. |
 | `limits` | `OpenLimits` | 해당 없음 | 유한한 기본값 | Rust 전용입니다. 입력, 엔트리, XML, 압축 비율, 보관하는 package 바이트, 파싱한 XML 요소를 각각 제한합니다. Node.js에서는 아래 필드를 최상위 옵션으로 지정합니다. |
-| `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB | 바깥쪽 ZIP 또는 암호화 컨테이너에서 받아들이는 바이트 수입니다. |
-| `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB | XML part 하나에서 읽는 바이트 수입니다. 나중에 lazy 방식으로 읽는 part도 포함합니다. |
-| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | 한 번의 열기 또는 lazy 시트 로드 중 XML에서 파싱한 목록 요소(shared strings와 그 run, 스타일 레코드, relationships 등)가 차지하는 고정 크기 메모리입니다. 워크시트의 행과 셀은 포함하지 않습니다. 1바이트에서 4 GiB까지 지정할 수 있습니다. 넘으면 category `xml`, dimension `retained_bytes`인 리소스 제한 오류가 발생합니다. Rust에서는 `OpenOptions::max_parsed_element_bytes`로도 지정합니다. |
-| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | 압축 해제 크기가 이 값 이하인 엔트리는 압축 비율을 검사하지 않고, 더 큰 엔트리는 전체를 검사합니다. `0`이면 모든 엔트리를 검사합니다. 상한은 1 GiB입니다. 비어 있지 않은데 압축 크기가 0인 엔트리는 항상 거부합니다. |
+| `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB (trusted: 제한 없음) | 바깥쪽 ZIP 또는 암호화 컨테이너에서 받아들이는 바이트 수입니다. |
+| `limits.entry_declared_bytes` / `maxEntryDeclaredBytes` | `u64` | `number?` | 256 MiB (trusted: 제한 없음) | 엔트리 하나가 선언할 수 있는 크기입니다. untrusted 상한은 1 GiB입니다. |
+| `limits.entry_actual_bytes` / `maxEntryActualBytes` | `u64` | `number?` | 256 MiB (trusted: 제한 없음) | 엔트리 하나에서 실제로 읽는 바이트 수입니다. untrusted 상한은 1 GiB입니다. |
+| `limits.aggregate_declared_bytes` / `maxAggregateDeclaredBytes` | `u64` | `number?` | 512 MiB (trusted: 제한 없음) | 모든 엔트리가 선언한 크기의 합계입니다. untrusted 상한은 4 GiB입니다. |
+| `limits.aggregate_actual_bytes` / `maxAggregateActualBytes` | `u64` | `number?` | 512 MiB (trusted: 제한 없음) | 모든 엔트리에서 실제로 읽는 바이트의 합계입니다. untrusted 상한은 4 GiB입니다. |
+| `limits.compression_ratio` / `maxCompressionRatio` | `u64` | `number?` | 100 (trusted: 제한 없음) | 압축 비율 하한을 넘는 엔트리 하나의 최대 압축 비율입니다. untrusted 상한은 1,000입니다. |
+| `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB (trusted: 제한 없음) | XML part 하나에서 읽는 바이트 수입니다. 나중에 lazy 방식으로 읽는 part도 포함합니다. |
+| `limits.retained_package_bytes` / `maxRetainedPackageBytes` | `u64` | `number?` | 512 MiB (trusted: 제한 없음) | 연 워크북이 보관하는 원본 package 바이트입니다. untrusted 상한은 2 GiB입니다. |
+| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB (trusted: 제한 없음) | 한 번의 열기 또는 lazy 시트 로드 중 XML에서 파싱한 목록 요소(shared strings와 그 run, 스타일 레코드, relationships 등)가 차지하는 고정 크기 메모리입니다. 워크시트의 행과 셀은 포함하지 않습니다. untrusted에서는 1바이트에서 4 GiB까지 지정할 수 있습니다. 넘으면 category `xml`, dimension `retained_bytes`인 리소스 제한 오류가 발생합니다. Rust에서는 `OpenOptions::max_parsed_element_bytes`로도 지정합니다. |
+| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | 압축 해제 크기가 이 값 이하인 엔트리는 압축 비율을 검사하지 않고, 더 큰 엔트리는 전체를 검사합니다. `0`이면 모든 엔트리를 검사합니다. untrusted 상한은 1 GiB입니다. trusted에서도 값은 유지되지만, 압축 비율을 명시적으로 지정하지 않으면 비율 제한이 없으므로 효과가 없습니다. 비어 있지 않은데 압축 크기가 0인 엔트리는 항상 거부합니다. |
 | `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | 날짜 서식이 적용된 숫자 셀을 어떻게 해석할지 제어합니다. |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | 무결성 검사가 없는 Standard Encryption을 사용한 암호화 파일을 거부합니다. Rust에서는 `encryption` feature가 필요합니다. [파일 암호화](./advanced.md#파일-암호화)를 참고하세요. |
 
 #### ReadMode
 
 | 값 | 설명 |
-|------|------|
+| ------ | ------ |
 | `'lazy'` | ZIP 인덱스와 메타데이터만 파싱합니다. 시트 XML은 첫 접근 시 파싱됩니다. Node.js 기본값입니다. |
 | `'eager'` | open 시 모든 시트와 보조 파트를 파싱합니다. 이전 버전과 동일한 동작입니다. |
 | `'stream'` | 현재 Rust 구현에서는 `'lazy'`와 동일한 open 경로로 동작합니다: 시트 XML hydrate 지연과 보조 파트 eager 파싱 생략이 동일하게 적용됩니다. 향후 호환성과 streaming 의도를 위해 이 모드를 유지하고, 필요 시 `openSheetReader()`와 함께 사용하면 됩니다. |
@@ -303,7 +314,7 @@ await wb.save("with_macros.xlsm"); // VBA가 보존됩니다
 #### AuxParts
 
 | 값 | 설명 |
-|------|------|
+| ------ | ------ |
 | `'deferred'` | 보조 파트는 첫 접근 시 로드됩니다. 기본값입니다. |
 | `'eager'` | open 시 모든 보조 파트를 파싱합니다. |
 
@@ -312,7 +323,7 @@ await wb.save("with_macros.xlsm"); // VBA가 보존됩니다
 OOXML은 날짜를 `t="n"` 숫자 셀 + 날짜 number format 조합으로 저장하기 때문에, 셀 타입만으로는 값이 날짜인지 알 수 없습니다. 이 모호성을 reader가 어떻게 해석할지 선택합니다. 모든 읽기 경로(`get_cell_value`, `get_rows` / `get_cols`, streaming reader)가 이 옵션을 동일하게 따릅니다.
 
 | 값 | 설명 |
-|------|------|
+| ------ | ------ |
 | `'numFmt'` | 기본값입니다. `t="n"` 셀 중 스타일이 built-in 날짜 서식 ID(14-22, 45-47)를 참조하거나 커스텀 서식 코드에 날짜/시간 토큰(`y`, `m`, `d`, `h`, `s`)이 포함된 경우를 날짜 셀로 승격합니다. Microsoft Excel이 실제로 날짜를 저장하는 방식과 일치합니다. |
 | `'cellType'` | 스펙 그대로입니다. `t="d"` 셀만 날짜가 되고, `t="n"` 셀은 서식과 무관하게 숫자로 남습니다. raw cell type을 source of truth로 써야 할 때 opt-in 합니다. |
 
@@ -387,6 +398,79 @@ const wb = Workbook.openBufferSync(data, { sheetRows: 50 });
 
 > Node.js에서 옵션 매개변수는 모든 open 메서드에서 선택 사항입니다. 생략하면 기존 동작과 동일합니다.
 
+### `wb.trust()` / `wb.trust`
+
+워크북의 신뢰 수준을 반환합니다. 연 파일은 `OpenOptions::trust`/`trust` 옵션으로 지정하지 않았다면 `untrusted`이고, `Workbook::new()`/`new Workbook()`으로 만든 워크북은 `trusted`입니다.
+
+**Rust:**
+
+```rust
+use sheetkit::{OpenOptions, Trust, Workbook};
+
+let wb = Workbook::open_with_options("report.xlsx", &OpenOptions::new().trust(Trust::Trusted))?;
+assert_eq!(wb.trust(), Trust::Trusted);
+```
+
+**TypeScript:**
+
+```typescript
+const wb = await Workbook.open("report.xlsx", { trust: "trusted" });
+wb.trust; // 'trusted'
+```
+
+Node.js의 `trust`는 읽기 전용 getter이며 타입은 `TrustLevel`(`'trusted' | 'untrusted'`)입니다.
+
+### `wb.set_trust(trust)` / `wb.setTrust(level)`
+
+신뢰 수준을 올립니다. 올린 뒤에 시작하는 작업(나중에 읽는 시트와 보조 part, 저장, 계산, 출력, 새 스트림 writer, VBA 모듈 추출 등)은 새 수준의 제한을 사용합니다. 열 때 명시적으로 지정한 제한은 유지되고, 열 때 이미 끝난 검사는 바뀌지 않습니다. 같은 수준을 지정하면 아무 일도 일어나지 않습니다. 낮추려고 하면 `invalid argument: workbook trust cannot be lowered from trusted to untrusted` 오류(Rust: `Error::InvalidArgument`)가 나고 워크북은 바뀌지 않습니다.
+
+Node.js에서 `'trusted'`나 `'untrusted'`가 아닌 값은 `invalid argument: trust must be trusted or untrusted` 오류를 던집니다. 워크북을 비동기로 저장하는 동안 호출해도 오류가 납니다.
+
+**Rust:**
+
+```rust
+let mut wb = Workbook::open("upload.xlsx")?;
+wb.set_trust(Trust::Trusted)?;
+```
+
+**TypeScript:**
+
+```typescript
+const wb = await Workbook.open("upload.xlsx");
+wb.setTrust("trusted");
+```
+
+### 워크북의 기본 제한 (Rust 전용)
+
+`_with_limits`가 없는 메서드가 사용하는 제한을 신뢰 수준에 맞게 반환합니다. 필드 하나만 바꿀 때 `..wb.default_save_limits()`처럼 시작점으로 쓰세요.
+
+| 메서드 | 반환 타입 | 사용하는 작업 |
+| --- | --- | --- |
+| `default_open_limits()` | `OpenLimits` | 열기 이후 lazy 방식으로 읽는 part |
+| `default_crypt_limits()` | `CryptLimits` | 암호화 저장(`encryption` feature) |
+| `default_vba_limits()` | `VbaLimits` | `get_vba_modules` |
+| `default_save_limits()` | `SaveLimits` | 제한을 받지 않는 저장 |
+| `default_stream_limits()` | `StreamLimits` | 제한 없이 만든 스트림 writer |
+| `default_traversal_limits()` | `TraversalLimits` | 제한 없이 실행하는 순회 |
+| `default_formula_limits()` | `FormulaLimits` | 제한 없이 실행하는 수식 파싱, 편집, 계산 |
+
+```rust
+use sheetkit::SaveLimits;
+
+let limits = SaveLimits { output_bytes: 256 * 1024 * 1024, ..wb.default_save_limits() };
+wb.save_with_limits("output.xlsx", limits)?;
+```
+
+Node.js에서는 작업마다 받는 제한 옵션에 일부 필드만 지정하면 나머지를 워크북의 기본 제한으로 채웁니다.
+
+### `wb.set_sheet_data_buffer(sheet, buf, start_cell)` (Rust)
+
+raw 전송 버퍼(`raw_transfer` 또는 `raw_transfer_v2` 형식)를 디코딩해 `sheet`에 씁니다. 버퍼의 첫 셀은 `start_cell`(예: `"A1"`)에 놓입니다. 디코딩에는 워크북의 순회 제한과 수식 제한을 사용하므로 trusted 워크북은 untrusted 기본값보다 큰 버퍼도 받습니다. 오류가 나면 시트는 바뀌지 않습니다. Node.js의 `setSheetDataBuffer`는 이 메서드를 호출합니다.
+
+```rust
+wb.set_sheet_data_buffer("Sheet1", &buf, "A1")?;
+```
+
 ### `wb.openSheetReader(sheet, opts?)` (TypeScript 전용)
 
 지정한 시트에 대한 순방향 전용 streaming reader를 엽니다. 전체 시트를 메모리에 로드하지 않고 배치 단위로 행을 읽습니다. `readMode: 'stream'`과 함께 사용하는 것이 가장 좋습니다.
@@ -438,7 +522,7 @@ reader는 `sheetData`의 직계 자식인 행만 반환하고 루트 요소 뒤�
 **메서드:**
 
 | 메서드 | 반환 타입 | 설명 |
-|---|---|---|
+| --- | --- | --- |
 | `next(batchSize?)` | `Promise<JsRowData[] \| null>` | 다음 배치를 읽습니다. 완료되면 `null`을 반환합니다. |
 | `close()` | `Promise<void>` | 리소스를 해제합니다. `for await`에서 자동으로 호출됩니다. |
 | `[Symbol.asyncIterator]()` | `AsyncGenerator<JsRowData[]>` | 배치를 yield하는 비동기 반복자입니다. |

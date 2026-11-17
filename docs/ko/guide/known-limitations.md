@@ -1,16 +1,44 @@
 # 알려진 제한 사항
 
-이 문서는 사용자가 관찰할 수 있는 SheetKit 1.0의 알려진 제한 사항을 정리합니다. 각 항목에는 영향, 가능한 경우 우회 방법, 계획 상태를 적습니다. 현재 계획에 포함된 항목은 없으므로 모든 항목의 상태는 예정된 작업이 없음을 나타냅니다. Excel과 결과가 다른 수식은 [Excel 호환성](./excel-compatibility.md)에 정리되어 있으며, 여기에는 큰 수식 engine 제한만 다시 적습니다.
+이 문서는 사용자가 관찰할 수 있는 SheetKit의 알려진 제한 사항을 정리합니다. 각 항목에는 영향, 가능한 경우 우회 방법, 상태를 적습니다. 상태는 현재 계획에 없는 제한이면 **예정된 작업이 없습니다**, SheetKit이 의도적으로 유지하는 제한이면 **설계대로 동작합니다**입니다. Excel과 결과가 다른 수식은 [Excel 호환성](./excel-compatibility.md)에 정리되어 있으며, 여기에는 큰 수식 engine 제한만 다시 적습니다.
 
 ## 수식 engine
 
-### 열 전체와 행 전체 참조는 평가되지 않습니다
+### 빈 셀이 아닌 값의 일부 결과가 Excel과 다릅니다
 
-`SUM(A:A)`와 `SUM(1:1)`은 cell에 저장할 수 있고, 삽입과 삭제 작업에서 Excel과 같은 방식으로 이동합니다. 하지만 계산기는 이 참조를 parse할 수 없습니다. `evaluate_formula("Sheet1", "SUM(A:A)")`는 수식 parse 오류를 반환하고, `calculate_all`은 cached result로 `#VALUE!`를 저장합니다.
+1.1은 빈 셀을 Excel과 같은 방식으로 다룹니다([1.1 마이그레이션](./migration-v1-1.md#빈-셀-처리)). Microsoft Excel 16.115 for Mac으로 2026-11-17에 비교했을 때, 빈 셀과 관계없는 다음 경우는 결과가 여전히 다릅니다.
 
-- **영향**: Excel 같은 다른 application이 workbook을 다시 계산하기 전까지 SheetKit이 저장한 cached value가 틀립니다. 수식 text 자체는 올바릅니다.
-- **우회 방법**: SheetKit이 값을 계산해야 한다면 `SUM(A1:A1000)`처럼 범위가 정해진 range를 사용하세요.
+- 텍스트 조건과 와일드카드 조건이 숫자, 불리언, 오류 셀에도 맞습니다.
+- 숫자 조건이 텍스트 셀을 사전순으로 비교합니다.
+- `"<>5"` 조건이 텍스트 `"5"`를 세지 않습니다.
+- `AND`, `OR`이 참조 안의 텍스트를 무시하지 않습니다.
+- 근사 조회가 타입이 다른 값끼리도 비교합니다. Excel은 조회 값과 같은 타입만 비교합니다.
+- 결과 벡터가 짧은 `LOOKUP`은 `#N/A`를 반환합니다. Excel은 벡터를 늘려서 읽습니다.
+- 범위 모양이 서로 다른 `SUMIFS`, `COUNTIFS`가 계산됩니다. Excel은 `#VALUE!`를 반환합니다.
+- 숫자를 받은 `HOUR`, `MINUTE`, `SECOND`가 `#VALUE!`를 반환합니다.
+- `evaluate_formula`는 배열 계산을 하지 않습니다. 예를 들어 Excel의 Evaluate는 `SUM(BE1:BE3+1)`을 배열로 계산하지만 SheetKit은 하지 않습니다. 하나의 값이 필요한 자리의 범위는 첫 셀을 사용하며, 이 값은 Excel이 반환하는 배열의 첫 요소와 같습니다.
+
+Excel의 근사 조회는 이진 탐색입니다. SheetKit은 빈 셀을 건너뛰며 앞에서부터 차례로 찾으므로 두 결과는 정렬된 데이터에서만 같습니다. Excel과의 비교도 정렬된 데이터로만 했습니다.
+
+- **영향**: 이런 입력에서는 Excel에서 다시 계산하기 전까지 cached value가 Excel과 다릅니다.
+- **우회 방법**: SheetKit에는 없습니다. SheetKit의 cached value가 중요하다면 이 입력을 피하세요.
 - **상태**: 예정된 작업이 없습니다.
+
+### untrusted 워크북은 범위 사용량을 넓이로 셉니다
+
+열 전체 참조(`A:A`)와 행 전체 참조(`1:1`)는 계산됩니다. 평가기는 범위 안에서 값이 있는 셀만 읽지만, 수식 제한은 범위 넓이로 사용량을 셉니다. 셀 한 칸을 32바이트로 세므로 열 전체 참조 하나는 `per_formula_read_bytes`에서 32 MiB, `operation_range_cells`에서 1,048,576칸을 사용합니다. untrusted 기본값에서는 수식 하나에 열 전체 참조 약 8개, 계산 한 번 전체에 약 256개까지 들어가며, 시트 전체 범위는 거부됩니다.
+
+- **영향**: 열 전체 참조가 많은 큰 워크북을 untrusted로 계산하면 안내 문구가 붙은 리소스 제한 오류가 날 수 있습니다.
+- **우회 방법**: 신뢰할 수 있는 파일은 [trusted로 여세요](./trust-levels.md). untrusted에서는 `operationRangeCells`, `perFormulaReadBytes`를 높이세요.
+- **상태**: 설계대로 동작합니다.
+
+### `occupied_cells`를 구현하지 않은 provider는 모든 칸을 읽습니다
+
+Rust에서 직접 구현한 `CellDataProvider`가 `occupied_cells`를 구현하지 않으면, 평가기는 범위마다 넓이 전체를 한 칸씩 읽습니다. 시트 전체 범위라면 `get_cell`을 17,179,869,184번 호출합니다. 공개 helper `Evaluator::expand_range`, `Evaluator::flatten_args_to_values`, `functions::collect_criteria_range_values`도 범위의 모든 칸에 값을 하나씩 만듭니다. 메모리 overcommit을 허용하는 시스템에서는 trusted 워크북에서 아주 넓은 범위로 이 helper를 호출하면 오류 대신 운영체제가 프로세스를 종료할 수 있습니다.
+
+- **영향**: 이런 provider와 helper는 큰 범위의 모든 칸을 하나씩 다룹니다.
+- **우회 방법**: `occupied_cells`를 구현하세요. [사용자 정의 셀 데이터 provider](../api-reference/advanced.md#사용자-정의-셀-데이터-provider)를 참고하세요.
+- **상태**: 설계대로 동작합니다.
 
 ### Array constant는 평가되지 않습니다
 
@@ -70,6 +98,22 @@ Excel이 쓴 파일에서는 아래나 옆으로 채운 수식이 master cell �
 - **우회 방법**: 삭제 영역을 가리키던 내부 hyperlink와 sparkline을 확인하고 편집 후 다시 설정하세요.
 - **상태**: 예정된 작업이 없습니다.
 
+### 일부 차트 참조는 행과 열의 삽입, 삭제에 맞춰 갱신되지 않습니다
+
+`insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`, `remove_col`은 차트 series 참조(series 이름, category, 값, X 값, Y 값, bubble 크기)를 이동합니다. 차트 제목 참조, 다단계 category 참조, data label 범위, 오차 막대 범위, Excel 2013 확장 참조(`c15` namespace)는 바꾸지 않습니다. `add_chart`로 만든 차트와 파일에서 읽은 차트 모두 해당합니다.
+
+- **영향**: 참조하는 cell보다 위나 왼쪽을 편집하면 이 참조는 계속 이전 좌표를 가리킵니다.
+- **우회 방법**: 편집한 뒤 Excel에서 이 참조를 고치세요.
+- **상태**: 예정된 작업이 없습니다.
+
+### 차트의 category 열 전체를 삭제하면 `#REF!`가 기록됩니다
+
+`remove_col`이 series의 category를 모두 담은 열을 삭제하면 series의 category 참조는 `Sheet1!#REF!`가 됩니다. Excel은 이 파일을 열지만 category 참조를 빈 값으로 표시합니다. 반면 Excel에서 같은 열을 삭제하면 Excel은 series에서 category를 제거합니다.
+
+- **영향**: series에서 category 참조가 사라지지 않고 잘못된 참조로 남습니다.
+- **우회 방법**: Excel에서 category를 다시 지정하세요. `add_chart`로 만든 차트라면 `delete_chart`로 지운 뒤 삭제한 열을 빼고 다시 추가하세요.
+- **상태**: 예정된 작업이 없습니다.
+
 ### Table을 삭제해도 totals row 내용이 남습니다
 
 `delete_table`은 table 정의를 제거하지만 `SUBTOTAL(…,[Column])` 수식을 포함한 totals row cell은 남깁니다. Excel 16.114에서 이렇게 남은 수식은 `=SUBTOTAL(102,#REF!)`로 표시되었습니다.
@@ -121,7 +165,7 @@ Excel은 각 threaded comment를 `[Threaded comment]` placeholder가 들어 있�
 Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한(기본값 8 MiB)보다 큰 ZIP entry에만 적용됩니다. 더 작은 entry는 비율 검사를 받지 않지만 entry 크기 제한과 전체 크기 제한에는 계속 포함됩니다. 하한을 넘으면 비율은 entry 전체에 적용됩니다. 압축된 byte가 0인 비어 있지 않은 entry는 항상 거부되며, 하한을 `0`으로 지정하면 모든 entry를 검사합니다.
 
 - **영향**: 8 MiB보다 크고 비율이 100:1을 넘는 반복적인 part가 있는 정상 파일은 기본값에서 거부됩니다.
-- **우회 방법**: 신뢰할 수 있는 파일에는 `OpenOptions::compression_ratio_floor_bytes`(Node: `compressionRatioFloorBytes`)로 하한을 높이거나 `OpenOptions::max_compression_ratio`(Rust 전용)로 비율을 더 큰 유한 값으로 높이세요.
+- **우회 방법**: 신뢰할 수 있는 파일은 [trusted로 여세요](./trust-levels.md). trusted에서는 비율 제한이 없습니다. untrusted에서는 `OpenOptions::compression_ratio_floor_bytes`(Node: `compressionRatioFloorBytes`)로 하한을 높이거나 `OpenOptions::max_compression_ratio`(Node: `maxCompressionRatio`)로 비율을 더 큰 유한 값으로 높이세요.
 - **상태**: 설계대로 동작합니다. 변경 예정은 없습니다.
 
 ### ZIP 구조는 part를 읽기 전에 검사됩니다
@@ -148,6 +192,14 @@ ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 필드 값이 `0xFFFFFFFF`
 - **우회 방법**: SheetKit으로 열기 전에 다른 도구로 그 part를 UTF-8로 변환하세요.
 - **상태**: 예정된 작업이 없습니다.
 
+### XML 1.1 워크시트와 `sheetData` 앞에 `conditionalFormatting`이 있는 워크시트는 더 느리게 열립니다
+
+SheetKit은 Excel과 SheetKit이 쓰는 형태, 즉 스키마 순서를 따르는 XML 1.0 워크시트를 전용 reader로 읽습니다. XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트는 quick-xml의 serde 역직렬화기를 쓰는 일반 경로로 읽습니다. 두 경로는 같은 값과 같은 파싱 오류를 반환합니다. 일반 경로에는 쓰기 가능한 임시 디렉터리도 필요합니다([일부 워크시트는 쓰기 가능한 임시 디렉터리가 필요합니다](#일부-워크시트는-쓰기-가능한-임시-디렉터리가-필요합니다)).
+
+- **영향**: 이런 워크시트는 더 느리게 열립니다. 오류가 여러 개 있는 문서는 일반 경로에서 그중 다른 오류를 먼저 보고할 수 있고, 파싱 요소 제한 오류의 observed 값이 다를 수 있습니다.
+- **우회 방법**: 파일을 Excel이나 SheetKit으로 다시 저장하면 전용 reader로 읽는 형태가 됩니다.
+- **상태**: 설계대로 동작합니다. [아키텍처](../architecture.md#워크시트-읽기)를 참고하세요.
+
 ### Markup Compatibility는 해석되지 않습니다
 
 SheetKit은 워크시트 셀 데이터 안의 `mc:AlternateContent`와 `mc:Ignorable`(ECMA-376 Part 3)을 처리하지 않습니다. `sheetData` 아래에서 `get_rows`는 `mc:AlternateContent`로 감싼 행을 건너뛰고, 스트리밍 reader는 모든 분기의 행을 반환하며, 워크북을 저장하면 그 행은 사라집니다. `mc:Ignorable`에 나열된 namespace의 셀 값 요소는 Markup Compatibility를 따르는 애플리케이션이라면 무시하지만, 두 reader 모두 이를 셀 값으로 읽고 저장할 때 일반 값으로 씁니다. 저장소에 있는 Excel 작성 fixture는 `x14ac:dyDescent`처럼 무시해도 되는 속성에만 Markup Compatibility를 쓰며, 이런 속성은 셀 값에 영향을 주지 않고 정상적으로 읽힙니다.
@@ -159,6 +211,48 @@ SheetKit은 워크시트 셀 데이터 안의 `mc:AlternateContent`와 `mc:Ignor
 ### 해결됨: prefix가 있는 SpreadsheetML namespace
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.
+
+### 일부 워크시트는 쓰기 가능한 임시 디렉터리가 필요합니다
+
+일반 경로로 읽는 워크시트(XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트)는 `sheetData`를 임시 파일에 옮깁니다. SheetKit 1.0은 임시 파일 없이 읽었습니다.
+
+- **영향**: 임시 디렉터리가 없거나 쓸 수 없으면 이런 워크시트를 읽을 때 I/O 오류로 실패합니다. 전용 reader로 읽는 워크시트는 영향을 받지 않습니다.
+- **우회 방법**: `TMPDIR`를 쓰기 가능한 디렉터리로 지정하세요.
+- **상태**: 예정된 작업이 없습니다.
+
+### 공백만 있는 rich text run은 저장 후 공백을 잃습니다
+
+텍스트가 공백뿐인 rich text run을 `xml:space="preserve"` 없이 읽었다면(예: CDATA 구간에서 읽은 경우) 저장할 때 그 공백이 빠집니다. 저장하고 다시 열면 `"a"`, `"  "`, `"b"` 세 run이 `"a  b"`가 아니라 `"ab"`로 읽힙니다.
+
+- **영향**: 이런 run이 담고 있던 공백은 저장하고 다시 열면 사라집니다.
+- **우회 방법**: 없습니다.
+- **상태**: 예정된 작업이 없습니다.
+
+## 신뢰 수준과 큰 파일
+
+### trusted 워크북은 실행 환경의 한계에 걸릴 수 있습니다
+
+trusted 워크북에는 SheetKit의 수량 제한이 없으므로 메모리, 임시 디스크 공간, Node.js의 문자열과 배열 최대 길이, `Buffer` 최대 크기가 실제 한계가 됩니다. raw 행 버퍼는 4 GiB offset 형식이므로 이를 넘으면 `row buffer {what} exceeds the 4 GiB range of its format` 오류가 발생합니다. 키 유도 반복 횟수에도 제한이 없으므로 반복 횟수가 매우 큰 암호화 파일은 그만큼 오래 걸립니다.
+
+- **영향**: 매우 큰 파일을 trusted로 열면 SheetKit의 리소스 제한 오류 대신 메모리 부족이나 `RangeError`로 실패할 수 있습니다.
+- **우회 방법**: 작업에 명시적 제한을 지정하세요. 자세한 내용은 [신뢰 수준](./trust-levels.md#명시적-제한)에 있습니다.
+- **상태**: 설계대로 동작합니다.
+
+### ZIP64 entry를 읽으려면 ZIP64를 지원하는 reader가 필요합니다
+
+trusted 워크북을 저장할 때 4 GiB ZIP32 범위를 넘는 entry와 archive에는 ZIP64 필드를 씁니다.
+
+- **영향**: ZIP64를 지원하지 않는 도구는 이런 파일을 읽지 못합니다. 2026-11-18에 Microsoft Excel 16.115 for Mac에서 이렇게 저장한 4.94 GB 파일이 열렸습니다. 다른 애플리케이션에서는 확인하지 않았습니다. 그보다 작은 파일은 이전과 같이 ZIP32 형식으로 씁니다.
+- **우회 방법**: 없습니다. 4 GiB를 넘는 part는 ZIP64 없이 저장할 수 없습니다.
+- **상태**: 설계대로 동작합니다.
+
+### 큰 암호화 워크북에는 임시 디스크 공간이 필요합니다
+
+trusted 워크북에서 256 MiB보다 큰 암호화 package를 저장하거나 열 때는 임시 파일을 거칩니다. 저장할 때는 package 크기의 약 두 배, 열 때는 package 크기 정도의 임시 디스크 여유 공간이 필요합니다. 2026-11-18에 Microsoft Excel 16.115 for Mac에서 SheetKit으로 저장한 4.94 GB의 암호화 워크북을 열었고, 첫 셀과 마지막 셀의 값이 저장한 값과 같았습니다. 다른 애플리케이션에서는 확인하지 않았습니다.
+
+- **영향**: 큰 암호화 워크북을 저장하거나 열 때 임시 디렉터리의 공간이 부족하면 실패합니다.
+- **우회 방법**: 시스템 임시 디렉터리(Unix에서는 `TMPDIR`)를 여유 공간이 충분한 볼륨으로 지정하세요.
+- **상태**: 설계대로 동작합니다.
 
 ## Node.js 바인딩
 

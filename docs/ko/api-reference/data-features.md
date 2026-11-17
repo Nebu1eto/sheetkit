@@ -690,7 +690,7 @@ wb.removeAutoFilter("Sheet1");
 셀 범위에 조건부 서식 규칙을 설정합니다. 범위(`sqref`)는 공백으로 구분한 하나 이상의 항목이어야 합니다. 각 항목은 셀(`B5`), 두 셀로 지정한 범위(`A1:B10`), 열 전체 참조(`A:C`), 행 전체 참조(`2:5`) 중 하나이며, `$` 표시를 쓸 수 있습니다. 셀과 셀 범위는 입력한 그대로 저장합니다. 열 전체 참조와 행 전체 참조는 Excel처럼 셀 범위로 바꿔 저장합니다. 이때 `$` 표시는 빼고 순서는 오름차순으로 맞춥니다. 항목이 여러 개이면 공백 하나로 이어 저장합니다.
 
 | 입력 | 저장되는 형태 |
-|---|---|
+| --- | --- |
 | `A:A` | `A1:A1048576` |
 | `$C:A` | `A1:C1048576` |
 | `1:1` | `A1:XFD1` |
@@ -1034,6 +1034,8 @@ const records2 = wb.toJSON("Sheet1", { header: ["name", "age", "city"] });
 
 모든 레코드는 1열부터 사용된 마지막 열까지 이어지고, 값이 없는 열마다 빈 필드가 들어가므로 각 값은 해당 헤더 아래에 놓입니다. 출력은 Rust `serialize_csv` 및 CLI와 바이트 단위로 같습니다.
 
+untrusted 워크북의 CSV 출력은 64 MiB(`MAX_CSV_OUTPUT_BYTES`)로 제한되며, 더 큰 `limits.maxOutputBytes`를 지정해도 이 값을 넘지 않습니다. trusted 워크북에는 기본 CSV 제한이 없고, 지정한 `maxOutputBytes`를 그대로 적용합니다. Rust의 `serialize_csv`와 `serialize_csv_with_policy`는 64 MiB 제한을 유지하며, `serialize_csv_with_limit(rows, policy, limit)`은 제한을 인수로 받습니다. 신뢰할 수 있는 데이터에는 `u64::MAX`를 넘기세요.
+
 ```typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
@@ -1047,6 +1049,8 @@ const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
 시트를 HTML `<table>` 문자열로 변환합니다. 모든 텍스트 내용은 XSS 안전합니다(HTML 이스케이프 처리됩니다).
 
 각 행의 값은 해당 열에 놓입니다. 기본 sparse 모드에서는 빈 구간마다 빈 `<td>` 하나(두 열 이상이면 `colspan` 사용)가 들어가므로, 출력 크기는 값이 있는 셀 수에 비례합니다. `limits.maxOutputBytes`는 셀을 추가하기 전마다 확인합니다.
+
+`limits.maxOutputBytes`를 지정하지 않으면 HTML 출력은 untrusted 워크북에서 512 MiB로 제한되고, trusted 워크북에서는 제한이 없습니다.
 
 ```typescript
 const html = wb.toHTML("Sheet1");
@@ -1076,7 +1080,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 
 ### 변환 옵션
 
-`ToJSONOptions`, `ToCSVOptions`, `ToHTMLOptions`는 traversal 옵션 `mode`와 `limits`도 받습니다.
+`ToJSONOptions`, `ToCSVOptions`, `ToHTMLOptions`는 traversal 옵션 `mode`와 `limits`도 받습니다. `limits`에서 지정하지 않은 필드는 워크북의 신뢰 수준에 맞는 기본 제한을 따릅니다. `toHTML`의 기본 출력 제한은 untrusted 워크북에서 512 MiB이고 trusted 워크북에서는 제한이 없습니다. [신뢰 수준](../guide/trust-levels.md)을 참고하세요.
 
 **ToJSONOptions:**
 
@@ -1092,7 +1096,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 | `quote` | `string` | `"\""` | 인용 문자입니다 |
 | `lineEnding` | `string` | `"\n"` | 줄 바꿈 문자 |
 | `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본값은 수식으로 해석될 수 있는 텍스트를 중화합니다. 또한 구분자와 관계없이 `,`, `;`, TAB이 들어 있는 필드를 따옴표로 감싸, 다른 목록 구분자를 쓰는 스프레드시트에서도 필드가 나뉘지 않게 합니다. `'raw-exchange'`는 원문 그대로 교환할 때 명시적으로 선택합니다 |
-| `limits` | `TraversalLimits?` | 유한한 기본값 | traversal과 반환하는 UTF-8 출력 바이트를 제한합니다 |
+| `limits` | `TraversalLimits?` | 워크북의 기본 제한 | traversal과 반환하는 UTF-8 출력 바이트를 제한합니다. 지정하지 않은 필드는 워크북의 기본 제한을 따릅니다. `maxOutputBytes`를 지정하지 않으면 untrusted 워크북은 64 MiB, trusted 워크북은 제한이 없습니다. untrusted 워크북에서는 64 MiB보다 큰 값을 지정해도 64 MiB를 넘을 수 없습니다 |
 
 **ToHTMLOptions:**
 
@@ -1103,7 +1107,7 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 **FromJSONOptions:**
 
 | 필드 | 타입 | 기본값 | 설명 |
-|------|------|--------|------|
+| ------ | ------ | -------- | ------ |
 | `startCell` | `string` | `"A1"` | 쓰기 시작할 왼쪽 상단 셀 |
 | `header` | `boolean \| string[]` | `true` | `true`이면 객체 키를 헤더 행으로 씁니다. `false`이면 데이터 행만 씁니다. 배열을 넘기면 헤더 이름과 열 순서를 정하며, 배열에 없는 키가 행에 있으면 `TypeError`를 던집니다 |
 | `limits` | `FromJsonLimits?` | 유한한 기본값 | 가져오기 한 번의 행, 열, 셀 수와 보관하는 바이트를 제한합니다 |

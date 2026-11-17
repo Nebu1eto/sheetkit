@@ -140,6 +140,31 @@ sheetkit convert report.xlsx -f csv -o data.csv --sheet Data
 | `--output <path>` | `-o` | 출력 파일 경로 (필수) |
 | `--sheet <name>` | `-s` | 변환할 시트 (기본값: 활성 시트) |
 
+## 신뢰할 수 있는 파일 열기
+
+CLI는 기본적으로 파일을 `untrusted`로 열어 SheetKit의 유한한 기본 제한을 적용합니다. 신뢰할 수 있는 출처의 큰 파일은 전역 플래그 `--trusted`를 지정하세요. 모든 명령(`info`, `sheets`, `read`, `get`, `set`, `convert`)에 적용되며, 명령 앞이나 뒤 어디에 써도 됩니다.
+
+```bash
+sheetkit --trusted convert big.xlsx -f csv -o big.csv
+sheetkit read big.xlsx --sheet Data --trusted
+```
+
+| 플래그 | 설명 |
+|--------|------|
+| `--trusted` | 입력 파일을 신뢰할 수 있는 출처의 파일로 보고 SheetKit의 기본 수량 제한을 해제합니다 |
+
+- `read`와 `get`은 출력이 터미널이나 pipe로 가므로 출력 제한(64 MiB)을 `--trusted`에서도 유지합니다.
+- `convert`는 `--trusted`에서 CSV 출력 크기를 제한하지 않습니다. `set`은 trusted 저장 제한으로 저장합니다.
+- `--trusted` 없이 실행한 명령이 `--trusted`로 해제되는 제한에 걸리면, stderr에 오류를 출력하고(SheetKit 기본 제한의 오류라면 끝에 [안내 문구](./trust-levels.md#제한-오류의-안내-문구)가 붙습니다) 다음 줄에 다음 안내를 출력합니다.
+
+```text
+hint: if the file comes from a trusted source, rerun with --trusted
+```
+
+`read`와 `get`의 출력 제한처럼 `--trusted`에서도 유지되는 제한에 걸렸을 때는 이 줄을 출력하지 않습니다.
+
+신뢰 수준이 해제하는 제한과 유지되는 검사는 [신뢰 수준](./trust-levels.md)에 있습니다.
+
 ## 종료 코드
 
 | 코드 | 의미 |
