@@ -56,6 +56,27 @@ const MAX_POSITIONAL_CELLS = 10_000_000;
 /** Positional cells allowed per occupied cell when that exceeds `MAX_POSITIONAL_CELLS`. */
 const POSITIONAL_CELLS_PER_OCCUPIED_CELL = 4;
 
+/** Bytes of the smallest string record: column, type, and a zero length. */
+const MIN_STRING_RECORD_BYTES = 7;
+
+/** Slots a reference cache starts with. */
+const INITIAL_STRING_REF_SLOTS = 64;
+
+/**
+ * Text of each string record named by a validated reference, decoded once.
+ *
+ * Record starts are at least `MIN_STRING_RECORD_BYTES` apart, so slot
+ * `floor(target / MIN_STRING_RECORD_BYTES)` names one record; it holds 0
+ * before the first reference and `i + 1` once `values[i]` holds the text.
+ * The slots cover the largest target seen so far, at most one 4-byte slot per
+ * 7 bytes of cell data. A Map cost more than decoding the text again on
+ * sheets whose repeated strings are each referenced once.
+ */
+interface StringRefCache {
+  slots: Int32Array;
+  readonly values: string[];
+}
+
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 function decodeUtf8(bytes: Uint8Array): string {
@@ -130,23 +151,36 @@ const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_TEXT = Buffer.alloc(0);
 
 export class SheetData {
+  /**
+   * One instance that lives as long as the class. V8 reaches the hidden class
+   * of a SheetData only through weak transitions, so a garbage collection
+   * with no instance alive dropped it together with every optimized decoder
+   * built for it, and the next call decoded unoptimized again.
+   */
+  static readonly #retainedShape = new SheetData(null);
+
+  static {
+    // Built from no buffer, so keeping it alive retains no row data.
+    assert(SheetData.#retainedShape.rowCount === 0, 'retained SheetData must be empty');
+  }
+
+  // Keep private instance fields at the 1.0 count of 13. With 15 or more,
+  // V8 (Node.js 26) runs every cell decode loop about 2.4 times slower.
   #text: Buffer;
   #bytes: Uint8Array;
   #view: DataView;
   #strings: ValidatedStringTable | null;
   #rowCount: number;
   #colCount: number;
-  #minRow: number;
-  #maxRow: number;
   #minCol: number;
   #isSparse: boolean;
   #isV2: boolean;
   #rowIndex: ValidatedRowIndexEntry[];
   #cellDataStart: number;
   /** Text of each string record named by a reference, decoded once. */
-  readonly #refText = new Map<number, string>();
-  #occupiedCells: number;
-  #positionalChecked = false;
+  #refText: StringRefCache | null = null;
+  /** Positional cell limit of a sparse buffer not yet checked; null otherwise. */
+  #positionalLimit: number | null;
 
   constructor(buffer: Buffer | null) {
     const parsed = parseRowsBuffer(buffer);
@@ -154,15 +188,13 @@ export class SheetData {
     if (!parsed) {
       this.#rowCount = 0;
       this.#colCount = 0;
-      this.#minRow = 0;
-      this.#maxRow = 0;
       this.#minCol = 1;
       this.#isSparse = false;
       this.#isV2 = false;
       this.#rowIndex = [];
       this.#strings = null;
       this.#cellDataStart = 0;
-      this.#occupiedCells = 0;
+      this.#positionalLimit = null;
       this.#view = EMPTY_VIEW;
       this.#bytes = EMPTY_BYTES;
       this.#text = EMPTY_TEXT;
@@ -179,15 +211,15 @@ export class SheetData {
     this.#text = Buffer.from(parsed.view.buffer, parsed.view.byteOffset, parsed.view.byteLength);
     this.#rowCount = parsed.header.rowCount;
     this.#colCount = parsed.header.colCount;
-    this.#minRow = parsed.rowIndex[0].rowNum;
-    this.#maxRow = parsed.rowIndex[parsed.rowIndex.length - 1].rowNum;
     this.#minCol = parsed.minCol;
     this.#isSparse = parsed.header.isSparse;
     this.#isV2 = parsed.format === 'v2';
     this.#rowIndex = parsed.rowIndex;
     this.#strings = parsed.format === 'v1' ? parsed.strings : null;
     this.#cellDataStart = parsed.cellDataStart;
-    this.#occupiedCells = parsed.totalCells;
+    this.#positionalLimit = this.#isSparse
+      ? Math.max(MAX_POSITIONAL_CELLS, parsed.totalCells * POSITIONAL_CELLS_PER_OCCUPIED_CELL)
+      : null;
 
     if (!this.#isSparse) this.#rowCount = this.#denseOccupiedRowCount();
   }
@@ -203,17 +235,17 @@ export class SheetData {
 
   /** First absolute worksheet row represented by this buffer, or 0 when empty. */
   get minRow(): number {
-    return this.#minRow;
+    return this.#rowIndex.length === 0 ? 0 : this.#rowIndex[0].rowNum;
   }
 
   /** Last absolute worksheet row represented by this buffer, or 0 when empty. */
   get maxRow(): number {
-    return this.#maxRow;
+    return this.#rowIndex.length === 0 ? 0 : this.#rowIndex[this.#rowIndex.length - 1].rowNum;
   }
 
   /** Inclusive distance between the first and last represented rows. */
   get rowSpan(): number {
-    return this.#rowCount === 0 ? 0 : this.#maxRow - this.#minRow + 1;
+    return this.#rowCount === 0 ? 0 : this.maxRow - this.minRow + 1;
   }
 
   #denseOccupiedRowCount(): number {
@@ -320,11 +352,34 @@ export class SheetData {
   /** Resolve a validated version 3 reference to its record's shared text. */
   #readStringRef(payloadOffset: number): string {
     const target = this.#view.getUint32(payloadOffset, true);
-    const cached = this.#refText.get(target);
+    // Validated targets are below 2^32, so the quotient fits in 31 bits and
+    // `| 0` truncates it exactly.
+    const slot = (target / MIN_STRING_RECORD_BYTES) | 0;
+    let refText = this.#refText;
 
-    if (cached !== undefined) return cached;
+    if (refText === null) {
+      refText = { slots: new Int32Array(INITIAL_STRING_REF_SLOTS), values: [] };
+      this.#refText = refText;
+    }
+
+    let slots = refText.slots;
+
+    if (slot >= slots.length) {
+      const maxSlots =
+        (((this.#bytes.length - this.#cellDataStart) / MIN_STRING_RECORD_BYTES) | 0) + 1;
+
+      const grown = new Int32Array(Math.min(maxSlots, Math.max(slot + 1, slots.length * 2)));
+
+      grown.set(slots);
+      refText.slots = grown;
+      slots = grown;
+    }
+
+    const index = slots[slot];
+
+    if (index !== 0) return refText.values[index - 1];
     const value = this.#readInlineString(this.#cellDataStart + target + 3);
-    this.#refText.set(target, value);
+    slots[slot] = refText.values.push(value);
 
     return value;
   }
@@ -567,12 +622,9 @@ export class SheetData {
    * `POSITIONAL_CELLS_PER_OCCUPIED_CELL` entries per occupied cell.
    */
   #assertPositionalBudget(): void {
-    if (!this.#isSparse || this.#positionalChecked) return;
+    const limit = this.#positionalLimit;
 
-    const limit = Math.max(
-      MAX_POSITIONAL_CELLS,
-      this.#occupiedCells * POSITIONAL_CELLS_PER_OCCUPIED_CELL,
-    );
+    if (limit === null) return;
 
     if (this.#rowIndex.length * this.#colCount > limit) {
       let positional = 0;
@@ -585,7 +637,7 @@ export class SheetData {
       if (positional > limit) throw positionalLimitError(limit, positional);
     }
 
-    this.#positionalChecked = true;
+    this.#positionalLimit = null;
   }
 
   #getOccupiedCells(cellOffset: number): OccupiedCell[] {

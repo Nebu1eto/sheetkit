@@ -205,30 +205,31 @@ function isStringCellType(type: number): boolean {
 }
 
 /**
- * Cell-data offsets of the string records (types 0x02 and 0x07) seen so far,
- * in ascending order, for a version 3 buffer; null for other versions, where
- * a string reference is an unknown type.
+ * Bitset over the `cellDataLength` cell-data offsets marking the starts of the
+ * string records (types 0x02 and 0x07) seen so far, for a version 3 buffer;
+ * null for other versions, where a string reference is an unknown type.
  */
-function stringRecordsFor(version: number): number[] | null {
-  return version === VERSION_V2_STRING_REFS ? [] : null;
+function stringRecordsFor(version: number, cellDataLength: number): Uint32Array | null {
+  return version === VERSION_V2_STRING_REFS
+    ? new Uint32Array(Math.ceil(Math.max(0, cellDataLength) / 32))
+    : null;
 }
 
-/** Reject a string reference that does not name an earlier string record. */
-function requireStringRecord(records: number[], target: number): void {
-  let low = 0;
-  let high = records.length - 1;
+/** Mark the string record that starts at cell-data offset `offset`. */
+function markStringRecord(records: Uint32Array, offset: number): void {
+  records[offset >>> 5] |= 1 << (offset & 31);
+}
 
-  while (low <= high) {
-    const middle = (low + high) >>> 1;
-    const candidate = records[middle];
+/**
+ * Reject a string reference that does not name an earlier string record.
+ * Records are marked as validation passes them, so a marked target is earlier.
+ */
+function requireStringRecord(records: Uint32Array, target: number): void {
+  const word = target >>> 5;
 
-    if (candidate === target) return;
-
-    if (candidate < target) low = middle + 1;
-    else high = middle - 1;
+  if (word >= records.length || (records[word] & (1 << (target & 31))) === 0) {
+    throw new Error('Invalid buffer: string reference does not name an earlier string cell');
   }
-
-  throw new Error('Invalid buffer: string reference does not name an earlier string cell');
 }
 
 /**
@@ -572,7 +573,7 @@ function validateBuffer(
         header.colCount,
         undefined,
         true,
-        stringRecordsFor(header.version),
+        stringRecordsFor(header.version, length - cellDataStart),
       )
     : validateSparseRowsV2ForRaw(
         view,
@@ -580,7 +581,7 @@ function validateBuffer(
         rowIndex,
         cellDataStart,
         header.colCount,
-        stringRecordsFor(header.version),
+        stringRecordsFor(header.version, length - cellDataStart),
       );
 
   return {
@@ -601,7 +602,7 @@ function validateSparseRowsV2ForRaw(
   entries: ValidatedRowIndexEntry[],
   dataStart: number,
   colCount: number,
-  stringRecords: number[] | null,
+  stringRecords: Uint32Array | null,
 ): SparseRowCounts {
   let cursor = dataStart;
   let totalRows = 0;
@@ -677,7 +678,7 @@ function validateSparseRowsV2ForRaw(
         if (type === TYPE_STRING_REF) {
           requireStringRecord(stringRecords, view.getUint32(cursor, true));
         } else if (type === TYPE_STRING || type === TYPE_RICH_STRING) {
-          stringRecords.push(recordOffset);
+          markStringRecord(stringRecords, recordOffset);
         }
       }
 
@@ -704,7 +705,7 @@ function validateSparseRows(
   colCount: number,
   strings?: ValidatedStringTable,
   validateUtf8 = true,
-  stringRecords: number[] | null = null,
+  stringRecords: Uint32Array | null = null,
 ): SparseRowCounts {
   let cursor = dataStart;
   let totalRows = 0;
@@ -800,7 +801,7 @@ function validateSparseRows(
         if (type === TYPE_STRING_REF) {
           requireStringRecord(stringRecords, view.getUint32(cursor, true));
         } else if (type === TYPE_STRING || type === TYPE_RICH_STRING) {
-          stringRecords.push(recordOffset);
+          markStringRecord(stringRecords, recordOffset);
         }
       }
 
@@ -1221,7 +1222,7 @@ function decodeRowsBufferV1(parsed: ValidatedBufferV1): JsRowData[] {
 
 /** Reference state of a version 3 buffer validated and decoded in one pass. */
 interface RowStringRefs {
-  records: number[];
+  records: Uint32Array;
   cellDataStart: number;
   resolver: StringRefResolver;
 }
@@ -1312,7 +1313,7 @@ function decodeAndValidateRowCellsV2(
       cells.push({ column: colName, valueType, value });
 
       if (refs !== null && (type === TYPE_STRING || type === TYPE_RICH_STRING)) {
-        refs.records.push(cursor - refs.cellDataStart);
+        markStringRecord(refs.records, cursor - refs.cellDataStart);
       }
     } else if (type === TYPE_STRING_REF && refs !== null) {
       requireStringRecord(refs.records, view.getUint32(payloadOffset, true));
@@ -1346,7 +1347,11 @@ function decodeAndValidateRowsBufferV2(
 
   const refs: RowStringRefs | null =
     header.version === VERSION_V2_STRING_REFS
-      ? { records: [], cellDataStart, resolver: new StringRefResolver(buf, view, cellDataStart) }
+      ? {
+          records: new Uint32Array(Math.ceil(Math.max(0, length - cellDataStart) / 32)),
+          cellDataStart,
+          resolver: new StringRefResolver(buf, view, cellDataStart),
+        }
       : null;
 
   // Offsets below stay safe integers (cursor <= length, sizes < 2^33), so

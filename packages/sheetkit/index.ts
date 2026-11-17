@@ -1423,6 +1423,103 @@ function csvCellField(cell: CsvCell | undefined, formulaPolicy: CsvFormulaPolicy
     : field;
 }
 
+/**
+ * Fields up to this many UTF-16 code units are scanned in one pass; longer
+ * fields use includes(), whose native search is faster on long text.
+ */
+const MAX_SCANNED_CSV_FIELD_LENGTH = 32;
+
+/**
+ * Number of quote characters in `field` when it must be quoted, or -1 when
+ * it is written as is. Spreadsheet-safe output (`quoteSeparators`) also
+ * quotes the other common list separators, matching Rust serialize_csv, so a
+ * reader that splits on them cannot start an unneutralized field inside it.
+ */
+function csvQuoteCount(
+  field: string,
+  delimiter: string,
+  quote: string,
+  quoteSeparators: boolean,
+): number {
+  if (
+    delimiter.length === 1 &&
+    quote.length === 1 &&
+    field.length <= MAX_SCANNED_CSV_FIELD_LENGTH
+  ) {
+    const delimiterCode = delimiter.charCodeAt(0);
+    const quoteCode = quote.charCodeAt(0);
+    let needsQuotes = false;
+    let quoteCount = 0;
+
+    // One pass over the UTF-16 code units finds every syntax character
+    // that the includes() checks below would find.
+    for (let index = 0; index < field.length; index++) {
+      const code = field.charCodeAt(index);
+
+      if (code === quoteCode) {
+        quoteCount++;
+        needsQuotes = true;
+      } else if (
+        code === delimiterCode ||
+        code === 0x0a ||
+        code === 0x0d ||
+        (quoteSeparators && (code === 0x2c || code === 0x3b || code === 0x09))
+      ) {
+        needsQuotes = true;
+      }
+    }
+
+    return needsQuotes ? quoteCount : -1;
+  }
+
+  // A separator equal to the delimiter was already checked.
+  const needsQuotes =
+    field.includes(delimiter) ||
+    field.includes(quote) ||
+    field.includes('\n') ||
+    field.includes('\r') ||
+    (quoteSeparators &&
+      ((delimiter !== ',' && field.includes(',')) ||
+        (delimiter !== ';' && field.includes(';')) ||
+        field.includes('\t')));
+
+  return needsQuotes ? countOccurrences(field, quote) : -1;
+}
+
+/** Output bytes of `field` after quoting as `csvQuoteCount` decided. */
+function csvFieldBytes(field: string, quoteCount: number, quoteBytes: number): number {
+  return Buffer.byteLength(field) + (quoteCount < 0 ? 0 : (quoteCount + 2) * quoteBytes);
+}
+
+/** `field` quoted as `csvQuoteCount` decided, with every quote doubled. */
+function quoteCsvField(
+  field: string,
+  quoteCount: number,
+  quote: string,
+  quotePattern: RegExp,
+): string {
+  if (quoteCount < 0) return field;
+
+  return quote + (quoteCount === 0 ? field : field.replace(quotePattern, quote + quote)) + quote;
+}
+
+/**
+ * Add `bytes` to the CSV output size `observed` and return the sum; throw
+ * the CSV limit error when the sum is above `limit` or not a safe integer.
+ */
+function chargeCsvOutput(observed: number, bytes: number, limit: number): number {
+  const next = observed + bytes;
+
+  if (!Number.isSafeInteger(next) || next > limit) {
+    throw csvOutputLimitError(limit, Number.isSafeInteger(next) ? next : limit + 1);
+  }
+
+  return next;
+}
+
+// Module functions with primitive state rather than per-call closures or
+// encoder objects: optimized code for a closure or for an object shape that
+// dies with the call is discarded at the next garbage collection.
 function encodeCsvOutput(
   input: CsvRows,
   delimiter: string,
@@ -1435,61 +1532,36 @@ function encodeCsvOutput(
   const quoteBytes = Buffer.byteLength(quote);
   const lineEndingBytes = Buffer.byteLength(lineEnding);
   const quotePattern = new RegExp(escapeRegExp(quote), 'g');
+  const quoteSeparators = formulaPolicy === 'spreadsheet-safe';
   const lines: string[] = [];
   let observed = 0;
-
-  const charge = (bytes: number): void => {
-    const next = observed + bytes;
-
-    if (!Number.isSafeInteger(next) || next > limit) {
-      throw csvOutputLimitError(limit, Number.isSafeInteger(next) ? next : limit + 1);
-    }
-
-    observed = next;
-  };
-
-  /** Charge and return one field, quoted when it holds syntax characters. */
-  const escapeField = (field: string): string => {
-    // Spreadsheet-safe output also quotes the other common list separators,
-    // matching Rust serialize_csv, so a reader that splits on them cannot
-    // start an unneutralized field inside this one.
-    const needsQuotes =
-      field.includes(delimiter) ||
-      field.includes(quote) ||
-      field.includes('\n') ||
-      field.includes('\r') ||
-      (formulaPolicy === 'spreadsheet-safe' &&
-        (field.includes(',') || field.includes(';') || field.includes('\t')));
-
-    const escapedBytes =
-      Buffer.byteLength(field) +
-      (needsQuotes ? (countOccurrences(field, quote) + 2) * quoteBytes : 0);
-
-    charge(escapedBytes);
-
-    return needsQuotes ? quote + field.replace(quotePattern, quote + quote) + quote : field;
-  };
 
   if (input.mode === 'sparse') {
     const { rows, lastColumn } = input;
 
     for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-      if (rowIndex > 0) charge(lineEndingBytes);
+      if (rowIndex > 0) observed = chargeCsvOutput(observed, lineEndingBytes, limit);
       // Write an empty field for every column without a cell, from column 1
       // through lastColumn as the Rust serializer does, so each value stays
-      // under its header. A gap costs one charge and one repeat.
-      let line = '';
+      // under its header. A gap costs one charge.
+      const fields: string[] = [];
       let position = 1;
 
       for (const cell of rows[rowIndex]) {
-        const gap = cell.column - position;
-        charge(gap * delimiterBytes);
-        line += delimiter.repeat(gap) + escapeField(csvCellField(cell, formulaPolicy));
+        observed = chargeCsvOutput(observed, (cell.column - position) * delimiterBytes, limit);
+
+        while (fields.length < cell.column - 1) fields.push('');
+        const field = csvCellField(cell, formulaPolicy);
+        const quoteCount = csvQuoteCount(field, delimiter, quote, quoteSeparators);
+        observed = chargeCsvOutput(observed, csvFieldBytes(field, quoteCount, quoteBytes), limit);
+        fields.push(quoteCsvField(field, quoteCount, quote, quotePattern));
         position = cell.column;
       }
 
-      charge((lastColumn - position) * delimiterBytes);
-      lines.push(line + delimiter.repeat(lastColumn - position));
+      observed = chargeCsvOutput(observed, (lastColumn - position) * delimiterBytes, limit);
+
+      while (fields.length < lastColumn) fields.push('');
+      lines.push(fields.join(delimiter));
     }
 
     return lines.join(lineEnding);
@@ -1498,14 +1570,17 @@ function encodeCsvOutput(
   const { rows, leadingEmptyFields, maxColumns } = input;
 
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-    if (rowIndex > 0) charge(lineEndingBytes);
+    if (rowIndex > 0) observed = chargeCsvOutput(observed, lineEndingBytes, limit);
     const row = rows[rowIndex];
     const fieldCount = leadingEmptyFields + maxColumns;
     const escapedFields: string[] = [];
 
     for (let column = 0; column < fieldCount; column++) {
-      if (column > 0) charge(delimiterBytes);
-      escapedFields.push(escapeField(csvField(row, column, leadingEmptyFields, formulaPolicy)));
+      if (column > 0) observed = chargeCsvOutput(observed, delimiterBytes, limit);
+      const field = csvField(row, column, leadingEmptyFields, formulaPolicy);
+      const quoteCount = csvQuoteCount(field, delimiter, quote, quoteSeparators);
+      observed = chargeCsvOutput(observed, csvFieldBytes(field, quoteCount, quoteBytes), limit);
+      escapedFields.push(quoteCsvField(field, quoteCount, quote, quotePattern));
     }
 
     lines.push(escapedFields.join(delimiter));
