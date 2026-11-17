@@ -537,7 +537,9 @@ pub struct Evaluator<'a> {
     /// it rejects.
     rejected_range: bool,
     sheet_override: Option<String>,
-    budget: FormulaBudget,
+    /// The evaluator's own budget, or the calculation's, borrowed so that no
+    /// counter has to be cloned. Never cloned into an owned copy.
+    budget: std::borrow::Cow<'a, FormulaBudget>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -548,6 +550,22 @@ impl<'a> Evaluator<'a> {
 
     /// Create an evaluator that shares an existing calculation budget.
     pub fn with_budget(provider: &'a dyn CellDataProvider, budget: FormulaBudget) -> Self {
+        Self::with_budget_holder(provider, std::borrow::Cow::Owned(budget))
+    }
+
+    /// Create an evaluator that charges `budget` itself, the budget that the
+    /// calculation and its cell provider charge too.
+    pub(crate) fn with_shared_budget(
+        provider: &'a dyn CellDataProvider,
+        budget: &'a FormulaBudget,
+    ) -> Self {
+        Self::with_budget_holder(provider, std::borrow::Cow::Borrowed(budget))
+    }
+
+    fn with_budget_holder(
+        provider: &'a dyn CellDataProvider,
+        budget: std::borrow::Cow<'a, FormulaBudget>,
+    ) -> Self {
         Self {
             provider,
             eval_stack: HashSet::new(),
@@ -1311,16 +1329,36 @@ pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> std::cmp::Ordering {
         | (CellValue::Date(a), CellValue::Date(b))
         | (CellValue::Number(a), CellValue::Date(b))
         | (CellValue::Date(a), CellValue::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        (CellValue::String(a), CellValue::String(b)) => {
-            // Same order as comparing `to_ascii_lowercase` copies, without
-            // allocating them for every cell of a lookup range.
-            a.bytes()
-                .map(|byte| byte.to_ascii_lowercase())
-                .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
-        }
+        (CellValue::String(a), CellValue::String(b)) => compare_ignoring_ascii_case(a, b),
         (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
         _ => Ordering::Equal,
     }
+}
+
+/// Orders `a` and `b` like their `to_ascii_lowercase` copies, without
+/// allocating them for every cell of a lookup range. Equal 8-byte words are
+/// skipped whole; only a word that differs, and the tail, are compared byte
+/// by byte.
+fn compare_ignoring_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+    fn first_difference(left: &[u8], right: &[u8]) -> Option<std::cmp::Ordering> {
+        left.iter()
+            .zip(right)
+            .map(|(x, y)| x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()))
+            .find(|ordering| ordering.is_ne())
+    }
+
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let common = a.len().min(b.len());
+    let (a_words, a_tail) = a[..common].as_chunks::<8>();
+    let (b_words, b_tail) = b[..common].as_chunks::<8>();
+    for (left, right) in a_words.iter().zip(b_words) {
+        if left != right {
+            if let Some(ordering) = first_difference(left, right) {
+                return ordering;
+            }
+        }
+    }
+    first_difference(a_tail, b_tail).unwrap_or_else(|| a.len().cmp(&b.len()))
 }
 
 /// A cell coordinate used as a node in the dependency graph.
@@ -1855,6 +1893,50 @@ mod tests {
                     ),
                     left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()),
                     "{left:?} vs {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_string_comparison_matches_ascii_lowercased_copies() {
+        const CHARS: [char; 10] = ['a', 'A', 'b', 'B', 'Z', '_', '[', '0', '\u{e9}', '\u{212a}'];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        for _ in 0..20_000 {
+            let left: String = (0..next(70))
+                .map(|_| CHARS[next(CHARS.len() as u64) as usize])
+                .collect();
+            // Derive the right side so that long shared prefixes, case-only
+            // differences and length differences around block edges occur.
+            let mut right: Vec<char> = left
+                .chars()
+                .map(|c| match next(4) {
+                    0 => c.to_ascii_uppercase(),
+                    1 => c.to_ascii_lowercase(),
+                    _ => c,
+                })
+                .collect();
+            match next(4) {
+                0 if !right.is_empty() => {
+                    let at = next(right.len() as u64) as usize;
+                    right[at] = CHARS[next(CHARS.len() as u64) as usize];
+                }
+                1 => right.truncate(next(right.len() as u64 + 1) as usize),
+                2 => right.push(CHARS[next(CHARS.len() as u64) as usize]),
+                _ => {}
+            }
+            let right: String = right.into_iter().collect();
+            for (a, b) in [(&left, &right), (&right, &left)] {
+                assert_eq!(
+                    compare_values(&CellValue::String(a.clone()), &CellValue::String(b.clone())),
+                    a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+                    "{a:?} vs {b:?}"
                 );
             }
         }

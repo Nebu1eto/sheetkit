@@ -24,6 +24,7 @@ use nom::{
 use super::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 use super::budget::{FormulaBudget, FormulaLimits};
 use crate::error::{Error, Result};
+use std::mem::ManuallyDrop;
 
 /// Parse an Excel formula string into an AST expression.
 ///
@@ -110,23 +111,30 @@ impl LexicalFrame {
         opener_depth: 1,
         peak: 1,
     };
+
+    /// Content of a slot that no `(` has opened yet. `FrameStack::open`
+    /// writes a slot before any read, so this value is never observed; being
+    /// all zero, the unopened slots are cleared rather than copied from a
+    /// pattern on every scan.
+    const UNOPENED: Self = Self {
+        binary_chain: 0,
+        expects_operand: false,
+        operand_base: 0,
+        opener_depth: 0,
+        peak: 0,
+    };
 }
 
-/// Frames `0..=MAX_LEXICAL_FRAME`: the first `INLINE_LEXICAL_FRAMES` inline,
-/// deeper ones in a vector allocated only when a formula nests that deep.
-struct FrameStack {
-    inline: [LexicalFrame; INLINE_LEXICAL_FRAMES],
+/// Frames `0..=MAX_LEXICAL_FRAME`: the first `INLINE_LEXICAL_FRAMES` in an
+/// array of the scan's own frame, deeper ones in a vector allocated only
+/// when a formula nests that deep. Borrowing the array lets it be cleared
+/// where it lives instead of being built elsewhere and copied.
+struct FrameStack<'f> {
+    inline: &'f mut [LexicalFrame; INLINE_LEXICAL_FRAMES],
     spill: Vec<LexicalFrame>,
 }
 
-impl FrameStack {
-    fn new() -> Self {
-        Self {
-            inline: [LexicalFrame::ROOT; INLINE_LEXICAL_FRAMES],
-            spill: Vec::new(),
-        }
-    }
-
+impl FrameStack<'_> {
     /// Returns frame `index`, which must be frame 0 or an opened frame.
     #[inline]
     fn at(&mut self, index: usize) -> &mut LexicalFrame {
@@ -156,7 +164,12 @@ impl FrameStack {
 fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
     let mut tokens = 0_u64;
     let mut max_binary_chain = 0_u64;
-    let mut frames = FrameStack::new();
+    let mut inline = [LexicalFrame::UNOPENED; INLINE_LEXICAL_FRAMES];
+    inline[0] = LexicalFrame::ROOT;
+    let mut frames = FrameStack {
+        inline: &mut inline,
+        spill: Vec::new(),
+    };
     // Depth of the next primary in the current frame (base plus prefixes),
     // the deepest node of the last completed operand (postfix `%` wraps
     // it), and the deepest node overall.
@@ -452,18 +465,68 @@ fn parse_unary(input: &str) -> IResult<&str, Expr> {
 }
 
 /// Primary expressions: literals, references, function calls, parenthesized expressions.
+///
+/// The alternatives run in order like `alt`, except that one whose first
+/// character cannot start a match is skipped. A skipped alternative could
+/// only have failed with a recoverable error, and `alt` reports the error of
+/// its last alternative, which always runs, so every result is unchanged.
 fn parse_primary(input: &str) -> IResult<&str, Expr> {
     let input = input.trim_start();
-    alt((
-        parse_paren_expr,
-        parse_string_literal,
-        parse_error_literal,
-        parse_function_call,
-        parse_bool_literal,
-        parse_cell_ref_or_range,
-        parse_line_range,
-        parse_number_literal,
-    ))(input)
+    #[cfg(test)]
+    if tests::all_primary_alternatives() {
+        return alt((
+            parse_paren_expr,
+            parse_string_literal,
+            parse_error_literal,
+            parse_function_call,
+            parse_bool_literal,
+            parse_cell_ref_or_range,
+            parse_line_range,
+            parse_number_literal,
+        ))(input);
+    }
+
+    macro_rules! attempt {
+        ($parser:expr) => {
+            match $parser(input) {
+                Err(nom::Err::Error(_)) => {}
+                result => return result,
+            }
+        };
+    }
+
+    let Some(first) = input.chars().next() else {
+        return parse_number_literal(input);
+    };
+    match first {
+        '(' => attempt!(parse_paren_expr),
+        '"' => attempt!(parse_string_literal),
+        '#' => attempt!(parse_error_literal),
+        _ => {}
+    }
+    if first.is_ascii_alphabetic() || first == '_' {
+        attempt!(parse_function_call);
+    }
+    // `tag_no_case` lowercases by Unicode rules, so only ASCII is ruled out.
+    if !first.is_ascii() || matches!(first, 't' | 'T' | 'f' | 'F') {
+        attempt!(parse_bool_literal);
+    }
+    if matches!(first, '\'' | '$') {
+        attempt!(parse_cell_ref_or_range);
+        attempt!(parse_line_range);
+    } else if first.is_alphanumeric() || first == '_' {
+        // An unquoted sheet name, a whole-row reference and every reference
+        // that starts with a digit or `_` continue this word with `!` or `:`.
+        let after_word = input.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+        let sheet_or_range = after_word.starts_with([':', '!']);
+        if first.is_ascii_alphabetic() || after_word.starts_with('!') {
+            attempt!(parse_cell_ref_or_range);
+        }
+        if sheet_or_range {
+            attempt!(parse_line_range);
+        }
+    }
+    parse_number_literal(input)
 }
 
 /// Parse a numeric literal (integer, decimal, or scientific notation).
@@ -854,7 +917,10 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
 /// inline and move into one exact allocation; longer lists grow a vector
 /// that is shrunk once at the end.
 struct FunctionArgs {
-    inline: [Expr; INLINE_ARGS],
+    /// `inline[..len]` holds the arguments while `len <= INLINE_ARGS`; every
+    /// other slot holds `Expr::Missing`. Slots are never dropped implicitly,
+    /// so placeholders cost nothing; `Drop` releases the held arguments.
+    inline: [ManuallyDrop<Expr>; INLINE_ARGS],
     len: usize,
     spilled: Vec<Expr>,
 }
@@ -862,42 +928,63 @@ struct FunctionArgs {
 /// Arguments a call holds inline before `FunctionArgs` spills to the heap.
 const INLINE_ARGS: usize = 4;
 
+/// The placeholder of an inline argument slot that holds no argument.
+const EMPTY_ARG_SLOT: ManuallyDrop<Expr> = ManuallyDrop::new(Expr::Missing);
+
+/// Moves the argument out of `slot`, leaving the placeholder.
+#[inline]
+fn take_arg(slot: &mut ManuallyDrop<Expr>) -> Expr {
+    ManuallyDrop::into_inner(std::mem::replace(slot, EMPTY_ARG_SLOT))
+}
+
 impl FunctionArgs {
+    #[inline]
     fn new() -> Self {
         Self {
-            inline: [Expr::Missing, Expr::Missing, Expr::Missing, Expr::Missing],
+            inline: [EMPTY_ARG_SLOT; INLINE_ARGS],
             len: 0,
             spilled: Vec::new(),
         }
     }
 
+    #[inline]
     fn push(&mut self, arg: Expr) {
         if self.len < INLINE_ARGS {
-            self.inline[self.len] = arg;
+            // The slot holds the placeholder, which owns nothing.
+            self.inline[self.len] = ManuallyDrop::new(arg);
         } else {
             if self.len == INLINE_ARGS {
                 self.spilled.reserve(INLINE_ARGS * 2);
-                self.spilled.extend(
-                    self.inline
-                        .iter_mut()
-                        .map(|slot| std::mem::replace(slot, Expr::Missing)),
-                );
+                self.spilled.extend(self.inline.iter_mut().map(take_arg));
             }
             self.spilled.push(arg);
         }
         self.len += 1;
     }
 
-    /// Returns the arguments in order in a vector without spare capacity.
-    fn finish(self) -> Vec<Expr> {
-        if self.len <= INLINE_ARGS {
-            let mut args = Vec::with_capacity(self.len);
-            args.extend(self.inline.into_iter().take(self.len));
+    /// Returns the arguments in order in a vector without spare capacity
+    /// and leaves `self` empty.
+    fn finish(&mut self) -> Vec<Expr> {
+        let len = std::mem::take(&mut self.len);
+        if len <= INLINE_ARGS {
+            let mut args = Vec::with_capacity(len);
+            args.extend(self.inline[..len].iter_mut().map(take_arg));
             args
         } else {
-            let mut args = self.spilled;
+            let mut args = std::mem::take(&mut self.spilled);
             args.shrink_to_fit();
             args
+        }
+    }
+}
+
+impl Drop for FunctionArgs {
+    fn drop(&mut self) {
+        // Spilled arguments live in `spilled`, which drops itself.
+        if self.len <= INLINE_ARGS {
+            for slot in &mut self.inline[..self.len] {
+                drop(take_arg(slot));
+            }
         }
     }
 }
@@ -912,7 +999,19 @@ fn parse_paren_expr(input: &str) -> IResult<&str, Expr> {
 }
 
 /// Fold a left-associative chain of binary operations into a single AST node.
+///
+/// Most operands carry no operator at most precedence levels; that case
+/// stays inline in the caller and returns `first` unchanged.
+#[inline]
 fn fold_binary(first: Expr, rest: Vec<(BinaryOperator, Expr)>) -> Expr {
+    if rest.is_empty() {
+        return first;
+    }
+    fold_binary_chain(first, rest)
+}
+
+/// Folds a non-empty operator chain for [`fold_binary`].
+fn fold_binary_chain(first: Expr, rest: Vec<(BinaryOperator, Expr)>) -> Expr {
     rest.into_iter()
         .fold(first, |left, (op, right)| Expr::BinaryOp {
             op,
@@ -925,6 +1024,106 @@ fn fold_binary(first: Expr, rest: Vec<(BinaryOperator, Expr)>) -> Expr {
 mod tests {
     use super::*;
     use crate::formula::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
+
+    thread_local! {
+        static ALL_PRIMARY_ALTERNATIVES: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether `parse_primary` tries every alternative with `alt`, as the
+    /// oracle for its first-character dispatch.
+    pub(super) fn all_primary_alternatives() -> bool {
+        ALL_PRIMARY_ALTERNATIVES.with(std::cell::Cell::get)
+    }
+
+    /// Parses `input` with the dispatching `parse_primary` and with every
+    /// alternative tried, and checks that both give the same result.
+    fn assert_primary_dispatch_matches(input: &str) {
+        let dispatched = parse_expr(input);
+        ALL_PRIMARY_ALTERNATIVES.with(|all| all.set(true));
+        let reference = parse_expr(input);
+        ALL_PRIMARY_ALTERNATIVES.with(|all| all.set(false));
+        assert_eq!(dispatched, reference, "{input:?}");
+    }
+
+    #[test]
+    fn primary_dispatch_matches_every_alternative() {
+        // Every first-character class that some alternative accepts or
+        // rejects, including non-ASCII letters and whitespace.
+        const ALPHABET: [char; 16] = [
+            '(', ')', '"', '#', 'A', 't', 'F', '_', '$', '\'', '!', ':', '1', ',', ' ', '\u{e9}',
+        ];
+        let mut checked = 0_u64;
+        let mut buffer = String::new();
+        for len in 0..=4_u32 {
+            for mut code in 0..(ALPHABET.len() as u64).pow(len) {
+                buffer.clear();
+                for _ in 0..len {
+                    buffer.push(ALPHABET[(code % ALPHABET.len() as u64) as usize]);
+                    code /= ALPHABET.len() as u64;
+                }
+                assert_primary_dispatch_matches(&buffer);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 69_905);
+
+        const TOKENS: [&str; 40] = [
+            "SUM(",
+            "TRUE",
+            "false",
+            "Sheet1!",
+            "'My Sheet'!",
+            "A1",
+            "$B$2",
+            "XFD",
+            "1:2",
+            "A:A",
+            "#N/A",
+            "#DIV/0!",
+            "\"x\"",
+            "1.5e3",
+            "_xlfn.",
+            "\u{e9}",
+            "\u{d55c}",
+            "(",
+            ")",
+            ",",
+            "+",
+            "-",
+            "*",
+            "&",
+            "<=",
+            "%",
+            " ",
+            ":",
+            "!",
+            "$",
+            "1",
+            "_",
+            "'",
+            "2019!",
+            "t",
+            "F",
+            "IF(",
+            "x1!",
+            "\u{3000}",
+            "#",
+        ];
+        let mut generator = FormulaGenerator(0xd15b_a7c4_u64);
+        for _ in 0..50_000 {
+            buffer.clear();
+            for _ in 0..generator.below(12) {
+                buffer.push_str(TOKENS[generator.below(TOKENS.len() as u64) as usize]);
+            }
+            assert_primary_dispatch_matches(&buffer);
+        }
+        for _ in 0..5_000 {
+            buffer.clear();
+            generator.expr(&mut buffer, 6);
+            assert_primary_dispatch_matches(&buffer);
+        }
+    }
 
     /// Recursive reference for `Expr::structural_metrics`.
     fn reference_metrics(expr: &Expr, depth: u64, chain: u64) -> (u64, u64, u64) {

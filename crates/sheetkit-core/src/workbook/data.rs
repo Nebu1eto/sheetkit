@@ -695,8 +695,8 @@ impl Workbook {
         )?;
         let parsed = crate::formula::parser::parse_formula_with_budget(formula, &budget)?;
         WorkbookCellProvider::hydrate_sheets(self)?;
-        let provider = WorkbookCellProvider::for_hydrated(self, sheet, budget.clone());
-        let mut evaluator = crate::formula::eval::Evaluator::with_budget(&provider, budget);
+        let provider = WorkbookCellProvider::for_hydrated(self, sheet, &budget);
+        let mut evaluator = crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
         let result = evaluator.eval_expr(&parsed);
         provider.take_error()?;
         result
@@ -827,7 +827,7 @@ impl Workbook {
         let results = {
             // Read cell data directly from the hydrated sheets.
             let first_sheet = sheet_names.first().cloned().unwrap_or_default();
-            let mut provider = WorkbookCellProvider::new(self, &first_sheet, budget.clone())?;
+            let mut provider = WorkbookCellProvider::new(self, &first_sheet, &budget)?;
             provider.reserve_results(capacity)?;
 
             // Evaluate in dependency order, recording results progressively
@@ -843,7 +843,7 @@ impl Workbook {
                 provider.set_current_sheet(&coord.sheet);
                 budget.begin_formula();
                 let mut evaluator =
-                    crate::formula::eval::Evaluator::with_budget(&provider, budget.clone());
+                    crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
                 evaluator.set_position(coord.col, coord.row);
                 // A formula cell never holds a blank: a blank result is 0.
                 let evaluated = evaluator
@@ -1960,10 +1960,15 @@ struct WorkbookCellProvider<'a, 's> {
     sheets: std::cell::OnceCell<ProviderSheets<'a>>,
     /// Index into `values` of the latest result for `(sheet, col, row)`.
     results: HashMap<(usize, u32, u32), usize>,
+    /// Per sheet index, the smallest area holding every recorded result, so
+    /// that reads outside it skip hashing into `results`.
+    result_bounds: Vec<Option<crate::formula::eval::CellArea>>,
     /// Results in the order they were computed, with their write-back slots.
     values: Vec<(FormulaCellSlot, u32, u32, CellValue)>,
     current_sheet: &'s str,
-    budget: crate::formula::budget::FormulaBudget,
+    /// The lookup's answer for `current_sheet`, once a read has asked.
+    current_sheet_idx: std::cell::Cell<Option<Option<usize>>>,
+    budget: &'a crate::formula::budget::FormulaBudget,
     error: std::cell::RefCell<Option<Error>>,
 }
 
@@ -1976,11 +1981,11 @@ struct ProviderSheets<'a> {
 impl<'a, 's> WorkbookCellProvider<'a, 's> {
     /// Hydrates every sheet and returns a provider whose unqualified
     /// references resolve against `current_sheet` and whose reads charge
-    /// `budget`, normally a clone sharing the calculation's counters.
+    /// `budget`, the calculation's own budget.
     fn new(
         workbook: &'a Workbook,
         current_sheet: &'s str,
-        budget: crate::formula::budget::FormulaBudget,
+        budget: &'a crate::formula::budget::FormulaBudget,
     ) -> Result<Self> {
         Self::hydrate_sheets(workbook)?;
         Ok(Self::for_hydrated(workbook, current_sheet, budget))
@@ -2001,14 +2006,16 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
     fn for_hydrated(
         workbook: &'a Workbook,
         current_sheet: &'s str,
-        budget: crate::formula::budget::FormulaBudget,
+        budget: &'a crate::formula::budget::FormulaBudget,
     ) -> Self {
         Self {
             workbook,
             sheets: std::cell::OnceCell::new(),
             results: HashMap::new(),
+            result_bounds: Vec::new(),
             values: Vec::new(),
             current_sheet,
+            current_sheet_idx: std::cell::Cell::new(None),
             budget,
             error: std::cell::RefCell::new(None),
         }
@@ -2048,12 +2055,33 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
     /// Changes the sheet that unqualified references resolve against.
     fn set_current_sheet(&mut self, sheet: &'s str) {
         self.current_sheet = sheet;
+        self.current_sheet_idx.set(None);
+    }
+
+    /// Returns the index of `sheet`, from the cache when it is the current
+    /// sheet, where nearly every read points.
+    #[inline]
+    fn sheet_index(&self, sheets: &ProviderSheets<'a>, sheet: &str) -> Option<usize> {
+        if sheet != self.current_sheet {
+            return sheets.lookup.get(sheet).copied();
+        }
+        if let Some(index) = self.current_sheet_idx.get() {
+            return index;
+        }
+        let index = sheets.lookup.get(sheet).copied();
+        self.current_sheet_idx.set(Some(index));
+        index
     }
 
     /// Reserves room for `count` results so recording them never reallocates.
     fn reserve_results(&mut self, count: usize) -> Result<()> {
         let error = || Error::Internal("formula result allocation failed".to_string());
         self.values.try_reserve_exact(count).map_err(|_| error())?;
+        let sheet_count = self.workbook.worksheets.len();
+        self.result_bounds
+            .try_reserve_exact(sheet_count)
+            .map_err(|_| error())?;
+        self.result_bounds.resize(sheet_count, None);
         self.results.try_reserve(count).map_err(|_| error())
     }
 
@@ -2063,6 +2091,37 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
         self.results
             .insert((slot.sheet_idx, col, row), self.values.len());
         self.values.push((slot, col, row, value));
+        if self.result_bounds.len() <= slot.sheet_idx {
+            self.result_bounds.resize(slot.sheet_idx + 1, None);
+        }
+        let bounds = &mut self.result_bounds[slot.sheet_idx];
+        *bounds = Some(match *bounds {
+            Some(area) => crate::formula::eval::CellArea {
+                min_col: area.min_col.min(col),
+                max_col: area.max_col.max(col),
+                min_row: area.min_row.min(row),
+                max_row: area.max_row.max(row),
+            },
+            None => crate::formula::eval::CellArea {
+                min_col: col,
+                max_col: col,
+                min_row: row,
+                max_row: row,
+            },
+        });
+    }
+
+    /// Returns the recorded result for `(sheet_idx, col, row)`, if any.
+    #[inline]
+    fn recorded_result(&self, sheet_idx: usize, col: u32, row: u32) -> Option<&CellValue> {
+        let bounds = self.result_bounds.get(sheet_idx).copied().flatten()?;
+        if !bounds.contains(col, row) {
+            return None;
+        }
+        self.results
+            .get(&(sheet_idx, col, row))
+            .and_then(|&index| self.values.get(index))
+            .map(|(_, _, _, value)| value)
     }
 
     /// Returns every recorded result in computation order.
@@ -2113,14 +2172,10 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
                 return CellValue::Empty;
             }
         };
-        let Some(&sheet_idx) = sheets.lookup.get(sheet) else {
+        let Some(sheet_idx) = self.sheet_index(sheets, sheet) else {
             return CellValue::Empty;
         };
-        if let Some((_, _, _, value)) = self
-            .results
-            .get(&(sheet_idx, col, row))
-            .and_then(|&index| self.values.get(index))
-        {
+        if let Some(value) = self.recorded_result(sheet_idx, col, row) {
             let bytes = match value {
                 CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
                 CellValue::RichString(runs) => runs
@@ -2184,7 +2239,7 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
                 return Ok(OccupiedCells::Listed);
             }
         };
-        let Some(&sheet_idx) = sheets.lookup.get(sheet) else {
+        let Some(sheet_idx) = self.sheet_index(sheets, sheet) else {
             return Ok(OccupiedCells::Listed);
         };
         list_stored_cells(&sheets.sheets[sheet_idx].sheet_data.rows, area, out)?;
@@ -4718,6 +4773,62 @@ mod tests {
     }
 
     #[test]
+    fn provider_results_shadow_cells_on_every_sheet_and_current_sheet() {
+        use crate::formula::budget::{FormulaBudget, FormulaLimits};
+        use crate::formula::eval::CellDataProvider;
+        use crate::trust::Trust;
+
+        let mut wb = Workbook::new();
+        wb.new_sheet("Other").unwrap();
+        for (sheet, cell, value) in [
+            ("Sheet1", "A1", 1.0),
+            ("Sheet1", "D4", 4.0),
+            ("Other", "A5", 5.0),
+        ] {
+            wb.set_cell_value(sheet, cell, value).unwrap();
+        }
+        wb.set_cell_formula("Sheet1", "C2", "1+1").unwrap();
+        wb.set_cell_formula("Other", "B3", "1+1").unwrap();
+        let budget = FormulaBudget::for_calculation_with_trust(
+            FormulaLimits::for_trust(Trust::Trusted),
+            Trust::Trusted,
+        )
+        .unwrap();
+        let mut provider = WorkbookCellProvider::new(&wb, "Sheet1", &budget).unwrap();
+        let slot = |sheet_idx| FormulaCellSlot {
+            sheet_idx,
+            row_pos: 0,
+            cell_pos: 0,
+        };
+        // Before any result, every read returns the stored value.
+        assert_eq!(provider.get_cell("Sheet1", 1, 1), CellValue::Number(1.0));
+        provider.push_result(slot(0), 3, 2, CellValue::Number(20.0));
+        provider.push_result(slot(1), 2, 3, CellValue::Number(30.0));
+        provider.push_result(slot(0), 3, 2, CellValue::Number(21.0));
+        let reads = [
+            ("Sheet1", 3, 2, CellValue::Number(21.0)),
+            ("Sheet1", 1, 1, CellValue::Number(1.0)),
+            ("Sheet1", 4, 4, CellValue::Number(4.0)),
+            ("Sheet1", 2, 3, CellValue::Empty),
+            ("Other", 2, 3, CellValue::Number(30.0)),
+            ("Other", 1, 5, CellValue::Number(5.0)),
+            ("Other", 3, 2, CellValue::Empty),
+            ("Missing", 3, 2, CellValue::Empty),
+        ];
+        for current in ["Sheet1", "Other", "Missing", "Sheet1"] {
+            provider.set_current_sheet(current);
+            for (sheet, col, row, expected) in &reads {
+                assert_eq!(
+                    &provider.get_cell(sheet, *col, *row),
+                    expected,
+                    "{sheet} ({col}, {row}) with current sheet {current}"
+                );
+            }
+        }
+        provider.take_error().unwrap();
+    }
+
+    #[test]
     fn occupied_cells_contract_holds() {
         use crate::formula::budget::{FormulaBudget, FormulaLimits};
         use crate::formula::eval::{CellArea, CellSnapshot};
@@ -4763,8 +4874,10 @@ mod tests {
                     snapshot.set_cell(sheet, col, row, value);
                 }
             }
-            let mut evaluate = WorkbookCellProvider::new(&wb, "Sheet1", budget()).unwrap();
-            let mut calculate = WorkbookCellProvider::new(&wb, "Sheet1", budget()).unwrap();
+            let (evaluate_budget, calculate_budget) = (budget(), budget());
+            let mut evaluate = WorkbookCellProvider::new(&wb, "Sheet1", &evaluate_budget).unwrap();
+            let mut calculate =
+                WorkbookCellProvider::new(&wb, "Sheet1", &calculate_budget).unwrap();
             for &(sheet, col, row) in &formulas {
                 let sheet_idx = wb.sheet_index(sheet).unwrap();
                 let slot = FormulaCellSlot {
