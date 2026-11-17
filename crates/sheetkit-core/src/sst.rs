@@ -304,9 +304,10 @@ fn rich_key(si: &Si) -> String {
 }
 
 /// Check whether a string needs `xml:space="preserve"`: it starts or ends
-/// with a space, or holds two spaces in a row, a line feed, or a tab. One
-/// pass over the bytes; these ASCII bytes never occur inside a multi-byte
-/// character.
+/// with a space, or holds two spaces in a row, a line feed, a carriage
+/// return, or a tab. Without it a reader may drop whitespace-only text, so
+/// a value such as "\r" would read back empty. One pass over the bytes;
+/// these ASCII bytes never occur inside a multi-byte character.
 fn needs_space_preserve(s: &str) -> bool {
     let bytes = s.as_bytes();
     if bytes.first() == Some(&b' ') || bytes.last() == Some(&b' ') {
@@ -315,7 +316,7 @@ fn needs_space_preserve(s: &str) -> bool {
     let mut after_space = false;
     for &byte in bytes {
         match byte {
-            b'\n' | b'\t' => return true,
+            b'\n' | b'\r' | b'\t' => return true,
             b' ' if after_space => return true,
             b' ' => after_space = true,
             _ => after_space = false,
@@ -343,17 +344,18 @@ mod tests {
     use super::*;
     use sheetkit_xml::shared_strings::{Si, Sst, R, T};
 
-    /// `needs_space_preserve` as it was before the single pass.
-    fn previous_needs_space_preserve(s: &str) -> bool {
+    /// `needs_space_preserve` written as separate checks.
+    fn reference_needs_space_preserve(s: &str) -> bool {
         s.starts_with(' ')
             || s.ends_with(' ')
             || s.contains("  ")
             || s.contains('\n')
+            || s.contains('\r')
             || s.contains('\t')
     }
 
     #[test]
-    fn needs_space_preserve_matches_previous_check() {
+    fn needs_space_preserve_matches_reference_check() {
         const ALPHABET: [&str; 8] = [" ", "\n", "\t", "\r", "a", "\u{e9}", "\u{3000}", "\u{a0}"];
         let mut values = vec![String::new()];
         let mut previous = vec![String::new()];
@@ -369,11 +371,32 @@ mod tests {
         }
         let mut preserved = 0usize;
         for value in &values {
-            let expected = previous_needs_space_preserve(value);
+            let expected = reference_needs_space_preserve(value);
             assert_eq!(needs_space_preserve(value), expected, "{value:?}");
             preserved += usize::from(expected);
         }
         assert!(preserved > 0 && preserved < values.len());
+    }
+
+    #[test]
+    fn carriage_return_only_values_survive_a_save() {
+        for value in ["\r", "\r\r", "\r\r\r"] {
+            let mut workbook = crate::workbook::Workbook::new();
+            workbook
+                .set_cell_value(
+                    "Sheet1",
+                    "A1",
+                    crate::cell::CellValue::String(value.to_string()),
+                )
+                .unwrap();
+            let bytes = workbook.save_to_buffer().unwrap();
+            let reopened = crate::workbook::Workbook::open_from_buffer(&bytes).unwrap();
+            assert_eq!(
+                reopened.get_cell_value("Sheet1", "A1").unwrap(),
+                crate::cell::CellValue::String(value.to_string()),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
