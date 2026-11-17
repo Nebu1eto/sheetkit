@@ -272,6 +272,18 @@ impl FormulaBudget {
         Self::new(ResourceOperation::FormulaMutate, limits, trust)
     }
 
+    /// Create a formula-mutation budget without the ceiling checks. Only
+    /// for limits already validated for the workbook's trust level, such as
+    /// the formula limits of its resolved limit profile.
+    pub(crate) fn for_mutation_prevalidated(limits: FormulaLimits) -> Self {
+        debug_assert!(Self::new(ResourceOperation::FormulaMutate, limits, Trust::Trusted).is_ok());
+        Self {
+            operation: ResourceOperation::FormulaMutate,
+            limits,
+            counters: CounterCell::default(),
+        }
+    }
+
     pub(crate) fn secure_mutation() -> Self {
         Self {
             operation: ResourceOperation::FormulaMutate,

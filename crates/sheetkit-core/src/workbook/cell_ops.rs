@@ -75,25 +75,27 @@ impl Workbook {
         value: impl Into<CellValue>,
     ) -> Result<()> {
         let value = value.into();
-        self.sheet_index(sheet)?;
-        cell_name_to_coordinates(cell)?;
-        validate_formula_values_for_mutation(
-            std::iter::once(&value),
-            self.default_formula_limits(),
-            self.trust(),
-        )?;
-        self.set_cell_value_prevalidated(sheet, cell, value)
+        let sheet_idx = self.sheet_index(sheet)?;
+        let (col, row_num) = cell_name_to_coordinates(cell)?;
+        let limits = self.limits();
+        validate_mutation_values(std::iter::once(&value), limits.formula, limits.trust, true)?;
+        self.set_cell_value_at(sheet_idx, col, row_num, value)
     }
 
-    fn set_cell_value_prevalidated(
+    /// Write `value` at `(col, row_num)` of the sheet at `sheet_idx`. The
+    /// caller has resolved the sheet, parsed the reference and checked the
+    /// value's numbers and formula budget; date styles, stored strings,
+    /// streamed sheets and hydration are checked here, in that order.
+    fn set_cell_value_at(
         &mut self,
-        sheet: &str,
-        cell: &str,
+        sheet_idx: usize,
+        col: u32,
+        row_num: u32,
         value: CellValue,
     ) -> Result<()> {
         let date_style = if matches!(value, CellValue::Date(_)) {
             let mut style = self
-                .get_cell_style(sheet, cell)?
+                .cell_style_at(sheet_idx, col, row_num)?
                 .and_then(|id| crate::style::get_style(&self.stylesheet, id))
                 .unwrap_or_default();
             style.num_fmt = Some(crate::style::NumFmtStyle::Builtin(
@@ -107,12 +109,10 @@ impl Workbook {
         // Validate string length and error tokens.
         validate_stored_string(&value)?;
 
-        let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
         self.ensure_hydrated(sheet_idx)?;
         self.mark_sheet_dirty(sheet_idx);
 
-        let (col, row_num) = cell_name_to_coordinates(cell)?;
         let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
 
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
@@ -163,6 +163,20 @@ impl Workbook {
         }
 
         Ok(())
+    }
+
+    /// Style ID of the cell at `(col, row)` of the sheet at `sheet_idx`,
+    /// hydrating the sheet like [`Self::get_cell_style`].
+    fn cell_style_at(&self, sheet_idx: usize, col: u32, row: u32) -> Result<Option<u32>> {
+        let ws = self.worksheet_ref_by_index(sheet_idx)?;
+        let Ok(row_idx) = ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) else {
+            return Ok(None);
+        };
+        let cells = &ws.sheet_data.rows[row_idx].cells;
+        Ok(cells
+            .binary_search_by_key(&col, |c| c.col)
+            .ok()
+            .and_then(|idx| cells[idx].s))
     }
 
     /// Convert an XML Cell to a CellValue through the shared read
@@ -427,15 +441,16 @@ impl Workbook {
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
-        cell_name_to_coordinates(cell)?;
+        let (col, row_num) = cell_name_to_coordinates(cell)?;
         let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, self.trust())?;
         budget.charge_mutation_cells(1)?;
         let formula_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
         budget.charge_mutation_formula(formula_bytes, formula_bytes)?;
         let formula = fallible_formula_copy(formula)?;
-        self.set_cell_value_prevalidated(
-            sheet,
-            cell,
+        self.set_cell_value_at(
+            sheet_idx,
+            col,
+            row_num,
             CellValue::Formula {
                 expr: formula,
                 result: None,
@@ -554,15 +569,15 @@ impl Workbook {
                     },
                 )?
             };
-            let cell_ref = crate::utils::cell_ref::coordinates_to_cell_name(start_col, row)?;
-            staged.push((cell_ref, adjusted));
+            staged.push((row, adjusted));
         }
 
         self.ensure_hydrated(sheet_idx)?;
-        for (cell_ref, adjusted) in staged {
-            self.set_cell_value_prevalidated(
-                sheet,
-                &cell_ref,
+        for (row, adjusted) in staged {
+            self.set_cell_value_at(
+                sheet_idx,
+                start_col,
+                row,
                 CellValue::Formula {
                     expr: adjusted,
                     result: None,
@@ -627,10 +642,12 @@ impl Workbook {
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
-        validate_formula_values_for_mutation(
+        let limits = self.limits();
+        validate_mutation_values(
             entries.iter().map(|(_, value)| value),
-            self.default_formula_limits(),
-            self.trust(),
+            limits.formula,
+            limits.trust,
+            true,
         )?;
         for (cell, value) in &entries {
             validate_stored_string(value)?;
@@ -867,10 +884,12 @@ impl Workbook {
             crate::utils::cell_ref::compact_cell_ref(last_col, start_row)?;
         }
 
-        validate_formula_values_for_mutation(
+        let limits = self.limits();
+        validate_mutation_values(
             data.iter().flat_map(|row| row.iter()),
-            self.default_formula_limits(),
-            self.trust(),
+            limits.formula,
+            limits.trust,
+            true,
         )?;
         for value in data.iter().flat_map(|row| row.iter()) {
             validate_stored_string(value)?;
@@ -918,15 +937,31 @@ impl Workbook {
     }
 }
 
-fn validate_formula_values_for_mutation<'a>(
+/// Check each value in order: finite numbers first, then, for formulas, the
+/// mutation budget of `limits`. With `prevalidated`, `limits` come from the
+/// workbook's resolved profile, so the budget is built without ceiling
+/// checks and only when the first formula appears. Otherwise `limits` are
+/// validated for `trust` before any value, so invalid explicit limits fail
+/// even when no formula is written.
+fn validate_mutation_values<'a>(
     values: impl IntoIterator<Item = &'a CellValue>,
     limits: crate::formula::FormulaLimits,
     trust: crate::trust::Trust,
+    prevalidated: bool,
 ) -> Result<()> {
-    let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, trust)?;
+    let mut budget = if prevalidated {
+        None
+    } else {
+        Some(crate::formula::FormulaBudget::for_mutation_with_trust(
+            limits, trust,
+        )?)
+    };
     for value in values {
         validate_finite_cell_value(value)?;
         if let CellValue::Formula { expr, result } = value {
+            let budget = budget.get_or_insert_with(|| {
+                crate::formula::FormulaBudget::for_mutation_prevalidated(limits)
+            });
             budget.charge_mutation_cells(1)?;
             let input_bytes = u64::try_from(expr.len()).unwrap_or(u64::MAX);
             let cached_output_bytes = result
@@ -2208,26 +2243,34 @@ mod tests {
             operation_output_bytes: 6,
             ..crate::formula::FormulaLimits::secure_default()
         };
-        validate_formula_values_for_mutation(values.iter(), exact, crate::trust::Trust::Untrusted)
+        for prevalidated in [false, true] {
+            validate_mutation_values(
+                values.iter(),
+                exact,
+                crate::trust::Trust::Untrusted,
+                prevalidated,
+            )
             .unwrap();
 
-        let over = crate::formula::FormulaLimits {
-            operation_output_bytes: 5,
-            ..exact
-        };
-        let error = validate_formula_values_for_mutation(
-            values.iter(),
-            over,
-            crate::trust::Trust::Untrusted,
-        )
-        .unwrap_err();
-        let Error::ResourceLimitExceeded(metadata) = error else {
-            panic!("expected a structured formula mutation limit error");
-        };
-        assert_eq!(metadata.operation_code(), "formula_mutate");
-        assert_eq!(metadata.dimension_code(), "output_bytes");
-        assert_eq!(metadata.limit(), 5);
-        assert_eq!(metadata.observed(), 6);
+            let over = crate::formula::FormulaLimits {
+                operation_output_bytes: 5,
+                ..exact
+            };
+            let error = validate_mutation_values(
+                values.iter(),
+                over,
+                crate::trust::Trust::Untrusted,
+                prevalidated,
+            )
+            .unwrap_err();
+            let Error::ResourceLimitExceeded(metadata) = error else {
+                panic!("expected a structured formula mutation limit error");
+            };
+            assert_eq!(metadata.operation_code(), "formula_mutate");
+            assert_eq!(metadata.dimension_code(), "output_bytes");
+            assert_eq!(metadata.limit(), 5);
+            assert_eq!(metadata.observed(), 6);
+        }
     }
 
     #[test]
@@ -3136,5 +3179,439 @@ mod trust_operation_tests {
                 assert_eq!(trusted.stylesheet.fonts.fonts.len(), 4);
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod write_setup_tests {
+    use super::*;
+    use crate::formula::{FormulaBudget, FormulaLimits};
+    use crate::rich_text::RichTextRun;
+    use crate::trust::Trust;
+    use crate::workbook::open_options::OpenOptions;
+
+    /// Copies of the single-cell write checks as they were before the
+    /// sheet and reference were resolved once per call. The bodies are
+    /// unchanged apart from the names they call.
+    mod previous {
+        use super::super::*;
+
+        pub(super) fn validate_formula_values_for_mutation<'a>(
+            values: impl IntoIterator<Item = &'a CellValue>,
+            limits: crate::formula::FormulaLimits,
+            trust: crate::trust::Trust,
+        ) -> Result<()> {
+            let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, trust)?;
+            for value in values {
+                validate_finite_cell_value(value)?;
+                if let CellValue::Formula { expr, result } = value {
+                    budget.charge_mutation_cells(1)?;
+                    let input_bytes = u64::try_from(expr.len()).unwrap_or(u64::MAX);
+                    let cached_output_bytes = result
+                        .as_deref()
+                        .map(formula_cached_result_output_len)
+                        .transpose()?
+                        .unwrap_or(0);
+                    budget.charge_mutation_input(input_bytes)?;
+                    budget
+                        .charge_mutation_output(input_bytes.saturating_add(cached_output_bytes))?;
+                }
+            }
+            Ok(())
+        }
+
+        impl Workbook {
+            pub(super) fn previous_set_cell_value(
+                &mut self,
+                sheet: &str,
+                cell: &str,
+                value: impl Into<CellValue>,
+            ) -> Result<()> {
+                let value = value.into();
+                self.sheet_index(sheet)?;
+                cell_name_to_coordinates(cell)?;
+                validate_formula_values_for_mutation(
+                    std::iter::once(&value),
+                    self.default_formula_limits(),
+                    self.trust(),
+                )?;
+                self.previous_set_cell_value_prevalidated(sheet, cell, value)
+            }
+
+            fn previous_set_cell_value_prevalidated(
+                &mut self,
+                sheet: &str,
+                cell: &str,
+                value: CellValue,
+            ) -> Result<()> {
+                let date_style = if matches!(value, CellValue::Date(_)) {
+                    let mut style = self
+                        .get_cell_style(sheet, cell)?
+                        .and_then(|id| crate::style::get_style(&self.stylesheet, id))
+                        .unwrap_or_default();
+                    style.num_fmt = Some(crate::style::NumFmtStyle::Builtin(
+                        crate::style::builtin_num_fmts::DATE_MDY,
+                    ));
+                    Some(self.add_style(&style)?)
+                } else {
+                    None
+                };
+
+                // Validate string length and error tokens.
+                validate_stored_string(&value)?;
+
+                let sheet_idx = self.sheet_index(sheet)?;
+                self.reject_streamed_mutation(sheet_idx)?;
+                self.ensure_hydrated(sheet_idx)?;
+                self.mark_sheet_dirty(sheet_idx);
+
+                let (col, row_num) = cell_name_to_coordinates(cell)?;
+                let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
+
+                let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
+
+                // Find or create the row via binary search (rows are sorted by row number).
+                let row_idx = match ws.sheet_data.rows.binary_search_by_key(&row_num, |r| r.r) {
+                    Ok(idx) => idx,
+                    Err(idx) => {
+                        ws.sheet_data.rows.insert(idx, new_row(row_num));
+                        idx
+                    }
+                };
+
+                let row = &mut ws.sheet_data.rows[row_idx];
+
+                // Handle Empty: remove the cell if present.
+                if value == CellValue::Empty {
+                    if let Ok(idx) = row.cells.binary_search_by_key(&col, |c| c.col) {
+                        row.cells.remove(idx);
+                    }
+                    return Ok(());
+                }
+
+                // Find or create the cell via binary search on cached column number.
+                let cell_idx = match row.cells.binary_search_by_key(&col, |c| c.col) {
+                    Ok(idx) => idx,
+                    Err(insert_pos) => {
+                        row.cells.insert(
+                            insert_pos,
+                            Cell {
+                                r: cell_ref,
+                                col,
+                                s: None,
+                                t: CellTypeTag::None,
+                                v: None,
+                                f: None,
+                                is: None,
+                            },
+                        );
+                        insert_pos
+                    }
+                };
+
+                let xml_cell = &mut row.cells[cell_idx];
+                value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
+                if let Some(style_id) = date_style {
+                    xml_cell.s = Some(style_id);
+                }
+
+                Ok(())
+            }
+        }
+    }
+
+    fn run(text: &str, size: Option<f64>) -> RichTextRun {
+        RichTextRun {
+            text: text.to_string(),
+            font: None,
+            size,
+            bold: false,
+            italic: false,
+            color: None,
+        }
+    }
+
+    fn formula(expr: String, result: Option<CellValue>) -> CellValue {
+        CellValue::Formula {
+            expr,
+            result: result.map(Box::new),
+        }
+    }
+
+    /// Values covering every check on the single-cell write path.
+    fn values() -> Vec<CellValue> {
+        let long = "x".repeat(MAX_CELL_CHARS + 1);
+        let long_formula = "1+".repeat(40_000) + "1";
+        vec![
+            CellValue::Number(1.5),
+            CellValue::Number(f64::NAN),
+            CellValue::Number(f64::NEG_INFINITY),
+            CellValue::Date(45_000.25),
+            CellValue::Date(f64::INFINITY),
+            CellValue::Bool(true),
+            CellValue::String("text".to_string()),
+            CellValue::String(long.clone()),
+            CellValue::Error("#N/A".to_string()),
+            CellValue::Error("#BOGUS".to_string()),
+            CellValue::Empty,
+            formula("SUM(A1:A2)".to_string(), None),
+            formula(long_formula, None),
+            formula("1".to_string(), Some(CellValue::Number(f64::NAN))),
+            formula("1".to_string(), Some(CellValue::Date(45_000.0))),
+            formula("1".to_string(), Some(CellValue::String(long.clone()))),
+            formula(
+                "1".to_string(),
+                Some(CellValue::Error("#BOGUS".to_string())),
+            ),
+            formula(
+                "1".to_string(),
+                Some(CellValue::Error("#DIV/0!".to_string())),
+            ),
+            CellValue::RichString(vec![run("rich", Some(11.0))]),
+            CellValue::RichString(vec![run("rich", Some(f64::NAN))]),
+            CellValue::RichString(vec![run(&long, None)]),
+        ]
+    }
+
+    const SHEETS: [&str; 3] = ["Sheet1", "Missing", "Streamed"];
+    const CELLS: [&str; 11] = [
+        "A1", "C3", "B2", "A0", "XFE1", "a1", "$A$1", "", "1A", "A1048577", "\u{c4}1",
+    ];
+
+    /// A workbook with a styled cell, a date cell and a streamed sheet, as
+    /// created (trusted) or reopened (untrusted, sheets hydrated lazily).
+    fn workbook(trust: Trust) -> Workbook {
+        let mut wb = Workbook::new();
+        let style = wb
+            .add_style(&crate::style::Style {
+                font: Some(crate::style::FontStyle {
+                    bold: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        wb.set_cell_value("Sheet1", "A1", 7.0).unwrap();
+        wb.set_cell_style("Sheet1", "A1", style).unwrap();
+        wb.set_cell_value("Sheet1", "B2", CellValue::Date(44_000.0))
+            .unwrap();
+        if trust == Trust::Untrusted {
+            let bytes = wb.save_to_buffer().unwrap();
+            wb = Workbook::open_from_buffer_with_options(
+                &bytes,
+                &OpenOptions::new().trust(Trust::Untrusted),
+            )
+            .unwrap();
+        }
+        let mut writer = wb.new_stream_writer("Streamed").unwrap();
+        writer
+            .write_row(1, &[CellValue::String("streamed".to_string())])
+            .unwrap();
+        wb.apply_stream_writer(writer).unwrap();
+        assert_eq!(wb.trust(), trust);
+        wb
+    }
+
+    fn state(wb: &Workbook) -> String {
+        let mut out = format!("{:?}", wb.get_rows("Sheet1").unwrap());
+        for cell in ["A1", "B2", "C3"] {
+            out.push_str(&format!(
+                "|{:?}",
+                wb.get_cell_style("Sheet1", cell).unwrap()
+            ));
+        }
+        out.push_str(&format!("|{:?}", wb.stylesheet.cell_xfs));
+        out
+    }
+
+    #[test]
+    fn single_cell_writes_match_the_previous_checks() {
+        for trust in [Trust::Trusted, Trust::Untrusted] {
+            let mut previous = workbook(trust);
+            let mut current = workbook(trust);
+            let mut failures = 0;
+            for sheet in SHEETS {
+                for cell in CELLS {
+                    for value in values() {
+                        let expected = previous.previous_set_cell_value(sheet, cell, value.clone());
+                        let actual = current.set_cell_value(sheet, cell, value.clone());
+                        assert_eq!(
+                            format!("{actual:?}"),
+                            format!("{expected:?}"),
+                            "{trust:?} {sheet} {cell:?} {value:?}"
+                        );
+                        if actual.is_err() {
+                            failures += 1;
+                        }
+                        assert_eq!(state(&current), state(&previous), "{sheet} {cell:?}");
+                    }
+                }
+            }
+            // Most combinations fail; some succeed on each sheet.
+            assert!(failures > 0);
+            assert!(failures < SHEETS.len() * CELLS.len() * values().len());
+            assert_eq!(
+                current.save_to_buffer().unwrap(),
+                previous.save_to_buffer().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn mutation_value_checks_match_the_previous_validator() {
+        let values = values();
+        let invalid = [
+            FormulaLimits {
+                per_formula_nesting_depth: FormulaBudget::HARD_PER_FORMULA_NESTING_DEPTH + 1,
+                ..FormulaLimits::secure_default()
+            },
+            FormulaLimits {
+                per_formula_tokens: FormulaBudget::HARD_PER_FORMULA_TOKENS + 1,
+                ..FormulaLimits::secure_default()
+            },
+        ];
+        let valid = [
+            FormulaLimits::secure_default(),
+            FormulaLimits::for_trust(Trust::Trusted),
+            FormulaLimits {
+                operation_output_bytes: 30,
+                ..FormulaLimits::secure_default()
+            },
+            FormulaLimits {
+                operation_input_bytes: 12,
+                ..FormulaLimits::secure_default()
+            },
+            FormulaLimits {
+                per_formula_input_bytes: 1,
+                ..FormulaLimits::secure_default()
+            },
+        ];
+        // Every prefix and every single value, so cumulative charges and
+        // the first failing value are both covered.
+        let mut sequences: Vec<&[CellValue]> = (0..=values.len()).map(|n| &values[..n]).collect();
+        sequences.extend(values.chunks(1));
+        for trust in [Trust::Untrusted, Trust::Trusted] {
+            for limits in valid.iter().chain(&invalid) {
+                let validated = FormulaBudget::for_mutation_with_trust(*limits, trust).is_ok();
+                for sequence in &sequences {
+                    let expected = format!(
+                        "{:?}",
+                        previous::validate_formula_values_for_mutation(
+                            sequence.iter(),
+                            *limits,
+                            trust
+                        )
+                    );
+                    let checked = validate_mutation_values(sequence.iter(), *limits, trust, false);
+                    assert_eq!(format!("{checked:?}"), expected, "{trust:?} {limits:?}");
+                    if validated {
+                        let prevalidated =
+                            validate_mutation_values(sequence.iter(), *limits, trust, true);
+                        assert_eq!(format!("{prevalidated:?}"), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn profile_formula_limits_are_valid_for_their_trust() {
+        let created = Workbook::new();
+        let opened = workbook(Trust::Untrusted);
+        let mut raised = workbook(Trust::Untrusted);
+        raised.set_trust(Trust::Trusted).unwrap();
+        for wb in [&created, &opened, &raised] {
+            let limits = wb.limits();
+            FormulaBudget::for_mutation_with_trust(limits.formula, limits.trust).unwrap();
+        }
+        assert_eq!(raised.limits().formula, created.limits().formula);
+    }
+
+    #[test]
+    fn set_cell_value_errors_keep_their_order() {
+        let mut wb = Workbook::new();
+        let error = wb.set_cell_value("Missing", "A0", f64::NAN).unwrap_err();
+        assert!(matches!(error, Error::SheetNotFound { .. }), "{error}");
+        let error = wb.set_cell_value("Sheet1", "A0", f64::NAN).unwrap_err();
+        assert!(matches!(error, Error::InvalidCellReference(_)), "{error}");
+        let error = wb.set_cell_value("Sheet1", "A1", f64::NAN).unwrap_err();
+        assert!(matches!(error, Error::StreamNonFiniteValue), "{error}");
+        let over = "1"
+            .repeat(FormulaLimits::for_trust(Trust::Trusted).per_formula_input_bytes as usize + 1);
+        let error = wb
+            .set_cell_value("Sheet1", "A1", formula(over, None))
+            .unwrap_err();
+        let Error::ResourceLimitExceeded(metadata) = &error else {
+            panic!("expected a formula input error, got {error}");
+        };
+        assert_eq!(metadata.operation_code(), "formula_mutate");
+        assert_eq!(metadata.dimension_code(), "input_bytes");
+        // The cached result length is checked before the formula size.
+        let error = wb
+            .set_cell_value(
+                "Sheet1",
+                "A1",
+                formula(
+                    "1".repeat(40_000),
+                    Some(CellValue::String("x".repeat(MAX_CELL_CHARS + 1))),
+                ),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::CellValueTooLong { .. }), "{error}");
+        assert!(wb.get_rows("Sheet1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn explicit_formula_limits_are_validated_without_formulas() {
+        let too_deep = FormulaLimits {
+            per_formula_nesting_depth: FormulaBudget::HARD_PER_FORMULA_NESTING_DEPTH + 1,
+            ..FormulaLimits::for_trust(Trust::Trusted)
+        };
+        let too_many_tokens = FormulaLimits {
+            per_formula_tokens: FormulaBudget::HARD_PER_FORMULA_TOKENS + 1,
+            ..FormulaLimits::secure_default()
+        };
+        for (trust, invalid) in [
+            (Trust::Trusted, too_deep),
+            (Trust::Untrusted, too_deep),
+            (Trust::Untrusted, too_many_tokens),
+        ] {
+            let expected = FormulaBudget::for_mutation_with_trust(invalid, trust)
+                .unwrap_err()
+                .to_string();
+            let numbers = [CellValue::Number(1.0), CellValue::Number(2.0)];
+            let error =
+                validate_mutation_values(numbers.iter(), invalid, trust, false).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+
+            let mut wb = workbook(trust);
+            let before = state(&wb);
+            let error = wb
+                .set_cell_formula_with_limits("Sheet1", "C3", "1", invalid)
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            let error = wb
+                .fill_formula_with_limits("Sheet1", "C3:C5", "1", invalid)
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(state(&wb), before);
+        }
+    }
+
+    #[test]
+    fn fill_formula_writes_each_row_of_its_column() {
+        let mut wb = Workbook::new();
+        wb.fill_formula("Sheet1", "XFD1048574:XFD1048576", "A1+1")
+            .unwrap();
+        for (row, expr) in [
+            (1_048_574, "A1+1"),
+            (1_048_575, "A2+1"),
+            (1_048_576, "A3+1"),
+        ] {
+            assert_eq!(
+                wb.get_cell_value("Sheet1", &format!("XFD{row}")).unwrap(),
+                formula(expr.to_string(), None)
+            );
+        }
     }
 }
