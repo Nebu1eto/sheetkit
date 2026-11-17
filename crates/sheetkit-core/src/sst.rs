@@ -21,12 +21,40 @@ use crate::rich_text::{xml_to_run, RichTextRun};
 #[derive(Debug)]
 pub struct SharedStringTable {
     read_data: Arc<SharedStringReadData>,
-    /// Dedup index for plain-text entries (no rich-text runs).
-    index_map: HashMap<Arc<str>, usize>,
-    /// Dedup index for rich-text entries, keyed on a serialization of the
-    /// full `Si` (text and run formatting) so that a rich entry never
-    /// collides with a plain entry or with differently formatted runs.
-    rich_index_map: HashMap<String, usize>,
+    /// Dedup index, built from `read_data` on the first insertion.
+    index: Option<Box<DedupIndex>>,
+}
+
+/// Reverse lookup used to deduplicate insertions.
+#[derive(Debug, Default)]
+struct DedupIndex {
+    /// Plain-text entries (no rich-text runs).
+    plain: HashMap<Arc<str>, usize>,
+    /// Rich-text entries, keyed on a serialization of the full `Si` (text
+    /// and run formatting) so that a rich entry never collides with a plain
+    /// entry or with differently formatted runs.
+    rich: HashMap<String, usize>,
+}
+
+impl DedupIndex {
+    /// Index every item in order; the first of equal items wins.
+    fn build(data: &SharedStringReadData) -> Self {
+        let mut index = Self {
+            plain: HashMap::with_capacity(data.strings.len()),
+            rich: HashMap::new(),
+        };
+        for (idx, (text, si)) in data.strings.iter().zip(&data.si_items).enumerate() {
+            match si {
+                Some(si) if !si.r.is_empty() => {
+                    index.rich.entry(rich_key(si)).or_insert(idx);
+                }
+                _ => {
+                    index.plain.entry(Arc::clone(text)).or_insert(idx);
+                }
+            }
+        }
+        index
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -45,8 +73,7 @@ impl SharedStringTable {
                 strings: Vec::new(),
                 si_items: Vec::new(),
             }),
-            index_map: HashMap::new(),
-            rich_index_map: HashMap::new(),
+            index: None,
         }
     }
 
@@ -54,12 +81,11 @@ impl SharedStringTable {
     ///
     /// Plain-text items consume the `t.value` String directly (zero-copy into
     /// `Arc<str>`). Rich-text items concatenate direct text and all run texts.
-    /// Pre-sizes internal containers.
+    /// Pre-sizes internal containers. The dedup index is built on the first
+    /// insertion.
     pub fn from_sst(sst: Sst) -> Self {
         let cap = sst.items.len();
         let mut strings = Vec::with_capacity(cap);
-        let mut index_map = HashMap::with_capacity(cap);
-        let mut rich_index_map = HashMap::new();
         let mut si_items: Vec<Option<Si>> = Vec::with_capacity(cap);
 
         for mut si in sst.items {
@@ -79,12 +105,6 @@ impl SharedStringTable {
                 Arc::from("")
             };
 
-            let idx = strings.len();
-            if is_rich {
-                rich_index_map.entry(rich_key(&si)).or_insert(idx);
-            } else {
-                index_map.entry(Arc::clone(&text)).or_insert(idx);
-            }
             if preserve_si {
                 si_items.push(Some(si));
             } else {
@@ -95,8 +115,7 @@ impl SharedStringTable {
 
         Self {
             read_data: Arc::new(SharedStringReadData { strings, si_items }),
-            index_map,
-            rich_index_map,
+            index: None,
         }
     }
 
@@ -147,14 +166,14 @@ impl SharedStringTable {
     ///
     /// If the string already exists, the existing index is returned (dedup).
     pub fn add(&mut self, s: &str) -> usize {
-        if let Some(&idx) = self.index_map.get(s) {
+        if let Some(&idx) = self.index_mut().plain.get(s) {
             return idx;
         }
         let idx = self.read_data.strings.len();
         let rc: Arc<str> = s.into();
+        self.index_mut().plain.insert(Arc::clone(&rc), idx);
         let data = Arc::make_mut(&mut self.read_data);
-        data.strings.push(Arc::clone(&rc));
-        self.index_map.insert(rc, idx);
+        data.strings.push(rc);
         data.si_items.push(None);
         idx
     }
@@ -164,12 +183,12 @@ impl SharedStringTable {
     /// Avoids one allocation compared to `add()` when the caller already
     /// owns a `String`.
     pub fn add_owned(&mut self, s: String) -> usize {
-        if let Some(&idx) = self.index_map.get(s.as_str()) {
+        if let Some(&idx) = self.index_mut().plain.get(s.as_str()) {
             return idx;
         }
         let idx = self.read_data.strings.len();
         let rc: Arc<str> = s.into();
-        self.index_map.insert(Arc::clone(&rc), idx);
+        self.index_mut().plain.insert(Arc::clone(&rc), idx);
         let data = Arc::make_mut(&mut self.read_data);
         data.strings.push(rc);
         data.si_items.push(None);
@@ -187,12 +206,12 @@ impl SharedStringTable {
             return self.add_owned(plain);
         }
         let key = rich_key(&si);
-        if let Some(&idx) = self.rich_index_map.get(&key) {
+        if let Some(&idx) = self.index_mut().rich.get(&key) {
             return idx;
         }
         let idx = self.read_data.strings.len();
         let rc: Arc<str> = si_to_string(&si).into();
-        self.rich_index_map.insert(key, idx);
+        self.index_mut().rich.insert(key, idx);
         let data = Arc::make_mut(&mut self.read_data);
         data.strings.push(rc);
         data.si_items.push(Some(si));
@@ -223,15 +242,21 @@ impl SharedStringTable {
 
     /// Create a read-only clone suitable for use by an owned stream reader.
     ///
-    /// Shares the immutable lookup data in O(1) and omits the reverse
-    /// `index_map`, which a reader never needs. Later workbook mutation uses
+    /// Shares the immutable lookup data in O(1) and omits the dedup index,
+    /// which a reader never needs. Later workbook mutation uses
     /// copy-on-write so the snapshot remains stable.
     pub(crate) fn clone_for_read(&self) -> Self {
         Self {
             read_data: Arc::clone(&self.read_data),
-            index_map: HashMap::new(),
-            rich_index_map: HashMap::new(),
+            index: None,
         }
+    }
+
+    /// The dedup index, built from the stored items on first use.
+    fn index_mut(&mut self) -> &mut DedupIndex {
+        let data = &self.read_data;
+        self.index
+            .get_or_insert_with(|| Box::new(DedupIndex::build(data)))
     }
 
     #[cfg(test)]
@@ -293,6 +318,111 @@ mod tests {
         assert_eq!(table.add("world"), 1);
         assert_eq!(table.add("foo"), 2);
         assert_eq!(table.len(), 3);
+    }
+
+    /// Reference dedup over a list of (text, rich key) entries: the first
+    /// equal entry of the same kind, or a new index.
+    fn reference_index(
+        entries: &mut Vec<(String, Option<String>)>,
+        entry: (String, Option<String>),
+    ) -> usize {
+        match entries.iter().position(|existing| *existing == entry) {
+            Some(index) => index,
+            None => {
+                entries.push(entry);
+                entries.len() - 1
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_index_matches_eager_dedup() {
+        let plain = |text: &str| Si {
+            t: Some(T {
+                xml_space: None,
+                value: text.to_string(),
+            }),
+            r: vec![],
+        };
+        let spaced = |text: &str| Si {
+            t: Some(T {
+                xml_space: Some("preserve".to_string()),
+                value: text.to_string(),
+            }),
+            r: vec![],
+        };
+        let rich = |text: &str| Si {
+            t: None,
+            r: vec![R {
+                r_pr: None,
+                t: T {
+                    xml_space: None,
+                    value: text.to_string(),
+                },
+            }],
+        };
+        let items = vec![
+            plain("a"),
+            plain("b"),
+            plain("a"),
+            rich("a"),
+            rich("a"),
+            spaced(" a"),
+            plain(" a"),
+            rich("c"),
+            plain("c"),
+        ];
+        let mut entries: Vec<(String, Option<String>)> = Vec::new();
+        for si in &items {
+            let text = si_to_string(si);
+            let key = (!si.r.is_empty()).then(|| rich_key(si));
+            // Loaded items keep their positions even when they repeat.
+            entries.push((text, key));
+        }
+        let mut table = SharedStringTable::from_sst(Sst {
+            items,
+            ..Sst::default()
+        });
+
+        let rich_run = |text: &str| RichTextRun {
+            text: text.to_string(),
+            font: None,
+            size: None,
+            bold: true,
+            italic: false,
+            color: None,
+        };
+        enum Op {
+            Add(&'static str),
+            Owned(&'static str),
+            Rich(&'static str),
+        }
+        let ops = [
+            Op::Add("a"),
+            Op::Owned("b"),
+            Op::Add(" a"),
+            Op::Add("c"),
+            Op::Rich("a"),
+            Op::Rich("a"),
+            Op::Add("new"),
+            Op::Owned("new"),
+            Op::Rich("new"),
+            Op::Add("a"),
+        ];
+        for op in ops {
+            let (actual, entry) = match op {
+                Op::Add(text) => (table.add(text), (text.to_string(), None)),
+                Op::Owned(text) => (table.add_owned(text.to_string()), (text.to_string(), None)),
+                Op::Rich(text) => {
+                    let runs = [rich_run(text)];
+                    let si = crate::rich_text::runs_to_si(&runs);
+                    let key = rich_key(&si);
+                    (table.add_rich_text(&runs), (text.to_string(), Some(key)))
+                }
+            };
+            assert_eq!(actual, reference_index(&mut entries, entry));
+        }
+        assert_eq!(table.len(), entries.len());
     }
 
     #[test]
