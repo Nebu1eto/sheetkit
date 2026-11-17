@@ -6,7 +6,7 @@ use std::process;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand, ValueEnum};
-use sheetkit::Workbook;
+use sheetkit::{OpenOptions, Trust, Workbook};
 
 mod output;
 
@@ -24,6 +24,10 @@ use output::{
     long_about = "A command-line tool for reading, writing, and converting Excel (.xlsx) files."
 )]
 struct Cli {
+    /// Treat the input file as coming from a trusted source and lift
+    /// SheetKit's default quantity limits.
+    #[arg(long, global = true)]
+    trusted: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -167,10 +171,58 @@ fn main() {
             process::exit(error.exit_code());
         }
     };
+    let trusted = cli.trusted;
+    let output = match cli.command {
+        Commands::Set { .. } | Commands::Convert { .. } => CliOutput::File,
+        _ => CliOutput::Terminal,
+    };
     if let Err(e) = run(cli) {
         let message = format!("Error: {}\n", terminal_safe(&e.to_string()));
         let _ = std::io::stderr().lock().write_all(message.as_bytes());
+        if !trusted && trusted_lifts_limit(e.as_ref(), output) {
+            let _ = std::io::stderr()
+                .lock()
+                .write_all(TRUSTED_RERUN_HINT.as_bytes());
+        }
         process::exit(1);
+    }
+}
+
+const TRUSTED_RERUN_HINT: &str =
+    "hint: if the file comes from a trusted source, rerun with --trusted\n";
+
+/// Returns true when rerunning an untrusted command with `--trusted` would
+/// lift the limit that `error` reports. Terminal commands keep their CLI
+/// output caps when trusted; file commands lose the CLI traversal cap as
+/// well as every untrusted default limit.
+fn trusted_lifts_limit(error: &(dyn std::error::Error + 'static), output: CliOutput) -> bool {
+    use sheetkit::{ResourceCategory as C, ResourceDimension as D, ResourceOperation as O};
+
+    let Some(metadata) = error
+        .downcast_ref::<sheetkit::Error>()
+        .and_then(sheetkit::Error::resource_metadata)
+    else {
+        return false;
+    };
+    let cli_traversal_cap = matches!(
+        (
+            metadata.operation(),
+            metadata.category(),
+            metadata.dimension()
+        ),
+        (
+            O::DataTraverse,
+            C::Traversal,
+            D::OutputBytes | D::RetainedBytes
+        )
+    ) && metadata.limit() == MAX_CLI_OUTPUT_BYTES;
+    match output {
+        CliOutput::File => metadata.suggests_trust() || cli_traversal_cap,
+        CliOutput::Terminal => {
+            let cli_output_cap =
+                metadata.operation() == O::Export && metadata.dimension() == D::OutputBytes;
+            metadata.suggests_trust() && !cli_output_cap && !cli_traversal_cap
+        }
     }
 }
 
@@ -231,28 +283,39 @@ fn terminal_safe_clap_message(message: &str) -> String {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let trust = if cli.trusted {
+        Trust::Trusted
+    } else {
+        Trust::Untrusted
+    };
     match cli.command {
-        Commands::Info { file, format } => cmd_info(&file, &format),
-        Commands::Sheets { file, format } => cmd_sheets(&file, &format),
+        Commands::Info { file, format } => cmd_info(&file, &format, trust),
+        Commands::Sheets { file, format } => cmd_sheets(&file, &format, trust),
         Commands::Read {
             file,
             sheet,
             format,
             csv_formula_policy,
-        } => cmd_read(&file, sheet.as_deref(), &format, csv_formula_policy.into()),
+        } => cmd_read(
+            &file,
+            sheet.as_deref(),
+            &format,
+            csv_formula_policy.into(),
+            trust,
+        ),
         Commands::Get {
             file,
             sheet,
             cell,
             format,
-        } => cmd_get(&file, &sheet, &cell, &format),
+        } => cmd_get(&file, &sheet, &cell, &format, trust),
         Commands::Set {
             file,
             sheet,
             cell,
             value,
             output,
-        } => cmd_set(&file, &sheet, &cell, &value, &output),
+        } => cmd_set(&file, &sheet, &cell, &value, &output, trust),
         Commands::Convert {
             file,
             format,
@@ -265,12 +328,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             &format,
             &output,
             csv_formula_policy.into(),
+            trust,
         ),
     }
 }
 
-fn cmd_info(file: &PathBuf, format: &HumanOutputFormat) -> Result<(), Box<dyn std::error::Error>> {
-    let wb = Workbook::open(file)?;
+/// Opens `file` with the trust level selected on the command line.
+fn open_workbook(file: &Path, trust: Trust) -> sheetkit::Result<Workbook> {
+    Workbook::open_with_options(file, &OpenOptions::new().trust(trust))
+}
+
+fn cmd_info(
+    file: &Path,
+    format: &HumanOutputFormat,
+    trust: Trust,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let wb = open_workbook(file, trust)?;
     let sheets = wb.sheet_names();
     let active = wb.get_active_sheet();
     let props = wb.get_doc_props();
@@ -321,10 +394,11 @@ fn cmd_info(file: &PathBuf, format: &HumanOutputFormat) -> Result<(), Box<dyn st
 }
 
 fn cmd_sheets(
-    file: &PathBuf,
+    file: &Path,
     format: &HumanOutputFormat,
+    trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let wb = Workbook::open(file)?;
+    let wb = open_workbook(file, trust)?;
     let sheets = wb.sheet_names();
     if matches!(format, HumanOutputFormat::Json) {
         write_json(&sheets)?;
@@ -339,14 +413,15 @@ fn cmd_sheets(
 }
 
 fn cmd_read(
-    file: &PathBuf,
+    file: &Path,
     sheet: Option<&str>,
     format: &OutputFormat,
     csv_formula_policy: sheetkit::CsvFormulaPolicy,
+    trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let wb = Workbook::open(file)?;
+    let wb = open_workbook(file, trust)?;
     let sheet_name = sheet.unwrap_or_else(|| wb.get_active_sheet());
-    let rows = wb.get_rows_with_limits(sheet_name, cli_row_limits()?)?;
+    let rows = wb.get_rows_with_limits(sheet_name, cli_row_limits(&wb, CliOutput::Terminal)?)?;
 
     if matches!(format, OutputFormat::Csv) {
         let csv = sheetkit::serialize_csv_with_policy(&rows, csv_formula_policy)?;
@@ -450,13 +525,15 @@ fn measure_table_output(
 }
 
 fn cmd_get(
-    file: &PathBuf,
+    file: &Path,
     sheet: &str,
     cell: &str,
     format: &HumanOutputFormat,
+    trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let wb = Workbook::open(file)?;
-    let value = wb.get_cell_value_with_limits(sheet, cell, cli_row_limits()?)?;
+    let wb = open_workbook(file, trust)?;
+    let value =
+        wb.get_cell_value_with_limits(sheet, cell, cli_row_limits(&wb, CliOutput::Terminal)?)?;
     if matches!(format, HumanOutputFormat::Json) {
         write_json(&cell_value_json(&value))?;
         return Ok(());
@@ -471,13 +548,14 @@ fn cmd_get(
 }
 
 fn cmd_set(
-    file: &PathBuf,
+    file: &Path,
     sheet: &str,
     cell: &str,
     value: &str,
     output: &PathBuf,
+    trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut wb = Workbook::open(file)?;
+    let mut wb = open_workbook(file, trust)?;
     // Try to parse as number or bool; fall back to string.
     let cell_value = parse_cell_input(value);
     wb.set_cell_value(sheet, cell, cell_value)?;
@@ -486,19 +564,24 @@ fn cmd_set(
 }
 
 fn cmd_convert(
-    file: &PathBuf,
+    file: &Path,
     sheet: Option<&str>,
     format: &ConvertFormat,
     output: &Path,
     csv_formula_policy: sheetkit::CsvFormulaPolicy,
+    trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let wb = Workbook::open(file)?;
+    let wb = open_workbook(file, trust)?;
     let sheet_name = sheet.unwrap_or_else(|| wb.get_active_sheet());
-    let rows = wb.get_rows_with_limits(sheet_name, cli_row_limits()?)?;
+    let rows = wb.get_rows_with_limits(sheet_name, cli_row_limits(&wb, CliOutput::File)?)?;
 
     match format {
         ConvertFormat::Csv => {
-            let csv = sheetkit::serialize_csv_with_policy(&rows, csv_formula_policy)?;
+            let csv = if wb.trust() == Trust::Trusted {
+                sheetkit::serialize_csv_with_limit(&rows, csv_formula_policy, u64::MAX)?
+            } else {
+                sheetkit::serialize_csv_with_policy(&rows, csv_formula_policy)?
+            };
             publish_csv(output, &csv)?;
         }
     }
@@ -534,13 +617,30 @@ fn csv_for_stdout(csv: Vec<u8>, stdout_is_terminal: bool) -> sheetkit::Result<Ve
     }
 }
 
-fn cli_row_limits() -> sheetkit::Result<sheetkit::TraversalLimits> {
-    let defaults = sheetkit::TraversalLimits::default();
-    sheetkit::TraversalLimits::new(
-        defaults.max_rows(),
-        defaults.max_columns(),
-        defaults.max_cells(),
-        MAX_CLI_OUTPUT_BYTES,
+/// Where a command writes the rows it reads.
+#[derive(Clone, Copy)]
+enum CliOutput {
+    /// Standard output, possibly a terminal (read, get).
+    Terminal,
+    /// A file named on the command line (convert).
+    File,
+}
+
+/// Returns the traversal limits for reading rows from `wb`. Terminal output
+/// keeps the CLI output cap in both trust modes; file output under Trusted
+/// uses the workbook's own limits.
+fn cli_row_limits(wb: &Workbook, output: CliOutput) -> sheetkit::Result<sheetkit::TraversalLimits> {
+    let base = wb.default_traversal_limits();
+    let max_output_bytes = match (output, wb.trust()) {
+        (CliOutput::File, Trust::Trusted) => base.max_output_bytes(),
+        _ => MAX_CLI_OUTPUT_BYTES,
+    };
+    sheetkit::TraversalLimits::new_for(
+        wb.trust(),
+        base.max_rows(),
+        base.max_columns(),
+        base.max_cells(),
+        max_output_bytes,
     )
 }
 

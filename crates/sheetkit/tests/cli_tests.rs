@@ -662,3 +662,278 @@ fn test_cli_json_outputs_parse_and_preserve_original_controls() {
     assert_eq!(read[0]["cells"][0]["value"], cell_value);
     assert_eq!(get, cell_value);
 }
+
+const TRUST_HINT: &str = "; this is the default limit for untrusted workbooks: \
+if the file comes from a trusted source, open it as trusted";
+
+const RERUN_HINT: &str = "hint: if the file comes from a trusted source, rerun with --trusted\n";
+
+/// Writes a small workbook whose archive holds 6,000 extra one-byte entries,
+/// more than the untrusted default of 4,096 archive entries.
+fn create_many_entries_fixture(dir: &std::path::Path) -> PathBuf {
+    let path = dir.join("many-entries.xlsx");
+    let mut wb = sheetkit::Workbook::new();
+    wb.set_cell_value("Sheet1", "A1", "Name").unwrap();
+    wb.set_cell_value("Sheet1", "B1", 42.0).unwrap();
+    let base = wb.save_to_buffer().unwrap();
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(base)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        writer.start_file(entry.name(), options).unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    for index in 0..6_000 {
+        writer
+            .start_file(format!("extra/entry{index}.bin"), options)
+            .unwrap();
+        writer.write_all(b"x").unwrap();
+    }
+    writer.finish().unwrap();
+    path
+}
+
+#[test]
+fn cli_trusted_flag_is_documented_in_help() {
+    let expected = "Treat the input file as coming from a trusted source and lift \
+SheetKit's default quantity limits";
+    for args in [
+        &["--help"][..],
+        &["read", "--help"][..],
+        &["convert", "--help"][..],
+    ] {
+        let output = run_cli(args);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let help = stdout(&output);
+        assert!(help.contains("--trusted"), "help for {args:?}: {help}");
+        assert!(
+            help.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(expected),
+            "help for {args:?}: {help}"
+        );
+    }
+}
+
+#[test]
+fn cli_trusted_flag_opens_file_beyond_entry_limit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = create_many_entries_fixture(dir.path());
+    let file = path.to_str().unwrap();
+    let saved = dir.path().join("saved.xlsx");
+    let converted = dir.path().join("converted.csv");
+    let Err(library_error) = sheetkit::Workbook::open(&path) else {
+        panic!("untrusted open unexpectedly succeeded");
+    };
+    let library_error = library_error.to_string();
+    assert!(library_error.ends_with(TRUST_HINT), "{library_error}");
+
+    let commands: [Vec<&str>; 6] = [
+        vec!["info", file],
+        vec!["sheets", file],
+        vec!["read", file],
+        vec!["get", file, "Sheet1", "B1"],
+        vec![
+            "set",
+            file,
+            "Sheet1",
+            "C1",
+            "7",
+            "--output",
+            saved.to_str().unwrap(),
+        ],
+        vec![
+            "convert",
+            file,
+            "--format",
+            "csv",
+            "--output",
+            converted.to_str().unwrap(),
+        ],
+    ];
+    for args in &commands {
+        let untrusted = run_cli(args);
+        assert!(!untrusted.status.success(), "untrusted {args:?} passed");
+        assert!(untrusted.stdout.is_empty());
+        assert_eq!(
+            stderr(&untrusted),
+            format!("Error: {library_error}\n{RERUN_HINT}")
+        );
+    }
+    assert!(!saved.exists());
+    assert!(!converted.exists());
+
+    for args in &commands {
+        let mut trusted_args = vec!["--trusted"];
+        trusted_args.extend_from_slice(args);
+        let trusted = run_cli(&trusted_args);
+        assert!(trusted.status.success(), "{args:?}: {}", stderr(&trusted));
+        assert!(trusted.stderr.is_empty());
+    }
+    assert_eq!(std::fs::read(&converted).unwrap(), b"Name,42");
+    let reopened = sheetkit::Workbook::open_with_options(
+        &saved,
+        &sheetkit::OpenOptions::new().trust(sheetkit::Trust::Trusted),
+    )
+    .unwrap();
+    assert_eq!(
+        reopened.get_cell_value("Sheet1", "C1").unwrap(),
+        sheetkit::CellValue::Number(7.0)
+    );
+}
+
+#[test]
+fn cli_trusted_flag_position_is_free() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = create_many_entries_fixture(dir.path());
+    let file = path.to_str().unwrap();
+
+    for args in [
+        &["--trusted", "get", file, "Sheet1", "A1"][..],
+        &["get", "--trusted", file, "Sheet1", "A1"][..],
+        &["get", file, "Sheet1", "A1", "--trusted"][..],
+    ] {
+        let output = run_cli(args);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert_eq!(stdout(&output), "Name\n", "{args:?}");
+    }
+}
+
+#[test]
+fn cli_terminal_output_cap_kept_when_trusted() {
+    let table = create_table_limit_fixture();
+    for args in [
+        &["--trusted", "read", table.to_str().unwrap()][..],
+        &["read", table.to_str().unwrap()][..],
+    ] {
+        let output = run_cli(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = stderr(&output);
+        assert!(error.contains("resource limit exceeded"), "stderr: {error}");
+        assert!(error.contains("output_bytes"), "stderr: {error}");
+        assert!(
+            !error.contains("hint:"),
+            "{args:?} suggested --trusted: {error}"
+        );
+        assert_eq!(error.lines().count(), 1, "stderr: {error}");
+    }
+
+    let csv = create_csv_limit_fixture();
+    for (trusted, format) in [true, false]
+        .into_iter()
+        .flat_map(|trusted| ["csv", "json", "table"].map(|format| (trusted, format)))
+    {
+        let mut args = vec!["read", csv.to_str().unwrap(), "--format", format];
+        if trusted {
+            args.push("--trusted");
+        }
+        let output = run_cli(&args);
+        assert!(
+            !output.status.success(),
+            "format unexpectedly passed: {format}"
+        );
+        assert!(output.stdout.is_empty());
+        let error = stderr(&output);
+        assert!(error.contains("resource limit exceeded"), "stderr: {error}");
+        assert!(!error.contains("xxxxxxxx"), "stderr echoed cell content");
+        assert!(!error.contains("hint:"), "stderr: {error}");
+    }
+}
+
+#[test]
+fn cli_trusted_rerun_hint_is_absent_for_other_errors() {
+    let missing = run_cli(&["info", "/nonexistent/path/file.xlsx"]);
+    assert!(!missing.status.success());
+    let error = stderr(&missing);
+    assert!(error.starts_with("Error: "), "stderr: {error}");
+    assert_eq!(error.lines().count(), 1, "stderr: {error}");
+    assert!(!error.contains("hint:"), "stderr: {error}");
+}
+
+#[test]
+fn cli_untrusted_convert_over_traversal_limit_hints_trusted() {
+    let workbook_path = create_csv_limit_fixture();
+    let dir = tempfile::TempDir::new().unwrap();
+    let output_path = dir.path().join("large.csv");
+    let args = [
+        "convert",
+        workbook_path.to_str().unwrap(),
+        "--format",
+        "csv",
+        "--output",
+        output_path.to_str().unwrap(),
+    ];
+
+    let untrusted = run_cli(&args);
+    assert!(!untrusted.status.success());
+    assert!(untrusted.stdout.is_empty());
+    let error = stderr(&untrusted);
+    let lines: Vec<&str> = error.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), 2, "stderr: {error}");
+    assert!(
+        lines[0].starts_with("Error: resource limit exceeded: operation=data_traverse"),
+        "stderr: {error}"
+    );
+    assert_eq!(lines[1], RERUN_HINT);
+    assert!(!output_path.exists());
+
+    let mut trusted_args = args.to_vec();
+    trusted_args.push("--trusted");
+    let trusted = run_cli(&trusted_args);
+    assert!(trusted.status.success(), "stderr: {}", stderr(&trusted));
+    assert!(trusted.stderr.is_empty());
+    assert!(output_path.exists());
+}
+
+#[test]
+fn cli_trusted_convert_lifts_csv_output_cap() {
+    let workbook_path = create_csv_limit_fixture();
+    let dir = tempfile::TempDir::new().unwrap();
+    let output_path = dir.path().join("large.csv");
+
+    let output = run_cli(&[
+        "convert",
+        workbook_path.to_str().unwrap(),
+        "--format",
+        "csv",
+        "--output",
+        output_path.to_str().unwrap(),
+        "--trusted",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let written = std::fs::metadata(&output_path).unwrap().len();
+    assert!(written > sheetkit::MAX_CSV_OUTPUT_BYTES, "{written}");
+}
+
+#[test]
+fn cli_trusted_flag_keeps_output_of_small_files_identical() {
+    let fixture = create_fixture();
+    let file = fixture.to_str().unwrap();
+    let commands: [&[&str]; 9] = [
+        &["info", file],
+        &["info", file, "--format", "json"],
+        &["sheets", file],
+        &["read", file],
+        &["read", file, "--format", "csv"],
+        &["read", file, "--format", "json"],
+        &["get", file, "Sheet1", "B2"],
+        &["get", file, "Sheet1", "Z99"],
+        &["get", file, "Missing", "A1"],
+    ];
+    for args in commands {
+        let untrusted = run_cli(args);
+        let mut trusted_args = args.to_vec();
+        trusted_args.push("--trusted");
+        let trusted = run_cli(&trusted_args);
+        assert_eq!(untrusted.status.code(), trusted.status.code(), "{args:?}");
+        assert_eq!(untrusted.stdout, trusted.stdout, "{args:?}");
+        assert_eq!(untrusted.stderr, trusted.stderr, "{args:?}");
+    }
+}
