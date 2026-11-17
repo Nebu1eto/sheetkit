@@ -602,7 +602,7 @@ impl ZipFileData {
         } else {
             10
         };
-        let misc_feature_version: u16 = if self.large_file {
+        let misc_feature_version: u16 = if self.needs_zip64() {
             45
         } else if self
             .unix_mode()
@@ -617,12 +617,45 @@ impl ZipFileData {
             .max(crypto_version)
             .max(misc_feature_version)
     }
+
+    /// Whether the size fields hold the ZIP64 sentinel, with both sizes in
+    /// a ZIP64 extra field: the entry was started as a large file, or a
+    /// size does not fit in 32 bits.
+    pub(crate) fn sizes_need_zip64(&self) -> bool {
+        sizes_need_zip64(
+            self.large_file,
+            self.uncompressed_size,
+            self.compressed_size,
+        )
+    }
+
+    /// Whether the central record of this entry carries a ZIP64 extra
+    /// field, for its sizes or for a local header offset that does not fit
+    /// in 32 bits. Such an entry needs ZIP64 support, version 45
+    /// (APPNOTE 4.4.3.2).
+    pub(crate) fn needs_zip64(&self) -> bool {
+        self.sizes_need_zip64() || self.header_start >= ZIP64_BYTES_THR
+    }
+
     #[inline(always)]
     pub(crate) fn extra_field_len(&self) -> usize {
         self.extra_field
             .as_ref()
             .map(|v| v.len())
             .unwrap_or_default()
+    }
+
+    /// The extra field of the local header without the leading ZIP64
+    /// record the writer puts there, for reuse in the central record.
+    pub(crate) fn extra_field_without_zip64(&self) -> &[u8] {
+        let extra_field = self.extra_field.as_ref().map_or(&[][..], |v| &v[..]);
+        match extra_field {
+            [0x01, 0x00, low, high, rest @ ..] => {
+                let len = usize::from(u16::from_le_bytes([*low, *high]));
+                rest.get(len..).unwrap_or(extra_field)
+            }
+            _ => extra_field,
+        }
     }
     #[inline(always)]
     pub(crate) fn central_extra_field_len(&self) -> usize {
@@ -788,7 +821,7 @@ impl ZipFileData {
     }
 
     fn clamp_size_field(&self, field: u64) -> u32 {
-        if self.large_file {
+        if self.sizes_need_zip64() {
             spec::ZIP64_BYTES_THR as u32
         } else {
             field.min(spec::ZIP64_BYTES_THR).try_into().unwrap()
@@ -826,8 +859,10 @@ impl ZipFileData {
     }
 
     pub(crate) fn block(&self) -> ZipResult<ZipCentralEntryBlock> {
-        let extra_field_len: u16 = self
-            .extra_field_len()
+        let zip64_len = self
+            .central_zip64_extra_field_block()
+            .map_or(0, |block| block.full_size());
+        let extra_field_len: u16 = (zip64_len + self.extra_field_without_zip64().len())
             .try_into()
             .map_err(|_| ZipError::InvalidArchive("Extra data field is too large"))?;
         let central_extra_field_len: u16 = self
@@ -848,16 +883,8 @@ impl ZipFileData {
             last_mod_time: last_modified_time.timepart(),
             last_mod_date: last_modified_time.datepart(),
             crc32: self.crc32,
-            compressed_size: self
-                .compressed_size
-                .min(spec::ZIP64_BYTES_THR)
-                .try_into()
-                .unwrap(),
-            uncompressed_size: self
-                .uncompressed_size
-                .min(spec::ZIP64_BYTES_THR)
-                .try_into()
-                .unwrap(),
+            compressed_size: self.clamp_size_field(self.compressed_size),
+            uncompressed_size: self.clamp_size_field(self.uncompressed_size),
             file_name_length: self
                 .file_name_raw
                 .len()
@@ -882,14 +909,30 @@ impl ZipFileData {
         })
     }
 
-    pub(crate) fn zip64_extra_field_block(&self) -> Option<Zip64ExtraFieldBlock> {
-        Zip64ExtraFieldBlock::maybe_new(
+    /// The ZIP64 extra field of the local header: both sizes when they need
+    /// ZIP64, never the header offset (APPNOTE 4.5.3).
+    pub(crate) fn local_zip64_extra_field_block(&self) -> Option<Zip64ExtraFieldBlock> {
+        Zip64ExtraFieldBlock::local(
             self.large_file,
             self.uncompressed_size,
             self.compressed_size,
-            self.header_start,
         )
     }
+
+    /// The ZIP64 extra field of the central record: a value for each 32-bit
+    /// field that holds the sentinel, in APPNOTE 4.5.3 order.
+    pub(crate) fn central_zip64_extra_field_block(&self) -> Option<Zip64ExtraFieldBlock> {
+        Zip64ExtraFieldBlock::new(
+            self.sizes_need_zip64()
+                .then_some((self.uncompressed_size, self.compressed_size)),
+            (self.header_start >= ZIP64_BYTES_THR).then_some(self.header_start),
+        )
+    }
+}
+
+/// Whether an entry's sizes go into a ZIP64 extra field.
+fn sizes_need_zip64(large_file: bool, uncompressed_size: u64, compressed_size: u64) -> bool {
+    large_file || uncompressed_size >= ZIP64_BYTES_THR || compressed_size >= ZIP64_BYTES_THR
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1003,31 +1046,30 @@ pub(crate) struct Zip64ExtraFieldBlock {
 }
 
 impl Zip64ExtraFieldBlock {
-    pub(crate) fn maybe_new(
+    /// The local header block: both sizes, and only when they need ZIP64.
+    pub(crate) fn local(
         large_file: bool,
         uncompressed_size: u64,
         compressed_size: u64,
-        header_start: u64,
     ) -> Option<Zip64ExtraFieldBlock> {
+        Self::new(
+            sizes_need_zip64(large_file, uncompressed_size, compressed_size)
+                .then_some((uncompressed_size, compressed_size)),
+            None,
+        )
+    }
+
+    /// A block with the given uncompressed and compressed sizes and header
+    /// offset, or nothing when it would be empty.
+    fn new(sizes: Option<(u64, u64)>, header_start: Option<u64>) -> Option<Zip64ExtraFieldBlock> {
+        let value_size = mem::size_of::<u64>() as u16;
         let mut size: u16 = 0;
-        let uncompressed_size = if uncompressed_size >= ZIP64_BYTES_THR || large_file {
-            size += mem::size_of::<u64>() as u16;
-            Some(uncompressed_size)
-        } else {
-            None
-        };
-        let compressed_size = if compressed_size >= ZIP64_BYTES_THR || large_file {
-            size += mem::size_of::<u64>() as u16;
-            Some(compressed_size)
-        } else {
-            None
-        };
-        let header_start = if header_start >= ZIP64_BYTES_THR {
-            size += mem::size_of::<u64>() as u16;
-            Some(header_start)
-        } else {
-            None
-        };
+        if sizes.is_some() {
+            size += 2 * value_size;
+        }
+        if header_start.is_some() {
+            size += value_size;
+        }
         if size == 0 {
             return None;
         }
@@ -1035,8 +1077,8 @@ impl Zip64ExtraFieldBlock {
         Some(Zip64ExtraFieldBlock {
             magic: spec::ExtraFieldMagic::ZIP64_EXTRA_FIELD_TAG,
             size,
-            uncompressed_size,
-            compressed_size,
+            uncompressed_size: sizes.map(|(uncompressed, _)| uncompressed),
+            compressed_size: sizes.map(|(_, compressed)| compressed),
             header_start,
         })
     }

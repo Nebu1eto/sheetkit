@@ -78,6 +78,20 @@ version already exists on crates.io.
   copied entry's sizes. Upstream wrote zeros there, and a raw copy never
   rewrites its local header, so a copied entry above 4 GiB had a ZIP64
   field claiming zero bytes in both headers.
+- Every entry whose central record carries a ZIP64 extended-information
+  field declares version 45 as made-by and needed version in its central
+  and local headers (APPNOTE 4.4.3.2), including an entry that needs ZIP64
+  only because its local header starts at or past 4 GiB. Upstream 2.4.2
+  declared 45 only for `large_file` entries, so the parts written after a
+  4 GiB worksheet declared 2.0 while carrying a ZIP64 field, and Microsoft
+  Excel reported the workbook as damaged. The local ZIP64 field now holds
+  both sizes and nothing else, and only when the sizes need ZIP64 (APPNOTE
+  4.5.3); upstream also put the header offset there. The central record
+  gets its own ZIP64 field with a value for each 32-bit field that holds
+  the sentinel, so the offset appears only there. A large entry keeps its
+  real sizes after its local header is updated instead of the sentinel.
+  Entries that need no ZIP64 are written byte for byte as before. The
+  reader is unchanged and still accepts a local ZIP64 field with an offset.
 - The upstream test `deflate64_index_out_of_bounds` now accepts rejection
   at open, because its fixture declares compressed data past the central
   directory.

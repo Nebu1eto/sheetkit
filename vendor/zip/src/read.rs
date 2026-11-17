@@ -2262,6 +2262,55 @@ mod test {
         Ok(content)
     }
 
+    /// Stored local header named `x` with explicit 32-bit size fields and
+    /// an extra field, plus payload.
+    fn local_entry_with_extra(data: &[u8], size_field: u32, extra: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x04034b50_u32.to_le_bytes());
+        out.extend_from_slice(&[45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        out.extend_from_slice(&size_field.to_le_bytes());
+        out.extend_from_slice(&size_field.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        out.push(b'x');
+        out.extend_from_slice(extra);
+        out.extend_from_slice(data);
+        out
+    }
+
+    /// Reads the first entry of `data` through its local header only.
+    fn read_streamed_entry(data: &[u8]) -> Vec<u8> {
+        let mut reader = Cursor::new(data);
+        let mut entry = super::read_zipfile_from_stream(&mut reader)
+            .unwrap()
+            .unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        content
+    }
+
+    #[test]
+    fn local_zip64_field_with_only_a_header_offset_is_accepted() {
+        // Other writers, and earlier SheetKit builds, put the header offset
+        // into the local ZIP64 field of an entry starting past 4 GiB.
+        let locals = local_entry_with_extra(b"payload", 7, &zip64_extra(&[1 << 32]));
+        let central = central_entry(crc32fast::hash(b"payload"), 7, 7, 0, &[]);
+        let data = archive(&locals, &central);
+        assert_eq!(read_entry(data.clone()).unwrap(), b"payload");
+        assert_eq!(read_streamed_entry(&data), b"payload");
+    }
+
+    #[test]
+    fn local_zip64_field_with_sizes_and_a_header_offset_is_accepted() {
+        let locals = local_entry_with_extra(b"payload", u32::MAX, &zip64_extra(&[7, 7, 1 << 32]));
+        let crc = crc32fast::hash(b"payload");
+        let central = central_entry(crc, u32::MAX, u32::MAX, 0, &zip64_extra(&[7, 7]));
+        let data = archive(&locals, &central);
+        assert_eq!(read_entry(data.clone()).unwrap(), b"payload");
+        assert_eq!(read_streamed_entry(&data), b"payload");
+    }
+
     #[test]
     fn zip64_extra_without_sentinels_does_not_redirect_the_entry() {
         let first = local_entry(b"first payload");

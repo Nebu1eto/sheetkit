@@ -10,6 +10,8 @@ use zip::{ZipArchive, ZipWriter};
 // The manifest disables test autodiscovery; compile these tests here.
 #[path = "duplicate_entry_names.rs"]
 mod duplicate_entry_names;
+#[path = "heavy_zip64_offset.rs"]
+mod heavy_zip64_offset;
 
 fn archive_with_entries(count: usize, zip64: bool, comment: Option<Box<[u8]>>) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

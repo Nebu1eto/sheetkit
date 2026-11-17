@@ -937,11 +937,12 @@ impl<W: Write + Seek> ZipWriter<W> {
             None => vec![],
         };
         let central_extra_data = options.extended_options.central_extra_data();
-        if let Some(zip64_block) = Zip64ExtraFieldBlock::maybe_new(
+        // The local ZIP64 field holds only the sizes; the header offset goes
+        // into the central record alone (APPNOTE 4.5.3).
+        if let Some(zip64_block) = Zip64ExtraFieldBlock::local(
             options.large_file,
             raw_values.uncompressed_size,
             raw_values.compressed_size,
-            header_start,
         ) {
             let mut new_extra_data = zip64_block.serialize().into_vec();
             new_extra_data.append(&mut extra_data);
@@ -1942,9 +1943,6 @@ fn update_local_file_header<T: Write + Seek>(
         writer.write_u32_le(spec::ZIP64_BYTES_THR as u32)?;
 
         update_local_zip64_extra_field(writer, file)?;
-
-        file.compressed_size = spec::ZIP64_BYTES_THR;
-        file.uncompressed_size = spec::ZIP64_BYTES_THR;
     } else {
         // check compressed size as well as it can also be slightly larger than uncompressed size
         if file.compressed_size > spec::ZIP64_BYTES_THR {
@@ -1965,10 +1963,12 @@ fn write_central_directory_header<T: Write>(writer: &mut T, file: &ZipFileData) 
     block.write(writer)?;
     // file name
     writer.write_all(&file.file_name_raw)?;
-    // extra field
-    if let Some(extra_field) = &file.extra_field {
-        writer.write_all(extra_field)?;
+    // extra field: the central ZIP64 record replaces the local one, which
+    // lacks the header offset
+    if let Some(zip64_block) = file.central_zip64_extra_field_block() {
+        writer.write_all(&zip64_block.serialize())?;
     }
+    writer.write_all(file.extra_field_without_zip64())?;
     if let Some(central_extra_field) = &file.central_extra_field {
         writer.write_all(central_extra_field)?;
     }
@@ -1982,7 +1982,7 @@ fn update_local_zip64_extra_field<T: Write + Seek>(
     writer: &mut T,
     file: &mut ZipFileData,
 ) -> ZipResult<()> {
-    let block = file.zip64_extra_field_block().ok_or(InvalidArchive(
+    let block = file.local_zip64_extra_field_block().ok_or(InvalidArchive(
         "Attempted to update a nonexistent ZIP64 extra field",
     ))?;
 
@@ -3916,5 +3916,242 @@ mod test {
             .read_to_end(&mut read_back)
             .unwrap();
         assert_eq!(read_back, data);
+    }
+
+    /// Read, write, and seek buffer that stores only the bytes from `base`
+    /// on; reads below `base` return zeros. An archive written into it
+    /// starts past `base` without the bytes before it being stored.
+    struct OffsetBuffer {
+        base: u64,
+        position: u64,
+        bytes: Vec<u8>,
+    }
+
+    impl OffsetBuffer {
+        fn new(base: u64) -> Self {
+            Self {
+                base,
+                position: base,
+                bytes: Vec::new(),
+            }
+        }
+
+        /// Stored bytes from archive offset `start`.
+        fn from(&self, start: u64) -> &[u8] {
+            &self.bytes[usize::try_from(start - self.base).unwrap()..]
+        }
+    }
+
+    impl Write for OffsetBuffer {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            let Some(start) = self.position.checked_sub(self.base) else {
+                return Err(std::io::Error::other("write below the stored range"));
+            };
+            let start = usize::try_from(start).unwrap();
+            let end = start + buffer.len();
+            if self.bytes.len() < end {
+                self.bytes.resize(end, 0);
+            }
+            self.bytes[start..end].copy_from_slice(buffer);
+            self.position += buffer.len() as u64;
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for OffsetBuffer {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = if self.position < self.base {
+                let count = buffer
+                    .len()
+                    .min(usize::try_from(self.base - self.position).unwrap());
+                buffer[..count].fill(0);
+                count
+            } else {
+                let stored = self.from(self.position.min(self.base + self.bytes.len() as u64));
+                let count = buffer.len().min(stored.len());
+                buffer[..count].copy_from_slice(&stored[..count]);
+                count
+            };
+            self.position += count as u64;
+            Ok(count)
+        }
+    }
+
+    impl std::io::Seek for OffsetBuffer {
+        fn seek(&mut self, target: std::io::SeekFrom) -> std::io::Result<u64> {
+            let length = self.base + self.bytes.len() as u64;
+            self.position = match target {
+                std::io::SeekFrom::Start(offset) => Some(offset),
+                std::io::SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+                std::io::SeekFrom::End(delta) => length.checked_add_signed(delta),
+            }
+            .ok_or_else(|| std::io::Error::other("seek out of range"))?;
+            Ok(self.position)
+        }
+    }
+
+    /// A local header offset that needs ZIP64.
+    const PAST_4_GIB: u64 = (1 << 32) + 0x1000;
+
+    /// Start of the central record of `name` in `bytes`.
+    fn central_record(bytes: &[u8], name: &[u8]) -> usize {
+        (0..bytes.len() - 46)
+            .find(|&offset| {
+                bytes[offset..offset + 4] == [0x50, 0x4b, 0x01, 0x02]
+                    && bytes[offset + 46..].starts_with(name)
+            })
+            .unwrap()
+    }
+
+    /// Local header of a stored entry written with `DateTime::default()`,
+    /// up to and including the file name length.
+    fn expected_local_header(version: u8, data: &[u8], sizes: [u32; 2], name: &[u8]) -> Vec<u8> {
+        let mut header = vec![
+            0x50, 0x4b, 0x03, 0x04, version, 0, 0, 0, 0, 0, 0, 0, 0x21, 0,
+        ];
+        header.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+        header.extend_from_slice(&sizes[1].to_le_bytes());
+        header.extend_from_slice(&sizes[0].to_le_bytes());
+        header.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        header
+    }
+
+    /// ZIP64 extended-information extra field with `values`.
+    fn zip64_field(values: &[u64]) -> Vec<u8> {
+        let mut field = vec![0x01, 0x00];
+        field.extend_from_slice(&((values.len() * 8) as u16).to_le_bytes());
+        for value in values {
+            field.extend_from_slice(&value.to_le_bytes());
+        }
+        field
+    }
+
+    fn stored_options() -> SimpleFileOptions {
+        SimpleFileOptions::default()
+            .compression_method(Stored)
+            .last_modified_time(DateTime::default())
+    }
+
+    fn read_back(buffer: OffsetBuffer, name: &str) -> (u64, Vec<u8>) {
+        let mut archive = ZipArchive::new(buffer).unwrap();
+        let mut entry = archive.by_name(name).unwrap();
+        let header_start = entry.header_start();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        (header_start, content)
+    }
+
+    #[test]
+    fn entry_past_4_gib_declares_zip64_and_keeps_its_offset_out_of_the_local_header() {
+        let name = b"xl/styles.xml";
+        let data = b"<styleSheet/>";
+        let mut writer = ZipWriter::new(OffsetBuffer::new(PAST_4_GIB));
+        writer
+            .start_file("xl/styles.xml", stored_options())
+            .unwrap();
+        writer.write_all(data).unwrap();
+        let buffer = writer.finish().unwrap();
+        let bytes = buffer.from(PAST_4_GIB);
+
+        // Local header: version needed 45, real sizes, no extra field.
+        let size = data.len() as u32;
+        let mut local = expected_local_header(45, data, [size, size], name);
+        local.extend_from_slice(&[0, 0]);
+        local.extend_from_slice(name);
+        assert_eq!(&bytes[..local.len()], &local[..]);
+        assert_eq!(&bytes[local.len()..local.len() + data.len()], data);
+
+        // Central record: version 45 made by Unix, offset sentinel, and a
+        // ZIP64 field holding only the offset.
+        let central = central_record(bytes, name);
+        let record = &bytes[central..];
+        assert_eq!(&record[4..8], &[45, 3, 45, 0]);
+        assert_eq!(&record[20..28], &[13, 0, 0, 0, 13, 0, 0, 0]);
+        assert_eq!(&record[30..32], &[12, 0]);
+        assert_eq!(&record[42..46], &[0xff; 4]);
+        assert_eq!(
+            &record[46 + name.len()..58 + name.len()],
+            &zip64_field(&[PAST_4_GIB])[..]
+        );
+
+        // The ZIP64 end of central directory record declares version 45.
+        let end = (central..bytes.len())
+            .find(|&offset| bytes[offset..offset + 4] == [0x50, 0x4b, 0x06, 0x06])
+            .unwrap();
+        assert_eq!(&bytes[end + 12..end + 16], &[45, 0, 45, 0]);
+
+        assert_eq!(
+            read_back(buffer, "xl/styles.xml"),
+            (PAST_4_GIB, data.to_vec())
+        );
+    }
+
+    #[test]
+    fn large_file_past_4_gib_puts_sizes_in_both_headers_and_the_offset_in_the_central_record() {
+        let name = b"xl/worksheets/sheet1.xml";
+        let data = b"<worksheet/>";
+        let mut writer = ZipWriter::new(OffsetBuffer::new(PAST_4_GIB));
+        writer
+            .start_file(
+                "xl/worksheets/sheet1.xml",
+                stored_options().large_file(true),
+            )
+            .unwrap();
+        writer.write_all(data).unwrap();
+        let buffer = writer.finish().unwrap();
+        let bytes = buffer.from(PAST_4_GIB);
+        let size = data.len() as u64;
+
+        let mut local = expected_local_header(45, data, [u32::MAX; 2], name);
+        local.extend_from_slice(&[20, 0]);
+        local.extend_from_slice(name);
+        local.extend_from_slice(&zip64_field(&[size, size]));
+        assert_eq!(&bytes[..local.len()], &local[..]);
+
+        let central = central_record(bytes, name);
+        let record = &bytes[central..];
+        assert_eq!(&record[4..8], &[45, 3, 45, 0]);
+        assert_eq!(&record[20..28], &[0xff; 8]);
+        assert_eq!(&record[30..32], &[28, 0]);
+        assert_eq!(&record[42..46], &[0xff; 4]);
+        assert_eq!(
+            &record[46 + name.len()..74 + name.len()],
+            &zip64_field(&[size, size, PAST_4_GIB])[..]
+        );
+
+        assert_eq!(
+            read_back(buffer, "xl/worksheets/sheet1.xml"),
+            (PAST_4_GIB, data.to_vec())
+        );
+    }
+
+    #[test]
+    fn entries_below_4_gib_keep_their_version_and_have_no_zip64_field() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file("deflated.xml", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"<deflated/>").unwrap();
+        writer.start_file("stored.xml", stored_options()).unwrap();
+        writer.write_all(b"<stored/>").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        for (name, version) in [(&b"deflated.xml"[..], 20), (&b"stored.xml"[..], 10)] {
+            let central = central_record(&bytes, name);
+            let record = &bytes[central..];
+            assert_eq!(&record[4..8], &[version, 3, version, 0]);
+            assert_eq!(&record[30..32], &[0, 0]);
+            let offset =
+                usize::try_from(u32::from_le_bytes(record[42..46].try_into().unwrap())).unwrap();
+            assert_eq!(&bytes[offset + 4..offset + 6], &[version, 0]);
+            assert_eq!(&bytes[offset + 28..offset + 30], &[0, 0]);
+        }
+        assert!(!bytes
+            .windows(4)
+            .any(|window| window == [0x50, 0x4b, 0x06, 0x06]));
     }
 }
