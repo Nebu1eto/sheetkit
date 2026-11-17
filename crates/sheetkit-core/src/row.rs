@@ -424,6 +424,7 @@ fn invalid_number(original: &str) -> Error {
 
 /// Parse a boolean cell value: `1` or `true` (ASCII case-insensitive) is
 /// `true`, anything else is `false`.
+#[inline]
 fn parse_cell_bool(value: &str) -> bool {
     let value = trim_xml_whitespace(value);
     value == "1" || value.eq_ignore_ascii_case("true")
@@ -541,11 +542,17 @@ pub fn try_resolve_cell_value(
         .s
         .and_then(|idx| style_is_date.get(idx as usize).copied())
         .unwrap_or(false);
-    // Plain shared-string and numeric cells make up most sheets. They take the
-    // rules of `classify_cell_scalar` here, through the same helpers, so the
-    // hot read loops skip the general dispatch.
+    // Plain shared-string, numeric, and boolean cells make up most sheets.
+    // They take the rules of `classify_cell_scalar` here, through the same
+    // helpers, so the hot read loops skip the general dispatch.
     if cell.f.is_none() {
         match cell.t {
+            CellTypeTag::Boolean => {
+                return Ok(match cell.v.as_deref() {
+                    Some(value) => CellValue::Bool(parse_cell_bool(value)),
+                    None => CellValue::Empty,
+                });
+            }
             CellTypeTag::SharedString | CellTypeTag::None | CellTypeTag::Number => {
                 let Some(value) = cell.v.as_deref() else {
                     return Ok(CellValue::Empty);

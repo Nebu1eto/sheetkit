@@ -1693,7 +1693,12 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                         return Err(duplicate("@r"));
                     }
                     let value = attr_value(key, &attribute.value, version)?;
-                    cell.r = Some(parse_simple_str(&value)?);
+                    // What `parse_simple_str` yields for this type: the
+                    // borrowed text goes to the visitor unchanged.
+                    cell.r = Some(
+                        CompactCellRef::new(&value)
+                            .map_err(<DeError as serde::de::Error>::custom)?,
+                    );
                 }
                 "s" => {
                     if cell.s.is_some() {

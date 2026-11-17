@@ -118,6 +118,7 @@ pub struct SheetStreamReader<'a, R: BufRead> {
     depth: u32,
     in_sheet_data: bool,
     failed: bool,
+    buffers: EventBuffers,
 }
 
 impl<'a, R: BufRead> SheetStreamReader<'a, R> {
@@ -141,6 +142,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             depth: 0,
             in_sheet_data: false,
             failed: false,
+            buffers: EventBuffers::default(),
         }
     }
 
@@ -283,7 +285,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
         let mut cells = Vec::new();
         let mut last_col = 0;
         let mut depth = 0u32;
-        let mut buf = Vec::with_capacity(1024);
+        let mut buf = take_buffer(&mut self.buffers.row, 1024);
 
         loop {
             buf.clear();
@@ -325,6 +327,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             }
         }
 
+        restore_buffer(&mut self.buffers.row, buf);
         Ok(StreamRow { row_number, cells })
     }
 
@@ -338,7 +341,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
         let mut value_text: Option<String> = None;
         let mut formula_text: Option<String> = None;
         let mut inline_string: Option<String> = None;
-        let mut buf = Vec::with_capacity(512);
+        let mut buf = take_buffer(&mut self.buffers.cell, 512);
         // Depth below <c>. Inline text is read from <is><t> (depth 1) and
         // <is><r><t> (depth 2); phonetic runs and other markup are skipped.
         let mut depth = 0u32;
@@ -357,7 +360,10 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                     let local = local.as_ref();
                     if depth == 0 && local == "v" {
                         reject_duplicate_child(value_text.is_some(), "v")?;
-                        value_text = Some(self.read_text_content(b"v")?);
+                        let mut value = std::mem::take(&mut self.buffers.value);
+                        value.clear();
+                        self.read_text_into(b"v", &mut value)?;
+                        value_text = Some(value);
                     } else if depth == 0 && local == "f" {
                         reject_duplicate_child(formula_text.is_some(), "f")?;
                         formula_text = Some(self.read_text_content(b"f")?);
@@ -406,20 +412,33 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
             }
         }
 
-        resolve_cell_value(
+        restore_buffer(&mut self.buffers.cell, buf);
+        let value = resolve_cell_value(
             self.sst,
             cell_type,
             value_text.as_deref(),
             formula_text,
             inline_string,
             promote_to_date,
-        )
+        );
+        if let Some(text) = value_text {
+            if text.capacity() <= RETAINED_EVENT_BUFFER_BYTES {
+                self.buffers.value = text;
+            }
+        }
+        value
     }
 
     /// Read text content between an opening tag and its matching closing tag.
     fn read_text_content(&mut self, end_tag: &[u8]) -> Result<String> {
         let mut text = String::new();
-        let mut buf = Vec::with_capacity(256);
+        self.read_text_into(end_tag, &mut text)?;
+        Ok(text)
+    }
+
+    /// Append the text content up to the closing tag of `end_tag` to `text`.
+    fn read_text_into(&mut self, end_tag: &[u8], text: &mut String) -> Result<()> {
+        let mut buf = take_buffer(&mut self.buffers.text, 256);
         loop {
             buf.clear();
             match self
@@ -428,7 +447,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
                 Event::Text(ref e) => text.push_str(&e.xml10_content()),
-                Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
+                Event::GeneralRef(ref e) => crate::utils::push_general_ref(text, e)
                     .map_err(|e| Error::XmlParse(e.to_string()))?,
                 // CDATA is character data, exactly like escaped text.
                 Event::CData(ref e) => text.push_str(&e.xml10_content()),
@@ -448,7 +467,8 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                 _ => {}
             }
         }
-        Ok(text)
+        restore_buffer(&mut self.buffers.text, buf);
+        Ok(())
     }
 }
 
@@ -470,6 +490,7 @@ pub struct OwnedSheetStreamReader {
     depth: u32,
     in_sheet_data: bool,
     failed: bool,
+    buffers: EventBuffers,
 }
 
 impl OwnedSheetStreamReader {
@@ -495,6 +516,7 @@ impl OwnedSheetStreamReader {
             depth: 0,
             in_sheet_data: false,
             failed: false,
+            buffers: EventBuffers::default(),
         }
     }
 
@@ -628,7 +650,7 @@ impl OwnedSheetStreamReader {
         let mut cells = Vec::new();
         let mut last_col = 0;
         let mut depth = 0u32;
-        let mut buf = Vec::with_capacity(1024);
+        let mut buf = take_buffer(&mut self.buffers.row, 1024);
 
         loop {
             buf.clear();
@@ -670,6 +692,7 @@ impl OwnedSheetStreamReader {
             }
         }
 
+        restore_buffer(&mut self.buffers.row, buf);
         Ok(StreamRow { row_number, cells })
     }
 
@@ -681,7 +704,7 @@ impl OwnedSheetStreamReader {
         let mut value_text: Option<String> = None;
         let mut formula_text: Option<String> = None;
         let mut inline_string: Option<String> = None;
-        let mut buf = Vec::with_capacity(512);
+        let mut buf = take_buffer(&mut self.buffers.cell, 512);
         // Depth below <c>. Inline text is read from <is><t> (depth 1) and
         // <is><r><t> (depth 2); phonetic runs and other markup are skipped.
         let mut depth = 0u32;
@@ -700,7 +723,10 @@ impl OwnedSheetStreamReader {
                     let local = local.as_ref();
                     if depth == 0 && local == "v" {
                         reject_duplicate_child(value_text.is_some(), "v")?;
-                        value_text = Some(self.read_text_content(b"v")?);
+                        let mut value = std::mem::take(&mut self.buffers.value);
+                        value.clear();
+                        self.read_text_into(b"v", &mut value)?;
+                        value_text = Some(value);
                     } else if depth == 0 && local == "f" {
                         reject_duplicate_child(formula_text.is_some(), "f")?;
                         formula_text = Some(self.read_text_content(b"f")?);
@@ -749,19 +775,32 @@ impl OwnedSheetStreamReader {
             }
         }
 
-        resolve_cell_value(
+        restore_buffer(&mut self.buffers.cell, buf);
+        let value = resolve_cell_value(
             &self.sst,
             cell_type,
             value_text.as_deref(),
             formula_text,
             inline_string,
             promote_to_date,
-        )
+        );
+        if let Some(text) = value_text {
+            if text.capacity() <= RETAINED_EVENT_BUFFER_BYTES {
+                self.buffers.value = text;
+            }
+        }
+        value
     }
 
     fn read_text_content(&mut self, end_tag: &[u8]) -> Result<String> {
         let mut text = String::new();
-        let mut buf = Vec::with_capacity(256);
+        self.read_text_into(end_tag, &mut text)?;
+        Ok(text)
+    }
+
+    /// Append the text content up to the closing tag of `end_tag` to `text`.
+    fn read_text_into(&mut self, end_tag: &[u8], text: &mut String) -> Result<()> {
+        let mut buf = take_buffer(&mut self.buffers.text, 256);
         loop {
             buf.clear();
             match self
@@ -770,7 +809,7 @@ impl OwnedSheetStreamReader {
                 .map_err(|e| Error::XmlParse(e.to_string()))?
             {
                 Event::Text(ref e) => text.push_str(&e.xml10_content()),
-                Event::GeneralRef(ref e) => crate::utils::push_general_ref(&mut text, e)
+                Event::GeneralRef(ref e) => crate::utils::push_general_ref(text, e)
                     .map_err(|e| Error::XmlParse(e.to_string()))?,
                 // CDATA is character data, exactly like escaped text.
                 Event::CData(ref e) => text.push_str(&e.xml10_content()),
@@ -790,7 +829,38 @@ impl OwnedSheetStreamReader {
                 _ => {}
             }
         }
-        Ok(text)
+        restore_buffer(&mut self.buffers.text, buf);
+        Ok(())
+    }
+}
+
+/// Buffers a reader reuses for row, cell, and text events and for cell
+/// values instead of allocating them for every call.
+#[derive(Default)]
+struct EventBuffers {
+    row: Vec<u8>,
+    cell: Vec<u8>,
+    text: Vec<u8>,
+    /// Text of a cell's `<v>` element.
+    value: String,
+}
+
+/// Largest buffer kept for reuse; a buffer that grew past it for one large
+/// event is released, as it was when buffers were not reused.
+const RETAINED_EVENT_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Take the buffer in `slot`, empty, with at least `capacity` bytes.
+fn take_buffer(slot: &mut Vec<u8>, capacity: usize) -> Vec<u8> {
+    let mut buffer = std::mem::take(slot);
+    buffer.clear();
+    buffer.reserve(capacity);
+    buffer
+}
+
+/// Put `buffer` back into `slot` for the next call unless it grew too large.
+fn restore_buffer(slot: &mut Vec<u8>, buffer: Vec<u8>) {
+    if buffer.capacity() <= RETAINED_EVENT_BUFFER_BYTES {
+        *slot = buffer;
     }
 }
 
@@ -1722,6 +1792,51 @@ mod tests {
                 "owned reader accepted truncated XML {xml:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn reused_buffers_do_not_carry_text_between_cells() {
+        let sst = make_sst(&["shared"]);
+        let long = "x".repeat(RETAINED_EVENT_BUFFER_BYTES + 10);
+        let xml = worksheet_xml(&format!(
+            r#"
+<row r="1"><c r="A1" t="str"><v>{long}</v></c><c r="B1"><v>7</v></c><c r="C1" t="str"><v/></c></row>
+<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2" t="inlineStr"><is><t>in</t><r><t>line</t></r></is></c><c r="C2"><f>A1&amp;B1</f><v>8</v></c></row>
+<row r="3"><c r="A3" t="str"><v>{long}</v></c><c r="B3" t="str"><v>a&lt;b</v></c><c r="C3"/></row>
+<row r="4"><c r="A4"><v>1.5</v></c><c r="B4" t="b"><v>1</v></c><c r="C4" t="str"><v>tail</v></c></row>
+"#
+        ));
+        let rows = read_both(&xml, &sst).unwrap();
+        let expected: Vec<Vec<(u32, CellValue)>> = vec![
+            vec![
+                (1, CellValue::String(long.clone())),
+                (2, CellValue::Number(7.0)),
+                (3, CellValue::String(String::new())),
+            ],
+            vec![
+                (1, CellValue::String("shared".to_string())),
+                (2, CellValue::String("inline".to_string())),
+                (
+                    3,
+                    CellValue::Formula {
+                        expr: "A1&B1".to_string(),
+                        result: Some(Box::new(CellValue::Number(8.0))),
+                    },
+                ),
+            ],
+            vec![
+                (1, CellValue::String(long)),
+                (2, CellValue::String("a<b".to_string())),
+                (3, CellValue::Empty),
+            ],
+            vec![
+                (1, CellValue::Number(1.5)),
+                (2, CellValue::Bool(true)),
+                (3, CellValue::String("tail".to_string())),
+            ],
+        ];
+        let cells: Vec<Vec<(u32, CellValue)>> = rows.into_iter().map(|row| row.cells).collect();
+        assert_eq!(cells, expected);
     }
 
     /// Read every row through both reader variants and require identical

@@ -1,12 +1,17 @@
-//! Differential tests: the direct worksheet writer against quick-xml's
-//! serializer, which `FORCE_SERDE_WRITER` selects as the oracle.
+//! Differential tests: the direct worksheet and shared string writers
+//! against quick-xml's serializer, which `FORCE_SERDE_WRITER` selects as the
+//! oracle.
 
 use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
-use sheetkit_xml::shared_strings::{R, T};
+use sheetkit_xml::shared_strings::{
+    BoolVal, Color, FontFamily, FontName, FontScheme, FontSize, RPr, Si, Sst, Underline, VertAlign,
+    R, T,
+};
 use sheetkit_xml::sheet_writer::{worksheet_to_string, write_worksheet, CharPolicy, WorksheetSink};
+use sheetkit_xml::sst_writer::{shared_strings_len_bound, write_shared_strings};
 use sheetkit_xml::worksheet::{
     Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, PhoneticRun, Row, SheetData,
     WorksheetXml,
@@ -14,10 +19,14 @@ use sheetkit_xml::worksheet::{
 use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
 
-use super::{write_worksheet_part, write_xml_part, FORCE_SERDE_WRITER};
+use super::{
+    shared_strings_fit, write_shared_strings_part, write_worksheet_part, write_xml_part,
+    FORCE_SERDE_WRITER,
+};
 use crate::cell::CellValue;
 use crate::error::Error;
 use crate::save::SaveLimits;
+use crate::sst::SharedStringTable;
 use crate::utils::xml_output::{sanitize_xml_document, XmlOutputSanitizer};
 use crate::workbook::Workbook;
 
@@ -1685,4 +1694,365 @@ fn wide_rows_flush_within_a_row() {
         sink.largest_direct
     );
     assert!(assert_same_save("wide row", &workbook).is_some());
+}
+
+// ---- shared string table -------------------------------------------------
+
+/// The table under `Keep`, as one string.
+fn shared_strings_keep(table: &SharedStringTable) -> String {
+    struct StringSink(String);
+
+    impl WorksheetSink for StringSink {
+        fn serialized(&mut self, xml: &str) -> fmt::Result {
+            self.0.push_str(xml);
+            Ok(())
+        }
+
+        fn direct(&mut self, xml: &str) -> fmt::Result {
+            self.0.push_str(xml);
+            Ok(())
+        }
+    }
+
+    let mut sink = StringSink(String::new());
+    write_shared_strings(
+        table.xml_root(),
+        table.xml_items(),
+        CharPolicy::Keep,
+        &mut sink,
+    )
+    .unwrap();
+    sink.0
+}
+
+/// Under `Keep` the writer equals quick-xml's serializer; under `Drop`
+/// through the filter it equals the filter over quick-xml's output; the
+/// length bound covers both.
+fn assert_shared_strings_match(table: &SharedStringTable, context: &dyn fmt::Display) {
+    let serde = quick_xml::se::to_string(&table.to_sst()).unwrap();
+    let keep = shared_strings_keep(table);
+    assert!(
+        keep == serde,
+        "{context}: keep {}",
+        first_difference(keep.as_bytes(), serde.as_bytes())
+    );
+    let mut sink = FilteredSink::new();
+    write_shared_strings(
+        table.xml_root(),
+        table.xml_items(),
+        CharPolicy::Drop,
+        &mut sink,
+    )
+    .unwrap();
+    let expected = sanitize_xml_document(&serde);
+    assert!(
+        sink.output == expected,
+        "{context}: drop {}",
+        first_difference(sink.output.as_bytes(), expected.as_bytes())
+    );
+    let bound = shared_strings_len_bound(table.xml_root(), table.xml_items());
+    let longest = u64::try_from(keep.len().max(sink.output.len())).unwrap();
+    assert!(bound >= longest, "{context}: bound {bound} below {longest}");
+}
+
+fn table_from_items(items: Vec<Si>) -> SharedStringTable {
+    SharedStringTable::from_sst(Sst {
+        xmlns: sheetkit_xml::namespaces::SPREADSHEET_ML.to_string(),
+        count: None,
+        unique_count: None,
+        items,
+    })
+}
+
+const F64_POOL: [f64; 15] = [
+    0.0,
+    -0.0,
+    11.0,
+    11.5,
+    -0.25,
+    1e21,
+    1e-7,
+    f64::MAX,
+    -f64::MAX,
+    f64::MIN_POSITIVE,
+    5e-324,
+    -5e-324,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+];
+
+fn generated_f64(rng: &mut XorShift) -> f64 {
+    F64_POOL[rng.index(F64_POOL.len())]
+}
+
+fn generated_u32(rng: &mut XorShift) -> u32 {
+    u32::try_from(rng.next() >> 32).unwrap_or(0)
+}
+
+fn generated_space(rng: &mut XorShift) -> String {
+    match rng.below(3) {
+        0 => "preserve".to_string(),
+        1 => "default".to_string(),
+        _ => generated_text(rng),
+    }
+}
+
+fn generated_t(rng: &mut XorShift) -> T {
+    T {
+        xml_space: maybe(rng, 40, generated_space),
+        value: generated_text(rng),
+    }
+}
+
+fn generated_run_properties(rng: &mut XorShift) -> RPr {
+    RPr {
+        r_font: maybe(rng, 40, |rng| FontName {
+            val: generated_text(rng),
+        }),
+        family: maybe(rng, 30, |rng| FontFamily {
+            val: generated_u32(rng),
+        }),
+        b: maybe(rng, 30, |rng| BoolVal {
+            val: maybe(rng, 50, |rng| rng.chance(50)),
+        }),
+        i: maybe(rng, 30, |rng| BoolVal {
+            val: maybe(rng, 50, |rng| rng.chance(50)),
+        }),
+        strike: maybe(rng, 30, |rng| BoolVal {
+            val: maybe(rng, 50, |rng| rng.chance(50)),
+        }),
+        color: maybe(rng, 30, |rng| Color {
+            rgb: maybe(rng, 50, generated_text),
+            theme: maybe(rng, 50, generated_u32),
+            tint: maybe(rng, 50, generated_f64),
+        }),
+        sz: maybe(rng, 40, |rng| FontSize {
+            val: generated_f64(rng),
+        }),
+        u: maybe(rng, 20, |rng| Underline {
+            val: maybe(rng, 50, generated_text),
+        }),
+        vert_align: maybe(rng, 20, |rng| VertAlign {
+            val: generated_text(rng),
+        }),
+        scheme: maybe(rng, 20, |rng| FontScheme {
+            val: generated_text(rng),
+        }),
+    }
+}
+
+fn generated_si(rng: &mut XorShift) -> Si {
+    let runs = if rng.chance(30) { 1 + rng.index(3) } else { 0 };
+    Si {
+        t: maybe(rng, 80, generated_t),
+        r: (0..runs)
+            .map(|_| R {
+                r_pr: maybe(rng, 60, generated_run_properties),
+                t: generated_t(rng),
+            })
+            .collect(),
+    }
+}
+
+/// A table loaded from generated items, then grown by plain strings the way
+/// the cell API adds them.
+fn generated_table(rng: &mut XorShift) -> SharedStringTable {
+    let items = (0..rng.index(8)).map(|_| generated_si(rng)).collect();
+    let mut table = table_from_items(items);
+    for _ in 0..rng.index(6) {
+        table.add(&generated_text(rng));
+    }
+    table
+}
+
+fn shared_strings_archive(
+    table: &SharedStringTable,
+    direct: bool,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
+    // Pinned like a real save, so two archives built a second apart match.
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .last_modified_time(zip::DateTime::default());
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    if direct {
+        write_shared_strings_part(&mut zip, "xl/sharedStrings.xml", table, options, limit)?;
+    } else {
+        write_xml_part(
+            &mut zip,
+            "xl/sharedStrings.xml",
+            &table.to_sst(),
+            options,
+            limit,
+        )?;
+    }
+    Ok(zip.finish().unwrap().into_inner())
+}
+
+#[test]
+fn shared_strings_writer_matches_serde_on_generated_tables() {
+    let seed = 0x55D1_5EED_0000_0005_u64;
+    let cases = std::env::var("SHEETKIT_DIFF_CASES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(20_000);
+    let limit = SaveLimits::default().xml_part_bytes;
+    let mut rng = XorShift::new(seed);
+    for case in 0..cases {
+        let table = generated_table(&mut rng);
+        let label = format!("seed {seed:#x} case {case}");
+        assert_shared_strings_match(&table, &label);
+        let writer = shared_strings_archive(&table, true, limit).unwrap();
+        let oracle = shared_strings_archive(&table, false, limit).unwrap();
+        assert_same_archive(&label, &writer, &oracle);
+    }
+    println!("compared {cases} generated shared string tables (seed {seed:#x})");
+}
+
+#[test]
+fn shared_strings_writer_matches_save_filter_exhaustively() {
+    let values = exhaustive_values();
+    for value in &values {
+        let text = |xml_space: Option<&str>| T {
+            xml_space: xml_space.map(str::to_string),
+            value: value.clone(),
+        };
+        let mut table = table_from_items(vec![
+            Si {
+                t: Some(text(Some(value.as_str()))),
+                r: vec![],
+            },
+            Si {
+                t: Some(text(None)),
+                r: vec![],
+            },
+            Si {
+                t: None,
+                r: vec![R {
+                    r_pr: Some(RPr {
+                        r_font: Some(FontName { val: value.clone() }),
+                        family: None,
+                        b: None,
+                        i: None,
+                        strike: None,
+                        color: None,
+                        sz: None,
+                        u: None,
+                        vert_align: None,
+                        scheme: Some(FontScheme { val: value.clone() }),
+                    }),
+                    t: text(Some(value.as_str())),
+                }],
+            },
+        ]);
+        table.add(value);
+        assert_shared_strings_match(&table, &format_args!("{value:?}"));
+    }
+    println!("compared {} values", values.len());
+}
+
+#[test]
+fn shared_strings_bound_covers_widest_values() {
+    let wide = "\u{1}_x0041_\"".repeat(40);
+    let full = RPr {
+        r_font: Some(FontName { val: wide.clone() }),
+        family: Some(FontFamily { val: u32::MAX }),
+        b: Some(BoolVal { val: Some(false) }),
+        i: Some(BoolVal { val: Some(false) }),
+        strike: Some(BoolVal { val: Some(false) }),
+        color: Some(Color {
+            rgb: Some(wide.clone()),
+            theme: Some(u32::MAX),
+            tint: Some(-5e-324),
+        }),
+        sz: Some(FontSize { val: -5e-324 }),
+        u: Some(Underline {
+            val: Some(wide.clone()),
+        }),
+        vert_align: Some(VertAlign { val: wide.clone() }),
+        scheme: Some(FontScheme { val: wide.clone() }),
+    };
+    let mut table = table_from_items(vec![Si {
+        t: Some(T {
+            xml_space: Some(wide.clone()),
+            value: wide.clone(),
+        }),
+        r: vec![R {
+            r_pr: Some(full),
+            t: T {
+                xml_space: Some(wide.clone()),
+                value: wide.clone(),
+            },
+        }],
+    }]);
+    table.add(&wide);
+    table.add(&format!(" {wide} "));
+    assert_shared_strings_match(&table, &"widest values");
+}
+
+#[test]
+fn shared_strings_part_limit_matches_serde() {
+    let mut workbook = Workbook::new();
+    let entries: Vec<(String, CellValue)> = (1..=2_000u32)
+        .map(|row| {
+            (
+                format!("A{row}"),
+                CellValue::String(format!("{row:05} {}", "shared & <text> ".repeat(12))),
+            )
+        })
+        .collect();
+    workbook.set_cell_values("Sheet1", entries).unwrap();
+    let archive = workbook.save_to_buffer().unwrap();
+    let parts = package_parts(&archive);
+    let size = parts
+        .iter()
+        .find(|(name, _)| name == "xl/sharedStrings.xml")
+        .map(|(_, data)| u64::try_from(data.len()).unwrap())
+        .unwrap();
+    assert!(
+        parts
+            .iter()
+            .filter(|(name, _)| name != "xl/sharedStrings.xml")
+            .all(|(_, data)| u64::try_from(data.len()).unwrap() < size - 1),
+        "the shared string table must be the largest part"
+    );
+    // The exact fit is decided by counting; one byte less takes serde.
+    let bound = shared_strings_len_bound(
+        workbook.sst_runtime.xml_root(),
+        workbook.sst_runtime.xml_items(),
+    );
+    assert!(
+        bound > size,
+        "bound {bound} must exceed the part size {size}"
+    );
+    assert!(shared_strings_fit(&workbook.sst_runtime, size));
+    assert!(!shared_strings_fit(&workbook.sst_runtime, size - 1));
+
+    let mut failures = 0usize;
+    for limit in [size - 1, size, size + 1, bound + 64] {
+        let limits = SaveLimits {
+            xml_part_bytes: limit,
+            ..SaveLimits::default()
+        };
+        let label = format!("part limit {limit} for a {size} byte table");
+        let writer = workbook.save_to_buffer_with_limits(limits);
+        let oracle = with_oracle(|| workbook.save_to_buffer_with_limits(limits));
+        match (writer, oracle) {
+            (Ok(writer), Ok(oracle)) => assert_same_archive(&label, &writer, &oracle),
+            (Err(writer), Err(oracle)) => {
+                assert_eq!(writer.to_string(), oracle.to_string(), "{label}");
+                let (writer, oracle) = (limit_metadata(writer), limit_metadata(oracle));
+                assert_eq!(writer, oracle, "{label}");
+                assert_eq!(writer.observed(), oracle.observed(), "{label}");
+                failures += 1;
+            }
+            (writer, oracle) => panic!(
+                "{label}: one save failed: writer {:?}, oracle {:?}",
+                writer.map(|bytes| bytes.len()),
+                oracle.map(|bytes| bytes.len())
+            ),
+        }
+    }
+    assert_eq!(failures, 1);
 }

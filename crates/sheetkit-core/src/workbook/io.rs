@@ -2486,11 +2486,10 @@ impl Workbook {
         )?;
 
         // xl/sharedStrings.xml -- write from the runtime SST
-        let sst_xml = self.sst_runtime.to_sst();
-        write_xml_part(
+        write_shared_strings_part(
             zip,
             "xl/sharedStrings.xml",
-            &sst_xml,
+            &self.sst_runtime,
             options,
             limits.xml_part_bytes,
         )?;
@@ -4653,15 +4652,39 @@ fn deserialize_shared_strings_serde(bytes: &[u8]) -> Result<Sst> {
 }
 
 /// Whether the bytes contain `:space` or `<![CDATA[`, found in one pass.
+///
+/// Both markers hold a rare byte (`:` or `!`), so the bytes are tested in
+/// fixed-size blocks for either one, a test the compiler vectorizes, and
+/// only a block holding one is checked position by position.
 fn shared_strings_need_raw_scan(bytes: &[u8]) -> bool {
+    const BLOCK: usize = 64;
+    let (blocks, _) = bytes.as_chunks::<BLOCK>();
+    let mut start = 0;
+    for block in blocks {
+        // A byte accumulator vectorizes; a `bool` one does not.
+        let mut candidates = 0u8;
+        for &byte in block {
+            candidates |= u8::from(byte == b':') | u8::from(byte == b'!');
+        }
+        if candidates != 0 && (start..start + BLOCK).any(|index| raw_scan_marker_at(bytes, index)) {
+            return true;
+        }
+        start += BLOCK;
+    }
+    (start..bytes.len()).any(|index| raw_scan_marker_at(bytes, index))
+}
+
+/// Whether a raw-scan marker has its rare byte at `index`: `:space`
+/// starting there, or `<![CDATA[` with its `!` there.
+fn raw_scan_marker_at(bytes: &[u8], index: usize) -> bool {
     const SPACE: &[u8] = b":space";
     const CDATA: &[u8] = b"<![CDATA[";
-    bytes.iter().enumerate().any(|(index, &byte)| match byte {
+    match bytes[index] {
         b':' => bytes[index..].starts_with(SPACE),
         // Key on the rare `!` rather than the ubiquitous `<`.
         b'!' => index > 0 && bytes[index - 1..].starts_with(CDATA),
         _ => false,
-    })
+    }
 }
 
 fn scan_shared_string_text<R: std::io::BufRead>(reader: R) -> Result<Vec<RawSharedStringText>> {
@@ -5914,10 +5937,110 @@ fn write_worksheet_part_once<W: std::io::Write + std::io::Seek>(
     result.map_err(|error| Error::XmlParse(error.to_string()))
 }
 
+/// Write the shared string table as a ZIP entry. The bytes and any error
+/// equal those [`write_xml_part`] produces for [`SharedStringTable::to_sst`]:
+/// the direct writer runs only when the whole part fits the part limit, so
+/// the larger pieces it counts cannot move the point where a limit error is
+/// raised; a part that does not fit goes through quick-xml's serializer.
+fn write_shared_strings_part<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    sst: &SharedStringTable,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
+    #[cfg(test)]
+    if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
+        return write_xml_part(zip, name, &sst.to_sst(), options, limit);
+    }
+    if !shared_strings_fit(sst, limit) {
+        return write_xml_part(zip, name, &sst.to_sst(), options, limit);
+    }
+    match write_shared_strings_part_once(zip, name, sst, options, limit) {
+        Err(error) if needs_zip64(limit) && is_large_file_required(&error) => {
+            write_shared_strings_part_once(zip, name, sst, options.large_file(true), limit)
+        }
+        result => result,
+    }
+}
+
+/// Whether the saved shared string part, declaration included, is at most
+/// `limit` bytes. A length bound decides most tables; when the bound exceeds
+/// the limit, the output is counted exactly without being written. A table
+/// the direct writer fails on is reported as not fitting.
+fn shared_strings_fit(sst: &SharedStringTable, limit: u64) -> bool {
+    let declaration = u64::try_from(XML_DECLARATION.len() + 1).unwrap_or(u64::MAX);
+    let bound = sheetkit_xml::sst_writer::shared_strings_len_bound(sst.xml_root(), sst.xml_items());
+    if declaration.saturating_add(bound) <= limit {
+        return true;
+    }
+    let mut counter = SavedLengthCounter {
+        sanitizer: crate::utils::xml_output::XmlOutputSanitizer::new(),
+        length: declaration,
+    };
+    sheetkit_xml::sst_writer::write_shared_strings(
+        sst.xml_root(),
+        sst.xml_items(),
+        sheetkit_xml::sheet_writer::CharPolicy::Drop,
+        &mut counter,
+    )
+    .is_ok()
+        && counter.length <= limit
+}
+
+/// Counts the bytes [`XmlPartWriter`] would write after the declaration:
+/// serialized markup after the save filter, direct markup as given.
+struct SavedLengthCounter {
+    sanitizer: crate::utils::xml_output::XmlOutputSanitizer,
+    length: u64,
+}
+
+impl sheetkit_xml::sheet_writer::WorksheetSink for SavedLengthCounter {
+    fn serialized(&mut self, xml: &str) -> std::fmt::Result {
+        let filtered = self.sanitizer.sanitize(xml);
+        self.direct(&filtered)
+    }
+
+    fn direct(&mut self, xml: &str) -> std::fmt::Result {
+        self.length = self
+            .length
+            .saturating_add(u64::try_from(xml.len()).unwrap_or(u64::MAX));
+        Ok(())
+    }
+}
+
+fn write_shared_strings_part_once<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    sst: &SharedStringTable,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<()> {
+    zip.start_file(name, options)
+        .map_err(|error| Error::Zip(error.to_string()))?;
+    let mut output = XmlPartWriter::new(zip, limit);
+    let declaration = std::fmt::Write::write_fmt(&mut output, format_args!("{XML_DECLARATION}\n"));
+    if let Some(error) = output.error.take() {
+        return Err(error);
+    }
+    declaration.map_err(|_| Error::Internal("XML declaration serialization failed".to_string()))?;
+    let result = sheetkit_xml::sst_writer::write_shared_strings(
+        sst.xml_root(),
+        sst.xml_items(),
+        sheetkit_xml::sheet_writer::CharPolicy::Drop,
+        &mut output,
+    );
+    if let Some(error) = output.error {
+        return Err(error);
+    }
+    // A serializer error displays as quick-xml's own text, as today.
+    result.map_err(|error| Error::XmlParse(error.to_string()))
+}
+
 #[cfg(test)]
 thread_local! {
-    /// Makes worksheet saves on this thread use quick-xml's serializer, the
-    /// oracle of the writer's differential tests.
+    /// Makes worksheet and shared string saves on this thread use quick-xml's
+    /// serializer, the oracle of the writers' differential tests.
     static FORCE_SERDE_WRITER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -7254,6 +7377,128 @@ mod tests {
                 String::from_utf8_lossy(case)
             );
         }
+    }
+
+    /// The raw-scan decision as it was before the block filter.
+    fn previous_shared_strings_need_raw_scan(bytes: &[u8]) -> bool {
+        const SPACE: &[u8] = b":space";
+        const CDATA: &[u8] = b"<![CDATA[";
+        bytes.iter().enumerate().any(|(index, &byte)| match byte {
+            b':' => bytes[index..].starts_with(SPACE),
+            // Key on the rare `!` rather than the ubiquitous `<`.
+            b'!' => index > 0 && bytes[index - 1..].starts_with(CDATA),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn shared_string_raw_scan_matches_previous_scan() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut inputs: Vec<Vec<u8>> = Vec::new();
+        let mut packages = Vec::new();
+        for directory in [
+            root.join("benchmarks/node/fixtures"),
+            root.join("crates/sheetkit-core/tests/fixtures"),
+            root.join("crates/sheetkit-core/tests/fixtures/encryption/msoffcrypto-tool-v6.0.0"),
+        ] {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "xlsx")
+                {
+                    packages.push(path);
+                }
+            }
+        }
+        packages.sort();
+        let mut parts = 0usize;
+        for path in &packages {
+            let Ok(mut archive) = zip::ZipArchive::new(std::fs::File::open(path).unwrap()) else {
+                continue;
+            };
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).unwrap();
+                if !entry.name().ends_with(".xml") {
+                    continue;
+                }
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+                inputs.push(data);
+                parts += 1;
+            }
+        }
+        assert!(parts >= 20, "only {parts} fixture parts");
+        let corpus = root.join("security/fuzz-corpus");
+        let mut seeds = 0usize;
+        for directory in std::fs::read_dir(&corpus).unwrap() {
+            let directory = directory.unwrap().path();
+            if !directory.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                inputs.push(std::fs::read(entry.unwrap().path()).unwrap());
+                seeds += 1;
+            }
+        }
+        assert!(seeds >= 20, "only {seeds} corpus seeds");
+
+        // Each marker, whole or cut short, at every offset across several
+        // blocks, after filler that holds decoy `:` and `!` bytes.
+        let filler = b"<si><t>a:b!c<!x:spac</t></si>";
+        for marker in [
+            b":space".as_slice(),
+            b"<![CDATA[",
+            b":spac",
+            b"<![CDATA",
+            b"![CDATA[",
+        ] {
+            for offset in 0..200usize {
+                let mut bytes: Vec<u8> = filler.iter().copied().cycle().take(offset).collect();
+                bytes.extend_from_slice(marker);
+                inputs.push(bytes.clone());
+                bytes.extend(filler.iter().copied().cycle().take(offset % 70));
+                inputs.push(bytes);
+            }
+        }
+        let alphabet = b":!<[spaceCDATx ";
+        let mut state = 0x5CA4_0000_0000_0001_u64;
+        for _ in 0..50_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = usize::try_from(state % 300).unwrap();
+            let bytes = (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    alphabet[usize::try_from(state % alphabet.len() as u64).unwrap()]
+                })
+                .collect();
+            inputs.push(bytes);
+        }
+
+        let mut positive = 0usize;
+        for bytes in &inputs {
+            let expected = previous_shared_strings_need_raw_scan(bytes);
+            assert_eq!(
+                shared_strings_need_raw_scan(bytes),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(256)])
+            );
+            positive += usize::from(expected);
+        }
+        // Every whole marker placed above is found; most random inputs are not.
+        assert!(positive >= 800 && inputs.len() - positive >= 40_000);
+        println!(
+            "compared {} inputs ({parts} fixture parts, {seeds} corpus seeds), {positive} positive",
+            inputs.len()
+        );
     }
 
     #[test]

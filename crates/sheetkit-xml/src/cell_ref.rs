@@ -160,6 +160,9 @@ pub struct CompactCellRef {
 impl CompactCellRef {
     /// Creates a validated canonical worksheet cell reference.
     pub fn new(input: &str) -> Result<Self, CellRefError> {
+        if let Some(compact) = Self::from_canonical(input.as_bytes()) {
+            return Ok(compact);
+        }
         let parsed = parse_a1_reference(input)?;
         if !parsed.is_canonical() {
             return Err(CellRefError::NonCanonical);
@@ -167,6 +170,52 @@ impl CompactCellRef {
         let mut buf = [0u8; 10];
         buf[..input.len()].copy_from_slice(input.as_bytes());
         Ok(Self {
+            buf,
+            len: input.len() as u8,
+        })
+    }
+
+    /// The reference for `input` when it is canonical and inside the grid:
+    /// one to three uppercase letters, then a row without leading zeros.
+    /// Returns `None` for anything else, which [`Self::new`] then parses in
+    /// full; every input accepted here is one that path accepts unchanged.
+    #[inline]
+    fn from_canonical(input: &[u8]) -> Option<Self> {
+        if !(2..=10).contains(&input.len()) {
+            return None;
+        }
+        let mut index = 0usize;
+        let mut column = 0u32;
+        while let Some(&byte) = input.get(index) {
+            if !byte.is_ascii_uppercase() {
+                break;
+            }
+            if index == 3 {
+                return None;
+            }
+            column = column * 26 + u32::from(byte - b'A') + 1;
+            index += 1;
+        }
+        if index == 0 || column > MAX_COLUMNS {
+            return None;
+        }
+        let digits = &input[index..];
+        if digits.len() > 7 || !matches!(digits.first(), Some(b'1'..=b'9')) {
+            return None;
+        }
+        let mut row = 0u32;
+        for &byte in digits {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            row = row * 10 + u32::from(byte - b'0');
+        }
+        if row > MAX_ROWS {
+            return None;
+        }
+        let mut buf = [0u8; 10];
+        buf[..input.len()].copy_from_slice(input);
+        Some(Self {
             buf,
             len: input.len() as u8,
         })
@@ -302,6 +351,72 @@ impl<'de> Deserialize<'de> for CompactCellRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `CompactCellRef::new` as it was before the canonical fast path.
+    fn previous_new(input: &str) -> Result<CompactCellRef, CellRefError> {
+        let parsed = parse_a1_reference(input)?;
+        if !parsed.is_canonical() {
+            return Err(CellRefError::NonCanonical);
+        }
+        let mut buf = [0u8; 10];
+        buf[..input.len()].copy_from_slice(input.as_bytes());
+        Ok(CompactCellRef {
+            buf,
+            len: input.len() as u8,
+        })
+    }
+
+    #[test]
+    fn new_matches_previous_constructor() {
+        const ALPHABET: [&str; 14] = [
+            "A", "D", "F", "X", "Z", "a", "$", "0", "1", "4", "8", "9", " ", "\u{e9}",
+        ];
+        let mut inputs = vec![String::new()];
+        let mut previous = vec![String::new()];
+        for _ in 0..5 {
+            let mut next = Vec::with_capacity(previous.len() * ALPHABET.len());
+            for prefix in &previous {
+                for piece in ALPHABET {
+                    next.push(format!("{prefix}{piece}"));
+                }
+            }
+            inputs.extend(next.iter().cloned());
+            previous = next;
+        }
+        for column in 1..=MAX_COLUMNS {
+            let name = CompactCellRef::from_coordinates(column, 1).unwrap();
+            let letters = name.as_str().trim_end_matches('1').to_string();
+            for row in [
+                "1", "9", "10", "0", "01", "1048576", "1048577", "9999999", "10000000",
+            ] {
+                inputs.push(format!("{letters}{row}"));
+                inputs.push(format!("{}{row}", letters.to_ascii_lowercase()));
+            }
+        }
+        for extra in [
+            "XFE1",
+            "XFD1048576",
+            "XFD1048577",
+            "XFD10485760",
+            "ZZZ1",
+            "AAAA1",
+            "A42949672960",
+            "A1 ",
+            " A1",
+            "A1\0",
+            "$A$1",
+            "A$1",
+        ] {
+            inputs.push(extra.to_string());
+        }
+        let mut accepted = 0usize;
+        for input in &inputs {
+            let expected = previous_new(input);
+            assert_eq!(CompactCellRef::new(input), expected, "{input:?}");
+            accepted += usize::from(expected.is_ok());
+        }
+        assert!(accepted > 50_000, "{accepted} accepted");
+    }
 
     #[test]
     fn parser_accepts_excel_boundaries_and_absolute_core_refs() {

@@ -157,6 +157,33 @@ impl SharedStringTable {
         }
     }
 
+    /// The root attributes [`Self::to_sst`] builds.
+    pub(crate) fn xml_root(&self) -> sheetkit_xml::sst_writer::SharedStringsRoot<'static> {
+        let len = self.read_data.strings.len() as u32;
+        sheetkit_xml::sst_writer::SharedStringsRoot {
+            xmlns: sheetkit_xml::namespaces::SPREADSHEET_ML,
+            count: Some(len),
+            unique_count: Some(len),
+        }
+    }
+
+    /// The items [`Self::to_sst`] builds, borrowed in order.
+    pub(crate) fn xml_items(
+        &self,
+    ) -> impl Iterator<Item = sheetkit_xml::sst_writer::SharedStringItem<'_>> {
+        use sheetkit_xml::sst_writer::SharedStringItem;
+
+        self.read_data.strings.iter().enumerate().map(|(idx, s)| {
+            match self.read_data.si_items[idx] {
+                Some(ref si) => SharedStringItem::Item(si),
+                None => SharedStringItem::Text {
+                    xml_space: needs_space_preserve(s).then_some("preserve"),
+                    value: s,
+                },
+            }
+        })
+    }
+
     /// Get a string by its index.
     pub fn get(&self, index: usize) -> Option<&str> {
         self.read_data.strings.get(index).map(|s| &**s)
@@ -276,13 +303,25 @@ fn rich_key(si: &Si) -> String {
     format!("{si:?}")
 }
 
-/// Check whether a string needs `xml:space="preserve"`.
+/// Check whether a string needs `xml:space="preserve"`: it starts or ends
+/// with a space, or holds two spaces in a row, a line feed, or a tab. One
+/// pass over the bytes; these ASCII bytes never occur inside a multi-byte
+/// character.
 fn needs_space_preserve(s: &str) -> bool {
-    s.starts_with(' ')
-        || s.ends_with(' ')
-        || s.contains("  ")
-        || s.contains('\n')
-        || s.contains('\t')
+    let bytes = s.as_bytes();
+    if bytes.first() == Some(&b' ') || bytes.last() == Some(&b' ') {
+        return true;
+    }
+    let mut after_space = false;
+    for &byte in bytes {
+        match byte {
+            b'\n' | b'\t' => return true,
+            b' ' if after_space => return true,
+            b' ' => after_space = true,
+            _ => after_space = false,
+        }
+    }
+    false
 }
 
 /// Extract the plain-text content of a shared string item.
@@ -303,6 +342,39 @@ fn si_to_string(si: &Si) -> String {
 mod tests {
     use super::*;
     use sheetkit_xml::shared_strings::{Si, Sst, R, T};
+
+    /// `needs_space_preserve` as it was before the single pass.
+    fn previous_needs_space_preserve(s: &str) -> bool {
+        s.starts_with(' ')
+            || s.ends_with(' ')
+            || s.contains("  ")
+            || s.contains('\n')
+            || s.contains('\t')
+    }
+
+    #[test]
+    fn needs_space_preserve_matches_previous_check() {
+        const ALPHABET: [&str; 8] = [" ", "\n", "\t", "\r", "a", "\u{e9}", "\u{3000}", "\u{a0}"];
+        let mut values = vec![String::new()];
+        let mut previous = vec![String::new()];
+        for _ in 0..6 {
+            let mut next = Vec::with_capacity(previous.len() * ALPHABET.len());
+            for prefix in &previous {
+                for piece in ALPHABET {
+                    next.push(format!("{prefix}{piece}"));
+                }
+            }
+            values.extend(next.iter().cloned());
+            previous = next;
+        }
+        let mut preserved = 0usize;
+        for value in &values {
+            let expected = previous_needs_space_preserve(value);
+            assert_eq!(needs_space_preserve(value), expected, "{value:?}");
+            preserved += usize::from(expected);
+        }
+        assert!(preserved > 0 && preserved < values.len());
+    }
 
     #[test]
     fn test_sst_new_is_empty() {

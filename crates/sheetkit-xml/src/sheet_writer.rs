@@ -65,16 +65,7 @@ pub fn write_worksheet<S: WorksheetSink>(
     policy: CharPolicy,
     sink: &mut S,
 ) -> Result<(), SheetWriteError> {
-    let (text, attribute) = match policy {
-        CharPolicy::Keep => (&TEXT_KEEP, &ATTRIBUTE_KEEP),
-        CharPolicy::Drop => (&TEXT_DROP, &ATTRIBUTE_DROP),
-    };
-    let mut writer = Writer {
-        sink,
-        text,
-        attribute,
-        buffer: String::new(),
-    };
+    let mut writer = Writer::new(sink, policy);
     worksheet.serialize(Splitter {
         writer: &mut writer,
         worksheet,
@@ -205,15 +196,30 @@ fn bool_text(value: bool) -> &'static str {
     }
 }
 
-struct Writer<'s, S: WorksheetSink> {
+/// Buffers direct output for a sink and escapes values under one policy.
+pub(crate) struct Writer<'s, S: WorksheetSink> {
     sink: &'s mut S,
     text: &'static ByteTable,
     attribute: &'static ByteTable,
-    buffer: String,
+    pub(crate) buffer: String,
 }
 
-impl<S: WorksheetSink> Writer<'_, S> {
-    fn flush(&mut self) -> Result<(), SheetWriteError> {
+impl<'s, S: WorksheetSink> Writer<'s, S> {
+    /// A writer with an empty buffer that escapes values under `policy`.
+    pub(crate) fn new(sink: &'s mut S, policy: CharPolicy) -> Self {
+        let (text, attribute) = match policy {
+            CharPolicy::Keep => (&TEXT_KEEP, &ATTRIBUTE_KEEP),
+            CharPolicy::Drop => (&TEXT_DROP, &ATTRIBUTE_DROP),
+        };
+        Self {
+            sink,
+            text,
+            attribute,
+            buffer: String::new(),
+        }
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<(), SheetWriteError> {
         if self.buffer.is_empty() {
             return Ok(());
         }
@@ -222,7 +228,7 @@ impl<S: WorksheetSink> Writer<'_, S> {
         result.map_err(|_| SheetWriteError::Sink)
     }
 
-    fn flush_when_full(&mut self) -> Result<(), SheetWriteError> {
+    pub(crate) fn flush_when_full(&mut self) -> Result<(), SheetWriteError> {
         if self.buffer.len() >= FLUSH_BYTES {
             self.flush()
         } else {
@@ -232,7 +238,7 @@ impl<S: WorksheetSink> Writer<'_, S> {
 
     /// Flushes direct output, then writes `value` as element `key` through
     /// quick-xml's serializer into the sink.
-    fn serialize_element<T: ?Sized + Serialize>(
+    pub(crate) fn serialize_element<T: ?Sized + Serialize>(
         &mut self,
         key: &'static str,
         value: &T,
@@ -250,7 +256,7 @@ impl<S: WorksheetSink> Writer<'_, S> {
         result.map(|_| ()).map_err(SheetWriteError::Serialize)
     }
 
-    fn push_attribute(&mut self, name: &str, value: &str) {
+    pub(crate) fn push_attribute(&mut self, name: &str, value: &str) {
         self.buffer.push(' ');
         self.buffer.push_str(name);
         self.buffer.push_str("=\"");
@@ -258,12 +264,17 @@ impl<S: WorksheetSink> Writer<'_, S> {
         self.buffer.push('"');
     }
 
-    fn push_u32_attribute(&mut self, name: &str, value: u32) {
+    pub(crate) fn push_u32_attribute(&mut self, name: &str, value: u32) {
         self.buffer.push(' ');
         self.buffer.push_str(name);
         self.buffer.push_str("=\"");
         push_u32(&mut self.buffer, value);
         self.buffer.push('"');
+    }
+
+    /// Appends `value` to the buffer as escaped character data.
+    pub(crate) fn push_text(&mut self, value: &str) {
+        push_escaped(&mut self.buffer, value, self.text);
     }
 
     fn push_bool_attribute(&mut self, name: &str, value: bool) {

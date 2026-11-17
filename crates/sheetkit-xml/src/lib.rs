@@ -34,6 +34,7 @@ pub mod sheet_writer;
 pub mod slicer;
 pub mod sparkline;
 pub mod sst_reader;
+pub mod sst_writer;
 pub mod styles;
 pub mod table;
 pub mod theme;
