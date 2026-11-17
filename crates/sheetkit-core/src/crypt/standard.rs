@@ -8,6 +8,8 @@
 use crate::error::{Error, Result};
 use zeroize::Zeroizing;
 
+use super::{drain, read_full, PackageStream, PlainSink, STREAM_CHUNK};
+
 /// Parsed header from a Standard Encryption EncryptionInfo stream.
 #[derive(Debug, Clone)]
 pub struct StandardEncryptionHeader {
@@ -252,35 +254,252 @@ pub fn verify_password_standard(
 }
 
 /// Decrypt the EncryptedPackage using Standard Encryption (AES-ECB).
+#[cfg(test)]
 pub fn decrypt_package_standard(encrypted_data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
-    if encrypted_data.len() < 8 {
-        return Err(Error::Internal(
-            "EncryptedPackage too short for size prefix".to_string(),
-        ));
-    }
+    let mut sink = super::VecSink::default();
+    let mut stream = encrypted_data;
+    decrypt_stream_standard(&mut stream, encrypted_data.len() as u64, key, &mut sink)?;
+    Ok(sink.into_inner())
+}
 
-    let original_size_u64 =
-        u64::from_le_bytes(encrypted_data[..8].try_into().map_err(|_| {
-            Error::Internal("EncryptedPackage size prefix is malformed".to_string())
-        })?);
-    let original_size = usize::try_from(original_size_u64).map_err(|_| {
-        Error::Internal("EncryptedPackage original size is unsupported".to_string())
-    })?;
-    let ciphertext = &encrypted_data[8..];
-    if !ciphertext.len().is_multiple_of(AES_BLOCK_SIZE) {
-        return Err(Error::Internal(
-            "EncryptedPackage ciphertext is not AES block aligned".to_string(),
-        ));
-    }
+/// Reads a Standard Encryption EncryptedPackage of `stream_len` declared
+/// bytes from `stream` and writes exactly its declared plaintext size to
+/// `sink`. Returns the plaintext length.
+///
+/// The header is checked before anything is written: size prefix, size
+/// representable by the sink, block alignment, key size, size against the
+/// content. Stream read errors take precedence over these checks. The
+/// format has no integrity check.
+pub(crate) fn decrypt_stream_standard<R: PackageStream + ?Sized, S: PlainSink + ?Sized>(
+    stream: &mut R,
+    stream_len: u64,
+    key: &[u8],
+    sink: &mut S,
+) -> Result<u64> {
+    let mut prefix = [0u8; 8];
+    let prefix_len = read_full(stream, &mut prefix)?;
+    let planned = plan_standard_decryption(&prefix[..prefix_len], stream_len, key, sink)
+        .and_then(|plan| sink.begin(plan.1).map(|()| plan));
+    let (cipher, original_size) = match planned {
+        Ok(plan) => plan,
+        Err(error) => {
+            drain(stream)?;
+            return Err(error);
+        }
+    };
 
-    let decrypted = aes_ecb_decrypt(key, ciphertext)?;
-    if original_size > decrypted.len() {
+    let mut buffer = Zeroizing::new(vec![0u8; STREAM_CHUNK]);
+    let mut written = 0u64;
+    loop {
+        let read = read_full(stream, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let remaining = original_size - written;
+        if remaining > 0 {
+            let take = usize::try_from(remaining).map_or(read, |r| r.min(read));
+            let blocks = take.next_multiple_of(AES_BLOCK_SIZE).min(read);
+            cipher.decrypt(&mut buffer[..blocks]);
+            sink.write_plain(&buffer[..take])?;
+            written += take as u64;
+        }
+        if read < STREAM_CHUNK {
+            break;
+        }
+    }
+    if written < original_size {
         return Err(Error::Internal(
             "EncryptedPackage original size exceeds decrypted data".to_string(),
         ));
     }
+    Ok(written)
+}
 
-    Ok(decrypted[..original_size].to_vec())
+/// Header checks of a Standard EncryptedPackage, in the order the
+/// in-memory decryption made them. Returns the cipher and plaintext size.
+fn plan_standard_decryption<S: PlainSink + ?Sized>(
+    prefix: &[u8],
+    stream_len: u64,
+    key: &[u8],
+    sink: &S,
+) -> Result<(EcbCipher, u64)> {
+    let prefix: [u8; 8] = prefix
+        .try_into()
+        .map_err(|_| Error::Internal("EncryptedPackage too short for size prefix".to_string()))?;
+    let original_size = u64::from_le_bytes(prefix);
+    if !sink.supports_len(original_size) {
+        return Err(Error::Internal(
+            "EncryptedPackage original size is unsupported".to_string(),
+        ));
+    }
+    let content_len = stream_len.saturating_sub(8);
+    if !content_len.is_multiple_of(AES_BLOCK_SIZE as u64) {
+        return Err(Error::Internal(
+            "EncryptedPackage ciphertext is not AES block aligned".to_string(),
+        ));
+    }
+    let cipher = EcbCipher::new(key)?;
+    if original_size > content_len {
+        return Err(Error::Internal(
+            "EncryptedPackage original size exceeds decrypted data".to_string(),
+        ));
+    }
+    Ok((cipher, original_size))
+}
+
+/// AES block cipher for ECB decryption of a package.
+enum EcbCipher {
+    Aes128(aes::Aes128),
+    Aes192(aes::Aes192),
+    Aes256(aes::Aes256),
+}
+
+impl EcbCipher {
+    fn new(key: &[u8]) -> Result<Self> {
+        use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::KeyInit;
+        match key.len() {
+            16 => Ok(Self::Aes128(aes::Aes128::new(GenericArray::from_slice(
+                key,
+            )))),
+            24 => Ok(Self::Aes192(aes::Aes192::new(GenericArray::from_slice(
+                key,
+            )))),
+            32 => Ok(Self::Aes256(aes::Aes256::new(GenericArray::from_slice(
+                key,
+            )))),
+            len => Err(Error::UnsupportedEncryption(format!(
+                "unsupported Standard Encryption AES key size: {len} bytes"
+            ))),
+        }
+    }
+
+    /// Decrypts the whole blocks of `data` in place.
+    fn decrypt(&self, data: &mut [u8]) {
+        use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::BlockDecrypt;
+        fn run<C: BlockDecrypt>(cipher: &C, data: &mut [u8]) {
+            for block in data.as_chunks_mut::<AES_BLOCK_SIZE>().0 {
+                cipher.decrypt_block(GenericArray::from_mut_slice(block));
+            }
+        }
+        match self {
+            Self::Aes128(cipher) => run(cipher, data),
+            Self::Aes192(cipher) => run(cipher, data),
+            Self::Aes256(cipher) => run(cipher, data),
+        }
+    }
+}
+
+/// The in-memory Standard implementation that the streaming code replaced,
+/// kept unchanged as a reference for equivalence tests, and a test-only
+/// Standard encryptor.
+#[cfg(test)]
+pub(crate) mod reference {
+    use super::*;
+
+    pub(crate) fn decrypt_package_standard(encrypted_data: &[u8], key: &[u8]) -> Result<Vec<u8>> {
+        if encrypted_data.len() < 8 {
+            return Err(Error::Internal(
+                "EncryptedPackage too short for size prefix".to_string(),
+            ));
+        }
+
+        let original_size_u64 =
+            u64::from_le_bytes(encrypted_data[..8].try_into().map_err(|_| {
+                Error::Internal("EncryptedPackage size prefix is malformed".to_string())
+            })?);
+        let original_size = usize::try_from(original_size_u64).map_err(|_| {
+            Error::Internal("EncryptedPackage original size is unsupported".to_string())
+        })?;
+        let ciphertext = &encrypted_data[8..];
+        if !ciphertext.len().is_multiple_of(AES_BLOCK_SIZE) {
+            return Err(Error::Internal(
+                "EncryptedPackage ciphertext is not AES block aligned".to_string(),
+            ));
+        }
+
+        let decrypted = aes_ecb_decrypt(key, ciphertext)?;
+        if original_size > decrypted.len() {
+            return Err(Error::Internal(
+                "EncryptedPackage original size exceeds decrypted data".to_string(),
+            ));
+        }
+
+        Ok(decrypted[..original_size].to_vec())
+    }
+
+    /// Test-only Standard encryptor (AES-128, SHA-1) built from the header,
+    /// verifier and key-derivation code of the reader.
+    pub(crate) struct StandardEncryptor {
+        key: Zeroizing<Vec<u8>>,
+        info: Vec<u8>,
+    }
+
+    impl StandardEncryptor {
+        pub(crate) fn new(password: &str) -> Self {
+            use sha1::Digest;
+            let salt = [0x5a; 16];
+            let verifier = [0x3c; 16];
+            let key = Zeroizing::new(derive_key_standard(password, &salt, 128));
+            let mut verifier_hash = sha1::Sha1::digest(verifier).to_vec();
+            verifier_hash.resize(32, 0);
+
+            let mut info = Vec::new();
+            info.extend_from_slice(&4u16.to_le_bytes());
+            info.extend_from_slice(&2u16.to_le_bytes());
+            info.extend_from_slice(&0x24u32.to_le_bytes());
+            info.extend_from_slice(&(ENCRYPTION_HEADER_FIXED_SIZE as u32).to_le_bytes());
+            for field in [0x24, 0, CALG_AES_128, CALG_SHA1, 128, PROV_RSA_AES, 0, 0] {
+                info.extend_from_slice(&u32::to_le_bytes(field));
+            }
+            info.extend_from_slice(&16u32.to_le_bytes());
+            info.extend_from_slice(&salt);
+            info.extend_from_slice(&ecb_encrypt(&key, &verifier));
+            info.extend_from_slice(&20u32.to_le_bytes());
+            info.extend_from_slice(&ecb_encrypt(&key, &verifier_hash));
+            Self { key, info }
+        }
+
+        /// The EncryptionInfo stream, version header included.
+        pub(crate) fn encryption_info(&self) -> &[u8] {
+            &self.info
+        }
+
+        /// Writes the EncryptedPackage stream for `package_len` bytes read
+        /// from `package`: the size prefix, then the bytes padded with zeros
+        /// to whole blocks and encrypted with AES-ECB.
+        pub(crate) fn encrypt_stream<R: std::io::Read, W: std::io::Write>(
+            &self,
+            mut package: R,
+            package_len: u64,
+            out: &mut W,
+        ) -> std::io::Result<()> {
+            out.write_all(&package_len.to_le_bytes())?;
+            let mut buffer = vec![0u8; STREAM_CHUNK];
+            let mut remaining = package_len;
+            while remaining > 0 {
+                let len = usize::try_from(remaining).map_or(STREAM_CHUNK, |r| r.min(STREAM_CHUNK));
+                package.read_exact(&mut buffer[..len])?;
+                let padded = len.next_multiple_of(AES_BLOCK_SIZE);
+                buffer[len..padded].fill(0);
+                out.write_all(&ecb_encrypt(&self.key, &buffer[..padded]))?;
+                remaining -= len as u64;
+            }
+            Ok(())
+        }
+    }
+
+    fn ecb_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
+        use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::{BlockEncrypt, KeyInit};
+        let cipher = aes::Aes128::new(GenericArray::from_slice(key));
+        let mut out = data.to_vec();
+        for block in out.as_chunks_mut::<AES_BLOCK_SIZE>().0 {
+            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        }
+        out
+    }
 }
 
 /// AES-ECB decryption helper.

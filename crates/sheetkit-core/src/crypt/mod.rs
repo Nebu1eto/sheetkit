@@ -15,12 +15,18 @@
 mod agile;
 mod cfb_io;
 mod standard;
+#[cfg(test)]
+mod stream_tests;
 
+pub(crate) use agile::AgileEncryptor;
 pub use agile::{
     encrypt_package_agile, encrypt_package_agile_with_limits, verify_password_agile,
     verify_password_agile_with_limits, AgileEncryptionInfo, DataIntegrity, KeyData, KeyEncryptor,
 };
+pub(crate) use cfb_io::write_encrypted_container;
 pub use standard::{StandardEncryptionHeader, StandardEncryptionVerifier};
+
+use std::io::{Read, Seek};
 
 use crate::error::{Error, Result};
 use crate::resource::{
@@ -31,6 +37,225 @@ use crate::trust::{bound_violation, Trust, UNLIMITED};
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 const KIB: u64 = 1024;
+
+/// Largest decrypted package a trusted encrypted open keeps in memory;
+/// larger packages go to an anonymous temporary file. A trusted encrypted
+/// save keeps at most this much of its inner package in memory.
+pub(crate) const ENCRYPTED_SPOOL_THRESHOLD: u64 = 256 * MIB;
+
+/// Bytes processed per step of a package stream: sixteen whole segments.
+pub(crate) const STREAM_CHUNK: usize = 64 * 1024;
+
+/// The spool threshold in effect: [`ENCRYPTED_SPOOL_THRESHOLD`], or a test
+/// override.
+pub(crate) fn encrypted_spool_threshold() -> u64 {
+    #[cfg(test)]
+    if let Some(threshold) = crate::trust::test_support::encrypted_spool_threshold() {
+        return threshold;
+    }
+    ENCRYPTED_SPOOL_THRESHOLD
+}
+
+/// Source of EncryptedPackage stream bytes.
+pub(crate) trait PackageStream {
+    /// Reads the next bytes into `buffer` and returns their count. `Ok(0)`
+    /// means the stream ended and passed its end checks; later calls return
+    /// `Ok(0)` again.
+    fn read_some(&mut self, buffer: &mut [u8]) -> Result<usize>;
+}
+
+impl PackageStream for &[u8] {
+    fn read_some(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        let count = buffer.len().min(self.len());
+        let (head, tail) = self.split_at(count);
+        buffer[..count].copy_from_slice(head);
+        *self = tail;
+        Ok(count)
+    }
+}
+
+/// Fills `buffer` from `stream`; a shorter count means the stream ended.
+pub(crate) fn read_full<R: PackageStream + ?Sized>(
+    stream: &mut R,
+    buffer: &mut [u8],
+) -> Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let read = stream.read_some(&mut buffer[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    Ok(filled)
+}
+
+/// Reads `stream` to its end and discards the bytes, so that its read
+/// errors take precedence over an error found before the end.
+pub(crate) fn drain<R: PackageStream + ?Sized>(stream: &mut R) -> Result<()> {
+    let mut buffer = vec![0u8; STREAM_CHUNK];
+    while stream.read_some(&mut buffer)? != 0 {}
+    Ok(())
+}
+
+/// Receiver of decrypted package bytes.
+pub(crate) trait PlainSink {
+    /// Whether the sink can hold a plaintext of `len` bytes.
+    fn supports_len(&self, len: u64) -> bool;
+    /// Prepares for a plaintext of `len` bytes; called once before writes.
+    fn begin(&mut self, len: u64) -> Result<()>;
+    /// Appends `bytes`.
+    fn write_plain(&mut self, bytes: &[u8]) -> Result<()>;
+}
+
+/// In-memory sink. It reserves at most `reserve_limit` bytes up front, the
+/// size of input the caller already holds, and otherwise grows by fallible
+/// reservation as bytes arrive.
+#[derive(Debug, Default)]
+pub(crate) struct VecSink {
+    bytes: Vec<u8>,
+    reserve_limit: u64,
+}
+
+impl VecSink {
+    pub(crate) fn with_reserve_limit(reserve_limit: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            reserve_limit,
+        }
+    }
+
+    pub(crate) fn into_inner(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+fn plaintext_reservation_failed() -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::OutOfMemory,
+        "unable to reserve decrypted package buffer",
+    ))
+}
+
+impl PlainSink for VecSink {
+    fn supports_len(&self, len: u64) -> bool {
+        usize::try_from(len).is_ok()
+    }
+
+    fn begin(&mut self, len: u64) -> Result<()> {
+        let reserve = usize::try_from(len.min(self.reserve_limit)).unwrap_or(0);
+        self.bytes
+            .try_reserve_exact(reserve)
+            .map_err(|_| plaintext_reservation_failed())
+    }
+
+    fn write_plain(&mut self, bytes: &[u8]) -> Result<()> {
+        self.bytes
+            .try_reserve(bytes.len())
+            .map_err(|_| plaintext_reservation_failed())?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Sink writing to an anonymous temporary file, which the system removes
+/// when it is closed.
+#[derive(Debug)]
+pub(crate) struct SpoolSink(pub(crate) std::fs::File);
+
+impl SpoolSink {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self(tempfile::tempfile()?))
+    }
+}
+
+impl PlainSink for SpoolSink {
+    fn supports_len(&self, _len: u64) -> bool {
+        true
+    }
+
+    fn begin(&mut self, _len: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn write_plain(&mut self, bytes: &[u8]) -> Result<()> {
+        std::io::Write::write_all(&mut self.0, bytes)?;
+        Ok(())
+    }
+}
+
+/// A decrypted package held in memory or in an anonymous temporary file.
+#[derive(Debug)]
+pub(crate) enum DecryptedPackage {
+    Memory(Vec<u8>),
+    Spool(std::fs::File),
+}
+
+/// Sink that keeps a plaintext of at most `threshold` declared bytes in
+/// memory and spools a larger one.
+#[derive(Debug)]
+pub(crate) struct PackageSink {
+    threshold: u64,
+    reserve_limit: u64,
+    target: SinkTarget,
+}
+
+#[derive(Debug)]
+enum SinkTarget {
+    Pending,
+    Memory(VecSink),
+    Spool(SpoolSink),
+}
+
+impl PackageSink {
+    /// `reserve_limit` bounds the up-front reservation of the memory sink.
+    pub(crate) fn new(threshold: u64, reserve_limit: u64) -> Self {
+        Self {
+            threshold,
+            reserve_limit,
+            target: SinkTarget::Pending,
+        }
+    }
+
+    /// The received package; a spool is rewound to its start.
+    pub(crate) fn into_package(self) -> Result<DecryptedPackage> {
+        match self.target {
+            SinkTarget::Pending => Ok(DecryptedPackage::Memory(Vec::new())),
+            SinkTarget::Memory(sink) => Ok(DecryptedPackage::Memory(sink.into_inner())),
+            SinkTarget::Spool(SpoolSink(mut file)) => {
+                file.rewind()?;
+                Ok(DecryptedPackage::Spool(file))
+            }
+        }
+    }
+}
+
+impl PlainSink for PackageSink {
+    fn supports_len(&self, len: u64) -> bool {
+        len > self.threshold || usize::try_from(len).is_ok()
+    }
+
+    fn begin(&mut self, len: u64) -> Result<()> {
+        self.target = if len <= self.threshold {
+            let mut sink = VecSink::with_reserve_limit(self.reserve_limit);
+            sink.begin(len)?;
+            SinkTarget::Memory(sink)
+        } else {
+            SinkTarget::Spool(SpoolSink::new()?)
+        };
+        Ok(())
+    }
+
+    fn write_plain(&mut self, bytes: &[u8]) -> Result<()> {
+        match &mut self.target {
+            SinkTarget::Pending => Err(Error::Internal(
+                "decrypted package written before its size was known".to_string(),
+            )),
+            SinkTarget::Memory(sink) => sink.write_plain(bytes),
+            SinkTarget::Spool(sink) => sink.write_plain(bytes),
+        }
+    }
+}
 
 /// Finite limits for one encrypted-container operation.
 ///
@@ -597,8 +822,75 @@ pub(crate) fn decrypt_xlsx_with_policy_for(
     trust: Trust,
 ) -> Result<(Vec<u8>, EncryptionType)> {
     let mut budget = CryptBudget::new_for(ResourceOperation::Decrypt, limits, trust)?;
-    let mut container = cfb_io::CfbReader::open(data, &budget)?;
-    let info_data = container.read_encryption_info(&mut budget)?;
+    let container = cfb_io::CfbReader::open_slice(data, &budget)?;
+    let mut sink = VecSink::with_reserve_limit(data.len() as u64);
+    let encryption_type = decrypt_container(
+        container,
+        &mut budget,
+        password,
+        require_authenticated_encryption,
+        &mut sink,
+    )?;
+    Ok((sink.into_inner(), encryption_type))
+}
+
+/// Decrypts the in-memory container `data` like
+/// [`decrypt_xlsx_with_policy_for`]. A package whose declared size is
+/// above the spool threshold is written to an anonymous temporary file.
+pub(crate) fn decrypt_slice_spooled_for(
+    data: &[u8],
+    password: &str,
+    limits: CryptLimits,
+    require_authenticated_encryption: bool,
+    trust: Trust,
+) -> Result<(DecryptedPackage, EncryptionType)> {
+    let mut budget = CryptBudget::new_for(ResourceOperation::Decrypt, limits, trust)?;
+    let container = cfb_io::CfbReader::open_slice(data, &budget)?;
+    let mut sink = PackageSink::new(encrypted_spool_threshold(), data.len() as u64);
+    let encryption_type = decrypt_container(
+        container,
+        &mut budget,
+        password,
+        require_authenticated_encryption,
+        &mut sink,
+    )?;
+    Ok((sink.into_package()?, encryption_type))
+}
+
+/// Decrypts the container file `file` like [`decrypt_slice_spooled_for`],
+/// reading the container in place instead of loading it.
+pub(crate) fn decrypt_file_spooled_for(
+    file: std::fs::File,
+    password: &str,
+    limits: CryptLimits,
+    require_authenticated_encryption: bool,
+    trust: Trust,
+) -> Result<(DecryptedPackage, EncryptionType)> {
+    let mut budget = CryptBudget::new_for(ResourceOperation::Decrypt, limits, trust)?;
+    let file_len = file.metadata()?.len();
+    let container = cfb_io::CfbReader::open_file(file, &budget)?;
+    let mut sink = PackageSink::new(encrypted_spool_threshold(), file_len);
+    let encryption_type = decrypt_container(
+        container,
+        &mut budget,
+        password,
+        require_authenticated_encryption,
+        &mut sink,
+    )?;
+    Ok((sink.into_package()?, encryption_type))
+}
+
+/// Verifies the password, then streams the EncryptedPackage of `container`
+/// through decryption into `sink`. On error the sink may hold plaintext
+/// and must be discarded.
+fn decrypt_container<F: Read + Seek, S: PlainSink + ?Sized>(
+    mut container: cfb_io::CfbReader<F>,
+    budget: &mut CryptBudget,
+    password: &str,
+    require_authenticated_encryption: bool,
+    sink: &mut S,
+) -> Result<EncryptionType> {
+    let info_data = container.read_encryption_info(budget)?;
     let info = parse_encryption_info(&info_data)?;
 
     match info {
@@ -610,9 +902,9 @@ pub(crate) fn decrypt_xlsx_with_policy_for(
             }
             budget.reserve_kdf(50_000, 1)?;
             let key = standard::verify_password_standard(password, &header, &verifier)?;
-            let encrypted_package = container.read_encrypted_package(&mut budget)?;
-            let zip = standard::decrypt_package_standard(&encrypted_package, &key)?;
-            Ok((zip, EncryptionType::Standard))
+            let (mut stream, stream_len) = container.encrypted_package_reader(budget)?;
+            standard::decrypt_stream_standard(&mut stream, stream_len, &key, sink)?;
+            Ok(EncryptionType::Standard)
         }
         EncryptionInfo::Agile(info) => {
             let encryptor = info
@@ -623,18 +915,18 @@ pub(crate) fn decrypt_xlsx_with_policy_for(
                     Error::UnsupportedEncryption("no usable password key encryptor".to_string())
                 })?;
             let unwrapped =
-                agile::unwrap_secret_key_agile_with_budget(password, encryptor, &mut budget)?;
+                agile::unwrap_secret_key_agile_with_budget(password, encryptor, budget)?;
             let secret_key = agile::package_key(&unwrapped, &info.key_data)?;
-            let encrypted_package = container.read_encrypted_package(&mut budget)?;
-            agile::verify_data_integrity(
-                &encrypted_package,
+            let (mut stream, stream_len) = container.encrypted_package_reader(budget)?;
+            agile::decrypt_stream_agile(
+                &mut stream,
+                stream_len,
                 &secret_key,
                 &info.key_data,
                 &info.data_integrity,
+                sink,
             )?;
-            let zip =
-                agile::decrypt_package_agile(&encrypted_package, &secret_key, &info.key_data)?;
-            Ok((zip, EncryptionType::Agile))
+            Ok(EncryptionType::Agile)
         }
     }
 }
@@ -665,12 +957,32 @@ pub(crate) fn encrypt_xlsx_for(
     limits: CryptLimits,
     trust: Trust,
 ) -> Result<Vec<u8>> {
+    let package_len = zip_data.len() as u64;
+    let encryptor = prepare_encryption_for(password, limits, trust, package_len)?;
+    let container = cfb_io::write_encrypted_container(
+        std::io::Cursor::new(Vec::new()),
+        &encryptor,
+        zip_data,
+        package_len,
+    )?;
+    Ok(container.into_inner())
+}
+
+/// Validates `limits` for `trust`, checks a package of `package_len` bytes
+/// and its EncryptedPackage stream against them, and derives the keys of
+/// a new Agile encryption.
+pub(crate) fn prepare_encryption_for(
+    password: &str,
+    limits: CryptLimits,
+    trust: Trust,
+    package_len: u64,
+) -> Result<AgileEncryptor> {
     let mut budget = CryptBudget::new_for(ResourceOperation::Encrypt, limits, trust)?;
-    budget.check_encrypted_package(zip_data.len() as u64)?;
-    let (encrypted_package, encryption_info) =
-        agile::encrypt_package_agile_with_budget(zip_data, password, &mut budget)?;
-    budget.check_encrypted_package(encrypted_package.len() as u64)?;
-    cfb_io::write_cfb_streams(&encryption_info, &encrypted_package)
+    budget.check_encrypted_package(package_len)?;
+    let encryptor = AgileEncryptor::new(password, &mut budget)?;
+    let encrypted_len = agile::encrypted_package_len(package_len).unwrap_or(u64::MAX);
+    budget.check_encrypted_package(encrypted_len)?;
+    Ok(encryptor)
 }
 
 /// Block key constants used in Agile Encryption key derivation.

@@ -905,6 +905,43 @@ fn read_le_u32(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(<[u8; 4]>::try_from(bytes).ok()?))
 }
 
+/// Random-access bytes of a CFB container: a slice or an open file.
+pub(crate) trait CfbBytes {
+    /// Length in bytes.
+    fn byte_len(&self) -> u64;
+    /// Fills `buf` with the bytes at `offset`, which lie within the length.
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
+}
+
+impl CfbBytes for [u8] {
+    fn byte_len(&self) -> u64 {
+        u64::try_from(self.len()).unwrap_or(u64::MAX)
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let source = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.get(start..start.checked_add(buf.len())?))
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+        buf.copy_from_slice(source);
+        Ok(())
+    }
+}
+
+impl CfbBytes for std::fs::File {
+    fn byte_len(&self) -> u64 {
+        self.metadata().map_or(0, |metadata| metadata.len())
+    }
+
+    /// Moves the file offset; callers position the file before later reads.
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::io::{Read as _, Seek as _};
+        let mut file = self;
+        file.seek(std::io::SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
+}
+
 /// Checks the FAT sector list of a CFB container before `cfb` reads it.
 ///
 /// `cfb` reads one whole sector into the FAT for every DIFAT entry, with no
@@ -918,98 +955,159 @@ fn read_le_u32(data: &[u8], offset: usize) -> Option<u32> {
 /// That bounds the FAT at the file size. It also returns `false` for a DIFAT
 /// chain that `cfb` would reject. Input that `cfb` rejects before reading
 /// the DIFAT (bad magic, version, or size) returns `true` and is left to it.
-/// Reads the header and the DIFAT sectors only.
+/// Reads the header and the DIFAT sectors only; a read error returns
+/// `false`.
 pub(crate) fn cfb_fat_is_bounded(data: &[u8]) -> bool {
-    if data.get(..CFB_MAGIC.len()) != Some(CFB_MAGIC.as_slice()) || data.len() < 512 {
-        return true;
+    cfb_bytes_fat_is_bounded(data)
+}
+
+/// [`cfb_fat_is_bounded`] for any random-access container bytes, such as
+/// an open file.
+pub(crate) fn cfb_bytes_fat_is_bounded<B: CfbBytes + ?Sized>(bytes: &B) -> bool {
+    fat_is_bounded(bytes).unwrap_or(false)
+}
+
+fn fat_is_bounded<B: CfbBytes + ?Sized>(bytes: &B) -> std::io::Result<bool> {
+    const HEADER_LEN: usize = 512;
+    let file_len = bytes.byte_len();
+    if file_len < HEADER_LEN as u64 {
+        return Ok(true);
     }
-    let sector_len: usize = match u16::from_le_bytes([data[26], data[27]]) {
+    let mut header = [0u8; HEADER_LEN];
+    bytes.read_exact_at(0, &mut header)?;
+    if header[..CFB_MAGIC.len()] != CFB_MAGIC {
+        return Ok(true);
+    }
+    let sector_len: usize = match u16::from_le_bytes([header[26], header[27]]) {
         3 => 512,
         4 => 4096,
-        _ => return true,
+        _ => return Ok(true),
     };
-    let file_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let sector_len_u64 = u64::try_from(sector_len).unwrap_or(u64::MAX);
     if file_len < sector_len_u64
         || file_len > (u64::from(CFB_MAX_REGULAR_SECTOR) + 1).saturating_mul(sector_len_u64)
     {
-        return true;
+        return Ok(true);
     }
     let Ok(num_sectors) = usize::try_from(file_len.div_ceil(sector_len_u64) - 1) else {
-        return true;
+        return Ok(true);
     };
     let entries_per_sector = sector_len / 4 - 1;
     let (Some(num_fat_sectors), Some(first_difat_sector)) =
-        (read_le_u32(data, 44), read_le_u32(data, 68))
+        (read_le_u32(&header, 44), read_le_u32(&header, 68))
     else {
-        return true;
+        return Ok(true);
     };
 
     // `cfb` stops reading the header DIFAT at the first FREESECT.
     let mut header_difat = [CFB_FREE_SECTOR; CFB_HEADER_DIFAT_ENTRIES];
     for (index, slot) in header_difat.iter_mut().enumerate() {
-        let Some(entry) = read_le_u32(data, CFB_HEADER_DIFAT_OFFSET + index * 4) else {
-            return true;
+        let Some(entry) = read_le_u32(&header, CFB_HEADER_DIFAT_OFFSET + index * 4) else {
+            return Ok(true);
         };
         if entry == CFB_FREE_SECTOR {
             break;
         }
         if entry > CFB_MAX_REGULAR_SECTOR {
-            return true;
+            return Ok(true);
         }
         *slot = entry;
     }
 
     let mut difat_sector_seen = SectorSet::new(num_sectors);
-    let mut difat_sector_offsets = Vec::new();
+    let mut difat = DifatSectors {
+        offsets: Vec::new(),
+        entries_per_sector,
+        cached: None,
+        sector: vec![0; sector_len],
+    };
     let mut current = first_difat_sector;
     while current != CFB_END_OF_CHAIN && current != CFB_FREE_SECTOR {
         let Ok(index) = usize::try_from(current) else {
-            return false;
+            return Ok(false);
         };
         if current > CFB_MAX_REGULAR_SECTOR || !difat_sector_seen.insert(index) {
-            return false;
+            return Ok(false);
         }
-        let offset = (index + 1) * sector_len;
-        let Some(sector) = data.get(offset..offset + sector_len) else {
-            return false;
-        };
+        let offset = (u64::from(current) + 1) * sector_len_u64;
+        if offset.saturating_add(sector_len_u64) > file_len {
+            return Ok(false);
+        }
+        let sector = difat.load(bytes, offset)?;
         for slot in 0..entries_per_sector {
             let entry = read_le_u32(sector, slot * 4).unwrap_or(CFB_FREE_SECTOR);
             if entry != CFB_FREE_SECTOR && entry > CFB_MAX_REGULAR_SECTOR {
-                return false;
+                return Ok(false);
             }
         }
-        if difat_sector_offsets.try_reserve(1).is_err() {
-            return false;
+        let next = read_le_u32(sector, entries_per_sector * 4).unwrap_or(CFB_END_OF_CHAIN);
+        if difat.offsets.try_reserve(1).is_err() {
+            return Ok(false);
         }
-        difat_sector_offsets.push(offset);
-        current = read_le_u32(sector, entries_per_sector * 4).unwrap_or(CFB_END_OF_CHAIN);
+        difat.offsets.push(offset);
+        current = next;
     }
 
-    let difat_entry = |index: usize| -> u32 {
-        if index < CFB_HEADER_DIFAT_ENTRIES {
-            return header_difat[index];
-        }
-        let index = index - CFB_HEADER_DIFAT_ENTRIES;
-        let offset =
-            difat_sector_offsets[index / entries_per_sector] + (index % entries_per_sector) * 4;
-        read_le_u32(data, offset).unwrap_or(CFB_FREE_SECTOR)
-    };
     // Mirror the padding that `cfb` strips from the end of the DIFAT.
-    let mut len = CFB_HEADER_DIFAT_ENTRIES + difat_sector_offsets.len() * entries_per_sector;
+    let mut len = CFB_HEADER_DIFAT_ENTRIES
+        .saturating_add(difat.offsets.len().saturating_mul(entries_per_sector));
     let num_fat_sectors = usize::try_from(num_fat_sectors).unwrap_or(usize::MAX);
-    while len > CFB_HEADER_DIFAT_ENTRIES && len > num_fat_sectors && difat_entry(len - 1) == 0 {
+    while len > CFB_HEADER_DIFAT_ENTRIES
+        && len > num_fat_sectors
+        && difat.entry(bytes, &header_difat, len - 1)? == 0
+    {
         len -= 1;
     }
-    while len > 0 && difat_entry(len - 1) == CFB_FREE_SECTOR {
+    while len > 0 && difat.entry(bytes, &header_difat, len - 1)? == CFB_FREE_SECTOR {
         len -= 1;
     }
 
     let mut fat_sector_seen = SectorSet::new(num_sectors);
-    (0..len).all(|index| {
-        usize::try_from(difat_entry(index)).is_ok_and(|sector| fat_sector_seen.insert(sector))
-    })
+    for index in 0..len {
+        let entry = difat.entry(bytes, &header_difat, index)?;
+        if !usize::try_from(entry).is_ok_and(|sector| fat_sector_seen.insert(sector)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The DIFAT sectors of a container, read on demand with the most recent
+/// sector cached.
+struct DifatSectors {
+    offsets: Vec<u64>,
+    entries_per_sector: usize,
+    cached: Option<u64>,
+    sector: Vec<u8>,
+}
+
+impl DifatSectors {
+    fn load<B: CfbBytes + ?Sized>(&mut self, bytes: &B, offset: u64) -> std::io::Result<&[u8]> {
+        if self.cached != Some(offset) {
+            self.cached = None;
+            bytes.read_exact_at(offset, &mut self.sector)?;
+            self.cached = Some(offset);
+        }
+        Ok(&self.sector)
+    }
+
+    /// DIFAT entry `index`: a header entry, then the entries of each DIFAT
+    /// sector in chain order.
+    fn entry<B: CfbBytes + ?Sized>(
+        &mut self,
+        bytes: &B,
+        header_difat: &[u32; CFB_HEADER_DIFAT_ENTRIES],
+        index: usize,
+    ) -> std::io::Result<u32> {
+        if index < CFB_HEADER_DIFAT_ENTRIES {
+            return Ok(header_difat[index]);
+        }
+        let index = index - CFB_HEADER_DIFAT_ENTRIES;
+        let offset = self.offsets[index / self.entries_per_sector];
+        let slot = index % self.entries_per_sector;
+        let sector = self.load(bytes, offset)?;
+        Ok(read_le_u32(sector, slot * 4).unwrap_or(CFB_FREE_SECTOR))
+    }
 }
 
 /// A set of sector indexes below a fixed bound, one bit per sector.

@@ -661,6 +661,33 @@ pub(crate) mod test_support {
             "heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)"
         );
     }
+
+    #[cfg(all(test, feature = "encryption"))]
+    thread_local! {
+        static ENCRYPTED_SPOOL_THRESHOLD: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// Runs `f` with the encrypted spool threshold of this thread set to
+    /// `threshold` bytes; the previous value returns when `f` ends or
+    /// panics.
+    #[cfg(all(test, feature = "encryption"))]
+    pub(crate) fn with_encrypted_spool_threshold(threshold: u64, f: impl FnOnce()) {
+        struct Restore(Option<u64>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ENCRYPTED_SPOOL_THRESHOLD.with(|state| state.set(self.0));
+            }
+        }
+        let _restore =
+            Restore(ENCRYPTED_SPOOL_THRESHOLD.with(|state| state.replace(Some(threshold))));
+        f();
+    }
+
+    /// The encrypted spool threshold override of this thread, if any.
+    #[cfg(all(test, feature = "encryption"))]
+    pub(crate) fn encrypted_spool_threshold() -> Option<u64> {
+        ENCRYPTED_SPOOL_THRESHOLD.with(Cell::get)
+    }
 }
 
 #[cfg(test)]

@@ -5,11 +5,15 @@
 //! configurable spin count (typically 100,000 iterations).
 
 use crate::error::{Error, Result};
+use std::io::{Read, Write};
 use zeroize::Zeroizing;
 
 #[cfg(test)]
 use super::EncryptionInfoLimits;
-use super::{CryptBudget, CryptLimits, EncryptionInfoBudget};
+use super::{
+    read_full, CryptBudget, CryptLimits, EncryptionInfoBudget, PackageStream, PlainSink,
+    STREAM_CHUNK,
+};
 use crate::resource::ResourceOperation;
 
 /// Segment size for Agile Encryption data processing.
@@ -105,6 +109,7 @@ impl HashAlgorithm {
         }
     }
 
+    #[cfg(test)]
     fn hmac(self, key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
         use hmac::{Hmac, Mac};
         macro_rules! hmac {
@@ -121,6 +126,24 @@ impl HashAlgorithm {
             Self::Sha384 => hmac!(sha2::Sha384),
             Self::Sha512 => hmac!(sha2::Sha512),
         })
+    }
+
+    /// Starts an incremental HMAC keyed with `key`.
+    fn mac(self, key: &[u8]) -> Result<MacState> {
+        use hmac::{Hmac, Mac};
+        macro_rules! mac {
+            ($variant:ident, $ty:ty) => {
+                Hmac::<$ty>::new_from_slice(key)
+                    .map(MacState::$variant)
+                    .map_err(|e| Error::Internal(format!("HMAC init: {e}")))
+            };
+        }
+        match self {
+            Self::Sha1 => mac!(Sha1, sha1::Sha1),
+            Self::Sha256 => mac!(Sha256, sha2::Sha256),
+            Self::Sha384 => mac!(Sha384, sha2::Sha384),
+            Self::Sha512 => mac!(Sha512, sha2::Sha512),
+        }
     }
 }
 
@@ -598,49 +621,390 @@ fn password_encryptor_parameters(encryptor: &KeyEncryptor) -> Result<(HashAlgori
     Ok((hash, key_len))
 }
 
-/// Decrypt the EncryptedPackage using Agile Encryption (AES-256-CBC, per-segment IV).
+/// Decrypt the EncryptedPackage using Agile Encryption (AES-CBC, per-segment
+/// IV) without checking its integrity.
+#[cfg(test)]
 pub fn decrypt_package_agile(
     encrypted_data: &[u8],
     key: &[u8],
     key_data: &KeyData,
 ) -> Result<Vec<u8>> {
-    validate_key_data(key_data, key)?;
-    if encrypted_data.len() < 8 {
+    let mut sink = super::VecSink::default();
+    let mut stream = encrypted_data;
+    run_agile_stream(
+        &mut stream,
+        encrypted_data.len() as u64,
+        key,
+        key_data,
+        None,
+        Some(&mut sink),
+    )?;
+    Ok(sink.into_inner())
+}
+
+/// Reads an Agile EncryptedPackage of `stream_len` declared bytes from
+/// `stream`, verifies its HMAC, and writes the decrypted package to `sink`.
+/// Returns the plaintext length.
+///
+/// The stream is read once. Every byte feeds the HMAC, and segments are
+/// decrypted while no decryption error has been recorded. The caller must
+/// discard `sink` on error: it may hold plaintext of a package whose
+/// integrity check failed. Errors are reported in this order: stream read
+/// errors, integrity errors, decryption errors, a short plaintext.
+pub(crate) fn decrypt_stream_agile<R: PackageStream + ?Sized, S: PlainSink + ?Sized>(
+    stream: &mut R,
+    stream_len: u64,
+    key: &[u8],
+    key_data: &KeyData,
+    integrity: &DataIntegrity,
+    sink: &mut S,
+) -> Result<u64> {
+    run_agile_stream(
+        stream,
+        stream_len,
+        key,
+        key_data,
+        Some(integrity),
+        Some(sink),
+    )
+}
+
+/// One pass over an Agile EncryptedPackage. `integrity` enables the HMAC
+/// check and `sink` enables decryption; at least one is set.
+fn run_agile_stream<R: PackageStream + ?Sized, S: PlainSink + ?Sized>(
+    stream: &mut R,
+    stream_len: u64,
+    key: &[u8],
+    key_data: &KeyData,
+    integrity: Option<&DataIntegrity>,
+    mut sink: Option<&mut S>,
+) -> Result<u64> {
+    let mut check = integrity.map(|integrity| IntegrityCheck::new(key, key_data, integrity));
+    let integrity_ready = !matches!(check, Some(Err(_)));
+
+    let mut prefix = [0u8; 8];
+    let prefix_len = read_full(stream, &mut prefix)?;
+    if let Some(Ok(check)) = check.as_mut() {
+        check.update(&prefix[..prefix_len]);
+    }
+
+    // The first decryption-stage error, reported only after the stream
+    // ended and the HMAC verified.
+    let mut failure = None;
+    let mut decryption = None;
+    if integrity_ready {
+        if let Some(sink) = sink.as_deref_mut() {
+            match SegmentDecryption::plan(key, key_data, &prefix[..prefix_len], stream_len, sink) {
+                Ok(plan) => decryption = Some(plan),
+                Err(error) => failure = Some(error),
+            }
+        }
+    }
+
+    let mut buffer = Zeroizing::new(vec![0u8; STREAM_CHUNK]);
+    loop {
+        let read = read_full(stream, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let chunk = &mut buffer[..read];
+        if let Some(Ok(check)) = check.as_mut() {
+            check.update(chunk);
+        }
+        if let (Some(plan), Some(sink)) = (decryption.as_mut(), sink.as_deref_mut()) {
+            if failure.is_none() {
+                if let Err(error) = plan.decrypt_chunk(chunk, sink) {
+                    failure = Some(error);
+                }
+            }
+        }
+        if read < STREAM_CHUNK {
+            break;
+        }
+    }
+
+    match check {
+        Some(Err(error)) => return Err(error),
+        Some(Ok(check)) => check.verify()?,
+        None => {}
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    match decryption {
+        Some(plan) if plan.written < plan.original_size => {
+            Err(Error::Internal("EncryptedPackage is truncated".into()))
+        }
+        Some(plan) => Ok(plan.written),
+        None => Ok(0),
+    }
+}
+
+/// Decryption state of one EncryptedPackage stream.
+struct SegmentDecryption {
+    cipher: PackageCipher,
+    iv_hash: SaltedHash,
+    original_size: u64,
+    written: u64,
+    segment_index: u32,
+}
+
+impl SegmentDecryption {
+    /// Checks the package header in the order the in-memory decryption
+    /// used: key data, size prefix, platform size, size against content,
+    /// segment count, block alignment, cipher. Then prepares `sink`.
+    fn plan<S: PlainSink + ?Sized>(
+        key: &[u8],
+        key_data: &KeyData,
+        prefix: &[u8],
+        stream_len: u64,
+        sink: &mut S,
+    ) -> Result<Self> {
+        validate_key_data(key_data, key)?;
+        let prefix: [u8; 8] = prefix.try_into().map_err(|_| {
+            Error::Internal("EncryptedPackage too short for size prefix".to_string())
+        })?;
+        let original_size = u64::from_le_bytes(prefix);
+        if !sink.supports_len(original_size) {
+            return Err(Error::Internal(
+                "EncryptedPackage size exceeds platform limits".into(),
+            ));
+        }
+        let content_len = stream_len.saturating_sub(8);
+        if original_size > content_len {
+            return Err(Error::Internal(
+                "EncryptedPackage size exceeds encrypted content".into(),
+            ));
+        }
+        check_segment_count(content_len)?;
+        if !content_len.is_multiple_of(16) {
+            return Err(Error::Internal("invalid AES-CBC input length".into()));
+        }
+        let iv_hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?
+            .salted(&key_data.salt_value);
+        let cipher = PackageCipher::new(key)?;
+        sink.begin(original_size)?;
+        Ok(Self {
+            cipher,
+            iv_hash,
+            original_size,
+            written: 0,
+            segment_index: 0,
+        })
+    }
+
+    /// Decrypts whole segments of `chunk` in place and writes the bytes
+    /// that belong to the package to `sink`.
+    fn decrypt_chunk<S: PlainSink + ?Sized>(
+        &mut self,
+        chunk: &mut [u8],
+        sink: &mut S,
+    ) -> Result<()> {
+        for segment in chunk.chunks_mut(SEGMENT_SIZE) {
+            let remaining = self.original_size - self.written;
+            if remaining == 0 {
+                break;
+            }
+            let iv = self.iv_hash.iv(&self.segment_index.to_le_bytes());
+            self.cipher.decrypt(&iv, segment)?;
+            let take = usize::try_from(remaining).map_or(segment.len(), |r| r.min(segment.len()));
+            sink.write_plain(&segment[..take])?;
+            self.written += take as u64;
+            self.segment_index = self.segment_index.wrapping_add(1);
+        }
+        Ok(())
+    }
+}
+
+/// Rejects content that needs more segments than a 32-bit segment index
+/// can number.
+fn check_segment_count(content_len: u64) -> Result<()> {
+    if content_len.div_ceil(SEGMENT_SIZE as u64) > u64::from(u32::MAX) + 1 {
         return Err(Error::Internal(
-            "EncryptedPackage too short for size prefix".to_string(),
+            "EncryptedPackage has more segments than its format allows".into(),
         ));
     }
+    Ok(())
+}
 
-    let original_size = usize::try_from(u64::from_le_bytes(
-        encrypted_data[..8]
-            .try_into()
-            .map_err(|_| Error::Internal("invalid size prefix".into()))?,
-    ))
-    .map_err(|_| Error::Internal("EncryptedPackage size exceeds platform limits".into()))?;
-    let encrypted_content = &encrypted_data[8..];
-    if original_size > encrypted_content.len() {
-        return Err(Error::Internal(
-            "EncryptedPackage size exceeds encrypted content".into(),
-        ));
+/// AES block cipher keyed once for every segment of a package.
+enum PackageCipher {
+    Aes128(aes::Aes128),
+    Aes192(aes::Aes192),
+    Aes256(aes::Aes256),
+}
+
+impl PackageCipher {
+    fn new(key: &[u8]) -> Result<Self> {
+        use aes::cipher::KeyInit;
+        let init = |bits: u32| {
+            move |e: aes::cipher::InvalidLength| {
+                Error::Internal(format!("AES-{bits}-CBC init: {e}"))
+            }
+        };
+        match key.len() {
+            16 => aes::Aes128::new_from_slice(key)
+                .map(Self::Aes128)
+                .map_err(init(128)),
+            24 => aes::Aes192::new_from_slice(key)
+                .map(Self::Aes192)
+                .map_err(init(192)),
+            32 => aes::Aes256::new_from_slice(key)
+                .map(Self::Aes256)
+                .map_err(init(256)),
+            len => Err(Error::Internal(format!(
+                "unsupported AES key length: {len}"
+            ))),
+        }
     }
 
-    let mut decrypted = Vec::with_capacity(original_size);
-    // Parse the hash name and absorb the salt once; each segment then costs
-    // one state clone plus a 4-byte update, whatever the attribute sizes.
-    let iv_hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?
-        .salted(&key_data.salt_value);
-
-    for (segment_index, chunk) in encrypted_content.chunks(SEGMENT_SIZE).enumerate() {
-        let iv = iv_hash.iv(&(segment_index as u32).to_le_bytes());
-        let decrypted_chunk = aes_cbc_decrypt(key, &iv, chunk)?;
-        decrypted.extend_from_slice(&decrypted_chunk);
+    /// AES-CBC decryption of `data` in place; its length is a multiple of 16.
+    fn decrypt(&self, iv: &[u8; 16], data: &mut [u8]) -> Result<()> {
+        use cbc::cipher::{block_padding::NoPadding, BlockDecryptMut, InnerIvInit};
+        let iv = aes::cipher::generic_array::GenericArray::from_slice(iv);
+        macro_rules! decrypt {
+            ($cipher:expr, $bits:literal) => {
+                cbc::Decryptor::inner_iv_init($cipher.clone(), iv)
+                    .decrypt_padded_mut::<NoPadding>(data)
+                    .map(|_| ())
+                    .map_err(|e| Error::Internal(format!("AES-{}-CBC decrypt: {e}", $bits)))
+            };
+        }
+        match self {
+            Self::Aes128(cipher) => decrypt!(cipher, 128),
+            Self::Aes192(cipher) => decrypt!(cipher, 192),
+            Self::Aes256(cipher) => decrypt!(cipher, 256),
+        }
     }
 
-    if decrypted.len() < original_size {
-        return Err(Error::Internal("EncryptedPackage is truncated".into()));
+    /// AES-CBC encryption of `data` in place; its length is a multiple of 16.
+    fn encrypt(&self, iv: &[u8; 16], data: &mut [u8]) -> Result<()> {
+        use cbc::cipher::{block_padding::NoPadding, BlockEncryptMut, InnerIvInit};
+        let iv = aes::cipher::generic_array::GenericArray::from_slice(iv);
+        let len = data.len();
+        macro_rules! encrypt {
+            ($cipher:expr, $bits:literal) => {
+                cbc::Encryptor::inner_iv_init($cipher.clone(), iv)
+                    .encrypt_padded_mut::<NoPadding>(data, len)
+                    .map(|_| ())
+                    .map_err(|e| Error::Internal(format!("AES-{}-CBC encrypt: {e}", $bits)))
+            };
+        }
+        match self {
+            Self::Aes128(cipher) => encrypt!(cipher, 128),
+            Self::Aes192(cipher) => encrypt!(cipher, 192),
+            Self::Aes256(cipher) => encrypt!(cipher, 256),
+        }
     }
-    decrypted.truncate(original_size);
-    Ok(decrypted)
+}
+
+/// Running HMAC of a package for the key lengths Office readers accept.
+struct IntegrityCheck {
+    macs: Vec<MacState>,
+    expected: Zeroizing<Vec<u8>>,
+}
+
+impl IntegrityCheck {
+    /// Decrypts the HMAC key and value of `integrity` and starts one HMAC
+    /// per accepted key encoding, with the checks and texts of the
+    /// in-memory verification.
+    fn new(secret_key: &[u8], key_data: &KeyData, integrity: &DataIntegrity) -> Result<Self> {
+        validate_key_data(key_data, secret_key)?;
+        let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
+        let key_iv = generate_iv(
+            &key_data.salt_value,
+            super::block_keys::HMAC_KEY,
+            key_data.block_size,
+            hash,
+        )?;
+        let value_iv = generate_iv(
+            &key_data.salt_value,
+            super::block_keys::HMAC_VALUE,
+            key_data.block_size,
+            hash,
+        )?;
+        let hmac_key = Zeroizing::new(aes_cbc_decrypt(
+            secret_key,
+            &key_iv,
+            &integrity.encrypted_hmac_key,
+        )?);
+        let hmac_value = Zeroizing::new(aes_cbc_decrypt(
+            secret_key,
+            &value_iv,
+            &integrity.encrypted_hmac_value,
+        )?);
+        let value_len = hash.output_size();
+        if !has_zero_padding(&hmac_value, value_len) {
+            return Err(Error::Internal(
+                "Agile data integrity value has invalid length or padding".into(),
+            ));
+        }
+
+        // Office uses hashSize keys, while the published specification
+        // describes saltSize keys. Accept both encodings without guessing
+        // from trailing data; equal lengths need one HMAC.
+        let mut macs = Vec::with_capacity(2);
+        let mut lengths = Vec::with_capacity(2);
+        for key_len in [value_len, key_data.salt_size as usize] {
+            if has_zero_padding(&hmac_key, key_len) && !lengths.contains(&key_len) {
+                macs.push(hash.mac(&hmac_key[..key_len])?);
+                lengths.push(key_len);
+            }
+        }
+        Ok(Self {
+            macs,
+            expected: Zeroizing::new(hmac_value[..value_len].to_vec()),
+        })
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        for mac in &mut self.macs {
+            mac.update(data);
+        }
+    }
+
+    fn verify(self) -> Result<()> {
+        let mut verified = false;
+        for mac in self.macs {
+            verified |= constant_time_eq(&mac.finalize(), &self.expected);
+        }
+        if !verified {
+            return Err(Error::Internal(
+                "Agile data integrity verification failed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Incremental HMAC over one of the supported hash functions.
+enum MacState {
+    Sha1(hmac::Hmac<sha1::Sha1>),
+    Sha256(hmac::Hmac<sha2::Sha256>),
+    Sha384(hmac::Hmac<sha2::Sha384>),
+    Sha512(hmac::Hmac<sha2::Sha512>),
+}
+
+impl MacState {
+    fn update(&mut self, data: &[u8]) {
+        use hmac::Mac;
+        match self {
+            Self::Sha1(mac) => mac.update(data),
+            Self::Sha256(mac) => mac.update(data),
+            Self::Sha384(mac) => mac.update(data),
+            Self::Sha512(mac) => mac.update(data),
+        }
+    }
+
+    fn finalize(self) -> Vec<u8> {
+        use hmac::Mac;
+        match self {
+            Self::Sha1(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::Sha256(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::Sha384(mac) => mac.finalize().into_bytes().to_vec(),
+            Self::Sha512(mac) => mac.finalize().into_bytes().to_vec(),
+        }
+    }
 }
 
 /// Encrypt ZIP data using Agile Encryption and return (encrypted_package_with_size_prefix, info).
@@ -669,90 +1033,267 @@ pub(crate) fn encrypt_package_agile_with_budget(
     password: &str,
     budget: &mut CryptBudget,
 ) -> Result<(Vec<u8>, AgileEncryptionInfo)> {
-    use rand::Rng;
-
-    let mut rng = rand::thread_rng();
-
-    // Generate random values
-    let mut key_data_salt = [0u8; 16];
-    let mut encryptor_salt = [0u8; 16];
-    let mut secret_key = Zeroizing::new([0u8; 32]); // AES-256
-    let mut verifier_hash_input = Zeroizing::new([0u8; 16]);
-
-    rng.fill(&mut key_data_salt);
-    rng.fill(&mut encryptor_salt);
-    rng.fill(&mut *secret_key);
-    rng.fill(&mut *verifier_hash_input);
-
-    let spin_count = 100_000u32;
-    budget.reserve_kdf(u64::from(spin_count), 3)?;
-
-    // Build KeyData
-    let key_data = KeyData {
-        salt_size: 16,
-        block_size: 16,
-        key_bits: 256,
-        hash_size: 64,
-        cipher_algorithm: "AES".to_string(),
-        cipher_chaining: "ChainingModeCBC".to_string(),
-        hash_algorithm: "SHA512".to_string(),
-        salt_value: key_data_salt.to_vec(),
-    };
-    let hash = HashAlgorithm::Sha512;
-    // One iterated hash serves all three derived keys.
-    let spun = spin_password_hash(password, &encryptor_salt, spin_count, hash);
-
-    // Encrypt verifier hash input
-    let key_vi = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_INPUT, hash)?;
-    let encrypted_verifier_hash_input =
-        aes_cbc_encrypt(&key_vi, &encryptor_salt, &*verifier_hash_input)?;
-
-    // Compute and encrypt verifier hash value
-    let verifier_hash_value = Zeroizing::new(hash.digest(&[&*verifier_hash_input]));
-
-    let key_vv = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_VALUE, hash)?;
-    let encrypted_verifier_hash_value =
-        aes_cbc_encrypt(&key_vv, &encryptor_salt, &verifier_hash_value)?;
-
-    // Encrypt secret key
-    let key_kv = key_from_spun_hash(&spun, 256, super::block_keys::KEY_VALUE, hash)?;
-    let encrypted_key_value = aes_cbc_encrypt(&key_kv, &encryptor_salt, &*secret_key)?;
-
-    let encryptor = KeyEncryptor {
-        spin_count,
-        salt_size: 16,
-        block_size: 16,
-        key_bits: 256,
-        hash_size: 64,
-        cipher_algorithm: "AES".to_string(),
-        cipher_chaining: "ChainingModeCBC".to_string(),
-        hash_algorithm: "SHA512".to_string(),
-        salt_value: encryptor_salt.to_vec(),
-        encrypted_verifier_hash_input,
-        encrypted_verifier_hash_value,
-        encrypted_key_value,
-    };
-
-    // Encrypt data in segments
-    let encrypted_content = encrypt_segments(data, &*secret_key, &key_data)?;
-
-    // Build the EncryptedPackage: size prefix + encrypted content
-    let mut encrypted_package = Vec::with_capacity(8 + encrypted_content.len());
-    encrypted_package.extend_from_slice(&(data.len() as u64).to_le_bytes());
-    encrypted_package.extend_from_slice(&encrypted_content);
-
-    let data_integrity = create_data_integrity(&encrypted_package, &*secret_key, &key_data)?;
-
-    let encryption_info = AgileEncryptionInfo {
-        key_data,
-        data_integrity,
-        key_encryptors: vec![encryptor],
-    };
-
-    Ok((encrypted_package, encryption_info))
+    let encryptor = AgileEncryptor::new(password, budget)?;
+    let capacity = encrypted_package_len(data.len() as u64)
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0);
+    let mut encrypted_package = Vec::new();
+    encrypted_package
+        .try_reserve_exact(capacity)
+        .map_err(|_| Error::Internal("unable to reserve EncryptedPackage buffer".into()))?;
+    let info = encryptor.encrypt_stream(data, data.len() as u64, &mut encrypted_package)?;
+    Ok((encrypted_package, info))
 }
 
-/// Encrypt data in 4096-byte segments with per-segment IVs.
+/// Spin count SheetKit writes for new Agile password encryptors.
+const SPIN_COUNT: u32 = 100_000;
+
+/// Package key of [`AgileEncryptor::with_material_for_tests`].
+#[cfg(test)]
+pub(crate) const TEST_SECRET_KEY: [u8; 32] = [0x33; 32];
+
+/// HMAC key of [`AgileEncryptor::with_material_for_tests`].
+#[cfg(test)]
+pub(crate) const TEST_HMAC_KEY: [u8; 64] = [0x55; 64];
+
+/// Length of the EncryptedPackage stream for a package of `package_len`
+/// bytes: the size prefix plus the content padded to whole AES blocks.
+pub(crate) fn encrypted_package_len(package_len: u64) -> Option<u64> {
+    package_len.checked_next_multiple_of(16)?.checked_add(8)
+}
+
+/// Agile key material for one encrypted save: AES-256-CBC with SHA-512,
+/// derived once and then used to stream the package.
+pub(crate) struct AgileEncryptor {
+    secret_key: Zeroizing<[u8; 32]>,
+    key_data: KeyData,
+    encryptor: KeyEncryptor,
+    hmac_key: Zeroizing<Vec<u8>>,
+}
+
+impl AgileEncryptor {
+    /// Draws fresh salts and keys, derives the password keys (charged to
+    /// `budget`), and builds the password verifier.
+    pub(crate) fn new(password: &str, budget: &mut CryptBudget) -> Result<Self> {
+        use rand::Rng;
+
+        let mut rng = rand::thread_rng();
+        let mut key_data_salt = [0u8; 16];
+        let mut encryptor_salt = [0u8; 16];
+        let mut secret_key = Zeroizing::new([0u8; 32]);
+        let mut verifier_hash_input = Zeroizing::new([0u8; 16]);
+        rng.fill(&mut key_data_salt);
+        rng.fill(&mut encryptor_salt);
+        rng.fill(&mut *secret_key);
+        rng.fill(&mut *verifier_hash_input);
+
+        budget.reserve_kdf(u64::from(SPIN_COUNT), 3)?;
+        let hmac_key = Zeroizing::new(generate_random_bytes(HashAlgorithm::Sha512.output_size()));
+        Self::from_material(
+            password,
+            SPIN_COUNT,
+            key_data_salt,
+            encryptor_salt,
+            secret_key,
+            &verifier_hash_input,
+            hmac_key,
+        )
+    }
+
+    /// Fixed key material for tests: every salt and key is a constant byte;
+    /// the package key is [`TEST_SECRET_KEY`] and the HMAC key
+    /// [`TEST_HMAC_KEY`].
+    #[cfg(test)]
+    pub(crate) fn with_material_for_tests(password: &str, spin_count: u32) -> Result<Self> {
+        Self::from_material(
+            password,
+            spin_count,
+            [0x11; 16],
+            [0x22; 16],
+            Zeroizing::new(TEST_SECRET_KEY),
+            &[0x44; 16],
+            Zeroizing::new(TEST_HMAC_KEY.to_vec()),
+        )
+    }
+
+    fn from_material(
+        password: &str,
+        spin_count: u32,
+        key_data_salt: [u8; 16],
+        encryptor_salt: [u8; 16],
+        secret_key: Zeroizing<[u8; 32]>,
+        verifier_hash_input: &[u8; 16],
+        hmac_key: Zeroizing<Vec<u8>>,
+    ) -> Result<Self> {
+        let key_data = KeyData {
+            salt_size: 16,
+            block_size: 16,
+            key_bits: 256,
+            hash_size: 64,
+            cipher_algorithm: "AES".to_string(),
+            cipher_chaining: "ChainingModeCBC".to_string(),
+            hash_algorithm: "SHA512".to_string(),
+            salt_value: key_data_salt.to_vec(),
+        };
+        let hash = HashAlgorithm::Sha512;
+        // One iterated hash serves all three derived keys.
+        let spun = spin_password_hash(password, &encryptor_salt, spin_count, hash);
+
+        let key_vi = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_INPUT, hash)?;
+        let encrypted_verifier_hash_input =
+            aes_cbc_encrypt(&key_vi, &encryptor_salt, verifier_hash_input)?;
+
+        let verifier_hash_value = Zeroizing::new(hash.digest(&[verifier_hash_input]));
+        let key_vv = key_from_spun_hash(&spun, 256, super::block_keys::VERIFIER_HASH_VALUE, hash)?;
+        let encrypted_verifier_hash_value =
+            aes_cbc_encrypt(&key_vv, &encryptor_salt, &verifier_hash_value)?;
+
+        let key_kv = key_from_spun_hash(&spun, 256, super::block_keys::KEY_VALUE, hash)?;
+        let encrypted_key_value = aes_cbc_encrypt(&key_kv, &encryptor_salt, &*secret_key)?;
+
+        let encryptor = KeyEncryptor {
+            spin_count,
+            salt_size: 16,
+            block_size: 16,
+            key_bits: 256,
+            hash_size: 64,
+            cipher_algorithm: "AES".to_string(),
+            cipher_chaining: "ChainingModeCBC".to_string(),
+            hash_algorithm: "SHA512".to_string(),
+            salt_value: encryptor_salt.to_vec(),
+            encrypted_verifier_hash_input,
+            encrypted_verifier_hash_value,
+            encrypted_key_value,
+        };
+        Ok(Self {
+            secret_key,
+            key_data,
+            encryptor,
+            hmac_key,
+        })
+    }
+
+    /// Encryption info whose encrypted HMAC fields are zero bytes of their
+    /// final lengths, so it serializes to the final length.
+    pub(crate) fn placeholder_info(&self) -> Result<AgileEncryptionInfo> {
+        let hmac_len = HashAlgorithm::Sha512.output_size().next_multiple_of(16);
+        Ok(AgileEncryptionInfo {
+            key_data: self.key_data.clone(),
+            data_integrity: DataIntegrity {
+                encrypted_hmac_key: vec![0; self.hmac_key.len().next_multiple_of(16)],
+                encrypted_hmac_value: vec![0; hmac_len],
+            },
+            key_encryptors: vec![self.encryptor.clone()],
+        })
+    }
+
+    /// Writes the EncryptedPackage stream for the `package_len` bytes read
+    /// from `package` to `out`: the size prefix, then each 4,096-byte
+    /// segment encrypted with its own IV. Returns the final encryption info,
+    /// whose HMAC covers every byte written. Fails when `package` does not
+    /// hold exactly `package_len` bytes.
+    pub(crate) fn encrypt_stream<R: Read, W: Write>(
+        &self,
+        mut package: R,
+        package_len: u64,
+        out: &mut W,
+    ) -> Result<AgileEncryptionInfo> {
+        check_segment_count(package_len)?;
+        let hash = HashAlgorithm::Sha512;
+        let iv_hash = hash.salted(&self.key_data.salt_value);
+        let cipher = PackageCipher::new(&*self.secret_key)?;
+        let mut mac = hash.mac(&self.hmac_key)?;
+
+        let prefix = package_len.to_le_bytes();
+        out.write_all(&prefix)?;
+        mac.update(&prefix);
+
+        let mut buffer = Zeroizing::new(vec![0u8; STREAM_CHUNK]);
+        let mut remaining = package_len;
+        let mut segment_index = 0u32;
+        while remaining > 0 {
+            let len = usize::try_from(remaining).map_or(STREAM_CHUNK, |r| r.min(STREAM_CHUNK));
+            read_package_exact(&mut package, &mut buffer[..len])?;
+            let padded = len.next_multiple_of(16);
+            buffer[len..padded].fill(0);
+            for segment in buffer[..padded].chunks_mut(SEGMENT_SIZE) {
+                cipher.encrypt(&iv_hash.iv(&segment_index.to_le_bytes()), segment)?;
+                segment_index = segment_index.wrapping_add(1);
+            }
+            out.write_all(&buffer[..padded])?;
+            mac.update(&buffer[..padded]);
+            remaining -= len as u64;
+        }
+        let mut extra = [0u8; 1];
+        loop {
+            match package.read(&mut extra) {
+                Ok(0) => break,
+                Ok(_) => return Err(package_changed()),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        let hmac_value = mac.finalize();
+        let data_integrity = seal_data_integrity(
+            &self.hmac_key,
+            &hmac_value,
+            &*self.secret_key,
+            &self.key_data,
+        )?;
+        Ok(AgileEncryptionInfo {
+            key_data: self.key_data.clone(),
+            data_integrity,
+            key_encryptors: vec![self.encryptor.clone()],
+        })
+    }
+}
+
+fn package_changed() -> Error {
+    Error::Internal("package changed while it was being encrypted".into())
+}
+
+/// Fills `buffer` from the package; a package that ends early has changed
+/// since its length was taken.
+fn read_package_exact<R: Read>(package: &mut R, buffer: &mut [u8]) -> Result<()> {
+    package.read_exact(buffer).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            package_changed()
+        } else {
+            error.into()
+        }
+    })
+}
+
+/// Encrypts an HMAC key and value into the dataIntegrity element fields.
+fn seal_data_integrity(
+    hmac_key: &[u8],
+    hmac_value: &[u8],
+    secret_key: &[u8],
+    key_data: &KeyData,
+) -> Result<DataIntegrity> {
+    let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
+    let key_iv = generate_iv(
+        &key_data.salt_value,
+        super::block_keys::HMAC_KEY,
+        key_data.block_size,
+        hash,
+    )?;
+    let value_iv = generate_iv(
+        &key_data.salt_value,
+        super::block_keys::HMAC_VALUE,
+        key_data.block_size,
+        hash,
+    )?;
+    Ok(DataIntegrity {
+        encrypted_hmac_key: aes_cbc_encrypt(secret_key, &key_iv, hmac_key)?,
+        encrypted_hmac_value: aes_cbc_encrypt(secret_key, &value_iv, hmac_value)?,
+    })
+}
+
+/// Encrypt data in 4096-byte segments with per-segment IVs (the in-memory
+/// implementation, kept as a test reference).
+#[cfg(test)]
 fn encrypt_segments(data: &[u8], key: &[u8], key_data: &KeyData) -> Result<Vec<u8>> {
     validate_key_data(key_data, key)?;
     let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
@@ -927,6 +1468,8 @@ fn validate_key_data(key_data: &KeyData, key: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Creates dataIntegrity fields for `package` with a random HMAC key.
+#[cfg(test)]
 fn create_data_integrity(
     package: &[u8],
     secret_key: &[u8],
@@ -935,73 +1478,163 @@ fn create_data_integrity(
     validate_key_data(key_data, secret_key)?;
     let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
     let hmac_key = Zeroizing::new(generate_random_bytes(hash.output_size()));
-    let hmac_value = hash.hmac(&hmac_key, package)?;
-    let key_iv = generate_iv(
-        &key_data.salt_value,
-        super::block_keys::HMAC_KEY,
-        key_data.block_size,
-        hash,
-    )?;
-    let value_iv = generate_iv(
-        &key_data.salt_value,
-        super::block_keys::HMAC_VALUE,
-        key_data.block_size,
-        hash,
-    )?;
-    Ok(DataIntegrity {
-        encrypted_hmac_key: aes_cbc_encrypt(secret_key, &key_iv, &hmac_key)?,
-        encrypted_hmac_value: aes_cbc_encrypt(secret_key, &value_iv, &hmac_value)?,
-    })
+    reference::create_data_integrity(package, secret_key, key_data, &hmac_key)
 }
 
+/// Verifies the HMAC of an in-memory EncryptedPackage.
+#[cfg(test)]
 pub fn verify_data_integrity(
     package: &[u8],
     secret_key: &[u8],
     key_data: &KeyData,
     integrity: &DataIntegrity,
 ) -> Result<()> {
-    validate_key_data(key_data, secret_key)?;
-    let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
-    let key_iv = generate_iv(
-        &key_data.salt_value,
-        super::block_keys::HMAC_KEY,
-        key_data.block_size,
-        hash,
-    )?;
-    let value_iv = generate_iv(
-        &key_data.salt_value,
-        super::block_keys::HMAC_VALUE,
-        key_data.block_size,
-        hash,
-    )?;
-    let hmac_key = Zeroizing::new(aes_cbc_decrypt(
+    let mut stream = package;
+    run_agile_stream::<_, super::VecSink>(
+        &mut stream,
+        package.len() as u64,
         secret_key,
-        &key_iv,
-        &integrity.encrypted_hmac_key,
-    )?);
-    let hmac_value = aes_cbc_decrypt(secret_key, &value_iv, &integrity.encrypted_hmac_value)?;
-    let value_len = hash.output_size();
-    if !has_zero_padding(&hmac_value, value_len) {
-        return Err(Error::Internal(
-            "Agile data integrity value has invalid length or padding".into(),
-        ));
+        key_data,
+        Some(integrity),
+        None,
+    )
+    .map(|_| ())
+}
+
+/// The in-memory Agile implementations that the streaming code replaced,
+/// kept unchanged as references for equivalence tests.
+#[cfg(test)]
+pub(crate) mod reference {
+    use super::*;
+
+    /// Today's dataIntegrity creation with the HMAC key passed in.
+    pub(crate) fn create_data_integrity(
+        package: &[u8],
+        secret_key: &[u8],
+        key_data: &KeyData,
+        hmac_key: &[u8],
+    ) -> Result<DataIntegrity> {
+        validate_key_data(key_data, secret_key)?;
+        let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
+        let hmac_value = hash.hmac(hmac_key, package)?;
+        let key_iv = generate_iv(
+            &key_data.salt_value,
+            super::super::block_keys::HMAC_KEY,
+            key_data.block_size,
+            hash,
+        )?;
+        let value_iv = generate_iv(
+            &key_data.salt_value,
+            super::super::block_keys::HMAC_VALUE,
+            key_data.block_size,
+            hash,
+        )?;
+        Ok(DataIntegrity {
+            encrypted_hmac_key: aes_cbc_encrypt(secret_key, &key_iv, hmac_key)?,
+            encrypted_hmac_value: aes_cbc_encrypt(secret_key, &value_iv, &hmac_value)?,
+        })
     }
 
-    // Office uses hashSize keys, while the published specification describes
-    // saltSize keys. Accept both encodings without guessing from trailing data.
-    let mut verified = false;
-    for key_len in [value_len, key_data.salt_size as usize] {
-        if has_zero_padding(&hmac_key, key_len) {
-            let expected = hash.hmac(&hmac_key[..key_len], package)?;
-            verified |= constant_time_eq(&expected, &hmac_value[..value_len]);
+    pub(crate) fn encrypt_segments(data: &[u8], key: &[u8], key_data: &KeyData) -> Result<Vec<u8>> {
+        super::encrypt_segments(data, key, key_data)
+    }
+
+    pub(crate) fn verify_data_integrity(
+        package: &[u8],
+        secret_key: &[u8],
+        key_data: &KeyData,
+        integrity: &DataIntegrity,
+    ) -> Result<()> {
+        validate_key_data(key_data, secret_key)?;
+        let hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?;
+        let key_iv = generate_iv(
+            &key_data.salt_value,
+            super::super::block_keys::HMAC_KEY,
+            key_data.block_size,
+            hash,
+        )?;
+        let value_iv = generate_iv(
+            &key_data.salt_value,
+            super::super::block_keys::HMAC_VALUE,
+            key_data.block_size,
+            hash,
+        )?;
+        let hmac_key = Zeroizing::new(aes_cbc_decrypt(
+            secret_key,
+            &key_iv,
+            &integrity.encrypted_hmac_key,
+        )?);
+        let hmac_value = aes_cbc_decrypt(secret_key, &value_iv, &integrity.encrypted_hmac_value)?;
+        let value_len = hash.output_size();
+        if !has_zero_padding(&hmac_value, value_len) {
+            return Err(Error::Internal(
+                "Agile data integrity value has invalid length or padding".into(),
+            ));
         }
+        let mut verified = false;
+        for key_len in [value_len, key_data.salt_size as usize] {
+            if has_zero_padding(&hmac_key, key_len) {
+                let expected = hash.hmac(&hmac_key[..key_len], package)?;
+                verified |= constant_time_eq(&expected, &hmac_value[..value_len]);
+            }
+        }
+        if !verified {
+            return Err(Error::Internal(
+                "Agile data integrity verification failed".into(),
+            ));
+        }
+        Ok(())
     }
-    if !verified {
-        return Err(Error::Internal(
-            "Agile data integrity verification failed".into(),
-        ));
+
+    pub(crate) fn decrypt_package_agile(
+        encrypted_data: &[u8],
+        key: &[u8],
+        key_data: &KeyData,
+    ) -> Result<Vec<u8>> {
+        validate_key_data(key_data, key)?;
+        if encrypted_data.len() < 8 {
+            return Err(Error::Internal(
+                "EncryptedPackage too short for size prefix".to_string(),
+            ));
+        }
+        let original_size = usize::try_from(u64::from_le_bytes(
+            encrypted_data[..8]
+                .try_into()
+                .map_err(|_| Error::Internal("invalid size prefix".into()))?,
+        ))
+        .map_err(|_| Error::Internal("EncryptedPackage size exceeds platform limits".into()))?;
+        let encrypted_content = &encrypted_data[8..];
+        if original_size > encrypted_content.len() {
+            return Err(Error::Internal(
+                "EncryptedPackage size exceeds encrypted content".into(),
+            ));
+        }
+        let mut decrypted = Vec::with_capacity(original_size);
+        let iv_hash = HashAlgorithm::parse(&key_data.hash_algorithm, key_data.hash_size)?
+            .salted(&key_data.salt_value);
+        for (segment_index, chunk) in encrypted_content.chunks(SEGMENT_SIZE).enumerate() {
+            let iv = iv_hash.iv(&(segment_index as u32).to_le_bytes());
+            let decrypted_chunk = aes_cbc_decrypt(key, &iv, chunk)?;
+            decrypted.extend_from_slice(&decrypted_chunk);
+        }
+        if decrypted.len() < original_size {
+            return Err(Error::Internal("EncryptedPackage is truncated".into()));
+        }
+        decrypted.truncate(original_size);
+        Ok(decrypted)
     }
-    Ok(())
+
+    /// Today's full Agile decryption of an in-memory package: integrity,
+    /// then decryption.
+    pub(crate) fn decrypt_verified(
+        encrypted_data: &[u8],
+        key: &[u8],
+        key_data: &KeyData,
+        integrity: &DataIntegrity,
+    ) -> Result<Vec<u8>> {
+        verify_data_integrity(encrypted_data, key, key_data, integrity)?;
+        decrypt_package_agile(encrypted_data, key, key_data)
+    }
 }
 
 fn has_zero_padding(value: &[u8], logical_len: usize) -> bool {

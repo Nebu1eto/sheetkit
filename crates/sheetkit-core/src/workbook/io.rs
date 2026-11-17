@@ -1167,6 +1167,10 @@ impl Workbook {
     }
 
     /// Open an encrypted workbook from a path with explicit finite limits.
+    ///
+    /// A trusted open reads the container in place and decrypts it as a
+    /// stream; a decrypted package above 256 MiB is kept in an anonymous
+    /// temporary file instead of memory.
     #[cfg(feature = "encryption")]
     pub fn open_with_password_with_options<P: AsRef<Path>>(
         path: P,
@@ -1176,6 +1180,26 @@ impl Workbook {
         let path = path.as_ref();
         let profile = crate::trust::LimitProfile::resolve_options(options)?;
         let budget = OpenBudget::new_for(profile.open, profile.trust)?;
+        if profile.trust == crate::trust::Trust::Trusted {
+            let file = std::fs::File::open(path)?;
+            let declared = file.metadata()?.len();
+            budget.check_outer_input(declared)?;
+            crate::crypt::validate_decrypt_outer_cfb_for(profile.crypt, declared, profile.trust)?;
+            let (package, encryption_type) = crate::crypt::decrypt_file_spooled_for(
+                file,
+                password,
+                profile.crypt,
+                options.require_authenticated_encryption,
+                profile.trust,
+            )?;
+            return Self::open_encrypted_package(
+                package,
+                encryption_type,
+                options,
+                &profile,
+                budget,
+            );
+        }
         let data = read_bounded_file(path, &budget, profile.crypt, profile.trust)?;
         Self::open_encrypted_bytes(data, password, options, &profile, budget)
     }
@@ -1187,6 +1211,9 @@ impl Workbook {
     }
 
     /// Open an encrypted in-memory CFB container with explicit finite limits.
+    ///
+    /// A trusted open decrypts the buffer in place, and a decrypted package
+    /// above 256 MiB is kept in an anonymous temporary file.
     #[cfg(feature = "encryption")]
     pub fn open_from_buffer_with_password_with_options(
         data: &[u8],
@@ -1198,6 +1225,22 @@ impl Workbook {
         let observed = u64::try_from(data.len()).unwrap_or(u64::MAX);
         budget.check_outer_input(observed)?;
         crate::crypt::validate_decrypt_outer_cfb_for(profile.crypt, observed, profile.trust)?;
+        if profile.trust == crate::trust::Trust::Trusted {
+            let (package, encryption_type) = crate::crypt::decrypt_slice_spooled_for(
+                data,
+                password,
+                profile.crypt,
+                options.require_authenticated_encryption,
+                profile.trust,
+            )?;
+            return Self::open_encrypted_package(
+                package,
+                encryption_type,
+                options,
+                &profile,
+                budget,
+            );
+        }
         Self::open_encrypted_bytes(data.to_vec(), password, options, &profile, budget)
     }
 
@@ -1207,7 +1250,7 @@ impl Workbook {
         password: &str,
         options: &OpenOptions,
         profile: &crate::trust::LimitProfile,
-        mut budget: OpenBudget,
+        budget: OpenBudget,
     ) -> Result<Self> {
         let (decrypted_zip, encryption_type) = crate::crypt::decrypt_xlsx_with_policy_for(
             &encrypted,
@@ -1216,12 +1259,40 @@ impl Workbook {
             options.require_authenticated_encryption,
             profile.trust,
         )?;
-        let decrypted_size = u64::try_from(decrypted_zip.len()).unwrap_or(u64::MAX);
-        budget.check_outer_input(decrypted_size)?;
-        budget.charge_retained(decrypted_size)?;
+        Self::open_encrypted_package(
+            crate::crypt::DecryptedPackage::Memory(decrypted_zip),
+            encryption_type,
+            options,
+            profile,
+            budget,
+        )
+    }
 
+    /// Opens a decrypted package. An in-memory package is checked as outer
+    /// input and charged as retained bytes; a spooled one is file-backed
+    /// like an ordinary file open and is checked as outer input only.
+    #[cfg(feature = "encryption")]
+    fn open_encrypted_package(
+        package: crate::crypt::DecryptedPackage,
+        encryption_type: crate::crypt::EncryptionType,
+        options: &OpenOptions,
+        profile: &crate::trust::LimitProfile,
+        mut budget: OpenBudget,
+    ) -> Result<Self> {
+        let input = match package {
+            crate::crypt::DecryptedPackage::Memory(bytes) => {
+                let decrypted_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                budget.check_outer_input(decrypted_size)?;
+                budget.charge_retained(decrypted_size)?;
+                PackageInput::buffer(bytes.into())
+            }
+            crate::crypt::DecryptedPackage::Spool(file) => {
+                budget.check_outer_input(file.metadata()?.len())?;
+                PackageInput::file(file)
+            }
+        };
         let limits = budget.limits();
-        let package = open_package_archive(PackageInput::buffer(decrypted_zip.into()), limits)?;
+        let package = open_package_archive(input, limits)?;
         let mut workbook = {
             let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
             Self::from_archive(&mut archive, options, profile)?
@@ -1305,6 +1376,12 @@ impl Workbook {
     /// [`Self::save_with_password_with_options`], choosing how a destination
     /// that is a symbolic link is treated. See
     /// [`SaveSymlinkPolicy`](crate::save::SaveSymlinkPolicy).
+    ///
+    /// A trusted workbook streams its package through encryption into the
+    /// destination's temporary file, keeping at most 256 MiB of the package
+    /// in memory and spooling the rest to an anonymous temporary file; the
+    /// output limit is then checked against the finished container before
+    /// it replaces the destination.
     #[cfg(feature = "encryption")]
     pub fn save_with_password_with_symlink_policy<P: AsRef<Path>>(
         &self,
@@ -1322,6 +1399,52 @@ impl Workbook {
             .unwrap_or("");
         let target_format = WorkbookFormat::from_extension(ext)
             .ok_or_else(|| Error::UnsupportedFileExtension(ext.to_string()))?;
+
+        if self.trust() == crate::trust::Trust::Trusted {
+            // The inner package goes to a spooled temporary file, then is
+            // encrypted as a stream into the destination's temporary file,
+            // which is removed on any error.
+            use std::io::Seek as _;
+            let threshold = crate::crypt::encrypted_spool_threshold();
+            let spool =
+                tempfile::spooled_tempfile(usize::try_from(threshold).unwrap_or(usize::MAX));
+            let zip_options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let mut package = self.write_zip_archive_with_limits(
+                spool,
+                zip_options,
+                Some(target_format),
+                save_limits,
+            )?;
+            let package_len = package.seek(std::io::SeekFrom::End(0))?;
+            package.rewind()?;
+            let encryptor = crate::crypt::prepare_encryption_for(
+                password,
+                crypt_limits,
+                self.trust(),
+                package_len,
+            )?;
+            return atomic_write_file(path, options, symlinks, |file| {
+                crate::crypt::write_encrypted_container(
+                    &mut *file,
+                    &encryptor,
+                    &mut package,
+                    package_len,
+                )?;
+                let observed = file.metadata()?.len();
+                if observed > save_limits.output_bytes {
+                    return Err(crate::save::resource_limit(
+                        crate::resource::ResourceOperation::WorkbookSave,
+                        crate::resource::ResourceCategory::Output,
+                        crate::resource::ResourceDimension::OutputBytes,
+                        save_limits.output_bytes,
+                        observed,
+                        crate::resource::ResourceStage::Write,
+                    ));
+                }
+                Ok(())
+            });
+        }
 
         // First, serialize to an in-memory ZIP buffer
         let cursor = std::io::Cursor::new(Vec::new());
