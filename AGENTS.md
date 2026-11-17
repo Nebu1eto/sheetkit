@@ -44,6 +44,8 @@ pnpm test             # vitest for the Node.js binding
 pnpm docs:build       # rustdoc (warnings are errors) + typedoc + VitePress
 ```
 
+Optional, not a gate (CI does not run it): `pnpm test:heavy` runs the large-input tests with `SHEETKIT_HEAVY_TESTS=1`; see docs/contributing.md.
+
 `pnpm check:write` applies lint autofixes and formatting. Update `docs/` when a public API changes.
 
 ## Commits
