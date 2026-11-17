@@ -175,8 +175,8 @@ pub(crate) fn cell_cloned_payload_bytes(
 /// Lenient form kept for API compatibility; the read paths use
 /// [`try_resolve_cell_value`], which reports a malformed index as an error.
 pub fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
-    match shared_string_index(sst, index) {
-        Ok(idx) => CellValue::String(sst.get(idx).unwrap_or("").to_string()),
+    match shared_string_trimmed(sst, trim_xml_whitespace(index), index) {
+        Ok((_, text)) => CellValue::String(text.to_string()),
         Err(_) => CellValue::Empty,
     }
 }
@@ -325,27 +325,34 @@ pub(crate) fn classify_cell_scalar<'a>(
     let Some(value) = value else {
         return Ok(CellScalar::Empty);
     };
-    match cell_type {
-        CellTypeTag::Boolean => Ok(CellScalar::Bool(parse_cell_bool(value))),
-        CellTypeTag::Error => Ok(if crate::output::is_excel_error_token(value) {
-            CellScalar::Error(value)
-        } else {
-            CellScalar::Text(Cow::Borrowed(value))
-        }),
+    let trimmed = match cell_type {
+        CellTypeTag::Boolean => return Ok(CellScalar::Bool(parse_cell_bool(value))),
+        CellTypeTag::Error => {
+            return Ok(if crate::output::is_excel_error_token(value) {
+                CellScalar::Error(value)
+            } else {
+                CellScalar::Text(Cow::Borrowed(value))
+            });
+        }
         CellTypeTag::FormulaString | CellTypeTag::InlineString => {
-            Ok(CellScalar::Text(Cow::Borrowed(value)))
+            return Ok(CellScalar::Text(Cow::Borrowed(value)));
         }
-        _ if trim_xml_whitespace(value).is_empty() => Ok(CellScalar::Empty),
+        CellTypeTag::SharedString | CellTypeTag::Date | CellTypeTag::None | CellTypeTag::Number => {
+            trim_xml_whitespace(value)
+        }
+    };
+    if trimmed.is_empty() {
+        return Ok(CellScalar::Empty);
+    }
+    // The other types returned above, so `_` is `None` or `Number`.
+    match cell_type {
         CellTypeTag::SharedString => {
-            let index = shared_string_index(sst, value)?;
-            Ok(CellScalar::SharedString {
-                index,
-                text: sst.get(index).unwrap_or(""),
-            })
+            let (index, text) = shared_string_trimmed(sst, trimmed, value)?;
+            Ok(CellScalar::SharedString { index, text })
         }
-        CellTypeTag::Date => Ok(CellScalar::Date(parse_date_cell_value(value)?)),
-        CellTypeTag::None | CellTypeTag::Number => {
-            let number = parse_cell_number(value)?;
+        CellTypeTag::Date => Ok(CellScalar::Date(parse_date_trimmed(trimmed, value)?)),
+        _ => {
+            let number = parse_number_trimmed(trimmed, value)?;
             Ok(if promote_number_to_date {
                 CellScalar::Date(number)
             } else {
@@ -370,18 +377,37 @@ pub(crate) fn cell_type_tag_from_attr(value: &str) -> CellTypeTag {
     }
 }
 
-/// Strip leading and trailing XML whitespace (space, tab, CR, LF).
+/// Whether `byte` is XML whitespace (space, tab, CR, LF).
+#[inline]
+fn is_xml_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Strip leading and trailing XML whitespace (space, tab, CR, LF). Returns
+/// `value` unchanged without scanning when neither end is whitespace.
+#[inline(always)]
 fn trim_xml_whitespace(value: &str) -> &str {
+    match (value.as_bytes().first(), value.as_bytes().last()) {
+        (Some(&first), Some(&last)) if !is_xml_space(first) && !is_xml_space(last) => value,
+        _ => trim_padded_xml_whitespace(value),
+    }
+}
+
+/// Slow path of [`trim_xml_whitespace`] for empty or padded values, kept out
+/// of line so the common unpadded case stays small at every call site.
+#[inline(never)]
+fn trim_padded_xml_whitespace(value: &str) -> &str {
     value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
-/// Parse a numeric cell value. Non-finite results (`NaN`, `inf`, or an
-/// overflowing literal such as `1e999`) are rejected like any other invalid
-/// number.
-pub(crate) fn parse_cell_number(value: &str) -> Result<f64> {
-    match trim_xml_whitespace(value).parse::<f64>() {
+/// Parse an already trimmed numeric cell value. Non-finite results (`NaN`,
+/// `inf`, or an overflowing literal such as `1e999`) are rejected like any
+/// other invalid number; the error quotes `original`, the untrimmed value.
+#[inline(always)]
+fn parse_number_trimmed(trimmed: &str, original: &str) -> Result<f64> {
+    match trimmed.parse::<f64>() {
         Ok(number) if number.is_finite() => Ok(number),
-        _ => Err(Error::Internal(format!("invalid number: {value}"))),
+        _ => Err(Error::Internal(format!("invalid number: {original}"))),
     }
 }
 
@@ -392,21 +418,28 @@ fn parse_cell_bool(value: &str) -> bool {
     value == "1" || value.eq_ignore_ascii_case("true")
 }
 
-/// Parse a shared string index and check that the table contains it.
-fn shared_string_index(sst: &SharedStringTable, value: &str) -> Result<usize> {
-    let index: usize = trim_xml_whitespace(value)
+/// Parse an already trimmed shared string index with one table lookup.
+/// Returns the index and its text; a malformed index (quoting `original`,
+/// the untrimmed value) or a missing entry is an error.
+#[inline(always)]
+fn shared_string_trimmed<'a>(
+    sst: &'a SharedStringTable,
+    trimmed: &str,
+    original: &str,
+) -> Result<(usize, &'a str)> {
+    let index: usize = trimmed
         .parse()
-        .map_err(|_| Error::Internal(format!("invalid SST index: {value}")))?;
-    if sst.get(index).is_none() {
-        return Err(Error::Internal(format!("SST index {index} out of bounds")));
+        .map_err(|_| Error::Internal(format!("invalid SST index: {original}")))?;
+    match sst.get(index) {
+        Some(text) => Ok((index, text)),
+        None => Err(Error::Internal(format!("SST index {index} out of bounds"))),
     }
-    Ok(index)
 }
 
-/// Parse a `t="d"` cell value: a numeric serial, an ISO 8601 date-time, or an
-/// ISO 8601 date.
-pub(crate) fn parse_date_cell_value(value: &str) -> Result<f64> {
-    let trimmed = trim_xml_whitespace(value);
+/// Parse an already trimmed `t="d"` cell value: a numeric serial, an ISO 8601
+/// date-time, or an ISO 8601 date. The error quotes `original`, the untrimmed
+/// value.
+fn parse_date_trimmed(trimmed: &str, original: &str) -> Result<f64> {
     trimmed
         .parse::<f64>()
         .ok()
@@ -421,7 +454,7 @@ pub(crate) fn parse_date_cell_value(value: &str) -> Result<f64> {
                 .ok()
                 .map(crate::cell::date_to_serial)
         })
-        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {value}")))
+        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {original}")))
 }
 
 /// Visible text of an inline string: the direct text followed by every
@@ -482,6 +515,46 @@ pub fn try_resolve_cell_value(
         .s
         .and_then(|idx| style_is_date.get(idx as usize).copied())
         .unwrap_or(false);
+    // Plain shared-string and numeric cells make up most sheets. They take the
+    // rules of `classify_cell_scalar` here, through the same helpers, so the
+    // hot read loops skip the general dispatch.
+    if cell.f.is_none() {
+        match cell.t {
+            CellTypeTag::SharedString | CellTypeTag::None | CellTypeTag::Number => {
+                let Some(value) = cell.v.as_deref() else {
+                    return Ok(CellValue::Empty);
+                };
+                let trimmed = trim_xml_whitespace(value);
+                if trimmed.is_empty() {
+                    return Ok(CellValue::Empty);
+                }
+                if cell.t == CellTypeTag::SharedString {
+                    return shared_string_trimmed(sst, trimmed, value)
+                        .map(|(_, text)| CellValue::String(text.to_string()));
+                }
+                return parse_number_trimmed(trimmed, value).map(|number| {
+                    if promote_number_to_date {
+                        CellValue::Date(number)
+                    } else {
+                        CellValue::Number(number)
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+    try_resolve_cell_value_slow(cell, sst, promote_number_to_date)
+}
+
+/// Resolve any cell [`try_resolve_cell_value`] does not handle inline, through
+/// [`try_parse_cell_type_value`]. Kept out of line so the plain-cell path
+/// stays small.
+#[inline(never)]
+fn try_resolve_cell_value_slow(
+    cell: &sheetkit_xml::worksheet::Cell,
+    sst: &SharedStringTable,
+    promote_number_to_date: bool,
+) -> Result<CellValue> {
     try_parse_cell_type_value(
         cell.t,
         cell.v.as_deref(),
@@ -1775,5 +1848,399 @@ mod tests {
             cell_cloned_payload_bytes(&cell, &sst),
             "lead-rich-inline".len() as u64
         );
+    }
+
+    /// Copy of the classification as it was before the single-pass rewrite,
+    /// kept as the reference the current code must match exactly.
+    mod reference {
+        use std::borrow::Cow;
+
+        use sheetkit_xml::worksheet::CellTypeTag;
+
+        use super::super::CellScalar;
+        use crate::cell::CellValue;
+        use crate::error::{Error, Result};
+        use crate::sst::SharedStringTable;
+
+        pub(super) fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
+            match shared_string_index(sst, index) {
+                Ok(idx) => CellValue::String(sst.get(idx).unwrap_or("").to_string()),
+                Err(_) => CellValue::Empty,
+            }
+        }
+
+        pub(super) fn classify_cell_value(
+            cell_type: CellTypeTag,
+            value: Option<&str>,
+            formula: Option<String>,
+            inline_text: Option<Cow<'_, str>>,
+            sst: &SharedStringTable,
+            promote_number_to_date: bool,
+        ) -> Result<CellValue> {
+            let scalar =
+                classify_cell_scalar(cell_type, value, inline_text, sst, promote_number_to_date);
+            if let Some(expr) = formula {
+                let result = match scalar {
+                    Ok(CellScalar::Empty) | Err(_) => None,
+                    Ok(scalar) => Some(Box::new(scalar.into_cell_value())),
+                };
+                return Ok(CellValue::Formula { expr, result });
+            }
+            scalar.map(CellScalar::into_cell_value)
+        }
+
+        pub(super) fn classify_cell_scalar<'a>(
+            cell_type: CellTypeTag,
+            value: Option<&'a str>,
+            inline_text: Option<Cow<'a, str>>,
+            sst: &'a SharedStringTable,
+            promote_number_to_date: bool,
+        ) -> Result<CellScalar<'a>> {
+            if cell_type == CellTypeTag::InlineString {
+                return Ok(CellScalar::Text(
+                    inline_text.unwrap_or(Cow::Borrowed(value.unwrap_or(""))),
+                ));
+            }
+            let Some(value) = value else {
+                return Ok(CellScalar::Empty);
+            };
+            match cell_type {
+                CellTypeTag::Boolean => Ok(CellScalar::Bool(parse_cell_bool(value))),
+                CellTypeTag::Error => Ok(if crate::output::is_excel_error_token(value) {
+                    CellScalar::Error(value)
+                } else {
+                    CellScalar::Text(Cow::Borrowed(value))
+                }),
+                CellTypeTag::FormulaString | CellTypeTag::InlineString => {
+                    Ok(CellScalar::Text(Cow::Borrowed(value)))
+                }
+                _ if trim_xml_whitespace(value).is_empty() => Ok(CellScalar::Empty),
+                CellTypeTag::SharedString => {
+                    let index = shared_string_index(sst, value)?;
+                    Ok(CellScalar::SharedString {
+                        index,
+                        text: sst.get(index).unwrap_or(""),
+                    })
+                }
+                CellTypeTag::Date => Ok(CellScalar::Date(parse_date_cell_value(value)?)),
+                CellTypeTag::None | CellTypeTag::Number => {
+                    let number = parse_cell_number(value)?;
+                    Ok(if promote_number_to_date {
+                        CellScalar::Date(number)
+                    } else {
+                        CellScalar::Number(number)
+                    })
+                }
+            }
+        }
+
+        pub(super) fn trim_xml_whitespace(value: &str) -> &str {
+            value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+        }
+
+        fn parse_cell_number(value: &str) -> Result<f64> {
+            match trim_xml_whitespace(value).parse::<f64>() {
+                Ok(number) if number.is_finite() => Ok(number),
+                _ => Err(Error::Internal(format!("invalid number: {value}"))),
+            }
+        }
+
+        fn parse_cell_bool(value: &str) -> bool {
+            let value = trim_xml_whitespace(value);
+            value == "1" || value.eq_ignore_ascii_case("true")
+        }
+
+        fn shared_string_index(sst: &SharedStringTable, value: &str) -> Result<usize> {
+            let index: usize = trim_xml_whitespace(value)
+                .parse()
+                .map_err(|_| Error::Internal(format!("invalid SST index: {value}")))?;
+            if sst.get(index).is_none() {
+                return Err(Error::Internal(format!("SST index {index} out of bounds")));
+            }
+            Ok(index)
+        }
+
+        fn parse_date_cell_value(value: &str) -> Result<f64> {
+            let trimmed = trim_xml_whitespace(value);
+            trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|serial| serial.is_finite())
+                .or_else(|| {
+                    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+                        .ok()
+                        .map(crate::cell::datetime_to_serial)
+                })
+                .or_else(|| {
+                    chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+                        .ok()
+                        .map(crate::cell::date_to_serial)
+                })
+                .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {value}")))
+        }
+    }
+
+    /// Inputs that exercise padding, emptiness, non-finite and overflowing
+    /// numbers, malformed and boundary shared string indexes, dates, booleans,
+    /// non-ASCII text, and whitespace that XML does not strip.
+    fn classification_inputs(sst_len: usize) -> Vec<String> {
+        let mut inputs: Vec<String> = [
+            "",
+            " ",
+            "\t\r\n ",
+            "\t1\r\n",
+            "1",
+            " 1 ",
+            "1e999",
+            "-1e999",
+            "NaN",
+            " NaN ",
+            "inf",
+            "-inf",
+            "infinity",
+            "-0",
+            "0x1",
+            "1 2",
+            " 3 ",
+            "-1",
+            "+1",
+            "1.5",
+            "1.",
+            ".5",
+            "1e3",
+            "1_000",
+            "18446744073709551616",
+            "1234567890123456789012345",
+            "2024-01-01",
+            " 2024-01-01T10:00:00 ",
+            "2024-01-01T10:00:00.250",
+            "2024-02-30",
+            "2024-01-01 ",
+            "true",
+            " TRUE ",
+            "True",
+            "false",
+            "0",
+            "00",
+            " 01 ",
+            "é",
+            " é ",
+            "1é",
+            "\u{a0}1",
+            "1\u{a0}",
+            "\u{b}1",
+            "\u{c}1",
+            "\u{2003}1",
+            "#N/A",
+            " #N/A",
+            "#DIV/0!",
+            "abc",
+        ]
+        .iter()
+        .map(|input| (*input).to_string())
+        .collect();
+        for index in [sst_len, sst_len.saturating_sub(1)] {
+            inputs.push(index.to_string());
+            inputs.push(format!(" {index} "));
+            inputs.push(format!("\n{index}\t"));
+        }
+        inputs
+    }
+
+    #[test]
+    fn trim_matches_reference() {
+        for input in classification_inputs(0)
+            .into_iter()
+            .chain(["\n", "\r", "\t", "a ", " a", "  ", "\u{a0}", "\u{85}"].map(String::from))
+        {
+            assert_eq!(
+                trim_xml_whitespace(&input),
+                reference::trim_xml_whitespace(&input),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_matches_reference() {
+        let mut sst = SharedStringTable::new();
+        for text in ["alpha", "", " padded ", "omega"] {
+            sst.add(text);
+        }
+        let sst_len = 4;
+        assert!(sst.get(sst_len - 1).is_some() && sst.get(sst_len).is_none());
+        let types = [
+            CellTypeTag::None,
+            CellTypeTag::SharedString,
+            CellTypeTag::Number,
+            CellTypeTag::Boolean,
+            CellTypeTag::Error,
+            CellTypeTag::InlineString,
+            CellTypeTag::FormulaString,
+            CellTypeTag::Date,
+        ];
+        let inputs = classification_inputs(sst_len);
+        let values = inputs
+            .iter()
+            .map(|input| Some(input.as_str()))
+            .chain([None]);
+        let mut compared = 0usize;
+        for value in values {
+            if let Some(index) = value {
+                assert_eq!(
+                    resolve_sst_value(&sst, index),
+                    reference::resolve_sst_value(&sst, index),
+                    "{index:?}"
+                );
+            }
+            for cell_type in types {
+                for promote in [false, true] {
+                    for inline in [None, Some("inline text")] {
+                        let actual = classify_cell_scalar(
+                            cell_type,
+                            value,
+                            inline.map(Cow::Borrowed),
+                            &sst,
+                            promote,
+                        )
+                        .map_err(|error| error.to_string());
+                        let expected = reference::classify_cell_scalar(
+                            cell_type,
+                            value,
+                            inline.map(Cow::Borrowed),
+                            &sst,
+                            promote,
+                        )
+                        .map_err(|error| error.to_string());
+                        let context = format!("{cell_type:?} {value:?} {promote} {inline:?}");
+                        assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{context}");
+                        for formula in [None, Some("SUM(A1:A2)")] {
+                            let actual = classify_cell_value(
+                                cell_type,
+                                value,
+                                formula.map(String::from),
+                                inline.map(Cow::Borrowed),
+                                &sst,
+                                promote,
+                            )
+                            .map_err(|error| error.to_string());
+                            let expected = reference::classify_cell_value(
+                                cell_type,
+                                value,
+                                formula.map(String::from),
+                                inline.map(Cow::Borrowed),
+                                &sst,
+                                promote,
+                            )
+                            .map_err(|error| error.to_string());
+                            assert_eq!(
+                                format!("{actual:?}"),
+                                format!("{expected:?}"),
+                                "{context} {formula:?}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, (inputs.len() + 1) * types.len() * 2 * 2 * 2);
+    }
+
+    #[test]
+    fn resolve_matches_reference() {
+        let mut sst = SharedStringTable::new();
+        for text in ["alpha", "", " padded ", "omega"] {
+            sst.add(text);
+        }
+        let style_is_date = [false, true];
+        let types = [
+            CellTypeTag::None,
+            CellTypeTag::SharedString,
+            CellTypeTag::Number,
+            CellTypeTag::Boolean,
+            CellTypeTag::Error,
+            CellTypeTag::InlineString,
+            CellTypeTag::FormulaString,
+            CellTypeTag::Date,
+        ];
+        let formulas = [
+            None,
+            Some(sheetkit_xml::worksheet::CellFormula {
+                t: None,
+                reference: None,
+                si: None,
+                value: Some("SUM(A1:A2)".to_string()),
+            }),
+            Some(sheetkit_xml::worksheet::CellFormula {
+                t: None,
+                reference: None,
+                si: None,
+                value: None,
+            }),
+        ];
+        let inlines = [
+            None,
+            Some(sheetkit_xml::worksheet::InlineString {
+                t: Some("inline text".to_string()),
+                r: vec![],
+                r_ph: vec![],
+            }),
+        ];
+        let inputs = classification_inputs(4);
+        let values = inputs
+            .iter()
+            .map(|input| Some(input.as_str()))
+            .chain([None]);
+        let mut compared = 0usize;
+        for value in values {
+            for cell_type in types {
+                for style in [None, Some(0), Some(1), Some(7)] {
+                    for formula in &formulas {
+                        for inline in &inlines {
+                            let cell = Cell {
+                                r: "A1".try_into().unwrap(),
+                                col: 1,
+                                s: style,
+                                t: cell_type,
+                                v: value.map(String::from),
+                                f: formula.clone().map(Box::new),
+                                is: inline.clone().map(Box::new),
+                            };
+                            let promote = style
+                                .and_then(|idx| style_is_date.get(idx as usize).copied())
+                                .unwrap_or(false);
+                            let inline_text = if cell_type == CellTypeTag::InlineString {
+                                inline.as_ref().map(inline_string_text)
+                            } else {
+                                None
+                            };
+                            let expected = reference::classify_cell_value(
+                                cell_type,
+                                value,
+                                formula
+                                    .as_ref()
+                                    .map(|f| f.value.clone().unwrap_or_default()),
+                                inline_text,
+                                &sst,
+                                promote,
+                            )
+                            .map_err(|error| error.to_string());
+                            let actual = try_resolve_cell_value(&cell, &sst, &style_is_date)
+                                .map_err(|error| error.to_string());
+                            let context = format!("{cell:?}");
+                            assert_eq!(format!("{actual:?}"), format!("{expected:?}"), "{context}");
+                            assert_eq!(
+                                format!("{:?}", resolve_cell_value(&cell, &sst, &style_is_date)),
+                                format!("{:?}", expected.unwrap_or(CellValue::Empty)),
+                                "{context}"
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, (inputs.len() + 1) * types.len() * 4 * 3 * 2);
     }
 }
