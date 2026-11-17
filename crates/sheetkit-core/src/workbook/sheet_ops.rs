@@ -63,6 +63,16 @@ fn shift_duplicated_row_formula(
     )
 }
 
+/// The owner sheet of `chart_path` in an owner map, or the error that
+/// rejects a structural edit when the chart has none.
+fn chart_owner(owners: &HashMap<String, usize>, chart_path: &str) -> Result<usize> {
+    owners.get(chart_path).copied().ok_or_else(|| {
+        Error::InvalidArgument(format!(
+            "cannot structurally edit a workbook with an unresolved chart owner '{chart_path}'"
+        ))
+    })
+}
+
 /// Shift a single-cell anchor such as a comment reference. Returns `None`
 /// when the cell was removed; unparseable references are kept unchanged.
 fn shift_cell_anchor(reference: &str, edit: StructuralShift) -> Result<Option<String>> {
@@ -1917,12 +1927,12 @@ impl Workbook {
             start: start_row,
             count,
         };
-        self.prepare_reference_shift(sheet_idx, edit)?;
+        let raw_chart_patches = self.prepare_reference_shift(sheet_idx, edit)?;
         {
             let ws = self.worksheet_mut_by_index(sheet_idx)?;
             crate::row::insert_rows(ws, start_row, count)?;
         }
-        self.apply_reference_shift_for_sheet(sheet_idx, edit)
+        self.apply_reference_shift_for_sheet(sheet_idx, edit, raw_chart_patches)
     }
 
     /// Remove a single row from the named sheet, shifting rows below it up.
@@ -1938,12 +1948,12 @@ impl Workbook {
             start: row,
             count: 1,
         };
-        self.prepare_reference_shift(sheet_idx, edit)?;
+        let raw_chart_patches = self.prepare_reference_shift(sheet_idx, edit)?;
         {
             let ws = self.worksheet_mut_by_index(sheet_idx)?;
             crate::row::remove_row(ws, row)?;
         }
-        self.apply_reference_shift_for_sheet(sheet_idx, edit)
+        self.apply_reference_shift_for_sheet(sheet_idx, edit, raw_chart_patches)
     }
 
     /// Duplicate a row, inserting the copy directly below.
@@ -1956,13 +1966,13 @@ impl Workbook {
             start: target_row,
             count: 1,
         };
-        self.prepare_reference_shift(sheet_idx, edit)?;
+        let raw_chart_patches = self.prepare_reference_shift(sheet_idx, edit)?;
         {
             let ws = self.worksheet_mut_by_index(sheet_idx)?;
             crate::row::duplicate_row(ws, row)?;
         }
         let duplicated_formulas = self.take_duplicated_row_formulas(sheet_idx, target_row)?;
-        self.apply_reference_shift_for_sheet(sheet_idx, edit)?;
+        self.apply_reference_shift_for_sheet(sheet_idx, edit, raw_chart_patches)?;
         self.restore_duplicated_row_formulas(sheet_idx, target_row, duplicated_formulas)
     }
 
@@ -2131,12 +2141,12 @@ impl Workbook {
             start: start_col,
             count,
         };
-        self.prepare_reference_shift(sheet_idx, edit)?;
+        let raw_chart_patches = self.prepare_reference_shift(sheet_idx, edit)?;
         {
             let ws = self.worksheet_mut_by_index(sheet_idx)?;
             crate::col::insert_cols(ws, col, count)?;
         }
-        self.apply_reference_shift_for_sheet(sheet_idx, edit)
+        self.apply_reference_shift_for_sheet(sheet_idx, edit, raw_chart_patches)
     }
 
     /// Remove a single column from the named sheet.
@@ -2150,12 +2160,12 @@ impl Workbook {
             start: col_num,
             count: 1,
         };
-        self.prepare_reference_shift(sheet_idx, edit)?;
+        let raw_chart_patches = self.prepare_reference_shift(sheet_idx, edit)?;
         {
             let ws = self.worksheet_mut_by_index(sheet_idx)?;
             crate::col::remove_col(ws, col)?;
         }
-        self.apply_reference_shift_for_sheet(sheet_idx, edit)
+        self.apply_reference_shift_for_sheet(sheet_idx, edit, raw_chart_patches)
     }
 
     /// Reindex per-sheet maps after deleting a sheet.
@@ -2193,11 +2203,13 @@ impl Workbook {
     ///
     /// A row-limited or streamed workbook cannot safely update references
     /// outside the materialized window, so reject it before any mutation.
+    /// Returns the rewritten bytes of the raw chart parts whose series
+    /// formulas the edit changes, for `apply_reference_shift_for_sheet`.
     fn prepare_reference_shift(
         &mut self,
         target_sheet_idx: usize,
         edit: StructuralShift,
-    ) -> Result<()> {
+    ) -> Result<Vec<(String, Vec<u8>)>> {
         if self.sheet_rows_limit.is_some() {
             return Err(Error::InvalidArgument(
                 "cannot structurally edit a workbook opened with sheet_rows".into(),
@@ -2206,11 +2218,6 @@ impl Workbook {
         if !self.streamed_sheets.is_empty() {
             return Err(Error::InvalidArgument(
                 "cannot structurally edit a workbook containing streamed sheets".into(),
-            ));
-        }
-        if !self.raw_charts.is_empty() {
-            return Err(Error::InvalidArgument(
-                "cannot structurally edit a workbook with raw charts".into(),
             ));
         }
         self.ensure_drawing_relationships_hydratable(target_sheet_idx)?;
@@ -2230,10 +2237,51 @@ impl Workbook {
         self.hydrate_tables()?;
         self.validate_typed_chart_ownership()?;
         self.validate_retained_raw_graph_patches(target_sheet_idx, edit)?;
+        let raw_chart_patches = self.shift_raw_chart_references(target_sheet_idx, edit)?;
         self.validate_comment_shift(target_sheet_idx, edit)?;
         self.hydrate_comments_for_structural_edit(target_sheet_idx)?;
         self.hydrate_threaded_comments()?;
-        Ok(())
+        Ok(raw_chart_patches)
+    }
+
+    /// Shift the series formulas of every chart part kept as raw XML for a
+    /// structural edit of `target_sheet_idx`, without mutating the workbook.
+    /// Returns the patched bytes of the parts with a changed formula; parts
+    /// that no formula change touches are not listed.
+    fn shift_raw_chart_references(
+        &self,
+        target_sheet_idx: usize,
+        edit: StructuralShift,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        if self.raw_charts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let typed_paths: HashSet<&str> =
+            self.charts.iter().map(|(path, _)| path.as_str()).collect();
+        let owners = self.chart_owners();
+        let target_sheet_name_lowercase = self.worksheets[target_sheet_idx].0.to_lowercase();
+        let mut patches = Vec::new();
+        for (path, data) in &self.raw_charts {
+            // Save writes the typed chart for a path that has both.
+            if typed_paths.contains(path.as_str()) {
+                continue;
+            }
+            let owner_sheet_idx = chart_owner(&owners, path)?;
+            let raw = self.clean_raw_graph_part(path).unwrap_or(data);
+            let patched = super::raw_chart::rewrite_raw_chart_formulas(path, raw, |formula| {
+                shift_references_for_owner(
+                    formula,
+                    owner_sheet_idx,
+                    target_sheet_idx,
+                    &target_sheet_name_lowercase,
+                    edit,
+                )
+            })?;
+            if let Some(patched) = patched {
+                patches.push((path.clone(), patched));
+            }
+        }
+        Ok(patches)
     }
 
     /// Lowercased names already used by tables (name and display name),
@@ -2403,11 +2451,12 @@ impl Workbook {
         edit: StructuralShift,
     ) -> Result<()> {
         let target_sheet_name_lowercase = self.worksheets[target_sheet_idx].0.to_lowercase();
+        let owners = self.chart_owners();
         for (path, chart) in &self.charts {
             let Some(raw) = self.raw_graph_parts.get(path) else {
                 continue;
             };
-            let owner = self.chart_owner_sheet_idx(path)?;
+            let owner = chart_owner(&owners, path)?;
             let mut shifted = chart.clone();
             let mut replacements = Vec::new();
             visit_chart_references(&mut shifted, |formula| {
@@ -2542,8 +2591,27 @@ impl Workbook {
                         "cannot structurally edit a workbook with an unresolved chart owner '{path}'"
                     ))
                 })?;
-                let mut chart = crate::workbook::aux::parse_aux_xml::<ChartSpace>(path, bytes)?;
-                visit_chart_references(&mut chart, |formula| validate(formula, owner_sheet_idx))?;
+                // A chart the typed model cannot read is hydrated as raw XML
+                // and shifted by rewriting its formula texts.
+                match crate::workbook::aux::parse_aux_xml::<ChartSpace>(path, bytes) {
+                    Ok(mut chart) => visit_chart_references(&mut chart, |formula| {
+                        validate(formula, owner_sheet_idx)
+                    })?,
+                    Err(error) => {
+                        if sheetkit_xml::element_budget::violation().is_some() {
+                            return Err(error);
+                        }
+                        super::raw_chart::rewrite_raw_chart_formulas(path, bytes, |formula| {
+                            shift_references_for_owner(
+                                formula,
+                                owner_sheet_idx,
+                                target_sheet_idx,
+                                &target_sheet_name_lowercase,
+                                edit,
+                            )
+                        })?;
+                    }
+                }
             }
         }
         Ok(())
@@ -2552,10 +2620,10 @@ impl Workbook {
     /// Owner sheet of every chart reachable from a worksheet drawing, by
     /// resolved chart path.
     ///
-    /// A chart belongs to the first sheet, in `worksheet_rels` iteration
-    /// order, with a drawing relationship to an existing drawing whose
-    /// relationships include a chart relationship to it. One pass over the
-    /// worksheet relationships; each drawing's relationships are read once.
+    /// A chart belongs to the lowest-indexed sheet with a drawing
+    /// relationship to an existing drawing whose relationships include a
+    /// chart relationship to it. One pass over the worksheet relationships;
+    /// each drawing's relationships are read once.
     fn deferred_chart_owners(&self) -> HashMap<String, usize> {
         use crate::workbook::aux::AuxCategory;
 
@@ -2625,40 +2693,59 @@ impl Workbook {
                             .unwrap_or_default()
                         });
                 for chart_path in charts.iter() {
-                    owners.entry(chart_path.clone()).or_insert(*sheet_idx);
+                    owners
+                        .entry(chart_path.clone())
+                        .and_modify(|owner| *owner = (*owner).min(*sheet_idx))
+                        .or_insert(*sheet_idx);
                 }
             }
         }
         owners
     }
 
-    fn chart_owner_sheet_idx(&self, chart_path: &str) -> Result<usize> {
-        self.worksheet_drawings
-            .iter()
-            .find_map(|(sheet_idx, drawing_idx)| {
-                self.drawing_rels
-                    .get(drawing_idx)
-                    .and_then(|relationships| {
-                        relationships.relationships.iter().find_map(|relationship| {
-                            (relationship.rel_type == rel_types::CHART
-                                && resolve_relationship_target(
-                                    &self.drawings[*drawing_idx].0,
-                                    &relationship.target,
-                                ) == chart_path)
-                                .then_some(*sheet_idx)
-                        })
-                    })
-            })
-            .ok_or_else(|| {
-                Error::InvalidArgument(format!(
-                    "cannot structurally edit a workbook with an unresolved chart owner '{chart_path}'"
-                ))
-            })
+    /// Owner sheet of every chart referenced by a parsed worksheet drawing,
+    /// by resolved chart path.
+    ///
+    /// A chart belongs to the lowest-indexed sheet whose drawing has a chart
+    /// relationship to it. Each drawing's relationships are resolved once,
+    /// so the cost is linear in sheets and drawing relationships.
+    fn chart_owners(&self) -> HashMap<String, usize> {
+        let mut drawing_owners: HashMap<usize, usize> = HashMap::new();
+        for (&sheet_idx, &drawing_idx) in &self.worksheet_drawings {
+            drawing_owners
+                .entry(drawing_idx)
+                .and_modify(|owner| *owner = (*owner).min(sheet_idx))
+                .or_insert(sheet_idx);
+        }
+        let mut owners: HashMap<String, usize> = HashMap::new();
+        for (drawing_idx, sheet_idx) in drawing_owners {
+            let (Some((drawing_path, _)), Some(relationships)) = (
+                self.drawings.get(drawing_idx),
+                self.drawing_rels.get(&drawing_idx),
+            ) else {
+                continue;
+            };
+            for relationship in relationships
+                .relationships
+                .iter()
+                .filter(|relationship| relationship.rel_type == rel_types::CHART)
+            {
+                owners
+                    .entry(resolve_relationship_target(
+                        drawing_path,
+                        &relationship.target,
+                    ))
+                    .and_modify(|owner| *owner = (*owner).min(sheet_idx))
+                    .or_insert(sheet_idx);
+            }
+        }
+        owners
     }
 
     fn validate_typed_chart_ownership(&self) -> Result<()> {
+        let owners = self.chart_owners();
         for (path, _) in &self.charts {
-            self.chart_owner_sheet_idx(path)?;
+            chart_owner(&owners, path)?;
         }
         Ok(())
     }
@@ -2787,8 +2874,9 @@ impl Workbook {
                 shift_table_definition(table, edit)?;
             }
         }
+        let chart_owners = self.chart_owners();
         for (path, chart) in &self.charts {
-            let owner_sheet_idx = self.chart_owner_sheet_idx(path)?;
+            let owner_sheet_idx = chart_owner(&chart_owners, path)?;
             let mut chart = chart.clone();
             visit_chart_references(&mut chart, |formula| validate(formula, owner_sheet_idx))?;
         }
@@ -2993,6 +3081,7 @@ impl Workbook {
         &mut self,
         sheet_idx: usize,
         edit: StructuralShift,
+        raw_chart_patches: Vec<(String, Vec<u8>)>,
     ) -> Result<()> {
         let shift_cell = |col: u32, row: u32| edit.shift_point(col, row);
         let target_sheet_name_lowercase = self.worksheets[sheet_idx].0.to_lowercase();
@@ -3341,10 +3430,11 @@ impl Workbook {
         }
 
         let mut dirty_chart_paths = Vec::new();
+        let chart_owners = self.chart_owners();
         for chart_idx in 0..self.charts.len() {
             let mut changed = false;
             let mut replacements = Vec::new();
-            let owner_sheet_idx = self.chart_owner_sheet_idx(&self.charts[chart_idx].0)?;
+            let owner_sheet_idx = chart_owner(&chart_owners, &self.charts[chart_idx].0)?;
             {
                 let chart = &mut self.charts[chart_idx].1;
                 visit_chart_references(chart, |formula| {
@@ -3378,6 +3468,18 @@ impl Workbook {
         }
         for path in dirty_chart_paths {
             self.mark_graph_part_dirty(&path);
+        }
+        if !raw_chart_patches.is_empty() {
+            let mut patches: HashMap<String, Vec<u8>> = raw_chart_patches.into_iter().collect();
+            for (path, data) in &mut self.raw_charts {
+                if let Some(patched) = patches.remove(path) {
+                    // A retained clean copy is what save writes; keep both equal.
+                    if let Some(retained) = self.raw_graph_parts.get_mut(path) {
+                        retained.clone_from(&patched);
+                    }
+                    *data = patched;
+                }
+            }
         }
 
         // Drawing anchors attached to this sheet.
@@ -5139,14 +5241,17 @@ mod tests {
         source.raw_graph_parts.insert(
             drawing_path.clone(),
             drawing
-                .replace("</wsDr>", "<xdr:opaque><xdr:keep/></xdr:opaque></wsDr>")
+                .replace(
+                    "</xdr:wsDr>",
+                    "<xdr:opaque><xdr:keep/></xdr:opaque></xdr:wsDr>",
+                )
                 .into_bytes(),
         );
         source.dirty_graph_parts.remove(&drawing_path);
         source.raw_graph_parts.insert(
             chart_path.clone(),
             chart
-                .replace("</chartSpace>", "<c:extLst><c:ext uri=\"{opaque}\"><c:dLbls/><c:dateAx/><c:spPr/></c:ext></c:extLst></chartSpace>")
+                .replace("</c:chartSpace>", "<c:extLst><c:ext uri=\"{opaque}\"><c:dLbls/><c:dateAx/><c:spPr/></c:ext></c:extLst></c:chartSpace>")
                 .into_bytes(),
         );
         source.dirty_graph_parts.remove(&chart_path);
@@ -5294,16 +5399,35 @@ mod tests {
         )
         .unwrap();
         wb.set_cell_value("Sheet1", "A1", "unchanged").unwrap();
+        let chart_path = wb.charts[0].0.clone();
         wb.save(&path).unwrap();
 
         let mut lazy = Workbook::open(&path).unwrap();
-        let error = lazy.insert_rows("Sheet1", 2, 1).unwrap_err();
-        assert!(matches!(error, Error::XmlDeserialize(_)));
-        assert!(lazy.raw_charts.is_empty());
-        assert!(lazy.charts.is_empty());
+        let malformed_chart = concat!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">"#,
+            "<c:chart><c:plotArea>"
+        )
+        .as_bytes()
+        .to_vec();
         assert!(lazy
             .deferred_parts
-            .has_category(crate::workbook::aux::AuxCategory::Charts));
+            .remove_path(AuxCategory::Charts, &chart_path)
+            .is_some());
+        assert!(lazy
+            .deferred_parts
+            .insert(chart_path.clone(), malformed_chart.clone()));
+        let error = lazy.insert_rows("Sheet1", 2, 1).unwrap_err();
+        assert!(
+            matches!(&error, Error::XmlDeserialize(message) if message.starts_with(&chart_path)),
+            "{error:?}"
+        );
+        assert!(lazy.raw_charts.is_empty());
+        assert!(lazy.charts.is_empty());
+        assert_eq!(
+            lazy.deferred_parts
+                .get_path(AuxCategory::Charts, &chart_path),
+            Some(malformed_chart.as_slice())
+        );
         assert_eq!(
             lazy.get_cell_value("Sheet1", "A1").unwrap(),
             CellValue::String("unchanged".into())

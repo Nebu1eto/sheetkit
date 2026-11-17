@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::namespaces;
 
-/// Root element for a spreadsheet drawing part.
+/// Root element for a spreadsheet drawing part, written as `xdr:wsDr`.
+/// The deserializer does not check the root name, so parts with an
+/// unprefixed root, as SheetKit 1.0 wrote them, still load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename = "wsDr")]
+#[serde(rename = "xdr:wsDr")]
 pub struct WsDr {
     #[serde(rename = "@xmlns:xdr", default = "default_spreadsheet_drawing_ns")]
     pub xmlns_xdr: String,
@@ -506,6 +508,31 @@ mod tests {
         assert_eq!(dr.xmlns_r, namespaces::RELATIONSHIPS);
         assert!(dr.two_cell_anchors.is_empty());
         assert!(dr.one_cell_anchors.is_empty());
+    }
+
+    #[test]
+    fn test_ws_dr_root_is_in_the_drawing_namespace() {
+        let xml = quick_xml::se::to_string(&WsDr::default()).unwrap();
+        assert!(xml.starts_with("<xdr:wsDr xmlns:xdr=\""), "{xml}");
+    }
+
+    #[test]
+    fn test_ws_dr_reads_prefixed_and_unprefixed_roots() {
+        let body = concat!(
+            r#" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">"#,
+            "<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>",
+            "<xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col>",
+            "<xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>",
+            "<xdr:clientData/></xdr:twoCellAnchor>"
+        );
+        let prefixed: WsDr =
+            quick_xml::de::from_str(&format!("<xdr:wsDr{body}</xdr:wsDr>")).unwrap();
+        let unprefixed: WsDr = quick_xml::de::from_str(&format!("<wsDr{body}</wsDr>")).unwrap();
+        assert_eq!(prefixed, unprefixed);
+        assert_eq!(
+            quick_xml::se::to_string(&prefixed).unwrap(),
+            quick_xml::se::to_string(&unprefixed).unwrap()
+        );
     }
 
     #[test]

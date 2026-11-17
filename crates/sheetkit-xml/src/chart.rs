@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::namespaces;
 
-/// Root element for a chart part.
+/// Root element for a chart part, written as `c:chartSpace`. The
+/// deserializer does not check the root name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename = "chartSpace")]
+#[serde(rename = "c:chartSpace")]
 pub struct ChartSpace {
     #[serde(rename = "@xmlns:c", default = "default_chart_ns")]
     pub xmlns_c: String,
@@ -694,6 +695,13 @@ mod tests {
         assert_eq!(cs.xmlns_c, namespaces::DRAWING_ML_CHART);
         assert_eq!(cs.xmlns_a, namespaces::DRAWING_ML);
         assert_eq!(cs.xmlns_r, namespaces::RELATIONSHIPS);
+    }
+
+    #[test]
+    fn test_chart_space_root_is_in_the_chart_namespace() {
+        let xml = quick_xml::se::to_string(&ChartSpace::default()).unwrap();
+        assert!(xml.starts_with("<c:chartSpace xmlns:c=\""), "{xml}");
+        assert!(xml.ends_with("</c:chartSpace>"), "{xml}");
     }
 
     #[test]

@@ -9,8 +9,9 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use sheetkit_core::cell::CellValue;
+use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::style::{FontStyle, Style};
-use sheetkit_core::workbook::Workbook;
+use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 
 const SCALE: u32 = 16;
 const MAX_GROWTH: u32 = 64;
@@ -479,4 +480,77 @@ fn set_sheet_data_merges_with_rows_and_cells_around_the_range() {
     let saved = wb.save_to_buffer().unwrap();
     let sheet = read_part(&saved, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<row r="3""#), "{sheet}");
+}
+/// Sheet1 with `count` column charts over A1:B3, all in one drawing.
+fn many_charts_workbook(count: u32) -> Workbook {
+    let mut wb = Workbook::new();
+    for row in 1..=3 {
+        wb.set_cell_value("Sheet1", &format!("A{row}"), f64::from(row))
+            .unwrap();
+        wb.set_cell_value("Sheet1", &format!("B{row}"), f64::from(row))
+            .unwrap();
+    }
+    let config = ChartConfig {
+        chart_type: ChartType::Col,
+        title: None,
+        series: vec![ChartSeries {
+            name: "Sheet1!$B$1".into(),
+            categories: "Sheet1!$A$2:$A$3".into(),
+            values: "Sheet1!$B$2:$B$3".into(),
+            x_values: None,
+            bubble_sizes: None,
+        }],
+        show_legend: false,
+        view_3d: None,
+    };
+    for index in 0..count {
+        let row = index * 2 + 1;
+        wb.add_chart(
+            "Sheet1",
+            &format!("D{row}"),
+            &format!("F{}", row + 1),
+            &config,
+        )
+        .unwrap();
+    }
+    wb
+}
+
+#[test]
+fn structural_edit_chart_owner_lookup_scales_linearly() {
+    // Each chart's owner sheet was found by rescanning every chart
+    // relationship of every drawing, for charts created in the session and
+    // for charts read from a package.
+    const SMALL: u32 = 40;
+    let small = many_charts_workbook(SMALL).save_to_buffer().unwrap();
+    let large = many_charts_workbook(SMALL * SCALE)
+        .save_to_buffer()
+        .unwrap();
+    let package = |count: u32| if count == SMALL { &small } else { &large };
+    // Auxiliary parts load at open, so the timing covers only the edit.
+    let options = OpenOptions::new()
+        .read_mode(ReadMode::Eager)
+        .aux_parts(AuxParts::EagerLoad);
+    let insert_row = |wb: &mut Workbook| wb.insert_rows("Sheet1", 1, 1).unwrap();
+
+    assert_near_linear(
+        "insert_rows with charts read from a package",
+        |count| Workbook::open_from_buffer_with_options(package(count), &options).unwrap(),
+        insert_row,
+        SMALL,
+    );
+    assert_near_linear(
+        "insert_rows with charts created in the session",
+        many_charts_workbook,
+        insert_row,
+        SMALL,
+    );
+
+    let mut wb = Workbook::open_from_buffer(&large).unwrap();
+    insert_row(&mut wb);
+    let saved = wb.save_to_buffer().unwrap();
+    for number in [1, SMALL * SCALE] {
+        let chart = read_part(&saved, &format!("xl/charts/chart{number}.xml"));
+        assert!(chart.contains("<c:f>Sheet1!$A$3:$A$4</c:f>"), "{chart}");
+    }
 }

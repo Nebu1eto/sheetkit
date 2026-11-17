@@ -110,6 +110,7 @@ mod features;
 mod io;
 pub mod open_options;
 pub(crate) mod package_reader;
+mod raw_chart;
 mod sheet_ops;
 mod source;
 #[cfg(test)]
