@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type FormulaLimits, isResourceLimitError, Workbook } from '../index.js';
 import { captureError, captureResourceLimitError } from './helpers/errors.js';
+import { untrustedWorkbook } from './helpers/trust.js';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -89,8 +90,10 @@ describe('formula limits', () => {
     expect(error.limit).toBe(5n);
   });
 
-  it('accepts every ceiling and rejects one more with a validation error', () => {
-    const workbook = new Workbook();
+  it('accepts every ceiling and rejects one more with a validation error when untrusted', () => {
+    const workbook = untrustedWorkbook();
+
+    expect(workbook.trust).toBe('untrusted');
 
     expect(workbook.evaluateFormula('Sheet1', '1+1', CEILINGS)).toBe(2);
 
@@ -102,6 +105,27 @@ describe('formula limits', () => {
       expect(error.stage, name).toBe('validate');
       expect(error.limit, name).toBe(BigInt(ceiling));
       expect(error.observed, name).toBe(BigInt(ceiling + 1));
+    }
+  });
+
+  it('accepts values above the untrusted ceilings when trusted, except the stack bounds', () => {
+    const workbook = new Workbook();
+    const stackBound = new Set(['perFormulaNestingDepth', 'perFormulaBinaryChainDepth']);
+    const entries = Object.entries(CEILINGS);
+
+    expect(workbook.trust).toBe('trusted');
+
+    for (const [name, ceiling] of entries.filter(([key]) => stackBound.has(key))) {
+      const error = captureResourceLimitError(() =>
+        workbook.evaluateFormula('Sheet1', '1+1', { [name]: ceiling + 1 }),
+      );
+
+      expect(error.stage, name).toBe('validate');
+      expect(error.limit, name).toBe(BigInt(ceiling));
+    }
+
+    for (const [name, ceiling] of entries.filter(([key]) => !stackBound.has(key))) {
+      expect(workbook.evaluateFormula('Sheet1', '1+1', { [name]: ceiling + 1 }), name).toBe(2);
     }
   });
 

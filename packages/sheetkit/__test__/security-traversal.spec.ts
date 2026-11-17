@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isResourceLimitError, MAX_CSV_OUTPUT_BYTES, SheetData, Workbook } from '../index.js';
 import { captureError } from './helpers/errors.js';
+import { untrustedWorkbook } from './helpers/trust.js';
 
 const sparseLimits = {
   maxRows: 2,
@@ -224,7 +225,7 @@ describe('secure worksheet traversal', () => {
     for (const action of actions) expectTraversalLimit(captureError(action));
 
     const hardCeiling = captureError(() =>
-      workbook.getRowsBufferV2('Sheet1', {
+      untrustedWorkbook().getRowsBufferV2('Sheet1', {
         limits: { maxCells: 100_000_001 },
       }),
     );
@@ -235,6 +236,10 @@ describe('secure worksheet traversal', () => {
     expect(hardCeiling.dimension).toBe('cell_count');
     expect(hardCeiling.limit).toBe(100_000_000n);
     expect(hardCeiling.observed).toBe(100_000_001n);
+    // A trusted workbook has no ceiling above the Excel grid for cells.
+    expect(
+      workbook.getRowsBufferV2('Sheet1', { limits: { maxCells: 100_000_001 } }).length,
+    ).toBeGreaterThan(0);
 
     expect(() =>
       workbook.getRowsBufferV2('Sheet1', { limits: { maxOutputBytes: Number.POSITIVE_INFINITY } }),

@@ -678,6 +678,32 @@ pub struct JsOpenOptions {
     /// Decompressed entry size at or below which the compression ratio is
     /// not enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
     pub compression_ratio_floor_bytes: Option<f64>,
+    /// Maximum size one archive entry may declare. Untrusted default:
+    /// 256 MiB (at most 1 GiB); trusted: unlimited.
+    pub max_entry_declared_bytes: Option<f64>,
+    /// Maximum bytes actually read from one archive entry. Untrusted
+    /// default: 256 MiB (at most 1 GiB); trusted: unlimited.
+    pub max_entry_actual_bytes: Option<f64>,
+    /// Maximum sum of the sizes archive entries declare. Untrusted default:
+    /// 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`, when
+    /// also given, sets both aggregate limits and wins.
+    pub max_aggregate_declared_bytes: Option<f64>,
+    /// Maximum bytes actually read from all archive entries. Untrusted
+    /// default: 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`,
+    /// when also given, sets both aggregate limits and wins.
+    pub max_aggregate_actual_bytes: Option<f64>,
+    /// Maximum uncompressed-to-compressed ratio of one archive entry above
+    /// `compressionRatioFloorBytes`. Untrusted default: 100 (at most
+    /// 1,000); trusted: unlimited.
+    pub max_compression_ratio: Option<f64>,
+    /// Maximum raw package bytes the opened workbook retains. Untrusted
+    /// default: 512 MiB (at most 2 GiB); trusted: unlimited.
+    pub max_retained_package_bytes: Option<f64>,
+    /// How far the source of the file is trusted. Default: "untrusted",
+    /// which applies SheetKit's finite limits; "trusted" keeps only Excel
+    /// specification limits, safety checks, and limits set explicitly.
+    #[napi(ts_type = "'trusted' | 'untrusted'")]
+    pub trust: Option<String>,
     /// Maximum rows read per sheet. Omit to use the worksheet format maximum.
     pub sheet_rows: Option<f64>,
     /// Only parse sheets whose names are in this list. Omit to parse all sheets.

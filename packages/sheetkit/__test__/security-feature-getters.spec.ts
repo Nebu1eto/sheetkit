@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isResourceLimitError, Workbook } from '../index.js';
 import { captureError } from './helpers/errors.js';
+import { untrustedWorkbook } from './helpers/trust.js';
 
 // 66 references to one 4 MiB payload copy it 65 extra times (260 MiB), above
 // the 256 MiB repeated getter output budget that the Rust getters enforce.
@@ -21,9 +22,9 @@ function expectOutputBudgetError(error: Error) {
 }
 
 describe('feature getter output budget', () => {
-  it('rejects one long comment author shared by many comments', () => {
+  it('rejects one long comment author shared by many comments when untrusted', () => {
     const author = 'A'.repeat(PAYLOAD_CHARS);
-    const wb = new Workbook();
+    const wb = untrustedWorkbook();
 
     for (let row = 1; row <= OVER_BUDGET_REFERENCES; row++) {
       wb.addComment('Sheet1', { cell: `A${row}`, author, text: 'x' });
@@ -31,7 +32,7 @@ describe('feature getter output budget', () => {
 
     expectOutputBudgetError(captureError(() => wb.getComments('Sheet1')));
 
-    const small = new Workbook();
+    const small = untrustedWorkbook();
 
     for (let row = 1; row <= 3; row++) {
       small.addComment('Sheet1', { cell: `A${row}`, author, text: 'x' });
@@ -43,9 +44,9 @@ describe('feature getter output budget', () => {
     expect(comments.every((comment) => comment.author === author)).toBe(true);
   });
 
-  it('rejects one long person name shared by many threaded comments', () => {
+  it('rejects one long person name shared by many threaded comments when untrusted', () => {
     const author = 'P'.repeat(PAYLOAD_CHARS);
-    const wb = new Workbook();
+    const wb = untrustedWorkbook();
 
     for (let row = 1; row <= OVER_BUDGET_REFERENCES; row++) {
       wb.addThreadedComment('Sheet1', `A${row}`, { author, text: 'x' });
@@ -57,5 +58,33 @@ describe('feature getter output budget', () => {
 
     expect(one).toHaveLength(1);
     expect(one[0]?.author).toBe(author);
+  });
+
+  it('returns every shared comment author when trusted', () => {
+    const author = 'A'.repeat(PAYLOAD_CHARS);
+    const wb = new Workbook();
+
+    for (let row = 1; row <= OVER_BUDGET_REFERENCES; row++) {
+      wb.addComment('Sheet1', { cell: `A${row}`, author, text: 'x' });
+    }
+
+    const comments = wb.getComments('Sheet1');
+
+    expect(comments).toHaveLength(OVER_BUDGET_REFERENCES);
+    expect(comments.every((comment) => comment.author === author)).toBe(true);
+  });
+
+  it('returns every shared threaded comment person when trusted', () => {
+    const author = 'P'.repeat(PAYLOAD_CHARS);
+    const wb = new Workbook();
+
+    for (let row = 1; row <= OVER_BUDGET_REFERENCES; row++) {
+      wb.addThreadedComment('Sheet1', `A${row}`, { author, text: 'x' });
+    }
+
+    const threads = wb.getThreadedComments('Sheet1');
+
+    expect(threads).toHaveLength(OVER_BUDGET_REFERENCES);
+    expect(threads.every((thread) => thread.author === author)).toBe(true);
   });
 });

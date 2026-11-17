@@ -81,6 +81,10 @@ function snapshotValue(
  * are kept by reference; primitives are returned unchanged.
  */
 export function ownSnapshot<T>(value: T): T {
+  // An omitted option is returned as is without allocating the cycle map;
+  // snapshotValue would return it unchanged.
+  if (value === undefined || value === null) return value;
+
   // SAFETY: snapshotValue returns a primitive or leaf unchanged and otherwise
   // copies the value's own properties into an object of the same shape, so
   // every property the declared type promises is still present.

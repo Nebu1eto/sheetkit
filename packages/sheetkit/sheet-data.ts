@@ -37,6 +37,23 @@ export interface TypedOccupiedRow {
   cells: TypedOccupiedCell[];
 }
 
+/** Options for decoding a row buffer. */
+export interface SheetDataOptions {
+  /**
+   * Positional cells that `toArray()` and `rows()` may build from a sparse
+   * buffer. `Infinity` removes the limit. Default: the larger of 10,000,000
+   * and 4 per occupied cell.
+   */
+  maxPositionalCells?: number;
+}
+
+/**
+ * Appended to a resource-limit message whose limit is a default for
+ * untrusted workbooks that trust lifts; identical to the native suffix.
+ */
+export const TRUST_HINT_SUFFIX =
+  '; this is the default limit for untrusted workbooks: if the file comes from a trusted source, open it as trusted';
+
 const CELL_STRIDE = 9;
 const TYPE_EMPTY = 0x00;
 const TYPE_NUMBER = 0x01;
@@ -135,7 +152,9 @@ function columnNumberToName(n: number): string {
 
 /** The stable resource-limit error for positional rows that would amplify a sparse buffer. */
 function positionalLimitError(limit: number, observed: number): Error {
-  return Object.assign(new Error('resource limit exceeded during positional row decoding'), {
+  const hint = limit === MAX_POSITIONAL_CELLS ? TRUST_HINT_SUFFIX : '';
+
+  return Object.assign(new Error(`resource limit exceeded during positional row decoding${hint}`), {
     code: 'resource_limit_exceeded' as const,
     operation: 'data_traverse' as const,
     category: 'traversal' as const,
@@ -182,7 +201,22 @@ export class SheetData {
   /** Positional cell limit of a sparse buffer not yet checked; null otherwise. */
   #positionalLimit: number | null;
 
-  constructor(buffer: Buffer | null) {
+  /**
+   * Decode `buffer` (a row buffer of `getRowsBuffer` or `getRowsBufferV2`).
+   * `options.maxPositionalCells` must be a positive safe integer or
+   * `Infinity`.
+   */
+  constructor(buffer: Buffer | null, options?: SheetDataOptions) {
+    const maxPositionalCells = options?.maxPositionalCells;
+
+    if (
+      maxPositionalCells !== undefined &&
+      maxPositionalCells !== Infinity &&
+      (!Number.isSafeInteger(maxPositionalCells) || maxPositionalCells <= 0)
+    ) {
+      throw new TypeError('maxPositionalCells must be a positive safe integer or Infinity');
+    }
+
     const parsed = parseRowsBuffer(buffer);
 
     if (!parsed) {
@@ -217,9 +251,11 @@ export class SheetData {
     this.#rowIndex = parsed.rowIndex;
     this.#strings = parsed.format === 'v1' ? parsed.strings : null;
     this.#cellDataStart = parsed.cellDataStart;
-    this.#positionalLimit = this.#isSparse
-      ? Math.max(MAX_POSITIONAL_CELLS, parsed.totalCells * POSITIONAL_CELLS_PER_OCCUPIED_CELL)
-      : null;
+    this.#positionalLimit =
+      !this.#isSparse || maxPositionalCells === Infinity
+        ? null
+        : (maxPositionalCells ??
+          Math.max(MAX_POSITIONAL_CELLS, parsed.totalCells * POSITIONAL_CELLS_PER_OCCUPIED_CELL));
 
     if (!this.#isSparse) this.#rowCount = this.#denseOccupiedRowCount();
   }

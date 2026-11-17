@@ -106,19 +106,70 @@ fn is_shared_memory_view(env: &Env, value: &Unknown<'_>) -> Result<bool> {
     Ok(!is_array_buffer)
 }
 
+/// Resolve an open-time limit as the core does: a requested value equal to
+/// the untrusted default counts as unset under Trusted and takes
+/// `trusted`; any other value is explicit and kept.
+fn resolve_open_limit(
+    trust: sheetkit_core::Trust,
+    requested: u64,
+    untrusted_default: u64,
+    trusted: u64,
+) -> u64 {
+    if trust == sheetkit_core::Trust::Trusted && requested == untrusted_default {
+        trusted
+    } else {
+        requested
+    }
+}
+
+/// Check an explicit limit against the range `trust` accepts: `1..=`
+/// `untrusted_ceiling` when untrusted, at least 1 when trusted. Returns the
+/// `(limit, observed)` pair to report; zero reports the untrusted ceiling.
+fn explicit_limit_violation(
+    trust: sheetkit_core::Trust,
+    value: u64,
+    untrusted_ceiling: u64,
+) -> Option<(u64, u64)> {
+    let ceiling = if trust == sheetkit_core::Trust::Trusted {
+        u64::MAX
+    } else {
+        untrusted_ceiling
+    };
+    if value != 0 && value <= ceiling {
+        return None;
+    }
+    let limit = if value == 0 {
+        untrusted_ceiling
+    } else {
+        ceiling
+    };
+    Some((limit, value.max(limit.saturating_add(1))))
+}
+
 fn check_buffer_outer_input(
     options: &sheetkit_core::workbook::OpenOptions,
     observed: u64,
     encrypted: bool,
 ) -> std::result::Result<(), sheetkit_core::error::Error> {
-    let open_ceiling = sheetkit_core::workbook::OpenLimits::hard_ceiling().outer_input_bytes;
-    let open_limit = options.limits.outer_input_bytes;
-    if open_limit == 0 || open_limit > open_ceiling {
+    use sheetkit_core::workbook::OpenLimits;
+
+    let trust = options.trust;
+    let open_limit = resolve_open_limit(
+        trust,
+        options.limits.outer_input_bytes,
+        OpenLimits::default().outer_input_bytes,
+        OpenLimits::for_trust(sheetkit_core::Trust::Trusted).outer_input_bytes,
+    );
+    if let Some((limit, reported)) = explicit_limit_violation(
+        trust,
+        open_limit,
+        OpenLimits::hard_ceiling().outer_input_bytes,
+    ) {
         return Err(outer_input_error(
             sheetkit_core::ResourceOperation::WorkbookOpen,
             sheetkit_core::ResourceCategory::Archive,
-            open_ceiling,
-            open_limit.max(open_ceiling.saturating_add(1)),
+            limit,
+            reported,
             sheetkit_core::ResourceStage::Validate,
         ));
     }
@@ -133,14 +184,24 @@ fn check_buffer_outer_input(
     }
 
     if encrypted {
-        let crypt_ceiling = sheetkit_core::crypt::CryptLimits::hard_ceiling().outer_cfb_bytes;
-        let crypt_limit = options.crypt_limits.outer_cfb_bytes;
-        if crypt_limit == 0 || crypt_limit > crypt_ceiling {
+        use sheetkit_core::crypt::CryptLimits;
+
+        let crypt_limit = resolve_open_limit(
+            trust,
+            options.crypt_limits.outer_cfb_bytes,
+            CryptLimits::default().outer_cfb_bytes,
+            CryptLimits::for_trust(sheetkit_core::Trust::Trusted).outer_cfb_bytes,
+        );
+        if let Some((limit, reported)) = explicit_limit_violation(
+            trust,
+            crypt_limit,
+            CryptLimits::hard_ceiling().outer_cfb_bytes,
+        ) {
             return Err(outer_input_error(
                 sheetkit_core::ResourceOperation::Decrypt,
                 sheetkit_core::ResourceCategory::Container,
-                crypt_ceiling,
-                crypt_limit.max(crypt_ceiling.saturating_add(1)),
+                limit,
+                reported,
                 sheetkit_core::ResourceStage::Validate,
             ));
         }
@@ -313,8 +374,8 @@ impl Workbook {
         limits: Option<JsSaveLimits>,
         options: Option<JsSaveOptions>,
     ) -> Result<()> {
-        let limits =
-            js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
+            .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
         self.inner
@@ -332,8 +393,8 @@ impl Workbook {
         limits: Option<JsSaveLimits>,
         options: Option<JsSaveOptions>,
     ) -> Result<AsyncTask<SavePathTask>> {
-        let limits =
-            js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
+            .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
         Ok(
@@ -450,8 +511,8 @@ impl Workbook {
     /// Serialize the workbook to an in-memory Buffer.
     #[napi(catch_unwind, js_name = "writeBufferSync")]
     pub fn write_buffer_sync(&self, env: Env, limits: Option<JsSaveLimits>) -> Result<Buffer> {
-        let limits =
-            js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
+            .map_err(|error| map_core_error(&env, error))?;
         let buf = self
             .inner
             .save_to_buffer_with_limits(limits)
@@ -467,8 +528,8 @@ impl Workbook {
         env: Env,
         limits: Option<JsSaveLimits>,
     ) -> Result<AsyncTask<WriteBufferTask>> {
-        let limits =
-            js_save_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
+            .map_err(|error| map_core_error(&env, error))?;
         Ok(WriteBufferTask::new(self.inner.clone(), limits).into_async_task())
     }
 
@@ -483,7 +544,7 @@ impl Workbook {
         options: Option<JsSaveOptions>,
     ) -> Result<()> {
         let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
-        let limits = js_crypt_limits_to_core(limits.as_ref())
+        let limits = js_crypt_limits_to_core(limits.as_ref(), self.inner.default_crypt_limits())
             .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
@@ -492,7 +553,7 @@ impl Workbook {
                 &path,
                 &password,
                 limits,
-                sheetkit_core::save::SaveLimits::default(),
+                self.inner.default_save_limits(),
                 options,
                 symlinks,
             )
@@ -511,7 +572,7 @@ impl Workbook {
         options: Option<JsSaveOptions>,
     ) -> Result<AsyncTask<SavePasswordTask>> {
         let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
-        let limits = js_crypt_limits_to_core(limits.as_ref())
+        let limits = js_crypt_limits_to_core(limits.as_ref(), self.inner.default_crypt_limits())
             .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
@@ -548,6 +609,32 @@ impl Workbook {
             }
             .to_string()
         })
+    }
+
+    /// How far the source of this workbook is trusted: "untrusted" for
+    /// opened files unless the open options say otherwise, "trusted" for
+    /// `new Workbook()`.
+    #[napi(catch_unwind, getter, ts_return_type = "'trusted' | 'untrusted'")]
+    pub fn trust(&self) -> &'static str {
+        self.inner.trust().as_str()
+    }
+
+    /// Raise the trust level to `trust` ("trusted" or "untrusted"). Later
+    /// operations use its limits; limits set explicitly at open keep their
+    /// values. The same level is a no-op; lowering throws and leaves the
+    /// workbook unchanged.
+    #[napi(catch_unwind)]
+    pub fn set_trust(
+        &mut self,
+        env: Env,
+        #[napi(ts_arg_type = "'trusted' | 'untrusted'")] trust: String,
+    ) -> Result<()> {
+        let trust = trust
+            .parse::<sheetkit_core::Trust>()
+            .map_err(|error| map_core_error(&env, error))?;
+        self.inner_mut()?
+            .set_trust(trust)
+            .map_err(|error| map_core_error(&env, error))
     }
 
     /// Get the value of a cell. Returns string, number, boolean, DateValue,
@@ -1483,7 +1570,7 @@ impl Workbook {
         sheet_name: String,
         limits: Option<JsStreamLimits>,
     ) -> Result<JsStreamWriter> {
-        let limits = js_stream_limits_to_core(limits.as_ref())
+        let limits = js_stream_limits_to_core(limits.as_ref(), self.inner.default_stream_limits())
             .map_err(|error| map_core_error(&env, error))?;
         let writer = self
             .inner
@@ -1866,8 +1953,12 @@ impl Workbook {
         sheet: String,
         options: Option<JsTraversalOptions>,
     ) -> Result<Vec<JsRowData>> {
-        let options = js_traversal_options_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let options = js_traversal_options_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         if options.mode() != sheetkit_core::traversal::TraversalMode::Sparse {
             return Err(Error::from_reason(
                 "native getRows supports sparse traversal only; use getRowsBuffer for dense traversal",
@@ -1904,8 +1995,12 @@ impl Workbook {
         sheet: String,
         options: Option<JsTraversalOptions>,
     ) -> Result<Buffer> {
-        let options = js_traversal_options_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let options = js_traversal_options_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         let ws = self
             .inner
             .worksheet_xml_ref(&sheet)
@@ -1939,8 +2034,12 @@ impl Workbook {
         sheet: String,
         options: Option<JsTraversalOptions>,
     ) -> Result<Buffer> {
-        let options = js_traversal_options_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let options = js_traversal_options_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         let ws = self
             .inner
             .worksheet_xml_ref(&sheet)
@@ -1975,8 +2074,12 @@ impl Workbook {
         options: Option<JsTraversalOptions>,
         consumed_output_bytes: Option<f64>,
     ) -> Result<Vec<JsFormulaCell>> {
-        let options = js_traversal_options_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let options = js_traversal_options_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         let consumed_output_bytes = consumed_output_bytes
             .map(|value| finite_limit(value, "consumedOutputBytes"))
             .transpose()
@@ -2012,7 +2115,8 @@ impl Workbook {
 
     /// Apply cell data from a binary buffer to a sheet.
     /// The buffer must follow the raw transfer binary format.
-    /// Optionally specify a start cell (default "A1").
+    /// Optionally specify a start cell (default "A1"). Decoding uses the
+    /// workbook's traversal and formula limits.
     #[napi(catch_unwind)]
     pub fn set_sheet_data_buffer(
         &mut self,
@@ -2032,21 +2136,9 @@ impl Workbook {
         } else {
             &buffer
         };
-        let (start_col, start_row) = if let Some(ref cell) = start_cell {
-            sheetkit_core::utils::cell_ref::cell_name_to_coordinates(cell)
-                .map_err(|error| map_core_error(&env, error))?
-        } else {
-            (1, 1)
-        };
-        let workbook = self.inner_mut()?;
-        sheetkit_core::raw_transfer_write::validate_cell_transfer_target(workbook, &sheet)
-            .map_err(|error| map_core_error(&env, error))?;
-        let transfer = sheetkit_core::raw_transfer_write::raw_buffer_to_validated_cell_transfer(
-            bytes, start_row, start_col,
-        )
-        .map_err(|error| map_core_error(&env, error))?;
-        workbook
-            .set_validated_cell_transfer(&sheet, transfer)
+        let start_cell = start_cell.as_deref().unwrap_or("A1");
+        self.inner_mut()?
+            .set_sheet_data_buffer(&sheet, bytes, start_cell)
             .map_err(|error| map_core_error(&env, error))
     }
 
@@ -2059,8 +2151,12 @@ impl Workbook {
         sheet: String,
         options: Option<JsTraversalOptions>,
     ) -> Result<Vec<JsColData>> {
-        let options = js_traversal_options_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let options = js_traversal_options_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         if options.mode() != sheetkit_core::traversal::TraversalMode::Sparse {
             return Err(Error::from_reason("getCols supports sparse traversal only"));
         }
@@ -2091,8 +2187,9 @@ impl Workbook {
         formula: String,
         limits: Option<JsFormulaLimits>,
     ) -> Result<()> {
-        let limits = js_formula_limits_to_core(limits.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits =
+            js_formula_limits_to_core(limits.as_ref(), self.inner.default_formula_limits())
+                .map_err(|error| map_core_error(&env, error))?;
         self.inner_mut()?
             .set_cell_formula_with_limits(&sheet, &cell, &formula, limits)
             .map_err(|error| map_core_error(&env, error))
@@ -2109,8 +2206,9 @@ impl Workbook {
         formula: String,
         limits: Option<JsFormulaLimits>,
     ) -> Result<()> {
-        let limits = js_formula_limits_to_core(limits.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits =
+            js_formula_limits_to_core(limits.as_ref(), self.inner.default_formula_limits())
+                .map_err(|error| map_core_error(&env, error))?;
         self.inner_mut()?
             .fill_formula_with_limits(&sheet, &range, &formula, limits)
             .map_err(|error| map_core_error(&env, error))
@@ -2125,8 +2223,9 @@ impl Workbook {
         formula: String,
         limits: Option<JsFormulaLimits>,
     ) -> Result<Either5<Null, bool, f64, String, DateValue>> {
-        let limits = js_formula_limits_to_core(limits.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits =
+            js_formula_limits_to_core(limits.as_ref(), self.inner.default_formula_limits())
+                .map_err(|error| map_core_error(&env, error))?;
         let result = self
             .inner
             .evaluate_formula_with_limits(&sheet, &formula, limits)
@@ -2137,8 +2236,9 @@ impl Workbook {
     /// Recalculate all formula cells in the workbook.
     #[napi(catch_unwind)]
     pub fn calculate_all(&mut self, env: Env, limits: Option<JsFormulaLimits>) -> Result<()> {
-        let limits = js_formula_limits_to_core(limits.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits =
+            js_formula_limits_to_core(limits.as_ref(), self.inner.default_formula_limits())
+                .map_err(|error| map_core_error(&env, error))?;
         self.inner_mut()?
             .calculate_all_with_limits(limits)
             .map_err(|error| map_core_error(&env, error))
@@ -2152,8 +2252,12 @@ impl Workbook {
         config: JsPivotTableConfig,
         options: Option<JsTraversalOptions>,
     ) -> Result<()> {
-        let limits = js_dense_traversal_limits_to_core(options.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits = js_dense_traversal_limits_to_core(
+            options.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         precharge_pivot_config(&config, limits).map_err(|error| map_core_error(&env, error))?;
 
         let JsPivotTableConfig {
@@ -2617,8 +2721,12 @@ impl Workbook {
         options: JsRenderOptions,
         traversal: Option<JsTraversalOptions>,
     ) -> Result<String> {
-        let limits = js_dense_traversal_limits_to_core(traversal.as_ref())
-            .map_err(|error| map_core_error(&env, error))?;
+        let limits = js_dense_traversal_limits_to_core(
+            traversal.as_ref(),
+            self.inner.default_traversal_limits(),
+            self.inner.trust(),
+        )
+        .map_err(|error| map_core_error(&env, error))?;
         let render_opts = sheetkit_core::render::RenderOptions {
             sheet_name: options.sheet_name,
             range: options.range,
@@ -2671,8 +2779,8 @@ impl Workbook {
         env: Env,
         limits: Option<JsVbaLimits>,
     ) -> Result<Option<JsVbaProject>> {
-        let limits =
-            js_vba_limits_to_core(limits.as_ref()).map_err(|error| map_core_error(&env, error))?;
+        let limits = js_vba_limits_to_core(limits.as_ref(), self.inner.default_vba_limits())
+            .map_err(|error| map_core_error(&env, error))?;
         let project = self
             .inner
             .get_vba_modules_with_limits(limits)

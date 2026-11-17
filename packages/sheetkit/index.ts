@@ -78,13 +78,14 @@ import type {
   CellValue as SheetDataCellValue,
   TypedOccupiedCell,
 } from './sheet-data.js';
-import { SheetData } from './sheet-data.js';
+import { SheetData, TRUST_HINT_SUFFIX, type SheetDataOptions } from './sheet-data.js';
 
 export type {
   CellValue as SheetDataCellValue,
   DateValue,
   OccupiedCell,
   OccupiedRow,
+  SheetDataOptions,
   TypedOccupiedCell,
   TypedOccupiedRow,
 } from './sheet-data.js';
@@ -159,6 +160,14 @@ export type {
 
 /** Read mode controls how much of the .xlsx file is parsed during open. */
 export type ReadMode = 'lazy' | 'stream' | 'eager';
+
+/**
+ * How far the source of a workbook is trusted. `'untrusted'` (the default
+ * for opened files) applies SheetKit's finite quantity limits;
+ * `'trusted'` (the default for `new Workbook()`) keeps only Excel
+ * specification limits, safety checks, and limits set explicitly.
+ */
+export type TrustLevel = 'trusted' | 'untrusted';
 
 /**
  * Auxiliary parts loading policy.
@@ -365,6 +374,12 @@ export interface FormulaLimits {
 
 /** Options for controlling how a workbook is opened and parsed. */
 export interface OpenOptions {
+  /**
+   * How far the source of the file is trusted. Default: `'untrusted'`.
+   * Under `'trusted'`, every limit left unset (or set to its untrusted
+   * default) is lifted; limits set to other values still apply.
+   */
+  trust?: TrustLevel;
   /** Maximum bytes accepted from the outer ZIP or encrypted container. */
   maxOuterInputBytes?: number;
   /** Maximum bytes read from one XML part, including lazy hydration. */
@@ -382,13 +397,49 @@ export interface OpenOptions {
    * enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
    */
   compressionRatioFloorBytes?: number;
+  /**
+   * Maximum size one archive entry may declare. Untrusted default: 256 MiB
+   * (at most 1 GiB); trusted: unlimited.
+   */
+  maxEntryDeclaredBytes?: number;
+  /**
+   * Maximum bytes actually read from one archive entry. Untrusted default:
+   * 256 MiB (at most 1 GiB); trusted: unlimited.
+   */
+  maxEntryActualBytes?: number;
+  /**
+   * Maximum sum of the sizes archive entries declare. Untrusted default:
+   * 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`, when also
+   * given, sets both aggregate limits and wins.
+   */
+  maxAggregateDeclaredBytes?: number;
+  /**
+   * Maximum bytes actually read from all archive entries. Untrusted default:
+   * 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`, when also
+   * given, sets both aggregate limits and wins.
+   */
+  maxAggregateActualBytes?: number;
+  /**
+   * Maximum uncompressed-to-compressed ratio of one archive entry above
+   * `compressionRatioFloorBytes`. Untrusted default: 100 (at most 1,000);
+   * trusted: unlimited.
+   */
+  maxCompressionRatio?: number;
+  /**
+   * Maximum raw package bytes the opened workbook retains. Untrusted
+   * default: 512 MiB (at most 2 GiB); trusted: unlimited.
+   */
+  maxRetainedPackageBytes?: number;
   /** Read mode: "lazy" (recommended for read-only), "eager", or "stream". Default: "lazy". */
   readMode?: ReadMode;
   /** Only parse sheets whose names are in this list. Omit to parse all sheets. */
   sheets?: string[];
   /** Maximum rows read per sheet. Omit to use the worksheet format maximum. */
   sheetRows?: number;
-  /** Maximum total decompressed size of all ZIP entries in bytes. */
+  /**
+   * Maximum total decompressed size of all ZIP entries in bytes. Sets both
+   * `maxAggregateDeclaredBytes` and `maxAggregateActualBytes`.
+   */
   maxUnzipSize?: number;
   /** Maximum number of ZIP entries allowed. */
   maxZipEntries?: number;
@@ -747,7 +798,10 @@ export interface ToJsonOptions extends TraversalOptions {
 /** Policy for text that spreadsheet applications may interpret as a formula. */
 export type CsvFormulaPolicy = 'spreadsheet-safe' | 'raw-exchange';
 
-/** Maximum UTF-8 bytes returned by one CSV serialization. */
+/**
+ * Maximum UTF-8 bytes returned by one CSV serialization of an untrusted
+ * workbook. Trusted workbooks have no default CSV limit.
+ */
 export const MAX_CSV_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 const CSV_TRANSFER_BASE_BYTES = 64;
@@ -755,7 +809,10 @@ const CSV_TRANSFER_OVERHEAD_FACTOR = 21;
 const DEFAULT_CSV_TRANSFER_BYTES = 512 * 1024 * 1024;
 
 export interface ToCsvOptions extends TraversalOptions {
-  /** Traversal limits; maxOutputBytes bounds the returned UTF-8 CSV. */
+  /**
+   * Traversal limits; maxOutputBytes bounds the returned UTF-8 CSV. On an
+   * untrusted workbook it is capped at {@link MAX_CSV_OUTPUT_BYTES}.
+   */
   limits?: TraversalLimits;
   /** Field delimiter. Default: "," */
   delimiter?: string;
@@ -773,7 +830,8 @@ const DEFAULT_TRAVERSAL_OUTPUT_BYTES = 512 * 1024 * 1024;
 export interface ToHtmlOptions extends TraversalOptions {
   /**
    * Traversal limits; maxOutputBytes bounds both the native transfer buffer
-   * and the returned UTF-8 HTML. Default: 512 MiB.
+   * and the returned UTF-8 HTML. Default: 512 MiB for untrusted workbooks,
+   * unlimited for trusted ones.
    */
   limits?: TraversalLimits;
   /** CSS class name for the table element. */
@@ -1283,31 +1341,61 @@ function validateCsvSyntax(
   }
 }
 
-function csvOutputLimit(options: ToCsvOptions | undefined): number {
+/**
+ * The CSV output limit: the requested `maxOutputBytes`, capped at
+ * {@link MAX_CSV_OUTPUT_BYTES} unless `trusted`; without a request, that
+ * cap, or `Infinity` when `trusted`.
+ */
+function csvOutputLimit(options: ToCsvOptions | undefined, trusted: boolean): number {
   const requested = options?.limits?.maxOutputBytes;
 
-  if (requested === undefined) return MAX_CSV_OUTPUT_BYTES;
+  if (requested === undefined) return trusted ? Infinity : MAX_CSV_OUTPUT_BYTES;
 
   if (!Number.isSafeInteger(requested) || requested <= 0) {
     throw new TypeError('maxOutputBytes must be a positive safe integer');
   }
 
-  return Math.min(requested, MAX_CSV_OUTPUT_BYTES);
+  return trusted ? requested : Math.min(requested, MAX_CSV_OUTPUT_BYTES);
 }
 
+/**
+ * Traversal options for the row buffer behind a CSV of at most
+ * `outputLimit` bytes. A trusted workbook keeps no transfer ceiling of its
+ * own: without a CSV limit the workbook's traversal limits apply.
+ */
 function csvTraversalOptions(
   options: ToCsvOptions | undefined,
   outputLimit: number,
+  trusted: boolean,
 ): TraversalOptions {
   const limits = options?.limits;
+
+  const traversal = {
+    maxRows: limits?.maxRows,
+    maxColumns: limits?.maxColumns,
+    maxCells: limits?.maxCells,
+  };
 
   // With R rows, C cells, and F field bytes, sparse v2 is at most
   // 16 + 10R + 10C + F. CSV has R <= C and at least F + C - 1
   // bytes, so 64 + 21 * CSV is a conservative sparse admission bound.
   // Dense v1 may also carry the workbook SST and fails closed at this
-  // derived limit. Retain the library's finite default ceiling overall.
+  // derived limit. Untrusted workbooks retain the library's finite default
+  // ceiling overall.
   const derivedTransferCandidate =
     CSV_TRANSFER_BASE_BYTES + outputLimit * CSV_TRANSFER_OVERHEAD_FACTOR;
+
+  if (trusted) {
+    return {
+      mode: options?.mode,
+      limits: {
+        ...traversal,
+        maxOutputBytes: Number.isSafeInteger(derivedTransferCandidate)
+          ? derivedTransferCandidate
+          : undefined,
+      },
+    };
+  }
 
   if (!Number.isSafeInteger(derivedTransferCandidate)) {
     throw new TypeError('derived CSV transfer limit must be a safe integer');
@@ -1317,17 +1405,19 @@ function csvTraversalOptions(
 
   return {
     mode: options?.mode,
-    limits: {
-      maxRows: limits?.maxRows,
-      maxColumns: limits?.maxColumns,
-      maxCells: limits?.maxCells,
-      maxOutputBytes: derivedTransferLimit,
-    },
+    limits: { ...traversal, maxOutputBytes: derivedTransferLimit },
   };
 }
 
+/** SheetData options for a row buffer of a workbook: no positional limit when trusted. */
+function sheetDataOptions(trusted: boolean): SheetDataOptions | undefined {
+  return trusted ? { maxPositionalCells: Infinity } : undefined;
+}
+
 function csvOutputLimitError(limit: number, observed: number): ResourceLimitError {
-  return createResourceLimitError('resource limit exceeded during CSV serialization', {
+  const hint = limit === MAX_CSV_OUTPUT_BYTES ? TRUST_HINT_SUFFIX : '';
+
+  return createResourceLimitError(`resource limit exceeded during CSV serialization${hint}`, {
     code: 'resource_limit_exceeded' as const,
     operation: 'export' as const,
     category: 'output' as const,
@@ -1357,7 +1447,9 @@ function chargeHtmlOutput(observed: number, bytes: number, limit: number): numbe
 }
 
 function htmlOutputLimitError(limit: number, observed: number): ResourceLimitError {
-  return createResourceLimitError('resource limit exceeded during HTML serialization', {
+  const hint = limit === DEFAULT_TRAVERSAL_OUTPUT_BYTES ? TRUST_HINT_SUFFIX : '';
+
+  return createResourceLimitError(`resource limit exceeded during HTML serialization${hint}`, {
     code: 'resource_limit_exceeded' as const,
     operation: 'export' as const,
     category: 'output' as const,
@@ -1997,6 +2089,26 @@ class Workbook {
    */
   get encryptionType(): EncryptionType | null {
     return this.#native.encryptionType;
+  }
+
+  /**
+   * How far the source of this workbook is trusted: `'untrusted'` for
+   * opened files unless {@link OpenOptions.trust} says otherwise,
+   * `'trusted'` for `new Workbook()`. Change it with {@link setTrust}.
+   */
+  get trust(): TrustLevel {
+    return this.#native.trust;
+  }
+
+  /**
+   * Raise the trust level. Operations started afterwards, including lazy
+   * sheet loads, use the limits of `level`; limits set explicitly at open
+   * keep their values, and checks made during open stay final. The same
+   * level is a no-op. Lowering throws "workbook trust cannot be lowered
+   * from trusted to untrusted" and leaves the workbook unchanged.
+   */
+  setTrust(level: TrustLevel): void {
+    this.#native.setTrust(level);
   }
 
   /** Save the workbook to a .xlsx file using atomic replacement. See {@link SaveOptions}. */
@@ -2852,7 +2964,7 @@ class Workbook {
   toJSON(sheet: string, options?: ToJsonOptions): Record<string, CellValue>[] {
     options = ownSnapshot(options);
     const buf = this.#rowsBuffer(sheet, options);
-    const sd = new SheetData(buf);
+    const sd = new SheetData(buf, sheetDataOptions(this.#native.trust === 'trusted'));
 
     if (options?.mode !== 'dense') {
       const rows = [...sd.occupiedRows()];
@@ -2985,10 +3097,11 @@ class Workbook {
     const lineEnding = options?.lineEnding ?? '\n';
     const formulaPolicy = csvFormulaPolicy(options?.formulaPolicy);
     validateCsvSyntax(delimiter, quote, lineEnding, formulaPolicy);
-    const outputLimit = csvOutputLimit(options);
+    const trusted = this.#native.trust === 'trusted';
+    const outputLimit = csvOutputLimit(options, trusted);
 
-    const buf = this.#rowsBuffer(sheet, csvTraversalOptions(options, outputLimit));
-    const sd = new SheetData(buf);
+    const buf = this.#rowsBuffer(sheet, csvTraversalOptions(options, outputLimit, trusted));
+    const sd = new SheetData(buf, sheetDataOptions(trusted));
 
     if (options?.mode !== 'dense') {
       const rows = [...sd.typedOccupiedRows()].map(({ cells }) => cells);
@@ -3034,8 +3147,12 @@ class Workbook {
     options = ownSnapshot(options);
     const className = options?.className;
     const buf = this.#rowsBuffer(sheet, options);
-    const sd = new SheetData(buf);
-    const limit = options?.limits?.maxOutputBytes ?? DEFAULT_TRAVERSAL_OUTPUT_BYTES;
+    const trusted = this.#native.trust === 'trusted';
+    const sd = new SheetData(buf, sheetDataOptions(trusted));
+
+    const limit =
+      options?.limits?.maxOutputBytes ?? (trusted ? Infinity : DEFAULT_TRAVERSAL_OUTPUT_BYTES);
+
     const classAttr = className ? ` class="${escapeHtml(className)}"` : '';
     const open = `<table${classAttr}>`;
     let observed = chargeHtmlOutput(0, Buffer.byteLength(open), limit);

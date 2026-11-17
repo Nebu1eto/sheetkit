@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { type JsOpenOptions, Workbook as NativeWorkbook } from '../binding.js';
 import { isResourceLimitError, Workbook } from '../index.js';
 import { captureError, captureRejection } from './helpers/errors.js';
+import { untrustedWorkbook } from './helpers/trust.js';
 
 const encryptedFixture = readFileSync(
   join(
@@ -550,7 +551,7 @@ describe('Node resource error parity', () => {
   });
 
   it('preserves typed render output and default oversized-range errors', () => {
-    const workbook = new Workbook();
+    const workbook = untrustedWorkbook();
     workbook.setCellValue('Sheet1', 'A1', 'value');
 
     const outputError = captureError(() =>
@@ -679,7 +680,7 @@ describe('Node resource error parity', () => {
   });
 
   it('preserves typed pivot errors under secure finite defaults', () => {
-    const workbook = new Workbook();
+    const workbook = untrustedWorkbook();
     workbook.newSheet('PivotSheet');
 
     const error = captureError(() =>

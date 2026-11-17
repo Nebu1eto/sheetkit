@@ -111,6 +111,19 @@ export declare class Workbook {
    */
   get encryptionType(): 'standard' | 'agile' | null
   /**
+   * How far the source of this workbook is trusted: "untrusted" for
+   * opened files unless the open options say otherwise, "trusted" for
+   * `new Workbook()`.
+   */
+  get trust(): 'trusted' | 'untrusted'
+  /**
+   * Raise the trust level to `trust` ("trusted" or "untrusted"). Later
+   * operations use its limits; limits set explicitly at open keep their
+   * values. The same level is a no-op; lowering throws and leaves the
+   * workbook unchanged.
+   */
+  setTrust(trust: 'trusted' | 'untrusted'): void
+  /**
    * Get the value of a cell. Returns string, number, boolean, DateValue,
    * FormulaValue (expression and cached result), or null.
    */
@@ -394,7 +407,8 @@ export declare class Workbook {
   /**
    * Apply cell data from a binary buffer to a sheet.
    * The buffer must follow the raw transfer binary format.
-   * Optionally specify a start cell (default "A1").
+   * Optionally specify a start cell (default "A1"). Decoding uses the
+   * workbook's traversal and formula limits.
    */
   setSheetDataBuffer(sheet: string, buf: Buffer, startCell?: string | undefined | null): void
   /**
@@ -916,6 +930,45 @@ export interface JsOpenOptions {
    * not enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
    */
   compressionRatioFloorBytes?: number
+  /**
+   * Maximum size one archive entry may declare. Untrusted default:
+   * 256 MiB (at most 1 GiB); trusted: unlimited.
+   */
+  maxEntryDeclaredBytes?: number
+  /**
+   * Maximum bytes actually read from one archive entry. Untrusted
+   * default: 256 MiB (at most 1 GiB); trusted: unlimited.
+   */
+  maxEntryActualBytes?: number
+  /**
+   * Maximum sum of the sizes archive entries declare. Untrusted default:
+   * 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`, when
+   * also given, sets both aggregate limits and wins.
+   */
+  maxAggregateDeclaredBytes?: number
+  /**
+   * Maximum bytes actually read from all archive entries. Untrusted
+   * default: 512 MiB (at most 4 GiB); trusted: unlimited. `maxUnzipSize`,
+   * when also given, sets both aggregate limits and wins.
+   */
+  maxAggregateActualBytes?: number
+  /**
+   * Maximum uncompressed-to-compressed ratio of one archive entry above
+   * `compressionRatioFloorBytes`. Untrusted default: 100 (at most
+   * 1,000); trusted: unlimited.
+   */
+  maxCompressionRatio?: number
+  /**
+   * Maximum raw package bytes the opened workbook retains. Untrusted
+   * default: 512 MiB (at most 2 GiB); trusted: unlimited.
+   */
+  maxRetainedPackageBytes?: number
+  /**
+   * How far the source of the file is trusted. Default: "untrusted",
+   * which applies SheetKit's finite limits; "trusted" keeps only Excel
+   * specification limits, safety checks, and limits set explicitly.
+   */
+  trust?: 'trusted' | 'untrusted'
   /** Maximum rows read per sheet. Omit to use the worksheet format maximum. */
   sheetRows?: number
   /** Only parse sheets whose names are in this list. Omit to parse all sheets. */

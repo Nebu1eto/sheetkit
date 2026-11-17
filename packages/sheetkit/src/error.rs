@@ -266,7 +266,7 @@ impl Task for SavePasswordTask {
                     &self.path,
                     &self.password,
                     self.limits,
-                    sheetkit_core::save::SaveLimits::default(),
+                    self.workbook.default_save_limits(),
                     self.options,
                     self.symlinks,
                 )
@@ -564,6 +564,29 @@ mod tests {
         assert_eq!(super::contain_task_panic(|| Ok(7)).unwrap(), 7);
         let passed = super::contain_task_panic::<()>(|| Err(napi::Error::from_reason("kept")));
         assert_eq!(passed.unwrap_err().reason, "kept");
+    }
+
+    /// The Rust Display text that __test__/trust-limit-hint.spec.ts expects
+    /// as the Node message for a package one entry above the default.
+    #[test]
+    fn entry_count_hint_matches_the_node_message() {
+        let error = sheetkit_core::ResourceLimitError::exceeded(
+            sheetkit_core::ResourceOperation::WorkbookOpen,
+            sheetkit_core::ResourceCategory::Archive,
+            sheetkit_core::ResourceDimension::EntryCount,
+            4_096,
+            4_097,
+            Some(sheetkit_core::ResourceStage::Inspect),
+        )
+        .unwrap();
+        assert!(error.suggests_trust());
+        assert_eq!(
+            sheetkit_core::error::Error::from(error).to_string(),
+            "resource limit exceeded: operation=workbook_open category=archive \
+             dimension=entry_count limit=4096 observed=4097 stage=inspect; this is \
+             the default limit for untrusted workbooks: if the file comes from a \
+             trusted source, open it as trusted"
+        );
     }
 
     /// Every exported method must contain panics at the napi boundary: a

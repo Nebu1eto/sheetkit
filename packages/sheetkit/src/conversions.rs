@@ -1597,13 +1597,49 @@ pub(crate) fn js_open_options_to_core(
             ));
         }
     };
-    let crypt_limits = js_crypt_limits_to_core(js.crypt_limits.as_ref())?;
-    let vba_limits = js_vba_limits_to_core(js.vba_limits.as_ref())?;
+    let trust = match js.trust.as_deref() {
+        Some(value) => value.parse::<sheetkit_core::Trust>()?,
+        None => defaults.trust,
+    };
+    // Open-time limits start from the untrusted defaults; the core resolves
+    // values equal to those defaults to the values of `trust`.
+    let crypt_limits = js_crypt_limits_to_core(js.crypt_limits.as_ref(), defaults.crypt_limits)?;
+    let vba_limits = js_vba_limits_to_core(js.vba_limits.as_ref(), defaults.vba_limits)?;
     let mut limits = defaults.limits;
     limits.outer_input_bytes = optional_finite_limit(
         js.max_outer_input_bytes,
         defaults.limits.outer_input_bytes,
         "maxOuterInputBytes",
+    )?;
+    limits.entry_declared_bytes = optional_finite_limit(
+        js.max_entry_declared_bytes,
+        defaults.limits.entry_declared_bytes,
+        "maxEntryDeclaredBytes",
+    )?;
+    limits.entry_actual_bytes = optional_finite_limit(
+        js.max_entry_actual_bytes,
+        defaults.limits.entry_actual_bytes,
+        "maxEntryActualBytes",
+    )?;
+    limits.aggregate_declared_bytes = optional_finite_limit(
+        js.max_aggregate_declared_bytes,
+        defaults.limits.aggregate_declared_bytes,
+        "maxAggregateDeclaredBytes",
+    )?;
+    limits.aggregate_actual_bytes = optional_finite_limit(
+        js.max_aggregate_actual_bytes,
+        defaults.limits.aggregate_actual_bytes,
+        "maxAggregateActualBytes",
+    )?;
+    limits.compression_ratio = optional_finite_limit(
+        js.max_compression_ratio,
+        defaults.limits.compression_ratio,
+        "maxCompressionRatio",
+    )?;
+    limits.retained_package_bytes = optional_finite_limit(
+        js.max_retained_package_bytes,
+        defaults.limits.retained_package_bytes,
+        "maxRetainedPackageBytes",
     )?;
     limits.xml_bytes = optional_finite_limit(
         js.max_xml_part_bytes,
@@ -1646,7 +1682,7 @@ pub(crate) fn js_open_options_to_core(
         read_mode,
         aux_parts,
         date_interpretation,
-        trust: defaults.trust,
+        trust,
     })
 }
 
@@ -1661,10 +1697,12 @@ fn optional_finite_limit(
     }
 }
 
+/// Convert JS encryption limits; unset fields take `base`.
 pub(crate) fn js_crypt_limits_to_core(
     js: Option<&crate::types::JsCryptLimits>,
+    base: sheetkit_core::crypt::CryptLimits,
 ) -> std::result::Result<sheetkit_core::crypt::CryptLimits, sheetkit_core::error::Error> {
-    let defaults = sheetkit_core::crypt::CryptLimits::default();
+    let defaults = base;
     let Some(js) = js else {
         return Ok(defaults);
     };
@@ -1703,10 +1741,12 @@ pub(crate) fn js_crypt_limits_to_core(
     })
 }
 
+/// Convert JS save limits; unset fields take `base`.
 pub(crate) fn js_save_limits_to_core(
     js: Option<&crate::types::JsSaveLimits>,
+    base: sheetkit_core::save::SaveLimits,
 ) -> std::result::Result<sheetkit_core::save::SaveLimits, sheetkit_core::error::Error> {
-    let defaults = sheetkit_core::save::SaveLimits::default();
+    let defaults = base;
     let Some(js) = js else {
         return Ok(defaults);
     };
@@ -1740,10 +1780,12 @@ pub(crate) fn js_save_symlink_policy_to_core(
     }
 }
 
+/// Convert JS stream writer limits; unset fields take `base`.
 pub(crate) fn js_stream_limits_to_core(
     js: Option<&crate::types::JsStreamLimits>,
+    base: sheetkit_core::save::StreamLimits,
 ) -> std::result::Result<sheetkit_core::save::StreamLimits, sheetkit_core::error::Error> {
-    let defaults = sheetkit_core::save::StreamLimits::default();
+    let defaults = base;
     let Some(js) = js else {
         return Ok(defaults);
     };
@@ -1761,10 +1803,12 @@ pub(crate) fn js_stream_limits_to_core(
     })
 }
 
+/// Convert JS VBA limits; unset fields take `base`.
 pub(crate) fn js_vba_limits_to_core(
     js: Option<&crate::types::JsVbaLimits>,
+    base: sheetkit_core::vba::VbaLimits,
 ) -> std::result::Result<sheetkit_core::vba::VbaLimits, sheetkit_core::error::Error> {
-    let defaults = sheetkit_core::vba::VbaLimits::default();
+    let defaults = base;
     let Some(js) = js else {
         return Ok(defaults);
     };
@@ -1821,10 +1865,12 @@ pub(crate) fn js_vba_limits_to_core(
     })
 }
 
+/// Convert JS formula limits; unset fields take `base`.
 pub(crate) fn js_formula_limits_to_core(
     js: Option<&crate::types::JsFormulaLimits>,
+    base: sheetkit_core::formula::FormulaLimits,
 ) -> std::result::Result<sheetkit_core::formula::FormulaLimits, sheetkit_core::error::Error> {
-    let defaults = sheetkit_core::formula::FormulaLimits::secure_default();
+    let defaults = base;
     let Some(js) = js else {
         return Ok(defaults);
     };
@@ -2001,13 +2047,17 @@ pub(crate) fn finite_limit(
     Ok(value as u64)
 }
 
+/// Convert JS traversal options. Unset limit fields take `base`; a limits
+/// object given by the caller is validated for `trust`.
 pub(crate) fn js_traversal_options_to_core(
     js: Option<&crate::types::JsTraversalOptions>,
+    base: sheetkit_core::traversal::TraversalLimits,
+    trust: sheetkit_core::Trust,
 ) -> std::result::Result<sheetkit_core::traversal::TraversalOptions, sheetkit_core::error::Error> {
     use sheetkit_core::traversal::{TraversalMode, TraversalOptions};
 
     let Some(js) = js else {
-        return Ok(TraversalOptions::default());
+        return Ok(TraversalOptions::default().with_limits(base));
     };
     let mode = match js.mode.as_deref() {
         None | Some("sparse") => TraversalMode::Sparse,
@@ -2018,14 +2068,18 @@ pub(crate) fn js_traversal_options_to_core(
             ));
         }
     };
-    let limits = js_traversal_limits_to_core(js.limits.as_ref())?;
+    let limits = js_traversal_limits_to_core(js.limits.as_ref(), base, trust)?;
     Ok(TraversalOptions::new(mode)
         .with_limits(limits)
         .with_string_references(js.string_references.unwrap_or(false)))
 }
 
+/// Convert JS options of an operation that needs dense traversal; unset
+/// limit fields take `base`, and given limits are validated for `trust`.
 pub(crate) fn js_dense_traversal_limits_to_core(
     js: Option<&crate::types::JsTraversalOptions>,
+    base: sheetkit_core::traversal::TraversalLimits,
+    trust: sheetkit_core::Trust,
 ) -> std::result::Result<sheetkit_core::traversal::TraversalLimits, sheetkit_core::error::Error> {
     if let Some(js) = js {
         match js.mode.as_deref() {
@@ -2042,17 +2096,20 @@ pub(crate) fn js_dense_traversal_limits_to_core(
             }
         }
     }
-    js_traversal_limits_to_core(js.and_then(|options| options.limits.as_ref()))
+    js_traversal_limits_to_core(js.and_then(|options| options.limits.as_ref()), base, trust)
 }
 
 fn js_traversal_limits_to_core(
     js: Option<&crate::types::JsTraversalLimits>,
+    base: sheetkit_core::traversal::TraversalLimits,
+    trust: sheetkit_core::Trust,
 ) -> std::result::Result<sheetkit_core::traversal::TraversalLimits, sheetkit_core::error::Error> {
     use sheetkit_core::traversal::TraversalLimits;
 
-    let defaults = TraversalLimits::default();
+    let defaults = base;
     match js {
-        Some(limits) => TraversalLimits::new(
+        Some(limits) => TraversalLimits::new_for(
+            trust,
             limits
                 .max_rows
                 .map(|value| finite_limit(value, "maxRows"))
@@ -2381,6 +2438,13 @@ mod tests {
             max_xml_part_bytes: None,
             max_parsed_element_bytes: None,
             compression_ratio_floor_bytes: None,
+            max_entry_declared_bytes: None,
+            max_entry_actual_bytes: None,
+            max_aggregate_declared_bytes: None,
+            max_aggregate_actual_bytes: None,
+            max_compression_ratio: None,
+            max_retained_package_bytes: None,
+            trust: None,
             crypt_limits: None,
             require_authenticated_encryption: None,
             vba_limits: None,
@@ -2426,6 +2490,48 @@ mod tests {
         );
         parsed.max_parsed_element_bytes = Some(f64::NAN);
         assert!(js_open_options_to_core(Some(&parsed)).is_err());
+
+        assert_eq!(defaults.trust, sheetkit_core::Trust::Untrusted);
+        let mut trusted = options(None);
+        trusted.trust = Some("trusted".to_string());
+        assert_eq!(
+            js_open_options_to_core(Some(&trusted)).unwrap().trust,
+            sheetkit_core::Trust::Trusted
+        );
+        trusted.trust = Some("Trusted".to_string());
+        assert_eq!(
+            js_open_options_to_core(Some(&trusted))
+                .unwrap_err()
+                .to_string(),
+            "invalid argument: trust must be trusted or untrusted"
+        );
+
+        let mut archive = options(None);
+        archive.max_entry_declared_bytes = Some(1.0);
+        archive.max_entry_actual_bytes = Some(2.0);
+        archive.max_aggregate_declared_bytes = Some(3.0);
+        archive.max_aggregate_actual_bytes = Some(4.0);
+        archive.max_compression_ratio = Some(5.0);
+        archive.max_retained_package_bytes = Some(6.0);
+        assert_eq!(
+            js_open_options_to_core(Some(&archive)).unwrap().limits,
+            sheetkit_core::workbook::OpenLimits {
+                entry_declared_bytes: 1,
+                entry_actual_bytes: 2,
+                aggregate_declared_bytes: 3,
+                aggregate_actual_bytes: 4,
+                compression_ratio: 5,
+                retained_package_bytes: 6,
+                ..sheetkit_core::workbook::OpenLimits::default()
+            }
+        );
+        archive.max_compression_ratio = Some(1.5);
+        assert_eq!(
+            js_open_options_to_core(Some(&archive))
+                .unwrap_err()
+                .to_string(),
+            "invalid argument: maxCompressionRatio must be a finite non-negative safe integer"
+        );
     }
 
     #[test]
@@ -2435,18 +2541,76 @@ mod tests {
             limits: None,
             string_references,
         };
-        assert!(!js_traversal_options_to_core(None)
+        fn convert(
+            js: Option<&crate::types::JsTraversalOptions>,
+        ) -> std::result::Result<
+            sheetkit_core::traversal::TraversalOptions,
+            sheetkit_core::error::Error,
+        > {
+            js_traversal_options_to_core(
+                js,
+                sheetkit_core::traversal::TraversalLimits::default(),
+                sheetkit_core::Trust::Untrusted,
+            )
+        }
+        assert!(!convert(None).unwrap().string_references());
+        assert!(!convert(Some(&options(None))).unwrap().string_references());
+        assert!(!convert(Some(&options(Some(false))))
             .unwrap()
             .string_references());
-        assert!(!js_traversal_options_to_core(Some(&options(None)))
+        assert!(convert(Some(&options(Some(true))))
             .unwrap()
             .string_references());
-        assert!(!js_traversal_options_to_core(Some(&options(Some(false))))
-            .unwrap()
-            .string_references());
-        assert!(js_traversal_options_to_core(Some(&options(Some(true))))
-            .unwrap()
-            .string_references());
+    }
+
+    #[test]
+    fn traversal_limits_take_unset_fields_from_the_base_and_validate_for_trust() {
+        use sheetkit_core::traversal::TraversalLimits;
+        use sheetkit_core::Trust;
+
+        let limits = |max_cells, max_output_bytes| crate::types::JsTraversalOptions {
+            mode: None,
+            limits: Some(crate::types::JsTraversalLimits {
+                max_rows: None,
+                max_columns: None,
+                max_cells,
+                max_output_bytes,
+            }),
+            string_references: None,
+        };
+        let trusted = TraversalLimits::for_trust(Trust::Trusted);
+        assert_eq!(
+            js_traversal_options_to_core(None, trusted, Trust::Trusted)
+                .unwrap()
+                .limits(),
+            trusted
+        );
+        let partial =
+            js_traversal_options_to_core(Some(&limits(None, Some(10.0))), trusted, Trust::Trusted)
+                .unwrap()
+                .limits();
+        assert_eq!(partial.max_cells(), trusted.max_cells());
+        assert_eq!(partial.max_output_bytes(), 10);
+
+        let above_untrusted_ceiling = limits(Some(200_000_000.0), None);
+        assert!(js_traversal_options_to_core(
+            Some(&above_untrusted_ceiling),
+            trusted,
+            Trust::Trusted
+        )
+        .is_ok());
+        assert!(js_traversal_options_to_core(
+            Some(&above_untrusted_ceiling),
+            TraversalLimits::default(),
+            Trust::Untrusted
+        )
+        .is_err());
+        assert!(js_dense_traversal_limits_to_core(
+            Some(&above_untrusted_ceiling),
+            trusted,
+            Trust::Trusted
+        )
+        .is_ok());
     }
 
     #[test]
@@ -2471,8 +2635,17 @@ mod tests {
             operation_read_bytes: None,
         };
         let defaults = sheetkit_core::formula::FormulaLimits::secure_default();
-        assert_eq!(js_formula_limits_to_core(None).unwrap(), defaults);
-        assert_eq!(js_formula_limits_to_core(Some(&unset())).unwrap(), defaults);
+        assert_eq!(js_formula_limits_to_core(None, defaults).unwrap(), defaults);
+        assert_eq!(
+            js_formula_limits_to_core(Some(&unset()), defaults).unwrap(),
+            defaults
+        );
+        let trusted =
+            sheetkit_core::formula::FormulaLimits::for_trust(sheetkit_core::Trust::Trusted);
+        assert_eq!(
+            js_formula_limits_to_core(Some(&unset()), trusted).unwrap(),
+            trusted
+        );
 
         let set = crate::types::JsFormulaLimits {
             per_formula_read_bytes: Some(7.0),
@@ -2481,7 +2654,7 @@ mod tests {
             ..unset()
         };
         assert_eq!(
-            js_formula_limits_to_core(Some(&set)).unwrap(),
+            js_formula_limits_to_core(Some(&set), defaults).unwrap(),
             sheetkit_core::formula::FormulaLimits {
                 per_formula_read_bytes: 7,
                 per_formula_output_bytes: 8,
@@ -2493,7 +2666,7 @@ mod tests {
             operation_read_bytes: Some(f64::INFINITY),
             ..unset()
         };
-        assert!(js_formula_limits_to_core(Some(&invalid)).is_err());
+        assert!(js_formula_limits_to_core(Some(&invalid), defaults).is_err());
     }
 
     #[test]
