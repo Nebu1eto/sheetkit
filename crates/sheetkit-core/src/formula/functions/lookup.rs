@@ -4,7 +4,11 @@
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
-use crate::formula::eval::{coerce_to_number, coerce_to_string, compare_values, Evaluator};
+use std::cmp::Ordering;
+
+use crate::formula::eval::{
+    coerce_to_number, coerce_to_string, compare_values, Evaluator, RangeView, Run, EMPTY_CELL,
+};
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
 };
@@ -21,8 +25,8 @@ fn extract_range(expr: &Expr) -> Result<(&CellReference, &CellReference)> {
     }
 }
 
-/// Read a range into a flat row-major Vec and return (values, num_cols, num_rows).
-fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(Vec<CellValue>, usize, usize)> {
+/// Read a range and return (values, num_cols, num_rows).
+fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, usize, usize)> {
     let (start, end) = extract_range(expr)?;
     let start_col = column_name_to_number(&start.col)?;
     let end_col = column_name_to_number(&end.col)?;
@@ -32,8 +36,54 @@ fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(Vec<CellValue>, usize
     let max_row = start.row.max(end.row);
     let num_cols = (max_col - min_col + 1) as usize;
     let num_rows = (max_row - min_row + 1) as usize;
-    let values = ctx.expand_range(start, end)?;
+    let values = ctx.read_range(start, end)?;
     Ok((values, num_cols, num_rows))
+}
+
+/// The walk index of the last position, in `runs` order, whose value
+/// compares to `lookup` other than `skip`; with `stop_early`, the walk
+/// ends at the first value that compares as `skip`. Empty runs compare once.
+fn last_not<'v>(
+    runs: impl Iterator<Item = Run<'v>>,
+    lookup: &CellValue,
+    skip: Ordering,
+    stop_early: bool,
+) -> Option<u64> {
+    let empty_order = compare_values(&EMPTY_CELL, lookup);
+    let mut best = None;
+    for run in runs {
+        let (order, last) = match run {
+            Run::Value { index, value } => (compare_values(value, lookup), index),
+            Run::Empty { start, len } => (empty_order, start + len - 1),
+        };
+        if order != skip {
+            best = Some(last);
+        } else if stop_early {
+            break;
+        }
+    }
+    best
+}
+
+/// The walk index of the first position, in `runs` order, whose value
+/// equals `lookup`. Empty runs compare once.
+fn first_equal<'v>(runs: impl Iterator<Item = Run<'v>>, lookup: &CellValue) -> Option<u64> {
+    let empty_order = compare_values(&EMPTY_CELL, lookup);
+    for run in runs {
+        match run {
+            Run::Value { index, value } => {
+                if compare_values(value, lookup) == Ordering::Equal {
+                    return Some(index);
+                }
+            }
+            Run::Empty { start, .. } => {
+                if empty_order == Ordering::Equal {
+                    return Some(start);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// VLOOKUP(lookup_value, table_array, col_index_num, \[range_lookup\])
@@ -55,30 +105,19 @@ pub fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#REF!".to_string()));
     }
 
-    if range_lookup {
-        // Approximate match: find largest value <= lookup_val in first column
-        let mut best_row: Option<usize> = None;
-        for r in 0..num_rows {
-            let cell = &values[r * num_cols];
-            if compare_values(cell, &lookup_val) != std::cmp::Ordering::Greater {
-                best_row = Some(r);
-            } else {
-                break;
-            }
-        }
-        match best_row {
-            Some(r) => Ok(values[r * num_cols + col_index - 1].clone()),
-            None => Ok(CellValue::Error("#N/A".to_string())),
-        }
+    let width = num_cols as u64;
+    let first_column = values.runs_in(0, values.len(), width);
+    debug_assert_eq!(values.len() / width, num_rows as u64);
+    let row = if range_lookup {
+        // Approximate match: the last row up to the first first-column
+        // value greater than lookup_val.
+        last_not(first_column, &lookup_val, Ordering::Greater, true)
     } else {
-        // Exact match
-        for r in 0..num_rows {
-            let cell = &values[r * num_cols];
-            if compare_values(cell, &lookup_val) == std::cmp::Ordering::Equal {
-                return Ok(values[r * num_cols + col_index - 1].clone());
-            }
-        }
-        Ok(CellValue::Error("#N/A".to_string()))
+        first_equal(first_column, &lookup_val)
+    };
+    match row {
+        Some(row) => Ok(values.get(row * width + col_index as u64 - 1).clone()),
+        None => Ok(CellValue::Error("#N/A".to_string())),
     }
 }
 
@@ -101,26 +140,16 @@ pub fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#REF!".to_string()));
     }
 
-    if range_lookup {
-        let mut best_col: Option<usize> = None;
-        for (c, cell) in values.iter().enumerate().take(num_cols) {
-            if compare_values(cell, &lookup_val) != std::cmp::Ordering::Greater {
-                best_col = Some(c);
-            } else {
-                break;
-            }
-        }
-        match best_col {
-            Some(c) => Ok(values[(row_index - 1) * num_cols + c].clone()),
-            None => Ok(CellValue::Error("#N/A".to_string())),
-        }
+    let width = num_cols as u64;
+    let first_row = values.runs_in(0, width, 1);
+    let col = if range_lookup {
+        last_not(first_row, &lookup_val, Ordering::Greater, true)
     } else {
-        for (c, cell) in values.iter().enumerate().take(num_cols) {
-            if compare_values(cell, &lookup_val) == std::cmp::Ordering::Equal {
-                return Ok(values[(row_index - 1) * num_cols + c].clone());
-            }
-        }
-        Ok(CellValue::Error("#N/A".to_string()))
+        first_equal(first_row, &lookup_val)
+    };
+    match col {
+        Some(col) => Ok(values.get((row_index as u64 - 1) * width + col).clone()),
+        None => Ok(CellValue::Error("#N/A".to_string())),
     }
 }
 
@@ -138,7 +167,9 @@ pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if row_num < 1 || row_num > num_rows || col_num < 1 || col_num > num_cols {
         return Ok(CellValue::Error("#REF!".to_string()));
     }
-    Ok(values[(row_num - 1) * num_cols + (col_num - 1)].clone())
+    Ok(values
+        .get((row_num as u64 - 1) * num_cols as u64 + (col_num as u64 - 1))
+        .clone())
 }
 
 /// MATCH(lookup_value, lookup_array, \[match_type\])
@@ -157,49 +188,22 @@ pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     };
 
     // MATCH works on a 1-D array (single row or column)
-    let items: &[CellValue] = if num_rows == 1 || num_cols == 1 {
-        &values
-    } else {
+    if num_rows != 1 && num_cols != 1 {
         return Ok(CellValue::Error("#N/A".to_string()));
-    };
+    }
 
-    match match_type {
-        0 => {
-            // Exact match
-            for (i, v) in items.iter().enumerate() {
-                if compare_values(v, &lookup_val) == std::cmp::Ordering::Equal {
-                    return Ok(CellValue::Number((i + 1) as f64));
-                }
-            }
-            Ok(CellValue::Error("#N/A".to_string()))
-        }
-        1 => {
-            // Largest value <= lookup_val (data sorted ascending)
-            let mut best: Option<usize> = None;
-            for (i, v) in items.iter().enumerate() {
-                if compare_values(v, &lookup_val) != std::cmp::Ordering::Greater {
-                    best = Some(i);
-                }
-            }
-            match best {
-                Some(i) => Ok(CellValue::Number((i + 1) as f64)),
-                None => Ok(CellValue::Error("#N/A".to_string())),
-            }
-        }
-        -1 => {
-            // Smallest value >= lookup_val (data sorted descending)
-            let mut best: Option<usize> = None;
-            for (i, v) in items.iter().enumerate() {
-                if compare_values(v, &lookup_val) != std::cmp::Ordering::Less {
-                    best = Some(i);
-                }
-            }
-            match best {
-                Some(i) => Ok(CellValue::Number((i + 1) as f64)),
-                None => Ok(CellValue::Error("#N/A".to_string())),
-            }
-        }
-        _ => Ok(CellValue::Error("#N/A".to_string())),
+    let found = match match_type {
+        // Exact match
+        0 => first_equal(values.runs(), &lookup_val),
+        // The last value <= lookup_val (data sorted ascending)
+        1 => last_not(values.runs(), &lookup_val, Ordering::Greater, false),
+        // The last value >= lookup_val (data sorted descending)
+        -1 => last_not(values.runs(), &lookup_val, Ordering::Less, false),
+        _ => None,
+    };
+    match found {
+        Some(i) => Ok(CellValue::Number((i + 1) as f64)),
+        None => Ok(CellValue::Error("#N/A".to_string())),
     }
 }
 
@@ -210,13 +214,7 @@ pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let (lookup_values, _, _) = read_range(&args[1], ctx)?;
 
     // Find largest value <= lookup_val (assumes sorted ascending)
-    let mut best: Option<usize> = None;
-    for (i, v) in lookup_values.iter().enumerate() {
-        if compare_values(v, &lookup_val) != std::cmp::Ordering::Greater {
-            best = Some(i);
-        }
-    }
-    let idx = match best {
+    let idx = match last_not(lookup_values.runs(), &lookup_val, Ordering::Greater, false) {
         Some(i) => i,
         None => return Ok(CellValue::Error("#N/A".to_string())),
     };
@@ -224,12 +222,12 @@ pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if args.len() > 2 {
         let (result_values, _, _) = read_range(&args[2], ctx)?;
         if idx < result_values.len() {
-            Ok(result_values[idx].clone())
+            Ok(result_values.get(idx).clone())
         } else {
             Ok(CellValue::Error("#N/A".to_string()))
         }
     } else {
-        Ok(lookup_values[idx].clone())
+        Ok(lookup_values.get(idx).clone())
     }
 }
 

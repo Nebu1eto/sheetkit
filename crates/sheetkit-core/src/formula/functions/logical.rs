@@ -4,7 +4,7 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_bool, Evaluator};
-use crate::formula::functions::check_arg_count;
+use crate::formula::functions::{check_arg_count, FlatArgs};
 
 /// TRUE() - returns boolean TRUE.
 pub fn fn_true(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
@@ -109,12 +109,9 @@ fn values_equal(a: &CellValue, b: &CellValue) -> bool {
 /// XOR(logical1, \[logical2\], ...) - returns TRUE if an odd number of arguments are TRUE.
 pub fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XOR", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = FlatArgs::read(args, ctx)?;
     let mut true_count = 0u32;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
+    for v in values.values() {
         if coerce_to_bool(v)? {
             true_count += 1;
         }

@@ -7,7 +7,8 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{
-    check_arg_count, collect_criteria_range_values, matches_prepared_criteria, prepare_criteria,
+    aligned_segments, check_arg_count, matches_prepared_criteria, prepare_criteria, range_arg,
+    EmptyGaps, Segment,
 };
 
 /// Rounding direction shared by ROUND, ROUNDUP, and ROUNDDOWN.
@@ -89,19 +90,31 @@ pub(crate) fn round_to_digits(n: f64, digits: f64, mode: RoundMode) -> CellValue
 /// SUMIF(range, criteria, \[sum_range\])
 pub fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUMIF", args, 2, 3)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range = range_arg(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
-    let sum_vals = if args.len() == 3 {
-        collect_criteria_range_values(&args[2], ctx)?
+    let sum_range = if args.len() == 3 {
+        Some(range_arg(&args[2], ctx)?)
     } else {
-        range_vals.clone()
+        None
     };
+    let sum = sum_range.as_ref().unwrap_or(&range);
+    let mut gaps = EmptyGaps::new();
+    gaps.push(range.len(), &criteria);
     let mut total = 0.0;
-    for (i, rv) in range_vals.iter().enumerate() {
-        if matches_prepared_criteria(rv, &criteria, ctx)? {
-            if let Some(n) = sum_vals.get(i).and_then(reference_number) {
-                total += n;
+    let mut segments = aligned_segments(&[&range, sum], range.len());
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(i) => {
+                if matches_prepared_criteria(segments.value(0, i), &criteria, ctx)? {
+                    if let Some(n) = reference_number(segments.value(1, i)) {
+                        total += n;
+                    }
+                }
+            }
+            // The sum value of an empty position is never a number.
+            Segment::Gap { start, len } => {
+                gaps.matches(ctx, start, len)?;
             }
         }
     }
@@ -114,32 +127,36 @@ pub fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let sum_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let sum = range_arg(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
-    let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
+    let mut criteria_ranges = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[1 + i * 2], ctx)?;
+        let range = range_arg(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
-        criteria_ranges.push(range_vals);
+        criteria_ranges.push(range);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
     }
+    let mut gaps = EmptyGaps::new();
+    for (range, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
+        gaps.push(range.len(), criteria);
+    }
+    let views: Vec<_> = std::iter::once(&sum)
+        .chain(criteria_ranges.iter())
+        .collect();
     let mut total = 0.0;
-    for (idx, sv) in sum_vals.iter().enumerate() {
-        let mut all_match = true;
-        for (range_vals, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
-            let Some(value) = range_vals.get(idx) else {
-                all_match = false;
-                break;
-            };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
-                all_match = false;
-                break;
+    let mut segments = aligned_segments(&views, sum.len());
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(idx) => {
+                if segments.criteria_match(1, &criteria_ranges, &criteria_values, idx, ctx)? {
+                    if let Some(n) = reference_number(segments.value(0, idx)) {
+                        total += n;
+                    }
+                }
             }
-        }
-        if all_match {
-            if let Some(n) = reference_number(sv) {
-                total += n;
+            Segment::Gap { start, len } => {
+                gaps.matches(ctx, start, len)?;
             }
         }
     }

@@ -33,11 +33,12 @@ pub struct FormulaLimits {
     /// 32,768.
     pub per_formula_ast_nodes: u64,
     /// Memory one formula evaluation may hold in values copied from cells:
-    /// `size_of::<CellValue>()` bytes for every cell of each range it
-    /// expands, plus the text bytes of every cell value it reads, including
-    /// cells read by formulas it evaluates through references. Charged before
-    /// the copy is made; exceeding it reports dimension `retained_bytes`.
-    /// Default 256 MiB; ceiling 4 GiB.
+    /// `size_of::<CellValue>()` bytes for every cell in the area of each
+    /// range it reads, empty cells included, plus the text bytes of every
+    /// cell value it reads, including cells read by formulas it evaluates
+    /// through references. The area is charged before any cell of the range
+    /// is read, and text before it is copied; exceeding it reports dimension
+    /// `retained_bytes`. Default 256 MiB; ceiling 4 GiB.
     pub per_formula_read_bytes: u64,
     /// UTF-8 bytes of one text value that a formula builds: the result of the
     /// `&` operator, CONCAT, CONCATENATE, REPLACE, REPT, SUBSTITUTE, ADDRESS,
@@ -70,7 +71,8 @@ pub struct FormulaLimits {
     /// formulas of 16 nodes in roughly 2 to 3 GiB. Default 16,777,216;
     /// ceiling 67,108,864.
     pub operation_ast_nodes: u64,
-    /// Cells visited by range references during evaluation, and cells
+    /// Cells in the area of every range reference read during evaluation,
+    /// empty cells included and charged before any cell is read, and cells
     /// targeted by a formula mutation. Default 268,435,456; ceiling
     /// 4,294,967,296.
     pub operation_range_cells: u64,
@@ -595,6 +597,94 @@ impl FormulaBudget {
         )
     }
 
+    /// Charges the amounts in `unit`, in order, `times` times on
+    /// `operation_match_work`, with the same outcome, counter and observed
+    /// value as calling [`charge_match_work`](Self::charge_match_work) for
+    /// each amount in turn.
+    pub(crate) fn charge_match_work_repeated(&self, unit: &[u64], times: u64) -> Result<()> {
+        self.charge_counter_repeated(
+            ResourceDimension::MatchWork,
+            self.limits.operation_match_work,
+            unit,
+            times,
+            ResourceStage::Calculate,
+            |c| &mut c.match_work,
+        )
+    }
+
+    /// Matching work charged so far.
+    #[cfg(test)]
+    pub(crate) fn match_work_charged(&self) -> u64 {
+        self.counters.get().borrow().match_work
+    }
+
+    /// [`charge_counter`](Self::charge_counter) for every amount of `unit`
+    /// in order, repeated `times` times, in time independent of `times`.
+    fn charge_counter_repeated(
+        &self,
+        dimension: ResourceDimension,
+        limit: u64,
+        unit: &[u64],
+        times: u64,
+        stage: ResourceStage,
+        select: impl FnOnce(&mut FormulaCounters) -> &mut u64,
+    ) -> Result<()> {
+        if times == 0 || unit.is_empty() {
+            return Ok(());
+        }
+        let mut counters = self.counters.get().borrow_mut();
+        let counter = select(&mut counters);
+        let total = unit
+            .iter()
+            .fold(0_u64, |sum, &amount| sum.saturating_add(amount));
+        // Single charges saturate at u64::MAX, which no limit is below.
+        if limit == u64::MAX {
+            *counter = counter.saturating_add(total.saturating_mul(times));
+            return Ok(());
+        }
+        // A counter already past the limit fails on the first amount.
+        let Some(room) = limit.checked_sub(*counter) else {
+            let observed = counter.saturating_add(unit[0]);
+            *counter = observed;
+            return Err(resource_error(
+                self.operation,
+                dimension,
+                limit,
+                observed,
+                stage,
+            ));
+        };
+        if total == 0 {
+            return Ok(());
+        }
+        // Whole units that fit; the counter stays at or below the limit.
+        let whole = room / total;
+        if whole >= times {
+            *counter += total * times;
+            return Ok(());
+        }
+        *counter += whole * total;
+        let left = room - whole * total;
+        let mut prefix = 0_u64;
+        for &amount in unit {
+            prefix = prefix.saturating_add(amount);
+            if prefix > left {
+                let observed = counter.saturating_add(prefix);
+                *counter = observed;
+                return Err(resource_error(
+                    self.operation,
+                    dimension,
+                    limit,
+                    observed,
+                    stage,
+                ));
+            }
+        }
+        Err(Error::Internal(
+            "repeated formula charge did not reach its limit".to_string(),
+        ))
+    }
+
     pub(crate) fn charge_output_bytes(&self, amount: u64) -> Result<()> {
         self.charge_counter(
             ResourceDimension::OutputBytes,
@@ -1106,5 +1196,83 @@ mod tests {
         let metadata = error.resource_metadata().unwrap();
         assert_eq!((metadata.limit(), metadata.observed()), (10, 11));
         budget.charge_output_bytes(3).unwrap();
+    }
+
+    fn describe_charge(result: Result<()>) -> String {
+        match result {
+            Ok(()) => "ok".to_string(),
+            Err(error) => match error.resource_metadata() {
+                Some(metadata) => format!(
+                    "{error} {} {} {} {:?}",
+                    metadata.dimension_code(),
+                    metadata.limit(),
+                    metadata.observed(),
+                    metadata.stage_code()
+                ),
+                None => format!("{error}"),
+            },
+        }
+    }
+
+    #[test]
+    fn charge_repeated_matches_single_charges() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..200_000 {
+            let limit = match next() % 4 {
+                0 => u64::MAX,
+                1 => FormulaBudget::HARD_OPERATION_MATCH_WORK,
+                _ => next() % 200,
+            };
+            let counter = match next() % 5 {
+                0 => 0,
+                1 => limit.saturating_sub(next() % 8),
+                2 => limit.saturating_add(next() % 3),
+                3 => u64::MAX - next() % 4,
+                _ => next() % 200,
+            };
+            let unit: Vec<u64> = (0..next() % 5)
+                .map(|_| match next() % 6 {
+                    0 => 0,
+                    1 => u64::MAX - next() % 3,
+                    2 => [1, 2, 7, 64][(next() % 4) as usize],
+                    _ => next() % 40,
+                })
+                .collect();
+            let times = next() % 51;
+            let trust = if limit > FormulaBudget::HARD_OPERATION_MATCH_WORK {
+                Trust::Trusted
+            } else {
+                Trust::Untrusted
+            };
+            let limits = FormulaLimits {
+                operation_match_work: limit,
+                ..FormulaLimits::secure_default()
+            };
+            let single = FormulaBudget::for_calculation_with_trust(limits, trust).unwrap();
+            let repeated = FormulaBudget::for_calculation_with_trust(limits, trust).unwrap();
+            let _ = single.charge_match_work(counter);
+            let _ = repeated.charge_match_work(counter);
+            let mut expected = Ok(());
+            'outer: for _ in 0..times {
+                for &amount in &unit {
+                    if let Err(error) = single.charge_match_work(amount) {
+                        expected = Err(error);
+                        break 'outer;
+                    }
+                }
+            }
+            let actual = repeated.charge_match_work_repeated(&unit, times);
+            assert_eq!(
+                (describe_charge(actual), repeated.match_work_charged()),
+                (describe_charge(expected), single.match_work_charged()),
+                "case {case}: limit {limit} counter {counter} unit {unit:?} times {times}"
+            );
+        }
     }
 }

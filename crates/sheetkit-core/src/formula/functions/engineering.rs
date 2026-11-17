@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
-use crate::formula::functions::{check_arg_count, finite_number_or_num_error};
+use crate::formula::functions::{check_arg_count, finite_number_or_num_error, FlatArgs};
 
 /// BIN2DEC(number)
 pub fn fn_bin2dec(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -325,8 +325,13 @@ pub fn fn_imsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMSUM", args, 1, 255)?;
     let mut real_sum = 0.0;
     let mut imag_sum = 0.0;
-    let values = ctx.flatten_args_to_values(args)?;
-    for v in &values {
+    let values = FlatArgs::read(args, ctx)?;
+    // An empty value parses as no number, like an invalid one; both give
+    // #NUM!, so the first of them in argument order need not be found.
+    if values.holds_empty() {
+        return Ok(CellValue::Error("#NUM!".to_string()));
+    }
+    for v in values.values() {
         let s = coerce_to_string(v);
         match parse_complex(&s) {
             Some((r, i)) => {
@@ -355,10 +360,15 @@ pub fn fn_imsub(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// IMPRODUCT(inumber1, \[inumber2\], ...)
 pub fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMPRODUCT", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = FlatArgs::read(args, ctx)?;
+    // An empty value parses as no number, like an invalid one; both give
+    // #NUM!, so the first of them in argument order need not be found.
+    if values.holds_empty() {
+        return Ok(CellValue::Error("#NUM!".to_string()));
+    }
     let mut real = 1.0;
     let mut imag = 0.0;
-    for v in &values {
+    for v in values.values() {
         let s = coerce_to_string(v);
         match parse_complex(&s) {
             Some((r, i)) => {
@@ -628,7 +638,7 @@ fn erf_approx(x: f64) -> f64 {
     sign * (1.0 - poly * (-x * x).exp())
 }
 
-fn parse_complex(s: &str) -> Option<(f64, f64)> {
+pub(super) fn parse_complex(s: &str) -> Option<(f64, f64)> {
     let s = s.trim();
     if s.is_empty() {
         return None;
@@ -690,7 +700,7 @@ fn parse_complex(s: &str) -> Option<(f64, f64)> {
     }
 }
 
-fn format_complex(real: f64, imag: f64, suffix: &str) -> String {
+pub(super) fn format_complex(real: f64, imag: f64, suffix: &str) -> String {
     let real = clean_float(real);
     let imag = clean_float(imag);
     if imag == 0.0 {

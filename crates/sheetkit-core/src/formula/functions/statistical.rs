@@ -7,27 +7,40 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
-    check_arg_count, collect_criteria_range_values, matches_prepared_criteria, prepare_criteria,
+    aligned_segments, check_arg_count, matches_prepared_criteria, prepare_criteria, range_arg,
+    EmptyGaps, Segment,
 };
 
 /// AVERAGEIF(range, criteria, \[average_range\])
 pub fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AVERAGEIF", args, 2, 3)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range = range_arg(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
-    let avg_vals = if args.len() == 3 {
-        collect_criteria_range_values(&args[2], ctx)?
+    let average_range = if args.len() == 3 {
+        Some(range_arg(&args[2], ctx)?)
     } else {
-        range_vals.clone()
+        None
     };
+    let average = average_range.as_ref().unwrap_or(&range);
+    let mut gaps = EmptyGaps::new();
+    gaps.push(range.len(), &criteria);
     let mut sum = 0.0;
     let mut count = 0u64;
-    for (i, rv) in range_vals.iter().enumerate() {
-        if matches_prepared_criteria(rv, &criteria, ctx)? {
-            if let Some(n) = avg_vals.get(i).and_then(reference_number) {
-                sum += n;
-                count += 1;
+    let mut segments = aligned_segments(&[&range, average], range.len());
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(i) => {
+                if matches_prepared_criteria(segments.value(0, i), &criteria, ctx)? {
+                    if let Some(n) = reference_number(segments.value(1, i)) {
+                        sum += n;
+                        count += 1;
+                    }
+                }
+            }
+            // The average value of an empty position is never a number.
+            Segment::Gap { start, len } => {
+                gaps.matches(ctx, start, len)?;
             }
         }
     }
@@ -43,34 +56,38 @@ pub fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let avg_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let average = range_arg(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
-    let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
+    let mut criteria_ranges = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[1 + i * 2], ctx)?;
+        let range = range_arg(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
-        criteria_ranges.push(range_vals);
+        criteria_ranges.push(range);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
     }
+    let mut gaps = EmptyGaps::new();
+    for (range, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
+        gaps.push(range.len(), criteria);
+    }
+    let views: Vec<_> = std::iter::once(&average)
+        .chain(criteria_ranges.iter())
+        .collect();
     let mut sum = 0.0;
     let mut count = 0u64;
-    for (idx, sv) in avg_vals.iter().enumerate() {
-        let mut all_match = true;
-        for (range_vals, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
-            let Some(value) = range_vals.get(idx) else {
-                all_match = false;
-                break;
-            };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
-                all_match = false;
-                break;
+    let mut segments = aligned_segments(&views, average.len());
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(idx) => {
+                if segments.criteria_match(1, &criteria_ranges, &criteria_values, idx, ctx)? {
+                    if let Some(n) = reference_number(segments.value(0, idx)) {
+                        sum += n;
+                        count += 1;
+                    }
+                }
             }
-        }
-        if all_match {
-            if let Some(n) = reference_number(sv) {
-                sum += n;
-                count += 1;
+            Segment::Gap { start, len } => {
+                gaps.matches(ctx, start, len)?;
             }
         }
     }
@@ -83,24 +100,33 @@ pub fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// COUNTBLANK(range) - count empty cells in a range
 pub fn fn_countblank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTBLANK", args, 1, 1)?;
-    let values = collect_criteria_range_values(&args[0], ctx)?;
-    let count = values
-        .iter()
-        .filter(|v| matches!(v, CellValue::Empty))
-        .count();
+    let values = range_arg(&args[0], ctx)?;
+    let count = values.len() - values.non_empty_count();
     Ok(CellValue::Number(count as f64))
 }
 
 /// COUNTIF(range, criteria)
 pub fn fn_countif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTIF", args, 2, 2)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range = range_arg(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
-    let mut count = 0usize;
-    for value in &range_vals {
-        if matches_prepared_criteria(value, &criteria, ctx)? {
-            count += 1;
+    let mut gaps = EmptyGaps::new();
+    gaps.push(range.len(), &criteria);
+    let mut count = 0u64;
+    let mut segments = aligned_segments(&[&range], range.len());
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(i) => {
+                if matches_prepared_criteria(segments.value(0, i), &criteria, ctx)? {
+                    count += 1;
+                }
+            }
+            Segment::Gap { start, len } => {
+                if gaps.matches(ctx, start, len)? {
+                    count += len;
+                }
+            }
         }
     }
     Ok(CellValue::Number(count as f64))
@@ -113,30 +139,34 @@ pub fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let pair_count = args.len() / 2;
-    let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
+    let mut criteria_ranges = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[i * 2], ctx)?;
+        let range = range_arg(&args[i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[i * 2 + 1])?;
-        criteria_ranges.push(range_vals);
+        criteria_ranges.push(range);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
     }
-    let len = criteria_ranges.first().map_or(0, |r| r.len());
+    let mut gaps = EmptyGaps::new();
+    for (range, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
+        gaps.push(range.len(), criteria);
+    }
+    let len = criteria_ranges.first().map_or(0, |range| range.len());
+    let views: Vec<_> = criteria_ranges.iter().collect();
     let mut count = 0u64;
-    for idx in 0..len {
-        let mut all_match = true;
-        for (range_vals, criteria) in criteria_ranges.iter().zip(criteria_values.iter()) {
-            let Some(value) = range_vals.get(idx) else {
-                all_match = false;
-                break;
-            };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
-                all_match = false;
-                break;
+    let mut segments = aligned_segments(&views, len);
+    while let Some(segment) = segments.next() {
+        match segment {
+            Segment::Point(idx) => {
+                if segments.criteria_match(0, &criteria_ranges, &criteria_values, idx, ctx)? {
+                    count += 1;
+                }
             }
-        }
-        if all_match {
-            count += 1;
+            Segment::Gap { start, len } => {
+                if gaps.matches(ctx, start, len)? {
+                    count += len;
+                }
+            }
         }
     }
     Ok(CellValue::Number(count as f64))
@@ -191,9 +221,9 @@ pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// LARGE(array, k) - k-th largest value
 pub fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LARGE", args, 2, 2)?;
-    let mut nums = collect_criteria_range_values(&args[0], ctx)?
-        .iter()
-        .filter_map(reference_number)
+    let mut nums = range_arg(&args[0], ctx)?
+        .non_empty()
+        .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
     let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
     if k == 0 || k > nums.len() {
@@ -206,9 +236,9 @@ pub fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// SMALL(array, k) - k-th smallest value
 pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SMALL", args, 2, 2)?;
-    let mut nums = collect_criteria_range_values(&args[0], ctx)?
-        .iter()
-        .filter_map(reference_number)
+    let mut nums = range_arg(&args[0], ctx)?
+        .non_empty()
+        .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
     let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
     if k == 0 || k > nums.len() {
@@ -223,7 +253,7 @@ pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
     let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let ref_vals = collect_criteria_range_values(&args[1], ctx)?;
+    let ref_vals = range_arg(&args[1], ctx)?;
     let order = if args.len() > 2 {
         let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
         let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
@@ -233,7 +263,10 @@ pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0
     };
-    let nums: Vec<f64> = ref_vals.iter().filter_map(reference_number).collect();
+    let nums: Vec<f64> = ref_vals
+        .non_empty()
+        .filter_map(|(_, value)| reference_number(value))
+        .collect();
     let rank = if order == 0 {
         // Descending: count how many are greater than number, +1
         nums.iter().filter(|&&n| n > number).count() + 1

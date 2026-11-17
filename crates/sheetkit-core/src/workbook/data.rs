@@ -2012,10 +2012,17 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
     }
 
     /// Returns the sheets and their lookup, building them on first use.
+    #[inline]
     fn sheets(&self) -> Result<&ProviderSheets<'a>> {
-        if let Some(sheets) = self.sheets.get() {
-            return Ok(sheets);
+        match self.sheets.get() {
+            Some(sheets) => Ok(sheets),
+            None => self.build_sheets(),
         }
+    }
+
+    /// Builds the sheets and their lookup; the first read calls it.
+    #[cold]
+    fn build_sheets(&self) -> Result<&ProviderSheets<'a>> {
         let workbook = self.workbook;
         let allocation = || Error::Internal("formula sheet allocation failed".to_string());
         let mut sheets = Vec::new();
@@ -2151,6 +2158,57 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
     fn current_sheet(&self) -> &str {
         self.current_sheet
     }
+
+    /// Lists every stored cell of `area`; recorded results belong to stored
+    /// formula cells, so they are listed too. Builds the sheet lookup like
+    /// [`get_cell`](Self::get_cell) and records its failure the same way.
+    fn occupied_cells(
+        &self,
+        sheet: &str,
+        area: crate::formula::eval::CellArea,
+        out: &mut Vec<(u32, u32)>,
+    ) -> Result<crate::formula::eval::OccupiedCells> {
+        use crate::formula::eval::OccupiedCells;
+
+        // After a recorded failure every read returns Empty.
+        if self.error.borrow().is_some() {
+            return Ok(OccupiedCells::Listed);
+        }
+        let sheets = match self.sheets() {
+            Ok(sheets) => sheets,
+            Err(error) => {
+                self.record_error(error);
+                return Ok(OccupiedCells::Listed);
+            }
+        };
+        let Some(&sheet_idx) = sheets.lookup.get(sheet) else {
+            return Ok(OccupiedCells::Listed);
+        };
+        list_stored_cells(&sheets.sheets[sheet_idx].sheet_data.rows, area, out)?;
+        Ok(OccupiedCells::Listed)
+    }
+}
+
+/// Appends the `(col, row)` of every cell of sorted `rows` inside `area`,
+/// in row-major order.
+fn list_stored_cells(
+    rows: &[sheetkit_xml::worksheet::Row],
+    area: crate::formula::eval::CellArea,
+    out: &mut Vec<(u32, u32)>,
+) -> Result<()> {
+    let first = rows.partition_point(|row| row.r < area.min_row);
+    for row in &rows[first..] {
+        if row.r > area.max_row {
+            break;
+        }
+        let cells = &row.cells;
+        let start = cells.partition_point(|cell| cell.col < area.min_col);
+        let end = start + cells[start..].partition_point(|cell| cell.col <= area.max_col);
+        out.try_reserve(end - start)
+            .map_err(|_| crate::formula::eval::range_allocation_error())?;
+        out.extend(cells[start..end].iter().map(|cell| (cell.col, row.r)));
+    }
+    Ok(())
 }
 
 fn formula_error_to_cached_value(error: &Error) -> Option<CellValue> {
@@ -3267,7 +3325,8 @@ mod tests {
         assert_eq!(cached("A1"), CellValue::Number(2.0));
         assert_eq!(cached("B1"), CellValue::Error("#VALUE!".to_string()));
         assert_eq!(cached("C1"), CellValue::Error("#NAME?".to_string()));
-        assert_eq!(cached("D1"), CellValue::Error("#VALUE!".to_string()));
+        // Whole-column references calculate; A1 is the only number in A.
+        assert_eq!(cached("D1"), CellValue::Number(2.0));
         assert_eq!(cached("E1"), CellValue::Number(5.0));
         assert_eq!(cached("F1"), CellValue::Error("#VALUE!".to_string()));
         assert_eq!(cached("G1"), CellValue::Error("#N/A".to_string()));
@@ -4620,5 +4679,117 @@ mod tests {
         let config = make_slicer_config("S1", "Status");
         wb.add_slicer("Sheet1", &config).unwrap();
         assert_eq!(wb.get_slicers("Sheet1").unwrap().len(), 1);
+    }
+
+    /// Checks the listing contract of a provider over `area`: row-major,
+    /// strictly increasing, inside the area, and every other position reads
+    /// as `Empty` without a formula.
+    fn assert_listing_contract(
+        provider: &dyn crate::formula::eval::CellDataProvider,
+        sheet: &str,
+        area: crate::formula::eval::CellArea,
+    ) {
+        let mut listed = Vec::new();
+        assert_eq!(
+            provider.occupied_cells(sheet, area, &mut listed).unwrap(),
+            crate::formula::eval::OccupiedCells::Listed
+        );
+        assert!(
+            listed
+                .windows(2)
+                .all(|pair| (pair[0].1, pair[0].0) < (pair[1].1, pair[1].0)),
+            "listing out of order: {listed:?}"
+        );
+        assert!(listed.iter().all(|&(col, row)| area.contains(col, row)));
+        for row in area.min_row..=area.max_row {
+            for col in area.min_col..=area.max_col {
+                if listed
+                    .binary_search_by_key(&(row, col), |&(c, r)| (r, c))
+                    .is_err()
+                {
+                    let value = provider.get_cell(sheet, col, row);
+                    assert_eq!(value, CellValue::Empty, "{sheet} {col},{row} not listed");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn occupied_cells_contract_holds() {
+        use crate::formula::budget::{FormulaBudget, FormulaLimits};
+        use crate::formula::eval::{CellArea, CellSnapshot};
+        use crate::trust::Trust;
+
+        let mut state = 0x3c6e_f372_fe94_f82b_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let budget = || {
+            FormulaBudget::for_calculation_with_trust(
+                FormulaLimits::for_trust(Trust::Trusted),
+                Trust::Trusted,
+            )
+            .unwrap()
+        };
+        for _ in 0..150 {
+            let mut wb = Workbook::new();
+            wb.new_sheet("Other").unwrap();
+            let style = wb.add_style(&crate::style::Style::default()).unwrap();
+            let mut snapshot = CellSnapshot::new("Sheet1".to_string());
+            let mut formulas = Vec::new();
+            for sheet in ["Sheet1", "Other"] {
+                for _ in 0..next(60) {
+                    let (col, row) = (1 + next(20) as u32, 1 + next(30) as u32);
+                    let cell = crate::utils::cell_ref::coordinates_to_cell_name(col, row).unwrap();
+                    match next(5) {
+                        0 => wb.set_cell_style(sheet, &cell, style).unwrap(),
+                        1 => {
+                            wb.set_cell_formula(sheet, &cell, "1+1").unwrap();
+                            formulas.push((sheet, col, row));
+                        }
+                        2 => wb.set_cell_value(sheet, &cell, "").unwrap(),
+                        _ => wb.set_cell_value(sheet, &cell, next(9) as f64).unwrap(),
+                    }
+                    let value = match next(3) {
+                        0 => CellValue::Empty,
+                        _ => CellValue::Number(next(9) as f64),
+                    };
+                    snapshot.set_cell(sheet, col, row, value);
+                }
+            }
+            let mut evaluate = WorkbookCellProvider::new(&wb, "Sheet1", budget()).unwrap();
+            let mut calculate = WorkbookCellProvider::new(&wb, "Sheet1", budget()).unwrap();
+            for &(sheet, col, row) in &formulas {
+                let sheet_idx = wb.sheet_index(sheet).unwrap();
+                let slot = FormulaCellSlot {
+                    sheet_idx,
+                    row_pos: 0,
+                    cell_pos: 0,
+                };
+                calculate.push_result(slot, col, row, CellValue::Number(2.0));
+            }
+            evaluate.set_current_sheet("Other");
+            calculate.set_current_sheet("Other");
+            for _ in 0..10 {
+                let (a, b) = (1 + next(24) as u32, 1 + next(24) as u32);
+                let (c, d) = (1 + next(34) as u32, 1 + next(34) as u32);
+                let area = CellArea {
+                    min_col: a.min(b),
+                    max_col: a.max(b),
+                    min_row: c.min(d),
+                    max_row: c.max(d),
+                };
+                for sheet in ["Sheet1", "Other", "Missing"] {
+                    assert_listing_contract(&evaluate, sheet, area);
+                    assert_listing_contract(&calculate, sheet, area);
+                    assert_listing_contract(&snapshot, sheet, area);
+                }
+            }
+            evaluate.take_error().unwrap();
+            calculate.take_error().unwrap();
+        }
     }
 }

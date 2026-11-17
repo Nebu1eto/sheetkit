@@ -5,7 +5,7 @@
 //! concatenation, cell/range references, and built-in function calls.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::cell::CellValue;
 use crate::error::{Echo, Error, Result};
@@ -14,17 +14,142 @@ use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 
+/// How range reads are performed; selected per thread by tests.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RangeReadMode {
+    /// The dense bodies kept in `functions::dense_reference`.
+    Reference,
+    /// Production behavior.
+    Auto,
+    /// Every position of every range is walked.
+    Walk,
+    /// The provider listing is used for every range.
+    List,
+    /// Production behavior, with every run of empty cells split into runs
+    /// of one cell.
+    SplitGaps,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RANGE_READ_MODE: std::cell::Cell<RangeReadMode> =
+        const { std::cell::Cell::new(RangeReadMode::Auto) };
+}
+
+/// Returns the range read mode of this thread.
+#[cfg(test)]
+pub(crate) fn range_read_mode() -> RangeReadMode {
+    RANGE_READ_MODE.with(std::cell::Cell::get)
+}
+
+/// Runs `f` with `mode` as this thread's range read mode, restoring the
+/// previous mode afterwards, also on panic.
+#[cfg(test)]
+pub(crate) fn with_range_read_mode<T>(mode: RangeReadMode, f: impl FnOnce() -> T) -> T {
+    struct Restore(RangeReadMode);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RANGE_READ_MODE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(RANGE_READ_MODE.with(|cell| cell.replace(mode)));
+    f()
+}
+
+/// Inclusive 1-based rectangle of cells on one sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellArea {
+    /// First column.
+    pub min_col: u32,
+    /// First row.
+    pub min_row: u32,
+    /// Last column.
+    pub max_col: u32,
+    /// Last row.
+    pub max_row: u32,
+}
+
+impl CellArea {
+    /// Number of columns; 0 when `max_col < min_col`.
+    pub fn width(&self) -> u64 {
+        span(self.min_col, self.max_col)
+    }
+
+    /// Number of rows; 0 when `max_row < min_row`.
+    pub fn height(&self) -> u64 {
+        span(self.min_row, self.max_row)
+    }
+
+    /// Number of cells, `width * height`, saturating at `u64::MAX`. Sheet
+    /// coordinates give at most 16,384 * 1,048,576.
+    pub fn len(&self) -> u64 {
+        self.width().saturating_mul(self.height())
+    }
+
+    /// Whether the area holds no cell.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether `(col, row)` lies inside the area.
+    pub fn contains(&self, col: u32, row: u32) -> bool {
+        (self.min_col..=self.max_col).contains(&col) && (self.min_row..=self.max_row).contains(&row)
+    }
+}
+
+fn span(min: u32, max: u32) -> u64 {
+    if max < min {
+        0
+    } else {
+        u64::from(max - min) + 1
+    }
+}
+
+/// What [`CellDataProvider::occupied_cells`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OccupiedCells {
+    /// The provider does not list cells; every position is read.
+    Unsupported,
+    /// The listed positions are every cell that can read as a value.
+    Listed,
+}
+
 /// Provides cell data for formula evaluation.
 pub trait CellDataProvider {
     /// Return the cell value at the given (1-based) column and row on `sheet`.
     fn get_cell(&self, sheet: &str, col: u32, row: u32) -> CellValue;
     /// Return the name of the sheet that owns the formula being evaluated.
     fn current_sheet(&self) -> &str;
+    /// Append to `out`, in row-major order (row, then column), the
+    /// `(col, row)` of every cell in `area` on `sheet` that can read as
+    /// anything other than [`CellValue::Empty`], and return
+    /// [`OccupiedCells::Listed`]. A position not appended must read as
+    /// `Empty` and must not hold a formula; extra positions are allowed.
+    /// Grow `out` with `try_reserve` and return an error when allocation
+    /// fails.
+    ///
+    /// Range reads larger than a few thousand cells then read only the
+    /// listed cells, so a whole-column or whole-sheet range costs time and
+    /// memory in proportion to its values. The default returns
+    /// [`OccupiedCells::Unsupported`], and the evaluator reads every
+    /// position of the area: a whole-sheet range is then 17,179,869,184
+    /// calls to [`get_cell`](Self::get_cell).
+    fn occupied_cells(
+        &self,
+        sheet: &str,
+        area: CellArea,
+        out: &mut Vec<(u32, u32)>,
+    ) -> Result<OccupiedCells> {
+        let _ = (sheet, area, out);
+        Ok(OccupiedCells::Unsupported)
+    }
 }
 
 /// In-memory snapshot of cell data, decoupled from any Workbook borrow.
 pub struct CellSnapshot {
-    cells: std::collections::HashMap<(String, u32, u32), CellValue>,
+    /// Values by sheet, then by `(row, col)`.
+    cells: HashMap<String, BTreeMap<(u32, u32), CellValue>>,
     current_sheet: String,
 }
 
@@ -32,14 +157,24 @@ impl CellSnapshot {
     /// Create a new empty snapshot with the given current-sheet context.
     pub fn new(current_sheet: String) -> Self {
         Self {
-            cells: std::collections::HashMap::new(),
+            cells: HashMap::new(),
             current_sheet,
         }
     }
 
     /// Insert a cell value into the snapshot.
     pub fn set_cell(&mut self, sheet: &str, col: u32, row: u32, value: CellValue) {
-        self.cells.insert((sheet.to_string(), col, row), value);
+        match self.cells.get_mut(sheet) {
+            Some(cells) => {
+                cells.insert((row, col), value);
+            }
+            None => {
+                self.cells
+                    .entry(sheet.to_string())
+                    .or_default()
+                    .insert((row, col), value);
+            }
+        }
     }
 
     /// Change the current-sheet context used for unqualified cell references.
@@ -51,7 +186,8 @@ impl CellSnapshot {
 impl CellDataProvider for CellSnapshot {
     fn get_cell(&self, sheet: &str, col: u32, row: u32) -> CellValue {
         self.cells
-            .get(&(sheet.to_string(), col, row))
+            .get(sheet)
+            .and_then(|cells| cells.get(&(row, col)))
             .cloned()
             .unwrap_or(CellValue::Empty)
     }
@@ -59,12 +195,305 @@ impl CellDataProvider for CellSnapshot {
     fn current_sheet(&self) -> &str {
         &self.current_sheet
     }
+
+    fn occupied_cells(
+        &self,
+        sheet: &str,
+        area: CellArea,
+        out: &mut Vec<(u32, u32)>,
+    ) -> Result<OccupiedCells> {
+        let Some(cells) = self.cells.get(sheet) else {
+            return Ok(OccupiedCells::Listed);
+        };
+        if area.is_empty() {
+            return Ok(OccupiedCells::Listed);
+        }
+        let last = (area.max_row, area.max_col);
+        let mut from = (area.min_row, area.min_col);
+        // Each seek skips the columns of a row outside the area, so the walk
+        // costs the listed cells plus one seek per row they span.
+        'seek: loop {
+            for (&(row, col), _) in cells.range(from..=last) {
+                if col < area.min_col {
+                    from = (row, area.min_col);
+                    continue 'seek;
+                }
+                if col > area.max_col {
+                    if row == area.max_row {
+                        break 'seek;
+                    }
+                    from = (row + 1, area.min_col);
+                    continue 'seek;
+                }
+                out.try_reserve(1).map_err(|_| range_allocation_error())?;
+                out.push((col, row));
+            }
+            break;
+        }
+        Ok(OccupiedCells::Listed)
+    }
 }
 
 /// Evaluate a parsed formula expression against the given cell data provider.
 pub fn evaluate(expr: &Expr, provider: &dyn CellDataProvider) -> Result<CellValue> {
     let mut evaluator = Evaluator::new(provider);
     evaluator.eval_expr(expr)
+}
+
+/// Ranges up to this area are read position by position; larger ones read
+/// the provider's listing of occupied cells. A speed choice, not a limit:
+/// on filled ranges of a few thousand cells, walking is faster than listing
+/// and then reading each listed cell.
+const DENSE_WALK_MAX_AREA: u64 = 65_536;
+
+/// The value of every position a [`RangeView`] does not hold.
+pub(crate) static EMPTY_CELL: CellValue = CellValue::Empty;
+
+pub(crate) fn range_allocation_error() -> Error {
+    Error::Internal("formula range allocation failed".to_string())
+}
+
+/// Whether runs of empty cells are split into runs of one cell, so that
+/// tests check gap arithmetic against per-position handling.
+pub(crate) fn split_gaps() -> bool {
+    #[cfg(test)]
+    {
+        range_read_mode() == RangeReadMode::SplitGaps
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Receives the non-empty values of one range read in row-major order.
+pub(crate) trait RangeSink {
+    /// Accepts the value at `offset`, the row-major position in the area.
+    fn accept(&mut self, offset: u64, value: CellValue) -> Result<()>;
+
+    /// Prepares for about `additional` more values; a hint only.
+    fn reserve(&mut self, additional: usize) -> Result<()> {
+        let _ = additional;
+        Ok(())
+    }
+}
+
+/// The non-empty cells of one rectangle; every other position reads as
+/// [`CellValue::Empty`].
+pub(crate) struct RangeView {
+    area: CellArea,
+    /// Row-major offsets, strictly increasing, with values that are never
+    /// `Empty`.
+    entries: Vec<(u64, CellValue)>,
+}
+
+/// One step of a walk over a [`RangeView`]. Indices count the positions
+/// of the walk, not offsets in the area.
+pub(crate) enum Run<'v> {
+    /// A non-empty value at walk index `index`.
+    Value { index: u64, value: &'v CellValue },
+    /// `len` empty positions starting at walk index `start`.
+    Empty { start: u64, len: u64 },
+}
+
+impl RangeView {
+    fn new(area: CellArea) -> Self {
+        Self {
+            area,
+            entries: Vec::new(),
+        }
+    }
+
+    /// A one-position view holding `value`, for arguments that are not
+    /// ranges.
+    pub(crate) fn single(value: CellValue) -> Self {
+        let mut view = Self::new(CellArea {
+            min_col: 1,
+            min_row: 1,
+            max_col: 1,
+            max_row: 1,
+        });
+        if !matches!(value, CellValue::Empty) {
+            view.entries.push((0, value));
+        }
+        view
+    }
+
+    /// Number of positions, empty ones included.
+    pub(crate) fn len(&self) -> u64 {
+        self.area.len()
+    }
+
+    /// Number of non-empty positions.
+    pub(crate) fn non_empty_count(&self) -> u64 {
+        self.entries.len() as u64
+    }
+
+    /// The value at `offset`, or `Empty` when the view holds none.
+    pub(crate) fn get(&self, offset: u64) -> &CellValue {
+        match self.entries.binary_search_by_key(&offset, |entry| entry.0) {
+            Ok(index) => &self.entries[index].1,
+            Err(_) => &EMPTY_CELL,
+        }
+    }
+
+    /// The non-empty values with their offsets, in row-major order.
+    pub(crate) fn non_empty(&self) -> impl Iterator<Item = (u64, &CellValue)> {
+        self.entries.iter().map(|(offset, value)| (*offset, value))
+    }
+
+    /// The non-empty values with their offsets, in row-major order.
+    pub(crate) fn entries(&self) -> &[(u64, CellValue)] {
+        &self.entries
+    }
+
+    /// Walks every position of the view in row-major order.
+    pub(crate) fn runs(&self) -> StridedRuns<'_> {
+        self.runs_in(0, self.len(), 1)
+    }
+
+    /// Walks the positions `from`, `from + step`, ... below `to`; walk
+    /// index `k` is offset `from + k * step`. `step` must not be 0.
+    pub(crate) fn runs_in(&self, from: u64, to: u64, step: u64) -> StridedRuns<'_> {
+        let step = step.max(1);
+        let count = if to > from {
+            (to - from - 1) / step + 1
+        } else {
+            0
+        };
+        let cursor = self.entries.partition_point(|entry| entry.0 < from);
+        StridedRuns {
+            entries: &self.entries,
+            cursor,
+            from,
+            step,
+            count,
+            next: 0,
+            split: split_gaps(),
+        }
+    }
+}
+
+impl RangeSink for RangeView {
+    #[inline(always)]
+    fn accept(&mut self, offset: u64, value: CellValue) -> Result<()> {
+        if self.entries.len() == self.entries.capacity() {
+            self.entries
+                .try_reserve(1)
+                .map_err(|_| range_allocation_error())?;
+        }
+        self.entries.push((offset, value));
+        Ok(())
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<()> {
+        self.entries
+            .try_reserve(additional)
+            .map_err(|_| range_allocation_error())
+    }
+}
+
+/// Iterator of [`RangeView::runs_in`].
+pub(crate) struct StridedRuns<'v> {
+    entries: &'v [(u64, CellValue)],
+    cursor: usize,
+    from: u64,
+    step: u64,
+    count: u64,
+    next: u64,
+    split: bool,
+}
+
+impl<'v> Iterator for StridedRuns<'v> {
+    type Item = Run<'v>;
+
+    fn next(&mut self) -> Option<Run<'v>> {
+        if self.next >= self.count {
+            return None;
+        }
+        let position = self.from + self.next * self.step;
+        while self
+            .entries
+            .get(self.cursor)
+            .is_some_and(|entry| entry.0 < position)
+        {
+            self.cursor += 1;
+        }
+        // The first walk index at or after the next entry: the entry itself
+        // when it lies on the walk, otherwise the end of an empty run.
+        let hit = match self.entries.get(self.cursor) {
+            Some((offset, _)) if *offset == position => self.next,
+            Some((offset, _)) if self.step == 1 => (offset - self.from).min(self.count),
+            Some((offset, _)) => (offset - self.from).div_ceil(self.step).min(self.count),
+            None => self.count,
+        };
+        if hit == self.next {
+            let value = &self.entries[self.cursor].1;
+            self.cursor += 1;
+            self.next += 1;
+            return Some(Run::Value { index: hit, value });
+        }
+        let start = self.next;
+        let len = if self.split { 1 } else { hit - start };
+        self.next += len;
+        Some(Run::Empty { start, len })
+    }
+}
+
+/// Keeps the numbers of a range for aggregates, and its first error value.
+struct NumberSink<'n> {
+    nums: &'n mut Vec<f64>,
+    error: Option<String>,
+}
+
+impl RangeSink for NumberSink<'_> {
+    #[inline(always)]
+    fn accept(&mut self, _offset: u64, value: CellValue) -> Result<()> {
+        if self.error.is_some() {
+            return Ok(());
+        }
+        if let CellValue::Error(error) = value {
+            self.error = Some(error);
+            return Ok(());
+        }
+        if let Some(n) = reference_number(&value) {
+            if self.nums.len() == self.nums.capacity() {
+                self.nums
+                    .try_reserve(1)
+                    .map_err(|_| range_allocation_error())?;
+            }
+            self.nums.push(n);
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, additional: usize) -> Result<()> {
+        self.nums
+            .try_reserve(additional)
+            .map_err(|_| range_allocation_error())
+    }
+}
+
+/// Counts the numeric values of a range.
+pub(crate) struct CountNumbersSink(pub(crate) u64);
+
+impl RangeSink for CountNumbersSink {
+    fn accept(&mut self, _offset: u64, value: CellValue) -> Result<()> {
+        self.0 += u64::from(reference_number(&value).is_some());
+        Ok(())
+    }
+}
+
+/// Keeps the value at the first position of a range.
+struct FirstCellSink(Option<CellValue>);
+
+impl RangeSink for FirstCellSink {
+    fn accept(&mut self, offset: u64, value: CellValue) -> Result<()> {
+        if offset == 0 {
+            self.0 = Some(value);
+        }
+        Ok(())
+    }
 }
 
 /// Stateful evaluator that tracks recursion depth and circular references.
@@ -148,22 +577,26 @@ impl<'a> Evaluator<'a> {
     ///
     /// Reference arguments (ranges and single-cell references) contribute only
     /// numeric cells (see [`reference_number`]); empty, boolean, and text cells
-    /// are skipped, and an error cell aborts with that error. Other arguments
-    /// are direct values and use [`coerce_to_number`], so `TRUE` counts as 1
-    /// and numeric text is parsed.
+    /// are skipped, and an error cell aborts with that error once every cell
+    /// of its range has been read. Other arguments are direct values and use
+    /// [`coerce_to_number`], so `TRUE` counts as 1 and numeric text is
+    /// parsed.
     pub fn collect_numbers(&mut self, args: &[Expr]) -> Result<Vec<f64>> {
+        #[cfg(test)]
+        if range_read_mode() == RangeReadMode::Reference {
+            return functions::dense_reference::collect_numbers(self, args);
+        }
         let mut nums = Vec::new();
         for arg in args {
             match arg {
                 Expr::Range { start, end } => {
-                    let values = self.expand_range(start, end)?;
-                    for v in values {
-                        if let CellValue::Error(error) = v {
-                            return Err(Error::FormulaError(error));
-                        }
-                        if let Some(n) = reference_number(&v) {
-                            nums.push(n);
-                        }
+                    let mut sink = NumberSink {
+                        nums: &mut nums,
+                        error: None,
+                    };
+                    self.read_range_into(start, end, &mut sink)?;
+                    if let Some(error) = sink.error {
+                        return Err(Error::FormulaError(error));
                     }
                 }
                 Expr::CellRef(_) => {
@@ -185,6 +618,9 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Flatten all arguments into a Vec of CellValues, expanding ranges.
+    ///
+    /// Every range is materialized with [`expand_range`](Self::expand_range);
+    /// the evaluator's own functions read ranges without it.
     pub fn flatten_args_to_values(&mut self, args: &[Expr]) -> Result<Vec<CellValue>> {
         let mut values = Vec::new();
         for arg in args {
@@ -205,6 +641,10 @@ impl<'a> Evaluator<'a> {
     /// The range area is charged to `operation_range_cells` and
     /// `size_of::<CellValue>()` bytes per cell to the formula's
     /// `per_formula_read_bytes` window before anything is allocated.
+    /// Memory and time grow with the area, empty cells included; under
+    /// trusted limits an area larger than memory fails with "formula range
+    /// allocation failed" where the allocator reports it. The evaluator's
+    /// own functions read ranges over occupied cells instead.
     pub fn expand_range(
         &mut self,
         start: &CellReference,
@@ -246,6 +686,125 @@ impl<'a> Evaluator<'a> {
         Ok(values)
     }
 
+    /// Read a range with the bounds checks, error texts and up-front charges
+    /// of [`expand_range`](Self::expand_range), then pass its non-empty
+    /// values to `sink` in row-major order. Every cell that can hold a value
+    /// is resolved, formulas included; positions the provider does not list
+    /// are skipped, which is exact because they read as `Empty` without side
+    /// effects.
+    #[inline(never)]
+    pub(crate) fn read_range_into<S: RangeSink>(
+        &mut self,
+        start: &CellReference,
+        end: &CellReference,
+        sink: &mut S,
+    ) -> Result<CellArea> {
+        let sheet = match start.sheet.as_deref() {
+            Some(sheet) => sheet.to_string(),
+            None => self.current_sheet().to_string(),
+        };
+        let start_col = column_name_to_number(&start.col)?;
+        let end_col = column_name_to_number(&end.col)?;
+        let start_row = start.row;
+        let end_row = end.row;
+        let min_col = start_col.min(end_col);
+        let max_col = start_col.max(end_col);
+        let min_row = start_row.min(end_row);
+        let max_row = start_row.max(end_row);
+        let width = u64::from(max_col - min_col)
+            .checked_add(1)
+            .ok_or_else(|| Error::Internal("formula range width overflow".to_string()))?;
+        let height = u64::from(max_row - min_row)
+            .checked_add(1)
+            .ok_or_else(|| Error::Internal("formula range height overflow".to_string()))?;
+        let area = width.saturating_mul(height);
+        self.budget.charge_range_cells(area)?;
+        self.budget
+            .charge_formula_read_bytes(area.saturating_mul(CELL_VALUE_SLOT_BYTES))?;
+        let cells = CellArea {
+            min_col,
+            min_row,
+            max_col,
+            max_row,
+        };
+
+        let mut list = area > DENSE_WALK_MAX_AREA;
+        #[cfg(test)]
+        match range_read_mode() {
+            RangeReadMode::Walk => list = false,
+            RangeReadMode::List => list = true,
+            _ => {}
+        }
+        let mut positions = Vec::new();
+        if list {
+            match self.provider.occupied_cells(&sheet, cells, &mut positions) {
+                Ok(OccupiedCells::Listed) => {}
+                Ok(OccupiedCells::Unsupported) => list = false,
+                Err(_) => return Err(range_allocation_error()),
+            }
+        }
+
+        if !list {
+            // At most the dense-walk area, so a large unlisted range does not
+            // reserve memory in proportion to its area.
+            sink.reserve(usize::try_from(area.min(DENSE_WALK_MAX_AREA)).unwrap_or(0))?;
+            let mut offset = 0_u64;
+            for row in min_row..=max_row {
+                for col in min_col..=max_col {
+                    let value = self.resolve_cell(&sheet, col, row)?;
+                    if !matches!(value, CellValue::Empty) {
+                        sink.accept(offset, value)?;
+                    }
+                    offset += 1;
+                }
+            }
+            return Ok(cells);
+        }
+
+        // A listing from another provider may be out of order, repeat
+        // positions or leave the area; offsets must be strictly increasing.
+        let ordered = positions
+            .windows(2)
+            .all(|pair| (pair[0].1, pair[0].0) < (pair[1].1, pair[1].0));
+        if !ordered || !positions.iter().all(|&(col, row)| cells.contains(col, row)) {
+            positions.retain(|&(col, row)| cells.contains(col, row));
+            positions.sort_unstable_by_key(|&(col, row)| (row, col));
+            positions.dedup();
+        }
+        sink.reserve(positions.len())?;
+        for (col, row) in positions {
+            let value = self.resolve_cell(&sheet, col, row)?;
+            if !matches!(value, CellValue::Empty) {
+                let offset = u64::from(row - min_row) * width + u64::from(col - min_col);
+                sink.accept(offset, value)?;
+            }
+        }
+        Ok(cells)
+    }
+
+    /// Read a range like [`read_range_into`](Self::read_range_into) and keep
+    /// its non-empty values.
+    pub(crate) fn read_range(
+        &mut self,
+        start: &CellReference,
+        end: &CellReference,
+    ) -> Result<RangeView> {
+        let mut view = RangeView::new(CellArea {
+            min_col: 1,
+            min_row: 1,
+            max_col: 1,
+            max_row: 1,
+        });
+        view.area = self.read_range_into(start, end, &mut view)?;
+        Ok(view)
+    }
+
+    /// Charge `unit` of matching work `times` times, as that many calls of
+    /// [`charge_match_work`](Self::charge_match_work) for each amount would.
+    pub(crate) fn charge_match_work_repeated(&self, unit: &[u64], times: u64) -> Result<()> {
+        self.budget.charge_match_work_repeated(unit, times)
+    }
+
     /// Return the sheet that unqualified references currently resolve against.
     pub fn current_sheet(&self) -> &str {
         self.sheet_override
@@ -282,9 +841,11 @@ impl<'a> Evaluator<'a> {
             Expr::Missing => Ok(CellValue::Empty),
             Expr::CellRef(cell_ref) => self.eval_cell_ref(cell_ref),
             Expr::Range { start, end } => {
-                // When a range appears in a scalar context, return the first cell.
-                let vals = self.expand_range(start, end)?;
-                Ok(vals.into_iter().next().unwrap_or(CellValue::Empty))
+                #[cfg(test)]
+                if range_read_mode() == RangeReadMode::Reference {
+                    return functions::dense_reference::scalar_range(self, start, end);
+                }
+                self.first_cell_of_range(start, end)
             }
             Expr::Paren(inner) => self.eval_expr(inner),
             Expr::BinaryOp { op, left, right } => self.eval_binary(*op, left, right),
@@ -302,6 +863,20 @@ impl<'a> Evaluator<'a> {
         let col = column_name_to_number(&cell_ref.col)?;
         let row = cell_ref.row;
         self.resolve_cell(&sheet, col, row)
+    }
+
+    /// A range in a scalar context returns its first cell, after every cell
+    /// has been resolved. Kept out of line so that the range read does not
+    /// grow the frame of every expression evaluation.
+    #[inline(never)]
+    fn first_cell_of_range(
+        &mut self,
+        start: &CellReference,
+        end: &CellReference,
+    ) -> Result<CellValue> {
+        let mut sink = FirstCellSink(None);
+        self.read_range_into(start, end, &mut sink)?;
+        Ok(sink.0.unwrap_or(CellValue::Empty))
     }
 
     /// Resolve a single cell, following formula values and detecting cycles.
@@ -424,6 +999,12 @@ impl<'a> Evaluator<'a> {
         let func = functions::lookup_function(name).ok_or_else(|| Error::UnknownFunction {
             name: name.to_string(),
         })?;
+        #[cfg(test)]
+        if range_read_mode() == RangeReadMode::Reference {
+            if let Some(dense) = functions::dense_reference::lookup(&name.to_ascii_uppercase()) {
+                return dense(args, self);
+            }
+        }
         func(args, self)
     }
 }
@@ -2232,5 +2813,94 @@ mod tests {
             assert!(message.len() < 200, "{message}");
             assert!(message.ends_with("...\" to number") || message.ends_with("...\" to boolean"));
         }
+    }
+
+    #[test]
+    fn cell_snapshot_storage_keeps_behavior() {
+        let mut snap = CellSnapshot::new("Sheet1".to_string());
+        assert_eq!(snap.current_sheet(), "Sheet1");
+        assert_eq!(snap.get_cell("Sheet1", 1, 1), CellValue::Empty);
+        snap.set_cell("Sheet1", 1, 1, CellValue::Number(1.0));
+        snap.set_cell("Sheet1", 1, 1, CellValue::Number(2.0));
+        snap.set_cell("Sheet2", 1, 1, CellValue::String("b".to_string()));
+        snap.set_cell("Sheet1", 3, 2, CellValue::Bool(true));
+        assert_eq!(snap.get_cell("Sheet1", 1, 1), CellValue::Number(2.0));
+        assert_eq!(
+            snap.get_cell("Sheet2", 1, 1),
+            CellValue::String("b".to_string())
+        );
+        assert_eq!(snap.get_cell("Sheet1", 2, 3), CellValue::Empty);
+        assert_eq!(snap.get_cell("Sheet3", 1, 1), CellValue::Empty);
+        snap.set_current_sheet("Sheet2");
+        assert_eq!(snap.current_sheet(), "Sheet2");
+        assert_eq!(
+            evaluate(&parse_formula("A1").unwrap(), &snap).unwrap(),
+            CellValue::String("b".to_string())
+        );
+
+        let mut listed = Vec::new();
+        let area = CellArea {
+            min_col: 1,
+            min_row: 1,
+            max_col: 3,
+            max_row: 2,
+        };
+        assert_eq!(
+            snap.occupied_cells("Sheet1", area, &mut listed).unwrap(),
+            OccupiedCells::Listed
+        );
+        assert_eq!(listed, [(1, 1), (3, 2)]);
+        listed.clear();
+        let narrow = CellArea {
+            min_col: 2,
+            max_col: 2,
+            ..area
+        };
+        snap.occupied_cells("Sheet1", narrow, &mut listed).unwrap();
+        assert!(listed.is_empty());
+    }
+
+    #[test]
+    fn a_disordered_listing_reads_like_the_dense_walk() {
+        /// Lists the area's cells backwards, twice, plus a position outside.
+        struct Disordered(CellSnapshot);
+        impl CellDataProvider for Disordered {
+            fn get_cell(&self, sheet: &str, col: u32, row: u32) -> CellValue {
+                self.0.get_cell(sheet, col, row)
+            }
+            fn current_sheet(&self) -> &str {
+                self.0.current_sheet()
+            }
+            fn occupied_cells(
+                &self,
+                sheet: &str,
+                area: CellArea,
+                out: &mut Vec<(u32, u32)>,
+            ) -> Result<OccupiedCells> {
+                let mut listed = Vec::new();
+                self.0.occupied_cells(sheet, area, &mut listed)?;
+                out.extend(listed.iter().rev());
+                out.extend(listed.iter().rev());
+                out.push((area.max_col + 1, area.max_row));
+                Ok(OccupiedCells::Listed)
+            }
+        }
+        let mut snap = CellSnapshot::new("Sheet1".to_string());
+        for row in 1..=5_000 {
+            if row % 7 == 0 {
+                snap.set_cell("Sheet1", 1, row, CellValue::Number(f64::from(row)));
+            }
+            snap.set_cell("Sheet1", 2, row, CellValue::Number(1.0));
+        }
+        let provider = Disordered(snap);
+        let expected: f64 = (1..=5_000).filter(|row| row % 7 == 0).map(f64::from).sum();
+        assert_eq!(
+            evaluate(&parse_formula("SUM(A1:A5000)").unwrap(), &provider).unwrap(),
+            CellValue::Number(expected)
+        );
+        assert_eq!(
+            evaluate(&parse_formula("MATCH(4998,A1:A5000,0)").unwrap(), &provider).unwrap(),
+            CellValue::Number(4_998.0)
+        );
     }
 }

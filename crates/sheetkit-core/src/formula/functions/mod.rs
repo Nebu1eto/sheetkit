@@ -5,6 +5,8 @@
 
 pub(crate) mod conversion;
 pub mod date_time;
+#[cfg(test)]
+pub(crate) mod dense_reference;
 pub mod engineering;
 pub mod financial;
 pub mod information;
@@ -19,7 +21,10 @@ use std::borrow::Cow;
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
+use crate::formula::eval::{
+    coerce_to_number, coerce_to_string, range_allocation_error, split_gaps, CountNumbersSink,
+    Evaluator, RangeView, EMPTY_CELL,
+};
 
 /// Signature for a built-in function implementation.
 ///
@@ -364,7 +369,11 @@ pub(crate) fn matches_prepared_criteria(
     }
 
     let cell_text = cell_value_as_text(cell_value);
-    let cell_text = cell_text.as_ref();
+    Ok(text_criteria_matches(cell_text.as_ref(), criteria))
+}
+
+/// Match cell text against criteria without wildcards.
+fn text_criteria_matches(cell_text: &str, criteria: &PreparedCriteria<'_>) -> bool {
     let lower = criteria.lower.as_str();
     let ascii = criteria.ascii && cell_text.is_ascii();
     // ASCII lowercasing keeps byte length, so a length mismatch settles
@@ -386,14 +395,259 @@ pub(crate) fn matches_prepared_criteria(
             cell_text.to_lowercase().as_str().cmp(lower)
         }
     };
-    Ok(match criteria.op {
+    match criteria.op {
         CriteriaOp::Eq => equal(),
         CriteriaOp::Ne => !equal(),
         CriteriaOp::Lt => ordering().is_lt(),
         CriteriaOp::Gt => ordering().is_gt(),
         CriteriaOp::Le => ordering().is_le(),
         CriteriaOp::Ge => ordering().is_ge(),
-    })
+    }
+}
+
+/// What [`matches_prepared_criteria`] charges and returns for
+/// [`CellValue::Empty`], computed without charging.
+pub(crate) struct EmptyMatch {
+    /// The two match-work amounts a wildcard criterion charges; `None` when
+    /// the criterion charges nothing.
+    charges: Option<[u64; 2]>,
+    outcome: Result<bool>,
+}
+
+pub(crate) fn empty_cell_match(criteria: &PreparedCriteria<'_>) -> EmptyMatch {
+    if criteria.text.is_empty() {
+        return EmptyMatch {
+            charges: None,
+            outcome: Ok(true),
+        };
+    }
+    if criteria.number.is_some() {
+        return EmptyMatch {
+            charges: None,
+            outcome: Ok(false),
+        };
+    }
+    if criteria.wildcard {
+        let pattern = criteria.operand();
+        return EmptyMatch {
+            charges: Some(wildcard_costs("", pattern, criteria.prepaid_match_bytes)),
+            outcome: wildcard_run("", pattern).map(|matched| {
+                if criteria.op == CriteriaOp::Eq {
+                    matched
+                } else {
+                    !matched
+                }
+            }),
+        };
+    }
+    EmptyMatch {
+        charges: None,
+        outcome: Ok(text_criteria_matches("", criteria)),
+    }
+}
+
+/// Matches runs of positions where every argument of a criteria function
+/// reads `Empty`: the work of one position is computed once and charged for
+/// the whole run.
+pub(crate) struct EmptyGaps {
+    /// Each criterion in order, with the length of its range.
+    criteria: Vec<(u64, EmptyMatch)>,
+    unit: Vec<u64>,
+}
+
+impl EmptyGaps {
+    pub(crate) fn new() -> Self {
+        Self {
+            criteria: Vec::new(),
+            unit: Vec::new(),
+        }
+    }
+
+    /// Adds a criterion tested against a range of `range_len` positions.
+    pub(crate) fn push(&mut self, range_len: u64, criteria: &PreparedCriteria<'_>) {
+        self.criteria.push((range_len, empty_cell_match(criteria)));
+    }
+
+    /// Charges the matching work of the `len` positions from `start`, all
+    /// empty in every argument, as the per-position loop would, and returns
+    /// whether those positions match every criterion. Criteria are tested in
+    /// order until one does not match; a position beyond a criterion's range
+    /// does not match and charges nothing. An error of the matcher is
+    /// returned after the work of the first position, where it occurs.
+    pub(crate) fn matches(&mut self, ctx: &Evaluator, start: u64, len: u64) -> Result<bool> {
+        let Self { criteria, unit } = self;
+        unit.clear();
+        let mut matched = true;
+        for (range_len, empty) in criteria.iter_mut() {
+            if start >= *range_len {
+                matched = false;
+                break;
+            }
+            if let Some(charges) = empty.charges {
+                unit.extend_from_slice(&charges);
+            }
+            match &empty.outcome {
+                Ok(true) => {}
+                Ok(false) => {
+                    matched = false;
+                    break;
+                }
+                Err(_) => {
+                    ctx.charge_match_work_repeated(unit, 1)?;
+                    return std::mem::replace(&mut empty.outcome, Ok(false));
+                }
+            }
+        }
+        ctx.charge_match_work_repeated(unit, len)?;
+        Ok(matched)
+    }
+}
+
+/// Read a criteria-function argument: a range as a view (no evaluation
+/// step), any other expression as a one-position view of its value.
+pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
+    match arg {
+        Expr::Range { start, end } => ctx.read_range(start, end),
+        _ => Ok(RangeView::single(ctx.eval_expr(arg)?)),
+    }
+}
+
+/// One step of [`aligned_segments`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Segment {
+    /// An offset where at least one argument holds a value.
+    Point(u64),
+    /// `len` offsets from `start` where every argument reads `Empty`. No
+    /// argument's length falls inside a gap.
+    Gap { start: u64, len: u64 },
+}
+
+/// Walks offsets `0..len` of views aligned by row-major offset, yielding
+/// the offsets that hold a value in any view and the runs between them.
+/// Costs the views' values times their number.
+pub(crate) fn aligned_segments<'v>(views: &[&'v RangeView], len: u64) -> AlignedSegments<'v> {
+    AlignedSegments {
+        cursors: views.iter().map(|view| (view.entries(), 0)).collect(),
+        ends: views.iter().map(|view| view.len()).collect(),
+        position: 0,
+        len,
+        split: split_gaps(),
+    }
+}
+
+/// Iterator of [`aligned_segments`].
+pub(crate) struct AlignedSegments<'v> {
+    cursors: Vec<(&'v [(u64, CellValue)], usize)>,
+    ends: Vec<u64>,
+    position: u64,
+    len: u64,
+    split: bool,
+}
+
+impl<'v> AlignedSegments<'v> {
+    /// The value of view `view` at `offset`, the offset of the point just
+    /// yielded, without a search.
+    pub(crate) fn value(&self, view: usize, offset: u64) -> &'v CellValue {
+        let (entries, cursor) = self.cursors[view];
+        match entries.get(cursor) {
+            Some((at, value)) if *at == offset => value,
+            _ => &EMPTY_CELL,
+        }
+    }
+
+    /// Whether the values at the point `index` of views `first..`, the
+    /// criteria ranges, match their criteria, tested in order until one
+    /// does not; a position beyond a range does not match.
+    pub(crate) fn criteria_match(
+        &self,
+        first: usize,
+        ranges: &[RangeView],
+        criteria: &[PreparedCriteria<'_>],
+        index: u64,
+        ctx: &Evaluator,
+    ) -> Result<bool> {
+        for (view, (range, criteria)) in ranges.iter().zip(criteria).enumerate() {
+            if index >= range.len() {
+                return Ok(false);
+            }
+            if !matches_prepared_criteria(self.value(first + view, index), criteria, ctx)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Iterator for AlignedSegments<'_> {
+    type Item = Segment;
+
+    fn next(&mut self) -> Option<Segment> {
+        let position = self.position;
+        if position >= self.len {
+            return None;
+        }
+        let mut next_value = self.len;
+        for (entries, cursor) in &mut self.cursors {
+            while entries.get(*cursor).is_some_and(|entry| entry.0 < position) {
+                *cursor += 1;
+            }
+            if let Some(entry) = entries.get(*cursor) {
+                next_value = next_value.min(entry.0);
+            }
+        }
+        if next_value == position {
+            self.position += 1;
+            return Some(Segment::Point(position));
+        }
+        let mut end = next_value;
+        for &view_end in &self.ends {
+            if view_end > position && view_end < end {
+                end = view_end;
+            }
+        }
+        if self.split {
+            end = position + 1;
+        }
+        self.position = end;
+        Some(Segment::Gap {
+            start: position,
+            len: end - position,
+        })
+    }
+}
+
+/// Arguments of COUNTA, AND, OR, XOR, IMSUM and IMPRODUCT in order: a view
+/// for each range, a one-position view for any other argument.
+pub(crate) struct FlatArgs {
+    segments: Vec<RangeView>,
+}
+
+impl FlatArgs {
+    /// Evaluates the arguments in order.
+    pub(crate) fn read(args: &[Expr], ctx: &mut Evaluator) -> Result<Self> {
+        let mut segments = Vec::new();
+        segments
+            .try_reserve_exact(args.len())
+            .map_err(|_| range_allocation_error())?;
+        for arg in args {
+            segments.push(range_arg(arg, ctx)?);
+        }
+        Ok(Self { segments })
+    }
+
+    /// The non-empty values in argument order, row-major inside a range.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &CellValue> {
+        self.segments
+            .iter()
+            .flat_map(|segment| segment.non_empty().map(|(_, value)| value))
+    }
+
+    /// Whether any position, of a range or a direct argument, is `Empty`.
+    pub(crate) fn holds_empty(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| segment.non_empty_count() < segment.len())
+    }
 }
 
 fn cell_value_as_text(value: &CellValue) -> Cow<'_, str> {
@@ -479,6 +733,15 @@ fn wildcard_match_with_prepaid(
     prepaid_decode_bytes: u64,
     ctx: &Evaluator,
 ) -> Result<bool> {
+    let [decode_work, table_work] = wildcard_costs(text, pattern, prepaid_decode_bytes);
+    ctx.charge_match_work(decode_work)?;
+    ctx.charge_match_work(table_work)?;
+    wildcard_run(text, pattern)
+}
+
+/// The match work of one wildcard match, charged in this order: decoded
+/// bytes beyond `prepaid_decode_bytes`, then matcher table cells.
+fn wildcard_costs(text: &str, pattern: &str, prepaid_decode_bytes: u64) -> [u64; 2] {
     let decode_work = u64::try_from(text.len())
         .ok()
         .and_then(|text_bytes| {
@@ -487,8 +750,6 @@ fn wildcard_match_with_prepaid(
                 .and_then(|pattern_bytes| text_bytes.checked_add(pattern_bytes))
         })
         .unwrap_or(u64::MAX);
-    ctx.charge_match_work(decode_work.saturating_sub(prepaid_decode_bytes))?;
-
     let text_len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
     let pattern_len = wildcard_pattern_token_count(pattern);
     let work = text_len
@@ -499,10 +760,16 @@ fn wildcard_match_with_prepaid(
                 .and_then(|cols| rows.checked_mul(cols))
         })
         .unwrap_or(u64::MAX);
-    ctx.charge_match_work(work)?;
+    [decode_work.saturating_sub(prepaid_decode_bytes), work]
+}
 
+/// Match `text` against a wildcard `pattern` without charging.
+fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
     let tokens = tokenize_wildcard_pattern(pattern)?;
-    debug_assert_eq!(u64::try_from(tokens.len()).unwrap_or(u64::MAX), pattern_len);
+    debug_assert_eq!(
+        u64::try_from(tokens.len()).unwrap_or(u64::MAX),
+        wildcard_pattern_token_count(pattern)
+    );
     let row_len = tokens
         .len()
         .checked_add(1)
@@ -737,25 +1004,23 @@ fn fn_average(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// number; direct error values are not counted.
 fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNT", args, 1, 255)?;
-    let mut count = 0usize;
+    let mut count = 0u64;
     for arg in args {
         match arg {
             Expr::Range { start, end } => {
-                let values = ctx.expand_range(start, end)?;
-                count += values
-                    .iter()
-                    .filter(|v| crate::formula::eval::reference_number(v).is_some())
-                    .count();
+                let mut numbers = CountNumbersSink(0);
+                ctx.read_range_into(start, end, &mut numbers)?;
+                count += numbers.0;
             }
             Expr::CellRef(_) => {
                 let v = ctx.eval_expr(arg)?;
-                count += usize::from(crate::formula::eval::reference_number(&v).is_some());
+                count += u64::from(crate::formula::eval::reference_number(&v).is_some());
             }
             _ => {
                 let v = ctx.eval_expr(arg)?;
                 let counted = !matches!(v, CellValue::Error(_))
                     && crate::formula::eval::coerce_to_number(&v).is_ok_and(f64::is_finite);
-                count += usize::from(counted);
+                count += u64::from(counted);
             }
         }
     }
@@ -764,11 +1029,7 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTA", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
-    let count = values
-        .iter()
-        .filter(|v| !matches!(v, CellValue::Empty))
-        .count();
+    let count = FlatArgs::read(args, ctx)?.values().count();
     Ok(CellValue::Number(count as f64))
 }
 
@@ -813,11 +1074,8 @@ fn fn_if(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AND", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
+    let values = FlatArgs::read(args, ctx)?;
+    for v in values.values() {
         if !crate::formula::eval::coerce_to_bool(v)? {
             return Ok(CellValue::Bool(false));
         }
@@ -827,11 +1085,8 @@ fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("OR", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
+    let values = FlatArgs::read(args, ctx)?;
+    for v in values.values() {
         if crate::formula::eval::coerce_to_bool(v)? {
             return Ok(CellValue::Bool(true));
         }
@@ -1922,5 +2177,64 @@ mod tests {
             eval("TEXT(\"word\",\"0.00\")"),
             CellValue::Error("#VALUE!".to_string())
         );
+    }
+
+    #[test]
+    fn wildcard_cost_split_charges_as_before() {
+        use crate::formula::budget::{FormulaBudget, FormulaLimits};
+
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet = ['a', 'B', '*', '?', '~', '\u{e9}', '\u{d55c}', 'x'];
+        let word = |next: &mut dyn FnMut() -> u64| -> String {
+            (0..next() % 9)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect()
+        };
+        let describe = |result: &crate::error::Result<bool>| match result {
+            Ok(matched) => format!("{matched}"),
+            Err(error) => format!("{error}"),
+        };
+        let snapshot = crate::formula::eval::CellSnapshot::new("Sheet1".to_string());
+        for case in 0..10_000 {
+            let text = word(&mut next);
+            let pattern = word(&mut next);
+            let prepaid = next() % 12;
+            let limit = match next() % 3 {
+                0 => FormulaLimits::secure_default().operation_match_work,
+                _ => next() % 40,
+            };
+            let start = next() % 30;
+            let limits = FormulaLimits {
+                operation_match_work: limit,
+                ..FormulaLimits::secure_default()
+            };
+            let before = FormulaBudget::for_calculation(limits).unwrap();
+            let after = FormulaBudget::for_calculation(limits).unwrap();
+            let _ = before.charge_match_work(start);
+            let _ = after.charge_match_work(start);
+            let expected = super::dense_reference::wildcard_match_with_prepaid(
+                &text,
+                &pattern,
+                prepaid,
+                &Evaluator::with_budget(&snapshot, before.clone()),
+            );
+            let actual = super::wildcard_match_with_prepaid(
+                &text,
+                &pattern,
+                prepaid,
+                &Evaluator::with_budget(&snapshot, after.clone()),
+            );
+            assert_eq!(
+                (describe(&actual), after.match_work_charged()),
+                (describe(&expected), before.match_work_charged()),
+                "case {case}: {text:?} {pattern:?} prepaid {prepaid} limit {limit}"
+            );
+        }
     }
 }

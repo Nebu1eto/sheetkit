@@ -8,11 +8,13 @@ pub mod budget;
 pub mod eval;
 pub mod functions;
 pub mod parser;
+#[cfg(test)]
+mod range_differential;
 
 pub use ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 pub use budget::{FormulaBudget, FormulaLimits};
 pub use eval::{
-    build_dependency_graph, evaluate, topological_sort, CellCoord, CellDataProvider, CellSnapshot,
-    Evaluator,
+    build_dependency_graph, evaluate, topological_sort, CellArea, CellCoord, CellDataProvider,
+    CellSnapshot, Evaluator, OccupiedCells,
 };
 pub use parser::parse_formula;

@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32, checked_trunc_i64};
-use crate::formula::functions::{check_arg_count, collect_criteria_range_values};
+use crate::formula::functions::{check_arg_count, range_arg};
 
 /// One past the largest Excel date serial (9999-12-31 23:59:59).
 const MAX_DATE_SERIAL_EXCLUSIVE: f64 = 2_958_466.0;
@@ -145,7 +145,7 @@ fn last_day_of_month(year: i32, month: u32) -> u32 {
     }
 }
 
-fn workday_date(value: &CellValue) -> std::result::Result<NaiveDate, CellValue> {
+pub(super) fn workday_date(value: &CellValue) -> std::result::Result<NaiveDate, CellValue> {
     if let CellValue::Error(error) = value {
         return Err(CellValue::Error(error.clone()));
     }
@@ -161,18 +161,19 @@ fn holiday_dates(
     args: &[Expr],
     ctx: &mut Evaluator,
 ) -> Result<std::result::Result<Vec<NaiveDate>, CellValue>> {
+    #[cfg(test)]
+    if crate::formula::eval::range_read_mode() == crate::formula::eval::RangeReadMode::Reference {
+        return super::dense_reference::holiday_dates(args, ctx);
+    }
     if args.len() < 3 {
         return Ok(Ok(Vec::new()));
     }
 
-    let values = collect_criteria_range_values(&args[2], ctx)?;
-    ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
+    let values = range_arg(&args[2], ctx)?;
+    ctx.charge_evaluation_work(values.len())?;
     let mut holidays = Vec::new();
-    for value in values {
-        if value == CellValue::Empty {
-            continue;
-        }
-        let date = match workday_date(&value) {
+    for (_, value) in values.non_empty() {
+        let date = match workday_date(value) {
             Ok(date) => date,
             Err(error) => return Ok(Err(error)),
         };
@@ -207,7 +208,7 @@ fn checked_add_days(date: NaiveDate, days: i64) -> Option<NaiveDate> {
 ///
 /// Error values propagate, unconvertible text returns `#VALUE!`, and
 /// negative, non-finite, or post-9999 serials return `#NUM!`.
-fn workday_serial(value: &CellValue) -> std::result::Result<i64, CellValue> {
+pub(super) fn workday_serial(value: &CellValue) -> std::result::Result<i64, CellValue> {
     if let CellValue::Error(error) = value {
         return Err(CellValue::Error(error.clone()));
     }
@@ -220,7 +221,7 @@ fn workday_serial(value: &CellValue) -> std::result::Result<i64, CellValue> {
 
 /// Whether a serial day is Monday..Friday. Excel's serial calendar is
 /// uniform, so serial 0 is a Saturday and serial 1 a Sunday.
-fn is_serial_weekday(serial: i64) -> bool {
+pub(super) fn is_serial_weekday(serial: i64) -> bool {
     serial.rem_euclid(7) >= 2
 }
 
@@ -258,17 +259,18 @@ fn holiday_serials(
     args: &[Expr],
     ctx: &mut Evaluator,
 ) -> Result<std::result::Result<Vec<i64>, CellValue>> {
+    #[cfg(test)]
+    if crate::formula::eval::range_read_mode() == crate::formula::eval::RangeReadMode::Reference {
+        return super::dense_reference::holiday_serials(args, ctx);
+    }
     if args.len() < 3 {
         return Ok(Ok(Vec::new()));
     }
-    let values = collect_criteria_range_values(&args[2], ctx)?;
-    ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
+    let values = range_arg(&args[2], ctx)?;
+    ctx.charge_evaluation_work(values.len())?;
     let mut holidays = Vec::new();
-    for value in values {
-        if value == CellValue::Empty {
-            continue;
-        }
-        match workday_serial(&value) {
+    for (_, value) in values.non_empty() {
+        match workday_serial(value) {
             Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
             Ok(_) => {}
             Err(error) => return Ok(Err(error)),
