@@ -185,6 +185,23 @@ use crate::zipcrypto::ZipCryptoKeys;
 use crate::CompressionMethod::Stored;
 pub use zip_writer::ZipWriter;
 
+/// Marker inside the `io::Error` returned when an entry outgrows the ZIP32
+/// size fields because it was started without
+/// [`FileOptions::large_file`]. The error kind and text are unchanged; the
+/// marker lets a caller detect the case with
+/// `error.get_ref().is_some_and(|inner| inner.is::<LargeFileRequired>())`
+/// and write the entry again with `large_file(true)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LargeFileRequired;
+
+impl std::fmt::Display for LargeFileRequired {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Large file option has not been set")
+    }
+}
+
+impl std::error::Error for LargeFileRequired {}
+
 #[derive(Default, Debug)]
 struct ZipWriterStats {
     hasher: Hasher,
@@ -590,10 +607,7 @@ impl<W: Write + Seek> Write for ZipWriter<W> {
                         && !self.files.last_mut().unwrap().1.large_file
                     {
                         let _ = self.abort_file();
-                        return Err(io::Error::new(
-                            io::ErrorKind::Other,
-                            "Large file option has not been set",
-                        ));
+                        return Err(io::Error::new(io::ErrorKind::Other, LargeFileRequired));
                     }
                 }
                 write_result
@@ -923,9 +937,12 @@ impl<W: Write + Seek> ZipWriter<W> {
             None => vec![],
         };
         let central_extra_data = options.extended_options.central_extra_data();
-        if let Some(zip64_block) =
-            Zip64ExtraFieldBlock::maybe_new(options.large_file, 0, 0, header_start)
-        {
+        if let Some(zip64_block) = Zip64ExtraFieldBlock::maybe_new(
+            options.large_file,
+            raw_values.uncompressed_size,
+            raw_values.compressed_size,
+            header_start,
+        ) {
             let mut new_extra_data = zip64_block.serialize().into_vec();
             new_extra_data.append(&mut extra_data);
             extra_data = new_extra_data;
@@ -1933,7 +1950,7 @@ fn update_local_file_header<T: Write + Seek>(
         if file.compressed_size > spec::ZIP64_BYTES_THR {
             return Err(ZipError::Io(io::Error::new(
                 io::ErrorKind::Other,
-                "Large file option has not been set",
+                LargeFileRequired,
             )));
         }
         writer.write_u32_le(file.compressed_size as u32)?;
@@ -3795,5 +3812,109 @@ mod test {
         };
         assert!(file.block().is_err());
         assert!(file.local_block().is_err());
+    }
+
+    /// Write-and-seek sink that keeps only its position and length.
+    #[derive(Default)]
+    struct DiscardingSink {
+        position: u64,
+        length: u64,
+    }
+
+    impl Write for DiscardingSink {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.position += buffer.len() as u64;
+            self.length = self.length.max(self.position);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Seek for DiscardingSink {
+        fn seek(&mut self, target: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.position = match target {
+                std::io::SeekFrom::Start(offset) => offset,
+                std::io::SeekFrom::Current(delta) => self.position.saturating_add_signed(delta),
+                std::io::SeekFrom::End(delta) => self.length.saturating_add_signed(delta),
+            };
+            Ok(self.position)
+        }
+    }
+
+    #[test]
+    fn large_file_error_is_marked() {
+        let mut writer = ZipWriter::new(DiscardingSink::default());
+        writer
+            .start_file(
+                "big.bin",
+                SimpleFileOptions::default().compression_method(Stored),
+            )
+            .unwrap();
+        let chunk = vec![0u8; 1 << 20];
+        let error = loop {
+            if let Err(error) = writer.write_all(&chunk) {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "Large file option has not been set");
+        assert!(error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<super::LargeFileRequired>()));
+        // The entry was aborted, so it can be written again under its name.
+        writer
+            .start_file(
+                "big.bin",
+                SimpleFileOptions::default()
+                    .compression_method(Stored)
+                    .large_file(true),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn raw_copy_of_large_file_records_its_sizes_in_the_zip64_field() {
+        let data = b"raw copied payload ".repeat(64);
+        let mut source = ZipWriter::new(Cursor::new(Vec::new()));
+        source
+            .start_file("part.xml", SimpleFileOptions::default())
+            .unwrap();
+        source.write_all(&data).unwrap();
+        let mut source =
+            ZipArchive::new(Cursor::new(source.finish().unwrap().into_inner())).unwrap();
+        let entry = source.by_name("part.xml").unwrap();
+        let compressed = entry.compressed_size();
+        let options = entry.options().large_file(true);
+
+        let mut copy = ZipWriter::new(Cursor::new(Vec::new()));
+        copy.raw_copy_file_rename_internal(entry, "part.xml", options)
+            .unwrap();
+        let bytes = copy.finish().unwrap().into_inner();
+
+        // The central header's ZIP64 field carries the real sizes.
+        let central = bytes
+            .windows(4)
+            .position(|window| window == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        let field = |offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+        let extra = central + 46 + usize::from(field(central + 28));
+        assert_eq!(field(extra), 0x0001);
+        assert_eq!(field(extra + 2), 16);
+        let size =
+            |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        assert_eq!(size(extra + 4), data.len() as u64);
+        assert_eq!(size(extra + 12), compressed);
+
+        let mut copied = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut read_back = Vec::new();
+        copied
+            .by_name("part.xml")
+            .unwrap()
+            .read_to_end(&mut read_back)
+            .unwrap();
+        assert_eq!(read_back, data);
     }
 }

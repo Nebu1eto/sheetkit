@@ -66,6 +66,18 @@ version already exists on crates.io.
   read call). Upstream zip 9.0.1 added the same check.
 - `Config::max_central_directory_size` (default `None`) bounds the
   central directory before any entry is parsed.
+- The entry vector reserved for a central directory never exceeds the
+  entries its bytes can hold (one per 46 bytes), in addition to the
+  declared-count checks, so a footer claiming billions of entries cannot
+  size a large reservation.
+- The two `Large file option has not been set` errors of the writer carry
+  the public marker `write::LargeFileRequired` inside their `io::Error`.
+  Kind and text are unchanged; SheetKit detects the marker and writes the
+  entry again with `large_file(true)`.
+- `start_entry` writes the ZIP64 extra field of a raw copy with the
+  copied entry's sizes. Upstream wrote zeros there, and a raw copy never
+  rewrites its local header, so a copied entry above 4 GiB had a ZIP64
+  field claiming zero bytes in both headers.
 - The upstream test `deflate64_index_out_of_bounds` now accepts rejection
   at open, because its fixture declares compressed data past the central
   directory.

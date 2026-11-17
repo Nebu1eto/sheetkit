@@ -850,10 +850,19 @@ impl<R: Read + Seek> ZipArchive<R> {
 
         // If the parsed number of files is greater than the offset then
         // something fishy is going on and we shouldn't trust number_of_files.
+        // The reservation never exceeds the entries the directory's bytes can
+        // hold (a central header is at least 46 bytes), whatever the count.
+        let directory_entries = usize::try_from(
+            dir_info
+                .directory_end
+                .saturating_sub(dir_info.directory_start)
+                / size_of::<crate::types::ZipCentralEntryBlock>() as u64,
+        )
+        .unwrap_or(usize::MAX);
         let file_capacity = if dir_info.number_of_files > dir_info.directory_start {
             0
         } else {
-            number_of_files
+            number_of_files.min(directory_entries)
         };
 
         if file_capacity.saturating_mul(size_of::<ZipFileData>()) > isize::MAX as usize {
@@ -2635,5 +2644,37 @@ mod test {
         reader.extract(&dest)?;
         assert!(dest.path().join("mimetype").exists());
         Ok(())
+    }
+
+    #[test]
+    fn central_directory_capacity_is_bounded_by_its_bytes() {
+        // A 46-byte central directory whose ZIP64 footer claims u32::MAX
+        // entries.
+        let entries: u64 = 4_294_967_295;
+        let mut bytes = vec![0u8; 46];
+        bytes[..4].copy_from_slice(&0x02014b50_u32.to_le_bytes());
+        let zip64_record = bytes.len() as u64;
+        bytes.extend_from_slice(&0x06064b50_u32.to_le_bytes());
+        bytes.extend_from_slice(&44_u64.to_le_bytes());
+        bytes.extend_from_slice(&[45, 0, 45, 0]);
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&entries.to_le_bytes());
+        bytes.extend_from_slice(&entries.to_le_bytes());
+        bytes.extend_from_slice(&46_u64.to_le_bytes());
+        bytes.extend_from_slice(&0_u64.to_le_bytes());
+        bytes.extend_from_slice(&0x07064b50_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&zip64_record.to_le_bytes());
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&0x06054b50_u32.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        bytes.extend_from_slice(&[0xff; 8]);
+        bytes.extend_from_slice(&[0, 0]);
+
+        let error = ZipArchive::new(Cursor::new(bytes)).err().unwrap();
+        assert!(
+            matches!(error, crate::result::ZipError::InvalidArchive(_)),
+            "{error:?}"
+        );
     }
 }
