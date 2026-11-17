@@ -3226,6 +3226,58 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
     source: R,
     row_limit: Option<u32>,
 ) -> Result<WorksheetXml> {
+    use sheetkit_xml::sheet_reader::{self, ReaderMode, WorksheetReadError, WorksheetReadOptions};
+
+    // Hydration outside an open still bounds typed list elements; the
+    // package-backed path enters a scope with the configured limit first.
+    let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
+        OpenLimits::default().parsed_element_bytes,
+    );
+    #[cfg(test)]
+    if FORCE_READER.with(std::cell::Cell::get) == ForcedReader::Legacy {
+        return deserialize_worksheet_xml_legacy(source, row_limit);
+    }
+    #[cfg(test)]
+    let mode = match FORCE_READER.with(std::cell::Cell::get) {
+        ForcedReader::Serde => ReaderMode::Serde,
+        _ => ReaderMode::Auto,
+    };
+    #[cfg(not(test))]
+    let mode = ReaderMode::Auto;
+    let options = WorksheetReadOptions {
+        row_limit,
+        event_buffer_limit: xml_event_buffer_limit(),
+        mode,
+    };
+    let mut ws =
+        sheet_reader::read_worksheet(source, &options, tempfile::tempfile).map_err(|error| {
+            match error {
+                // The row filter has always reported malformed XML this way.
+                WorksheetReadError::Syntax(error) if row_limit.is_some() => {
+                    Error::XmlParse(error.to_string())
+                }
+                WorksheetReadError::Syntax(error) => {
+                    typed_xml_error(quick_xml::DeError::InvalidXml(error))
+                }
+                WorksheetReadError::TruncatedSkippedRow => {
+                    Error::XmlParse("unexpected EOF while skipping worksheet row".to_string())
+                }
+                WorksheetReadError::Value(error) => typed_xml_error(error),
+                WorksheetReadError::Io(error) => Error::Io(error),
+            }
+        })?;
+    crate::utils::cell_ref::validate_and_index_worksheet(&mut ws)?;
+    ws.sheet_data.rows.shrink_to_fit();
+    Ok(ws)
+}
+
+/// The worksheet reader shipped before the direct reader; kept as the
+/// compatibility oracle of the reader tests.
+#[cfg(test)]
+fn deserialize_worksheet_xml_legacy<R: std::io::BufRead>(
+    source: R,
+    row_limit: Option<u32>,
+) -> Result<WorksheetXml> {
     // Hydration outside an open still bounds typed list elements; the
     // package-backed path enters a scope with the configured limit first.
     let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
@@ -4252,13 +4304,42 @@ const XML_EVENT_BUFFER_LIMIT: std::num::NonZeroUsize = match std::num::NonZeroUs
     None => unreachable!(),
 };
 
+/// The skipped-event bound that typed XML readers apply.
+fn xml_event_buffer_limit() -> Option<std::num::NonZeroUsize> {
+    #[cfg(test)]
+    if let Some(limit) = TEST_EVENT_BUFFER_LIMIT.with(std::cell::Cell::get) {
+        return Some(limit);
+    }
+    Some(XML_EVENT_BUFFER_LIMIT)
+}
+
+/// Which worksheet and shared-string reader a test forces.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForcedReader {
+    /// The production choice.
+    Auto,
+    /// The serde paths of the production readers.
+    Serde,
+    /// The readers shipped before the direct readers.
+    Legacy,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EVENT_BUFFER_LIMIT: std::cell::Cell<Option<std::num::NonZeroUsize>> =
+        const { std::cell::Cell::new(None) };
+    static FORCE_READER: std::cell::Cell<ForcedReader> =
+        const { std::cell::Cell::new(ForcedReader::Auto) };
+}
+
 /// `xml_from_str` with the skipped-event buffer bounded by
 /// `XML_EVENT_BUFFER_LIMIT`. Exceeding the bound is a deserialization error.
 pub(crate) fn xml_from_str<'de, T: serde::Deserialize<'de>>(
     xml: &'de str,
 ) -> std::result::Result<T, quick_xml::DeError> {
     let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
-    deserializer.event_buffer_size(Some(XML_EVENT_BUFFER_LIMIT));
+    deserializer.event_buffer_size(xml_event_buffer_limit());
     T::deserialize(&mut deserializer)
 }
 
@@ -4267,8 +4348,17 @@ pub(crate) fn xml_from_str<'de, T: serde::Deserialize<'de>>(
 pub(crate) fn xml_from_reader<R: std::io::BufRead, T: serde::de::DeserializeOwned>(
     reader: R,
 ) -> std::result::Result<T, quick_xml::DeError> {
+    xml_from_reader_with(reader, xml_event_buffer_limit())
+}
+
+/// Deserialize `T` from `reader` with at most `limit` skipped events
+/// buffered; `None` means no bound.
+fn xml_from_reader_with<R: std::io::BufRead, T: serde::de::DeserializeOwned>(
+    reader: R,
+    limit: Option<std::num::NonZeroUsize>,
+) -> std::result::Result<T, quick_xml::DeError> {
     let mut deserializer = quick_xml::de::Deserializer::from_reader(reader);
-    deserializer.event_buffer_size(Some(XML_EVENT_BUFFER_LIMIT));
+    deserializer.event_buffer_size(limit);
     T::deserialize(&mut deserializer)
 }
 
@@ -4353,6 +4443,25 @@ fn restore_shared_string_text(mut sst: Sst, raw_items: Vec<RawSharedStringText>)
 }
 
 fn deserialize_shared_strings_from_bytes(bytes: &[u8]) -> Result<Sst> {
+    #[cfg(test)]
+    if FORCE_READER.with(std::cell::Cell::get) != ForcedReader::Auto {
+        return deserialize_shared_strings_serde(bytes);
+    }
+    let options = sheetkit_xml::sst_reader::SstReadOptions {
+        raw_text: shared_strings_need_raw_scan(bytes),
+        event_buffer_limit: xml_event_buffer_limit(),
+    };
+    match sheetkit_xml::sst_reader::read_shared_strings(bytes, &options) {
+        Ok(Some(sst)) => Ok(sst),
+        // Shapes the direct reader leaves to serde, parsed from the same bytes.
+        Ok(None) => deserialize_shared_strings_serde(bytes),
+        Err(error) => Err(typed_xml_error(error)),
+    }
+}
+
+/// Parse an SST with quick-xml's serde deserializer, then restore the exact
+/// text of every item from a raw scan when the bytes need one.
+fn deserialize_shared_strings_serde(bytes: &[u8]) -> Result<Sst> {
     // A byte slice is already buffered; wrapping it would only add copies.
     let sst = deserialize_shared_strings(bytes)?;
     if !shared_strings_need_raw_scan(bytes) {
@@ -5627,6 +5736,9 @@ fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(
     zip.write_all(bytes)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod reader_differential;
 
 #[cfg(test)]
 #[allow(clippy::unnecessary_map_or)]

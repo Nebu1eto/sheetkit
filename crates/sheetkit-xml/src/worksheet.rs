@@ -610,14 +610,18 @@ fn deserialize_cell_value<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     let value = Option::<String>::deserialize(deserializer)?;
-    Ok(value.map(|value| {
-        let trimmed = value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-        if trimmed.len() == value.len() {
-            value
-        } else {
-            trimmed.to_owned()
-        }
-    }))
+    Ok(value.map(trim_cell_value))
+}
+
+/// Remove surrounding XML whitespace (space, tab, CR, LF) from a cell value,
+/// reusing the allocation when there is nothing to trim.
+pub(crate) fn trim_cell_value(value: String) -> String {
+    let trimmed = value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    if trimmed.len() == value.len() {
+        value
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 impl<'de> Deserialize<'de> for CellTypeTag {

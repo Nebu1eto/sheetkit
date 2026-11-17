@@ -143,6 +143,19 @@ fn flat_files(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Every Rust source file under a directory, recursively, in sorted order.
+fn source_files(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for path in flat_files(directory) {
+        if path.is_dir() {
+            files.extend(source_files(&path));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+    files
+}
+
 #[test]
 fn structured_seed_corpus_replays_cleanly_and_deterministically() {
     // libFuzzer starts from this corpus with the full profile, the per-change
@@ -475,7 +488,7 @@ fn plan_decoding_reaches_every_operator() {
 fn public_workbook_methods() -> BTreeSet<String> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/workbook");
     let mut methods = BTreeSet::new();
-    for path in flat_files(&directory) {
+    for path in source_files(&directory) {
         let source = fs::read_to_string(&path).expect("readable source");
         let mut inside = false;
         for line in source.lines() {

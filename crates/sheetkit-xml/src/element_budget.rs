@@ -87,7 +87,7 @@ pub fn violation() -> Option<ElementBudgetViolation> {
 
 /// Charge `bytes` against the active budget. Returns `false` once the
 /// total exceeds the limit; always `true` without an active scope.
-fn charge(bytes: u64) -> bool {
+pub(crate) fn charge(bytes: u64) -> bool {
     STATE.with(|state| match state.get() {
         Some(mut current) => {
             current.used = current.used.saturating_add(bytes);
@@ -96,6 +96,22 @@ fn charge(bytes: u64) -> bool {
         }
         None => true,
     })
+}
+
+/// The bytes charged to the active scope so far, for [`rollback`]; `None`
+/// without an active scope.
+pub(crate) fn checkpoint() -> Option<u64> {
+    STATE.with(|state| state.get().map(|current| current.used))
+}
+
+/// Undo the charges made since `checkpoint` was taken in the same scope.
+pub(crate) fn rollback(checkpoint: Option<u64>) {
+    STATE.with(|state| {
+        if let (Some(mut current), Some(used)) = (state.get(), checkpoint) {
+            current.used = used;
+            state.set(Some(current));
+        }
+    });
 }
 
 /// Deserialize a list, charging `size_of::<T>()` per element against the

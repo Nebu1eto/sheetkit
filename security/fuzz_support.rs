@@ -10,6 +10,7 @@ use sheetkit_core::formula::{
 use sheetkit_core::raw_transfer_write::{cells_to_raw_buffer, raw_buffer_to_cells};
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
 use sheetkit_xml::cell_ref::{parse_a1_reference, CompactCellRef};
+use sheetkit_xml::sheet_reader::{read_worksheet, ReaderMode, WorksheetReadOptions};
 use sheetkit_xml::worksheet::WorksheetXml;
 use zip::read::Config;
 use zip::write::SimpleFileOptions;
@@ -67,10 +68,34 @@ pub fn exercise_xml_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
         return (Outcome::Rejected, Outcome::Rejected, Outcome::Rejected);
     };
 
+    let worksheet = quick_xml::de::from_str::<WorksheetXml>(text);
+    // The direct worksheet reader, and its serde path, must accept exactly
+    // what serde accepts and produce the same worksheet.
+    for mode in [ReaderMode::Auto, ReaderMode::Serde] {
+        let options = WorksheetReadOptions {
+            row_limit: None,
+            event_buffer_limit: None,
+            mode,
+        };
+        let direct = read_worksheet(data, &options, || Ok(Cursor::new(Vec::new())));
+        assert_eq!(
+            direct.is_ok(),
+            worksheet.is_ok(),
+            "{mode:?} reader disagrees with serde: {direct:?} vs {worksheet:?}"
+        );
+        if let (Ok(direct), Ok(expected)) = (&direct, &worksheet) {
+            assert_eq!(
+                format!("{direct:?}"),
+                format!("{expected:?}"),
+                "{mode:?} reader value"
+            );
+        }
+    }
+
     (
         outcome(parse_a1_reference(text)),
         outcome(CompactCellRef::new(text)),
-        outcome(quick_xml::de::from_str::<WorksheetXml>(text)),
+        outcome(worksheet),
     )
 }
 
