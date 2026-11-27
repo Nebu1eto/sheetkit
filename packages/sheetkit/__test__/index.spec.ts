@@ -2702,6 +2702,134 @@ describe('Buffer round-trip cell types', () => {
     expect(sd.getCell(1, 2)).toEqual({ type: 'date', serial: 60, iso: '1900-02-28' });
   });
 
+  it('should read date values after 9999 as 1.0 did through the native read paths', async () => {
+    // Expected values are the output of SheetKit 1.0.1. `SheetData` and
+    // `toJSON` decode dates in TypeScript and are not covered here.
+    const wb = new Workbook();
+    wb.setCellValue('Sheet1', 'A1', { type: 'date', serial: 2958466, iso: null });
+    wb.setCellValue('Sheet1', 'B1', { type: 'date', serial: 95051805.5, iso: null });
+    wb.setCellValue('Sheet1', 'C1', { type: 'date', serial: 95051806, iso: null });
+    wb.setCellValue('Sheet1', 'D1', { type: 'date', serial: 2958465.9999999, iso: null });
+
+    // `iso` covers dates up to 262142-12-31 and is omitted without a date-time.
+    const values = [
+      { type: 'date', serial: 2958466, iso: '+10000-01-01' },
+      { type: 'date', serial: 95051805.5, iso: '+262142-12-31T12:00:00' },
+      { type: 'date', serial: 95051806 },
+      { type: 'date', serial: 2958465.9999999 },
+    ];
+
+    const cells = ['A1', 'B1', 'C1', 'D1'];
+    expect(cells.map((cell) => wb.getCellValue('Sheet1', cell))).toStrictEqual(values);
+    expect(wb.getCols('Sheet1')).toStrictEqual([
+      {
+        column: 'A',
+        cells: [{ row: 1, valueType: 'date', value: '+10000-01-01', numberValue: 2958466 }],
+      },
+      {
+        column: 'B',
+        cells: [
+          { row: 1, valueType: 'date', value: '+262142-12-31T12:00:00', numberValue: 95051805.5 },
+        ],
+      },
+      { column: 'C', cells: [{ row: 1, valueType: 'date', numberValue: 95051806 }] },
+      { column: 'D', cells: [{ row: 1, valueType: 'date', numberValue: 2958465.9999999 }] },
+    ]);
+    expect(wb.evaluateFormula('Sheet1', 'DATEVALUE("+10000-01-01")')).toStrictEqual({
+      type: 'date',
+      serial: 2958466,
+      iso: '+10000-01-01',
+    });
+
+    const saved = Workbook.openBufferSync(wb.writeBufferSync());
+    expect(cells.map((cell) => saved.getCellValue('Sheet1', cell))).toStrictEqual(values);
+    const batches: unknown[] = [];
+
+    for await (const batch of await saved.openSheetReader('Sheet1')) {
+      batches.push(batch);
+    }
+
+    expect(batches).toStrictEqual([
+      [
+        {
+          row: 1,
+          cells: [
+            { column: 'A', valueType: 'date', value: '+10000-01-01', numberValue: 2958466 },
+            {
+              column: 'B',
+              valueType: 'date',
+              value: '+262142-12-31T12:00:00',
+              numberValue: 95051805.5,
+            },
+            { column: 'C', valueType: 'date', numberValue: 95051806 },
+            { column: 'D', valueType: 'date', numberValue: 2958465.9999999 },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it('should read cached formula date results after 9999 as 1.0 did through getRows, getRowsIterator, getCols, and the stream reader', async () => {
+    // Expected values are the output of SheetKit 1.0.1.
+    const serials = [2958466, 95051805.5, 95051806, 2958465.9999999];
+    const columns = ['A', 'B', 'C', 'D'];
+    const wb = new Workbook();
+    serials.forEach((serial, index) => {
+      wb.setCellValue('Sheet1', `${columns[index]}1`, {
+        type: 'formula',
+        formula: '1',
+        result: { valueType: 'date', date: { type: 'date', serial, iso: null } },
+      });
+    });
+
+    // `iso` covers dates up to 262142-12-31 and is omitted without a date-time.
+    const dates = [
+      { type: 'date', serial: 2958466, iso: '+10000-01-01' },
+      { type: 'date', serial: 95051805.5, iso: '+262142-12-31T12:00:00' },
+      { type: 'date', serial: 95051806 },
+      { type: 'date', serial: 2958465.9999999 },
+    ];
+
+    const formulas = dates.map((date) => ({
+      type: 'formula',
+      formula: '1',
+      result: { valueType: 'date', date },
+    }));
+
+    const rows = [
+      {
+        row: 1,
+        cells: formulas.map((formula, index) => ({
+          column: columns[index],
+          valueType: 'formula',
+          value: '1',
+          formula,
+        })),
+      },
+    ];
+
+    const cols = formulas.map((formula, index) => ({
+      column: columns[index],
+      cells: [{ row: 1, valueType: 'formula', value: '1', formula }],
+    }));
+
+    const saved = Workbook.openBufferSync(wb.writeBufferSync());
+
+    for (const book of [wb, saved]) {
+      expect(book.getRows('Sheet1')).toStrictEqual(rows);
+      expect([...book.getRowsIterator('Sheet1')]).toStrictEqual(rows);
+      expect(book.getCols('Sheet1')).toStrictEqual(cols);
+    }
+
+    const batches: unknown[] = [];
+
+    for await (const batch of await saved.openSheetReader('Sheet1')) {
+      batches.push(batch);
+    }
+
+    expect(batches).toStrictEqual([rows]);
+  });
+
   it('should preserve date-styled numeric cells as dates in v1 and v2 buffers', () => {
     const wb = new Workbook();
     wb.setCellValue('Sheet1', 'A1', 45292);

@@ -9,6 +9,7 @@ pub mod conditional;
 pub mod control;
 #[cfg(feature = "encryption")]
 pub mod crypt;
+pub(crate) mod date_serial;
 pub mod defined_names;
 pub mod doc_props;
 pub mod error;
@@ -38,6 +39,8 @@ pub mod stream;
 pub mod stream_reader;
 pub mod style;
 pub mod table;
+#[cfg(test)]
+mod test_clock;
 pub mod theme;
 pub mod threaded_comment;
 pub mod traversal;

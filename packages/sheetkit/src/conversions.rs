@@ -385,13 +385,7 @@ pub(crate) fn cell_value_to_either(value: CellValue) -> Result<JsCellOutputValue
         CellValue::Date(serial) => Either5::E(DateValue {
             kind: "date".to_string(),
             serial,
-            iso: sheetkit_core::cell::serial_to_datetime(serial).map(|dt| {
-                if serial.fract() == 0.0 {
-                    dt.strftime("%Y-%m-%d").to_string()
-                } else {
-                    dt.strftime("%Y-%m-%dT%H:%M:%S").to_string()
-                }
-            }),
+            iso: serial_to_iso(serial),
         }),
         CellValue::Formula { expr, .. } => Either5::D(expr),
         CellValue::Error(e) => Either5::D(e),
@@ -493,13 +487,7 @@ fn cell_value_to_formula_result(value: &CellValue) -> FormulaResultValue {
 }
 
 fn serial_to_iso(serial: f64) -> Option<String> {
-    sheetkit_core::cell::serial_to_datetime(serial).map(|dt| {
-        if serial.fract() == 0.0 {
-            dt.strftime("%Y-%m-%d").to_string()
-        } else {
-            dt.strftime("%Y-%m-%dT%H:%M:%S").to_string()
-        }
-    })
+    sheetkit_core::cell::serial_to_iso(serial)
 }
 
 pub(crate) fn parse_style_color(s: &str) -> Option<StyleColor> {

@@ -72,9 +72,32 @@ fn generate_guid() -> String {
 /// Get the current UTC timestamp in ISO 8601 format with two-digit
 /// fractional seconds, matching the format Excel uses for threaded comments.
 fn current_timestamp() -> String {
-    let now = jiff::Timestamp::now();
-    let base = now.strftime("%Y-%m-%dT%H:%M:%S").to_string();
-    let centiseconds = now.subsec_millisecond() / 10;
+    // Tests set the clock through `SystemTime::now()` here.
+    #[cfg(test)]
+    use crate::test_clock::time::SystemTime;
+    #[cfg(not(test))]
+    use std::time::SystemTime;
+    format_timestamp(clamped_timestamp(SystemTime::now()))
+}
+
+/// `instant` as a `jiff` timestamp, clamped to the nearer end of its range,
+/// -009999-01-02T01:59:59Z through 9999-12-30T22:00:00.999999999Z.
+fn clamped_timestamp(instant: std::time::SystemTime) -> jiff::Timestamp {
+    jiff::Timestamp::try_from(instant).unwrap_or(if instant < std::time::SystemTime::UNIX_EPOCH {
+        jiff::Timestamp::MIN
+    } else {
+        jiff::Timestamp::MAX
+    })
+}
+
+/// `timestamp` in UTC as `%Y-%m-%dT%H:%M:%S` followed by a dot and the
+/// hundredths of a second, truncated. The year is written as chrono wrote
+/// it, with a sign and at least four digits outside 0..=9999.
+fn format_timestamp(timestamp: jiff::Timestamp) -> String {
+    let utc = jiff::tz::TimeZone::UTC.to_datetime(timestamp);
+    let base = crate::date_serial::CivilDateTime::from(utc).format('T');
+    // The civil fraction is never negative, unlike the timestamp's.
+    let centiseconds = utc.subsec_nanosecond() / 10_000_000;
     format!("{base}.{centiseconds:02}")
 }
 
@@ -743,6 +766,125 @@ mod tests {
         let comments = get_threaded_comments(&tc, &pl);
         assert!(!comments[0].date_time.is_empty());
         assert!(comments[0].date_time.contains('T'));
+    }
+
+    #[test]
+    fn timestamp_matches_the_chrono_format() {
+        use jiff::Timestamp;
+        let at = |year, month, day| {
+            jiff::tz::TimeZone::UTC
+                .to_timestamp(jiff::civil::date(year, month, day).at(0, 0, 0, 0))
+                .unwrap()
+        };
+        for (timestamp, expected) in [
+            (
+                Timestamp::new(-1, 500_000_000).unwrap(),
+                "1969-12-31T23:59:59.50",
+            ),
+            (
+                Timestamp::new(-1, 999_999_999).unwrap(),
+                "1969-12-31T23:59:59.99",
+            ),
+            (
+                Timestamp::new(-2, 990_000_000).unwrap(),
+                "1969-12-31T23:59:58.99",
+            ),
+            (Timestamp::UNIX_EPOCH, "1970-01-01T00:00:00.00"),
+            (
+                Timestamp::new(1_718_452_800, 129_999_999).unwrap(),
+                "2024-06-15T12:00:00.12",
+            ),
+            (at(999, 3, 4), "0999-03-04T00:00:00.00"),
+            (at(0, 1, 1), "0000-01-01T00:00:00.00"),
+            (at(-1, 1, 1), "-0001-01-01T00:00:00.00"),
+            (at(-999, 12, 31), "-0999-12-31T00:00:00.00"),
+            (Timestamp::MIN, "-9999-01-02T01:59:59.00"),
+            (Timestamp::MAX, "9999-12-30T22:00:00.99"),
+        ] {
+            assert_eq!(format_timestamp(timestamp), expected);
+        }
+    }
+
+    #[test]
+    fn timestamp_reads_clocks_before_the_unix_epoch_and_clamps_out_of_range_ones() {
+        use jiff::Timestamp;
+        use std::time::{Duration, SystemTime};
+        // Every instant is a multiple of 100 ns, the Windows clock resolution.
+        let epoch = SystemTime::UNIX_EPOCH;
+        assert_eq!(
+            clamped_timestamp(epoch - Duration::from_nanos(100)),
+            Timestamp::new(-1, 999_999_900).unwrap()
+        );
+        assert_eq!(
+            clamped_timestamp(epoch + Duration::new(1_718_452_800, 129_999_900)),
+            Timestamp::new(1_718_452_800, 129_999_900).unwrap()
+        );
+        let last = Duration::new(253_402_207_200, 999_999_900);
+        assert_eq!(
+            clamped_timestamp(epoch + last),
+            Timestamp::new(253_402_207_200, 999_999_900).unwrap()
+        );
+        let late = epoch
+            .checked_add(Duration::from_secs(253_402_207_201))
+            .expect("every supported platform represents clocks after 9999");
+        // jiff 1.0.3's range ends at 9999-12-30T22:00:00.999999999Z, second
+        // 253402207200, and starts at -009999-01-02T01:59:59Z, second
+        // -377705023201. The literals pin both ends independently of
+        // `Timestamp::MAX` and `Timestamp::MIN`.
+        let clamped = clamped_timestamp(late);
+        assert_eq!(
+            clamped,
+            Timestamp::new(253_402_207_200, 999_999_999).unwrap()
+        );
+        assert_eq!(format_timestamp(clamped), "9999-12-30T22:00:00.99");
+        match epoch.checked_sub(Duration::from_secs(377_705_023_202)) {
+            Some(early) => {
+                let clamped = clamped_timestamp(early);
+                assert_eq!(clamped, Timestamp::new(-377_705_023_201, 0).unwrap());
+                assert_eq!(format_timestamp(clamped), "-9999-01-02T01:59:59.00");
+            }
+            // Windows clocks start in 1601 and cannot be that early.
+            None => assert_eq!(std::env::consts::OS, "windows"),
+        }
+    }
+
+    #[test]
+    fn new_comments_are_stamped_with_the_system_clock_clamped_to_the_jiff_range() {
+        use crate::test_clock::with_instant;
+        use std::time::{Duration, SystemTime};
+        // Every instant is a multiple of 100 ns, the Windows clock resolution.
+        let epoch = SystemTime::UNIX_EPOCH;
+        let late = epoch
+            .checked_add(Duration::from_secs(253_402_207_201))
+            .expect("every supported platform represents clocks after 9999");
+        let mut cases = vec![
+            (
+                epoch + Duration::new(1_718_452_800, 129_999_900),
+                "2024-06-15T12:00:00.12",
+            ),
+            (epoch - Duration::from_nanos(100), "1969-12-31T23:59:59.99"),
+            (late, "9999-12-30T22:00:00.99"),
+        ];
+        let first = jiff::Timestamp::MIN.as_second().unsigned_abs();
+        match epoch.checked_sub(Duration::from_secs(first + 1)) {
+            Some(early) => cases.push((early, "-9999-01-02T01:59:59.00")),
+            // Windows clocks start in 1601 and cannot be that early.
+            None => assert_eq!(std::env::consts::OS, "windows"),
+        }
+        for (instant, expected) in cases {
+            let mut tc = None;
+            let mut pl = PersonList::default();
+            let input = ThreadedCommentInput {
+                author: "Alice".to_string(),
+                text: "Clock check".to_string(),
+                parent_id: None,
+            };
+            with_instant(instant, || {
+                add_threaded_comment(&mut tc, &mut pl, "A1", &input).unwrap()
+            });
+            let comments = get_threaded_comments(&tc, &pl);
+            assert_eq!(comments[0].date_time, expected, "{instant:?}");
+        }
     }
 
     #[test]

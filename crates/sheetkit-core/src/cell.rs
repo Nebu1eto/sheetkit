@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use jiff::civil::{Date, DateTime, Time};
+use jiff::civil::{Date, DateTime};
 
 /// Represents the value of a cell.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -54,12 +54,12 @@ impl fmt::Display for CellValue {
                 }
             }
             CellValue::Date(serial) => {
-                if let Some(dt) = serial_to_datetime(*serial) {
+                if let Some(dt) = crate::date_serial::serial_to_datetime(*serial) {
                     if serial.fract() == 0.0 {
                         // Date only, no time component.
-                        write!(f, "{}", dt.strftime("%Y-%m-%d"))
+                        write!(f, "{}", dt.date())
                     } else {
-                        write!(f, "{}", dt.strftime("%Y-%m-%d %H:%M:%S"))
+                        write!(f, "{}", dt.format(' '))
                     }
                 } else {
                     write!(f, "{serial}")
@@ -129,88 +129,65 @@ impl From<DateTime> for CellValue {
     }
 }
 
-/// Number of seconds in a day.
-const SECONDS_PER_DAY: f64 = 86_400.0;
-
-/// The day before serial 1 (1900-01-01).
-const SERIAL_EPOCH: Date = Date::constant(1899, 12, 31);
-
 /// Convert a [`jiff::civil::Date`] to an Excel serial number.
 ///
 /// Serial number 1 = January 1, 1900. Accounts for the Excel 1900 leap year
 /// bug (serial 60 = the non-existent February 29, 1900).
+/// `jiff::civil::Date` covers the years -9999..=9999, so the result is
+/// between -4346019 (-9999-01-01) and 2958465 (9999-12-31).
 pub fn date_to_serial(date: Date) -> f64 {
-    let days = f64::from((date - SERIAL_EPOCH).get_days());
-    // Excel incorrectly considers 1900 a leap year. All dates from
-    // March 1, 1900 onward have serial numbers one higher than the
-    // actual day count from the epoch.
-    if days >= 60.0 {
-        days + 1.0
-    } else {
-        days
-    }
+    crate::date_serial::date_to_serial(date.into())
 }
 
 /// Convert a [`jiff::civil::DateTime`] to an Excel serial number with
 /// fractional time.
 ///
-/// The integer part represents the date (see [`date_to_serial`]) and the
-/// fractional part represents the time of day (0.5 = noon). Sub-second
-/// precision is ignored.
+/// The result is the serial of the date (see [`date_to_serial`]) plus the
+/// fraction of the day elapsed since midnight (0.5 = noon), so
+/// 1899-12-30T12:00:00 gives -0.5. The fraction of the second is ignored.
+/// `jiff::civil::DateTime` covers the years -9999..=9999.
 pub fn datetime_to_serial(datetime: DateTime) -> f64 {
-    let date_part = date_to_serial(datetime.date());
-    let time = datetime.time();
-    let seconds_since_midnight = f64::from(time.hour()) * 3600.0
-        + f64::from(time.minute()) * 60.0
-        + f64::from(time.second());
-    date_part + seconds_since_midnight / SECONDS_PER_DAY
+    crate::date_serial::datetime_to_serial(datetime.into())
 }
 
 /// Convert an Excel serial number to a [`jiff::civil::Date`].
 ///
 /// Returns `None` for invalid serial numbers (< 1), non-finite values, and
-/// serials after 2958465 (9999-12-31), the last date `jiff` represents.
+/// serials whose floor is 2958466 or more: those fall after 9999-12-31, the
+/// last date `jiff` represents. Serial 60, the nonexistent 1900-02-29, is
+/// 1900-02-28.
 pub fn serial_to_date(serial: f64) -> Option<Date> {
-    if !serial.is_finite() {
-        return None;
-    }
-    let floored = serial.floor();
-    // Reject before the saturating `as i64` cast; the 2^53 bound is far
-    // beyond jiff's date range, so checked arithmetic below still applies.
-    if !(1.0..=9_007_199_254_740_992.0).contains(&floored) {
-        return None;
-    }
-    let serial_int = floored as i64;
-    // Serial 60 = February 29, 1900 (Excel bug -- this date does not exist).
-    // Map it to February 28, 1900 for practical purposes.
-    if serial_int == 60 {
-        return Some(Date::constant(1900, 2, 28));
-    }
-    // For serial >= 61, subtract 1 to compensate for the phantom leap day.
-    let adjusted = if serial_int >= 61 {
-        serial_int - 1
-    } else {
-        serial_int
-    };
-    SERIAL_EPOCH
-        .checked_add(jiff::Span::new().try_days(adjusted).ok()?)
-        .ok()
+    crate::date_serial::serial_to_date(serial)?.to_jiff()
 }
 
-/// Convert an Excel serial number to a [`jiff::civil::DateTime`].
+/// Convert an Excel serial number to a [`jiff::civil::DateTime`], the
+/// fraction rounded to the nearest second.
 ///
-/// The fraction is rounded to the nearest second. Returns `None` for any
-/// serial rejected by [`serial_to_date`] and when the rounded fraction
-/// reaches 24:00:00.
+/// Returns `None` for any serial rejected by [`serial_to_date`] and when the
+/// fraction rounds to 24:00:00, such as 36526.9999999.
 pub fn serial_to_datetime(serial: f64) -> Option<DateTime> {
-    let date = serial_to_date(serial)?;
-    let frac = serial.fract().abs();
-    let total_seconds = (frac * SECONDS_PER_DAY).round() as u32;
-    let hours = i8::try_from(total_seconds / 3600).ok()?;
-    let minutes = i8::try_from((total_seconds % 3600) / 60).ok()?;
-    let seconds = i8::try_from(total_seconds % 60).ok()?;
-    let time = Time::new(hours, minutes, seconds, 0).ok()?;
-    Some(date.to_datetime(time))
+    crate::date_serial::serial_to_datetime(serial)?.to_jiff()
+}
+
+/// ISO 8601 text of `serial`: `YYYY-MM-DD` when it has no fraction and
+/// `YYYY-MM-DDTHH:MM:SS` otherwise. Unlike [`serial_to_datetime`], it
+/// covers dates through 262142-12-31 and writes years after 9999 with a
+/// leading `+`, such as `+10000-01-01`. Returns `None` for a serial below
+/// 1, a non-finite one, one after 262142-12-31, and one whose fraction rounds
+/// to 24:00:00.
+///
+/// It is public only for the Node.js binding, which uses it for the `iso`
+/// field of date values and the formatted `value` of date cells; it is not
+/// a supported Rust API.
+#[doc(hidden)]
+pub fn serial_to_iso(serial: f64) -> Option<String> {
+    crate::date_serial::serial_to_datetime(serial).map(|dt| {
+        if serial.fract() == 0.0 {
+            dt.date().to_string()
+        } else {
+            dt.format('T').to_string()
+        }
+    })
 }
 
 /// Returns `true` if the given number format ID is a built-in date or time format.
@@ -454,13 +431,25 @@ mod tests {
     }
 
     #[test]
-    fn test_serial_to_date_upper_boundary_is_date_max() {
+    fn test_serial_to_date_upper_boundary_is_jiff_date_max() {
         let max = Date::MAX;
         let serial = date_to_serial(max);
         assert_eq!(serial, 2_958_465.0);
         assert_eq!(serial_to_date(serial), Some(max));
+        assert_eq!(serial_to_datetime(serial + 0.5), Some(max.at(12, 0, 0, 0)));
         assert!(serial_to_date(serial + 1.0).is_none());
         assert!(serial_to_datetime(serial + 1.5).is_none());
+    }
+
+    #[test]
+    fn test_serial_to_datetime_rejects_rounding_to_midnight() {
+        // 0.9999999 of a day rounds to 86400 seconds, which is not a time of
+        // day.
+        assert!(serial_to_datetime(36526.9999999).is_none());
+        assert_eq!(
+            serial_to_datetime(36526.99999).map(|dt| dt.time()),
+            Some(jiff::civil::time(23, 59, 59, 0))
+        );
     }
 
     #[test]
@@ -504,17 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn test_serial_to_datetime_rejects_rounding_to_midnight() {
-        // 0.9999999 of a day rounds to 86400 seconds, which is not a valid
-        // time of day.
-        assert!(serial_to_datetime(36526.9999999).is_none());
-        assert_eq!(
-            serial_to_datetime(36526.99999).map(|dt| dt.time()),
-            Some(jiff::civil::time(23, 59, 59, 0))
-        );
-    }
-
-    #[test]
     fn test_datetime_roundtrip() {
         let dt = jiff::civil::date(2024, 3, 15).at(14, 30, 45, 0);
         let serial = datetime_to_serial(dt);
@@ -538,23 +516,74 @@ mod tests {
     }
 
     #[test]
-    fn test_cell_value_from_naive_date() {
-        let date = jiff::civil::date(2024, 1, 1);
-        let cv: CellValue = date.into();
-        match cv {
-            CellValue::Date(s) => assert_eq!(s, date_to_serial(date)),
-            _ => panic!("expected Date variant"),
+    fn test_cell_value_date_display_matches_sheetkit_1_0() {
+        // Output of SheetKit 1.0 (chrono 0.4.45), which displayed dates up to
+        // 262142-12-31 and gave years outside 0..=9999 a sign.
+        for (serial, expected) in [
+            (2_958_465.0, "9999-12-31"),
+            (2_958_465.5, "9999-12-31 12:00:00"),
+            (2_958_465.999_999_9, "2958465.9999999"),
+            (2_958_466.0, "+10000-01-01"),
+            (2_958_466.25, "+10000-01-01 06:00:00"),
+            (95_051_805.0, "+262142-12-31"),
+            (95_051_806.0, "95051806"),
+            (0.5, "0.5"),
+            (0.0, "0"),
+            (-1.0, "-1"),
+        ] {
+            assert_eq!(CellValue::Date(serial).to_string(), expected, "{serial}");
         }
     }
 
     #[test]
-    fn test_cell_value_from_naive_datetime() {
+    fn test_serial_to_iso_matches_sheetkit_1_0() {
+        for (serial, expected) in [
+            (45_458.0, Some("2024-06-15")),
+            (45_458.5, Some("2024-06-15T12:00:00")),
+            (2_958_466.0, Some("+10000-01-01")),
+            (2_958_466.75, Some("+10000-01-01T18:00:00")),
+            (95_051_805.0, Some("+262142-12-31")),
+            (95_051_806.0, None),
+            (45_458.999_999_9, None),
+            (0.5, None),
+            (-1.0, None),
+            (f64::NAN, None),
+        ] {
+            assert_eq!(serial_to_iso(serial).as_deref(), expected, "{serial}");
+        }
+    }
+
+    #[test]
+    fn test_public_date_types_serialize_and_deserialize() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Dates {
+            date: Date,
+            datetime: DateTime,
+        }
+        let dates = Dates {
+            date: serial_to_date(45_458.0).unwrap(),
+            datetime: serial_to_datetime(45_458.5).unwrap(),
+        };
+        let xml = quick_xml::se::to_string(&dates).unwrap();
+        assert_eq!(
+            xml,
+            "<Dates><date>2024-06-15</date><datetime>2024-06-15T12:00:00</datetime></Dates>"
+        );
+        assert_eq!(quick_xml::de::from_str::<Dates>(&xml).unwrap(), dates);
+    }
+
+    #[test]
+    fn test_cell_value_from_jiff_date() {
+        let date = jiff::civil::date(2024, 1, 1);
+        let cv: CellValue = date.into();
+        assert_eq!(cv, CellValue::Date(45_292.0));
+    }
+
+    #[test]
+    fn test_cell_value_from_jiff_datetime() {
         let dt = jiff::civil::date(2024, 1, 1).at(12, 0, 0, 0);
         let cv: CellValue = dt.into();
-        match cv {
-            CellValue::Date(s) => assert_eq!(s, datetime_to_serial(dt)),
-            _ => panic!("expected Date variant"),
-        }
+        assert_eq!(cv, CellValue::Date(45_292.5));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! by `;`), color codes (`[Red]`, `[Blue]`, etc.), conditional sections
 //! (`[>100]`), text format (`@`), and fraction formats (`# ?/?`).
 
-use crate::cell::serial_to_date;
+use crate::date_serial::serial_to_date;
 
 /// Map a built-in number format ID (0-49) to its format code string.
 pub fn builtin_format_code(id: u32) -> Option<&'static str> {
@@ -439,19 +439,18 @@ fn format_date_time(value: f64, format: &str) -> String {
     let seconds = (total_seconds % 60) as u32;
     let subsec_frac = (frac * 86_400.0) - (total_seconds as f64);
 
-    // Excel dates end at serial 2958465 (9999-12-31); larger or non-finite
-    // serials are outside the date range of `serial_to_date`.
+    // For serials from 2958466 (10000-01-01) on, non-finite ones, and ones
+    // `serial_to_date` rejects, the year, month, and day fall back to
+    // 1900-01-01 and there is no weekday; the time fields still come from
+    // the fraction. Below that cutoff, a time that rounds up to midnight
+    // moves the date to the next day, so 2958465.9999999 gives 10000-01-01.
     let date_opt = if value.is_finite() && value < 2_958_466.0 {
         serial_to_date(int_part as f64 + day_carry as f64)
     } else {
         None
     };
     let (year, month, day) = if let Some(date) = date_opt {
-        (
-            u32::from(date.year().unsigned_abs()),
-            u32::from(date.month().unsigned_abs()),
-            u32::from(date.day().unsigned_abs()),
-        )
+        (date.year() as u32, date.month(), date.day())
     } else {
         (1900, 1, 1)
     };
@@ -596,7 +595,7 @@ fn format_date_time(value: f64, format: &str) -> String {
                 3 => {
                     if let Some(date) = date_opt {
                         let day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                        let wd = usize::from(date.weekday().to_monday_zero_offset().unsigned_abs());
+                        let wd = date.weekday().num_days_from_monday() as usize;
                         result.push_str(day_names[wd]);
                     }
                 }
@@ -611,7 +610,7 @@ fn format_date_time(value: f64, format: &str) -> String {
                             "Saturday",
                             "Sunday",
                         ];
-                        let wd = usize::from(date.weekday().to_monday_zero_offset().unsigned_abs());
+                        let wd = date.weekday().num_days_from_monday() as usize;
                         result.push_str(day_names[wd]);
                     }
                 }
@@ -1745,6 +1744,34 @@ mod tests {
     fn test_format_date_two_digit_year() {
         let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         assert_eq!(format_number(serial, "yy"), "24");
+    }
+
+    #[test]
+    fn test_format_date_edge_serials_match_sheetkit_1_0() {
+        // Output of SheetKit 1.0 (chrono 0.4.45). A time that rounds up on
+        // 9999-12-31 carries into 10000-01-01; serials with no date, such as
+        // those below 1 or from 2958466 on, show 1900-01-01 and no weekday
+        // name.
+        for (serial, pattern, expected) in [
+            (2_958_465.999_999_9, "yyyy-mm-dd", "10000-01-01"),
+            (
+                2_958_465.999_999_9,
+                "yyyy-mm-dd hh:mm:ss",
+                "10000-01-01 00:00:00",
+            ),
+            (0.5, "yyyy-mm-dd", "1900-01-01"),
+            (0.5, "h:mm", "12:00"),
+            (-1.0, "yyyy-mm-dd", "1900-01-01"),
+            (2_958_466.0, "yyyy-mm-dd", "1900-01-01"),
+            (2_958_466.0, "dddd", ""),
+            (45_292.25, "dddd h:mm AM/PM", "Monday 6:00 AM"),
+        ] {
+            assert_eq!(
+                format_number(serial, pattern),
+                expected,
+                "{serial} {pattern}"
+            );
+        }
     }
 
     #[test]

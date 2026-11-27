@@ -1422,8 +1422,8 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::Date(serial) => {
                 xml.push_str(" t=\"d\"><v>");
-                if let Some(datetime) = crate::cell::serial_to_datetime(*serial) {
-                    xml.push_str(&datetime.strftime("%Y-%m-%dT%H:%M:%S").to_string());
+                if let Some(datetime) = crate::date_serial::serial_to_datetime(*serial) {
+                    xml.push_str(&datetime.format('T').to_string());
                 } else {
                     xml.push_str(&serial.to_string());
                 }
@@ -1469,8 +1469,8 @@ fn write_row_xml<W: RowXmlSink>(
                         }
                         CellValue::Date(d) => {
                             xml.push_str("<v>");
-                            if let Some(datetime) = crate::cell::serial_to_datetime(*d) {
-                                xml.push_str(&datetime.strftime("%Y-%m-%dT%H:%M:%S").to_string());
+                            if let Some(datetime) = crate::date_serial::serial_to_datetime(*d) {
+                                xml.push_str(&datetime.format('T').to_string());
                             } else {
                                 xml.push_str(&d.to_string());
                             }
@@ -2624,6 +2624,36 @@ mod tests {
         let xml = finish_and_get_xml(sw);
 
         assert!(xml.contains("<v>2024-01-15T12:00:00</v>"));
+    }
+
+    #[test]
+    fn test_date_values_are_written_as_sheetkit_1_0_wrote_them() {
+        // Output of SheetKit 1.0 (chrono 0.4.45): ISO text for a serial with
+        // a date-time through 262142-12-31, years after 9999 with a sign, and
+        // the number in a date-typed cell otherwise.
+        for (serial, text) in [
+            (2_958_465.0, "9999-12-31T00:00:00"),
+            (2_958_465.5, "9999-12-31T12:00:00"),
+            (2_958_465.999_999_9, "2958465.9999999"),
+            (2_958_466.0, "+10000-01-01T00:00:00"),
+            (95_051_805.0, "+262142-12-31T00:00:00"),
+            (95_051_806.0, "95051806"),
+            (0.5, "0.5"),
+            (0.0, "0"),
+            (-1.0, "-1"),
+        ] {
+            let mut sw = StreamWriter::new("Sheet1");
+            let cached = CellValue::Formula {
+                expr: "A1".to_string(),
+                result: Some(Box::new(CellValue::Date(serial))),
+            };
+            sw.write_row(1, &[CellValue::Date(serial), cached]).unwrap();
+            let xml = finish_and_get_xml(sw);
+            let expected = format!(
+                "<row r=\"1\"><c r=\"A1\" t=\"d\"><v>{text}</v></c><c r=\"B1\" t=\"d\"><f>A1</f><v>{text}</v></c></row>"
+            );
+            assert!(xml.contains(&expected), "{serial}: {xml}");
+        }
     }
 
     #[test]

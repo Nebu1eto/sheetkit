@@ -1039,8 +1039,8 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
         CellValue::Empty => 0,
         CellValue::Bool(_) => 1,
         CellValue::Number(value) => value.to_string().len(),
-        CellValue::Date(serial) => crate::cell::serial_to_datetime(*serial)
-            .map(|value| value.strftime("%Y-%m-%dT%H:%M:%S").to_string().len())
+        CellValue::Date(serial) => crate::date_serial::serial_to_datetime(*serial)
+            .map(|value| value.format('T').to_string().len())
             .unwrap_or_else(|| serial.to_string().len()),
         CellValue::String(value) | CellValue::Error(value) => {
             if value.len() > MAX_CELL_CHARS {
@@ -1128,8 +1128,8 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
         CellValue::Date(serial) => {
             xml_cell.t = CellTypeTag::Date;
             xml_cell.v = Some(
-                crate::cell::serial_to_datetime(serial)
-                    .map(|value| value.strftime("%Y-%m-%dT%H:%M:%S").to_string())
+                crate::date_serial::serial_to_datetime(serial)
+                    .map(|value| value.format('T').to_string())
                     .unwrap_or_else(|| serial.to_string()),
             );
         }
@@ -1375,6 +1375,39 @@ mod tests {
     }
 
     #[test]
+    fn test_formula_date_cache_is_saved_as_sheetkit_1_0_saved_it() {
+        use std::io::Read;
+        // Output of SheetKit 1.0 (chrono 0.4.45); the StreamWriter test
+        // writes the same text for these values.
+        for (serial, text) in [
+            (2_958_465.5, "9999-12-31T12:00:00"),
+            (2_958_465.999_999_9, "2958465.9999999"),
+            (2_958_466.0, "+10000-01-01T00:00:00"),
+            (95_051_805.0, "+262142-12-31T00:00:00"),
+            (95_051_806.0, "95051806"),
+            (0.5, "0.5"),
+            (-1.0, "-1"),
+        ] {
+            let mut wb = Workbook::new();
+            let value = CellValue::Formula {
+                expr: "1".to_string(),
+                result: Some(Box::new(CellValue::Date(serial))),
+            };
+            wb.set_cell_value("Sheet1", "A1", value).unwrap();
+            let bytes = wb.save_to_buffer().unwrap();
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            archive
+                .by_name("xl/worksheets/sheet1.xml")
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            let expected = format!("<c r=\"A1\" t=\"d\"><f>1</f><v>{text}</v></c>");
+            assert!(xml.contains(&expected), "{serial}: {xml}");
+        }
+    }
+
+    #[test]
     fn test_date_value_applies_default_date_style() {
         let mut wb = Workbook::new();
         // Set a date value without an explicit date style.
@@ -1482,16 +1515,11 @@ mod tests {
     }
 
     #[test]
-    fn test_date_from_naive_date_conversion() {
+    fn test_date_from_jiff_date_conversion() {
         let date = jiff::civil::date(2024, 1, 1);
         let cv: CellValue = date.into();
-        match cv {
-            CellValue::Date(s) => {
-                let roundtripped = crate::cell::serial_to_date(s).unwrap();
-                assert_eq!(roundtripped, date);
-            }
-            _ => panic!("expected Date variant"),
-        }
+        assert_eq!(cv, CellValue::Date(45_292.0));
+        assert_eq!(crate::cell::serial_to_date(45_292.0), Some(date));
     }
 
     #[test]

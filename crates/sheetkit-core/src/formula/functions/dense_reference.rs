@@ -15,9 +15,8 @@
 //! count blanks as 0; lookups take a blank lookup value as 0 and pass over
 //! blank cells. Criteria use the shared matcher.
 
-use jiff::civil::Date;
-
 use crate::cell::CellValue;
+use crate::date_serial::CivilDate;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
@@ -737,7 +736,7 @@ pub(crate) fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
 pub(crate) fn holiday_dates(
     args: &[Expr],
     ctx: &mut Evaluator,
-) -> Result<std::result::Result<Vec<Date>, CellValue>> {
+) -> Result<std::result::Result<Vec<CivilDate>, CellValue>> {
     if args.len() < 3 {
         return Ok(Ok(Vec::new()));
     }
@@ -753,7 +752,7 @@ pub(crate) fn holiday_dates(
             Ok(date) => date,
             Err(error) => return Ok(Err(error)),
         };
-        if date.weekday().to_monday_zero_offset() < 5 {
+        if date.weekday().num_days_from_monday() < 5 {
             holidays.push(date);
         }
     }
