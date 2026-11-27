@@ -56,6 +56,14 @@ Rust에서 직접 구현한 `CellDataProvider`가 `occupied_cells`를 구현하�
 - **우회 방법**: SheetKit에는 없습니다. SheetKit의 cached value가 중요하다면 이 입력을 피하세요.
 - **상태**: 예정된 작업이 없습니다.
 
+### `TODAY`와 `NOW`의 시간대 캐시, UTC 폴백, 미검증 Windows DST 설정
+
+`TODAY()`와 `NOW()`는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를 읽습니다. 먼저 성공적으로 조회한 시간대 캐시를 최대 5분간 재사용하며, 캐시가 비었거나 만료된 경우 `TZ` 환경 변수가 설정되어 있으면 Windows를 포함해 그 값을 플랫폼 설정보다 먼저 확인하고, 그렇지 않으면 플랫폼 설정을 사용합니다. jiff는 선택한 시간대 데이터베이스에서 시간대 이름을 조회하며, 이 데이터베이스는 번들에 포함된 것일 수 있습니다. 설정된 `TZ`를 해석할 수 없거나 플랫폼 조회에 실패하면 캐시하지 않고 UTC처럼 동작하는 `Etc/Unknown`을 반환합니다. Windows에서는 jiff가 Windows 시간대 키를 IANA 시간대로 매핑하며, Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다. 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않으며(1.0.1은 1970년 이전 시계에서 panic했습니다), 범위 밖의 시계에서는 `TODAY()`와 `NOW()`가 `#NUM!`을 반환합니다.
+
+- **영향**: 시간대 조회가 한 번 성공한 뒤 실행 중에 `TZ`나 시스템 시간대를 바꾸면 `TODAY()`와 `NOW()`에 반영되기까지 최대 5분이 걸릴 수 있습니다. 잘못된 `TZ`는 호스트 시간대로 폴백하지 않고 `Etc/Unknown`(UTC처럼 동작)을 반환하며(1.0.1에서는 Unix의 `chrono`가 잘못된 `TZ` 뒤에 호스트 시간대를 시도하고 그것도 실패할 때만 UTC를 기본값으로 사용했으며 Windows에서는 `TZ`를 읽지 않았습니다), 플랫폼 시간대 조회에 실패해도 UTC처럼 동작합니다. 자동 DST 조정을 끈 Windows 환경은 검증되지 않았습니다.
+- **우회 방법**: 이전에 캐시한 시간대를 재사용하지 않도록 프로세스를 시작하기 전에 `TZ`에 유효한 시간대를 설정하세요.
+- **상태**: `jiff::tz::TimeZone::system()`의 동작입니다. Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다.
+
 ## 구조 편집
 
 ### Pivot table은 행과 열의 삽입, 삭제에 맞춰 갱신되지 않습니다
@@ -172,7 +180,7 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 
 다음 archive는 열 때 거부됩니다.
 
-- central directory가 허용된 entry당 1 KiB(기본 `max_zip_entries` 4,096개에서는 4 MiB)보다 큰 archive
+- central directory가 허용된 entry당 1 KiB(untrusted 기본값 4,096개에서는 4 MiB이며, trusted 열기에서는 ZIP entry 수 제한이 유한한 경우에만 적용)보다 큰 archive
 - entry끼리 local header나 데이터 바이트를 공유하거나 겹치는 archive
 - 선언된 압축 크기가 central directory 시작 위치를 넘어가는 archive
 - ZIP64 extra field가 둘 이상인 entry가 있는 archive
@@ -181,7 +189,7 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 필드 값이 `0xFFFFFFFF`인 크기와 offset에만 값을 제공합니다. 어떤 읽기 모드에서든 entry가 central directory에 선언된 크기보다 크게 압축이 풀리면 그 자리에서 읽기를 멈춥니다. 이 실패는 리소스 제한 오류가 아니라 ZIP 오류로 보고됩니다.
 
 - **영향**: 규격을 따르는 ZIP writer는 entry마다 별도의 local header와 데이터를 쓰고, entry 하나의 central directory 메타데이터는 1 KiB보다 훨씬 작습니다. 따라서 이 검사에 걸리는 파일은 대부분 손상되었거나 의도적으로 조작된 파일입니다.
-- **우회 방법**: `max_zip_entries`(Node.js: `maxZipEntries`)를 높이면 central directory 크기 한도도 함께 높아집니다. 다른 검사는 끌 수 없습니다.
+- **우회 방법**: `max_zip_entries`(Node.js: `maxZipEntries`)나 Rust의 `limits.archive_entries`를 높이면 central directory 크기 한도도 함께 높아지며, 유한한 entry 수 제한 없이 trusted로 열면 이 제한이 해제됩니다. 다른 검사는 끌 수 없습니다.
 - **상태**: 설계대로 동작합니다.
 
 ### 보조 part는 UTF-8이고 well-formed여야 합니다
@@ -191,14 +199,6 @@ ZIP64 extra field는 APPNOTE 4.5.3에 따라 32비트 필드 값이 `0xFFFFFFFF`
 - **영향**: 그 part가 필요한 작업은 모든 읽기 모드에서 part 경로로 시작하는 메시지와 함께 `XmlDeserialize` 오류를 반환합니다. 메모에서는 `get_comments`, `add_comment`, `remove_comment`와 양식 컨트롤 작업이, threaded comment와 person list에서는 `get_threaded_comments`, `add_threaded_comment`, `delete_threaded_comment`, `resolve_threaded_comment`가, 표에서는 `get_tables`, `add_table`, `delete_table`, `add_slicer`가 해당합니다. 행이나 열의 삽입과 삭제, 시트 삭제도 그 part를 고쳐야 할 때는 같은 방식으로 실패합니다. Node.js 메서드는 같은 오류를 던집니다. 오류를 반환하지 않는 getter(`get_doc_props`, `get_app_props`, `get_custom_property`, `get_persons`, `get_pivot_tables`, 그림과 차트 getter)는 그 part가 없는 것처럼 동작합니다. `set_doc_props`, `set_app_props`, `set_custom_property`는 읽을 수 없는 속성 part를 전달받은 값으로 바꿉니다.
 - **우회 방법**: SheetKit으로 열기 전에 다른 도구로 그 part를 UTF-8로 변환하세요.
 - **상태**: 예정된 작업이 없습니다.
-
-### XML 1.1 워크시트와 `sheetData` 앞에 `conditionalFormatting`이 있는 워크시트는 더 느리게 열립니다
-
-SheetKit은 Excel과 SheetKit이 쓰는 형태, 즉 스키마 순서를 따르는 XML 1.0 워크시트를 전용 reader로 읽습니다. XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트는 quick-xml의 serde 역직렬화기를 쓰는 일반 경로로 읽습니다. 두 경로는 같은 값과 같은 파싱 오류를 반환합니다. 일반 경로에는 쓰기 가능한 임시 디렉터리도 필요합니다([일부 워크시트는 쓰기 가능한 임시 디렉터리가 필요합니다](#일부-워크시트는-쓰기-가능한-임시-디렉터리가-필요합니다)).
-
-- **영향**: 이런 워크시트는 더 느리게 열립니다. 오류가 여러 개 있는 문서는 일반 경로에서 그중 다른 오류를 먼저 보고할 수 있고, 파싱 요소 제한 오류의 observed 값이 다를 수 있습니다.
-- **우회 방법**: 파일을 Excel이나 SheetKit으로 다시 저장하면 전용 reader로 읽는 형태가 됩니다.
-- **상태**: 설계대로 동작합니다. [아키텍처](../architecture.md#워크시트-읽기)를 참고하세요.
 
 ### Markup Compatibility는 해석되지 않습니다
 
@@ -212,12 +212,20 @@ SheetKit은 워크시트 셀 데이터 안의 `mc:AlternateContent`와 `mc:Ignor
 
 Root가 prefix가 있는 main namespace를 쓰는 worksheet, workbook part, shared string, style(예: `<x:worksheet xmlns:x="…">`)은 eager, lazy, stream 읽기 mode에서 모두 열리고 올바르게 읽히고 저장됩니다. Relationship namespace 선언이 빠진 part도 열립니다. 이 동작은 namespace 호환성 regression test로 검증됩니다.
 
+### XML 1.1 워크시트와 `sheetData` 앞에 `conditionalFormatting`이 있는 워크시트는 더 느리게 열립니다
+
+SheetKit은 Excel과 SheetKit이 쓰는 형태, 즉 스키마 순서를 따르는 XML 1.0 워크시트를 전용 reader로 읽습니다. XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트는 quick-xml의 serde 역직렬화기를 쓰는 일반 경로로 읽으며, `sheetData`가 있으면 임시 파일에 옮겨 읽습니다. 두 경로는 같은 값과 같은 파싱 오류를 반환합니다. 일반 경로는 `sheetData`를 임시 파일에 옮길 때 쓰기 가능한 임시 디렉터리도 필요합니다(다음 항목 참고).
+
+- **영향**: 일반 reader는 전용 reader보다 느립니다. 결함이 여러 개 있으면 다른 결함을 먼저 보고할 수 있으며, 파싱 요소 제한 오류의 `observed` 값도 다를 수 있습니다.
+- **우회 방법**: 파일을 Excel이나 SheetKit으로 다시 저장하면 전용 reader로 읽는 형태가 됩니다.
+- **상태**: 설계대로 동작합니다. [아키텍처](../architecture.md#워크시트-읽기)를 참고하세요.
+
 ### 일부 워크시트는 쓰기 가능한 임시 디렉터리가 필요합니다
 
-일반 경로로 읽는 워크시트(XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트)는 `sheetData`를 임시 파일에 옮깁니다. SheetKit 1.0은 임시 파일 없이 읽었습니다.
+일반 경로로 읽는 워크시트(XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트)에서 `sheetData`를 임시 파일에 옮길 때는 쓰기 가능한 시스템 임시 디렉터리가 필요합니다. 1.0.1에서도 행 수를 제한한 읽기에는 임시 파일을 사용했지만, 일반적인 전체 읽기에는 이 `sheetData` 임시 파일을 사용하지 않았습니다.
 
 - **영향**: 임시 디렉터리가 없거나 쓸 수 없으면 이런 워크시트를 읽을 때 I/O 오류로 실패합니다. 전용 reader로 읽는 워크시트는 영향을 받지 않습니다.
-- **우회 방법**: `TMPDIR`를 쓰기 가능한 디렉터리로 지정하세요.
+- **우회 방법**: Unix에서는 `TMPDIR`를 쓰기 가능한 디렉터리로 지정하세요.
 - **상태**: 예정된 작업이 없습니다.
 
 ### 공백만 있는 rich text run은 저장 후 공백을 잃습니다

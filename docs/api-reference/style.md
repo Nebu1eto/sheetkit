@@ -6,7 +6,7 @@ Styles control the visual formatting of cells. A style is registered once with `
 
 Register a style definition and return its style ID. Identical styles are deduplicated: registering the same style twice returns the same ID.
 
-Deduplication scans the stylesheet tables the style uses. When one of them (fonts, fills, borders, or, for a custom number format, number formats, cell style formats and differential formats) holds more than 130,860 entries, the call fails with `CellStylesExceeded` without changing the workbook.
+Deduplication scans the stylesheet tables the style uses. On untrusted workbooks, when one of them (fonts, fills, borders, or, for a custom number format, number formats, cell style formats and differential formats) holds more than 130,860 entries, the call fails with `CellStylesExceeded` without changing the workbook.
 
 **Rust:**
 
@@ -73,7 +73,7 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 #### FontStyle
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `name` | `Option<String>` | `string?` | Font family (e.g., "Calibri") |
 | `size` | `Option<f64>` | `number?` | Font size in points; finite and greater than 0 |
 | `bold` | `bool` | `boolean?` | Bold text |
@@ -89,7 +89,7 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 #### FillStyle
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `pattern` | `PatternType` | `string?` | Fill pattern type |
 | `fg_color` | `Option<StyleColor>` | `string?` | Foreground color |
 | `bg_color` | `Option<StyleColor>` | `string?` | Background color |
@@ -97,7 +97,7 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 **PatternType values:**
 
 | Rust | TypeScript | Description |
-|---|---|---|
+| --- | --- | --- |
 | `PatternType::None` | `"none"` | No fill |
 | `PatternType::Solid` | `"solid"` | Solid fill |
 | `PatternType::Gray125` | `"gray125"` | 12.5% gray |
@@ -110,14 +110,14 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 Each side (`left`, `right`, `top`, `bottom`, `diagonal`) accepts a `BorderSideStyle`:
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `style` | `BorderLineStyle` | `string?` | Line style |
 | `color` | `Option<StyleColor>` | `string?` | Border color |
 
 **BorderLineStyle values:**
 
 | Rust | TypeScript |
-|---|---|
+| --- | --- |
 | `BorderLineStyle::Thin` | `"thin"` |
 | `BorderLineStyle::Medium` | `"medium"` |
 | `BorderLineStyle::Thick` | `"thick"` |
@@ -167,7 +167,7 @@ const styleId = wb.addStyle({
 #### AlignmentStyle
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `horizontal` | `Option<HorizontalAlign>` | `string?` | Horizontal alignment |
 | `vertical` | `Option<VerticalAlign>` | `string?` | Vertical alignment |
 | `wrap_text` | `bool` | `boolean?` | Enable text wrapping |
@@ -212,7 +212,7 @@ wb.addStyle({ customNumFmt: "#,##0.00" });
 **Common built-in format IDs:**
 
 | ID | Format | Description |
-|---|---|---|
+| --- | --- | --- |
 | 0 | General | General |
 | 1 | 0 | Integer |
 | 2 | 0.00 | 2 decimal places |
@@ -231,7 +231,7 @@ wb.addStyle({ customNumFmt: "#,##0.00" });
 #### ProtectionStyle
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `locked` | `bool` | `boolean?` | Lock the cell (default: true) |
 | `hidden` | `bool` | `boolean?` | Hide formulas in protected sheet view |
 

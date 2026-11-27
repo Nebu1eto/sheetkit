@@ -8,28 +8,29 @@ Rust crate(`sheetkit`, `sheetkit-core`), `@sheetkit/node` 패키지, CLI를 다�
 
 대부분의 애플리케이션은 코드를 고치지 않고 업그레이드할 수 있습니다. 다음 항목에 해당하는지 먼저 확인하세요.
 
-- **신뢰 수준.** 연 파일은 `untrusted`로, `new Workbook()`으로 만든 워크북은 `trusted`로 시작합니다. 신뢰할 수 있는 큰 파일이 기본 제한에 걸리면 `trust: 'trusted'`로 여세요. 새 워크북은 SheetKit의 수량 제한 없이 동작하므로, 외부 데이터로 새 워크북을 채운다면 작업마다 제한을 지정하세요. [신뢰 수준](#신뢰-수준)을 참고하세요.
+- **연 파일은 untrusted, 새 워크북은 trusted입니다.** 여는 파일은 기본적으로 `untrusted`로 시작하며 유한한 제한을 유지합니다. `Workbook::new()`나 `new Workbook()`으로 만든 워크북은 `trusted`로 시작하며 대부분의 수량 제한을 해제하므로(Excel 사양 제한, 깊이 제한, 유한한 수식별 기본값은 유지), 신뢰할 수 없는 데이터로 새 워크북을 만들 때는 작업마다 명시적인 제한을 지정하세요. 신뢰할 수 있는 출처의 파일에 trusted 프로필을 적용하려면 `trust: 'trusted'`(Rust에서는 `OpenOptions::new().trust(Trust::Trusted)`)로 여세요. [신뢰 수준](#신뢰-수준)을 참고하세요.
 - **수식 제한 기본값.** untrusted 기본값이 크게 올라 `calculateAll` 같은 수식 작업이 훨씬 큰 워크북을 처리합니다. 신뢰할 수 없는 파일의 수식을 계산한다면 제한을 직접 낮추세요. [신뢰할 수 없는 파일 다루기](#신뢰할-수-없는-파일-다루기)를 참고하세요.
-- **수식 결과.** `A:A`, `1:1` 같은 열 전체 참조와 행 전체 참조를 계산하고, 빈 셀은 Excel과 같은 방식으로 다룹니다. 이 때문에 일부 수식의 결과가 바뀝니다. [수식 계산](#수식-계산)을 참고하세요.
-- **잘못된 셀 값.** shared string 인덱스가 범위를 벗어난 셀이나 유한한 숫자가 아닌 숫자 셀이 있으면 모든 읽기 API가 오류를 냅니다. 1.0의 일괄 읽기 API는 빈 문자열이나 `NaN`을 반환했습니다.
+- **수식 결과.** `A:A`, `1:1` 같은 열 전체 참조와 행 전체 참조를 계산하고, 빈 셀 처리는 기록된 확인에서 Excel과 일치하도록 바뀌었습니다. 이 때문에 일부 수식의 결과가 바뀝니다. [수식 계산](#수식-계산)을 참고하세요.
+- **일반 셀의 잘못된 값.** 읽기 API는 읽는 일반 셀의 범위를 벗어난 shared string 인덱스와 유한하지 않은 숫자를 거부합니다. 1.0.1의 `getCellValue`와 행 스트림 reader는 범위를 벗어난 shared string 인덱스를 이미 거부했지만, 모든 읽기 API가 유한하지 않은 숫자는 반환할 수 있었습니다. 수식의 잘못된 캐시 결과는 읽기를 실패시키지 않고 생략될 수 있습니다.
 - **텍스트 공백.** shared string, 메모, 인라인 문자열, 수식 텍스트의 앞뒤 공백을 더 이상 잘라 내지 않습니다.
-- **Node.js 행의 열 위치.** `SheetData` 행과 sparse 시트의 CSV, HTML 출력이 열 위치를 유지합니다. 빈 셀 자리는 각각 `null`, 빈 필드, 빈 셀로 채웁니다. 값만 앞으로 모은 배열을 기대하던 코드는 고쳐야 합니다.
+- **Node.js 행의 열 위치.** sparse `SheetData` 행은 `minCol`부터 인덱싱하며 빈 셀을 `null`로 채우고, sparse CSV는 A열부터 빈 열마다 빈 필드를 쓰며, sparse HTML은 버퍼의 첫 열부터 시작해 빈 열 여러 개를 빈 `colspan` 셀 하나로 표시할 수 있습니다. 값만 앞으로 모은 배열을 기대하던 코드는 고쳐야 합니다.
 - **스트림 쓰기의 스타일 ID.** 스트림으로 쓴 셀, 행, 열의 스타일 ID를 저장할 때 검사합니다. 존재하지 않는 ID가 남아 있으면 저장이 `style not found` 오류로 실패합니다.
 - **하이퍼링크와 조건부 서식의 참조.** 하이퍼링크 셀 참조는 어떤 A1 표기든 받아 표준 형태로 저장합니다. 조건부 서식 범위는 검사를 거치며, `A:A` 같은 열 전체 참조는 Excel과 같이 `A1:A1048576`으로 저장합니다.
-- **Rust struct literal.** `OpenLimits`, `FormulaLimits`, `OpenOptions`에 공개 필드(`OpenOptions::trust` 포함)가 추가되었습니다. `..Default::default()` 없이 모든 필드를 나열한 코드는 컴파일되지 않습니다.
+- **Rust struct literal.** `OpenLimits`, `FormulaLimits`, `OpenOptions`와 `sheetkit-xml`의 `SharedItems`, `PivotTableDefinition`에 공개 필드가 추가되었습니다. 1.0.1에 맞춰 모든 필드를 나열한 struct literal은 컴파일되지 않습니다. [Rust API](#rust-api)를 참고하세요.
+- **날짜 처리를 chrono에서 jiff로 전환.** Rust 날짜 변환 함수와 `CellValue`의 `From` 구현이 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`(-9999년~9999년 범위)을 사용합니다. `serial_to_date`와 `serial_to_datetime`은 9999-12-31 이후 시리얼에 `None`을 반환하고, `TODAY()`와 `NOW()`는 jiff로 로컬 시간대를 조회합니다. 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다(이 문서에 설명된 그 밖의 1.1 수식, 숫자 서식, 유효성 검사 변경은 여전히 적용됩니다). [Rust API](#rust-api)를 참고하세요.
 - **더 엄격한 패키지 검사.** ZIP 구조, part 이름, 공유 part가 잘못된 파일 가운데 1.0에서 열리던 일부가 이제 열리지 않습니다.
 - **CSV 인용.** 기본 CSV 출력은 `;`나 TAB이 들어 있는 필드도 따옴표로 감쌉니다.
-- **저장된 바이트.** 저장한 파일 안의 part는 이전과 같지만, 압축된 바이트는 1.0과 다를 수 있습니다. [저장된 archive의 압축 바이트](#저장된-archive의-압축-바이트)를 참고하세요.
-- **차트.** 파일에서 읽은 차트가 있는 워크북에서도 행과 열을 편집할 수 있고, 저장하는 차트 part와 drawing part의 root 요소에 prefix가 붙습니다. [차트](#차트)를 참고하세요.
+- **저장된 바이트.** 워크시트의 행과 셀을 직접 쓰는 writer는 같은 워크시트 모델에 대해 serde writer와 동일한 바이트를 쓰지만, 1.1에서는 텍스트 직렬화, 차트와 드로잉의 루트, 피벗 캐시 레코드, 콘텐츠 유형 항목도 바뀌며 deflate backend에 따라 압축된 바이트가 1.0과 다를 수 있습니다. [저장된 archive의 압축 바이트](#저장된-archive의-압축-바이트)를 참고하세요.
+- **차트.** 파일에서 읽은 차트가 있는 워크북에서도 행과 열을 편집할 수 있고, 새로 직렬화하는 차트 part와 drawing part의 root 요소에 prefix가 붙습니다. [차트](#차트)를 참고하세요.
 
 ## 신뢰 수준
 
-1.1은 워크북마다 신뢰 수준(`untrusted` 또는 `trusted`)을 둡니다. `untrusted`는 이 문서에 나오는 유한한 기본 제한을 모두 적용합니다. `trusted`는 SheetKit의 수량 제한을 해제하고 Excel 사양 제한, 구조 검사와 안전 검사, 깊이 제한, 명시적으로 지정한 제한만 남깁니다. 해제되는 제한과 유지되는 검사의 전체 목록은 [신뢰 수준](./trust-levels.md)에 있습니다.
+1.1은 워크북마다 신뢰 수준(`untrusted` 또는 `trusted`)을 둡니다. `untrusted`는 이 문서에 나오는 유한한 기본 제한을 모두 적용합니다. trusted 워크북은 기본 수량 제한 대부분을 해제하지만 Excel 제한, 안전 검사, 깊이 제한, 유한한 수식별 기본값은 유지합니다. 열기 옵션에 untrusted 기본값과 같은 값을 지정하면 생략한 것으로 처리합니다. 단, ZIP entry 수와 압축 해제 크기의 명시적 재정의는 그대로 적용합니다. 해제되는 제한과 유지되는 검사의 전체 목록은 [신뢰 수준](./trust-levels.md)에 있습니다.
 
 ### 기본값
 
 - 연 파일은 `untrusted`입니다. 1.0과 같은 기본 제한을 쓰며, 달라진 점은 이 문서에 나온 변경뿐입니다.
-- `Workbook::new()` / `new Workbook()`은 `trusted`입니다. 1.0에서는 새 워크북도 유한한 기본 제한으로 저장, 계산, 순회했지만, 1.1에서는 이 제한이 없습니다. 외부에서 받은 데이터로 새 워크북을 만든다면 작업마다 제한을 지정하세요.
+- `Workbook::new()` / `new Workbook()`은 `trusted`입니다. 1.0에서는 새 워크북도 유한한 기본 제한으로 저장, 계산, 순회했지만, 1.1에서는 기본 수량 제한 대부분이 해제됩니다(유한한 수식별 기본값은 유지됩니다). 외부에서 받은 데이터로 새 워크북을 만든다면 작업마다 제한을 지정하세요.
 - 파일을 trusted로 열려면 Rust에서는 `OpenOptions::new().trust(Trust::Trusted)`를, Node.js에서는 `{ trust: 'trusted' }`를, CLI에서는 `--trusted`를 지정하세요.
 
 ```rust
@@ -51,6 +52,22 @@ const wb = await Workbook.open("internal.xlsx", { trust: "trusted" });
 Rust의 `Workbook::set_trust(Trust::Trusted)`와 Node.js의 `wb.setTrust('trusted')`는 신뢰 수준을 올립니다. 현재 수준은 `Workbook::trust()`와 `wb.trust`로 확인합니다. 신뢰 수준은 올릴 수만 있습니다. 같은 수준을 지정하면 아무 일도 일어나지 않고, 낮추려고 하면 `invalid argument: workbook trust cannot be lowered from trusted to untrusted` 오류가 납니다.
 
 올린 뒤에 시작하는 작업(나중에 읽는 시트와 보조 part, 저장, 계산, 출력 등)은 trusted 제한을 사용합니다. 열 때 이미 끝난 검사는 바뀌지 않으므로, untrusted로 열기에 실패한 파일은 trusted로 다시 여세요.
+
+### 새 Node.js 열기 옵션
+
+Node.js에서도 Rust `OpenLimits`의 모든 열기 제한을 설정할 수 있습니다. `maxParsedElementBytes`([열기](#열기) 참고) 외에 새로 추가된 옵션은 `trust`와 기존의 Rust `OpenLimits` 필드 여섯 개입니다.
+
+| Node.js | Rust | untrusted 기본값 | untrusted 상한 |
+| --- | --- | --- | --- |
+| `trust` | `OpenOptions::trust` | `'untrusted'` | 해당 없음 |
+| `maxEntryDeclaredBytes` | `OpenLimits::entry_declared_bytes` | 256 MiB | 1 GiB |
+| `maxEntryActualBytes` | `OpenLimits::entry_actual_bytes` | 256 MiB | 1 GiB |
+| `maxAggregateDeclaredBytes` | `OpenLimits::aggregate_declared_bytes` | 512 MiB | 4 GiB |
+| `maxAggregateActualBytes` | `OpenLimits::aggregate_actual_bytes` | 512 MiB | 4 GiB |
+| `maxCompressionRatio` | `OpenLimits::compression_ratio` | 100 | 1,000 |
+| `maxRetainedPackageBytes` | `OpenLimits::retained_package_bytes` | 512 MiB | 2 GiB |
+
+`trust: 'trusted'`에서는 이 여섯 숫자 옵션을 생략하거나 untrusted 기본값으로 지정하면 trusted 프로필의 값(제한 없음)을 사용합니다. 다른 값을 지정하려면 JavaScript의 양의 안전한 정수를 사용하세요. `maxUnzipSize`를 지정하면 두 합계 바이트 제한에 모두 우선합니다. 다른 옵션과 마찬가지로 `NaN`, 무한대, 소수, 음수, 안전한 정수 범위를 넘는 값은 `invalid argument: <name> must be a finite non-negative safe integer` 오류를, 0은 리소스 제한 오류를 냅니다.
 
 ### 작업별 제한은 워크북의 기본 제한에서 시작합니다
 
@@ -112,7 +129,7 @@ trusted 워크북은 4 GiB를 넘는 암호화 파일을 저장하고 열 수 �
 
 ### 잘못된 셀 값은 읽기 오류가 됩니다
 
-shared string 인덱스가 테이블 범위를 벗어난 셀, 값이 유한한 숫자가 아닌 숫자 셀이 있으면 이제 모든 읽기 경로가 오류를 냅니다. `getRows`/`get_rows`, `toJSON`, `toCSV`, `getRowsBuffer`를 비롯한 raw 버퍼, `getCellValue`, 행 스트림 reader가 모두 해당합니다. 1.0에서는 `getCellValue`만 실패하고 일괄 읽기 API는 빈 문자열이나 `NaN`을 반환했습니다. 이제 어떤 API로 읽어도 결과가 같습니다.
+읽기 API는 읽는 일반 셀의 범위를 벗어난 shared string 인덱스와 유한하지 않은 숫자를 거부합니다(`getRows`/`get_rows`, `getCols`/`get_cols`, `toJSON`, `toCSV`, `toHTML`, `getRowsBuffer`를 비롯한 raw 버퍼, `getCellValue`/`get_cell_value`, 행 스트림 reader). 1.0.1의 `getCellValue`와 행 스트림 reader는 범위를 벗어난 shared string 인덱스를 이미 거부했지만(일괄 읽기 API는 빈 문자열을 반환했습니다), 모든 읽기 API가 유한하지 않은 숫자는 반환할 수 있었습니다. 수식의 잘못된 캐시 결과는 읽기를 실패시키지 않고 생략될 수 있습니다. 이제 어떤 API로 읽어도 결과가 같습니다.
 
 **영향 범위:** 손상되었거나 잘못 만들어진 파일을 일괄 읽기 API로 처리하던 코드입니다.
 
@@ -122,10 +139,10 @@ shared string 인덱스가 테이블 범위를 벗어난 셀, 값이 유한한 �
 
 다음 셀은 1.0과 다른 값으로 읽힙니다.
 
-- 서식 있는 텍스트로 된 인라인 문자열을 읽습니다. 1.0은 빈 문자열을 반환했습니다.
-- 값이 `true`인 불리언 셀은 `true`로 읽습니다. 1.0은 `false`로 읽었습니다.
-- 오류 타입 셀의 값이 Excel 오류 코드가 아니면 문자열로 읽습니다.
-- `getCellValue`는 비어 있는 `<v></v>`를 빈 값으로 읽습니다. 1.0은 오류를 냈습니다.
+- 서식 있는 텍스트로 된 인라인 문자열을 모든 읽기 API에서 텍스트로 읽습니다. 1.0.1의 `getCellValue`/`get_cell_value`, `get_rows`, `get_cols`는 빈 문자열을 반환했습니다(raw 버퍼와 행 스트림 reader는 이미 run을 이어 붙였습니다).
+- 값이 `true`인 불리언 셀을 모든 읽기 API에서 `true`로 읽습니다. 1.0.1의 `getCellValue`/`get_cell_value`, `get_rows`, `get_cols`, 행 스트림 reader는 `false`로 읽었습니다(raw 버퍼는 이미 `true`로 읽었습니다).
+- 오류 타입 셀의 값이 Excel 오류 코드가 아니면 모든 읽기 API에서 문자열로 읽습니다(1.0.1의 `getCellValue`/`get_cell_value`, 행 스트림 reader, raw 버퍼는 오류로 반환했습니다).
+- 일반 숫자, 날짜 또는 shared string 셀의 빈 `<v></v>`는 빈 셀로 읽습니다. 1.0.1의 `getCellValue` / `get_cell_value`와 행 스트림 reader는 빈 숫자 값에서 오류를 냈습니다. 빈 불리언 값은 여전히 `false`로 읽으며, 빈 텍스트 값은 빈 문자열로 읽을 수 있습니다.
 - 행 스트림 reader는 다른 읽기 API가 거부하는 잘못된 구조를 똑같이 거부합니다. 오류가 나면 스트림은 그 자리에서 끝납니다.
 
 **영향 범위:** 이런 셀이 있는 파일과, 1.0의 결과를 기대값으로 쓰던 테스트입니다.
@@ -134,7 +151,7 @@ shared string 인덱스가 테이블 범위를 벗어난 셀, 값이 유한한 �
 
 ### `_xHHHH_` escape 해석
 
-셀 텍스트와 메모 텍스트의 `_xHHHH_` escape를 Excel이 화면에 보여 주는 것과 같게 해석합니다. 예를 들어 `lit_x0041_`은 `litA`로 읽힙니다.
+셀 문자열과 일반 메모(comment) 텍스트의 `_xHHHH_` escape를 Excel이 화면에 보여 주는 것과 같게 해석합니다. 예를 들어 `lit_x0041_`은 `litA`로 읽힙니다. 스레드 댓글의 텍스트 필드는 `ST_Xstring` 디코딩을 사용하지 않습니다.
 
 **영향 범위:** SheetKit 1.0이 escape 없이 저장한 텍스트 가운데 `_x0041_`처럼 `_x…_` 형태를 그대로 담은 값은 다르게 읽힙니다.
 
@@ -154,14 +171,14 @@ shared string 인덱스가 테이블 범위를 벗어난 셀, 값이 유한한 �
 
 - EOCD(end of central directory) 레코드는 그 레코드의 시작 위치부터 파일 끝까지가 65,557바이트(ZIP 주석의 최대 길이를 포함한 크기) 이하인 범위에서만 찾습니다. 파일 끝에 큰 데이터가 덧붙은 파일은 `Could not find EOCD` 오류로 열리지 않습니다.
 - 서로 겹치거나 같은 데이터를 공유하는 entry가 있으면 열리지 않습니다.
-- central directory가 `1 KiB × maxZipEntries`(기본값 4,096개에서는 4 MiB)보다 크면 열리지 않습니다.
+- central directory가 허용된 entry당 1 KiB(untrusted 기본값 4,096개에서는 4 MiB)보다 크면 열리지 않습니다. trusted 열기에서는 기본 entry 수 제한과 central directory 크기 제한을 해제하지만, ZIP entry 수 제한이 유한하면(Node.js의 `maxZipEntries`, Rust의 `max_zip_entries` 또는 기본값이 아닌 `limits.archive_entries`) central directory 크기 제한도 적용됩니다.
 - ZIP64 extra field가 둘 이상인 entry는 거부합니다.
-- 선언된 크기보다 크게 압축이 풀리는 entry는 ZIP 오류로 실패합니다. 1.0은 리소스 제한 오류로 보고했습니다.
+- 선언된 크기보다 크게 압축이 풀리는 entry는 ZIP 오류로 실패합니다. 1.0.1에서는 바이트 또는 압축 비율 예산을 먼저 초과하면 리소스 제한 오류로 보고했습니다.
 - 여러 archive를 이어 붙인 파일을 앞쪽 archive로 대신 열지 않습니다.
 
 **영향 범위:** 손상되었거나 다른 데이터가 덧붙은 파일, 그리고 ZIP 압축 해제 실패를 리소스 제한 오류로 구분하던 코드입니다.
 
-**대응:** central directory 한도는 `maxZipEntries`/`max_zip_entries`를 올리면 함께 커집니다. 이 옵션은 entry 수와 central directory 크기에만 영향을 주며, 나머지 검사는 끌 수 없습니다. 크기를 넘는 entry를 리소스 제한 오류로 판별하던 코드는 ZIP 오류로 판별하도록 고치세요. 자세한 내용은 [알려진 제한 사항](./known-limitations.md#zip-구조는-part를-읽기-전에-검사됩니다)에 있습니다.
+**대응:** central directory 한도는 `maxZipEntries`/`max_zip_entries`(Rust에서는 `limits.archive_entries` 포함)를 올리면 함께 커집니다. 이 옵션은 entry 수와 central directory 크기에만 영향을 주며, 나머지 검사는 끌 수 없습니다. 크기를 넘는 entry를 리소스 제한 오류로 판별하던 코드는 ZIP 오류로 판별하도록 고치세요. 자세한 내용은 [알려진 제한 사항](./known-limitations.md#zip-구조는-part를-읽기-전에-검사됩니다)에 있습니다.
 
 ### Part 이름
 
@@ -184,7 +201,7 @@ shared string 인덱스가 테이블 범위를 벗어난 셀, 값이 유한한 �
 
 ### 보조 part의 인코딩
 
-메모, threaded comment, person list, table part를 엄격한 UTF-8 XML로 디코딩합니다. 디코딩할 수 없는 part가 있으면 관련된 getter와 편집 메서드가 오류를 던집니다. 문서 속성, 피벗, 그림 getter는 오류 대신 빈 결과를 반환합니다. 읽을 수 없는 part는 저장할 때 원래 바이트 그대로 다시 씁니다. 1.0은 이런 part를 저장 결과에서 빠뜨렸습니다.
+메모, threaded comment, person list, table part를 엄격한 UTF-8 XML로 디코딩합니다. 디코딩할 수 없는 part가 있으면 관련된 getter와 편집 메서드가 오류를 던집니다. 문서 속성, person list, 피벗, 그림, 차트 getter는 오류 대신 빈 결과를 반환합니다. 읽을 수 없는 part는 저장할 때 원래 바이트 그대로 다시 씁니다. 1.0.1에서는 lazy hydration을 거친 뒤 파싱할 수 없는 part가 저장 결과에서 빠졌습니다.
 
 **영향 범위:** UTF-16 등 다른 인코딩이나 형식이 잘못된 보조 part가 있는 파일입니다.
 
@@ -211,9 +228,9 @@ XML 주석이나 CDATA 구간 안에 있는 양식 컨트롤은 더 이상 반�
 
 ### XML 1.1 워크시트와 `sheetData` 앞의 `conditionalFormatting`
 
-1.1은 Excel과 SheetKit이 쓰는 형태의 워크시트(XML 1.0, 스키마 순서)를 전용 reader로 읽습니다. XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트는 quick-xml의 serde 역직렬화기를 쓰는 일반 경로로 읽습니다. 읽은 값과 파싱 오류는 같지만 일반 경로가 더 느립니다. 오류가 여러 개 있는 문서는 일반 경로에서 그중 다른 오류를 먼저 보고할 수 있으며, 파싱 요소 제한 오류의 observed 값이 다를 수 있습니다. 또 일반 경로는 `sheetData`를 임시 파일에 옮기므로, 임시 디렉터리에 쓸 수 없으면 I/O 오류로 실패합니다. 1.0은 이런 워크시트를 임시 파일 없이 읽었습니다. 이 오류가 나면 `TMPDIR`를 쓰기 가능한 디렉터리로 지정하세요.
+1.1은 Excel과 SheetKit이 쓰는 형태의 워크시트(XML 1.0, 스키마 순서)를 전용 reader로 읽습니다. XML 1.1로 선언된 워크시트와 `conditionalFormatting`이 `sheetData`보다 앞에 있는 워크시트는 quick-xml의 serde 역직렬화기를 쓰는 일반 경로로 읽습니다. 읽은 값과 파싱 오류는 같지만 일반 경로가 더 느립니다. 오류가 여러 개 있는 문서는 일반 경로에서 그중 다른 오류를 먼저 보고할 수 있으며, 파싱 요소 제한 오류에서 보고되는 `observed` 값도 다를 수 있습니다. 일반 reader가 `sheetData`를 임시 파일에 옮길 때는 쓰기 가능한 시스템 임시 디렉터리가 필요합니다. 1.0.1에서도 행 수를 제한한 읽기에는 임시 파일을 사용했지만, 일반적인 전체 읽기에는 이 `sheetData` 임시 파일을 사용하지 않았습니다. Unix에서는 필요할 때 `TMPDIR`를 쓰기 가능한 디렉터리로 지정하세요.
 
-큰 `sheetData` 앞에 `conditionalFormatting`이 있는 워크시트는 1.0에서 `deserializer buffered 4194304 events, limit exceeded` 오류로 실패할 수 있었지만, 1.1에서는 열립니다. 자세한 내용은 [아키텍처](../architecture.md#워크시트-읽기)에 있습니다.
+자세한 내용은 [아키텍처](../architecture.md#워크시트-읽기)에 있습니다.
 
 **영향 범위:** 다른 도구가 이런 형태로 쓴 파일, 그리고 손상된 파일의 오류 메시지를 비교하던 테스트입니다.
 
@@ -268,13 +285,13 @@ wb.getCellHyperlink('Sheet1', 'B2'); // target은 'https://example.com/b'이고,
 
 다음 값은 쓰기 단계에서 오류가 됩니다.
 
-- 셀과 스트림에 쓰는 유한하지 않은 숫자(`NaN`, `Infinity`)
+- 워크북 셀에 쓰는 유한하지 않은 숫자(`NaN`, `Infinity`, `StreamWriter`는 1.0.1에서도 이를 거부했습니다)
 - Excel 오류 코드가 아닌 오류 값(예: `#FOO`)
 - 모든 run의 UTF-8 길이를 합쳐 32,767바이트를 넘는 서식 있는 텍스트
 - 0 이하의 글꼴 크기
 - 음수 페이지 여백
 - 1,584pt보다 굵은 도형 선
-- 행이나 열 번호가 0인 `setSheetData` 입력
+- Rust의 `set_sheet_data`는 바깥 배열에 행이 하나라도 있으면 `start_row = 0`을 거부합니다. 1.0.1에서는 행을 두 개 이상 전달하고 모든 행이 비어 있으면 시작 행이 0이어도 검사를 통과할 수 있었습니다. 바깥 배열이 비어 있으면 여전히 시작 위치를 검사하지 않습니다.
 
 **영향 범위:** 이런 값을 검증 없이 넘기던 코드입니다.
 
@@ -282,7 +299,7 @@ wb.getCellHyperlink('Sheet1', 'B2'); // target은 'https://example.com/b'이고,
 
 ### 정의된 이름
 
-`setDefinedName`/`set_defined_name`은 빈 값, 표 이름과 같은 이름, R1C1 참조처럼 보이는 이름을 거부합니다. 자세한 규칙은 [정의된 이름](../api-reference/advanced.md#정의된-이름)을 참고하세요.
+`setDefinedName`/`set_defined_name`은 비어 있거나 공백뿐인 값, 표 이름과 같은 이름, 그리고 `RC`, `R1C`, `RC2`처럼 행이나 열 일부가 생략된 R1C1 참조를 거부합니다(1.0.1에서도 완전한 `R1C1` 참조와 `R`/`C`는 이미 거부했습니다). 자세한 규칙은 [정의된 이름](../api-reference/advanced.md#정의된-이름)을 참고하세요.
 
 ### 스트림 쓰기의 스타일 ID
 
@@ -307,13 +324,13 @@ await wb.save('report.xlsx');              // 등록하지 않았다면 'style n
 
 ### 저장되는 텍스트
 
-- XML에 담을 수 없는 문자는 셀 텍스트와 메모 텍스트에서 `_x0001_` 형식의 escape로 저장하고, 그 밖의 필드에서는 제거합니다.
-- `_x0041_`처럼 escape 형태를 띤 텍스트는 `_x005F_x0041_`로 저장하므로 다시 읽어도 바뀌지 않습니다.
-- carriage return은 `&#13;`로 저장합니다.
+- XML에 담을 수 없는 문자는 셀 문자열과 일반 메모(comment) 텍스트에서 `_x0001_` 형식의 escape로 저장하고, 스레드 댓글 텍스트를 포함한 그 밖의 생성되는 XML 필드에서는 제거합니다.
+- 이 `ST_Xstring` 필드의 `_x0041_`처럼 escape 형태를 띤 텍스트는 `_x005F_x0041_`로 저장하므로 다시 읽어도 바뀌지 않습니다.
+- 생성되는 XML의 일반 문자 데이터에 있는 carriage return은 `&#13;`로, 속성 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장합니다(XML 주석, CDATA 구간, 처리 명령은 XML에 담을 수 없는 문자 제거 외에는 그대로 통과합니다).
 - carriage return만으로 된 shared string(예: `"\r"`)은 `xml:space="preserve"`를 유지하므로 저장하고 다시 열어도 그대로입니다. 1.0에서는 빈 문자열로 읽혔습니다.
 - 스트림 쓰기는 제어 문자를 버리지 않고 escape해서 저장합니다.
 
-SheetKit은 이렇게 저장한 값을 모두 원래 텍스트로 다시 읽습니다. 규칙은 [텍스트와 오류 값 규칙](../api-reference/cell.md#텍스트와-오류-값-규칙)에 있습니다.
+지원되는 셀 문자열과 일반 메모에서 escape한 텍스트는 다시 읽을 때 복원됩니다. 그 밖의 필드에서 제거한 문자는 복원되지 않습니다. 규칙은 [텍스트와 오류 값 규칙](../api-reference/cell.md#텍스트와-오류-값-규칙)에 있습니다.
 
 ### Symbolic link를 통한 저장
 
@@ -325,30 +342,30 @@ SheetKit은 이렇게 저장한 값을 모두 원래 텍스트로 다시 읽습�
 
 ### 그 밖의 저장 변경
 
-- lazy 방식으로 연 워크북의 원본 파일이 그 자리에서 다시 쓰였으면 다음 저장이 실패합니다.
+- lazy 방식으로 연 워크북에서 수정되지 않은 워크시트를 raw 복사하기 전에 원본 파일의 fingerprint 변경을 감지하면 해당 워크시트를 다시 검증하며, 재검증에 실패하거나 복사 뒤 fingerprint 검사에서 변경이 감지되면 저장이 실패합니다.
 - 중복된 content type 항목은 하나로 합칩니다.
 - 이미지의 MIME 타입이 확장자의 기본 타입과 다르면 override 항목을 추가합니다.
 - `deleteChart`는 다른 drawing이 아직 쓰고 있는 차트 part를 남겨 둡니다.
 - 이름이 잘못된 메모 part와 VML part는 저장할 때 이름을 바꿉니다.
-- 4 GiB를 넘는 entry가 있는 경우처럼 ZIP64가 필요한 trusted 저장은 해당 entry에 ZIP 버전 4.5를 기록하며, Excel은 이를 받아들입니다. [저장된 archive의 압축 바이트](#저장된-archive의-압축-바이트)를 참고하세요.
+- 4 GiB를 넘는 entry가 있는 경우처럼 ZIP64가 필요한 trusted 저장은 central record에 ZIP64가 필요한 entry(offset만 ZIP64가 필요한 entry 포함)에 최소 압축 해제 버전 4.5 이상을 기록하며, 기록된 Excel 확인에서는 생성한 파일이 열렸습니다. [저장된 archive의 압축 바이트](#저장된-archive의-압축-바이트)를 참고하세요.
 
 ### Pivot table
 
-SheetKit이 쓴 pivot table은 이제 Excel에서 복구 없이 열립니다(2026-11-18, Microsoft Excel 16.115 for Mac에서 확인). pivot 정의에 `dataCaption="Values"`를 기록하고, shared item은 Excel처럼 값의 타입을 선언하며, pivot cache record의 모든 값은 숫자를 그대로 쓰지 않고 해당 field의 shared item을 가리키는 `<x>` index로 씁니다. pivot cache record를 직접 읽는 도구는 `<x>` index를 해석해야 합니다.
+2026-11-18에 Microsoft Excel 16.115 for Mac으로 기록한 확인에서는 SheetKit이 쓴 pivot table이 복구 없이 열렸습니다. pivot 정의에 `dataCaption="Values"`를 기록하고, shared item은 Excel처럼 값의 타입을 선언하며, pivot cache record의 모든 값은 숫자를 그대로 쓰지 않고 해당 field의 shared item을 가리키는 `<x>` index로 씁니다. pivot cache record를 직접 읽는 도구는 `<x>` index를 해석해야 합니다.
 
 ### 스타일 테이블 크기 제한
 
-`addStyle`/`add_style`과 `setConditionalFormat`/`set_conditional_format`은 검사하는 스타일 테이블 중 하나라도 항목이 130,860개를 넘으면 `cell styles exceeded` 오류로 실패하고 워크북을 바꾸지 않습니다. 이 값은 SheetKit이 허용하는 셀 서식 최대 개수(65,430)의 두 배입니다. 검사하는 테이블은 [스타일](../api-reference/style.md)에 있습니다.
+untrusted 워크북에서 `addStyle`/`add_style`과 `setConditionalFormat`/`set_conditional_format`은 검사하는 스타일 테이블 중 하나라도 항목이 130,860개를 넘으면 `cell styles exceeded` 오류로 실패하고 워크북을 바꾸지 않습니다. 이 값은 SheetKit이 허용하는 셀 서식 최대 개수(65,430)의 두 배입니다. 검사하는 테이블은 [스타일](../api-reference/style.md)에 있습니다.
 
 ### ZIP 항목의 수정 시각
 
-ZIP 항목의 수정 시각은 항상 1980-01-01 00:00입니다. 기본 빌드는 이미 이렇게 동작했습니다. zip crate의 `time` feature를 켠 빌드도 더 이상 현재 시각을 쓰지 않으므로, 같은 워크북을 두 번 저장하면 바이트가 같습니다.
+새로 쓰는 ZIP 항목에는 고정 수정 시각 1980-01-01 00:00이 기록됩니다. 기본 빌드는 이미 이렇게 동작했습니다. zip crate의 `time` feature를 켠 빌드도 새로 쓰는 항목의 수정 시각이 더 이상 시스템 시계에 따라 달라지지 않습니다. lazy 방식으로 연 워크북에서 수정하지 않고 raw 복사하는 워크시트는 압축된 본문과 유효한 원본 수정 시각을 유지하며, ZIP 헤더는 다시 작성됩니다.
 
 ### 저장된 archive의 압축 바이트
 
-1.1은 워크시트의 행과 셀을 archive에 바로 쓰고, 나머지 요소는 이전과 같이 quick-xml의 serializer로 씁니다. 직접 쓴 결과는 이전 serializer의 결과와 바이트 단위로 같으므로, 저장한 파일 안의 part는 압축을 풀면 이전과 같은 바이트입니다([저장되는 텍스트](#저장되는-텍스트)의 변경은 제외). 같은 워크북을 두 번 저장하면 지금도 같은 파일이 나옵니다.
+1.1은 워크시트의 행과 셀을 archive에 바로 쓰고, 나머지 요소는 이전과 같이 quick-xml의 serializer로 씁니다. 워크시트의 행과 셀을 직접 쓰는 writer는 같은 워크시트 모델에 대해 serde writer와 동일한 바이트를 씁니다. 저장한 모든 part가 1.0.1과 같다는 뜻은 아닙니다. 1.1에서는 텍스트 직렬화, 차트와 드로잉의 루트, 피벗 캐시 레코드, 콘텐츠 유형 항목도 바뀝니다.
 
-다만 압축된 바이트는 1.0과 다를 수 있습니다. SheetKit은 `flate2` crate로 압축하며, 그 deflate backend는 애플리케이션의 의존성 그래프 어딘가에서 켜진 feature에 따라 기본 Rust backend나 `zlib-rs`로 정해집니다. `zlib-rs`의 출력은 입력을 나눠 쓰는 방식에 따라 달라지는데, 1.1의 writer는 1.0과 다르게 나눠 씁니다. 어느 쪽이든 결과는 같은 part로 풀리는 올바른 deflate 데이터입니다.
+다만 압축된 바이트는 1.0과 다를 수 있습니다. SheetKit은 `flate2` crate로 압축하며, 그 deflate backend는 애플리케이션의 의존성 그래프 어딘가에서 켜진 feature에 따라 기본 Rust backend나 `zlib-rs`로 정해집니다. `zlib-rs`의 출력은 입력을 나눠 쓰는 방식에 따라 달라지는데, 1.1의 writer는 1.0과 다르게 나눠 씁니다. 어느 쪽이든 결과는 같은 워크시트 모델에 대해 같은 워크시트 XML로 풀리는 올바른 deflate 데이터입니다.
 
 trusted 워크북을 저장할 때는 4 GiB ZIP32 범위를 넘는 entry와 archive에만 ZIP64 필드를 씁니다. 그 밖의 파일은 이전과 같이 ZIP32 형식으로 씁니다.
 
@@ -368,9 +385,9 @@ trusted 워크북을 저장할 때는 4 GiB ZIP32 범위를 넘는 entry와 arch
 
 ### 저장한 파일의 차트와 drawing root
 
-1.0은 차트 part를 prefix 없는 `chartSpace` root로, drawing part를 prefix 없는 `wsDr` root로 썼으며, 둘 다 어떤 namespace에도 속하지 않았습니다. 2026-11-18에 Microsoft Excel 16.115 for Mac으로 확인했을 때 Excel은 이런 파일을 열지 않았습니다. 1.1은 각자의 namespace에 속한 `c:chartSpace`와 `xdr:wsDr`를 씁니다. Excel은 1.1로 저장한 세로 막대, 꺾은선, 원형, 분산형, 콤보 차트를 열었고, SheetKit이 쓴 series 수식을 그대로 보여 주었습니다. SheetKit으로 파일을 다시 열어 행과 열을 삽입한 뒤에도 결과는 같았습니다.
+1.0은 차트 part를 prefix 없는 `chartSpace` root로, drawing part를 prefix 없는 `wsDr` root로 썼으며, 둘 다 어떤 namespace에도 속하지 않았습니다. 2026-11-18에 Microsoft Excel 16.115 for Mac으로 기록한 확인에서 Excel은 이런 파일을 열지 않았습니다. 1.1에서 새로 직렬화하는 차트와 드로잉 part는 각자의 namespace에 속한 `c:chartSpace`와 `xdr:wsDr`를 사용합니다. 보관한 원본 XML로 저장하는 part는 series 참조를 편집한 뒤의 구버전 prefix 없는 차트 root를 포함해 기존 root 요소를 유지할 수 있습니다. 해당 기록된 확인에서는 Excel 16.115 for Mac이 1.1로 새로 저장한 세로 막대, 꺾은선, 원형, 분산형, 콤보 차트를 복구 없이 열었고, SheetKit이 쓴 series 수식을 그대로 보여 주었습니다. SheetKit으로 파일을 다시 열어 행과 열을 삽입한 뒤에도 결과는 같았습니다.
 
-SheetKit은 두 root 형태를 모두 읽으므로 1.0으로 저장한 파일도 계속 열립니다. `<chartSpace`나 `<wsDr` 텍스트를 찾아 이 part를 식별하던 도구는 prefix가 붙은 root도 찾도록 고치세요. 1.0의 root는 namespace에 속하지 않으므로, XML parser로 읽을 때는 namespace가 아니라 root의 local name을 비교해야 두 형태를 모두 찾습니다.
+SheetKit은 두 root 형태를 모두 읽으므로 1.0으로 저장한 파일도 계속 열립니다. 저장 파일을 읽는 도구는 두 형태를 모두 처리하세요. `<chartSpace`나 `<wsDr` 텍스트를 찾아 이 part를 식별하던 도구는 prefix가 붙은 root도 찾도록 고치세요. 1.0의 root는 namespace에 속하지 않으므로, XML parser로 읽을 때는 namespace가 아니라 root의 local name을 비교해야 두 형태를 모두 찾습니다.
 
 ## 수식 계산
 
@@ -396,7 +413,7 @@ Rust에서 `sheetkit_core::formula::CellDataProvider`를 직접 구현했다면 
 
 ### 빈 셀 처리
 
-조건 함수, 조회 함수, 비교, 하나의 값이 필요한 자리에 쓴 범위에서 빈 셀을 Excel과 같은 방식으로 다룹니다. 아래의 바뀐 결과는 모두 Microsoft Excel 16.115 for Mac으로 2026-11-17에 계산한 결과와 비교했으며, 각 행에서 1.1은 Excel과 같은 결과를 냅니다. "이전 결과" 열은 이 변경을 적용하기 직전의 SheetKit 개발 버전으로 계산한 값이며, 1.0.x 릴리스로 따로 확인하지는 않았습니다.
+조건 함수, 조회 함수, 비교, 하나의 값이 필요한 자리에 쓴 범위의 빈 셀 처리를 Excel에 맞추어 고쳤습니다. 2026-11-17에 Microsoft Excel 16.115 for Mac으로 기록한 확인에서는 아래의 모든 행에서 1.1과 Excel의 결과가 일치했습니다. "이전 결과" 열은 이 변경을 적용하기 직전의 SheetKit 개발 버전으로 계산한 값이며, 1.0.x 릴리스로 따로 확인하지는 않았습니다.
 
 | 수식 | 입력 | 이전 결과 | 1.1과 Excel |
 | --- | --- | --- | --- |
@@ -437,7 +454,7 @@ Rust에서 `sheetkit_core::formula::CellDataProvider`를 직접 구현했다면 
 
 ### `SheetData` 행의 열 위치
 
-sparse 버퍼로 만든 `SheetData`의 `getRow`, `toArray`, `rows`는 열 위치를 유지하는 배열을 반환합니다. 열 `c`의 값은 인덱스 `c - minCol`에 있고, 빈 셀은 `null`입니다. 1.0은 값이 있는 셀만 앞으로 모아 반환했습니다.
+sparse 버퍼로 만든 `SheetData`의 `getRow`, `toArray`, `rows`는 열 위치를 유지하는 배열을 반환합니다. sparse `SheetData` 행의 인덱스 0은 `minCol`입니다. 인덱스에 `minCol`을 더하면 1부터 시작하는 워크시트 열 번호가 되며, 빈 셀은 `null`입니다. 1.0은 값이 있는 셀만 앞으로 모아 반환했습니다.
 
 ```typescript
 // A1 = 'a', C1 = 'c'
@@ -451,11 +468,11 @@ sheet.getRow(1);
 
 **영향 범위:** `SheetData` 행을 값 목록으로 다루던 코드입니다.
 
-**대응:** 배열 인덱스를 열 번호로 해석하고 `null`을 건너뛰세요. 셀이 드문드문 있는 큰 시트에는 `occupiedRows()`를 사용하세요.
+**대응:** 배열 인덱스에 `minCol`을 더해 1부터 시작하는 열 번호로 해석하고 `null`을 건너뛰세요. 셀이 드문드문 있는 큰 시트에는 `occupiedRows()`를 사용하세요.
 
 ### CSV와 HTML의 열 위치
 
-sparse 시트에서도 `toCSV`와 `toHTML`은 열 위치를 유지합니다. CSV는 빈 열마다 빈 필드를 쓰고, HTML은 빈 셀을 넣습니다.
+sparse 시트에서도 `toCSV`와 `toHTML`은 열 위치를 유지합니다. CSV는 A열부터 열마다 필드를 쓰며, sparse HTML은 버퍼의 첫 열부터 시작하고 빈 열 여러 개를 빈 `colspan` 셀 하나로 표시할 수 있습니다.
 
 ```typescript
 // A1 = 'a', C1 = 'c'
@@ -477,7 +494,7 @@ const bufV2 = wb.getRowsBufferV2('Sheet1');                              // 헤�
 const bufV3 = wb.getRowsBufferV2('Sheet1', { stringReferences: true }); // 반복 문자열이 있으면 버전 3
 ```
 
-`SheetData`, SheetKit에 포함된 디코더, `setSheetDataBuffer`는 두 버전을 모두 읽습니다. SheetKit 자체 읽기 API(`getRows`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`)는 내부적으로 문자열 참조를 사용하지만, 반환하는 값은 바뀌지 않습니다.
+`SheetData`, SheetKit에 포함된 디코더, `setSheetDataBuffer`는 두 버전을 모두 읽습니다. `getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`은 sparse 읽기에서 내부적으로 문자열 참조를 요청하지만 반환값은 바뀌지 않습니다.
 
 **영향 범위:** `getRowsBufferV2` 버퍼를 직접 작성한 디코더나 SheetKit 1.0의 디코더로 읽는 코드입니다. 기본값을 쓰면 영향이 없습니다.
 
@@ -496,11 +513,11 @@ const bufV3 = wb.getRowsBufferV2('Sheet1', { stringReferences: true }); // 반�
 
 ### `SheetData` 옵션
 
-`new SheetData(buffer, { maxPositionalCells })`로 위치 배열의 칸 수 제한을 지정할 수 있습니다. 양의 안전한 정수나 `Infinity`(제한 없음)를 받고, 다른 값은 `TypeError`를 던집니다. 기본값은 이전과 같이 10,000,000과 값이 있는 셀 수의 4배 중 큰 값입니다. trusted 워크북의 `toJSON`, `toCSV`, `toHTML`은 이 제한을 쓰지 않습니다.
+`new SheetData(buffer, { maxPositionalCells })`로 위치 배열의 칸 수 제한을 지정할 수 있습니다. 양의 안전한 정수나 `Infinity`(제한 없음)를 받고, 다른 값은 `TypeError`를 던집니다. 새 기본값은 10,000,000칸과 값이 있는 셀당 4칸 중 큰 값입니다. trusted 워크북의 `toJSON`, `toCSV`, `toHTML`은 이 제한을 쓰지 않습니다.
 
 ### 인수와 오류
 
-- 옵션, 제한, 셀 값 객체는 자체 속성만 읽습니다. 프로토타입에서 상속된 속성은 클래스의 getter를 포함해 무시합니다. 그래서 애플리케이션의 다른 곳에서 `Object.prototype`이 오염되어도 열기 옵션, 저장 제한, 스타일 필드, 캐시된 수식 결과가 바뀌지 않습니다. 자체 속성의 getter는 네이티브 호출 전에 실행됩니다.
+- `Workbook` 메서드는 대상 옵션, 제한, 셀 값 객체를 자체 속성만 사용해 스냅샷합니다. 프로토타입에서 상속된 속성은 클래스의 getter를 포함해 무시하므로, 애플리케이션의 다른 곳에서 `Object.prototype`이 오염되어도 이러한 호출의 열기 옵션, 저장 제한, 스타일 필드, 캐시된 수식 결과가 바뀌지 않습니다. 자체 속성의 getter는 네이티브 호출 전에 실행됩니다. 독립 `SheetData` 생성자는 일반 JavaScript 속성 조회로 `maxPositionalCells`를 읽습니다.
 - Buffer 인수(`openBuffer*`, `addImage`, `setSheetDataBuffer`)는 다른 인수를 모두 읽은 뒤에 읽습니다. getter가 Buffer의 메모리를 detach, transfer하거나 줄이면 호출은 이미 해제된 메모리가 아니라 그 이후의 Buffer(대개 빈 Buffer)를 봅니다.
 - `type` 필드가 나머지 필드와 맞지 않는 셀 값 객체는 오류를 던집니다.
 - 짝이 없는 UTF-16 서로게이트가 든 비밀번호는 오류를 던집니다.
@@ -519,8 +536,10 @@ const bufV3 = wb.getRowsBufferV2('Sheet1', { stringReferences: true }); // 반�
 - `FormulaLimits::per_formula_read_bytes`, `per_formula_output_bytes`, `operation_read_bytes`
 - `OpenOptions::require_authenticated_encryption`(`encryption` feature)
 - `OpenOptions::trust`
+- `sheetkit_xml::pivot_cache::SharedItems`: `contains_mixed_types`, `contains_integer`, `min_value`, `max_value`
+- `sheetkit_xml::pivot_table::PivotTableDefinition`: `data_caption`
 
-모든 필드를 나열하고 `..Default::default()`를 쓰지 않은 struct literal은 컴파일되지 않습니다.
+1.0.1에 맞춰 이 구조체들의 모든 필드를 나열한 struct literal은 컴파일되지 않습니다. `OpenLimits`, `FormulaLimits`, `OpenOptions`는 기본값에서 시작하세요.
 
 ```rust
 use sheetkit::FormulaLimits;
@@ -531,6 +550,8 @@ let limits = FormulaLimits {
 };
 wb.calculate_all_with_limits(limits)?;
 ```
+
+`SharedItems`와 `PivotTableDefinition`은 `Default`를 구현하지 않으므로, 직접 생성하는 struct literal에는 새 `Option` 필드(예: `None`)를 명시적으로 넣어야 합니다.
 
 신뢰 수준과 함께 다음 API가 추가되었습니다.
 
@@ -545,9 +566,9 @@ wb.calculate_all_with_limits(limits)?;
 
 기존 `X::default()`, `FormulaLimits::secure_default()`, `hard_ceiling()`, `validate()`, `TraversalLimits::new`는 1.0과 같은 untrusted 값과 상한을 사용합니다.
 
-`sheetkit-zip`을 직접 사용한다면 `ZipArchive::extract`를 쓸 때 `extract` feature를, AES로 암호화된 ZIP entry를 읽을 때 `aes-crypto` feature를 켜세요. `aes-crypto`는 더 이상 기본 feature가 아닙니다.
+`sheetkit-zip`을 직접 사용한다면 `ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`, `sheetkit_zip::unstable::stream::ZipStreamReader::extract`를 호출할 때 `extract` feature를, AES로 암호화된 ZIP entry를 읽을 때 `aes-crypto` feature를 켜세요. `aes-crypto`는 더 이상 기본 feature가 아닙니다. `sheetkit_zip::read::Config`에는 `max_central_directory_size: Option<u64>` 필드가 추가되었으므로, 모든 필드를 나열하는 struct literal에서는 해당 필드를 추가하거나 `..Config::default()`를 사용하세요.
 
-날짜 처리에 chrono 대신 [jiff](https://docs.rs/jiff)를 사용합니다. `sheetkit_core::cell`의 `date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`(`sheetkit`에서도 re-export됩니다)은 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`을 받고 반환합니다. `CellValue`도 chrono 타입 대신 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다. 의존성에 `jiff = "1.0"`을 추가하고 jiff로 날짜를 만드세요.
+날짜 처리에 chrono 대신 [jiff](https://docs.rs/jiff)를 사용합니다. `sheetkit_core::cell`의 `date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`(`sheetkit` 루트와 `sheetkit::cell`에서도 re-export됩니다)은 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`을 받고 반환합니다. `CellValue`도 chrono 타입 대신 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다. `sheetkit-core`에서 `jiff`의 `serde` feature가 켜져 있으므로 반환되는 날짜 타입은 계속 serde로 직렬화할 수 있습니다. 의존성에 `jiff = "1.0"`을 추가하고 jiff로 날짜를 만드세요.
 
 ```rust
 // 1.0
@@ -560,11 +581,11 @@ let date = jiff::civil::date(2025, 1, 15);
 wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
 ```
 
-jiff는 9999년까지만 표현하므로 다음 결과가 달라집니다.
+공개 Rust 날짜 API, 아래 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다. 이 문서에 설명된 그 밖의 1.1 수식, 숫자 서식, 유효성 검사 변경은 여전히 적용됩니다. 전환으로 인해 달라지는 점은 다음 세 가지입니다.
 
-- `serial_to_date`와 `serial_to_datetime`은 2958465(9999-12-31)보다 큰 시리얼에 `None`을 반환합니다. 이런 시리얼의 날짜 셀은 숫자로 표시되고 저장되며, Node.js에서는 `iso` 필드가 `null`입니다.
-- 연도가 9999보다 큰 `t="d"` 셀 값은 잘못된 셀 값이 되고, 연도가 9999보다 큰 텍스트에 대해 `DATEVALUE`는 `#VALUE!`를 반환합니다.
-- `DATE`의 결과가 -9999-01-01보다 앞서면 음수 시리얼 대신 `#NUM!`을 반환합니다.
+- **공개 Rust 날짜 범위(`-9999..=9999`).** `jiff::civil::Date`와 `jiff::civil::DateTime`은 `-9999`년부터 `9999`년까지를 다루므로, `date_to_serial`, `datetime_to_serial`, `CellValue::from`에 이 범위 밖의 날짜를 더 이상 넘길 수 없습니다(1.0.1의 `chrono` 타입은 `-262143`~`262142`년을 허용했습니다). 출력 쪽에서는 `serial_to_date`와 `serial_to_datetime`이 `floor(serial) >= 2958466`(`9999-12-31` 이후; 1.0.1은 `262142-12-31`까지 변환했습니다)일 때 `None`을 반환합니다. `2958465.5`는 여전히 `9999-12-31` / `9999-12-31T12:00:00`으로 변환됩니다. 표현 가능한 모든 값의 결과는 1.0.1과 같습니다(유한하지 않은 값, 1 미만 시리얼, 그리고 `serial_to_datetime`에서 시각 소수부가 24:00:00으로 반올림되는 경우에 `None`을 반환하는 동작도 그대로입니다).
+- **`TODAY()`와 `NOW()`의 시계와 시간대.** 두 함수는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를 읽습니다. 먼저 성공적으로 조회한 시간대 캐시를 최대 5분간 재사용하며, 캐시가 비었거나 만료된 경우 `TZ` 환경 변수가 설정되어 있으면 Windows를 포함해 그 값을 플랫폼 설정보다 먼저 확인하고, 그렇지 않으면 플랫폼 설정을 사용합니다. jiff는 선택한 시간대 데이터베이스에서 시간대 이름을 조회하며, 이 데이터베이스는 번들에 포함된 것일 수 있습니다. 이전에 캐시한 시간대를 재사용하지 않도록 프로세스를 시작하기 전에 `TZ`를 설정하세요. 설정된 `TZ`를 해석할 수 없거나 플랫폼 조회에 실패하면 캐시하지 않고 UTC처럼 동작하는 `Etc/Unknown`을 사용합니다. 특수한 환경에서는 1.0.1과 다르게 해석될 수 있습니다. Windows에서도 `TZ`가 적용되며, 잘못된 `TZ`는 `Etc/Unknown`(UTC)으로 처리됩니다(1.0.1에서는 Unix의 `chrono`가 잘못된 `TZ` 뒤에 호스트 시간대를 먼저 시도하고 그것도 실패할 때만 UTC를 기본값으로 사용했습니다). Windows에서는 jiff가 Windows 시간대 키를 IANA 시간대로 매핑하며, Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다. 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않으며(1.0.1은 1970년 이전 시계에서 panic했습니다), 범위 밖의 시계에서는 `TODAY()`와 `NOW()`가 `#NUM!`을 반환합니다.
+- **스레드 댓글 타임스탬프.** 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않습니다(1.0.1은 1970년 이전 시계에서 panic했습니다). jiff의 범위를 벗어난 시각은 가까운 끝값(`-9999-01-02T01:59:59.00` 또는 `9999-12-30T22:00:00.99`)으로 고정되며, 타임스탬프 형식은 바뀌지 않았습니다.
 
 ## CSV와 CLI 출력
 
@@ -574,12 +595,12 @@ jiff는 9999년까지만 표현하므로 다음 결과가 달라집니다.
 
 ### 큰 정수
 
-2^53 이상의 정수는 CSV, CLI, SVG 출력에서 모든 자릿수를 표시합니다. 1.0은 i64 범위를 넘는 값을 모두 `9223372036854775807`로 출력했습니다.
+절댓값이 2^53 이상인 정수 값(양수와 음수 모두)은 Rust CSV, CLI의 사람이 읽는 출력, SVG 출력에서 포화(saturating) `i64` 변환 대신 `f64` 표시 형식으로 출력되어 `i64` 범위를 벗어난 값의 포화를 피합니다(1.0은 `i64` 범위를 넘는 값을 `9223372036854775807`이나 `-9223372036854775808`로 출력했습니다). CLI JSON은 이미 유한한 숫자를 `f64`로 직렬화했습니다. 셀 숫자는 `f64`로 저장되므로 53비트를 넘는 정수 정밀도는 복원할 수 없습니다.
 
 ### 터미널 출력
 
-- stdout이 터미널이면 `read -f csv`는 제어 문자와 보이지 않는 서식 문자를 escape하고, escape한 출력이 64 MiB를 넘으면 오류로 멈춥니다. 파이프나 파일로 보내는 CSV는 바뀌지 않습니다.
-- 사람이 읽는 출력과 `-f json` 출력은 출력 대상과 관계없이 양방향 제어 문자와 보이지 않는 서식 문자를 escape합니다. JSON은 이 문자를 `\uXXXX` escape로 쓰므로 파싱하면 원래 값과 같습니다. 자세한 내용은 [CLI](./cli.md#read)에 있습니다.
+- `read -f csv`는 파이프로 보내거나 `--trusted`를 지정해도 원본 CSV 출력을 64 MiB로 제한합니다. stdout이 터미널이면 터미널 제어 문자, 양방향 제어 문자, 일부 보이지 않는 서식 문자를 escape하고(ZWNJ와 ZWJ는 그대로 출력합니다), escape한 출력에도 별도의 64 MiB 제한을 적용합니다. 파이프나 파일로 보내는 CSV는 escape하지 않으며, CSV 출력 제한 해제는 `convert --trusted`에서만 적용됩니다.
+- 사람이 읽는 출력과 `-f json` 출력은 출력 대상과 관계없이 양방향 제어 문자와 일부 보이지 않는 서식 문자를 escape합니다. ZWNJ와 ZWJ는 그대로 출력합니다. JSON은 이 문자를 `\uXXXX` escape로 쓰므로 파싱하면 원래 값과 같습니다. 자세한 내용은 [CLI](./cli.md#read)에 있습니다.
 
 **영향 범위:** CLI 출력을 바이트 단위로 비교하던 스크립트입니다.
 
@@ -591,11 +612,11 @@ Node.js는 옵션 숫자가 유한하고 음수가 아닌 안전한 정수인지
 
 ### 열기
 
-| Rust | Node.js | 기본값 | 상한 | 설명 |
+| Rust | Node.js | untrusted 기본값 | untrusted 상한 | 설명 |
 | --- | --- | --- | --- | --- |
-| `OpenLimits::parsed_element_bytes`, `OpenOptions::max_parsed_element_bytes` | `maxParsedElementBytes` | 1 GiB | 4 GiB | XML에서 파싱한 목록 요소(shared strings, styles, relationships 등의 테이블)가 차지하는 메모리입니다. 워크시트의 행과 셀은 포함하지 않습니다. |
+| `OpenLimits::parsed_element_bytes`, `OpenOptions::max_parsed_element_bytes` | `maxParsedElementBytes` | 1 GiB | 4 GiB | XML에서 파싱해 보관하는 각 목록 요소(shared strings, styles, relationships 등)의 고정 크기만 계산하며, 요소가 소유하는 heap 데이터와 할당 오버헤드는 포함하지 않습니다. 워크시트의 행과 셀은 포함하지 않습니다. |
 
-이 제한은 열기 한 번이나 lazy 시트 로드 한 번에 적용되며, 1바이트 이상이어야 합니다(0은 거부됩니다). 넘으면 category `xml`, dimension `retained_bytes`인 리소스 제한 오류가 발생합니다. 1.0에는 이 제한이 없었습니다. 1,048,576행 × 텍스트 열 8개가 모두 서로 다른 값인 시트(shared string 약 840만 개)는 이 한도 가운데 약 604 MB를 사용합니다.
+이 제한은 열기 한 번이나 lazy 시트 로드 한 번에 적용되며, 1바이트 이상이어야 합니다(0은 거부되며 Node.js에서는 양의 안전한 정수여야 합니다). 넘으면 category `xml`, dimension `retained_bytes`인 리소스 제한 오류가 발생합니다. 1.0에는 이 제한이 없었습니다. 64비트 빌드에서는 일반 shared string 항목 8,388,608개가 이 한도에서 약 604 MB를 차지합니다. 이는 전체 메모리 사용량이 아닙니다. trusted 열기에서는 기본 제한을 해제합니다. 파싱 요소 제한이 untrusted 기본값인 1 GiB와 다르면 그 제한을 적용하며, 4 GiB를 넘을 수도 있습니다. ZIP entry 수 제한이 유한하면 central directory 크기 제한도 적용됩니다.
 
 ```typescript
 const wb = await Workbook.open('large.xlsx', { maxParsedElementBytes: 2 * 1024 ** 3 });
@@ -606,23 +627,9 @@ let opts = OpenOptions::new().max_parsed_element_bytes(2 * 1024 * 1024 * 1024);
 let wb = Workbook::open_with_options("large.xlsx", &opts)?;
 ```
 
-Node.js에 Rust `OpenLimits`와 같은 다음 열기 옵션이 추가되었습니다. 표의 값은 untrusted 기본값과 상한이며, trusted에서는 모두 제한이 없습니다.
+다음 기본값은 1.0과 같습니다: 입력 128 MiB, ZIP entry 4,096개, entry 하나와 XML part 하나에 각각 256 MiB, 합계 512 MiB, 압축 비율 100. 이제 Node.js에서도 이 값을 각각 지정할 수 있습니다([새 Node.js 열기 옵션](#새-node-js-열기-옵션) 참고).
 
-| Node.js | Rust | 기본값 | 상한 |
-| --- | --- | --- | --- |
-| `trust` | `OpenOptions::trust` | `'untrusted'` | 해당 없음 |
-| `maxEntryDeclaredBytes` | `OpenLimits::entry_declared_bytes` | 256 MiB | 1 GiB |
-| `maxEntryActualBytes` | `OpenLimits::entry_actual_bytes` | 256 MiB | 1 GiB |
-| `maxAggregateDeclaredBytes` | `OpenLimits::aggregate_declared_bytes` | 512 MiB | 4 GiB |
-| `maxAggregateActualBytes` | `OpenLimits::aggregate_actual_bytes` | 512 MiB | 4 GiB |
-| `maxCompressionRatio` | `OpenLimits::compression_ratio` | 100 | 1,000 |
-| `maxRetainedPackageBytes` | `OpenLimits::retained_package_bytes` | 512 MiB | 2 GiB |
-
-`maxUnzipSize`를 함께 지정하면 두 합계 제한 모두 `maxUnzipSize` 값을 사용합니다. `NaN`, 무한대, 소수, 음수는 `invalid argument: <name> must be a finite non-negative safe integer` 오류를, 0은 리소스 제한 오류를 냅니다. trusted로 열면 이 제한들의 기본값은 제한 없음이며, 1 이상의 어떤 값도 받습니다.
-
-다음 기본값은 1.0과 같습니다: 입력 128 MiB, ZIP entry 4,096개, entry 하나와 XML part 하나에 각각 256 MiB, 합계 512 MiB, 압축 비율 100. 이제 Node.js에서도 이 값을 각각 지정할 수 있습니다.
-
-다음 값은 바꿀 수 없습니다: 목록 내용을 건너뛰는 동안 버퍼에 담는 XML 이벤트 4,194,304개(trusted 워크북에서는 해제), EOCD 레코드 검색 범위 65,557바이트, [XML 구조 제한](#xml-구조-제한)의 값. trusted 워크북은 지정할 수 있는 열기 제한을 모두 해제합니다. [신뢰 수준](#신뢰-수준)을 참고하세요.
+다음 값은 바꿀 수 없습니다: 목록 내용을 건너뛰는 동안 버퍼에 담는 XML 이벤트 4,194,304개(trusted 워크북에서는 해제), EOCD 레코드 검색 범위 65,557바이트, [XML 구조 제한](#xml-구조-제한)의 값. trusted 열기에서는 기본 열기 제한을 해제하지만, untrusted 기본값과 다른 명시적 제한과 `maxZipEntries`/`max_zip_entries`, `maxUnzipSize`/`max_unzip_size`는 그대로 적용됩니다. [신뢰 수준](#신뢰-수준)을 참고하세요.
 
 ### 수식 계산
 
@@ -630,7 +637,7 @@ Node.js에 Rust `OpenLimits`와 같은 다음 열기 옵션이 추가되었습�
 
 기본값은 큰 정상 워크북을 처리할 수 있게 정했습니다. 예를 들어 노드 16개 안팎의 수식 1,000,000개, 10,000행 범위를 대상으로 한 `SUMIF` 수식 10,000개, 수천 행을 대상으로 한 `VLOOKUP`, `COUNTIF`, `INDEX`/`MATCH`, 30바이트 수식을 200,000행에 채우는 `fillFormula`가 기본값 안에서 동작합니다.
 
-| 필드 | 기본값 | 상한 | 설명 |
+| 필드 | untrusted 기본값 | untrusted 상한 | 설명 |
 | --- | --- | --- | --- |
 | `per_formula_input_bytes` | 32,768 | 65,536 | 수식 하나의 텍스트 길이(변경 없음) |
 | `per_formula_nesting_depth` | 64 | 128 | 중첩 깊이. Excel 한도는 64입니다(변경 없음) |
@@ -652,10 +659,10 @@ Node.js에 Rust `OpenLimits`와 같은 다음 열기 옵션이 추가되었습�
 
 표에 대한 참고 사항은 다음과 같습니다.
 
-- 새 필드 `per_formula_output_bytes` 때문에 1 MiB보다 큰 텍스트 값 하나를 만드는 수식은 이제 실패합니다.
+- untrusted 기본 수식 제한에서는 새 필드 `per_formula_output_bytes` 때문에 1 MiB보다 큰 텍스트 값 하나를 만드는 수식이 실패합니다. trusted 워크북에는 기본 수식별 텍스트 출력 제한이 없습니다.
 - `operation_dependency_edges`는 이제 수식 셀 사이의 참조만 셉니다. 값만 있는 셀을 가리키는 일반 범위는 셀마다 세지 않으므로, `SUM(B$1:B2)` 같은 누적 합계 수식이 늘어나도 사용량이 제곱으로 늘지 않습니다.
 - 상한을 넘는 값을 지정하면 리소스 제한 오류로 거부됩니다.
-- `per_formula_*` 필드의 상한은 1.0과 같습니다. `operation_*` 필드의 상한은 모두 1.0보다 높아졌으므로, 1.0에서 거부되던 값이 이제 받아들여질 수 있습니다.
+- untrusted `per_formula_*` 필드의 상한은 1.0과 같습니다. untrusted `operation_*` 필드의 상한은 모두 1.0보다 높아졌으므로, 1.0에서 거부되던 값이 이제 받아들여질 수 있습니다. trusted 워크북에서는 스택 보호 상한인 `per_formula_nesting_depth`(128)와 `per_formula_binary_chain_depth`(4,096)만 적용됩니다.
 - 표의 기본값은 untrusted 워크북의 값입니다. 새 워크북을 포함한 trusted 워크북은 수식 하나의 중첩 깊이를 128, 이항 연산자 연쇄를 4,096, token을 65,536, 구문 트리 노드를 32,768로 올리고, `per_formula_input_bytes`는 32,768로 유지하며, 나머지 필드는 모두 해제합니다.
 - `_with_limits`가 없는 메서드는 워크북의 기본 제한을 사용합니다. 1.0은 항상 보안 기본값(`FormulaLimits::secure_default()`)을 사용했습니다.
 
@@ -673,11 +680,11 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 
 ### 그 밖의 제한
 
-1.1에서 추가된 다음 제한은 따로 표시한 것 외에는 고정값입니다. 반복 데이터 getter, 스타일 테이블, `SheetData` 위치 배열 제한은 untrusted 워크북에만 적용되며, 나머지는 trusted 워크북에도 적용됩니다.
+1.1에서 추가된 다음 제한 가운데 `SheetData` 위치 배열 제한(`new SheetData(buffer, { maxPositionalCells })`로 설정 가능하며, trusted 워크북의 `toJSON`, `toCSV`, `toHTML`은 `Infinity`를 전달합니다)을 제외하면 모두 고정값입니다. 반복 데이터 getter와 스타일 테이블 제한은 untrusted 워크북에만 적용되며, 나머지는 trusted 워크북에도 적용됩니다.
 
 | 대상 | 제한 |
 | --- | --- |
-| 반복 데이터를 복사하는 getter(그림, 메모, 조건부 서식) | 호출당 256 MiB |
+| untrusted 워크북에서 반복 데이터를 복사하는 getter(그림, 메모, 스레드 댓글, 조건부 서식) | 호출당 256 MiB |
 | 숫자 서식 코드 | 4,096바이트보다 길면 General로 표시 |
 | `addStyle`, `setConditionalFormat`이 검사하는 스타일 테이블 | 130,860개 |
 | 하이퍼링크 대상과 표시 텍스트 / 툴팁 | 2,084 / 255 UTF-16 code unit |
@@ -704,7 +711,7 @@ wb.calculateAll({ operationRangeCells: 1_048_576, operationReadBytes: 256 * 1024
 
 1.1의 수식 제한 기본값은 큰 정상 워크북에 맞춰져 있습니다. 이 기본값으로 악의적인 파일에 `calculateAll`을 실행하면 제한에 걸리기 전까지 약 5 GB의 메모리를 추가로 쓰고 CPU를 수십 초 동안 사용할 수 있습니다. 메모리가 적은 환경에서 신뢰할 수 없는 파일의 수식을 계산하는 서비스는 더 낮은 제한을 지정하세요.
 
-이 기본값은 untrusted 워크북의 값입니다. 신뢰할 수 없는 파일은 `trust` 옵션 없이 열고, 검사하기 전에는 `setTrust('trusted')`를 호출하지 마세요. `new Workbook()`은 trusted이므로, 외부 데이터로 만든 새 워크북에는 아래와 같은 제한을 직접 넘기세요.
+이 기본값은 여는 파일에 적용됩니다. 여는 파일은 trusted로 열거나 나중에 `set_trust` / `setTrust('trusted')`로 신뢰 수준을 높이지 않으면 기본적으로 untrusted입니다. `Workbook::new()`나 `new Workbook()`으로 만든 새 워크북은 trusted이며 대부분의 수량 제한을 해제하므로, 신뢰할 수 없는 데이터로 새 워크북을 만들 때는 작업마다 명시적인 제한을 지정하세요.
 
 위 표의 1.0 기본값이 보수적인 기준이 됩니다. 다만 이 값으로는 평범한 워크북도 상당수 거부되므로 실제 파일로 먼저 시험해 보세요. 1.1에서 추가된 세 필드는 지정하지 않으면 기본값을 그대로 씁니다.
 
@@ -759,7 +766,7 @@ wb.calculateAll(conservative);
 
 Apple Silicon Mac 한 대에서 1.1과 1.0.1의 release 빌드를 비교한 결과는 다음과 같습니다.
 
-- **열기:** Rust에서 큰 파일의 package와 shared strings를 읽는 시간은 0.58배, 워크시트를 읽는 시간은 0.86배입니다. Node.js에서는 파일을 여는 시간이 벤치마크 fixture 전체의 중앙값 기준 33% 줄었고, 암호화 파일을 여는 시간은 64% 줄었습니다.
+- **열기:** Rust에서 큰 파일의 package와 shared strings를 읽는 시간은 0.58배, 워크시트를 읽는 시간은 0.86배입니다. Node.js에서는 파일을 여는 시간이 벤치마크 fixture 전체의 중앙값 기준 33% 줄었습니다. 암호화 파일 열기는 파일 한 개로 측정했으며, 소요 시간이 64% 줄었습니다.
 - **파일로 저장:** Rust에서 메모리에 생성한 50,000행 x 20열 워크북을 파일로 저장하는 시간은 0.42배입니다.
 - **메모리:** Rust에서 큰 파일을 열고, 생성한 50,000행 x 20열 워크북을 만든 뒤 파일로 5번 저장하는 프로세스의 최대 메모리가 506 MB에서 229 MB로 줄었습니다.
 - **수식 계산:** Node.js에서 수식 하나를 계산하는 시간이 중앙값 기준 8%, fixture와 실행에 따라 6%~11% 줄었습니다.

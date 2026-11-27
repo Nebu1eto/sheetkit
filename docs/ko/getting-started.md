@@ -200,13 +200,13 @@ SheetKit은 타입이 지정된 셀 값 모델을 사용합니다. 모든 셀은
 | Number  | `CellValue::Number(f64)`                        | `number`                 |
 | Bool    | `CellValue::Bool(bool)`                         | `boolean`                |
 | Empty   | `CellValue::Empty`                              | `null`                   |
-| Date    | `CellValue::Date(f64)`                          | `{ type: 'date', serial: number, iso?: string }` |
+| Date    | `CellValue::Date(f64)`                          | `DateValue` (런타임: `{ type: 'date', serial: number, iso?: string \| null }`, 선언 타입: `iso: string \| null`) |
 | Formula | `CellValue::Formula { expr, result }`           | *(수식 평가를 통해 설정)* |
 | Error   | `CellValue::Error(String)`                      | *(읽기 전용)*            |
 
 ### 날짜 값
 
-날짜는 Excel 시리얼 넘버(1900-01-01 기준 경과 일수)로 저장됩니다. 정수 부분은 날짜, 소수 부분은 시간을 나타냅니다 (예: 0.5 = 정오).
+날짜는 Excel 시리얼 넘버로 저장됩니다. 시리얼 1은 1900-01-01이고 시리얼 61은 1900-03-01입니다(실제로 존재하지 않는 1900-02-29를 시리얼 60으로 두는 Excel의 1900년 윤년 버그를 반영합니다). 날짜와 시각을 함께 나타내는 시리얼은 날짜의 정수 시리얼에 자정부터 지난 하루의 비율을 더한 값입니다(정오는 0.5입니다). 기준일 이전에는 음수가 될 수 있습니다. 예를 들어 `1899-12-30T12:00:00`은 `-0.5`입니다. 날짜로 되돌리는 변환은 1 미만의 시리얼을 거부합니다.
 
 날짜를 Excel에서 올바르게 표시하려면 셀에 날짜 숫자 형식 스타일을 적용해야 합니다.
 
@@ -234,14 +234,14 @@ wb.set_cell_style("Sheet1", "A1", style_id)?;
 const wb = new Workbook();
 
 // Excel serial 45292 = 2024-01-01
-wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292 });
+wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292, iso: null });
 
 // Apply a date format so Excel renders it as a date
 const styleId = wb.addStyle({ numFmtId: 14 });
 wb.setCellStyle("Sheet1", "A1", styleId);
 ```
 
-날짜 셀을 다시 읽으면 `DateValue` 객체에 ISO 8601 문자열 표현이 포함된 선택적 `iso` 필드가 포함됩니다 (예: `"2024-01-01"` 또는 `"2024-01-01T12:00:00"`).
+날짜 값에는 `type: 'date'`와 `serial: number`가 있습니다. 변환에 실패하면 네이티브 결과(`getCellValue`, `evaluateFormula` 등)는 `iso`를 생략하고, `SheetData`와 `toJSON`은 `iso: null`을 반환합니다. TypeScript의 공개 `DateValue` 인터페이스는 `iso`를 `string | null`로 선언합니다. 유효한 날짜 셀에서 시리얼이 변환되면 네이티브 결과는 `iso` 필드(예: `"2024-01-01"` 또는 `"2024-01-01T12:00:00"`)를 포함하며, `SheetData`와 `toJSON`은 `9999`년 이후 연도에서는 잘린 문자열을 반환할 수 있습니다. 저장된 셀 값이 잘못되어 있으면 이 변환 전에 읽기가 실패할 수 있습니다. 자세한 내용은 [DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript)를 참고하세요.
 
 ### 셀 참조
 

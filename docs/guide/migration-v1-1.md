@@ -12,9 +12,13 @@ If you are upgrading from 0.5.1, read
 ## What to check first
 
 - **Opened files are untrusted, new workbooks are trusted.** Files you open
-  keep finite limits. Workbooks you create with `Workbook::new()` /
-  `new Workbook()` have no quantity limits. Open files from trusted sources
-  with `trust: 'trusted'` to lift the limits; see [Trust levels](#trust-levels).
+  default to untrusted and keep finite limits. Workbooks created with
+  `Workbook::new()` or `new Workbook()` start as trusted and lift most
+  quantity limits (keeping Excel specification limits, depth bounds, and
+  finite per-formula defaults), so pass explicit operation limits when
+  building a new workbook from untrusted data. Open files from trusted
+  sources with `trust: 'trusted'` (`OpenOptions::new().trust(Trust::Trusted)`
+  in Rust) to apply the trusted profile; see [Trust levels](#trust-levels).
 - **Formula limits are much higher.** `calculateAll` and the other formula
   operations accept far larger workbooks by default. If you evaluate formulas
   in files you do not trust, pass lower limits; see
@@ -22,17 +26,20 @@ If you are upgrading from 0.5.1, read
 - **Whole-column and whole-row references calculate.** `SUM(A:A)` and
   `SUM(1:1)` now return a value instead of a parse error or `#VALUE!`.
 - **Blank cells in formulas follow Excel.** Criteria, lookups, comparisons,
-  and ranges used where one value is expected give Excel's results; see
+  and ranges used where one value is expected match Excel in recorded checks; see
   [Blank cells in formulas](#blank-cells-in-formulas).
-- **Invalid cell values fail every read.** A shared-string index outside the
-  table or a number cell that is not a finite number now makes `getRows`,
-  `toJSON`, `toCSV`, raw buffers, and the row stream reader fail, as
-  `getCellValue` already did.
+- **Invalid cell values in ordinary cells fail every read.** Readers now
+  reject out-of-range shared-string indexes and non-finite numbers in ordinary
+  cells they read. In 1.0.1, `getCellValue` and the row stream reader already
+  rejected out-of-range shared-string indexes, while all readers could return
+  non-finite numbers. A malformed cached formula result can be omitted without
+  failing the read.
 - **Text keeps its whitespace.** Leading and trailing spaces in shared strings,
   comments, inline strings, and formula text are no longer trimmed.
-- **Node.js rows keep column positions.** `SheetData` rows, sparse CSV, and
-  sparse HTML put each value in its own column and fill gaps with `null`, an
-  empty field, or an empty cell.
+- **Node.js rows keep column positions.** Sparse `SheetData` rows are indexed
+  from `minCol` with `null` for gaps, sparse CSV emits an empty field for each
+  missing column from column A, and sparse HTML starts at the first buffered
+  column and may represent a gap with one empty `colspan` cell.
 - **Stream writer styles are checked at save.** A save fails with
   `style not found` while a streamed cell, row, or column uses a style ID that
   does not exist.
@@ -40,25 +47,40 @@ If you are upgrading from 0.5.1, read
   A1 spelling and are stored in canonical form. Conditional format ranges are
   validated, and whole columns and rows are stored the way Excel stores them.
 - **Rust struct literals.** `OpenLimits`, `FormulaLimits`, and `OpenOptions`
-  have new public fields. Literals that list every field without
-  `..Default::default()` no longer compile.
+  have new public fields, and in `sheetkit-xml` so do `SharedItems` and
+  `PivotTableDefinition`. Exhaustive struct literals written for 1.0.1 no
+  longer compile; see [Rust API](#rust-api).
+- **Dates use jiff instead of chrono.** In Rust, the date conversion functions
+  and `CellValue` `From` impls now use `jiff::civil::Date` and
+  `jiff::civil::DateTime` (covering years -9999 through 9999),
+  `serial_to_date` / `serial_to_datetime` return `None` after 9999-12-31, and
+  `TODAY()` / `NOW()` resolve the local time zone through jiff. Outside the
+  public Rust date API, system-clock formulas (`TODAY()` and `NOW()`), and
+  threaded-comment timestamps, the `chrono`-to-`jiff` migration retains the
+  prior date conversion and formatting rules and the supported date text
+  forms (other 1.1 formula, formatting, and validation changes on this page
+  still apply); see [Rust API](#rust-api).
 - **Stricter package checks.** Some malformed ZIP structures, part names, and
   shared parts that 1.0 opened now fail to open.
 - **CSV quoting.** Default CSV output also quotes fields that contain `;` or
   TAB. See [CSV and CLI output](#csv-and-cli-output).
-- **Saved bytes.** The parts inside a saved file are the same as before, but
-  the compressed bytes can differ from 1.0. See
+- **Saved bytes.** The direct worksheet row-and-cell writer matches the serde
+  writer for the same worksheet model, while 1.1 also changes text
+  serialization, chart and drawing roots, pivot cache records, content-type
+  entries, and compressed bytes depending on the deflate backend. See
   [Saved archive bytes](#saved-archive-bytes).
 - **Charts.** Row and column edits now work in workbooks that contain charts
-  read from a file, and saved chart and drawing parts use prefixed root
+  read from a file, and newly serialized chart and drawing parts use prefixed root
   elements. See [Charts](#charts).
 
 ## Trust levels
 
 Every workbook now has a trust level, `untrusted` or `trusted`. Untrusted
-keeps SheetKit's finite default limits. Trusted lifts the quantity limits and
-keeps Excel's specification limits, the safety checks, the depth limits, and
-every limit you set explicitly. The full list is in
+keeps SheetKit's finite default limits. Trusted workbooks lift most default
+quantity limits, but retain Excel limits, safety checks, depth limits, and
+finite per-formula defaults. At open, a value equal to its untrusted default
+is treated as omitted, except for the explicit ZIP-entry and unzip-size
+overrides. The full list is in
 [Trust Levels](./trust-levels.md).
 
 ### Defaults
@@ -66,14 +88,14 @@ every limit you set explicitly. The full list is in
 | Workbook | 1.1 trust level | Effect compared with 1.0 |
 | --- | --- | --- |
 | Opened from a file or buffer | Untrusted | Same limits as 1.0, plus the changes on this page |
-| `Workbook::new()` / `new Workbook()` | Trusted | No default quantity limits on saves, formulas, traversal, and outputs |
+| `Workbook::new()` / `new Workbook()` | Trusted | Lifts most default quantity limits on saves, formulas, traversal, and outputs (finite per-formula defaults remain) |
 
 A new workbook holds only what your application writes, so 1.1 treats it as
 trusted. If your application fills a new workbook with data from users, for
 example through `fromJSON`, pass explicit limits to the formula, save, and
 traversal calls that should stay bounded.
 
-To open a file from a trusted source without SheetKit's quantity limits:
+To open a file from a trusted source as trusted:
 
 ```rust
 use sheetkit::{OpenOptions, Trust, Workbook};
@@ -103,8 +125,9 @@ Node.js).
 
 ### New Node.js open options
 
-Node.js now sets every open limit that Rust's `OpenLimits` has. The seven new
-options:
+Node.js now sets every open limit that Rust's `OpenLimits` has. In addition to
+`maxParsedElementBytes` (see [Opening](#opening)), the new options are `trust`
+and the six pre-existing Rust `OpenLimits` fields:
 
 | Node.js | Rust | Untrusted default | Ceiling (untrusted) |
 | --- | --- | --- | --- |
@@ -116,13 +139,14 @@ options:
 | `maxCompressionRatio` | `limits.compression_ratio` | 100 | 1,000 |
 | `maxRetainedPackageBytes` | `limits.retained_package_bytes` | 512 MiB | 2 GiB |
 
-Under `trust: 'trusted'` the six limits default to unlimited and accept any
-value of at least 1. `maxUnzipSize` still sets both aggregate limits; when it
-is given together with `maxAggregateDeclaredBytes` or
-`maxAggregateActualBytes`, `maxUnzipSize` wins. The values are checked like
-the other options: `NaN`, infinite, fractional, and negative values throw
-`invalid argument: <name> must be a finite non-negative safe integer`, and
-zero fails with a resource-limit error.
+Under `trust: 'trusted'`, the six numeric options use the trusted profile
+(unlimited) when omitted or set to their untrusted defaults. Other supplied
+values must be positive JavaScript safe integers and remain in effect. When
+present, `maxUnzipSize` overrides both aggregate byte limits. The values are
+checked like the other options: `NaN`, infinite, fractional, negative, and
+unsafe-integer values throw
+`invalid argument: <name> must be a finite non-negative safe integer`, and zero
+fails with a resource-limit error.
 
 ### Per-call limits start from the workbook
 
@@ -130,7 +154,8 @@ In Node.js, the limit objects passed to formula, save, encrypted save, stream
 writer, traversal, raw buffer, and VBA calls now start from the workbook's own
 defaults, and the fields you pass replace only those fields. On an untrusted
 workbook the fields you leave out keep the untrusted defaults, as before. On a
-trusted workbook they are unlimited.
+trusted workbook they take the trusted profile defaults (unlimited for most
+quantity limits, while keeping finite per-formula and grid limits).
 
 In Rust, the methods without explicit limits (`calculate_all`, `save`,
 `get_rows`, and the others) use the workbook's defaults, available as
@@ -208,12 +233,14 @@ it. Trim values yourself where you need to.
 
 ### Invalid cell values
 
-A cell with an invalid value, either a shared-string index outside the table
-or a number cell whose value is not a finite number, now makes every read path
-fail with an error: `getRows` / `get_rows`, `toJSON`, `toCSV`,
-`getRowsBuffer` and the other raw buffers, `getCellValue`, and the row stream
-reader. In 1.0 the bulk readers returned an empty string or `NaN` for such a
-cell, while `getCellValue` failed.
+Readers now reject out-of-range shared-string indexes and non-finite numbers
+in ordinary cells they read (`getRows` / `get_rows`, `getCols` / `get_cols`,
+`toJSON`, `toCSV`, `toHTML`, `getRowsBuffer` and the other raw buffers,
+`getCellValue` / `get_cell_value`, and the row stream reader). In 1.0.1,
+`getCellValue` and the row stream reader already rejected out-of-range
+shared-string indexes (bulk readers returned an empty string), while all
+readers could return non-finite numbers. A malformed cached formula result can
+be omitted without failing the read.
 
 This affects files written by faulty tools. Catch the error and fix the file
 where it was produced.
@@ -222,11 +249,20 @@ where it was produced.
 
 Some cells now read as Excel shows them:
 
-- An inline rich-text string reads as its text. 1.0 returned an empty string.
-- A boolean cell whose value is `true` reads as `true`. 1.0 read `false`.
-- An error-typed cell whose value is not an Excel error code reads as a string.
-- An empty `<v></v>` reads as an empty cell in `getCellValue`. 1.0 returned an
-  error.
+- An inline rich-text string reads as its text across every reader. In 1.0.1,
+  `getCellValue` / `get_cell_value`, `get_rows`, and `get_cols` returned an
+  empty string (raw buffers and the row stream reader already concatenated
+  runs).
+- A boolean cell whose value is `true` reads as `true` across every reader.
+  In 1.0.1, `getCellValue` / `get_cell_value`, `get_rows`, `get_cols`, and the
+  row stream reader read `false` (raw buffers already read `true`).
+- An error-typed cell whose value is not an Excel error code reads as a string
+  across every reader (in 1.0.1, `getCellValue` / `get_cell_value`, the row
+  stream reader, and raw buffers returned it as an error).
+- An empty `<v></v>` in an ordinary numeric, date, or shared-string cell reads
+  as empty. In 1.0.1, `getCellValue` / `get_cell_value` and the row stream
+  reader errored on empty numeric values. An empty boolean value still reads as
+  `false`, and an empty text value can read as an empty string.
 - The row stream reader rejects the same malformed structures as the other
   readers, and an error ends the stream.
 
@@ -235,12 +271,13 @@ Update tests that expected the 1.0 values. The full rules are in
 
 ### `_xHHHH_` escapes
 
-Cell and comment text decodes `_xHHHH_` escapes the way Excel displays them,
-so `lit_x0041_` reads as `litA`. SheetKit 1.0 saved a literal sequence such
-as `_x0041_` without escaping it, so that text reads differently in 1.1.
-SheetKit 1.1 escapes these sequences when it saves (see
-[Saved text](#saved-text)). If the original text matters, write it again with
-1.1.
+Spreadsheet cell strings and legacy note (comment) text decode `_xHHHH_`
+escapes the way Excel displays them, so `lit_x0041_` reads as `litA`. The
+threaded-comment text field does not use `ST_Xstring` decoding. SheetKit 1.0
+saved a literal sequence such as `_x0041_` without escaping it, so that text
+reads differently in 1.1. SheetKit 1.1 escapes these sequences when it saves
+(see [Saved text](#saved-text)). If the original text matters, write it again
+with 1.1.
 
 ### XML structure limits
 
@@ -258,14 +295,19 @@ Opening checks the ZIP structure more strictly:
   appended after the archive fails with `Could not find EOCD`.
 - Entries that overlap or share bytes fail.
 - A central directory larger than 1 KiB per allowed entry fails: 4 MiB at the
-  default 4,096 entries.
+  untrusted default of 4,096 entries. Trusted opens lift the default entry limit
+  and central-directory cap; the central-directory cap remains in effect
+  whenever the archive-entry limit is finite (via `maxZipEntries` in Node.js,
+  or `max_zip_entries` or a non-default `limits.archive_entries` in Rust).
 - An entry with two ZIP64 extra fields fails.
-- An entry that inflates beyond its declared size fails with a ZIP error. 1.0
-  reported a resource-limit error.
+- An entry that inflates beyond its declared size fails with a ZIP error. In
+  1.0.1, exceeding the byte or compression-ratio budget first reported a
+  resource-limit error.
 - A file made of concatenated archives no longer falls back to the earlier
   archive.
 
-Raising `maxZipEntries` / `max_zip_entries` raises the central-directory bound;
+Raising `maxZipEntries` / `max_zip_entries` (or `limits.archive_entries` in
+Rust) raises the central-directory bound;
 the other checks cannot be relaxed. If you matched the resource-limit error for
 an oversized entry, match the ZIP error instead. See
 [Known Limitations](./known-limitations.md#zip-structure-is-checked-before-any-part-is-read).
@@ -300,9 +342,9 @@ sheet has its own part.
 
 Comments, threaded comments, the person list, and tables are decoded as strict
 UTF-8 XML. When one of these parts is invalid, the getters and editors that
-need it throw. The document-property, pivot, and picture getters return empty
-results instead. Saving writes an unreadable part back unchanged; 1.0 dropped
-it. See
+need it throw. The document-property, person-list, pivot, picture, and chart
+getters return empty results instead. Saving writes an unreadable part back
+unchanged; in 1.0.1, lazy hydration dropped an unparseable part on save. See
 [Known Limitations](./known-limitations.md#auxiliary-parts-must-be-utf-8-and-well-formed)
 for the full list of affected methods.
 
@@ -333,12 +375,12 @@ write. Two kinds of worksheet are read through quick-xml's general serde path
 instead: XML 1.1 documents, and worksheets that place
 `conditionalFormatting` before `sheetData`. They give the same values and the
 same parse errors, but they read more slowly, and a document with several
-faults can report a different one of them first. Their `sheetData` is also
-spooled to a temporary file, which 1.0 did not do: if the temporary directory
-is not writable, reading such a worksheet fails with an I/O error. Set
-`TMPDIR` to a writable directory if this happens. Worksheets with
-`conditionalFormatting` before a large `sheetData` now open where 1.0 could
-fail with `deserializer buffered 4194304 events, limit exceeded`. See
+faults can report a different one of them first. The reported `observed` value
+can also differ for a parsed-element limit error. The general reader needs a
+writable system temporary directory when it spools `sheetData`. In 1.0.1,
+row-limited reads already used a temporary file; ordinary full reads did not
+use this `sheetData` spool. On Unix, set `TMPDIR` to a writable directory if
+needed. See
 [Architecture](../architecture.md#how-worksheets-are-read).
 
 ## Writing and saving
@@ -395,20 +437,26 @@ wrote, compare against the stored form.
 
 These values now fail instead of being written:
 
-- `NaN` and infinite numbers, in cells and in the stream writer;
+- `NaN` and infinite numbers in workbook cells (`StreamWriter` already rejected
+  them in 1.0.1);
 - error values that are not Excel error codes, such as `#FOO`;
 - rich text whose runs together exceed 32,767 bytes of UTF-8;
 - a font size of 0 or less;
 - negative page margins;
 - a shape line width above 1,584 pt;
-- `setSheetData` with row or column 0.
+- Rust's `set_sheet_data` now rejects `start_row = 0` whenever the outer array
+  contains at least one row. In 1.0.1, a row-zero origin could pass if at least
+  two rows were supplied and all were empty. An empty outer array still does
+  not validate the origin.
 
 Validate such values before writing them, or handle the error.
 
 ### Defined names
 
-`setDefinedName` / `set_defined_name` rejects an empty value, a name equal to a
-table name, and names that look like R1C1 references. See
+`setDefinedName` / `set_defined_name` rejects an empty or whitespace-only
+value, a name equal to a table name, and R1C1 references with omitted row or
+column parts such as `RC`, `R1C`, or `RC2` (1.0.1 already rejected full `R1C1`
+references and `R` / `C`). See
 [Defined Names](../api-reference/advanced.md#defined-names).
 
 ### Stream writer styles
@@ -427,18 +475,24 @@ Style indexes inside loaded files are written back unchanged, as in 1.0.
 
 ### Saved text
 
-- Characters that XML cannot carry are saved as `_x0001_`-style escapes in cell
-  and comment text and dropped from other fields.
-- Literal text such as `_x0041_` is saved as `_x005F_x0041_`, so it reads back
-  unchanged.
-- A carriage return is saved as `&#13;`.
+- Characters that XML cannot carry are saved as `_x0001_`-style escapes in
+  spreadsheet cell strings and legacy note (comment) text, and dropped from
+  other generated XML fields (including threaded-comment text).
+- Literal text such as `_x0041_` in those `ST_Xstring` fields is saved as
+  `_x005F_x0041_`, so it reads back unchanged.
+- In generated XML, carriage returns in normal character data are written as
+  `&#13;`, and tab, line feed, and carriage return in attribute values are
+  written as numeric character references (XML comments, CDATA sections, and
+  processing instructions pass through apart from removing XML-invalid
+  characters).
 - A shared string made only of carriage returns, such as `"\r"`, keeps
   `xml:space="preserve"` and survives save and reopen. In 1.0 it read back
   empty.
 - The stream writer keeps control characters, escaped, instead of dropping
   them.
 
-SheetKit reads all of these back as the original text.
+Escaped text in supported cell strings and legacy notes round-trips.
+Characters removed from other fields are not restored.
 
 ### Saving through symbolic links
 
@@ -450,21 +504,25 @@ another non-regular file is refused. To refuse symbolic links altogether, pass
 
 ### Other save changes
 
-- A lazily opened workbook whose source file was rewritten in place fails on
-  its next save.
+- Before raw-copying an untouched worksheet from a lazily opened workbook,
+  SheetKit re-verifies it if it detects a changed source-file fingerprint;
+  the save fails if re-verification fails or if the post-copy fingerprint
+  check detects a change.
 - Duplicate content-type entries are merged.
 - An image whose MIME type differs from the default for its extension gets a
   content-type override.
 - `deleteChart` keeps a chart part that another drawing still uses.
 - Comment and VML parts with invalid names are renamed on save.
 - A trusted save that needs ZIP64, such as one with an entry above 4 GiB,
-  marks those entries with ZIP version 4.5, which Excel accepts. See
+  records a minimum extraction version of at least 4.5 on entries whose
+  central record needs ZIP64 (including offset-only entries); in the recorded
+  Excel check, the generated file opened. See
   [Saved archive bytes](#saved-archive-bytes).
 
 ### Pivot tables
 
-Pivot tables written by SheetKit now open in Excel without repair (checked
-with Microsoft Excel 16.115 for Mac on 2026-11-18). Pivot definitions carry
+In the recorded check with Microsoft Excel 16.115 for Mac on 2026-11-18, pivot
+tables written by SheetKit opened without repair. Pivot definitions carry
 `dataCaption="Values"`, shared items declare their value types as Excel
 does, and every pivot cache record value is an `<x>` index into the field's
 shared items instead of a plain number. Tools that read pivot cache records
@@ -472,25 +530,27 @@ directly must resolve `<x>` indexes.
 
 ### Style table size
 
-`addStyle` / `add_style` and `setConditionalFormat` / `set_conditional_format`
-fail with a `cell styles exceeded` error when a style table they scan holds
-more than 130,860 entries. The tables are listed in
+On untrusted workbooks, `addStyle` / `add_style` and `setConditionalFormat` /
+`set_conditional_format` fail with a `cell styles exceeded` error when a
+style table they scan holds more than 130,860 entries. The tables are listed in
 [Style](../api-reference/style.md).
 
 ### ZIP timestamps
 
-Every ZIP entry carries the modification time 1980-01-01 00:00. Default builds
-already did this. Builds that enabled the `time` feature of the `zip` crate no
-longer write the current time, so saving the same workbook twice gives
-identical bytes.
+Newly written ZIP entries carry the fixed modification time 1980-01-01 00:00.
+Default builds already did this; builds that enabled the `time` feature of the
+`zip` crate no longer vary newly written entry timestamps with the wall
+clock. Raw-copied worksheets from untouched lazily opened workbooks retain
+their compressed payload and valid source modification time; their ZIP headers
+are rebuilt.
 
 ### Saved archive bytes
 
 Worksheet rows and cells are now written by a direct writer that streams them
-into the archive. Its output is byte for byte what the previous serializer
-produced, so the parts inside a saved file decompress to the same bytes as
-before (apart from the text changes in [Saved text](#saved-text)), and saving
-the same workbook twice still gives identical files.
+into the archive. The direct worksheet row-and-cell writer matches the serde
+writer for the same worksheet model. This does not mean that every saved part
+matches 1.0.1: 1.1 also changes text serialization, chart and drawing roots,
+pivot cache records, and content-type entries.
 
 The compressed bytes can still differ from 1.0. SheetKit compresses through
 the `flate2` crate, whose deflate backend depends on the features enabled
@@ -498,8 +558,8 @@ anywhere in your application's dependency graph: its default Rust backend, or
 `zlib-rs` when another dependency turns it on. `zlib-rs` output depends on
 how the input is split into writes, and the direct writer splits it
 differently from 1.0. Either way the result is valid deflate data that
-decompresses to the same parts. If you compare saved files byte for byte,
-compare the decompressed parts instead.
+decompresses to the same worksheet XML for the same worksheet model. If you
+compare saved files byte for byte, compare the decompressed parts instead.
 
 A trusted save adds ZIP64 fields only to entries and archives that pass the
 4 GiB ZIP32 range. Every other file is written in ZIP32 form as before.
@@ -533,18 +593,21 @@ category reference. See
 ### Chart and drawing roots in saved files
 
 1.0 wrote chart parts with an unprefixed `chartSpace` root and drawing parts
-with an unprefixed `wsDr` root, both in no namespace. Microsoft Excel 16.115
-for Mac refused such files. 1.1 writes `c:chartSpace` and `xdr:wsDr` in
-their namespaces. On 2026-11-18, Excel 16.115 for Mac opened column, line,
-pie, scatter, and combo charts saved by 1.1 and reported the series formulas
-SheetKit wrote, including after SheetKit reopened the file and inserted rows
-and columns.
+with an unprefixed `wsDr` root, both in no namespace. In the recorded check on
+2026-11-18, Microsoft Excel 16.115 for Mac refused such files. Newly serialized
+chart and drawing parts in 1.1 use
+`c:chartSpace` and `xdr:wsDr` in their namespaces. Parts saved from retained
+raw XML can keep their original roots, including a legacy unprefixed chart
+root after a series-reference edit. In that recorded check, Excel 16.115 for
+Mac opened column, line, pie, scatter, and combo charts newly saved by 1.1
+without repair and reported the series formulas SheetKit wrote, including
+after SheetKit reopened the file and inserted rows and columns.
 
-SheetKit reads both root forms, so files saved by 1.0 still open. Tools that
-find these parts by matching the text `<chartSpace` or `<wsDr` must also
-match the prefixed roots. Because the 1.0 roots are in no namespace, an XML
-parser finds both forms only when it compares the root's local name, not its
-namespace.
+SheetKit reads both root forms, so files saved by 1.0 still open. Consumers of
+saved files should accept both forms: tools that find these parts by matching
+the text `<chartSpace` or `<wsDr` must also match the prefixed roots. Because
+the 1.0 roots are in no namespace, an XML parser finds both forms only when it
+compares the root's local name, not its namespace.
 
 ## Formulas
 
@@ -575,11 +638,11 @@ sources as trusted when their formulas use whole-column references.
 
 ### Blank cells in formulas
 
-Formulas now treat blank cells the way Excel does. Each row below was checked
-against Microsoft Excel 16.115 for Mac on 2026-11-17, and in every row 1.1
-gives Excel's result. The "Before" column shows what a SheetKit development
-build returned just before this change; it was not rechecked against a 1.0.x
-release.
+Blank-cell handling in formulas was updated to match Excel. In the recorded
+check against Microsoft Excel 16.115 for Mac on 2026-11-17, 1.1 matched
+Excel's result in every row below. The "Before" column shows what a SheetKit
+development build returned just before this change; it was not rechecked against
+a 1.0.x release.
 
 | Formula | Cells | Before | 1.1 and Excel |
 | --- | --- | --- | --- |
@@ -587,8 +650,10 @@ release.
 | `COUNTIF(r,"<>5")` | `r` is blank | 0 | 1 |
 | `COUNTIF(r,"")`, `COUNTIF(r,"=")`, `COUNTIF(r,"<>")` | `r` holds a formula that returns `""` | 0, 1, 0 | 1, 0, 1 |
 | `COUNTIF(r,"<=")` | `r` is blank | 1 | 0 |
+| `COUNTIF(r,">0")` | `r` is `TRUE` | 1 | 0 |
 | `COUNTIF(A1:A30,ZZ1)` | `ZZ1` blank, one 0 in the range | 16 | 1 |
 | `COUNTBLANK(A3)` | `A3` holds a formula that returns `""` | 0 | 1 |
+| `VLOOKUP(5,AH1:AI12,2)` | `AH`: 1, 2, blank, 4, 5, then blanks | `"a12"` | `"a5"` |
 | `MATCH(0,AH1:AH12,0)` | no zero, some blanks | 3 | `#N/A` |
 | `MATCH(ZZ1,AP1:AP5,0)` | `ZZ1` blank, `AP3` = 0 | 1 | 3 |
 | `=BE1:BE5*2` in row 3, in row 7 | `BE3` = 3 | 2, 2 | 6, `#VALUE!` |
@@ -634,9 +699,11 @@ listed in [Known Limitations](./known-limitations.md#criteria-lookups-and-logica
 
 ### `SheetData` rows
 
-Rows decoded from sparse buffers are positional. `getRow`, `toArray`, and
-`rows` return arrays indexed by column, with `null` for empty cells. 1.0
-returned only the occupied values, packed together.
+Rows decoded from sparse buffers are positional. In sparse `SheetData` rows,
+`getRow`, `toArray`, and `rows` put each value at `column - minCol` (index 0
+is `minCol`; add `minCol` to the index to get the 1-based worksheet column),
+with `null` for empty cells. 1.0 returned only the occupied values, packed
+together.
 
 ```typescript
 // Row 1 has values in A1 and C1; the sheet's first column is A.
@@ -648,13 +715,14 @@ sheet.getRow(1);
 
 `toArray()` and `rows()` throw a resource-limit error when the result would
 hold more than 10,000,000 slots and more than four slots per occupied cell.
-Code that read values by array position must now read them by column. For
-sheets with a few distant cells, use `occupiedRows()`.
+Code that expected packed values must now account for `minCol` and `null`
+gaps. For sheets with a few distant cells, use `occupiedRows()`.
 
 ### CSV and HTML
 
-`toCSV` and `toHTML` keep column positions on sparse sheets. CSV writes an
-empty field for each empty column, and HTML uses empty cells.
+`toCSV` and `toHTML` keep column positions on sparse sheets. CSV emits a field
+for each column starting at A. Sparse HTML starts at the first buffered column
+and may represent a gap with one empty `colspan` cell.
 
 ```typescript
 // A1 = 'a', C1 = 'c'
@@ -678,9 +746,9 @@ strings stays at version 2.
 
 `SheetData`, the bundled decoders, and `setSheetDataBuffer` read both
 versions. A custom decoder must handle type `0x08` or reject version 3, and
-decoders from SheetKit 1.0 reject version 3. SheetKit's own readers
-(`getRows`, `getRowsIterator`, `toJSON`, `toCSV`, `toHTML`) use references
-internally; this does not change what they return.
+decoders from SheetKit 1.0 reject version 3. Sparse reads through `getRows`,
+`getRowsRaw`, `getRowsIterator`, `toJSON`, `toCSV`, and `toHTML` request
+string references internally without changing their return values.
 
 ### `setSheetDataBuffer` and the decoders
 
@@ -697,11 +765,21 @@ internally; this does not change what they return.
 To clear a cell, call `setCellValue` with `null` instead of sending an empty
 record.
 
+### `SheetData` options
+
+`new SheetData(buffer, { maxPositionalCells })` sets the positional-array cell
+limit. It accepts a positive JavaScript safe integer or `Infinity` (unlimited)
+and throws a `TypeError` for any other value. The new default is the larger of
+10,000,000 slots and four slots per occupied cell. On trusted workbooks, `toJSON`,
+`toCSV`, and `toHTML` pass `Infinity`.
+
 ### Arguments and errors
 
-- Option, limit, and cell-value objects are read from their own properties
-  only. Properties inherited from a prototype, including class getters, are
-  ignored, so polluting `Object.prototype` cannot set an option.
+- `Workbook` methods snapshot covered option, limit, and cell-value objects
+  using own properties only. Properties inherited from a prototype, including
+  class getters, are ignored, so polluting `Object.prototype` cannot set an
+  option on those calls. The standalone `SheetData` constructor reads
+  `maxPositionalCells` through normal JavaScript property lookup.
 - A cell-value object whose `type` field does not match its other fields
   throws.
 - Buffer arguments (`openBuffer*`, `addImage`, `setSheetDataBuffer`) are read
@@ -728,9 +806,14 @@ These structs have new public fields:
 - `OpenOptions::require_authenticated_encryption` (with the `encryption`
   feature)
 - `OpenOptions::trust`
+- `sheetkit_xml::pivot_cache::SharedItems`: `contains_mixed_types`,
+  `contains_integer`, `min_value`, and `max_value`
+- `sheetkit_xml::pivot_table::PivotTableDefinition`: `data_caption`
 
-A struct literal that lists every field without `..Default::default()` no
-longer compiles. Build from the defaults instead:
+An exhaustive struct literal written for 1.0.1 for any of these structs no
+longer compiles.
+For `OpenLimits`, `FormulaLimits`, and `OpenOptions`, build from the
+defaults instead:
 
 ```rust
 use sheetkit::FormulaLimits;
@@ -741,9 +824,17 @@ let limits = FormulaLimits {
 };
 ```
 
-If you depend on `sheetkit-zip` directly, enable its `extract` feature to use
-`ZipArchive::extract`, and its `aes-crypto` feature for AES-encrypted ZIP
-entries; `aes-crypto` is no longer a default feature.
+`SharedItems` and `PivotTableDefinition` do not implement `Default`, so
+struct literals that construct them must supply the new `Option` fields
+explicitly (for example `None`).
+
+If you depend on `sheetkit-zip` directly, enable its `extract` feature to call
+`ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`, or
+`sheetkit_zip::unstable::stream::ZipStreamReader::extract`, and its
+`aes-crypto` feature for AES-encrypted ZIP entries; `aes-crypto` is no longer
+a default feature. `sheetkit_zip::read::Config` adds
+`max_central_directory_size: Option<u64>`; add the field or use
+`..Config::default()` in exhaustive literals.
 
 New public items:
 
@@ -765,11 +856,14 @@ New public items:
 
 Dates use [jiff](https://docs.rs/jiff) instead of chrono. `date_to_serial`,
 `datetime_to_serial`, `serial_to_date`, and `serial_to_datetime` in
-`sheetkit_core::cell` (re-exported by `sheetkit`) take and return
+`sheetkit_core::cell` (re-exported by `sheetkit` and `sheetkit::cell`) take
+and return
 `jiff::civil::Date` and `jiff::civil::DateTime` instead of `chrono::NaiveDate`
 and `chrono::NaiveDateTime`. `CellValue` implements `From<jiff::civil::Date>`
-and `From<jiff::civil::DateTime>` in place of the chrono conversions. Add
-`jiff = "1.0"` to your dependencies and build dates with jiff:
+and `From<jiff::civil::DateTime>` in place of the chrono conversions. `jiff`'s
+`serde` feature is enabled in `sheetkit-core`, so returned values remain
+serde-serializable. Add `jiff = "1.0"` to your dependencies and build dates
+with jiff:
 
 ```rust
 // 1.0
@@ -782,15 +876,47 @@ let date = jiff::civil::date(2025, 1, 15);
 wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
 ```
 
-jiff represents years up to 9999, which changes these results:
+Outside the public Rust date API, system-clock formulas (`TODAY()` and
+`NOW()`), and threaded-comment timestamps below, the `chrono`-to-`jiff`
+migration retains the prior date conversion and formatting rules and the
+supported date text forms. Other 1.1 formula, number-format, and validation
+changes on this page still apply. Differences introduced by the migration:
 
-- `serial_to_date` and `serial_to_datetime` return `None` for serials after
-  2958465 (9999-12-31). A date cell with such a serial displays and saves as
-  the number, and in Node.js its `iso` field is `null`.
-- A `t="d"` cell value with a year after 9999 is an invalid cell value, and
-  `DATEVALUE` returns `#VALUE!` for text with a year after 9999.
-- `DATE` returns `#NUM!` for a result before -9999-01-01 instead of a
-  negative serial.
+- **Public Rust date range (`-9999..=9999`).** `jiff::civil::Date` and
+  `jiff::civil::DateTime` cover years `-9999` through `9999`, so
+  `date_to_serial`, `datetime_to_serial`, and `CellValue::from` can no longer
+  be given dates outside that range (1.0.1's `chrono` types allowed
+  `-262143` through `262142`). On output, `serial_to_date` and
+  `serial_to_datetime` return `None` when `floor(serial) >= 2958466` (after
+  `9999-12-31`; 1.0.1 converted dates through `262142-12-31`). `2958465.5`
+  still converts to `9999-12-31` / `9999-12-31T12:00:00`. For every
+  representable value, results are unchanged (including `None` for non-finite
+  values, serials below 1, and in `serial_to_datetime` fractional times that
+  round to 24:00:00).
+- **`TODAY()` and `NOW()` clock and time zone.** Both functions read the
+  local time zone through `jiff::tz::TimeZone::system()`, which first reuses
+  a cached successful lookup for up to five minutes. On a cache miss, it
+  checks `TZ` when set (including on Windows) before the platform setting,
+  and Jiff resolves zone names in its selected time-zone database, which may
+  be bundled. Set `TZ` before starting the process to avoid reusing a
+  previously cached zone. A set `TZ` it cannot resolve or a failed platform
+  lookup is not cached and yields `Etc/Unknown`, which behaves like UTC. In
+  unusual configurations this can resolve differently from 1.0.1:
+  Windows now honors `TZ`, and an invalid `TZ` yields `Etc/Unknown` (UTC)
+  where 1.0.1's `chrono` on Unix tried the host zone first and defaulted to
+  UTC only if that also failed. On Windows, jiff maps the Windows time-zone
+  key to an IANA zone; behavior with Windows' automatic daylight-saving
+  adjustment disabled has not been verified. Clock readings before 1970 or
+  outside jiff's range (`-009999-01-02T01:59:59Z` through
+  `9999-12-30T22:00:00.999999999Z`) no longer cause a panic (1.0.1 panicked
+  for clocks before 1970); out-of-range clocks make `TODAY()` and `NOW()`
+  return `#NUM!`.
+- **Threaded-comment timestamps.** Clock readings before 1970 or outside
+  jiff's range (`-009999-01-02T01:59:59Z` through
+  `9999-12-30T22:00:00.999999999Z`) no longer cause a panic (1.0.1 panicked
+  for clocks before 1970). Instants outside jiff's range are clamped to the
+  nearer end (`-9999-01-02T01:59:59.00` or `9999-12-30T22:00:00.99`), and the
+  timestamp format is unchanged.
 
 ## CSV and CLI output
 
@@ -806,18 +932,26 @@ data.
 
 ### Large integers
 
-Integers at or above 2^53 are displayed with all their digits in CSV, CLI, and
-SVG output. 1.0 printed `9223372036854775807` for any value beyond the `i64`
-range.
+Integer-valued numbers with magnitude at or above 2^53 (positive or negative)
+are formatted using `f64` display in Rust CSV, the CLI's human-readable
+output, and SVG output instead of a saturating `i64` cast, avoiding `i64`
+saturation for values outside the `i64` range (1.0 printed
+`9223372036854775807` or `-9223372036854775808` for values outside `i64`).
+CLI JSON already serialized finite numbers as `f64`. Because cell numbers are
+stored as `f64`, integer precision beyond 53 bits cannot be recovered.
 
 ### Terminal output
 
-- When stdout is a terminal, `read -f csv` escapes control characters and
-  invisible formatting characters, and the escaped CSV stops with an error
-  after 64 MiB. CSV written to a pipe or file is unchanged.
-- Human-readable output and `-f json` output escape bidirectional and
-  invisible formatting characters wherever the output goes. JSON writes them
-  as `\uXXXX` escapes, so it still parses to the same values. See
+- `read -f csv` keeps a 64 MiB raw CSV output cap even when piped or run with
+  `--trusted`. When stdout is a terminal, it also escapes terminal control
+  characters, bidirectional controls, and selected invisible format characters
+  (ZWNJ and ZWJ remain literal) and enforces a separate 64 MiB cap on the
+  escaped output. CSV written to a pipe or file is not escaped, and
+  `convert --trusted` lifts the CSV output cap.
+- Human-readable output and `-f json` output escape bidirectional controls and
+  selected invisible format characters wherever the output goes; ZWNJ and ZWJ
+  remain literal. JSON writes them as `\uXXXX` escapes, so it still parses to
+  the same values. See
   [CLI](./cli.md#read).
 
 This affects scripts that compare CLI output byte for byte. Read CSV through a
@@ -832,17 +966,21 @@ a resource-limit error.
 
 ### Opening
 
-| Rust | Node.js | Default | Ceiling |
+| Rust | Node.js | Untrusted default | Untrusted ceiling |
 | --- | --- | --- | --- |
 | `OpenLimits::parsed_element_bytes`, `OpenOptions::max_parsed_element_bytes` | `maxParsedElementBytes` | 1 GiB | 4 GiB |
 
-This limit bounds the memory of list elements parsed from XML, such as shared
-strings, styles, and relationships, during one open or one lazy sheet load.
+During one open or one lazy sheet load, this limit charges the fixed size of
+each retained list element parsed from XML, such as shared strings, styles,
+and relationships, excluding its heap-owned data and allocation overhead.
 Worksheet rows and cells are not counted. Exceeding it fails with a
 resource-limit error of category `xml` and dimension `retained_bytes`. 1.0
-had no such bound. A sheet with 1,048,576 rows and 8 columns of unique text,
-about 8.4 million shared strings, uses about 604 MB of it. The value must be
-at least 1 byte.
+had no such bound. On a 64-bit build, 8,388,608 plain shared-string items
+charge about 604 MB to this budget; that is not total memory use. The value
+must be at least 1 byte (and a positive safe integer in Node.js). Trusted
+opens lift the default limits. A parsed-element limit different from the 1 GiB
+untrusted default remains in effect and may exceed 4 GiB. The central-directory
+cap remains in effect when the archive-entry limit is finite.
 
 The other open defaults are unchanged from 1.0: 128 MiB input, 4,096 entries,
 256 MiB per entry and per XML part, 512 MiB in total, and a compression ratio
@@ -851,8 +989,9 @@ of 100. Node.js can now set each of them; see
 configured: 4,194,304 buffered XML events while skipping list content (lifted
 for trusted workbooks), the 65,557-byte search window for the ZIP end record,
 and the XML structure limits in [XML structure limits](#xml-structure-limits).
-Trusted workbooks lift every configurable open limit; see
-[Trust levels](#trust-levels).
+Trusted opens lift the default open limits; non-default explicit limits (and
+`maxZipEntries` / `max_zip_entries` and `maxUnzipSize` / `max_unzip_size`)
+remain in effect; see [Trust levels](#trust-levels).
 
 ### Formula evaluation
 
@@ -869,7 +1008,7 @@ each, 10,000 `SUMIF` formulas over 10,000-row ranges, `VLOOKUP`, `COUNTIF`,
 and `INDEX`/`MATCH` over thousands of rows, and `fill_formula` of a 30-byte
 formula down 200,000 rows.
 
-| Field | 1.1 default | 1.0 default | Ceiling | Bounds |
+| Field | 1.1 untrusted default | 1.0 default | Untrusted ceiling | Bounds |
 | --- | --- | --- | --- | --- |
 | `per_formula_input_bytes` | 32,768 | same | 65,536 | Text of one formula |
 | `per_formula_nesting_depth` | 64 | same | 128 | Nesting in one formula; Excel allows 64 |
@@ -892,14 +1031,18 @@ formula down 200,000 rows.
 Notes on the table:
 
 - `per_formula_output_bytes` fits Excel's largest cell, 32,767 characters,
-  about ten times over. A formula that builds one text value larger than
-  1 MiB now fails.
+  about ten times over. With default untrusted formula limits, a formula that
+  produces one text value larger than 1 MiB fails. Trusted workbooks have no
+  default per-formula text-output cap.
 - `operation_dependency_edges` no longer counts an ordinary range over value
   cells once per cell, so running totals no longer grow quadratically.
 - `operation_ready_queue_ops` is checked before any formula is parsed, so one
   calculation holds at most 4,194,304 formulas at the default.
-- The `per_formula_*` ceilings are unchanged. Every `operation_*` ceiling is
-  higher than in 1.0, so values that 1.0 rejected may now be accepted.
+- The untrusted `per_formula_*` ceilings are unchanged. Every untrusted
+  `operation_*` ceiling is higher than in 1.0, so values that 1.0 rejected may
+  now be accepted. On trusted workbooks, only the stack-bound ceilings
+  (`per_formula_nesting_depth` 128 and `per_formula_binary_chain_depth` 4,096)
+  are enforced.
 
 Exceeding a limit raises a resource-limit error that carries the category,
 dimension, limit, observed value, and stage. The new fields report these
@@ -916,12 +1059,13 @@ secure defaults.
 
 ### Other limits
 
-These limits are new in 1.1 and cannot be configured. Those marked "untrusted
-only" are lifted for trusted workbooks.
+These limits are new in 1.1. Except for `SheetData` positional arrays
+(configurable via `new SheetData(buffer, { maxPositionalCells })`), they
+cannot be configured. Those marked "untrusted only" are lifted for trusted
+workbooks.
 
-- Getters that copy repeated payloads (pictures, comments, conditional
-  formats) fail when the repeated copies in one call would exceed 256 MiB
-  (untrusted only).
+- Picture, comment, threaded-comment, and conditional-format getters cap
+  repeated payload copies at 256 MiB per call (untrusted only).
 - A value whose number-format code is longer than 4,096 bytes is formatted as
   `General`.
 - Style tables scanned by `addStyle` and `setConditionalFormat` hold at most
@@ -929,7 +1073,9 @@ only" are lifted for trusted workbooks.
 - Hyperlink targets and display text are limited to 2,084 UTF-16 code units,
   tooltips to 255.
 - `SheetData` positional arrays hold at most 10,000,000 slots or four per
-  occupied cell, whichever is larger (untrusted only).
+  occupied cell, whichever is larger by default (configurable via
+  `maxPositionalCells`; `Workbook`'s `toJSON`, `toCSV`, and `toHTML` pass
+  `Infinity` on trusted workbooks).
 - CLI CSV output to a terminal is limited to 64 MiB after escaping.
 - Error messages repeat at most 64 characters of a value.
 
@@ -958,10 +1104,11 @@ The 1.1 formula defaults favor large legitimate workbooks. With them,
 of seconds of CPU before a limit stops it. Services that evaluate formulas in
 untrusted files on machines with little memory should pass lower limits.
 
-These defaults apply to opened files, which are untrusted unless you open them
-as trusted. New workbooks are trusted and have no default limits, so if you
-build a workbook from data your users send, pass explicit limits to the
-operations that process it.
+These defaults apply to opened files, which default to untrusted unless you
+open them as trusted (or raise trust later with `set_trust` /
+`setTrust('trusted')`). New workbooks created with `Workbook::new()` or
+`new Workbook()` are trusted and lift most quantity limits, so pass explicit
+operation limits when building one from untrusted data.
 
 The 1.0 defaults (the "1.0 default" column above) form a conservative profile.
 They also reject many ordinary workbooks, so test them with your own files.

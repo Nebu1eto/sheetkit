@@ -932,6 +932,8 @@ Some public helpers still read every position of a range: `Evaluator::expand_ran
 
 `DATE`, `TODAY`, `NOW`, `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE`, `SECOND`, `DATEDIF`, `EDATE`, `EOMONTH`, `DATEVALUE`, `WEEKDAY`, `WEEKNUM`, `NETWORKDAYS`, `WORKDAY`
 
+`TODAY()` and `NOW()` resolve the local time zone through `jiff::tz::TimeZone::system()`, which first reuses a cached successful lookup for up to five minutes. On a cache miss, it checks `TZ` when set (including on Windows) before the platform setting. Jiff resolves zone names in its selected time-zone database, which may be bundled. Set `TZ` before starting the process to avoid reusing a previously cached zone. A set `TZ` it cannot resolve or a failed platform lookup is not cached and yields `Etc/Unknown`, which behaves like UTC. On Windows, jiff maps the Windows time-zone key to an IANA zone; behavior with Windows' automatic daylight-saving adjustment disabled has not been verified. Clock readings before 1970 or outside jiff's instant range (`-009999-01-02T01:59:59Z` through `9999-12-30T22:00:00.999999999Z`) no longer cause a panic (1.0.1 panicked for clocks before 1970); out-of-range clocks return `#NUM!`.
+
 #### Lookup (11 functions)
 
 `VLOOKUP`, `HLOOKUP`, `INDEX`, `MATCH`, `LOOKUP`, `ROW`, `COLUMN`, `ROWS`, `COLUMNS`, `CHOOSE`, `ADDRESS`
@@ -1294,14 +1296,18 @@ assert_eq!(column_number_to_name(27)?, "AA");
 assert_eq!(column_number_to_name(16384)?, "XFD");
 ```
 
-### Date Conversion Functions
+> These cell-reference utilities are Rust-only. Pass cell references such as `A1` directly in TypeScript.
 
-Available in `sheetkit_core::cell`:
+### Date Conversion Functions (Rust only)
 
-- `date_to_serial(jiff::civil::Date) -> f64` -- Convert a jiff date to an Excel serial number
-- `datetime_to_serial(jiff::civil::DateTime) -> f64` -- Convert a jiff datetime to an Excel serial number with time fraction
-- `serial_to_date(f64) -> Option<jiff::civil::Date>` -- Convert an Excel serial number to a date; `None` below 1 and after 2958465 (9999-12-31)
-- `serial_to_datetime(f64) -> Option<jiff::civil::DateTime>` -- Convert an Excel serial number to a datetime rounded to the second; `None` where `serial_to_date` is `None`
+Available in `sheetkit_core::cell` (also re-exported from `sheetkit` and `sheetkit::cell`):
+
+- `date_to_serial(jiff::civil::Date) -> f64` -- Convert a `jiff::civil::Date` (years `-9999` through `9999`) to an Excel serial number.
+- `datetime_to_serial(jiff::civil::DateTime) -> f64` -- Convert a `jiff::civil::DateTime` (years `-9999` through `9999`) to an Excel serial number with a fractional time part (sub-second precision is ignored).
+- `serial_to_date(f64) -> Option<jiff::civil::Date>` -- Convert an Excel serial number to a date by flooring to its whole serial day. Returns `None` for non-finite values, values below 1, and serials with `floor(serial) >= 2958466` (after 9999-12-31; `2958465.5` still maps to `9999-12-31`).
+- `serial_to_datetime(f64) -> Option<jiff::civil::DateTime>` -- Convert an Excel serial number to a datetime with the fractional time rounded to the nearest second. Returns `None` wherever `serial_to_date` returns `None`, or when the rounded time reaches 24:00:00.
+
+`CellValue` also implements `From<jiff::civil::Date>` and `From<jiff::civil::DateTime>`.
 
 ```rust
 use sheetkit_core::cell::{date_to_serial, serial_to_date};
@@ -1312,7 +1318,11 @@ let roundtrip = serial_to_date(serial).unwrap();
 assert_eq!(date, roundtrip);
 ```
 
-> Note: Excel uses the 1900 date system with a known bug where it incorrectly treats 1900 as a leap year. Serial number 60 (February 29, 1900) does not correspond to a real date. These conversion functions account for this bug.
+> Note: Excel's 1900 date system treats 1900 as a leap year even though February 29, 1900 did not exist. These functions account for that offset (March 1, 1900 is serial 61), and `serial_to_date` and `serial_to_datetime` map serial 60 to February 28, 1900.
+
+`jiff::civil::Date` and `jiff::civil::DateTime` are serde-serializable (`jiff`'s `serde` feature is enabled in `sheetkit-core`).
+
+The `-9999..=9999` year range applies at the public Rust `jiff` conversion boundary: `date_to_serial`, `datetime_to_serial`, and `CellValue::from` accept only `jiff::civil::Date` / `jiff::civil::DateTime` values in years `-9999` through `9999` (1.0.1's `chrono` types allowed `-262143` through `262142`), and `serial_to_date` / `serial_to_datetime` return `None` after `9999-12-31` (1.0.1 converted through `262142-12-31`). Outside the public Rust date API, system-clock formulas (`TODAY()` and `NOW()`), and threaded-comment timestamps, the `chrono`-to-`jiff` migration retains the prior date conversion and formatting rules and the supported date text forms. See [DateValue (TypeScript)](./cell.md#datevalue-typescript).
 
 ### `is_date_num_fmt(num_fmt_id)` (Rust only)
 
@@ -1933,7 +1943,7 @@ const sheet = new SheetData(buf);
 
 #### `getCell(row, col)`
 
-Returns the decoded value for a single cell, or `null` if empty. Row and column are 1-based. The return type depends on the cell type: `number` for numeric and date cells, `string` for string/error/formula cells, `boolean` for boolean cells.
+Returns the decoded value for a single cell, or `null` if empty. Row and column are 1-based. The return type depends on the cell type: `number` for numeric cells, `DateValue` (`{ type: 'date', serial, iso }`) for date cells, `string` for string/error/formula cells, and `boolean` for boolean cells. If the serial cannot be converted, `iso` is `null`. For years after `9999`, the string may be truncated. See [DateValue (TypeScript)](./cell.md#datevalue-typescript).
 
 ```typescript
 const value = sheet.getCell(1, 1);   // row 1, column 1 (A1)
@@ -2274,7 +2284,7 @@ wb.addThreadedComment("Sheet1", "A1", {
 
 Get all threaded comments for a sheet.
 
-Each returned comment copies the person display name it references. Copies of one person display name after the first count against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned comment copies the person display name it references. On untrusted workbooks, after the first use of a person entry in this call, each additional copy of that entry's display name counts against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Rust:**
 
@@ -2453,7 +2463,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 | Variant | Message | Description |
 | --------- | --------- | ------------- |
 | `StyleNotFound { id }` | `style not found: {id}` | Style ID not in stylesheet |
-| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered, or a style table that `add_style` or `set_conditional_format` scans holds more than 130,860 entries |
+| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered, or on an untrusted workbook a style table that `add_style` or `set_conditional_format` scans holds more than 130,860 entries |
 | `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | Width > 255 |
 | `RowHeightExceeded { height, max }` | `row height {height} exceeds maximum {max}` | Height > 409 |
 | `OutlineLevelExceeded { level, max }` | `outline level {level} exceeds maximum {max}` | Outline level > 7 |

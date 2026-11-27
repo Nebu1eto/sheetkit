@@ -56,6 +56,14 @@ Text functions propagate an error given as their text argument, but an error in 
 - **Workaround**: none in SheetKit. Avoid these inputs where SheetKit's cached value matters.
 - **Status**: Not scheduled.
 
+### `TODAY` and `NOW` time-zone caching, fallback to UTC, and untested Windows DST setting
+
+`TODAY()` and `NOW()` read the local time zone through `jiff::tz::TimeZone::system()`, which first reuses a cached successful lookup for up to five minutes. On a cache miss, it checks `TZ` when set (including on Windows) before the platform setting. Jiff resolves zone names in its selected time-zone database, which may be bundled. A set `TZ` it cannot resolve or a failed platform lookup is not cached and yields `Etc/Unknown`, which behaves like UTC. On Windows, jiff maps the Windows time-zone key to an IANA zone; behavior with Windows' automatic daylight-saving adjustment disabled has not been verified. Clock readings before 1970 or outside jiff's instant range (`-009999-01-02T01:59:59Z` through `9999-12-30T22:00:00.999999999Z`) no longer cause a panic (1.0.1 panicked for clocks before 1970); out-of-range clocks make `TODAY()` and `NOW()` return `#NUM!`.
+
+- **Impact**: after a successful lookup, changing `TZ` or the system time zone at runtime can take up to five minutes to affect `TODAY()` and `NOW()`. An invalid `TZ` yields `Etc/Unknown` (behaving like UTC) without falling back to the host zone (in 1.0.1, `chrono` on Unix tried the host zone after an invalid `TZ` and defaulted to UTC only if that also failed, and on Windows did not read `TZ`), and a failed platform lookup also behaves like UTC. Windows hosts with automatic daylight-saving adjustment disabled have not been verified.
+- **Workaround**: set `TZ` to a valid zone before starting the process to avoid reusing a previously cached zone.
+- **Status**: Matches `jiff::tz::TimeZone::system()`; behavior with Windows' automatic daylight-saving adjustment disabled has not been verified.
+
 ## Structural edits
 
 ### Pivot tables are not updated by row and column insertion or removal
@@ -170,10 +178,10 @@ The per-entry compression ratio limit (default 100:1) applies only to ZIP entrie
 
 ### ZIP structure is checked before any part is read
 
-Opening rejects an archive whose central directory is larger than 1 KiB per allowed entry (4 MiB at the default `max_zip_entries` of 4,096), whose entries share or overlap local header and data bytes, or whose declared compressed size reaches past the start of the central directory. The end-of-central-directory record is searched for only in the last 65,557 bytes of the file, the record plus the longest possible ZIP comment, so a file with more data appended after the archive fails with `Could not find EOCD`. A ZIP64 extra field supplies only the sizes and offset whose 32-bit fields hold `0xFFFFFFFF`, as APPNOTE 4.5.3 specifies, and an entry with more than one ZIP64 extra field is rejected. Every read mode stops an entry as soon as it decompresses to more bytes than the central directory declares. These failures are reported as ZIP errors, not resource-limit errors.
+Opening rejects an archive whose central directory is larger than 1 KiB per allowed entry (4 MiB at the untrusted default of 4,096 entries; unlimited on trusted opens unless the archive-entry limit is finite), whose entries share or overlap local header and data bytes, or whose declared compressed size reaches past the start of the central directory. The end-of-central-directory record is searched for only in the last 65,557 bytes of the file, the record plus the longest possible ZIP comment, so a file with more data appended after the archive fails with `Could not find EOCD`. A ZIP64 extra field supplies only the sizes and offset whose 32-bit fields hold `0xFFFFFFFF`, as APPNOTE 4.5.3 specifies, and an entry with more than one ZIP64 extra field is rejected. Every read mode stops an entry as soon as it decompresses to more bytes than the central directory declares. These failures are reported as ZIP errors, not resource-limit errors.
 
 - **Impact**: a conforming ZIP writer gives each entry its own local header and data and stays far below 1 KiB of central-directory metadata per entry, so these checks target malformed or hostile files.
-- **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) also raises the central-directory size bound. The other checks cannot be turned off.
+- **Workaround**: raising `max_zip_entries` (Node: `maxZipEntries`) or `limits.archive_entries` in Rust also raises the central-directory size bound, and opening as trusted lifts it unless a finite archive-entry limit is set. The other checks cannot be turned off.
 - **Status**: Behaves as designed.
 
 ### Auxiliary parts must be UTF-8 and well-formed
@@ -198,18 +206,18 @@ Worksheets, workbook parts, shared strings, and styles whose root uses a prefixe
 
 ### Some worksheets are read through the slower general path
 
-Worksheets in the layout Excel and SheetKit write are read by a direct reader. XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData` are read through quick-xml's serde deserializer instead, with `sheetData` spooled to a temporary file. Both paths return the same values and parse errors; the general path also needs a writable temporary directory (see the next entry).
+Worksheets in the layout Excel and SheetKit write are read by a direct reader. XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData` are read through quick-xml's serde deserializer instead, spooling `sheetData` to a temporary file when present. Both paths return the same values and parse errors; the general path also needs a writable temporary directory when it spools `sheetData` (see the next entry).
 
-- **Impact**: these worksheets open more slowly. When such a worksheet has several faults, the error reported can be a different one of them than the direct reader would report first.
+- **Impact**: these worksheets open more slowly. When such a worksheet has several faults, the error reported can be a different one of them than the direct reader would report first, and the reported `observed` value can also differ for a parsed-element limit error.
 - **Workaround**: save the file again in Excel, which writes XML 1.0 in schema order.
 - **Status**: Behaves as designed. See [Architecture](../architecture.md#how-worksheets-are-read).
 
 ### Some worksheets need a writable temporary directory
 
-Worksheets read through the general path (XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData`) spool `sheetData` to a temporary file. SheetKit 1.0 read them without one.
+The general reader (used for XML 1.1 worksheets and worksheets that place `conditionalFormatting` before `sheetData`) needs a writable system temporary directory when it spools `sheetData`. In 1.0.1, row-limited reads already used a temporary file; ordinary full reads did not use this `sheetData` spool.
 
 - **Impact**: when the temporary directory is missing or not writable, reading such a worksheet fails with an I/O error. Worksheets read by the direct reader are not affected.
-- **Workaround**: set `TMPDIR` to a writable directory.
+- **Workaround**: on Unix, set `TMPDIR` to a writable directory.
 - **Status**: Not scheduled.
 
 ### Whitespace-only rich-text runs lose their whitespace on save

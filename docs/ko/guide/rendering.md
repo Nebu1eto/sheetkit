@@ -5,7 +5,7 @@ SheetKit은 워크시트를 SVG로 렌더링하여 시각적 미리보기, 썸�
 ## 기본 사용법
 
 ```typescript
-import { Workbook } from 'sheetkit';
+import { Workbook } from '@sheetkit/node';
 
 const wb = Workbook.openSync('report.xlsx');
 const svg = wb.renderToSvg({ sheetName: 'Sheet1' });

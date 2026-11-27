@@ -200,13 +200,13 @@ SheetKit uses a typed cell value model. Every cell holds one of these variants:
 | Number  | `CellValue::Number(f64)`                        | `number`                 |
 | Bool    | `CellValue::Bool(bool)`                         | `boolean`                |
 | Empty   | `CellValue::Empty`                              | `null`                   |
-| Date    | `CellValue::Date(f64)`                          | `{ type: 'date', serial: number, iso?: string }` |
+| Date    | `CellValue::Date(f64)`                          | `DateValue` (runtime: `{ type: 'date', serial: number, iso?: string \| null }`; declared `iso: string \| null`) |
 | Formula | `CellValue::Formula { expr, result }`           | *(set via formula eval)* |
 | Error   | `CellValue::Error(String)`                      | *(read-only)*            |
 
 ### Date Values
 
-Dates are stored as Excel serial numbers (days since 1900-01-01). The integer part represents the date, and the fractional part represents the time of day (for example, 0.5 = noon).
+Dates are stored as Excel serial numbers, where serial 1 is 1900-01-01 and serial 61 is 1900-03-01 (accounting for Excel's 1900 leap-year bug, where serial 60 is the nonexistent 1900-02-29). A date-time serial is the date's whole-day serial plus the fraction of the day since midnight (0.5 at noon). For dates before the epoch, the result can be negative: `1899-12-30T12:00:00` becomes `-0.5`. The reverse date conversion rejects serials below 1.
 
 To display a date correctly in Excel, you must apply a date number format style to the cell.
 
@@ -234,14 +234,14 @@ wb.set_cell_style("Sheet1", "A1", style_id)?;
 const wb = new Workbook();
 
 // Excel serial 45292 = 2024-01-01
-wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292 });
+wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292, iso: null });
 
 // Apply a date format so Excel renders it as a date
 const styleId = wb.addStyle({ numFmtId: 14 });
 wb.setCellStyle("Sheet1", "A1", styleId);
 ```
 
-When reading a date cell back, the `DateValue` object includes an optional `iso` field with the ISO 8601 string representation (e.g., `"2024-01-01"` or `"2024-01-01T12:00:00"`).
+Date values have `type: 'date'` and `serial: number`. On conversion failure, native results (such as `getCellValue` and `evaluateFormula`) omit `iso`; `SheetData` and `toJSON` return `iso: null`. The exported TypeScript `DateValue` interface declares `iso` as `string | null`. For a valid date cell whose serial converts, native results include `iso` (e.g., `"2024-01-01"` or `"2024-01-01T12:00:00"`), and `SheetData` and `toJSON` may return truncated strings for years after `9999`. Invalid stored cell values can fail the read before this conversion. See [DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript).
 
 ### Cell References
 

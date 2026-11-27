@@ -79,7 +79,7 @@ pnpm test:heavy:node   # Node.js 바인딩을 빌드한 뒤 SHEETKIT_HEAVY_TESTS
 - `#[ignore]`로 표시한 테스트도 `cargo test`를 실행할 때마다 컴파일됩니다.
 - `pnpm test:heavy:rust`는 workspace의 `#[ignore]` 테스트를 모두 실행하므로 `crates/sheetkit-core/tests/formula_default_limits_regression.rs`의 수식 작업량 테스트도 함께 실행합니다. 이 테스트는 debug 빌드에서 너무 느려 항상 `#[ignore]`로 표시되어 있으며, `SHEETKIT_HEAVY_TESTS`는 확인하지 않습니다.
 - Node.js 대용량 테스트는 `__test__/*.heavy.spec.ts` 파일이며, suite를 `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`로 감쌉니다. `pnpm test`는 이 파일의 타입을 검사하고 skipped로 표시합니다.
-- 테스트는 입력을 직접 만들어 시스템 임시 디렉터리에 씁니다. `TMPDIR`을 여유 공간이 40 GiB 이상인 볼륨으로 지정하세요.
+- 테스트는 입력을 직접 만들어 시스템 임시 디렉터리에 씁니다(필요하면 Unix에서 `TMPDIR`를 지정하세요). 전체 대용량 테스트를 실행하려면 임시 디스크에 40 GiB 이상의 여유 공간을 확보하세요.
 - `SHEETKIT_HEAVY_KEEP_DIR`을 지정하면 `heavy_trusted_encrypted_round_trip_above_4_gib`가 만든 암호화 워크북을 지우지 않고 그 디렉터리로 옮깁니다.
 
 테스트 하나만 실행하려면 테스트 이름을 넘기세요.
@@ -211,7 +211,7 @@ pnpm 워크스페이스에는 다음이 포함됩니다:
 | `thiserror` | 에러 타입 정의 |
 | `nom` | 수식 문자열 파싱 (AST 생성) |
 | `napi` / `napi-derive` | Node.js 네이티브 애드온 바인딩 (v3, compat-mode 없음) |
-| `jiff` | 날짜/시간 처리 및 Excel 시리얼 넘버 변환 |
+| `jiff` | 공개 Rust civil 날짜/시각 타입 및 시스템 시계·시간대 처리 |
 | `tempfile` | 테스트에서 임시 파일 생성 |
 | `pretty_assertions` | 테스트에서 개선된 어설션 diff 출력 |
 

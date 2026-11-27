@@ -5,7 +5,7 @@ SheetKit can render a worksheet to SVG for visual preview, thumbnails, or embedd
 ## Basic Usage
 
 ```typescript
-import { Workbook } from 'sheetkit';
+import { Workbook } from '@sheetkit/node';
 
 const wb = Workbook.openSync('report.xlsx');
 const svg = wb.renderToSvg({ sheetName: 'Sheet1' });

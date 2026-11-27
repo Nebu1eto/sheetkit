@@ -287,7 +287,7 @@ interface JsRowCell {
 }
 ```
 
-`getRows`는 숫자, 불리언, 날짜 셀에 `value`를 설정하지 않습니다. `getCols`와 `openSheetReader`는 날짜 셀의 `value`에 ISO 날짜 텍스트도 설정합니다.
+일반 날짜 셀은 `getCols`와 `openSheetReader`에서 시리얼을 `numberValue`에 담아 반환하며, 네이티브 ISO 변환에 성공한 경우에만 `value`를 설정합니다. `getRows`와 `getRowsIterator`는 숫자, 불리언, 날짜 셀에 `value`를 설정하지 않으며, 일반 날짜 셀에서는 서식 문자열 없이 `numberValue`를 반환합니다.
 시트에 수식 셀이 있으면 `getRows`와 `getRowsIterator`는 `formula` 객체를 행 버퍼와 함께 `limits.maxOutputBytes`에 포함해 계산합니다.
 
 ### `get_cols(sheet)` / `getCols(sheet)`

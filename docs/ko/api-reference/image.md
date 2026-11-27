@@ -95,7 +95,7 @@ wb.deletePicture("Sheet1", "B2");
 
 지정된 셀에 고정된 모든 이미지를 가져옵니다. 이미지 데이터, 형식, anchor 셀 참조, 크기를 포함한 정보가 반환됩니다.
 
-반환되는 이미지마다 참조하는 이미지 파트가 복사됩니다. 같은 이미지 파트를 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 이미지마다 참조하는 이미지 파트가 복사됩니다. untrusted 워크북에서는 같은 이미지 파트를 두 번째부터 복사한 분량이 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **매개변수:**
 

@@ -88,7 +88,7 @@ wb.deleteChart("Sheet1", "D1");
 
 차트 제목, 다단계 category 참조, data label 범위, 오차 막대, Excel 2013 확장 참조는 갱신되지 않습니다. series의 category 열 전체를 삭제하면 category 참조에 `#REF!`가 기록됩니다. [알려진 제한 사항](../guide/known-limitations.md#구조-편집)을 참고하세요.
 
-차트 part는 `c:chartSpace` root로, drawing part는 `xdr:wsDr` root로 저장합니다. SheetKit 1.0이 쓴 prefix 없는 root도 읽습니다.
+새로 직렬화하는 차트 part는 `c:chartSpace` root로, drawing part는 `xdr:wsDr` root로 저장합니다. 보관한 원본 XML로 저장하는 part는 구버전의 prefix 없는 root를 포함해 기존 root 요소를 유지할 수 있습니다. SheetKit은 두 root 형태를 모두 읽습니다.
 
 ### View3DConfig 구조
 

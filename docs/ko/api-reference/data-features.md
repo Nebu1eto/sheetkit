@@ -593,7 +593,7 @@ wb.addComment("Sheet1", {
 
 시트의 모든 코멘트를 반환합니다.
 
-반환되는 코멘트마다 작성자 이름이 복사됩니다. 같은 작성자 이름을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 코멘트마다 참조하는 작성자 항목의 이름이 복사됩니다. untrusted 워크북에서는 한 호출에서 작성자 항목을 처음 참조한 뒤에는 같은 항목의 작성자 이름을 복사할 때마다 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
@@ -699,7 +699,7 @@ wb.removeAutoFilter("Sheet1");
 
 `get_conditional_formats` / `getConditionalFormats`는 저장된 형태를 반환합니다. 시트 이름이 붙은 참조(`Sheet1!A1`), 열이나 행 하나만 쓴 항목(`A`, `1`), 열과 행을 섞은 항목(`A:1`), 시트 범위를 벗어난 참조(`0:0`, `1048577:1048577`, `XFE:XFE`), `A1;B2`, `=A1`, 빈 문자열은 `InvalidReference` 오류로 실패합니다.
 
-사용자 지정 숫자 서식을 가진 규칙은 스타일시트의 숫자 서식, 셀 스타일 서식, 차등 서식 중 하나라도 이미 130,860개를 넘으면 워크북을 바꾸지 않고 `CellStylesExceeded` 오류로 실패합니다.
+untrusted 워크북에서 사용자 지정 숫자 서식을 가진 규칙은 스타일시트의 숫자 서식, 셀 스타일 서식, 차등 서식 중 하나라도 이미 130,860개를 넘으면 워크북을 바꾸지 않고 `CellStylesExceeded` 오류로 실패합니다.
 
 **Rust:**
 
@@ -807,7 +807,7 @@ wb.setConditionalFormat("Sheet1", "D1:D100", [
 
 열 전체 참조와 행 전체 참조로 설정한 범위는 `set_conditional_format`이 저장한 셀 범위 형태(예: `A1:A1048576`)로 반환됩니다.
 
-반환되는 규칙마다 참조하는 차등 서식(dxf)이 복사됩니다. 같은 차등 서식을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 규칙마다 참조하는 차등 서식(dxf)이 복사됩니다. untrusted 워크북에서는 같은 차등 서식을 두 번째부터 복사한 분량이 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 

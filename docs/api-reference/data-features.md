@@ -564,7 +564,7 @@ wb.addComment("Sheet1", {
 
 Get all comments on a sheet.
 
-Each returned comment copies the author name it references. Copies of one author name after the first count against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned comment copies the author name it references. On untrusted workbooks, after the first use of an author entry in this call, each additional copy of that entry's author name counts against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Rust:**
 
@@ -657,7 +657,7 @@ Conditional formatting changes the appearance of cells based on rules applied to
 
 Apply one or more conditional formatting rules to a cell range. The range (`sqref`) is one or more space-separated parts, such as `"A1:B10 D1"`. Each part is a cell (`D1`), a cell range (`A1:B10`), a whole-column range (`A:C`), or a whole-row range (`2:5`), with or without `$` markers. Whole-column and whole-row ranges are stored the way Excel stores them, as a cell range in ascending order without `$` markers: `A:A` becomes `A1:A1048576`, and `5:2` becomes `A2:XFD5`. Cells and cell ranges are stored as given, and parts are joined with single spaces. Anything else, such as a sheet-qualified reference (`Sheet1!A1`), a lone column or row (`A`, `1`), a range that mixes a column and a row (`A:1`), or a row or column outside the sheet (`0:0`, `XFE:XFE`), returns `InvalidReference`.
 
-A rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
+On untrusted workbooks, a rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
 
 **Rust:**
 
@@ -715,7 +715,7 @@ Get all conditional formatting rules for a sheet.
 
 Each `sqref` is returned in its stored form, so rules set on `"A:A"` read back with `"A1:A1048576"`.
 
-Each returned rule copies the differential format it references. Copies of one differential format after the first count against a 256 MiB per-call budget; a file whose rules would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned rule copies the differential format it references. On untrusted workbooks, copies of one differential format after the first count against a 256 MiB per-call budget; a file whose rules would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Rust:**
 

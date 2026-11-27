@@ -48,7 +48,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 | Module | Responsibility |
 | --- | --- |
 | `workbook.rs` | Opens ZIP, deserializes XML parts, manages mutable state, serializes and saves |
-| `cell.rs` | `CellValue` enum (String, Number, Bool, Empty, Date, Formula, Error), date serial number conversion via jiff |
+| `cell.rs` | `CellValue` enum (String, Number, Bool, Empty, Date, Formula, Error), public Rust date serial conversions (`jiff::civil::Date`/`DateTime` boundary over SheetKit's `date_serial.rs` arithmetic) |
 | `sst.rs` | Shared Strings Table runtime with HashMap for O(1) string deduplication |
 | `sheet.rs` | Sheet management: create, delete, rename, copy, set active, freeze/split panes, sheet properties, sheet protection |
 | `row.rs` | Row operations: insert, delete, duplicate, set height, visibility, outline level, row style, iterators |
@@ -137,7 +137,7 @@ When `add_style()` is called, the style components (font, fill, border, alignmen
 
 `CellValue` is an enum with variants: `String`, `Number`, `Bool`, `Empty`, `Date`, `Formula`, `Error`.
 
-On read, numeric cells are checked against the applied number format. If the format ID falls within known date format ranges (built-in IDs 14-22, 27-36, 45-47) or the custom format string contains date/time patterns, the cell is returned as `CellValue::Date(serial_number)` instead of `CellValue::Number`. The jiff crate handles conversion between Excel serial numbers and `jiff::civil::Date`/`jiff::civil::DateTime`.
+On read, date-style promotion is enabled by default (`DateInterpretation::NumFmt` in Rust; `dateInterpretation: 'numFmt'` in Node.js): numeric cells (`t="n"` or untyped) are checked against the applied number format, and if the format ID falls within known date format ranges (built-in IDs 14-22 and 45-47) or the custom format string contains date/time patterns, the cell is returned as `CellValue::Date(serial_number)` instead of `CellValue::Number`. With `DateInterpretation::CellType` (`dateInterpretation: 'cellType'` in Node.js), numeric cells stay `CellValue::Number` regardless of number format and only `t="d"` cells are returned as `CellValue::Date`. SheetKit's own `date_serial.rs` module handles Excel serial number arithmetic; `jiff` civil types are used at the public Rust conversion boundary (`date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`) and for system clock and time-zone handling.
 
 ### Formula System
 

@@ -73,8 +73,8 @@ sheetkit --trusted convert internal-report.xlsx -f csv -o report.csv
 | 스트림 쓰기 | `StreamLimits`: 행 수 | 1,048,576 | 1,048,576(Excel 행 수) |
 | 순회와 출력 | `TraversalLimits`: 셀 수 / 출력 바이트 | 10,000,000 / 512 MiB | 제한 없음 |
 | 순회와 출력 | `TraversalLimits`: 행 수 / 열 수 | 1,048,576 / 16,384 | 같음(Excel 크기) |
-| 순회와 출력 | CSV 출력 / Node.js HTML 출력 / SVG 출력 | 64 MiB / 512 MiB / 64 MiB | 제한 없음 |
-| 순회와 출력 | 반복 데이터를 복사하는 getter(그림, 메모, 조건부 서식) | 호출당 256 MiB | 제한 없음 |
+| 순회와 출력 | CSV 출력(Node.js `toCSV`·CLI `convert` 기본값; Rust `serialize_csv`·`serialize_csv_with_policy`는 기존 64 MiB 상한 유지, 명시적 한도는 `serialize_csv_with_limit` 사용) / Node.js HTML 출력 / SVG 출력 | 64 MiB / 512 MiB / 64 MiB | 제한 없음(기본값) |
+| 순회와 출력 | 반복 데이터를 복사하는 getter(그림, 메모, 스레드 댓글, 조건부 서식) | 호출당 256 MiB | 제한 없음 |
 | 순회와 출력 | `addStyle`, `setConditionalFormat`이 검사하는 스타일 테이블 | 130,860개 | 제한 없음 |
 | 순회와 출력 | Node.js `SheetData`의 위치 배열 | 10,000,000과 값이 있는 셀 수의 4배 중 큰 값 | 제한 없음 |
 | 수식 | `per_formula_input_bytes` | 32,768 | 32,768 |
@@ -159,11 +159,9 @@ const wb = await Workbook.open("internal-report.xlsx", { trust: "trusted" });
 wb.calculateAll({ operationRangeCells: 1_048_576 }); // 이 필드만 제한하고 나머지는 trusted 값을 씁니다
 ```
 
-CSV 출력에서 `maxOutputBytes`를 지정하지 않으면 untrusted는 64 MiB, trusted는 제한이 없습니다. untrusted 워크북에서는 명시적인 `maxOutputBytes`도 64 MiB를 넘을 수 없습니다.
+CSV 출력에서 Node.js `toCSV`와 CLI `convert`는 untrusted 워크북에서 64 MiB CSV 출력 한도를 기본값으로 사용하고, trusted 워크북에서는 기본 CSV 출력 한도를 두지 않습니다. Node.js `toCSV`는 trusted 워크북에서도 명시적으로 지정한 `maxOutputBytes`를 그대로 적용하며, untrusted 워크북에서는 명시적인 `maxOutputBytes`도 64 MiB로 제한합니다. Rust의 `serialize_csv`와 `serialize_csv_with_policy`는 기존 64 MiB 한도를 유지하며, 명시적 한도가 필요하면 `serialize_csv_with_limit(rows, policy, limit)`에 한도를 넘기세요(제한을 두지 않으려면 `u64::MAX`를 넘기세요).
 
 **열기 제한:** 열기 옵션의 각 제한은 untrusted 기본값과 다른 값일 때만 명시적인 값으로 봅니다. trusted로 열면서 untrusted 기본값과 같은 값을 지정한 필드는 지정하지 않은 것처럼 해제됩니다. `maxZipEntries`/`max_zip_entries`와 `maxUnzipSize`/`max_unzip_size`는 값과 관계없이 항상 명시적인 값입니다.
-
-Rust에서 신뢰 수준에 상관없이 출력 한도를 직접 정해 CSV를 만들려면 `serialize_csv_with_limit(rows, policy, limit)`을 사용하세요. `u64::MAX`를 넘기면 출력 크기를 제한하지 않습니다. `serialize_csv`와 `serialize_csv_with_policy`는 64 MiB 한도를 유지합니다.
 
 ## 제한 오류의 안내 문구
 

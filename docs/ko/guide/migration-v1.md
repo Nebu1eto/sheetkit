@@ -180,12 +180,12 @@ Rust에서는 `set_cell_formula_with_limits`, `fill_formula_with_limits`, `evalu
 
 ### 바뀐 계산 결과
 
-수식 테스트의 기대값을 갱신하세요. 다음 결과가 Excel과 같아졌습니다.
+수식 테스트의 기대값을 갱신하세요. 다음 항목의 결과가 Excel에 가깝게 바뀌었습니다(남아 있는 차이는 [Excel 호환성](./excel-compatibility.md)을 참고하세요).
 
 - 범위, 빈 셀, 거듭제곱
 - 재무, 휴일, `TEXT`, Unicode `LEN`, Bessel 함수
 - `SUM`, `AVERAGE`, `MIN`, `MAX`, `PRODUCT`, `MEDIAN`, `LARGE`, `SMALL`, `RANK`는 참조 안의 boolean, 텍스트, 빈 셀을 무시합니다. 숫자가 없는 참조에 대한 `AVERAGE`는 `#DIV/0!`를 반환합니다. 수식에 직접 입력한 값은 계속 변환되므로 `SUM("5", TRUE)`는 6입니다.
-- `DATE`, `EDATE`, `EOMONTH`, `WORKDAY`는 Excel 날짜 범위를 벗어나면 `#NUM!`을 반환합니다.
+- `DATE`는 숫자 인수의 소수부를 0 방향으로 버린 뒤 범위를 검사하고 월과 일을 조정합니다. 정수로 바꾼 연도는 0~9999여야 하고, 중간 월 이동 결과는 내부 달력 범위(`-262143-01-01`~`262142-12-31`)에 있어야 하며, 최종 날짜는 `-262143-01-01`부터 `9999-12-31`까지여야 합니다. SheetKit은 큰 일 인수를 Excel처럼 제한하지 않습니다. `EDATE`, `EOMONTH`, `WORKDAY`는 각각의 Excel 시리얼 범위를 적용합니다.
 - `LEFT`, `RIGHT`, `MID`, `REPT`, `REPLACE`는 음수 개수에 `#VALUE!`를 반환하고, 매우 큰 개수는 범위 안으로 제한합니다.
 - `ROUND`, `ROUNDUP`, `ROUNDDOWN`은 NaN이나 무한대를 반환하지 않습니다.
 - 다른 시트를 거쳐 계산되는 수식은 시트 이름이 없는 참조, `ROW()`, `COLUMN()`을 자기 시트와 셀 기준으로 계산합니다.

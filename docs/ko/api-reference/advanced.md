@@ -944,6 +944,8 @@ fn occupied_cells(
 | `NETWORKDAYS` | 근무일수 계산 |
 | `WORKDAY` | N 근무일 후 날짜 |
 
+`TODAY()`와 `NOW()`는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를 결정합니다. 먼저 성공적으로 조회한 시간대 캐시를 최대 5분간 재사용하며, 캐시가 비었거나 만료된 경우 `TZ` 환경 변수가 설정되어 있으면 Windows를 포함해 그 값을 플랫폼 설정보다 먼저 확인하고, 그렇지 않으면 플랫폼 설정을 사용합니다. jiff는 선택한 시간대 데이터베이스에서 시간대 이름을 조회하며, 이 데이터베이스는 번들에 포함된 것일 수 있습니다. 이전에 캐시한 시간대를 재사용하지 않도록 프로세스를 시작하기 전에 `TZ`를 설정하세요. 설정된 `TZ`를 해석할 수 없거나 플랫폼 조회에 실패하면 캐시되지 않고 UTC처럼 동작하는 `Etc/Unknown`을 사용합니다. Windows에서는 jiff가 Windows 시간대 키를 IANA 시간대로 매핑하며, Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다. 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않으며(1.0.1은 1970년 이전 시계에서 panic했습니다), 범위 밖의 시계에서는 `#NUM!`을 반환합니다.
+
 #### 찾기/참조 함수 (Lookup) -- 11개
 
 | 함수 | 설명 |
@@ -1388,7 +1390,33 @@ assert_eq!(column_number_to_name(27)?, "AA");
 assert_eq!(column_number_to_name(16384)?, "XFD");
 ```
 
-> 유틸리티 함수는 현재 Rust 전용으로 제공됩니다. TypeScript에서는 문자열 기반 셀 참조("A1", "B2" 등)를 직접 사용합니다.
+> 이 셀 참조 유틸리티는 Rust 전용입니다. TypeScript에서는 `A1`과 같은 셀 참조 문자열을 직접 넘기세요.
+
+### 날짜 변환 함수 (Rust 전용)
+
+`sheetkit_core::cell`에 정의되어 있으며, `sheetkit` 루트와 `sheetkit::cell`에서도 re-export합니다.
+
+- `date_to_serial(jiff::civil::Date) -> f64` -- `jiff::civil::Date`(`-9999`년~`9999`년 범위)를 Excel 시리얼 번호로 변환합니다.
+- `datetime_to_serial(jiff::civil::DateTime) -> f64` -- `jiff::civil::DateTime`(`-9999`년~`9999`년 범위)을 시각 소수부가 포함된 Excel 시리얼 번호로 변환합니다(초 미만 정밀도는 무시됩니다).
+- `serial_to_date(f64) -> Option<jiff::civil::Date>` -- Excel 시리얼 번호를 정수 날짜로 내림(floor)하여 날짜로 변환합니다. 유한하지 않은 값, 1 미만, 그리고 `floor(serial) >= 2958466`(9999-12-31 이후; `2958465.5`는 여전히 `9999-12-31`로 변환됩니다)에는 `None`을 반환합니다.
+- `serial_to_datetime(f64) -> Option<jiff::civil::DateTime>` -- Excel 시리얼 번호를 시각 소수부를 가장 가까운 초로 반올림한 날짜/시각으로 변환합니다. `serial_to_date`가 `None`을 반환하거나 반올림된 시각이 24:00:00에 도달하면 `None`을 반환합니다.
+
+`CellValue`도 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다.
+
+```rust
+use sheetkit_core::cell::{date_to_serial, serial_to_date};
+
+let date = jiff::civil::date(2025, 6, 15);
+let serial = date_to_serial(date);
+let roundtrip = serial_to_date(serial).unwrap();
+assert_eq!(date, roundtrip);
+```
+
+> 참고: Excel의 1900 날짜 체계는 실제로 존재하지 않는 1900년 2월 29일을 포함하는 윤년 버그가 있습니다. 이 함수들은 이 차이를 반영하여 1900년 3월 1일 이후 날짜를 시리얼 번호 61부터 계산하며, `serial_to_date`와 `serial_to_datetime`은 시리얼 번호 60을 1900년 2월 28일로 매핑합니다.
+
+`sheetkit-core`에서 `jiff`의 `serde` feature가 켜져 있으므로 `jiff::civil::Date`와 `jiff::civil::DateTime`은 serde로 직렬화할 수 있습니다.
+
+`-9999..=9999` 연도 범위는 공개 Rust `jiff` 변환 경계에 적용됩니다. `date_to_serial`, `datetime_to_serial`, `CellValue::from`은 `-9999`년~`9999`년 범위의 `jiff::civil::Date` / `jiff::civil::DateTime`만 받으며(1.0.1의 `chrono` 타입은 `-262143`~`262142`년을 허용했습니다), `serial_to_date`와 `serial_to_datetime`은 `9999-12-31` 이후에 `None`을 반환합니다(1.0.1은 `262142-12-31`까지 변환했습니다). 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다. 자세한 내용은 [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
 
 ### `is_date_num_fmt(num_fmt_id)` (Rust 전용)
 
@@ -2033,7 +2061,7 @@ const sheet = new SheetData(buf, { maxPositionalCells: Infinity });
 
 #### `getCell(row, col)`
 
-단일 셀의 디코딩된 값을 반환하며, 비어 있으면 `null`을 반환합니다. 행과 열은 1부터 시작합니다. 반환 타입은 셀 타입에 따라 달라집니다: 숫자 및 날짜 셀은 `number`, 문자열/에러/수식 셀은 `string`, 불리언 셀은 `boolean`.
+단일 셀의 디코딩된 값을 반환하며, 비어 있으면 `null`을 반환합니다. 행과 열은 1부터 시작합니다. 반환 타입은 셀 타입에 따라 달라집니다. 숫자 셀은 `number`, 날짜 셀은 `DateValue`(`{ type: 'date', serial, iso }`), 문자열/에러/수식 셀은 `string`, 불리언 셀은 `boolean`입니다. 시리얼을 변환할 수 없으면 `iso`는 `null`입니다. `9999`년 이후에는 문자열이 잘릴 수 있습니다. [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
 
 ```typescript
 const value = sheet.getCell(1, 1);   // 1행, 1열 (A1)
@@ -2352,7 +2380,7 @@ wb.addThreadedComment("Sheet1", "A1", {
 
 시트의 모든 threaded comment를 반환합니다.
 
-반환되는 comment마다 참조하는 사용자의 표시 이름이 복사됩니다. 같은 표시 이름을 두 번째부터 복사한 분량은 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 comment마다 참조하는 사용자 항목의 표시 이름이 복사됩니다. untrusted 워크북에서는 한 호출에서 사용자 항목을 처음 참조한 뒤에는 같은 항목의 표시 이름을 복사할 때마다 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
@@ -2531,7 +2559,7 @@ const persons = wb.getPersons();
 | Variant | 메시지 | 설명 |
 | --------- | -------- | ------ |
 | `StyleNotFound { id }` | `style not found: {id}` | 스타일 ID가 스타일시트에 없음 |
-| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | 등록된 스타일 수가 너무 많음 |
+| `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | 등록된 스타일 수가 너무 많거나, untrusted 워크북에서 `add_style`이나 `set_conditional_format`이 검사하는 스타일 테이블의 항목이 130,860개를 넘습니다 |
 | `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | 열 너비 > 255 |
 | `RowHeightExceeded { height, max }` | `row height {height} exceeds maximum {max}` | 행 높이 > 409 |
 | `OutlineLevelExceeded { level, max }` | `outline level {level} exceeds maximum {max}` | 개요 수준 > 7 |

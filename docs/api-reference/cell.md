@@ -64,6 +64,8 @@ let date = jiff::civil::date(2025, 1, 15);
 wb.set_cell_value("Sheet1", "A5", CellValue::from(date))?;
 ```
 
+In Rust, `CellValue` implements `From<jiff::civil::Date>` and `From<jiff::civil::DateTime>`. See [Date Conversion Functions](./advanced.md#date-conversion-functions-rust-only) for `date_to_serial`, `datetime_to_serial`, `serial_to_date`, and `serial_to_datetime`.
+
 **TypeScript:**
 
 ```typescript
@@ -73,7 +75,7 @@ wb.setCellValue("Sheet1", "A3", true);
 wb.setCellValue("Sheet1", "A4", null); // clear cell
 
 // Date value
-wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672 });
+wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672, iso: null });
 ```
 
 ### CellValue Type Mapping
@@ -93,22 +95,22 @@ wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672 });
 
 - Text whose UTF-8 length exceeds 32,767 bytes is rejected with `CellValueTooLong` (`cell value too long` in TypeScript). For rich text the lengths of all runs are added together.
 - An error value (`CellValue::Error`, or a formula result with `valueType: "error"`) must be one of Excel's error tokens: `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!` or `#PYTHON!`. Any other value is rejected with `InvalidArgument`. This applies to `set_cell_value`, `set_cell_values`, `set_sheet_data`, the raw buffer transfer and the stream writer.
-- XML 1.0 cannot carry control characters other than tab, line feed and carriage return, nor U+FFFE and U+FFFF. In cell text and comment text SheetKit saves such a character in Excel's `_xHHHH_` form (for example `_x0001_`) and decodes it on open, so the value round-trips. A literal `_xHHHH_` sequence in text is saved as `_x005F_xHHHH_`, as Excel does, and `_xHHHH_` escapes in files written by Excel are decoded on open. In every other saved field (names, hyperlinks, document properties, styles, charts and so on) these characters are removed when the workbook is saved.
-- A carriage return in text, and a tab, line feed or carriage return in an attribute value, is saved as a numeric character reference, so other XML readers see the value SheetKit stored.
+- XML 1.0 forbids U+0000–U+001F except TAB, LF, and CR, and also forbids U+FFFE, U+FFFF, and lone surrogates (which cannot occur in Rust strings). In generated XML, SheetKit escapes these characters in spreadsheet cell strings and legacy note (comment) text using Excel's `_xHHHH_` form (for example `_x0001_`) and decodes them on open, so the value round-trips. A literal `_xHHHH_` sequence in those fields is saved as `_x005F_xHHHH_`, as Excel does, and `_xHHHH_` escapes in files written by Excel are decoded on open. In other generated XML fields (including threaded-comment text, names, hyperlinks, document properties, styles, charts, and so on), these characters are removed when the workbook is saved.
+- In generated XML, a carriage return in normal character data is saved as `&#13;`, and a tab, line feed, or carriage return in an attribute value is saved as a numeric character reference (comments, CDATA sections, and processing instructions pass through apart from character removal), so other XML readers see the value SheetKit stored.
 
 ### DateValue (TypeScript)
 
-The `DateValue` object is used for date cells in TypeScript:
+The exported TypeScript `DateValue` interface:
 
 ```typescript
 interface DateValue {
   type: "date";   // always "date"
-  serial: number;  // Excel serial number (days since 1899-12-30)
-  iso?: string;    // ISO 8601 string (e.g., "2025-01-15" or "2025-01-15T14:30:00")
+  serial: number;  // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
+  iso: string | null; // ISO 8601 string when converted; null in SheetData/toJSON or omitted in native results on failure
 }
 ```
 
-When reading a date cell, `iso` is populated automatically. When writing, only `serial` is required.
+Date values have `type: 'date'` and `serial: number`. On conversion failure, native results (`getCellValue`, `evaluateFormula`, and `formula.result.date` in `getRows`, `getRowsIterator`, `SheetStreamReader`, and `getCols`) omit `iso`; `SheetData` and `toJSON` return `iso: null`. The exported TypeScript `DateValue` interface declares `iso` as `string | null`. For a valid date cell whose serial converts, native results include `iso` (returning signed expanded-year strings such as `+10000-01-01` for years after `9999`, through `262142-12-31`), while `SheetData` and `toJSON` slice JavaScript's `Date.prototype.toISOString()` output to 10 or 19 characters, so they may return truncated strings (such as `+010000-01`) for years after `9999`. Conversion fails for non-finite values, serials below `1`, fractional times rounding to `24:00:00`, or serials past the converter's calendar range; invalid stored cell values can fail the read before this conversion. For ordinary date cells, `getCols` and `openSheetReader` return the serial in `numberValue` and set `value` only if the native ISO conversion succeeds. `getRows` and `getRowsIterator` return `numberValue` without the formatted text. When writing a date, the serial determines the stored value. `fromJSON` accepts an omitted or `null` `iso`, or a string of at most 64 UTF-8 bytes; it does not validate ISO syntax or compare the string with the serial. Outside the public Rust date API, system-clock formulas (`TODAY()` and `NOW()`), and threaded-comment timestamps, the `chrono`-to-`jiff` migration retains the prior date conversion and formatting rules and the supported date text forms.
 
 ### Date Detection
 
@@ -155,7 +157,7 @@ assert_eq!(format_number(0.5, "h:mm AM/PM"), "12:00 PM");
 **TypeScript:**
 
 ```typescript
-import { formatNumber } from "sheetkit";
+import { formatNumber } from "@sheetkit/node";
 
 formatNumber(1234.5, "#,##0.00");   // "1,234.50"
 formatNumber(0.85, "0.00%");        // "85.00%"
@@ -198,7 +200,7 @@ assert_eq!(builtin_format_code(100), None);
 **TypeScript:**
 
 ```typescript
-import { builtinFormatCode } from "sheetkit";
+import { builtinFormatCode } from "@sheetkit/node";
 
 builtinFormatCode(0);   // "General"
 builtinFormatCode(14);  // "m/d/yyyy"

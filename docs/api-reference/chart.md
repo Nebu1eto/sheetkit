@@ -211,7 +211,7 @@ wb.deleteChart("Sheet1", "D1");
 
 Chart title references, multi-level category references, data label ranges, error bar ranges, and Excel 2013 extension references are not updated. Deleting the whole category column of a series writes `#REF!` into its category reference. See [Known Limitations](../guide/known-limitations.md#structural-edits).
 
-Chart parts are saved with a `c:chartSpace` root and drawing parts with an `xdr:wsDr` root. SheetKit also reads the unprefixed roots that SheetKit 1.0 wrote.
+Newly serialized chart parts are saved with a `c:chartSpace` root and drawing parts with an `xdr:wsDr` root. Parts saved from retained raw XML can keep their original roots, including legacy unprefixed roots. SheetKit reads both root forms.
 
 ### View3DConfig
 

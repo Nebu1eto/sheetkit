@@ -85,7 +85,7 @@ How the tests are marked:
 - **Rust**: `#[ignore = "heavy: ..."]` plus a guard on the first line. Without `SHEETKIT_HEAVY_TESTS=1`, a heavy test run with `--ignored` fails at once with `heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)`. Ignored tests still compile in every `cargo test`.
 - **Node.js**: files named `__test__/*.heavy.spec.ts` wrap their suites in `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`. `pnpm test` type-checks them and reports them as skipped.
 
-The tests write their files to the system temporary directory. Set `TMPDIR` to a volume with at least 40 GiB free, and expect a long run. `SHEETKIT_HEAVY_KEEP_DIR` (optional) makes `heavy_trusted_encrypted_round_trip_above_4_gib` move its encrypted workbook into that directory instead of deleting it, so it can be opened in another application.
+The tests write their files to the system temporary directory (set `TMPDIR` on Unix if needed). Allow at least 40 GiB of free temporary disk space for the full heavy-test run, and expect a long run. `SHEETKIT_HEAVY_KEEP_DIR` (optional) makes `heavy_trusted_encrypted_round_trip_above_4_gib` move its encrypted workbook into that directory instead of deleting it, so it can be opened in another application.
 
 | Test | Location | What it checks |
 | --- | --- | --- |
@@ -210,7 +210,7 @@ The pnpm workspace includes:
 | `thiserror` | Ergonomic error type definitions |
 | `nom` | Formula string parsing (produces an AST) |
 | `napi` / `napi-derive` | Node.js native addon bindings (v3, no compat-mode) |
-| `jiff` | Date/time handling and Excel serial number conversion |
+| `jiff` | Public Rust civil date/time types and system clock/time-zone handling |
 | `tempfile` | Temporary file creation in tests |
 | `pretty_assertions` | Improved assertion diff output in tests |
 

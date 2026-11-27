@@ -19,22 +19,24 @@
 
 - UTF-8 길이가 32,767바이트를 넘는 텍스트는 `CellValueTooLong`(TypeScript에서는 `cell value too long`)으로 거부됩니다. 서식 있는 텍스트는 모든 run의 길이를 합산합니다.
 - 오류 값(`CellValue::Error` 또는 `valueType: "error"`인 수식 결과)은 Excel 오류 토큰인 `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!`, `#PYTHON!` 중 하나여야 합니다. 그 밖의 값은 `InvalidArgument`로 거부됩니다. 이 규칙은 `set_cell_value`, `set_cell_values`, `set_sheet_data`, raw 버퍼 전송, 스트림 쓰기에 모두 적용됩니다.
-- XML 1.0은 tab, line feed, carriage return을 제외한 제어 문자와 U+FFFE, U+FFFF를 담을 수 없습니다. SheetKit은 셀 텍스트와 메모 텍스트의 이런 문자를 Excel의 `_xHHHH_` 형식(예: `_x0001_`)으로 저장하고 열 때 다시 복원하므로 값이 그대로 유지됩니다. 텍스트에 있는 `_xHHHH_` 문자열 자체는 Excel과 같이 `_x005F_xHHHH_`로 저장되며, Excel이 기록한 `_xHHHH_` escape는 열 때 복원됩니다. 그 밖의 모든 저장 필드(이름, 하이퍼링크, 문서 속성, 스타일, 차트 등)에서는 저장할 때 이런 문자가 제거됩니다.
-- 텍스트의 carriage return과, 속성 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장됩니다. 그래서 다른 XML reader도 SheetKit이 저장한 값과 같은 값을 읽습니다.
+- XML 1.0은 TAB, LF, CR을 제외한 U+0000–U+001F와 U+FFFE, U+FFFF, 그리고 단독 서로게이트(Rust 문자열에는 나타날 수 없음)를 허용하지 않습니다. SheetKit은 생성하는 XML에서 셀 문자열과 일반 메모(comment) 텍스트의 해당 문자를 Excel의 `_xHHHH_` 형식(예: `_x0001_`)으로 escape하여 저장하고 열 때 복원하므로 값이 유지됩니다. 이 필드에 있는 `_xHHHH_` 문자열 자체는 Excel과 같이 `_x005F_xHHHH_`로 저장되며, Excel이 기록한 `_xHHHH_` escape는 열 때 복원됩니다. 생성하는 그 밖의 XML 필드(스레드 댓글 텍스트, 이름, 하이퍼링크, 문서 속성, 스타일, 차트 등)에서는 저장할 때 해당 문자를 제거합니다.
+- 생성되는 XML의 일반 문자 데이터에 있는 carriage return은 `&#13;`로, 속성 값의 tab, line feed, carriage return은 숫자 문자 참조로 저장됩니다(주석, CDATA 구간, 처리 명령은 허용되지 않는 문자 제거 외에는 그대로 통과합니다). 그래서 다른 XML reader도 SheetKit이 저장한 값과 같은 값을 읽습니다.
 
 ### DateValue (TypeScript)
 
-날짜 셀을 표현하는 객체입니다.
+TypeScript의 공개 `DateValue` 인터페이스입니다.
 
 ```typescript
 interface DateValue {
   type: "date";     // always "date"
-  serial: number;   // Excel serial number (1 = 1900-01-01)
-  iso?: string;     // ISO format string ("2024-01-15" or "2024-01-15T14:30:00")
+  serial: number;   // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
+  iso: string | null; // ISO 8601 string when converted; null in SheetData/toJSON or omitted in native results on failure
 }
 ```
 
-> Excel은 내부적으로 날짜를 시리얼 번호(정수부: 날짜, 소수부: 시각)로 저장합니다. 1900년 윤년 버그가 포함되어 있으며 SheetKit은 이를 올바르게 처리합니다.
+날짜 값에는 `type: 'date'`와 `serial: number`가 있습니다. 변환에 실패하면 네이티브 결과(`getCellValue`, `evaluateFormula`, 그리고 `getRows`, `getRowsIterator`, `SheetStreamReader`, `getCols`의 `formula.result.date`)는 `iso`를 생략하고, `SheetData`와 `toJSON`은 `iso: null`을 반환합니다. TypeScript의 공개 `DateValue` 인터페이스는 `iso`를 `string | null`로 선언합니다. 유효한 날짜 셀에서 시리얼이 변환되면 네이티브 결과는 `iso`를 포함하며(`9999`년 이후 연도에서는 `262142-12-31`까지 `+10000-01-01` 같은 부호 있는 확장 연도 문자열을 반환합니다), `SheetData`와 `toJSON`은 JavaScript의 `Date.prototype.toISOString()` 결과를 10자 또는 19자로 자르므로 `9999`년 이후 연도에서는 `+010000-01`처럼 잘린 문자열을 반환할 수 있습니다. 유한하지 않은 값, `1` 미만 시리얼, 시각 소수부가 `24:00:00`으로 반올림되는 값, 또는 각 변환기의 달력 범위를 넘는 값에서는 변환에 실패하며, 저장된 셀 값이 잘못되어 있으면 이 변환 전에 읽기가 실패할 수 있습니다. 일반 날짜 셀은 `getCols`와 `openSheetReader`에서 시리얼을 `numberValue`에 담아 반환하며, 네이티브 ISO 변환에 성공한 경우에만 `value`를 설정합니다. `getRows`와 `getRowsIterator`는 서식 문자열 없이 `numberValue`를 반환합니다. 날짜를 쓸 때 저장되는 값은 시리얼로 결정됩니다. `fromJSON`에서 `iso`는 생략하거나 `null` 또는 UTF-8 기준 64바이트 이하의 문자열로 지정할 수 있습니다. ISO 문법을 검사하거나 문자열을 시리얼과 비교하지는 않습니다. 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다.
+
+> 날짜와 시각을 함께 나타내는 시리얼은 날짜의 정수 시리얼에 자정부터 지난 하루의 비율을 더한 값입니다(정오는 0.5입니다). 1900년 윤년 버그가 포함되어 있으며 SheetKit은 이를 올바르게 처리합니다.
 
 ### `get_cell_value(sheet, cell)` / `getCellValue(sheet, cell)`
 
@@ -103,6 +105,8 @@ wb.set_cell_value("Sheet1", "F1", CellValue::Formula {
 })?;
 ```
 
+Rust에서 `CellValue`는 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다. `date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`은 [날짜 변환 함수](./advanced.md#날짜-변환-함수-rust-전용)를 참고하세요.
+
 **TypeScript:**
 
 ```typescript
@@ -112,7 +116,7 @@ wb.setCellValue("Sheet1", "C1", true);
 wb.setCellValue("Sheet1", "D1", null);      // clear
 
 // Date
-wb.setCellValue("Sheet1", "E1", { type: "date", serial: 45458 });
+wb.setCellValue("Sheet1", "E1", { type: "date", serial: 45458, iso: null });
 ```
 
 > 시트 이름이 존재하지 않거나 셀 참조가 유효하지 않으면 오류가 발생합니다.
@@ -154,7 +158,7 @@ assert_eq!(format_number(0.5, "h:mm AM/PM"), "12:00 PM");
 **TypeScript:**
 
 ```typescript
-import { formatNumber } from "sheetkit";
+import { formatNumber } from "@sheetkit/node";
 
 formatNumber(1234.5, "#,##0.00");   // "1,234.50"
 formatNumber(0.85, "0.00%");        // "85.00%"
@@ -197,7 +201,7 @@ assert_eq!(builtin_format_code(100), None);
 **TypeScript:**
 
 ```typescript
-import { builtinFormatCode } from "sheetkit";
+import { builtinFormatCode } from "@sheetkit/node";
 
 builtinFormatCode(0);   // "General"
 builtinFormatCode(14);  // "m/d/yyyy"

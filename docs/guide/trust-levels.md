@@ -57,11 +57,11 @@ Every limit in this table has a finite default for untrusted workbooks and none 
 | Save | Output bytes, bytes of one XML part, rows, cells | 512 MiB, 128 MiB, 10,000,000, 10,000,000 | unlimited |
 | Stream writer | Cells, row XML, output, configuration entries and bytes | 10,000,000, 16 MiB, 512 MiB, 100,000, 16 MiB | unlimited |
 | Traversal | Cells and output bytes (`getRows`, raw buffers, `toJSON`, rendering) | 10,000,000, 512 MiB | unlimited |
-| Output | CSV (`serialize_csv`, `toCSV`) | 64 MiB | unlimited |
+| Output | CSV (Node.js `toCSV` and CLI `convert` default; Rust `serialize_csv` and `serialize_csv_with_policy` keep the existing 64 MiB cap — use `serialize_csv_with_limit` for an explicit limit) | 64 MiB | unlimited (default) |
 | Output | SVG rendering | 64 MiB | unlimited |
 | Output | HTML (`toHTML`) | 512 MiB | unlimited |
 | Output | `SheetData` positional cells (`toArray`, `rows`) | 10,000,000 or 4 per occupied cell | unlimited |
-| Getters | Repeated payload copies in one call | 256 MiB | unlimited |
+| Getters | Repeated payload copies in one call (pictures, comments, threaded comments, conditional formats) | 256 MiB | unlimited |
 | Styles | Style table entries scanned by `addStyle` and `setConditionalFormat` | 130,860 | unlimited |
 | Formula | Nesting depth, binary chain depth | 64, 512 | 128, 4,096 |
 | Formula | Tokens and syntax-tree nodes of one formula | 16,384, 16,384 | 65,536, 32,768 |
@@ -113,6 +113,8 @@ wb.calculateAll({ operationRangeCells: 1_000_000 });
 ```
 
 The methods without explicit limits (`calculate_all`, `save`, `get_rows`, and so on) use the workbook's defaults. Building limits from `FormulaLimits::secure_default()` or `SaveLimits::default()` gives the untrusted values even on a trusted workbook.
+
+For CSV output, Node.js `toCSV` and CLI `convert` default to a 64 MiB CSV-output cap on untrusted workbooks and have no default CSV-output cap on trusted workbooks. Node.js `toCSV` still honors an explicit `maxOutputBytes` on trusted workbooks, and caps an explicit `maxOutputBytes` at 64 MiB on untrusted workbooks. In Rust, `serialize_csv` and `serialize_csv_with_policy` keep the existing 64 MiB cap; pass an explicit limit to `serialize_csv_with_limit(rows, policy, limit)`, or `u64::MAX` for no cap.
 
 ## Raising trust after open
 

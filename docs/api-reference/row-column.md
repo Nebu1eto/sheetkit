@@ -305,8 +305,11 @@ interface JsRowCell {
 }
 ```
 
-`getRows` leaves `value` unset for number, boolean, and date cells. `getCols`
-and `openSheetReader` also set `value` to the ISO date text for date cells.
+For ordinary date cells, `getCols` and `openSheetReader` return the serial in
+`numberValue` and set `value` only if the native ISO conversion succeeds.
+`getRows` and `getRowsIterator` leave `value` unset for number, boolean, and
+date cells, returning `numberValue` without the formatted text for ordinary
+date cells.
 When a sheet has formula cells, `getRows` and `getRowsIterator` count the
 `formula` objects against `limits.maxOutputBytes` together with the row buffer.
 

@@ -5,7 +5,7 @@ Embed images into worksheets.
 ### Supported Formats
 
 | Format | Extensions | MIME Type |
-|--------|-----------|-----------|
+| -------- | ----------- | ----------- |
 | PNG | `png` | `image/png` |
 | JPEG | `jpeg`, `jpg` | `image/jpeg` |
 | GIF | `gif` | `image/gif` |
@@ -58,7 +58,7 @@ wb.addImage("Sheet1", {
 ### ImageConfig
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `data` | `Vec<u8>` | `Buffer` | Raw image bytes |
 | `format` | `ImageFormat` | `string` | See supported formats table above |
 | `from_cell` | `String` | `string` | Anchor cell (top-left corner) |
@@ -76,7 +76,7 @@ Returns an error if no picture is found at the specified cell.
 **Parameters:**
 
 | Parameter | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `sheet` | `&str` | `string` | Sheet name |
 | `cell` | `&str` | `string` | Anchor cell of the picture (e.g., `"B2"`) |
 
@@ -96,12 +96,12 @@ wb.deletePicture("Sheet1", "B2");
 
 Get all pictures anchored at the given cell. Returns picture data, format, anchor cell reference, and dimensions for each picture found.
 
-Each returned picture copies the image part it references. Copies of one image part after the first count against a 256 MiB per-call budget; a file whose pictures at the cell would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned picture copies the image part it references. On untrusted workbooks, copies of one image part after the first count against a 256 MiB per-call budget; a file whose pictures at the cell would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
 
 **Parameters:**
 
 | Parameter | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `sheet` | `&str` | `string` | Sheet name |
 | `cell` | `&str` | `string` | Anchor cell to query (e.g., `"B2"`) |
 
@@ -163,7 +163,7 @@ for (const cell of cells) {
 Information about a picture retrieved from a worksheet.
 
 | Field | Rust Type | TS Type | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `data` | `Vec<u8>` | `Buffer` | Raw image bytes |
 | `format` | `ImageFormat` | `string` | Image format (Rust enum / format extension string) |
 | `cell` | `String` | `string` | Anchor cell reference (e.g., `"B2"`) |

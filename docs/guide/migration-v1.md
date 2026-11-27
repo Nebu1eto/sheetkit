@@ -242,7 +242,9 @@ result. Only cycles and engine failures abort `calculateAll`.
 
 ### Changed results
 
-Update expected values in formula tests. Results now match Excel for:
+Update expected values in formula tests. Results changed to align with Excel
+(see [Excel Compatibility](./excel-compatibility.md) for remaining
+differences) for:
 
 - ranges, blank cells, and exponentiation;
 - financial, holiday, `TEXT`, Unicode `LEN`, and Bessel functions;
@@ -250,8 +252,13 @@ Update expected values in formula tests. Results now match Excel for:
   and `RANK`, which ignore booleans, text, and empty cells in references.
   `AVERAGE` over a reference with no numbers returns `#DIV/0!`. Values typed
   directly into the formula are still coerced, so `SUM("5", TRUE)` is 6;
-- `DATE`, `EDATE`, `EOMONTH`, and `WORKDAY`, which return `#NUM!` outside
-  the Excel date range;
+- `DATE`, which truncates numeric arguments toward zero before checking their
+  ranges and adjusting months and days: the truncated year must be 0–9999, the
+  intermediate month result must fit the internal calendar (`-262143-01-01`
+  through `262142-12-31`), and the final date must be between `-262143-01-01`
+  and `9999-12-31` (SheetKit does not reproduce Excel's clamping of large day
+  arguments). `EDATE`, `EOMONTH`, and `WORKDAY` enforce their own Excel serial
+  bounds;
 - `LEFT`, `RIGHT`, `MID`, `REPT`, and `REPLACE`, which return `#VALUE!`
   for negative counts and clamp very large counts;
 - `ROUND`, `ROUNDUP`, and `ROUNDDOWN`, which never return NaN or infinity;
