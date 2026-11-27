@@ -1040,7 +1040,7 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
         CellValue::Bool(_) => 1,
         CellValue::Number(value) => value.to_string().len(),
         CellValue::Date(serial) => crate::cell::serial_to_datetime(*serial)
-            .map(|value| value.format("%Y-%m-%dT%H:%M:%S").to_string().len())
+            .map(|value| value.strftime("%Y-%m-%dT%H:%M:%S").to_string().len())
             .unwrap_or_else(|| serial.to_string().len()),
         CellValue::String(value) | CellValue::Error(value) => {
             if value.len() > MAX_CELL_CHARS {
@@ -1129,7 +1129,7 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
             xml_cell.t = CellTypeTag::Date;
             xml_cell.v = Some(
                 crate::cell::serial_to_datetime(serial)
-                    .map(|value| value.format("%Y-%m-%dT%H:%M:%S").to_string())
+                    .map(|value| value.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                     .unwrap_or_else(|| serial.to_string()),
             );
         }
@@ -1364,8 +1364,7 @@ mod tests {
             .unwrap();
 
         // Set a date value.
-        let date_serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let date_serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         wb.set_cell_value("Sheet1", "A1", CellValue::Date(date_serial))
             .unwrap();
         wb.set_cell_style("Sheet1", "A1", style_id).unwrap();
@@ -1379,8 +1378,7 @@ mod tests {
     fn test_date_value_applies_default_date_style() {
         let mut wb = Workbook::new();
         // Set a date value without an explicit date style.
-        let date_serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let date_serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         wb.set_cell_value("Sheet1", "A1", CellValue::Date(date_serial))
             .unwrap();
 
@@ -1404,9 +1402,7 @@ mod tests {
 
         assert_eq!(
             wb.xml_cell_to_value(&cell).unwrap(),
-            CellValue::Date(crate::cell::date_to_serial(
-                chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap()
-            ))
+            CellValue::Date(crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15)))
         );
     }
 
@@ -1452,7 +1448,7 @@ mod tests {
             CellValue::Formula {
                 expr: "TODAY()".to_string(),
                 result: Some(Box::new(CellValue::Date(crate::cell::date_to_serial(
-                    chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap()
+                    jiff::civil::date(2024, 6, 15)
                 )))),
             }
         );
@@ -1470,10 +1466,7 @@ mod tests {
             })
             .unwrap();
 
-        let dt = chrono::NaiveDate::from_ymd_opt(2024, 3, 15)
-            .unwrap()
-            .and_hms_opt(14, 30, 0)
-            .unwrap();
+        let dt = jiff::civil::date(2024, 3, 15).at(14, 30, 0, 0);
         let serial = crate::cell::datetime_to_serial(dt);
         wb.set_cell_value("Sheet1", "A1", CellValue::Date(serial))
             .unwrap();
@@ -1490,7 +1483,7 @@ mod tests {
 
     #[test]
     fn test_date_from_naive_date_conversion() {
-        let date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let date = jiff::civil::date(2024, 1, 1);
         let cv: CellValue = date.into();
         match cv {
             CellValue::Date(s) => {

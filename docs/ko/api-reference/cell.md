@@ -86,7 +86,6 @@ const value = wb.getCellValue("Sheet1", "A1");
 
 ```rust
 use sheetkit::CellValue;
-use chrono::NaiveDate;
 
 wb.set_cell_value("Sheet1", "A1", CellValue::String("Hello".into()))?;
 wb.set_cell_value("Sheet1", "B1", CellValue::Number(42.0))?;
@@ -94,7 +93,7 @@ wb.set_cell_value("Sheet1", "C1", CellValue::Bool(true))?;
 wb.set_cell_value("Sheet1", "D1", CellValue::Empty)?;
 
 // Date
-let date = NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
+let date = jiff::civil::date(2024, 6, 15);
 wb.set_cell_value("Sheet1", "E1", CellValue::from(date))?;
 
 // Formula

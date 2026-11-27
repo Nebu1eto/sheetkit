@@ -547,6 +547,25 @@ wb.calculate_all_with_limits(limits)?;
 
 `sheetkit-zip`을 직접 사용한다면 `ZipArchive::extract`를 쓸 때 `extract` feature를, AES로 암호화된 ZIP entry를 읽을 때 `aes-crypto` feature를 켜세요. `aes-crypto`는 더 이상 기본 feature가 아닙니다.
 
+날짜 처리에 chrono 대신 [jiff](https://docs.rs/jiff)를 사용합니다. `sheetkit_core::cell`의 `date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`(`sheetkit`에서도 re-export됩니다)은 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`을 받고 반환합니다. `CellValue`도 chrono 타입 대신 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다. 의존성에 `jiff = "1.0"`을 추가하고 jiff로 날짜를 만드세요.
+
+```rust
+// 1.0
+use chrono::NaiveDate;
+let date = NaiveDate::from_ymd_opt(2025, 1, 15).unwrap();
+wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
+
+// 1.1
+let date = jiff::civil::date(2025, 1, 15);
+wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
+```
+
+jiff는 9999년까지만 표현하므로 다음 결과가 달라집니다.
+
+- `serial_to_date`와 `serial_to_datetime`은 2958465(9999-12-31)보다 큰 시리얼에 `None`을 반환합니다. 이런 시리얼의 날짜 셀은 숫자로 표시되고 저장되며, Node.js에서는 `iso` 필드가 `null`입니다.
+- 연도가 9999보다 큰 `t="d"` 셀 값은 잘못된 셀 값이 되고, 연도가 9999보다 큰 텍스트에 대해 `DATEVALUE`는 `#VALUE!`를 반환합니다.
+- `DATE`의 결과가 -9999-01-01보다 앞서면 음수 시리얼 대신 `#NUM!`을 반환합니다.
+
 ## CSV와 CLI 출력
 
 ### CSV 인용

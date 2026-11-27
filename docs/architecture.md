@@ -48,7 +48,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 | Module | Responsibility |
 | --- | --- |
 | `workbook.rs` | Opens ZIP, deserializes XML parts, manages mutable state, serializes and saves |
-| `cell.rs` | `CellValue` enum (String, Number, Bool, Empty, Date, Formula, Error), date serial number conversion via chrono |
+| `cell.rs` | `CellValue` enum (String, Number, Bool, Empty, Date, Formula, Error), date serial number conversion via jiff |
 | `sst.rs` | Shared Strings Table runtime with HashMap for O(1) string deduplication |
 | `sheet.rs` | Sheet management: create, delete, rename, copy, set active, freeze/split panes, sheet properties, sheet protection |
 | `row.rs` | Row operations: insert, delete, duplicate, set height, visibility, outline level, row style, iterators |
@@ -137,7 +137,7 @@ When `add_style()` is called, the style components (font, fill, border, alignmen
 
 `CellValue` is an enum with variants: `String`, `Number`, `Bool`, `Empty`, `Date`, `Formula`, `Error`.
 
-On read, numeric cells are checked against the applied number format. If the format ID falls within known date format ranges (built-in IDs 14-22, 27-36, 45-47) or the custom format string contains date/time patterns, the cell is returned as `CellValue::Date(serial_number)` instead of `CellValue::Number`. The chrono crate handles conversion between Excel serial numbers and `NaiveDate`/`NaiveDateTime`.
+On read, numeric cells are checked against the applied number format. If the format ID falls within known date format ranges (built-in IDs 14-22, 27-36, 45-47) or the custom format string contains date/time patterns, the cell is returned as `CellValue::Date(serial_number)` instead of `CellValue::Number`. The jiff crate handles conversion between Excel serial numbers and `jiff::civil::Date`/`jiff::civil::DateTime`.
 
 ### Formula System
 

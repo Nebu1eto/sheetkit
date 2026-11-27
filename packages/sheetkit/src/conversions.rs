@@ -387,9 +387,9 @@ pub(crate) fn cell_value_to_either(value: CellValue) -> Result<JsCellOutputValue
             serial,
             iso: sheetkit_core::cell::serial_to_datetime(serial).map(|dt| {
                 if serial.fract() == 0.0 {
-                    dt.format("%Y-%m-%d").to_string()
+                    dt.strftime("%Y-%m-%d").to_string()
                 } else {
-                    dt.format("%Y-%m-%dT%H:%M:%S").to_string()
+                    dt.strftime("%Y-%m-%dT%H:%M:%S").to_string()
                 }
             }),
         }),
@@ -495,9 +495,9 @@ fn cell_value_to_formula_result(value: &CellValue) -> FormulaResultValue {
 fn serial_to_iso(serial: f64) -> Option<String> {
     sheetkit_core::cell::serial_to_datetime(serial).map(|dt| {
         if serial.fract() == 0.0 {
-            dt.format("%Y-%m-%d").to_string()
+            dt.strftime("%Y-%m-%d").to_string()
         } else {
-            dt.format("%Y-%m-%dT%H:%M:%S").to_string()
+            dt.strftime("%Y-%m-%dT%H:%M:%S").to_string()
         }
     })
 }

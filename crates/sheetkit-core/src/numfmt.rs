@@ -440,14 +440,18 @@ fn format_date_time(value: f64, format: &str) -> String {
     let subsec_frac = (frac * 86_400.0) - (total_seconds as f64);
 
     // Excel dates end at serial 2958465 (9999-12-31); larger or non-finite
-    // serials would overflow chrono arithmetic inside `serial_to_date`.
+    // serials are outside the date range of `serial_to_date`.
     let date_opt = if value.is_finite() && value < 2_958_466.0 {
         serial_to_date(int_part as f64 + day_carry as f64)
     } else {
         None
     };
     let (year, month, day) = if let Some(date) = date_opt {
-        (date.year() as u32, date.month(), date.day())
+        (
+            u32::from(date.year().unsigned_abs()),
+            u32::from(date.month().unsigned_abs()),
+            u32::from(date.day().unsigned_abs()),
+        )
     } else {
         (1900, 1, 1)
     };
@@ -592,7 +596,7 @@ fn format_date_time(value: f64, format: &str) -> String {
                 3 => {
                     if let Some(date) = date_opt {
                         let day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                        let wd = date.weekday().num_days_from_monday() as usize;
+                        let wd = usize::from(date.weekday().to_monday_zero_offset().unsigned_abs());
                         result.push_str(day_names[wd]);
                     }
                 }
@@ -607,7 +611,7 @@ fn format_date_time(value: f64, format: &str) -> String {
                             "Saturday",
                             "Sunday",
                         ];
-                        let wd = date.weekday().num_days_from_monday() as usize;
+                        let wd = usize::from(date.weekday().to_monday_zero_offset().unsigned_abs());
                         result.push_str(day_names[wd]);
                     }
                 }
@@ -1388,8 +1392,6 @@ fn best_fraction(value: f64, max_denom: u64) -> (u64, u64) {
     (best_num, best_den)
 }
 
-use chrono::Datelike;
-
 #[cfg(test)]
 #[allow(clippy::approx_constant)]
 mod tests {
@@ -1533,70 +1535,52 @@ mod tests {
     #[test]
     fn test_format_date_mdy() {
         // 2024-01-15 = serial 45306
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 1, 15));
         assert_eq!(format_number(serial, "m/d/yyyy"), "1/15/2024");
     }
 
     #[test]
     fn test_format_date_dmy() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 3, 5).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 3, 5));
         assert_eq!(format_number(serial, "d-mmm-yy"), "5-Mar-24");
     }
 
     #[test]
     fn test_format_date_dm() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         assert_eq!(format_number(serial, "d-mmm"), "15-Jun");
     }
 
     #[test]
     fn test_format_date_my() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 12, 1).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 12, 1));
         assert_eq!(format_number(serial, "mmm-yy"), "Dec-24");
     }
 
     #[test]
     fn test_format_time_hm_ampm() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(14, 30, 0)
-                .unwrap(),
-        );
+        let serial =
+            crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(14, 30, 0, 0));
         assert_eq!(format_number(serial, "h:mm AM/PM"), "2:30 PM");
     }
 
     #[test]
     fn test_format_time_hm_ampm_morning() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(9, 5, 0)
-                .unwrap(),
-        );
+        let serial = crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(9, 5, 0, 0));
         assert_eq!(format_number(serial, "h:mm AM/PM"), "9:05 AM");
     }
 
     #[test]
     fn test_format_time_hms() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(14, 30, 45)
-                .unwrap(),
-        );
+        let serial =
+            crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(14, 30, 45, 0));
         assert_eq!(format_number(serial, "h:mm:ss"), "14:30:45");
     }
 
     #[test]
     fn test_format_time_rounding_carries_to_next_day() {
         let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap())
-                + (86_399.5 / 86_400.0);
+            crate::cell::date_to_serial(jiff::civil::date(2024, 1, 1)) + (86_399.5 / 86_400.0);
         assert_eq!(
             format_number(serial, "m/d/yyyy h:mm:ss"),
             "1/2/2024 0:00:00"
@@ -1605,37 +1589,27 @@ mod tests {
 
     #[test]
     fn test_format_time_hm_24h() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(14, 30, 0)
-                .unwrap(),
-        );
+        let serial =
+            crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(14, 30, 0, 0));
         assert_eq!(format_number(serial, "h:mm"), "14:30");
     }
 
     #[test]
     fn test_format_datetime_combined() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 15)
-                .unwrap()
-                .and_hms_opt(14, 30, 0)
-                .unwrap(),
-        );
+        let serial =
+            crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 15).at(14, 30, 0, 0));
         assert_eq!(format_number(serial, "m/d/yyyy h:mm"), "1/15/2024 14:30");
     }
 
     #[test]
     fn test_format_date_yyyy_mm_dd() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         assert_eq!(format_number(serial, "yyyy-mm-dd"), "2024-06-15");
     }
 
     #[test]
     fn test_format_date_dd_mm_yyyy() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         assert_eq!(format_number(serial, "dd/mm/yyyy"), "15/06/2024");
     }
 
@@ -1738,38 +1712,26 @@ mod tests {
 
     #[test]
     fn test_format_date_long_month() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 1, 15));
         assert_eq!(format_number(serial, "d mmmm yyyy"), "15 January 2024");
     }
 
     #[test]
     fn test_format_time_ampm_midnight() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 1, 1));
         // Midnight = no fractional part
         assert_eq!(format_number(serial, "h:mm AM/PM"), "12:00 AM");
     }
 
     #[test]
     fn test_format_time_ampm_noon() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(12, 0, 0)
-                .unwrap(),
-        );
+        let serial = crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(12, 0, 0, 0));
         assert_eq!(format_number(serial, "h:mm AM/PM"), "12:00 PM");
     }
 
     #[test]
     fn test_format_builtin_mmss() {
-        let serial = crate::cell::datetime_to_serial(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 5, 30)
-                .unwrap(),
-        );
+        let serial = crate::cell::datetime_to_serial(jiff::civil::date(2024, 1, 1).at(0, 5, 30, 0));
         assert_eq!(format_number(serial, "mm:ss"), "05:30");
     }
 
@@ -1781,8 +1743,7 @@ mod tests {
 
     #[test]
     fn test_format_date_two_digit_year() {
-        let serial =
-            crate::cell::date_to_serial(chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let serial = crate::cell::date_to_serial(jiff::civil::date(2024, 6, 15));
         assert_eq!(format_number(serial, "yy"), "24");
     }
 

@@ -1298,16 +1298,15 @@ assert_eq!(column_number_to_name(16384)?, "XFD");
 
 Available in `sheetkit_core::cell`:
 
-- `date_to_serial(NaiveDate) -> f64` -- Convert a chrono date to an Excel serial number
-- `datetime_to_serial(NaiveDateTime) -> f64` -- Convert a chrono datetime to an Excel serial number with time fraction
-- `serial_to_date(f64) -> Option<NaiveDate>` -- Convert an Excel serial number to a date
-- `serial_to_datetime(f64) -> Option<NaiveDateTime>` -- Convert an Excel serial number to a datetime
+- `date_to_serial(jiff::civil::Date) -> f64` -- Convert a jiff date to an Excel serial number
+- `datetime_to_serial(jiff::civil::DateTime) -> f64` -- Convert a jiff datetime to an Excel serial number with time fraction
+- `serial_to_date(f64) -> Option<jiff::civil::Date>` -- Convert an Excel serial number to a date; `None` below 1 and after 2958465 (9999-12-31)
+- `serial_to_datetime(f64) -> Option<jiff::civil::DateTime>` -- Convert an Excel serial number to a datetime rounded to the second; `None` where `serial_to_date` is `None`
 
 ```rust
-use chrono::NaiveDate;
 use sheetkit_core::cell::{date_to_serial, serial_to_date};
 
-let date = NaiveDate::from_ymd_opt(2025, 6, 15).unwrap();
+let date = jiff::civil::date(2025, 6, 15);
 let serial = date_to_serial(date);
 let roundtrip = serial_to_date(serial).unwrap();
 assert_eq!(date, roundtrip);

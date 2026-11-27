@@ -72,9 +72,9 @@ fn generate_guid() -> String {
 /// Get the current UTC timestamp in ISO 8601 format with two-digit
 /// fractional seconds, matching the format Excel uses for threaded comments.
 fn current_timestamp() -> String {
-    let now = chrono::Utc::now();
-    let base = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-    let centiseconds = now.timestamp_subsec_millis() / 10;
+    let now = jiff::Timestamp::now();
+    let base = now.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+    let centiseconds = now.subsec_millisecond() / 10;
     format!("{base}.{centiseconds:02}")
 }
 

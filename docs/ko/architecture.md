@@ -48,7 +48,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 | 모듈 | 책임 |
 | --- | --- |
 | `workbook.rs` | ZIP 열기, XML 파트 역직렬화, 가변 상태 관리, 직렬화 및 저장 |
-| `cell.rs` | `CellValue` 열거형 (String, Number, Bool, Empty, Date, Formula, Error), chrono를 통한 날짜 시리얼 넘버 변환 |
+| `cell.rs` | `CellValue` 열거형 (String, Number, Bool, Empty, Date, Formula, Error), jiff를 통한 날짜 시리얼 넘버 변환 |
 | `sst.rs` | O(1) 문자열 중복 제거를 위한 HashMap 기반 공유 문자열 테이블 런타임 |
 | `sheet.rs` | 시트 관리: 생성, 삭제, 이름 변경, 복사, 활성 시트 설정, 틀 고정/분할, 시트 속성, 시트 보호 |
 | `row.rs` | 행 작업: 삽입, 삭제, 복제, 높이 설정, 가시성, 아웃라인 수준, 행 스타일, 반복자 |
@@ -137,7 +137,7 @@ XML 선언 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`은 ZIP에 �
 
 `CellValue`는 String, Number, Bool, Empty, Date, Formula, Error 변형을 가진 열거형입니다.
 
-읽기 시, 숫자 셀은 적용된 숫자 형식과 비교됩니다. 형식 ID가 알려진 날짜 형식 범위 (내장 ID 14-22, 27-36, 45-47)에 해당하거나 사용자 정의 형식 문자열이 날짜/시간 패턴을 포함하면, 셀은 `CellValue::Number` 대신 `CellValue::Date(serial_number)`로 반환됩니다. chrono 크레이트가 Excel 시리얼 넘버와 `NaiveDate`/`NaiveDateTime` 간의 변환을 처리합니다.
+읽기 시, 숫자 셀은 적용된 숫자 형식과 비교됩니다. 형식 ID가 알려진 날짜 형식 범위 (내장 ID 14-22, 27-36, 45-47)에 해당하거나 사용자 정의 형식 문자열이 날짜/시간 패턴을 포함하면, 셀은 `CellValue::Number` 대신 `CellValue::Date(serial_number)`로 반환됩니다. jiff 크레이트가 Excel 시리얼 넘버와 `jiff::civil::Date`/`jiff::civil::DateTime` 간의 변환을 처리합니다.
 
 ### 수식 시스템
 

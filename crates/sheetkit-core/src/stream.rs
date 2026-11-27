@@ -1423,7 +1423,7 @@ fn write_row_xml<W: RowXmlSink>(
             CellValue::Date(serial) => {
                 xml.push_str(" t=\"d\"><v>");
                 if let Some(datetime) = crate::cell::serial_to_datetime(*serial) {
-                    xml.push_str(&datetime.format("%Y-%m-%dT%H:%M:%S").to_string());
+                    xml.push_str(&datetime.strftime("%Y-%m-%dT%H:%M:%S").to_string());
                 } else {
                     xml.push_str(&serial.to_string());
                 }
@@ -1470,7 +1470,7 @@ fn write_row_xml<W: RowXmlSink>(
                         CellValue::Date(d) => {
                             xml.push_str("<v>");
                             if let Some(datetime) = crate::cell::serial_to_datetime(*d) {
-                                xml.push_str(&datetime.format("%Y-%m-%dT%H:%M:%S").to_string());
+                                xml.push_str(&datetime.strftime("%Y-%m-%dT%H:%M:%S").to_string());
                             } else {
                                 xml.push_str(&d.to_string());
                             }

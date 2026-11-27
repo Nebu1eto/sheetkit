@@ -763,6 +763,35 @@ New public items:
   `CellDataProvider` implementations compile unchanged; see
   [Custom cell data providers](../api-reference/advanced.md#custom-cell-data-providers).
 
+Dates use [jiff](https://docs.rs/jiff) instead of chrono. `date_to_serial`,
+`datetime_to_serial`, `serial_to_date`, and `serial_to_datetime` in
+`sheetkit_core::cell` (re-exported by `sheetkit`) take and return
+`jiff::civil::Date` and `jiff::civil::DateTime` instead of `chrono::NaiveDate`
+and `chrono::NaiveDateTime`. `CellValue` implements `From<jiff::civil::Date>`
+and `From<jiff::civil::DateTime>` in place of the chrono conversions. Add
+`jiff = "1.0"` to your dependencies and build dates with jiff:
+
+```rust
+// 1.0
+use chrono::NaiveDate;
+let date = NaiveDate::from_ymd_opt(2025, 1, 15).unwrap();
+wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
+
+// 1.1
+let date = jiff::civil::date(2025, 1, 15);
+wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
+```
+
+jiff represents years up to 9999, which changes these results:
+
+- `serial_to_date` and `serial_to_datetime` return `None` for serials after
+  2958465 (9999-12-31). A date cell with such a serial displays and saves as
+  the number, and in Node.js its `iso` field is `null`.
+- A `t="d"` cell value with a year after 9999 is an invalid cell value, and
+  `DATEVALUE` returns `#VALUE!` for text with a year after 9999.
+- `DATE` returns `#NUM!` for a result before -9999-01-01 instead of a
+  negative serial.
+
 ## CSV and CLI output
 
 ### CSV quoting

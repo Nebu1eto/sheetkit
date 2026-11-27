@@ -59,9 +59,8 @@ wb.set_cell_value("Sheet1", "A2", CellValue::Number(42.0))?;
 wb.set_cell_value("Sheet1", "A3", CellValue::Bool(true))?;
 wb.set_cell_value("Sheet1", "A4", CellValue::Empty)?;
 
-// Date from chrono types
-use chrono::NaiveDate;
-let date = NaiveDate::from_ymd_opt(2025, 1, 15).unwrap();
+// Date from jiff types
+let date = jiff::civil::date(2025, 1, 15);
 wb.set_cell_value("Sheet1", "A5", CellValue::from(date))?;
 ```
 

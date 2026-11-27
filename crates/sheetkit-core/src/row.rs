@@ -471,17 +471,35 @@ fn parse_date_trimmed(trimmed: &str, original: &str) -> Result<f64> {
         .parse::<f64>()
         .ok()
         .filter(|serial| serial.is_finite())
+        .or_else(|| parse_iso_date_serial(trimmed))
+        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {original}")))
+}
+
+/// Serial of an ISO 8601 date-time (`YYYY-MM-DDTHH:MM:SS` with an optional
+/// fraction) or an ISO 8601 date, or `None` when `text` is neither.
+/// Fraction digits beyond nanosecond precision are ignored.
+fn parse_iso_date_serial(text: &str) -> Option<f64> {
+    jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", truncate_fraction_digits(text))
+        .ok()
+        .map(crate::cell::datetime_to_serial)
         .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
-                .ok()
-                .map(crate::cell::datetime_to_serial)
-        })
-        .or_else(|| {
-            chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+            jiff::civil::Date::strptime("%Y-%m-%d", text)
                 .ok()
                 .map(crate::cell::date_to_serial)
         })
-        .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {original}")))
+}
+
+/// `text` with an all-digit fraction after its last `.` cut to nine digits,
+/// the most `jiff` parses.
+fn truncate_fraction_digits(text: &str) -> &str {
+    match text.rsplit_once('.') {
+        Some((whole, fraction))
+            if fraction.len() > 9 && fraction.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            &text[..whole.len() + 1 + 9]
+        }
+        _ => text,
+    }
 }
 
 /// Visible text of an inline string: the direct text followed by every
@@ -1855,6 +1873,32 @@ mod tests {
     }
 
     #[test]
+    fn iso_date_cell_ignores_fraction_digits_past_nanoseconds() {
+        let sst = SharedStringTable::new();
+        let expected =
+            crate::cell::datetime_to_serial(jiff::civil::date(2024, 6, 15).at(10, 30, 0, 0));
+        for v in [
+            "2024-06-15T10:30:00",
+            "2024-06-15T10:30:00.123456789",
+            "2024-06-15T10:30:00.1234567890",
+            "2024-06-15T10:30:00.123456789012345678",
+        ] {
+            assert_eq!(
+                parse_cell_type_value(CellTypeTag::Date, Some(v), None, None, &sst, false),
+                CellValue::Date(expected),
+                "{v}"
+            );
+        }
+        for v in ["2024-06-15T10:30:00.1234567890x", "+10000-01-01"] {
+            assert_eq!(
+                parse_cell_type_value(CellTypeTag::Date, Some(v), None, None, &sst, false),
+                CellValue::Empty,
+                "{v}"
+            );
+        }
+    }
+
+    #[test]
     fn inline_rich_text_is_visible_text() {
         let sst = SharedStringTable::new();
         let run = |text: &str| sheetkit_xml::shared_strings::R {
@@ -1999,16 +2043,7 @@ mod tests {
                 .parse::<f64>()
                 .ok()
                 .filter(|serial| serial.is_finite())
-                .or_else(|| {
-                    chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
-                        .ok()
-                        .map(crate::cell::datetime_to_serial)
-                })
-                .or_else(|| {
-                    chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-                        .ok()
-                        .map(crate::cell::date_to_serial)
-                })
+                .or_else(|| super::super::parse_iso_date_serial(trimmed))
                 .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {value}")))
         }
     }

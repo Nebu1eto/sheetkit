@@ -210,7 +210,7 @@ The pnpm workspace includes:
 | `thiserror` | Ergonomic error type definitions |
 | `nom` | Formula string parsing (produces an AST) |
 | `napi` / `napi-derive` | Node.js native addon bindings (v3, no compat-mode) |
-| `chrono` | Date/time handling and Excel serial number conversion |
+| `jiff` | Date/time handling and Excel serial number conversion |
 | `tempfile` | Temporary file creation in tests |
 | `pretty_assertions` | Improved assertion diff output in tests |
 

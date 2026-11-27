@@ -15,7 +15,7 @@ sheetkit-xml = { workspace = true }
 zip = { workspace = true }
 thiserror = { workspace = true }
 dashmap = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 quick-xml = { workspace = true }
 serde = { workspace = true }
 nom = { workspace = true }

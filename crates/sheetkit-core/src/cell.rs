@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use jiff::civil::{Date, DateTime, Time};
 
 /// Represents the value of a cell.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -57,9 +57,9 @@ impl fmt::Display for CellValue {
                 if let Some(dt) = serial_to_datetime(*serial) {
                     if serial.fract() == 0.0 {
                         // Date only, no time component.
-                        write!(f, "{}", dt.format("%Y-%m-%d"))
+                        write!(f, "{}", dt.strftime("%Y-%m-%d"))
                     } else {
-                        write!(f, "{}", dt.format("%Y-%m-%d %H:%M:%S"))
+                        write!(f, "{}", dt.strftime("%Y-%m-%d %H:%M:%S"))
                     }
                 } else {
                     write!(f, "{serial}")
@@ -117,14 +117,14 @@ impl From<bool> for CellValue {
     }
 }
 
-impl From<NaiveDate> for CellValue {
-    fn from(date: NaiveDate) -> Self {
+impl From<Date> for CellValue {
+    fn from(date: Date) -> Self {
         CellValue::Date(date_to_serial(date))
     }
 }
 
-impl From<NaiveDateTime> for CellValue {
-    fn from(datetime: NaiveDateTime) -> Self {
+impl From<DateTime> for CellValue {
+    fn from(datetime: DateTime) -> Self {
         CellValue::Date(datetime_to_serial(datetime))
     }
 }
@@ -132,13 +132,15 @@ impl From<NaiveDateTime> for CellValue {
 /// Number of seconds in a day.
 const SECONDS_PER_DAY: f64 = 86_400.0;
 
-/// Convert a `NaiveDate` to an Excel serial number.
+/// The day before serial 1 (1900-01-01).
+const SERIAL_EPOCH: Date = Date::constant(1899, 12, 31);
+
+/// Convert a [`jiff::civil::Date`] to an Excel serial number.
 ///
 /// Serial number 1 = January 1, 1900. Accounts for the Excel 1900 leap year
 /// bug (serial 60 = the non-existent February 29, 1900).
-pub fn date_to_serial(date: NaiveDate) -> f64 {
-    let epoch = NaiveDate::from_ymd_opt(1899, 12, 31).expect("valid epoch date 1899-12-31");
-    let days = (date - epoch).num_days() as f64;
+pub fn date_to_serial(date: Date) -> f64 {
+    let days = f64::from((date - SERIAL_EPOCH).get_days());
     // Excel incorrectly considers 1900 a leap year. All dates from
     // March 1, 1900 onward have serial numbers one higher than the
     // actual day count from the epoch.
@@ -149,38 +151,40 @@ pub fn date_to_serial(date: NaiveDate) -> f64 {
     }
 }
 
-/// Convert a `NaiveDateTime` to an Excel serial number with fractional time.
+/// Convert a [`jiff::civil::DateTime`] to an Excel serial number with
+/// fractional time.
 ///
 /// The integer part represents the date (see [`date_to_serial`]) and the
-/// fractional part represents the time of day (0.5 = noon).
-pub fn datetime_to_serial(datetime: NaiveDateTime) -> f64 {
+/// fractional part represents the time of day (0.5 = noon). Sub-second
+/// precision is ignored.
+pub fn datetime_to_serial(datetime: DateTime) -> f64 {
     let date_part = date_to_serial(datetime.date());
     let time = datetime.time();
-    let seconds_since_midnight =
-        time.hour() as f64 * 3600.0 + time.minute() as f64 * 60.0 + time.second() as f64;
+    let seconds_since_midnight = f64::from(time.hour()) * 3600.0
+        + f64::from(time.minute()) * 60.0
+        + f64::from(time.second());
     date_part + seconds_since_midnight / SECONDS_PER_DAY
 }
 
-/// Convert an Excel serial number to a `NaiveDate`.
+/// Convert an Excel serial number to a [`jiff::civil::Date`].
 ///
 /// Returns `None` for invalid serial numbers (< 1), non-finite values, and
-/// serials beyond the date range representable by `chrono`.
-pub fn serial_to_date(serial: f64) -> Option<NaiveDate> {
+/// serials after 2958465 (9999-12-31), the last date `jiff` represents.
+pub fn serial_to_date(serial: f64) -> Option<Date> {
     if !serial.is_finite() {
         return None;
     }
     let floored = serial.floor();
     // Reject before the saturating `as i64` cast; the 2^53 bound is far
-    // beyond chrono's date range, so checked arithmetic below still applies.
+    // beyond jiff's date range, so checked arithmetic below still applies.
     if !(1.0..=9_007_199_254_740_992.0).contains(&floored) {
         return None;
     }
     let serial_int = floored as i64;
-    let epoch = NaiveDate::from_ymd_opt(1899, 12, 31).expect("valid epoch date 1899-12-31");
     // Serial 60 = February 29, 1900 (Excel bug -- this date does not exist).
     // Map it to February 28, 1900 for practical purposes.
     if serial_int == 60 {
-        return NaiveDate::from_ymd_opt(1900, 2, 28);
+        return Some(Date::constant(1900, 2, 28));
     }
     // For serial >= 61, subtract 1 to compensate for the phantom leap day.
     let adjusted = if serial_int >= 61 {
@@ -188,21 +192,25 @@ pub fn serial_to_date(serial: f64) -> Option<NaiveDate> {
     } else {
         serial_int
     };
-    epoch.checked_add_signed(chrono::Duration::try_days(adjusted)?)
+    SERIAL_EPOCH
+        .checked_add(jiff::Span::new().try_days(adjusted).ok()?)
+        .ok()
 }
 
-/// Convert an Excel serial number to a `NaiveDateTime`.
+/// Convert an Excel serial number to a [`jiff::civil::DateTime`].
 ///
-/// Returns `None` for any serial rejected by [`serial_to_date`].
-pub fn serial_to_datetime(serial: f64) -> Option<NaiveDateTime> {
+/// The fraction is rounded to the nearest second. Returns `None` for any
+/// serial rejected by [`serial_to_date`] and when the rounded fraction
+/// reaches 24:00:00.
+pub fn serial_to_datetime(serial: f64) -> Option<DateTime> {
     let date = serial_to_date(serial)?;
     let frac = serial.fract().abs();
     let total_seconds = (frac * SECONDS_PER_DAY).round() as u32;
-    let hours = total_seconds / 3600;
-    let minutes = (total_seconds % 3600) / 60;
-    let seconds = total_seconds % 60;
-    let time = NaiveTime::from_hms_opt(hours, minutes, seconds)?;
-    Some(NaiveDateTime::new(date, time))
+    let hours = i8::try_from(total_seconds / 3600).ok()?;
+    let minutes = i8::try_from((total_seconds % 3600) / 60).ok()?;
+    let seconds = i8::try_from(total_seconds % 60).ok()?;
+    let time = Time::new(hours, minutes, seconds, 0).ok()?;
+    Some(date.to_datetime(time))
 }
 
 /// Returns `true` if the given number format ID is a built-in date or time format.
@@ -348,65 +356,65 @@ mod tests {
 
     #[test]
     fn test_date_to_serial_jan_1_1900() {
-        let date = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let date = jiff::civil::date(1900, 1, 1);
         assert_eq!(date_to_serial(date), 1.0);
     }
 
     #[test]
     fn test_date_to_serial_feb_28_1900() {
-        let date = NaiveDate::from_ymd_opt(1900, 2, 28).unwrap();
+        let date = jiff::civil::date(1900, 2, 28);
         assert_eq!(date_to_serial(date), 59.0);
     }
 
     #[test]
     fn test_date_to_serial_mar_1_1900_accounts_for_leap_year_bug() {
         // March 1, 1900 should be serial 61 (skipping the phantom Feb 29).
-        let date = NaiveDate::from_ymd_opt(1900, 3, 1).unwrap();
+        let date = jiff::civil::date(1900, 3, 1);
         assert_eq!(date_to_serial(date), 61.0);
     }
 
     #[test]
     fn test_date_to_serial_jan_1_2000() {
-        let date = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        let date = jiff::civil::date(2000, 1, 1);
         // Known value: January 1, 2000 = serial 36526 in Excel.
         assert_eq!(date_to_serial(date), 36526.0);
     }
 
     #[test]
     fn test_date_to_serial_jan_1_1970() {
-        let date = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        let date = jiff::civil::date(1970, 1, 1);
         assert_eq!(date_to_serial(date), 25569.0);
     }
 
     #[test]
     fn test_serial_to_date_jan_1_1900() {
         let date = serial_to_date(1.0).unwrap();
-        assert_eq!(date, NaiveDate::from_ymd_opt(1900, 1, 1).unwrap());
+        assert_eq!(date, jiff::civil::date(1900, 1, 1));
     }
 
     #[test]
     fn test_serial_to_date_feb_28_1900() {
         let date = serial_to_date(59.0).unwrap();
-        assert_eq!(date, NaiveDate::from_ymd_opt(1900, 2, 28).unwrap());
+        assert_eq!(date, jiff::civil::date(1900, 2, 28));
     }
 
     #[test]
     fn test_serial_to_date_60_phantom_leap_day() {
         // Serial 60 is the phantom Feb 29 1900. We map it to Feb 28.
         let date = serial_to_date(60.0).unwrap();
-        assert_eq!(date, NaiveDate::from_ymd_opt(1900, 2, 28).unwrap());
+        assert_eq!(date, jiff::civil::date(1900, 2, 28));
     }
 
     #[test]
     fn test_serial_to_date_mar_1_1900() {
         let date = serial_to_date(61.0).unwrap();
-        assert_eq!(date, NaiveDate::from_ymd_opt(1900, 3, 1).unwrap());
+        assert_eq!(date, jiff::civil::date(1900, 3, 1));
     }
 
     #[test]
     fn test_serial_to_date_jan_1_2000() {
         let date = serial_to_date(36526.0).unwrap();
-        assert_eq!(date, NaiveDate::from_ymd_opt(2000, 1, 1).unwrap());
+        assert_eq!(date, jiff::civil::date(2000, 1, 1));
     }
 
     #[test]
@@ -446,9 +454,10 @@ mod tests {
     }
 
     #[test]
-    fn test_serial_to_date_chrono_upper_boundary() {
-        let max = NaiveDate::MAX;
+    fn test_serial_to_date_upper_boundary_is_date_max() {
+        let max = Date::MAX;
         let serial = date_to_serial(max);
+        assert_eq!(serial, 2_958_465.0);
         assert_eq!(serial_to_date(serial), Some(max));
         assert!(serial_to_date(serial + 1.0).is_none());
         assert!(serial_to_datetime(serial + 1.5).is_none());
@@ -459,10 +468,10 @@ mod tests {
         // Test that date_to_serial -> serial_to_date is a roundtrip for dates
         // after March 1, 1900.
         let dates = vec![
-            NaiveDate::from_ymd_opt(1900, 3, 1).unwrap(),
-            NaiveDate::from_ymd_opt(2024, 6, 15).unwrap(),
-            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap(),
-            NaiveDate::from_ymd_opt(2100, 1, 1).unwrap(),
+            jiff::civil::date(1900, 3, 1),
+            jiff::civil::date(2024, 6, 15),
+            jiff::civil::date(1999, 12, 31),
+            jiff::civil::date(2100, 1, 1),
         ];
         for date in dates {
             let serial = date_to_serial(date);
@@ -473,10 +482,7 @@ mod tests {
 
     #[test]
     fn test_datetime_to_serial_noon() {
-        let dt = NaiveDate::from_ymd_opt(2000, 1, 1)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap();
+        let dt = jiff::civil::date(2000, 1, 1).at(12, 0, 0, 0);
         let serial = datetime_to_serial(dt);
         // 36526 + 0.5 = 36526.5
         assert!((serial - 36526.5).abs() < 1e-9);
@@ -484,10 +490,7 @@ mod tests {
 
     #[test]
     fn test_datetime_to_serial_with_time() {
-        let dt = NaiveDate::from_ymd_opt(2000, 1, 1)
-            .unwrap()
-            .and_hms_opt(6, 0, 0)
-            .unwrap();
+        let dt = jiff::civil::date(2000, 1, 1).at(6, 0, 0, 0);
         let serial = datetime_to_serial(dt);
         // 6 AM = 0.25 of a day
         assert!((serial - 36526.25).abs() < 1e-9);
@@ -496,16 +499,24 @@ mod tests {
     #[test]
     fn test_serial_to_datetime_noon() {
         let dt = serial_to_datetime(36526.5).unwrap();
-        assert_eq!(dt.date(), NaiveDate::from_ymd_opt(2000, 1, 1).unwrap());
-        assert_eq!(dt.time(), NaiveTime::from_hms_opt(12, 0, 0).unwrap());
+        assert_eq!(dt.date(), jiff::civil::date(2000, 1, 1));
+        assert_eq!(dt.time(), jiff::civil::time(12, 0, 0, 0));
+    }
+
+    #[test]
+    fn test_serial_to_datetime_rejects_rounding_to_midnight() {
+        // 0.9999999 of a day rounds to 86400 seconds, which is not a valid
+        // time of day.
+        assert!(serial_to_datetime(36526.9999999).is_none());
+        assert_eq!(
+            serial_to_datetime(36526.99999).map(|dt| dt.time()),
+            Some(jiff::civil::time(23, 59, 59, 0))
+        );
     }
 
     #[test]
     fn test_datetime_roundtrip() {
-        let dt = NaiveDate::from_ymd_opt(2024, 3, 15)
-            .unwrap()
-            .and_hms_opt(14, 30, 45)
-            .unwrap();
+        let dt = jiff::civil::date(2024, 3, 15).at(14, 30, 45, 0);
         let serial = datetime_to_serial(dt);
         let roundtripped = serial_to_datetime(serial).unwrap();
         assert_eq!(roundtripped, dt);
@@ -513,17 +524,14 @@ mod tests {
 
     #[test]
     fn test_cell_value_date_display_date_only() {
-        let serial = date_to_serial(NaiveDate::from_ymd_opt(2024, 6, 15).unwrap());
+        let serial = date_to_serial(jiff::civil::date(2024, 6, 15));
         let cv = CellValue::Date(serial);
         assert_eq!(cv.to_string(), "2024-06-15");
     }
 
     #[test]
     fn test_cell_value_date_display_with_time() {
-        let dt = NaiveDate::from_ymd_opt(2024, 6, 15)
-            .unwrap()
-            .and_hms_opt(14, 30, 0)
-            .unwrap();
+        let dt = jiff::civil::date(2024, 6, 15).at(14, 30, 0, 0);
         let serial = datetime_to_serial(dt);
         let cv = CellValue::Date(serial);
         assert_eq!(cv.to_string(), "2024-06-15 14:30:00");
@@ -531,7 +539,7 @@ mod tests {
 
     #[test]
     fn test_cell_value_from_naive_date() {
-        let date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let date = jiff::civil::date(2024, 1, 1);
         let cv: CellValue = date.into();
         match cv {
             CellValue::Date(s) => assert_eq!(s, date_to_serial(date)),
@@ -541,10 +549,7 @@ mod tests {
 
     #[test]
     fn test_cell_value_from_naive_datetime() {
-        let dt = NaiveDate::from_ymd_opt(2024, 1, 1)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap();
+        let dt = jiff::civil::date(2024, 1, 1).at(12, 0, 0, 0);
         let cv: CellValue = dt.into();
         match cv {
             CellValue::Date(s) => assert_eq!(s, datetime_to_serial(dt)),
@@ -589,7 +594,7 @@ mod tests {
     #[test]
     fn test_date_early_dates_before_leap_bug() {
         // January 2, 1900 = serial 2
-        let date = NaiveDate::from_ymd_opt(1900, 1, 2).unwrap();
+        let date = jiff::civil::date(1900, 1, 2);
         assert_eq!(date_to_serial(date), 2.0);
         assert_eq!(serial_to_date(2.0).unwrap(), date);
     }

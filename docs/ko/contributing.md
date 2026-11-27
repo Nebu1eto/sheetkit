@@ -211,7 +211,7 @@ pnpm 워크스페이스에는 다음이 포함됩니다:
 | `thiserror` | 에러 타입 정의 |
 | `nom` | 수식 문자열 파싱 (AST 생성) |
 | `napi` / `napi-derive` | Node.js 네이티브 애드온 바인딩 (v3, compat-mode 없음) |
-| `chrono` | 날짜/시간 처리 및 Excel 시리얼 넘버 변환 |
+| `jiff` | 날짜/시간 처리 및 Excel 시리얼 넘버 변환 |
 | `tempfile` | 테스트에서 임시 파일 생성 |
 | `pretty_assertions` | 테스트에서 개선된 어설션 diff 출력 |
 
