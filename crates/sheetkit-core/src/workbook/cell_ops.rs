@@ -1039,8 +1039,8 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
         CellValue::Empty => 0,
         CellValue::Bool(_) => 1,
         CellValue::Number(value) => value.to_string().len(),
-        CellValue::Date(serial) => crate::date_serial::serial_to_datetime(*serial)
-            .map(|value| value.format('T').to_string().len())
+        CellValue::Date(serial) => crate::date_serial::serial_to_date_cell_text(*serial)
+            .map(|text| text.len())
             .unwrap_or_else(|| serial.to_string().len()),
         CellValue::String(value) | CellValue::Error(value) => {
             if value.len() > MAX_CELL_CHARS {
@@ -1125,14 +1125,14 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
             xml_cell.v = Some(if value { "1" } else { "0" }.to_string());
         }
         CellValue::Number(value) => xml_cell.v = Some(value.to_string()),
-        CellValue::Date(serial) => {
-            xml_cell.t = CellTypeTag::Date;
-            xml_cell.v = Some(
-                crate::date_serial::serial_to_datetime(serial)
-                    .map(|value| value.format('T').to_string())
-                    .unwrap_or_else(|| serial.to_string()),
-            );
-        }
+        // A serial without ISO text is cached as a plain number.
+        CellValue::Date(serial) => match crate::date_serial::serial_to_date_cell_text(serial) {
+            Some(text) => {
+                xml_cell.t = CellTypeTag::Date;
+                xml_cell.v = Some(text);
+            }
+            None => xml_cell.v = Some(serial.to_string()),
+        },
         CellValue::String(value) => {
             xml_cell.t = CellTypeTag::FormulaString;
             xml_cell.v = Some(value);
@@ -1375,18 +1375,22 @@ mod tests {
     }
 
     #[test]
-    fn test_formula_date_cache_is_saved_as_sheetkit_1_0_saved_it() {
+    fn test_formula_date_cache_is_iso_date_cell_or_number() {
         use std::io::Read;
-        // Output of SheetKit 1.0 (chrono 0.4.45); the StreamWriter test
-        // writes the same text for these values.
+        // ISO text for a date-time in years 1..=9999; any other serial is
+        // cached as a plain number and reads back as that number. The
+        // StreamWriter test writes the same cells.
         for (serial, text) in [
-            (2_958_465.5, "9999-12-31T12:00:00"),
-            (2_958_465.999_999_9, "2958465.9999999"),
-            (2_958_466.0, "+10000-01-01T00:00:00"),
-            (95_051_805.0, "+262142-12-31T00:00:00"),
-            (95_051_806.0, "95051806"),
-            (0.5, "0.5"),
-            (-1.0, "-1"),
+            (2_958_465.5, Some("9999-12-31T12:00:00")),
+            (1.0, Some("1900-01-01T00:00:00")),
+            (2_958_465.999_999_9, None),
+            (2_958_466.0, None),
+            (2_958_466.75, None),
+            (95_051_805.0, None),
+            (95_051_806.0, None),
+            (0.5, None),
+            (0.0, None),
+            (-1.0, None),
         ] {
             let mut wb = Workbook::new();
             let value = CellValue::Formula {
@@ -1395,15 +1399,33 @@ mod tests {
             };
             wb.set_cell_value("Sheet1", "A1", value).unwrap();
             let bytes = wb.save_to_buffer().unwrap();
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
             let mut xml = String::new();
             archive
                 .by_name("xl/worksheets/sheet1.xml")
                 .unwrap()
                 .read_to_string(&mut xml)
                 .unwrap();
-            let expected = format!("<c r=\"A1\" t=\"d\"><f>1</f><v>{text}</v></c>");
+            let (expected, result) = match text {
+                Some(text) => (
+                    format!("<c r=\"A1\" t=\"d\"><f>1</f><v>{text}</v></c>"),
+                    CellValue::Date(serial),
+                ),
+                None => (
+                    format!("<c r=\"A1\"><f>1</f><v>{serial}</v></c>"),
+                    CellValue::Number(serial),
+                ),
+            };
             assert!(xml.contains(&expected), "{serial}: {xml}");
+            let reopened = Workbook::open_from_buffer(&bytes).unwrap();
+            assert_eq!(
+                reopened.get_cell_value("Sheet1", "A1").unwrap(),
+                CellValue::Formula {
+                    expr: "1".to_string(),
+                    result: Some(Box::new(result)),
+                },
+                "{serial}"
+            );
         }
     }
 

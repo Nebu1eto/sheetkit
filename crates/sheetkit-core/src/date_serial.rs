@@ -511,6 +511,17 @@ pub(crate) fn serial_to_datetime(serial: f64) -> Option<CivilDateTime> {
     CivilDateTime::new(date, hours, minutes, seconds)
 }
 
+/// The value text of a `t="d"` cell for `serial`: `YYYY-MM-DDTHH:MM:SS`
+/// when [`serial_to_datetime`] converts it to a year in 1..=9999, otherwise
+/// `None`. Writers store a serial without this text as a plain number cell,
+/// because ISO 8601 text in a date cell has no sign or expanded year.
+pub(crate) fn serial_to_date_cell_text(serial: f64) -> Option<String> {
+    let datetime = serial_to_datetime(serial)?;
+    (1..=9999)
+        .contains(&datetime.date().year())
+        .then(|| datetime.format('T').to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

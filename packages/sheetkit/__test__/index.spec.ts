@@ -2702,21 +2702,21 @@ describe('Buffer round-trip cell types', () => {
     expect(sd.getCell(1, 2)).toEqual({ type: 'date', serial: 60, iso: '1900-02-28' });
   });
 
-  it('should read date values after 9999 as 1.0 did through the native read paths', async () => {
-    // Expected values are the output of SheetKit 1.0.1. `SheetData` and
-    // `toJSON` decode dates in TypeScript and are not covered here.
+  it('should read date values after 9999 through the native read paths', async () => {
+    // `SheetData` and `toJSON` decode dates in TypeScript; date-values.spec.ts
+    // compares them with these native results.
     const wb = new Workbook();
     wb.setCellValue('Sheet1', 'A1', { type: 'date', serial: 2958466, iso: null });
     wb.setCellValue('Sheet1', 'B1', { type: 'date', serial: 95051805.5, iso: null });
     wb.setCellValue('Sheet1', 'C1', { type: 'date', serial: 95051806, iso: null });
     wb.setCellValue('Sheet1', 'D1', { type: 'date', serial: 2958465.9999999, iso: null });
 
-    // `iso` covers dates up to 262142-12-31 and is omitted without a date-time.
+    // `iso` covers dates up to 262142-12-31 and is null without a date-time.
     const values = [
       { type: 'date', serial: 2958466, iso: '+10000-01-01' },
       { type: 'date', serial: 95051805.5, iso: '+262142-12-31T12:00:00' },
-      { type: 'date', serial: 95051806 },
-      { type: 'date', serial: 2958465.9999999 },
+      { type: 'date', serial: 95051806, iso: null },
+      { type: 'date', serial: 2958465.9999999, iso: null },
     ];
 
     const cells = ['A1', 'B1', 'C1', 'D1'];
@@ -2769,8 +2769,9 @@ describe('Buffer round-trip cell types', () => {
     ]);
   });
 
-  it('should read cached formula date results after 9999 as 1.0 did through getRows, getRowsIterator, getCols, and the stream reader', async () => {
-    // Expected values are the output of SheetKit 1.0.1.
+  it('should cache formula date results without ISO date text as numbers in getRows, getRowsIterator, getCols, and the stream reader', async () => {
+    // A `t="d"` cell holds only ISO text in years 1..=9999, so these
+    // results are stored, and read back, as plain numbers.
     const serials = [2958466, 95051805.5, 95051806, 2958465.9999999];
     const columns = ['A', 'B', 'C', 'D'];
     const wb = new Workbook();
@@ -2782,18 +2783,10 @@ describe('Buffer round-trip cell types', () => {
       });
     });
 
-    // `iso` covers dates up to 262142-12-31 and is omitted without a date-time.
-    const dates = [
-      { type: 'date', serial: 2958466, iso: '+10000-01-01' },
-      { type: 'date', serial: 95051805.5, iso: '+262142-12-31T12:00:00' },
-      { type: 'date', serial: 95051806 },
-      { type: 'date', serial: 2958465.9999999 },
-    ];
-
-    const formulas = dates.map((date) => ({
+    const formulas = serials.map((serial) => ({
       type: 'formula',
       formula: '1',
-      result: { valueType: 'date', date },
+      result: { valueType: 'number', numberValue: serial },
     }));
 
     const rows = [

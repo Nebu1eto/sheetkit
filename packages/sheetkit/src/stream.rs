@@ -7,7 +7,7 @@ use sheetkit_core::stream::StreamWriter;
 use crate::conversions::JsCellInputValue;
 use crate::conversions::{checked_u32, checked_u8, invalid_arg, js_value_to_cell_value};
 use crate::error::map_core_error;
-use crate::types::{DateValue, FormulaValue};
+use crate::types::{DateValueInput, FormulaValueInput};
 
 /// Forward-only streaming writer for large sheets.
 #[derive(Default)]
@@ -67,7 +67,7 @@ impl JsStreamWriter {
         &mut self,
         env: Env,
         row: f64,
-        values: Vec<Either6<String, f64, bool, DateValue, FormulaValue, Null>>,
+        values: Vec<Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>>,
     ) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         let writer = self
@@ -92,7 +92,7 @@ impl JsStreamWriter {
         &mut self,
         env: Env,
         start_row: f64,
-        rows: Vec<Vec<Either6<String, f64, bool, DateValue, FormulaValue, Null>>>,
+        rows: Vec<Vec<Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>>>,
     ) -> Result<()> {
         let start_row = checked_u32("startRow", start_row).map_err(invalid_arg)?;
         let writer = self
@@ -114,7 +114,7 @@ impl JsStreamWriter {
         &mut self,
         env: Env,
         row: f64,
-        values: Vec<Either6<String, f64, bool, DateValue, FormulaValue, Null>>,
+        values: Vec<Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>>,
         style_id: f64,
     ) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
@@ -211,7 +211,7 @@ impl JsStreamWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{DateValue, FormulaResultValue, FormulaValue};
+    use crate::types::{DateValueInput, FormulaResultValueInput, FormulaValueInput};
 
     fn write_js_row(writer: &mut JsStreamWriter, row: u32, values: Vec<JsCellInputValue>) {
         let values = values
@@ -269,23 +269,23 @@ mod tests {
     }
 
     fn date(serial: f64) -> JsCellInputValue {
-        Either6::D(DateValue {
+        Either6::D(DateValueInput {
             kind: "date".to_string(),
             serial,
             iso: None,
         })
     }
 
-    fn formula(formula: &str, result: FormulaResultValue) -> JsCellInputValue {
-        Either6::E(FormulaValue {
+    fn formula(formula: &str, result: FormulaResultValueInput) -> JsCellInputValue {
+        Either6::E(FormulaValueInput {
             kind: "formula".to_string(),
             formula: formula.to_string(),
             result: Some(result),
         })
     }
 
-    fn number_result(value: f64) -> FormulaResultValue {
-        FormulaResultValue {
+    fn number_result(value: f64) -> FormulaResultValueInput {
+        FormulaResultValueInput {
             value_type: "number".to_string(),
             value: None,
             number_value: Some(value),
@@ -322,7 +322,7 @@ mod tests {
                 date(45307.0),
                 formula(
                     "TRUE",
-                    FormulaResultValue {
+                    FormulaResultValueInput {
                         value_type: "boolean".to_string(),
                         value: None,
                         number_value: None,
@@ -339,7 +339,7 @@ mod tests {
                 date(45308.0),
                 formula(
                     "\"cached\"",
-                    FormulaResultValue {
+                    FormulaResultValueInput {
                         value_type: "string".to_string(),
                         value: Some("cached".to_string()),
                         number_value: None,
@@ -355,12 +355,12 @@ mod tests {
             4,
             vec![formula(
                 "TODAY()",
-                FormulaResultValue {
+                FormulaResultValueInput {
                     value_type: "date".to_string(),
                     value: None,
                     number_value: None,
                     bool_value: None,
-                    date: Some(DateValue {
+                    date: Some(DateValueInput {
                         kind: "date".to_string(),
                         serial: 45309.0,
                         iso: None,

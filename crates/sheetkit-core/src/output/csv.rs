@@ -5,9 +5,11 @@ use crate::resource::ResourceOperation;
 use crate::rich_text::RichTextRun;
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
-/// Maximum bytes returned by one CSV serialization.
+/// Maximum bytes returned by one [`serialize_csv`] or
+/// [`serialize_csv_with_policy`] call.
 ///
-/// This ceiling is deliberately finite and cannot be raised by callers.
+/// [`serialize_csv_with_limit`] takes the limit from the caller instead,
+/// which may raise or lower it, up to `u64::MAX` for trusted input.
 pub const MAX_CSV_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Policy for text that spreadsheet applications may interpret as a formula.

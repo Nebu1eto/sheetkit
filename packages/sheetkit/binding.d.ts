@@ -18,15 +18,15 @@ export declare class JsStreamWriter {
   /** Set column width for a range of columns. */
   setColWidthRange(minCol: number, maxCol: number, width: number): void
   /** Write a row of values. Rows must be written in ascending order. */
-  writeRow(row: number, values: Array<string | number | boolean | DateValue | FormulaValue | null>): void
+  writeRow(row: number, values: Array<string | number | boolean | DateValueInput | FormulaValueInput | null>): void
   /**
    * Write multiple rows at once starting at the given row number.
    * More efficient than calling writeRow in a loop because it crosses
    * the FFI boundary only once.
    */
-  writeRows(startRow: number, rows: Array<Array<string | number | boolean | DateValue | FormulaValue | null>>): void
+  writeRows(startRow: number, rows: Array<Array<string | number | boolean | DateValueInput | FormulaValueInput | null>>): void
   /** Write a row with a specific style ID applied to all cells. */
-  writeRowWithStyle(row: number, values: Array<string | number | boolean | DateValue | FormulaValue | null>, styleId: number): void
+  writeRowWithStyle(row: number, values: Array<string | number | boolean | DateValueInput | FormulaValueInput | null>, styleId: number): void
   /** Add a merge cell reference (e.g., "A1:C3"). */
   addMergeCell(reference: string): void
   /** Set column style for a single column (1-based). */
@@ -143,8 +143,8 @@ export declare class Workbook {
    * Returns null if the ID is not recognized.
    */
   static builtinFormatCode(id: number): string | null
-  /** Set the value of a cell. Pass string, number, boolean, DateValue, or null to clear. */
-  setCellValue(sheet: string, cell: string, value: string | number | boolean | DateValue | FormulaValue | null): void
+  /** Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear. */
+  setCellValue(sheet: string, cell: string, value: string | number | boolean | DateValueInput | FormulaValueInput | null): void
   /**
    * Set multiple cell values at once. More efficient than calling
    * setCellValue repeatedly because it crosses the FFI boundary only once.
@@ -154,13 +154,13 @@ export declare class Workbook {
    * Set values in a single row starting from the given column.
    * Values are placed left-to-right starting at startCol (e.g., "A").
    */
-  setRowValues(sheet: string, row: number, startCol: string, values: Array<string | number | boolean | DateValue | FormulaValue | null>): void
+  setRowValues(sheet: string, row: number, startCol: string, values: Array<string | number | boolean | DateValueInput | FormulaValueInput | null>): void
   /**
    * Set a block of cell values from a 2D array.
    * Each inner array is a row, each element is a cell value.
    * Optionally specify a start cell (default "A1").
    */
-  setSheetData(sheet: string, data: Array<Array<string | number | boolean | DateValue | FormulaValue | null>>, startCell?: string | undefined | null): void
+  setSheetData(sheet: string, data: Array<Array<string | number | boolean | DateValueInput | FormulaValueInput | null>>, startCell?: string | undefined | null): void
   /** Create a new empty sheet. Returns the 0-based sheet index. */
   newSheet(name: string): number
   /** Delete a sheet by name. */
@@ -507,10 +507,26 @@ export declare class Workbook {
   getVbaModules(limits?: JsVbaLimits | undefined | null): JsVbaProject | null
 }
 
+/**
+ * A date value read from a workbook. `iso` is always present: the ISO 8601
+ * text of the serial, or null for a serial below 1, one after
+ * 262142-12-31, and one whose time rounds to 24:00.
+ */
 export interface DateValue {
   type: string
   serial: number
-  iso?: string
+  iso: string | null
+}
+
+/**
+ * A date value to write. `iso` is optional and ignored, a string or null,
+ * so a [`DateValue`] read from a workbook can be written back; the serial
+ * is the value.
+ */
+export interface DateValueInput {
+  type: string
+  serial: number
+  iso?: string | null
 }
 
 /** The cached value of a formula cell. */
@@ -523,6 +539,16 @@ export interface FormulaResultValue {
   date?: DateValue
 }
 
+/** The cached value of a formula cell to write. */
+export interface FormulaResultValueInput {
+  /** Value type: "empty", "string", "number", "boolean", "date", or "error". */
+  valueType: string
+  value?: string
+  numberValue?: number
+  boolValue?: boolean
+  date?: DateValueInput
+}
+
 /** A formula expression and its optional cached result. */
 export interface FormulaValue {
   /** Always "formula". */
@@ -531,6 +557,16 @@ export interface FormulaValue {
   formula: string
   /** Cached result when present in the workbook. */
   result?: FormulaResultValue
+}
+
+/** A formula expression and its optional cached result to write. */
+export interface FormulaValueInput {
+  /** Always "formula". */
+  type: string
+  /** Formula expression without the leading equals sign. */
+  formula: string
+  /** Cached result to store with the formula. */
+  result?: FormulaResultValueInput
 }
 
 export interface JsAlignmentStyle {
@@ -569,7 +605,7 @@ export interface JsCellEntry {
   /** Cell reference (e.g., "A1", "B2"). */
   cell: string
   /** Cell value: string, number, boolean, DateValue, FormulaValue, or null. */
-  value: string | number | boolean | DateValue | FormulaValue | null
+  value: string | number | boolean | DateValueInput | FormulaValueInput | null
 }
 
 export interface JsChartConfig {
@@ -922,7 +958,9 @@ export interface JsOpenOptions {
   maxXmlPartBytes?: number
   /**
    * Maximum fixed-size bytes of typed XML list elements created during
-   * one open or one lazy sheet hydration. Default: 1 GiB; at most 4 GiB.
+   * one open or one lazy sheet hydration. Untrusted default: 1 GiB
+   * (at most 4 GiB); trusted: unlimited, where exactly 1 GiB counts as
+   * unset and any other value of at least 1 byte applies.
    */
   maxParsedElementBytes?: number
   /**

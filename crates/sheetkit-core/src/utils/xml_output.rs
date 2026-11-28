@@ -2,8 +2,9 @@
 //!
 //! Every generated part passes through [`XmlOutputSanitizer`] on its way
 //! into the package. Text fields that SpreadsheetML defines as `ST_Xstring`
-//! (cell and comment text) are already encoded by `sheetkit_xml::xstring`
-//! when they get here; for every other field this filter is the policy: a
+//! (cell text and legacy comment text) are already encoded by
+//! `sheetkit_xml::xstring` when they get here; for every other field,
+//! threaded-comment text included, this filter is the policy: a
 //! character outside the XML 1.0 `Char` production is removed, and white
 //! space that a conforming parser would normalize is written as a numeric
 //! character reference so every reader sees the value SheetKit stored.

@@ -99,7 +99,9 @@ impl OpenLimits {
             .saturating_mul(CENTRAL_DIRECTORY_BYTES_PER_ENTRY)
     }
 
-    /// Largest supported finite values. These ceilings cannot be disabled.
+    /// Largest values an untrusted open accepts for explicitly set limits.
+    /// Trusted opens are not bound by them: they accept any count, byte, or
+    /// ratio limit of at least 1 and any compression-ratio floor.
     pub const fn hard_ceiling() -> Self {
         Self {
             outer_input_bytes: 2 * 1024 * MIB,

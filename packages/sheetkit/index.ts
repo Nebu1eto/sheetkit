@@ -1,8 +1,8 @@
 import { isProxy } from 'node:util/types';
 import type {
-  FormulaResultValue as NativeFormulaResultValue,
+  FormulaResultValueInput as NativeFormulaResultValueInput,
   FormulaValue as NativeFormulaValue,
-  DateValue as NativeDateValue,
+  DateValueInput as NativeDateValueInput,
   JsAppProperties,
   JsCellEntry as NativeJsCellEntry,
   JsChartConfig,
@@ -56,8 +56,11 @@ import type {
 /** Value types as the native binding declares them, used by the native stream and column APIs. */
 export type {
   DateValue as NativeDateValue,
+  DateValueInput as NativeDateValueInput,
   FormulaResultValue as NativeFormulaResultValue,
+  FormulaResultValueInput as NativeFormulaResultValueInput,
   FormulaValue as NativeFormulaValue,
+  FormulaValueInput as NativeFormulaValueInput,
 } from './binding.js';
 
 import {
@@ -389,7 +392,9 @@ export interface OpenOptions {
    * their runs, style records, relationships) created during one open or one
    * lazy sheet hydration. Worksheet rows and cells are not counted. Exceeding
    * it fails with a resource limit error of category `xml` and dimension
-   * `retained_bytes`. Default: 1 GiB; must be from 1 byte to 4 GiB.
+   * `retained_bytes`. Untrusted default: 1 GiB (from 1 byte to 4 GiB);
+   * trusted: unlimited, where exactly 1 GiB counts as unset and any other
+   * value of at least 1 byte applies.
    */
   maxParsedElementBytes?: number;
   /**
@@ -742,19 +747,46 @@ export interface FormulaValue {
 /** A cell's public value representation. */
 export type CellValue = string | number | boolean | DateValue | FormulaValue | null;
 
-type CellValueInput = CellValue;
+/**
+ * A date value to write. The serial is the value; `iso` is optional and
+ * ignored, so a {@link DateValue} read from a workbook can be written back.
+ */
+export interface DateValueInput {
+  type: 'date';
+  serial: number;
+  iso?: string | null;
+}
+
+/** A cached formula result to write; see {@link FormulaResultValue}. */
+export interface FormulaResultValueInput {
+  valueType: 'empty' | 'string' | 'number' | 'boolean' | 'date' | 'error' | 'formula';
+  value?: string;
+  numberValue?: number;
+  boolValue?: boolean;
+  date?: DateValueInput;
+}
+
+/** A formula expression to write, with an optional cached result. */
+export interface FormulaValueInput {
+  type: 'formula';
+  formula: string;
+  result?: FormulaResultValueInput;
+}
+
+/** A value accepted by the cell write APIs. Every {@link CellValue} is one. */
+export type CellValueInput = string | number | boolean | DateValueInput | FormulaValueInput | null;
 
 /** One cell address paired with the value to write there. */
 export interface JsCellEntry {
   /** Cell reference such as "A1". */
   cell: string;
-  value: CellValue;
+  value: CellValueInput;
 }
 
 type NativeCellValueInput = Parameters<NativeWorkbook['setCellValue']>[2];
 
 /** True for the date and formula members of a declared cell value input. */
-function isStructuredCellValue(value: CellValueInput): value is DateValue | FormulaValue {
+function isStructuredCellValue(value: CellValueInput): value is DateValueInput | FormulaValueInput {
   return typeof value === 'object' && value !== null;
 }
 
@@ -776,18 +808,7 @@ function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
     }
   }
 
-  if ('type' in own && own.type === 'date') {
-    return Object.assign(own, { iso: own.iso ?? undefined });
-  }
-
-  if ('type' in own && own.type === 'formula' && own.result?.date) {
-    Object.assign(own.result.date, { iso: own.result.date.iso ?? undefined });
-  }
-
-  // SAFETY: the branches above rewrote every `type: 'date'` value and every
-  // `result.date`, the only places where the public `iso: null` differs from
-  // the native `iso?: string`; the remaining members share one native shape.
-  return own as NativeCellValueInput;
+  return own;
 }
 
 export interface ToJsonOptions extends TraversalOptions {
@@ -999,12 +1020,12 @@ interface JsonCellSnapshot {
 }
 
 interface JsonDateSnapshot {
-  value: NativeDateValue;
+  value: NativeDateValueInput;
   retainedBytes: number;
 }
 
 interface JsonFormulaResultSnapshot {
-  value: NativeFormulaResultValue;
+  value: NativeFormulaResultValueInput;
   retainedBytes: number;
 }
 
@@ -1885,6 +1906,7 @@ class StreamBatchDecoder {
           const date: NonNullable<typeof result.date> = {
             type: this.#tag(),
             serial: this.#f64(),
+            iso: null,
           };
 
           if (this.#u8() !== 0) date.iso = this.#str();
@@ -2165,8 +2187,7 @@ class Workbook {
     // boolean, number, or string, a DateValue whose `type` is always "date", or
     // a FormulaValue whose `type` is always "formula" and whose result
     // `valueType` comes from cell_value_to_formula_result, which emits only the
-    // literals FormulaResultValue lists. Known gap: an unrepresentable serial
-    // omits `iso` instead of setting it to null.
+    // literals FormulaResultValue lists. A date's `iso` is a string or null.
     return this.#native.getCellValue(sheet, cell) as CellValue;
   }
 
@@ -2175,7 +2196,7 @@ class Workbook {
     return this.#native.getCellFormattedValue(sheet, cell);
   }
 
-  /** Set the value of a cell. Pass string, number, boolean, DateValue, or null to clear. */
+  /** Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear. */
   setCellValue(sheet: string, cell: string, value: CellValueInput): void {
     this.#native.setCellValue(sheet, cell, toNativeCellValue(value));
   }
@@ -2841,7 +2862,7 @@ class Workbook {
   evaluateFormula(sheet: string, formula: string, limits?: FormulaLimits): CellValue {
     // SAFETY: evaluate_formula (src/lib.rs) converts its result with
     // cell_value_to_either, whose only object output is a DateValue with
-    // `type` "date"; an unrepresentable serial omits `iso` instead of null.
+    // `type` "date" and an `iso` string or null.
     return this.#native.evaluateFormula(sheet, formula, ownSnapshot(limits)) as CellValue;
   }
 
@@ -3213,7 +3234,7 @@ class Workbook {
   }
 
   /** Write an array of JSON objects to a sheet. */
-  fromJSON(sheet: string, data: Record<string, CellValue>[], options?: FromJsonOptions): void {
+  fromJSON(sheet: string, data: Record<string, CellValueInput>[], options?: FromJsonOptions): void {
     if (!Array.isArray(data)) throw new TypeError('JSON import data must be an array');
 
     if (options !== undefined && !isNonArrayObject(options)) {

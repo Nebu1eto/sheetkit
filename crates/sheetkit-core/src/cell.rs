@@ -45,8 +45,11 @@ impl fmt::Display for CellValue {
             CellValue::Empty => write!(f, ""),
             CellValue::Bool(b) => write!(f, "{}", if *b { "TRUE" } else { "FALSE" }),
             CellValue::Number(n) => {
-                // Display integers without decimal point. Beyond 2^53 the
-                // i64 cast would saturate, so larger values use f64 display.
+                // Display integers without decimal point. Below 2^53 every
+                // integer is exact, so the i64 cast prints all its digits;
+                // larger values use f64 display, which writes the shortest
+                // round-trip digits. The cast itself saturates only beyond
+                // i64::MAX (about 9.2e18).
                 if n.fract() == 0.0 && n.abs() < MAX_EXACT_INTEGER_F64 {
                     write!(f, "{}", *n as i64)
                 } else {

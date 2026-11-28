@@ -487,9 +487,10 @@ pub fn get_default_row_height(ws: &WorksheetXml) -> f64 {
 
 /// Set the default column width for a sheet.
 ///
-/// Returns an error if the width exceeds [`MAX_COLUMN_WIDTH`] (255).
+/// Valid range: `0.0 ..= 255.0` ([`MAX_COLUMN_WIDTH`]). Any other width,
+/// including NaN, returns [`Error::ColumnWidthExceeded`].
 pub fn set_default_col_width(ws: &mut WorksheetXml, width: f64) -> Result<()> {
-    if width > MAX_COLUMN_WIDTH {
+    if !(0.0..=MAX_COLUMN_WIDTH).contains(&width) {
         return Err(Error::ColumnWidthExceeded {
             width,
             max: MAX_COLUMN_WIDTH,
@@ -967,6 +968,24 @@ mod tests {
             result.unwrap_err(),
             Error::ColumnWidthExceeded { .. }
         ));
+    }
+
+    #[test]
+    fn test_set_default_col_width_rejects_widths_outside_range() {
+        for width in [f64::NAN, -1.0, -0.5, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut ws = WorksheetXml::default();
+            let result = set_default_col_width(&mut ws, width);
+            assert!(
+                matches!(result, Err(Error::ColumnWidthExceeded { max, .. }) if max == MAX_COLUMN_WIDTH),
+                "{width}: {result:?}"
+            );
+            assert_eq!(get_default_col_width(&ws), None, "{width}");
+        }
+        for width in [0.0, MAX_COLUMN_WIDTH] {
+            let mut ws = WorksheetXml::default();
+            set_default_col_width(&mut ws, width).unwrap();
+            assert_eq!(get_default_col_width(&ws), Some(width));
+        }
     }
 
     // -- Existing tests below --

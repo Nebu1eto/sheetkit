@@ -22,7 +22,8 @@ use sheetkit_core::validation::{
 
 use crate::types::*;
 
-pub(crate) type JsCellInputValue = Either6<String, f64, bool, DateValue, FormulaValue, Null>;
+pub(crate) type JsCellInputValue =
+    Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>;
 pub(crate) type JsCellOutputValue = Either5<Null, bool, f64, String, DateValue>;
 pub(crate) type JsCellReadValue = Either6<Null, bool, f64, String, DateValue, FormulaValue>;
 
@@ -60,7 +61,7 @@ pub(crate) fn js_value_to_cell_value(v: JsCellInputValue) -> Result<CellValue> {
     })
 }
 
-fn formula_result_to_cell_value(value: FormulaResultValue) -> Result<CellValue> {
+fn formula_result_to_cell_value(value: FormulaResultValueInput) -> Result<CellValue> {
     match value.value_type.as_str() {
         "empty" => Ok(CellValue::Empty),
         "boolean" => value
@@ -2372,7 +2373,7 @@ mod tests {
 
     #[test]
     fn formula_result_requires_matching_payload() {
-        let value = FormulaResultValue {
+        let value = FormulaResultValueInput {
             value_type: "number".to_string(),
             value: None,
             number_value: None,
@@ -2386,7 +2387,7 @@ mod tests {
     #[test]
     fn formula_result_rejects_unknown_and_nested_types() {
         for value_type in ["unknown", "formula"] {
-            let value = FormulaResultValue {
+            let value = FormulaResultValueInput {
                 value_type: value_type.to_string(),
                 value: Some("A1+1".to_string()),
                 number_value: None,

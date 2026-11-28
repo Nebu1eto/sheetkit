@@ -287,9 +287,10 @@ fn holiday_serials(
 /// DATE(year, month, day) - constructs a date serial number.
 ///
 /// Arguments are truncated toward zero. Years below 1900 are offset by 1900;
-/// month and day overflow roll into later or earlier periods. Non-finite
-/// arguments, arguments outside the `i32` range, a year outside 0..=9999, or
-/// a result after 9999-12-31 return `#NUM!`.
+/// month and day overflow roll into later or earlier periods. Returns
+/// `#NUM!` for a non-finite argument, an argument outside the `i32` range
+/// after truncation, a year outside 0..=9999 after truncation, and a
+/// resulting date before 1899-12-31 (serial 0) or after 9999-12-31.
 pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATE", args, 3, 3)?;
     let year = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -310,9 +311,11 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let result = CivilDate::from_ymd_opt(adj_year, 1, 1)
         .and_then(|base| add_months_to_date(base, i64::from(month) - 1))
         .and_then(|with_months| checked_add_days(with_months, i64::from(day) - 1))
-        .and_then(excel_date);
+        .and_then(excel_date)
+        .map(date_to_serial)
+        .filter(|serial| *serial >= 0.0);
     match result {
-        Some(date) => Ok(CellValue::Date(date_to_serial(date))),
+        Some(serial) => Ok(CellValue::Date(serial)),
         None => Ok(num_error()),
     }
 }
@@ -799,20 +802,27 @@ mod tests {
     }
 
     #[test]
-    fn test_date_results_match_sheetkit_1_0() {
-        // Results of SheetKit 1.0 (chrono 0.4.45), which built dates in
-        // chrono's range of years -262143..=262142 and returned #NUM! for a
-        // result outside that range or after 9999-12-31.
+    fn test_date_results_from_serial_0_through_9999() {
+        // Excel returns #NUM! for a date before serial 0 (1900-01-00) or
+        // after 9999-12-31.
         let num = CellValue::Error("#NUM!".to_string());
         for (formula, expected) in [
             ("DATE(9999,13,0)", CellValue::Date(2_958_465.0)),
             ("DATE(9999,12,32)", num.clone()),
             ("DATE(1900,1,0)", CellValue::Date(0.0)),
-            ("DATE(1900,-142787,1)", CellValue::Date(-4_346_019.0)),
-            ("DATE(1900,-142787,0)", CellValue::Date(-4_346_020.0)),
-            ("DATE(1900,-142800,1)", CellValue::Date(-4_346_416.0)),
-            ("DATE(9999,-120000,1)", CellValue::Date(-694_356.0)),
-            ("DATE(0,-3168515,1)", CellValue::Date(-96_439_724.0)),
+            ("DATE(0,1,0)", CellValue::Date(0.0)),
+            ("DATE(1900,1,1)", CellValue::Date(1.0)),
+            ("DATE(1900,1,0.9)", CellValue::Date(0.0)),
+            ("DATE(1900,1,-0.9)", CellValue::Date(0.0)),
+            ("DATE(1900,1,-1)", num.clone()),
+            ("DATE(1900,1,-5)", num.clone()),
+            ("DATE(1900,0,31)", CellValue::Date(0.0)),
+            ("DATE(1900,0,30)", num.clone()),
+            ("DATE(1900,2,28)", CellValue::Date(59.0)),
+            ("DATE(1900,3,1)", CellValue::Date(61.0)),
+            ("DATE(1900,-142787,1)", num.clone()),
+            ("DATE(9999,-120000,1)", num.clone()),
+            ("DATE(0,-3168515,1)", num.clone()),
             ("DATE(0,-3168527,1)", num.clone()),
             ("DATE(1900,1,-96439785)", num.clone()),
             ("DATE(1900,4800001,-146096999)", num.clone()),

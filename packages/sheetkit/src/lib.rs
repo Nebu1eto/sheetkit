@@ -682,14 +682,14 @@ impl Workbook {
         Ok(sheetkit_core::numfmt::builtin_format_code(id).map(|s| s.to_string()))
     }
 
-    /// Set the value of a cell. Pass string, number, boolean, DateValue, or null to clear.
+    /// Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear.
     #[napi(catch_unwind)]
     pub fn set_cell_value(
         &mut self,
         env: Env,
         sheet: String,
         cell: String,
-        value: Either6<String, f64, bool, DateValue, FormulaValue, Null>,
+        value: Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>,
     ) -> Result<()> {
         let cell_value = js_value_to_cell_value(value)?;
         self.inner_mut()?
@@ -725,7 +725,7 @@ impl Workbook {
         sheet: String,
         row: f64,
         start_col: String,
-        values: Vec<Either6<String, f64, bool, DateValue, FormulaValue, Null>>,
+        values: Vec<Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>>,
     ) -> Result<()> {
         let row = checked_u32("row", row).map_err(invalid_arg)?;
         let col_num = crate::conversions::parse_column_name(&start_col)?;
@@ -747,7 +747,7 @@ impl Workbook {
         &mut self,
         env: Env,
         sheet: String,
-        data: Vec<Vec<Either6<String, f64, bool, DateValue, FormulaValue, Null>>>,
+        data: Vec<Vec<Either6<String, f64, bool, DateValueInput, FormulaValueInput, Null>>>,
         start_cell: Option<String>,
     ) -> Result<()> {
         let (start_col, start_row) = if let Some(ref cell) = start_cell {

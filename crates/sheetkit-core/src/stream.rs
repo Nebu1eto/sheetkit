@@ -1420,14 +1420,20 @@ fn write_row_xml<W: RowXmlSink>(
                 push_display(xml, &mut scratch, n);
                 xml.push_str("</v></c>");
             }
+            // A serial without ISO text is written as a plain number cell.
             CellValue::Date(serial) => {
-                xml.push_str(" t=\"d\"><v>");
-                if let Some(datetime) = crate::date_serial::serial_to_datetime(*serial) {
-                    xml.push_str(&datetime.format('T').to_string());
-                } else {
-                    xml.push_str(&serial.to_string());
+                match crate::date_serial::serial_to_date_cell_text(*serial) {
+                    Some(text) => {
+                        xml.push_str(" t=\"d\"><v>");
+                        xml.push_str(&text);
+                        xml.push_str("</v></c>");
+                    }
+                    None => {
+                        xml.push_str("><v>");
+                        push_display(xml, &mut scratch, serial);
+                        xml.push_str("</v></c>");
+                    }
                 }
-                xml.push_str("</v></c>");
             }
             CellValue::Bool(b) => {
                 xml.push_str(" t=\"b\"><v>");
@@ -1435,15 +1441,22 @@ fn write_row_xml<W: RowXmlSink>(
                 xml.push_str("</v></c>");
             }
             CellValue::Formula { expr, result } => {
+                let date_text = match result.as_deref() {
+                    Some(CellValue::Date(serial)) => {
+                        crate::date_serial::serial_to_date_cell_text(*serial)
+                    }
+                    _ => None,
+                };
                 // Set the cell type attribute based on the cached result type.
                 // Without the correct t attribute, xml_cell_to_value cannot
-                // decode the result on reopen.
+                // decode the result on reopen. A date result without ISO text
+                // is cached as a plain number.
                 if let Some(res) = result {
                     match res.as_ref() {
                         CellValue::String(_) => xml.push_str(" t=\"str\""),
                         CellValue::Bool(_) => xml.push_str(" t=\"b\""),
                         CellValue::Error(_) => xml.push_str(" t=\"e\""),
-                        CellValue::Date(_) => xml.push_str(" t=\"d\""),
+                        CellValue::Date(_) if date_text.is_some() => xml.push_str(" t=\"d\""),
                         _ => {} // Number: default (no t) is numeric
                     }
                 }
@@ -1469,10 +1482,9 @@ fn write_row_xml<W: RowXmlSink>(
                         }
                         CellValue::Date(d) => {
                             xml.push_str("<v>");
-                            if let Some(datetime) = crate::date_serial::serial_to_datetime(*d) {
-                                xml.push_str(&datetime.format('T').to_string());
-                            } else {
-                                xml.push_str(&d.to_string());
+                            match &date_text {
+                                Some(text) => xml.push_str(text),
+                                None => push_display(xml, &mut scratch, d),
                             }
                             xml.push_str("</v>");
                         }
@@ -2627,32 +2639,73 @@ mod tests {
     }
 
     #[test]
-    fn test_date_values_are_written_as_sheetkit_1_0_wrote_them() {
-        // Output of SheetKit 1.0 (chrono 0.4.45): ISO text for a serial with
-        // a date-time through 262142-12-31, years after 9999 with a sign, and
-        // the number in a date-typed cell otherwise.
+    fn test_date_values_are_iso_date_cells_or_numbers() {
+        // ISO text for a date-time in years 1..=9999; any other serial is a
+        // plain number cell, which every reader returns as the same number.
         for (serial, text) in [
-            (2_958_465.0, "9999-12-31T00:00:00"),
-            (2_958_465.5, "9999-12-31T12:00:00"),
-            (2_958_465.999_999_9, "2958465.9999999"),
-            (2_958_466.0, "+10000-01-01T00:00:00"),
-            (95_051_805.0, "+262142-12-31T00:00:00"),
-            (95_051_806.0, "95051806"),
-            (0.5, "0.5"),
-            (0.0, "0"),
-            (-1.0, "-1"),
+            (2_958_465.0, Some("9999-12-31T00:00:00")),
+            (2_958_465.5, Some("9999-12-31T12:00:00")),
+            (1.0, Some("1900-01-01T00:00:00")),
+            (2_958_465.999_999_9, None),
+            (45_458.999_999_9, None),
+            (2_958_466.0, None),
+            (2_958_466.75, None),
+            (95_051_805.0, None),
+            (95_051_806.0, None),
+            (0.5, None),
+            (0.0, None),
+            (-1.0, None),
         ] {
-            let mut sw = StreamWriter::new("Sheet1");
             let cached = CellValue::Formula {
                 expr: "A1".to_string(),
                 result: Some(Box::new(CellValue::Date(serial))),
             };
-            sw.write_row(1, &[CellValue::Date(serial), cached]).unwrap();
+            let row = [CellValue::Date(serial), cached];
+            let mut sw = StreamWriter::new("Sheet1");
+            sw.write_row(1, &row).unwrap();
             let xml = finish_and_get_xml(sw);
-            let expected = format!(
-                "<row r=\"1\"><c r=\"A1\" t=\"d\"><v>{text}</v></c><c r=\"B1\" t=\"d\"><f>A1</f><v>{text}</v></c></row>"
-            );
+            let (expected, value) = match text {
+                Some(text) => (
+                    format!(
+                        "<row r=\"1\"><c r=\"A1\" t=\"d\"><v>{text}</v></c><c r=\"B1\" t=\"d\"><f>A1</f><v>{text}</v></c></row>"
+                    ),
+                    CellValue::Date(serial),
+                ),
+                None => (
+                    format!(
+                        "<row r=\"1\"><c r=\"A1\"><v>{serial}</v></c><c r=\"B1\"><f>A1</f><v>{serial}</v></c></row>"
+                    ),
+                    CellValue::Number(serial),
+                ),
+            };
             assert!(xml.contains(&expected), "{serial}: {xml}");
+
+            let mut sw = StreamWriter::new("Sheet1");
+            sw.write_row_with_style(1, &row, 3).unwrap();
+            let xml = finish_and_get_xml(sw);
+            let styled = expected
+                .replace("r=\"A1\"", "r=\"A1\" s=\"3\"")
+                .replace("r=\"B1\"", "r=\"B1\" s=\"3\"");
+            assert!(xml.contains(&styled), "{serial}: {xml}");
+
+            let mut wb = crate::workbook::Workbook::new();
+            let mut sw = wb.new_stream_writer("Streamed").unwrap();
+            sw.write_row(1, &row).unwrap();
+            wb.apply_stream_writer(sw).unwrap();
+            let wb =
+                crate::workbook::Workbook::open_from_buffer(&wb.save_to_buffer().unwrap()).unwrap();
+            let formula = CellValue::Formula {
+                expr: "A1".to_string(),
+                result: Some(Box::new(value.clone())),
+            };
+            let cells = vec![(1, value.clone()), (2, formula.clone())];
+            assert_eq!(wb.get_cell_value("Streamed", "A1").unwrap(), value);
+            assert_eq!(wb.get_cell_value("Streamed", "B1").unwrap(), formula);
+            assert_eq!(wb.get_rows("Streamed").unwrap(), vec![(1, cells.clone())]);
+            let mut reader = wb.open_sheet_reader("Streamed").unwrap();
+            let rows = reader.next_batch(10).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].cells, cells, "{serial}");
         }
     }
 

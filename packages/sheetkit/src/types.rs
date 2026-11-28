@@ -49,12 +49,26 @@ pub struct JsProtectionStyle {
     pub hidden: Option<bool>,
 }
 
-#[napi(object)]
+/// A date value read from a workbook. `iso` is always present: the ISO 8601
+/// text of the serial, or null for a serial below 1, one after
+/// 262142-12-31, and one whose time rounds to 24:00.
+#[napi(object, use_nullable = true)]
 pub struct DateValue {
     #[napi(js_name = "type")]
     pub kind: String,
     pub serial: f64,
     pub iso: Option<String>,
+}
+
+/// A date value to write. `iso` is optional and ignored, a string or null,
+/// so a [`DateValue`] read from a workbook can be written back; the serial
+/// is the value.
+#[napi(object)]
+pub struct DateValueInput {
+    #[napi(js_name = "type")]
+    pub kind: String,
+    pub serial: f64,
+    pub iso: Option<napi::bindgen_prelude::Either<String, napi::bindgen_prelude::Null>>,
 }
 
 /// The cached value of a formula cell.
@@ -68,6 +82,17 @@ pub struct FormulaResultValue {
     pub date: Option<DateValue>,
 }
 
+/// The cached value of a formula cell to write.
+#[napi(object)]
+pub struct FormulaResultValueInput {
+    /// Value type: "empty", "string", "number", "boolean", "date", or "error".
+    pub value_type: String,
+    pub value: Option<String>,
+    pub number_value: Option<f64>,
+    pub bool_value: Option<bool>,
+    pub date: Option<DateValueInput>,
+}
+
 /// A formula expression and its optional cached result.
 #[napi(object)]
 pub struct FormulaValue {
@@ -78,6 +103,18 @@ pub struct FormulaValue {
     pub formula: String,
     /// Cached result when present in the workbook.
     pub result: Option<FormulaResultValue>,
+}
+
+/// A formula expression and its optional cached result to write.
+#[napi(object)]
+pub struct FormulaValueInput {
+    /// Always "formula".
+    #[napi(js_name = "type")]
+    pub kind: String,
+    /// Formula expression without the leading equals sign.
+    pub formula: String,
+    /// Cached result to store with the formula.
+    pub result: Option<FormulaResultValueInput>,
 }
 
 #[napi(object)]
@@ -673,7 +710,9 @@ pub struct JsOpenOptions {
     /// Maximum bytes read from one XML part, including lazy hydration.
     pub max_xml_part_bytes: Option<f64>,
     /// Maximum fixed-size bytes of typed XML list elements created during
-    /// one open or one lazy sheet hydration. Default: 1 GiB; at most 4 GiB.
+    /// one open or one lazy sheet hydration. Untrusted default: 1 GiB
+    /// (at most 4 GiB); trusted: unlimited, where exactly 1 GiB counts as
+    /// unset and any other value of at least 1 byte applies.
     pub max_parsed_element_bytes: Option<f64>,
     /// Decompressed entry size at or below which the compression ratio is
     /// not enforced. Default: 8 MiB. `0` enforces the ratio for every entry.
@@ -750,8 +789,8 @@ pub struct JsCellEntry {
         String,
         f64,
         bool,
-        DateValue,
-        FormulaValue,
+        DateValueInput,
+        FormulaValueInput,
         napi::bindgen_prelude::Null,
     >,
 }

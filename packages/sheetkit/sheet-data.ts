@@ -107,22 +107,35 @@ function decodeUtf8(bytes: Uint8Array): string {
 const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 31);
 const MILLISECONDS_PER_DAY = 86_400_000;
 
+/** Serial of 262142-12-31, the last day the native `iso` covers. */
+const MAX_ISO_SERIAL_DAY = 95_051_805;
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+/**
+ * ISO 8601 text of `serial`, the same as the native `iso` of a date value:
+ * `YYYY-MM-DD` without a fraction and `YYYY-MM-DDTHH:MM:SS` with one, the
+ * time rounded to the second, and years after 9999 with a leading `+`.
+ * Null below serial 1, after 262142-12-31, and when the time rounds to 24:00.
+ */
 function excelSerialToIso(serial: number): string | null {
   if (!Number.isFinite(serial)) return null;
   const serialDay = Math.floor(serial);
 
-  if (serialDay < 1) return null;
+  if (serialDay < 1 || serialDay > MAX_ISO_SERIAL_DAY) return null;
   const adjustedDay = serialDay >= 60 ? serialDay - 1 : serialDay;
-  const seconds = Math.round(Math.abs(serial - serialDay) * 86_400);
+  const seconds = Math.round((serial - serialDay) * 86_400);
 
   if (seconds >= 86_400) return null;
-  const timestamp = EXCEL_EPOCH_UTC + adjustedDay * MILLISECONDS_PER_DAY + seconds * 1_000;
-  const date = new Date(timestamp);
+  const date = new Date(EXCEL_EPOCH_UTC + adjustedDay * MILLISECONDS_PER_DAY + seconds * 1_000);
+  const year = date.getUTCFullYear();
+  const day = `${year > 9999 ? `+${year}` : year}-${twoDigits(date.getUTCMonth() + 1)}-${twoDigits(date.getUTCDate())}`;
 
-  if (!Number.isFinite(date.getTime())) return null;
-  const iso = date.toISOString();
+  if (serial % 1 === 0) return day;
 
-  return serial % 1 === 0 ? iso.slice(0, 10) : iso.slice(0, 19);
+  return `${day}T${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}:${twoDigits(date.getUTCSeconds())}`;
 }
 
 const TYPE_NAMES: CellTypeName[] = [
