@@ -242,9 +242,11 @@ No action is needed.
 Shared strings (including those without `xml:space="preserve"`), inline strings,
 comments, and formula text preserve padding around non-whitespace text, subject
 to XML normalization; whitespace-only text is not preserved on every read path,
-and ordinary worksheet reads still trim `<v>`. Two XML rules still apply when
-reading: a CRLF line end in text becomes LF, and a newline or tab written raw
-inside an attribute value becomes a space.
+and ordinary worksheet reads still trim `<v>`. In 1.0.1, the row stream reader
+already preserved padding in inline strings and formulas, and the shared-string
+reader already preserved it when it used its raw scan. Two XML rules still apply
+when reading: a CRLF line end in text becomes LF, and a newline or tab written
+raw inside an attribute value becomes a space.
 
 This affects files with padded text and code that relied on SheetKit trimming
 it. Trim values yourself where you need to.
