@@ -944,6 +944,8 @@ fn occupied_cells(
 | `NETWORKDAYS` | 근무일수 계산 |
 | `WORKDAY` | N 근무일 후 날짜 |
 
+`DATE`는 결과 날짜가 `1899-12-31`(시리얼 `0`) 이전이거나 `9999-12-31` 이후이면 `#NUM!`을 반환합니다(`DATE(1900,1,0)`은 `0`을 반환합니다).
+
 `TODAY()`와 `NOW()`는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를 결정합니다. 먼저 성공적으로 조회한 시간대 캐시를 최대 5분간 재사용하며, 캐시가 비었거나 만료된 경우 `TZ` 환경 변수가 설정되어 있으면 Windows를 포함해 그 값을 플랫폼 설정보다 먼저 확인하고, 그렇지 않으면 플랫폼 설정을 사용합니다. jiff는 선택한 시간대 데이터베이스에서 시간대 이름을 조회하며, 이 데이터베이스는 번들에 포함된 것일 수 있습니다. 이전에 캐시한 시간대를 재사용하지 않도록 프로세스를 시작하기 전에 `TZ`를 설정하세요. 설정된 `TZ`를 해석할 수 없거나 플랫폼 조회에 실패하면 캐시되지 않고 UTC처럼 동작하는 `Etc/Unknown`을 사용합니다. Windows에서는 jiff가 Windows 시간대 키를 IANA 시간대로 매핑하며, Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다. 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않으며(1.0.1은 1970년 이전 시계에서 panic했습니다), 범위 밖의 시계에서는 `#NUM!`을 반환합니다.
 
 #### 찾기/참조 함수 (Lookup) -- 11개
@@ -1177,7 +1179,7 @@ wb.deletePivotTable("SalesPivot");
 
 ## 스트림 라이터
 
-대용량 데이터를 일정한 메모리 사용량으로 쓰기 위한 스트리밍 API입니다. 각 `write_row()` 호출은 디스크의 익명 임시 파일에 직접 기록합니다. Unix에서는 이 파일이 임시 디렉터리에 이름이 없으므로 다른 파일로 바꿔치기할 수 없고, 라이터가 해제되거나 프로세스가 비정상 종료를 포함해 어떤 방식으로 끝나도 운영체제가 이 파일을 해제합니다. 저장 시에는 라이터가 기록한 행 바이트만 정확히 ZIP 아카이브로 직접 스트리밍합니다. 인라인 문자열을 사용하여 SST 인덱스 재매핑이 필요하지 않습니다.
+대용량 시트를 쓰기 위한 순방향 전용 스트리밍 API입니다. `StreamWriter`는 모든 행을 메모리에 보관하지 않고 완료된 행 XML을 임시 파일에 스풀합니다. 현재 행은 버퍼링하고 열 설정과 병합 범위 같은 시트 메타데이터는 메모리에 유지합니다. 각 `write_row()` 호출은 행을 XML로 직렬화하여 `BufWriter`를 통해 `tempfile::tempfile()`로 만든 임시 파일에 기록합니다. 워크북에 적용하지 않은 라이터를 해제하면 해당 파일이 닫히며, 라이터를 적용하면 버퍼를 플러시하고 파일을 워크북으로 이전합니다. 이후 저장할 때마다 워크북은 전체 시트를 메모리에 올리지 않고 해당 파일에서 기록된 행 바이트를 읽어 ZIP 아카이브로 스트리밍합니다. Unix에서는 `tempfile::tempfile()`이 지원되는 경우 디렉터리 항목 없이 파일을 만들고, 그렇지 않으면 이름을 붙여 만든 뒤 즉시 unlink를 시도합니다. Windows에서는 닫힐 때 삭제되도록 표시합니다. 인라인 문자열을 사용하여 SST 인덱스 재매핑이 필요하지 않습니다.
 
 행은 오름차순으로만 쓸 수 있습니다. `apply_stream_writer` 이후 스트리밍된 시트의 셀 값은 직접 읽을 수 없으며, 데이터를 읽으려면 저장 후 다시 열어야 합니다.
 
@@ -1259,7 +1261,9 @@ await wb.save("large_data.xlsx");
 
 #### `write_row(row, values)` / `writeRow(row, values)`
 
-행 데이터를 기록합니다. 행 번호는 1부터 시작하며 반드시 오름차순이어야 합니다.
+행 데이터를 기록합니다. 행 번호는 1부터 시작하며 반드시 오름차순이어야 합니다. Node.js에서 `writeRow`, `writeRows`, `writeRowWithStyle`은 `CellValueInput`(`iso?: string | null`이 선택 사항인 `DateValueInput`과 `FormulaValueInput` 포함)을 받으며 `iso: null`도 직접 허용합니다.
+
+`StreamWriter`로 쓰는 `CellValue::Date`(또는 수식의 캐시된 `CellValue::Date`)는 `floor(serial)`이 `1..=2958465`(`1900..=9999`년)이고 반올림된 시각이 `24:00:00` 미만일 때만 `t="d"`(`YYYY-MM-DDTHH:MM:SS`, 가장 가까운 초로 반올림)로 기록됩니다. 그 밖의 유한한 날짜 시리얼은 `t` 속성 없이 숫자 셀로 기록되며 기존 스타일(`s`)과 수식(`<f>`)은 유지되므로, 날짜 숫자 서식 스타일이 없거나 `DateInterpretation::CellType`으로 열면 숫자 또는 숫자 캐시 수식 결과로 다시 읽힙니다. 유한하지 않은 날짜 시리얼(수식의 캐시된 날짜 결과 포함)은 쓰기 전에 `StreamNonFiniteValue` 오류로 거부됩니다.
 
 #### `set_col_width(col, width)` / `setColWidth(col, width)`
 
@@ -1416,7 +1420,7 @@ assert_eq!(date, roundtrip);
 
 `sheetkit-core`에서 `jiff`의 `serde` feature가 켜져 있으므로 `jiff::civil::Date`와 `jiff::civil::DateTime`은 serde로 직렬화할 수 있습니다.
 
-`-9999..=9999` 연도 범위는 공개 Rust `jiff` 변환 경계에 적용됩니다. `date_to_serial`, `datetime_to_serial`, `CellValue::from`은 `-9999`년~`9999`년 범위의 `jiff::civil::Date` / `jiff::civil::DateTime`만 받으며(1.0.1의 `chrono` 타입은 `-262143`~`262142`년을 허용했습니다), `serial_to_date`와 `serial_to_datetime`은 `9999-12-31` 이후에 `None`을 반환합니다(1.0.1은 `262142-12-31`까지 변환했습니다). 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다. 자세한 내용은 [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
+`-9999..=9999` 연도 범위는 공개 Rust `jiff` 변환 경계에 적용됩니다. `date_to_serial`, `datetime_to_serial`, `CellValue::from`은 `-9999`년~`9999`년 범위의 `jiff::civil::Date` / `jiff::civil::DateTime`만 받으며(1.0.1의 `chrono` 타입은 `-262143`~`262142`년을 허용했습니다), `serial_to_date`와 `serial_to_datetime`은 `9999-12-31` 이후에 `None`을 반환합니다(1.0.1은 `262142-12-31`까지 변환했습니다). 이와 별도로, 새로 쓰는 값에서 `StreamWriter` 날짜 셀과 쓰기 API로 설정하는 수식의 캐시된 날짜 결과는 `1900..=9999`년 범위에서 반올림 시각이 `24:00:00` 미만인 `YYYY-MM-DDTHH:MM:SS`로 변환될 때만 `t="d"`로 기록되며(연 워크북에 이미 들어 있던 변경되지 않은 `t="d"` 셀은 저장 시 숫자로 변환되지 않습니다), `DATE`는 시리얼 `0` 이전 결과에 `#NUM!`을 반환합니다. 자세한 내용은 [DateValue (TypeScript)](./cell.md#datevalue-typescript)와 [1.0에서 1.1로 마이그레이션](../guide/migration-v1-1.md)을 참고하세요.
 
 ### `is_date_num_fmt(num_fmt_id)` (Rust 전용)
 
@@ -2061,7 +2065,7 @@ const sheet = new SheetData(buf, { maxPositionalCells: Infinity });
 
 #### `getCell(row, col)`
 
-단일 셀의 디코딩된 값을 반환하며, 비어 있으면 `null`을 반환합니다. 행과 열은 1부터 시작합니다. 반환 타입은 셀 타입에 따라 달라집니다. 숫자 셀은 `number`, 날짜 셀은 `DateValue`(`{ type: 'date', serial, iso }`), 문자열/에러/수식 셀은 `string`, 불리언 셀은 `boolean`입니다. 시리얼을 변환할 수 없으면 `iso`는 `null`입니다. `9999`년 이후에는 문자열이 잘릴 수 있습니다. [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
+단일 셀의 디코딩된 값을 반환하며, 비어 있으면 `null`을 반환합니다. 행과 열은 1부터 시작합니다. 반환 타입은 셀 타입에 따라 달라집니다. 숫자 셀은 `number`, 날짜 셀은 `DateValue`(`{ type: 'date', serial, iso }`), 문자열/에러/수식 셀은 `string`, 불리언 셀은 `boolean`입니다. `iso`는 네이티브 형식과 동일합니다(`YYYY-MM-DD` 또는 `YYYY-MM-DDTHH:MM:SS`, `10000`~`262142`년은 앞에 `+`가 붙으며, 유한하지 않은 값·`1` 미만 시리얼·`95051806` 이상 시리얼·`24:00:00`으로 반올림되는 시각에서는 `null`입니다). [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
 
 ```typescript
 const value = sheet.getCell(1, 1);   // 1행, 1열 (A1)
@@ -2560,7 +2564,7 @@ const persons = wb.getPersons();
 | --------- | -------- | ------ |
 | `StyleNotFound { id }` | `style not found: {id}` | 스타일 ID가 스타일시트에 없음 |
 | `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | 등록된 스타일 수가 너무 많거나, untrusted 워크북에서 `add_style`이나 `set_conditional_format`이 검사하는 스타일 테이블의 항목이 130,860개를 넘습니다 |
-| `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | 열 너비 > 255 |
+| `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | 열 너비가 `0.0..=255.0` 범위를 벗어납니다(`NaN`, 음수, 무한대 포함). |
 | `RowHeightExceeded { height, max }` | `row height {height} exceeds maximum {max}` | 행 높이 > 409 |
 | `OutlineLevelExceeded { level, max }` | `outline level {level} exceeds maximum {max}` | 개요 수준 > 7 |
 

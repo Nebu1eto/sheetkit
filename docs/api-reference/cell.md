@@ -75,7 +75,7 @@ wb.setCellValue("Sheet1", "A3", true);
 wb.setCellValue("Sheet1", "A4", null); // clear cell
 
 // Date value
-wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672, iso: null });
+wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45000 });
 ```
 
 ### CellValue Type Mapping
@@ -86,7 +86,7 @@ wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672, iso: null });
 | `CellValue::Number(f64)` | `number` | Numeric value (integers stored as f64) |
 | `CellValue::Bool(bool)` | `boolean` | Boolean value |
 | `CellValue::Date(f64)` | `DateValue` | Date as Excel serial number |
-| `CellValue::Formula { expr, result }` | `string` | Formula expression (returned as string in TS) |
+| `CellValue::Formula { expr, result }` | `FormulaValue` / `FormulaValueInput` | `getCellValue` returns `FormulaValue`; `getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput` |
 | `CellValue::Error(String)` | `string` | Error value (e.g., "#DIV/0!") |
 | `CellValue::RichString(Vec<RichTextRun>)` | `string` | Rich text (returned as concatenated plain text in TS) |
 | `CellValue::Empty` | `null` | Empty cell |
@@ -100,17 +100,53 @@ wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45672, iso: null });
 
 ### DateValue (TypeScript)
 
-The exported TypeScript `DateValue` interface:
+The exported TypeScript types for dates and cell values:
 
 ```typescript
 interface DateValue {
   type: "date";   // always "date"
   serial: number;  // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
-  iso: string | null; // ISO 8601 string when converted; null in SheetData/toJSON or omitted in native results on failure
+  iso: string | null; // ISO 8601 string when converted, or null on failure
 }
+
+interface DateValueInput {
+  type: "date";
+  serial: number;
+  iso?: string | null; // optional and ignored on write
+}
+
+interface FormulaResultValueInput {
+  valueType: "empty" | "string" | "number" | "boolean" | "date" | "error" | "formula";
+  value?: string;
+  numberValue?: number;
+  boolValue?: boolean;
+  date?: DateValueInput;
+}
+
+interface FormulaValueInput {
+  type: "formula";
+  formula: string;
+  result?: FormulaResultValueInput;
+}
+
+type CellValueInput =
+  | string
+  | number
+  | boolean
+  | DateValueInput
+  | FormulaValueInput
+  | null;
 ```
 
-Date values have `type: 'date'` and `serial: number`. On conversion failure, native results (`getCellValue`, `evaluateFormula`, and `formula.result.date` in `getRows`, `getRowsIterator`, `SheetStreamReader`, and `getCols`) omit `iso`; `SheetData` and `toJSON` return `iso: null`. The exported TypeScript `DateValue` interface declares `iso` as `string | null`. For a valid date cell whose serial converts, native results include `iso` (returning signed expanded-year strings such as `+10000-01-01` for years after `9999`, through `262142-12-31`), while `SheetData` and `toJSON` slice JavaScript's `Date.prototype.toISOString()` output to 10 or 19 characters, so they may return truncated strings (such as `+010000-01`) for years after `9999`. Conversion fails for non-finite values, serials below `1`, fractional times rounding to `24:00:00`, or serials past the converter's calendar range; invalid stored cell values can fail the read before this conversion. For ordinary date cells, `getCols` and `openSheetReader` return the serial in `numberValue` and set `value` only if the native ISO conversion succeeds. `getRows` and `getRowsIterator` return `numberValue` without the formatted text. When writing a date, the serial determines the stored value. `fromJSON` accepts an omitted or `null` `iso`, or a string of at most 64 UTF-8 bytes; it does not validate ISO syntax or compare the string with the serial. Outside the public Rust date API, system-clock formulas (`TODAY()` and `NOW()`), and threaded-comment timestamps, the `chrono`-to-`jiff` migration retains the prior date conversion and formatting rules and the supported date text forms.
+Write APIs (`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`, `fromJSON`, and `JsStreamWriter`'s `writeRow`, `writeRows`, `writeRowWithStyle`) accept `CellValueInput`, so `iso` can be omitted when writing a date:
+
+```typescript
+wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45000 });
+```
+
+Native `JsStreamWriter` methods declare wider `string` fields for `type` and `valueType` (re-exported as `NativeDateValueInput`, `NativeFormulaValueInput`, and `NativeFormulaResultValueInput`), so any `CellValueInput` is structurally assignable to the native writer input. At runtime, both `JsStreamWriter` and the `Workbook` cell-write methods (`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`) share the native conversion: they check the top-level `type` and a cached result's `valueType`, and for a cached date they use `date.serial` without checking that `date.type` equals `'date'`, while `fromJSON` with `formulas: 'allow'` checks it. The `FormulaResultValueInput` declaration includes `valueType: 'formula'`, but write APIs reject nested formula results and unknown `valueType` values. At runtime, `'empty'` requires no payload field, `'boolean'` requires `boolValue`, `'number'` requires `numberValue`, `'date'` requires `date`, and `'string'` and `'error'` require `value`. In `fromJSON`, cached result values are validated only with the default `formulas: 'allow'` (which also rejects any defined payload field `value`, `numberValue`, `boolValue`, or `date` that does not match `valueType`, and requires finite `numberValue` and `date.serial`, `date.type === 'date'`, and strings of at most 32,767 UTF-8 bytes). With `formulas: 'text'`, `fromJSON` stores the formula source as text without validating the `result` value (an own accessor property on `result` is still rejected). With `formulas: 'reject'`, it rejects the formula object itself. `fromJSON` does not store `iso`, and a supplied `iso` string counts toward its retained-byte limit (`limits.maxRetainedBytes`).
+
+Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`, `SheetData`, `toJSON`, and `formula.result.date` in `getRows`, `getRowsIterator`, `SheetStreamReader`, and `getCols`) has `type: 'date'`, `serial: number`, and an own `iso` property (`string | null`). Both native reads and `SheetData`/`toJSON` produce the same `iso` strings: `YYYY-MM-DD` for whole-day serials and `YYYY-MM-DDTHH:MM:SS` (rounded to the second) for fractional serials, with a leading `+` for years `10000` through `262142` (such as `+10000-01-01` and `+262142-12-31T23:59:59`). Conversion fails and sets `iso: null` for non-finite values, serials below `1`, serials at `95051806` and above (after `262142-12-31`), and fractional times rounding to `24:00:00`; invalid stored cell values can fail the read before this conversion. For ordinary date cells, `getCols` and `openSheetReader` return the serial in `numberValue` and set `value` only if the ISO conversion succeeds; `getRows` and `getRowsIterator` return `numberValue` without `value`. When writing a date, `serial` determines the stored value and `iso` is optional and ignored (`JsStreamWriter` also accepts `iso: null`; `fromJSON` accepts an omitted, own `undefined`, or `null` `iso`, or a string of at most 64 UTF-8 bytes, without validating ISO syntax or comparing with `serial`). `set_cell_value` / `setCellValue` writes a plain date as a numeric cell with a date style; for newly written values, a `StreamWriter` date cell or a cached formula date result set through the write APIs is written as `t="d"` (`YYYY-MM-DDTHH:MM:SS`) only when `floor(serial)` is in `1..=2958465` (years `1900..=9999`) and the rounded time is below `24:00:00`. Other finite date serials are written as numeric cells without a `t` attribute, retaining any style (`s`) and formula (`<f>`). Unchanged `t="d"` cells already in an opened workbook keep `t="d"` and are not converted to numbers on save. Non-finite date serials are rejected before writing (`Error::StreamNonFiniteValue`, or `TypeError` in `fromJSON`); for cached formula dates, `fromJSON` validates the result value only with `formulas: 'allow'` (see above).
 
 ### Date Detection
 

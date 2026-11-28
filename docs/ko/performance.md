@@ -316,7 +316,7 @@ const bufV3 = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
 
 ### 쓰기 위주 워크로드
 
-순차적 행 쓰기에는 `StreamWriter`를 사용합니다. 각 `write_row()` 호출은 디스크의 임시 파일에 직접 기록하므로, 행 수에 관계없이 메모리 사용량이 일정하게 유지됩니다:
+순차적 행 쓰기에는 `StreamWriter`를 사용합니다. `StreamWriter`는 모든 행을 메모리에 보관하지 않고 완료된 행 XML을 임시 파일에 스풀하며, 현재 행은 버퍼링하고 열 설정과 병합 범위 같은 시트 메타데이터는 메모리에 유지합니다:
 
 ```typescript
 const wb = new Workbook();

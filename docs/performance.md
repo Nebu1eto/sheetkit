@@ -316,7 +316,7 @@ When saving a workbook opened in `lazy` mode, unchanged sheets are written direc
 
 ### For Write-Heavy Workloads
 
-Use `StreamWriter` for sequential row writes. Each `write_row()` writes directly to a temp file on disk, so memory usage stays constant regardless of the number of rows:
+Use `StreamWriter` for sequential row writes. `StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory:
 
 ```typescript
 const wb = new Workbook();

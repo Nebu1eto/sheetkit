@@ -158,7 +158,7 @@ SheetKit은 표준 `.xlsx` 외에도 다양한 Excel 파일 형식을 지원합�
 #### 지원 형식
 
 | 확장자 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `.xlsx` | 표준 스프레드시트 (기본값) |
 | `.xlsm` | 매크로 사용 스프레드시트 |
 | `.xltx` | 템플릿 |
@@ -227,7 +227,7 @@ await wb.save("with_macros.xlsm");  // 매크로가 보존됩니다
 | `CellValue::Number(n)`  | `number`        | 숫자 값 (내부적으로 f64로 저장)       |
 | `CellValue::Bool(b)`    | `boolean`       | 불리언 값                            |
 | `CellValue::Empty`      | `null`          | 빈 셀 / 값 지우기                    |
-| `CellValue::Formula{..}`| --              | 수식 (Rust 전용)                     |
+| `CellValue::Formula{..}`| `FormulaValue` / `FormulaValueInput` | `getCellValue`는 `FormulaValue`를 반환하며, `getRows`는 `formula` 필드를 포함합니다. `SheetData`는 수식 표현식을 셀 값으로 반환하고, `getRowsRaw`는 이를 `cellStringValues`에 담습니다. 쓰기 API는 `FormulaValueInput`을 받습니다. |
 | `CellValue::Error(e)`   | --              | `#DIV/0!` 같은 에러 값 (Rust 전용)   |
 
 #### Rust

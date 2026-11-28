@@ -158,7 +158,7 @@ SheetKit supports multiple Excel file formats beyond the standard `.xlsx`. When 
 #### Supported Formats
 
 | Extension | Description |
-|-----------|-------------|
+| ----------- | ------------- |
 | `.xlsx` | Standard spreadsheet (default) |
 | `.xlsm` | Macro-enabled spreadsheet |
 | `.xltx` | Template |
@@ -227,7 +227,7 @@ Read and write cell values. Cells are identified by sheet name and cell referenc
 | `CellValue::Number(n)`  | `number`        | Numeric value (stored as f64 internally)   |
 | `CellValue::Bool(b)`    | `boolean`       | Boolean value                              |
 | `CellValue::Empty`      | `null`          | Empty cell / clear value                   |
-| `CellValue::Formula{..}`| --              | Formula (Rust only)                        |
+| `CellValue::Formula{..}`| `FormulaValue` / `FormulaValueInput` | `getCellValue` returns `FormulaValue`; `getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput` |
 | `CellValue::Error(e)`   | --              | Error value such as `#DIV/0!` (Rust only)  |
 
 #### Rust

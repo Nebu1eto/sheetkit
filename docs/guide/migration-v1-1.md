@@ -34,8 +34,10 @@ If you are upgrading from 0.5.1, read
   rejected out-of-range shared-string indexes, while all readers could return
   non-finite numbers. A malformed cached formula result can be omitted without
   failing the read.
-- **Text keeps its whitespace.** Leading and trailing spaces in shared strings,
-  comments, inline strings, and formula text are no longer trimmed.
+- **Padded text keeps its whitespace.** Shared strings, inline strings,
+  comments, and formula text preserve padding around non-whitespace text,
+  subject to XML normalization; whitespace-only text is not preserved on every
+  read path, and ordinary worksheet reads still trim `<v>`.
 - **Node.js rows keep column positions.** Sparse `SheetData` rows are indexed
   from `minCol` with `null` for gaps, sparse CSV emits an empty field for each
   missing column from column A, and sparse HTML starts at the first buffered
@@ -60,6 +62,21 @@ If you are upgrading from 0.5.1, read
   prior date conversion and formatting rules and the supported date text
   forms (other 1.1 formula, formatting, and validation changes on this page
   still apply); see [Rust API](#rust-api).
+- **Date cells, `DATE`, and Node.js `DateValue`.** For newly written values,
+  `StreamWriter` dates and cached formula date results set through the write
+  APIs emit `t="d"` only when the serial converts to `YYYY-MM-DDTHH:MM:SS`
+  in years 1900–9999 with a rounded time below 24:00:00, and write a plain
+  numeric cell for other finite serials (on reopen, the fallback value
+  remains numeric unless the cell has a date number format and is read in
+  `DateInterpretation::NumFmt` mode); unchanged `t="d"` cells already in an
+  opened workbook are not converted to numbers on save;
+  `DATE` returns `#NUM!` before serial 0; and in Node.js, native `DateValue`
+  results always set `iso: null` on conversion failure (update code that
+  tested `'iso' in value`), while write APIs accept `DateValueInput` /
+  `CellValueInput` with optional `iso`. See
+  [Date cells and cached formula dates](#date-cells-and-cached-formula-dates),
+  [`DATE` before serial 0](#date-before-serial-0), and
+  [Date values and input types](#date-values-and-input-types).
 - **Stricter package checks.** Some malformed ZIP structures, part names, and
   shared parts that 1.0 opened now fail to open.
 - **CSV quoting.** Default CSV output also quotes fields that contain `;` or
@@ -222,11 +239,12 @@ No action is needed.
 
 ### Whitespace and line ends in text
 
-Text is kept as the file stores it. Leading and trailing spaces are no longer
-trimmed from shared strings without `xml:space="preserve"`, comments, inline
-strings, or formula text. Two XML rules still apply when reading: a CRLF line
-end in text becomes LF, and a newline or tab written raw inside an attribute
-value becomes a space.
+Shared strings (including those without `xml:space="preserve"`), inline strings,
+comments, and formula text preserve padding around non-whitespace text, subject
+to XML normalization; whitespace-only text is not preserved on every read path,
+and ordinary worksheet reads still trim `<v>`. Two XML rules still apply when
+reading: a CRLF line end in text becomes LF, and a newline or tab written raw
+inside an attribute value becomes a space.
 
 This affects files with padded text and code that relied on SheetKit trimming
 it. Trim values yourself where you need to.
@@ -448,6 +466,12 @@ These values now fail instead of being written:
   contains at least one row. In 1.0.1, a row-zero origin could pass if at least
   two rows were supplied and all were empty. An empty outer array still does
   not validate the origin.
+- In Rust, `sheetkit_core::sheet::set_default_col_width` now rejects `NaN`
+  and negative widths (including `-INFINITY`) with `Error::ColumnWidthExceeded`,
+  matching `set_col_width` (`0.0..=255.0` is accepted; 1.0.1 already rejected
+  widths above `255.0` including `+INFINITY`, but stored `NaN`, negative, and
+  `-INFINITY` values, for example `defaultColWidth="NaN"`). There is no
+  Node.js entry point for this function.
 
 Validate such values before writing them, or handle the error.
 
@@ -472,6 +496,64 @@ were, so a save that succeeded in 1.0 can fail in 1.1.
 
 Register every streamed style with `addStyle` / `add_style` before you save.
 Style indexes inside loaded files are written back unchanged, as in 1.0.
+
+### Date cells and cached formula dates
+
+Only two write paths create new `t="d"` cells: `StreamWriter` (for
+`CellValue::Date` and cached formula date results) and the workbook write
+APIs when storing a cached formula date result. Writing a plain date with
+`set_cell_value` / `setCellValue` still writes a numeric cell with a date
+style, as in 1.0.1.
+
+In 1.1, those newly written values use `t="d"` only when the internal
+converter can format the serial as `YYYY-MM-DDTHH:MM:SS` (rounded to the
+nearest second, as in 1.0.1): finite serials with `floor(serial)` in
+`1..=2958465` (years `1900..=9999`) whose rounded time is below `24:00:00`.
+Other finite date serials are written as
+numeric cells without a `t` attribute, retaining any style (`s`) and
+formula (`<f>`). An unchanged `t="d"` cell already in an opened workbook
+keeps its `t="d"` type and is not converted to a number on save; its `<v>`
+text is the original XML when the worksheet is copied unchanged, and the
+parsed value (for example, with surrounding XML whitespace trimmed) when
+the worksheet is rewritten. Non-finite date serials are rejected before
+writing with
+`Error::StreamNonFiniteValue` (or `TypeError` in `fromJSON`; for cached
+formula dates in `fromJSON`, cached result values are validated only with
+`formulas: 'allow'`, while `formulas: 'text'` stores the formula source as
+text without validating the result value and `formulas: 'reject'` rejects
+the formula object).
+
+Without a date number format, or when opened in `CellType` mode
+(`DateInterpretation::CellType` / `dateInterpretation: 'cellType'`), a
+fallback ordinary date reads back as a number (`CellValue::Number` in Rust;
+`number` in Node.js). APIs that expose cached formula results report a
+numeric result (`{ valueType: 'number', numberValue }` in Node.js).
+Instead of a cached result, `SheetData` returns the formula expression as
+the cell value and `getRowsRaw` stores it in `cellStringValues`. With a
+date number format and the default `NumFmt` mode
+(`DateInterpretation::NumFmt`), the ordinary value or exposed cached result
+reads back as a date.
+
+| Input (unstyled cell) | 1.0.1 bytes and read-back | 1.1.0 bytes and read-back |
+| --- | --- | --- |
+| `StreamWriter` `Date(2958465.5)` | `<c r="A1" t="d"><v>9999-12-31T12:00:00</v></c>` -> `Date(2958465.5)` | unchanged |
+| `StreamWriter` `Date(2958466)` | `t="d"` with `<v>+10000-01-01T00:00:00</v>` -> `Date` | `<c r="A1"><v>2958466</v></c>` -> `Number(2958466)` |
+| `StreamWriter` `Date(0.5)`, `Date(-1)`, `Date(95051806)` | `t="d"` with numeric `<v>` -> `Date` | no `t`, same `<v>` -> `Number` |
+| `StreamWriter` `Date(45458.9999999)` (rounds to `24:00`) | `t="d"` with `<v>45458.9999999</v>` -> `Date` | `<c r="A1"><v>45458.9999999</v></c>` -> `Number(45458.9999999)` |
+| Formula `1` with cached `Date(2958466)` | `<c r="A1" t="d"><f>1</f><v>+10000-01-01T00:00:00</v></c>` -> `Formula { result: Date }` | `<c r="A1"><f>1</f><v>2958466</v></c>` -> `Formula { result: Number(2958466) }` |
+
+Check unstyled streamed dates and cached formula dates whose finite serial
+has `floor(serial)` outside `1..=2958465` or whose time rounds to
+`24:00:00`. These values now read back as numbers unless date-style
+promotion applies. Apply a date style if you need date promotion under
+`DateInterpretation::NumFmt`, or handle numeric read-back. Only
+`set_cell_value` / `setCellValue` applies a date style automatically to a
+plain date value (not to a formula's cached date result); `set_cell_values` /
+`setCellValues`, `set_row_values` / `setRowValues`, `set_sheet_data` /
+`setSheetData`, `set_sheet_data_buffer` / `setSheetDataBuffer`, `fromJSON`,
+and `StreamWriter` (`write_row`, `write_rows`, `write_row_with_style` /
+`writeRow`, `writeRows`, `writeRowWithStyle`) do not apply a date style
+automatically.
 
 ### Saved text
 
@@ -695,6 +777,20 @@ Recalculate cached results you stored with 1.0 if they depend on blank cells.
 Some differences from Excel remain for cells that are not blank; they are
 listed in [Known Limitations](./known-limitations.md#criteria-lookups-and-logical-functions-on-non-blank-cells).
 
+### `DATE` before serial 0
+
+`DATE` now returns `#NUM!` when the resulting date is before `1899-12-31`
+(serial `0`). In 1.0.1 it returned a negative date serial.
+
+| Formula | 1.0.1 | 1.1.0 |
+| --- | --- | --- |
+| `DATE(1900,1,-5)` | date serial `-5` | `#NUM!` |
+| `DATE(1900,0,30)`, `DATE(1900,1,-1)` | date serial `-1` | `#NUM!` |
+| `DATE(1900,1,0)` | serial `0` | unchanged |
+| `DATE(1900,2,28)` / `DATE(1900,3,1)` | `59` / `61` | unchanged |
+
+Check formulas or tests that relied on negative serials from `DATE`.
+
 ## Node.js API
 
 ### `SheetData` rows
@@ -773,13 +869,73 @@ and throws a `TypeError` for any other value. The new default is the larger of
 10,000,000 slots and four slots per occupied cell. On trusted workbooks, `toJSON`,
 `toCSV`, and `toHTML` pass `Infinity`.
 
+### Date values and input types
+
+- **Native `DateValue` results always include `iso`.** Every native `DateValue`
+  (`getCellValue`, `evaluateFormula`, and `formula.result.date` in `getRows`,
+  `getRowsIterator`, `getCols`, and `SheetStreamReader`) now has an own `iso`
+  property set to `null` when conversion fails. In 1.0.1, native reads omitted
+  `iso` on failure: for example, serial `95051806` returned
+  `{ type: 'date', serial: 95051806 }` and now returns
+  `{ type: 'date', serial: 95051806, iso: null }`. In 1.0.1, `SheetData` and
+  `toJSON` already used `iso: null` when their own conversion failed; they
+  did not use the native cutoff. Ordinary date cells in `getCols` and
+  `SheetStreamReader` still omit `value` on `JsColCell` / `JsRowCell` when
+  conversion fails, and `getRows` / `getRowsIterator` still leave `value` unset.
+- **`SheetData` and `toJSON` match native `iso` text.** `SheetData` and
+  `toJSON` now produce the exact same `iso` strings as native reads (`YYYY-MM-DD`
+  or `YYYY-MM-DDTHH:MM:SS`). Years `10000` through `262142` have a leading `+`
+  and an unpadded year. Conversion returns `null` for non-finite serials,
+  serials below `1`, serials at `95051806` and above, or when the rounded time
+  reaches `24:00:00`. In 1.0.1, `SheetData` sliced `Date.prototype.toISOString()`
+  to 10 or 19 characters, which produced truncated text for years after `9999`.
+  For serials `95051806` and above, 1.0.1 returned sliced JavaScript ISO text
+  only if the rounded time was below `24:00:00` and the timestamp was in
+  range for JavaScript `Date`; otherwise it returned `null`. In 1.1.0 these
+  serials always return `iso: null`.
+
+  | Serial | 1.0.1 `SheetData` `iso` | 1.1.0 (same as native) |
+  | --- | --- | --- |
+  | `2958465` / `2958465.5` | `9999-12-31` / `9999-12-31T12:00:00` | unchanged |
+  | `2958466` | truncated text | `+10000-01-01` |
+  | `2958466.5` | truncated text | `+10000-01-01T12:00:00` |
+  | `95051805.9999942` (last convertible) | truncated text | `+262142-12-31T23:59:59` |
+  | `95051806` and above | sliced JS `toISOString()` text only when rounded time < `24:00:00` and within JS `Date` range; otherwise `null` | `null` |
+
+- **Date inputs without `iso`.** `@sheetkit/node` now exports `DateValueInput`
+  (`iso?: string | null`), `FormulaValueInput`, `FormulaResultValueInput`, and
+  `CellValueInput`. `setCellValue`, `setCellValues`, `setRowValues`,
+  `setSheetData`, `fromJSON`, and `JsStreamWriter` (`writeRow`, `writeRows`,
+  `writeRowWithStyle`) accept these input types; `iso` is optional and ignored
+  on write (`fromJSON` still requires an explicit `iso` to be `null`,
+  `undefined`, or a string of at most 64 UTF-8 bytes). The output type
+  `DateValue` keeps `iso: string | null`, and `JsStreamWriter` now accepts
+  `iso: null` directly (1.0.1 rejected an explicit `null` in `JsStreamWriter`).
+
+```typescript
+wb.setCellValue('Sheet1', 'A1', { type: 'date', serial: 45000 });
+```
+
+Check code that tested `'iso' in value`, `Object.hasOwn(value, 'iso')`, or
+deep-equal snapshots against native date objects without `iso: null`; check
+`value.iso !== null` instead.
+
 ### Arguments and errors
 
-- `Workbook` methods snapshot covered option, limit, and cell-value objects
-  using own properties only. Properties inherited from a prototype, including
-  class getters, are ignored, so polluting `Object.prototype` cannot set an
-  option on those calls. The standalone `SheetData` constructor reads
-  `maxPositionalCells` through normal JavaScript property lookup.
+- For covered option, limit, and cell-value objects, `Workbook` methods
+  copy own string-keyed properties into the native payload before passing
+  them to native code; properties inherited from a prototype (including
+  class getters) are not copied into the native payload. Copying runs the
+  getters for own properties it copies before the native call. `fromJSON`
+  validates cell data separately and rejects own accessors on fields it
+  reads, such as a date's `serial`, without invoking them. In cell-write
+  validation (used by `setCellValue`, `setCellValues`, `setRowValues`, and
+  `setSheetData`), `value.type` is still read on the original cell-value
+  object before the own-property check, so an inherited `type` getter can
+  run and throw before the native call (`setCellValues` also reads each
+  entry's `cell` and `value` through normal lookup). The standalone
+  `SheetData` constructor reads `maxPositionalCells` through normal
+  JavaScript property lookup.
 - A cell-value object whose `type` field does not match its other fields
   throws.
 - Buffer arguments (`openBuffer*`, `addImage`, `setSheetDataBuffer`) are read
@@ -880,7 +1036,11 @@ Outside the public Rust date API, system-clock formulas (`TODAY()` and
 `NOW()`), and threaded-comment timestamps below, the `chrono`-to-`jiff`
 migration retains the prior date conversion and formatting rules and the
 supported date text forms. Other 1.1 formula, number-format, and validation
-changes on this page still apply. Differences introduced by the migration:
+changes on this page still apply (including
+[Date cells and cached formula dates](#date-cells-and-cached-formula-dates),
+[`DATE` before serial 0](#date-before-serial-0), and
+[Date values and input types](#date-values-and-input-types)). Differences
+introduced by the migration:
 
 - **Public Rust date range (`-9999..=9999`).** `jiff::civil::Date` and
   `jiff::civil::DateTime` cover years `-9999` through `9999`, so

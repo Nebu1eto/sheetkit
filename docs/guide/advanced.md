@@ -488,7 +488,7 @@ Supported aggregate functions: `Sum`, `Count`, `Average`, `Max`, `Min`, `Product
 
 ### StreamWriter
 
-The StreamWriter provides a forward-only, streaming API for writing large sheets efficiently. Each row is written to a temporary file on disk instead of being kept in memory, and the rows are copied from that file into the workbook file when you save.
+`StreamWriter` provides a forward-only streaming API for writing large sheets. It spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. It serializes each row as XML and writes it through a buffer to that temporary file; on each save, SheetKit streams the recorded rows into the ZIP archive without loading all row XML into memory.
 
 Rows must be written in ascending order. Column widths must be set before writing any rows.
 
@@ -567,7 +567,7 @@ await wb.save('large_file.xlsx');
 
 #### Performance Notes
 
-The StreamWriter is optimized for large-scale writes. Each `write_row()` serializes the row to the temporary file right away, so memory use does not grow with the number of rows. `apply_stream_writer()` only registers the sheet in the workbook; the rows stay in the file until save copies them into the ZIP archive without parsing them again.
+`StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. Each `write_row()` call serializes the row as XML and writes it through a buffered writer to a temporary file created with `tempfile::tempfile()`. Dropping an unapplied writer closes the file. `apply_stream_writer()` flushes the buffer and transfers the file to the workbook, which reads the recorded row bytes into the ZIP archive on each save without loading the full sheet into memory.
 
 ---
 

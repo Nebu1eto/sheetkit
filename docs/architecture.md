@@ -166,12 +166,12 @@ Each pivot table gets its own dedicated cache. The cache definition specifies th
 
 ### StreamWriter
 
-The StreamWriter provides a forward-only API for generating large .xlsx files with constant memory usage regardless of the number of rows. Each `write_row()` call serializes the row as XML and appends it to a temporary file on disk. When the stream is applied to the workbook, a `StreamedSheetData` handle (containing the temp file reference and pre-built XML fragments for `<sheetViews>`, `<cols>`, `<mergeCells>`) is stored in the workbook. During save, the worksheet XML is composed by writing the header, streaming row data from the temp file directly into the ZIP entry, and appending the footer -- the full sheet XML never exists in memory at once.
+`StreamWriter` provides a forward-only API for generating large .xlsx files. `StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. Each `write_row()` call serializes the row as XML and writes it through a `BufWriter` to a temporary file. When the stream is applied to the workbook, the buffer is flushed and a `StreamedSheetData` handle (containing the temp file and pre-built XML fragments for `<sheetViews>`, `<cols>`, `<mergeCells>`) is stored in the workbook. On each save, the worksheet XML is composed by writing the header, streaming the recorded row bytes from the temp file into the ZIP entry, and appending the footer -- the full sheet XML never exists in memory at once.
 
 Key design decisions:
 
 - **Inline strings (`t="inlineStr"`)** are used instead of the shared string table (SST). This eliminates SST index remapping and allows each row to be serialized independently.
-- **Temp file buffering**: rows are written through a `BufWriter` to an unnamed temporary file (`tempfile::tempfile()`), which the operating system removes when it is closed.
+- **Temp file buffering**: rows are written through a userspace `BufWriter` to a temporary file created with `tempfile::tempfile()`. Dropping an unapplied writer closes the file; applying the writer flushes the buffer and transfers the file to the workbook, which reads it on each save.
 - **Cell values cannot be read from streamed sheets before save.** The workbook stores an empty placeholder `WorksheetXml` for sheet management; the actual data is only in the temp file. Save and reopen to read cells.
 
 Constraints:

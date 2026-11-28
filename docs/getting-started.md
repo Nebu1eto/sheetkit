@@ -200,32 +200,25 @@ SheetKit uses a typed cell value model. Every cell holds one of these variants:
 | Number  | `CellValue::Number(f64)`                        | `number`                 |
 | Bool    | `CellValue::Bool(bool)`                         | `boolean`                |
 | Empty   | `CellValue::Empty`                              | `null`                   |
-| Date    | `CellValue::Date(f64)`                          | `DateValue` (runtime: `{ type: 'date', serial: number, iso?: string \| null }`; declared `iso: string \| null`) |
-| Formula | `CellValue::Formula { expr, result }`           | *(set via formula eval)* |
+| Date    | `CellValue::Date(f64)`                          | `DateValue` (`{ type: 'date', serial: number, iso: string \| null }`; writes accept `DateValueInput` with optional `iso?: string \| null`) |
+| Formula | `CellValue::Formula { expr, result }`           | `FormulaValue` from `getCellValue` (`getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput`) |
 | Error   | `CellValue::Error(String)`                      | *(read-only)*            |
 
 ### Date Values
 
 Dates are stored as Excel serial numbers, where serial 1 is 1900-01-01 and serial 61 is 1900-03-01 (accounting for Excel's 1900 leap-year bug, where serial 60 is the nonexistent 1900-02-29). A date-time serial is the date's whole-day serial plus the fraction of the day since midnight (0.5 at noon). For dates before the epoch, the result can be negative: `1899-12-30T12:00:00` becomes `-0.5`. The reverse date conversion rejects serials below 1.
 
-To display a date correctly in Excel, you must apply a date number format style to the cell.
+`set_cell_value` / `setCellValue` automatically applies a date format when writing a plain date value.
 
 **Rust**
 
 ```rust
-use sheetkit::{CellValue, Style, NumFmtStyle, Workbook};
+use sheetkit::{CellValue, Workbook};
 
 let mut wb = Workbook::new();
 
 // Excel serial 45292 = 2024-01-01
 wb.set_cell_value("Sheet1", "A1", CellValue::Date(45292.0))?;
-
-// Apply a date format so Excel renders it as a date
-let style_id = wb.add_style(&Style {
-    num_fmt: Some(NumFmtStyle { num_fmt_id: Some(14), custom_format: None }),
-    ..Default::default()
-})?;
-wb.set_cell_style("Sheet1", "A1", style_id)?;
 ```
 
 **TypeScript**
@@ -234,14 +227,10 @@ wb.set_cell_style("Sheet1", "A1", style_id)?;
 const wb = new Workbook();
 
 // Excel serial 45292 = 2024-01-01
-wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292, iso: null });
-
-// Apply a date format so Excel renders it as a date
-const styleId = wb.addStyle({ numFmtId: 14 });
-wb.setCellStyle("Sheet1", "A1", styleId);
+wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292 });
 ```
 
-Date values have `type: 'date'` and `serial: number`. On conversion failure, native results (such as `getCellValue` and `evaluateFormula`) omit `iso`; `SheetData` and `toJSON` return `iso: null`. The exported TypeScript `DateValue` interface declares `iso` as `string | null`. For a valid date cell whose serial converts, native results include `iso` (e.g., `"2024-01-01"` or `"2024-01-01T12:00:00"`), and `SheetData` and `toJSON` may return truncated strings for years after `9999`. Invalid stored cell values can fail the read before this conversion. See [DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript).
+Every `DateValue` returned on read (native results such as `getCellValue` and `evaluateFormula`, as well as `SheetData` and `toJSON`) has `type: 'date'`, `serial: number`, and an own `iso: string | null` property. Both native reads and `SheetData`/`toJSON` produce the same `iso` strings (such as `"2024-01-01"`, `"2024-01-01T12:00:00"`, or `"+10000-01-01"` through `"+262142-12-31"`), and return `iso: null` when conversion fails (non-finite serials, serials below `1`, serials at `95051806` and above, or when the rounded time reaches `24:00:00`). Write APIs accept `DateValueInput` where `iso` is optional and ignored. Invalid stored cell values can fail the read before this conversion. See [DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript).
 
 ### Cell References
 
@@ -394,7 +383,7 @@ await wb.save("chart.xlsx");
 
 ## StreamWriter for Large Files
 
-The `StreamWriter` writes rows directly to a temporary file on disk, keeping memory usage constant regardless of the number of rows. Each `write_row()` call serializes the row as XML and appends it to the temp file. When saved, the row data is streamed from the temp file directly into the ZIP archive.
+`StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. Each `write_row()` call serializes the row as XML and writes it through a buffer to the temporary file. When saved, the row data is streamed from the temp file directly into the ZIP archive.
 
 Rows must be written in ascending order, and column widths must be set before writing any rows. After `apply_stream_writer`, cell values in the streamed sheet cannot be read directly -- save the workbook and reopen it to read the data.
 

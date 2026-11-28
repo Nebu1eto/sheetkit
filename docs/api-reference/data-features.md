@@ -999,7 +999,7 @@ const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 
 ### `fromJSON(sheet, data, options?)`
 
-Write an array of objects to a sheet. Keys become the header row, values fill the data rows.
+Write an array of objects to a sheet. By default, object keys supply the header row and property values fill the data rows. Property values accept `CellValueInput` (including `DateValueInput` with optional `iso?: string | null` and `FormulaValueInput`); see [DateValue (TypeScript)](./cell.md#datevalue-typescript).
 
 ```typescript
 const wb = new Workbook();

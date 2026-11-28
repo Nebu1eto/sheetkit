@@ -12,12 +12,13 @@ Rust crate(`sheetkit`, `sheetkit-core`), `@sheetkit/node` 패키지, CLI를 다�
 - **수식 제한 기본값.** untrusted 기본값이 크게 올라 `calculateAll` 같은 수식 작업이 훨씬 큰 워크북을 처리합니다. 신뢰할 수 없는 파일의 수식을 계산한다면 제한을 직접 낮추세요. [신뢰할 수 없는 파일 다루기](#신뢰할-수-없는-파일-다루기)를 참고하세요.
 - **수식 결과.** `A:A`, `1:1` 같은 열 전체 참조와 행 전체 참조를 계산하고, 빈 셀 처리는 기록된 확인에서 Excel과 일치하도록 바뀌었습니다. 이 때문에 일부 수식의 결과가 바뀝니다. [수식 계산](#수식-계산)을 참고하세요.
 - **일반 셀의 잘못된 값.** 읽기 API는 읽는 일반 셀의 범위를 벗어난 shared string 인덱스와 유한하지 않은 숫자를 거부합니다. 1.0.1의 `getCellValue`와 행 스트림 reader는 범위를 벗어난 shared string 인덱스를 이미 거부했지만, 모든 읽기 API가 유한하지 않은 숫자는 반환할 수 있었습니다. 수식의 잘못된 캐시 결과는 읽기를 실패시키지 않고 생략될 수 있습니다.
-- **텍스트 공백.** shared string, 메모, 인라인 문자열, 수식 텍스트의 앞뒤 공백을 더 이상 잘라 내지 않습니다.
+- **텍스트 공백.** shared string, 인라인 문자열, 메모, 수식 텍스트에서 XML 정규화 범위 안에서 공백이 아닌 텍스트 앞뒤의 공백을 유지합니다. 공백만 있는 텍스트는 모든 읽기 경로에서 보존되지 않으며, 일반 워크시트 읽기는 여전히 `<v>` 앞뒤 공백을 제거합니다.
 - **Node.js 행의 열 위치.** sparse `SheetData` 행은 `minCol`부터 인덱싱하며 빈 셀을 `null`로 채우고, sparse CSV는 A열부터 빈 열마다 빈 필드를 쓰며, sparse HTML은 버퍼의 첫 열부터 시작해 빈 열 여러 개를 빈 `colspan` 셀 하나로 표시할 수 있습니다. 값만 앞으로 모은 배열을 기대하던 코드는 고쳐야 합니다.
 - **스트림 쓰기의 스타일 ID.** 스트림으로 쓴 셀, 행, 열의 스타일 ID를 저장할 때 검사합니다. 존재하지 않는 ID가 남아 있으면 저장이 `style not found` 오류로 실패합니다.
 - **하이퍼링크와 조건부 서식의 참조.** 하이퍼링크 셀 참조는 어떤 A1 표기든 받아 표준 형태로 저장합니다. 조건부 서식 범위는 검사를 거치며, `A:A` 같은 열 전체 참조는 Excel과 같이 `A1:A1048576`으로 저장합니다.
 - **Rust struct literal.** `OpenLimits`, `FormulaLimits`, `OpenOptions`와 `sheetkit-xml`의 `SharedItems`, `PivotTableDefinition`에 공개 필드가 추가되었습니다. 1.0.1에 맞춰 모든 필드를 나열한 struct literal은 컴파일되지 않습니다. [Rust API](#rust-api)를 참고하세요.
 - **날짜 처리를 chrono에서 jiff로 전환.** Rust 날짜 변환 함수와 `CellValue`의 `From` 구현이 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`(-9999년~9999년 범위)을 사용합니다. `serial_to_date`와 `serial_to_datetime`은 9999-12-31 이후 시리얼에 `None`을 반환하고, `TODAY()`와 `NOW()`는 jiff로 로컬 시간대를 조회합니다. 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다(이 문서에 설명된 그 밖의 1.1 수식, 숫자 서식, 유효성 검사 변경은 여전히 적용됩니다). [Rust API](#rust-api)를 참고하세요.
+- **날짜 셀, `DATE`, Node.js `DateValue`.** 새로 쓰는 값에서 `StreamWriter` 날짜와 쓰기 API로 설정하는 수식의 캐시된 날짜 결과는 시리얼이 1900~9999년 범위에서 반올림 시각 24:00:00 미만의 `YYYY-MM-DDTHH:MM:SS`로 변환될 때만 `t="d"`로 저장하며, 그 밖의 유한한 시리얼은 일반 숫자 셀로 저장합니다(다시 열 때 셀에 날짜 숫자 서식이 있고 `DateInterpretation::NumFmt` 모드로 읽는 경우에만 날짜로 승격되며, 그 밖에는 숫자로 읽힙니다). 연 워크북에 이미 들어 있던 변경되지 않은 `t="d"` 셀은 저장 시 숫자로 변환되지 않습니다. `DATE`는 시리얼 0 이전 결과에 `#NUM!`을 반환합니다. Node.js에서는 네이티브 `DateValue` 결과가 변환 실패 시 항상 `iso: null`을 포함하므로 `'iso' in value`를 검사하던 코드를 확인하세요. 쓰기 API는 `iso`가 선택 사항인 `DateValueInput`과 `CellValueInput`을 받습니다. [날짜 셀과 캐시된 수식 날짜](#date-cells-and-cached-formula-dates), [시리얼 0 이전의 `DATE`](#date-before-serial-0), [날짜 값과 입력 타입](#date-values-and-input-types)을 참고하세요.
 - **더 엄격한 패키지 검사.** ZIP 구조, part 이름, 공유 part가 잘못된 파일 가운데 1.0에서 열리던 일부가 이제 열리지 않습니다.
 - **CSV 인용.** 기본 CSV 출력은 `;`나 TAB이 들어 있는 필드도 따옴표로 감쌉니다.
 - **저장된 바이트.** 워크시트의 행과 셀을 직접 쓰는 writer는 같은 워크시트 모델에 대해 serde writer와 동일한 바이트를 쓰지만, 1.1에서는 텍스트 직렬화, 차트와 드로잉의 루트, 피벗 캐시 레코드, 콘텐츠 유형 항목도 바뀌며 deflate backend에 따라 압축된 바이트가 1.0과 다를 수 있습니다. [저장된 archive의 압축 바이트](#저장된-archive의-압축-바이트)를 참고하세요.
@@ -121,7 +122,7 @@ trusted 워크북은 4 GiB를 넘는 암호화 파일을 저장하고 열 수 �
 
 ### 텍스트의 공백과 줄 끝
 
-텍스트를 파일에 적힌 그대로 읽습니다. `xml:space="preserve"`가 없는 shared string, 메모, 인라인 문자열, 수식 텍스트에서도 앞뒤 공백을 잘라 내지 않습니다. XML의 줄 끝 규칙에 따라 텍스트 안의 CRLF는 LF로 읽고, XML 속성 값 정규화 규칙에 따라 속성 값에 그대로 들어 있는 줄바꿈과 탭은 공백으로 읽습니다.
+`xml:space="preserve"`가 없는 shared string을 포함해 shared string, 인라인 문자열, 메모, 수식 텍스트는 XML 정규화 범위 안에서 공백이 아닌 텍스트 앞뒤의 공백을 유지합니다. 공백만 있는 텍스트는 모든 읽기 경로에서 보존되지 않으며, 일반 워크시트 읽기는 여전히 `<v>` 앞뒤 공백을 제거합니다. XML의 줄 끝 규칙에 따라 텍스트 안의 CRLF는 LF로 읽고, XML 속성 값 정규화 규칙에 따라 속성 값에 그대로 들어 있는 줄바꿈과 탭은 공백으로 읽습니다.
 
 **영향 범위:** 앞뒤에 공백이 있는 텍스트를 담은 파일, 그리고 SheetKit이 공백을 잘라 준다고 가정한 코드입니다.
 
@@ -292,6 +293,7 @@ wb.getCellHyperlink('Sheet1', 'B2'); // target은 'https://example.com/b'이고,
 - 음수 페이지 여백
 - 1,584pt보다 굵은 도형 선
 - Rust의 `set_sheet_data`는 바깥 배열에 행이 하나라도 있으면 `start_row = 0`을 거부합니다. 1.0.1에서는 행을 두 개 이상 전달하고 모든 행이 비어 있으면 시작 행이 0이어도 검사를 통과할 수 있었습니다. 바깥 배열이 비어 있으면 여전히 시작 위치를 검사하지 않습니다.
+- Rust의 `sheetkit_core::sheet::set_default_col_width`는 `set_col_width`와 같이 `NaN`과 음수 너비(`-INFINITY` 포함)를 `Error::ColumnWidthExceeded`로 거부합니다(`0.0..=255.0` 허용; 1.0.1에서도 `+INFINITY`를 포함해 `255.0`을 넘는 너비는 이미 거부했지만 `NaN`, 음수, `-INFINITY`는 그대로 저장해 `defaultColWidth="NaN"` 등이 기록될 수 있었습니다). Node.js에는 해당 함수가 없습니다.
 
 **영향 범위:** 이런 값을 검증 없이 넘기던 코드입니다.
 
@@ -321,6 +323,26 @@ await wb.save('report.xlsx');              // 등록하지 않았다면 'style n
 **영향 범위:** 스트림 쓰기에서 등록하지 않은 스타일 ID를 쓰던 코드입니다. 1.0에서는 저장이 성공했지만 1.1에서는 실패합니다.
 
 **대응:** 스트림에 쓰는 스타일 ID를 모두 `addStyle`로 등록한 뒤 저장하세요.
+
+### 날짜 셀과 캐시된 수식 날짜 {#date-cells-and-cached-formula-dates}
+
+새 `t="d"` 셀을 만드는 쓰기 경로는 두 곳뿐입니다. `StreamWriter`(`CellValue::Date`와 수식의 캐시된 날짜 결과)와 수식의 캐시된 날짜 결과를 저장하는 워크북 쓰기 API입니다. `set_cell_value` / `setCellValue`로 일반 날짜를 쓰는 경우에는 1.0.1과 마찬가지로 날짜 서식이 붙은 숫자 셀로 저장합니다.
+
+1.1에서는 이렇게 새로 쓰는 값에 대해 내부 변환기가 시리얼을 `YYYY-MM-DDTHH:MM:SS`(1.0.1과 같이 가장 가까운 초로 반올림)로 변환할 수 있을 때만 `t="d"`로 저장합니다. 즉 `floor(serial)`이 `1..=2958465`(`1900..=9999`년)이고 반올림된 시각이 `24:00:00` 미만인 유한 시리얼만 해당합니다. 그 밖의 유한한 날짜 시리얼은 `t` 속성 없이 숫자 셀로 기록되며, 기존 스타일(`s`)과 수식(`<f>`)은 유지됩니다. 연 워크북에 이미 들어 있던 변경되지 않은 `t="d"` 셀은 저장 시 `t="d"` 타입을 유지하며 숫자로 변환되지 않습니다. 이때 `<v>` 텍스트는 워크시트 XML을 그대로 복사하면 원본 그대로 유지되고, 워크시트를 다시 쓰면 파싱된 값(예: 앞뒤 XML 공백이 제거된 값)으로 기록됩니다. 유한하지 않은 날짜 시리얼은 쓰기 전에 `Error::StreamNonFiniteValue`(또는 `fromJSON`에서 `TypeError`)로 거부됩니다. 단, `fromJSON`에서 수식의 캐시된 결과 값은 기본값인 `formulas: 'allow'`에서만 검사하며, `formulas: 'text'`에서는 결과 값을 검사하지 않고 수식 원문을 텍스트로 저장하고 `formulas: 'reject'`에서는 수식 객체 자체를 거부합니다.
+
+날짜 숫자 서식이 없거나 `CellType` 모드(`DateInterpretation::CellType` / `dateInterpretation: 'cellType'`)로 열면 숫자로 저장된 일반 날짜 셀은 숫자(Rust `CellValue::Number`, Node.js `number`)로 읽힙니다. 수식의 캐시 결과를 제공하는 API는 숫자 결과(Node.js `{ valueType: 'number', numberValue }`)를 반환합니다. 캐시 결과 대신 `SheetData`는 수식 표현식을 셀 값으로 반환하고, `getRowsRaw`는 이를 `cellStringValues`에 담습니다. 날짜 숫자 서식이 있고 기본값인 `NumFmt` 모드(`DateInterpretation::NumFmt`)로 열면 일반 셀 값이나 API가 제공하는 캐시 결과는 날짜로 읽힙니다.
+
+| 입력 (스타일 없는 셀) | 1.0.1 저장 바이트 및 다시 읽기 | 1.1.0 저장 바이트 및 다시 읽기 |
+| --- | --- | --- |
+| `StreamWriter` `Date(2958465.5)` | `<c r="A1" t="d"><v>9999-12-31T12:00:00</v></c>` -> `Date(2958465.5)` | 변경 없음 |
+| `StreamWriter` `Date(2958466)` | `t="d"`와 `<v>+10000-01-01T00:00:00</v>` -> `Date` | `<c r="A1"><v>2958466</v></c>` -> `Number(2958466)` |
+| `StreamWriter` `Date(0.5)`, `Date(-1)`, `Date(95051806)` | `t="d"`와 숫자 `<v>` -> `Date` | `t` 없음, 같은 `<v>` -> `Number` |
+| `StreamWriter` `Date(45458.9999999)` (`24:00`으로 반올림) | `t="d"`와 `<v>45458.9999999</v>` -> `Date` | `<c r="A1"><v>45458.9999999</v></c>` -> `Number(45458.9999999)` |
+| 수식 `1`과 캐시된 `Date(2958466)` | `<c r="A1" t="d"><f>1</f><v>+10000-01-01T00:00:00</v></c>` -> `Formula { result: Date }` | `<c r="A1"><f>1</f><v>2958466</v></c>` -> `Formula { result: Number(2958466) }` |
+
+**영향 범위:** 날짜 스타일 없이 쓰는 스트림 날짜나 수식의 캐시된 날짜 결과 중 유한한 시리얼의 `floor(serial)`이 `1..=2958465` 범위를 벗어나거나 시각이 `24:00:00`으로 반올림되는 코드입니다. 날짜 서식 승격이 적용되지 않으면 이제 숫자로 읽힙니다.
+
+**대응:** `DateInterpretation::NumFmt`로 날짜 승격이 필요하면 셀에 날짜 스타일을 적용하거나, 숫자로 읽히는 경우를 처리하세요. 일반 날짜 값에 날짜 스타일을 자동으로 적용하는 API는 `set_cell_value` / `setCellValue`뿐입니다(수식의 캐시된 날짜 결과에는 자동 적용하지 않습니다). `set_cell_values` / `setCellValues`, `set_row_values` / `setRowValues`, `set_sheet_data` / `setSheetData`, `set_sheet_data_buffer` / `setSheetDataBuffer`, `fromJSON`, 그리고 `StreamWriter`(`write_row`, `write_rows`, `write_row_with_style` / `writeRow`, `writeRows`, `writeRowWithStyle`)는 날짜 스타일을 자동으로 적용하지 않습니다.
 
 ### 저장되는 텍스트
 
@@ -450,6 +472,21 @@ Rust에서 `sheetkit_core::formula::CellDataProvider`를 직접 구현했다면 
 
 **대응:** 테스트 기대값을 Excel 결과에 맞게 갱신하세요.
 
+### 시리얼 0 이전의 `DATE` {#date-before-serial-0}
+
+`DATE`는 계산된 날짜가 `1899-12-31`(시리얼 `0`) 이전이면 `#NUM!`을 반환합니다. 1.0.1에서는 음수 날짜 시리얼을 반환했습니다.
+
+| 수식 | 1.0.1 | 1.1.0 |
+| --- | --- | --- |
+| `DATE(1900,1,-5)` | 날짜 시리얼 `-5` | `#NUM!` |
+| `DATE(1900,0,30)`, `DATE(1900,1,-1)` | 날짜 시리얼 `-1` | `#NUM!` |
+| `DATE(1900,1,0)` | 시리얼 `0` | 변경 없음 |
+| `DATE(1900,2,28)` / `DATE(1900,3,1)` | `59` / `61` | 변경 없음 |
+
+**영향 범위:** `DATE`가 음수 시리얼을 반환하기를 기대하던 수식이나 테스트입니다.
+
+**대응:** 음수 날짜 시리얼을 기대하던 수식이나 테스트를 `#NUM!`에 맞게 수정하세요.
+
 ## Node.js API
 
 ### `SheetData` 행의 열 위치
@@ -515,9 +552,32 @@ const bufV3 = wb.getRowsBufferV2('Sheet1', { stringReferences: true }); // 반�
 
 `new SheetData(buffer, { maxPositionalCells })`로 위치 배열의 칸 수 제한을 지정할 수 있습니다. 양의 안전한 정수나 `Infinity`(제한 없음)를 받고, 다른 값은 `TypeError`를 던집니다. 새 기본값은 10,000,000칸과 값이 있는 셀당 4칸 중 큰 값입니다. trusted 워크북의 `toJSON`, `toCSV`, `toHTML`은 이 제한을 쓰지 않습니다.
 
+### 날짜 값과 입력 타입 {#date-values-and-input-types}
+
+- **네이티브 `DateValue` 결과는 항상 `iso`를 포함합니다.** 모든 네이티브 `DateValue` 결과(`getCellValue`, `evaluateFormula`, 그리고 `getRows`, `getRowsIterator`, `getCols`, `SheetStreamReader`의 `formula.result.date`)는 변환에 실패해도 자체 속성 `iso: null`을 가집니다. 1.0.1에서는 네이티브 읽기가 변환 실패 시 `iso`를 생략했습니다. 예를 들어 시리얼 `95051806`은 1.0.1에서 `{ type: 'date', serial: 95051806 }`였지만 1.1.0에서는 `{ type: 'date', serial: 95051806, iso: null }`입니다. 1.0.1에서도 `SheetData`와 `toJSON`은 자체 변환에 실패하면 `iso: null`을 반환했지만, 네이티브 변환과 같은 상한을 적용하지는 않았습니다. `getCols`와 `SheetStreamReader`의 일반 날짜 셀(`JsColCell` / `JsRowCell`)은 변환 실패 시 여전히 `value`를 생략하며, `getRows`와 `getRowsIterator`는 `value`를 설정하지 않습니다.
+- **`SheetData`와 `toJSON`의 `iso` 문자열이 네이티브와 일치합니다.** `SheetData`와 `toJSON`은 이제 네이티브 읽기와 완전히 같은 `iso` 문자열(`YYYY-MM-DD` 또는 `YYYY-MM-DDTHH:MM:SS`)을 반환합니다. `10000`년부터 `262142`년까지는 연도 앞에 `+`가 붙으며 연도 자릿수를 0으로 채우지 않습니다. 유한하지 않은 시리얼, `1` 미만 시리얼, `95051806` 이상 시리얼, 반올림 시각이 `24:00:00`인 경우에는 `null`을 반환합니다. 1.0.1의 `SheetData`는 `Date.prototype.toISOString()`을 10자 또는 19자로 잘랐으므로 `9999`년 이후에는 잘린 문자열이 나왔습니다. 1.0.1에서는 `95051806` 이상인 시리얼도 반올림된 시각이 `24:00:00` 미만이고 타임스탬프가 JavaScript `Date` 범위 안에 있을 때만 잘린 ISO 문자열을 반환했습니다. 그 밖에는 `null`을 반환했습니다. 1.1.0에서는 이 시리얼에 항상 `iso: null`을 반환합니다.
+
+  | 시리얼 | 1.0.1 `SheetData` `iso` | 1.1.0 (네이티브와 동일) |
+  | --- | --- | --- |
+  | `2958465` / `2958465.5` | `9999-12-31` / `9999-12-31T12:00:00` | 변경 없음 |
+  | `2958466` | 잘린 문자열 | `+10000-01-01` |
+  | `2958466.5` | 잘린 문자열 | `+10000-01-01T12:00:00` |
+  | `95051805.9999942` (마지막 변환 가능 값) | 잘린 문자열 | `+262142-12-31T23:59:59` |
+  | `95051806` 이상 | 반올림 시각이 `24:00:00` 미만이고 JS `Date` 범위 안일 때만 잘린 JS `toISOString()` 문자열을 반환하고, 그 밖에는 `null`을 반환했습니다 | `null` |
+
+- **`iso` 없는 날짜 입력.** `@sheetkit/node`는 `DateValueInput`(`iso?: string | null`), `FormulaValueInput`, `FormulaResultValueInput`, `CellValueInput`을 새로 내보냅니다. `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`, `fromJSON`, `JsStreamWriter`(`writeRow`, `writeRows`, `writeRowWithStyle`)는 이 입력 타입을 받으며, `iso`는 선택 사항이고 쓰기 시 무시됩니다(`fromJSON`은 명시된 `iso`가 `null`, `undefined`, 또는 UTF-8 64바이트 이하의 문자열인지 여전히 검사합니다). 출력 타입 `DateValue`는 `iso: string | null`을 유지하며, 네이티브 `JsStreamWriter`도 이제 명시적 `iso: null`을 직접 받아들입니다(1.0.1의 `JsStreamWriter`는 명시적 `null`을 거부했습니다).
+
+```typescript
+wb.setCellValue('Sheet1', 'A1', { type: 'date', serial: 45000 });
+```
+
+**영향 범위:** 네이티브 날짜 결과에 `'iso' in value`, `Object.hasOwn(value, 'iso')`, 또는 `iso: null`이 없는 deep-equal 스냅샷을 검사하던 코드입니다.
+
+**대응:** `value.iso !== null`로 변환 여부를 확인하도록 바꾸세요.
+
 ### 인수와 오류
 
-- `Workbook` 메서드는 대상 옵션, 제한, 셀 값 객체를 자체 속성만 사용해 스냅샷합니다. 프로토타입에서 상속된 속성은 클래스의 getter를 포함해 무시하므로, 애플리케이션의 다른 곳에서 `Object.prototype`이 오염되어도 이러한 호출의 열기 옵션, 저장 제한, 스타일 필드, 캐시된 수식 결과가 바뀌지 않습니다. 자체 속성의 getter는 네이티브 호출 전에 실행됩니다. 독립 `SheetData` 생성자는 일반 JavaScript 속성 조회로 `maxPositionalCells`를 읽습니다.
+- `Workbook` 메서드는 스냅샷 대상인 옵션, 제한, 셀 값 객체를 네이티브 코드에 넘기기 전에 자체 문자열 키 속성만 네이티브 페이로드에 복사하며, 프로토타입에서 상속된 속성(클래스의 getter 포함)은 복사하지 않습니다. 복사 과정에서 복사 대상 자체 속성의 getter가 네이티브 호출 전에 실행될 수 있습니다. `fromJSON`은 셀 데이터를 별도로 검증하며, 날짜의 `serial`처럼 읽는 필드가 자체 accessor 속성이면 getter를 실행하지 않고 오류를 던집니다. 다만 `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`의 셀 쓰기 검증에서는 자체 속성 검사 전에 원래 셀 값 객체의 `value.type`을 읽으므로, 상속된 `type` getter가 네이티브 호출 전에 실행되어 오류를 던질 수 있습니다(`setCellValues`는 각 항목의 `cell`과 `value`도 일반 속성 조회로 읽습니다). 독립 `SheetData` 생성자는 일반 JavaScript 속성 조회로 `maxPositionalCells`를 읽습니다.
 - Buffer 인수(`openBuffer*`, `addImage`, `setSheetDataBuffer`)는 다른 인수를 모두 읽은 뒤에 읽습니다. getter가 Buffer의 메모리를 detach, transfer하거나 줄이면 호출은 이미 해제된 메모리가 아니라 그 이후의 Buffer(대개 빈 Buffer)를 봅니다.
 - `type` 필드가 나머지 필드와 맞지 않는 셀 값 객체는 오류를 던집니다.
 - 짝이 없는 UTF-16 서로게이트가 든 비밀번호는 오류를 던집니다.
@@ -581,7 +641,7 @@ let date = jiff::civil::date(2025, 1, 15);
 wb.set_cell_value("Sheet1", "A1", CellValue::from(date))?;
 ```
 
-공개 Rust 날짜 API, 아래 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다. 이 문서에 설명된 그 밖의 1.1 수식, 숫자 서식, 유효성 검사 변경은 여전히 적용됩니다. 전환으로 인해 달라지는 점은 다음 세 가지입니다.
+공개 Rust 날짜 API, 아래 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다. 이 문서에 설명된 그 밖의 1.1 수식, 숫자 서식, 유효성 검사 변경은 여전히 적용됩니다([날짜 셀과 캐시된 수식 날짜](#date-cells-and-cached-formula-dates), [시리얼 0 이전의 `DATE`](#date-before-serial-0), [날짜 값과 입력 타입](#date-values-and-input-types) 포함). 전환으로 인해 달라지는 점은 다음 세 가지입니다.
 
 - **공개 Rust 날짜 범위(`-9999..=9999`).** `jiff::civil::Date`와 `jiff::civil::DateTime`은 `-9999`년부터 `9999`년까지를 다루므로, `date_to_serial`, `datetime_to_serial`, `CellValue::from`에 이 범위 밖의 날짜를 더 이상 넘길 수 없습니다(1.0.1의 `chrono` 타입은 `-262143`~`262142`년을 허용했습니다). 출력 쪽에서는 `serial_to_date`와 `serial_to_datetime`이 `floor(serial) >= 2958466`(`9999-12-31` 이후; 1.0.1은 `262142-12-31`까지 변환했습니다)일 때 `None`을 반환합니다. `2958465.5`는 여전히 `9999-12-31` / `9999-12-31T12:00:00`으로 변환됩니다. 표현 가능한 모든 값의 결과는 1.0.1과 같습니다(유한하지 않은 값, 1 미만 시리얼, 그리고 `serial_to_datetime`에서 시각 소수부가 24:00:00으로 반올림되는 경우에 `None`을 반환하는 동작도 그대로입니다).
 - **`TODAY()`와 `NOW()`의 시계와 시간대.** 두 함수는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를 읽습니다. 먼저 성공적으로 조회한 시간대 캐시를 최대 5분간 재사용하며, 캐시가 비었거나 만료된 경우 `TZ` 환경 변수가 설정되어 있으면 Windows를 포함해 그 값을 플랫폼 설정보다 먼저 확인하고, 그렇지 않으면 플랫폼 설정을 사용합니다. jiff는 선택한 시간대 데이터베이스에서 시간대 이름을 조회하며, 이 데이터베이스는 번들에 포함된 것일 수 있습니다. 이전에 캐시한 시간대를 재사용하지 않도록 프로세스를 시작하기 전에 `TZ`를 설정하세요. 설정된 `TZ`를 해석할 수 없거나 플랫폼 조회에 실패하면 캐시하지 않고 UTC처럼 동작하는 `Etc/Unknown`을 사용합니다. 특수한 환경에서는 1.0.1과 다르게 해석될 수 있습니다. Windows에서도 `TZ`가 적용되며, 잘못된 `TZ`는 `Etc/Unknown`(UTC)으로 처리됩니다(1.0.1에서는 Unix의 `chrono`가 잘못된 `TZ` 뒤에 호스트 시간대를 먼저 시도하고 그것도 실패할 때만 UTC를 기본값으로 사용했습니다). Windows에서는 jiff가 Windows 시간대 키를 IANA 시간대로 매핑하며, Windows의 자동 일광 절약 시간제(DST) 조정을 끈 상태의 동작은 검증되지 않았습니다. 1970년 이전이거나 jiff의 범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난 시계 값은 더 이상 panic을 일으키지 않으며(1.0.1은 1970년 이전 시계에서 panic했습니다), 범위 밖의 시계에서는 `TODAY()`와 `NOW()`가 `#NUM!`을 반환합니다.

@@ -1062,7 +1062,7 @@ const html2 = wb.toHTML("Sheet1", { className: "data-table" });
 
 ### `fromJSON(sheet, data, options?)`
 
-객체 배열을 시트에 씁니다. 키가 헤더 행이 되고 값이 데이터 행을 채웁니다.
+객체 배열을 시트에 씁니다. 기본적으로 객체의 키가 헤더 행을 구성하고 속성 값이 데이터 행을 채웁니다. 속성 값은 `CellValueInput`(`iso?: string | null`이 선택 사항인 `DateValueInput`과 `FormulaValueInput` 포함)을 받습니다. [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
 
 ```typescript
 const wb = new Workbook();

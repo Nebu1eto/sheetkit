@@ -11,7 +11,7 @@
 | 숫자 | `CellValue::Number(f64)` | `number` | 정수와 실수 모두 f64로 저장 |
 | 불리언 | `CellValue::Bool(bool)` | `boolean` | true / false |
 | 날짜 | `CellValue::Date(f64)` | `DateValue` | Excel 시리얼 번호로 저장 |
-| 수식 | `CellValue::Formula { expr, result }` | `string` (수식 문자열) | 수식 및 캐시된 결과 |
+| 수식 | `CellValue::Formula { expr, result }` | `FormulaValue` / `FormulaValueInput` | `getCellValue`는 `FormulaValue`를 반환하며, `getRows`는 `formula` 필드를 포함합니다. `SheetData`는 수식 표현식을 셀 값으로 반환하고, `getRowsRaw`는 이를 `cellStringValues`에 담습니다. 쓰기 API는 `FormulaValueInput`을 받습니다. |
 | 오류 | `CellValue::Error(String)` | `string` (오류 문자열) | #DIV/0!, #N/A 등 |
 | 서식 있는 텍스트 | `CellValue::RichString(Vec<RichTextRun>)` | `string` (연결된 텍스트) | 여러 서식 run으로 구성된 텍스트 |
 
@@ -24,17 +24,53 @@
 
 ### DateValue (TypeScript)
 
-TypeScript의 공개 `DateValue` 인터페이스입니다.
+날짜와 셀 값에 대해 공개하는 TypeScript 타입은 다음과 같습니다.
 
 ```typescript
 interface DateValue {
   type: "date";     // always "date"
   serial: number;   // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
-  iso: string | null; // ISO 8601 string when converted; null in SheetData/toJSON or omitted in native results on failure
+  iso: string | null; // ISO 8601 string when converted, or null on failure
 }
+
+interface DateValueInput {
+  type: "date";
+  serial: number;
+  iso?: string | null; // optional and ignored on write
+}
+
+interface FormulaResultValueInput {
+  valueType: "empty" | "string" | "number" | "boolean" | "date" | "error" | "formula";
+  value?: string;
+  numberValue?: number;
+  boolValue?: boolean;
+  date?: DateValueInput;
+}
+
+interface FormulaValueInput {
+  type: "formula";
+  formula: string;
+  result?: FormulaResultValueInput;
+}
+
+type CellValueInput =
+  | string
+  | number
+  | boolean
+  | DateValueInput
+  | FormulaValueInput
+  | null;
 ```
 
-날짜 값에는 `type: 'date'`와 `serial: number`가 있습니다. 변환에 실패하면 네이티브 결과(`getCellValue`, `evaluateFormula`, 그리고 `getRows`, `getRowsIterator`, `SheetStreamReader`, `getCols`의 `formula.result.date`)는 `iso`를 생략하고, `SheetData`와 `toJSON`은 `iso: null`을 반환합니다. TypeScript의 공개 `DateValue` 인터페이스는 `iso`를 `string | null`로 선언합니다. 유효한 날짜 셀에서 시리얼이 변환되면 네이티브 결과는 `iso`를 포함하며(`9999`년 이후 연도에서는 `262142-12-31`까지 `+10000-01-01` 같은 부호 있는 확장 연도 문자열을 반환합니다), `SheetData`와 `toJSON`은 JavaScript의 `Date.prototype.toISOString()` 결과를 10자 또는 19자로 자르므로 `9999`년 이후 연도에서는 `+010000-01`처럼 잘린 문자열을 반환할 수 있습니다. 유한하지 않은 값, `1` 미만 시리얼, 시각 소수부가 `24:00:00`으로 반올림되는 값, 또는 각 변환기의 달력 범위를 넘는 값에서는 변환에 실패하며, 저장된 셀 값이 잘못되어 있으면 이 변환 전에 읽기가 실패할 수 있습니다. 일반 날짜 셀은 `getCols`와 `openSheetReader`에서 시리얼을 `numberValue`에 담아 반환하며, 네이티브 ISO 변환에 성공한 경우에만 `value`를 설정합니다. `getRows`와 `getRowsIterator`는 서식 문자열 없이 `numberValue`를 반환합니다. 날짜를 쓸 때 저장되는 값은 시리얼로 결정됩니다. `fromJSON`에서 `iso`는 생략하거나 `null` 또는 UTF-8 기준 64바이트 이하의 문자열로 지정할 수 있습니다. ISO 문법을 검사하거나 문자열을 시리얼과 비교하지는 않습니다. 공개 Rust 날짜 API, 시스템 시계 수식(`TODAY()`와 `NOW()`), 스레드 댓글 타임스탬프를 제외하면 `chrono`에서 `jiff`로의 전환은 기존의 날짜 변환·서식 규칙과 지원하는 날짜 텍스트 형식을 그대로 유지합니다.
+쓰기 API(`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`, `fromJSON`, 그리고 `JsStreamWriter`의 `writeRow`, `writeRows`, `writeRowWithStyle`)는 `CellValueInput`을 받으므로, 날짜를 쓸 때 `iso`를 생략할 수 있습니다.
+
+```typescript
+wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45000 });
+```
+
+네이티브 `JsStreamWriter` 메서드는 `type`과 `valueType`에 더 넓은 `string` 필드를 선언하므로(`NativeDateValueInput`, `NativeFormulaValueInput`, `NativeFormulaResultValueInput`으로 다시 내보냅니다), 모든 `CellValueInput`은 네이티브 라이터 입력에 구조적으로 호환됩니다. 런타임에서 `JsStreamWriter`와 `Workbook`의 셀 쓰기 메서드(`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`)는 같은 네이티브 변환을 공유하여 최상위 `type`과 캐시된 결과의 `valueType`을 검사하지만, 캐시된 날짜에서는 `date.type`이 `'date'`인지 검사하지 않고 `date.serial`을 사용합니다. 반면 `fromJSON`은 `formulas: 'allow'`일 때 이를 검사합니다. `FormulaResultValueInput` 타입 선언에는 `valueType: 'formula'`가 포함되지만, 쓰기 API는 중첩된 수식 결과와 알 수 없는 `valueType`을 거부합니다. 런타임에서 `'empty'`는 값 필드가 필요 없으며, `'boolean'`에는 `boolValue`, `'number'`에는 `numberValue`, `'date'`에는 `date`, `'string'`과 `'error'`에는 `value`가 필요합니다. `fromJSON`은 기본값인 `formulas: 'allow'`에서만 캐시된 결과 값을 검사합니다. 이 모드에서는 `valueType`과 맞지 않는 정의된 값 필드(`value`, `numberValue`, `boolValue`, `date`)도 거부하며, 유한한 `numberValue`와 `date.serial`, `date.type === 'date'`, UTF-8 32,767바이트 이하의 문자열을 요구합니다. `formulas: 'text'`에서는 결과 값을 검사하지 않고 수식 원문을 텍스트로 저장합니다(단, `result`의 자체 accessor 속성은 여전히 거부합니다). `formulas: 'reject'`에서는 수식 객체 자체를 거부합니다. `fromJSON`은 `iso`를 저장하지 않으며, 전달된 `iso` 문자열은 `fromJSON`의 보관 바이트 제한(`limits.maxRetainedBytes`)에 포함됩니다.
+
+읽기에서 반환되는 모든 `DateValue`(`getCellValue`, `evaluateFormula`, `SheetData`, `toJSON`, 그리고 `getRows`, `getRowsIterator`, `SheetStreamReader`, `getCols`의 `formula.result.date`)는 `type: 'date'`, `serial: number`와 함께 자체 속성 `iso`(`string | null`)를 가집니다. 네이티브 읽기와 `SheetData`/`toJSON` 모두 같은 `iso` 문자열을 반환합니다. 정수 시리얼은 `YYYY-MM-DD`, 시각 소수부가 있는 시리얼은 가장 가까운 초로 반올림한 `YYYY-MM-DDTHH:MM:SS` 형식이며, `10000`년~`262142`년은 앞에 `+`가 붙습니다(예: `+10000-01-01`, `+262142-12-31T23:59:59`). 유한하지 않은 값, `1` 미만 시리얼, `95051806` 이상 시리얼(`262142-12-31` 이후), 시각 소수부가 `24:00:00`으로 반올림되는 값에서는 변환에 실패하여 `iso: null`이 되며, 저장된 셀 값이 잘못되어 있으면 이 변환 전에 읽기가 실패할 수 있습니다. 일반 날짜 셀은 `getCols`와 `openSheetReader`에서 시리얼을 `numberValue`에 담아 반환하며, ISO 변환에 성공한 경우에만 `value`를 설정합니다. `getRows`와 `getRowsIterator`는 `value` 없이 `numberValue`를 반환합니다. 날짜를 쓸 때는 `serial`이 저장 값을 결정하고 `iso`는 선택 사항이며 무시됩니다(`JsStreamWriter`도 `iso: null`을 직접 받으며, `fromJSON`에서는 `iso`를 생략하거나 자체 `undefined`, `null`, 또는 UTF-8 64바이트 이하 문자열로 지정할 수 있고 ISO 문법 검사나 `serial` 비교는 하지 않습니다). `set_cell_value` / `setCellValue`는 일반 날짜를 날짜 스타일이 적용된 숫자 셀로 기록하며, 새로 쓰는 값에서 `StreamWriter`의 날짜 셀과 쓰기 API로 설정하는 수식의 캐시된 날짜 결과는 `floor(serial)`이 `1..=2958465`(`1900..=9999`년)이고 반올림 시각이 `24:00:00` 미만일 때만 `t="d"`(`YYYY-MM-DDTHH:MM:SS`)로 기록합니다. 그 밖의 유한한 날짜 시리얼은 `t` 속성 없이 숫자 셀로 기록되며, 기존 스타일(`s`)과 수식(`<f>`)은 유지됩니다. 연 워크북에 이미 들어 있던 변경되지 않은 `t="d"` 셀은 저장 시 `t="d"`를 유지하며 숫자로 변환되지 않습니다. 유한하지 않은 날짜 시리얼은 쓰기 전에 거부됩니다(`Error::StreamNonFiniteValue`, `fromJSON`에서는 `TypeError`). 수식의 캐시된 날짜 결과의 경우 `fromJSON`은 기본값인 `formulas: 'allow'`에서만 결과 값을 검사합니다(위 설명 참고).
 
 > 날짜와 시각을 함께 나타내는 시리얼은 날짜의 정수 시리얼에 자정부터 지난 하루의 비율을 더한 값입니다(정오는 0.5입니다). 1900년 윤년 버그가 포함되어 있으며 SheetKit은 이를 올바르게 처리합니다.
 
@@ -116,7 +152,7 @@ wb.setCellValue("Sheet1", "C1", true);
 wb.setCellValue("Sheet1", "D1", null);      // clear
 
 // Date
-wb.setCellValue("Sheet1", "E1", { type: "date", serial: 45458, iso: null });
+wb.setCellValue("Sheet1", "E1", { type: "date", serial: 45000 });
 ```
 
 > 시트 이름이 존재하지 않거나 셀 참조가 유효하지 않으면 오류가 발생합니다.

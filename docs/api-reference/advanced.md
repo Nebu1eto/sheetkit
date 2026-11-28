@@ -932,6 +932,8 @@ Some public helpers still read every position of a range: `Evaluator::expand_ran
 
 `DATE`, `TODAY`, `NOW`, `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE`, `SECOND`, `DATEDIF`, `EDATE`, `EOMONTH`, `DATEVALUE`, `WEEKDAY`, `WEEKNUM`, `NETWORKDAYS`, `WORKDAY`
 
+`DATE` returns `#NUM!` when the resulting date is before `1899-12-31` (serial `0`) or after `9999-12-31` (`DATE(1900,1,0)` returns `0`).
+
 `TODAY()` and `NOW()` resolve the local time zone through `jiff::tz::TimeZone::system()`, which first reuses a cached successful lookup for up to five minutes. On a cache miss, it checks `TZ` when set (including on Windows) before the platform setting. Jiff resolves zone names in its selected time-zone database, which may be bundled. Set `TZ` before starting the process to avoid reusing a previously cached zone. A set `TZ` it cannot resolve or a failed platform lookup is not cached and yields `Etc/Unknown`, which behaves like UTC. On Windows, jiff maps the Windows time-zone key to an IANA zone; behavior with Windows' automatic daylight-saving adjustment disabled has not been verified. Clock readings before 1970 or outside jiff's instant range (`-009999-01-02T01:59:59Z` through `9999-12-30T22:00:00.999999999Z`) no longer cause a panic (1.0.1 panicked for clocks before 1970); out-of-range clocks return `#NUM!`.
 
 #### Lookup (11 functions)
@@ -1077,7 +1079,7 @@ wb.deletePivotTable("SalesPivot");
 
 ## StreamWriter
 
-The `StreamWriter` provides a forward-only streaming API for writing large sheets with constant memory usage. Each `write_row()` call writes directly to an anonymous temporary file on disk. On Unix the file has no name in the temporary directory, so nothing can replace it, and the operating system releases it when the writer is released or the process exits, including on a crash. During save, exactly the row bytes the writer recorded are streamed from that file into the ZIP archive without loading the full sheet into memory.
+`StreamWriter` provides a forward-only streaming API for writing large sheets. `StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. Each `write_row()` call serializes the row as XML and writes it through a `BufWriter` to a temporary file created with `tempfile::tempfile()`. Dropping an unapplied writer closes that file; applying the writer flushes the buffer and transfers the file to the workbook, which reads the recorded row bytes from it into the ZIP archive on each save without loading the full sheet into memory. On Unix, `tempfile::tempfile()` creates the file without a directory entry where supported, and otherwise creates it by name and attempts to unlink it immediately; on Windows, it marks the file delete-on-close.
 
 Rows must be written in ascending order. Streamed sheets use inline strings instead of the shared string table. Cell values in streamed sheets cannot be read directly after `apply_stream_writer` -- save and reopen the workbook to read the data.
 
@@ -1154,7 +1156,9 @@ Set the width for a range of columns (inclusive). Must be called before any `wri
 
 #### `write_row(row, values)` / `writeRow(row, values)`
 
-Write a row of values. Row numbers are 1-based and must be written in ascending order.
+Write a row of values. Row numbers are 1-based and must be written in ascending order. In Node.js, `writeRow`, `writeRows`, and `writeRowWithStyle` accept `CellValueInput` (including `DateValueInput` with optional `iso?: string | null` and `FormulaValueInput`) and accept `iso: null` directly.
+
+A `CellValue::Date` (or a formula's cached `CellValue::Date`) written through `StreamWriter` is emitted as `t="d"` (`YYYY-MM-DDTHH:MM:SS`, rounded to the nearest second) only when `floor(serial)` is in `1..=2958465` (years `1900..=9999`) and the rounded time is below `24:00:00`. Other finite date serials are written as numeric cells without a `t` attribute, retaining any style (`s`) and formula (`<f>`), so without a date number-format style (or under `DateInterpretation::CellType`) they read back as a number or numeric cached formula result. Non-finite date serials (including cached formula dates) are rejected before writing with `StreamNonFiniteValue`.
 
 #### `add_merge_cell(reference)` / `addMergeCell(reference)`
 
@@ -1322,7 +1326,7 @@ assert_eq!(date, roundtrip);
 
 `jiff::civil::Date` and `jiff::civil::DateTime` are serde-serializable (`jiff`'s `serde` feature is enabled in `sheetkit-core`).
 
-The `-9999..=9999` year range applies at the public Rust `jiff` conversion boundary: `date_to_serial`, `datetime_to_serial`, and `CellValue::from` accept only `jiff::civil::Date` / `jiff::civil::DateTime` values in years `-9999` through `9999` (1.0.1's `chrono` types allowed `-262143` through `262142`), and `serial_to_date` / `serial_to_datetime` return `None` after `9999-12-31` (1.0.1 converted through `262142-12-31`). Outside the public Rust date API, system-clock formulas (`TODAY()` and `NOW()`), and threaded-comment timestamps, the `chrono`-to-`jiff` migration retains the prior date conversion and formatting rules and the supported date text forms. See [DateValue (TypeScript)](./cell.md#datevalue-typescript).
+The `-9999..=9999` year range applies at the public Rust `jiff` conversion boundary: `date_to_serial`, `datetime_to_serial`, and `CellValue::from` accept only `jiff::civil::Date` / `jiff::civil::DateTime` values in years `-9999` through `9999` (1.0.1's `chrono` types allowed `-262143` through `262142`), and `serial_to_date` / `serial_to_datetime` return `None` after `9999-12-31` (1.0.1 converted through `262142-12-31`). Separately, for newly written values, `StreamWriter` date cells and cached formula date results set through the write APIs emit `t="d"` only for serials converting to `YYYY-MM-DDTHH:MM:SS` in years `1900..=9999` with rounded time below `24:00:00` (unchanged `t="d"` cells already in an opened workbook are not converted to numbers on save), and `DATE` returns `#NUM!` before serial `0`. See [DateValue (TypeScript)](./cell.md#datevalue-typescript) and [Migrating to 1.1](../guide/migration-v1-1.md).
 
 ### `is_date_num_fmt(num_fmt_id)` (Rust only)
 
@@ -1943,7 +1947,7 @@ const sheet = new SheetData(buf);
 
 #### `getCell(row, col)`
 
-Returns the decoded value for a single cell, or `null` if empty. Row and column are 1-based. The return type depends on the cell type: `number` for numeric cells, `DateValue` (`{ type: 'date', serial, iso }`) for date cells, `string` for string/error/formula cells, and `boolean` for boolean cells. If the serial cannot be converted, `iso` is `null`. For years after `9999`, the string may be truncated. See [DateValue (TypeScript)](./cell.md#datevalue-typescript).
+Returns the decoded value for a single cell, or `null` if empty. Row and column are 1-based. The return type depends on the cell type: `number` for numeric cells, `DateValue` (`{ type: 'date', serial, iso }`) for date cells, `string` for string/error/formula cells, and `boolean` for boolean cells. `iso` matches native formatting (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS`, with a leading `+` for years `10000` through `262142`, and `null` for non-finite values, serials below `1`, serials at `95051806` and above, or times rounding to `24:00:00`). See [DateValue (TypeScript)](./cell.md#datevalue-typescript).
 
 ```typescript
 const value = sheet.getCell(1, 1);   // row 1, column 1 (A1)
@@ -2464,7 +2468,7 @@ All operations that can fail return `Result<T, Error>` in Rust. In TypeScript, e
 | --------- | --------- | ------------- |
 | `StyleNotFound { id }` | `style not found: {id}` | Style ID not in stylesheet |
 | `CellStylesExceeded { max }` | `cell styles exceeded maximum ({max})` | Too many styles registered, or on an untrusted workbook a style table that `add_style` or `set_conditional_format` scans holds more than 130,860 entries |
-| `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | Width > 255 |
+| `ColumnWidthExceeded { width, max }` | `column width {width} exceeds maximum {max}` | The width is outside `0.0..=255.0`, including `NaN`, negative values, and infinities. |
 | `RowHeightExceeded { height, max }` | `row height {height} exceeds maximum {max}` | Height > 409 |
 | `OutlineLevelExceeded { level, max }` | `outline level {level} exceeds maximum {max}` | Outline level > 7 |
 
