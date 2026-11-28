@@ -6,7 +6,7 @@
 
 ```toml
 [dependencies]
-sheetkit = "1.0.1"
+sheetkit = "1.1.0"
 ```
 
 ### Node.js

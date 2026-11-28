@@ -83,7 +83,7 @@ Or add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sheetkit = "1.0.1"
+sheetkit = "1.1.0"
 ```
 
 [View on crates.io](https://crates.io/crates/sheetkit)
