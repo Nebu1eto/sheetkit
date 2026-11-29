@@ -29,6 +29,9 @@ const FIXTURES = [
 // Fixtures above this size run only the default options.
 const FULL_MATRIX_FIXTURE_BYTES = 2 * 1024 * 1024;
 
+// The largest fixtures take about 10 seconds on a CI runner.
+const FIXTURE_TIMEOUT_MS = 120_000;
+
 const REF_ERROR = 'Invalid buffer: string reference does not name an earlier string cell';
 
 const MAGIC_V2 = 0x534b5232;
@@ -292,12 +295,16 @@ describe('bulk outputs match the reference implementation', () => {
   for (const fixture of FIXTURES) {
     const path = join(FIXTURE_DIR, fixture);
 
-    it.skipIf(!existsSync(path))('matches on the ' + fixture + ' benchmark fixture', () => {
-      const wb = Workbook.openSync(path);
-      const full = statSync(path).size <= FULL_MATRIX_FIXTURE_BYTES;
+    it.skipIf(!existsSync(path))(
+      'matches on the ' + fixture + ' benchmark fixture',
+      () => {
+        const wb = Workbook.openSync(path);
+        const full = statSync(path).size <= FULL_MATRIX_FIXTURE_BYTES;
 
-      for (const sheet of wb.sheetNames) expectSameOutputs(wb, sheet, full);
-    });
+        for (const sheet of wb.sheetNames) expectSameOutputs(wb, sheet, full);
+      },
+      FIXTURE_TIMEOUT_MS,
+    );
   }
 });
 
