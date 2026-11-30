@@ -88,7 +88,7 @@ sheetkit --trusted convert internal-report.xlsx -f csv -o report.csv
 
 신뢰 수준은 수량 제한만 바꿉니다. 다음 검사와 제한은 trusted에서도 그대로 적용됩니다.
 
-- **구조와 안전 검사:** part 이름과 relationship 검사, ZIP 구조 검사(EOCD 검색 범위, 겹치는 entry, CRC와 선언 크기), 암호화 컨테이너의 CFB 검사와 Agile HMAC 검증, 저장 대상 검사(symbolic link 정책, 원자적 교체), XML escape와 저장 시 문자 필터, 쓰기 단계의 숫자, 참조, 이름 검사, 저장할 때의 스타일 ID 검사, Node.js 경계의 panic 처리
+- **구조와 안전 검사:** part 이름과 relationship 검사, ZIP 구조 검사(EOCD 검색 범위, 겹치는 entry, local header와 central directory의 일치, CRC와 선언 크기), 암호화 컨테이너의 CFB 검사와 Agile HMAC 검증, 저장 대상 검사(symbolic link 정책, 원자적 교체), XML escape와 저장 시 문자 필터, 쓰기 단계의 숫자, 참조, 이름 검사, 저장할 때의 스타일 ID 검사, Node.js 경계의 panic 처리
 - **암호화 무결성:** Agile 파일은 내용을 파싱하기 전에 HMAC으로 검증합니다. `require_authenticated_encryption` / `requireAuthenticatedEncryption`을 켜면 Standard Encryption 파일은 계속 거부됩니다.
 - **stack 깊이 제한:** table XML 깊이 128, 범위 안의 namespace 선언 128, 수식 중첩 128과 이항 연산자 연쇄 4,096(명시적 값의 상한이기도 합니다), 수식 평가 재귀 1,024
 - **Excel 사양 제한:** 1,048,576행 × 16,384열, 셀 하나에 32,767자, 시트 이름 31자, 하이퍼링크 대상과 표시 텍스트 2,084자와 툴팁 255자, 셀 서식 65,430개. 스트림 writer의 행 수와 순회의 행 수, 열 수도 시트 크기로 유지됩니다.

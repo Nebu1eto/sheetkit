@@ -294,6 +294,8 @@ fn understated_declared_size_stops_every_read_mode_at_the_declared_size() {
     }
 }
 
+/// Central entries that alias one local header carry names the local
+/// header does not, so the header consistency check rejects them first.
 #[test]
 fn aliased_central_entries_are_rejected() {
     let mut zip = package_without_sheet();
@@ -318,7 +320,85 @@ fn aliased_central_entries_are_rejected() {
         let options = OpenOptions::new().read_mode(mode);
         let error = open_error(Workbook::open_from_buffer_with_options(&data, &options));
         assert!(
+            matches!(&error, Error::Zip(message) if message.contains("Local file header does not match")),
+            "{mode:?}: {error}"
+        );
+    }
+}
+
+/// Two entries with consistent headers, the second stored inside the first
+/// one's data, reach the overlap check.
+#[test]
+fn nested_entries_with_overlapping_data_are_rejected() {
+    const OUTER: &str = "xl/media/blob0.bin";
+    const INNER: &str = "xl/media/blob1.bin";
+    let blob = vec![0_u8; 64 * 1024];
+    let blob_crc = crc32(&blob);
+    let mut nested = RawZip::default();
+    nested.local(INNER, 0, blob_crc, &blob, blob.len() as u32);
+    let outer = nested.body;
+    let outer_crc = crc32(&outer);
+
+    let mut zip = package_without_sheet();
+    zip.stored(SHEET_PATH, &sheet_xml("visible", 0));
+    let outer_offset = zip.local(OUTER, 0, outer_crc, &outer, outer.len() as u32);
+    let inner_offset = outer_offset + 30 + OUTER.len() as u32;
+    for (name, crc, size, offset) in [
+        (OUTER, outer_crc, outer.len(), outer_offset),
+        (INNER, blob_crc, blob.len(), inner_offset),
+    ] {
+        zip.central(Central {
+            name,
+            method: 0,
+            crc,
+            compressed: size as u32,
+            uncompressed: size as u32,
+            offset,
+            extra: &[],
+            comment: &[],
+        });
+    }
+    let data = zip.finish();
+    for mode in [ReadMode::Eager, ReadMode::Lazy] {
+        let options = OpenOptions::new().read_mode(mode);
+        let error = open_error(Workbook::open_from_buffer_with_options(&data, &options));
+        assert!(
             matches!(&error, Error::Zip(message) if message.contains("overlap")),
+            "{mode:?}: {error}"
+        );
+    }
+}
+
+/// GHSA-m665-v7pm-7grj: a worksheet whose local header names another part
+/// would be read as a different part by tools that trust local headers.
+#[test]
+fn worksheet_whose_local_name_differs_from_the_central_name_is_rejected() {
+    let mut zip = package_without_sheet();
+    let sheet = sheet_xml("visible", 0);
+    let crc = crc32(&sheet);
+    let offset = zip.local(
+        "xl/worksheets/hidden.xml",
+        0,
+        crc,
+        &sheet,
+        sheet.len() as u32,
+    );
+    zip.central(Central {
+        name: SHEET_PATH,
+        method: 0,
+        crc,
+        compressed: sheet.len() as u32,
+        uncompressed: sheet.len() as u32,
+        offset,
+        extra: &[],
+        comment: &[],
+    });
+    let data = zip.finish();
+    for mode in [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream] {
+        let options = OpenOptions::new().read_mode(mode);
+        let error = open_error(Workbook::open_from_buffer_with_options(&data, &options));
+        assert!(
+            matches!(&error, Error::Zip(message) if message.contains("Local file header does not match")),
             "{mode:?}: {error}"
         );
     }

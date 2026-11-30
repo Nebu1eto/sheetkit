@@ -73,7 +73,7 @@ The compression-ratio floor (8 MiB) keeps its value but has no effect while the 
 
 These checks run in both modes:
 
-- **Package structure**: ZIP structure checks (end-record search window, overlapping entries, CRC and declared sizes), part-name and relationship checks, and the compound-file checks of encrypted files. A non-empty entry with no compressed data is still rejected, with the ZIP error `archive entry declares N bytes but holds no compressed data`.
+- **Package structure**: ZIP structure checks (end-record search window, overlapping entries, local headers that match the central directory, CRC and declared sizes), part-name and relationship checks, and the compound-file checks of encrypted files. A non-empty entry with no compressed data is still rejected, with the ZIP error `archive entry declares N bytes but holds no compressed data`.
 - **Encryption integrity**: Agile files are verified against their HMAC before their content is parsed. `require_authenticated_encryption` / `requireAuthenticatedEncryption` still refuses Standard Encryption.
 - **Save safety**: the symbolic-link policy, the refusal of non-regular destinations, atomic replacement, XML escaping, and the save-time character filter.
 - **Depth limits**: XML table nesting (128), namespace declarations in scope (128), formula nesting (at most 128), binary operator chains (at most 4,096), and formula evaluation recursion (1,024).

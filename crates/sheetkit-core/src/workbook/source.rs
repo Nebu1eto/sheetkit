@@ -158,6 +158,8 @@ fn read_file_at(file: &File, buffer: &mut [u8], position: u64) -> std::io::Resul
 }
 
 /// Parse a package central directory under the workbook's entry limit.
+/// Every local file header must match its central directory entry, so a
+/// tool that reads local headers cannot see different parts than SheetKit.
 pub(crate) fn open_package_archive(
     input: PackageInput,
     limits: OpenLimits,
@@ -165,6 +167,7 @@ pub(crate) fn open_package_archive(
     let config = zip::read::Config {
         max_entries: Some(limits.archive_entries),
         max_central_directory_size: Some(limits.central_directory_bytes()),
+        enforce_header_consistency: true,
         ..zip::read::Config::default()
     };
     zip::ZipArchive::with_config(config, input).map_err(map_zip_error)

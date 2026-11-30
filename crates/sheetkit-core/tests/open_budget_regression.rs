@@ -271,6 +271,10 @@ fn misleading_declared_size_is_rejected_during_preflight() {
         .expect("central directory header");
     let misleading = 268_435_457_u32.to_le_bytes();
     data[central + 24..central + 28].copy_from_slice(&misleading);
+    // The local header must agree, or the header consistency check rejects
+    // the archive before the budget preflight runs.
+    let local = u32::from_le_bytes(data[central + 42..central + 46].try_into().unwrap()) as usize;
+    data[local + 22..local + 26].copy_from_slice(&misleading);
 
     assert_dimension(
         Workbook::open_from_buffer(&data),

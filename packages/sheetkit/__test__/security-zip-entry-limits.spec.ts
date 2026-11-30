@@ -182,6 +182,8 @@ describe('ZIP entry bounds', () => {
     }
   });
 
+  // Aliases carry names their shared local header does not, so the header
+  // consistency check rejects them before the overlap check.
   it('rejects central entries that alias one local entry', () => {
     const zip = packageWithoutSheet();
     zip.stored(SHEET_PATH, sheetXml('visible'));
@@ -205,7 +207,63 @@ describe('ZIP entry bounds', () => {
     for (const readMode of MODES) {
       const error = captureError(() => Workbook.openBufferSync(data, { readMode }));
       expect(isResourceLimitError(error)).toBe(false);
+      expect(error.message).toContain('Local file header does not match');
+    }
+  });
+
+  it('rejects consistent entries whose data overlaps', () => {
+    const outerName = 'xl/media/blob0.bin';
+    const innerName = 'xl/media/blob1.bin';
+    const blob = Buffer.alloc(64 * 1024);
+    const blobCrc = crc32(blob);
+    const nested = new RawZip();
+    nested.local(innerName, 0, blobCrc, blob, blob.length);
+    const nestedArchive = nested.finish();
+    const outer = nestedArchive.subarray(0, nestedArchive.length - 22);
+    const outerCrc = crc32(outer);
+
+    const zip = packageWithoutSheet();
+    zip.stored(SHEET_PATH, sheetXml('visible'));
+    const outerOffset = zip.local(outerName, 0, outerCrc, outer, outer.length);
+    const innerOffset = outerOffset + 30 + outerName.length;
+
+    const records: [string, number, number, number][] = [
+      [outerName, outerCrc, outer.length, outerOffset],
+      [innerName, blobCrc, blob.length, innerOffset],
+    ];
+
+    for (const [name, crc, size, offset] of records) {
+      zip.central({ name, method: 0, crc, compressed: size, uncompressed: size, offset });
+    }
+
+    const data = zip.finish();
+
+    for (const readMode of MODES) {
+      const error = captureError(() => Workbook.openBufferSync(data, { readMode }));
+      expect(isResourceLimitError(error)).toBe(false);
       expect(error.message).toContain('overlap');
+    }
+  });
+
+  it('rejects a worksheet whose local name differs from its central name', () => {
+    const zip = packageWithoutSheet();
+    const sheet = sheetXml('visible');
+    const crc = crc32(sheet);
+    const offset = zip.local('xl/worksheets/hidden.xml', 0, crc, sheet, sheet.length);
+    zip.central({
+      name: SHEET_PATH,
+      method: 0,
+      crc,
+      compressed: sheet.length,
+      uncompressed: sheet.length,
+      offset,
+    });
+    const data = zip.finish();
+
+    for (const readMode of [...MODES, 'stream'] satisfies ReadMode[]) {
+      const error = captureError(() => Workbook.openBufferSync(data, { readMode }));
+      expect(isResourceLimitError(error)).toBe(false);
+      expect(error.message).toContain('Local file header does not match');
     }
   });
 

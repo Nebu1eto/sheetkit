@@ -183,6 +183,7 @@ Entry별 압축 비율 제한(기본값 100:1)은 압축을 풀었을 때 하한
 - central directory가 허용된 entry당 1 KiB(untrusted 기본값 4,096개에서는 4 MiB이며, trusted 열기에서는 ZIP entry 수 제한이 유한한 경우에만 적용)보다 큰 archive
 - entry끼리 local header나 데이터 바이트를 공유하거나 겹치는 archive
 - 선언된 압축 크기가 central directory 시작 위치를 넘어가는 archive
+- local file header가 central directory entry와 다른 archive. 이름, Unicode Path나 AES extra field, 암호화나 UTF-8 flag, 압축 방식, CRC-32, 크기를 비교하며, CRC-32와 크기를 data descriptor에 맡긴 local header는 이 값을 0으로 둘 수 있습니다. local header를 읽는 도구가 SheetKit과 다른 part를 보지 않도록 하는 검사입니다.
 - ZIP64 extra field가 둘 이상인 entry가 있는 archive
 - EOCD 레코드가 파일 끝에서 65,557바이트(EOCD 레코드와 최대 길이의 ZIP 주석) 안에 없는 archive. 이 경우 `Could not find EOCD` 오류가 발생합니다.
 
