@@ -987,11 +987,13 @@ struct literals that construct them must supply the new `Option` fields
 explicitly (for example `None`).
 
 If you depend on `sheetkit-zip` directly, enable its `aes-crypto` feature for
-AES-encrypted ZIP entries; `aes-crypto` is no longer a default feature. The
-extraction API (`ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`,
-the `extract` feature) and `sheetkit_zip::unstable::stream` are not available:
-1.1.0 gated them behind `extract`, and later releases remove them because
-upstream advisories against zip 2.4.2 are in that code.
+AES-encrypted ZIP entries; `aes-crypto` is no longer a default feature. Upstream
+advisories against zip 2.4.2 cover code that releases after 1.1.0 remove: the
+extraction methods (`ZipArchive::extract`,
+`ZipArchive::extract_unwrapped_root_dir`, `ZipStreamReader::extract`), which
+1.1.0 compiled only with the `extract` feature, the feature itself, and
+`sheetkit_zip::unstable::stream` (`ZipStreamReader` and its visitor), which
+1.1.0 provided without a feature.
 `sheetkit_zip::read::Config` adds `max_central_directory_size: Option<u64>`
 and, after 1.1.0, `enforce_header_consistency: bool`; add the fields or use
 `..Config::default()` in exhaustive literals.

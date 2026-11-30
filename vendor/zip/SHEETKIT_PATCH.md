@@ -127,12 +127,16 @@ version already exists on crates.io.
   checks the authentication code of an entry without payload. Upstream
   2.4.2 returned such data unauthenticated (GHSA-8hxf-qr8p-62x4,
   RUSTSEC-2026-0545; ported from zip-rs/zip2 ec265db).
-- A decompressor can end before the ciphertext does, which left the
+- A decompressor can end before the ciphertext does, and a caller can
+  stop at the declared size without asking for the end; either left the
   authentication code of a compressed AES entry unchecked even with the
-  port above. When such an entry reports its end, the entry reader now
-  reads the remaining ciphertext through the decrypting reader, so the
-  code is always checked. After a failed check, every later read of
-  the entry fails instead of reporting a clean end.
+  port above. The entry reader now reads the remaining ciphertext through
+  the decrypting reader before the read that reaches the declared size,
+  or the end, reports success, so the code is always checked. After a
+  failed check, every later read of the entry fails instead of reporting
+  a clean end. A retryable error (`Interrupted`, `WouldBlock`) during that
+  check keeps the entry readable, and the retry returns the plaintext the
+  failed read held back.
 - `aes-crypto` is no longer a default feature; it remains available on
   request and is tested in CI. The package description
   marks the crate as SheetKit's internal fork, and the upstream

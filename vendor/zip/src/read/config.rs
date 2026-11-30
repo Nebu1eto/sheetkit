@@ -23,10 +23,12 @@ pub struct Config {
     pub max_central_directory_size: Option<u64>,
 
     /// Rejects an entry whose local file header disagrees with its central
-    /// directory entry, so a reader that trusts either header frames and
-    /// names every listed entry the same way. Local entries that the central
-    /// directory does not list are not inspected; a reader that walks local
-    /// headers can still find them.
+    /// directory entry, so a reader that trusts either header names every
+    /// listed entry the same way and, unless both headers defer them to a
+    /// data descriptor, reads the same CRC-32 and sizes. The data descriptor
+    /// itself is not compared. Local entries that the central directory does
+    /// not list are not inspected; a reader that walks local headers can
+    /// still find them.
     ///
     /// When `true`, the local header of every listed entry is read while the
     /// central directory is parsed. Its name, Unicode Path and AES extra
