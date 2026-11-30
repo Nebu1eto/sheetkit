@@ -1,5 +1,5 @@
 {
-  "name": "sheetkit-node-example",
+  "name": "@sheetkit/example-node",
   "version": "1.1.1",
   "private": true,
   "type": "module",
