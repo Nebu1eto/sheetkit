@@ -11,6 +11,30 @@ use crate::formula::functions::{
     EmptyGaps, Segment,
 };
 
+/// Return the next value of the generator behind RAND and RANDBETWEEN.
+///
+/// SplitMix64 over a process-wide counter mixed with the wall clock. The
+/// counter keeps consecutive calls apart where the clock is coarse, such as
+/// the millisecond clock of a browser. Not for cryptographic use.
+fn next_random_u64() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    let mut z = COUNTER
+        .fetch_add(GAMMA, Ordering::Relaxed)
+        .wrapping_add(GAMMA)
+        ^ now;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// Rounding direction shared by ROUND, ROUNDUP, and ROUNDDOWN.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoundMode {
@@ -226,13 +250,8 @@ pub fn fn_sign(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// RAND() - random number between 0 (inclusive) and 1 (exclusive)
 pub fn fn_rand(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RAND", args, 0, 0)?;
-    // Simple deterministic-ish random using system time for non-crypto randomness.
-    // In a real spreadsheet this would use a proper RNG.
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    let r = (t as f64 % 1_000_000.0) / 1_000_000.0;
+    // The top 53 bits fill an f64 mantissa, so the result stays below 1.
+    let r = (next_random_u64() >> 11) as f64 / (1u64 << 53) as f64;
     Ok(CellValue::Number(r))
 }
 
@@ -250,17 +269,15 @@ pub fn fn_randbetween(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if bottom > top {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as i64;
     let Some(range) = top
         .checked_sub(bottom)
         .and_then(|width| width.checked_add(1))
     else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
-    let result = bottom + (t % range);
+    // `range` is positive, so the offset fits `i64` and stays below it.
+    let offset = (next_random_u64() % range as u64) as i64;
+    let result = bottom + offset;
     Ok(CellValue::Number(result as f64))
 }
 
