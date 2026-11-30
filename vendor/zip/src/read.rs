@@ -177,6 +177,14 @@ impl<'a> CryptoReader<'a> {
         }
     }
 
+    /// Returns `true` if the data is AES encrypted.
+    pub const fn is_aes(&self) -> bool {
+        #[cfg(feature = "aes-crypto")]
+        return matches!(self, CryptoReader::Aes { .. });
+        #[cfg(not(feature = "aes-crypto"))]
+        false
+    }
+
     /// Returns `true` if the data is encrypted using AE2.
     pub const fn is_ae2_encrypted(&self) -> bool {
         #[cfg(feature = "aes-crypto")]
@@ -203,49 +211,101 @@ fn invalid_state<T>() -> io::Result<T> {
 pub(crate) enum ZipFileReader<'a> {
     NoReader,
     Raw(io::Take<&'a mut dyn Read>),
-    Compressed(Box<Crc32Reader<DeclaredSizeReader<Decompressor<io::BufReader<CryptoReader<'a>>>>>>),
+    /// A decompressing reader, and whether the entry is AES encrypted.
+    Compressed(
+        Box<Crc32Reader<DeclaredSizeReader<Decompressor<io::BufReader<CryptoReader<'a>>>>>>,
+        bool,
+    ),
+    /// An AES entry read to its end and authenticated; further reads return 0.
+    Finished,
+    /// A compressed entry whose end-of-entry authentication failed; further
+    /// reads fail with the same kind of error.
+    Failed(io::ErrorKind),
+}
+
+fn authentication_failed<T>(kind: io::ErrorKind) -> io::Result<T> {
+    Err(io::Error::new(kind, "ZIP entry failed authentication"))
 }
 
 impl Read for ZipFileReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
+        let count = match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read(buf),
-            ZipFileReader::Compressed(r) => r.read(buf),
+            ZipFileReader::Compressed(r, _) => r.read(buf),
+            ZipFileReader::Finished => Ok(0),
+            ZipFileReader::Failed(kind) => authentication_failed(*kind),
+        }?;
+        if count == 0 && !buf.is_empty() {
+            self.finish()?;
         }
+        Ok(count)
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
         match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_exact(buf),
-            ZipFileReader::Compressed(r) => r.read_exact(buf),
+            ZipFileReader::Compressed(r, _) => r.read_exact(buf),
+            ZipFileReader::Finished if buf.is_empty() => Ok(()),
+            ZipFileReader::Finished => Err(io::ErrorKind::UnexpectedEof.into()),
+            ZipFileReader::Failed(kind) => authentication_failed(*kind),
         }
     }
 
     fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        match self {
+        let count = match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_to_end(buf),
-            ZipFileReader::Compressed(r) => r.read_to_end(buf),
-        }
+            ZipFileReader::Compressed(r, _) => r.read_to_end(buf),
+            ZipFileReader::Finished => Ok(0),
+            ZipFileReader::Failed(kind) => authentication_failed(*kind),
+        }?;
+        self.finish()?;
+        Ok(count)
     }
 
     fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize> {
-        match self {
+        let count = match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_to_string(buf),
-            ZipFileReader::Compressed(r) => r.read_to_string(buf),
-        }
+            ZipFileReader::Compressed(r, _) => r.read_to_string(buf),
+            ZipFileReader::Finished => Ok(0),
+            ZipFileReader::Failed(kind) => authentication_failed(*kind),
+        }?;
+        self.finish()?;
+        Ok(count)
     }
 }
 
 impl<'a> ZipFileReader<'a> {
+    /// Called when a compressed entry reports its end. A decompressor may
+    /// stop before the encrypted data does, so the rest of an AES entry is
+    /// read through the decrypting reader, which checks its authentication
+    /// code (GHSA-8hxf-qr8p-62x4). Other entries are left untouched.
+    fn finish(&mut self) -> io::Result<()> {
+        if !matches!(self, ZipFileReader::Compressed(_, true)) {
+            return Ok(());
+        }
+        let ZipFileReader::Compressed(reader, _) = mem::replace(self, ZipFileReader::Finished)
+        else {
+            return Ok(());
+        };
+        let mut crypto = reader.into_inner().into_inner().into_inner().into_inner();
+        if let Err(error) = copy(&mut crypto, &mut sink()) {
+            *self = ZipFileReader::Failed(error.kind());
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn into_inner(self) -> io::Result<io::Take<&'a mut dyn Read>> {
         match self {
-            ZipFileReader::NoReader => invalid_state(),
+            ZipFileReader::NoReader | ZipFileReader::Finished | ZipFileReader::Failed(_) => {
+                invalid_state()
+            }
             ZipFileReader::Raw(r) => Ok(r),
-            ZipFileReader::Compressed(r) => Ok(r
+            ZipFileReader::Compressed(r, _) => Ok(r
                 .into_inner()
                 .into_inner()
                 .into_inner()
@@ -485,15 +545,19 @@ pub(crate) fn make_reader(
     reader: CryptoReader,
 ) -> ZipResult<ZipFileReader> {
     let ae2_encrypted = reader.is_ae2_encrypted();
+    let aes = reader.is_aes();
 
-    Ok(ZipFileReader::Compressed(Box::new(Crc32Reader::new(
-        DeclaredSizeReader::new(
-            Decompressor::new(io::BufReader::new(reader), compression_method)?,
-            uncompressed_size,
-        ),
-        crc32,
-        ae2_encrypted,
-    ))))
+    Ok(ZipFileReader::Compressed(
+        Box::new(Crc32Reader::new(
+            DeclaredSizeReader::new(
+                Decompressor::new(io::BufReader::new(reader), compression_method)?,
+                uncompressed_size,
+            ),
+            crc32,
+            ae2_encrypted,
+        )),
+        aes,
+    ))
 }
 
 #[derive(Debug)]
@@ -1229,9 +1293,9 @@ pub(crate) fn central_header_to_zip_file<R: Read + Seek>(
     Ok(file)
 }
 
-/// General-purpose flags that change how a reader decodes an entry's name or
-/// data: encrypted, strong encryption and UTF-8 name.
-const HEADER_CONSISTENCY_FLAGS: u16 = 1 | (1 << 6) | (1 << 11);
+/// General-purpose flags that change how a reader frames or decodes an
+/// entry: encrypted, data descriptor, strong encryption and UTF-8 name.
+const HEADER_CONSISTENCY_FLAGS: u16 = 1 | (1 << 3) | (1 << 6) | (1 << 11);
 /// General-purpose flag for CRC-32 and sizes stored in a data descriptor.
 const DATA_DESCRIPTOR_FLAG: u16 = 1 << 3;
 const ZIP64_EXTRA_FIELD_ID: u16 = 0x0001;
@@ -1275,6 +1339,7 @@ fn validate_local_header<R: Read + Seek>(
 
     let (uncompressed_size, compressed_size) =
         local_header_sizes(local, &local_extra).ok_or(InvalidArchive(HEADER_MISMATCH))?;
+    // Both headers carry the data descriptor flag here, as checked above.
     let deferred = local.flags & DATA_DESCRIPTOR_FLAG != 0;
     let agrees = |local_value: u64, central_value: u64| {
         local_value == central_value || (deferred && local_value == 0)
@@ -1310,14 +1375,19 @@ fn extra_field_records(extra: &[u8], id: u16) -> Vec<&[u8]> {
 
 /// Returns the uncompressed and compressed sizes a local header declares,
 /// reading each 32-bit sentinel's value from the single ZIP64 record in
-/// `extra` (APPNOTE 4.5.3). Returns `None` when a sentinel has no value.
+/// `extra` (APPNOTE 4.5.3). Returns `None` when `extra` holds more than one
+/// ZIP64 record or a sentinel has no value.
 fn local_header_sizes(local: ZipLocalEntryBlock, extra: &[u8]) -> Option<(u64, u64)> {
+    let zip64_records = extra_field_records(extra, ZIP64_EXTRA_FIELD_ID);
+    if zip64_records.len() > 1 {
+        return None;
+    }
     let mut uncompressed_size = u64::from(local.uncompressed_size);
     let mut compressed_size = u64::from(local.compressed_size);
     if uncompressed_size != ZIP64_BYTES_THR && compressed_size != ZIP64_BYTES_THR {
         return Some((uncompressed_size, compressed_size));
     }
-    let [record] = extra_field_records(extra, ZIP64_EXTRA_FIELD_ID)[..] else {
+    let [record] = zip64_records[..] else {
         return None;
     };
     let mut values = record.chunks_exact(8).map(|chunk| {

@@ -23,14 +23,18 @@ pub struct Config {
     pub max_central_directory_size: Option<u64>,
 
     /// Rejects an entry whose local file header disagrees with its central
-    /// directory entry, so readers that trust either header see the same
-    /// archive.
+    /// directory entry, so a reader that trusts either header frames and
+    /// names every listed entry the same way. Local entries that the central
+    /// directory does not list are not inspected; a reader that walks local
+    /// headers can still find them.
     ///
-    /// When `true`, every local header is read while the central directory
-    /// is parsed. Its name, Unicode Path and AES extra fields, encryption
-    /// and UTF-8 flags, compression method, CRC-32 and sizes must match the
-    /// central entry; a local header that defers CRC-32 and sizes to a data
-    /// descriptor may leave them zero. A mismatch fails with
+    /// When `true`, the local header of every listed entry is read while the
+    /// central directory is parsed. Its name, Unicode Path and AES extra
+    /// fields, encryption, data descriptor, strong-encryption and UTF-8
+    /// flags, compression method, CRC-32 and sizes must match the central
+    /// entry, and it may hold at most one ZIP64 extra field. When both
+    /// headers set the data descriptor flag, the local header may leave
+    /// CRC-32 and sizes zero. A mismatch fails with
     /// [`ZipError::InvalidArchive`](crate::result::ZipError::InvalidArchive).
     ///
     /// Defaults to `false`, which keeps the upstream behavior of trusting the

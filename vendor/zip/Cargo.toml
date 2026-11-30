@@ -121,6 +121,11 @@ name = "duplicate_entry_names"
 path = "tests/duplicate_entry_names.rs"
 
 [[test]]
+name = "aes_authentication"
+path = "tests/aes_authentication.rs"
+required-features = ["aes-crypto"]
+
+[[test]]
 name = "header_consistency"
 path = "tests/header_consistency.rs"
 

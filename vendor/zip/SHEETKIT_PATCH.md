@@ -109,11 +109,14 @@ version already exists on crates.io.
   headers only and does not consult the central directory.
 - `Config::enforce_header_consistency` (default `false`) rejects an entry
   whose local header disagrees with its central entry: raw name, Unicode
-  Path and AES extra fields, encryption, strong-encryption and UTF-8
-  flags, compression method, CRC-32 and sizes, with ZIP64 local sizes
-  taken from the local ZIP64 field. A local header with the data
-  descriptor flag may leave CRC-32 and sizes zero; the data descriptor
-  itself is not compared. SheetKit enables the check. Upstream 9.0.5
+  Path and AES extra fields, encryption, data-descriptor,
+  strong-encryption and UTF-8 flags, compression method, CRC-32 and
+  sizes, with ZIP64 local sizes taken from the single local ZIP64 field;
+  a second local ZIP64 field is rejected. When both headers set the data
+  descriptor flag, the local header may leave CRC-32 and sizes zero; the
+  data descriptor itself is not compared. Only entries listed in the
+  central directory are checked: an unlisted local entry is still visible
+  to `read_zipfile_from_stream`. SheetKit enables the check. Upstream 9.0.5
   added a comparable opt-in check (zip-rs/zip2 8068ab4). The default
   stays off because `ZipWriter::shallow_copy_file` writes aliases that
   fail it by design.
@@ -124,6 +127,12 @@ version already exists on crates.io.
   checks the authentication code of an entry without payload. Upstream
   2.4.2 returned such data unauthenticated (GHSA-8hxf-qr8p-62x4,
   RUSTSEC-2026-0545; ported from zip-rs/zip2 ec265db).
+- A decompressor can end before the ciphertext does, which left the
+  authentication code of a compressed AES entry unchecked even with the
+  port above. When such an entry reports its end, the entry reader now
+  reads the remaining ciphertext through the decrypting reader, so the
+  code is always checked. After a failed check, every later read of
+  the entry fails instead of reporting a clean end.
 - `aes-crypto` is no longer a default feature; it remains available on
   request and is tested in CI. The package description
   marks the crate as SheetKit's internal fork, and the upstream

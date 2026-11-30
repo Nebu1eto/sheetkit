@@ -132,6 +132,7 @@ impl<R: Read> AesReader<R> {
             cipher,
             hmac,
             finalized: false,
+            failed: None,
         })
     }
 
@@ -167,6 +168,9 @@ pub struct AesReaderValid<R: Read> {
     cipher: Cipher,
     hmac: Hmac<Sha1>,
     finalized: bool,
+    /// Kind of the integrity error already returned; every later read
+    /// fails with it instead of reporting a clean end.
+    failed: Option<ErrorKind>,
 }
 
 impl<R: Read> Read for AesReaderValid<R> {
@@ -180,6 +184,24 @@ impl<R: Read> Read for AesReaderValid<R> {
     /// underlying reader. If the error occurs while verifying the HMAC, the reader might become
     /// practically unusable, since its position after the error is not known.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(kind) = self.failed {
+            return Err(Error::new(kind, "AES entry failed authentication"));
+        }
+        let result = self.read_and_authenticate(buf);
+        if let Err(error) = &result {
+            // Only a transient error before the authentication code is
+            // reached may be retried; the HMAC state cannot be resumed.
+            let transient = matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock);
+            if self.finalized || !transient {
+                self.failed = Some(error.kind());
+            }
+        }
+        result
+    }
+}
+
+impl<R: Read> AesReaderValid<R> {
+    fn read_and_authenticate(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.data_remaining == 0 {
             // An entry without payload is authenticated on the first read.
             if self.data_length == 0 && !self.finalized {
@@ -214,9 +236,7 @@ impl<R: Read> Read for AesReaderValid<R> {
 
         Ok(read)
     }
-}
 
-impl<R: Read> AesReaderValid<R> {
     /// Reads the stored authentication code and compares it with the HMAC
     /// of the ciphertext read so far. Fails if the code is missing, does not
     /// match, or was already checked.
@@ -480,6 +500,30 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(decrypt(&encrypt(b""), entry.len() as u64).unwrap(), b"");
+    }
+
+    /// A reader that failed authentication keeps failing instead of
+    /// reporting a clean end on the next read.
+    #[test]
+    fn failed_authentication_is_terminal() {
+        let mut corrupt = encrypt(b"");
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        let full = encrypt(b"balance: 100 USD");
+        let truncated = full[..full.len() - 14].to_vec();
+        for (entry, declared) in [
+            (corrupt.clone(), corrupt.len() as u64),
+            (truncated, full.len() as u64),
+        ] {
+            let mut reader = AesReader::new(&entry[..], AesMode::Aes256, declared)
+                .unwrap()
+                .validate(PASSWORD)
+                .unwrap();
+            let mut plaintext = Vec::new();
+            assert!(reader.read_to_end(&mut plaintext).is_err());
+            assert!(reader.read(&mut [0; 16]).is_err());
+            assert!(reader.read(&mut [0; 16]).is_err());
+        }
     }
 
     #[test]

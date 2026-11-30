@@ -229,3 +229,49 @@ fn local_fields_that_differ_from_the_central_entry_are_rejected() {
         assert_mismatch(bytes);
     }
 }
+
+/// GHSA-m665 framing: the data descriptor flag must agree, or one reader
+/// would look for sizes after the data while the other trusts the headers.
+#[test]
+fn data_descriptor_flag_in_one_header_only_is_rejected() {
+    let mut local_only = stored();
+    local_only[LOCAL_FLAGS] |= 0x08;
+    assert_mismatch(local_only);
+
+    let mut central_only = stored();
+    let flags = central_header(&central_only) + 8;
+    central_only[flags] |= 0x08;
+    assert_mismatch(central_only);
+}
+
+/// Entry whose local header alone carries two ZIP64 records while its
+/// sizes fit in 32 bits. The records are written as placeholders in both
+/// headers, then only the local copies are renamed to the ZIP64 ID.
+fn duplicate_local_zip64() -> Vec<u8> {
+    let mut options = FullFileOptions::default();
+    for id in [PLACEHOLDER, PLACEHOLDER + 1] {
+        options
+            .add_extra_data(id, vec![0; 16].into_boxed_slice(), false)
+            .unwrap();
+    }
+    let mut bytes = single_entry(options);
+    let central = central_header(&bytes);
+    for id in [PLACEHOLDER, PLACEHOLDER + 1] {
+        let mut marker = id.to_le_bytes().to_vec();
+        marker.extend_from_slice(&16_u16.to_le_bytes());
+        let position = bytes
+            .windows(marker.len())
+            .position(|window| window == &marker[..])
+            .unwrap();
+        assert!(position < central);
+        bytes[position..position + 2].copy_from_slice(&1_u16.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn duplicate_local_zip64_records_are_rejected() {
+    let bytes = duplicate_local_zip64();
+    assert!(ZipArchive::new(Cursor::new(bytes.clone())).is_ok());
+    assert_mismatch(bytes);
+}
