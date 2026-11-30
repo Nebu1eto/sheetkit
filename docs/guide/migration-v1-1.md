@@ -986,12 +986,14 @@ let limits = FormulaLimits {
 struct literals that construct them must supply the new `Option` fields
 explicitly (for example `None`).
 
-If you depend on `sheetkit-zip` directly, enable its `extract` feature to call
-`ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`, or
-`sheetkit_zip::unstable::stream::ZipStreamReader::extract`, and its
-`aes-crypto` feature for AES-encrypted ZIP entries; `aes-crypto` is no longer
-a default feature. `sheetkit_zip::read::Config` adds
-`max_central_directory_size: Option<u64>`; add the field or use
+If you depend on `sheetkit-zip` directly, enable its `aes-crypto` feature for
+AES-encrypted ZIP entries; `aes-crypto` is no longer a default feature. The
+extraction API (`ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`,
+the `extract` feature) and `sheetkit_zip::unstable::stream` are not available:
+1.1.0 gated them behind `extract`, and later releases remove them because
+upstream advisories against zip 2.4.2 are in that code.
+`sheetkit_zip::read::Config` adds `max_central_directory_size: Option<u64>`
+and, after 1.1.0, `enforce_header_consistency: bool`; add the fields or use
 `..Config::default()` in exhaustive literals.
 
 New public items:

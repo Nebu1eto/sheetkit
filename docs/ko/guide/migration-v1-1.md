@@ -626,7 +626,7 @@ wb.calculate_all_with_limits(limits)?;
 
 기존 `X::default()`, `FormulaLimits::secure_default()`, `hard_ceiling()`, `validate()`, `TraversalLimits::new`는 1.0과 같은 untrusted 값과 상한을 사용합니다.
 
-`sheetkit-zip`을 직접 사용한다면 `ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`, `sheetkit_zip::unstable::stream::ZipStreamReader::extract`를 호출할 때 `extract` feature를, AES로 암호화된 ZIP entry를 읽을 때 `aes-crypto` feature를 켜세요. `aes-crypto`는 더 이상 기본 feature가 아닙니다. `sheetkit_zip::read::Config`에는 `max_central_directory_size: Option<u64>` 필드가 추가되었으므로, 모든 필드를 나열하는 struct literal에서는 해당 필드를 추가하거나 `..Config::default()`를 사용하세요.
+`sheetkit-zip`을 직접 사용한다면 AES로 암호화된 ZIP entry를 읽을 때 `aes-crypto` feature를 켜세요. `aes-crypto`는 더 이상 기본 feature가 아닙니다. 추출 API(`ZipArchive::extract`, `ZipArchive::extract_unwrapped_root_dir`, `extract` feature)와 `sheetkit_zip::unstable::stream`은 사용할 수 없습니다. 1.1.0에서는 `extract` feature 뒤에 있었고, zip 2.4.2에 대한 upstream 보안 권고가 이 코드에 해당하므로 이후 릴리스에서 제거되었습니다. `sheetkit_zip::read::Config`에는 `max_central_directory_size: Option<u64>` 필드와, 1.1.0 이후 `enforce_header_consistency: bool` 필드가 추가되었으므로, 모든 필드를 나열하는 struct literal에서는 이 필드를 추가하거나 `..Config::default()`를 사용하세요.
 
 날짜 처리에 chrono 대신 [jiff](https://docs.rs/jiff)를 사용합니다. `sheetkit_core::cell`의 `date_to_serial`, `datetime_to_serial`, `serial_to_date`, `serial_to_datetime`(`sheetkit` 루트와 `sheetkit::cell`에서도 re-export됩니다)은 `chrono::NaiveDate`와 `chrono::NaiveDateTime` 대신 `jiff::civil::Date`와 `jiff::civil::DateTime`을 받고 반환합니다. `CellValue`도 chrono 타입 대신 `From<jiff::civil::Date>`와 `From<jiff::civil::DateTime>`을 구현합니다. `sheetkit-core`에서 `jiff`의 `serde` feature가 켜져 있으므로 반환되는 날짜 타입은 계속 serde로 직렬화할 수 있습니다. 의존성에 `jiff = "1.0"`을 추가하고 jiff로 날짜를 만드세요.
 

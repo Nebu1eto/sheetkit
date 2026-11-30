@@ -14,5 +14,5 @@ ignore = [
     { id = "RUSTSEC-2026-0369", reason = "sheetkit-zip removed the extract feature, ZipStreamReader and all extraction code" },
     { id = "RUSTSEC-2026-0429", reason = "sheetkit-zip removed the extract feature and all extraction code" },
     { id = "RUSTSEC-2026-0545", reason = "sheetkit-zip ports the upstream AES authentication fix (zip-rs/zip2 ec265db)" },
-    { id = "RUSTSEC-2026-0548", reason = "sheetkit-zip removed ZipStreamReader and checks local headers against the central directory; SheetKit enables the check" },
+    { id = "RUSTSEC-2026-0548", reason = "sheetkit-zip removed ZipStreamReader extraction and checks listed local headers against the central directory; SheetKit enables the check; read_zipfile_from_stream remains a local-header reader by design" },
 ]

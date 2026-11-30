@@ -158,8 +158,9 @@ fn read_file_at(file: &File, buffer: &mut [u8], position: u64) -> std::io::Resul
 }
 
 /// Parse a package central directory under the workbook's entry limit.
-/// Every local file header must match its central directory entry, so a
-/// tool that reads local headers cannot see different parts than SheetKit.
+/// The local header of every listed entry must match its central directory
+/// entry, so a tool that reads local headers names and frames each part
+/// SheetKit reads the same way.
 pub(crate) fn open_package_archive(
     input: PackageInput,
     limits: OpenLimits,
