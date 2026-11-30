@@ -18,6 +18,18 @@ updates:
           - minor
           - patch
 
+  # Audit stand-in for the vendored ZIP fork (security/vendored-zip). Its
+  # exact zip pin names the fork's upstream base and must only change with
+  # the fork, so no update pull requests are opened for it. Dependabot
+  # alerts still cover its Cargo.lock.
+  - package-ecosystem: cargo
+    directory: "/security/vendored-zip"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+
   - package-ecosystem: npm
     directory: "/"
     schedule:

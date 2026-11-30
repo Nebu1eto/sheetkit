@@ -33,7 +33,9 @@ jobs:
         run: cargo clippy --workspace --locked -- -D warnings && cargo clippy -p sheetkit --features cli --locked -- -D warnings
 
       - name: Clippy vendored ZIP fork
-        run: cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets --features aes-crypto --locked -- -D warnings
 
       - name: Format check
         run: cargo fmt --check
@@ -54,7 +56,9 @@ jobs:
         run: cargo test -p sheetkit --features cli --locked
 
       - name: Test vendored ZIP fork
-        run: cargo test --manifest-path vendor/zip/Cargo.toml --locked
+        run: |
+          cargo test --manifest-path vendor/zip/Cargo.toml --locked
+          cargo test --manifest-path vendor/zip/Cargo.toml --features aes-crypto --locked
 
       - name: Replay security fuzz corpus
         run: cargo test -p sheetkit-core --test security_fuzz_corpus_replay --locked
@@ -85,6 +89,19 @@ jobs:
       # deny.toml does not list with a reason.
       - name: Check RustSec advisories (cargo-deny)
         run: cargo deny --locked check advisories
+
+      # sheetkit-zip is a path dependency under its own name, so the check
+      # above cannot match zip advisories to it. The audit crate pins the
+      # upstream zip release the fork is based on; deny.toml there lists the
+      # advisories the fork has fixed, and any other one fails this step.
+      - name: Check RustSec advisories for the vendored ZIP fork base
+        run: cargo deny --config security/vendored-zip/deny.toml --manifest-path security/vendored-zip/Cargo.toml --locked check advisories
+
+      - name: Check the audit pin matches the vendored ZIP fork base
+        run: |
+          pin=$(sed -n 's/^zip = { version = "=\([0-9.]*\)".*/\1/p' security/vendored-zip/Cargo.toml)
+          test -n "$pin"
+          grep -qF "narrow security fork of \`zip\` $pin." vendor/zip/SHEETKIT_PATCH.md
 
   node:
     name: Node.js (${{ matrix.label }})

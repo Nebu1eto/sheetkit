@@ -1,0 +1,21 @@
+# Stand-in for the upstream release that vendor/zip forks (see
+# vendor/zip/SHEETKIT_PATCH.md). sheetkit-zip is a path dependency under
+# its own name, so Dependabot and cargo-deny cannot match zip advisories
+# to it; this manifest and its committed Cargo.lock expose the upstream
+# base to both. It is never built, tested or published.
+[package]
+name = "sheetkit-vendored-zip-audit"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# Must equal the upstream version recorded in vendor/zip/SHEETKIT_PATCH.md;
+# CI checks this. Change it only when the fork moves to a new base.
+zip = { version = "=2.4.2", default-features = false }
+
+# A standalone workspace, kept out of the SheetKit workspace and its lockfile.
+[workspace]

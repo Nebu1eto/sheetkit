@@ -1,0 +1,18 @@
+# cargo-deny configuration for the vendored ZIP fork audit crate. CI runs
+# `cargo deny --config security/vendored-zip/deny.toml --manifest-path
+# security/vendored-zip/Cargo.toml --locked check advisories`.
+#
+# Every advisory below affects the upstream zip release that sheetkit-zip
+# forks and has been fixed or removed in the fork. Any other advisory fails
+# the check until it is fixed in vendor/zip and recorded here with a reason
+# and in vendor/zip/SHEETKIT_PATCH.md.
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0367", reason = "sheetkit-zip removed the extract feature and all extraction code" },
+    { id = "RUSTSEC-2026-0368", reason = "sheetkit-zip removed the extract feature and all extraction code" },
+    { id = "RUSTSEC-2026-0369", reason = "sheetkit-zip removed the extract feature, ZipStreamReader and all extraction code" },
+    { id = "RUSTSEC-2026-0429", reason = "sheetkit-zip removed the extract feature and all extraction code" },
+    { id = "RUSTSEC-2026-0545", reason = "sheetkit-zip ports the upstream AES authentication fix (zip-rs/zip2 ec265db)" },
+    { id = "RUSTSEC-2026-0548", reason = "sheetkit-zip removed ZipStreamReader and checks local headers against the central directory; SheetKit enables the check" },
+]
