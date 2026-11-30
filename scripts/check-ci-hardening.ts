@@ -2,8 +2,9 @@
  * Checks the CI and release hardening invariants.
  *
  * Run from the repository root: `node scripts/check-ci-hardening.ts`.
- * Reads .github/workflows/*.yml and *.yaml and git state, prints one line
- * per violation, and exits with status 1 when any invariant is broken.
+ * Reads .github/workflows/*.yml and *.yaml, the manifests of the packages
+ * under packages/, and git state, prints one line per violation, and exits
+ * with status 1 when any invariant is broken.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -14,7 +15,24 @@ const workflowDir = join('.github', 'workflows');
 /** Jobs allowed to request `id-token: write`, as `<file>:<job>`. */
 const oidcJobs = new Set(['release.yml:publish', 'docs.yml:deploy']);
 
+/** The script of packages/wasm that runs cargo, which must pass it `--locked`. */
+const wasmBuildScript = 'build:wasm';
+
 const violations: string[] = [];
+
+interface PackageManifest {
+  private?: boolean;
+  files?: string[];
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+/** Reads `packages/<dir>/package.json`. */
+function readManifest(dir: string): PackageManifest {
+  // SAFETY: a package.json of this repository; only the optional fields above are read.
+  return JSON.parse(readFileSync(join('packages', dir, 'package.json'), 'utf8')) as PackageManifest;
+}
 
 interface WorkflowLine {
   file: string;
@@ -123,20 +141,24 @@ for (const lines of workflows.values()) {
       continue;
     }
 
-    for (const segment of entry.text.split(/&&|\|\||;/)) {
+    // A single | also separates commands, as in `pnpm ... build | tee log`.
+    for (const segment of entry.text.split(/&&|\|\|?|;/)) {
       const resolves = /\bcargo (?:build|clippy|test|llvm-cov|doc)\b/.test(segment);
       const napi = /\bpnpm build:napi\b/.test(segment);
+      const wasmScript = /\bbuild-wasm\.ts\b/.test(segment);
 
       // These compile through cargo without taking --locked themselves, so
-      // the job must assert the lockfile first.
+      // the job must assert the lockfile first. `pnpm build:wasm` takes
+      // --locked from its package script, which is checked below.
       const indirect =
         /\bcargo publish\b/.test(segment) ||
-        /\bpnpm (?:--filter \S+ )?build\s*$/.test(segment) ||
+        /\bpnpm (?:--filter \S+ |-r |--recursive )?build\s*$/.test(segment) ||
+        /\bpnpm (?:--filter \S+ )?build:wasm\b/.test(segment) ||
         /\bpnpm docs:build\b/.test(segment);
 
       if (
         (resolves && !/\s--locked\b/.test(segment)) ||
-        (napi && !/ -- --locked\b/.test(segment))
+        ((napi || wasmScript) && !/ -- --locked\b/.test(segment))
       ) {
         report(entry, 'cargo build without --locked');
       } else if (indirect && !lockCheckedJobs.has(`${entry.file}:${entry.job ?? '<workflow>'}`)) {
@@ -173,6 +195,61 @@ const zigCacheOff = release.filter((entry) => /^\s+use-cache:\s*false\s*$/.test(
 
 if (setupZigSteps.length > zigCacheOff.length) {
   violations.push('release.yml: mlugg/setup-zig must set "use-cache: false"');
+}
+
+// Every workflow builds the wasm package through `pnpm build:wasm`, so that
+// script is what must hand --locked to cargo.
+const wasmScripts = readManifest('wasm').scripts ?? {};
+
+if (!/\bbuild-wasm\.ts -- --locked\b/.test(wasmScripts[wasmBuildScript] ?? '')) {
+  violations.push(`packages/wasm/package.json: "${wasmBuildScript}" does not pass -- --locked`);
+}
+
+if (!new RegExp(`\\bpnpm ${wasmBuildScript}\\b`).test(wasmScripts.build ?? '')) {
+  violations.push(`packages/wasm/package.json: "build" does not run "pnpm ${wasmBuildScript}"`);
+}
+
+// The wasm build reads the binding.d.ts that the @sheetkit/node build
+// writes, so the workspace graph must build node first and never the reverse.
+const wasmManifest = readManifest('wasm');
+const nodeManifest = readManifest('sheetkit');
+
+if (wasmManifest.devDependencies?.['@sheetkit/node'] !== 'workspace:*') {
+  violations.push('packages/wasm/package.json: @sheetkit/node is not a workspace:* devDependency');
+}
+
+if (
+  nodeManifest.dependencies?.['@sheetkit/wasm'] !== undefined ||
+  nodeManifest.devDependencies?.['@sheetkit/wasm'] !== undefined
+) {
+  violations.push('packages/sheetkit/package.json: depends on @sheetkit/wasm, a cycle');
+}
+
+// `pnpm publish --recursive` publishes every public workspace package, and
+// dist/ is not tracked, so the publish job must download each built dist/
+// before it publishes.
+const publishLines = release.filter((entry) => entry.job === 'publish');
+const publishAt = publishLines.find((entry) => /\bpnpm publish\b/.test(entry.text))?.line;
+
+for (const dir of readdirSync('packages')) {
+  if (!existsSync(join('packages', dir, 'package.json'))) continue;
+
+  const manifest = readManifest(dir);
+
+  if (manifest.private === true) continue;
+
+  if (!(manifest.files ?? []).some((file) => file === 'dist' || file.startsWith('dist/'))) continue;
+
+  const target = `packages/${dir}/dist`;
+
+  const downloaded = publishLines.some(
+    (entry) =>
+      entry.text.trim() === `path: ${target}` && publishAt !== undefined && entry.line < publishAt,
+  );
+
+  if (!downloaded) {
+    violations.push(`release.yml: the publish job does not download ${target} before publishing`);
+  }
 }
 
 // The review job uses the scoped workflow token and a pinned marketplace.

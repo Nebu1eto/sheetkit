@@ -131,6 +131,11 @@ jobs:
         working-directory: packages/sheetkit
         run: pnpm build
 
+      # The wasm job derives its declarations from the tracked binding.d.ts,
+      # so the napi build above must reproduce it from the Rust sources.
+      - name: Check that binding.d.ts is current
+        run: git diff --exit-code -- packages/sheetkit/binding.d.ts
+
       - name: Upload JS wrapper
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -138,6 +143,100 @@ jobs:
           path: |
             packages/sheetkit/*.js
             packages/sheetkit/*.d.ts
+          if-no-files-found: error
+
+  # sheetkit.wasm is platform-independent, so one job builds it and the
+  # browser package on top of it.
+  wasm:
+    name: Build WebAssembly and browser packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: wasm32-wasip1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          # This job builds published artifacts, so it restores no cache.
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check Cargo.lock
+        run: cargo fetch --locked
+
+      - name: Build the WebAssembly package
+        run: pnpm --filter @sheetkit/wasm build
+
+      # Equal to the native declarations with Buffer as Uint8Array; the
+      # wrapper job checks that the tracked binding.d.ts is current.
+      - name: Check the WebAssembly declarations
+        shell: bash
+        run: |
+          diff <(perl -pe 's/\bBuffer\b/Uint8Array/g' packages/sheetkit/binding.d.ts) \
+            <(tail -n +2 packages/wasm/dist/binding.d.ts)
+
+      - name: Build the browser package
+        run: pnpm --filter @sheetkit/browser build
+
+      # Packs both packages as the publish job will and checks the tarballs:
+      # the version, every file listed in package.json, a non-empty
+      # sheetkit.wasm, and the exact @sheetkit/wasm version that pnpm
+      # writes in place of workspace:*.
+      - name: Check the packed packages
+        shell: bash
+        run: |
+          version=$(jq -r .version packages/sheetkit/package.json)
+          out=$(mktemp -d)
+          for dir in wasm browser; do
+            (cd "packages/$dir" && pnpm pack --pack-destination "$out")
+          done
+          wasm="$out/sheetkit-wasm-$version.tgz"
+          browser="$out/sheetkit-browser-$version.tgz"
+          tar -tzf "$wasm" | sort > "$out/wasm.txt"
+          tar -tzf "$browser" | sort > "$out/browser.txt"
+          cat "$out/wasm.txt" "$out/browser.txt"
+          status=0
+          for file in $(jq -r '.files[]' packages/wasm/package.json); do
+            grep -qx "package/$file" "$out/wasm.txt" || { echo "::error::@sheetkit/wasm lacks $file"; status=1; }
+          done
+          for file in index.js index.d.ts configure.js configure.d.ts; do
+            grep -qx "package/dist/$file" "$out/browser.txt" || { echo "::error::@sheetkit/browser lacks dist/$file"; status=1; }
+          done
+          if [ "$(tar -xzOf "$wasm" package/dist/sheetkit.wasm | wc -c)" -eq 0 ]; then
+            echo "::error::dist/sheetkit.wasm is empty"; status=1
+          fi
+          wasm_version=$(tar -xzOf "$wasm" package/package.json | jq -r .version)
+          browser_version=$(tar -xzOf "$browser" package/package.json | jq -r .version)
+          dependency=$(tar -xzOf "$browser" package/package.json | jq -r '.dependencies["@sheetkit/wasm"]')
+          echo "version=$version wasm=$wasm_version browser=$browser_version dependency=$dependency"
+          if [ "$wasm_version" != "$version" ] || [ "$browser_version" != "$version" ] ||
+            [ "$dependency" != "$version" ]; then
+            echo "::error::@sheetkit/wasm, @sheetkit/browser, and its dependency must all be $version"
+            status=1
+          fi
+          exit "$status"
+
+      - name: Upload the WebAssembly package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-package
+          path: packages/wasm/dist
+          if-no-files-found: error
+
+      - name: Upload the browser package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-package
+          path: packages/browser/dist
           if-no-files-found: error
 
   verify:
@@ -155,6 +254,18 @@ jobs:
             echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not reachable from main"
             exit 1
           fi
+
+      - name: Check npm package versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          for manifest in packages/sheetkit packages/wasm packages/browser; do
+            version=$(jq -r .version "$manifest/package.json")
+            echo "$manifest: $version"
+            if [ "$version" != "$tag" ]; then
+              echo "::error::$manifest/package.json is $version, but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
@@ -204,6 +315,7 @@ jobs:
     needs:
       - build
       - wrapper
+      - wasm
       - verify
     runs-on: ubuntu-latest
     # Required reviewers and the v* tag rule are configured on this
@@ -233,6 +345,18 @@ jobs:
           name: js-wrapper
           path: packages/sheetkit
 
+      - name: Download the WebAssembly package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-package
+          path: packages/wasm/dist
+
+      - name: Download the browser package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-package
+          path: packages/browser/dist
+
       # Downloads only; no build script runs here.
       - name: Check Cargo.lock
         run: cargo fetch --locked
@@ -258,6 +382,8 @@ jobs:
           --package-json-path packages/sheetkit/package.json
           --npm-dir packages --skip-optional-publish --no-gh-release --dry-run
 
+      # Publishes @sheetkit/node, @sheetkit/wasm, and @sheetkit/browser; pnpm
+      # replaces workspace:* with the exact version in each manifest.
       - name: Publish packages to npm
         working-directory: packages/sheetkit
         run: pnpm publish --access public --provenance --no-git-checks --recursive

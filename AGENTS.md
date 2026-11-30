@@ -7,10 +7,12 @@ SheetKit reads and writes Excel `.xlsx` files. Rust owns all logic; Node.js bind
 - `crates/sheetkit-xml`: serde XML types for OOXML.
 - `crates/sheetkit-core`: all business logic (workbook, cells, styles, formulas, charts, streaming, encryption behind the `encryption` feature).
 - `crates/sheetkit`: public facade that re-exports `sheetkit-core`.
-- `packages/sheetkit`: napi cdylib plus the TypeScript wrapper (`index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`). `binding.js`/`binding.d.ts` and the `.js`/`.d.ts` next to the sources are generated.
-- `examples/`, `benchmarks/`, `docs/` (VitePress, English and Korean), `tools/oxlint/anti-slop` (vendored lint rules; see its `UPSTREAM.md`).
+- `packages/sheetkit`: napi cdylib plus the TypeScript wrapper (`index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`, `platform.ts`). `binding.js`/`binding.d.ts` and the `.js`/`.d.ts` next to the sources are generated.
+- `packages/wasm` (`@sheetkit/wasm`): the same binding crate built for `wasm32-wasip1` with emnapi, plus its loader. Output in `dist/`.
+- `packages/browser` (`@sheetkit/browser`): the Node wrapper compiled against a web `platform.ts` on `@sheetkit/wasm`. Everything in `src/` except `platform.ts` is a generated copy of the wrapper: edit the wrapper in `packages/sheetkit`, and route runtime-specific APIs through `platform.ts` on both sides.
+- `examples/` (`node`, `rust`, `web`: Vite and a module Web Worker), `benchmarks/`, `docs/` (VitePress, English and Korean), `tools/oxlint/anti-slop` (vendored lint rules; see its `UPSTREAM.md`).
 
-Toolchain: `mise` 2026.9.2+ provides Node.js (`.node-version`) plus pnpm, stable Rust through rustup, and Mr Boxington (`mise.toml`). Cargo started through mise (`mise exec -- cargo ...` or an activated shell) runs through the mbx build cache. Node.js 24 is the minimum supported runtime, so keep `@types/node` on 24.x and avoid newer APIs.
+Toolchain: `mise` 2026.9.2+ provides Node.js (`.node-version`) plus pnpm, stable Rust through rustup with the `wasm32-wasip1` target, and Mr Boxington (`mise.toml`). Cargo started through mise (`mise exec -- cargo ...` or an activated shell) runs through the mbx build cache. Node.js 24 is the minimum supported runtime, so keep `@types/node` on 24.x and avoid newer APIs.
 
 ## Working rules
 
@@ -38,9 +40,14 @@ cargo fmt --check
 cargo test --workspace --features sheetkit-core/encryption
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 pnpm check            # oxlint + oxfmt --check + vendored rule typecheck
-pnpm -r build         # napi build -> tsc --noEmit -> tsdown
+pnpm -r build         # node (napi build -> tsc --noEmit -> tsdown), wasm, browser, examples/web
 pnpm --filter @sheetkit/node typecheck:declarations
 pnpm test             # vitest for the Node.js binding
+pnpm --filter @sheetkit/wasm test
+pnpm --filter @sheetkit/browser test
+pnpm --filter @sheetkit/browser typecheck:declarations
+pnpm test:wasm        # the Node.js suite on the WebAssembly binding
+pnpm test:browser     # Chromium, Firefox, WebKit; once: pnpm --filter @sheetkit/browser exec playwright install
 pnpm docs:build       # rustdoc (warnings are errors) + typedoc + VitePress
 ```
 
@@ -61,3 +68,6 @@ Use the `commit` skill. Subject `[<crate-or-package>] <type>(#<issue>): <summary
 - Encrypted files are OLE/CFB containers: ZIP starts with `PK\x03\x04`, CFB with `D0CF11E0A1B11AE1`. Node bindings always enable `encryption`.
 - `cargo fmt` may touch other crates; include those files in the commit.
 - Test output `.xlsx` files are gitignored except under `fixtures/`.
+- `packages/wasm/dist/binding.d.ts` is derived from `packages/sheetkit/binding.d.ts`, which `napi build` regenerates, so `@sheetkit/wasm` dev-depends on `@sheetkit/node` and `pnpm -r build` runs node, wasm, browser, then `examples/web`. `@sheetkit/node` must not depend on `@sheetkit/wasm`; the `test:wasm` shim reaches `packages/wasm/dist` by relative path.
+- On wasm a Rust panic traps and cannot be caught; the loader then latches the instance and every later call throws. Bound recursion and avoid panics rather than relying on `catch_unwind`.
+- Import `module_init` unqualified in the binding: a test scans for lines starting with `#[napi` as exported methods, and `#[napi_derive::module_init]` would match.

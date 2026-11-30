@@ -170,3 +170,100 @@ jobs:
       - name: Build documentation
         if: matrix.primary
         run: pnpm docs:build
+
+  wasm:
+    name: WebAssembly and browser
+    runs-on: ubuntu-latest
+    env:
+      # Size budget of the raw dist/sheetkit.wasm in bytes (13 MiB). It was
+      # 11,396,391 bytes when the budget was set; raise it on purpose only.
+      WASM_SIZE_BUDGET: 13631488
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # mise.toml adds the wasm32-wasip1 target to the Rust toolchain.
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          cache_key_prefix: mise-v1-wasm
+
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
+        with:
+          cache-key-suffix: wasm
+
+      - name: Locate the pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The wasm build passes --locked to cargo itself; the napi build does
+      # not, so this fails first if Cargo.lock does not match.
+      - name: Check Cargo.lock
+        run: cargo fetch --locked
+
+      # The wasm build derives its declarations from packages/sheetkit/binding.d.ts,
+      # which this build regenerates.
+      - name: Build the Node.js package
+        run: pnpm --filter @sheetkit/node build
+
+      - name: Check that binding.d.ts is current
+        run: git diff --exit-code -- packages/sheetkit/binding.d.ts
+
+      - name: Build the WebAssembly package
+        shell: bash
+        run: pnpm --filter @sheetkit/wasm build | tee wasm-build.log
+
+      - name: Check the WebAssembly declarations
+        shell: bash
+        run: |
+          diff <(perl -pe 's/\bBuffer\b/Uint8Array/g' packages/sheetkit/binding.d.ts) \
+            <(tail -n +2 packages/wasm/dist/binding.d.ts)
+
+      - name: Report and check the WebAssembly size
+        shell: bash
+        run: |
+          size=$(stat -c %s packages/wasm/dist/sheetkit.wasm)
+          {
+            echo "### WebAssembly size"
+            echo
+            grep '^sheetkit.wasm:' wasm-build.log
+            echo
+            echo "Raw: $size bytes; budget: $WASM_SIZE_BUDGET bytes."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$WASM_SIZE_BUDGET" ]; then
+            echo "::error::sheetkit.wasm is $size bytes, over the budget of $WASM_SIZE_BUDGET"
+            exit 1
+          fi
+
+      - name: Build the browser package
+        run: pnpm --filter @sheetkit/browser build
+
+      - name: Build the web example (Vite)
+        run: pnpm --filter @sheetkit/example-web build
+
+      - name: Test the WebAssembly package
+        run: pnpm --filter @sheetkit/wasm test
+
+      - name: Test the browser package
+        run: pnpm --filter @sheetkit/browser test
+
+      - name: Typecheck the browser declarations
+        run: pnpm --filter @sheetkit/browser typecheck:declarations
+
+      - name: Test the Node.js suite on WebAssembly
+        run: pnpm test:wasm
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @sheetkit/browser exec playwright install --with-deps chromium firefox webkit
+
+      - name: Test in Chromium, Firefox, and WebKit
+        run: pnpm test:browser
