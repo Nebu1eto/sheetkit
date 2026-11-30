@@ -514,6 +514,65 @@ pub(crate) enum ScalarRange {
     Reject,
 }
 
+/// Ceiling of the weighted native recursion of one evaluation.
+///
+/// Evaluation recurses on the native stack through a fixed set of frames:
+/// [`Evaluator::eval_expr`], a function body, an operator walk, the
+/// evaluation of a binary node's right operand, and the read of a cell
+/// whose formula is evaluated next, directly or inside a range. While one
+/// of those frames is active its weight below counts toward the ceiling,
+/// so the sum bounds the stack the evaluation uses; a frame that would
+/// pass the ceiling fails with the evaluation nesting-depth error instead
+/// of being entered.
+///
+/// On WebAssembly that stack is the JavaScript engine's, which a page
+/// cannot size and which is small in some Web Workers. The weights are the
+/// measured stack of each frame in a Playwright WebKit module Web Worker,
+/// the smallest stack measured together with Safari's, in units of about
+/// 1/3,050 of the stack free there; 2,600 admits 127 nested calls of the
+/// costliest function measured with room to spare. A manual check in
+/// Safari 27.2 found the worst admitted input measured at 78% of a module
+/// worker's stack. Elsewhere the ceiling is `u64::MAX`, which the
+/// saturating sum never exceeds, so native evaluation keeps only its other
+/// limits.
+#[cfg(target_family = "wasm")]
+const NATIVE_RECURSION_LIMIT: u64 = 2_600;
+/// See the WebAssembly definition.
+#[cfg(not(target_family = "wasm"))]
+const NATIVE_RECURSION_LIMIT: u64 = u64::MAX;
+
+/// Weight of an [`Evaluator::eval_expr`] frame.
+const EXPR_FRAME_WEIGHT: u64 = 8;
+/// Weight of a function body evaluating its arguments.
+const FUNCTION_FRAME_WEIGHT: u64 = 12;
+/// Weight of the walk of a parenthesized, unary, or binary node.
+const OPERATOR_FRAME_WEIGHT: u64 = 10;
+/// Weight of the evaluation of a binary node's right operand.
+const RIGHT_OPERAND_FRAME_WEIGHT: u64 = 9;
+/// Weight of a cell reference whose formula is evaluated.
+const CELL_REFERENCE_FRAME_WEIGHT: u64 = 9;
+/// Weight of a range read whose cell's formula is evaluated.
+const RANGE_CELL_FRAME_WEIGHT: u64 = 20;
+
+/// What [`Evaluator::enter_cell`] replaced to evaluate a referenced formula.
+struct CellContext {
+    /// The native recursion weight charged for the cell.
+    weight: u64,
+    sheet: String,
+    col: u32,
+    row: u32,
+    sheet_override: Option<String>,
+    position: (u32, u32),
+    in_cell: bool,
+}
+
+/// A cell read by [`Evaluator::enter_cell`]: its value, or its formula to
+/// evaluate.
+enum CellEntry {
+    Value(CellValue),
+    Formula(ReleaseOnDrop<Expr>),
+}
+
 /// Stateful evaluator that tracks recursion depth and circular references.
 ///
 /// Unqualified references resolve against the evaluator's current sheet. That
@@ -539,6 +598,14 @@ pub struct Evaluator<'a> {
     /// it rejects.
     rejected_range: bool,
     sheet_override: Option<String>,
+    /// What each referenced formula being evaluated replaced: its cell,
+    /// and the sheet override, position, and `in_cell` to restore.
+    cell_contexts: Vec<CellContext>,
+    /// Weighted native recursion of the evaluation; see
+    /// [`NATIVE_RECURSION_LIMIT`].
+    native_depth: u64,
+    /// The ceiling of `native_depth`.
+    native_limit: u64,
     /// The evaluator's own budget, or the calculation's, borrowed so that no
     /// counter has to be cloned. Never cloned into an owned copy.
     budget: std::borrow::Cow<'a, FormulaBudget>,
@@ -577,8 +644,36 @@ impl<'a> Evaluator<'a> {
             direct_ranges: (0, ScalarRange::Intersect),
             rejected_range: false,
             sheet_override: None,
+            cell_contexts: Vec::new(),
+            native_depth: 0,
+            native_limit: NATIVE_RECURSION_LIMIT,
             budget,
         }
+    }
+
+    /// Returns the evaluator with `limit` as the ceiling of its weighted
+    /// native recursion instead of [`NATIVE_RECURSION_LIMIT`].
+    #[cfg(test)]
+    pub(crate) fn with_native_recursion_limit(mut self, limit: u64) -> Self {
+        self.native_limit = limit;
+        self
+    }
+
+    /// Adds `weight` to the weighted native recursion before evaluation
+    /// re-enters itself, failing when the sum would pass the ceiling.
+    #[inline]
+    fn enter_native(&mut self, weight: u64) -> Result<()> {
+        let observed = self.native_depth.saturating_add(weight);
+        self.budget
+            .check_native_recursion(self.native_limit, observed)?;
+        self.native_depth = observed;
+        Ok(())
+    }
+
+    /// Removes the `weight` that [`enter_native`](Self::enter_native) added.
+    #[inline]
+    fn leave_native(&mut self, weight: u64) {
+        self.native_depth = self.native_depth.saturating_sub(weight);
     }
 
     /// Set the 1-based `(column, row)` coordinate of the formula being evaluated.
@@ -598,9 +693,14 @@ impl<'a> Evaluator<'a> {
     /// Evaluate an AST expression node.
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<CellValue> {
         self.enter()?;
+        if let Err(error) = self.enter_native(EXPR_FRAME_WEIGHT) {
+            self.depth -= 1;
+            return Err(error);
+        }
         let result = self
             .eval_inner(expr)
             .and_then(|value| self.charge_output(value));
+        self.leave_native(EXPR_FRAME_WEIGHT);
         self.depth -= 1;
         result
     }
@@ -756,7 +856,7 @@ impl<'a> Evaluator<'a> {
             .map_err(|_| Error::Internal("formula range allocation failed".to_string()))?;
         for r in min_row..=max_row {
             for c in min_col..=max_col {
-                values.push(self.resolve_cell(&sheet, c, r)?);
+                values.push(self.resolve_cell(&sheet, c, r, RANGE_CELL_FRAME_WEIGHT)?);
             }
         }
         Ok(values)
@@ -827,7 +927,7 @@ impl<'a> Evaluator<'a> {
             let mut offset = 0_u64;
             for row in min_row..=max_row {
                 for col in min_col..=max_col {
-                    let value = self.resolve_cell(&sheet, col, row)?;
+                    let value = self.resolve_cell(&sheet, col, row, RANGE_CELL_FRAME_WEIGHT)?;
                     if !matches!(value, CellValue::Empty) {
                         sink.accept(offset, value)?;
                     }
@@ -849,7 +949,7 @@ impl<'a> Evaluator<'a> {
         }
         sink.reserve(positions.len())?;
         for (col, row) in positions {
-            let value = self.resolve_cell(&sheet, col, row)?;
+            let value = self.resolve_cell(&sheet, col, row, RANGE_CELL_FRAME_WEIGHT)?;
             if !matches!(value, CellValue::Empty) {
                 let offset = u64::from(row - min_row) * width + u64::from(col - min_col);
                 sink.accept(offset, value)?;
@@ -950,11 +1050,13 @@ impl<'a> Evaluator<'a> {
     /// every nested function call repeats, stays small.
     #[inline(never)]
     fn eval_operators(&mut self, root: &Expr, first: &Expr) -> Result<CellValue> {
+        self.enter_native(OPERATOR_FRAME_WEIGHT)?;
         let depth = self.depth;
         let result = self.eval_operator_run(root, first);
         if result.is_err() {
             self.depth = depth;
         }
+        self.leave_native(OPERATOR_FRAME_WEIGHT);
         result
     }
 
@@ -979,15 +1081,37 @@ impl<'a> Evaluator<'a> {
 
     /// The value of `operator` given the value of its first operand: the
     /// value itself for parentheses, the unary result, or the binary result
-    /// after evaluating the right operand.
+    /// after evaluating the right operand. A right operand that is itself a
+    /// parenthesized, unary, or binary node is charged like
+    /// [`eval_expr`](Self::eval_expr) and walked directly, so nesting on the
+    /// right does not repeat the frame of `eval_expr` per level.
     fn apply_operator(&mut self, operator: &Expr, first: CellValue) -> Result<CellValue> {
         match operator {
             Expr::BinaryOp { op, right, .. } => {
-                let rhs = self.eval_expr(right)?;
-                self.apply_binary(*op, first, rhs)
+                self.enter_native(RIGHT_OPERAND_FRAME_WEIGHT)?;
+                let rhs = self.eval_right_operand(right);
+                self.leave_native(RIGHT_OPERAND_FRAME_WEIGHT);
+                self.apply_binary(*op, first, rhs?)
             }
             Expr::UnaryOp { op, .. } => apply_unary(*op, first),
             _ => Ok(first),
+        }
+    }
+
+    /// Evaluates the right operand of a binary node for
+    /// [`apply_operator`](Self::apply_operator).
+    #[inline(always)]
+    fn eval_right_operand(&mut self, right: &Expr) -> Result<CellValue> {
+        match first_operand(right) {
+            Some(inner) => {
+                self.enter()?;
+                let result = self
+                    .eval_operators(right, inner)
+                    .and_then(|value| self.charge_output(value));
+                self.depth -= 1;
+                result
+            }
+            None => self.eval_expr(right),
         }
     }
 
@@ -1002,7 +1126,7 @@ impl<'a> Evaluator<'a> {
             .to_string();
         let col = column_name_to_number(&cell_ref.col)?;
         let row = cell_ref.row;
-        self.resolve_cell(&sheet, col, row)
+        self.resolve_cell(&sheet, col, row, CELL_REFERENCE_FRAME_WEIGHT)
     }
 
     /// A range where one value is expected: every cell is resolved, with the
@@ -1073,7 +1197,31 @@ impl<'a> Evaluator<'a> {
     /// both success and error. Cycle keys are sheet-qualified. A formula
     /// whose result is blank reads as 0, as a formula cell never holds a
     /// blank.
-    fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32) -> Result<CellValue> {
+    ///
+    /// Only the evaluation of the referenced formula stays in this frame,
+    /// which a chain of formula cells repeats per link; the lookup, the
+    /// context switch, and the parse run out of line in
+    /// [`enter_cell`](Self::enter_cell).
+    #[inline(always)]
+    fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellValue> {
+        let parsed = match self.enter_cell(sheet, col, row, weight)? {
+            CellEntry::Value(value) => return Ok(value),
+            CellEntry::Formula(parsed) => parsed,
+        };
+        let result = self.eval_expr(&parsed).map(blank_as_zero);
+        drop(parsed);
+        self.leave_cell();
+        result
+    }
+
+    /// Reads the cell for [`resolve_cell`](Self::resolve_cell). A formula is
+    /// returned parsed, with the cell's sheet and position as the context,
+    /// the cell on the cycle stack, and `weight`, the native recursion of
+    /// the caller's frame, charged;
+    /// [`leave_cell`](Self::leave_cell) undoes that once it is evaluated. A
+    /// failing parse is undone here.
+    #[inline(never)]
+    fn enter_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellEntry> {
         // The stack is empty unless a referenced formula is being evaluated,
         // so plain range reads build no key.
         if !self.eval_stack.is_empty() && self.eval_stack.contains(&(sheet.to_string(), col, row)) {
@@ -1082,24 +1230,42 @@ impl<'a> Evaluator<'a> {
                 cell: format!("{col_name}{row}"),
             });
         }
-        let cell_value = self.provider.get_cell(sheet, col, row);
-        match cell_value {
-            CellValue::Formula { ref expr, .. } => {
-                let key = (sheet.to_string(), col, row);
-                self.eval_stack.insert(key.clone());
-                let saved_sheet = self.sheet_override.replace(sheet.to_string());
-                let saved_position = std::mem::replace(&mut self.position, (col, row));
-                let saved_in_cell = std::mem::replace(&mut self.in_cell, true);
-                let result = crate::formula::parser::parse_formula_with_budget(expr, &self.budget)
-                    .and_then(|parsed| self.eval_expr(&ReleaseOnDrop(parsed)))
-                    .map(blank_as_zero);
-                self.sheet_override = saved_sheet;
-                self.position = saved_position;
-                self.in_cell = saved_in_cell;
-                self.eval_stack.remove(&key);
-                result
+        let expr = match self.provider.get_cell(sheet, col, row) {
+            CellValue::Formula { expr, .. } => expr,
+            other => return Ok(CellEntry::Value(other)),
+        };
+        self.enter_native(weight)?;
+        self.eval_stack.insert((sheet.to_string(), col, row));
+        let context = CellContext {
+            weight,
+            sheet: sheet.to_string(),
+            col,
+            row,
+            sheet_override: self.sheet_override.replace(sheet.to_string()),
+            position: std::mem::replace(&mut self.position, (col, row)),
+            in_cell: std::mem::replace(&mut self.in_cell, true),
+        };
+        self.cell_contexts.push(context);
+        match crate::formula::parser::parse_formula_with_budget(&expr, &self.budget) {
+            Ok(parsed) => Ok(CellEntry::Formula(ReleaseOnDrop(parsed))),
+            Err(error) => {
+                self.leave_cell();
+                Err(error)
             }
-            other => Ok(other),
+        }
+    }
+
+    /// Restores what [`enter_cell`](Self::enter_cell) replaced for the
+    /// innermost referenced formula.
+    #[inline(never)]
+    fn leave_cell(&mut self) {
+        if let Some(context) = self.cell_contexts.pop() {
+            self.sheet_override = context.sheet_override;
+            self.position = context.position;
+            self.in_cell = context.in_cell;
+            self.eval_stack
+                .remove(&(context.sheet, context.col, context.row));
+            self.leave_native(context.weight);
         }
     }
 
@@ -1194,11 +1360,13 @@ impl<'a> Evaluator<'a> {
             }
             _ => func,
         };
+        self.enter_native(FUNCTION_FRAME_WEIGHT)?;
         let saved = std::mem::replace(&mut self.direct_ranges, (self.depth + 1, ranges));
         let saved_rejected = std::mem::replace(&mut self.rejected_range, false);
         let result = func(args, self);
         let rejected = std::mem::replace(&mut self.rejected_range, saved_rejected);
         self.direct_ranges = saved;
+        self.leave_native(FUNCTION_FRAME_WEIGHT);
         match result {
             Ok(_) | Err(Error::FormulaError(_)) if rejected => {
                 Ok(CellValue::Error("#VALUE!".to_string()))
@@ -2850,6 +3018,66 @@ mod tests {
         let metadata = error.resource_metadata().unwrap();
         assert_eq!(metadata.dimension_code(), "nesting_depth");
         assert_eq!((metadata.limit(), metadata.observed()), (1_024, 1_025));
+    }
+
+    #[test]
+    fn native_recursion_ceiling_is_exact_and_leaves_the_evaluator_usable() {
+        let mut snap = make_snapshot();
+        // A1 = A2, ..., A4 = A5, A5 = 7: four links of referenced formulas.
+        for row in 1..=4 {
+            snap.set_cell(
+                "Sheet1",
+                1,
+                row,
+                CellValue::Formula {
+                    expr: format!("A{}", row + 1),
+                    result: None,
+                },
+            );
+        }
+        snap.set_cell("Sheet1", 1, 5, CellValue::Number(7.0));
+        let nested = |levels: usize| {
+            parse_formula(&format!("{}1{}", "SUM(".repeat(levels), ")".repeat(levels))).unwrap()
+        };
+        // Every call nests an expression frame around a function frame; the
+        // innermost 1 is one more expression frame. One level more fails at
+        // the function frame that would sit where that last frame was.
+        let nesting =
+            |levels: u64| (levels + 1) * EXPR_FRAME_WEIGHT + levels * FUNCTION_FRAME_WEIGHT;
+        // A link is a cell reference frame and the referenced expression.
+        let chain =
+            |links: u64| (links + 1) * EXPR_FRAME_WEIGHT + links * CELL_REFERENCE_FRAME_WEIGHT;
+        let cases = [
+            (
+                nested(5),
+                nested(6),
+                nesting(5),
+                nesting(5) + FUNCTION_FRAME_WEIGHT,
+            ),
+            (
+                parse_formula("A2").unwrap(),
+                parse_formula("A1").unwrap(),
+                chain(3),
+                chain(3) + CELL_REFERENCE_FRAME_WEIGHT,
+            ),
+        ];
+        for (at_limit, over, limit, observed) in cases {
+            let mut evaluator = Evaluator::new(&snap).with_native_recursion_limit(limit);
+            let value = evaluator.eval_expr(&at_limit).unwrap();
+            assert!(matches!(value, CellValue::Number(_)), "{at_limit:?}");
+
+            let error = evaluator.eval_expr(&over).unwrap_err();
+            let metadata = error.resource_metadata().unwrap();
+            assert_eq!(metadata.operation_code(), "formula_calculate");
+            assert_eq!(metadata.dimension_code(), "nesting_depth");
+            assert_eq!(metadata.stage_code(), Some("calculate"));
+            assert_eq!((metadata.limit(), metadata.observed()), (limit, observed));
+
+            // The failed evaluation released its frames, cells, and context.
+            assert_eq!(evaluator.eval_expr(&at_limit).unwrap(), value);
+            assert_eq!(evaluator.native_depth, 0);
+            assert!(evaluator.eval_stack.is_empty() && evaluator.cell_contexts.is_empty());
+        }
     }
 
     // -- Function evaluation --

@@ -497,6 +497,17 @@ impl FormulaBudget {
         )
     }
 
+    /// Check the weighted native recursion of an evaluation against its
+    /// ceiling `limit`; passing it reports the evaluation nesting depth.
+    pub(crate) fn check_native_recursion(&self, limit: u64, observed: u64) -> Result<()> {
+        self.check_local(
+            ResourceDimension::NestingDepth,
+            limit,
+            observed,
+            ResourceStage::Calculate,
+        )
+    }
+
     pub(crate) fn check_evaluation_depth(&self, observed: u64) -> Result<()> {
         self.check_local(
             ResourceDimension::NestingDepth,
