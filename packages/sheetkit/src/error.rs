@@ -99,7 +99,9 @@ fn create_resource_limit_error(
     object.set_named_property("stage", metadata.stage_code())?;
 
     let value = (&object).into_unknown(env)?;
-    Ok(Error::from(value))
+    // `From<Unknown>` keeps no reference to the object on wasm targets, so
+    // the thrown error would lose its structured fields there.
+    Ok(Error::from_unknown_without_coercion(value))
 }
 
 pub(crate) fn map_core_error(env: &Env, error: sheetkit_core::error::Error) -> Error {

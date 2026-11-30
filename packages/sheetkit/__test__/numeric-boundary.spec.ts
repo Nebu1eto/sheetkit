@@ -142,6 +142,10 @@ describe.each(factories)('numeric argument validation via %s', (_label, create) 
       expect(() => open({ maxZipEntries: value })).toThrow(
         /maxZipEntries must be|resource limit exceeded/,
       );
+      // With both invalid, the error names the option validated first.
+      expect(() => open({ sheetRows: value, maxZipEntries: value })).toThrow(
+        /sheetRows must be an integer/,
+      );
     },
   );
 });

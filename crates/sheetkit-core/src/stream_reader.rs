@@ -877,21 +877,30 @@ fn prepare_batch(batch_size: usize) -> Result<Vec<StreamRow>> {
 /// Language bindings should call this before workbook lookup or reader state
 /// changes so the exact same zero and upper boundaries apply everywhere.
 pub fn validate_stream_batch_size(batch_size: usize) -> Result<usize> {
+    validate_stream_batch_size_u64(u64::try_from(batch_size).unwrap_or(u64::MAX))
+}
+
+/// Validate a stream batch size given as `u64` against the same policy as
+/// [`validate_stream_batch_size`], before it is narrowed to `usize`.
+///
+/// A binding on a 32-bit target calls this so a size above `usize::MAX`
+/// reports the same resource-limit error, with the same observed value, as
+/// on a 64-bit target. Returns the accepted size as `usize`.
+pub fn validate_stream_batch_size_u64(batch_size: u64) -> Result<usize> {
     if batch_size == 0 {
         return Err(Error::InvalidArgument(
             "stream batch size must be greater than zero".to_string(),
         ));
     }
 
-    let observed = u64::try_from(batch_size).unwrap_or(u64::MAX);
     let limit = MAX_STREAM_BATCH_ROWS as u64;
-    if observed > limit {
+    if batch_size > limit {
         let Some(metadata) = ResourceLimitError::exceeded(
             ResourceOperation::StreamRead,
             ResourceCategory::Streaming,
             ResourceDimension::RowCount,
             limit,
-            observed,
+            batch_size,
             Some(ResourceStage::Validate),
         ) else {
             return Err(Error::Internal(
@@ -900,7 +909,9 @@ pub fn validate_stream_batch_size(batch_size: usize) -> Result<usize> {
         };
         return Err(Error::ResourceLimitExceeded(metadata));
     }
-    Ok(batch_size)
+    // At most `MAX_STREAM_BATCH_ROWS`, which is a `usize`.
+    usize::try_from(batch_size)
+        .map_err(|_| Error::Internal("invalid stream batch size state".to_string()))
 }
 
 /// Return `true` when `name` has local part `local`, matching

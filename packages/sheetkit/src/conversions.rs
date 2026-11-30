@@ -1645,25 +1645,33 @@ pub(crate) fn js_open_options_to_core(
         defaults.limits.compression_ratio_floor_bytes,
         "compressionRatioFloorBytes",
     )?;
+    let sheet_rows = checked_opt_u32("sheetRows", js.sheet_rows)?;
+    let max_unzip_size = js
+        .max_unzip_size
+        .map(|value| finite_limit(value, "maxUnzipSize"))
+        .transpose()?;
+    // A count that does not fit `usize` (only on 32-bit targets) is passed
+    // as the `u64` entry limit instead. It cannot equal the default, so the
+    // core keeps it as explicit and validates it exactly like
+    // `max_zip_entries`, reporting the same limit and observed value.
+    let max_zip_entries = match js.max_zip_entries {
+        Some(value) => {
+            let value = finite_limit(value, "maxZipEntries")?;
+            match usize::try_from(value) {
+                Ok(entries) => Some(entries),
+                Err(_) => {
+                    limits.archive_entries = value;
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     Ok(sheetkit_core::workbook::OpenOptions {
-        sheet_rows: checked_opt_u32("sheetRows", js.sheet_rows)?,
+        sheet_rows,
         sheets: js.sheets.clone(),
-        max_unzip_size: js
-            .max_unzip_size
-            .map(|value| finite_limit(value, "maxUnzipSize"))
-            .transpose()?,
-        max_zip_entries: js
-            .max_zip_entries
-            .map(|value| {
-                finite_limit(value, "maxZipEntries").and_then(|value| {
-                    usize::try_from(value).map_err(|_| {
-                        sheetkit_core::error::Error::InvalidArgument(
-                            "maxZipEntries is not representable on this platform".to_string(),
-                        )
-                    })
-                })
-            })
-            .transpose()?,
+        max_unzip_size,
+        max_zip_entries,
         limits,
         crypt_limits,
         require_authenticated_encryption: js.require_authenticated_encryption.unwrap_or(false),

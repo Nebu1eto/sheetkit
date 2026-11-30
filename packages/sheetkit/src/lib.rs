@@ -298,15 +298,8 @@ fn validate_stream_batch_size(
             "stream batch size must be a positive safe integer".to_string(),
         ));
     }
-    let batch_size = u64::try_from(batch_size as u128)
-        .ok()
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| {
-            sheetkit_core::error::Error::InvalidArgument(
-                "stream batch size is not representable on this platform".to_string(),
-            )
-        })?;
-    sheetkit_core::stream_reader::validate_stream_batch_size(batch_size)
+    // The value is a non-negative safe integer here, so the cast is exact.
+    sheetkit_core::stream_reader::validate_stream_batch_size_u64(batch_size as u64)
 }
 
 /// Excel workbook for reading and writing .xlsx files.
