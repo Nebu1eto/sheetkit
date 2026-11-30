@@ -1,0 +1,52 @@
+{
+  "name": "@sheetkit/browser",
+  "version": "1.1.1",
+  "description": "SheetKit for browsers and Web Workers, running on the WebAssembly binding",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./configure": {
+      "types": "./dist/configure.d.ts",
+      "default": "./dist/configure.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "author": {
+    "name": "Haze Lee",
+    "url": "https://github.com/Nebu1eto"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nebu1eto/sheetkit"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "copy:wrapper": "tsx scripts/copy-wrapper.ts",
+    "build:ts": "rm -rf dist && tsdown",
+    "build": "pnpm copy:wrapper && pnpm typecheck && pnpm build:ts",
+    "typecheck": "tsc --noEmit && tsc -p scripts/tsconfig.json",
+    "typecheck:declarations": "tsc -p __test__/declarations/tsconfig.json",
+    "test": "tsc -p __test__/tsconfig.json && vitest run"
+  },
+  "dependencies": {
+    "@sheetkit/wasm": "workspace:*"
+  },
+  "devDependencies": {
+    "@sheetkit/node": "workspace:*",
+    "@types/node": "^24.19.2",
+    "tsdown": "^0.23.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

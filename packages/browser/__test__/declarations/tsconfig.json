@@ -1,0 +1,17 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "compilerOptions": {
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "rootDir": "../../..",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "paths": {
+      "@sheetkit/node": ["../../dist/index.d.ts"],
+      "@sheetkit/node/binding.js": ["../../node_modules/@sheetkit/wasm/dist/binding.d.ts"]
+    },
+    "skipLibCheck": false
+  },
+  "files": ["../../../sheetkit/__test__/declarations/consumer.ts"]
+}
