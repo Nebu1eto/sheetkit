@@ -9,3 +9,8 @@ rustflags = ["-C", "linker=cc"]
 
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "linker=cc"]
+
+# The same user-level -ld_classic breaks the WebAssembly link. rust-lld is the
+# default linker of this target, so the entry changes nothing else.
+[target.wasm32-wasip1]
+rustflags = ["-C", "linker=rust-lld"]

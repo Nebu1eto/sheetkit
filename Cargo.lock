@@ -1731,6 +1731,7 @@ dependencies = [
  "napi-derive",
  "sheetkit-core",
  "sheetkit-xml",
+ "tempfile",
  "tokio",
  "zeroize",
 ]

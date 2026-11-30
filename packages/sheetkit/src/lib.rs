@@ -6,6 +6,8 @@ mod stream;
 mod types;
 
 use napi::bindgen_prelude::*;
+#[cfg(target_os = "wasi")]
+use napi_derive::module_init;
 use napi_derive::napi;
 
 use sheetkit_core::cell::CellValue;
@@ -29,6 +31,20 @@ use crate::error::{
 };
 use crate::stream::JsStreamWriter;
 use crate::types::*;
+
+/// Point temporary spool files at a directory the WASI host provides.
+///
+/// `std::env::temp_dir` panics on WASI, which would abort the module on the
+/// first spool. The directory is `TMPDIR` when set and `/tmp` otherwise; the
+/// host creates it before instantiating the module. This runs once at module
+/// load, not as an exported method, and nothing in it can panic.
+#[cfg(target_os = "wasi")]
+#[module_init]
+fn set_wasi_temp_dir() {
+    let dir = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
+    // Only the first override takes effect, and nothing else sets one.
+    let _ = tempfile::env::override_temp_dir(std::path::Path::new(&dir));
+}
 
 fn outer_input_error(
     operation: sheetkit_core::ResourceOperation,

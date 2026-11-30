@@ -16,5 +16,8 @@ sheetkit-xml = { workspace = true }
 tokio = { version = "1", features = ["rt"] }
 zeroize = { workspace = true }
 
+[target.'cfg(target_os = "wasi")'.dependencies]
+tempfile = { workspace = true }
+
 [build-dependencies]
 napi-build = "2.6"
