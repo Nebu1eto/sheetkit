@@ -21,6 +21,21 @@ pub struct Config {
     ///
     /// `None` disables the limit.
     pub max_central_directory_size: Option<u64>,
+
+    /// Rejects an entry whose local file header disagrees with its central
+    /// directory entry, so readers that trust either header see the same
+    /// archive.
+    ///
+    /// When `true`, every local header is read while the central directory
+    /// is parsed. Its name, Unicode Path and AES extra fields, encryption
+    /// and UTF-8 flags, compression method, CRC-32 and sizes must match the
+    /// central entry; a local header that defers CRC-32 and sizes to a data
+    /// descriptor may leave them zero. A mismatch fails with
+    /// [`ZipError::InvalidArchive`](crate::result::ZipError::InvalidArchive).
+    ///
+    /// Defaults to `false`, which keeps the upstream behavior of trusting the
+    /// central directory alone.
+    pub enforce_header_consistency: bool,
 }
 
 /// Non-overridable maximum retained ZIP64 extensible data sector size.
@@ -33,6 +48,7 @@ impl Default for Config {
             max_entries: None,
             max_zip64_extensible_data_size: Some(MAX_ZIP64_EXTENSIBLE_DATA_SIZE),
             max_central_directory_size: None,
+            enforce_header_consistency: false,
         }
     }
 }

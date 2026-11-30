@@ -5,10 +5,6 @@ use std::io;
 use std::io::{Read, Write};
 use std::path::{Component, Path, MAIN_SEPARATOR};
 
-/// Provides high level API for reading from a stream.
-pub mod stream {
-    pub use crate::read::stream::*;
-}
 /// Types for creating ZIP archives.
 pub mod write {
     use crate::write::{FileOptionExtension, FileOptions};

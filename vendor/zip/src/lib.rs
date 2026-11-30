@@ -46,8 +46,6 @@ mod compression;
 mod cp437;
 mod crc32;
 pub mod extra_fields;
-#[cfg(feature = "extract")]
-mod path;
 pub mod read;
 pub mod result;
 mod spec;

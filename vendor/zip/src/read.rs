@@ -19,23 +19,16 @@ use crate::ZIP64_BYTES_THR;
 use indexmap::IndexMap;
 use std::borrow::Cow;
 use std::ffi::OsStr;
-#[cfg(feature = "extract")]
-use std::fs::create_dir_all;
 use std::io::{self, copy, prelude::*, sink, SeekFrom};
 use std::mem;
 use std::mem::size_of;
 use std::ops::Deref;
-#[cfg(feature = "extract")]
-use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 mod config;
 
 pub use config::*;
-
-/// Provides high level API for reading from a stream.
-pub(crate) mod stream;
 
 #[cfg(feature = "lzma")]
 pub(crate) mod lzma;
@@ -384,23 +377,6 @@ impl<R: Read> Read for SeekableTake<'_, R> {
     }
 }
 
-#[cfg(feature = "extract")]
-pub(crate) fn make_writable_dir_all<T: AsRef<Path>>(outpath: T) -> Result<(), ZipError> {
-    create_dir_all(outpath.as_ref())?;
-    #[cfg(unix)]
-    {
-        // Dirs must be writable until all normal files are extracted
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            outpath.as_ref(),
-            std::fs::Permissions::from_mode(
-                0o700 | std::fs::metadata(outpath.as_ref())?.permissions().mode(),
-            ),
-        )?;
-    }
-    Ok(())
-}
-
 pub(crate) fn find_content<'a>(
     data: &ZipFileData,
     reader: &'a mut (impl Read + Seek),
@@ -481,7 +457,7 @@ pub(crate) fn make_crypto_reader<'a>(
         }
         #[cfg(feature = "aes-crypto")]
         (Some(password), Some((aes_mode, vendor_version, _))) => CryptoReader::Aes {
-            reader: AesReader::new(reader, aes_mode, data.compressed_size).validate(password)?,
+            reader: AesReader::new(reader, aes_mode, data.compressed_size)?.validate(password)?,
             vendor_version,
         },
         (Some(password), None) => {
@@ -518,47 +494,6 @@ pub(crate) fn make_reader(
         crc32,
         ae2_encrypted,
     ))))
-}
-
-#[cfg(feature = "extract")]
-pub(crate) fn make_symlink<T>(
-    outpath: &Path,
-    target: &[u8],
-    #[allow(unused)] existing_files: &IndexMap<Box<str>, T>,
-) -> ZipResult<()> {
-    let Ok(target_str) = std::str::from_utf8(target) else {
-        return Err(ZipError::InvalidArchive("Invalid UTF-8 as symlink target"));
-    };
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        use std::fs::File;
-        let output = File::create(outpath);
-        output?.write_all(target)?;
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(Path::new(&target_str), outpath)?;
-    }
-    #[cfg(windows)]
-    {
-        let target = Path::new(OsStr::new(&target_str));
-        let target_is_dir_from_archive =
-            existing_files.contains_key(target_str) && is_dir(target_str);
-        let target_is_dir = if target_is_dir_from_archive {
-            true
-        } else if let Ok(meta) = std::fs::metadata(target) {
-            meta.is_dir()
-        } else {
-            false
-        };
-        if target_is_dir {
-            std::os::windows::fs::symlink_dir(target, outpath)?;
-        } else {
-            std::os::windows::fs::symlink_file(target, outpath)?;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -691,6 +626,7 @@ impl<R> ZipArchive<R> {
                 max_entries: None,
                 max_zip64_extensible_data_size: None,
                 max_central_directory_size: None,
+                enforce_header_consistency: false,
             },
             comment,
             zip64_comment,
@@ -872,7 +808,8 @@ impl<R: Read + Seek> ZipArchive<R> {
         let mut files = Vec::with_capacity(file_capacity);
         reader.seek(SeekFrom::Start(dir_info.directory_start))?;
         for _ in 0..number_of_files {
-            let file = central_header_to_zip_file(reader, &dir_info)?;
+            let file =
+                central_header_to_zip_file(reader, &dir_info, config.enforce_header_consistency)?;
             files.push(file);
         }
         if reader.stream_position()? != dir_info.directory_end {
@@ -912,7 +849,7 @@ impl<R: Read + Seek> ZipArchive<R> {
             None => Ok(None),
             Some((aes_mode, _, _)) => {
                 let (verification_value, salt) =
-                    AesReader::new(limit_reader, aes_mode, data.compressed_size)
+                    AesReader::new(limit_reader, aes_mode, data.compressed_size)?
                         .get_verification_value_and_salt()?;
                 let aes_info = AesInfo {
                     aes_mode,
@@ -943,180 +880,6 @@ impl<R: Read + Seek> ZipArchive<R> {
             reader,
             shared: shared.into(),
         })
-    }
-
-    /// Extract a Zip archive into a directory, overwriting files if they
-    /// already exist. Paths are sanitized with [`ZipFile::enclosed_name`]. Symbolic links are only
-    /// created and followed if the target is within the destination directory (this is checked
-    /// conservatively using [`std::fs::canonicalize`]).
-    ///
-    /// Extraction is not atomic. If an error is encountered, some of the files
-    /// may be left on disk. However, on Unix targets, no newly-created directories with part but
-    /// not all of their contents extracted will be readable, writable or usable as process working
-    /// directories by any non-root user except you.
-    ///
-    /// On Unix and Windows, symbolic links are extracted correctly. On other platforms such as
-    /// WebAssembly, symbolic links aren't supported, so they're extracted as normal files
-    /// containing the target path in UTF-8.
-    #[cfg(feature = "extract")]
-    pub fn extract<P: AsRef<Path>>(&mut self, directory: P) -> ZipResult<()> {
-        self.extract_internal(directory, None::<fn(&Path) -> bool>)
-    }
-
-    /// Extracts a Zip archive into a directory in the same fashion as
-    /// [`ZipArchive::extract`], but detects a "root" directory in the archive
-    /// (a single top-level directory that contains the rest of the archive's
-    /// entries) and extracts its contents directly.
-    ///
-    /// For a sensible default `filter`, you can use [`root_dir_common_filter`].
-    /// For a custom `filter`, see [`RootDirFilter`].
-    ///
-    /// See [`ZipArchive::root_dir`] for more information on how the root
-    /// directory is detected and the meaning of the `filter` parameter.
-    ///
-    /// ## Example
-    ///
-    /// Imagine a Zip archive with the following structure:
-    ///
-    /// ```text
-    /// root/file1.txt
-    /// root/file2.txt
-    /// root/sub/file3.txt
-    /// root/sub/subsub/file4.txt
-    /// ```
-    ///
-    /// If the archive is extracted to `foo` using [`ZipArchive::extract`],
-    /// the resulting directory structure will be:
-    ///
-    /// ```text
-    /// foo/root/file1.txt
-    /// foo/root/file2.txt
-    /// foo/root/sub/file3.txt
-    /// foo/root/sub/subsub/file4.txt
-    /// ```
-    ///
-    /// If the archive is extracted to `foo` using
-    /// [`ZipArchive::extract_unwrapped_root_dir`], the resulting directory
-    /// structure will be:
-    ///
-    /// ```text
-    /// foo/file1.txt
-    /// foo/file2.txt
-    /// foo/sub/file3.txt
-    /// foo/sub/subsub/file4.txt
-    /// ```
-    ///
-    /// ## Example - No Root Directory
-    ///
-    /// Imagine a Zip archive with the following structure:
-    ///
-    /// ```text
-    /// root/file1.txt
-    /// root/file2.txt
-    /// root/sub/file3.txt
-    /// root/sub/subsub/file4.txt
-    /// other/file5.txt
-    /// ```
-    ///
-    /// Due to the presence of the `other` directory,
-    /// [`ZipArchive::extract_unwrapped_root_dir`] will extract this in the same
-    /// fashion as [`ZipArchive::extract`] as there is now no "root directory."
-    #[cfg(feature = "extract")]
-    pub fn extract_unwrapped_root_dir<P: AsRef<Path>>(
-        &mut self,
-        directory: P,
-        root_dir_filter: impl RootDirFilter,
-    ) -> ZipResult<()> {
-        self.extract_internal(directory, Some(root_dir_filter))
-    }
-
-    #[cfg(feature = "extract")]
-    fn extract_internal<P: AsRef<Path>>(
-        &mut self,
-        directory: P,
-        root_dir_filter: Option<impl RootDirFilter>,
-    ) -> ZipResult<()> {
-        use std::fs;
-
-        create_dir_all(&directory)?;
-        let directory = directory.as_ref().canonicalize()?;
-
-        let root_dir = root_dir_filter
-            .and_then(|filter| {
-                self.root_dir(&filter)
-                    .transpose()
-                    .map(|root_dir| root_dir.map(|root_dir| (root_dir, filter)))
-            })
-            .transpose()?;
-
-        // If we have a root dir, simplify the path components to be more
-        // appropriate for passing to `safe_prepare_path`
-        let root_dir = root_dir
-            .as_ref()
-            .map(|(root_dir, filter)| {
-                crate::path::simplified_components(root_dir)
-                    .ok_or_else(|| {
-                        // Should be unreachable
-                        debug_assert!(false, "Invalid root dir path");
-
-                        InvalidArchive("Invalid root dir path")
-                    })
-                    .map(|root_dir| (root_dir, filter))
-            })
-            .transpose()?;
-
-        #[cfg(unix)]
-        let mut files_by_unix_mode = Vec::new();
-
-        for i in 0..self.len() {
-            let mut file = self.by_index(i)?;
-
-            let mut outpath = directory.clone();
-            file.safe_prepare_path(directory.as_ref(), &mut outpath, root_dir.as_ref())?;
-
-            let symlink_target = if file.is_symlink() && (cfg!(unix) || cfg!(windows)) {
-                let mut target = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut target)?;
-                Some(target)
-            } else {
-                if file.is_dir() {
-                    crate::read::make_writable_dir_all(&outpath)?;
-                    continue;
-                }
-                None
-            };
-
-            drop(file);
-
-            if let Some(target) = symlink_target {
-                make_symlink(&outpath, &target, &self.shared.files)?;
-                continue;
-            }
-            let mut file = self.by_index(i)?;
-            let mut outfile = fs::File::create(&outpath)?;
-            io::copy(&mut file, &mut outfile)?;
-            #[cfg(unix)]
-            {
-                // Check for real permissions, which we'll set in a second pass
-                if let Some(mode) = file.unix_mode() {
-                    files_by_unix_mode.push((outpath.clone(), mode));
-                }
-            }
-        }
-        #[cfg(unix)]
-        {
-            use std::cmp::Reverse;
-            use std::os::unix::fs::PermissionsExt;
-
-            if files_by_unix_mode.len() > 1 {
-                // Ensure we update children's permissions before making a parent unwritable
-                files_by_unix_mode.sort_by_key(|(path, _)| Reverse(path.clone()));
-            }
-            for (path, mode) in files_by_unix_mode.into_iter() {
-                fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
-            }
-        }
-        Ok(())
     }
 
     /// Number of files contained in this zip.
@@ -1411,9 +1174,13 @@ const fn unsupported_zip_error<T>(detail: &'static str) -> ZipResult<T> {
 }
 
 /// Parse a central directory entry to collect the information for the file.
+///
+/// With `enforce_header_consistency`, the entry's local header must match it
+/// (see [`Config::enforce_header_consistency`]).
 pub(crate) fn central_header_to_zip_file<R: Read + Seek>(
     reader: &mut R,
     central_directory: &CentralDirectoryInfo,
+    enforce_header_consistency: bool,
 ) -> ZipResult<ZipFileData> {
     let central_header_start = reader.stream_position()?;
 
@@ -1454,8 +1221,117 @@ pub(crate) fn central_header_to_zip_file<R: Read + Seek>(
         ));
     }
 
+    if enforce_header_consistency {
+        validate_local_header(reader, &file, central_header_start, block)?;
+    }
+
     reader.seek(SeekFrom::Start(central_header_end))?;
     Ok(file)
+}
+
+/// General-purpose flags that change how a reader decodes an entry's name or
+/// data: encrypted, strong encryption and UTF-8 name.
+const HEADER_CONSISTENCY_FLAGS: u16 = 1 | (1 << 6) | (1 << 11);
+/// General-purpose flag for CRC-32 and sizes stored in a data descriptor.
+const DATA_DESCRIPTOR_FLAG: u16 = 1 << 3;
+const ZIP64_EXTRA_FIELD_ID: u16 = 0x0001;
+const UNICODE_PATH_EXTRA_FIELD_ID: u16 = 0x7075;
+const AES_EXTRA_FIELD_ID: u16 = 0x9901;
+const HEADER_MISMATCH: &str = "Local file header does not match the central directory entry";
+
+/// Compares the local header of `file` with its central directory entry,
+/// whose fixed block is `central` and which starts at `central_header_start`.
+/// The reader position is left unspecified.
+fn validate_local_header<R: Read + Seek>(
+    reader: &mut R,
+    file: &ZipFileData,
+    central_header_start: u64,
+    central: ZipCentralEntryBlock,
+) -> ZipResult<()> {
+    // The central name and extra field are read again because parsing
+    // replaces the name with a Unicode Path field and strips ZIP64 data.
+    reader.seek(SeekFrom::Start(
+        central_header_start + size_of::<ZipCentralEntryBlock>() as u64,
+    ))?;
+    let central_name = read_variable_length_byte_field(reader, central.file_name_length as usize)?;
+    let central_extra =
+        read_variable_length_byte_field(reader, central.extra_field_length as usize)?;
+
+    reader.seek(SeekFrom::Start(file.header_start))?;
+    let local = ZipLocalEntryBlock::parse(reader)?;
+    let local_name = read_variable_length_byte_field(reader, local.file_name_length as usize)?;
+    let local_extra = read_variable_length_byte_field(reader, local.extra_field_length as usize)?;
+
+    let same_records =
+        |id: u16| extra_field_records(&local_extra, id) == extra_field_records(&central_extra, id);
+    if (local.flags ^ central.flags) & HEADER_CONSISTENCY_FLAGS != 0
+        || local.compression_method != central.compression_method
+        || local_name != central_name
+        || !same_records(UNICODE_PATH_EXTRA_FIELD_ID)
+        || !same_records(AES_EXTRA_FIELD_ID)
+    {
+        return Err(InvalidArchive(HEADER_MISMATCH));
+    }
+
+    let (uncompressed_size, compressed_size) =
+        local_header_sizes(local, &local_extra).ok_or(InvalidArchive(HEADER_MISMATCH))?;
+    let deferred = local.flags & DATA_DESCRIPTOR_FLAG != 0;
+    let agrees = |local_value: u64, central_value: u64| {
+        local_value == central_value || (deferred && local_value == 0)
+    };
+    if !agrees(local.crc32.into(), file.crc32.into())
+        || !agrees(uncompressed_size, file.uncompressed_size)
+        || !agrees(compressed_size, file.compressed_size)
+    {
+        return Err(InvalidArchive(HEADER_MISMATCH));
+    }
+    Ok(())
+}
+
+/// Returns the payloads of the extra-field records with header `id`, in
+/// order. A truncated trailing record is not a record and ends the scan.
+fn extra_field_records(extra: &[u8], id: u16) -> Vec<&[u8]> {
+    let mut records = Vec::new();
+    let mut position = 0;
+    while let Some(header) = extra.get(position..position + 4) {
+        let kind = u16::from_le_bytes([header[0], header[1]]);
+        let len = u16::from_le_bytes([header[2], header[3]]) as usize;
+        let start = position + 4;
+        let Some(payload) = extra.get(start..start + len) else {
+            break;
+        };
+        if kind == id {
+            records.push(payload);
+        }
+        position = start + len;
+    }
+    records
+}
+
+/// Returns the uncompressed and compressed sizes a local header declares,
+/// reading each 32-bit sentinel's value from the single ZIP64 record in
+/// `extra` (APPNOTE 4.5.3). Returns `None` when a sentinel has no value.
+fn local_header_sizes(local: ZipLocalEntryBlock, extra: &[u8]) -> Option<(u64, u64)> {
+    let mut uncompressed_size = u64::from(local.uncompressed_size);
+    let mut compressed_size = u64::from(local.compressed_size);
+    if uncompressed_size != ZIP64_BYTES_THR && compressed_size != ZIP64_BYTES_THR {
+        return Some((uncompressed_size, compressed_size));
+    }
+    let [record] = extra_field_records(extra, ZIP64_EXTRA_FIELD_ID)[..] else {
+        return None;
+    };
+    let mut values = record.chunks_exact(8).map(|chunk| {
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(chunk);
+        u64::from_le_bytes(bytes)
+    });
+    if uncompressed_size == ZIP64_BYTES_THR {
+        uncompressed_size = values.next()?;
+    }
+    if compressed_size == ZIP64_BYTES_THR {
+        compressed_size = values.next()?;
+    }
+    Some((uncompressed_size, compressed_size))
 }
 
 #[inline]
@@ -1795,125 +1671,6 @@ impl<'a> ZipFile<'a> {
         self.get_metadata().enclosed_name()
     }
 
-    #[cfg(feature = "extract")]
-    pub(crate) fn simplified_components(&self) -> Option<Vec<&OsStr>> {
-        self.get_metadata().simplified_components()
-    }
-
-    /// Prepare the path for extraction by creating necessary missing directories and checking for symlinks to be contained within the base path.
-    ///
-    /// `base_path` parameter is assumed to be canonicalized.
-    #[cfg(feature = "extract")]
-    pub(crate) fn safe_prepare_path(
-        &self,
-        base_path: &Path,
-        outpath: &mut PathBuf,
-        root_dir: Option<&(Vec<&OsStr>, impl RootDirFilter)>,
-    ) -> ZipResult<()> {
-        let components = self
-            .simplified_components()
-            .ok_or(InvalidArchive("Invalid file path"))?;
-
-        let components = match root_dir {
-            Some((root_dir, filter)) => match components.strip_prefix(&**root_dir) {
-                Some(components) => components,
-
-                // In this case, we expect that the file was not in the root
-                // directory, but was filtered out when searching for the
-                // root directory.
-                None => {
-                    // We could technically find ourselves at this code
-                    // path if the user provides an unstable or
-                    // non-deterministic `filter` function.
-                    //
-                    // If debug assertions are on, we should panic here.
-                    // Otherwise, the safest thing to do here is to just
-                    // extract as-is.
-                    debug_assert!(
-                        !filter(&PathBuf::from_iter(components.iter())),
-                        "Root directory filter should not match at this point"
-                    );
-
-                    // Extract as-is.
-                    &components[..]
-                }
-            },
-
-            None => &components[..],
-        };
-
-        let components_len = components.len();
-
-        for (is_last, component) in components
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(i, c)| (i == components_len - 1, c))
-        {
-            // we can skip the target directory itself because the base path is assumed to be "trusted" (if the user say extract to a symlink we can follow it)
-            outpath.push(component);
-
-            // check if the path is a symlink, the target must be _inherently_ within the directory
-            for limit in (0..5u8).rev() {
-                let meta = match std::fs::symlink_metadata(&outpath) {
-                    Ok(meta) => meta,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                        if !is_last {
-                            crate::read::make_writable_dir_all(&outpath)?;
-                        }
-                        break;
-                    }
-                    Err(e) => return Err(e.into()),
-                };
-
-                if !meta.is_symlink() {
-                    break;
-                }
-
-                if limit == 0 {
-                    return Err(InvalidArchive("Extraction followed a symlink too deep"));
-                }
-
-                // note that we cannot accept links that do not inherently resolve to a path inside the directory to prevent:
-                // - disclosure of unrelated path exists (no check for a path exist and then ../ out)
-                // - issues with file-system specific path resolution (case sensitivity, etc)
-                let target = std::fs::read_link(&outpath)?;
-
-                if !crate::path::simplified_components(&target)
-                    .ok_or(InvalidArchive("Invalid symlink target path"))?
-                    .starts_with(
-                        &crate::path::simplified_components(base_path)
-                            .ok_or(InvalidArchive("Invalid base path"))?,
-                    )
-                {
-                    let is_absolute_enclosed = base_path
-                        .components()
-                        .map(Some)
-                        .chain(std::iter::once(None))
-                        .zip(target.components().map(Some).chain(std::iter::repeat(None)))
-                        .all(|(a, b)| match (a, b) {
-                            // both components are normal
-                            (Some(Component::Normal(a)), Some(Component::Normal(b))) => a == b,
-                            // both components consumed fully
-                            (None, None) => true,
-                            // target consumed fully but base path is not
-                            (Some(_), None) => false,
-                            // base path consumed fully but target is not (and normal)
-                            (None, Some(Component::CurDir | Component::Normal(_))) => true,
-                            _ => false,
-                        });
-
-                    if !is_absolute_enclosed {
-                        return Err(InvalidArchive("Symlink is not inherently safe"));
-                    }
-                }
-
-                outpath.push(target);
-            }
-        }
-        Ok(())
-    }
-
     /// Get the comment of the file
     pub fn comment(&self) -> &str {
         &self.get_metadata().file_comment
@@ -2194,8 +1951,6 @@ mod test {
     use crate::CompressionMethod::Stored;
     use crate::{ZipArchive, ZipWriter};
     use std::io::{Cursor, Read, Write};
-    #[cfg(feature = "extract")]
-    use tempfile::TempDir;
 
     /// Stored local header plus payload.
     fn local_entry(data: &[u8]) -> Vec<u8> {
@@ -2594,19 +2349,6 @@ mod test {
     }
 
     #[test]
-    #[cfg(feature = "extract")]
-    fn test_is_symlink() -> std::io::Result<()> {
-        let mut v = Vec::new();
-        v.extend_from_slice(include_bytes!("../tests/data/symlink.zip"));
-        let mut reader = ZipArchive::new(Cursor::new(v)).unwrap();
-        assert!(reader.by_index(0).unwrap().is_symlink());
-        let tempdir = TempDir::with_prefix("test_is_symlink")?;
-        reader.extract(&tempdir).unwrap();
-        assert!(tempdir.path().join("bar").is_symlink());
-        Ok(())
-    }
-
-    #[test]
     #[cfg(feature = "_deflate-any")]
     fn test_utf8_extra_field() {
         let mut v = Vec::new();
@@ -2659,39 +2401,6 @@ mod test {
             file.read_to_end(&mut contents)?;
             assert_eq!(contents, expected_contents);
         }
-        Ok(())
-    }
-
-    /// Symlinks being extracted shouldn't be followed out of the destination directory.
-    #[test]
-    #[cfg(feature = "extract")]
-    fn test_cannot_symlink_outside_destination() -> ZipResult<()> {
-        use std::fs::create_dir;
-
-        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        writer.add_symlink("symlink/", "../dest-sibling/", SimpleFileOptions::default())?;
-        writer.start_file("symlink/dest-file", SimpleFileOptions::default())?;
-        let mut reader = writer.finish_into_readable()?;
-        let dest_parent =
-            TempDir::with_prefix("read__test_cannot_symlink_outside_destination").unwrap();
-        let dest_sibling = dest_parent.path().join("dest-sibling");
-        create_dir(&dest_sibling)?;
-        let dest = dest_parent.path().join("dest");
-        create_dir(&dest)?;
-        assert!(reader.extract(dest).is_err());
-        assert!(!dest_sibling.join("dest-file").exists());
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(feature = "extract")]
-    fn test_can_create_destination() -> ZipResult<()> {
-        let mut v = Vec::new();
-        v.extend_from_slice(include_bytes!("../tests/data/mimetype.zip"));
-        let mut reader = ZipArchive::new(Cursor::new(v))?;
-        let dest = TempDir::with_prefix("read__test_can_create_destination").unwrap();
-        reader.extract(&dest)?;
-        assert!(dest.path().join("mimetype").exists());
         Ok(())
     }
 

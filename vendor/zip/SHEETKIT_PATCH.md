@@ -96,15 +96,59 @@ version already exists on crates.io.
   at open, because its fixture declares compressed data past the central
   directory.
 - The upstream extraction API (`ZipArchive::extract`,
-  `ZipArchive::extract_unwrapped_root_dir`, `ZipStreamReader::extract`)
-  and its helpers are compiled only with the new non-default `extract`
-  feature. SheetKit never extracts archives, and upstream advisories
-  against 2.4.2 (RUSTSEC-2026-0367, -0368, -0369, -0429, and the Windows
-  path advisories) apply to that code. The code is gated, not deleted, to
-  keep upstream syncs simple; SheetKit does not maintain it.
-- `aes-crypto` is no longer a default feature (GHSA-8hxf-qr8p-62x4
-  affects it); it remains available on request. The package description
+  `ZipArchive::extract_unwrapped_root_dir`, `ZipStreamReader::extract`),
+  its helpers, the `extract` feature and the `path` module are removed.
+  SheetKit never extracts archives, and the upstream advisories against
+  2.4.2 (RUSTSEC-2026-0367, -0368, -0369, -0429) are in that code. An
+  earlier fork release only gated it behind a non-default feature, which
+  still published the vulnerable code to anyone who enabled it.
+- `ZipStreamReader` (`zip::unstable::stream`) is removed. It names
+  entries from local headers only, which is the parser differential of
+  RUSTSEC-2026-0548 / GHSA-m665-v7pm-7grj, and SheetKit never streams
+  archives. `read::read_zipfile_from_stream` remains; it reads local
+  headers only and does not consult the central directory.
+- `Config::enforce_header_consistency` (default `false`) rejects an entry
+  whose local header disagrees with its central entry: raw name, Unicode
+  Path and AES extra fields, encryption, strong-encryption and UTF-8
+  flags, compression method, CRC-32 and sizes, with ZIP64 local sizes
+  taken from the local ZIP64 field. A local header with the data
+  descriptor flag may leave CRC-32 and sizes zero; the data descriptor
+  itself is not compared. SheetKit enables the check. Upstream 9.0.5
+  added a comparable opt-in check (zip-rs/zip2 8068ab4). The default
+  stays off because `ZipWriter::shallow_copy_file` writes aliases that
+  fail it by design.
+- `AesReader::new` returns an error when the declared compressed size
+  cannot hold the AES salt, verifier and authentication code (upstream
+  subtracted and underflowed), and `AesReaderValid` fails with
+  `UnexpectedEof` when the entry ends before its declared size and
+  checks the authentication code of an entry without payload. Upstream
+  2.4.2 returned such data unauthenticated (GHSA-8hxf-qr8p-62x4,
+  RUSTSEC-2026-0545; ported from zip-rs/zip2 ec265db).
+- `aes-crypto` is no longer a default feature; it remains available on
+  request and is tested in CI. The package description
   marks the crate as SheetKit's internal fork, and the upstream
   `SECURITY.md`, which directs reports to zip-rs, is excluded from the
   published package. Report security issues through the SheetKit
   repository.
+- `tests/duplicate_entry_names.rs`, `tests/header_consistency.rs` and
+  `tests/heavy_zip64_offset.rs` are registered test targets. The manifest
+  sets `autotests = false`, and the first and last were previously never
+  compiled.
+
+## Advisory tracking
+
+Dependabot and cargo-deny match advisories by crate name and registry
+source, so neither sees this path dependency named `sheetkit-zip`.
+`security/vendored-zip` is a standalone crate whose committed `Cargo.lock`
+pins `zip` at the upstream version above, so both tools report every
+advisory against the fork's base. CI runs cargo-deny on it with
+`security/vendored-zip/deny.toml`, which lists each advisory the fork has
+fixed or removed with its reason; any other advisory fails CI. CI also
+checks that the pin equals the upstream version named at the top of this
+file.
+
+To handle a new advisory against the base version: fix it here, add a
+regression test, describe the fix in this file, then add the advisory ID
+with a reason to that `deny.toml` and dismiss the matching Dependabot
+alert as fixed. When the fork moves to a new upstream base, update the
+pin, this file and the list together.

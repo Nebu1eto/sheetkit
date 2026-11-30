@@ -87,7 +87,6 @@ deflate = [
     "deflate-flate2",
 ]
 deflate-flate2 = ["_deflate-any"]
-extract = []
 deflate-miniz = [
     "deflate",
     "deflate-flate2",
@@ -116,6 +115,18 @@ path = "src/lib.rs"
 [[test]]
 name = "entry_count_limit"
 path = "tests/entry_count_limit.rs"
+
+[[test]]
+name = "duplicate_entry_names"
+path = "tests/duplicate_entry_names.rs"
+
+[[test]]
+name = "header_consistency"
+path = "tests/header_consistency.rs"
+
+[[test]]
+name = "heavy_zip64_offset"
+path = "tests/heavy_zip64_offset.rs"
 
 [[bench]]
 name = "merge_archive"
