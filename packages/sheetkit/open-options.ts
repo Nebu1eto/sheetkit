@@ -30,7 +30,8 @@ function isSnapshotRecord(value: SnapshotValue): value is SnapshotRecord {
     !Array.isArray(value) &&
     !ArrayBuffer.isView(value) &&
     !(value instanceof ArrayBuffer) &&
-    !(value instanceof SharedArrayBuffer) &&
+    // Browsers without cross-origin isolation do not define SharedArrayBuffer.
+    !(typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer) &&
     !(value instanceof Date)
   );
 }

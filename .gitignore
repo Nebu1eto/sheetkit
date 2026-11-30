@@ -33,6 +33,8 @@ packages/sheetkit/sheet-data.js
 packages/sheetkit/sheet-data.d.ts
 packages/sheetkit/open-options.js
 packages/sheetkit/open-options.d.ts
+packages/sheetkit/platform.js
+packages/sheetkit/platform.d.ts
 packages/sheetkit/buffer-codec2.js
 packages/sheetkit/sheet-data2.js
 packages/sheetkit/*.js.map

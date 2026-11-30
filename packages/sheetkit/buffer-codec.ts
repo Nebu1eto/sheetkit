@@ -1,4 +1,4 @@
-import { isUtf8 } from 'node:buffer';
+import { asciiSlice, type Bytes, bytesView, isValidUtf8 } from './platform.js';
 import type { JsRowCell, JsRowData } from './binding.js';
 
 const CELL_STRIDE = 9;
@@ -39,14 +39,14 @@ function decodeUtf8(bytes: Uint8Array): string {
  * the same string under Latin-1, so it skips the validating decoder; any
  * other byte goes through `decodeUtf8` with its malformed-input error.
  */
-function decodeUtf8Range(buf: Buffer, start: number, end: number): string {
+function decodeUtf8Range(buf: Bytes, start: number, end: number): string {
   for (let i = start; i < end; i++) {
     if (buf[i] > 0x7f) {
       return decodeUtf8(new Uint8Array(buf.buffer, buf.byteOffset + start, end - start));
     }
   }
 
-  return buf.toString('latin1', start, end);
+  return asciiSlice(buf, start, end);
 }
 
 /**
@@ -71,7 +71,7 @@ export interface ValidatedStringTable {
 
 class LazyValidatedStringTable implements ValidatedStringTable {
   readonly count: number;
-  readonly #buf: Buffer;
+  readonly #buf: Bytes;
   readonly #view: DataView;
   readonly #blobSize: number;
   readonly #offsetsStart: number;
@@ -79,7 +79,7 @@ class LazyValidatedStringTable implements ValidatedStringTable {
   readonly #cache = new Map<number, string>();
 
   constructor(
-    buf: Buffer,
+    buf: Bytes,
     view: DataView,
     count: number,
     blobSize: number,
@@ -237,12 +237,12 @@ function requireStringRecord(records: Uint32Array, target: number): void {
  * record is decoded once, so every referencing cell shares one JS string.
  */
 class StringRefResolver {
-  readonly #buf: Buffer;
+  readonly #buf: Bytes;
   readonly #view: DataView;
   readonly #cellDataStart: number;
   readonly #cache = new Map<number, string>();
 
-  constructor(buf: Buffer, view: DataView, cellDataStart: number) {
+  constructor(buf: Bytes, view: DataView, cellDataStart: number) {
     this.#buf = buf;
     this.#view = view;
     this.#cellDataStart = cellDataStart;
@@ -313,7 +313,7 @@ interface InlineString {
 }
 
 function validateHeader(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   magic: number,
   materializeRowIndex = true,
@@ -402,7 +402,7 @@ function validateHeader(
 }
 
 function validateBuffer(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   magic: number,
   validateUtf8 = true,
@@ -474,7 +474,7 @@ function validateBuffer(
       throw new Error('Invalid buffer: string blob has no index entries');
     }
 
-    if (!isUtf8(buf.subarray(blobStart, blobStart + blobSize))) {
+    if (!isValidUtf8(buf.subarray(blobStart, blobStart + blobSize))) {
       throw new Error('Invalid buffer: malformed UTF-8 string');
     }
 
@@ -820,7 +820,7 @@ function validateSparseRows(
 }
 
 function readValidatedStringTable(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   count: number,
   blobSize: number,
@@ -910,7 +910,7 @@ function decodeCellToRowCell(
 }
 
 /** Read inline string at the given offset. Returns the string and bytes consumed. */
-function readInlineString(buf: Buffer, view: DataView, offset: number): InlineString {
+function readInlineString(buf: Bytes, view: DataView, offset: number): InlineString {
   const len = view.getUint32(offset, true);
   const slice = new Uint8Array(buf.buffer, buf.byteOffset + offset + 4, len);
 
@@ -946,7 +946,7 @@ function v2PayloadSize(view: DataView, payloadOffset: number, type: number): num
 
 /** Decode a v2 cell into a JsRowCell with inline string data. */
 function decodeCellToRowCellV2(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   payloadOffset: number,
   type: number,
@@ -1003,7 +1003,7 @@ function decodeCellToRowCellV2(
 
 /** Fill raw typed arrays for a single v2 cell. */
 function fillCellValueV2(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   payloadOffset: number,
   type: number,
@@ -1067,7 +1067,7 @@ export interface ValidatedBufferV1 {
 
 export interface ValidatedBufferV2 {
   format: 'v2';
-  buf: Buffer;
+  buf: Bytes;
   view: DataView;
   header: ValidatedBufferHeader;
   rowIndex: ValidatedRowIndexEntry[];
@@ -1082,17 +1082,15 @@ export interface ValidatedBufferV2 {
 export type ValidatedBuffer = ValidatedBufferV1 | ValidatedBufferV2;
 
 /**
- * Re-wrap a native buffer in a zero-copy JS view. Buffers created by the
- * binding share a prototype-transitioned hidden class that V8 may discard
- * once the previous buffer is collected, which deoptimizes decode loops
- * specialized on it; a Buffer constructed from JS keeps a stable map.
+ * Re-wrap a native buffer in a zero-copy JS view so decode loops see a
+ * stable hidden class; see `bytesView` in `platform.ts`.
  */
-function stableBufferView(buf: Buffer): Buffer {
-  return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+function stableBufferView(buf: Bytes): Bytes {
+  return bytesView(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
 function parseRowsBufferInternal(
-  input: Buffer | null,
+  input: Bytes | null,
   validateUtf8: boolean,
 ): ValidatedBuffer | null {
   if (!input) {
@@ -1119,12 +1117,12 @@ function parseRowsBufferInternal(
  * Returns null for a null input or a buffer without rows and throws on a
  * malformed buffer, including a zero-length one. Auto-detects v1 vs v2 format.
  */
-export function parseRowsBuffer(buf: Buffer | null): ValidatedBuffer | null {
+export function parseRowsBuffer(buf: Bytes | null): ValidatedBuffer | null {
   return parseRowsBufferInternal(buf, true);
 }
 
 /** Decode a binary buffer (v1 or v2) into JsRowData objects. */
-export function decodeRowsBuffer(input: Buffer | null): JsRowData[] {
+export function decodeRowsBuffer(input: Bytes | null): JsRowData[] {
   if (!input) return [];
   const buf = stableBufferView(input);
 
@@ -1236,7 +1234,7 @@ interface RowStringRefs {
  * re-optimizes far sooner than the whole decoder can be re-entered via OSR.
  */
 function decodeAndValidateRowCellsV2(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   length: number,
   colCount: number,
@@ -1331,7 +1329,7 @@ function decodeAndValidateRowCellsV2(
 }
 
 function decodeAndValidateRowsBufferV2(
-  buf: Buffer,
+  buf: Bytes,
   view: DataView,
   header: ValidatedBufferHeader,
   cellDataStart: number,
@@ -1401,7 +1399,7 @@ function decodeAndValidateRowsBufferV2(
  * Decode a binary buffer (v1 or v2) into typed arrays with minimal object allocation.
  * This avoids creating JsRowCell/JsRowData objects entirely.
  */
-export function decodeRowsRawBuffer(buf: Buffer | null): RawRowsResult {
+export function decodeRowsRawBuffer(buf: Bytes | null): RawRowsResult {
   const empty: RawRowsResult = {
     rowNumbers: new Uint32Array(0),
     rowCellOffsets: new Uint32Array(0),
@@ -1680,7 +1678,7 @@ function fillCellValueV1(
  * Generator that yields one JsRowData at a time from the buffer (v1 or v2),
  * avoiding materializing the entire result array at once.
  */
-export function* decodeRowsIterator(buf: Buffer | null): Generator<JsRowData> {
+export function* decodeRowsIterator(buf: Bytes | null): Generator<JsRowData> {
   const parsed = parseRowsBuffer(buf);
 
   if (!parsed) return;

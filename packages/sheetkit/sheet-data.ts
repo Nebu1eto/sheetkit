@@ -1,4 +1,4 @@
-import assert from 'node:assert';
+import { asciiSlice, assert, type Bytes, bytesView } from './platform.js';
 import {
   parseRowsBuffer,
   type ValidatedRowIndexEntry,
@@ -180,7 +180,7 @@ function positionalLimitError(limit: number, observed: number): Error {
 
 const EMPTY_VIEW = new DataView(new ArrayBuffer(0));
 const EMPTY_BYTES = new Uint8Array(0);
-const EMPTY_TEXT = Buffer.alloc(0);
+const EMPTY_TEXT = bytesView(EMPTY_BYTES.buffer, 0, 0);
 
 export class SheetData {
   /**
@@ -198,7 +198,7 @@ export class SheetData {
 
   // Keep private instance fields at the 1.0 count of 13. With 15 or more,
   // V8 (Node.js 26) runs every cell decode loop about 2.4 times slower.
-  #text: Buffer;
+  #text: Bytes;
   #bytes: Uint8Array;
   #view: DataView;
   #strings: ValidatedStringTable | null;
@@ -219,7 +219,7 @@ export class SheetData {
    * `options.maxPositionalCells` must be a positive safe integer or
    * `Infinity`.
    */
-  constructor(buffer: Buffer | null, options?: SheetDataOptions) {
+  constructor(buffer: Bytes | null, options?: SheetDataOptions) {
     const maxPositionalCells = options?.maxPositionalCells;
 
     if (
@@ -255,7 +255,7 @@ export class SheetData {
       parsed.view.byteOffset,
       parsed.view.byteLength,
     );
-    this.#text = Buffer.from(parsed.view.buffer, parsed.view.byteOffset, parsed.view.byteLength);
+    this.#text = bytesView(parsed.view.buffer, parsed.view.byteOffset, parsed.view.byteLength);
     this.#rowCount = parsed.header.rowCount;
     this.#colCount = parsed.header.colCount;
     this.#minCol = parsed.minCol;
@@ -369,7 +369,7 @@ export class SheetData {
       if (bytes[i] > 0x7f) return decodeUtf8(bytes.subarray(start, end));
     }
 
-    return this.#text.toString('latin1', start, end);
+    return asciiSlice(this.#text, start, end);
   }
 
   #decodeCellValueV2(type: number, payloadOffset: number): CellValue {

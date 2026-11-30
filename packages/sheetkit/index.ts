@@ -1,4 +1,4 @@
-import { isProxy } from 'node:util/types';
+import { type Bytes, bytesView, isProxy, toBytes, utf8ByteLength, utf8Slice } from './platform.js';
 import type {
   FormulaResultValueInput as NativeFormulaResultValueInput,
   FormulaValue as NativeFormulaValue,
@@ -94,6 +94,8 @@ export type {
 } from './sheet-data.js';
 
 import type { DateValue } from './sheet-data.js';
+
+export type { Bytes } from './platform.js';
 
 export type {
   JsAlignmentStyle,
@@ -1054,7 +1056,7 @@ function snapshotDateValue(candidate: UntrustedObject, knownKind?: 'date'): Json
     throw new TypeError('Invalid JSON cell value');
   }
 
-  const isoBytes = isStringValue(iso.value) ? Buffer.byteLength(iso.value) : 0;
+  const isoBytes = isStringValue(iso.value) ? utf8ByteLength(iso.value) : 0;
 
   if (isoBytes > MAX_FROM_JSON_DATE_ISO_BYTES) {
     throw new TypeError('Invalid JSON cell value');
@@ -1134,7 +1136,7 @@ function snapshotFormulaResult(candidate: UntrustedObject): JsonFormulaResultSna
         throw new TypeError('Invalid JSON formula result');
       }
 
-      const bytes = Buffer.byteLength(stringValue.value);
+      const bytes = utf8ByteLength(stringValue.value);
 
       if (bytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
         throw new TypeError('JSON cell string exceeds the Excel limit');
@@ -1173,7 +1175,7 @@ function snapshotJsonCellValue(
   if (value === undefined || value === null) return { value: null, retainedBytes: 0 };
 
   if (isStringValue(value)) {
-    const bytes = Buffer.byteLength(value);
+    const bytes = utf8ByteLength(value);
 
     if (bytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
       throw new TypeError('JSON cell string exceeds the Excel limit');
@@ -1219,7 +1221,7 @@ function snapshotJsonCellValue(
       formula: formula.value,
       result: resultSnapshot?.value,
     }),
-    retainedBytes: Buffer.byteLength(formula.value) + (resultSnapshot?.retainedBytes ?? 0),
+    retainedBytes: utf8ByteLength(formula.value) + (resultSnapshot?.retainedBytes ?? 0),
   };
 }
 
@@ -1601,7 +1603,7 @@ function csvQuoteCount(
 
 /** Output bytes of `field` after quoting as `csvQuoteCount` decided. */
 function csvFieldBytes(field: string, quoteCount: number, quoteBytes: number): number {
-  return Buffer.byteLength(field) + (quoteCount < 0 ? 0 : (quoteCount + 2) * quoteBytes);
+  return utf8ByteLength(field) + (quoteCount < 0 ? 0 : (quoteCount + 2) * quoteBytes);
 }
 
 /** `field` quoted as `csvQuoteCount` decided, with every quote doubled. */
@@ -1641,9 +1643,9 @@ function encodeCsvOutput(
   formulaPolicy: CsvFormulaPolicy,
   limit: number,
 ): string {
-  const delimiterBytes = Buffer.byteLength(delimiter);
-  const quoteBytes = Buffer.byteLength(quote);
-  const lineEndingBytes = Buffer.byteLength(lineEnding);
+  const delimiterBytes = utf8ByteLength(delimiter);
+  const quoteBytes = utf8ByteLength(quote);
+  const lineEndingBytes = utf8ByteLength(lineEnding);
   const quotePattern = new RegExp(escapeRegExp(quote), 'g');
   const quoteSeparators = formulaPolicy === 'spreadsheet-safe';
   const lines: string[] = [];
@@ -1836,13 +1838,13 @@ function streamColumnName(col: number): string {
  * into the same row objects `nextBatch` returns.
  */
 class StreamBatchDecoder {
-  #buf: Buffer;
+  #buf: Bytes;
   #view: DataView;
   #pos = 0;
 
-  constructor(buf: Buffer) {
-    // Zero-copy JS view with a stable hidden class; see buffer-codec.ts.
-    this.#buf = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+  constructor(buf: Bytes) {
+    // Zero-copy JS view with a stable hidden class; see `bytesView`.
+    this.#buf = bytesView(buf.buffer, buf.byteOffset, buf.byteLength);
     this.#view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   }
 
@@ -1951,7 +1953,7 @@ class StreamBatchDecoder {
     if (end > this.#buf.length) throw new Error('Invalid stream batch: truncated string');
     this.#pos = end;
 
-    return this.#buf.toString('utf8', start, end);
+    return utf8Slice(this.#buf, start, end);
   }
 
   #tag(): string {
@@ -2039,17 +2041,17 @@ class Workbook {
     return Workbook.#wrap(await NativeWorkbook.open(path, toNativeOpenOptions(options)));
   }
 
-  /** Open a workbook from an in-memory Buffer. */
+  /** Open a workbook from an in-memory buffer. */
   static openBufferSync(
-    data: Buffer,
+    data: Bytes,
     options?: OpenOptions | JsOpenOptions | undefined | null,
   ): Workbook {
     return Workbook.#wrap(NativeWorkbook.openBufferSync(data, toNativeOpenOptions(options)));
   }
 
-  /** Open a workbook from an in-memory Buffer asynchronously. */
+  /** Open a workbook from an in-memory buffer asynchronously. */
   static async openBuffer(
-    data: Buffer,
+    data: Bytes,
     options?: OpenOptions | JsOpenOptions | undefined | null,
   ): Promise<Workbook> {
     return Workbook.#wrap(await NativeWorkbook.openBuffer(data, toNativeOpenOptions(options)));
@@ -2077,9 +2079,9 @@ class Workbook {
     );
   }
 
-  /** Open an encrypted workbook from an in-memory Buffer. */
+  /** Open an encrypted workbook from an in-memory buffer. */
   static openBufferWithPasswordSync(
-    data: Buffer,
+    data: Bytes,
     password: string,
     options?: OpenOptions | JsOpenOptions | undefined | null,
   ): Workbook {
@@ -2088,9 +2090,9 @@ class Workbook {
     );
   }
 
-  /** Open an encrypted in-memory Buffer asynchronously. */
+  /** Open an encrypted in-memory buffer asynchronously. */
   static async openBufferWithPassword(
-    data: Buffer,
+    data: Bytes,
     password: string,
     options?: OpenOptions | JsOpenOptions | undefined | null,
   ): Promise<Workbook> {
@@ -2151,14 +2153,14 @@ class Workbook {
     await this.#native.save(path, ownSnapshot(limits), ownSnapshot(options));
   }
 
-  /** Serialize the workbook to an in-memory Buffer. */
-  writeBufferSync(limits?: SaveLimits | JsSaveLimits): Buffer {
-    return this.#native.writeBufferSync(ownSnapshot(limits));
+  /** Serialize the workbook to an in-memory buffer. */
+  writeBufferSync(limits?: SaveLimits | JsSaveLimits): Bytes {
+    return toBytes(this.#native.writeBufferSync(ownSnapshot(limits)));
   }
 
-  /** Serialize the workbook to an in-memory Buffer asynchronously. */
-  async writeBuffer(limits?: SaveLimits | JsSaveLimits): Promise<Buffer> {
-    return this.#native.writeBuffer(ownSnapshot(limits));
+  /** Serialize the workbook to an in-memory buffer asynchronously. */
+  async writeBuffer(limits?: SaveLimits | JsSaveLimits): Promise<Bytes> {
+    return toBytes(await this.#native.writeBuffer(ownSnapshot(limits)));
   }
 
   /** Save the workbook as an encrypted .xlsx file. See {@link SaveOptions}. */
@@ -2413,7 +2415,11 @@ class Workbook {
 
   /** Get all pictures anchored at the given cell. */
   getPictures(sheet: string, cell: string): JsPictureInfo[] {
-    return this.#native.getPictures(sheet, cell);
+    const pictures = this.#native.getPictures(sheet, cell);
+
+    for (const picture of pictures) picture.data = toBytes(picture.data);
+
+    return pictures;
   }
 
   /** Get all cells that have pictures anchored to them on the given sheet. */
@@ -2734,7 +2740,7 @@ class Workbook {
     this.#native.deleteCellHyperlink(sheet, cell);
   }
 
-  #rowsBuffer(sheet: string, options?: TraversalOptions): Buffer {
+  #rowsBuffer(sheet: string, options?: TraversalOptions): Bytes {
     options = ownSnapshot(options);
 
     if (options?.mode === 'dense') {
@@ -2758,7 +2764,7 @@ class Workbook {
   #formulaLookup(
     sheet: string,
     options: TraversalOptions | undefined,
-    buf: Buffer,
+    buf: Bytes,
   ): Map<string, NativeFormulaValue> {
     const lookup = new Map<string, NativeFormulaValue>();
 
@@ -2791,8 +2797,8 @@ class Workbook {
   }
 
   /** Serialize a sheet's cell data into a compact binary buffer (v1 format). */
-  getRowsBuffer(sheet: string, options?: TraversalOptions): Buffer {
-    return this.#native.getRowsBuffer(sheet, ownSnapshot(options));
+  getRowsBuffer(sheet: string, options?: TraversalOptions): Bytes {
+    return toBytes(this.#native.getRowsBuffer(sheet, ownSnapshot(options)));
   }
 
   /**
@@ -2804,8 +2810,8 @@ class Workbook {
    * string is stored once and referenced from later cells (buffer version 3),
    * which needs a SheetKit 1.1 or later decoder.
    */
-  getRowsBufferV2(sheet: string, options?: TraversalOptions): Buffer {
-    return this.#native.getRowsBufferV2(sheet, ownSnapshot(options));
+  getRowsBufferV2(sheet: string, options?: TraversalOptions): Bytes {
+    return toBytes(this.#native.getRowsBufferV2(sheet, ownSnapshot(options)));
   }
 
   /**
@@ -2839,7 +2845,7 @@ class Workbook {
   }
 
   /** Apply cell data from a binary buffer to a sheet. */
-  setSheetDataBuffer(sheet: string, buf: Buffer, startCell?: string | undefined | null): void {
+  setSheetDataBuffer(sheet: string, buf: Bytes, startCell?: string | undefined | null): void {
     this.#native.setSheetDataBuffer(sheet, buf, startCell);
   }
 
@@ -3176,7 +3182,7 @@ class Workbook {
 
     const classAttr = className ? ` class="${escapeHtml(className)}"` : '';
     const open = `<table${classAttr}>`;
-    let observed = chargeHtmlOutput(0, Buffer.byteLength(open), limit);
+    let observed = chargeHtmlOutput(0, utf8ByteLength(open), limit);
     const parts: string[] = [open];
 
     // Charge UTF-8 bytes once per row; per-cell byte counting dominated
@@ -3192,7 +3198,7 @@ class Workbook {
 
     const finishRow = (line: string): void => {
       const row = append(line, '</tr>');
-      observed = chargeHtmlOutput(observed, Buffer.byteLength(row), limit);
+      observed = chargeHtmlOutput(observed, utf8ByteLength(row), limit);
       parts.push(row);
     };
 
@@ -3285,7 +3291,7 @@ class Workbook {
       checkFromJsonLimit('column_count', EXCEL_MAX_COLUMNS, startCol + columnCount - 1);
       retainedBytes = checkedFromJsonAdd(
         retainedBytes,
-        FROM_JSON_KEY_OVERHEAD_BYTES + Buffer.byteLength(key),
+        FROM_JSON_KEY_OVERHEAD_BYTES + utf8ByteLength(key),
         limits.maxRetainedBytes,
         'retained_bytes',
       );
@@ -3340,7 +3346,7 @@ class Workbook {
 
         retainedBytes = checkedFromJsonAdd(
           retainedBytes,
-          FROM_JSON_ENTRY_OVERHEAD_BYTES + Buffer.byteLength(cell),
+          FROM_JSON_ENTRY_OVERHEAD_BYTES + utf8ByteLength(cell),
           limits.maxRetainedBytes,
           'retained_bytes',
         );
@@ -3361,7 +3367,7 @@ class Workbook {
     if (writeHeader) {
       for (let offset = 0; offset < keys.length; offset++) {
         const key = keys[offset];
-        const keyBytes = Buffer.byteLength(key);
+        const keyBytes = utf8ByteLength(key);
 
         if (keyBytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
           throw new TypeError('JSON cell string exceeds the Excel limit');
@@ -3371,7 +3377,7 @@ class Workbook {
         const cell = `${columnNumberToLetter(startCol + offset)}${startRow}`;
         retainedBytes = checkedFromJsonAdd(
           retainedBytes,
-          FROM_JSON_ENTRY_OVERHEAD_BYTES + Buffer.byteLength(cell) + keyBytes,
+          FROM_JSON_ENTRY_OVERHEAD_BYTES + utf8ByteLength(cell) + keyBytes,
           limits.maxRetainedBytes,
           'retained_bytes',
         );
@@ -3415,8 +3421,10 @@ class Workbook {
   }
 
   /** Get the raw VBA project binary (xl/vbaProject.bin), or null if not present. */
-  getVbaProject(): Buffer | null {
-    return this.#native.getVbaProject();
+  getVbaProject(): Bytes | null {
+    const project = this.#native.getVbaProject();
+
+    return project === null ? null : toBytes(project);
   }
 
   /** Extract VBA module source code from the workbook's VBA project. Returns null if no VBA project. */
