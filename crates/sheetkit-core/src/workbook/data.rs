@@ -693,7 +693,10 @@ impl Workbook {
             limits,
             self.trust(),
         )?;
-        let parsed = crate::formula::parser::parse_formula_with_budget(formula, &budget)?;
+        // Released without recursion, which a deep tree would exhaust.
+        let parsed = crate::formula::ast::ReleaseOnDrop(
+            crate::formula::parser::parse_formula_with_budget(formula, &budget)?,
+        );
         WorkbookCellProvider::hydrate_sheets(self)?;
         let provider = WorkbookCellProvider::for_hydrated(self, sheet, &budget);
         let mut evaluator = crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
@@ -770,7 +773,9 @@ impl Workbook {
         // before retaining attacker-controlled formula collections. Each
         // formula cell's position is recorded so results are written back
         // without searching the sheet again.
-        let mut parsed_cells = Vec::new();
+        // The trees are released without recursion, which a deep tree would
+        // exhaust.
+        let mut parsed_cells = crate::formula::ast::ReleaseOnDrop(Vec::new());
         parsed_cells
             .try_reserve_exact(capacity)
             .map_err(|_| allocation_error())?;

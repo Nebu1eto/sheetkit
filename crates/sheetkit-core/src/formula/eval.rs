@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::cell::CellValue;
 use crate::error::{Echo, Error, Result};
-use crate::formula::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
+use crate::formula::ast::{
+    BinaryOperator, CellReference, Expr, InlineStack, ReleaseOnDrop, UnaryOperator,
+};
 use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
@@ -595,26 +597,41 @@ impl<'a> Evaluator<'a> {
 
     /// Evaluate an AST expression node.
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<CellValue> {
+        self.enter()?;
+        let result = self
+            .eval_inner(expr)
+            .and_then(|value| self.charge_output(value));
+        self.depth -= 1;
+        result
+    }
+
+    /// Charges one evaluation step and enters one level deeper, failing at
+    /// the recursion limit with the depth unchanged.
+    #[inline]
+    fn enter(&mut self) -> Result<()> {
         self.budget.charge_evaluation_steps(1)?;
         self.depth += 1;
         if let Err(error) = self.budget.check_evaluation_depth(self.depth as u64) {
             self.depth -= 1;
             return Err(error);
         }
-        let result = self.eval_inner(expr).and_then(|value| {
-            let output_bytes = match &value {
-                CellValue::String(value) | CellValue::Error(value) => value.len() as u64,
-                CellValue::RichString(runs) => runs
-                    .iter()
-                    .map(|run| run.text.len() as u64)
-                    .fold(0_u64, u64::saturating_add),
-                _ => 0,
-            };
-            self.budget.charge_output_bytes(output_bytes)?;
-            Ok(value)
-        });
-        self.depth -= 1;
-        result
+        Ok(())
+    }
+
+    /// Charges the text that `value`, the result of one evaluated node,
+    /// holds and returns it.
+    #[inline]
+    fn charge_output(&self, value: CellValue) -> Result<CellValue> {
+        let output_bytes = match &value {
+            CellValue::String(value) | CellValue::Error(value) => value.len() as u64,
+            CellValue::RichString(runs) => runs
+                .iter()
+                .map(|run| run.text.len() as u64)
+                .fold(0_u64, u64::saturating_add),
+            _ => 0,
+        };
+        self.budget.charge_output_bytes(output_bytes)?;
+        Ok(value)
     }
 
     /// Evaluate a single argument expression at `index`, returning an error if
@@ -636,6 +653,10 @@ impl<'a> Evaluator<'a> {
     /// of its range has been read. Other arguments are direct values and use
     /// [`coerce_to_number`], so `TRUE` counts as 1 and numeric text is
     /// parsed.
+    ///
+    /// Inlined into the aggregate functions, so that an argument nesting
+    /// another aggregate recurses through one frame fewer.
+    #[inline(always)]
     pub fn collect_numbers(&mut self, args: &[Expr]) -> Result<Vec<f64>> {
         #[cfg(test)]
         if range_read_mode() == RangeReadMode::Reference {
@@ -887,6 +908,10 @@ impl<'a> Evaluator<'a> {
 
     // -- Private helpers --
 
+    /// Evaluates `expr` for [`eval_expr`](Self::eval_expr), its only caller,
+    /// into which it is inlined so that a nested function call costs one
+    /// evaluator frame.
+    #[inline(always)]
     fn eval_inner(&mut self, expr: &Expr) -> Result<CellValue> {
         match expr {
             Expr::Number(n) => Ok(CellValue::Number(*n)),
@@ -902,13 +927,73 @@ impl<'a> Evaluator<'a> {
                 }
                 self.range_as_value(start, end)
             }
-            Expr::Paren(inner) => self.eval_expr(inner),
-            Expr::BinaryOp { op, left, right } => self.eval_binary(*op, left, right),
-            Expr::UnaryOp { op, operand } => self.eval_unary(*op, operand),
+            Expr::Paren(inner) => self.eval_operators(expr, inner),
+            Expr::BinaryOp { left, .. } => self.eval_operators(expr, left),
+            Expr::UnaryOp { operand, .. } => self.eval_operators(expr, operand),
             Expr::Function { name, args } => self.eval_function(name, args),
         }
     }
 
+    /// Evaluates the parenthesized, unary, or binary `root`, whose step and
+    /// depth [`eval_expr`](Self::eval_expr) has charged, with `first` its
+    /// inner expression, operand, or left operand.
+    ///
+    /// Recursing into `first` would cost native stack per operator, which
+    /// a long `1+1+...` chain or a deep `-(-(...))` turns into thousands of
+    /// frames. The run of nested operators through `first` is walked in a
+    /// loop instead, with every charge, depth, and error of the recursive
+    /// walk in the same order: each operator on the way down is charged
+    /// like `eval_expr`, the innermost non-operator is evaluated, and then,
+    /// from the innermost operator outward, each right operand is evaluated
+    /// and the operator applied. On an error the depth is restored to that
+    /// of `root`. Kept out of line so that the frame of `eval_expr`, which
+    /// every nested function call repeats, stays small.
+    #[inline(never)]
+    fn eval_operators(&mut self, root: &Expr, first: &Expr) -> Result<CellValue> {
+        let depth = self.depth;
+        let result = self.eval_operator_run(root, first);
+        if result.is_err() {
+            self.depth = depth;
+        }
+        result
+    }
+
+    /// The walk of [`eval_operators`](Self::eval_operators), leaving the
+    /// depth unspecified on an error.
+    fn eval_operator_run(&mut self, root: &Expr, first: &Expr) -> Result<CellValue> {
+        let mut operators = InlineStack::new(root);
+        let mut operand = first;
+        while let Some(inner) = first_operand(operand) {
+            self.enter()?;
+            operators.push(operand);
+            operand = inner;
+        }
+        let mut value = self.eval_expr(operand)?;
+        while let Some(operator) = operators.pop() {
+            value = self.apply_operator(operator, value)?;
+            value = self.charge_output(value)?;
+            self.depth -= 1;
+        }
+        self.apply_operator(root, value)
+    }
+
+    /// The value of `operator` given the value of its first operand: the
+    /// value itself for parentheses, the unary result, or the binary result
+    /// after evaluating the right operand.
+    fn apply_operator(&mut self, operator: &Expr, first: CellValue) -> Result<CellValue> {
+        match operator {
+            Expr::BinaryOp { op, right, .. } => {
+                let rhs = self.eval_expr(right)?;
+                self.apply_binary(*op, first, rhs)
+            }
+            Expr::UnaryOp { op, .. } => apply_unary(*op, first),
+            _ => Ok(first),
+        }
+    }
+
+    /// Kept out of line so that the frame of [`eval_expr`](Self::eval_expr)
+    /// stays small.
+    #[inline(never)]
     fn eval_cell_ref(&mut self, cell_ref: &CellReference) -> Result<CellValue> {
         let sheet = cell_ref
             .sheet
@@ -1006,7 +1091,7 @@ impl<'a> Evaluator<'a> {
                 let saved_position = std::mem::replace(&mut self.position, (col, row));
                 let saved_in_cell = std::mem::replace(&mut self.in_cell, true);
                 let result = crate::formula::parser::parse_formula_with_budget(expr, &self.budget)
-                    .and_then(|parsed| self.eval_expr(&parsed))
+                    .and_then(|parsed| self.eval_expr(&ReleaseOnDrop(parsed)))
                     .map(blank_as_zero);
                 self.sheet_override = saved_sheet;
                 self.position = saved_position;
@@ -1018,10 +1103,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_binary(&mut self, op: BinaryOperator, left: &Expr, right: &Expr) -> Result<CellValue> {
-        let lhs = self.eval_expr(left)?;
-        let rhs = self.eval_expr(right)?;
-
+    /// The result of `lhs op rhs` for already evaluated operands. Kept out
+    /// of line so that its locals stay out of the frame of the operator walk.
+    #[inline(never)]
+    fn apply_binary(
+        &self,
+        op: BinaryOperator,
+        lhs: CellValue,
+        rhs: CellValue,
+    ) -> Result<CellValue> {
         // Propagate errors.
         if let CellValue::Error(ref e) = lhs {
             return Ok(CellValue::Error(e.clone()));
@@ -1089,19 +1179,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_unary(&mut self, op: UnaryOperator, operand: &Expr) -> Result<CellValue> {
-        let val = self.eval_expr(operand)?;
-        if let CellValue::Error(ref e) = val {
-            return Ok(CellValue::Error(e.clone()));
-        }
-        let n = coerce_to_number(&val)?;
-        match op {
-            UnaryOperator::Neg => Ok(CellValue::Number(-n)),
-            UnaryOperator::Pos => Ok(CellValue::Number(n)),
-            UnaryOperator::Percent => Ok(CellValue::Number(n / 100.0)),
-        }
-    }
-
+    /// Inlined into [`eval_expr`](Self::eval_expr) through its only caller,
+    /// so that a nested function call costs one evaluator frame.
+    #[inline(always)]
     fn eval_function(&mut self, name: &str, args: &[Expr]) -> Result<CellValue> {
         let (func, ranges) =
             functions::lookup_function_with_ranges(name).ok_or_else(|| Error::UnknownFunction {
@@ -1125,6 +1205,32 @@ impl<'a> Evaluator<'a> {
             }
             result => result,
         }
+    }
+}
+
+/// The inner expression, operand, or left operand of a parenthesized,
+/// unary, or binary `expr`, which the operator walk of
+/// [`Evaluator::eval_operators`] descends into, or `None` for any other node.
+#[inline]
+fn first_operand(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Paren(inner) => Some(inner),
+        Expr::BinaryOp { left, .. } => Some(left),
+        Expr::UnaryOp { operand, .. } => Some(operand),
+        _ => None,
+    }
+}
+
+/// The result of the unary `op` applied to the evaluated `value`.
+fn apply_unary(op: UnaryOperator, value: CellValue) -> Result<CellValue> {
+    if let CellValue::Error(ref e) = value {
+        return Ok(CellValue::Error(e.clone()));
+    }
+    let n = coerce_to_number(&value)?;
+    match op {
+        UnaryOperator::Neg => Ok(CellValue::Number(-n)),
+        UnaryOperator::Pos => Ok(CellValue::Number(n)),
+        UnaryOperator::Percent => Ok(CellValue::Number(n / 100.0)),
     }
 }
 
@@ -1630,13 +1736,11 @@ pub fn build_dependency_graph(
     formula_cells: &[(CellCoord, String)],
 ) -> Result<HashMap<CellCoord, Vec<CellCoord>>> {
     let budget = FormulaBudget::secure_calculation();
-    let parsed_cells = formula_cells
-        .iter()
-        .map(|(coord, formula_str)| {
-            crate::formula::parser::parse_formula_with_budget(formula_str, &budget)
-                .map(|expr| (coord.clone(), expr))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut parsed_cells = ReleaseOnDrop(Vec::new());
+    for (coord, formula_str) in formula_cells {
+        let expr = crate::formula::parser::parse_formula_with_budget(formula_str, &budget)?;
+        parsed_cells.push((coord.clone(), expr));
+    }
     build_dependency_graph_from_parsed_with_budget(&parsed_cells, &budget)
 }
 

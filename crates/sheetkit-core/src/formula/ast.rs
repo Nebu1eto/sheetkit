@@ -1,5 +1,7 @@
 //! AST types for parsed Excel formulas.
 
+use std::ops::{Deref, DerefMut};
+
 /// A parsed Excel formula expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -38,16 +40,16 @@ pub enum Expr {
 }
 
 impl Expr {
-    /// Return `(nodes, recursive nesting, binary-chain depth)` iteratively.
+    /// Return `(nodes, nesting depth, binary-chain depth)` iteratively.
     ///
     /// Binary branches are tracked independently because the parser builds
-    /// them iteratively; function, unary, and parenthesized nodes consume the
-    /// recursive-parser nesting budget.
+    /// them as chains; function, unary, and parenthesized nodes consume the
+    /// parser's nesting budget.
     pub(crate) fn structural_metrics(&self) -> (u64, u64, u64) {
         let mut nodes = 0_u64;
         let mut max_depth = 0_u64;
         let mut max_binary_chain = 0_u64;
-        let mut stack = MetricStack::new(self);
+        let mut stack = InlineStack::new((self, 0_u64, 0_u64));
         stack.push((self, 1_u64, 0_u64));
 
         while let Some((expr, depth, parent_binary_chain)) = stack.pop() {
@@ -74,29 +76,126 @@ impl Expr {
 
         (nodes, max_depth, max_binary_chain)
     }
+
+    /// Drops the tree with a loop instead of the recursive drop glue.
+    ///
+    /// The glue recurses once per level, and a long `1+1+...` chain nests
+    /// thousands of levels through its left operands; on WebAssembly that
+    /// recursion runs on the engine's native stack, which can be far smaller
+    /// than the trees the parser accepts. Operands that own no expressions
+    /// are dropped in place, so a typical formula allocates nothing here.
+    pub(crate) fn release(self) {
+        let mut pending = Vec::new();
+        let mut next = Some(self);
+        while let Some(mut expr) = next.take().or_else(|| pending.pop()) {
+            match &mut expr {
+                Self::BinaryOp { left, right, .. } => {
+                    if owns_subtrees(right) {
+                        pending.push(take_boxed(right));
+                    }
+                    next = Some(take_boxed(left));
+                }
+                Self::UnaryOp { operand, .. } | Self::Paren(operand) => {
+                    next = Some(take_boxed(operand));
+                }
+                Self::Function { args, .. } if args.iter().any(owns_subtrees) => {
+                    pending.append(args);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
-/// LIFO work stack for [`Expr::structural_metrics`] that keeps typical
+/// Whether dropping `expr` would recurse more than one level.
+fn owns_subtrees(expr: &Expr) -> bool {
+    match expr {
+        Expr::BinaryOp { .. } | Expr::UnaryOp { .. } | Expr::Paren(_) => true,
+        Expr::Function { args, .. } => args.iter().any(|arg| {
+            matches!(
+                arg,
+                Expr::BinaryOp { .. }
+                    | Expr::UnaryOp { .. }
+                    | Expr::Paren(_)
+                    | Expr::Function { .. }
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Moves the expression out of `boxed`, leaving [`Expr::Missing`].
+fn take_boxed(boxed: &mut Box<Expr>) -> Expr {
+    std::mem::replace(&mut **boxed, Expr::Missing)
+}
+
+/// Values that own parsed expressions and can drop them without recursion.
+pub(crate) trait ReleaseExprs {
+    /// Releases every expression `self` owns with [`Expr::release`].
+    fn release_exprs(&mut self);
+}
+
+impl ReleaseExprs for Expr {
+    fn release_exprs(&mut self) {
+        std::mem::replace(self, Expr::Missing).release();
+    }
+}
+
+impl<K> ReleaseExprs for Vec<(K, Expr)> {
+    fn release_exprs(&mut self) {
+        for (_, expr) in self.drain(..) {
+            expr.release();
+        }
+    }
+}
+
+/// Owner of parsed expressions that releases them with [`Expr::release`]
+/// when dropped, on early returns too.
+pub(crate) struct ReleaseOnDrop<T: ReleaseExprs>(pub(crate) T);
+
+impl<T: ReleaseExprs> Deref for ReleaseOnDrop<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: ReleaseExprs> DerefMut for ReleaseOnDrop<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T: ReleaseExprs> Drop for ReleaseOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.release_exprs();
+    }
+}
+
+/// Entries an [`InlineStack`] holds before it spills to the heap.
+const INLINE_STACK_ENTRIES: usize = 16;
+
+/// LIFO work stack for iterative walks over an [`Expr`] that keeps typical
 /// formulas off the heap and spills deeper traversals to a `Vec`.
-struct MetricStack<'a> {
-    inline: [(&'a Expr, u64, u64); MetricStack::INLINE],
+pub(crate) struct InlineStack<T: Copy> {
+    inline: [T; INLINE_STACK_ENTRIES],
     len: usize,
-    spill: Vec<(&'a Expr, u64, u64)>,
+    spill: Vec<T>,
 }
 
-impl<'a> MetricStack<'a> {
-    const INLINE: usize = 16;
-
-    fn new(filler: &'a Expr) -> Self {
+impl<T: Copy> InlineStack<T> {
+    /// Returns an empty stack; `filler` only initializes unused slots.
+    pub(crate) fn new(filler: T) -> Self {
         Self {
-            inline: [(filler, 0, 0); Self::INLINE],
+            inline: [filler; INLINE_STACK_ENTRIES],
             len: 0,
             spill: Vec::new(),
         }
     }
 
-    fn push(&mut self, entry: (&'a Expr, u64, u64)) {
-        if self.spill.is_empty() && self.len < Self::INLINE {
+    pub(crate) fn push(&mut self, entry: T) {
+        if self.spill.is_empty() && self.len < INLINE_STACK_ENTRIES {
             self.inline[self.len] = entry;
             self.len += 1;
         } else {
@@ -104,7 +203,7 @@ impl<'a> MetricStack<'a> {
         }
     }
 
-    fn pop(&mut self) -> Option<(&'a Expr, u64, u64)> {
+    pub(crate) fn pop(&mut self) -> Option<T> {
         if let Some(entry) = self.spill.pop() {
             return Some(entry);
         }

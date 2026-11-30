@@ -39,6 +39,9 @@ pub fn lookup_function(name: &str) -> Option<FunctionFn> {
 
 /// Resolve a function name (case-insensitive) to its implementation and to
 /// how its direct arguments read a range where one value is expected.
+/// Kept out of line so that its name match stays out of the frame of the
+/// evaluator, which every nested function call repeats.
+#[inline(never)]
 pub(crate) fn lookup_function_with_ranges(name: &str) -> Option<(FunctionFn, ScalarRange)> {
     let name = name.to_ascii_uppercase();
     let func: Option<FunctionFn> = match name.as_str() {
@@ -546,6 +549,9 @@ impl EmptyGaps {
 
 /// Read a criteria-function argument: a range as a view (no evaluation
 /// step), any other expression as a one-position view of its value.
+/// Inlined into the functions, so that an argument nesting another call
+/// recurses through one frame fewer.
+#[inline(always)]
 pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
     match arg {
         Expr::Range { start, end } => ctx.read_range(start, end),
@@ -664,7 +670,10 @@ pub(crate) struct FlatArgs {
 }
 
 impl FlatArgs {
-    /// Evaluates the arguments in order.
+    /// Evaluates the arguments in order. Inlined into the functions, so
+    /// that an argument nesting another call recurses through one frame
+    /// fewer.
+    #[inline(always)]
     pub(crate) fn read(args: &[Expr], ctx: &mut Evaluator) -> Result<Self> {
         let mut segments = Vec::new();
         segments
@@ -1019,6 +1028,9 @@ pub(crate) fn error_value(value: &CellValue) -> Option<CellValue> {
 ///
 /// Returns `Ok(Err(error))` when the argument is an error value so the caller
 /// can propagate it instead of measuring or slicing the error text.
+/// Inlined into the functions, so that an argument nesting another call
+/// recurses through one frame fewer.
+#[inline(always)]
 pub(crate) fn eval_text_arg(
     expr: &Expr,
     ctx: &mut Evaluator,

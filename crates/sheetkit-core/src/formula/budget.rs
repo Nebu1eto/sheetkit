@@ -438,7 +438,7 @@ impl FormulaBudget {
         })
     }
 
-    /// Charge lexical work for one formula before recursive parsing starts.
+    /// Charge lexical work for one formula before parsing starts.
     pub(crate) fn charge_lexical(&self, input_bytes: u64, tokens: u64) -> Result<()> {
         self.check_input(input_bytes)?;
         self.check_local(
@@ -478,7 +478,7 @@ impl FormulaBudget {
         )
     }
 
-    /// Check recursive-entry depth before the parser descends.
+    /// Check the nesting depth of one formula before it is parsed.
     pub(crate) fn check_nesting(&self, observed: u64) -> Result<()> {
         self.check_local(
             ResourceDimension::NestingDepth,

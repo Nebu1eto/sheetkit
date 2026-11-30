@@ -17,14 +17,13 @@ use nom::{
     character::complete::{alpha1, char, multispace0, one_of},
     combinator::{map, opt, recognize, value},
     error::{ErrorKind, ParseError},
-    sequence::{delimited, pair, preceded, terminated, tuple},
+    sequence::{pair, preceded, terminated, tuple},
     IResult, InputLength, Parser,
 };
 
 use super::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 use super::budget::{FormulaBudget, FormulaLimits};
 use crate::error::{Error, Result};
-use std::mem::ManuallyDrop;
 
 /// Parse an Excel formula string into an AST expression.
 ///
@@ -54,12 +53,18 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
     match parse_expr(trimmed) {
         Ok(("", expr)) => {
             let (nodes, depth, binary_chain) = expr.structural_metrics();
-            budget.charge_ast(nodes, depth, binary_chain)?;
+            if let Err(error) = budget.charge_ast(nodes, depth, binary_chain) {
+                expr.release();
+                return Err(error);
+            }
             Ok(expr)
         }
-        Ok((remaining, _)) => Err(Error::Internal(format!(
-            "unexpected trailing input: {remaining}"
-        ))),
+        Ok((remaining, expr)) => {
+            expr.release();
+            Err(Error::Internal(format!(
+                "unexpected trailing input: {remaining}"
+            )))
+        }
         Err(e) => Err(Error::Internal(format!("formula parse error: {e}"))),
     }
 }
@@ -68,7 +73,7 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
 ///
 /// `nesting_depth` is an upper bound on the AST depth that
 /// `Expr::structural_metrics` reports for the parsed formula, and therefore
-/// on the parser's recursion depth. It counts parentheses, unary prefixes,
+/// on how deeply the parser nests. It counts parentheses, unary prefixes,
 /// and postfix `%` along one combined path, so interleaving them cannot
 /// multiply the real depth past the limit.
 fn lexical_metrics(input: &str) -> (u64, u64, u64) {
@@ -329,10 +334,10 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
 
 /// `nom::multi::many0` without the eager `Vec::with_capacity(4)`.
 ///
-/// Every precedence level runs this once per operand and nearly always
-/// matches nothing, so deferring the allocation to the first match removes
-/// most per-operand heap traffic. Matching, error, and infinite-loop
-/// behavior are identical to nom's `many0`.
+/// Function names and sheet prefixes run this once each and nearly always
+/// match nothing, so deferring the allocation to the first match removes
+/// most of its heap traffic. Matching, error, and infinite-loop behavior
+/// are identical to nom's `many0`.
 fn many0<I, O, E, F>(mut f: F) -> impl FnMut(I) -> IResult<I, Vec<O>, E>
 where
     I: Clone + InputLength,
@@ -358,110 +363,380 @@ where
     }
 }
 
-/// Wraps a parser to consume optional surrounding whitespace.
-fn ws<'a, F, O>(inner: F) -> impl FnMut(&'a str) -> IResult<&'a str, O>
-where
-    F: FnMut(&'a str) -> IResult<&'a str, O>,
-{
-    delimited(multispace0, inner, multispace0)
-}
-
-/// Top-level expression: comparison operators (lowest precedence).
+/// Expression of binary operators over unary operands.
+///
+/// Precedence, lowest first: comparison (`=`, `<>`, `<`, `<=`, `>`, `>=`),
+/// concatenation (`&`), `+`/`-`, `*`/`/`, and `^`; every level is left
+/// associative. Each operator surrounded by optional ASCII whitespace is
+/// followed by a unary operand: `+`/`-` prefixes, a primary (see
+/// [`parse_primary`]), and postfix `%`. When an operand after an operator
+/// does not parse, the expression ends before the operator and its
+/// whitespace; when the first operand does not parse, the expression fails
+/// with its error.
+///
+/// A parenthesized expression or a function argument is a nested
+/// expression. Open nested expressions are kept on explicit stacks instead
+/// of recursing, so the native stack this function uses does not grow with
+/// nesting; on WebAssembly that stack is the engine's, which can be small.
+/// The results, the error of a failing input included, are those of the
+/// recursive descent that the grammar above describes.
 fn parse_expr(input: &str) -> IResult<&str, Expr> {
-    let (input, left) = parse_concat_expr(input)?;
-    let (input, rest) = many0(pair(ws(parse_comparison_op), parse_concat_expr))(input)?;
-    Ok((input, fold_binary(left, rest)))
-}
-
-fn parse_comparison_op(input: &str) -> IResult<&str, BinaryOperator> {
-    alt((
-        value(BinaryOperator::Le, tag("<=")),
-        value(BinaryOperator::Ge, tag(">=")),
-        value(BinaryOperator::Ne, tag("<>")),
-        value(BinaryOperator::Lt, tag("<")),
-        value(BinaryOperator::Gt, tag(">")),
-        value(BinaryOperator::Eq, tag("=")),
-    ))(input)
-}
-
-/// Concatenation (&).
-fn parse_concat_expr(input: &str) -> IResult<&str, Expr> {
-    let (input, left) = parse_additive(input)?;
-    let (input, rest) = many0(pair(
-        ws(value(BinaryOperator::Concat, tag("&"))),
-        parse_additive,
-    ))(input)?;
-    Ok((input, fold_binary(left, rest)))
-}
-
-/// Addition and subtraction.
-fn parse_additive(input: &str) -> IResult<&str, Expr> {
-    let (input, left) = parse_multiplicative(input)?;
-    let (input, rest) = many0(pair(ws(parse_add_sub_op), parse_multiplicative))(input)?;
-    Ok((input, fold_binary(left, rest)))
-}
-
-fn parse_add_sub_op(input: &str) -> IResult<&str, BinaryOperator> {
-    alt((
-        value(BinaryOperator::Add, tag("+")),
-        value(BinaryOperator::Sub, tag("-")),
-    ))(input)
-}
-
-/// Multiplication and division.
-fn parse_multiplicative(input: &str) -> IResult<&str, Expr> {
-    let (input, left) = parse_power(input)?;
-    let (input, rest) = many0(pair(ws(parse_mul_div_op), parse_power))(input)?;
-    Ok((input, fold_binary(left, rest)))
-}
-
-fn parse_mul_div_op(input: &str) -> IResult<&str, BinaryOperator> {
-    alt((
-        value(BinaryOperator::Mul, tag("*")),
-        value(BinaryOperator::Div, tag("/")),
-    ))(input)
-}
-
-/// Exponentiation (^).
-fn parse_power(input: &str) -> IResult<&str, Expr> {
-    let (input, left) = parse_unary(input)?;
-    let (input, rest) = many0(pair(ws(value(BinaryOperator::Pow, tag("^"))), parse_unary))(input)?;
-    Ok((input, fold_binary(left, rest)))
-}
-
-/// Unary +/- prefix and % postfix.
-fn parse_unary(input: &str) -> IResult<&str, Expr> {
-    let input = input.trim_start();
-    // Try unary minus
-    if let Ok((rest, _)) = tag::<&str, &str, nom::error::Error<&str>>("-")(input) {
-        let (rest, operand) = parse_unary(rest)?;
-        return Ok((
-            rest,
-            Expr::UnaryOp {
-                op: UnaryOperator::Neg,
-                operand: Box::new(operand),
+    // Operators with their left operands of every open expression; each
+    // expression owns the entries from its `ExprState::base`.
+    let mut pending: Vec<(Expr, BinaryOperator)> = Vec::new();
+    // Arguments of every open call; each call owns those from its
+    // `Call::first_arg`.
+    let mut args: Vec<Expr> = Vec::new();
+    // Open parentheses and calls, each with the expression it is an operand
+    // of.
+    let mut open: Vec<(ExprState<'_>, Construct<'_>)> = Vec::new();
+    let mut expr = ExprState::new(input, 0);
+    let mut step = Step::Operand(input);
+    loop {
+        step = match step {
+            Step::Operand(input) => {
+                let input = expr.read_prefixes(input);
+                match parse_primary(input) {
+                    Primary::Parsed(result) => Step::Primary(result),
+                    Primary::Paren { start, inner } => {
+                        let outer =
+                            std::mem::replace(&mut expr, ExprState::new(inner, pending.len()));
+                        open.push((outer, Construct::Paren { start }));
+                        Step::Operand(inner)
+                    }
+                    Primary::Call { start, name, rest } => Step::Args(
+                        rest,
+                        Call {
+                            start,
+                            name,
+                            first_arg: args.len(),
+                        },
+                    ),
+                }
+            }
+            Step::Args(input, call) => {
+                // An omitted argument before `)` or `,` is `Expr::Missing`.
+                let input = input.trim_start();
+                if let Some(rest) = input.strip_prefix(')') {
+                    args.push(Expr::Missing);
+                    Step::Primary(Ok((rest, call.finish(&mut args))))
+                } else if let Some(rest) = input.strip_prefix(',') {
+                    args.push(Expr::Missing);
+                    Step::Args(rest, call)
+                } else {
+                    let outer = std::mem::replace(&mut expr, ExprState::new(input, pending.len()));
+                    open.push((outer, Construct::Call(call)));
+                    Step::Operand(input)
+                }
+            }
+            Step::Primary(Ok((rest, primary))) => {
+                let (rest, operand) = expr.finish_operand(rest, primary);
+                match parse_binary_op(rest) {
+                    Some((after_op, op)) => {
+                        expr.push_operator(&mut pending, operand, op, rest);
+                        Step::Operand(after_op)
+                    }
+                    None => Step::Done(rest, operand),
+                }
+            }
+            Step::Primary(Err(nom::Err::Error(error))) => match expr.pop_operator(&mut pending) {
+                None => Step::Failed(error),
+                // An operator without an operand ends the expression before
+                // the operator.
+                Some(left) => Step::Done(expr.before_op, left),
             },
-        ));
+            Step::Primary(Err(error)) => return Err(error),
+            Step::Done(end, last) => {
+                let value = expr.reduce(&mut pending, last);
+                let Some((outer, construct)) = open.pop() else {
+                    return Ok((end, value));
+                };
+                expr = outer;
+                match construct {
+                    Construct::Paren { start } => match trim_multispace(end).strip_prefix(')') {
+                        Some(rest) => Step::Primary(Ok((rest, Expr::Paren(Box::new(value))))),
+                        None => {
+                            value.release();
+                            Step::Primary(parse_primary_after_nested(start))
+                        }
+                    },
+                    Construct::Call(call) => {
+                        args.push(value);
+                        let input = end.trim_start();
+                        if let Some(rest) = input.strip_prefix(',') {
+                            Step::Args(rest, call)
+                        } else if let Some(rest) = input.strip_prefix(')') {
+                            Step::Primary(Ok((rest, call.finish(&mut args))))
+                        } else {
+                            call.release_args(&mut args);
+                            Step::Primary(parse_primary_after_nested(call.start))
+                        }
+                    }
+                }
+            }
+            Step::Failed(error) => {
+                let Some((outer, construct)) = open.pop() else {
+                    return Err(nom::Err::Error(error));
+                };
+                // The failed expression holds no operators.
+                expr = outer;
+                let start = match construct {
+                    Construct::Paren { start } => start,
+                    Construct::Call(call) => {
+                        call.release_args(&mut args);
+                        call.start
+                    }
+                };
+                Step::Primary(parse_primary_after_nested(start))
+            }
+        };
     }
-    // Try unary plus
-    if let Ok((rest, _)) = tag::<&str, &str, nom::error::Error<&str>>("+")(input) {
-        let (rest, operand) = parse_unary(rest)?;
-        return Ok((
-            rest,
-            Expr::UnaryOp {
-                op: UnaryOperator::Pos,
-                operand: Box::new(operand),
-            },
-        ));
+}
+
+/// What [`parse_expr`] does next.
+enum Step<'a> {
+    /// Parse an operand of the current expression at the input.
+    Operand(&'a str),
+    /// Continue the arguments of the call at the input after its `(` or a
+    /// `,`.
+    Args(&'a str, Call<'a>),
+    /// The primary of the current operand parsed, or failed.
+    Primary(IResult<&'a str, Expr>),
+    /// The current expression ends at the input; the value is its last
+    /// operand, not yet combined with the pending operators.
+    Done(&'a str, Expr),
+    /// The first operand of the current expression failed.
+    Failed(nom::error::Error<&'a str>),
+}
+
+/// An open parenthesized expression or function call.
+enum Construct<'a> {
+    /// The input at the `(`, where the other primaries are tried when the
+    /// parenthesized expression fails.
+    Paren {
+        start: &'a str,
+    },
+    Call(Call<'a>),
+}
+
+/// A function call whose arguments are being parsed.
+struct Call<'a> {
+    /// The input at the name, where the other primaries are tried when the
+    /// call fails.
+    start: &'a str,
+    name: &'a str,
+    /// The index of the call's first argument in the argument stack.
+    first_arg: usize,
+}
+
+impl Call<'_> {
+    /// Takes the call's arguments off `args` into its expression. Collecting
+    /// the drained arguments allocates exactly their number, so the vector
+    /// a calculation keeps has no spare capacity.
+    fn finish(&self, args: &mut Vec<Expr>) -> Expr {
+        Expr::Function {
+            name: self.name.to_uppercase(),
+            args: args.drain(self.first_arg..).collect(),
+        }
     }
-    // Otherwise parse primary and check for postfix %
-    let (input, expr) = parse_primary(input)?;
-    let (input, pcts) = many0(ws(value(UnaryOperator::Percent, tag("%"))))(input)?;
-    let result = pcts.into_iter().fold(expr, |acc, op| Expr::UnaryOp {
-        op,
-        operand: Box::new(acc),
-    });
-    Ok((input, result))
+
+    /// Takes the arguments of a call that failed off `args` and releases
+    /// them.
+    fn release_args(&self, args: &mut Vec<Expr>) {
+        for arg in args.drain(self.first_arg..) {
+            arg.release();
+        }
+    }
+}
+
+/// An open expression, up to the operand being parsed.
+struct ExprState<'a> {
+    /// The index of the expression's first entry in the operator stack.
+    /// Its entries have strictly increasing precedence from bottom to top.
+    /// Applying the operators below an operator that bind at least as
+    /// tightly before pushing it gives the same tree as applying them at the
+    /// end.
+    base: usize,
+    /// The input before the expression's top operator.
+    before_op: &'a str,
+    /// The unary prefixes of the operand being parsed: whitespace, `-`, and
+    /// `+`.
+    prefixes: &'a str,
+}
+
+impl<'a> ExprState<'a> {
+    fn new(input: &'a str, base: usize) -> Self {
+        Self {
+            base,
+            before_op: input,
+            prefixes: "",
+        }
+    }
+
+    /// Reads the unary prefixes of an operand, each preceded by optional
+    /// whitespace, and returns the input after them.
+    fn read_prefixes(&mut self, input: &'a str) -> &'a str {
+        let start = input;
+        let mut input = input.trim_start();
+        while let Some(rest) = input.strip_prefix(['-', '+']) {
+            input = rest.trim_start();
+        }
+        self.prefixes = &start[..start.len() - input.len()];
+        input
+    }
+
+    /// Applies postfix `%` operators, each with optional ASCII whitespace
+    /// on both sides, and then the prefixes innermost last, so `-+1%` is
+    /// `Neg(Pos(Percent(1)))`.
+    fn finish_operand<'i>(&self, input: &'i str, primary: Expr) -> (&'i str, Expr) {
+        let mut input = input;
+        let mut result = primary;
+        while let Some(rest) = trim_multispace(input).strip_prefix('%') {
+            input = trim_multispace(rest);
+            result = Expr::UnaryOp {
+                op: UnaryOperator::Percent,
+                operand: Box::new(result),
+            };
+        }
+        for prefix in self.prefixes.chars().rev() {
+            let op = match prefix {
+                '-' => UnaryOperator::Neg,
+                '+' => UnaryOperator::Pos,
+                _ => continue,
+            };
+            result = Expr::UnaryOp {
+                op,
+                operand: Box::new(result),
+            };
+        }
+        (input, result)
+    }
+
+    /// Pushes `op`, found at `before_op` after `operand`, first applying
+    /// the expression's operators that bind at least as tightly.
+    fn push_operator(
+        &mut self,
+        pending: &mut Vec<(Expr, BinaryOperator)>,
+        operand: Expr,
+        op: BinaryOperator,
+        before_op: &'a str,
+    ) {
+        let level = precedence(op);
+        let mut left = operand;
+        while pending.len() > self.base
+            && pending
+                .last()
+                .is_some_and(|(_, waiting)| precedence(*waiting) >= level)
+        {
+            left = reduce_top(pending, left);
+        }
+        pending.push((left, op));
+        self.before_op = before_op;
+    }
+
+    /// Pops the expression's top operator and returns its left operand, or
+    /// `None` when the expression has no operator.
+    fn pop_operator(&self, pending: &mut Vec<(Expr, BinaryOperator)>) -> Option<Expr> {
+        if pending.len() > self.base {
+            pending.pop().map(|(left, _)| left)
+        } else {
+            None
+        }
+    }
+
+    /// Applies every operator of the expression, with `last` as the right
+    /// operand of the top one.
+    fn reduce(&self, pending: &mut Vec<(Expr, BinaryOperator)>, last: Expr) -> Expr {
+        let mut value = last;
+        while pending.len() > self.base {
+            value = reduce_top(pending, value);
+        }
+        value
+    }
+}
+
+/// Pops the top operator and applies it to its left operand and `right`.
+fn reduce_top(pending: &mut Vec<(Expr, BinaryOperator)>, right: Expr) -> Expr {
+    match pending.pop() {
+        Some((left, op)) => Expr::BinaryOp {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+        None => right,
+    }
+}
+
+/// Binding strength of `op`; a higher level binds tighter.
+#[inline]
+fn precedence(op: BinaryOperator) -> u8 {
+    match op {
+        BinaryOperator::Eq
+        | BinaryOperator::Ne
+        | BinaryOperator::Lt
+        | BinaryOperator::Le
+        | BinaryOperator::Gt
+        | BinaryOperator::Ge => 0,
+        BinaryOperator::Concat => 1,
+        BinaryOperator::Add | BinaryOperator::Sub => 2,
+        BinaryOperator::Mul | BinaryOperator::Div => 3,
+        BinaryOperator::Pow => 4,
+    }
+}
+
+/// Parses a binary operator with optional ASCII whitespace on both sides
+/// and returns the input after it, or `None` when `input` does not start
+/// with one. `<=`, `>=`, and `<>` win over `<` and `>`.
+#[inline]
+fn parse_binary_op(input: &str) -> Option<(&str, BinaryOperator)> {
+    let input = trim_multispace(input);
+    let bytes = input.as_bytes();
+    let (op, len) = match bytes.first()? {
+        b'^' => (BinaryOperator::Pow, 1),
+        b'*' => (BinaryOperator::Mul, 1),
+        b'/' => (BinaryOperator::Div, 1),
+        b'+' => (BinaryOperator::Add, 1),
+        b'-' => (BinaryOperator::Sub, 1),
+        b'&' => (BinaryOperator::Concat, 1),
+        b'=' => (BinaryOperator::Eq, 1),
+        b'<' => match bytes.get(1) {
+            Some(b'=') => (BinaryOperator::Le, 2),
+            Some(b'>') => (BinaryOperator::Ne, 2),
+            _ => (BinaryOperator::Lt, 1),
+        },
+        b'>' => match bytes.get(1) {
+            Some(b'=') => (BinaryOperator::Ge, 2),
+            _ => (BinaryOperator::Gt, 1),
+        },
+        _ => return None,
+    };
+    Some((trim_multispace(&input[len..]), op))
+}
+
+/// `input` without the leading spaces, tabs, carriage returns, and line
+/// feeds that `multispace0` consumes.
+#[inline]
+fn trim_multispace(input: &str) -> &str {
+    input.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+/// How [`parse_primary`] continues: with a parsed primary or its error, or
+/// with a parenthesized expression or function call whose nested
+/// expressions [`parse_expr`] parses next.
+enum Primary<'a> {
+    Parsed(IResult<&'a str, Expr>),
+    /// The input at the `(` and after it and any ASCII whitespace.
+    Paren {
+        start: &'a str,
+        inner: &'a str,
+    },
+    /// The input at the name, the name, and the input after the `(` and any
+    /// ASCII whitespace.
+    Call {
+        start: &'a str,
+        name: &'a str,
+        rest: &'a str,
+    },
 }
 
 /// Primary expressions: literals, references, function calls, parenthesized expressions.
@@ -470,11 +745,14 @@ fn parse_unary(input: &str) -> IResult<&str, Expr> {
 /// character cannot start a match is skipped. A skipped alternative could
 /// only have failed with a recoverable error, and `alt` reports the error of
 /// its last alternative, which always runs, so every result is unchanged.
-fn parse_primary(input: &str) -> IResult<&str, Expr> {
+/// A parenthesized expression, and a function call with arguments, is
+/// returned for [`parse_expr`] to parse; when it fails, the alternatives
+/// after it run in [`parse_primary_after_nested`].
+fn parse_primary(input: &str) -> Primary<'_> {
     let input = input.trim_start();
     #[cfg(test)]
     if tests::all_primary_alternatives() {
-        return alt((
+        return Primary::Parsed(alt((
             parse_paren_expr,
             parse_string_literal,
             parse_error_literal,
@@ -483,9 +761,62 @@ fn parse_primary(input: &str) -> IResult<&str, Expr> {
             parse_cell_ref_or_range,
             parse_line_range,
             parse_number_literal,
-        ))(input);
+        ))(input));
     }
 
+    macro_rules! attempt {
+        ($parser:expr) => {
+            match $parser(input) {
+                Err(nom::Err::Error(_)) => {}
+                result => return Primary::Parsed(result),
+            }
+        };
+    }
+
+    let Some(first) = input.chars().next() else {
+        return Primary::Parsed(parse_number_literal(input));
+    };
+    match first {
+        // The `char('(')` and `multispace0` of a parenthesized expression.
+        '(' => {
+            return Primary::Paren {
+                start: input,
+                inner: trim_multispace(&input[1..]),
+            }
+        }
+        '"' => attempt!(parse_string_literal),
+        '#' => attempt!(parse_error_literal),
+        _ => {}
+    }
+    if first.is_ascii_alphabetic() || first == '_' {
+        match parse_function_head(input) {
+            Ok((rest, name)) => {
+                if let Some(rest) = rest.strip_prefix(')') {
+                    return Primary::Parsed(Ok((
+                        rest,
+                        Expr::Function {
+                            name: name.to_uppercase(),
+                            args: vec![],
+                        },
+                    )));
+                }
+                return Primary::Call {
+                    start: input,
+                    name,
+                    rest,
+                };
+            }
+            Err(nom::Err::Error(_)) => {}
+            Err(error) => return Primary::Parsed(Err(error)),
+        }
+    }
+    Primary::Parsed(parse_primary_after_nested(input))
+}
+
+/// The alternatives of [`parse_primary`] after the parenthesized expression
+/// and the function call, at the trimmed `input` where one of those failed or
+/// none applies.
+fn parse_primary_after_nested(input: &str) -> IResult<&str, Expr> {
     macro_rules! attempt {
         ($parser:expr) => {
             match $parser(input) {
@@ -498,15 +829,6 @@ fn parse_primary(input: &str) -> IResult<&str, Expr> {
     let Some(first) = input.chars().next() else {
         return parse_number_literal(input);
     };
-    match first {
-        '(' => attempt!(parse_paren_expr),
-        '"' => attempt!(parse_string_literal),
-        '#' => attempt!(parse_error_literal),
-        _ => {}
-    }
-    if first.is_ascii_alphabetic() || first == '_' {
-        attempt!(parse_function_call);
-    }
     // `tag_no_case` lowercases by Unicode rules, so only ASCII is ruled out.
     if !first.is_ascii() || matches!(first, 't' | 'T' | 'f' | 'F') {
         attempt!(parse_bool_literal);
@@ -848,18 +1170,12 @@ fn parse_quoted_sheet_prefix(input: &str) -> IResult<&str, String> {
 }
 
 /// Parse a function call: `FUNCNAME(arg1, arg2, ...)`.
+///
+/// The recursive form of the calls that [`parse_expr`] parses, for the
+/// `alt` oracle of the primary dispatch in tests.
+#[cfg(test)]
 fn parse_function_call(input: &str) -> IResult<&str, Expr> {
-    // Function name: letters, digits, underscores, dots (e.g., _xlfn.CONCAT)
-    let (input, name) = recognize(pair(
-        alt((alpha1, tag("_"))),
-        many0(alt((
-            take_while1(|c: char| c.is_alphanumeric() || c == '_'),
-            tag("."),
-        ))),
-    ))(input)?;
-    // Must be followed by '('
-    let (input, _) = preceded(multispace0, char('('))(input)?;
-    let (mut input, _) = multispace0(input)?;
+    let (mut input, name) = parse_function_head(input)?;
     if let Ok((remaining, _)) = char::<&str, nom::error::Error<&str>>(')')(input) {
         return Ok((
             remaining,
@@ -870,7 +1186,7 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
         ));
     }
 
-    let mut args = FunctionArgs::new();
+    let mut args = Vec::new();
     let mut expecting_arg = true;
     loop {
         input = input.trim_start();
@@ -905,119 +1221,44 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
         input,
         Expr::Function {
             name: name.to_uppercase(),
-            args: args.finish(),
+            args,
         },
     ))
 }
 
-/// Arguments of one function call, collected without growth slack.
-///
-/// A calculation keeps every parsed tree until it finishes, so the finished
-/// vector's capacity equals its length. Up to `INLINE_ARGS` arguments wait
-/// inline and move into one exact allocation; longer lists grow a vector
-/// that is shrunk once at the end.
-struct FunctionArgs {
-    /// `inline[..len]` holds the arguments while `len <= INLINE_ARGS`; every
-    /// other slot holds `Expr::Missing`. Slots are never dropped implicitly,
-    /// so placeholders cost nothing; `Drop` releases the held arguments.
-    inline: [ManuallyDrop<Expr>; INLINE_ARGS],
-    len: usize,
-    spilled: Vec<Expr>,
-}
-
-/// Arguments a call holds inline before `FunctionArgs` spills to the heap.
-const INLINE_ARGS: usize = 4;
-
-/// The placeholder of an inline argument slot that holds no argument.
-const EMPTY_ARG_SLOT: ManuallyDrop<Expr> = ManuallyDrop::new(Expr::Missing);
-
-/// Moves the argument out of `slot`, leaving the placeholder.
-#[inline]
-fn take_arg(slot: &mut ManuallyDrop<Expr>) -> Expr {
-    ManuallyDrop::into_inner(std::mem::replace(slot, EMPTY_ARG_SLOT))
-}
-
-impl FunctionArgs {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            inline: [EMPTY_ARG_SLOT; INLINE_ARGS],
-            len: 0,
-            spilled: Vec::new(),
-        }
-    }
-
-    #[inline]
-    fn push(&mut self, arg: Expr) {
-        if self.len < INLINE_ARGS {
-            // The slot holds the placeholder, which owns nothing.
-            self.inline[self.len] = ManuallyDrop::new(arg);
-        } else {
-            if self.len == INLINE_ARGS {
-                self.spilled.reserve(INLINE_ARGS * 2);
-                self.spilled.extend(self.inline.iter_mut().map(take_arg));
-            }
-            self.spilled.push(arg);
-        }
-        self.len += 1;
-    }
-
-    /// Returns the arguments in order in a vector without spare capacity
-    /// and leaves `self` empty.
-    fn finish(&mut self) -> Vec<Expr> {
-        let len = std::mem::take(&mut self.len);
-        if len <= INLINE_ARGS {
-            let mut args = Vec::with_capacity(len);
-            args.extend(self.inline[..len].iter_mut().map(take_arg));
-            args
-        } else {
-            let mut args = std::mem::take(&mut self.spilled);
-            args.shrink_to_fit();
-            args
-        }
-    }
-}
-
-impl Drop for FunctionArgs {
-    fn drop(&mut self) {
-        // Spilled arguments live in `spilled`, which drops itself.
-        if self.len <= INLINE_ARGS {
-            for slot in &mut self.inline[..self.len] {
-                drop(take_arg(slot));
-            }
-        }
-    }
+/// Parse the name of a function call and its `(`, and return the name with
+/// the input after the `(` and any whitespace.
+fn parse_function_head(input: &str) -> IResult<&str, &str> {
+    // Function name: letters, digits, underscores, dots (e.g., _xlfn.CONCAT)
+    let (input, name) = recognize(pair(
+        alt((alpha1, tag("_"))),
+        many0(alt((
+            take_while1(|c: char| c.is_alphanumeric() || c == '_'),
+            tag("."),
+        ))),
+    ))(input)?;
+    // Must be followed by '('
+    let (input, _) = preceded(multispace0, char('('))(input)?;
+    let (input, _) = multispace0(input)?;
+    Ok((input, name))
 }
 
 /// Parse a parenthesized expression.
+///
+/// The recursive form of the parentheses that [`parse_expr`] parses, for
+/// the `alt` oracle of the primary dispatch in tests.
+#[cfg(test)]
 fn parse_paren_expr(input: &str) -> IResult<&str, Expr> {
     let (input, _) = char('(')(input)?;
     let (input, _) = multispace0(input)?;
     let (input, expr) = parse_expr(input)?;
-    let (input, _) = preceded(multispace0, char(')'))(input)?;
-    Ok((input, Expr::Paren(Box::new(expr))))
-}
-
-/// Fold a left-associative chain of binary operations into a single AST node.
-///
-/// Most operands carry no operator at most precedence levels; that case
-/// stays inline in the caller and returns `first` unchanged.
-#[inline]
-fn fold_binary(first: Expr, rest: Vec<(BinaryOperator, Expr)>) -> Expr {
-    if rest.is_empty() {
-        return first;
+    match preceded(multispace0, char(')'))(input) {
+        Ok((input, _)) => Ok((input, Expr::Paren(Box::new(expr)))),
+        Err(error) => {
+            expr.release();
+            Err(error)
+        }
     }
-    fold_binary_chain(first, rest)
-}
-
-/// Folds a non-empty operator chain for [`fold_binary`].
-fn fold_binary_chain(first: Expr, rest: Vec<(BinaryOperator, Expr)>) -> Expr {
-    rest.into_iter()
-        .fold(first, |left, (op, right)| Expr::BinaryOp {
-            op,
-            left: Box::new(left),
-            right: Box::new(right),
-        })
 }
 
 #[cfg(test)]
@@ -1583,6 +1824,50 @@ mod tests {
                 drop(expr);
             });
         }
+    }
+
+    #[test]
+    fn trusted_ceiling_formulas_evaluate_and_release_on_small_stack() {
+        let nested = [
+            format!("{}1{}", "(".repeat(127), ")".repeat(127)),
+            format!("{}1", "-".repeat(127)),
+            format!("1{}", "%".repeat(127)),
+            format!("{}1{}", "SUM(".repeat(127), ")".repeat(127)),
+            format!("{}-1{}", "-(".repeat(63), ")".repeat(63)),
+            format!("-{}1{}", "-ABS(".repeat(63), ")".repeat(63)),
+        ];
+        let chain = |operands: usize| vec!["1"; operands].join("+");
+        // Four parenthesized chains nested through their first operands: a
+        // tree about 16,000 levels deep within the input and node limits.
+        let mut deepest = chain(4_000);
+        for _ in 0..3 {
+            deepest = format!("({deepest})+{}", chain(3_999));
+        }
+        // Parsing and evaluating these needed about 450 KiB unoptimized and
+        // under 128 KiB optimized when this test was written; the recursive
+        // parser and evaluator before it needed 2 to 4 MiB unoptimized.
+        let stack_kib = if cfg!(debug_assertions) { 1024 } else { 256 };
+        on_small_stack(stack_kib, move || {
+            // A new workbook is trusted, so the hard formula ceilings apply.
+            let workbook = crate::workbook::Workbook::new();
+            for formula in nested {
+                let value = workbook.evaluate_formula("Sheet1", &formula);
+                assert!(
+                    matches!(value, Ok(crate::cell::CellValue::Number(_))),
+                    "{formula}"
+                );
+            }
+            assert_eq!(
+                workbook.evaluate_formula("Sheet1", &chain(1_024)).unwrap(),
+                crate::cell::CellValue::Number(1_024.0)
+            );
+            for formula in [chain(4_097), deepest] {
+                let error = workbook.evaluate_formula("Sheet1", &formula).unwrap_err();
+                let metadata = error.resource_metadata().unwrap();
+                assert_eq!(metadata.dimension_code(), "nesting_depth");
+                assert_eq!(metadata.limit(), 1_024);
+            }
+        });
     }
 
     /// Deterministic generator of syntactically valid formulas.
