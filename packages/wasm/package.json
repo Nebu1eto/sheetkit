@@ -1,0 +1,76 @@
+{
+  "name": "@sheetkit/wasm",
+  "version": "1.1.1",
+  "description": "WebAssembly build of the SheetKit binding for browsers and Web Workers",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "types": "./dist/binding.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./loader": {
+      "types": "./dist/loader.d.ts",
+      "default": "./dist/loader.js"
+    },
+    "./configure": {
+      "types": "./dist/configure.d.ts",
+      "default": "./dist/configure.js"
+    },
+    "./files": {
+      "types": "./dist/files.d.ts",
+      "default": "./dist/files.js"
+    },
+    "./sheetkit.wasm": "./dist/sheetkit.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/binding.d.ts",
+    "dist/instance.js",
+    "dist/loader.js",
+    "dist/loader.d.ts",
+    "dist/guard.js",
+    "dist/open-flags.js",
+    "dist/override.js",
+    "dist/configure.js",
+    "dist/configure.d.ts",
+    "dist/files.js",
+    "dist/files.d.ts",
+    "dist/sheetkit.wasm"
+  ],
+  "author": {
+    "name": "Haze Lee",
+    "url": "https://github.com/Nebu1eto"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nebu1eto/sheetkit"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "scripts": {
+    "build:wasm": "tsx scripts/build-wasm.ts -- --locked",
+    "build:ts": "rm -f dist/index.js dist/index.d.ts dist/instance.js dist/instance.d.ts dist/loader.js dist/loader.d.ts dist/guard.js dist/open-flags.js dist/open-flags.d.ts dist/override.js dist/configure.js dist/configure.d.ts dist/files.js dist/files.d.ts && tsdown",
+    "build": "pnpm build:wasm && pnpm typecheck && pnpm build:ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p __test__/tsconfig.json && vitest run"
+  },
+  "dependencies": {
+    "@emnapi/core": "2.0.0-beta.3",
+    "@emnapi/runtime": "2.0.0-beta.3",
+    "@napi-rs/wasm-runtime": "1.2.7"
+  },
+  "devDependencies": {
+    "@sheetkit/node": "workspace:*",
+    "@tybys/wasm-util": "^0.10.3",
+    "@types/node": "^24.19.2",
+    "emnapi": "2.0.0-beta.3",
+    "tsdown": "^0.23.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}
