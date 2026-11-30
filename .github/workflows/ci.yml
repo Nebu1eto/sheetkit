@@ -100,75 +100,8 @@ jobs:
       - name: Check the audit pin matches the vendored ZIP fork base
         run: |
           pin=$(sed -n 's/^zip = { version = "=\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' security/vendored-zip/Cargo.toml)
-          base=$(sed -n 's/^This package is a narrow security fork of `zip` \([0-9]*\.[0-9]*\.[0-9]*\)\.$/\1/p' vendor/zip/SHEETKIT_PATCH.md)
-          locked=$(grep -A1 '^name = "zip"
-
-  node:
-    name: Node.js (${{ matrix.label }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: development
-            primary: true
-          - label: minimum supported 24
-            node-version: "24"
-            primary: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Override the Node.js version
-        if: matrix.node-version
-        run: echo "MISE_NODE_VERSION=${{ matrix.node-version }}" >> "$GITHUB_ENV"
-
-      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
-        with:
-          cache_key_prefix: mise-v1-node-${{ matrix.node-version || 'default' }}
-
-      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
-        with:
-          cache-key-suffix: node
-
-      - name: Locate the pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # The napi and rustdoc builds below resolve crates through Cargo.lock;
-      # this fails first if the lockfile does not match the manifests.
-      - name: Check Cargo.lock
-        run: cargo fetch --locked
-
-      - name: Lint and format check (oxlint, oxfmt)
-        if: matrix.primary
-        run: pnpm check
-
-      - name: Check CI and release hardening
-        if: matrix.primary
-        run: node scripts/check-ci-hardening.ts
-
-      - name: Build (napi + typecheck + tsdown)
-        run: pnpm --filter @sheetkit/node build
-
-      - name: Typecheck generated declarations
-        run: pnpm --filter @sheetkit/node typecheck:declarations
-
-      - name: Test
-        run: pnpm test
-
-      - name: Build documentation
-        if: matrix.primary
-        run: pnpm docs:build
- security/vendored-zip/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          base=$(sed -n 's/^This package is a narrow security fork of .zip. \([0-9]*\.[0-9]*\.[0-9]*\)\.$/\1/p' vendor/zip/SHEETKIT_PATCH.md)
+          locked=$(grep -A1 '^name = "zip"$' security/vendored-zip/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           echo "pin=$pin base=$base locked=$locked"
           test -n "$pin" && test "$pin" = "$base" && test "$pin" = "$locked"
 
