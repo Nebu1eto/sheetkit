@@ -1,0 +1,9 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2022", "ESNext.Disposable", "DOM"],
+    "types": ["vitest/globals"]
+  },
+  "include": ["*.ts"]
+}

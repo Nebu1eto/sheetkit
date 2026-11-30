@@ -37,7 +37,8 @@
     "build": "pnpm copy:wrapper && pnpm typecheck && pnpm build:ts",
     "typecheck": "tsc --noEmit && tsc -p scripts/tsconfig.json",
     "typecheck:declarations": "tsc -p __test__/declarations/tsconfig.json",
-    "test": "tsc -p __test__/tsconfig.json && vitest run"
+    "test": "tsc -p __test__/tsconfig.json && vitest run",
+    "test:browser": "tsc -p __test__/browser-mode/tsconfig.json && vitest run --config vitest.browser.config.ts"
   },
   "dependencies": {
     "@sheetkit/wasm": "workspace:*"
@@ -45,6 +46,8 @@
   "devDependencies": {
     "@sheetkit/node": "workspace:*",
     "@types/node": "^24.19.2",
+    "@vitest/browser-playwright": "5.0.5",
+    "playwright": "^1.65.1",
     "tsdown": "^0.23.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"

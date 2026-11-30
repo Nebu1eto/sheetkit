@@ -23,6 +23,8 @@ Thumbs.db
 # Test outputs
 *.xlsx
 !fixtures/**/*.xlsx
+# Failure screenshots of the browser lane (packages/browser)
+.vitest/
 
 # Generated from TypeScript (packages/sheetkit)
 packages/sheetkit/index.js
