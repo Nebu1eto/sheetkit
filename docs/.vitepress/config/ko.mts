@@ -66,6 +66,7 @@ function sidebarGuide(): DefaultTheme.SidebarItem[] {
         { text: '데이터 기능', link: '/ko/guide/data-features' },
         { text: '렌더링', link: '/ko/guide/rendering' },
         { text: '고급 기능', link: '/ko/guide/advanced' },
+        { text: '브라우저와 Web Worker', link: '/ko/guide/browser' },
         { text: 'Async-First 마이그레이션 (v0.5+)', link: '/ko/guide/migration-async-first' },
         { text: '1.0 마이그레이션', link: '/ko/guide/migration-v1' },
         { text: '1.1 마이그레이션', link: '/ko/guide/migration-v1-1' },

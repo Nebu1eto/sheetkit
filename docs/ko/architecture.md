@@ -15,6 +15,8 @@ flowchart TD
   crates --> facade["sheetkit<br/>공개 facade (재내보내기)"]
   workspace --> packages["packages/"]
   packages --> node["sheetkit<br/>Node.js 바인딩 (napi-rs)"]
+  packages --> wasmpkg["wasm<br/>바인딩의 WebAssembly build"]
+  packages --> browserpkg["browser<br/>브라우저 패키지 (공유 wrapper)"]
 ```
 
 ### sheetkit-xml
@@ -74,7 +76,7 @@ OOXML 스키마에 매핑되는 저수준 XML 데이터 구조체입니다. 각 
 
 | 파일 | 책임 |
 | --- | --- |
-| `parser.rs` | AST를 생성하는 nom 기반 수식 파서. 연산자 우선순위, 셀 참조, 범위 참조, 함수 호출, 문자열/숫자/불리언 리터럴 처리 |
+| `parser.rs` | AST를 생성하는 수식 파서. nom 조합자로 리터럴, 참조, 함수 이름을 읽고, 중첩된 식은 명시적인 heap stack에 두므로 네이티브 stack에서 재귀하지 않습니다. 연산자 우선순위, 셀 참조, 범위 참조, 함수 호출, 문자열/숫자/불리언 리터럴 처리 |
 | `ast.rs` | AST 노드 타입 (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal 등) |
 | `eval.rs` | 수식 평가기. 워크북 데이터 접근을 위한 `CellDataProvider` trait 사용, `CellSnapshot` (HashMap)은 워크북과 독립된 provider입니다. `calculate_all()`은 의존성 그래프를 구축하고 Kahn 알고리즘으로 위상 정렬 수행 |
 | `functions/mod.rs` | 함수 이름을 구현에 매핑하는 함수 디스패치 테이블 |
@@ -108,7 +110,32 @@ napi-rs (v3, compat-mode 없음)를 통한 Node.js 바인딩입니다.
 - `index.ts` -- 네이티브 바인딩에 위임하는 공개 `Workbook` 래퍼 클래스를 제공하는 TypeScript 소스입니다. 모든 타입도 재내보내기합니다.
 - `buffer-codec.ts` -- Rust에서 JS로의 효율적 행 데이터 전송을 위한 바이너리 버퍼 디코더입니다.
 - `sheet-data.ts` -- 바이너리 버퍼에서 시트 셀 데이터에 지연 접근하는 `SheetData` 클래스입니다.
+- `open-options.ts` -- 공개 open 옵션을 바인딩 형식으로 변환합니다.
+- `platform.ts` -- platform seam입니다. wrapper의 런타임별 호출(UTF-8 길이 계산과 디코딩, 복사 없는 바이트 view, Proxy 감지, assertion)은 모두 이 모듈을 거칩니다. Node.js 구현은 `Buffer`, `node:buffer`, `node:util/types`, `node:assert`를 사용합니다.
 - 생성된 `.js`와 `.d.ts` 파일은 gitignore 처리됩니다. tsdown이 트랜스파일과 선언 파일 생성을 모두 처리합니다.
+
+### 브라우저 패키지 (packages/wasm, packages/browser)
+
+브라우저 build는 두 번째 바인딩을 만들지 않고 `@sheetkit/node`의 두 부분을 그대로 다시 사용합니다. Rust 바인딩 크레이트 하나와 wrapper 소스 한 벌에서 npm 패키지 세 개가 나옵니다.
+
+```mermaid
+flowchart LR
+  crate["packages/sheetkit/src<br/>바인딩 크레이트 sheetkit-node"]
+  wrapper["packages/sheetkit<br/>index.ts, buffer-codec.ts,<br/>sheet-data.ts, open-options.ts"]
+  crate -->|"napi build"| native["네이티브 애드온<br/>binding.js, binding.d.ts"]
+  crate -->|"cargo build --target wasm32-wasip1"| wasm["@sheetkit/wasm<br/>sheetkit.wasm, emnapi loader"]
+  wrapper -->|"platform.ts (Node.js)와 함께"| node["@sheetkit/node"]
+  native --> node
+  wrapper -->|"복사 후 src/platform.ts (web)와 함께"| browser["@sheetkit/browser"]
+  wasm --> browser
+```
+
+- **`@sheetkit/wasm`** -- `scripts/build-wasm.ts`가 `sheetkit-node` 크레이트를 `wasm32-wasip1` 대상 release 모드로 build하고, emnapi의 스레드 없는 WASI archive를 링크한 뒤 결과를 `dist/sheetkit.wasm`으로 복사합니다. `dist/binding.d.ts`는 네이티브 `binding.d.ts`에서 `Buffer`를 `Uint8Array`로 바꿔 만듭니다. `loader.ts`(`instantiate`)는 모듈을 컴파일하고, 64 MiB로 시작해 4 GiB까지 늘어나는 linear memory, 지정한 파일 시스템(기본값은 새 메모리 파일 시스템) 위의 WASI 환경, `TZ`로 전달한 host 시간대를 붙여 worker thread 없이 emnapi로 인스턴스를 만듭니다. `open-flags.ts`는 WASI가 `openSync`에 넘기는 open flag를 파일 시스템이 받는 값으로 변환하고, `override.ts`는 변환된 `openSync`를 가진 파일 시스템 view를 만듭니다. `guard.ts`는 trap latch를 가지고 모든 생성자, 메서드, accessor, static을 감싸서 trap 뒤의 모든 호출이 오류를 던지게 합니다. loader는 emnapi가 스스로 호출하는 진입점인 모듈의 function table, export, emnapi가 예약하는 callback도 막으므로, finalizer가 trap이 난 모듈에 들어가지 않고 finalizer 안에서 난 trap도 latch됩니다. 모듈에 스레드가 하나뿐이므로 `guard.ts`는 promise를 반환하는 메서드도 동기 메서드를 호출하는 버전으로 바꿉니다. 패키지 entry는 top-level `await`로 기본 인스턴스를 로드하며, `configure`는 그 전에 옵션을 정하고 `files`는 그 파일 시스템을 노출합니다. `dist/binding.d.ts`는 `napi build`가 다시 생성하는 `binding.d.ts`에서 만들어지므로 `@sheetkit/wasm`은 `@sheetkit/node`에 dev dependency를 두며, `pnpm -r build`는 `@sheetkit/node`, `@sheetkit/wasm`, `@sheetkit/browser`, `examples/web` 순서로 build합니다.
+- **`@sheetkit/browser`** -- `scripts/copy-wrapper.ts`가 `packages/sheetkit`의 `index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`를 `src/`로 복사하고 `./binding.js` import를 `@sheetkit/wasm`으로 바꿉니다. `src/platform.ts`는 web API(`TextDecoder`, `Uint8Array`)로 platform seam을 구현합니다. 브라우저는 Proxy를 감지할 수 없으므로 이 구현의 `isProxy`는 항상 false를 반환합니다. entry는 wrapper와 `files`를 재내보내기합니다. API가 같은지는 `packages/sheetkit/__test__/declarations/consumer.ts`를 브라우저 선언 파일에 대해 컴파일해(`typecheck:declarations`) 확인합니다.
+
+`sheetkit-core`는 `wasm32-wasip1`용으로 컴파일되지만, 이 대상에서는 `std::env::temp_dir`가 panic을 일으키므로 임시 파일에 spool하는 작업이 trap을 일으킵니다. 바인딩은 모듈 로드 시 한 번 `TMPDIR`(없으면 `/tmp`)로 `tempfile::env::override_temp_dir`를 호출합니다. WASI를 직접 대상으로 하는 Rust 프로그램도 처음 spool하는 작업 전에 같은 호출을 해야 합니다.
+
+WebAssembly에서 네이티브 재귀는 모듈이 크기를 정할 수 없는 JavaScript engine의 call stack에서 실행됩니다. 수식 parser와 연산자 chain 평가는 모든 target에서 반복문으로 동작하며, `target_family = "wasm"`에서는 평가기가 재귀 frame에 들어갈 때마다 가중치를 더하고(`formula/eval.rs`의 `NATIVE_RECURSION_LIMIT`, 2,600) stack을 소진하기 전에 `nesting_depth` 리소스 제한 오류로 실패합니다. [알려진 제한 사항](./guide/known-limitations.md#webassembly에서는-수식-평가-깊이에-상한이-있습니다)을 참고하세요.
 
 ## 주요 설계 결정
 
@@ -143,7 +170,7 @@ XML 선언 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`은 ZIP에 �
 
 수식 시스템은 두 가지 독립적인 부분으로 구성됩니다:
 
-1. **파서**: `nom` 크레이트를 사용하여 수식 문자열을 AST로 파싱합니다. 파서는 연산자 우선순위, 중첩 함수 호출, 절대/상대 셀 참조, 범위 참조 및 모든 리터럴 타입을 포함하는 Excel 수식 구문을 처리합니다.
+1. **파서**: 수식 문자열을 AST로 파싱합니다. 리터럴, 참조, 함수 이름은 nom 조합자로 읽고, 중첩된 괄호와 함수 호출은 네이티브 재귀 대신 명시적인 heap stack에 두므로 깊이 중첩되어도 네이티브 stack이 늘어나지 않습니다. 파서는 연산자 우선순위, 중첩 함수 호출, 절대/상대 셀 참조, 범위 참조 및 모든 리터럴 타입을 포함하는 Excel 수식 구문을 처리합니다.
 
 2. **평가기**: AST를 순회하며 결과를 계산합니다. `CellDataProvider` trait가 워크북 데이터 접근을 추상화하여 평가기가 워크북을 직접 대여하지 않습니다. 워크북의 provider는 정렬된 행과 셀을 이진 탐색하여 참조된 셀만 필요할 때 읽습니다. `calculate_all()`은 계산된 결과를 별도 맵에 보관했다가 평가가 끝난 뒤 셀에 기록하므로 워크북 전체를 복사하지 않습니다.
 

@@ -105,6 +105,14 @@ Requires Node.js 24 or later.
 
 [View on npm](https://www.npmjs.com/package/@sheetkit/node)
 
+**Browsers and Web Workers:**
+
+```bash
+npm install @sheetkit/browser
+```
+
+The same API on a WebAssembly build of the binding. See the [browser guide](https://sheetkit.dev/guide/browser).
+
 ### Deno / Bun
 
 SheetKit's Node.js bindings use [napi-rs](https://napi.rs/), which is compatible with other JavaScript runtimes that support Node-API:

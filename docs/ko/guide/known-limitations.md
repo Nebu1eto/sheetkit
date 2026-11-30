@@ -273,6 +273,81 @@ Node.js 바인딩의 모든 함수, 메서드, getter, 생성자는 Rust panic�
 - **우회 방법**: 네이티브 호출에서 예상하지 못한 오류가 나면 그 인스턴스를 버리고 저장하지 마세요. 원본 파일을 다시 여세요. 이런 오류의 메시지를 신뢰할 수 없는 사용자에게 그대로 보여 주지 마세요. 원인이 된 입력은 보고해 주세요.
 - **상태**: 설계대로 동작합니다. 개별 panic은 발견되는 대로 수정합니다.
 
+## WebAssembly와 브라우저 build
+
+이 항목은 `@sheetkit/browser`와 `@sheetkit/wasm`에 해당합니다. `@sheetkit/node`와의 차이 전체는 [브라우저 가이드](./browser.md#sheetkit-node와의-차이)에 정리되어 있습니다.
+
+### trap이 나면 모듈 인스턴스를 사용할 수 없습니다
+
+WebAssembly에서는 Rust panic을 잡을 수 없으므로 모듈이 trap을 일으킵니다. engine의 call stack을 소진해도 결과가 같습니다. 다만 [다음 항목](#webassembly에서는-수식-평가-깊이에-상한이-있습니다)에서 설명하는 경우에는 수식 평가가 그 전에 리소스 제한 오류로 멈춥니다. trap이 나면 loader는 이 모듈 인스턴스에 대한 모든 호출을 거부하며, 이미 만든 워크북, 스트림 writer, 스트림 reader에 대한 호출도 마찬가지입니다. 이때 `code`가 `'GenericFailure'`이고 메시지가 고정된 `Error`를 던집니다. runtime도 더 이상 모듈에 들어가지 않으므로, garbage collection이 예약한 finalizer와 다른 callback은 건너뜁니다. 사용자 코드가 잡을 수 없는 이런 callback 안에서 trap이 나도 같은 방식으로 인스턴스를 사용할 수 없게 되며, 다음 호출이 오류를 던집니다. panic 메시지에는 파일 내용이 인용될 수 있으므로 `debug: true`로 모듈을 불러온 경우에만 `console.error`로 출력합니다. panic은 언제나 SheetKit의 버그입니다.
+
+- **영향**: trap 한 번으로 사용 중인 워크북뿐 아니라 그 모듈 인스턴스가 가진 모든 워크북을 더 이상 쓸 수 없습니다. 그 워크북에서 저장하지 않은 변경 사항은 사라집니다.
+- **우회 방법**: 페이지나 worker를 다시 로드해 새 모듈 인스턴스를 만들고 원본 파일을 다시 여세요. SheetKit을 Web Worker에서 실행하면 worker만 다시 로드하면 됩니다. 원인이 된 입력은 보고해 주세요.
+- **상태**: 설계대로 동작합니다. 개별 panic은 발견되는 대로 수정합니다.
+
+### WebAssembly에서는 수식 평가 깊이에 상한이 있습니다
+
+WebAssembly에서 재귀는 JavaScript engine 자체의 call stack에서 실행됩니다. 페이지는 이 stack의 크기를 정할 수 없고, 일부 환경에서는 stack이 작습니다. 측정한 환경 중에서는 Playwright의 WebKit과 Safari의 module worker stack이 가장 작았습니다. 모든 target에서 수식 parser와 연산자 chain 평가는 재귀하지 않으므로, parser 제한까지 중첩된 수식과 긴 `1+1+...` chain은 평가됩니다. 나머지 평가 과정은 여전히 몇 가지 frame을 거쳐 재귀합니다. 식, 함수 본문, 연산자 node, 이항 node의 오른쪽 피연산자, 참조나 범위로 읽는 각 수식 셀이 그 frame입니다. WebAssembly에서만 활성 frame마다 Playwright WebKit module worker에서 측정한 stack 사용량에 따른 가중치(위 순서대로 8, 12, 10, 9, 9, 20)를 더하며, 합계가 2,600을 넘게 되는 평가는 다음 오류로 멈춥니다.
+
+```text
+resource limit exceeded: operation=formula_calculate category=formula dimension=nesting_depth limit=2600 observed=<n> stage=calculate
+```
+
+이 오류는 `code: 'resource_limit_exceeded'`, `limit: 2600n`, `stage: 'calculate'`인 `ResourceLimitError`입니다. `observed`는 가중치 합계이며 단계 수가 아닙니다. 이 오류가 난 뒤에도 모듈은 계속 사용할 수 있습니다. Node.js와 네이티브 Rust에는 이 상한이 적용되지 않으며, 평가 깊이 제한 1,024가 그대로 적용됩니다.
+
+함수 중첩은 줄어들지 않습니다. 측정한 함수 90개 모두 trusted parser 제한인 127단계 중첩 호출이 평가됩니다. 상한 때문에 짧아지는 것은 각 셀이 다음 셀을 참조하는 수식 셀 chain이며, `evaluateFormula`나 다른 수식 셀을 읽는 수식의 필요 시 평가에서만 해당합니다. 각 셀의 수식별로 측정한 최장 chain은 다음과 같습니다.
+
+| 각 셀의 수식 | 평가된 링크 수 |
+| --- | --- |
+| `A2` | 152 |
+| `A2:A2` | 92 |
+| `A2+1` | 73 |
+| `IF(1,A2,0)` | 70 |
+| `SUM(A2:A2)` | 65 |
+| `COUNTIFS(A2:A2,">0")` | 64 |
+| `1+A2` | 58 |
+| `1+(A2)` | 48 |
+
+모든 단계에서 함수를 이항 연산자로 감싼 `F(0+F(...))`는 55단계까지 평가됩니다. 이보다 긴 입력은 브라우저에서는 위 오류를 반환하고 Node.js에서는 평가됩니다. `calculateAll`은 영향을 받지 않습니다. `calculateAll`은 의존성 순서대로 셀을 평가하며, 5,000셀과 20,000셀 chain에서 추가 stack을 쓰지 않는 것을 측정으로 확인했습니다.
+
+여유분은 측정값이며 보장되지 않습니다. 가중치는 Playwright의 WebKit 27.2에서 보정했으며, 측정한 함수 중 가장 비용이 큰 함수를 127단계 중첩하면 가장 나쁜 상태에서 module worker stack의 약 80%를 사용했습니다. macOS의 Safari 27.2와 iOS Simulator의 Mobile Safari 27.2에서 수동으로 확인한 결과(둘의 결과는 같습니다) 이 보정은 Safari에도 들어맞습니다. Safari module worker에서 `SUM`을 63단계 중첩하면 처음 실행 시 stack의 12-17%(Playwright의 WebKit에서는 약 13%), `COUNTIFS`를 127단계 중첩하면 처음 실행 시 53-57%, warm-up 후 가장 나쁜 상태에서 76%를 사용했습니다. 측정한 허용 입력 중 가장 비용이 큰 것은 반복 평가한 152링크짜리 단순 참조 셀 chain으로 78%를 사용했습니다. 이 사용량은 몇 번 반복 평가한 뒤 가장 높고, engine이 코드를 최적화하면 줄어듭니다. 페이지에서는 같은 입력이 최대 약 6%를 사용했습니다. 이 확인에서 stress case 154개가 모두 문서대로 동작했습니다. 78개는 평가되었고, 76개는 제한 오류를 반환했으며, trap은 없었고 모듈은 계속 사용할 수 있었습니다. Safari에서는 함수 8개만 127단계로 측정했고 Playwright의 WebKit에서는 90개를 측정했습니다. `IRR`, `XIRR`, `RATE`와 대부분의 `IM*`, `BESSEL*` 함수를 포함해 약 60개 함수는 어느 쪽에서도 측정하지 않았습니다. 실제 iOS 기기, Android 브라우저, 다른 버전의 Safari는 측정하지 않았습니다. 그래도 stack을 소진하는 수식은 앞 항목에서 설명한 대로 trap을 일으키고 모듈 인스턴스를 사용할 수 없게 만듭니다.
+
+- **영향**: WebAssembly에서 긴 수식 셀 chain에 `evaluateFormula`를 호출하면, Node.js에서는 값이 나오는 경우에도 리소스 제한 오류로 실패합니다. 측정 범위 밖의 수식은 stack이 작은 환경에서 여전히 stack을 소진해 모듈을 사용할 수 없게 만들 수 있습니다.
+- **우회 방법**: 긴 chain은 마지막 셀에 `evaluateFormula`를 호출하지 말고 `calculateAll`을 호출한 뒤 `getCellValue`로 cached 결과를 읽으세요.
+- **상태**: 설계대로 동작합니다.
+
+### 비동기 메서드가 호출한 스레드에서 실행됩니다
+
+모듈은 단일 스레드로 동작합니다. `Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, `writeBuffer`는 반환한 promise가 settle되기 전에 호출한 스레드에서 작업을 끝냅니다. `@sheetkit/node`에서는 이 작업이 worker thread에서 실행됩니다.
+
+- **영향**: 페이지의 main thread에서 이 메서드를 await해도 페이지의 응답성이 유지되지 않습니다. 큰 워크북을 열거나 저장하는 동안 렌더링이 멈춥니다.
+- **우회 방법**: SheetKit을 module Web Worker에서 실행하세요. [Web Worker에서 실행하기](./browser.md#web-worker에서-실행하기)를 참고하세요.
+- **상태**: 설계대로 동작합니다.
+
+### WebAssembly runtime이 pre-release 패키지에 의존합니다
+
+`@sheetkit/wasm`은 pre-release 버전 `2.0.0-beta.3`의 `@emnapi/core`, `@emnapi/runtime`과 `@napi-rs/wasm-runtime` `1.2.7`에 의존합니다. 세 패키지 모두 정확한 버전으로 고정되어 있습니다.
+
+- **영향**: 버전이 정확히 고정되어 있으므로, 이 패키지의 이후 릴리스에 포함된 수정은 SheetKit 릴리스를 거쳐야 SheetKit 사용자에게 전달됩니다.
+- **우회 방법**: 없습니다.
+- **상태**: 예정된 작업이 없습니다.
+
+### `fromJSON`이 `Proxy`를 거부하지 않습니다
+
+Node.js의 `fromJSON`은 행으로 전달된 `Proxy`를 `JSON import rows must be plain objects` 오류로 거부합니다. 브라우저에는 Proxy를 감지할 방법이 없으므로 browser build는 Proxy의 trap을 거쳐 행을 읽습니다. 열거 가능한 data property여야 한다는 조건 등 행에 대한 다른 검사는 그대로 적용됩니다.
+
+- **영향**: 읽을 때마다 다른 값을 돌려주는 trap을 가진 Proxy 행도 처음부터 거부되지 않고 가져와집니다.
+- **우회 방법**: 신뢰할 수 없는 코드가 준 행은 가져오기 전에 `{ ...row }` 등으로 일반 객체에 복사하세요.
+- **상태**: 설계대로 동작합니다.
+
+### 메모리 상한은 4 GiB입니다
+
+모듈은 WebAssembly linear memory를 사용합니다. 이 메모리는 64 MiB로 시작해 최대 4 GiB까지, `maximumMemoryPages`를 지정하면 그보다 적게 늘어납니다. 모듈이 로드되어 있는 동안 메모리는 줄어들지 않으며, 브라우저가 상한에 닿기 전에 메모리 확장을 거부할 수도 있습니다.
+
+- **영향**: 모듈이 얻을 수 있는 것보다 많은 메모리가 필요한 작업은 trap을 일으키고, 위에서 설명한 대로 모듈 인스턴스를 사용할 수 없게 됩니다.
+- **우회 방법**: 메모리 파일 시스템의 파일은 필요 없어지면 삭제하고, 다 쓴 워크북은 참조를 놓아 모듈이 그 메모리를 다시 쓸 수 있게 하세요. 메모리를 브라우저에 돌려주려면 모듈을 다시 로드하세요.
+- **상태**: 설계대로 동작합니다.
+
 ## 기여자 참고 사항
 
 ### 해결됨: `Cargo.lock`을 저장소에서 관리합니다

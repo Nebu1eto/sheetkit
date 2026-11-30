@@ -90,6 +90,14 @@ Node.js 24 이상이 필요합니다.
 
 [npm에서 보기](https://www.npmjs.com/package/@sheetkit/node)
 
+**브라우저와 Web Worker:**
+
+```bash
+npm install @sheetkit/browser
+```
+
+같은 API를 바인딩의 WebAssembly build 위에서 제공합니다. [브라우저 가이드](https://sheetkit.dev/ko/guide/browser)를 참고하세요.
+
 ### Deno / Bun
 
 SheetKit의 Node.js 바인딩은 [napi-rs](https://napi.rs/)를 사용하며, Node-API를 지원하는 다른 JavaScript 런타임에서도 호환됩니다:

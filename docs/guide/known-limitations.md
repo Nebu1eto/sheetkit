@@ -264,6 +264,81 @@ Every function, method, getter, and constructor of the Node.js binding catches a
 - **Workaround**: after an unexpected error from a native call, discard the instance it was called on and do not save it; reopen the source file instead. Do not show the message of such an error to untrusted users as is. Please report the input that caused it.
 - **Status**: Behaves as designed. Individual panics are fixed as they are found.
 
+## WebAssembly and browser build
+
+These entries apply to `@sheetkit/browser` and `@sheetkit/wasm`. The [browser guide](./browser.md#differences-from-sheetkit-node) lists every difference from `@sheetkit/node`.
+
+### A trap disables the module instance
+
+WebAssembly cannot catch a Rust panic: the module traps. Exhausting the engine's call stack has the same effect; formula evaluation stops before that point with a resource-limit error in the cases the [next entry](#formula-evaluation-depth-is-capped-on-webassembly) describes. After a trap, the loader refuses every later call on that module instance, including calls on workbooks, stream writers, and stream readers it already created, with an `Error` whose `code` is `'GenericFailure'` and whose message is fixed. The runtime no longer enters the module either: finalizers that garbage collection schedules and other callbacks are skipped. A trap inside such a callback, which no call of yours could catch, disables the instance the same way, and the next call throws. The panic message is printed to `console.error` only when the module was loaded with `debug: true`, because it can quote file content. A panic is always a SheetKit bug.
+
+- **Impact**: one trap ends every workbook held by that module instance, not just the one in use. Unsaved changes in those workbooks are lost.
+- **Workaround**: reload the page or worker to get a new module instance, and open the source files again. Run SheetKit in a Web Worker so that only the worker needs a reload. Please report the input that caused the trap.
+- **Status**: Behaves as designed. Individual panics are fixed as they are found.
+
+### Formula evaluation depth is capped on WebAssembly
+
+On WebAssembly, recursion runs on the JavaScript engine's own call stack, which a page cannot size and which is small in some environments; module workers in Playwright's WebKit and in Safari had the smallest stacks measured. On every target, the formula parser and the evaluation of operator chains do not recurse, so formulas nested up to the parser's limits and long `1+1+...` chains evaluate. The rest of evaluation still recurses through a few frames: an expression, a function body, an operator node, the right operand of a binary node, and each formula cell read through a reference or a range. On WebAssembly only, each active frame adds a weight measured from its stack use in a Playwright WebKit module worker (8, 12, 10, 9, 9, and 20 in that order), and an evaluation that would pass a total of 2,600 stops with:
+
+```text
+resource limit exceeded: operation=formula_calculate category=formula dimension=nesting_depth limit=2600 observed=<n> stage=calculate
+```
+
+The error is a `ResourceLimitError` with `code: 'resource_limit_exceeded'`, `limit: 2600n`, and `stage: 'calculate'`; `observed` is the weighted total, not a number of levels. The module stays usable after it. On Node.js and native Rust the ceiling does not apply, and evaluation keeps its depth limit of 1,024.
+
+Function nesting is not reduced: 127 nested calls, the trusted parser limit, evaluate for each of the 90 functions measured. What the ceiling shortens is a chain of formula cells that each refer to the next, evaluated by `evaluateFormula` or by any on-demand evaluation of a formula that reads other formula cells. The measured longest chains, by the formula in each cell:
+
+| Formula in each cell | Links evaluated |
+| --- | --- |
+| `A2` | 152 |
+| `A2:A2` | 92 |
+| `A2+1` | 73 |
+| `IF(1,A2,0)` | 70 |
+| `SUM(A2:A2)` | 65 |
+| `COUNTIFS(A2:A2,">0")` | 64 |
+| `1+A2` | 58 |
+| `1+(A2)` | 48 |
+
+A function wrapped in a binary operator at every level, `F(0+F(...))`, evaluates up to 55 levels. Longer inputs return the error above in a browser and evaluate on Node.js. `calculateAll` is not affected: it evaluates cells in dependency order, and chains of 5,000 and 20,000 cells were measured to use no extra stack.
+
+The margins are measured, not guaranteed. The weights were calibrated on Playwright's WebKit 27.2, where the costliest function measured, nested 127 deep, used about 80% of the module worker's stack in its worst state. A manual check in Safari 27.2 on macOS, and in Mobile Safari 27.2 in the iOS Simulator with the same results, found the calibration carries over: in a Safari module worker `SUM` nested 63 deep needs 12-17% of the stack cold (about 13% on Playwright's WebKit), `COUNTIFS` nested 127 deep 53-57% cold and 76% in its worst warmed-up state, and the costliest admitted input measured, a 152-link chain of plain references evaluated repeatedly, 78%; its use peaks after a few repeated evaluations and falls once the engine has optimized the code. On a page the same inputs need at most about 6%. In that check all 154 stress cases behaved as documented: 78 evaluated, 76 returned the limit error, none trapped, and the module stayed usable. Safari measured only 8 functions at 127 levels and Playwright's WebKit 90; about 60 functions were measured on neither, among them `IRR`, `XIRR`, `RATE`, and most `IM*` and `BESSEL*` functions. Physical iOS devices, Android browsers, and other Safari versions were not measured. A formula that still exhausts the stack traps and disables the module instance as the previous entry describes.
+
+- **Impact**: on WebAssembly, `evaluateFormula` on a long chain of formula cells fails with the resource-limit error where Node.js returns a value. A formula outside the measurements can still exhaust the stack in an environment with a small stack and disable the module.
+- **Workaround**: for a long chain, call `calculateAll` and read the cached results with `getCellValue` instead of evaluating the last cell with `evaluateFormula`.
+- **Status**: Behaves as designed.
+
+### Asynchronous methods run on the calling thread
+
+The module is single-threaded. `Workbook.open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, and `writeBuffer` do their work on the calling thread before the returned promise settles. On `@sheetkit/node` they run on a worker thread.
+
+- **Impact**: awaiting these methods on a page's main thread does not keep the page responsive; a large workbook blocks rendering while it opens or saves.
+- **Workaround**: run SheetKit in a module Web Worker; see [Running in a Web Worker](./browser.md#running-in-a-web-worker).
+- **Status**: Behaves as designed.
+
+### The WebAssembly runtime depends on pre-release packages
+
+`@sheetkit/wasm` depends on `@emnapi/core` and `@emnapi/runtime` at the pre-release version `2.0.0-beta.3`, and on `@napi-rs/wasm-runtime` `1.2.7`. All three are pinned to these exact versions.
+
+- **Impact**: because the versions are exact, fixes in later releases of these packages reach SheetKit users only through a SheetKit release.
+- **Workaround**: none.
+- **Status**: Not scheduled.
+
+### `fromJSON` does not reject a `Proxy`
+
+On Node.js, `fromJSON` rejects a `Proxy` passed as a row with `JSON import rows must be plain objects`. A browser offers no way to detect a proxy, so the browser build reads the row through the proxy's traps. The other checks on rows, such as the requirement for enumerable data properties, still apply.
+
+- **Impact**: a proxy row whose traps return different values on different reads is imported instead of rejected up front.
+- **Workaround**: copy rows from untrusted code into plain objects before the import, for example with `{ ...row }`.
+- **Status**: Behaves as designed.
+
+### Memory is capped at 4 GiB
+
+The module works in a WebAssembly linear memory that starts at 64 MiB and grows to at most 4 GiB, or less when `maximumMemoryPages` is set. The memory never shrinks while the module is loaded, and a browser can refuse to grow it before the cap.
+
+- **Impact**: an operation that needs more memory than the module can get traps, which disables the module instance as described above.
+- **Workaround**: remove files from the in-memory file system once they are no longer needed, and drop references to workbooks you are done with so that the module can reuse their memory. Reload the module to give memory back to the browser.
+- **Status**: Behaves as designed.
+
 ## For contributors
 
 ### Resolved: `Cargo.lock` is tracked

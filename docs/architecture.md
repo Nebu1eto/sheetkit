@@ -15,6 +15,8 @@ flowchart TD
   crates --> facade["sheetkit<br/>Public facade (re-exports)"]
   workspace --> packages["packages/"]
   packages --> node["sheetkit<br/>Node.js bindings (napi-rs)"]
+  packages --> wasmpkg["wasm<br/>WebAssembly build of the binding"]
+  packages --> browserpkg["browser<br/>Browser package (shared wrapper)"]
 ```
 
 ### sheetkit-xml
@@ -74,7 +76,7 @@ All business logic lives here. The central type is `Workbook` in `workbook.rs`, 
 
 | File | Responsibility |
 | --- | --- |
-| `parser.rs` | nom-based formula parser producing an AST. Handles operator precedence, cell references, range references, function calls, string/number/boolean literals |
+| `parser.rs` | Formula parser producing an AST. nom combinators read literals, references, and function names; nested expressions are kept on explicit heap stacks, so parsing does not recurse on the native stack. Handles operator precedence, cell references, range references, function calls, string/number/boolean literals |
 | `ast.rs` | AST node types (BinaryOp, UnaryOp, FunctionCall, CellRef, RangeRef, Literal, etc.) |
 | `eval.rs` | Formula evaluator. Uses `CellDataProvider` trait for workbook data access; `CellSnapshot` (HashMap) is a standalone provider. `calculate_all()` builds a dependency graph and uses Kahn's algorithm for topological sort |
 | `functions/mod.rs` | Function dispatch table mapping function names to implementations |
@@ -108,7 +110,32 @@ Node.js bindings via napi-rs (v3, no compat-mode).
 - `index.ts` -- TypeScript source providing the public `Workbook` wrapper class that delegates to the native binding. Also re-exports all types.
 - `buffer-codec.ts` -- Binary buffer decoder for efficient row data transfer from Rust to JS.
 - `sheet-data.ts` -- `SheetData` class for lazy, zero-copy access to sheet cell data from a binary buffer.
+- `open-options.ts` -- Converts the public open options into the binding's form.
+- `platform.ts` -- The platform seam: every runtime-specific call the wrapper makes (UTF-8 measuring and decoding, zero-copy byte views, proxy detection, assertions) goes through this module. The Node.js implementation uses `Buffer`, `node:buffer`, `node:util/types`, and `node:assert`.
 - Generated `.js` and `.d.ts` files are gitignored; tsdown handles both transpilation and declaration generation.
+
+### Browser packages (packages/wasm, packages/browser)
+
+The browser build reuses both halves of `@sheetkit/node` instead of adding a second binding. Three npm packages come out of one Rust binding crate and one set of wrapper sources:
+
+```mermaid
+flowchart LR
+  crate["packages/sheetkit/src<br/>binding crate sheetkit-node"]
+  wrapper["packages/sheetkit<br/>index.ts, buffer-codec.ts,<br/>sheet-data.ts, open-options.ts"]
+  crate -->|"napi build"| native["native addon<br/>binding.js, binding.d.ts"]
+  crate -->|"cargo build --target wasm32-wasip1"| wasm["@sheetkit/wasm<br/>sheetkit.wasm, emnapi loader"]
+  wrapper -->|"with platform.ts (Node.js)"| node["@sheetkit/node"]
+  native --> node
+  wrapper -->|"copied, with src/platform.ts (web)"| browser["@sheetkit/browser"]
+  wasm --> browser
+```
+
+- **`@sheetkit/wasm`** -- `scripts/build-wasm.ts` builds the `sheetkit-node` crate in release mode for `wasm32-wasip1`, linking emnapi's threadless WASI archive, and copies the result to `dist/sheetkit.wasm`. It writes `dist/binding.d.ts` from the native `binding.d.ts` with `Buffer` replaced by `Uint8Array`. `loader.ts` (`instantiate`) compiles the module, gives it a 64 MiB linear memory that can grow to 4 GiB, a WASI environment over the given file system (a new in-memory one by default), and the host's time zone as `TZ`, and instantiates it through emnapi with no worker threads. `open-flags.ts` translates the open flags that WASI passes to `openSync` into the values the file system takes, and `override.ts` builds the view of the file system that carries the translated `openSync`. `guard.ts` holds the trap latch and wraps every constructor, method, accessor, and static: after a trap, every later call throws. The loader also gates the entry points emnapi reaches on its own, the module's function table, its exports, and the callbacks emnapi schedules, so finalizers do not enter a trapped module, and a trap inside one latches. `guard.ts` also replaces the promise-returning methods with ones that call the synchronous variants, because the module has one thread. The package entry loads a default instance with top-level `await`; `configure` sets its options beforehand and `files` exposes its file system. Because `dist/binding.d.ts` comes from the `binding.d.ts` that `napi build` regenerates, `@sheetkit/wasm` dev-depends on `@sheetkit/node`, and `pnpm -r build` builds `@sheetkit/node`, `@sheetkit/wasm`, `@sheetkit/browser`, and then `examples/web`.
+- **`@sheetkit/browser`** -- `scripts/copy-wrapper.ts` copies `index.ts`, `buffer-codec.ts`, `sheet-data.ts`, and `open-options.ts` from `packages/sheetkit` into `src/` and points their `./binding.js` imports at `@sheetkit/wasm`. `src/platform.ts` implements the platform seam with web APIs (`TextDecoder`, `Uint8Array`); its `isProxy` always returns false, because a browser cannot detect a proxy. The entry re-exports the wrapper and `files`. API parity is checked by compiling `packages/sheetkit/__test__/declarations/consumer.ts` against the browser declarations (`typecheck:declarations`).
+
+`sheetkit-core` compiles for `wasm32-wasip1`, but `std::env::temp_dir` panics on that target, so anything that spools to a temporary file would trap. The binding calls `tempfile::env::override_temp_dir` with `TMPDIR` (or `/tmp`) once at module load; a Rust program that targets WASI directly has to make the same call before its first operation that spools.
+
+On WebAssembly, native recursion runs on the JavaScript engine's call stack, which the module cannot size. The formula parser and operator-chain evaluation are iterative on every target, and on `target_family = "wasm"` the evaluator also sums a weight for each recursive frame it enters (`NATIVE_RECURSION_LIMIT` in `formula/eval.rs`, 2,600) and fails with a `nesting_depth` resource-limit error instead of exhausting the stack. See [Known Limitations](./guide/known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
 
 ## Key Design Decisions
 
@@ -143,7 +170,7 @@ On read, date-style promotion is enabled by default (`DateInterpretation::NumFmt
 
 The formula system has two independent parts:
 
-1. **Parser**: Uses the `nom` crate to parse formula strings into an AST. The parser handles Excel formula syntax including operator precedence, nested function calls, absolute/relative cell references, range references, and all literal types.
+1. **Parser**: Parses formula strings into an AST. nom combinators read literals, references, and function names, and nested parentheses and function calls are kept on explicit heap stacks instead of native recursion, so deep nesting does not grow the native stack. The parser handles Excel formula syntax including operator precedence, nested function calls, absolute/relative cell references, range references, and all literal types.
 
 2. **Evaluator**: Walks the AST and computes results. The `CellDataProvider` trait abstracts workbook data access so the evaluator does not directly borrow the workbook. The workbook's provider reads each referenced cell on demand by binary search on the sorted rows and cells. `calculate_all()` keeps computed results in a separate map and writes them back after evaluation, so no copy of the whole workbook is made.
 

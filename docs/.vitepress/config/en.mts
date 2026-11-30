@@ -66,6 +66,7 @@ function sidebarGuide(): DefaultTheme.SidebarItem[] {
         { text: 'Data Features', link: '/guide/data-features' },
         { text: 'Rendering', link: '/guide/rendering' },
         { text: 'Advanced', link: '/guide/advanced' },
+        { text: 'Browser and Web Workers', link: '/guide/browser' },
         { text: 'Async-First Migration (v0.5+)', link: '/guide/migration-async-first' },
         { text: 'Migration (v0.5.1 to 1.0)', link: '/guide/migration-v1' },
         { text: 'Migrating to 1.1', link: '/guide/migration-v1-1' },
