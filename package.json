@@ -24,23 +24,23 @@
   },
   "devDependencies": {
     "@braintree/sanitize-url": "^7.1.2",
-    "@oxlint/plugins": "1.89.0",
-    "cytoscape": "^3.34.4",
+    "@oxlint/plugins": "1.94.0",
+    "cytoscape": "^3.35.0",
     "cytoscape-cose-bilkent": "^4.1.0",
     "dayjs": "^1.11.23",
     "debug": "^4.4.3",
     "mermaid": "^11.17.2",
-    "oxfmt": "0.74.0",
-    "oxlint": "1.89.0",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "^4.14.1",
     "typedoc-vitepress-theme": "^1.1.4",
     "typescript": "^6.0.3",
-    "vite": "^8.3.5",
+    "vite": "^8.3.8",
     "vitepress": "^1.6.4",
-    "vitepress-plugin-llms": "^1.14.0",
+    "vitepress-plugin-llms": "^1.15.0",
     "vitepress-plugin-mermaid": "^2.0.17",
-    "vitest": "^5.0.5",
-    "vue": "^3.5.44"
+    "vitest": "^5.1.1",
+    "vue": "^3.5.46"
   }
 }

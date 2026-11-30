@@ -59,9 +59,9 @@
     "version": "napi version"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.9",
+    "@napi-rs/cli": "^3.10.12",
     "@types/node": "^24.19.2",
-    "tsdown": "^0.23.2",
+    "tsdown": "^0.23.7",
     "typescript": "^6.0.3"
   },
   "optionalDependencies": {
