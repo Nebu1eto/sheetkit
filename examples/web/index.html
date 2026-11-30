@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SheetKit in the browser</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 2rem;
+      }
+      table {
+        border-collapse: collapse;
+        margin-top: 1rem;
+      }
+      th,
+      td {
+        border: 1px solid #ccc;
+        padding: 0.25rem 0.5rem;
+      }
+      th {
+        background: #f3f3f3;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>SheetKit in the browser</h1>
+    <p>SheetKit runs in a Web Worker; this page only exchanges bytes with it.</p>
+    <p>
+      <label>Open an .xlsx file <input id="file" type="file" accept=".xlsx" disabled /></label>
+      <button id="create" type="button" disabled>Create and download a workbook</button>
+    </p>
+    <p id="status">Loading SheetKit...</p>
+    <h2>Sheets</h2>
+    <ul id="sheets"></ul>
+    <table id="preview"></table>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

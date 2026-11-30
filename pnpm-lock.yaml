@@ -287,6 +287,19 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  examples/web:
+    dependencies:
+      '@sheetkit/browser':
+        specifier: workspace:*
+        version: link:../../packages/browser
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vite:
+        specifier: ^8.3.5
+        version: 8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+
   packages/browser:
     dependencies:
       '@sheetkit/wasm':
