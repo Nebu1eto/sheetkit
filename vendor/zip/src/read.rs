@@ -208,18 +208,22 @@ fn invalid_state<T>() -> io::Result<T> {
     ))
 }
 
+type CompressedReader<'a> =
+    Crc32Reader<DeclaredSizeReader<Decompressor<io::BufReader<CryptoReader<'a>>>>>;
+
 pub(crate) enum ZipFileReader<'a> {
     NoReader,
     Raw(io::Take<&'a mut dyn Read>),
-    /// A decompressing reader, and whether the entry is AES encrypted.
-    Compressed(
-        Box<Crc32Reader<DeclaredSizeReader<Decompressor<io::BufReader<CryptoReader<'a>>>>>>,
-        bool,
-    ),
-    /// An AES entry read to its end and authenticated; further reads return 0.
-    Finished,
-    /// A compressed entry whose end-of-entry authentication failed; further
-    /// reads fail with the same kind of error.
+    /// A decompressing reader. For an AES entry, also the number of plaintext
+    /// bytes still expected before the declared size is reached.
+    Compressed(Box<CompressedReader<'a>>, Option<u64>),
+    /// An AES entry whose authentication a retryable error interrupted, and
+    /// the plaintext withheld until the entry is authenticated.
+    Draining(Box<CryptoReader<'a>>, Vec<u8>),
+    /// An authenticated AES entry and its plaintext not yet returned; once
+    /// that is empty, reads return 0.
+    Finished(Vec<u8>),
+    /// An AES entry that failed authentication; reads fail with this kind.
     Failed(io::ErrorKind),
 }
 
@@ -227,17 +231,55 @@ fn authentication_failed<T>(kind: io::ErrorKind) -> io::Result<T> {
     Err(io::Error::new(kind, "ZIP entry failed authentication"))
 }
 
+fn is_transient(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
+}
+
+/// `Read::read_exact` through `reader.read`, so every chunk passes the
+/// authentication step of an AES entry.
+fn read_exact_in_chunks(reader: &mut impl Read, mut buf: &mut [u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match reader.read(buf) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => buf = &mut buf[count..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 impl Read for ZipFileReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let count = match self {
-            ZipFileReader::NoReader => invalid_state(),
-            ZipFileReader::Raw(r) => r.read(buf),
-            ZipFileReader::Compressed(r, _) => r.read(buf),
-            ZipFileReader::Finished => Ok(0),
-            ZipFileReader::Failed(kind) => authentication_failed(*kind),
-        }?;
-        if count == 0 && !buf.is_empty() {
-            self.finish()?;
+            ZipFileReader::NoReader => return invalid_state(),
+            ZipFileReader::Raw(r) => return r.read(buf),
+            ZipFileReader::Compressed(r, None) => return r.read(buf),
+            ZipFileReader::Compressed(r, Some(remaining)) => {
+                let count = r.read(buf)?;
+                *remaining = remaining.saturating_sub(count as u64);
+                count
+            }
+            ZipFileReader::Draining(..) => {
+                self.authenticate(&[])?;
+                return self.read(buf);
+            }
+            ZipFileReader::Finished(pending) => {
+                let count = pending.len().min(buf.len());
+                buf[..count].copy_from_slice(&pending[..count]);
+                pending.drain(..count);
+                return Ok(count);
+            }
+            ZipFileReader::Failed(kind) => return authentication_failed(*kind),
+        };
+        // An AES entry is authenticated before the read that reaches its
+        // declared size, or its end, reports success.
+        if (count == 0 && !buf.is_empty()) || matches!(self, ZipFileReader::Compressed(_, Some(0)))
+        {
+            self.authenticate(&buf[..count])?;
         }
         Ok(count)
     }
@@ -246,64 +288,101 @@ impl Read for ZipFileReader<'_> {
         match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_exact(buf),
-            ZipFileReader::Compressed(r, _) => r.read_exact(buf),
-            ZipFileReader::Finished if buf.is_empty() => Ok(()),
-            ZipFileReader::Finished => Err(io::ErrorKind::UnexpectedEof.into()),
-            ZipFileReader::Failed(kind) => authentication_failed(*kind),
+            ZipFileReader::Compressed(r, None) => r.read_exact(buf),
+            _ => read_exact_in_chunks(self, buf),
         }
     }
 
     fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
-        let count = match self {
+        match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_to_end(buf),
-            ZipFileReader::Compressed(r, _) => r.read_to_end(buf),
-            ZipFileReader::Finished => Ok(0),
-            ZipFileReader::Failed(kind) => authentication_failed(*kind),
-        }?;
-        self.finish()?;
-        Ok(count)
+            ZipFileReader::Compressed(r, None) => r.read_to_end(buf),
+            ZipFileReader::Compressed(r, Some(_)) => {
+                let count = r.read_to_end(buf)?;
+                self.authenticate(&[])?;
+                Ok(count)
+            }
+            _ => {
+                let start = buf.len();
+                let mut chunk = [0; 8192];
+                loop {
+                    match self.read(&mut chunk) {
+                        Ok(0) => return Ok(buf.len() - start),
+                        Ok(count) => buf.extend_from_slice(&chunk[..count]),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
     }
 
     fn read_to_string(&mut self, buf: &mut String) -> io::Result<usize> {
-        let count = match self {
+        match self {
             ZipFileReader::NoReader => invalid_state(),
             ZipFileReader::Raw(r) => r.read_to_string(buf),
-            ZipFileReader::Compressed(r, _) => r.read_to_string(buf),
-            ZipFileReader::Finished => Ok(0),
-            ZipFileReader::Failed(kind) => authentication_failed(*kind),
-        }?;
-        self.finish()?;
-        Ok(count)
+            ZipFileReader::Compressed(r, None) => r.read_to_string(buf),
+            _ => {
+                let mut bytes = Vec::new();
+                let count = self.read_to_end(&mut bytes)?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "stream did not contain valid UTF-8",
+                    )
+                })?;
+                buf.push_str(&text);
+                Ok(count)
+            }
+        }
     }
 }
 
 impl<'a> ZipFileReader<'a> {
-    /// Called when a compressed entry reports its end. A decompressor may
-    /// stop before the encrypted data does, so the rest of an AES entry is
-    /// read through the decrypting reader, which checks its authentication
-    /// code (GHSA-8hxf-qr8p-62x4). Other entries are left untouched.
-    fn finish(&mut self) -> io::Result<()> {
-        if !matches!(self, ZipFileReader::Compressed(_, true)) {
-            return Ok(());
+    /// Reads the rest of an AES entry's ciphertext through the decrypting
+    /// reader, which checks its authentication code (GHSA-8hxf-qr8p-62x4).
+    /// A decompressor can stop before the ciphertext does, and a caller can
+    /// stop at the declared size without asking for the end, so this runs
+    /// when either happens. After a retryable error, `withheld` (plaintext
+    /// the failing read produced) is kept and returned once a retry
+    /// authenticates the entry. Other readers are left untouched.
+    fn authenticate(&mut self, withheld: &[u8]) -> io::Result<()> {
+        let (mut crypto, mut pending) =
+            match mem::replace(self, ZipFileReader::Finished(Vec::new())) {
+                ZipFileReader::Compressed(reader, Some(_)) => (
+                    Box::new(reader.into_inner().into_inner().into_inner().into_inner()),
+                    Vec::new(),
+                ),
+                ZipFileReader::Draining(crypto, pending) => (crypto, pending),
+                other => {
+                    *self = other;
+                    return Ok(());
+                }
+            };
+        match copy(&mut crypto, &mut sink()) {
+            Ok(_) => {
+                *self = ZipFileReader::Finished(pending);
+                Ok(())
+            }
+            Err(error) => {
+                *self = if is_transient(&error) {
+                    pending.extend_from_slice(withheld);
+                    ZipFileReader::Draining(crypto, pending)
+                } else {
+                    ZipFileReader::Failed(error.kind())
+                };
+                Err(error)
+            }
         }
-        let ZipFileReader::Compressed(reader, _) = mem::replace(self, ZipFileReader::Finished)
-        else {
-            return Ok(());
-        };
-        let mut crypto = reader.into_inner().into_inner().into_inner().into_inner();
-        if let Err(error) = copy(&mut crypto, &mut sink()) {
-            *self = ZipFileReader::Failed(error.kind());
-            return Err(error);
-        }
-        Ok(())
     }
 
     fn into_inner(self) -> io::Result<io::Take<&'a mut dyn Read>> {
         match self {
-            ZipFileReader::NoReader | ZipFileReader::Finished | ZipFileReader::Failed(_) => {
-                invalid_state()
-            }
+            ZipFileReader::NoReader
+            | ZipFileReader::Draining(..)
+            | ZipFileReader::Finished(_)
+            | ZipFileReader::Failed(_) => invalid_state(),
             ZipFileReader::Raw(r) => Ok(r),
             ZipFileReader::Compressed(r, _) => Ok(r
                 .into_inner()
@@ -556,7 +635,7 @@ pub(crate) fn make_reader(
             crc32,
             ae2_encrypted,
         )),
-        aes,
+        aes.then_some(uncompressed_size),
     ))
 }
 
@@ -2504,5 +2583,64 @@ mod test {
             matches!(error, crate::result::ZipError::InvalidArchive(_)),
             "{error:?}"
         );
+    }
+
+    /// A retryable error while an AES entry is being authenticated leaves
+    /// the entry readable: the retry finishes authentication and returns the
+    /// plaintext withheld by the failed read.
+    #[cfg(feature = "aes-crypto")]
+    #[test]
+    fn interrupted_aes_authentication_resumes_on_retry() {
+        use super::{CryptoReader, ZipFileReader};
+        use crate::aes::{AesReader, AesWriter};
+        use crate::types::{AesMode, AesVendorVersion};
+        use std::cell::Cell;
+        use std::io::ErrorKind;
+
+        /// Fails one read with `WouldBlock` once `armed` is set.
+        struct BlocksOnce<'a> {
+            inner: Cursor<Vec<u8>>,
+            armed: &'a Cell<bool>,
+        }
+        impl Read for BlocksOnce<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.armed.replace(false) {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                self.inner.read(buf)
+            }
+        }
+
+        let password = b"password";
+        let mut entry = Cursor::new(Vec::new());
+        let mut writer = AesWriter::new(&mut entry, AesMode::Aes256, password).unwrap();
+        writer.write_all(b"authenticated ciphertext").unwrap();
+        writer.finish().unwrap();
+        let entry = entry.into_inner();
+        let length = entry.len() as u64;
+
+        let armed = Cell::new(false);
+        let mut source = BlocksOnce {
+            inner: Cursor::new(entry),
+            armed: &armed,
+        };
+        let take = (&mut source as &mut dyn Read).take(length);
+        let valid = AesReader::new(take, AesMode::Aes256, length)
+            .unwrap()
+            .validate(password)
+            .unwrap();
+        let crypto = CryptoReader::Aes {
+            reader: valid,
+            vendor_version: AesVendorVersion::Ae2,
+        };
+        let mut reader = ZipFileReader::Draining(Box::new(crypto), b"withheld".to_vec());
+
+        armed.set(true);
+        let mut buf = [0; 16];
+        let error = reader.read(&mut buf).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        let count = reader.read(&mut buf).unwrap();
+        assert_eq!(&buf[..count], b"withheld");
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
     }
 }

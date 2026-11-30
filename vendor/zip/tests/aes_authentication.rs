@@ -85,3 +85,59 @@ fn deflated_aes_entry_is_authenticated_past_the_end_of_its_stream() {
         "a failed entry must not read as a clean end"
     );
 }
+
+/// Reads exactly the declared plaintext without asking for the end, the way
+/// a caller that trusts `size()` would.
+fn read_declared_length(bytes: Vec<u8>, chunk: usize) -> std::io::Result<Vec<u8>> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut entry = archive.by_index_decrypt(0, PASSWORD.as_bytes()).unwrap();
+    let size = entry.size() as usize;
+    let mut data = vec![0; size];
+    if chunk == 0 {
+        entry.read_exact(&mut data)?;
+    } else {
+        let mut filled = 0;
+        while filled < size {
+            let end = (filled + chunk).min(size);
+            filled += entry.read(&mut data[filled..end])?;
+        }
+    }
+    Ok(data)
+}
+
+#[test]
+fn exact_length_reads_return_a_genuine_entry() {
+    for chunk in [0, 7] {
+        assert_eq!(
+            read_declared_length(deflated_aes_archive(), chunk).unwrap(),
+            plaintext()
+        );
+    }
+}
+
+/// A caller that stops at the declared size never asks for the end, so the
+/// entry must be authenticated before its last declared byte is returned.
+#[test]
+fn exact_length_reads_authenticate_before_the_last_byte() {
+    for chunk in [0, 7] {
+        let forged = with_trailing_ciphertext(deflated_aes_archive(), 64 * 1024);
+        let error = read_declared_length(forged, chunk).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    }
+}
+
+#[test]
+fn empty_entry_with_a_corrupt_authentication_code_is_rejected() {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .with_aes_encryption(AesMode::Aes256, PASSWORD);
+    writer.start_file("empty.txt", options).unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let compressed = u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as usize;
+    let data_start = 30 + u16_at(&bytes, 26) + u16_at(&bytes, 28);
+    bytes[data_start + compressed - 1] ^= 0xff;
+    let (first, again) = read_entry(bytes);
+    assert!(first.is_err());
+    assert!(again.is_err());
+}
