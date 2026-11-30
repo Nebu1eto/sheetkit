@@ -13,6 +13,7 @@
     "check": "pnpm lint && pnpm format:check && pnpm typecheck:tools",
     "check:write": "pnpm lint:fix && pnpm format",
     "test": "pnpm --filter @sheetkit/node test",
+    "test:wasm": "pnpm --filter @sheetkit/node test:wasm",
     "test:watch": "pnpm --filter @sheetkit/node test:watch",
     "test:heavy": "pnpm test:heavy:rust && pnpm test:heavy:node",
     "test:heavy:rust": "SHEETKIT_HEAVY_TESTS=1 cargo test --workspace --release --features sheetkit-core/encryption -- --ignored",

@@ -57,6 +57,7 @@
     "typecheck:declarations": "tsc -p __test__/declarations/tsconfig.json",
     "prepublishOnly": "napi prepublish -t npm --cwd ../.. --package-json-path packages/sheetkit/package.json --npm-dir packages --skip-optional-publish --no-gh-release",
     "test": "vitest run",
+    "test:wasm": "tsc -p __test__/wasm/tsconfig.json && vitest run --config vitest.wasm.config.ts",
     "test:watch": "vitest",
     "version": "napi version"
   },

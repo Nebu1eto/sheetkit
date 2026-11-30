@@ -4,5 +4,5 @@
     "noEmit": true
   },
   "include": ["index.ts", "buffer-codec.ts", "sheet-data.ts", "__test__"],
-  "exclude": ["__test__/declarations"]
+  "exclude": ["__test__/declarations", "__test__/wasm"]
 }

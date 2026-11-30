@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isResourceLimitError, type OpenOptions, Workbook } from '../index.js';
+import { isWasmBinding } from './helpers/binding.js';
 import { withForeignField } from './helpers/contract-violation.js';
 import { captureError, captureRejection } from './helpers/errors.js';
 import { untrustedWorkbook } from './helpers/trust.js';
@@ -161,7 +162,8 @@ describe('workbook trust level', () => {
     expect(workbook.trust).toBe('untrusted');
   });
 
-  it('cannot change trust while an async save is in progress', async () => {
+  // WebAssembly runs writeBuffer() to completion before it returns, so no save is ever pending.
+  it.skipIf(isWasmBinding)('cannot change trust while an async save is in progress', async () => {
     const workbook = untrustedWorkbook();
     const pending = workbook.writeBuffer();
 
