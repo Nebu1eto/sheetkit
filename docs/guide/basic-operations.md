@@ -6,7 +6,7 @@ Add `sheetkit` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-sheetkit = "1.1.0"
+sheetkit = "1.1.1"
 ```
 
 ### Node.js
