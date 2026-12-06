@@ -1,0 +1,20 @@
+include = ["**/*.md"]
+exclude = [
+  "node_modules/**",
+  "target/**",
+  "dist/**",
+  "docs/.vitepress/**",
+  "docs/public/**",
+  "docs/typescript-api/**",
+  "docs/plans/**",
+  "docs/security/**",
+  "vendor/**",
+  "tools/oxlint/anti-slop/**",
+  "benchmarks/*/RESULTS.md",
+  "crates/sheetkit/README.md",
+  "crates/sheetkit-core/tests/fixtures/**",
+  "packages/darwin-*/README.md",
+  "packages/linux-*/README.md",
+  "packages/win32-*/README.md",
+  "CLAUDE.md",
+]

@@ -13,19 +13,20 @@ Release skill
 This skill automates the release process for the SheetKit project.
 All releases are created from the `main` branch.
 
+
 Prerequisites
 -------------
 
 Before starting a release:
 
-1. Ensure you are on the `main` branch and it is up to date:
+1.  Ensure you are on the `main` branch and it is up to date:
 
     ~~~~ bash
     git checkout main
     git pull origin main
     ~~~~
 
-2. Run the Rust verification suite:
+2.  Run the Rust verification suite:
 
     ~~~~ bash
     cargo build --workspace
@@ -34,13 +35,13 @@ Before starting a release:
     cargo fmt --check
     ~~~~
 
-3. Build the Node.js bindings and all workspace packages:
+3.  Build the Node.js bindings and all workspace packages:
 
     ~~~~ bash
     pnpm -r build
     ~~~~
 
-4. Run Node.js lint and tests across the workspace:
+4.  Run Node.js lint and tests across the workspace:
 
     ~~~~ bash
     pnpm check
@@ -57,12 +58,13 @@ Before starting a release:
     pnpm test:browser
     ~~~~
 
+
 Step 1: Bump versions
 ---------------------
 
 The version must be updated in **all** of the following files.
 Do **not** modify generated files (e.g., `packages/sheetkit/index.js`,
-`packages/sheetkit/index.d.ts` -- these are built from TypeScript sources).
+`packages/sheetkit/index.d.ts` — these are built from TypeScript sources).
 
 ### Cargo workspace
 
@@ -123,14 +125,14 @@ In `packages/sheetkit/package.json`, update the top-level version
 
 Update `"version"` in each of the 8 platform package.json files:
 
-- `packages/darwin-arm64/package.json`
-- `packages/darwin-x64/package.json`
-- `packages/linux-arm64-gnu/package.json`
-- `packages/linux-arm64-musl/package.json`
-- `packages/linux-x64-gnu/package.json`
-- `packages/linux-x64-musl/package.json`
-- `packages/win32-arm64-msvc/package.json`
-- `packages/win32-x64-msvc/package.json`
+ -  `packages/darwin-arm64/package.json`
+ -  `packages/darwin-x64/package.json`
+ -  `packages/linux-arm64-gnu/package.json`
+ -  `packages/linux-arm64-musl/package.json`
+ -  `packages/linux-x64-gnu/package.json`
+ -  `packages/linux-x64-musl/package.json`
+ -  `packages/win32-arm64-msvc/package.json`
+ -  `packages/win32-x64-msvc/package.json`
 
 ### WebAssembly and browser packages
 
@@ -144,7 +146,7 @@ exact version on publish, and the release workflow checks the result.
 Update `"version"` in `examples/node/package.json` and
 `examples/web/package.json`.
 
-> **Note:** Do not update `benchmarks/node/package.json` -- it is a
+> **Note:** Do not update `benchmarks/node/package.json` — it is a
 > private package with its own independent version.
 
 ### Documentation and READMEs
@@ -155,14 +157,14 @@ format (e.g., `0.4.0`).
 
 Files that typically contain version references:
 
-- `README.md` -- Rust installation example (`sheetkit = "X.Y.Z"`)
-- `README.ko.md` -- same as above
-- `docs/getting-started.md` -- Rust dependency example
-- `docs/ko/getting-started.md` -- same as above
-- `docs/guide/basic-operations.md` -- Rust dependency example
-- `docs/ko/guide/basic-operations.md` -- same as above
-- `docs/guide/index.md` -- Rust dependency example
-- `docs/ko/guide/index.md` -- same as above
+ -  `README.md` — Rust installation example (`sheetkit = "X.Y.Z"`)
+ -  `README.ko.md` — same as above
+ -  `docs/getting-started.md` — Rust dependency example
+ -  `docs/ko/getting-started.md` — same as above
+ -  `docs/guide/basic-operations.md` — Rust dependency example
+ -  `docs/ko/guide/basic-operations.md` — same as above
+ -  `docs/guide/index.md` — Rust dependency example
+ -  `docs/ko/guide/index.md` — same as above
 
 To find all occurrences, run:
 
@@ -174,6 +176,7 @@ grep -rn 'sheetkit.*version\s*=\s*"[0-9]' README.md README.ko.md docs/
 Update every match to the new version.  Do **not** change
 toolchain versions (Node.js, Rust) or other unrelated version numbers
 in documentation.
+
 
 Step 2: Build and verify
 ------------------------
@@ -205,6 +208,7 @@ pnpm -r test
 pnpm test:wasm
 pnpm test:browser
 ~~~~
+
 
 Step 3: Commit
 --------------
@@ -254,6 +258,7 @@ Commit with the message:
 git commit -m "release: vX.Y.Z"
 ~~~~
 
+
 Step 4: Tag
 -----------
 
@@ -264,6 +269,7 @@ provide a tag message (avoids opening an editor for GPG-signed tags):
 git tag -a vX.Y.Z -m "vX.Y.Z"
 ~~~~
 
+
 Step 5: Push
 ------------
 
@@ -273,13 +279,14 @@ Push the commit and tag together:
 git push origin main vX.Y.Z
 ~~~~
 
+
 Step 6: Create GitHub draft release
-------------------------------------
+-----------------------------------
 
 Generate a changelog by analyzing the git log between the previous
 release tag and the new tag.
 
-1. Find the previous release tag:
+1.  Find the previous release tag:
 
     ~~~~ bash
     git tag -l 'v*' --sort=-v:refname | head -2
@@ -287,13 +294,13 @@ release tag and the new tag.
 
     The second entry is the previous release.
 
-2. Collect commits since the previous release:
+2.  Collect commits since the previous release:
 
     ~~~~ bash
     git log --oneline vPREVIOUS..vX.Y.Z
     ~~~~
 
-3. Categorize commits and write a changelog body in this format:
+3.  Categorize commits and write a changelog body in this format:
 
     ~~~~ markdown
     ## What's Changed
@@ -317,7 +324,7 @@ release tag and the new tag.
     Omit any empty categories.  Reference PR numbers where available.
     Write descriptions from the user's perspective, not internal details.
 
-4. Create the draft release using `gh`:
+4.  Create the draft release using `gh`:
 
     ~~~~ bash
     gh release create vX.Y.Z \
@@ -329,66 +336,72 @@ release tag and the new tag.
     )"
     ~~~~
 
+
 Version format reference
 ------------------------
 
-- Tags use the `v` prefix: `v0.3.0`, `v1.0.0`
-- Cargo.toml versions omit the prefix: `0.3.0`, `1.0.0`
-- package.json versions omit the prefix: `0.3.0`, `1.0.0`
-- Commit message format: `release: vX.Y.Z`
-- Tag message format: `vX.Y.Z`
+ -  Tags use the `v` prefix: `v0.3.0`, `v1.0.0`
+ -  Cargo.toml versions omit the prefix: `0.3.0`, `1.0.0`
+ -  package.json versions omit the prefix: `0.3.0`, `1.0.0`
+ -  Commit message format: `release: vX.Y.Z`
+ -  Tag message format: `vX.Y.Z`
+
 
 Files that contain version numbers
------------------------------------
+----------------------------------
 
 A complete list for quick reference:
 
-| File | Fields to update |
-| ------ | ----------------- |
-| `Cargo.toml` | `workspace.package.version`, `workspace.dependencies.sheetkit-xml.version`, `workspace.dependencies.sheetkit-core.version`, `workspace.dependencies.zip.version` (`=X.Y.Z`) |
-| `vendor/zip/Cargo.toml` | `version` |
-| `vendor/zip/Cargo.toml.orig` | `version` |
-| `packages/sheetkit/Cargo.toml` | `version` |
-| `packages/sheetkit/package.json` | `version`, 8x `optionalDependencies` |
-| `packages/darwin-arm64/package.json` | `version` |
-| `packages/darwin-x64/package.json` | `version` |
-| `packages/linux-arm64-gnu/package.json` | `version` |
-| `packages/linux-arm64-musl/package.json` | `version` |
-| `packages/linux-x64-gnu/package.json` | `version` |
-| `packages/linux-x64-musl/package.json` | `version` |
-| `packages/win32-arm64-msvc/package.json` | `version` |
-| `packages/win32-x64-msvc/package.json` | `version` |
-| `packages/wasm/package.json` | `version` |
-| `packages/browser/package.json` | `version` |
-| `examples/node/package.json` | `version` |
-| `examples/web/package.json` | `version` |
-| `README.md` | Rust dependency example version |
-| `README.ko.md` | Rust dependency example version |
-| `docs/getting-started.md` | Rust dependency example version |
-| `docs/ko/getting-started.md` | Rust dependency example version |
-| `docs/guide/basic-operations.md` | Rust dependency example version |
-| `docs/ko/guide/basic-operations.md` | Rust dependency example version |
-| `docs/guide/index.md` | Rust dependency example version |
-| `docs/ko/guide/index.md` | Rust dependency example version |
+| File                                     | Fields to update                                                                                                                                                            |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Cargo.toml`                             | `workspace.package.version`, `workspace.dependencies.sheetkit-xml.version`, `workspace.dependencies.sheetkit-core.version`, `workspace.dependencies.zip.version` (`=X.Y.Z`) |
+| `vendor/zip/Cargo.toml`                  | `version`                                                                                                                                                                   |
+| `vendor/zip/Cargo.toml.orig`             | `version`                                                                                                                                                                   |
+| `packages/sheetkit/Cargo.toml`           | `version`                                                                                                                                                                   |
+| `packages/sheetkit/package.json`         | `version`, 8x `optionalDependencies`                                                                                                                                        |
+| `packages/darwin-arm64/package.json`     | `version`                                                                                                                                                                   |
+| `packages/darwin-x64/package.json`       | `version`                                                                                                                                                                   |
+| `packages/linux-arm64-gnu/package.json`  | `version`                                                                                                                                                                   |
+| `packages/linux-arm64-musl/package.json` | `version`                                                                                                                                                                   |
+| `packages/linux-x64-gnu/package.json`    | `version`                                                                                                                                                                   |
+| `packages/linux-x64-musl/package.json`   | `version`                                                                                                                                                                   |
+| `packages/win32-arm64-msvc/package.json` | `version`                                                                                                                                                                   |
+| `packages/win32-x64-msvc/package.json`   | `version`                                                                                                                                                                   |
+| `packages/wasm/package.json`             | `version`                                                                                                                                                                   |
+| `packages/browser/package.json`          | `version`                                                                                                                                                                   |
+| `examples/node/package.json`             | `version`                                                                                                                                                                   |
+| `examples/web/package.json`              | `version`                                                                                                                                                                   |
+| `README.md`                              | Rust dependency example version                                                                                                                                             |
+| `README.ko.md`                           | Rust dependency example version                                                                                                                                             |
+| `docs/getting-started.md`                | Rust dependency example version                                                                                                                                             |
+| `docs/ko/getting-started.md`             | Rust dependency example version                                                                                                                                             |
+| `docs/guide/basic-operations.md`         | Rust dependency example version                                                                                                                                             |
+| `docs/ko/guide/basic-operations.md`      | Rust dependency example version                                                                                                                                             |
+| `docs/guide/index.md`                    | Rust dependency example version                                                                                                                                             |
+| `docs/ko/guide/index.md`                 | Rust dependency example version                                                                                                                                             |
+
 
 Checklist summary
 -----------------
 
-- [ ] On `main` branch, up to date
-- [ ] All tests pass before starting
-- [ ] Version bumped in `Cargo.toml` (4 fields)
-- [ ] Version bumped in `packages/sheetkit/Cargo.toml`
-- [ ] Version bumped in `packages/sheetkit/package.json` (version + 8 optionalDeps)
-- [ ] Version bumped in 8 platform `package.json` files
-- [ ] Version bumped in `packages/wasm/package.json` and `packages/browser/package.json`
-- [ ] Version bumped in `examples/node/package.json` and `examples/web/package.json`
-- [ ] Version bumped in READMEs and docs
-- [ ] `pnpm install` and `pnpm -r build` succeed
-- [ ] `cargo build --workspace` succeeds
-- [ ] `pnpm check:write` and `cargo fmt --check` pass
-- [ ] `cargo test --workspace` passes
-- [ ] `pnpm -r test`, `pnpm test:wasm`, and `pnpm test:browser` pass
-- [ ] Committed with message `release: vX.Y.Z`
-- [ ] Tag `vX.Y.Z` created with `-m "vX.Y.Z"`
-- [ ] Pushed commit and tag to `origin`
-- [ ] GitHub draft release created with changelog
+ -  [ ] On `main` branch, up to date
+ -  [ ] All tests pass before starting
+ -  [ ] Version bumped in `Cargo.toml` (4 fields)
+ -  [ ] Version bumped in `packages/sheetkit/Cargo.toml`
+ -  [ ] Version bumped in `packages/sheetkit/package.json` (version + 8
+    optionalDeps)
+ -  [ ] Version bumped in 8 platform `package.json` files
+ -  [ ] Version bumped in `packages/wasm/package.json` and
+    `packages/browser/package.json`
+ -  [ ] Version bumped in `examples/node/package.json` and
+    `examples/web/package.json`
+ -  [ ] Version bumped in READMEs and docs
+ -  [ ] `pnpm install` and `pnpm -r build` succeed
+ -  [ ] `cargo build --workspace` succeeds
+ -  [ ] `pnpm check:write` and `cargo fmt --check` pass
+ -  [ ] `cargo test --workspace` passes
+ -  [ ] `pnpm -r test`, `pnpm test:wasm`, and `pnpm test:browser` pass
+ -  [ ] Committed with message `release: vX.Y.Z`
+ -  [ ] Tag `vX.Y.Z` created with `-m "vX.Y.Z"`
+ -  [ ] Pushed commit and tag to `origin`
+ -  [ ] GitHub draft release created with changelog

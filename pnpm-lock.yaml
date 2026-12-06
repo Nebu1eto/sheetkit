@@ -215,6 +215,9 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3
+      hongdown:
+        specifier: 0.5.3
+        version: 0.5.3
       mermaid:
         specifier: ^11.17.2
         version: 11.17.2
@@ -877,6 +880,36 @@ packages:
 
   '@gerrit0/mini-shiki@3.23.0':
     resolution: {integrity: sha512-bEMORlG0cqdjVyCEuU0cDQbORWX+kYCeo0kV1lbxF5bt4r7SID2l9bqsxJEM0zndaxpOUT7riCyIVEuqq/Ynxg==}
+
+  '@hongdown/darwin-arm64@0.5.3':
+    resolution: {integrity: sha512-pDiFv+MLl/mZ2zZGWg9tqYvclF/rbsOs8VRYap/KUze/vbHfy6dXjM5HMDCspYVLEM/htm60YkV7YPIYOW0JiA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@hongdown/darwin-x64@0.5.3':
+    resolution: {integrity: sha512-vmXLPrR7+Z96zQmB5ZKu9wp69CzLXGWnA96HHNh9Ha2onlUpRv86KOoJ1qQMPsMo24SsJvir3Rtg7Ag3xDJgaw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@hongdown/linux-arm64@0.5.3':
+    resolution: {integrity: sha512-Hb8B1xAS0JFJCO/3Qx6CNDKPmJN1jjmz8h2uJAI+i8EiHFh8Id7Lr3Uhtbm929x5+HuPMJstAYxLhbKAuLmc4g==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@hongdown/linux-x64@0.5.3':
+    resolution: {integrity: sha512-Kb1J8nK5ukXyseNCdvDp0i5cUH21S6tM+tB//lgsXfpYkUhNIb3qtpDtZZeKzjYKT5c/AOjbvipVWpXCMXZkFA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@hongdown/win32-arm64@0.5.3':
+    resolution: {integrity: sha512-sFQ1Z15YaFqZxSN8QlDxLuDxY51AHnJcjbu3fgRh3wUnfJUPzqZnvj57zbIanXNshrkUHkxAFfUbSKExB0MCmg==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@hongdown/win32-x64@0.5.3':
+    resolution: {integrity: sha512-5lZTa7ZNUUVnnsoa3qNMq6igvZI5RMxu4TqEjMhGV7xkHWcdVDAG7qCtlkScRPTAeXo1Yc/LmSm6g2730BzBTg==}
+    cpu: [x64]
+    os: [win32]
 
   '@iconify-json/simple-icons@1.2.100':
     resolution: {integrity: sha512-536pN2RCEQyy5bYwzayrs4e9egr8cmtVcbdSHLaQl/ULUsihzn1eZ0+Hhn50zgz9cbEotiynKsKQSEjFJ7qKmw==}
@@ -3024,6 +3057,11 @@ packages:
   hast-util-whitespace@3.0.0:
     resolution: {integrity: sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==}
 
+  hongdown@0.5.3:
+    resolution: {integrity: sha512-MPhhK8oofPPidG0pJN3r837lT/GWuJRGf6iRRVXqVfN5kIJquCy1yRP5Q86wqR6u/UA4EePaSNOVNSja8EgdPw==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   hookable@5.5.3:
     resolution: {integrity: sha512-Yc+BQe8SvoXH1643Qez1zqLRmbA5rCL+sSmk6TVos0LWVfNIB7PGncdlId77WzLGSIB5KaWgTaNTs2lNVEI6VQ==}
 
@@ -4734,6 +4772,24 @@ snapshots:
       '@shikijs/themes': 3.23.0
       '@shikijs/types': 3.23.0
       '@shikijs/vscode-textmate': 10.1.0
+
+  '@hongdown/darwin-arm64@0.5.3':
+    optional: true
+
+  '@hongdown/darwin-x64@0.5.3':
+    optional: true
+
+  '@hongdown/linux-arm64@0.5.3':
+    optional: true
+
+  '@hongdown/linux-x64@0.5.3':
+    optional: true
+
+  '@hongdown/win32-arm64@0.5.3':
+    optional: true
+
+  '@hongdown/win32-x64@0.5.3':
+    optional: true
 
   '@iconify-json/simple-icons@1.2.100':
     dependencies:
@@ -6751,6 +6807,15 @@ snapshots:
   hast-util-whitespace@3.0.0:
     dependencies:
       '@types/hast': 3.0.5
+
+  hongdown@0.5.3:
+    optionalDependencies:
+      '@hongdown/darwin-arm64': 0.5.3
+      '@hongdown/darwin-x64': 0.5.3
+      '@hongdown/linux-arm64': 0.5.3
+      '@hongdown/linux-x64': 0.5.3
+      '@hongdown/win32-arm64': 0.5.3
+      '@hongdown/win32-x64': 0.5.3
 
   hookable@5.5.3: {}
 

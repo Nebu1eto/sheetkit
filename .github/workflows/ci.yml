@@ -150,9 +150,13 @@ jobs:
       - name: Check Cargo.lock
         run: cargo fetch --locked
 
-      - name: Lint and format check (oxlint, oxfmt)
+      - name: Lint and format check (oxlint, oxfmt, hongdown)
         if: matrix.primary
         run: pnpm check
+
+      - name: Markdown lint (hongdown)
+        if: matrix.primary
+        run: pnpm lint:md
 
       - name: Check CI and release hardening
         if: matrix.primary
