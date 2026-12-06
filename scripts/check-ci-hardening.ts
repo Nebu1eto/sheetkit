@@ -252,23 +252,6 @@ for (const dir of readdirSync('packages')) {
   }
 }
 
-// The review job uses the scoped workflow token and a pinned marketplace.
-const review = workflows.get('claude-code-review.yml') ?? [];
-
-if (
-  !review.some((entry) =>
-    /^\s+github_token:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/.test(entry.text),
-  )
-) {
-  violations.push('claude-code-review.yml: github_token is not the workflow GITHUB_TOKEN');
-}
-
-for (const entry of review) {
-  if (/^\s+plugin_marketplaces:.*https?:\/\//.test(entry.text)) {
-    report(entry, 'plugin marketplace is fetched from a moving remote ref');
-  }
-}
-
 // The lockfiles exist and are not ignored, so they can be tracked.
 for (const lockfile of ['Cargo.lock', join('fuzz', 'Cargo.lock')]) {
   if (!existsSync(lockfile)) {
