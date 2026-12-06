@@ -1,294 +1,426 @@
-# SheetKit 기여 가이드
+SheetKit 기여 가이드
+====================
 
-## 사전 요구 사항
+사전 요구 사항
+--------------
 
-- **[mise](https://mise.jdx.dev/) 2026.9.2 이상** -- 고정된 Node.js(`.node-version`)와 함께 pnpm, 안정 버전 Rust, [Mr Boxington](https://mr-boxington.jdx.dev/)(`mise.toml`)을 설치합니다. mise가 활성화된 셸이나 `mise exec -- cargo ...`로 실행한 Cargo는 Mr Boxington 빌드 캐시를 거칩니다
-- mise를 사용하지 않는 경우: `wasm32-wasip1` target(`rustup target add wasm32-wasip1`)을 포함한 최신 안정 **Rust 툴체인**(rustc, cargo), **Node.js** >= 24, `package.json`의 `packageManager`에 명시된 **pnpm** 버전이 필요합니다. mise는 `mise.toml`에 따라 이 target을 설치하며, `pnpm -r build`가 WebAssembly 패키지를 build할 때 필요합니다
+SheetKit을 빌드하고 테스트하려면 다음 도구가 필요합니다.
 
-## 저장소 설정
+ -  **[mise] 2026.9.2 이상**: `mise.toml` 설정에 따라 고정된
+    Node.js(`.node-version`), pnpm, 안정 버전 Rust, [Mr Boxington]을 함께
+    설치합니다. mise가 활성화된 셸이나 `mise exec -- cargo ...`로 실행하는
+    Cargo 명령은 Mr Boxington 빌드 캐시를 사용합니다.
+ -  **mise 없이 직접 설치하는 경우**: `wasm32-wasip1`
+    타겟(`rustup target add wasm32-wasip1`)을 포함한 최신 안정 **Rust
+    툴체인**(`rustc`, `cargo`), **Node.js** 24 이상, `package.json`의
+    `packageManager`에 명시된 **pnpm** 버전이 필요합니다. `wasm32-wasip1`
+    타겟은 `pnpm -r build`가 WebAssembly 패키지를 빌드할 때 사용합니다.
 
-```bash
-git clone <repo-url>
+[mise]: https://mise.jdx.dev/
+[Mr Boxington]: https://mr-boxington.jdx.dev/
+
+
+저장소 설정
+-----------
+
+저장소를 클론한 뒤 툴체인과 JavaScript 의존성을 설치하고 Rust 워크스페이스를
+빌드하세요.
+
+~~~~ bash
+git clone https://github.com/Nebu1eto/sheetkit.git
 cd sheetkit
 mise install
 pnpm install
 cargo build --workspace
-```
+~~~~
 
-클론 후 전체 워크스페이스가 빌드되고 모든 테스트가 통과하는지 확인합니다:
+초기 빌드가 끝나면 모든 Rust 테스트, 린트, 포매팅 검사가 통과하는지 확인하세요.
 
-```bash
-cargo test --workspace
-cargo clippy --workspace
+~~~~ bash
+cargo test --workspace --features sheetkit-core/encryption
+cargo clippy --workspace -- -D warnings
 cargo fmt --check
-```
+~~~~
 
-## 프로젝트 구조
 
-```
+프로젝트 구조
+-------------
+
+저장소는 XML 스키마 타입, 핵심 스프레드시트 로직, 언어 바인딩, 예제, 문서를
+다음과 같이 나누어 관리합니다.
+
+~~~~ text
 sheetkit/
   crates/
     sheetkit-xml/      # XML 스키마 타입 (serde 기반 OOXML 매핑)
     sheetkit-core/     # 핵심 비즈니스 로직 (모든 기능이 이 크레이트에 구현됨)
-    sheetkit/          # 공개 파사드 크레이트 (sheetkit-core에서 재내보내기)
+    sheetkit/          # 공개 파사드 크레이트 (sheetkit-core 항목 재내보내기)
   packages/
-    sheetkit/          # napi-rs를 통한 Node.js 바인딩
-    wasm/              # 바인딩의 WebAssembly build (@sheetkit/wasm)
-    browser/           # WebAssembly build 위의 브라우저 패키지 (@sheetkit/browser)
+    sheetkit/          # napi-rs 기반 Node.js 바인딩
+    wasm/              # 바인딩의 WebAssembly 빌드 (@sheetkit/wasm)
+    browser/           # WebAssembly 빌드 위에서 동작하는 브라우저 패키지 (@sheetkit/browser)
   examples/
     rust/              # Rust 사용 예제
     node/              # Node.js 사용 예제
-    web/               # module worker에서 @sheetkit/browser를 실행하는 Vite 페이지
+    web/               # 모듈 워커에서 @sheetkit/browser를 실행하는 Vite 페이지
   docs/                # 문서
-```
+~~~~
 
-## 빌드 명령어
+
+빌드 명령어
+-----------
 
 ### Rust 워크스페이스
 
-```bash
-cargo build --workspace        # 모든 크레이트 빌드
-cargo test --workspace         # 모든 Rust 테스트 실행
-cargo clippy --workspace       # 린트 (경고가 없어야 함)
-cargo fmt --check              # 포매팅 확인
-```
+저장소 루트에서 다음 명령을 실행해 Rust 크레이트를 빌드하고 테스트, 린트,
+포매팅 검사를 수행하세요.
+
+~~~~ bash
+cargo build --workspace                                 # 모든 크레이트 빌드
+cargo test --workspace --features sheetkit-core/encryption  # 모든 Rust 테스트 실행
+cargo clippy --workspace -- -D warnings                 # 린트 검사(경고 0개 유지)
+cargo fmt --check                                       # 포매팅 검사
+~~~~
 
 ### Node.js 바인딩
 
-```bash
+`packages/sheetkit` 디렉터리에서 `pnpm build`와 `pnpm test`를 실행해 네이티브
+바인딩을 컴파일하고 Node.js 테스트 스위트를 실행하세요.
+
+~~~~ bash
 cd packages/sheetkit
 
-# 전체 빌드: napi (Rust cdylib) -> typecheck -> tsdown (트랜스파일 + 선언 생성)
+# 전체 빌드: napi (Rust cdylib) -> typecheck -> tsdown (트랜스파일 + 선언 파일 생성)
 pnpm build
 
 # Node.js 테스트 스위트 실행
 pnpm test
-```
+~~~~
 
-`pnpm build` 파이프라인은 세 단계를 순서대로 실행합니다: `build:napi` (Rust 컴파일 및 `binding.js`/`binding.d.ts` 생성), `typecheck` (tsc --noEmit), `build:ts` (tsdown으로 `.ts`를 `.js`로 트랜스파일하고 `.d.ts` 선언 생성). tsdown이 생성하는 `.js`와 `.d.ts` 파일은 gitignore 처리됩니다. `binding.js`와 `binding.d.ts`도 `build:napi`가 생성하지만 커밋됩니다. CI가 `binding.d.ts`를 다시 생성해 다르면 실패하고 WebAssembly 선언 파일도 이 파일에서 만들어지므로, 바인딩을 바꿀 때마다 다시 생성된 `binding.d.ts`를 함께 커밋하세요.
+`pnpm build` 파이프라인은 세 단계를 순서대로 실행합니다.
+
+1.  `build:napi`가 Rust 코드를 컴파일하고 `binding.js`와 `binding.d.ts`를
+    생성합니다.
+2.  `typecheck`가 `tsc --noEmit`을 실행합니다.
+3.  `build:ts`가 `tsdown`으로 `.ts` 파일을 `.js`로 트랜스파일하고 `.d.ts` 선언
+    파일을 생성합니다.
+
+TypeScript 소스 파일(`index.ts`, `buffer-codec.ts`, `sheet-data.ts`,
+`open-options.ts`, `platform.ts`)과 생성된 `binding.js`/`binding.d.ts`는 Git에
+커밋하며, `tsdown`이 출력하는 `.js`와 `.d.ts` 파일은 gitignore 처리됩니다. CI가
+`binding.d.ts`를 다시 생성해 차이가 나면 실패하고 `@sheetkit/wasm`의 선언
+파일도 여기서 파생되므로, 바인딩을 바꿀 때는 다시 생성된 `binding.d.ts`를
+반드시 함께 커밋하세요.
 
 ### WebAssembly와 브라우저 패키지
 
-저장소 루트에서 `pnpm -r build`를 실행하면 모든 패키지를 의존성 순서대로 build합니다. 순서는 `@sheetkit/node`, `@sheetkit/wasm`, `@sheetkit/browser`, `examples/web`입니다. 이 패키지만 build하거나 테스트하려면 다음 명령을 사용하세요.
+저장소 루트에서 `pnpm -r build`를 실행하면 `@sheetkit/node`, `@sheetkit/wasm`,
+`@sheetkit/browser`, `examples/web` 순서로 모든 패키지를 빌드합니다. 개별
+패키지만 빌드하거나 테스트하려면 아래 명령을 사용하세요.
 
-```bash
+~~~~ bash
 pnpm --filter @sheetkit/wasm build      # wasm32-wasip1용 cargo build -> typecheck -> tsdown
-pnpm --filter @sheetkit/wasm test       # loader 테스트
-pnpm --filter @sheetkit/browser build   # wrapper 복사 -> typecheck -> tsdown
+pnpm --filter @sheetkit/wasm test       # 로더 테스트
+pnpm --filter @sheetkit/browser build   # 래퍼 복사 -> typecheck -> tsdown
 pnpm --filter @sheetkit/browser test    # 브라우저 패키지 테스트
-pnpm --filter @sheetkit/browser typecheck:declarations   # @sheetkit/node와 API 일치 확인
-```
+pnpm --filter @sheetkit/browser typecheck:declarations   # @sheetkit/node와의 API 일치 검증
+~~~~
 
-`@sheetkit/wasm`은 생성된 `packages/sheetkit/binding.d.ts`에서 선언 파일을 만들고, `@sheetkit/browser`는 build된 `@sheetkit/wasm`을 기준으로 컴파일됩니다. 따라서 `@sheetkit/node`와 `@sheetkit/wasm`을 먼저 build하거나 `pnpm -r build`를 사용하세요. 패키지 간 관계는 [아키텍처](./architecture.md#브라우저-패키지-packages-wasm-packages-browser)에 설명되어 있습니다. `dist/sheetkit.wasm`이 `.github/workflows/ci.yml`의 크기 예산 `WASM_SIZE_BUDGET`(13 MiB)보다 크면 CI가 실패합니다. 예산은 의도한 경우에만 올리세요.
+`@sheetkit/wasm`은 `packages/sheetkit/binding.d.ts`에서 선언 파일을 만들고,
+`@sheetkit/browser`는 빌드된 `@sheetkit/wasm`을 기준으로 컴파일됩니다. 따라서
+`@sheetkit/node`와 `@sheetkit/wasm`을 먼저 빌드하거나 `pnpm -r build`를
+실행하세요. 패키지 연결 구조는
+[아키텍처](./architecture.md#브라우저-패키지-packages-wasm-packages-browser)에서
+확인할 수 있습니다. `dist/sheetkit.wasm`이 `.github/workflows/ci.yml`의 크기
+예산 `WASM_SIZE_BUDGET`(13 MiB)을 넘으면 CI가 실패하므로, 예산은 의도적인
+변경일 때만 올리세요.
 
-저장소 루트에서 실행하는 테스트 lane이 두 개 더 있으며, 둘 다 `pnpm -r build`를 먼저 실행해야 합니다.
+`pnpm -r build` 후 저장소 루트에서 두 가지 테스트 스위트를 추가로 실행할 수
+있습니다.
 
-```bash
-pnpm test:wasm      # Node.js spec 전체를 Node.js에서 WebAssembly 바인딩으로 실행
-pnpm test:browser   # 브라우저 lane: headless Chromium, Firefox, WebKit에서 Vitest browser mode 실행
-```
+~~~~ bash
+pnpm test:wasm      # Node.js 환경에서 WebAssembly 바인딩으로 전체 Node.js 테스트 실행
+pnpm test:browser   # 헤드리스 Chromium, Firefox, WebKit에서 Vitest 브라우저 모드 실행
+~~~~
 
-`test:wasm`은 먼저 `packages/sheetkit/__test__/wasm`의 바인딩 shim을 typecheck합니다. 이 lane은 의도적으로 `pnpm test`보다 테스트 하나를 더 건너뜁니다. 그 테스트는 진행 중인 저장이 필요한데, 단일 스레드 모듈에는 그런 상태가 생기지 않습니다. `test:browser`는 Playwright로 브라우저를 실행하므로 처음 한 번 브라우저를 설치해야 합니다.
+`test:wasm`은 먼저 `packages/sheetkit/__test__/wasm`의 바인딩 어댑터를 타입
+검사합니다. 진행 중인 저장 상태가 필요한 테스트 1건은 단일 스레드 모듈에서
+재현되지 않으므로 `pnpm test`보다 테스트 1건을 의도적으로 건너뜁니다.
+`test:browser`는 Playwright로 브라우저를 구동하므로 처음 실행하기 전에
+브라우저를 설치해야 합니다.
 
-```bash
+~~~~ bash
 pnpm --filter @sheetkit/browser exec playwright install chromium firefox webkit
-```
+~~~~
 
-## 대용량 테스트
 
-GiB 단위 입력을 만드는 테스트는 시간이 오래 걸리고 디스크를 많이 쓰므로 CI에서 실행하지 않습니다. 대용량 입력이 필요한 경로(4 GiB를 넘는 part와 암호화 파일, trusted 워크북의 큰 출력, 열 전체 수식 등)를 바꿨을 때 직접 실행하세요. 검증 게이트가 아닙니다.
+대용량 테스트
+-------------
 
-```bash
-pnpm test:heavy        # Rust와 Node.js 대용량 테스트를 차례로 실행
-pnpm test:heavy:rust   # SHEETKIT_HEAVY_TESTS=1 cargo test --workspace --release --features sheetkit-core/encryption -- --ignored
-pnpm test:heavy:node   # Node.js 바인딩을 빌드한 뒤 SHEETKIT_HEAVY_TESTS=1로 *.heavy.spec.ts만 실행
-```
+4 GiB를 넘는 워크시트나 암호화 패키지처럼 수 GiB 규모의 입력을 만드는 테스트는
+시간이 오래 걸리고 디스크를 많이 쓰므로 CI나 기본 검증 게이트에 포함되지
+않습니다. 대용량 입력 경로를 수정했다면 저장소 루트에서
+`SHEETKIT_HEAVY_TESTS=1`을 켜고 직접 실행하세요.
 
-- 두 언어 모두 환경 변수 `SHEETKIT_HEAVY_TESTS=1`로 켭니다. 위 명령은 이 변수를 직접 설정합니다.
-- Rust 대용량 테스트는 `#[ignore]`로 표시되어 있으므로 `--ignored`로 실행합니다. 입력이 크므로 `--release`로 빌드하세요. `SHEETKIT_HEAVY_TESTS=1` 없이 `--ignored`로 실행하면 테스트가 `heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)` 메시지와 함께 바로 실패합니다.
-- `#[ignore]`로 표시한 테스트도 `cargo test`를 실행할 때마다 컴파일됩니다.
-- `pnpm test:heavy:rust`는 workspace의 `#[ignore]` 테스트를 모두 실행하므로 `crates/sheetkit-core/tests/formula_default_limits_regression.rs`의 수식 작업량 테스트도 함께 실행합니다. 이 테스트는 debug 빌드에서 너무 느려 항상 `#[ignore]`로 표시되어 있으며, `SHEETKIT_HEAVY_TESTS`는 확인하지 않습니다.
-- Node.js 대용량 테스트는 `__test__/*.heavy.spec.ts` 파일이며, suite를 `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`로 감쌉니다. `pnpm test`는 이 파일의 타입을 검사하고 skipped로 표시합니다.
-- 테스트는 입력을 직접 만들어 시스템 임시 디렉터리에 씁니다(필요하면 Unix에서 `TMPDIR`를 지정하세요). 전체 대용량 테스트를 실행하려면 임시 디스크에 40 GiB 이상의 여유 공간을 확보하세요.
-- `SHEETKIT_HEAVY_KEEP_DIR`을 지정하면 `heavy_trusted_encrypted_round_trip_above_4_gib`가 만든 암호화 워크북을 지우지 않고 그 디렉터리로 옮깁니다.
+~~~~ bash
+pnpm test:heavy        # Rust 대용량 테스트 후 Node.js 대용량 테스트 실행
+pnpm test:heavy:rust   # Rust 대용량 테스트만 실행
+pnpm test:heavy:node   # 바인딩 빌드 후 Node.js 대용량 테스트 실행
+~~~~
 
-테스트 하나만 실행하려면 테스트 이름을 넘기세요.
+대용량 테스트의 구성과 실행 규칙은 다음과 같습니다.
 
-```bash
+ -  **활성화 조건**: Rust와 Node.js 대용량 테스트 스위트 모두
+    `SHEETKIT_HEAVY_TESTS=1` 환경 변수를 확인합니다. 루트의 `pnpm test:heavy*`
+    스크립트는 이 변수를 자동으로 설정합니다.
+ -  **Rust**: 각 테스트는 `#[ignore = "heavy: ..."]`로 표시되어 있으며 첫
+    줄에서 `SHEETKIT_HEAVY_TESTS=1`을 검사합니다. 환경 변수 없이 `--ignored`만
+    넘겨 실행하면
+    `heavy test: set SHEETKIT_HEAVY_TESTS=1 (see docs/contributing.md)` 오류와
+    함께 즉시 실패합니다. 무시된 테스트도 `cargo test` 실행 시마다 컴파일되며,
+    입력 크기가 크므로 `--release` 빌드가 필요합니다.
+ -  **기타 무시된 Rust 테스트**: `pnpm test:heavy:rust`는
+    `SHEETKIT_HEAVY_TESTS=1 cargo test --workspace --release --features sheetkit-core/encryption -- --ignored`를
+    실행하므로
+    `crates/sheetkit-core/tests/formula_default_limits_regression.rs`에 있는
+    릴리스 전용 수식 워크로드 테스트도 함께 돕니다. 이 테스트들은 디버그
+    빌드에서 너무 느려 `#[ignore]`로 표시되어 있으며 `SHEETKIT_HEAVY_TESTS`는
+    확인하지 않습니다.
+ -  **Node.js**: `__test__/*.heavy.spec.ts` 파일이
+    `describe.skipIf(process.env.SHEETKIT_HEAVY_TESTS !== '1')`로 스위트를
+    감쌉니다. 일반 `pnpm test` 실행 시에도 타입 검사는 수행되며 결과에는
+    건너뜀으로 표시됩니다.
+ -  **디스크 여유 공간 및 결과 보존**: 테스트는 시스템 임시 디렉터리에 입력
+    파일을 씁니다(필요하다면 Unix에서 `TMPDIR`을 지정하세요). 전체 대용량
+    테스트를 실행하려면 최소 40 GiB의 임시 디스크 여유 공간을 확보해야 하며
+    실행 시간도 깁니다. `SHEETKIT_HEAVY_KEEP_DIR`을 지정하면
+    `heavy_trusted_encrypted_round_trip_above_4_gib`가 생성한 암호화 워크북을
+    삭제하지 않고 해당 디렉터리로 옮겨 다른 프로그램에서 열어 볼 수 있습니다.
+
+추가 인자를 전달하면 특정 Rust 대용량 테스트 하나만 실행할 수 있습니다.
+
+~~~~ bash
 pnpm test:heavy:rust heavy_reader_event_limit_matrix --exact
 SHEETKIT_HEAVY_TESTS=1 cargo test -p sheetkit-core --release --features encryption --test heavy_encryption_regression -- --ignored --exact heavy_trusted_encrypted_round_trip_above_4_gib
-```
+~~~~
 
-대용량 테스트 목록은 다음과 같습니다.
+대용량 테스트 목록은 아래 여덟 가지입니다.
 
-| 테스트 | 위치 | 내용 |
-| --- | --- | --- |
-| `heavy_reader_event_limit_matrix` | `crates/sheetkit-core/tests/heavy_reader_limits_regression.rs` | 모든 워크시트 읽기 경로에서 건너뛴 XML 이벤트 한도의 경계 |
-| `heavy_trusted_full_sheet_round_trip`, `heavy_trusted_part_above_4_gib_uses_zip64` | `crates/sheetkit-core/tests/heavy_trust_regression.rs` | trusted 워크북의 전체 높이 시트와 4 GiB를 넘는 part(ZIP64) |
-| `heavy_serialized_part_above_4_gib_is_written_again_with_zip64` | `crates/sheetkit-core/src/workbook/trust_tests.rs` | 크기를 미리 알 수 없는 part가 4 GiB를 넘을 때 ZIP64로 다시 쓰기 |
-| `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs` | 4 GiB를 넘는 스트림의 암호화와 복호화 |
-| `heavy_trusted_encrypted_round_trip_above_4_gib` | `crates/sheetkit-core/tests/heavy_encryption_regression.rs` | 4 GiB를 넘는 암호화 워크북의 저장과 다시 열기 |
-| `heavy_trusted_whole_column_workloads` | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | trusted 워크북에서 값이 가득 찬 열에 대한 열 전체 수식 |
-| `trust-large-output.heavy.spec.ts` | `packages/sheetkit/__test__/` | trusted 워크북의 64 MiB를 넘는 CSV 출력과 untrusted 오류의 안내 문구 |
+| 테스트                                                                | 위치                                                            | 검증 내용                                                                 |
+| --------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `heavy_reader_event_limit_matrix`                                     | `crates/sheetkit-core/tests/heavy_reader_limits_regression.rs`  | 모든 워크시트 읽기 경로에서 건너뛴 XML 이벤트 예산 한도 경계              |
+| `heavy_trusted_full_sheet_round_trip`                                 | `crates/sheetkit-core/tests/heavy_trust_regression.rs`          | `trusted` 시트 1,048,576행 저장 후 다시 열기                              |
+| `heavy_trusted_part_above_4_gib_uses_zip64`                           | `crates/sheetkit-core/tests/heavy_trust_regression.rs`          | 4 GiB를 넘는 파트를 ZIP64로 저장                                          |
+| `heavy_serialized_part_above_4_gib_is_written_again_with_zip64`       | `crates/sheetkit-core/src/workbook/trust_tests.rs`              | 직렬화 중 4 GiB를 넘은 파트를 ZIP64로 다시 쓰기                           |
+| `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs`                | 4 GiB를 넘는 스트리밍 암호화와 복호화                                     |
+| `heavy_trusted_encrypted_round_trip_above_4_gib`                      | `crates/sheetkit-core/tests/heavy_encryption_regression.rs`     | 4 GiB를 넘는 `trusted` 암호화 저장·열기 및 `untrusted` 거부와 안내 문구   |
+| `heavy_trusted_whole_column_workloads`                                | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | `trusted` 워크북에서 가득 찬 열 전체를 대상으로 하는 열 전체 수식         |
+| `trust-large-output.heavy.spec.ts`                                    | `packages/sheetkit/__test__/`                                   | `untrusted` 기본 한도를 넘는 Node.js 출력(64 MiB 초과 CSV 등)과 안내 문구 |
 
-## 개발 워크플로우
 
-SheetKit은 TDD (테스트 주도 개발) 접근 방식을 따릅니다:
+개발 워크플로우
+---------------
 
-1. 기대하는 동작을 설명하는 **테스트를 먼저 작성**합니다.
-2. 모든 테스트가 통과할 때까지 **기능을 구현**합니다.
-3. 작업이 완료되기 전에 **전체 검증 체크리스트를 실행**합니다.
+SheetKit은 테스트 주도 개발(TDD) 방식을 따릅니다.
 
-### 검증 체크리스트
+1.  **테스트를 먼저 작성**해 기대하는 동작을 정의합니다.
+2.  모든 테스트가 통과할 때까지 **기능을 구현**합니다.
+3.  작업을 마치기 전에 **검증 체크리스트를 모두 실행**합니다.
 
-변경 사항이 영향을 주는 게이트를 모두 실행하세요. CI는 이 게이트를 모두 실행합니다.
+### 검증 체크리스트                                           {#검증-체크리스트}
 
-- [ ] `cargo build --workspace` -- 에러 없이 컴파일
-- [ ] `cargo clippy --workspace -- -D warnings` -- 경고 없음
-- [ ] `cargo fmt --check` -- 포매팅 올바름
-- [ ] `cargo test --workspace --features sheetkit-core/encryption` -- 모든 테스트 통과
-- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` -- rustdoc 경고 없음
-- [ ] `pnpm check` -- oxlint와 oxfmt 통과
-- [ ] `pnpm -r build` -- 모든 패키지 build 성공
-- [ ] `pnpm test`와 `pnpm --filter @sheetkit/node typecheck:declarations` -- Node.js 테스트와 선언 파일 통과
-- [ ] `pnpm --filter @sheetkit/wasm test`, `pnpm --filter @sheetkit/browser test`, `pnpm --filter @sheetkit/browser typecheck:declarations`, `pnpm test:wasm`, `pnpm test:browser` -- WebAssembly와 브라우저 lane 통과
-- [ ] `pnpm docs:build` -- 문서 build 성공
+변경 사항이 영향을 미치는 모든 게이트를 실행하세요. CI도 동일한 항목을
+검사합니다.
 
-선택 사항이며 게이트가 아닙니다: 대용량 입력 경로를 바꿨다면 `pnpm test:heavy`를 실행하세요([대용량 테스트](#대용량-테스트)).
+ -  [ ] `cargo build --workspace`: 오류 없이 컴파일됩니다.
+ -  [ ] `cargo clippy --workspace -- -D warnings`: 경고 없이 통과합니다.
+ -  [ ] `cargo fmt --check`: 포매팅 검사를 통과합니다.
+ -  [ ] `cargo test --workspace --features sheetkit-core/encryption`: 모든 Rust
+    테스트를 통과합니다.
+ -  [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`: rustdoc이
+    경고 없이 빌드됩니다.
+ -  [ ] `pnpm check`: `oxlint`, `oxfmt --check`, `hongdown --check`, 도구 타입
+    검사를 통과합니다.
+ -  [ ] `pnpm lint:md`: Markdown 린트 및 포매팅 검사(`hongdown --check`)를
+    통과합니다.
+ -  [ ] `pnpm -r build`: 모든 패키지가 의존성 순서대로 빌드됩니다.
+ -  [ ] `pnpm test`와 `pnpm --filter @sheetkit/node typecheck:declarations`:
+    Node.js 테스트와 선언 파일 검사를 통과합니다.
+ -  [ ] `pnpm --filter @sheetkit/wasm test`,
+    `pnpm --filter @sheetkit/browser test`,
+    `pnpm --filter @sheetkit/browser typecheck:declarations`, `pnpm test:wasm`,
+    `pnpm test:browser`: WebAssembly와 브라우저 테스트를 통과합니다.
+ -  [ ] `pnpm docs:build`: 문서가 경고 없이 빌드됩니다.
 
-## 코드 스타일
+선택 사항(CI 게이트 아님): 신뢰 수준 제한, ZIP64, 암호화 스트리밍, 워크시트
+리더·라이터처럼 대용량 입력 동작을 변경했다면 `pnpm test:heavy`를 실행하세요.
+벤치마크 회귀 기준과 베이스라인 측정 절차는 저장소의 [`benchmarks/KPI.md`]를
+참고하세요.
+
+[`benchmarks/KPI.md`]: https://github.com/Nebu1eto/sheetkit/blob/main/benchmarks/KPI.md
+
+
+코드 스타일
+-----------
 
 ### Rust
 
-- 표준 Rust 관례를 따릅니다. 자동 포매팅에는 `cargo fmt`를 사용합니다.
-- `cargo fmt`가 직접 수정하지 않은 크레이트의 파일을 재포매팅할 수 있다는 점에 유의합니다. 이러한 재포매팅된 파일도 커밋에 포함합니다.
+ -  표준 Rust 관례를 따르며 자동 포매팅에 `cargo fmt`를 사용합니다.
+ -  `cargo fmt`는 직접 수정하지 않은 크레이트의 파일도 재포매팅할 수 있으므로
+    포매팅 후 `git diff`를 확인하고 변경된 파일을 커밋에 포함하세요.
 
-### TypeScript / JavaScript
+### TypeScript와 JavaScript
 
-- 린팅에는 oxlint, 포매팅에는 oxfmt를 사용합니다 (`pnpm check`).
-- 모든 JavaScript 및 TypeScript 코드에 ESM만 사용합니다.
+ -  린팅에는 `oxlint`, 포매팅에는 `oxfmt`를 사용하며 `pnpm check`(또는 자동
+    수정 시 `pnpm check:write`)로 검사합니다.
+ -  모든 JavaScript와 TypeScript 코드는 ESM만 사용합니다.
+
+### Markdown과 문서
+
+ -  Markdown 파일은 `hongdown`으로 포매팅하고 검사합니다. 검사는
+    `pnpm lint:md`(`hongdown --check`), 자동 포매팅은
+    `pnpm format:md`(`hongdown --write`)를 사용하며 설정은 `.hongdown.toml`에
+    있습니다.
 
 ### 일반 규칙
 
-- **코드 내 모든 곳에서 영어 사용**: 모든 변수 이름, 문자열 리터럴, 주석, 예제 데이터 값은 영어여야 합니다. 데모나 테스트 데이터도 영어 문자열을 사용해야 합니다 (예: "Name", "Sales", "Employee List").
-- **문서 주석**: Rust에는 `///`, TypeScript에는 `/** */`를 사용합니다. 입력, 동작, 출력을 간결하게 설명합니다.
-- **인라인 주석**: 코드 자체에서 자명하지 않은 로직에만 사용합니다.
-- **섹션 마커나 장식적 주석 금지**: 주석 배너, 구분선 또는 장식적 마커를 추가하지 않습니다.
+ -  **코드 내 모든 곳에 영어 사용**: 변수 이름, 문자열 리터럴, 주석, 테스트
+    데이터는 모두 영어로 작성합니다(예: `"Name"`, `"Sales"`, `"Employee List"`).
+ -  **문서 주석**: Rust에는 `///`, TypeScript에는 `/** */`를 사용해 입력, 동작,
+    출력을 간결하게 적습니다.
+ -  **인라인 주석**: 코드만 보고 바로 파악하기 어려운 로직에만 작성합니다.
+ -  **장식용 주석 금지**: 주석 배너, 구분선, 이모지를 넣지 않습니다.
 
-## 새 기능 추가
 
-새 기능을 구현할 때 다음 단계를 따릅니다:
+새 기능 추가
+------------
+
+Rust와 Node.js 전반에 새 기능을 구현할 때는 다음 단계를 따르세요.
 
 ### 1단계: XML 타입 (필요한 경우)
 
-기능에 새로운 OOXML XML 구조가 필요한 경우 `crates/sheetkit-xml/src/`에 serde 기반 타입을 추가합니다. 관련된 OOXML 파트에 따라 새 파일을 만들거나 기존 파일을 확장합니다.
+새 OOXML XML 구조가 필요하면 `crates/sheetkit-xml/src/`에 serde 기반 타입을
+추가합니다. 다루는 OOXML 파트에 따라 새 모듈을 만들거나 기존 모듈을 확장하세요.
 
 ### 2단계: 핵심 비즈니스 로직
 
-`crates/sheetkit-core/src/`에 기능을 구현합니다. 여러 기여자가 동시에 작업할 때 병합 충돌을 최소화하기 위해 로직을 자체 모듈 파일 (예: `feature_name.rs`)에 배치합니다.
+`crates/sheetkit-core/src/`에 기능을 구현합니다. 여러 기여자가 동시에 작업할 때
+병합 충돌을 줄이기 위해 `crates/sheetkit-core/src/workbook/` 같은 큰 기존
+모듈에 덧붙이지 말고 독립 모듈 파일(예: `feature_name.rs`)로 분리하세요.
 
-같은 파일 내의 `#[cfg(test)]` 인라인 테스트 모듈에 테스트를 작성합니다. 테스트는 사소한 속성이 아닌 필수적인 동작을 검증해야 합니다.
+핵심 동작을 검증하는 단위 테스트는 같은 파일 안의 `#[cfg(test)]` 모듈에
+작성하고, 새 모듈을 `crates/sheetkit-core/src/lib.rs`에 등록하세요.
 
-`crates/sheetkit-core/src/lib.rs`에 새 모듈을 등록합니다.
+### 3단계: 파사드 재내보내기 (필요한 경우)
 
-### 3단계: facade 재내보내기 (필요한 경우)
-
-최종 사용자가 접근해야 하는 새로운 공개 타입이 도입된 경우 `crates/sheetkit/src/lib.rs`를 통해 재내보내기되는지 확인합니다.
+사용자가 직접 가져다 써야 하는 공개 타입을 추가했다면
+`crates/sheetkit/src/lib.rs`에서 재내보내기하세요.
 
 ### 4단계: Node.js 바인딩
 
-`packages/sheetkit/src/lib.rs`에 napi 바인딩을 추가합니다:
+`packages/sheetkit/src/lib.rs`에 napi 바인딩을 추가합니다.
 
-- 핵심 구현에 위임하는 `#[napi]` 메서드를 `Workbook` 클래스에 추가합니다.
-- 새로운 설정이나 결과 타입에 대해 `#[napi(object)]` 구조체를 정의합니다.
-- 다형 매개변수나 반환 값에 `Either` 타입을 사용합니다.
+ -  핵심 구현에 위임하는 `#[napi]` 메서드를 `Workbook`에 추가합니다.
+ -  새 설정이나 결과 타입에 `#[napi(object)]` 구조체를 정의합니다.
+ -  다형 매개변수나 반환 값에는 `Either` 타입을 사용합니다.
 
-그런 다음 `packages/sheetkit/index.ts`의 TypeScript 래퍼를 업데이트합니다:
+이어서 `packages/sheetkit/index.ts`의 TypeScript 래퍼를 갱신합니다.
 
-- `this.#native`에 위임하는 해당 메서드를 `Workbook` 클래스에 추가합니다.
-- napi 생성 `binding.d.ts` 시그니처와 일치하는 타입 어노테이션을 추가합니다.
-- 새로운 타입을 `binding.js`에서 재내보내기합니다.
+ -  `this.#native`에 위임하는 메서드를 `Workbook`에 추가합니다.
+ -  napi가 생성한 `binding.d.ts` 시그니처에 맞춰 타입 어노테이션을 작성합니다.
+ -  새 공개 타입을 `binding.js`에서 재내보내기합니다.
 
-WebAssembly 선언 파일과 브라우저 wrapper는 패키지를 build할 때 이 파일들에서 만들어지므로, 새 메서드를 위해 `@sheetkit/wasm`이나 `@sheetkit/browser`에 따로 작성할 것은 없습니다. 다만 wrapper에서 런타임별 API(`Buffer`, `node:*` 모듈 등 브라우저에 없는 API)가 필요하면 `packages/sheetkit/platform.ts`를 거쳐 사용하고, 브라우저 구현을 `packages/browser/src/platform.ts`에 추가하세요. 그렇지 않으면 브라우저 build가 컴파일되지 않거나 다르게 동작합니다.
+`pnpm -r build`를 실행하면 WebAssembly 선언 파일과 브라우저 래퍼가 이
+파일들에서 자동으로 만들어지므로 `@sheetkit/wasm`이나 `@sheetkit/browser`에
+중복 바인딩을 작성할 필요는 없습니다. 다만 `Buffer`, `node:*` 모듈 등
+브라우저에 없는 런타임별 API는 반드시 `packages/sheetkit/platform.ts`를 거쳐
+호출하고 `packages/browser/src/platform.ts`에 웹 구현을 추가해야 브라우저
+빌드가 정상적으로 컴파일되고 동일하게 동작합니다.
 
 ### 5단계: Node.js 테스트
 
-`packages/sheetkit/__test__/index.spec.ts`에 새 바인딩을 다루는 테스트 케이스를 추가합니다.
+`packages/sheetkit/__test__/*.spec.ts` 아래에 기능별 테스트 파일(예:
+`sparkline.spec.ts`, `vba.spec.ts`, `trust-level.spec.ts`)을 추가해 바인딩을
+검증하세요. 일반적인 워크북 동작을 추가하는 경우라면
+`packages/sheetkit/__test__/index.spec.ts`를 확장하세요.
 
 ### 6단계: 재빌드 및 검증
 
-napi 바인딩을 재빌드하고 전체 검증 체크리스트를 실행합니다 (5절 참조).
+바인딩을 다시 빌드하고 [검증 체크리스트](#검증-체크리스트) 전체를 실행하세요.
 
-## 워크스페이스 레이아웃
+
+워크스페이스 레이아웃
+---------------------
 
 ### Cargo 워크스페이스
 
-Cargo 워크스페이스에는 다음이 포함됩니다:
+Cargo 워크스페이스는 다음 멤버로 구성됩니다.
 
-- `crates/sheetkit-xml`
-- `crates/sheetkit-core`
-- `crates/sheetkit`
-- `packages/sheetkit` (napi-rs 크레이트, Cargo.toml에서 이름은 `sheetkit-node`)
-- `examples/rust`
-- `benchmarks/rust`와 `benchmarks/rust-comparison`
-- `vendor/zip` (vendored ZIP fork)
+ -  `crates/sheetkit-xml`
+ -  `crates/sheetkit-core`
+ -  `crates/sheetkit`
+ -  `packages/sheetkit` (`Cargo.toml` 패키지 이름: `sheetkit-node`)
+ -  `examples/rust`
+ -  `benchmarks/rust` 및 `benchmarks/rust-comparison`
+ -  `vendor/zip` (벤더링된 ZIP 포크)
 
 ### pnpm 워크스페이스
 
-pnpm 워크스페이스에는 다음이 포함됩니다:
+pnpm 워크스페이스는 다음 패키지 그룹을 포함합니다.
 
-- `packages/*`
-- `examples/*`
-- `benchmarks/*`
+ -  `packages/*`
+ -  `examples/*`
+ -  `benchmarks/*`
 
-## 주요 의존성
 
-| 크레이트 | 용도 |
-| --- | --- |
-| `quick-xml` | XML 파싱 및 직렬화 (`serialize` 및 `overlapped-lists` 기능 포함) |
-| `serde` | XML 타입을 위한 파생 기반 (역)직렬화 |
-| `zip` | .xlsx 파일을 위한 ZIP 아카이브 처리 (`deflate` 기능 포함) |
-| `thiserror` | 에러 타입 정의 |
-| `nom` | 수식 문자열 파싱 (AST 생성) |
-| `napi` / `napi-derive` | Node.js 네이티브 애드온 바인딩 (v3, compat-mode 없음) |
-| `jiff` | 공개 Rust civil 날짜/시각 타입 및 시스템 시계·시간대 처리 |
-| `tempfile` | 임시 spool 파일과 테스트의 임시 파일 생성. WASI에서는 바인딩이 `TMPDIR`을 사용하도록 설정합니다 |
-| `pretty_assertions` | 테스트에서 개선된 어설션 diff 출력 |
+의존성
+------
 
-## 자주 발생하는 문제
+아래 표는 Rust 워크스페이스 전반에서 사용하는 주요 크레이트 목록입니다.
 
-### cargo fmt 부작용
+| 크레이트               | 용도                                                               |
+| ---------------------- | ------------------------------------------------------------------ |
+| `quick-xml`            | XML 파싱 및 직렬화(`serialize`, `overlapped-lists` 기능 포함)      |
+| `serde`                | XML 타입용 파생 기반 직렬화 및 역직렬화                            |
+| `zip`                  | `.xlsx` 파일용 ZIP 아카이브 처리(`deflate` 기능 포함)              |
+| `thiserror`            | 오류 타입 정의용 파생 매크로                                       |
+| `nom`                  | 수식 문자열을 AST로 파싱                                           |
+| `napi` / `napi-derive` | Node.js 네이티브 애드온 바인딩(v3, compat-mode 미사용)             |
+| `jiff`                 | 공개 Rust civil 날짜·시각 타입과 시스템 시계·시간대 처리           |
+| `tempfile`             | 임시 스풀 파일과 테스트용 임시 파일 생성(WASI에서는 `TMPDIR` 사용) |
+| `pretty_assertions`    | 테스트에서 가독성 높은 어설션 diff 출력                            |
 
-`cargo fmt`가 직접 변경하지 않은 크레이트의 파일을 재포매팅할 수 있습니다. 포매팅 후 항상 `git diff`를 확인하고 재포매팅된 파일을 커밋에 포함합니다.
+
+자주 발생하는 문제
+------------------
 
 ### ZIP 압축 옵션
 
-ZIP 항목을 쓸 때 항상 다음을 사용합니다:
+ZIP 엔트리를 기록할 때는 항상 Deflated 압축 방식을 지정하세요.
 
-```rust
+~~~~ rust
 SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
-```
+~~~~
 
-### 빌드 파이프라인
+### 커밋 파일 스테이징
 
-`pnpm build`는 세 단계를 실행합니다: `build:napi` (Rust + napi 코드 생성으로 `binding.js`/`binding.d.ts` 출력) -> `typecheck` (tsc --noEmit) -> `build:ts` (tsdown으로 `.ts`를 `.js`로 트랜스파일하고 `.d.ts` 생성). TypeScript 소스(`index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`, `platform.ts`)와 생성된 `binding.js`/`binding.d.ts`가 커밋되고, tsdown의 `.js`와 `.d.ts` 출력은 gitignore 처리됩니다.
-
-### 파일 구성
-
-새 기능은 기존의 큰 파일 (특히 `workbook.rs`)에 추가하지 말고 자체 소스 파일에 배치합니다. 이렇게 하면 여러 사람이 동시에 다른 기능을 작업할 때 병합 충돌이 줄어듭니다.
-
-### 커밋을 위한 파일 스테이징
-
-변경한 특정 파일만 스테이징합니다. `git add -A`나 `git add .`를 사용하지 않습니다. 이는 생성된 파일, 테스트 출력 또는 기타 의도하지 않은 변경 사항을 실수로 포함할 수 있습니다.
+직접 수정한 파일만 지정해 스테이징하세요. `git add -A`나 `git add .`를 실행하면
+생성된 산출물, 테스트 파일, 의도하지 않은 변경 사항이 함께 포함될 수 있습니다.
 
 ### 테스트 출력 파일
 
-테스트에서 생성된 `.xlsx` 파일은 gitignore 처리되며 저장소에 커밋해서는 안 됩니다.
+`fixtures/` 바깥에서 테스트가 생성한 `.xlsx` 파일은 gitignore 처리되므로
+저장소에 커밋하지 마세요.
 
 ### 네임스페이스 접두사 처리
 
-일부 OOXML 네임스페이스 접두사 (`dc:`, `dcterms:`, `cp:`, `vt:`)는 serde로 처리할 수 없으며 수동 quick-xml Writer/Reader 코드가 필요합니다. 기능이 문서 속성이나 유사한 네임스페이스 접두사 요소를 포함하는 경우 수동 직렬화/역직렬화 로직을 작성해야 합니다.
+일부 OOXML 네임스페이스 접두사(`dc:`, `dcterms:`, `cp:`, `vt:`)는 `serde`가
+자동으로 처리하지 못하므로 `quick-xml` 리더와 라이터를 직접 작성해야 합니다.
 
 ### 수식 파서
 
-`crates/sheetkit-core/src/formula/parser.rs`의 수식 파서는 리터럴, 참조, 함수 이름을 `nom` 조합자로 읽고, `parse_expr`는 중첩된 식을 재귀 대신 명시적인 heap stack에 둡니다. 새 구문도 네이티브 stack을 쓰지 않게 하세요. WebAssembly에서는 이 stack이 JavaScript engine의 stack이며 작을 수 있습니다.
+`crates/sheetkit-core/src/formula/parser.rs`의 수식 파서는 리터럴, 참조, 함수
+이름을 `nom` 콤비네이터로 읽으며 `parse_expr`는 중첩 식을 재귀 호출 대신 명시적
+힙 스택에서 처리합니다. WebAssembly에서는 네이티브 호출 스택이 JavaScript
+엔진의 작은 스택을 사용하므로 새 수식 문법도 네이티브 스택을 쓰지 않도록
+구현하세요.

@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: SheetKit
-  text: 고성능 SpreadsheetML 라이브러리
-  tagline: 네이티브 속도로 Excel (.xlsx) 파일을 읽고 씁니다. Rust로 작성되었으며, TypeScript 바인딩을 함께 제공합니다.
+  text: Rust와 TypeScript용 SpreadsheetML 라이브러리
+  tagline: Rust, Node.js, 브라우저 환경에서 Excel(.xlsx) 파일을 읽고 씁니다.
   image: /logo.svg
   actions:
     - theme: brand
@@ -18,13 +18,11 @@ hero:
       link: https://github.com/Nebu1eto/sheetkit
 
 features:
-  - icon: ⚡
-    title: 네이티브 성능
-    details: Rust로 작성되어 높은 처리량과 낮은 메모리 사용량을 제공합니다. 대용량 스프레드시트 처리에 적합합니다.
-  - icon: 📊
-    title: 완전한 SpreadsheetML 지원
-    details: 스타일, 차트, 이미지, 수식, 조건부 서식, 데이터 유효성 검사, 피벗 테이블, 스트리밍 쓰기 등 다양한 기능을 지원합니다.
-  - icon: 🔒
-    title: 타입 안전한 듀얼 런타임
-    details: Rust와 TypeScript 모두에서 타입 안전한 API를 제공합니다. napi-rs 기반의 Node.js 바인딩으로 동일한 라이브러리를 네이티브 또는 JavaScript에서 사용할 수 있습니다.
+  - title: Rust 코어와 스트리밍 입출력
+    details: Rust로 구현한 스트리밍 라이터, 순방향 XML 리더, raw 버퍼 전송으로 대용량 워크북에서도 메모리 사용량을 제한합니다.
+  - title: 폭넓은 SpreadsheetML 기능
+    details: 164개 수식 함수, 57종 차트, 스타일, 이미지, 도형, 피벗 테이블, 데이터 유효성 검사, 조건부 서식, 파일 암호화를 지원합니다.
+  - title: Rust, Node.js, WebAssembly
+    details: Rust와 TypeScript 모두에서 정적 타입 API를 사용할 수 있습니다. Node.js 바인딩은 napi-rs로 Rust 코어를 감싸며, 브라우저 빌드는 WebAssembly로 컴파일됩니다.
 ---
+

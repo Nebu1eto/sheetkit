@@ -1,45 +1,60 @@
-# Getting Started with SheetKit
+Getting Started with SheetKit
+=============================
 
-SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript.
-The Rust core handles all Excel (.xlsx) processing, and napi-rs bindings bring the same performance to TypeScript with minimal overhead.
+SheetKit reads and writes Excel (`.xlsx`) files from Rust and TypeScript. A
+single Rust core handles all SpreadsheetML processing, while napi-rs bindings
+expose it to Node.js and a WebAssembly build targets browsers.
 
-## Why SheetKit?
 
-- **Native Performance**: Rust core with low-overhead Node.js bindings for large spreadsheets
-- **Low FFI Overhead**: Raw buffer transfer between Node.js and Rust reduces boundary overhead
-- **Type Safe**: Strongly typed APIs for both Rust and TypeScript
-- **Feature Coverage**: 110+ formula functions, 43 chart types, and streaming writer support
+Why SheetKit?
+-------------
 
-## Installation
+SheetKit shares one Rust core across every supported runtime:
 
-### Rust Library
+ -  **Rust execution**: One core handles parsing, formula evaluation, and
+    serialization across Rust, Node.js, and WebAssembly targets.
+ -  **Bulk buffer transfer**: Raw buffer transfer moves sheet rows between Rust
+    and JavaScript without per-cell FFI calls.
+ -  **Typed APIs**: Rust types and TypeScript definitions mirror each other
+    with matching defaults and errors.
+ -  **Broad SpreadsheetML coverage**: Supports 164 formula functions, 57 chart
+    types, styles, pivot tables, encryption, and streaming I/O.
 
-Add SheetKit using `cargo add` (recommended):
 
-```bash
+Installation
+------------
+
+### Rust library
+
+Add SheetKit with `cargo add` (recommended).
+
+~~~~ bash
 cargo add sheetkit
-```
+~~~~
 
-Or manually add to your `Cargo.toml`:
+Or add the dependency directly to your `Cargo.toml` file.
 
-```toml
+~~~~ toml
 [dependencies]
 sheetkit = { version = "1.1.1" }
-```
+~~~~
 
-For encryption support:
+Enable the `encryption` feature flag if you need password-protected `.xlsx`
+files.
 
-```bash
+~~~~ bash
 cargo add sheetkit --features encryption
-```
+~~~~
 
-[View on crates.io](https://crates.io/crates/sheetkit)
+[View on crates.io]
 
-### Node.js Library
+[View on crates.io]: https://crates.io/crates/sheetkit
 
-Install via your preferred package manager:
+### Node.js library
 
-```bash
+Install `@sheetkit/node` with your package manager.
+
+~~~~ bash
 # npm
 npm install @sheetkit/node
 
@@ -48,67 +63,101 @@ yarn add @sheetkit/node
 
 # pnpm
 pnpm add @sheetkit/node
-```
+~~~~
 
-Requires Node.js 24 or later.
+SheetKit requires Node.js 24 or later. Prebuilt binaries ship for common
+platforms, so you only need a Rust toolchain when building from source or
+targeting an unsupported platform.
 
-Note: Prebuilt binaries are provided for common platforms. A Rust toolchain is needed only when building from source or when a prebuilt binary is unavailable.
+[View on npm]
 
-[View on npm](https://www.npmjs.com/package/@sheetkit/node)
+[View on npm]: https://www.npmjs.com/package/@sheetkit/node
 
-### Deno / Bun
+### Browser (WebAssembly)
 
-SheetKit's Node.js bindings use [napi-rs](https://napi.rs/), which is compatible with other JavaScript runtimes that support Node-API. You can use the same `@sheetkit/node` package in Deno and Bun.
+Install `@sheetkit/browser` to run SheetKit in web pages and module Web Workers
+on top of WebAssembly.
+
+~~~~ bash
+npm install @sheetkit/browser
+~~~~
+
+See the [Browser and Web Workers guide](./guide/browser.md) for bundler setup,
+in-memory file helpers, and Web Worker examples.
+
+### Deno and Bun
+
+Because `@sheetkit/node` uses [napi-rs], it also runs in JavaScript runtimes
+that support Node-API.
 
 **Deno**
 
-Deno supports napi-rs native addons via the [`--allow-ffi`](https://docs.deno.com/runtime/fundamentals/security/#ffi-(foreign-function-interface)) permission flag. Install the package with `npm:` specifier or add it to your import map, then run with the FFI permission enabled:
+Deno supports napi-rs native addons when you grant the [`--allow-ffi`]
+permission. Import `@sheetkit/node` using an `npm:` specifier (or map it in
+`deno.json`), then run your script with `--allow-ffi`.
 
-```bash
+~~~~ bash
 deno run --allow-ffi main.ts
-```
+~~~~
 
-```typescript
+Save the following script as `main.ts` to verify the Deno setup.
+
+~~~~ typescript
 import { Workbook } from "npm:@sheetkit/node";
 
 const wb = new Workbook();
 wb.setCellValue("Sheet1", "A1", "Hello from Deno");
 await wb.save("output.xlsx");
-```
+~~~~
 
 **Bun**
 
-Bun supports [Node-API natively](https://bun.com/docs/runtime/node-api). Install and use the package just like in Node.js:
+Bun supports [Node-API natively]. Install `@sheetkit/node` the same way as in
+Node.js.
 
-```bash
+~~~~ bash
 bun add @sheetkit/node
-```
+~~~~
 
-```typescript
+Create a workbook in Bun with the same TypeScript API.
+
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
 const wb = new Workbook();
 wb.setCellValue("Sheet1", "A1", "Hello from Bun");
 await wb.save("output.xlsx");
-```
+~~~~
 
-### CLI Tool
+[napi-rs]: https://napi.rs/
+[`--allow-ffi`]: https://docs.deno.com/runtime/fundamentals/security/#ffi-(foreign-function-interface)
+[Node-API natively]: https://bun.com/docs/runtime/node-api
 
-For command-line operations (sheet inspection, data conversion, etc.):
+### CLI tool
 
-```bash
+Install the command-line tool to inspect sheets, read cells, and convert
+workbooks to CSV.
+
+~~~~ bash
 cargo install sheetkit --features cli
-```
+~~~~
 
-See the [CLI Guide](./guide/cli.md) for usage examples.
+See the [CLI Guide](./guide/cli.md) for available subcommands and flags.
 
-## Quick Start
 
-### Creating a Workbook and Writing Cells
+Quick start
+-----------
+
+### Creating a workbook and writing cells
+
+Create an empty workbook, populate typed cells, read a value back, and save the
+result to disk.
 
 **Rust**
 
-```rust
+In Rust, wrap values in `CellValue` and save with `wb.save`.
+
+~~~~ rust
 use sheetkit::{CellValue, Workbook};
 
 fn main() -> sheetkit::Result<()> {
@@ -128,11 +177,14 @@ fn main() -> sheetkit::Result<()> {
     wb.save("output.xlsx")?;
     Ok(())
 }
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+In TypeScript, pass native JavaScript primitives directly and `await` the
+asynchronous `save` call.
+
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
 const wb = new Workbook();
@@ -141,7 +193,7 @@ const wb = new Workbook();
 wb.setCellValue("Sheet1", "A1", "Name");
 wb.setCellValue("Sheet1", "B1", 42);
 wb.setCellValue("Sheet1", "C1", true);
-wb.setCellValue("Sheet1", "D1", null); // clear/empty
+wb.setCellValue("Sheet1", "D1", null); // Clear cell to empty
 
 // Read a cell value
 const val = wb.getCellValue("Sheet1", "A1");
@@ -149,13 +201,19 @@ console.log("A1 =", val); // "Name"
 
 // Save to file
 await wb.save("output.xlsx");
-```
+~~~~
 
-### Opening an Existing File
+### Opening an existing file
+
+Open an existing `.xlsx` file, list its sheet names, and read cell `A1` from
+the first sheet.
 
 **Rust**
 
-```rust
+Open the workbook with `Workbook::open` and pass the first sheet name to
+`get_cell_value`.
+
+~~~~ rust
 use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
@@ -171,11 +229,13 @@ fn main() -> sheetkit::Result<()> {
 
     Ok(())
 }
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Await `Workbook.open`, then read `wb.sheetNames` and call `getCellValue`.
+
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
 const wb = await Workbook.open("input.xlsx");
@@ -186,87 +246,142 @@ console.log("Sheets:", wb.sheetNames);
 // Read a cell from the first sheet
 const val = wb.getCellValue(wb.sheetNames[0], "A1");
 console.log("A1 =", val);
-```
+~~~~
 
-## Core Concepts
 
-### CellValue Types
+Core concepts
+-------------
 
-SheetKit uses a typed cell value model. Every cell holds one of these variants:
+### CellValue types
 
-| Type    | Rust                                            | TypeScript               |
-| ------- | ----------------------------------------------- | ------------------------ |
-| String  | `CellValue::String(String)`                     | `string`                 |
-| Number  | `CellValue::Number(f64)`                        | `number`                 |
-| Bool    | `CellValue::Bool(bool)`                         | `boolean`                |
-| Empty   | `CellValue::Empty`                              | `null`                   |
-| Date    | `CellValue::Date(f64)`                          | `DateValue` (`{ type: 'date', serial: number, iso: string \| null }`; writes accept `DateValueInput` with optional `iso?: string \| null`) |
-| Formula | `CellValue::Formula { expr, result }`           | `FormulaValue` from `getCellValue` (`getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput`) |
-| Error   | `CellValue::Error(String)`                      | *(read-only)*            |
+SheetKit uses a typed cell value model. Each cell holds one of seven value
+types:
 
-### Date Values
+| Type    | Rust                                  | TypeScript                                            |
+| ------- | ------------------------------------- | ----------------------------------------------------- |
+| String  | `CellValue::String(String)`           | `string`                                              |
+| Number  | `CellValue::Number(f64)`              | `number`                                              |
+| Bool    | `CellValue::Bool(bool)`               | `boolean`                                             |
+| Empty   | `CellValue::Empty`                    | `null`                                                |
+| Date    | `CellValue::Date(f64)`                | `DateValue` (reads) / `DateValueInput` (writes)       |
+| Formula | `CellValue::Formula { expr, result }` | `FormulaValue` (reads) / `FormulaValueInput` (writes) |
+| Error   | `CellValue::Error(String)`            | `string` *(read-only)*                                |
 
-Dates are stored as Excel serial numbers, where serial 1 is 1900-01-01 and serial 61 is 1900-03-01 (accounting for Excel's 1900 leap-year bug, where serial 60 is the nonexistent 1900-02-29). A date-time serial is the date's whole-day serial plus the fraction of the day since midnight (0.5 at noon). For dates before the epoch, the result can be negative: `1899-12-30T12:00:00` becomes `-0.5`. The reverse date conversion rejects serials below 1.
+In TypeScript, formula cells return different shapes depending on the read API:
 
-`set_cell_value` / `setCellValue` automatically applies a date format when writing a plain date value.
+ -  `getCellValue` returns a `FormulaValue` object containing the expression
+    and cached result.
+ -  `getRows` attaches a `formula` field to formula cells.
+ -  `SheetData` returns the formula expression as the cell value.
+ -  `getRowsRaw` stores the formula expression in `cellStringValues`.
+ -  Write APIs accept `FormulaValueInput`.
+
+See [Cell Operations](./api-reference/cell.md) for the full type definitions.
+
+### Date values
+
+Dates are stored as Excel serial numbers. Serial `1` represents `1900-01-01`,
+and serial `61` represents `1900-03-01` (matching Excel's 1900 leap-year bug,
+where serial `60` is the nonexistent `1900-02-29`).
+
+A date-time serial adds the fraction of the day since midnight (`0.5` at noon)
+to the whole-day serial. Dates before the epoch produce negative values (for
+example, `1899-12-30T12:00:00` is `-0.5`), though reverse date conversion
+rejects serials below `1`.
+
+Calling `set_cell_value` / `setCellValue` with a plain date value automatically
+applies a default date number format.
 
 **Rust**
 
-```rust
+Write a date cell using `CellValue::Date`.
+
+~~~~ rust
 use sheetkit::{CellValue, Workbook};
 
 let mut wb = Workbook::new();
 
 // Excel serial 45292 = 2024-01-01
 wb.set_cell_value("Sheet1", "A1", CellValue::Date(45292.0))?;
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Write a date cell by passing an object with `type: "date"` and a `serial`
+number.
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 
 // Excel serial 45292 = 2024-01-01
 wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45292 });
-```
+~~~~
 
-Every `DateValue` returned on read (native results such as `getCellValue` and `evaluateFormula`, as well as `SheetData` and `toJSON`) has `type: 'date'`, `serial: number`, and an own `iso: string | null` property. Both native reads and `SheetData`/`toJSON` produce the same `iso` strings (such as `"2024-01-01"`, `"2024-01-01T12:00:00"`, or `"+10000-01-01"` through `"+262142-12-31"`), and return `iso: null` when conversion fails (non-finite serials, serials below `1`, serials at `95051806` and above, or when the rounded time reaches `24:00:00`). Write APIs accept `DateValueInput` where `iso` is optional and ignored. Invalid stored cell values can fail the read before this conversion. See [DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript).
+In TypeScript, every `DateValue` returned on read (from `getCellValue`,
+`evaluateFormula`, `SheetData`, and `toJSON`) includes three properties:
 
-### Cell References
+ -  `type`: Always `'date'`.
+ -  `serial`: The numeric Excel serial value.
+ -  `iso`: An ISO-8601 string (such as `"2024-01-01"`, `"2024-01-01T12:00:00"`,
+    or `"+10000-01-01"` through `"+262142-12-31"`), or `null` when conversion
+    fails.
 
-Cell references use A1-style notation: a column letter followed by a 1-based row number.
+The `iso` field is `null` for non-finite serials, serials below `1` or at
+`95051806` and above, and values whose rounded time reaches `24:00:00`. Write
+APIs accept `DateValueInput`, where `iso` is optional and ignored. Malformed
+cell contents can still fail the read before conversion runs. See
+[DateValue (TypeScript)](./api-reference/cell.md#datevalue-typescript).
 
-- `"A1"` -- column A, row 1
-- `"B2"` -- column B, row 2
-- `"AA100"` -- column AA (27th column), row 100
+### Cell references
 
-### Sheet Names
+Cell references use A1-style notation, combining a column letter with a 1-based
+row number:
 
-Sheet names are case-sensitive strings. A new workbook starts with a single sheet named `"Sheet1"`.
+ -  `"A1"`: column A, row 1.
+ -  `"B2"`: column B, row 2.
+ -  `"AA100"`: column AA (column 27), row 100.
 
-### 1-Based vs 0-Based Indexing
+### Sheet names
 
-- **Rows**: 1-based (row 1 is the first row)
-- **Column numbers**: 1-based (column 1 = "A")
-- **Sheet indices**: 0-based (the first sheet has index 0)
+Sheet names are case-sensitive strings. A new workbook starts with a single
+sheet named `"Sheet1"`.
 
-### Style System
+### 1-based vs 0-based indexing
+
+SheetKit uses 1-based indexing for rows and columns, and 0-based indexing for
+sheets:
+
+ -  **Rows**: 1-based (row 1 is the first row).
+ -  **Column numbers**: 1-based (column 1 is `"A"`).
+ -  **Sheet indices**: 0-based (the first sheet has index `0`).
+
+### Style system
 
 Styles follow a register-then-apply pattern:
 
-1. Define a `Style` struct/object with font, fill, border, alignment, and number format options.
-2. Register it with `add_style` / `addStyle` to get a numeric style ID.
-3. Apply the style ID to cells, rows, or columns.
+1.  Define a `Style` struct or object with font, fill, border, alignment, and
+    number format options.
+2.  Register it with `add_style` / `addStyle` to receive a numeric style ID.
+3.  Apply that style ID to cells, rows, or columns.
 
-Style deduplication is automatic. Registering two identical styles returns the same ID.
+Style deduplication is automatic. Registering two identical styles returns the
+same ID.
 
-## Working with Styles
 
-The example below uses a reusable style definition, registers it once, and applies the returned style ID to target cells. This pattern keeps style records compact and avoids duplicated style entries in `styles.xml`.
+Working with styles
+-------------------
+
+Register a reusable style once and apply its ID to target cells. Reusing style
+IDs keeps `styles.xml` compact and avoids duplicate style records.
 
 **Rust**
 
-```rust
+Define a `Style` struct, register it with `add_style`, and apply the returned
+ID to cell `A1`.
+
+~~~~ rust
 use sheetkit::{
     CellValue, FillStyle, FontStyle, PatternType, Style, StyleColor, Workbook,
 };
@@ -291,11 +406,16 @@ let style_id = wb.add_style(&Style {
 
 wb.set_cell_style("Sheet1", "A1", style_id)?;
 wb.save("styled.xlsx")?;
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Register the style object with `addStyle`, apply it with `setCellStyle`, and
+await `save`.
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 wb.setCellValue("Sheet1", "A1", "Styled");
 
@@ -306,16 +426,23 @@ const styleId = wb.addStyle({
 
 wb.setCellStyle("Sheet1", "A1", styleId);
 await wb.save("styled.xlsx");
-```
+~~~~
 
-## Working with Charts
 
-Add a chart by specifying the anchor range (top-left and bottom-right cells), chart type, and data series.
-Anchor cells control where the chart is placed on the sheet, while `categories` and `values` control which data is plotted. Keep category and value ranges aligned to avoid misleading chart output.
+Working with charts
+-------------------
+
+Add a chart by specifying the anchor range (top-left and bottom-right cells),
+chart type, and data series. Anchor cells place the chart on the sheet, while
+`categories` and `values` select the plotted data. Keep category and value
+ranges aligned so the chart renders as expected.
 
 **Rust**
 
-```rust
+Populate sample revenue rows and attach a column chart anchored from `D1` to
+`K15`.
+
+~~~~ rust
 use sheetkit::{CellValue, ChartConfig, ChartSeries, ChartType, Workbook};
 
 let mut wb = Workbook::new();
@@ -349,11 +476,15 @@ wb.add_chart(
 )?;
 
 wb.save("chart.xlsx")?;
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Create the same revenue series and column chart in TypeScript.
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 
 // Prepare data
@@ -379,19 +510,30 @@ wb.addChart("Sheet1", "D1", "K15", {
 });
 
 await wb.save("chart.xlsx");
-```
+~~~~
 
-## StreamWriter for Large Files
 
-`StreamWriter` spools completed row XML to a temporary file instead of keeping all rows in memory; it buffers the current row and keeps sheet metadata such as column settings and merged ranges in memory. Each `write_row()` call serializes the row as XML and writes it through a buffer to the temporary file. When saved, the row data is streamed from the temp file directly into the ZIP archive.
+StreamWriter for large files
+----------------------------
 
-Rows must be written in ascending order, and column widths must be set before writing any rows. After `apply_stream_writer`, cell values in the streamed sheet cannot be read directly -- save the workbook and reopen it to read the data.
+`StreamWriter` writes completed row XML to a temporary file instead of keeping
+all rows in memory. It buffers only the active row and keeps sheet metadata
+(such as column settings and merged ranges) in memory. Each `write_row()` call
+serializes a row as XML and appends it to the temporary file; on save, SheetKit
+streams that file directly into the ZIP archive.
 
-Use this pattern for batch exports, ETL jobs, and other pipelines that produce row data incrementally.
+Write rows in ascending order, and set column widths before writing any rows.
+After `apply_stream_writer`, you cannot read cell values directly from the
+streamed sheet; save the workbook and reopen it to read the data.
+
+Use this pattern for batch exports, ETL jobs, and pipelines that generate rows
+incrementally.
 
 **Rust**
 
-```rust
+Stream 10,000 rows into `LargeSheet` and apply the writer before saving.
+
+~~~~ rust
 use sheetkit::{CellValue, Workbook};
 
 let mut wb = Workbook::new();
@@ -418,11 +560,15 @@ for i in 2..=10_001 {
 // Apply the stream writer output to the workbook
 wb.apply_stream_writer(sw)?;
 wb.save("large.xlsx")?;
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Run the same streaming write loop in TypeScript and await `save`.
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 const sw = wb.newStreamWriter("LargeSheet");
 
@@ -441,16 +587,26 @@ for (let i = 2; i <= 10_001; i++) {
 // Apply the stream writer output to the workbook
 wb.applyStreamWriter(sw);
 await wb.save("large.xlsx");
-```
+~~~~
 
-## Working with Encrypted Files
 
-SheetKit can read and write password-protected .xlsx files. Enable the `encryption` feature in Rust; Node.js bindings always include encryption support.
-This is file-level encryption for OOXML packages, so the file cannot be opened without the password. In production, plan password management and recovery workflows before enabling encrypted export/import paths.
+Working with encrypted files
+----------------------------
+
+SheetKit reads and writes password-protected `.xlsx` files. Enable the
+`encryption` feature in Rust; Node.js bindings always include encryption
+support.
+
+File-level encryption protects the entire OOXML package, so the file cannot be
+opened without the password. Plan password management and recovery workflows
+before adopting encrypted exports in production.
 
 **Rust**
 
-```rust
+Save a workbook with `save_with_password` and reopen it with
+`open_with_password`.
+
+~~~~ rust
 use sheetkit::Workbook;
 
 // Save with password
@@ -459,23 +615,34 @@ wb.save_with_password("encrypted.xlsx", "secret")?;
 
 // Open with password
 let wb2 = Workbook::open_with_password("encrypted.xlsx", "secret")?;
-```
+~~~~
 
 **TypeScript**
 
-```typescript
+Await both `saveWithPassword` and `Workbook.openWithPassword` (synchronous
+`*Sync` counterparts are also available).
+
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
 // Save with password
 const wb = new Workbook();
-wb.saveWithPassword("encrypted.xlsx", "secret");
+await wb.saveWithPassword("encrypted.xlsx", "secret");
 
 // Open with password
-const wb2 = Workbook.openWithPasswordSync("encrypted.xlsx", "secret");
-```
+const wb2 = await Workbook.openWithPassword("encrypted.xlsx", "secret");
+~~~~
 
-## Next Steps
 
-- [API Reference](./api-reference/index.md) -- Full documentation for every method and type.
-- [Architecture](./architecture.md) -- Internal design and crate structure.
-- [Contributing](./contributing.md) -- Development setup and contribution guidelines.
+Next steps
+----------
+
+Explore the rest of the documentation for detailed API references and design
+notes:
+
+ -  [API Reference](./api-reference/index.md): Method signatures, options, and
+    error types for Rust and TypeScript.
+ -  [Architecture](./architecture.md): Internal crate layout, XML parsing, and
+    memory model.
+ -  [Contributing](./contributing.md): Local build setup, test suites, and pull
+    request checks.

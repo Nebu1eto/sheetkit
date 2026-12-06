@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: SheetKit
-  text: High-Performance SpreadsheetML Library
-  tagline: Read and write Excel (.xlsx) files at native speed. Built in Rust with first-class TypeScript bindings.
+  text: SpreadsheetML Library for Rust and TypeScript
+  tagline: Read and write Excel (.xlsx) files from Rust, Node.js, and the browser.
   image: /logo.svg
   actions:
     - theme: brand
@@ -18,13 +18,11 @@ hero:
       link: https://github.com/Nebu1eto/sheetkit
 
 features:
-  - icon: ⚡
-    title: Native Performance
-    details: Written in Rust for high throughput and low memory usage. Handles large spreadsheets efficiently.
-  - icon: 📊
-    title: Complete SpreadsheetML Support
-    details: Styles, charts, images, formulas, conditional formatting, data validation, pivot tables, streaming writer, and more.
-  - icon: 🔒
-    title: Type-Safe Dual Runtime
-    details: Strongly typed APIs in both Rust and TypeScript. Node.js bindings are powered by napi-rs.
+  - title: Rust Core and Streaming I/O
+    details: Built in Rust with a streaming writer, forward XML reader, and raw buffer transfer to keep memory bounded on large workbooks.
+  - title: Broad SpreadsheetML Coverage
+    details: Supports 164 formula functions, 57 chart types, styles, images, shapes, pivot tables, data validation, conditional formatting, and file encryption.
+  - title: Rust, Node.js, and WebAssembly
+    details: Exposes typed APIs in Rust and TypeScript. Node.js bindings wrap the Rust core with napi-rs, and browser builds compile to WebAssembly.
 ---
+
