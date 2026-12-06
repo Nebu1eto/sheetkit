@@ -1,181 +1,355 @@
-# Trust Levels
+Trust Levels
+============
 
-SheetKit opens files from unknown sources with finite limits on size, count, and work, so a hostile file cannot exhaust memory or CPU. Files you produced yourself or received from a source you trust can exceed those limits and still be legitimate. The trust level of a workbook selects which limits apply.
+SheetKit opens files from unknown sources with finite limits on size, count,
+and work so hostile files cannot exhaust memory or CPU. Legitimate files that
+you generate internally or receive from a trusted system can exceed those
+limits. Each workbook carries a trust level that selects which limit profile
+applies:
 
-A workbook is either **untrusted** or **trusted**. Untrusted keeps SheetKit's finite default limits. Trusted lifts SheetKit's quantity limits and keeps Excel's specification limits, the safety checks, the depth limits that protect the stack, and every limit you set explicitly. Memory, disk, and time are then bounded only by the system.
+ -  **`untrusted`**: Applies SheetKit's finite default quantity limits. This is
+    the default for opened files.
+ -  **`trusted`**: Lifts SheetKit's quantity limits while keeping Excel
+    specification limits, structural and safety checks, stack depth bounds, and
+    any explicit limits you pass. Memory, disk, and time are then bounded only
+    by the system. This is the default for newly created workbooks.
 
-## Defaults
+Open a file as `trusted` when it comes from your own systems or another trusted
+source and hits a default limit. Keep the default `untrusted` level for user
+uploads and other files of unknown origin.
 
-| How the workbook was created | Trust level |
-| --- | --- |
-| Opened from a file or buffer (`open`, `openBuffer`, `openWithPassword`, and their variants) | Untrusted, unless the open options say `trusted` |
-| `Workbook::new()` / `new Workbook()` | Trusted |
 
-A new workbook holds only data your application writes into it, so SheetKit treats it as trusted. If that data comes from your users, pass explicit limits to the calls that process it (see [Explicit limits](#explicit-limits)). The limits of `fromJSON` itself do not depend on the trust level.
+Defaults
+--------
 
-## Opening a file as trusted
+The default trust level depends on how the workbook is created or opened:
+
+| Source                                                                                | Trust level                                          |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Opened from a file or buffer (`open`, `openBuffer`, `openWithPassword`, and variants) | `untrusted`, unless `trust` is set to `trusted`      |
+| `Workbook::new()` / `new Workbook()`                                                  | `trusted`                                            |
+| CLI                                                                                   | `untrusted`, or `trusted` when `--trusted` is passed |
+
+A new workbook starts `trusted` because your application supplies its contents.
+If you populate a new workbook with untrusted user input, pass explicit limits
+to save or calculation calls (see [Explicit limits](#explicit-limits)).
+`fromJSON` keeps the same default limits regardless of trust level.
+
+
+Opening a file as trusted
+-------------------------
+
+Pass `Trust::Trusted` in Rust or `{ trust: "trusted" }` in TypeScript when
+opening a file or buffer from a trusted source:
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{OpenOptions, Trust, Workbook};
 
 let opts = OpenOptions::new().trust(Trust::Trusted);
-let wb = Workbook::open_with_options("export.xlsx", &opts)?;
+let wb = Workbook::open_with_options("internal-report.xlsx", &opts)?;
 assert_eq!(wb.trust(), Trust::Trusted);
-```
+~~~~
+
+`OpenOptions::trust` applies to all open functions that take `OpenOptions`
+(`open_with_options`, `open_from_buffer_with_options`,
+`open_with_password_with_options`, and
+`open_from_buffer_with_password_with_options`). `Trust` parses `"trusted"` and
+`"untrusted"` via `FromStr`; any other string returns `Error::InvalidArgument`
+with `trust must be trusted or untrusted`.
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
-const wb = await Workbook.open("export.xlsx", { trust: "trusted" });
+const wb = await Workbook.open("internal-report.xlsx", { trust: "trusted" });
 wb.trust; // 'trusted'
-```
+~~~~
 
-The `trust` option is accepted by every open function, including the buffer and password variants. In Node.js any value other than `'trusted'` or `'untrusted'` throws `invalid argument: trust must be trusted or untrusted`. In Rust, `Trust` parses from `"trusted"` and `"untrusted"` with `str::parse`, and any other string returns `Error::InvalidArgument` with the same message.
+The `trust` option is accepted by `open`, `openSync`, `openBuffer`,
+`openBufferSync`, `openWithPassword`, `openWithPasswordSync`,
+`openBufferWithPassword`, and `openBufferWithPasswordSync`. Any value other
+than `'trusted'` or `'untrusted'` throws
+`invalid argument: trust must be trusted or untrusted`.
 
-## What trusted lifts
 
-Every limit in this table has a finite default for untrusted workbooks and none for trusted ones, except where the Trusted column gives a value.
+What trusted lifts
+------------------
 
-| Area | Limit | Untrusted default | Trusted |
-| --- | --- | --- | --- |
-| Open | Outer input | 128 MiB | unlimited |
-| Open | Archive entries (and central directory, 1 KiB per entry) | 4,096 | unlimited |
-| Open | Declared and actual bytes of one entry | 256 MiB | unlimited |
-| Open | Declared and actual bytes of all entries | 512 MiB | unlimited |
-| Open | Compression ratio of one entry | 100 | unlimited |
-| Open | Bytes of one XML part, including lazy sheet loads | 256 MiB | unlimited |
-| Open | Package bytes retained by the workbook | 512 MiB | unlimited |
-| Open | Parsed XML list elements | 1 GiB | unlimited |
-| Open | XML events buffered while skipping list content, per scope | 4,194,304 | unlimited |
-| Encryption | Container input, stream count, declared stream bytes, read stream bytes, package bytes | 128 MiB, 256, 512 MiB, 128 MiB, 128 MiB | unlimited |
-| Encryption | Key-derivation iterations | 1,000,000 per pass, 3,000,000 in total | unlimited |
-| VBA | All 13 `VbaLimits` fields | finite (64 MiB input) | unlimited |
-| Save | Output bytes, bytes of one XML part, rows, cells | 512 MiB, 128 MiB, 10,000,000, 10,000,000 | unlimited |
-| Stream writer | Cells, row XML, output, configuration entries and bytes | 10,000,000, 16 MiB, 512 MiB, 100,000, 16 MiB | unlimited |
-| Traversal | Cells and output bytes (`getRows`, raw buffers, `toJSON`, rendering) | 10,000,000, 512 MiB | unlimited |
-| Output | CSV (Node.js `toCSV` and CLI `convert` default; Rust `serialize_csv` and `serialize_csv_with_policy` keep the existing 64 MiB cap — use `serialize_csv_with_limit` for an explicit limit) | 64 MiB | unlimited (default) |
-| Output | SVG rendering | 64 MiB | unlimited |
-| Output | HTML (`toHTML`) | 512 MiB | unlimited |
-| Output | `SheetData` positional cells (`toArray`, `rows`) | 10,000,000 or 4 per occupied cell | unlimited |
-| Getters | Repeated payload copies in one call (pictures, comments, threaded comments, conditional formats) | 256 MiB | unlimited |
-| Styles | Style table entries scanned by `addStyle` and `setConditionalFormat` | 130,860 | unlimited |
-| Formula | Nesting depth, binary chain depth | 64, 512 | 128, 4,096 |
-| Formula | Tokens and syntax-tree nodes of one formula | 16,384, 16,384 | 65,536, 32,768 |
-| Formula | All other `FormulaLimits` fields | see [Formula Limits](../api-reference/advanced.md#formula-limits) | unlimited |
+Every limit in this table has a finite default for untrusted workbooks and
+becomes unlimited (or higher, where a numeric value is shown) under `trusted`:
 
-The compression-ratio floor (8 MiB) keeps its value but has no effect while the ratio is unlimited.
+| Area          | Limit                                                                                         | Untrusted default                                                | Trusted            |
+| ------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------ |
+| Open          | Outer input (`maxOuterInputBytes`)                                                            | `128 MiB`                                                        | Unlimited          |
+| Open          | Archive entries (`maxZipEntries`) and central directory (1 KiB per entry)                     | `4,096` (`4 MiB`)                                                | Unlimited          |
+| Open          | Declared and actual bytes of one entry                                                        | `256 MiB`                                                        | Unlimited          |
+| Open          | Declared and actual bytes of all entries                                                      | `512 MiB`                                                        | Unlimited          |
+| Open          | Compression ratio (`maxCompressionRatio`)                                                     | `100`                                                            | Unlimited          |
+| Open          | One XML part (`maxXmlPartBytes`), including lazy sheet loads                                  | `256 MiB`                                                        | Unlimited          |
+| Open          | Retained package bytes (`maxRetainedPackageBytes`)                                            | `512 MiB`                                                        | Unlimited          |
+| Open          | Parsed XML list elements (`maxParsedElementBytes`)                                            | `1 GiB`                                                          | Unlimited          |
+| Open          | Skipped XML events buffered per scope                                                         | `4,194,304`                                                      | Unlimited          |
+| Encryption    | Container input, stream count, declared/read stream bytes, package bytes                      | `128 MiB`, `256`, `512 MiB` / `128 MiB`, `128 MiB`               | Unlimited          |
+| Encryption    | Key-derivation iterations                                                                     | `1,000,000` per pass, `3,000,000` total                          | Unlimited          |
+| VBA           | All 13 `VbaLimits` fields                                                                     | Finite (`64 MiB` input)                                          | Unlimited          |
+| Save          | Output bytes, one XML part, rows, cells                                                       | `512 MiB`, `128 MiB`, `10,000,000`, `10,000,000`                 | Unlimited          |
+| Stream writer | Cells, row XML, output, config entries, config bytes                                          | `10,000,000`, `16 MiB`, `512 MiB`, `100,000`, `16 MiB`           | Unlimited          |
+| Traversal     | Cells and output bytes (`getRows`, raw buffers, `toJSON`, rendering)                          | `10,000,000`, `512 MiB`                                          | Unlimited          |
+| Output        | CSV output (Node.js `toCSV` and CLI `convert` defaults)                                       | `64 MiB`                                                         | Unlimited          |
+| Output        | SVG rendering                                                                                 | `64 MiB`                                                         | Unlimited          |
+| Output        | HTML (`toHTML`)                                                                               | `512 MiB`                                                        | Unlimited          |
+| Output        | `SheetData` positional cells (`toArray`, `rows`)                                              | `10,000,000` or 4 per occupied cell                              | Unlimited          |
+| Getters       | Repeated payload copies per call (pictures, comments, threaded comments, conditional formats) | `256 MiB`                                                        | Unlimited          |
+| Styles        | Style table entries scanned by `addStyle` and `setConditionalFormat`                          | `130,860`                                                        | Unlimited          |
+| Formula       | Nesting depth and binary chain depth                                                          | `64`, `512`                                                      | `128`, `4,096`     |
+| Formula       | Tokens and syntax-tree nodes per formula                                                      | `16,384`, `16,384`                                               | `65,536`, `32,768` |
+| Formula       | All other lifted `FormulaLimits` fields                                                       | See [Formula Limits](../api-reference/formula.md#formula-limits) | Unlimited          |
 
-## What trusted keeps
+The compression-ratio floor (`8 MiB`, `compressionRatioFloorBytes`) keeps its
+value in both modes, though it has no effect while `maxCompressionRatio` is
+unlimited. Rust's `serialize_csv` and `serialize_csv_with_policy` always keep
+the `64 MiB` cap (see [Explicit limits](#explicit-limits)).
 
-These checks run in both modes:
 
-- **Package structure**: ZIP structure checks (end-record search window, overlapping entries, local headers that match the central directory, CRC and declared sizes), part-name and relationship checks, and the compound-file checks of encrypted files. A non-empty entry with no compressed data is still rejected, with the ZIP error `archive entry declares N bytes but holds no compressed data`.
-- **Encryption integrity**: Agile files are verified against their HMAC before their content is parsed. `require_authenticated_encryption` / `requireAuthenticatedEncryption` still refuses Standard Encryption.
-- **Save safety**: the symbolic-link policy, the refusal of non-regular destinations, atomic replacement, XML escaping, and the save-time character filter.
-- **Depth limits**: XML table nesting (128), namespace declarations in scope (128), formula nesting (at most 128), binary operator chains (at most 4,096), and formula evaluation recursion (1,024). On WebAssembly, evaluation also stops at a weighted ceiling on native recursion; see [Known Limitations](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
-- **Formula input**: the text of one formula is limited to 32,768 bytes by default, which holds Excel's 8,192-character maximum.
-- **Excel specification limits**: 1,048,576 rows by 16,384 columns, 32,767 characters in a cell, 31 characters in a sheet name, hyperlink targets of 2,084 characters, and the cell style table size. The stream writer's row count and the traversal row and column counts stay at the grid size.
-- **Number formats**: a value whose number-format code is longer than 4,096 bytes is still formatted as `General`.
-- **Input validation**: numbers, references, names, and style IDs are checked on write and at save, as before.
-- **CLI terminal output**: `read` and `get` keep their 64 MiB output cap.
+What trusted keeps
+------------------
 
-Microsoft's [Excel specifications and limits](https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3) lists Excel's grid size, characters per cell, formula length and cell styles. SheetKit's cell style limit (65,430) is slightly below Excel's published figure (65,490).
+Trust only changes quantity budgets. The following checks and specification
+limits remain active in both modes:
 
-## Explicit limits
+ -  **Package structure**: ZIP structure checks (end-record search window,
+    overlapping entries, local headers matching the central directory, CRC and
+    declared sizes), part-name and relationship checks, and CFB checks for
+    encrypted files. A non-empty entry without compressed data is still
+    rejected with `archive entry declares N bytes but holds no compressed data`.
+ -  **Encryption integrity**: Agile files are verified against their HMAC
+    before content parsing. `require_authenticated_encryption` /
+    `requireAuthenticatedEncryption` still rejects Standard Encryption.
+ -  **Save safety**: The symbolic-link policy, refusal of non-regular
+    destinations, atomic replacement, XML escaping, and the save-time character
+    filter.
+ -  **Depth limits**: XML table nesting (`128`), namespace declarations in
+    scope (`128`), formula nesting (`128`), binary operator chains (`4,096`),
+    and formula evaluation recursion (`1,024`). On WebAssembly, evaluation also
+    enforces a weighted cap on native recursion; see
+    [Known Limitations](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
+ -  **Formula input**: `per_formula_input_bytes` defaults to `32,768` bytes in
+    both modes (enough for Excel's `8,192`-character limit in UTF-8). Pass an
+    explicit `FormulaLimits` value when you need longer formula text.
+ -  **Excel specification limits**: `1,048,576` rows by `16,384` columns
+    (`StreamLimits` row count `1,048,576` and `TraversalLimits` row and column
+    counts `1,048,576` × `16,384` stay at the grid size), `32,767` characters
+    per cell, `31` characters per sheet name, `2,084` characters for hyperlink
+    targets and display text (`255` for tooltips), and `65,430` cell styles.
+ -  **Number formats**: Values whose number-format code exceeds `4,096` bytes
+    format as `General`.
+ -  **Input validation**: Numbers, cell references, defined names, and style
+    IDs are validated on write and at save.
+ -  **CLI terminal output**: `read` and `get` keep their `64 MiB` output cap.
 
-A limit you set explicitly applies in both modes. Trust only changes the values used when you set nothing.
+Microsoft's [Excel specifications and limits] lists Excel's grid size,
+characters per cell, formula length, and cell styles. SheetKit's cell style
+limit (`65,430`) is slightly below Excel's published figure (`65,490`).
 
-- **Open options**: a limit set to a value other than its untrusted default keeps that value under trusted. A value equal to the untrusted default counts as unset and is lifted. `max_unzip_size` / `maxUnzipSize` and `max_zip_entries` / `maxZipEntries` always apply as given.
-- **Ceilings**: untrusted workbooks reject explicit values above each limit's hard ceiling (listed in each API reference). Trusted workbooks have no ceilings, except for the depth limits and the row and column counts above.
-- **Per-call limits in Node.js**: options such as the formula, save, traversal, stream, encryption, and VBA limits start from the workbook's own defaults, and the fields you pass replace only those fields.
-- **Per-call limits in Rust**: the `*_with_limits` methods take a complete struct. Build it from the workbook's defaults so the fields you do not set follow its trust level: `default_formula_limits`, `default_save_limits`, `default_stream_limits`, `default_traversal_limits`, `default_vba_limits`, `default_crypt_limits` (with the `encryption` feature), and `default_open_limits`.
+[Excel specifications and limits]: https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3
 
-**Rust:**
 
-```rust
-use sheetkit::FormulaLimits;
+Explicit limits
+---------------
 
-let limits = FormulaLimits {
+An explicit limit always applies in both trust modes. You can still run an
+individual operation under a tighter bound on a `trusted` workbook.
+
+ -  **Open options**: A field set to a value different from its untrusted
+    default keeps that value under `trusted`; a field equal to the untrusted
+    default counts as unset and is lifted. `max_unzip_size` / `maxUnzipSize`
+    and `max_zip_entries` / `maxZipEntries` always apply as given.
+ -  **Ceilings**: Untrusted workbooks reject explicit values above each limit's
+    hard ceiling (listed in the API reference). Trusted workbooks have no
+    ceilings except the depth limits and grid dimensions above.
+ -  **Per-call limits in Node.js**: Options for formula, save, traversal,
+    stream, encryption, and VBA operations start from the workbook's defaults,
+    and fields you pass override only those fields. `getRowsBuffer`,
+    `getRowsBufferV2`, and `getFormulaCells` also start from the workbook's
+    defaults.
+ -  **Per-call limits in Rust**: The `*_with_limits` methods take a full
+    struct. Build from `wb.default_formula_limits()`,
+    `wb.default_save_limits()`, `wb.default_stream_limits()`,
+    `wb.default_traversal_limits()`, `wb.default_vba_limits()`,
+    `wb.default_crypt_limits()` (with the `encryption` feature), or
+    `wb.default_open_limits()` so unset fields follow the workbook's trust
+    level.
+
+Build custom Rust limits from the workbook's defaults:
+
+~~~~ rust
+use sheetkit::{FormulaLimits, SaveLimits};
+
+let formula = FormulaLimits {
     operation_range_cells: 1_000_000,
     ..wb.default_formula_limits()
 };
-wb.calculate_all_with_limits(limits)?;
-```
+wb.calculate_all_with_limits(formula)?;
 
-**TypeScript:**
+let save = SaveLimits {
+    output_bytes: 256 * 1024 * 1024,
+    ..wb.default_save_limits()
+};
+wb.save_with_limits("output.xlsx", save)?;
+~~~~
 
-```typescript
+In TypeScript, pass only the fields you want to override:
+
+~~~~ typescript
+const wb = await Workbook.open("internal-report.xlsx", { trust: "trusted" });
 wb.calculateAll({ operationRangeCells: 1_000_000 });
-```
+~~~~
 
-The methods without explicit limits (`calculate_all`, `save`, `get_rows`, and so on) use the workbook's defaults. Building limits from `FormulaLimits::secure_default()` or `SaveLimits::default()` gives the untrusted values even on a trusted workbook.
+Methods without explicit limits (`calculate_all`, `save`, `get_rows`, and
+similar calls) use the workbook's defaults. Constructors such as
+`FormulaLimits::secure_default()` and `SaveLimits::default()` always return
+untrusted defaults, even if passed to a trusted workbook.
 
-For CSV output, Node.js `toCSV` and CLI `convert` default to a 64 MiB CSV-output cap on untrusted workbooks and have no default CSV-output cap on trusted workbooks. Node.js `toCSV` still honors an explicit `maxOutputBytes` on trusted workbooks, and caps an explicit `maxOutputBytes` at 64 MiB on untrusted workbooks. In Rust, `serialize_csv` and `serialize_csv_with_policy` keep the existing 64 MiB cap; pass an explicit limit to `serialize_csv_with_limit(rows, policy, limit)`, or `u64::MAX` for no cap.
+CSV output limits differ slightly by runtime and command:
 
-## Raising trust after open
+| Runtime / Command                                  | Untrusted default | Trusted default | Explicit limit behavior                                                                            |
+| -------------------------------------------------- | ----------------- | --------------- | -------------------------------------------------------------------------------------------------- |
+| Node.js `toCSV`                                    | `64 MiB`          | Unlimited       | Honors `maxOutputBytes` on trusted; caps explicit values at `64 MiB` on untrusted                  |
+| CLI `convert`                                      | `64 MiB`          | Unlimited       | Controlled by `--trusted`                                                                          |
+| Rust `serialize_csv` / `serialize_csv_with_policy` | `64 MiB`          | `64 MiB`        | Always `64 MiB`; use `serialize_csv_with_limit(rows, policy, limit)` (or `u64::MAX` for unlimited) |
 
-Inspect a file untrusted first, then raise its trust when your checks pass:
+
+Raising trust after open
+------------------------
+
+You can open a file as `untrusted`, inspect its metadata, and raise its trust
+level before running heavier operations:
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{Trust, Workbook};
 
 let mut wb = Workbook::open("upload.xlsx")?;
-// ... check the sender, the sheet names, the size ...
+// Inspect sheet names, document properties, and dimensions first
 wb.set_trust(Trust::Trusted)?;
 wb.calculate_all()?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = await Workbook.open("upload.xlsx");
-// ... check the sender, the sheet names, the size ...
+// Inspect sheet names, document properties, and dimensions first
 wb.setTrust("trusted");
 wb.calculateAll();
-```
+~~~~
 
-Trust can only be raised. Setting the current level again does nothing. Lowering fails with `workbook trust cannot be lowered from trusted to untrusted` (`Error::InvalidArgument` in Rust; Node.js throws with the message `invalid argument: workbook trust cannot be lowered from trusted to untrusted`) and leaves the workbook unchanged. In Node.js, `setTrust` also throws while an asynchronous save of the workbook is running.
+Trust elevation follows these rules:
 
-Raising trust applies to every operation started afterwards: sheets and auxiliary parts loaded lazily after the call, formula operations, traversal and output, saves (including encrypted saves), new stream writers, and VBA extraction. Limits you set explicitly at open keep their values. Checks that ran during open are final: the input size, the entry count, the declared sizes, and the parts read at open were checked under the limits that applied then. A file that failed to open untrusted must be opened again with `trust: 'trusted'` / `Trust::Trusted`.
+ -  Setting the current trust level again does nothing.
+ -  Lowering trust fails with
+    `workbook trust cannot be lowered from trusted to untrusted`
+    (`Error::InvalidArgument` in Rust; `invalid argument: ...` in Node.js) and
+    leaves the workbook unchanged. In Node.js, `setTrust` also throws while an
+    async save of the workbook is running.
+ -  Raising trust applies to all operations started afterward: lazy sheet
+    loads, auxiliary parts, getters, traversal, CSV/HTML/SVG/JSON output,
+    formula parsing and calculation, saves (including encrypted saves), new
+    stream writers, and VBA extraction.
+ -  Explicit limits set at open retain their values after raising trust.
+ -  Checks completed during open (input size, entry count, declared sizes, and
+    parts read at open) are final. A file that fails to open untrusted must be
+    reopened with `Trust::Trusted` / `trust: 'trusted'`.
+ -  Existing `StreamReader` and `StreamWriter` instances keep the limits they
+    were created with.
 
-## The error hint
 
-When a limit stops an operation and the limit is an untrusted default that trusted lifts, the error message ends with:
+The error hint
+--------------
 
-```text
+When an operation fails because a limit equals its untrusted default and
+`trusted` lifts that limit, the error message ends with:
+
+~~~~ text
 ; this is the default limit for untrusted workbooks: if the file comes from a trusted source, open it as trusted
-```
+~~~~
 
-Rust and Node.js append the same text. In Rust, `ResourceLimitError::suggests_trust()` returns `true` for these errors; the Node.js `ResourceLimitError` has no such field, so check the message. The suggestion is decided by the limit value alone, so an error for a limit you set explicitly to the untrusted default value also shows this suggestion. Limits that trusted keeps, such as the grid size, never show it.
+For example, opening a workbook with `4,097` ZIP entries under the default
+untrusted profile fails with:
 
-The skipped-event budget of the XML reader is reported as an XML error (`deserializer buffered 4194304 events, limit exceeded`) rather than a resource-limit error. It carries the same suffix, but `suggests_trust()` does not apply to it. In Node.js, the CSV, HTML, and `SheetData` positional limit errors raised in JavaScript carry the suffix when their limit equals the untrusted default.
+~~~~ text
+resource limit exceeded: operation=workbook_open category=archive dimension=entry_count limit=4096 observed=4097 stage=inspect; this is the default limit for untrusted workbooks: if the file comes from a trusted source, open it as trusted
+~~~~
 
-## Command line
+The hint follows these rules:
 
-The CLI takes a global `--trusted` flag, accepted before or after the subcommand, that opens the input file as trusted for every subcommand. See [CLI](./cli.md#trusted-input).
+ -  Both Rust and Node.js append the same suffix whenever the effective limit
+    equals the untrusted default, even if you passed that value explicitly.
+    Limits that `trusted` keeps (such as Excel grid dimensions) never show it.
+ -  In Rust, `ResourceLimitError::suggests_trust()` returns `true` for these
+    errors; in Node.js, check the error message on `ResourceLimitError`.
+ -  The XML reader's skipped-event error
+    (`deserializer buffered 4194304 events, limit exceeded`) is an XML error
+    rather than a `ResourceLimitError`, so it carries the suffix without
+    `suggests_trust()`.
+ -  Node.js errors raised on CSV, HTML, and `SheetData` positional limits
+    include the suffix when their effective limit equals the untrusted default.
 
-## Runtime limits under trusted
 
-Lifting SheetKit's limits leaves the limits of the platform:
+Command line
+------------
 
-- **Memory and disk.** A trusted workbook can use as much memory and temporary disk as its content needs.
-- **Key derivation.** An Agile file with a very large iteration count is derived to the end, which can take a long time.
-- **Raw row buffers.** `getRowsBuffer`, `getRowsBufferV2`, and the Rust raw-transfer functions use 32-bit offsets. A sheet whose buffer would pass 4 GiB fails with `row buffer <what> exceeds the 4 GiB range of its format`.
-- **JavaScript.** V8's maximum string length and array size and Node.js's maximum `Buffer` length still apply. Exceeding them raises a `RangeError` or a native error.
-- **ZIP64.** A trusted save writes an entry above 4 GiB, or an archive above the ZIP32 range, with ZIP64 fields. Readers without ZIP64 support cannot open such a file. Microsoft Excel 16.115 for Mac opened a 4.94 GB file of this kind on 2026-11-18. Files that do not need ZIP64 are written exactly as before.
+The CLI accepts a global `--trusted` flag before or after the subcommand to
+open the input file as trusted across every subcommand. See
+[CLI](./cli.md#trusted-input).
 
-## Large encrypted workbooks
 
-A trusted workbook can be saved with a password and opened again when the encrypted package is larger than 4 GiB. Encryption and decryption are streamed in 4 KiB segments:
+Runtime limits under trusted
+----------------------------
 
-- **Saving** writes the unencrypted package to a temporary file (kept in memory up to 256 MiB), then encrypts it into the destination's temporary file. Plan for about twice the package size in free temporary disk.
-- **Opening** decrypts into memory up to 256 MiB and into a temporary file above that, about the package size on disk. An Agile package is checked against its HMAC before any of it is parsed.
-- **Untrusted workbooks** keep the previous behavior: the 128 MiB defaults and 2 GiB ceilings, processed in memory.
+When SheetKit lifts its quantity limits, platform and format constraints still
+apply:
 
-Standard Encryption can be read but not written; SheetKit always saves with Agile Encryption. On 2026-11-18, Microsoft Excel 16.115 for Mac opened a 4.94 GB encrypted workbook saved by SheetKit, and its first and last cell values matched what was written. Other applications have not been checked. Details are in [Known Limitations](./known-limitations.md#large-encrypted-workbooks-need-temporary-disk-space).
+ -  **Memory and disk**: A trusted workbook uses as much RAM and temporary disk
+    space as its data requires.
+ -  **Key derivation**: An Agile-encrypted file with a large spin count is
+    derived to completion, which can take significant time.
+ -  **Raw row buffers**: `getRowsBuffer`, `getRowsBufferV2`, and the Rust
+    raw-transfer functions use 32-bit offsets. A sheet whose serialized buffer
+    exceeds `4 GiB` fails with
+    `row buffer <what> exceeds the 4 GiB range of its format`.
+ -  **JavaScript**: V8's maximum string length and array size and Node.js's
+    maximum `Buffer` length still apply and raise `RangeError` or a native
+    error if exceeded.
+ -  **ZIP64**: A trusted save writes ZIP64 fields for entries larger than
+    `4 GiB` or archives exceeding the ZIP32 range. Readers without ZIP64
+    support cannot open these files. Microsoft Excel 16.115 for Mac opened a
+    4.94 GB file written this way; files within ZIP32 bounds are written as
+    before.
+
+
+Large encrypted workbooks
+-------------------------
+
+Trusted workbooks can save with a password and reopen encrypted packages larger
+than `4 GiB`. Encryption and decryption stream in `4 KiB` segments:
+
+ -  **Saving**: Writes the unencrypted package in memory up to `256 MiB` and
+    spools to a temporary file above that, then encrypts into a temporary file
+    at the destination before replacing the target. Plan for about twice the
+    package size in free temporary disk space.
+ -  **Opening**: Decrypts in place into memory up to `256 MiB` and into a
+    temporary file above that, requiring roughly the package size in temporary
+    disk space. Agile packages are verified against their HMAC before parsing.
+ -  **Untrusted workbooks**: Keep the `128 MiB` defaults and `2 GiB` ceilings,
+    processed in memory.
+
+Standard Encryption files can be read, while SheetKit always saves using Agile
+Encryption. Microsoft Excel 16.115 for Mac opened a 4.94 GB encrypted workbook
+saved by SheetKit with matching first and last cell values; other applications
+have not been checked. Details are in
+[Known Limitations](./known-limitations.md#large-encrypted-workbooks-need-temporary-disk-space).

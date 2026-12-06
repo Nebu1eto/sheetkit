@@ -1,399 +1,44 @@
-### 시트 관리
+데이터 기능
+===========
 
-시트를 생성, 삭제, 이름 변경, 복사하고 활성 시트를 설정합니다.
+워크시트에서 시각 요소, 셀 규칙, 테이블, 메모와 댓글, 데이터 형식 변환을 다루는
+방법을 안내합니다.
 
-#### Rust
 
-```rust
-let mut wb = Workbook::new();
+차트
+----
 
-// 새 시트 생성 (0부터 시작하는 인덱스 반환)
-let idx: usize = wb.new_sheet("Sales")?;
+워크시트에 차트를 추가해 셀 범위의 데이터를 시각화할 수 있습니다. 각 차트는
+좌상단 셀과 우하단 셀 사이에 배치됩니다.
 
-// 시트 삭제
-wb.delete_sheet("Sales")?;
+SheetKit은 57가지 차트 유형을 지원합니다. TypeScript에서는 `chartType` 문자열의
+대소문자를 구분하지 않습니다. 표준 문자열로는 `"scatterLine"`, `"surface3D"`,
+`"surfaceWireframe3D"`를 사용합니다(별칭인 `"scatterStraight"`, `"surfaceTop"`,
+`"surfaceTopWireframe"`도 함께 허용됩니다).
 
-// 시트 이름 변경
-wb.set_sheet_name("Sheet1", "Main")?;
+57가지 차트 유형 전체 목록과 `ChartConfig`, `ChartSeries`, `View3DConfig`
+필드는 [차트 API 레퍼런스](../api-reference/chart.md)를 참고하세요.
 
-// 시트 복사 (새 시트의 인덱스 반환)
-let idx: usize = wb.copy_sheet("Main", "Main_Copy")?;
+### Rust
 
-// 시트 인덱스 조회 (없으면 None)
-let idx: Option<usize> = wb.get_sheet_index("Main");
-
-// 활성 시트 조회/설정
-let active: &str = wb.get_active_sheet();
-wb.set_active_sheet("Main")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-// 새 시트 생성 (0부터 시작하는 인덱스 반환)
-const idx: number = wb.newSheet('Sales');
-
-// 시트 삭제
-wb.deleteSheet('Sales');
-
-// 시트 이름 변경
-wb.setSheetName('Sheet1', 'Main');
-
-// 시트 복사 (새 시트의 인덱스 반환)
-const copyIdx: number = wb.copySheet('Main', 'Main_Copy');
-
-// 시트 인덱스 조회 (없으면 null)
-const sheetIdx: number | null = wb.getSheetIndex('Main');
-
-// 활성 시트 조회/설정
-const active: string = wb.getActiveSheet();
-wb.setActiveSheet('Main');
-```
-
----
-
-### 행/열 조작
-
-행과 열을 삽입, 삭제하고 크기 및 표시 여부를 설정합니다.
-
-#### Rust
-
-```rust
-let mut wb = Workbook::new();
-
-// -- 행 (1부터 시작하는 행 번호) --
-
-// 2번 행부터 3개의 빈 행 삽입
-wb.insert_rows("Sheet1", 2, 3)?;
-
-// 5번 행 삭제
-wb.remove_row("Sheet1", 5)?;
-
-// 1번 행 복제 (아래에 복사본 삽입)
-wb.duplicate_row("Sheet1", 1)?;
-
-// 행 높이 설정/조회
-wb.set_row_height("Sheet1", 1, 25.0)?;
-let height: Option<f64> = wb.get_row_height("Sheet1", 1)?;
-
-// 행 표시/숨김
-wb.set_row_visible("Sheet1", 3, false)?;
-
-// -- 열 (알파벳 기반, 예: "A", "B", "AA") --
-
-// 열 너비 설정/조회
-wb.set_col_width("Sheet1", "A", 20.0)?;
-let width: Option<f64> = wb.get_col_width("Sheet1", "A")?;
-
-// 열 표시/숨김
-wb.set_col_visible("Sheet1", "B", false)?;
-
-// "C" 열부터 2개의 빈 열 삽입
-wb.insert_cols("Sheet1", "C", 2)?;
-
-// "D" 열 삭제
-wb.remove_col("Sheet1", "D")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-// -- 행 (1부터 시작하는 행 번호) --
-wb.insertRows('Sheet1', 2, 3);
-wb.removeRow('Sheet1', 5);
-wb.duplicateRow('Sheet1', 1);
-wb.setRowHeight('Sheet1', 1, 25);
-const height: number | null = wb.getRowHeight('Sheet1', 1);
-wb.setRowVisible('Sheet1', 3, false);
-
-// -- 열 (알파벳 기반) --
-wb.setColWidth('Sheet1', 'A', 20);
-const width: number | null = wb.getColWidth('Sheet1', 'A');
-wb.setColVisible('Sheet1', 'B', false);
-wb.insertCols('Sheet1', 'C', 2);
-wb.removeCol('Sheet1', 'D');
-```
-
----
-
-### 스타일
-
-스타일은 셀의 시각적 표현을 제어합니다. 스타일 정의를 등록하면 스타일 ID를 받고, 이 ID를 셀에 적용합니다. 동일한 스타일 정의는 자동으로 중복 제거됩니다.
-
-`Style`은 글꼴, 채우기, 테두리, 정렬, 숫자 형식, 보호 속성을 자유롭게 조합할 수 있습니다.
-
-#### Rust
-
-```rust
-use sheetkit::{
-    AlignmentStyle, BorderLineStyle, BorderSideStyle, BorderStyle,
-    FillStyle, FontStyle, HorizontalAlign, PatternType, Style,
-    StyleColor, VerticalAlign, Workbook,
-};
+~~~~ rust
+use sheetkit::{CellValue, ChartConfig, ChartSeries, ChartType, Workbook};
 
 let mut wb = Workbook::new();
 
-// 스타일 등록
-let style_id = wb.add_style(&Style {
-    font: Some(FontStyle {
-        name: Some("Arial".into()),
-        size: Some(14.0),
-        bold: true,
-        italic: false,
-        underline: false,
-        strikethrough: false,
-        color: Some(StyleColor::Rgb("#FFFFFF".into())),
-    }),
-    fill: Some(FillStyle {
-        pattern: PatternType::Solid,
-        fg_color: Some(StyleColor::Rgb("#4472C4".into())),
-        bg_color: None,
-    }),
-    border: Some(BorderStyle {
-        bottom: Some(BorderSideStyle {
-            style: BorderLineStyle::Thin,
-            color: Some(StyleColor::Rgb("#000000".into())),
-        }),
-        ..Default::default()
-    }),
-    alignment: Some(AlignmentStyle {
-        horizontal: Some(HorizontalAlign::Center),
-        vertical: Some(VerticalAlign::Center),
-        wrap_text: true,
-        ..Default::default()
-    }),
-    ..Default::default()
-})?;
+// 분기별 매출 데이터를 채웁니다
+let quarters = [("Q1", 1500.0), ("Q2", 2100.0), ("Q3", 1850.0), ("Q4", 2400.0)];
+for (idx, (quarter, revenue)) in quarters.iter().enumerate() {
+    let row = idx + 1;
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::String((*quarter).into()))?;
+    wb.set_cell_value("Sheet1", &format!("B{row}"), CellValue::Number(*revenue))?;
+}
 
-// 셀에 스타일 적용
-wb.set_cell_style("Sheet1", "A1", style_id)?;
-
-// 셀의 스타일 ID 조회 (기본 스타일이면 None)
-let current_style: Option<u32> = wb.get_cell_style("Sheet1", "A1")?;
-```
-
-#### TypeScript
-
-```typescript
-// 스타일 등록
-const styleId = wb.addStyle({
-    font: {
-        name: 'Arial',
-        size: 14,
-        bold: true,
-        color: '#FFFFFF',
-    },
-    fill: {
-        pattern: 'solid',
-        fgColor: '#4472C4',
-    },
-    border: {
-        bottom: { style: 'thin', color: '#000000' },
-    },
-    alignment: {
-        horizontal: 'center',
-        vertical: 'center',
-        wrapText: true,
-    },
-});
-
-// 셀에 스타일 적용
-wb.setCellStyle('Sheet1', 'A1', styleId);
-
-// 셀의 스타일 ID 조회 (기본 스타일이면 null)
-const currentStyle: number | null = wb.getCellStyle('Sheet1', 'A1');
-```
-
-#### 스타일 구성 요소 상세
-
-**FontStyle (글꼴)**
-
-| 필드             | Rust 타입           | TS 타입    | 설명                        |
-|-----------------|---------------------|------------|----------------------------|
-| `name`          | `Option<String>`    | `string?`  | 글꼴 이름 (예: "Calibri")   |
-| `size`          | `Option<f64>`       | `number?`  | 글꼴 크기 (포인트)           |
-| `bold`          | `bool`              | `boolean?` | 굵게                        |
-| `italic`        | `bool`              | `boolean?` | 기울임꼴                     |
-| `underline`     | `bool`              | `boolean?` | 밑줄                        |
-| `strikethrough` | `bool`              | `boolean?` | 취소선                       |
-| `color`         | `Option<StyleColor>` | `string?` | 글꼴 색상 (TS에서는 hex 문자열) |
-
-**FillStyle (채우기)**
-
-| 필드       | Rust 타입           | TS 타입   | 설명                        |
-|-----------|---------------------|-----------|----------------------------|
-| `pattern` | `PatternType`       | `string?` | 패턴 유형 (아래 값 참조)      |
-| `fg_color`| `Option<StyleColor>` | `string?` | 전경 색상                   |
-| `bg_color`| `Option<StyleColor>` | `string?` | 배경 색상                   |
-
-PatternType 값: `None`, `Solid`, `Gray125`, `DarkGray`, `MediumGray`, `LightGray`.
-TypeScript에서는 소문자 문자열 사용: `"none"`, `"solid"`, `"gray125"`, `"darkGray"`, `"mediumGray"`, `"lightGray"`.
-
-**BorderStyle (테두리)**
-
-각 면(`left`, `right`, `top`, `bottom`, `diagonal`)은 `BorderSideStyle`을 받으며 다음을 포함합니다:
-- `style`: `Thin`, `Medium`, `Thick`, `Dashed`, `Dotted`, `Double`, `Hair`, `MediumDashed`, `DashDot`, `MediumDashDot`, `DashDotDot`, `MediumDashDotDot`, `SlantDashDot` 중 하나
-- `color`: 선택적 색상
-
-TypeScript에서는 소문자 문자열 사용: `"thin"`, `"medium"`, `"thick"` 등.
-
-**AlignmentStyle (정렬)**
-
-| 필드             | Rust 타입                 | TS 타입    | 설명                  |
-|-----------------|--------------------------|------------|----------------------|
-| `horizontal`    | `Option<HorizontalAlign>` | `string?` | 가로 정렬             |
-| `vertical`      | `Option<VerticalAlign>`   | `string?` | 세로 정렬             |
-| `wrap_text`     | `bool`                    | `boolean?`| 텍스트 줄 바꿈        |
-| `text_rotation` | `Option<u32>`             | `number?` | 텍스트 회전 각도(도)   |
-| `indent`        | `Option<u32>`             | `number?` | 들여쓰기 수준          |
-| `shrink_to_fit` | `bool`                    | `boolean?`| 셀에 맞게 텍스트 축소  |
-
-HorizontalAlign 값: `General`, `Left`, `Center`, `Right`, `Fill`, `Justify`, `CenterContinuous`, `Distributed`.
-VerticalAlign 값: `Top`, `Center`, `Bottom`, `Justify`, `Distributed`.
-
-**NumFmtStyle (숫자 형식, Rust 전용)**
-
-```rust
-use sheetkit::style::NumFmtStyle;
-
-// 기본 제공 형식 (예: 퍼센트, 날짜, 통화)
-NumFmtStyle::Builtin(9)  // 0%
-
-// 사용자 정의 형식 문자열
-NumFmtStyle::Custom("#,##0.00".to_string())
-```
-
-TypeScript에서는 스타일 객체의 `numFmtId`(기본 제공 형식 ID) 또는 `customNumFmt`(사용자 정의 형식 문자열)을 사용합니다.
-
-**ProtectionStyle (보호)**
-
-| 필드     | Rust 타입 | TS 타입    | 설명                              |
-|---------|-----------|------------|----------------------------------|
-| `locked`| `bool`    | `boolean?` | 셀 잠금 (기본값: true)             |
-| `hidden`| `bool`    | `boolean?` | 보호 모드에서 수식 숨김             |
-
----
-
-### 차트
-
-워크시트에 차트를 추가합니다. 차트는 두 셀(좌상단, 우하단) 사이에 앵커링되어 지정된 셀 범위의 데이터를 시각화합니다.
-
-#### 지원 차트 유형 (43종)
-
-**세로 막대 (Column)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Col` | `"col"` | 세로 막대 |
-| `ChartType::ColStacked` | `"colStacked"` | 누적 세로 막대 |
-| `ChartType::ColPercentStacked` | `"colPercentStacked"` | 100% 누적 세로 막대 |
-| `ChartType::Col3D` | `"col3D"` | 3D 세로 막대 |
-| `ChartType::Col3DStacked` | `"col3DStacked"` | 3D 누적 세로 막대 |
-| `ChartType::Col3DPercentStacked` | `"col3DPercentStacked"` | 3D 100% 누적 세로 막대 |
-
-**가로 막대 (Bar)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Bar` | `"bar"` | 가로 막대 |
-| `ChartType::BarStacked` | `"barStacked"` | 누적 가로 막대 |
-| `ChartType::BarPercentStacked` | `"barPercentStacked"` | 100% 누적 가로 막대 |
-| `ChartType::Bar3D` | `"bar3D"` | 3D 가로 막대 |
-| `ChartType::Bar3DStacked` | `"bar3DStacked"` | 3D 누적 가로 막대 |
-| `ChartType::Bar3DPercentStacked` | `"bar3DPercentStacked"` | 3D 100% 누적 가로 막대 |
-
-**꺾은선 (Line)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Line` | `"line"` | 꺾은선 |
-| `ChartType::LineStacked` | `"lineStacked"` | 누적 꺾은선 |
-| `ChartType::LinePercentStacked` | `"linePercentStacked"` | 100% 누적 꺾은선 |
-| `ChartType::Line3D` | `"line3D"` | 3D 꺾은선 |
-
-**원형 (Pie)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Pie` | `"pie"` | 원형 |
-| `ChartType::Pie3D` | `"pie3D"` | 3D 원형 |
-| `ChartType::Doughnut` | `"doughnut"` | 도넛형 |
-
-**영역 (Area)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Area` | `"area"` | 영역 |
-| `ChartType::AreaStacked` | `"areaStacked"` | 누적 영역 |
-| `ChartType::AreaPercentStacked` | `"areaPercentStacked"` | 100% 누적 영역 |
-| `ChartType::Area3D` | `"area3D"` | 3D 영역 |
-| `ChartType::Area3DStacked` | `"area3DStacked"` | 3D 누적 영역 |
-| `ChartType::Area3DPercentStacked` | `"area3DPercentStacked"` | 3D 100% 누적 영역 |
-
-**분산형 (Scatter)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Scatter` | `"scatter"` | 분산형 (표식만) |
-| `ChartType::ScatterSmooth` | `"scatterSmooth"` | 부드러운 선 |
-| `ChartType::ScatterLine` | `"scatterStraight"` | 직선 |
-
-**방사형 (Radar)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Radar` | `"radar"` | 방사형 |
-| `ChartType::RadarFilled` | `"radarFilled"` | 채워진 방사형 |
-| `ChartType::RadarMarker` | `"radarMarker"` | 표식이 있는 방사형 |
-
-**주식 (Stock)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::StockHLC` | `"stockHLC"` | 고가-저가-종가 |
-| `ChartType::StockOHLC` | `"stockOHLC"` | 시가-고가-저가-종가 |
-| `ChartType::StockVHLC` | `"stockVHLC"` | 거래량-고가-저가-종가 |
-| `ChartType::StockVOHLC` | `"stockVOHLC"` | 거래량-시가-고가-저가-종가 |
-
-**기타**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::Bubble` | `"bubble"` | 거품형 |
-| `ChartType::Surface` | `"surface"` | 표면형 |
-| `ChartType::Surface3D` | `"surfaceTop"` | 3D 표면형 |
-| `ChartType::SurfaceWireframe` | `"surfaceWireframe"` | 와이어프레임 표면형 |
-| `ChartType::SurfaceWireframe3D` | `"surfaceTopWireframe"` | 3D 와이어프레임 표면형 |
-
-**콤보 (Combo)**
-
-| Rust 변형 | TS 문자열 | 설명 |
-|-----------|----------|------|
-| `ChartType::ColLine` | `"colLine"` | 세로 막대 + 꺾은선 |
-| `ChartType::ColLineStacked` | `"colLineStacked"` | 누적 세로 막대 + 꺾은선 |
-| `ChartType::ColLinePercentStacked` | `"colLinePercentStacked"` | 100% 누적 세로 막대 + 꺾은선 |
-
-#### Rust
-
-```rust
-use sheetkit::{ChartConfig, ChartSeries, ChartType, Workbook};
-
-let mut wb = Workbook::new();
-
-// 먼저 데이터를 채웁니다...
-wb.set_cell_value("Sheet1", "A1", CellValue::String("Q1".into()))?;
-wb.set_cell_value("Sheet1", "B1", CellValue::Number(1500.0))?;
-// ... 더 많은 데이터 행 ...
-
-// D1~K15 영역에 차트 추가
+// D1부터 K15 영역에 세로 막대형 차트를 배치합니다
 wb.add_chart(
     "Sheet1",
-    "D1",   // 좌상단 앵커 셀
-    "K15",  // 우하단 앵커 셀
+    "D1",
+    "K15",
     &ChartConfig {
         chart_type: ChartType::Col,
         title: Some("Quarterly Revenue".into()),
@@ -401,15 +46,34 @@ wb.add_chart(
             name: "Revenue".into(),
             categories: "Sheet1!$A$1:$A$4".into(),
             values: "Sheet1!$B$1:$B$4".into(),
+            x_values: None,
+            bubble_sizes: None,
         }],
         show_legend: true,
+        view_3d: None,
     },
 )?;
-```
+~~~~
 
-#### TypeScript
+### TypeScript
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+const quarters: Array<[string, number]> = [
+    ['Q1', 1500],
+    ['Q2', 2100],
+    ['Q3', 1850],
+    ['Q4', 2400],
+];
+for (const [idx, [quarter, revenue]] of quarters.entries()) {
+    const row = idx + 1;
+    wb.setCellValue('Sheet1', `A${row}`, quarter);
+    wb.setCellValue('Sheet1', `B${row}`, revenue);
+}
+
 wb.addChart('Sheet1', 'D1', 'K15', {
     chartType: 'col',
     title: 'Quarterly Revenue',
@@ -422,22 +86,28 @@ wb.addChart('Sheet1', 'D1', 'K15', {
     ],
     showLegend: true,
 });
-```
+~~~~
 
----
 
-### 이미지
+이미지
+------
 
-워크시트에 이미지를 삽입합니다. 11가지 형식을 지원합니다: PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ. 이미지는 셀에 앵커링되며 픽셀 크기로 지정합니다.
+워크시트의 지정한 셀에 픽셀 크기를 명시해 이미지를 삽입할 수 있습니다. PNG,
+JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ 등 11가지 형식을 지원합니다.
+TypeScript에서는 형식 문자열의 대소문자를 구분하지 않으며 `"jpg"`와 `"tif"`도
+허용합니다.
 
-#### Rust
+`ImageConfig`, `PictureInfo`, 신뢰할 수 없는 워크북에서의 복사 제한은
+[이미지 API 레퍼런스](../api-reference/image.md)를 참고하세요.
 
-```rust
+### Rust
+
+~~~~ rust
 use sheetkit::{ImageConfig, ImageFormat, Workbook};
 
 let mut wb = Workbook::new();
 
-let image_bytes = std::fs::read("logo.png").unwrap();
+let image_bytes = std::fs::read("logo.png")?;
 
 wb.add_image(
     "Sheet1",
@@ -449,63 +119,309 @@ wb.add_image(
         height_px: 100,
     },
 )?;
-```
 
-#### TypeScript
+let pictures = wb.get_pictures("Sheet1", "B2")?;
+wb.delete_picture("Sheet1", "B2")?;
+~~~~
 
-```typescript
-import { readFileSync } from 'fs';
+### TypeScript
 
+~~~~ typescript
+import { readFileSync } from 'node:fs';
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
 const imageData = readFileSync('logo.png');
 
 wb.addImage('Sheet1', {
     data: imageData,
-    format: 'png',        // "png" | "jpeg" | "jpg" | "gif" | "bmp" | "ico" | "tiff" | "tif" | "svg" | "emf" | "emz" | "wmf" | "wmz"
+    format: 'png',
     fromCell: 'B2',
     widthPx: 200,
     heightPx: 100,
 });
-```
 
----
+const pictures = wb.getPictures('Sheet1', 'B2');
+wb.deletePicture('Sheet1', 'B2');
+~~~~
 
-### 데이터 유효성 검사
 
-셀 범위에 데이터 유효성 검사 규칙을 추가합니다. 이 규칙은 사용자가 해당 셀에 입력할 수 있는 값을 제한합니다.
+도형, 슬라이서, 양식 컨트롤, 스파크라인
+---------------------------------------
 
-#### 유효성 검사 유형
+워크시트에 도형, 테이블 슬라이서, 대화형 양식 컨트롤, 셀 내 스파크라인을 추가할
+수 있습니다.
 
-| Rust 변형                   | TS 문자열       | 설명                         |
-|----------------------------|----------------|------------------------------|
-| `ValidationType::None`     | `"none"`       | 제한 없음 (프롬프트/메시지만) |
-| `ValidationType::Whole`    | `"whole"`      | 정수 제약                     |
-| `ValidationType::Decimal`  | `"decimal"`    | 소수 제약                     |
-| `ValidationType::List`     | `"list"`       | 드롭다운 목록                 |
-| `ValidationType::Date`     | `"date"`       | 날짜 제약                     |
-| `ValidationType::Time`     | `"time"`       | 시간 제약                     |
-| `ValidationType::TextLength`| `"textLength"` | 텍스트 길이 제약              |
-| `ValidationType::Custom`   | `"custom"`     | 사용자 정의 수식 제약          |
+### 도형
 
-#### 비교 연산자
+좌상단 셀과 우하단 셀 사이에 기본 도형을 배치합니다. 도형에는 텍스트, 6자리
+sRGB 16진수 채우기/선 색상(`#` 제외), 포인트 단위의 선 두께를 설정할 수
+있습니다.
 
-`Between`, `NotBetween`, `Equal`, `NotEqual`, `LessThan`, `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`.
-
-TypeScript 입력은 대소문자를 구분하지 않으며, 출력은 OOXML 규격에 맞는 camelCase를 사용: `"between"`, `"notBetween"`, `"lessThan"` 등.
-
-`sqref`는 유효한 셀 범위 참조여야 합니다. `none` 이외의 타입에는 `formula1`이 필수이며, `between`/`notBetween` 연산자에는 `formula2`도 필수입니다.
-
-#### 오류 스타일
-
-`Stop`, `Warning`, `Information` -- 잘못된 입력 시 표시되는 오류 대화 상자의 심각도를 제어합니다.
+지원하는 도형 유형 전체 목록과 `ShapeConfig` 옵션은
+[도형 API 레퍼런스](../api-reference/shape.md)를 참고하세요.
 
 #### Rust
 
-```rust
+~~~~ rust
+use sheetkit::{ShapeConfig, ShapeType, Workbook};
+
+let mut wb = Workbook::new();
+
+wb.add_shape(
+    "Sheet1",
+    &ShapeConfig {
+        shape_type: ShapeType::RoundRect,
+        from_cell: "B2".into(),
+        to_cell: "F10".into(),
+        text: Some("Status: On Track".into()),
+        fill_color: Some("4472C4".into()),
+        line_color: Some("2F528F".into()),
+        line_width: Some(1.5),
+    },
+)?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addShape('Sheet1', {
+    shapeType: 'roundRect',
+    fromCell: 'B2',
+    toCell: 'F10',
+    text: 'Status: On Track',
+    fillColor: '4472C4',
+    lineColor: '2F528F',
+    lineWidth: 1.5,
+});
+~~~~
+
+### 슬라이서
+
+테이블 열을 대상으로 대화형 필터 컨트롤을 추가합니다(Excel 2010 이상). 각
+슬라이서는 이름으로 기존 테이블과 연결되며 지정한 열의 값을 필터링합니다.
+
+`SlicerConfig`, `SlicerInfo`, 기본 제공 슬라이서 스타일 이름은
+[슬라이서 API 레퍼런스](../api-reference/slicer.md)를 참고하세요.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{SlicerConfig, Workbook};
+
+let mut wb = Workbook::new();
+// "Sheet1"에 "Status" 열을 포함한 "Table1" 테이블이 있다고 가정합니다
+
+wb.add_slicer(
+    "Sheet1",
+    &SlicerConfig {
+        name: "StatusFilter".into(),
+        cell: "F1".into(),
+        table_name: "Table1".into(),
+        column_name: "Status".into(),
+        caption: Some("Status".into()),
+        style: Some("SlicerStyleLight1".into()),
+        width: Some(200),
+        height: Some(200),
+        show_caption: Some(true),
+        column_count: None,
+    },
+)?;
+
+let slicers = wb.get_slicers("Sheet1")?;
+wb.delete_slicer("Sheet1", "StatusFilter")?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+// "Sheet1"에 "Status" 열을 포함한 "Table1" 테이블이 있다고 가정합니다
+
+wb.addSlicer('Sheet1', {
+    name: 'StatusFilter',
+    cell: 'F1',
+    tableName: 'Table1',
+    columnName: 'Status',
+    caption: 'Status',
+    style: 'SlicerStyleLight1',
+    width: 200,
+    height: 200,
+    showCaption: true,
+});
+
+const slicers = wb.getSlicers('Sheet1');
+wb.deleteSlicer('Sheet1', 'StatusFilter');
+~~~~
+
+### 양식 컨트롤
+
+워크시트 컨트롤 메타데이터와 VML 폴백으로 구성된 클래식 Excel 양식
+컨트롤(`button`, `checkbox`, `optionButton`, `spinButton`, `scrollBar`,
+`groupBox`, `label`)을 삽입합니다. 확인란, 옵션 버튼, 스핀 버튼, 스크롤 막대는
+`cell_link`/`cellLink`로 상태나 숫자를 워크시트 셀에 바인딩할 수 있습니다.
+
+모든 컨트롤 유형, 별칭, `FormControlConfig`, `FormControlInfo`는
+[양식 컨트롤 API 레퍼런스](../api-reference/form-control.md)를 참고하세요.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{FormControlConfig, Workbook};
+
+let mut wb = Workbook::new();
+
+let mut checkbox = FormControlConfig::checkbox("B4", "Enable Feature");
+checkbox.cell_link = Some("$D$4".into());
+checkbox.checked = Some(true);
+wb.add_form_control("Sheet1", checkbox)?;
+
+let controls = wb.get_form_controls("Sheet1")?;
+wb.delete_form_control("Sheet1", 0)?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addFormControl('Sheet1', {
+    controlType: 'checkbox',
+    cell: 'B4',
+    text: 'Enable Feature',
+    cellLink: '$D$4',
+    checked: true,
+});
+
+const controls = wb.getFormControls('Sheet1');
+wb.deleteFormControl('Sheet1', 0);
+~~~~
+
+### 스파크라인
+
+개별 셀 안에 미니 차트를 렌더링합니다. SheetKit은 세 가지 스파크라인
+유형(`"line"`, `"column"`, 승패형인 `"stacked"`)과 `0`부터 `35`까지의 Excel
+스타일 프리셋을 지원합니다.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, SparklineConfig, SparklineType, Workbook};
+
+let mut wb = Workbook::new();
+
+for i in 1..=10 {
+    wb.set_cell_value("Sheet1", &format!("A{i}"), CellValue::from(i as f64 * 1.5))?;
+}
+
+let mut config = SparklineConfig::new("Sheet1!A1:A10", "B1");
+config.sparkline_type = SparklineType::Column;
+config.high_point = true;
+config.low_point = true;
+config.style = Some(5);
+
+wb.add_sparkline("Sheet1", &config)?;
+
+let sparklines = wb.get_sparklines("Sheet1")?;
+wb.remove_sparkline("Sheet1", "B1")?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+for (let i = 1; i <= 10; i++) {
+    wb.setCellValue('Sheet1', `A${i}`, i * 1.5);
+}
+
+wb.addSparkline('Sheet1', {
+    dataRange: 'Sheet1!A1:A10',
+    location: 'B1',
+    sparklineType: 'column',
+    highPoint: true,
+    lowPoint: true,
+    style: 5,
+});
+
+const sparklines = wb.getSparklines('Sheet1');
+wb.removeSparkline('Sheet1', 'B1');
+~~~~
+
+`SparklineConfig` 옵션의 Rust와 TypeScript 필드 대응은 아래 표와 같습니다.
+
+| 필드 (Rust / TS)                     | Rust 타입       | TS 타입    | 설명                                     |
+| ------------------------------------ | --------------- | ---------- | ---------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | 데이터 소스 범위(예: `"Sheet1!A1:A10"`)  |
+| `location`                           | `String`        | `string`   | 스파크라인을 렌더링할 대상 셀            |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, `"stacked"`(승패)  |
+| `markers`                            | `bool`          | `boolean?` | 꺾은선 스파크라인의 데이터 표식 표시     |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | 최댓값 강조                              |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | 최솟값 강조                              |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | 첫 번째 포인트 강조                      |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | 마지막 포인트 강조                       |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | 음수 값 강조                             |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | 가로축 표시                              |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | 포인트 단위 선 두께                      |
+| `style`                              | `Option<u32>`   | `number?`  | 기본 제공 스타일 프리셋 인덱스(`0`~`35`) |
+
+유효성 검사 규칙과 추가 예제는 API 레퍼런스의
+[스파크라인](../api-reference/advanced.md#스파크라인)을 참고하세요.
+
+
+데이터 유효성 검사
+------------------
+
+셀 범위에 데이터 유효성 검사 규칙을 추가해 사용자가 입력할 수 있는 값을
+제한하거나 입력 안내를 표시할 수 있습니다.
+
+### 유효성 검사 유형
+
+아래 표는 SheetKit이 지원하는 여덟 가지 유효성 검사 유형을 정리한 것입니다.
+
+| Rust 배리언트                | TS 문자열      | 설명                            |
+| ---------------------------- | -------------- | ------------------------------- |
+| `ValidationType::None`       | `"none"`       | 제한 없음(입력 프롬프트만 표시) |
+| `ValidationType::Whole`      | `"whole"`      | 정수 제약                       |
+| `ValidationType::Decimal`    | `"decimal"`    | 소수 제약                       |
+| `ValidationType::List`       | `"list"`       | 드롭다운 목록                   |
+| `ValidationType::Date`       | `"date"`       | 날짜 제약                       |
+| `ValidationType::Time`       | `"time"`       | 시간 제약                       |
+| `ValidationType::TextLength` | `"textLength"` | 텍스트 길이 제약                |
+| `ValidationType::Custom`     | `"custom"`     | 사용자 정의 수식 제약           |
+
+### 연산자와 오류 스타일
+
+`sqref`에는 대상 셀 범위 참조(예: `"C2:C100"`)를 지정합니다. `none` 이외의
+유효성 검사 유형에서는 `formula1`이 필수이며, `between`이나 `notBetween`
+연산자를 사용할 때는 `formula2`도 필수입니다.
+
+ -  **비교 연산자**: `Between`, `NotBetween`, `Equal`, `NotEqual`, `LessThan`,
+    `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`을 지원합니다.
+    TypeScript 입력은 대소문자를 구분하지 않으며, 출력에서는 `"between"`,
+    `"notBetween"`, `"lessThan"` 같은 camelCase 문자열을 반환합니다.
+ -  **오류 스타일**: `Stop`, `Warning`, `Information`(TypeScript에서는
+    `"stop"`, `"warning"`, `"information"`)은 잘못된 값을 입력했을 때 표시되는
+    경고 대화 상자의 심각도를 제어합니다.
+
+### Rust
+
+~~~~ rust
 use sheetkit::{DataValidationConfig, ErrorStyle, ValidationType, Workbook};
 
 let mut wb = Workbook::new();
 
-// 드롭다운 목록 유효성 검사
+// 드롭다운 목록 유효성 검사를 설정합니다
 wb.add_data_validation(
     "Sheet1",
     &DataValidationConfig {
@@ -521,21 +437,22 @@ wb.add_data_validation(
         show_error_message: true,
         error_style: Some(ErrorStyle::Stop),
         error_title: Some("Invalid".into()),
-        error_message: Some("Please select from the list".into()),
+        error_message: Some("Select a value from the list".into()),
     },
 )?;
 
-// 시트의 모든 유효성 검사 조회
 let validations = wb.get_data_validations("Sheet1")?;
-
-// 셀 범위 참조로 유효성 검사 제거
 wb.remove_data_validation("Sheet1", "C2:C100")?;
-```
+~~~~
 
-#### TypeScript
+### TypeScript
 
-```typescript
-// 드롭다운 목록 유효성 검사
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// 드롭다운 목록 유효성 검사를 설정합니다
 wb.addDataValidation('Sheet1', {
     sqref: 'C2:C100',
     validationType: 'list',
@@ -547,103 +464,270 @@ wb.addDataValidation('Sheet1', {
     showErrorMessage: true,
     errorStyle: 'stop',
     errorTitle: 'Invalid',
-    errorMessage: 'Please select from the list',
+    errorMessage: 'Select a value from the list',
 });
 
-// 시트의 모든 유효성 검사 조회
 const validations = wb.getDataValidations('Sheet1');
-
-// 셀 범위 참조로 유효성 검사 제거
 wb.removeDataValidation('Sheet1', 'C2:C100');
-```
+~~~~
 
----
+연산자와 전체 설정 옵션은
+[데이터 유효성 검사 API 레퍼런스](../api-reference/data-features.md#데이터-유효성-검사)를
+참고하세요.
 
-### 코멘트
 
-셀 코멘트를 추가, 조회, 삭제합니다.
+조건부 서식
+-----------
 
-#### Rust
+셀 값이나 수식에 따라 셀 모양을 동적으로 변경합니다. SheetKit은 값 비교, 색상
+스케일, 데이터 막대, 상위/하위 N개, 평균, 중복 값, 빈 셀, 오류 셀, 텍스트
+일치를 포함한 17가지 규칙 유형을 지원합니다.
 
-```rust
-use sheetkit::{CommentConfig, Workbook};
+대상 범위 문자열에는 공백으로 구분한 여러 셀과 범위를 나열할 수 있으며, 열
+전체(`A:C`)나 행 전체(`2:5`)도 지정할 수 있습니다. SheetKit은 Excel의 저장
+방식에 맞춰 열 전체와 행 전체 참조를 확장하므로, `A:A`를 지정하면
+`get_conditional_formats`/`getConditionalFormats`에서 `A1:A1048576`으로
+반환됩니다.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{
+    CfOperator, CfValueType, ConditionalFormatRule, ConditionalFormatType,
+    ConditionalStyle, FillStyle, FontStyle, PatternType, StyleColor, Workbook,
+};
 
 let mut wb = Workbook::new();
 
-// 코멘트 추가
-wb.add_comment(
-    "Sheet1",
-    &CommentConfig {
-        cell: "A1".into(),
-        author: "Admin".into(),
-        text: "This cell contains the project name.".into(),
+// 100보다 큰 셀을 강조합니다
+let cell_is_rules = vec![ConditionalFormatRule {
+    rule_type: ConditionalFormatType::CellIs {
+        operator: CfOperator::GreaterThan,
+        formula: "100".into(),
+        formula2: None,
     },
+    format: Some(ConditionalStyle {
+        font: Some(FontStyle {
+            color: Some(StyleColor::Rgb("#FF0000".into())),
+            ..Default::default()
+        }),
+        fill: Some(FillStyle {
+            pattern: PatternType::Solid,
+            fg_color: Some(StyleColor::Rgb("#FFCCCC".into())),
+            bg_color: None,
+        }),
+        border: None,
+        num_fmt: None,
+    }),
+    priority: Some(1),
+    stop_if_true: false,
+}];
+wb.set_conditional_format("Sheet1", "A1:A100", &cell_is_rules)?;
+
+// 데이터 막대를 적용합니다
+let data_bar_rules = vec![ConditionalFormatRule {
+    rule_type: ConditionalFormatType::DataBar {
+        min_type: CfValueType::Min,
+        min_value: None,
+        max_type: CfValueType::Max,
+        max_value: None,
+        color: "#638EC6".into(),
+        show_value: true,
+    },
+    format: None,
+    priority: None,
+    stop_if_true: false,
+}];
+wb.set_conditional_format("Sheet1", "C2:C50", &data_bar_rules)?;
+
+let formats = wb.get_conditional_formats("Sheet1")?;
+wb.delete_conditional_format("Sheet1", "A1:A100")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// 100보다 큰 셀을 강조합니다
+wb.setConditionalFormat('Sheet1', 'A1:A100', [
+    {
+        ruleType: 'cellIs',
+        operator: 'greaterThan',
+        formula: '100',
+        format: {
+            font: { color: '#FF0000' },
+            fill: { pattern: 'solid', fgColor: '#FFCCCC' },
+        },
+        priority: 1,
+    },
+]);
+
+// 색상 스케일(초록에서 빨강)을 적용합니다
+wb.setConditionalFormat('Sheet1', 'B2:B50', [
+    {
+        ruleType: 'colorScale',
+        minType: 'min',
+        minColor: '#63BE7B',
+        maxType: 'max',
+        maxColor: '#F8696B',
+    },
+]);
+
+// 데이터 막대를 적용합니다
+wb.setConditionalFormat('Sheet1', 'C2:C50', [
+    {
+        ruleType: 'dataBar',
+        barColor: '#638EC6',
+        showValue: true,
+    },
+]);
+
+const formats = wb.getConditionalFormats('Sheet1');
+wb.deleteConditionalFormat('Sheet1', 'A1:A100');
+~~~~
+
+17가지 규칙 유형과 상세 옵션은
+[조건부 서식 API 레퍼런스](../api-reference/data-features.md#조건부-서식)를
+참고하세요.
+
+
+셀 병합
+-------
+
+직사각형 셀 범위를 하나의 시각적 셀로 병합합니다. 병합된 영역에는 좌상단 셀의
+값이 표시됩니다.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
+
+let mut wb = Workbook::new();
+
+wb.set_cell_value("Sheet1", "A1", CellValue::from("Report Header"))?;
+wb.merge_cells("Sheet1", "A1", "C1")?;
+
+let merged = wb.get_merge_cells("Sheet1")?;
+wb.unmerge_cell("Sheet1", "A1:C1")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.setCellValue('Sheet1', 'A1', 'Report Header');
+wb.mergeCells('Sheet1', 'A1', 'C1');
+
+const merged: string[] = wb.getMergeCells('Sheet1');
+wb.unmergeCell('Sheet1', 'A1:C1');
+~~~~
+
+자세한 내용은
+[셀 병합 API 레퍼런스](../api-reference/data-features.md#셀-병합)를 참고하세요.
+
+
+하이퍼링크
+----------
+
+셀에 외부 URL, 내부 시트 참조, 이메일 주소를 하이퍼링크로 연결할 수 있습니다.
+
+셀 참조는 `b2`나 `$B$2`처럼 어떤 A1 표기로 지정해도 됩니다. SheetKit은 이를
+표준 형태(`B2`)로 저장하므로 `b2`에 링크를 설정하면 기존 `B2`의 링크가
+교체됩니다. 대상과 텍스트의 길이 제한 및 URI 스킴 허용 목록은
+[하이퍼링크 API 레퍼런스](../api-reference/data-features.md#하이퍼링크)를
+참고하세요.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{HyperlinkType, Workbook};
+
+let mut wb = Workbook::new();
+
+// 외부 URL을 연결합니다
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A1",
+    HyperlinkType::External("https://example.com".into()),
+    Some("Example"),
+    Some("Visit example.com"),
 )?;
 
-// 시트의 모든 코멘트 조회
-let comments: Vec<CommentConfig> = wb.get_comments("Sheet1")?;
+// 내부 시트 참조를 연결합니다
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A2",
+    HyperlinkType::Internal("Sheet2!A1".into()),
+    None,
+    None,
+)?;
 
-// 특정 셀의 코멘트 삭제
-wb.remove_comment("Sheet1", "A1")?;
-```
+// 이메일 주소를 연결합니다
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A3",
+    HyperlinkType::Email("mailto:user@example.com".into()),
+    None,
+    None,
+)?;
 
-#### TypeScript
+let info = wb.get_cell_hyperlink("Sheet1", "A1")?;
+wb.delete_cell_hyperlink("Sheet1", "A1")?;
+~~~~
 
-```typescript
-// 코멘트 추가
-wb.addComment('Sheet1', {
-    cell: 'A1',
-    author: 'Admin',
-    text: 'This cell contains the project name.',
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// 외부 URL을 연결합니다
+wb.setCellHyperlink('Sheet1', 'A1', {
+    linkType: 'external',
+    target: 'https://example.com',
+    display: 'Example',
+    tooltip: 'Visit example.com',
 });
 
-// 시트의 모든 코멘트 조회
-const comments = wb.getComments('Sheet1');
+// 내부 시트 참조를 연결합니다
+wb.setCellHyperlink('Sheet1', 'A2', {
+    linkType: 'internal',
+    target: 'Sheet2!A1',
+});
 
-// 특정 셀의 코멘트 삭제
-wb.removeComment('Sheet1', 'A1');
-```
+// 이메일 주소를 연결합니다
+wb.setCellHyperlink('Sheet1', 'A3', {
+    linkType: 'email',
+    target: 'mailto:user@example.com',
+});
 
----
+const info = wb.getCellHyperlink('Sheet1', 'A1');
+wb.deleteCellHyperlink('Sheet1', 'A1');
+~~~~
 
-### 자동 필터
 
-열 범위에 자동 필터 드롭다운을 적용하거나 제거합니다.
+테이블
+------
 
-#### Rust
+열 헤더, 기본 제공 스타일, 선택적 요약 행, 자동 필터를 포함한 구조화된 데이터
+범위를 정의합니다. 테이블은 별도의 OOXML 파트로 저장되며 저장 후 다시 열 때도
+그대로 유지됩니다. 테이블 이름은 워크북 전체에서 고유해야 합니다.
 
-```rust
-// 범위에 자동 필터 설정
-wb.set_auto_filter("Sheet1", "A1:D100")?;
+### Rust
 
-// 자동 필터 제거
-wb.remove_auto_filter("Sheet1")?;
-```
-
-#### TypeScript
-
-```typescript
-// 범위에 자동 필터 설정
-wb.setAutoFilter('Sheet1', 'A1:D100');
-
-// 자동 필터 제거
-wb.removeAutoFilter('Sheet1');
-```
-
----
-
-### 테이블
-
-테이블은 열 헤더, 스타일, 선택적 자동 필터가 포함된 구조화된 데이터 범위입니다. 테이블은 별도의 OOXML 파트로 저장되며 저장/열기 라운드트립을 완벽하게 지원합니다.
-
-#### Rust
-
-```rust
-use sheetkit::table::{TableConfig, TableColumn};
+~~~~ rust
+use sheetkit::table::{TableColumn, TableConfig};
+use sheetkit::Workbook;
 
 let mut wb = Workbook::new();
 
-// 테이블 생성
 let config = TableConfig {
     name: "EmployeeList".to_string(),
     display_name: "EmployeeList".to_string(),
@@ -658,84 +742,269 @@ let config = TableConfig {
 };
 wb.add_table("Sheet1", &config)?;
 
-// 테이블 목록 조회
 let tables = wb.get_tables("Sheet1")?;
-
-// 테이블 삭제
 wb.delete_table("Sheet1", "EmployeeList")?;
-```
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addTable('Sheet1', {
+    name: 'EmployeeList',
+    displayName: 'EmployeeList',
+    range: 'A1:C5',
+    columns: [
+        { name: 'Name' },
+        { name: 'Department' },
+        { name: 'Salary' },
+    ],
+    styleName: 'TableStyleMedium2',
+});
+
+const tables = wb.getTables('Sheet1');
+wb.deleteTable('Sheet1', 'EmployeeList');
+~~~~
+
+`TableConfig`, `TableColumn`, `TableInfo`의 모든 필드는
+[테이블 API 레퍼런스](../api-reference/data-features.md#테이블)를 참고하세요.
+
+
+자동 필터
+---------
+
+셀 범위에 자동 필터 드롭다운 컨트롤을 적용하거나 제거합니다. 지정한 범위의 첫
+번째 행이 필터 헤더가 됩니다.
+
+### Rust
+
+~~~~ rust
+use sheetkit::Workbook;
+
+let mut wb = Workbook::new();
+
+wb.set_auto_filter("Sheet1", "A1:D100")?;
+wb.remove_auto_filter("Sheet1")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.setAutoFilter('Sheet1', 'A1:D100');
+wb.removeAutoFilter('Sheet1');
+~~~~
+
+자세한 API 설명은
+[자동 필터 API 레퍼런스](../api-reference/data-features.md#자동-필터)를
+참고하세요.
+
+
+메모와 스레드 댓글
+------------------
+
+SheetKit은 기존 셀 메모와 Excel 2019+ 스레드 댓글을 모두 지원합니다. 두 형식은
+별도의 OOXML 파트로 저장되며 같은 시트에서 함께 사용할 수 있습니다.
+
+### 메모
+
+개별 셀에 일반 텍스트 메모를 추가합니다. Excel에서 메모가 팝업 상자로
+표시되도록 SheetKit이 필요한 VML 레거시 드로잉 파트를 자동으로 생성하고
+정리합니다.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{CommentConfig, Workbook};
+
+let mut wb = Workbook::new();
+
+wb.add_comment(
+    "Sheet1",
+    &CommentConfig {
+        cell: "A1".into(),
+        author: "Admin".into(),
+        text: "This cell contains the project name.".into(),
+    },
+)?;
+
+let comments: Vec<CommentConfig> = wb.get_comments("Sheet1")?;
+wb.remove_comment("Sheet1", "A1")?;
+~~~~
 
 #### TypeScript
 
-```typescript
-const wb = new Workbook();
-
-// 테이블 생성
-wb.addTable("Sheet1", {
-    name: "EmployeeList",
-    displayName: "EmployeeList",
-    range: "A1:C5",
-    columns: [
-        { name: "Name" },
-        { name: "Department" },
-        { name: "Salary" },
-    ],
-    styleName: "TableStyleMedium2",
-});
-
-// 테이블 목록 조회
-const tables = wb.getTables("Sheet1");
-
-// 테이블 삭제
-wb.deleteTable("Sheet1", "EmployeeList");
-```
-
-자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#테이블)를 참조하세요.
-
----
-
-### 데이터 변환 유틸리티 (Node.js 전용)
-
-SheetKit은 시트 데이터와 JSON, CSV, HTML 등 일반적인 형식 간의 변환을 위한 편의 메서드를 제공합니다. TypeScript/Node.js 바인딩에서만 사용할 수 있습니다.
-
-#### JSON 변환
-
-```typescript
+~~~~ typescript
 import { Workbook } from '@sheetkit/node';
 
-// 시트를 객체 배열로 읽기
-const wb = await Workbook.open("data.xlsx");
-const records = wb.toJSON("Sheet1");
-// [{ Name: "Alice", Age: 30 }, { Name: "Bob", Age: 25 }, ...]
+const wb = new Workbook();
 
-// 객체 배열을 시트에 쓰기
+wb.addComment('Sheet1', {
+    cell: 'A1',
+    author: 'Admin',
+    text: 'This cell contains the project name.',
+});
+
+const comments = wb.getComments('Sheet1');
+wb.removeComment('Sheet1', 'A1');
+~~~~
+
+VML 처리 세부 사항과 신뢰할 수 없는 워크북에서의 제한은
+[메모 API 레퍼런스](../api-reference/data-features.md#메모)를 참고하세요.
+
+### 스레드 댓글
+
+스레드 댓글(Excel 2019+)은 대화형 스레드, 답글, 공유 작성자(`Person`) 목록을
+통한 작성자 추적, 해결 상태를 지원합니다. 각 `ThreadedCommentData` 항목에는
+`id`, `cellRef`(Rust에서는 `cell_ref`), `text`, `author`,
+`personId`(`person_id`), `dateTime`(`date_time`), `parentId`(`parent_id`),
+`done` 필드가 포함됩니다. 스레드 댓글은 저장 후 다시 열 때도 그대로 유지됩니다.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{PersonInput, ThreadedCommentInput, Workbook};
+
+let mut wb = Workbook::new();
+
+// 댓글을 추가하면 작성자가 작성자 목록에 자동으로 등록됩니다
+let comment_id = wb.add_threaded_comment(
+    "Sheet1",
+    "A1",
+    &ThreadedCommentInput {
+        author: "Alice".into(),
+        text: "Verify this total.".into(),
+        parent_id: None,
+    },
+)?;
+
+// 기존 댓글에 답글을 답니다
+wb.add_threaded_comment(
+    "Sheet1",
+    "A1",
+    &ThreadedCommentInput {
+        author: "Bob".into(),
+        text: "Confirmed against the ledger.".into(),
+        parent_id: Some(comment_id.clone()),
+    },
+)?;
+
+// 스레드를 해결됨 상태로 표시합니다
+wb.resolve_threaded_comment("Sheet1", &comment_id, true)?;
+
+let comments = wb.get_threaded_comments("Sheet1")?;
+let cell_comments = wb.get_threaded_comments_by_cell("Sheet1", "A1")?;
+wb.delete_threaded_comment("Sheet1", &comment_id)?;
+
+// 작성자를 직접 등록하고 조회합니다
+let person_id = wb.add_person(&PersonInput {
+    display_name: "Alice".into(),
+    user_id: Some("alice@example.com".into()),
+    provider_id: Some("ADAL".into()),
+});
+let persons = wb.get_persons();
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// 댓글을 추가하면 작성자가 작성자 목록에 자동으로 등록됩니다
+const commentId = wb.addThreadedComment('Sheet1', 'A1', {
+    author: 'Alice',
+    text: 'Verify this total.',
+});
+
+// 기존 댓글에 답글을 답니다
+wb.addThreadedComment('Sheet1', 'A1', {
+    author: 'Bob',
+    text: 'Confirmed against the ledger.',
+    parentId: commentId,
+});
+
+// 스레드를 해결됨 상태로 표시합니다
+wb.resolveThreadedComment('Sheet1', commentId, true);
+
+const comments = wb.getThreadedComments('Sheet1');
+const cellComments = wb.getThreadedCommentsByCell('Sheet1', 'A1');
+wb.deleteThreadedComment('Sheet1', commentId);
+
+// 작성자를 직접 등록하고 조회합니다
+const personId = wb.addPerson({
+    displayName: 'Alice',
+    userId: 'alice@example.com',
+    providerId: 'ADAL',
+});
+const persons = wb.getPersons();
+~~~~
+
+전체 타입 정의는
+[스레드 댓글 API 레퍼런스](../api-reference/advanced.md#스레드-댓글)를
+참고하세요.
+
+
+데이터 변환 유틸리티 (Node.js 전용)
+-----------------------------------
+
+TypeScript/Node.js 바인딩에서는 워크시트 데이터를 JSON, CSV, HTML 형식으로
+내보내거나 JSON 데이터를 시트에 쓸 수 있습니다.
+
+### JSON 변환
+
+`toJSON`으로 시트를 행 객체 배열로 읽거나, `fromJSON`으로 객체 배열을 시트에
+씁니다.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+// 첫 번째 행을 키로 사용하여 시트 행을 객체 배열로 읽습니다
+const wb = await Workbook.open('data.xlsx');
+const records = wb.toJSON('Sheet1');
+
+// 객체 배열을 시트에 씁니다
 const wb2 = new Workbook();
-wb2.fromJSON("Sheet1", [
-    { Name: "Alice", Age: 30, City: "Seoul" },
-    { Name: "Bob", Age: 25, City: "Busan" },
+wb2.fromJSON('Sheet1', [
+    { Name: 'Alice', Age: 30, City: 'Seoul' },
+    { Name: 'Bob', Age: 25, City: 'Busan' },
 ]);
-await wb2.save("output.xlsx");
-```
+await wb2.save('output.xlsx');
+~~~~
 
-#### CSV 내보내기
+### CSV 내보내기
 
-```typescript
-const csv = wb.toCSV("Sheet1");
-// "Name,Age,City\nAlice,30,Seoul\n..."
+기본 쉼표 구분자나 `"\t"` 같은 사용자 지정 구분자로 시트를 CSV 문자열로
+내보냅니다.
 
-// 탭 구분 값
-const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
-```
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
 
-#### HTML 내보내기
+const wb = await Workbook.open('data.xlsx');
+const csv = wb.toCSV('Sheet1');
+const tsv = wb.toCSV('Sheet1', { delimiter: '\t' });
+~~~~
 
-```typescript
-const html = wb.toHTML("Sheet1");
-// "<table><tr><td>Name</td>..."
+### HTML 내보내기
 
-const html2 = wb.toHTML("Sheet1", { className: "data-table" });
-```
+HTML 이스케이프가 적용된 셀 내용과 선택적 CSS 클래스를 포함한 HTML `<table>`
+문자열로 시트를 내보냅니다.
 
-자세한 API 설명은 [API 레퍼런스](../api-reference/data-features.md#데이터-변환-유틸리티-node-js-전용)를 참조하세요.
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
 
----
+const wb = await Workbook.open('data.xlsx');
+const html = wb.toHTML('Sheet1');
+const styledHtml = wb.toHTML('Sheet1', { className: 'data-table' });
+~~~~
+
+모든 변환 옵션, 출력 크기 제한, CSV 수식 정책, `fromJSON` 보안 제어는
+[데이터 변환 유틸리티 API 레퍼런스](../api-reference/data-features.md#데이터-변환-유틸리티)를
+참고하세요.

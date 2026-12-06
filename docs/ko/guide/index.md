@@ -1,130 +1,86 @@
-# SheetKit 사용자 가이드
+SheetKit 사용자 가이드
+======================
 
-SheetKit은 Rust와 TypeScript를 위한 고성능 SpreadsheetML 라이브러리입니다. Rust 코어가 모든 Excel (.xlsx) 처리를 담당하며, napi-rs 바인딩을 통해 TypeScript에서도 최소한의 overhead로 동일한 성능을 제공합니다.
+SheetKit은 Rust와 TypeScript용 SpreadsheetML 라이브러리입니다. 단일 Rust 코어가
+Excel(`.xlsx`) 파일을 처리하며, `napi-rs` 바인딩으로 Node.js와
+WebAssembly에서도 동일한 기능을 사용할 수 있습니다.
 
----
 
-## 목차
+시작하기
+--------
 
-- [기본 작업](./basic-operations.md)
-  - 설치
-  - 빠른 시작
-  - 워크북 I/O
-  - 셀 조작
-  - 워크북 형식 및 VBA 보존
-- [스타일](./styling.md)
-  - 스타일
-- [데이터 기능](./data-features.md)
-  - 시트 관리
-  - 행과 열 조작
-  - 행/열 반복자
-  - 행/열 아웃라인 및 스타일
-  - 차트
-  - 이미지
-  - 셀 병합
-  - 하이퍼링크
-  - 조건부 서식
-  - 테이블
-  - 데이터 변환 유틸리티
-- [고급](./advanced.md)
-  - 틀 고정/분할
-  - 페이지 레이아웃
-  - 데이터 유효성 검사
-  - 코멘트
-  - 자동 필터
-  - 수식 계산
-  - 피벗 테이블
-  - StreamWriter
-  - 문서 속성
-  - 워크북 보호
-  - 스파크라인
-  - 정의된 이름
-  - 시트 보호
-  - 시트 보기 옵션
-  - 시트 표시 여부
-  - 예제 프로젝트
-  - 유틸리티 함수
-  - 테마 색상
-  - 서식 있는 텍스트
-  - 파일 암호화
-- [마이그레이션: Async-First Lazy-Open](./migration-async-first.md)
-  - ReadMode 매핑
-  - OpenOptions 변경 사항
-  - 스트리밍 Reader 마이그레이션
-  - Raw Buffer V2
-  - Copy-on-Write 저장
-- [1.0 마이그레이션](./migration-v1.md)
-  - 유한한 resource limit과 typed 오류
-  - Sparse traversal과 안전한 출력
-  - 저장, 암호화, macro, OOXML 변경 사항
-  - 이전 확인 checklist
-- [1.1 마이그레이션](./migration-v1-1.md)
-  - 파일 열기, 읽기, 쓰기, 저장 변경 사항
-  - Node.js, Rust, CSV, CLI 변경 사항
-  - 새 옵션과 제한, 옵션으로 켜는 기능, 신뢰할 수 없는 파일 다루기
+Rust용 `sheetkit`, Node.js용 `@sheetkit/node`, WebAssembly용
+`@sheetkit/browser` 설치 방법은 [시작 가이드](../getting-started.md)를
+참고하세요. `@sheetkit/node`는 지원되는 OS와 아키텍처에 대해 사전 빌드된
+바이너리를 제공하므로, 미지원 환경에서 소스 빌드를 진행할 때만 Rust 툴체인이
+필요합니다.
 
----
+전체 메서드 시그니처와 옵션 표는 [API 레퍼런스](../api-reference/index.md)에서
+확인할 수 있습니다.
 
-## 시작하기
 
-[기본 작업](./basic-operations.md)부터 시작하여 워크북을 생성하고 조작하는 방법을 배운 다음, [스타일](./styling.md)과 [데이터 기능](./data-features.md) 문서를 이어서 확인하면 고급 기능을 사용할 수 있습니다.
+가이드 목록
+-----------
 
-모든 API 메서드 목록은 [API 레퍼런스](../api-reference/index.md)에서 확인하세요.
+가이드는 핵심 기능, 런타임과 도구, 신뢰 수준과 호환성, 버전 마이그레이션
+영역으로 나뉘어 있습니다.
 
----
+### 핵심 기능
 
-## 설치
+ -  [기본 작업](./basic-operations.md): 설치, 워크북 입출력, 시트 관리, 셀
+    조작, 행과 열 조작(반복자와 아웃라인 수준 포함)을 다룹니다.
+ -  [스타일](./styling.md): 스타일 등록 및 중복 제거, 글꼴, 단색 및 그래디언트
+    채우기, 테두리, 정렬, 숫자 서식, 보호, 테마 색상, 서식 있는 텍스트를
+    다룹니다.
+ -  [데이터 기능](./data-features.md): 차트, 이미지, 도형, 슬라이서, 양식
+    컨트롤, 스파크라인, 데이터 유효성 검사, 조건부 서식, 셀 병합, 하이퍼링크,
+    테이블, 자동 필터, 메모, 스레드 댓글, JSON/CSV/HTML 변환을 다룹니다.
+ -  [레이아웃 및 보기](./layout-and-views.md): 틀 고정 및 분할, 페이지
+    레이아웃, 시트 보기 옵션, 시트 표시 여부, 정의된 이름, 문서 속성을 다룹니다.
+ -  [수식 및 분석](./formulas-and-analytics.md): 수식 계산, 전체 열/행 참조, 빈
+    셀 처리, 수식 제한, 피벗 테이블을 다룹니다.
+ -  [스트리밍 및 성능](./streaming-and-performance.md): `StreamWriter`,
+    `SheetStreamReader`, 대용량 버퍼 전송(`SheetData`, `getRowsBufferV2`,
+    `setSheetDataBuffer`), API 선택 기준, 메모리 최적화를 다룹니다.
+ -  [보안 및 상호 운용성](./security-and-interop.md): 워크북 및 시트 보호, 파일
+    암호화, 저장 후 다시 열기 호환성, VBA 프로젝트 추출을 다룹니다.
+ -  [SVG 렌더링](./rendering.md): 워크시트를 SVG로 렌더링하는 방법, 렌더링
+    옵션, 지원되는 시각 기능, 현재 제한 사항을 다룹니다.
+ -  [고급 기능](./advanced.md): 고급 기능 개요, 셀 참조 및 날짜 유틸리티 함수,
+    전체 동작 예제를 다룹니다.
 
-### Rust
+### 런타임 및 도구
 
-`Cargo.toml`에 `sheetkit`을 추가하세요:
+ -  [브라우저와 Web Worker](./browser.md): WebAssembly 기반
+    `@sheetkit/browser`를 브라우저와 모듈 Web Worker에서 실행하는 방법을
+    다룹니다.
+ -  [CLI](./cli.md): 커맨드 라인에서 워크북 정보를 조회하고 셀을 읽거나 시트를
+    CSV로 변환하는 방법을 다룹니다.
 
-```toml
-[dependencies]
-sheetkit = "1.1.1"
-```
+### 신뢰 수준 및 호환성
 
-### Node.js
+ -  [신뢰 수준](./trust-levels.md): `untrusted`와 `trusted` 워크북 기본값,
+    리소스 제한, 작업별 재정의 방법을 다룹니다.
+ -  [Excel 호환성](./excel-compatibility.md): 지원하는 OOXML 요소, 수식 함수,
+    날짜 체계, Excel 상호 운용성 참고 사항을 정리합니다.
+ -  [알려진 제한 사항](./known-limitations.md): 현재 미지원 기능, 형식 제약,
+    런타임 제한 사항을 정리합니다.
 
-```bash
-npm install @sheetkit/node
-```
+### 마이그레이션
 
-> Node.js 패키지는 napi-rs로 빌드된 네이티브 애드온입니다. 설치 중에 네이티브 모듈을 컴파일하려면 Rust 빌드 도구 체인(rustc, cargo)이 필요합니다.
+ -  [Async-First 마이그레이션(v0.5+)](./migration-async-first.md): `ReadMode`
+    매핑, `OpenOptions` 변경 사항, 스트리밍 리더 이전, Raw 버퍼 V2,
+    Copy-on-Write 저장을 다룹니다.
+ -  [v0.5.1에서 1.0으로 마이그레이션](./migration-v1.md): 유한한 리소스 정책과
+    구조화된 오류, 희소 순회 및 출력 정책, 수식/저장/암호화/매크로/OOXML 변경
+    사항을 다룹니다.
+ -  [1.1 마이그레이션](./migration-v1-1.md): 열기/읽기/쓰기/저장 변경 사항,
+    Node.js/Rust/CSV/CLI 변경 내역, 새 옵션과 제한, 선택 기능 활성화, 신뢰할 수
+    없는 입력 처리를 다룹니다.
 
----
 
-## 빠른 예제
+예제
+----
 
-### Rust
-
-```rust
-use sheetkit::{CellValue, Workbook};
-
-fn main() -> sheetkit::Result<()> {
-    let mut wb = Workbook::new();
-    wb.set_cell_value("Sheet1", "A1", CellValue::String("Hello".into()))?;
-    wb.save("output.xlsx")?;
-    Ok(())
-}
-```
-
-### TypeScript / Node.js
-
-```typescript
-import { Workbook } from '@sheetkit/node';
-
-const wb = new Workbook();
-wb.setCellValue('Sheet1', 'A1', 'Hello');
-await wb.save('output.xlsx');
-```
-
----
-
-## 다음 단계
-
-- [기본 작업](./basic-operations.md)에서 자세한 예제를 확인하세요
-- [스타일](./styling.md)에서 서식 적용 방법을 확인하세요
-- [데이터 기능](./data-features.md)에서 차트, 유효성 검사, 주석 기능을 확인하세요
-- [고급](./advanced.md)에서 복잡한 워크북 기능을 확인하세요
-- 저장소의 `examples/rust/` 및 `examples/node/`에서 완전한 예제 프로젝트를 확인하세요
+실행 가능한 전체 예제 프로젝트는 저장소의 `examples/rust/`, `examples/node/`,
+`examples/web/` 디렉터리에서 확인할 수 있습니다.

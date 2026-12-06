@@ -1,130 +1,91 @@
-# SheetKit User Guide
+SheetKit User Guide
+===================
 
-SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript. The Rust core handles all Excel (.xlsx) processing, and napi-rs bindings bring the same performance to TypeScript with minimal overhead.
+SheetKit is a SpreadsheetML library for Rust and TypeScript. A single Rust core
+processes Excel (`.xlsx`) files, and `napi-rs` bindings expose the same
+functionality to Node.js and WebAssembly.
 
----
 
-## Table of Contents
+Getting started
+---------------
 
-- [Basic Operations](./basic-operations.md)
-  - Installation
-  - Quick Start
-  - Workbook I/O
-  - Cell Operations
-  - Workbook Format and VBA Preservation
-- [Styling](./styling.md)
-  - Styles
-- [Data Features](./data-features.md)
-  - Sheet Management
-  - Row and Column Operations
-  - Row/Column Iterators
-  - Row/Column Outline Levels and Styles
-  - Charts
-  - Images
-  - Merge Cells
-  - Hyperlinks
-  - Conditional Formatting
-  - Tables
-  - Data Conversion Utilities
-- [Advanced](./advanced.md)
-  - Freeze/Split Panes
-  - Page Layout
-  - Data Validation
-  - Comments
-  - Auto-Filter
-  - Formula Evaluation
-  - Pivot Tables
-  - StreamWriter
-  - Document Properties
-  - Workbook Protection
-  - Sparklines
-  - Defined Names
-  - Sheet Protection
-  - Sheet View Options
-  - Sheet Visibility
-  - Examples
-  - Utility Functions
-  - Theme Colors
-  - Rich Text
-  - File Encryption
-- [Migration: Async-First Lazy-Open](./migration-async-first.md)
-  - ReadMode mapping
-  - OpenOptions changes
-  - Streaming reader migration
-  - Raw buffer V2
-  - Copy-on-write save
-- [Migration: v0.5.1 to 1.0](./migration-v1.md)
-  - Finite resource policies and structured errors
-  - Sparse traversal and output policies
-  - Formula, save, encryption, macro, and OOXML changes
-  - Upgrade verification checklist
-- [Migration: 1.0 to 1.1](./migration-v1-1.md)
-  - Opening, reading, writing, and saving changes
-  - Node.js, Rust, CSV, and CLI changes
-  - New options and limits, opt-in features, and untrusted input
+Follow [Getting Started](../getting-started.md) to install `sheetkit` for Rust,
+`@sheetkit/node` for Node.js, or `@sheetkit/browser` for WebAssembly. Prebuilt
+binaries ship for supported `@sheetkit/node` OS and architecture targets, so
+you need a Rust toolchain only when building from source on an unsupported
+target.
 
----
+For complete method signatures and option tables, see the
+[API Reference](../api-reference/index.md).
 
-## Getting Started
 
-Start with [Basic Operations](./basic-operations.md) to learn how to create and manipulate workbooks, then continue with [Styling](./styling.md) and [Data Features](./data-features.md) for advanced capabilities.
+Guides
+------
 
-For a full list of API methods, see the [API Reference](../api-reference/index.md).
+The guides are grouped by feature area, runtime, compatibility, and version
+migration.
 
----
+### Core features
 
-## Installation
+ -  [Basic operations](./basic-operations.md): Installation, workbook I/O,
+    sheet management, cell operations, and row/column operations (including
+    iterators and outline levels).
+ -  [Styling](./styling.md): Style registration and deduplication, fonts, solid
+    and gradient fills, borders, alignment, number formats, protection, theme
+    colors, and rich text.
+ -  [Data features](./data-features.md): Charts, images, shapes, slicers, form
+    controls, sparklines, data validation, conditional formatting, merge cells,
+    hyperlinks, tables, auto-filter, comments, threaded comments, and
+    JSON/CSV/HTML conversion.
+ -  [Layout and views](./layout-and-views.md): Freeze and split panes, page
+    layout, sheet view options, sheet visibility, defined names, and document
+    properties.
+ -  [Formulas and analytics](./formulas-and-analytics.md): Formula evaluation,
+    whole-column and whole-row references, blank cell handling, formula limits,
+    and pivot tables.
+ -  [Streaming and performance](./streaming-and-performance.md):
+    `StreamWriter`, `SheetStreamReader`, bulk buffer transfer (`SheetData`,
+    `getRowsBufferV2`, `setSheetDataBuffer`), API selection, and memory
+    optimization.
+ -  [Security and interoperability](./security-and-interop.md): Workbook and
+    sheet protection, password encryption, round-trip fidelity, and VBA project
+    extraction.
+ -  [SVG rendering](./rendering.md): Worksheet-to-SVG rendering, render
+    options, supported visual features, and current limitations.
+ -  [Advanced features](./advanced.md): Overview of advanced capabilities,
+    cell-reference and date utility functions, and end-to-end examples.
 
-### Rust
+### Runtimes and tooling
 
-Add `sheetkit` to your `Cargo.toml`:
+ -  [Browser and Web Workers](./browser.md): Running `@sheetkit/browser` on
+    WebAssembly in browsers and module Web Workers.
+ -  [CLI](./cli.md): Inspecting workbooks, reading cells, and converting sheets
+    to CSV from the command line.
 
-```toml
-[dependencies]
-sheetkit = "1.1.1"
-```
+### Trust and compatibility
 
-### Node.js
+ -  [Trust levels](./trust-levels.md): `untrusted` and `trusted` workbook
+    defaults, resource limits, and per-operation overrides.
+ -  [Excel compatibility](./excel-compatibility.md): Supported OOXML elements,
+    formula functions, date systems, and Excel interoperability notes.
+ -  [Known limitations](./known-limitations.md): Current feature gaps, format
+    restrictions, and runtime constraints.
 
-```bash
-npm install @sheetkit/node
-```
+### Migration
 
-> The Node.js package is a native addon built with napi-rs. A Rust build toolchain (rustc, cargo) is required to compile the native module during installation.
+ -  [Async-first migration (v0.5+)](./migration-async-first.md): `ReadMode`
+    mapping, `OpenOptions` changes, streaming reader migration, raw buffer V2,
+    and copy-on-write saves.
+ -  [Migrating from v0.5.1 to 1.0](./migration-v1.md): Finite resource policies
+    and structured errors, sparse traversal and output policies, and formula,
+    save, encryption, macro, and OOXML changes.
+ -  [Migrating to 1.1](./migration-v1-1.md): Opening, reading, writing, and
+    saving changes, Node.js, Rust, CSV, and CLI updates, new options and
+    limits, opt-in features, and untrusted input handling.
 
----
 
-## Quick Example
+Examples
+--------
 
-### Rust
-
-```rust
-use sheetkit::{CellValue, Workbook};
-
-fn main() -> sheetkit::Result<()> {
-    let mut wb = Workbook::new();
-    wb.set_cell_value("Sheet1", "A1", CellValue::String("Hello".into()))?;
-    wb.save("output.xlsx")?;
-    Ok(())
-}
-```
-
-### TypeScript / Node.js
-
-```typescript
-import { Workbook } from '@sheetkit/node';
-
-const wb = new Workbook();
-wb.setCellValue('Sheet1', 'A1', 'Hello');
-await wb.save('output.xlsx');
-```
-
----
-
-## Next Steps
-
-- Learn [Basic Operations](./basic-operations.md) with detailed examples
-- Apply [Styling](./styling.md) to make your spreadsheets look professional
-- Add [Data Features](./data-features.md) like charts, validation, and comments
-- See [Advanced](./advanced.md) features for complex workbooks
-- Check out complete example projects in `examples/rust/` and `examples/node/` in the repository
+Complete runnable sample projects are available in `examples/rust/`,
+`examples/node/`, and `examples/web/` in the repository.

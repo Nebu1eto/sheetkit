@@ -1,486 +1,44 @@
-### Sheet Management
+Data features
+=============
 
-Create, delete, rename, copy, and navigate sheets.
+Work with visual elements, cell rules, tables, annotations, and format
+conversions on worksheets.
 
-#### Rust
 
-```rust
+Charts
+------
+
+Add charts to worksheets to visualize cell ranges. Each chart anchors between a
+top-left cell and a bottom-right cell.
+
+SheetKit supports 57 chart types. In TypeScript, `chartType` strings are
+matched case-insensitively. Use the canonical strings `"scatterLine"`,
+`"surface3D"`, and `"surfaceWireframe3D"` (the aliases `"scatterStraight"`,
+`"surfaceTop"`, and `"surfaceTopWireframe"` are also accepted).
+
+See [Charts](../api-reference/chart.md) for the full list of 57 chart types
+along with `ChartConfig`, `ChartSeries`, and `View3DConfig` fields.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, ChartConfig, ChartSeries, ChartType, Workbook};
+
 let mut wb = Workbook::new();
 
-// Create a new sheet (returns 0-based index)
-let idx: usize = wb.new_sheet("Sales")?;
-
-// Delete a sheet by name
-wb.delete_sheet("Sales")?;
-
-// Rename a sheet
-wb.set_sheet_name("Sheet1", "Main")?;
-
-// Copy a sheet (returns new sheet's 0-based index)
-let idx: usize = wb.copy_sheet("Main", "Main_Copy")?;
-
-// Get the index of a sheet (None if not found)
-let idx: Option<usize> = wb.get_sheet_index("Main");
-
-// Get/set the active sheet
-let active: &str = wb.get_active_sheet();
-wb.set_active_sheet("Main")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-// Create a new sheet (returns 0-based index)
-const idx: number = wb.newSheet('Sales');
-
-// Delete a sheet
-wb.deleteSheet('Sales');
-
-// Rename a sheet
-wb.setSheetName('Sheet1', 'Main');
-
-// Copy a sheet (returns new sheet's 0-based index)
-const copyIdx: number = wb.copySheet('Main', 'Main_Copy');
-
-// Get the index of a sheet (null if not found)
-const sheetIdx: number | null = wb.getSheetIndex('Main');
-
-// Get/set the active sheet
-const active: string = wb.getActiveSheet();
-wb.setActiveSheet('Main');
-```
-
----
-
-### Row and Column Operations
-
-Insert, delete, and configure rows and columns.
-
-#### Rust
-
-```rust
-let mut wb = Workbook::new();
-
-// -- Rows (1-based row numbers) --
-
-// Insert 3 empty rows starting at row 2
-wb.insert_rows("Sheet1", 2, 3)?;
-
-// Remove row 5
-wb.remove_row("Sheet1", 5)?;
-
-// Duplicate row 1 (inserts copy below)
-wb.duplicate_row("Sheet1", 1)?;
-
-// Set/get row height
-wb.set_row_height("Sheet1", 1, 25.0)?;
-let height: Option<f64> = wb.get_row_height("Sheet1", 1)?;
-
-// Show/hide a row
-wb.set_row_visible("Sheet1", 3, false)?;
-
-// -- Columns (letter-based, e.g., "A", "B", "AA") --
-
-// Set/get column width
-wb.set_col_width("Sheet1", "A", 20.0)?;
-let width: Option<f64> = wb.get_col_width("Sheet1", "A")?;
-
-// Show/hide a column
-wb.set_col_visible("Sheet1", "B", false)?;
-
-// Insert 2 empty columns starting at column "C"
-wb.insert_cols("Sheet1", "C", 2)?;
-
-// Remove column "D"
-wb.remove_col("Sheet1", "D")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-// -- Rows (1-based row numbers) --
-wb.insertRows('Sheet1', 2, 3);
-wb.removeRow('Sheet1', 5);
-wb.duplicateRow('Sheet1', 1);
-wb.setRowHeight('Sheet1', 1, 25);
-const height: number | null = wb.getRowHeight('Sheet1', 1);
-wb.setRowVisible('Sheet1', 3, false);
-
-// -- Columns (letter-based) --
-wb.setColWidth('Sheet1', 'A', 20);
-const width: number | null = wb.getColWidth('Sheet1', 'A');
-wb.setColVisible('Sheet1', 'B', false);
-wb.insertCols('Sheet1', 'C', 2);
-wb.removeCol('Sheet1', 'D');
-```
-
----
-
-### Row/Column Iterators
-
-Read all populated rows or columns from a sheet. Empty rows and columns are omitted.
-
-#### Rust
-
-```rust
-let mut wb = Workbook::open("data.xlsx")?;
-
-let rows = wb.get_rows("Sheet1")?;
-for (row_num, cells) in &rows {
-    for (col_name, value) in cells {
-        println!("Row {row_num}, Col {col_name}: {value}");
-    }
+// Populate category and revenue data
+let quarters = [("Q1", 1500.0), ("Q2", 2100.0), ("Q3", 1850.0), ("Q4", 2400.0)];
+for (idx, (quarter, revenue)) in quarters.iter().enumerate() {
+    let row = idx + 1;
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::String((*quarter).into()))?;
+    wb.set_cell_value("Sheet1", &format!("B{row}"), CellValue::Number(*revenue))?;
 }
 
-let cols = wb.get_cols("Sheet1")?;
-```
-
-#### TypeScript
-
-```typescript
-const rows = wb.getRows('Sheet1');
-for (const row of rows) {
-    for (const cell of row.cells) {
-        console.log(`${cell.column}${row.row}: ${cell.value}`);
-    }
-}
-
-const cols = wb.getCols('Sheet1');
-```
-
----
-
-### Row/Column Outline Levels and Styles
-
-Group rows or columns into collapsible outline levels (0-7), and apply styles to entire rows or columns.
-
-#### Rust
-
-```rust
-let mut wb = Workbook::new();
-
-// Outline levels
-wb.set_row_outline_level("Sheet1", 3, 1)?;
-let level: u8 = wb.get_row_outline_level("Sheet1", 3)?;
-
-wb.set_col_outline_level("Sheet1", "B", 2)?;
-let col_level: u8 = wb.get_col_outline_level("Sheet1", "B")?;
-
-// Row/column styles
-let style_id = wb.add_style(&style)?;
-wb.set_row_style("Sheet1", 1, style_id)?;
-let current: u32 = wb.get_row_style("Sheet1", 1)?;
-
-wb.set_col_style("Sheet1", "A", style_id)?;
-let col_style: u32 = wb.get_col_style("Sheet1", "A")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-// Outline levels
-wb.setRowOutlineLevel('Sheet1', 3, 1);
-const level: number = wb.getRowOutlineLevel('Sheet1', 3);
-
-wb.setColOutlineLevel('Sheet1', 'B', 2);
-const colLevel: number = wb.getColOutlineLevel('Sheet1', 'B');
-
-// Row/column styles
-const styleId = wb.addStyle({ font: { bold: true } });
-wb.setRowStyle('Sheet1', 1, styleId);
-const current: number = wb.getRowStyle('Sheet1', 1);
-
-wb.setColStyle('Sheet1', 'A', styleId);
-const colStyle: number = wb.getColStyle('Sheet1', 'A');
-```
-
----
-
-### Styles
-
-Styles control the visual presentation of cells. Register a style definition to get a style ID, then apply that ID to cells. Identical style definitions are deduplicated automatically.
-
-A `Style` can include any combination of: font, fill, border, alignment, number format, and protection.
-
-#### Rust
-
-```rust
-use sheetkit::{
-    AlignmentStyle, BorderLineStyle, BorderSideStyle, BorderStyle,
-    FillStyle, FontStyle, HorizontalAlign, PatternType, Style,
-    StyleColor, VerticalAlign, Workbook,
-};
-
-let mut wb = Workbook::new();
-
-// Register a style
-let style_id = wb.add_style(&Style {
-    font: Some(FontStyle {
-        name: Some("Arial".into()),
-        size: Some(14.0),
-        bold: true,
-        italic: false,
-        underline: false,
-        strikethrough: false,
-        color: Some(StyleColor::Rgb("#FFFFFF".into())),
-    }),
-    fill: Some(FillStyle {
-        pattern: PatternType::Solid,
-        fg_color: Some(StyleColor::Rgb("#4472C4".into())),
-        bg_color: None,
-    }),
-    border: Some(BorderStyle {
-        bottom: Some(BorderSideStyle {
-            style: BorderLineStyle::Thin,
-            color: Some(StyleColor::Rgb("#000000".into())),
-        }),
-        ..Default::default()
-    }),
-    alignment: Some(AlignmentStyle {
-        horizontal: Some(HorizontalAlign::Center),
-        vertical: Some(VerticalAlign::Center),
-        wrap_text: true,
-        ..Default::default()
-    }),
-    ..Default::default()
-})?;
-
-// Apply the style to a cell
-wb.set_cell_style("Sheet1", "A1", style_id)?;
-
-// Read the style ID of a cell (None if default)
-let current_style: Option<u32> = wb.get_cell_style("Sheet1", "A1")?;
-```
-
-#### TypeScript
-
-```typescript
-// Register a style
-const styleId = wb.addStyle({
-    font: {
-        name: 'Arial',
-        size: 14,
-        bold: true,
-        color: '#FFFFFF',
-    },
-    fill: {
-        pattern: 'solid',
-        fgColor: '#4472C4',
-    },
-    border: {
-        bottom: { style: 'thin', color: '#000000' },
-    },
-    alignment: {
-        horizontal: 'center',
-        vertical: 'center',
-        wrapText: true,
-    },
-});
-
-// Apply the style to a cell
-wb.setCellStyle('Sheet1', 'A1', styleId);
-
-// Read the style ID of a cell (null if default)
-const currentStyle: number | null = wb.getCellStyle('Sheet1', 'A1');
-```
-
-#### Style Components Reference
-
-**FontStyle**
-
-| Field           | Rust Type          | TS Type    | Description                     |
-|-----------------|--------------------|------------|---------------------------------|
-| `name`          | `Option<String>`   | `string?`  | Font family (e.g., "Calibri")   |
-| `size`          | `Option<f64>`      | `number?`  | Font size in points             |
-| `bold`          | `bool`             | `boolean?` | Bold text                       |
-| `italic`        | `bool`             | `boolean?` | Italic text                     |
-| `underline`     | `bool`             | `boolean?` | Underline text                  |
-| `strikethrough` | `bool`             | `boolean?` | Strikethrough text              |
-| `color`         | `Option<StyleColor>` | `string?` | Font color (hex string in TS)  |
-
-**FillStyle**
-
-| Field      | Rust Type          | TS Type   | Description                             |
-|------------|--------------------|-----------|-----------------------------------------|
-| `pattern`  | `PatternType`      | `string?` | Pattern type (see values below)         |
-| `fg_color` | `Option<StyleColor>` | `string?` | Foreground color                      |
-| `bg_color` | `Option<StyleColor>` | `string?` | Background color                      |
-
-PatternType values: `None`, `Solid`, `Gray125`, `DarkGray`, `MediumGray`, `LightGray`.
-In TypeScript, use lowercase strings: `"none"`, `"solid"`, `"gray125"`, `"darkGray"`, `"mediumGray"`, `"lightGray"`.
-
-**BorderStyle**
-
-Each side (`left`, `right`, `top`, `bottom`, `diagonal`) accepts a `BorderSideStyle` with:
-- `style`: one of `Thin`, `Medium`, `Thick`, `Dashed`, `Dotted`, `Double`, `Hair`, `MediumDashed`, `DashDot`, `MediumDashDot`, `DashDotDot`, `MediumDashDotDot`, `SlantDashDot`
-- `color`: optional color
-
-In TypeScript, use lowercase strings for border style: `"thin"`, `"medium"`, `"thick"`, etc.
-
-**AlignmentStyle**
-
-| Field           | Rust Type                | TS Type    | Description                 |
-|-----------------|--------------------------|------------|-----------------------------|
-| `horizontal`    | `Option<HorizontalAlign>`| `string?`  | Horizontal alignment        |
-| `vertical`      | `Option<VerticalAlign>`  | `string?`  | Vertical alignment          |
-| `wrap_text`     | `bool`                   | `boolean?` | Wrap text                   |
-| `text_rotation` | `Option<u32>`            | `number?`  | Text rotation in degrees    |
-| `indent`        | `Option<u32>`            | `number?`  | Indentation level           |
-| `shrink_to_fit` | `bool`                   | `boolean?` | Shrink text to fit cell     |
-
-HorizontalAlign values: `General`, `Left`, `Center`, `Right`, `Fill`, `Justify`, `CenterContinuous`, `Distributed`.
-VerticalAlign values: `Top`, `Center`, `Bottom`, `Justify`, `Distributed`.
-
-**NumFmtStyle** (Rust only)
-
-```rust
-use sheetkit::style::NumFmtStyle;
-
-// Built-in format (e.g., percent, date, currency)
-NumFmtStyle::Builtin(9)  // 0%
-
-// Custom format string
-NumFmtStyle::Custom("#,##0.00".to_string())
-```
-
-In TypeScript, use `numFmtId` (built-in format ID) or `customNumFmt` (custom format string) on the style object.
-
-**ProtectionStyle**
-
-| Field    | Rust Type | TS Type    | Description                     |
-|----------|-----------|------------|---------------------------------|
-| `locked` | `bool`    | `boolean?` | Lock the cell (default: true)   |
-| `hidden` | `bool`    | `boolean?` | Hide formulas in protected view |
-
----
-
-### Charts
-
-Add charts to worksheets. Charts are anchored between two cells (top-left and bottom-right) and render data from specified cell ranges.
-
-#### Supported Chart Types (43 types)
-
-**Column charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Col` | `"col"` | Clustered column |
-| `ChartType::ColStacked` | `"colStacked"` | Stacked column |
-| `ChartType::ColPercentStacked` | `"colPercentStacked"` | 100% stacked column |
-| `ChartType::Col3D` | `"col3D"` | 3D clustered column |
-| `ChartType::Col3DStacked` | `"col3DStacked"` | 3D stacked column |
-| `ChartType::Col3DPercentStacked` | `"col3DPercentStacked"` | 3D 100% stacked column |
-
-**Bar charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Bar` | `"bar"` | Clustered bar |
-| `ChartType::BarStacked` | `"barStacked"` | Stacked bar |
-| `ChartType::BarPercentStacked` | `"barPercentStacked"` | 100% stacked bar |
-| `ChartType::Bar3D` | `"bar3D"` | 3D clustered bar |
-| `ChartType::Bar3DStacked` | `"bar3DStacked"` | 3D stacked bar |
-| `ChartType::Bar3DPercentStacked` | `"bar3DPercentStacked"` | 3D 100% stacked bar |
-
-**Line charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Line` | `"line"` | Line |
-| `ChartType::LineStacked` | `"lineStacked"` | Stacked line |
-| `ChartType::LinePercentStacked` | `"linePercentStacked"` | 100% stacked line |
-| `ChartType::Line3D` | `"line3D"` | 3D line |
-
-**Pie charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Pie` | `"pie"` | Pie |
-| `ChartType::Pie3D` | `"pie3D"` | 3D pie |
-| `ChartType::Doughnut` | `"doughnut"` | Doughnut |
-
-**Area charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Area` | `"area"` | Area |
-| `ChartType::AreaStacked` | `"areaStacked"` | Stacked area |
-| `ChartType::AreaPercentStacked` | `"areaPercentStacked"` | 100% stacked area |
-| `ChartType::Area3D` | `"area3D"` | 3D area |
-| `ChartType::Area3DStacked` | `"area3DStacked"` | 3D stacked area |
-| `ChartType::Area3DPercentStacked` | `"area3DPercentStacked"` | 3D 100% stacked area |
-
-**Scatter charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Scatter` | `"scatter"` | Scatter (markers only) |
-| `ChartType::ScatterSmooth` | `"scatterSmooth"` | Scatter with smooth lines |
-| `ChartType::ScatterLine` | `"scatterLine"` | Scatter with straight lines |
-
-**Radar charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Radar` | `"radar"` | Radar |
-| `ChartType::RadarFilled` | `"radarFilled"` | Filled radar |
-| `ChartType::RadarMarker` | `"radarMarker"` | Radar with markers |
-
-**Stock charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::StockHLC` | `"stockHLC"` | High-Low-Close |
-| `ChartType::StockOHLC` | `"stockOHLC"` | Open-High-Low-Close |
-| `ChartType::StockVHLC` | `"stockVHLC"` | Volume-High-Low-Close |
-| `ChartType::StockVOHLC` | `"stockVOHLC"` | Volume-Open-High-Low-Close |
-
-**Surface charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Surface` | `"surface"` | 3D surface |
-| `ChartType::Surface3D` | `"surface3D"` | 3D surface (top view) |
-| `ChartType::SurfaceWireframe` | `"surfaceWireframe"` | Wireframe surface |
-| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | Wireframe surface (top view) |
-
-**Other charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::Bubble` | `"bubble"` | Bubble |
-
-**Combo charts:**
-
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ChartType::ColLine` | `"colLine"` | Column + line combo |
-| `ChartType::ColLineStacked` | `"colLineStacked"` | Stacked column + line |
-| `ChartType::ColLinePercentStacked` | `"colLinePercentStacked"` | 100% stacked column + line |
-
-#### Rust
-
-```rust
-use sheetkit::{ChartConfig, ChartSeries, ChartType, Workbook};
-
-let mut wb = Workbook::new();
-
-// Populate data first...
-wb.set_cell_value("Sheet1", "A1", CellValue::String("Q1".into()))?;
-wb.set_cell_value("Sheet1", "B1", CellValue::Number(1500.0))?;
-// ... more data rows ...
-
-// Add a chart anchored from D1 to K15
+// Anchor a column chart from D1 to K15
 wb.add_chart(
     "Sheet1",
-    "D1",   // top-left anchor cell
-    "K15",  // bottom-right anchor cell
+    "D1",
+    "K15",
     &ChartConfig {
         chart_type: ChartType::Col,
         title: Some("Quarterly Revenue".into()),
@@ -488,15 +46,34 @@ wb.add_chart(
             name: "Revenue".into(),
             categories: "Sheet1!$A$1:$A$4".into(),
             values: "Sheet1!$B$1:$B$4".into(),
+            x_values: None,
+            bubble_sizes: None,
         }],
         show_legend: true,
+        view_3d: None,
     },
 )?;
-```
+~~~~
 
-#### TypeScript
+### TypeScript
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+const quarters: Array<[string, number]> = [
+    ['Q1', 1500],
+    ['Q2', 2100],
+    ['Q3', 1850],
+    ['Q4', 2400],
+];
+for (const [idx, [quarter, revenue]] of quarters.entries()) {
+    const row = idx + 1;
+    wb.setCellValue('Sheet1', `A${row}`, quarter);
+    wb.setCellValue('Sheet1', `B${row}`, revenue);
+}
+
 wb.addChart('Sheet1', 'D1', 'K15', {
     chartType: 'col',
     title: 'Quarterly Revenue',
@@ -509,22 +86,28 @@ wb.addChart('Sheet1', 'D1', 'K15', {
     ],
     showLegend: true,
 });
-```
+~~~~
 
----
 
-### Images
+Images
+------
 
-Embed images into worksheets. Supports 11 formats: PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ. Images are anchored to a cell and sized by pixel dimensions.
+Embed images into worksheets at a target cell with explicit pixel dimensions.
+SheetKit supports 11 formats: PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ,
+WMF, and WMZ. In TypeScript, format strings are case-insensitive and also
+accept `"jpg"` and `"tif"`.
 
-#### Rust
+See [Images](../api-reference/image.md) for `ImageConfig`, `PictureInfo`, and
+untrusted-workbook copy limits.
 
-```rust
+### Rust
+
+~~~~ rust
 use sheetkit::{ImageConfig, ImageFormat, Workbook};
 
 let mut wb = Workbook::new();
 
-let image_bytes = std::fs::read("logo.png").unwrap();
+let image_bytes = std::fs::read("logo.png")?;
 
 wb.add_image(
     "Sheet1",
@@ -536,58 +119,306 @@ wb.add_image(
         height_px: 100,
     },
 )?;
-```
 
-#### TypeScript
+let pictures = wb.get_pictures("Sheet1", "B2")?;
+wb.delete_picture("Sheet1", "B2")?;
+~~~~
 
-```typescript
-import { readFileSync } from 'fs';
+### TypeScript
 
+~~~~ typescript
+import { readFileSync } from 'node:fs';
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
 const imageData = readFileSync('logo.png');
 
 wb.addImage('Sheet1', {
     data: imageData,
-    format: 'png',        // "png" | "jpeg" | "jpg" | "gif" | "bmp" | "ico" | "tiff" | "tif" | "svg" | "emf" | "emz" | "wmf" | "wmz"
+    format: 'png',
     fromCell: 'B2',
     widthPx: 200,
     heightPx: 100,
 });
-```
 
----
+const pictures = wb.getPictures('Sheet1', 'B2');
+wb.deletePicture('Sheet1', 'B2');
+~~~~
 
-### Data Validation
 
-Add data validation rules to cell ranges to restrict what values users can enter.
+Shapes, slicers, form controls, and sparklines
+----------------------------------------------
 
-#### Validation Types
+Add drawing shapes, table slicers, interactive form controls, and in-cell
+sparklines to worksheets.
 
-| Rust Variant | TS String | Description |
-|---|---|---|
-| `ValidationType::None` | `"none"` | No constraint (prompt/message only) |
-| `ValidationType::Whole` | `"whole"` | Whole number constraint |
-| `ValidationType::Decimal` | `"decimal"` | Decimal number constraint |
-| `ValidationType::List` | `"list"` | Dropdown list |
-| `ValidationType::Date` | `"date"` | Date constraint |
-| `ValidationType::Time` | `"time"` | Time constraint |
-| `ValidationType::TextLength` | `"textLength"` | Text length constraint |
-| `ValidationType::Custom` | `"custom"` | Custom formula constraint |
+### Shapes
 
-#### Operators
+Insert preset geometry shapes anchored between a top-left cell and a
+bottom-right cell. Shapes accept optional display text, 6-character sRGB hex
+fill and line colors (without `#`), and line width in points.
 
-`Between`, `NotBetween`, `Equal`, `NotEqual`, `LessThan`, `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`.
-
-In TypeScript, input is case-insensitive; output uses camelCase: `"between"`, `"notBetween"`, `"lessThan"`, etc.
-
-The `sqref` must be a valid cell range reference. For types other than `none`, `formula1` is required. For `between`/`notBetween` operators, `formula2` is also required.
-
-#### Error Styles
-
-`Stop`, `Warning`, `Information` -- controls the severity of the error dialog shown when invalid data is entered.
+See [Shapes](../api-reference/shape.md) for all supported preset shape types
+and `ShapeConfig` options.
 
 #### Rust
 
-```rust
+~~~~ rust
+use sheetkit::{ShapeConfig, ShapeType, Workbook};
+
+let mut wb = Workbook::new();
+
+wb.add_shape(
+    "Sheet1",
+    &ShapeConfig {
+        shape_type: ShapeType::RoundRect,
+        from_cell: "B2".into(),
+        to_cell: "F10".into(),
+        text: Some("Status: On Track".into()),
+        fill_color: Some("4472C4".into()),
+        line_color: Some("2F528F".into()),
+        line_width: Some(1.5),
+    },
+)?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addShape('Sheet1', {
+    shapeType: 'roundRect',
+    fromCell: 'B2',
+    toCell: 'F10',
+    text: 'Status: On Track',
+    fillColor: '4472C4',
+    lineColor: '2F528F',
+    lineWidth: 1.5,
+});
+~~~~
+
+### Slicers
+
+Add interactive filter controls targeting a table column (Excel 2010 and
+later). Each slicer connects to an existing table by name and filters values in
+the specified column.
+
+See [Slicers](../api-reference/slicer.md) for `SlicerConfig`, `SlicerInfo`, and
+built-in slicer style names.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{SlicerConfig, Workbook};
+
+let mut wb = Workbook::new();
+// Assumes table "Table1" with a "Status" column exists on "Sheet1"
+
+wb.add_slicer(
+    "Sheet1",
+    &SlicerConfig {
+        name: "StatusFilter".into(),
+        cell: "F1".into(),
+        table_name: "Table1".into(),
+        column_name: "Status".into(),
+        caption: Some("Status".into()),
+        style: Some("SlicerStyleLight1".into()),
+        width: Some(200),
+        height: Some(200),
+        show_caption: Some(true),
+        column_count: None,
+    },
+)?;
+
+let slicers = wb.get_slicers("Sheet1")?;
+wb.delete_slicer("Sheet1", "StatusFilter")?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+// Assumes table "Table1" with a "Status" column exists on "Sheet1"
+
+wb.addSlicer('Sheet1', {
+    name: 'StatusFilter',
+    cell: 'F1',
+    tableName: 'Table1',
+    columnName: 'Status',
+    caption: 'Status',
+    style: 'SlicerStyleLight1',
+    width: 200,
+    height: 200,
+    showCaption: true,
+});
+
+const slicers = wb.getSlicers('Sheet1');
+wb.deleteSlicer('Sheet1', 'StatusFilter');
+~~~~
+
+### Form controls
+
+Insert classic Excel form controls (`button`, `checkbox`, `optionButton`,
+`spinButton`, `scrollBar`, `groupBox`, and `label`) backed by worksheet control
+metadata and a VML fallback. Check boxes, option buttons, spin buttons, and
+scroll bars can bind their state or numeric value to a worksheet cell with
+`cell_link` / `cellLink`.
+
+See [Form Controls](../api-reference/form-control.md) for all control types,
+aliases, `FormControlConfig`, and `FormControlInfo`.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{FormControlConfig, Workbook};
+
+let mut wb = Workbook::new();
+
+let mut checkbox = FormControlConfig::checkbox("B4", "Enable Feature");
+checkbox.cell_link = Some("$D$4".into());
+checkbox.checked = Some(true);
+wb.add_form_control("Sheet1", checkbox)?;
+
+let controls = wb.get_form_controls("Sheet1")?;
+wb.delete_form_control("Sheet1", 0)?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addFormControl('Sheet1', {
+    controlType: 'checkbox',
+    cell: 'B4',
+    text: 'Enable Feature',
+    cellLink: '$D$4',
+    checked: true,
+});
+
+const controls = wb.getFormControls('Sheet1');
+wb.deleteFormControl('Sheet1', 0);
+~~~~
+
+### Sparklines
+
+Render mini-charts inside individual cells. SheetKit supports three sparkline
+types (`"line"`, `"column"`, and `"stacked"` for win/loss) along with Excel
+style presets `0` through `35`.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, SparklineConfig, SparklineType, Workbook};
+
+let mut wb = Workbook::new();
+
+for i in 1..=10 {
+    wb.set_cell_value("Sheet1", &format!("A{i}"), CellValue::from(i as f64 * 1.5))?;
+}
+
+let mut config = SparklineConfig::new("Sheet1!A1:A10", "B1");
+config.sparkline_type = SparklineType::Column;
+config.high_point = true;
+config.low_point = true;
+config.style = Some(5);
+
+wb.add_sparkline("Sheet1", &config)?;
+
+let sparklines = wb.get_sparklines("Sheet1")?;
+wb.remove_sparkline("Sheet1", "B1")?;
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+for (let i = 1; i <= 10; i++) {
+    wb.setCellValue('Sheet1', `A${i}`, i * 1.5);
+}
+
+wb.addSparkline('Sheet1', {
+    dataRange: 'Sheet1!A1:A10',
+    location: 'B1',
+    sparklineType: 'column',
+    highPoint: true,
+    lowPoint: true,
+    style: 5,
+});
+
+const sparklines = wb.getSparklines('Sheet1');
+wb.removeSparkline('Sheet1', 'B1');
+~~~~
+
+The `SparklineConfig` options map between Rust and TypeScript as shown below.
+
+| Field (Rust / TS)                    | Rust Type       | TS Type    | Description                                        |
+| ------------------------------------ | --------------- | ---------- | -------------------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | Source data range (for example, `"Sheet1!A1:A10"`) |
+| `location`                           | `String`        | `string`   | Target cell where the sparkline renders            |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, or `"stacked"` (win/loss)    |
+| `markers`                            | `bool`          | `boolean?` | Show data markers on line sparklines               |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | Highlight the highest value                        |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | Highlight the lowest value                         |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | Highlight the first point                          |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | Highlight the last point                           |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | Highlight negative values                          |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | Show the horizontal axis                           |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | Line weight in points                              |
+| `style`                              | `Option<u32>`   | `number?`  | Built-in style preset index (`0` to `35`)          |
+
+See [Sparklines](../api-reference/advanced.md#sparklines) in the API reference
+for validation rules and additional examples.
+
+
+Data validation
+---------------
+
+Add data validation rules to restrict or guide what values users can enter in a
+cell range.
+
+### Validation types
+
+The table below lists all eight validation types supported by SheetKit.
+
+| Rust Variant                 | TS String      | Description                       |
+| ---------------------------- | -------------- | --------------------------------- |
+| `ValidationType::None`       | `"none"`       | No constraint (input prompt only) |
+| `ValidationType::Whole`      | `"whole"`      | Whole number constraint           |
+| `ValidationType::Decimal`    | `"decimal"`    | Decimal number constraint         |
+| `ValidationType::List`       | `"list"`       | Dropdown list                     |
+| `ValidationType::Date`       | `"date"`       | Date constraint                   |
+| `ValidationType::Time`       | `"time"`       | Time constraint                   |
+| `ValidationType::TextLength` | `"textLength"` | Text length constraint            |
+| `ValidationType::Custom`     | `"custom"`     | Custom formula constraint         |
+
+### Operators and error styles
+
+Set `sqref` to the target cell range reference (such as `"C2:C100"`). Rules
+with any validation type other than `none` require `formula1`. Rules that use
+the `between` or `notBetween` operator also require `formula2`.
+
+ -  **Comparison operators**: `Between`, `NotBetween`, `Equal`, `NotEqual`,
+    `LessThan`, `LessThanOrEqual`, `GreaterThan`, and `GreaterThanOrEqual`.
+    TypeScript accepts case-insensitive strings on input and returns camelCase
+    strings (`"between"`, `"notBetween"`, `"lessThan"`, and so on) on output.
+ -  **Error styles**: `Stop`, `Warning`, and `Information` (`"stop"`,
+    `"warning"`, and `"information"` in TypeScript) control the severity of the
+    alert dialog shown on invalid input.
+
+### Rust
+
+~~~~ rust
 use sheetkit::{DataValidationConfig, ErrorStyle, ValidationType, Workbook};
 
 let mut wb = Workbook::new();
@@ -608,20 +439,21 @@ wb.add_data_validation(
         show_error_message: true,
         error_style: Some(ErrorStyle::Stop),
         error_title: Some("Invalid".into()),
-        error_message: Some("Please select from the list".into()),
+        error_message: Some("Select a value from the list".into()),
     },
 )?;
 
-// Get all validations on a sheet
 let validations = wb.get_data_validations("Sheet1")?;
-
-// Remove a validation by cell range reference
 wb.remove_data_validation("Sheet1", "C2:C100")?;
-```
+~~~~
 
-#### TypeScript
+### TypeScript
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
 // Dropdown list validation
 wb.addDataValidation('Sheet1', {
     sqref: 'C2:C100',
@@ -634,131 +466,44 @@ wb.addDataValidation('Sheet1', {
     showErrorMessage: true,
     errorStyle: 'stop',
     errorTitle: 'Invalid',
-    errorMessage: 'Please select from the list',
+    errorMessage: 'Select a value from the list',
 });
 
-// Get all validations on a sheet
 const validations = wb.getDataValidations('Sheet1');
-
-// Remove a validation by cell range reference
 wb.removeDataValidation('Sheet1', 'C2:C100');
-```
+~~~~
 
----
+See [Data Validation](../api-reference/data-features.md#data-validation) for
+full operator and configuration details.
 
-### Merge Cells
 
-Merge a rectangular range of cells into a single visual cell. The value of the top-left cell is displayed across the merged area.
+Conditional formatting
+----------------------
 
-#### Rust
+Change cell appearance dynamically based on cell values or formulas. SheetKit
+supports 17 rule types, including value comparisons, color scales, data bars,
+top/bottom N, averages, duplicates, blanks, errors, and text matching.
 
-```rust
-let mut wb = Workbook::new();
+The target range string can list several cells and ranges separated by spaces,
+and can include whole columns (`A:C`) and whole rows (`2:5`). SheetKit expands
+whole-column and whole-row references the way Excel stores them, so `A:A` reads
+back from `get_conditional_formats` / `getConditionalFormats` as `A1:A1048576`.
 
-wb.set_cell_value("Sheet1", "A1", CellValue::from("Report Header"))?;
-wb.merge_cells("Sheet1", "A1", "C1")?;
+### Rust
 
-let merged = wb.get_merge_cells("Sheet1")?;
-
-wb.unmerge_cell("Sheet1", "A1:C1")?;
-```
-
-#### TypeScript
-
-```typescript
-const wb = new Workbook();
-
-wb.setCellValue('Sheet1', 'A1', 'Report Header');
-wb.mergeCells('Sheet1', 'A1', 'C1');
-
-const merged: string[] = wb.getMergeCells('Sheet1');
-
-wb.unmergeCell('Sheet1', 'A1:C1');
-```
-
----
-
-### Hyperlinks
-
-Attach hyperlinks to cells. Three types are supported: external URLs, internal sheet references, and email addresses.
-
-The cell can be written in any A1 spelling, such as `b2` or `$B$2`. SheetKit stores it in canonical form (`B2`), so setting a link on `b2` replaces the link on `B2`. See [Hyperlinks](../api-reference/data-features.md#set-cell-hyperlink-setcellhyperlink) for the limits on targets and text.
-
-#### Rust
-
-```rust
-use sheetkit::hyperlink::HyperlinkType;
-
-let mut wb = Workbook::new();
-
-// External URL
-wb.set_cell_hyperlink("Sheet1", "A1",
-    HyperlinkType::External("https://example.com".into()),
-    Some("Example"), Some("Click to visit"))?;
-
-// Internal sheet reference
-wb.set_cell_hyperlink("Sheet1", "A2",
-    HyperlinkType::Internal("Sheet2!A1".into()), None, None)?;
-
-// Email
-wb.set_cell_hyperlink("Sheet1", "A3",
-    HyperlinkType::Email("mailto:user@example.com".into()),
-    None, None)?;
-
-// Read and delete
-let info = wb.get_cell_hyperlink("Sheet1", "A1")?;
-wb.delete_cell_hyperlink("Sheet1", "A1")?;
-```
-
-#### TypeScript
-
-```typescript
-// External URL
-wb.setCellHyperlink('Sheet1', 'A1', {
-    linkType: 'external',
-    target: 'https://example.com',
-    display: 'Example',
-    tooltip: 'Click to visit',
-});
-
-// Internal sheet reference
-wb.setCellHyperlink('Sheet1', 'A2', {
-    linkType: 'internal',
-    target: 'Sheet2!A1',
-});
-
-// Email
-wb.setCellHyperlink('Sheet1', 'A3', {
-    linkType: 'email',
-    target: 'mailto:user@example.com',
-});
-
-// Read and delete
-const info = wb.getCellHyperlink('Sheet1', 'A1');
-wb.deleteCellHyperlink('Sheet1', 'A1');
-```
-
----
-
-### Conditional Formatting
-
-Change cell appearance based on rules applied to their values. Supports 17 rule types including cell value comparisons, color scales, data bars, and text matching.
-
-The range can list several cells and ranges separated by spaces, and can include whole columns (`A:C`) and whole rows (`2:5`). Whole columns and rows are stored the way Excel stores them, so `A:A` reads back from `getConditionalFormats` as `A1:A1048576`.
-
-#### Rust
-
-```rust
-use sheetkit::conditional::*;
-use sheetkit::style::*;
+~~~~ rust
+use sheetkit::{
+    CfOperator, CfValueType, ConditionalFormatRule, ConditionalFormatType,
+    ConditionalStyle, FillStyle, FontStyle, PatternType, StyleColor, Workbook,
+};
 
 let mut wb = Workbook::new();
 
 // Highlight cells greater than 100
-let rules = vec![ConditionalFormatRule {
+let cell_is_rules = vec![ConditionalFormatRule {
     rule_type: ConditionalFormatType::CellIs {
         operator: CfOperator::GreaterThan,
-        formula: "100".to_string(),
+        formula: "100".into(),
         formula2: None,
     },
     format: Some(ConditionalStyle {
@@ -777,61 +522,213 @@ let rules = vec![ConditionalFormatRule {
     priority: Some(1),
     stop_if_true: false,
 }];
-wb.set_conditional_format("Sheet1", "A1:A100", &rules)?;
+wb.set_conditional_format("Sheet1", "A1:A100", &cell_is_rules)?;
+
+// Data bar
+let data_bar_rules = vec![ConditionalFormatRule {
+    rule_type: ConditionalFormatType::DataBar {
+        min_type: CfValueType::Min,
+        min_value: None,
+        max_type: CfValueType::Max,
+        max_value: None,
+        color: "#638EC6".into(),
+        show_value: true,
+    },
+    format: None,
+    priority: None,
+    stop_if_true: false,
+}];
+wb.set_conditional_format("Sheet1", "C2:C50", &data_bar_rules)?;
 
 let formats = wb.get_conditional_formats("Sheet1")?;
 wb.delete_conditional_format("Sheet1", "A1:A100")?;
-```
+~~~~
 
-#### TypeScript
+### TypeScript
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
 // Highlight cells greater than 100
-wb.setConditionalFormat('Sheet1', 'A1:A100', [{
-    ruleType: 'cellIs',
-    operator: 'greaterThan',
-    formula: '100',
-    format: {
-        font: { color: '#FF0000' },
-        fill: { pattern: 'solid', fgColor: '#FFCCCC' },
+wb.setConditionalFormat('Sheet1', 'A1:A100', [
+    {
+        ruleType: 'cellIs',
+        operator: 'greaterThan',
+        formula: '100',
+        format: {
+            font: { color: '#FF0000' },
+            fill: { pattern: 'solid', fgColor: '#FFCCCC' },
+        },
+        priority: 1,
     },
-    priority: 1,
-}]);
+]);
 
 // Color scale (green to red)
-wb.setConditionalFormat('Sheet1', 'B2:B50', [{
-    ruleType: 'colorScale',
-    minType: 'min',
-    minColor: '#63BE7B',
-    maxType: 'max',
-    maxColor: '#F8696B',
-}]);
+wb.setConditionalFormat('Sheet1', 'B2:B50', [
+    {
+        ruleType: 'colorScale',
+        minType: 'min',
+        minColor: '#63BE7B',
+        maxType: 'max',
+        maxColor: '#F8696B',
+    },
+]);
 
 // Data bar
-wb.setConditionalFormat('Sheet1', 'C2:C50', [{
-    ruleType: 'dataBar',
-    barColor: '#638EC6',
-    showValue: true,
-}]);
+wb.setConditionalFormat('Sheet1', 'C2:C50', [
+    {
+        ruleType: 'dataBar',
+        barColor: '#638EC6',
+        showValue: true,
+    },
+]);
 
 const formats = wb.getConditionalFormats('Sheet1');
 wb.deleteConditionalFormat('Sheet1', 'A1:A100');
-```
+~~~~
 
----
+See
+[Conditional Formatting](../api-reference/data-features.md#conditional-formatting)
+for all 17 rule types and options.
 
-### Tables
 
-Tables are structured data ranges with column headers, styling, and optional auto-filter. Tables are stored as separate OOXML parts and support full round-trip through save and open.
+Merge cells
+-----------
 
-#### Rust
+Merge a rectangular range of cells into a single visual cell. Excel displays
+the value of the top-left cell across the merged area.
 
-```rust
-use sheetkit::table::{TableConfig, TableColumn};
+### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
 
 let mut wb = Workbook::new();
 
-// Create a table
+wb.set_cell_value("Sheet1", "A1", CellValue::from("Report Header"))?;
+wb.merge_cells("Sheet1", "A1", "C1")?;
+
+let merged = wb.get_merge_cells("Sheet1")?;
+wb.unmerge_cell("Sheet1", "A1:C1")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.setCellValue('Sheet1', 'A1', 'Report Header');
+wb.mergeCells('Sheet1', 'A1', 'C1');
+
+const merged: string[] = wb.getMergeCells('Sheet1');
+wb.unmergeCell('Sheet1', 'A1:C1');
+~~~~
+
+See [Merge Cells](../api-reference/data-features.md#merge-cells) for full
+details.
+
+
+Hyperlinks
+----------
+
+Attach hyperlinks to cells using external URLs, internal sheet references, or
+email addresses.
+
+Cell references accept any A1 spelling, such as `b2` or `$B$2`. SheetKit stores
+them in canonical form (`B2`), so setting a link on `b2` replaces an existing
+link on `B2`. See [Hyperlinks](../api-reference/data-features.md#hyperlinks)
+for target and text length limits and URI scheme allowlists.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{HyperlinkType, Workbook};
+
+let mut wb = Workbook::new();
+
+// External URL
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A1",
+    HyperlinkType::External("https://example.com".into()),
+    Some("Example"),
+    Some("Visit example.com"),
+)?;
+
+// Internal sheet reference
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A2",
+    HyperlinkType::Internal("Sheet2!A1".into()),
+    None,
+    None,
+)?;
+
+// Email address
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A3",
+    HyperlinkType::Email("mailto:user@example.com".into()),
+    None,
+    None,
+)?;
+
+let info = wb.get_cell_hyperlink("Sheet1", "A1")?;
+wb.delete_cell_hyperlink("Sheet1", "A1")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// External URL
+wb.setCellHyperlink('Sheet1', 'A1', {
+    linkType: 'external',
+    target: 'https://example.com',
+    display: 'Example',
+    tooltip: 'Visit example.com',
+});
+
+// Internal sheet reference
+wb.setCellHyperlink('Sheet1', 'A2', {
+    linkType: 'internal',
+    target: 'Sheet2!A1',
+});
+
+// Email address
+wb.setCellHyperlink('Sheet1', 'A3', {
+    linkType: 'email',
+    target: 'mailto:user@example.com',
+});
+
+const info = wb.getCellHyperlink('Sheet1', 'A1');
+wb.deleteCellHyperlink('Sheet1', 'A1');
+~~~~
+
+
+Tables
+------
+
+Define structured data ranges with column headers, table styles, optional
+totals rows, and optional auto-filter. Tables are stored as separate OOXML
+parts and round-trip across save and open. Table names must be unique across
+the entire workbook.
+
+### Rust
+
+~~~~ rust
+use sheetkit::table::{TableColumn, TableConfig};
+use sheetkit::Workbook;
+
+let mut wb = Workbook::new();
+
 let config = TableConfig {
     name: "EmployeeList".to_string(),
     display_name: "EmployeeList".to_string(),
@@ -846,86 +743,270 @@ let config = TableConfig {
 };
 wb.add_table("Sheet1", &config)?;
 
-// List tables
 let tables = wb.get_tables("Sheet1")?;
-
-// Delete a table
 wb.delete_table("Sheet1", "EmployeeList")?;
-```
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.addTable('Sheet1', {
+    name: 'EmployeeList',
+    displayName: 'EmployeeList',
+    range: 'A1:C5',
+    columns: [
+        { name: 'Name' },
+        { name: 'Department' },
+        { name: 'Salary' },
+    ],
+    styleName: 'TableStyleMedium2',
+});
+
+const tables = wb.getTables('Sheet1');
+wb.deleteTable('Sheet1', 'EmployeeList');
+~~~~
+
+See [Tables](../api-reference/data-features.md#tables) for all `TableConfig`,
+`TableColumn`, and `TableInfo` fields.
+
+
+Auto-filter
+-----------
+
+Add or remove auto-filter dropdown controls on a cell range. The first row in
+the range becomes the filter header.
+
+### Rust
+
+~~~~ rust
+use sheetkit::Workbook;
+
+let mut wb = Workbook::new();
+
+wb.set_auto_filter("Sheet1", "A1:D100")?;
+wb.remove_auto_filter("Sheet1")?;
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+wb.setAutoFilter('Sheet1', 'A1:D100');
+wb.removeAutoFilter('Sheet1');
+~~~~
+
+See [Auto-Filter](../api-reference/data-features.md#auto-filter) for API
+details.
+
+
+Comments and threaded comments
+------------------------------
+
+SheetKit supports both legacy cell comments (notes) and Excel 2019+ threaded
+comments. The two formats are stored in separate OOXML parts and can coexist on
+a sheet.
+
+### Legacy comments
+
+Attach plain-text notes to individual cells. SheetKit creates and cleans up the
+required VML legacy drawing parts automatically so comments render as pop-up
+notes in Excel.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{CommentConfig, Workbook};
+
+let mut wb = Workbook::new();
+
+wb.add_comment(
+    "Sheet1",
+    &CommentConfig {
+        cell: "A1".into(),
+        author: "Admin".into(),
+        text: "This cell contains the project name.".into(),
+    },
+)?;
+
+let comments: Vec<CommentConfig> = wb.get_comments("Sheet1")?;
+wb.remove_comment("Sheet1", "A1")?;
+~~~~
 
 #### TypeScript
 
-```typescript
-const wb = new Workbook();
-
-// Create a table
-wb.addTable("Sheet1", {
-    name: "EmployeeList",
-    displayName: "EmployeeList",
-    range: "A1:C5",
-    columns: [
-        { name: "Name" },
-        { name: "Department" },
-        { name: "Salary" },
-    ],
-    styleName: "TableStyleMedium2",
-});
-
-// List tables
-const tables = wb.getTables("Sheet1");
-
-// Delete a table
-wb.deleteTable("Sheet1", "EmployeeList");
-```
-
-For full API details including all config fields, see the [API Reference](../api-reference/data-features.md#tables).
-
----
-
-### Data Conversion Utilities (Node.js only)
-
-SheetKit provides convenience methods for converting between sheet data and common formats like JSON, CSV, and HTML. These are available only in the TypeScript/Node.js bindings.
-
-#### JSON conversion
-
-```typescript
+~~~~ typescript
 import { Workbook } from '@sheetkit/node';
 
-// Read sheet as array of objects
-const wb = await Workbook.open("data.xlsx");
-const records = wb.toJSON("Sheet1");
-// [{ Name: "Alice", Age: 30 }, { Name: "Bob", Age: 25 }, ...]
+const wb = new Workbook();
+
+wb.addComment('Sheet1', {
+    cell: 'A1',
+    author: 'Admin',
+    text: 'This cell contains the project name.',
+});
+
+const comments = wb.getComments('Sheet1');
+wb.removeComment('Sheet1', 'A1');
+~~~~
+
+See [Comments](../api-reference/data-features.md#comments) for VML details and
+untrusted-workbook limits.
+
+### Threaded comments
+
+Threaded comments (Excel 2019+) support conversation threads, replies, author
+tracking through a shared `Person` list, and resolved state. Each
+`ThreadedCommentData` entry includes `id`, `cellRef` (`cell_ref` in Rust),
+`text`, `author`, `personId` (`person_id`), `dateTime` (`date_time`),
+`parentId` (`parent_id`), and `done`. Threaded comments round-trip across save
+and open.
+
+#### Rust
+
+~~~~ rust
+use sheetkit::{PersonInput, ThreadedCommentInput, Workbook};
+
+let mut wb = Workbook::new();
+
+// Adding a comment registers the author in the person list automatically
+let comment_id = wb.add_threaded_comment(
+    "Sheet1",
+    "A1",
+    &ThreadedCommentInput {
+        author: "Alice".into(),
+        text: "Verify this total.".into(),
+        parent_id: None,
+    },
+)?;
+
+// Reply to the thread
+wb.add_threaded_comment(
+    "Sheet1",
+    "A1",
+    &ThreadedCommentInput {
+        author: "Bob".into(),
+        text: "Confirmed against the ledger.".into(),
+        parent_id: Some(comment_id.clone()),
+    },
+)?;
+
+// Mark the thread as resolved
+wb.resolve_threaded_comment("Sheet1", &comment_id, true)?;
+
+let comments = wb.get_threaded_comments("Sheet1")?;
+let cell_comments = wb.get_threaded_comments_by_cell("Sheet1", "A1")?;
+wb.delete_threaded_comment("Sheet1", &comment_id)?;
+
+// Manage persons directly
+let person_id = wb.add_person(&PersonInput {
+    display_name: "Alice".into(),
+    user_id: Some("alice@example.com".into()),
+    provider_id: Some("ADAL".into()),
+});
+let persons = wb.get_persons();
+~~~~
+
+#### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+
+// Adding a comment registers the author in the person list automatically
+const commentId = wb.addThreadedComment('Sheet1', 'A1', {
+    author: 'Alice',
+    text: 'Verify this total.',
+});
+
+// Reply to the thread
+wb.addThreadedComment('Sheet1', 'A1', {
+    author: 'Bob',
+    text: 'Confirmed against the ledger.',
+    parentId: commentId,
+});
+
+// Mark the thread as resolved
+wb.resolveThreadedComment('Sheet1', commentId, true);
+
+const comments = wb.getThreadedComments('Sheet1');
+const cellComments = wb.getThreadedCommentsByCell('Sheet1', 'A1');
+wb.deleteThreadedComment('Sheet1', commentId);
+
+// Manage persons directly
+const personId = wb.addPerson({
+    displayName: 'Alice',
+    userId: 'alice@example.com',
+    providerId: 'ADAL',
+});
+const persons = wb.getPersons();
+~~~~
+
+See [Threaded Comments](../api-reference/advanced.md#threaded-comments) for
+complete type definitions.
+
+
+Data conversion utilities (Node.js only)
+----------------------------------------
+
+Convert between worksheet data and JSON, CSV, or HTML formats in the
+TypeScript/Node.js bindings.
+
+### JSON conversion
+
+Read a sheet into an array of row objects with `toJSON`, or populate a sheet
+from objects with `fromJSON`.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+// Read sheet rows as objects keyed by the header row
+const wb = await Workbook.open('data.xlsx');
+const records = wb.toJSON('Sheet1');
 
 // Write objects to a sheet
 const wb2 = new Workbook();
-wb2.fromJSON("Sheet1", [
-    { Name: "Alice", Age: 30, City: "Seoul" },
-    { Name: "Bob", Age: 25, City: "Busan" },
+wb2.fromJSON('Sheet1', [
+    { Name: 'Alice', Age: 30, City: 'Seoul' },
+    { Name: 'Bob', Age: 25, City: 'Busan' },
 ]);
-await wb2.save("output.xlsx");
-```
+await wb2.save('output.xlsx');
+~~~~
 
-#### CSV export
+### CSV export
 
-```typescript
-const csv = wb.toCSV("Sheet1");
-// "Name,Age,City\nAlice,30,Seoul\n..."
+Export a sheet to CSV with default comma delimiters or pass a custom delimiter
+such as `"\t"` for TSV.
 
-// Tab-separated values
-const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
-```
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
 
-#### HTML export
+const wb = await Workbook.open('data.xlsx');
+const csv = wb.toCSV('Sheet1');
+const tsv = wb.toCSV('Sheet1', { delimiter: '\t' });
+~~~~
 
-```typescript
-const html = wb.toHTML("Sheet1");
-// "<table><tr><td>Name</td>..."
+### HTML export
 
-const html2 = wb.toHTML("Sheet1", { className: "data-table" });
-```
+Export a sheet to an HTML `<table>` string with HTML-escaped cell content and
+an optional CSS class.
 
-For full API details including all options, see the [API Reference](../api-reference/data-features.md#data-conversion-utilities-node-js-only).
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
 
----
+const wb = await Workbook.open('data.xlsx');
+const html = wb.toHTML('Sheet1');
+const styledHtml = wb.toHTML('Sheet1', { className: 'data-table' });
+~~~~
 
-### Freeze/Split Panes
+See
+[Data Conversion Utilities](../api-reference/data-features.md#data-conversion-utilities)
+for all options, output size limits, CSV formula policies, and `fromJSON`
+security controls.

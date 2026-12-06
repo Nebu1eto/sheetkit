@@ -1,26 +1,55 @@
-# Browser and Web Workers
+Browser and Web Workers
+=======================
 
-`@sheetkit/browser` runs SheetKit in web pages and module Web Workers. It exposes the same API as `@sheetkit/node`: it is built from the same TypeScript wrapper sources, and it runs the same Rust binding crate compiled to WebAssembly (`wasm32-wasip1`) and loaded through [emnapi](https://github.com/toyobayashi/emnapi). The WebAssembly module itself ships as `@sheetkit/wasm`, which `@sheetkit/browser` installs as a dependency.
+`@sheetkit/browser` runs SheetKit in web pages and module Web Workers. It
+exposes the same API as `@sheetkit/node`: it builds from the same TypeScript
+wrapper sources and runs the same Rust binding crate compiled to WebAssembly
+(`wasm32-wasip1`) through [emnapi]. `@sheetkit/browser` installs
+`@sheetkit/wasm` as a dependency to provide the WebAssembly binary.
 
-The module is single-threaded. It needs no cross-origin isolation (COOP/COEP headers) and no `SharedArrayBuffer`.
+The module is single-threaded. It requires neither cross-origin isolation
+(COOP/COEP headers) nor `SharedArrayBuffer`.
 
-## Install
+[emnapi]: https://github.com/toyobayashi/emnapi
 
-```bash
+
+Install
+-------
+
+Install the package with npm:
+
+~~~~ bash
 npm install @sheetkit/browser
-```
+~~~~
 
-`examples/web` in the repository is a complete Vite page that runs SheetKit in a module worker.
+`examples/web` in the repository is a complete Vite application that runs
+SheetKit inside a module worker.
 
-## Requirements and browser support
 
-The package needs a browser with ES modules, top-level `await`, and WebAssembly. It is ESM only, and its entry loads the module with top-level `await`.
+Requirements and browser support
+--------------------------------
 
-An automated test lane (`pnpm test:browser`, Vitest browser mode with Playwright) runs on every change in headless Chromium 159, Firefox 159, and WebKit 27.2, on pages and in module workers, without cross-origin isolation. WebKit 27.2 is Playwright's WebKit build, not Safari. Safari 27.2 on macOS 27.2.1 and Mobile Safari 27.2 in the iOS Simulator (iOS 27.2) were checked once by hand, on pages and in module workers, and passed the same checks; that run is not part of CI, and the simulator uses the Mac's CPU and engine build, so it says nothing about a physical device. Physical iPhones and iPads, Android browsers, and other Safari versions have not been tested.
+`@sheetkit/browser` is ESM-only and loads its WebAssembly module with top-level
+`await`, so target browsers must support ES modules, top-level `await`, and
+WebAssembly.
 
-## Basic use
+On every change, `pnpm test:browser` runs the browser suite across headless
+Chromium, Firefox, and WebKit (via Playwright) on both main-thread pages and
+module Web Workers without cross-origin isolation.
 
-```ts
+Playwright's WebKit build is not Safari. Desktop Safari and Mobile Safari in
+the iOS Simulator passed manual checks on pages and module workers, but those
+runs are not automated, and the simulator runs on the Mac CPU and engine build
+rather than physical hardware. Physical iOS devices, Android browsers, and
+other Safari versions have not been tested.
+
+
+Basic use
+---------
+
+Import `Workbook` and read or write workbooks in memory:
+
+~~~~ ts
 import { Workbook } from '@sheetkit/browser';
 
 const workbook = new Workbook();
@@ -30,15 +59,21 @@ workbook.setCellValue('Sheet1', 'B1', 42);
 const bytes: Uint8Array = workbook.writeBufferSync();
 const reopened = Workbook.openBufferSync(bytes);
 console.log(reopened.getCellValue('Sheet1', 'B1')); // 42
-```
+~~~~
 
-The first import of `@sheetkit/browser` downloads and compiles `sheetkit.wasm`, and every module that imports it waits until the module has loaded. Importing anything from the package loads the module, even `SheetData`, which only decodes buffers.
+The first import of `@sheetkit/browser` downloads and compiles `sheetkit.wasm`,
+and every module that imports it waits until loading completes. Importing any
+export from the package loads the module, including `SheetData`, which only
+decodes buffers.
 
-## Opening and downloading files
 
-In a browser, workbooks usually arrive as bytes and leave as bytes. Read a file the user picks with `<input type="file">`:
+Opening and downloading files
+-----------------------------
 
-```ts
+In a browser, workbooks usually arrive and leave as byte arrays. Read a file
+chosen by the user with `<input type="file">`:
+
+~~~~ ts
 import { Workbook } from '@sheetkit/browser';
 
 const input = document.querySelector<HTMLInputElement>('input[type=file]');
@@ -51,18 +86,19 @@ input?.addEventListener('change', async () => {
   const workbook = Workbook.openBufferSync(new Uint8Array(await file.arrayBuffer()));
   console.log(workbook.sheetNames);
 });
-```
+~~~~
 
-Or fetch one:
+You can also fetch a workbook over HTTP:
 
-```ts
+~~~~ ts
 const response = await fetch('/reports/sales.xlsx');
 const workbook = Workbook.openBufferSync(new Uint8Array(await response.arrayBuffer()));
-```
+~~~~
 
-To offer a workbook as a download, wrap its bytes in a `Blob` and click a temporary link:
+To trigger a file download, wrap the output bytes in a `Blob` and click a
+temporary anchor link:
 
-```ts
+~~~~ ts
 const bytes = workbook.writeBufferSync();
 const blob = new Blob([new Uint8Array(bytes)], {
   type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -74,15 +110,21 @@ link.href = url;
 link.download = 'report.xlsx';
 link.click();
 URL.revokeObjectURL(url);
-```
+~~~~
 
-`new Uint8Array(bytes)` copies the bytes into a fresh `ArrayBuffer`, which the TypeScript DOM types require of a `BlobPart`.
+`new Uint8Array(bytes)` copies the bytes into a fresh `ArrayBuffer`, which the
+TypeScript DOM types require for a `BlobPart`.
 
-## Paths and the in-memory file system
 
-There is no disk. Path arguments, such as `Workbook.openSync(path)`, `Workbook.open(path)`, and `workbook.saveSync(path)`, resolve in an in-memory file system that belongs to the module. The exported `files` object moves bytes in and out of it:
+Paths and the in-memory file system
+-----------------------------------
 
-```ts
+Browsers have no local disk access. Path-based calls such as
+`Workbook.openSync(path)`, `Workbook.open(path)`, and `workbook.saveSync(path)`
+resolve against an in-memory file system owned by the module. Use the exported
+`files` helper to move bytes into and out of it:
+
+~~~~ ts
 import { files, Workbook } from '@sheetkit/browser';
 
 files.write('/input.xlsx', bytes);
@@ -94,23 +136,33 @@ const output: Uint8Array = files.read('/output.xlsx');
 
 console.log(files.exists('/output.xlsx'), files.list('/'));
 files.remove('/input.xlsx');
-```
+~~~~
 
-| Method | Behavior |
-| --- | --- |
+The `files` helper provides five operations:
+
+| Method                    | Behavior                                         |
+| ------------------------- | ------------------------------------------------ |
 | `files.write(path, data)` | Create or replace the file at `path` with `data` |
-| `files.read(path)` | Return a copy of the bytes of the file at `path` |
-| `files.remove(path)` | Delete the file at `path` |
-| `files.list(directory)` | Return the names in `directory` |
-| `files.exists(path)` | Return whether `path` exists |
+| `files.read(path)`        | Return a copy of the bytes at `path`             |
+| `files.remove(path)`      | Delete the file at `path`                        |
+| `files.list(directory)`   | Return entry names in `directory`                |
+| `files.exists(path)`      | Return whether `path` exists                     |
 
-Files stay in memory until they are removed, so remove the ones you no longer need. The buffer methods (`openBufferSync`, `openBuffer`, `writeBufferSync`, `writeBuffer`) need no paths. SheetKit also writes its temporary spool files, for example those of a stream writer, to `/tmp` in this file system.
+Files stay in memory until removed, so delete files you no longer need. Buffer
+methods (`openBufferSync`, `openBuffer`, `writeBufferSync`, `writeBuffer`) do
+not touch the in-memory file system. Features that spool temporary data, such
+as a stream writer, write temporary files under `/tmp` in this file system.
 
-## Configuring the module
 
-Options such as the module URL, the time zone of `NOW()` and `TODAY()`, and the memory limit are fixed when the module loads. Set them with `configure` from `@sheetkit/browser/configure` before the first import of `@sheetkit/browser`, which then has to be a dynamic `import()`:
+Configuring the module
+----------------------
 
-```ts
+Options such as the module URL, the time zone for `NOW()` and `TODAY()`, and
+the memory ceiling are fixed when the module loads. Call `configure` from
+`@sheetkit/browser/configure` before the first import of `@sheetkit/browser`,
+using a dynamic `import()`:
+
+~~~~ ts
 import { configure } from '@sheetkit/browser/configure';
 
 configure({
@@ -119,28 +171,46 @@ configure({
 });
 
 const { Workbook } = await import('@sheetkit/browser');
-```
+~~~~
 
-`configure` throws once the module has started loading. A static `import ... from '@sheetkit/browser'` anywhere in the module graph is evaluated before your code runs, so it loads the module with the defaults.
+`configure` throws once the module has started loading. Any static
+`import ... from '@sheetkit/browser'` in the module graph runs before your
+top-level statements and loads the module with defaults.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `wasm` | `sheetkit.wasm` next to the package entry | The module to load: a `URL`, a `Response` or a promise of one (such as `fetch(...)`), the bytes as any `BufferSource` (also one made in another realm, such as an iframe), or a `WebAssembly.Module` compiled in the same realm |
-| `timeZone` | The browser's zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`; UTC when it has none | IANA time zone that `NOW()` and `TODAY()` evaluate in |
-| `maximumMemoryPages` | `65536` (4 GiB) | Upper bound of linear memory in 64 KiB pages |
-| `debug` | `false` | Print the panic message of a trap to `console.error`. The message can quote file content |
-| `fileSystem` | A new in-memory file system | The synchronous file system that paths resolve in |
-| `tempDirectory` | `/tmp` | Directory for temporary spool files; created when missing |
+The table below lists every option accepted by `configure`:
 
-Self-host the module, or load it from a CDN, by passing its URL as `wasm`. Serve `.wasm` files with the `Content-Type` exactly `application/wasm`: then the browser compiles the module while it downloads. With any other value, parameters such as `; charset=binary` included, the loader downloads the whole file first and compiles it then.
+| Option               | Default                                                                                            | Meaning                                                                                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `wasm`               | `sheetkit.wasm` next to the package entry                                                          | Module source: a `URL`, a `Response` or promise of one (such as `fetch(...)`), bytes as any `BufferSource` (including cross-realm buffers), or a `WebAssembly.Module` compiled in the same realm |
+| `timeZone`           | Browser time zone from `Intl.DateTimeFormat().resolvedOptions().timeZone`, or `UTC` if unavailable | IANA time zone used by `NOW()` and `TODAY()`                                                                                                                                                     |
+| `maximumMemoryPages` | `65536` (4 GiB)                                                                                    | Upper bound of linear memory in 64 KiB pages                                                                                                                                                     |
+| `debug`              | `false`                                                                                            | Print trap panic messages to `console.error` (messages can quote workbook content)                                                                                                               |
+| `fileSystem`         | New in-memory file system                                                                          | Synchronous file system used to resolve path arguments                                                                                                                                           |
+| `tempDirectory`      | `/tmp`                                                                                             | Directory for temporary spool files (created if missing)                                                                                                                                         |
 
-## Running in a Web Worker
+To self-host `sheetkit.wasm` or serve it from a CDN, pass its URL as `wasm`.
+Serve `.wasm` files with `Content-Type: application/wasm` so the browser can
+compile the module while downloading. Any other header value, including
+parameters such as `; charset=binary`, forces the loader to download the full
+file before compiling.
 
-Every call runs to completion on the thread that makes it, including the methods that return a promise (`open`, `openBuffer`, `openWithPassword`, `openBufferWithPassword`, `save`, `saveWithPassword`, and `writeBuffer`). Opening or saving a large workbook on the main thread blocks rendering for as long as it takes. To keep a page responsive, import SheetKit only in a module worker and exchange bytes and plain data with the page.
 
-The package finishes loading the module before the rest of the worker script runs, and a message posted to the worker before it sets `onmessage` is lost. Let the worker announce when it is ready, and post work only after that:
+Running in a Web Worker
+-----------------------
 
-```ts
+Every SheetKit call runs to completion on the calling thread, including methods
+that return a promise (`open`, `openBuffer`, `openWithPassword`,
+`openBufferWithPassword`, `save`, `saveWithPassword`, and `writeBuffer`).
+Opening or saving a large workbook on the main thread blocks rendering until
+the operation finishes. To keep pages responsive, import `@sheetkit/browser`
+only inside a module Web Worker and exchange bytes or plain data with the main
+thread.
+
+The package finishes loading WebAssembly before the rest of the worker script
+runs, and messages posted before the worker assigns `onmessage` are dropped.
+Have the worker post a ready signal first:
+
+~~~~ ts
 // worker.ts
 import { SheetData, Workbook } from '@sheetkit/browser';
 
@@ -152,9 +222,11 @@ self.onmessage = (event: MessageEvent<ArrayBuffer>) => {
 };
 
 self.postMessage('ready');
-```
+~~~~
 
-```ts
+In the main thread, wait for `'ready'` before transferring the `ArrayBuffer`:
+
+~~~~ ts
 // main.ts
 const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 
@@ -167,71 +239,132 @@ worker.onmessage = async (event) => {
     console.log(event.data);
   }
 };
-```
+~~~~
 
-The main thread does not import `@sheetkit/browser` at all, so it never loads the module. Transferring the input `ArrayBuffer` (the second argument of `postMessage`) hands it to the worker without a copy.
+The main thread never imports `@sheetkit/browser` and never loads the
+WebAssembly binary. Passing `[bytes]` as the transfer list in `postMessage`
+moves the `ArrayBuffer` without copying.
 
-A module worker is also where WebKit and Safari give the engine the smallest call stack measured, which bounds how deep formula evaluation can go: in a Safari module worker the costliest admitted input measured needs up to 78% of that stack, and on a page the same inputs need at most about 6%. See [Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
+WebKit and Safari give module workers smaller call stacks than main-thread
+pages, which bounds recursive formula evaluation. In a Safari module worker,
+the deepest allowed formula chain uses up to 78% of the stack, compared to at
+most about 6% on a page. See
+[Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
 
-## Bundlers
 
-The package is ESM with top-level `await`, and it finds `sheetkit.wasm` with `new URL('./sheetkit.wasm', import.meta.url)`. A bundler has to keep top-level `await` and emit the referenced file as an asset. Only Vite 8 has been checked; other bundlers have not been tested.
+Bundlers
+--------
 
-With Vite 8, pages need no configuration. Workers need the ES worker format, because the default `iife` format rejects top-level `await`:
+`@sheetkit/browser` uses ESM with top-level `await` and resolves
+`sheetkit.wasm` via `new URL('./sheetkit.wasm', import.meta.url)`. Your bundler
+must preserve top-level `await` and emit `sheetkit.wasm` as an asset. Only Vite
+8 has been tested.
 
-```js
+With Vite 8, main-thread pages require no configuration. Workers require the ES
+worker format because the default `iife` format rejects top-level `await`:
+
+~~~~ js
 // vite.config.js
 export default {
   worker: { format: 'es' },
 };
-```
+~~~~
 
-## Content Security Policy
 
-A page whose Content Security Policy restricts `script-src` has to allow WebAssembly compilation, which browsers gate behind the `'wasm-unsafe-eval'` source expression:
+Content Security Policy
+-----------------------
 
-```text
+Pages whose Content Security Policy restricts `script-src` must allow
+WebAssembly compilation with `'wasm-unsafe-eval'`:
+
+~~~~ text
 Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'
-```
+~~~~
 
-This is the standard platform requirement for any WebAssembly module; SheetKit has not been tested separately under a CSP.
+This is the standard browser requirement for WebAssembly modules; SheetKit has
+not been tested separately under a CSP.
 
-## Size and performance
 
-The sizes come from one build and change between releases. The timings were taken on one machine (Apple M4 Pro): WebAssembly in headless Chromium 156, native with `@sheetkit/node` on Node.js 26. Each is the median of four runs after one warm-up run. Neither is a benchmark; use them to judge orders of magnitude, and expect other machines, engines, and workbooks to differ.
+Size and performance
+--------------------
 
-| Asset | Size |
-| --- | --- |
-| `sheetkit.wasm` | 11.4 MB raw, 3.1 MB with `gzip -9`, 1.6 MB with `brotli -q 11` |
-| JavaScript of the package and its runtime (the worker chunk of `examples/web`, built with Vite 8) | 644 kB raw, 167 kB with `gzip -9` |
+Bundle sizes vary between releases. The timings below were measured on an Apple
+M4 Pro, comparing WebAssembly in headless Chromium against native
+`@sheetkit/node` on Node.js (median of four runs after one warm-up). Treat
+these numbers as order-of-magnitude references; hardware, browser engines, and
+workbooks differ.
 
-On a generated workbook of 100,000 rows by 8 columns of numbers and strings (4.4 MB):
+The package assets have the following sizes:
 
-| Operation | WebAssembly | Native |
-| --- | --- | --- |
-| `Workbook.openBufferSync` | 24 ms | 16 ms |
-| First `getRowsBufferV2`, which parses the sheet | 400 ms | 240 ms |
-| `getRowsBufferV2` on the parsed sheet | 19 ms | 10 ms |
-| `getRows` on the parsed sheet | 46 ms | 40 ms |
-| `writeBufferSync` | 70 ms | 55 ms |
+| Asset                                                                          | Size                                                           |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `sheetkit.wasm`                                                                | 11.4 MB raw, 3.1 MB with `gzip -9`, 1.6 MB with `brotli -q 11` |
+| Package and runtime JavaScript (`examples/web` worker chunk built with Vite 8) | 644 kB raw, 167 kB with `gzip -9`                              |
 
-Safari 27.2 on the same machine, in single runs on a different workbook (`scale-100k.xlsx`, 100,000 rows by 10 columns, 7.58 MB, from the benchmark fixtures described in `benchmarks/FIXTURES.md`), took 72 ms to open it, 540 ms for the first `getRowsBufferV2`, and 219 ms for `writeBufferSync`.
+On a generated 100,000-row by 8-column workbook of numbers and strings (4.4 MB):
 
-By default (`readMode: 'lazy'`) opening a workbook does not parse its sheets; a sheet is parsed when it is first read, which is the largest cost in both builds. `getRows` decodes the buffer that `getRowsBufferV2` produces into one JavaScript object per cell. For large sheets, read with `getRowsBufferV2` and decode with `SheetData`, which reads cells from the buffer on demand instead of keeping an object per cell on the JavaScript heap.
+| Operation                                  | WebAssembly | Native |
+| ------------------------------------------ | ----------- | ------ |
+| `Workbook.openBufferSync`                  | 24 ms       | 16 ms  |
+| First `getRowsBufferV2` (parses the sheet) | 400 ms      | 240 ms |
+| `getRowsBufferV2` on the parsed sheet      | 19 ms       | 10 ms  |
+| `getRows` on the parsed sheet              | 46 ms       | 40 ms  |
+| `writeBufferSync`                          | 70 ms       | 55 ms  |
 
-## Memory
+In single runs on Safari on the same machine using the 100,000-row by 10-column
+`scale-100k.xlsx` benchmark fixture (7.58 MB), opening took 72 ms, the first
+`getRowsBufferV2` took 540 ms, and `writeBufferSync` took 219 ms.
 
-The module works in a WebAssembly linear memory that starts at 64 MiB and grows as needed up to 4 GiB. `maximumMemoryPages` lowers that cap (one page is 64 KiB, so `16_384` pages is 1 GiB). Linear memory never shrinks while the module is loaded, and a browser can refuse to grow it before the cap is reached. An operation that runs out of memory traps, which disables the module instance (see below). Workbook bytes, the in-memory files, and the module's working data all share this memory; the JavaScript objects that `getRows` and similar methods return live on the JavaScript heap instead.
+By default (`readMode: 'lazy'`), opening a workbook skips parsing sheets until
+they are first read, which accounts for most of the total read time in both
+builds. `getRows` decodes the `getRowsBufferV2` buffer into one JavaScript
+object per cell. For large sheets, read with `getRowsBufferV2` and wrap the
+buffer in `SheetData` to access cells on demand instead of allocating an object
+per cell on the JavaScript heap.
 
-## Differences from `@sheetkit/node`
 
-- **Single thread.** The promise-returning methods do their work on the calling thread before the promise settles. Use a Web Worker to keep a page responsive.
-- **Bytes are `Uint8Array`.** Methods that take or return bytes use plain `Uint8Array` values instead of `Buffer`; the exported `Bytes` type is `Uint8Array` here and `Buffer` in `@sheetkit/node`.
-- **Paths are in memory.** `open(path)`, `save(path)`, and the other path methods resolve in the in-memory file system that `files` exposes.
-- **A trap disables the module.** A Rust panic cannot be caught in WebAssembly; it traps. After a trap, or after the engine's call stack is exhausted, every later call on that module instance throws a fixed error with `code: 'GenericFailure'`. Discard the workbooks it holds and reload the page or worker. On Node.js, a panic becomes an error for that one call.
-- **Shallower formula evaluation.** `evaluateFormula` on a long chain of formula cells stops with a `nesting_depth` resource-limit error (limit 2,600) where Node.js returns a value; `calculateAll` is not affected. See [Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
-- **Proxies are not rejected.** `fromJSON` on Node.js rejects a `Proxy` passed as a row; a browser cannot detect one, so the browser build reads it through its traps.
-- **Time zone.** `NOW()` and `TODAY()` use the browser's time zone from `Intl`, or the `timeZone` passed to `configure`, instead of `TZ` and the system setting.
-- **Memory.** Memory is a WebAssembly linear memory with a 4 GiB ceiling, described above.
+Memory
+------
 
-These are also listed in [Known Limitations](./known-limitations.md#webassembly-and-browser-build).
+The module allocates a WebAssembly linear memory starting at 64 MiB and growing
+up to 4 GiB. Set `maximumMemoryPages` to lower that cap (one page is 64 KiB, so
+`16_384` pages equals 1 GiB). Linear memory never shrinks while the module
+stays loaded, and a browser may refuse to grow it before reaching the cap.
+
+If an operation exhausts memory, it traps and disables the module instance (see
+below). Workbook bytes, files in the in-memory file system, and working native
+data all share linear memory, whereas JavaScript objects returned by `getRows`
+and similar methods live on the JavaScript heap.
+
+
+Differences from `@sheetkit/node`
+---------------------------------
+
+The browser build differs from `@sheetkit/node` in eight ways:
+
+ -  **Single thread.** Promise-returning methods finish their work on the
+    calling thread before settling. Run SheetKit in a Web Worker to keep pages
+    responsive.
+ -  **Bytes are `Uint8Array`.** Methods accepting or returning bytes use plain
+    `Uint8Array` instead of `Buffer`; the exported `Bytes` type is `Uint8Array`
+    here and `Buffer` in `@sheetkit/node`.
+ -  **Paths are in memory.** `open(path)`, `save(path)`, and other path methods
+    resolve inside the in-memory file system exposed via `files`.
+ -  **A trap disables the module.** Rust panics cannot be caught in WebAssembly
+    and trap instead. After a trap or stack exhaustion, every later call on
+    that module instance throws an error with `code: 'GenericFailure'`. Discard
+    held workbooks and reload the page or worker. On Node.js, a panic fails
+    only that single call.
+ -  **Shallower formula evaluation.** `evaluateFormula` on a long chain of
+    formula cells stops with a `nesting_depth` resource-limit error (limit
+    2,600) where Node.js succeeds; `calculateAll` is unaffected. See
+    [Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
+ -  **Proxies are not rejected.** `fromJSON` on Node.js rejects a `Proxy`
+    passed as a row; a browser cannot detect a `Proxy`, so the browser build
+    reads through its traps.
+ -  **Time zone.** `NOW()` and `TODAY()` use the browser's `Intl` time zone (or
+    the `timeZone` passed to `configure`) instead of `TZ` and the OS setting.
+ -  **Memory.** Linear memory is capped at 4 GiB, as described above.
+
+These differences are also summarized in
+[Known Limitations](./known-limitations.md#webassembly-and-browser-build).

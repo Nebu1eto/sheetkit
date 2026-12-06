@@ -1,109 +1,165 @@
-# Migration Guide: Async-First Lazy-Open
+Migration Guide: Async-First Lazy-Open
+======================================
 
-This guide covers the breaking changes and new APIs introduced by the async-first lazy-open refactor. All changes apply to the Node.js (`@sheetkit/node`) package. The Rust crate API is not affected.
+This guide covers the behavioral changes and new APIs introduced by the
+async-first lazy-open refactor in the Node.js (`@sheetkit/node`) package. The
+Rust crate API is not affected.
 
-This guide is intended for migrations from versions before `0.5.0` to `0.5.0` or later.
+This guide applies when migrating from versions before `0.5.0` to `0.5.0` or
+later. For subsequent major changes, see
+[Migrating from 0.5.1 to 1.0](./migration-v1.md) and
+[Migrating to 1.1](./migration-v1-1.md).
 
-## Summary of Changes
 
-### Breaking Changes
+Summary of changes
+------------------
 
-1. **`ParseMode` replaced by `ReadMode`**: The `full`/`readfast` mode names are replaced by `eager`/`lazy`/`stream`.
-2. **`AuxParts` policy**: New option controlling when auxiliary parts (comments, charts, images) are parsed.
-3. **`OpenOptions` restructured**: New typed options interface with `readMode`, `auxParts`, `sheets`, `sheetRows`.
-4. **`getRowsIterator` replaced by `openSheetReader`**: Stream-based reader with async iterator protocol.
-5. **Default read mode changed**: `open()` now defaults to `readMode: 'lazy'` instead of eagerly parsing all sheets.
+### Breaking changes
+
+1.  **Default read mode changed**: `Workbook.open()` defaults to
+    `readMode: 'lazy'` instead of parsing every sheet during open.
+2.  **Auxiliary parts deferred by default**: Auxiliary parts such as comments,
+    charts, and images load on first access (`auxParts: 'deferred'`) instead of
+    during open.
+3.  **`parseMode` deprecated**: `readMode` (`'eager' | 'lazy' | 'stream'`)
+    replaces `parseMode` (`'full' | 'readfast'`). Passing `parseMode` without
+    `readMode` still falls back to the matching read mode, so update existing
+    callers to `readMode`.
 
 ### New APIs
 
-1. `Workbook.openSheetReader(sheet, opts?)` -- returns a `SheetStreamReader`
-2. `SheetStreamReader` class with `for await...of` support
-3. `getRowsBufferV2(sheet)` -- v2 raw buffer with inline strings
-4. `ReadMode` type: `'eager' | 'lazy' | 'stream'`
-5. `AuxParts` type: `'eager' | 'deferred'`
+1.  `ReadMode` (`'eager' | 'lazy' | 'stream'`) and `AuxParts`
+    (`'eager' | 'deferred'`) types.
+2.  Extended `OpenOptions` interface with `readMode`, `auxParts`, `sheets`, and
+    `sheetRows`.
+3.  `Workbook.openSheetReader(sheet, opts?)`: async forward-streaming
+    alternative to `getRowsIterator()` that returns a `SheetStreamReader` with
+    `for await...of` support.
+4.  `getRowsBufferV2(sheet)`: v2 raw buffer with inline strings for incremental
+    decoding.
 
-## ReadMode Mapping
+`getRowsIterator()` still exists and works as before; `openSheetReader()` is
+the new forward-streaming alternative with bounded memory.
 
-| Old (`parseMode`) | New (`readMode`) | Behavior |
-|-------------------|-----------------|----------|
-| `'full'` | `'eager'` | Parse all sheets and auxiliary parts during open. Same behavior as before. |
-| `'readfast'` | `'lazy'` | Parse ZIP index and metadata only. Sheet XML is parsed on first access (e.g., `getRows()`). |
-| (no equivalent) | `'stream'` | Minimal parse intent. In current Rust core implementation, open-path behavior is the same as `'lazy'` (deferred sheet hydration and skipped eager auxiliary parsing), while `openSheetReader()` provides forward-only bounded-memory iteration. |
+
+ReadMode mapping
+----------------
+
+The table below maps legacy `parseMode` values to the new `readMode` values and
+summarizes how each mode opens a workbook.
+
+| Old (`parseMode`) | New (`readMode`) | Behavior                                                                                                                                                                                   |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `'full'`          | `'eager'`        | Parses all sheets and auxiliary parts during open, matching the previous default behavior.                                                                                                 |
+| `'readfast'`      | `'lazy'`         | Parses only the ZIP index and metadata during open. Sheet XML parses on first access (for example, `getRows()`).                                                                           |
+| (no equivalent)   | `'stream'`       | Uses the same open-path behavior as `'lazy'` (deferred sheet loading and skipped eager auxiliary parsing), paired with `openSheetReader()` for forward-only streaming with bounded memory. |
 
 ### Before (v0.4)
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
 const wb = await Workbook.open('large.xlsx', {
   parseMode: 'readfast',
   sheetRows: 1000,
 });
-```
+~~~~
 
 ### After (v0.5)
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
 const wb = await Workbook.open('large.xlsx', {
   readMode: 'lazy',
   sheetRows: 1000,
 });
-```
+~~~~
 
-If you were using `parseMode: 'full'` or no `parseMode`, the equivalent is `readMode: 'eager'`. However, consider switching to `readMode: 'lazy'` for improved open latency and lower memory usage. Lazy mode transparently hydrates sheets on first access, so most existing code works without further changes.
+If you used `parseMode: 'full'` or omitted `parseMode`, the matching behavior
+is `readMode: 'eager'`. Consider switching to `readMode: 'lazy'` to reduce open
+latency and memory usage. Lazy mode loads sheets automatically on demand, so
+most existing code works without further changes.
 
-## OpenOptions Changes
 
-The new `OpenOptions` interface:
+OpenOptions changes
+-------------------
 
-```typescript
+The typed `OpenOptions` interface introduces `readMode` and `auxParts`
+alongside the existing filtering and archive options.
+
+~~~~ typescript
 interface OpenOptions {
-  readMode?: 'lazy' | 'stream' | 'eager';  // default: 'lazy'
-  auxParts?: 'deferred' | 'eager';          // default: 'deferred'
+  readMode?: 'lazy' | 'stream' | 'eager'; // default: 'lazy'
+  auxParts?: 'deferred' | 'eager';        // default: 'deferred'
   sheets?: string[];
   sheetRows?: number;
   maxUnzipSize?: number;
   maxZipEntries?: number;
 }
-```
+~~~~
 
-Key differences from the previous `JsOpenOptions`:
-- `parseMode` is removed. Use `readMode` instead.
-- `auxParts` is new. It controls whether comments, charts, images, and other auxiliary parts are parsed during open (`'eager'`) or deferred until first access (`'deferred'`).
-- The old `JsOpenOptions` type is still accepted for backward compatibility, but `parseMode` values are not recognized by the new code path.
+Key differences from the legacy `JsOpenOptions`:
 
-### AuxParts Policy
+ -  `parseMode` is deprecated. Use `readMode` instead; when `readMode` is
+    omitted, `parseMode: 'full'` falls back to `'eager'` and
+    `parseMode: 'readfast'` falls back to `'lazy'`.
+ -  `auxParts` is new. It controls whether comments, charts, images, and other
+    auxiliary parts parse during open (`'eager'`) or load automatically on
+    demand (`'deferred'`).
+ -  Existing `JsOpenOptions` fields (`sheets`, `sheetRows`, `maxUnzipSize`,
+    `maxZipEntries`) continue to work unchanged.
 
-When `auxParts` is `'deferred'` (the default), auxiliary parts like comments, charts, images, and pivot tables are not parsed during `open()`. They are loaded on-demand the first time you call a method that needs them (e.g., `getComments()`, `getPivotTables()`).
+### AuxParts policy
 
-This reduces open latency and memory usage for workloads that only need cell data.
+When `auxParts` is `'deferred'` (the default), SheetKit skips parsing auxiliary
+parts such as comments, charts, images, and pivot tables during `open()`. It
+loads each part on demand the first time you call a method that needs it, such
+as `getComments()` or `getPivotTables()`.
 
-```typescript
+This reduces open latency and memory usage for workloads that read only cell
+data.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
 // Deferred (default): comments are not parsed during open
 const wb = await Workbook.open('report.xlsx');
-// Comments are loaded on first access:
+// Comments load on first access:
 const comments = wb.getComments('Sheet1');
 
-// Eager: all parts parsed during open (old behavior)
+// Eager: all parts parse during open (previous behavior)
 const wb2 = await Workbook.open('report.xlsx', { auxParts: 'eager' });
-```
+~~~~
 
-## Streaming Reader Migration
 
-### Before: `getRowsIterator()`
+Streaming reader migration
+--------------------------
 
-The old `getRowsIterator()` was a synchronous generator that materialized the entire sheet buffer first, then yielded rows one at a time. It reduced peak JS object count but not peak Rust memory.
+### Existing: `getRowsIterator()`
 
-```typescript
+`getRowsIterator()` remains supported, but as a synchronous generator it
+materializes the sheet buffer first and then yields rows one at a time. That
+reduces peak JavaScript object count, not peak Rust memory.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
 const wb = Workbook.openSync('large.xlsx');
 for (const row of wb.getRowsIterator('Sheet1')) {
   process(row);
 }
-```
+~~~~
 
-### After: `openSheetReader()`
+### New alternative: `openSheetReader()`
 
-The new `openSheetReader()` returns a `SheetStreamReader` that reads rows in batches directly from the ZIP entry without materializing the entire sheet. Memory usage is bounded by the batch size.
+`openSheetReader()` returns a `SheetStreamReader` that reads rows in batches
+directly from the ZIP entry without materializing the entire sheet. Memory
+usage stays bounded by the batch size.
 
-```typescript
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
 const wb = await Workbook.open('large.xlsx', { readMode: 'stream' });
 const reader = await wb.openSheetReader('Sheet1', { batchSize: 500 });
 
@@ -112,18 +168,27 @@ for await (const batch of reader) {
     process(row);
   }
 }
-```
+~~~~
 
-Key differences:
-- `openSheetReader()` is async and returns a `SheetStreamReader`.
-- The reader implements the async iterator protocol (`for await...of`).
-- Each iteration yields an array of rows (a batch), not a single row.
-- Memory usage is bounded: only one batch of rows is in memory at a time.
-- Call `reader.close()` to release resources early, or let the `for await` loop handle it automatically.
+Key differences from `getRowsIterator()`:
 
-### Manual Batch Control
+ -  `openSheetReader()` is async and returns a `SheetStreamReader`.
+ -  The reader implements the async iterator protocol (`for await...of`).
+ -  Each iteration yields an array of rows (a batch) rather than a single row.
+ -  Memory usage is bounded because only one batch of rows resides in memory at
+    a time.
+ -  Call `await reader.close()` to release resources early, or let the
+    `for await` loop close the reader when finished.
 
-```typescript
+### Manual batch control
+
+Use `reader.next()` when you need to vary the batch size per read or exit early
+outside a `for await` loop.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = await Workbook.open('large.xlsx', { readMode: 'stream' });
 const reader = await wb.openSheetReader('Sheet1');
 
 while (true) {
@@ -135,50 +200,82 @@ while (true) {
 }
 
 await reader.close();
-```
+~~~~
 
-## Raw Buffer V2
 
-`getRowsBufferV2()` produces a v2 binary buffer that inlines string data instead of using a separate global string table. This enables incremental row-by-row decoding without eagerly materializing all strings.
+Raw buffer V2
+-------------
 
-The v1 format (`getRowsBuffer()`) is still available and fully supported.
+`getRowsBufferV2()` produces a v2 binary buffer that inlines string data
+instead of using a separate global string table. This lets custom decoders read
+rows incrementally without materializing all strings up front.
 
-```typescript
+The v1 format (`getRowsBuffer()`) remains available and fully supported.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = await Workbook.open('report.xlsx');
+
 // V1 (unchanged)
 const bufV1 = wb.getRowsBuffer('Sheet1');
 
-// V2 (new): inline strings, better for streaming decoders
+// V2 (new): inline strings for incremental decoders
 const bufV2 = wb.getRowsBufferV2('Sheet1');
-```
+~~~~
 
-Use v2 when building custom streaming decoders or when you need to decode rows incrementally. For most use cases, the higher-level APIs (`getRows()`, `getRowsRaw()`, `SheetData`) handle format selection automatically.
+Use v2 when building custom streaming decoders or decoding rows incrementally.
+For most workloads, higher-level APIs (`getRows()`, `getRowsRaw()`, and
+`SheetData`) select the format automatically.
 
-## Copy-on-Write Save
 
-Workbooks opened in `lazy` mode use a copy-on-write save pipeline. When you save a lazy-opened workbook without modifying any sheets, unchanged sheet XML is written directly from the original ZIP entry without being parsed and re-serialized. This reduces save latency for workflows that modify only a subset of sheets.
+Copy-on-write save
+------------------
 
-```typescript
-// Open large file, modify one sheet, save
+Workbooks opened in `lazy` mode use a copy-on-write save pipeline. When you
+save a lazy-opened workbook after editing only a subset of sheets, SheetKit
+copies unchanged sheet XML directly from the original ZIP entry without parsing
+or re-serializing it.
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+// Open a large workbook, modify one sheet, and save
 const wb = await Workbook.open('100-sheets.xlsx');
 wb.setCellValue('Sheet1', 'A1', 'Updated');
 await wb.save('output.xlsx');
-// Only Sheet1 is re-serialized. The other 99 sheets are copied as-is.
-```
+// Only Sheet1 is re-serialized; the other 99 sheets are copied as-is.
+~~~~
 
-This is transparent and requires no code changes. Modified sheets are tracked automatically via per-sheet dirty flags.
+Copy-on-write tracking runs automatically via per-sheet dirty flags and
+requires no code changes.
 
-## Full Migration Checklist
 
-1. Replace `parseMode: 'full'` with `readMode: 'eager'` (or remove it to use the default `'lazy'`).
-2. Replace `parseMode: 'readfast'` with `readMode: 'lazy'`.
-3. Replace `getRowsIterator()` with `openSheetReader()` and update to async iteration.
-4. If you rely on all auxiliary parts being available immediately after open, add `auxParts: 'eager'` to your open options.
-5. Test that cell-access methods still work -- lazy mode hydrates sheets transparently.
-6. Consider using `readMode: 'stream'` with `openSheetReader()` for very large files where you do not need random cell access.
+Full migration checklist
+------------------------
 
-## Compatibility Notes
+1.  Replace `parseMode: 'full'` with `readMode: 'eager'`, or remove it to use
+    the default `'lazy'` mode.
+2.  Replace `parseMode: 'readfast'` with `readMode: 'lazy'`.
+3.  Switch from `getRowsIterator()` to `openSheetReader()` with async iteration
+    where you want bounded-memory streaming.
+4.  Add `auxParts: 'eager'` to your open options if your code expects all
+    auxiliary parts to parse during open.
+5.  Verify that cell-access methods still behave as expected, since lazy mode
+    loads sheets automatically on demand.
+6.  Use `readMode: 'stream'` with `openSheetReader()` for large files where
+    random cell access is unnecessary.
 
-- The old `JsOpenOptions` type with `sheetRows`, `sheets`, `maxUnzipSize`, and `maxZipEntries` fields is still accepted by all open methods. Only `parseMode` is not recognized.
-- `getRowsIterator()` still exists and works. It is not removed, but `openSheetReader()` is preferred for new code because it provides true bounded-memory streaming.
-- `getRowsBuffer()` (v1) is not deprecated. V1 and V2 formats coexist.
-- All sync methods (`openSync`, `saveSync`, `openBufferSync`, `writeBufferSync`) continue to work unchanged.
+
+Compatibility notes
+-------------------
+
+ -  `JsOpenOptions` fields (`sheetRows`, `sheets`, `maxUnzipSize`, and
+    `maxZipEntries`) continue to work on all open methods. `parseMode` is
+    deprecated, and when `readMode` is omitted it still falls back (`'full'` to
+    `'eager'`, `'readfast'` to `'lazy'`).
+ -  `getRowsIterator()` still exists and works. Prefer `openSheetReader()` for
+    new streaming code because it reads forward with bounded memory.
+ -  `getRowsBuffer()` (v1) is not deprecated; v1 and v2 formats coexist.
+ -  All sync methods (`openSync`, `saveSync`, `openBufferSync`, and
+    `writeBufferSync`) continue to work unchanged.
