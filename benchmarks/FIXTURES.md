@@ -1,10 +1,15 @@
-# Benchmark Fixture Matrix
+Benchmark Fixture Matrix
+========================
 
-This document describes the benchmark fixture files used for performance testing.
-All fixtures are generated deterministically by `benchmarks/node/generate-fixtures.ts`
-and stored in `benchmarks/node/fixtures/`.
+`benchmarks/node/generate-fixtures.ts` deterministically generates the 12
+benchmark fixture files and writes them to `benchmarks/node/fixtures/`.
 
-## Fixture Overview
+
+Fixture overview
+----------------
+
+The table below lists all generated fixtures, their on-disk sizes, dimensions,
+and size categories.
 
 | File                   | Size (bytes) | Rows    | Columns | Sheets | Size Category |
 | ---------------------- | ------------ | ------- | ------- | ------ | ------------- |
@@ -21,167 +26,231 @@ and stored in `benchmarks/node/fixtures/`.
 | `merged-cells.xlsx`    | 22,701       | 500     | 8       | 1      | Small         |
 | `mixed-workload.xlsx`  | 412,710      | ~5,012  | 15      | 3      | Medium        |
 
-Row counts include the header row. Size categories: Small (<100K), Medium (100K-5M), Large (>5M).
+Row counts include the header row. Size categories are grouped by file size:
+Small (`< 200 KB`), Medium (`200 KB–2 MB`), and Large (`> 2 MB`).
 
-## Detailed Fixture Descriptions
 
-### scale-1k.xlsx
+Detailed fixture descriptions
+-----------------------------
 
-Scaling series baseline. 1,000 data rows + 1 header row, 10 columns (A-J).
-- **Content pattern**: 3-column repeating cycle. Column mod 3 = 0: integer (`row * (col + 1)`). Column mod 3 = 1: string (`R{row}C{col}`). Column mod 3 = 2: float (`(row * col) / 100`).
-- **Header row**: `Col_1` through `Col_10`.
-- **Cell density**: Dense (every cell populated).
-- **Cell types**: Integer, string, float.
-- **Features**: None (no styles, comments, formulas, validation, or merged cells).
-- **Primary use**: Read/write scaling baseline, overhead measurement.
+### `scale-1k.xlsx`
 
-### scale-10k.xlsx
+This fixture serves as the scaling series baseline with 1,000 data rows, 1
+header row, and 10 columns (`A–J`).
 
-Scaling series midpoint. Same structure as scale-1k, 10,000 data rows.
-- **Content pattern**: Identical to scale-1k.
-- **Cell density**: Dense.
-- **Cell types**: Integer, string, float.
-- **Features**: None.
-- **Primary use**: Read/write scaling midpoint, linear scaling validation.
+ -  **Content pattern**: 3-column repeating cycle (`col % 3 == 0`: integer
+    `row * (col + 1)`; `col % 3 == 1`: string `R{row}C{col}`; `col % 3 == 2`:
+    float `(row * col) / 100`).
+ -  **Header row**: `Col_1` through `Col_10`.
+ -  **Cell density**: Dense (every cell populated).
+ -  **Cell types**: Integer, string, float.
+ -  **Features**: None (no styles, comments, formulas, validation, or merged
+    cells).
+ -  **Primary use**: Read/write scaling baseline and overhead measurement.
 
-### scale-100k.xlsx
+### `scale-10k.xlsx`
 
-Scaling series upper bound. Same structure as scale-1k, 100,000 data rows.
-- **Content pattern**: Identical to scale-1k.
-- **Cell density**: Dense.
-- **Cell types**: Integer, string, float.
-- **Features**: None.
-- **Primary use**: Read/write scaling upper bound, large-file behavior, memory pressure testing.
+This fixture forms the scaling series midpoint, using the same structure as
+`scale-1k.xlsx` with 10,000 data rows.
 
-### large-data.xlsx
+ -  **Content pattern**: Identical to `scale-1k.xlsx`.
+ -  **Cell density**: Dense.
+ -  **Cell types**: Integer, string, float.
+ -  **Features**: None.
+ -  **Primary use**: Read/write scaling midpoint and linear scaling validation.
 
-High-volume mixed-type workload. 50,000 data rows + 1 header row, 20 columns (A-T).
-- **Content pattern**: 4-column repeating cycle. Column mod 4 = 0: integer (`row * (col + 1)`). Column mod 4 = 1: string (`Row{r}_Col{c+1}`). Column mod 4 = 2: float (`(row * (col + 1)) / 100`). Column mod 4 = 3: boolean (`row % 2 == 0`).
-- **Header row**: `Column_1` through `Column_20`.
-- **Cell density**: Dense (1,000,000 data cells).
-- **Cell types**: Integer, string, float, boolean.
-- **Features**: None.
-- **Primary use**: Large read/write throughput, random-access cell lookup, buffer round-trip baseline.
+### `scale-100k.xlsx`
 
-### strings.xlsx
+This fixture forms the scaling series upper bound, using the same structure as
+`scale-1k.xlsx` with 100,000 data rows.
 
-String-heavy SST (Shared String Table) stress test. 20,000 data rows + 1 header row, 10 columns (A-J).
-- **Content pattern**: All string values derived from 20-word NATO phonetic alphabet list. Columns: Full_Name, Email, Department, Address, Description, City, Country, Phone, Title, Bio. Each row generates unique strings via deterministic word selection (`words[(r * N) % 20]`).
-- **Header row**: `Full_Name`, `Email`, `Department`, `Address`, `Description`, `City`, `Country`, `Phone`, `Title`, `Bio`.
-- **Cell density**: Dense (200,000 string cells).
-- **Cell types**: String only.
-- **Features**: None. SST is the stress target.
-- **Primary use**: Shared string table performance, string deserialization throughput, SST deduplication efficiency.
+ -  **Content pattern**: Identical to `scale-1k.xlsx`.
+ -  **Cell density**: Dense.
+ -  **Cell types**: Integer, string, float.
+ -  **Features**: None.
+ -  **Primary use**: Read/write scaling upper bound, large-file behavior, and
+    memory pressure testing.
 
-### multi-sheet.xlsx
+### `large-data.xlsx`
 
-Multi-sheet workload. 10 sheets, each with 5,000 data rows + 1 header row, 10 columns (A-J).
-- **Sheets**: `Sheet1` through `Sheet10`.
-- **Content pattern**: Alternating number/string per column. Even columns: integer (`row * (col + 1) + sheet * 1000`). Odd columns: string (`S{sheet+1}_R{row}_C{col+1}`).
-- **Header row**: `Header_1` through `Header_10` (identical across all sheets).
-- **Cell density**: Dense (500,000 total cells across all sheets).
-- **Cell types**: Integer, string.
-- **Features**: None.
-- **Primary use**: Multi-sheet iteration overhead, per-sheet memory allocation, sheet switching cost.
+This fixture models a high-volume mixed-type workload with 50,000 data rows, 1
+header row, and 20 columns (`A–T`).
 
-### comments.xlsx
+ -  **Content pattern**: 4-column repeating cycle (`col % 4 == 0`: integer
+    `row * (col + 1)`; `col % 4 == 1`: string `Row{r}_Col{c+1}`;
+    `col % 4 == 2`: float `(row * (col + 1)) / 100`; `col % 4 == 3`: boolean
+    `row % 2 == 0`).
+ -  **Header row**: `Column_1` through `Column_20`.
+ -  **Cell density**: Dense (1,000,000 data cells).
+ -  **Cell types**: Integer, string, float, boolean.
+ -  **Features**: None.
+ -  **Primary use**: Large read/write throughput, random-access cell lookup,
+    and buffer round-trip baseline.
 
-Comment-heavy workbook. 2,000 data rows + 1 header row, 5 columns (A-E).
-- **Content pattern**: ID (integer), Name (string), Score (integer 0-99), Status ("Flagged" or "OK"), Review_Notes (string).
-- **Comment placement**: Every row has a comment on the Score cell (column C, 2,000 comments). Rows where `r % 3 == 0` also have a comment on the Status cell (column D, ~667 comments). Total: ~2,667 comments.
-- **Comment structure**: Author field + text body. Authors: "Reviewer" (score comments), "Manager" (status comments).
-- **Cell density**: Dense.
-- **Cell types**: Integer, string.
-- **Features**: Comments (2,667 total).
-- **Primary use**: Comment read/write performance, comment XML parsing overhead.
+### `strings.xlsx`
 
-### formulas.xlsx
+This fixture stresses the Shared String Table (SST) with 20,000 data rows, 1
+header row, and 10 columns (`A–J`).
 
-Formula-heavy workbook. 10,000 data rows + 1 header row, 7 columns (A-G).
-- **Content pattern**: 2 data columns (A: float `r * 1.5`, B: float `(r % 100) + 0.5`) and 5 formula columns (C: `A+B`, D: `A*B`, E: `AVERAGE(A,B)`, F: `MAX(A,B)`, G: `IF(A>B,"A","B")`).
-- **Header row**: `Value_A`, `Value_B`, `Sum`, `Product`, `Average`, `Max`, `Condition`.
-- **Cell density**: Dense (70,000 cells: 20,000 data + 50,000 formula).
-- **Cell types**: Float (data columns), formula (5 columns).
-- **Formula types**: Arithmetic (`+`, `*`), statistical (`AVERAGE`, `MAX`), logical (`IF`).
-- **Features**: Formulas (50,000 formula cells).
-- **Primary use**: Formula storage/retrieval performance, formula XML serialization cost.
+ -  **Content pattern**: String values derived from a 20-word NATO phonetic
+    alphabet list via deterministic selection (`words[(r * N) % 20]`).
+ -  **Header row**: `Full_Name`, `Email`, `Department`, `Address`,
+    `Description`, `City`, `Country`, `Phone`, `Title`, `Bio`.
+ -  **Cell density**: Dense (200,000 string cells).
+ -  **Cell types**: String only.
+ -  **Features**: None (SST is the stress target).
+ -  **Primary use**: Shared string table performance, string deserialization
+    throughput, and SST deduplication efficiency.
 
-### heavy-styles.xlsx
+### `multi-sheet.xlsx`
 
-Style-heavy workbook. 5,000 data rows + 1 header row, 10 columns (A-J).
-- **Content pattern**: 5-column repeating cycle. Column mod 5 = 0: integer (ID). Column mod 5 = 1: string (name). Column mod 5 = 2: float (amount). Column mod 5 = 3: float 0.00-0.99 (rate). Column mod 5 = 4: string (notes).
-- **Header row**: `ID`, `Name`, `Amount`, `Rate`, `Date`, `Category`, `Score`, `Percent`, `Notes`, `Status`.
-- **Style definitions** (5 styles, cycled per column):
-  - Bold: font bold + size 12 + Arial, solid fill (blue), thin borders, center alignment.
-  - Number: numFmtId 4 (#,##0.00), Calibri 11, hair bottom border.
-  - Percent: numFmtId 10 (0.00%), Calibri 11 italic, solid fill (yellow).
-  - Date: custom format `yyyy-mm-dd`, Calibri 11.
-  - Wrap: wrapText alignment, Calibri 10, solid fill (gray).
-- **Cell density**: Dense (50,000 styled cells + 10 styled header cells).
-- **Cell types**: Integer, string, float.
-- **Features**: Styles (5 distinct style definitions applied to every cell).
-- **Primary use**: Style XML parsing/serialization cost, style deduplication performance, styles.xml size impact.
+This fixture models a multi-sheet workbook with 10 sheets, each containing
+5,000 data rows, 1 header row, and 10 columns (`A–J`).
 
-### data-validation.xlsx
+ -  **Sheets**: `Sheet1` through `Sheet10`.
+ -  **Content pattern**: Alternating integer (`row * (col + 1) + sheet * 1000`)
+    on even columns and string (`S{sheet+1}_R{row}_C{col+1}`) on odd columns.
+ -  **Header row**: `Header_1` through `Header_10` (identical across all
+    sheets).
+ -  **Cell density**: Dense (500,000 total cells across all sheets).
+ -  **Cell types**: Integer, string.
+ -  **Features**: None.
+ -  **Primary use**: Multi-sheet iteration overhead, per-sheet memory
+    allocation, and sheet switching cost.
 
-Data validation workbook. 5,000 data rows + 1 header row, 8 columns (A-H).
-- **Content pattern**: Status (string from list), Priority (string from list), Score (integer 0-100), Rate (float 0.00-0.99), Quantity (integer), Department (string), Code (string `X{padded_number}`), Notes (string).
-- **Header row**: `Status`, `Priority`, `Score`, `Rate`, `Quantity`, `Department`, `Code`, `Notes`.
-- **Validation rules** (8 rules, one per column):
-  - A: List validation (`Active,Inactive,Pending,Closed,Archived`), error message.
-  - B: List validation (`Critical,High,Medium,Low`).
-  - C: Whole number, between 0-100, error message.
-  - D: Decimal, between 0-1, input prompt.
-  - E: Whole number, >= 0.
-  - F: Text length, <= 30 characters, error message.
-  - G: Custom formula (`ISNUMBER(FIND(LEFT(G2,1),"ABC...Z"))`).
-  - H: Text length, between 0-500.
-- **Cell density**: Dense.
-- **Cell types**: String, integer, float.
-- **Features**: Data validation (8 rules spanning 5,000 rows each).
-- **Primary use**: Validation rule read/write overhead, worksheet extensions XML cost.
+### `comments.xlsx`
 
-### merged-cells.xlsx
+This fixture tests comment-heavy workbooks with 2,000 data rows, 1 header row,
+and 5 columns (`A–E`).
 
-Merged-cell workbook. 500 total rows, 8 columns (A-H).
-- **Content pattern**: 100 sections, each containing:
-  - 1 title row: string value, merged A:H (1 merge region per section).
-  - 1 sub-header row: 4 string values, each merged across 2 columns (A:B, C:D, E:F, G:H = 4 merge regions per section).
-  - 3 data rows: 8 integer values per row.
-- **Total merge regions**: 500 (100 title merges + 400 sub-header merges).
-- **Cell density**: Mixed. Title and sub-header rows are sparse (merged). Data rows are dense.
-- **Cell types**: String (titles, sub-headers), integer (data).
-- **Features**: Merged cells (500 merge regions).
-- **Primary use**: Merge region read/write performance, sparse row handling.
+ -  **Content pattern**: `ID` (integer), `Name` (string), `Score` (integer
+    0–99), `Status` (`"Flagged"` or `"OK"`), and `Review_Notes` (string).
+ -  **Comment placement**: Every row has a comment on the `Score` cell (column
+    C, 2,000 comments), and rows where `r % 3 == 0` also have a comment on the
+    `Status` cell (column D, ~667 comments), totaling ~2,667 comments.
+ -  **Comment structure**: Author field plus text body, using `"Reviewer"` for
+    score comments and `"Manager"` for status comments.
+ -  **Cell density**: Dense.
+ -  **Cell types**: Integer, string.
+ -  **Features**: Comments (2,667 total).
+ -  **Primary use**: Comment read/write performance and comment XML parsing
+    overhead.
 
-### mixed-workload.xlsx
+### `formulas.xlsx`
 
-Realistic ERP-style document. 3 sheets with mixed features.
-- **Sheet 1 ("Sheet1" -- Invoice list)**: 3,000 data rows + 2 header rows, 8 columns (A-H).
-  - Content: Invoice_ID (string), Customer (string from 10-name list), Amount (float), Tax (formula `C*0.1`), Total (formula `C+D`), Status (string from 4-value list), Due_Date (serial number), Notes (string, every 5th row).
-  - Styles: Bold header with fill/border/alignment. Currency format on Amount/Tax/Total columns.
-  - Validation: List validation on Status column.
-  - Comments: On every overdue invoice's Status cell (~750 comments).
-  - Merged cells: Title row merged A1:H1.
+This fixture models a formula-heavy workbook with 10,000 data rows, 1 header
+row, and 7 columns (`A–G`).
 
-- **Sheet 2 ("Employees" -- Employee directory)**: 2,000 data rows + 1 header row, 15 columns (A-O).
-  - Content: EmpID, First_Name, Last_Name, Email, Department, Title, Salary, Bonus_Rate, Total_Comp (formula `G*(1+H)`), Start_Date, Manager, Location, Phone, Status, Notes.
-  - Styles: Bold header, currency format on Salary/Total_Comp, percent format on Bonus_Rate.
-  - Validation: List on Department, decimal range on Salary (30k-500k), decimal range on Bonus_Rate (0-0.5).
+ -  **Content pattern**: 2 data columns (`A`: float `r * 1.5`, `B`: float
+    `(r % 100) + 0.5`) and 5 formula columns (`C`: `A+B`, `D`: `A*B`, `E`:
+    `AVERAGE(A,B)`, `F`: `MAX(A,B)`, `G`: `IF(A>B,"A","B")`).
+ -  **Header row**: `Value_A`, `Value_B`, `Sum`, `Product`, `Average`, `Max`,
+    `Condition`.
+ -  **Cell density**: Dense (70,000 cells: 20,000 data + 50,000 formula).
+ -  **Cell types**: Float (data columns), formula (5 columns).
+ -  **Formula types**: Arithmetic (`+`, `*`), statistical (`AVERAGE`, `MAX`),
+    logical (`IF`).
+ -  **Features**: Formulas (50,000 formula cells).
+ -  **Primary use**: Formula storage/retrieval performance and formula XML
+    serialization cost.
 
-- **Sheet 3 ("Summary" -- Dashboard)**: 9 rows, 4 columns (A-D).
-  - Content: 7 metrics with cross-sheet formulas (COUNTA, SUM, AVERAGE, MAX referencing Sheet1 and Employees).
-  - Merged title row A1:D1.
+### `heavy-styles.xlsx`
 
-- **Total features**: 3 sheets, ~5,012 rows, styles (3 definitions), formulas (~5,007 formula cells), validation (4 rules), comments (~750), merged cells (2 regions).
-- **Primary use**: Realistic mixed-feature workload, combined feature overhead measurement.
+This fixture models a style-heavy workbook with 5,000 data rows, 1 header row,
+and 10 columns (`A–J`).
 
-## Fixture Categories
+ -  **Content pattern**: 5-column repeating cycle (`col % 5 == 0`: integer ID;
+    `col % 5 == 1`: string name; `col % 5 == 2`: float amount; `col % 5 == 3`:
+    float rate 0.00–0.99; `col % 5 == 4`: string notes).
+ -  **Header row**: `ID`, `Name`, `Amount`, `Rate`, `Date`, `Category`,
+    `Score`, `Percent`, `Notes`, `Status`.
+ -  **Style definitions** (5 styles, cycled per column):
+     -  Bold: font bold, size 12, Arial, blue solid fill, thin borders, center
+        alignment.
+     -  Number: `numFmtId` 4 (`#,##0.00`), Calibri 11, hair bottom border.
+     -  Percent: `numFmtId` 10 (`0.00%`), Calibri 11 italic, yellow solid fill.
+     -  Date: custom format `yyyy-mm-dd`, Calibri 11.
+     -  Wrap: `wrapText` alignment, Calibri 10, gray solid fill.
+ -  **Cell density**: Dense (50,000 styled cells + 10 styled header cells).
+ -  **Cell types**: Integer, string, float.
+ -  **Features**: Styles (5 distinct style definitions applied to every cell).
+ -  **Primary use**: Style XML parsing/serialization cost, style deduplication
+    performance, and `styles.xml` size impact.
 
-### Scaling Series
+### `data-validation.xlsx`
 
-Fixtures with identical column structure at different row counts, for measuring
-how performance scales with data volume.
+This fixture tests worksheet data validation with 5,000 data rows, 1 header
+row, and 8 columns (`A–H`).
+
+ -  **Content pattern**: `Status` (string from list), `Priority` (string from
+    list), `Score` (integer 0–100), `Rate` (float 0.00–0.99), `Quantity`
+    (integer), `Department` (string), `Code` (string `X{padded_number}`), and
+    `Notes` (string).
+ -  **Header row**: `Status`, `Priority`, `Score`, `Rate`, `Quantity`,
+    `Department`, `Code`, `Notes`.
+ -  **Validation rules** (8 rules, one per column):
+     -  A: List validation (`Active,Inactive,Pending,Closed,Archived`), error
+        message.
+     -  B: List validation (`Critical,High,Medium,Low`).
+     -  C: Whole number between 0 and 100, error message.
+     -  D: Decimal between 0 and 1, input prompt.
+     -  E: Whole number `>= 0`.
+     -  F: Text length `<= 30` characters, error message.
+     -  G: Custom formula (`ISNUMBER(FIND(LEFT(G2,1),"ABC...Z"))`).
+     -  H: Text length between 0 and 500.
+ -  **Cell density**: Dense.
+ -  **Cell types**: String, integer, float.
+ -  **Features**: Data validation (8 rules spanning 5,000 rows each).
+ -  **Primary use**: Validation rule read/write overhead and worksheet
+    extension XML cost.
+
+### `merged-cells.xlsx`
+
+This fixture tests merged-cell handling across 500 total rows and 8 columns
+(`A–H`).
+
+ -  **Content pattern**: 100 sections, each containing 1 title row (string
+    merged across `A:H`), 1 sub-header row (4 strings, each merged across 2
+    columns: `A:B`, `C:D`, `E:F`, `G:H`), and 3 data rows (8 integers per row).
+ -  **Total merge regions**: 500 (100 title merges + 400 sub-header merges).
+ -  **Cell density**: Mixed (title and sub-header rows are sparse; data rows
+    are dense).
+ -  **Cell types**: String (titles, sub-headers), integer (data).
+ -  **Features**: Merged cells (500 merge regions).
+ -  **Primary use**: Merge region read/write performance and sparse row
+    handling.
+
+### `mixed-workload.xlsx`
+
+This fixture simulates a realistic ERP-style workbook with 3 sheets combining
+styles, formulas, validation, comments, and merged cells.
+
+ -  **Sheet 1 (`Sheet1`: Invoice list)**: 3,000 data rows, 2 header rows, and 8
+    columns (`A–H`) containing `Invoice_ID`, `Customer`, `Amount`, `Tax`
+    (`C*0.1`), `Total` (`C+D`), `Status` (with list validation), `Due_Date`,
+    and `Notes` (every 5th row). Includes bold headers, currency formatting,
+    merged `A1:H1` title, and ~750 comments on overdue `Status` cells.
+ -  **Sheet 2 (`Employees`: Employee directory)**: 2,000 data rows, 1 header
+    row, and 15 columns (`A–O`) containing employee fields, `Total_Comp`
+    formula (`G*(1+H)`), currency/percent styles, and validation rules on
+    `Department`, `Salary` (30k–500k), and `Bonus_Rate` (0–0.5).
+ -  **Sheet 3 (`Summary`: Dashboard)**: 9 rows and 4 columns (`A–D`) containing
+    a merged `A1:D1` title and 7 cross-sheet summary metrics (`COUNTA`, `SUM`,
+    `AVERAGE`, `MAX` referencing `Sheet1` and `Employees`).
+ -  **Total features**: 3 sheets, ~5,012 rows, 3 style definitions, ~5,007
+    formula cells, 4 validation rules, ~750 comments, and 2 merged regions.
+ -  **Primary use**: Combined feature overhead measurement on a mixed-feature
+    workbook.
+
+
+Fixture categories
+------------------
+
+### Scaling series
+
+These three fixtures share an identical 10-column structure (repeating integer,
+string, and float columns with no extra features) at increasing row counts for
+linear scaling analysis.
 
 | Fixture           | Data Rows | Total Cells |
 | ----------------- | --------- | ----------- |
@@ -189,12 +258,10 @@ how performance scales with data volume.
 | `scale-10k.xlsx`  | 10,000    | 100,000     |
 | `scale-100k.xlsx` | 100,000   | 1,000,000   |
 
-All three use the same 10-column structure with 3-type repeating pattern (integer, string, float).
-No features beyond raw data. Suitable for linear scaling analysis.
+### Feature-specific
 
-### Feature-Specific
-
-Each fixture isolates a single Excel feature for targeted benchmarking.
+Each fixture in the table below isolates a single Excel feature for targeted
+benchmarking.
 
 | Fixture                | Target Feature  | Feature Volume                           |
 | ---------------------- | --------------- | ---------------------------------------- |
@@ -204,18 +271,23 @@ Each fixture isolates a single Excel feature for targeted benchmarking.
 | `data-validation.xlsx` | Data validation | 8 validation rules x 5,000 rows          |
 | `merged-cells.xlsx`    | Merged cells    | 500 merge regions                        |
 
-### Workload Profiles
+### Workload profiles
 
-Fixtures representing realistic usage patterns.
+The table below lists fixtures that represent end-to-end spreadsheet workloads.
 
-| Fixture               | Profile               | Key Characteristic                    |
+| Fixture               | Profile               | Workload Summary                      |
 | --------------------- | --------------------- | ------------------------------------- |
 | `large-data.xlsx`     | High-volume data dump | 1M cells, 4 data types, no features   |
 | `strings.xlsx`        | Text-heavy export     | 200K string cells, SST stress         |
 | `multi-sheet.xlsx`    | Multi-tab report      | 10 sheets, 500K total cells           |
 | `mixed-workload.xlsx` | ERP document          | All features combined across 3 sheets |
 
-## Content Type Matrix
+
+Content type matrix
+-------------------
+
+The table below shows which cell value types and sparsity patterns each fixture
+contains.
 
 | Fixture                | Integer | Float | String | Boolean | Formula | Sparse  |
 | ---------------------- | ------- | ----- | ------ | ------- | ------- | ------- |
@@ -232,7 +304,11 @@ Fixtures representing realistic usage patterns.
 | `merged-cells.xlsx`    | Yes     | No    | Yes    | No      | No      | Yes     |
 | `mixed-workload.xlsx`  | Yes     | Yes   | Yes    | No      | Yes     | Partial |
 
-## Feature Presence Matrix
+
+Feature presence matrix
+-----------------------
+
+The table below summarizes which Excel features appear in each fixture.
 
 | Fixture                | Styles       | Comments    | Formulas     | Validation    | Merged Cells | Multi-Sheet |
 | ---------------------- | ------------ | ----------- | ------------ | ------------- | ------------ | ----------- |
@@ -249,9 +325,12 @@ Fixtures representing realistic usage patterns.
 | `merged-cells.xlsx`    | -            | -           | -            | -             | Yes (500)    | -           |
 | `mixed-workload.xlsx`  | Yes (3 defs) | Yes (~750)  | Yes (~5,007) | Yes (4 rules) | Yes (2)      | Yes (3)     |
 
-## Benchmark Scenario Mapping
 
-Which fixtures are used in which benchmark scenarios (from `benchmark.ts`):
+Benchmark scenario mapping
+--------------------------
+
+The table below maps each benchmark scenario in `benchmark.ts` to its input
+fixture.
 
 | Benchmark Scenario     | Fixture Used                                         |
 | ---------------------- | ---------------------------------------------------- |
@@ -271,41 +350,48 @@ Which fixtures are used in which benchmark scenarios (from `benchmark.ts`):
 | Streaming Write        | Generated in-memory                                  |
 | Mixed Workload Write   | Generated in-memory                                  |
 
-## Fixture Generation
 
-### How to regenerate
+Fixture generation
+------------------
 
-```bash
+### Regenerating fixtures
+
+Run `pnpm generate` from `benchmarks/node` to regenerate all 12 fixture files
+using `tsx generate-fixtures.ts` and `@sheetkit/node`:
+
+~~~~ bash
 cd benchmarks/node
 pnpm generate
-```
-
-This runs `tsx generate-fixtures.ts`, which uses `@sheetkit/node` (SheetKit's own Node.js bindings)
-to create all 12 fixture files. The generator requires a working SheetKit build.
+~~~~
 
 ### Prerequisites
 
-1. SheetKit native module must be built: `cd packages/sheetkit && pnpm build`
-2. Benchmark dependencies must be installed: `cd benchmarks/node && pnpm install`
+Before regenerating fixtures, complete these two setup steps:
+
+1.  Build the SheetKit native module: `cd packages/sheetkit && pnpm build`
+2.  Install benchmark dependencies: `cd benchmarks/node && pnpm install`
 
 ### Determinism
 
-All fixtures are generated deterministically. The same code always produces files with
-identical cell content. However, file-level byte equality is not guaranteed across
-regenerations because:
-- ZIP compression may produce different byte sequences across library versions.
-- XML serialization order within the ZIP archive may vary.
-- Timestamps in ZIP entry metadata may differ.
+The generator produces identical cell content on every run, though file-level
+byte equality is not guaranteed across regenerations for three reasons:
 
-For benchmark reproducibility, the fixture content (cell values, formulas, styles,
-comments, validation rules, merged regions) is stable. The on-disk file size may
-fluctuate slightly between regenerations but should remain within a few percent of
+ -  ZIP compression can produce different byte sequences across library
+    versions.
+ -  XML serialization order within the ZIP archive can vary.
+ -  Timestamps in ZIP entry metadata can differ.
+
+Cell values, formulas, styles, comments, validation rules, and merged regions
+remain stable across runs, and on-disk file sizes stay within a few percent of
 the documented sizes.
 
 ### Adding new fixtures
 
-1. Add a generator function to `generate-fixtures.ts`.
-2. Call it from the main block at the bottom of the file.
-3. Add the fixture to `.gitignore` if fixtures are not checked in, or commit it.
-4. Update this document with the new fixture's metadata.
-5. Add read/write benchmark scenarios in `benchmark.ts` as needed.
+Follow these steps to add a new benchmark fixture:
+
+1.  Add a generator function to `generate-fixtures.ts`.
+2.  Call it from the main block at the bottom of the file.
+3.  Add the fixture to `.gitignore` if fixtures are excluded from version
+    control, or commit it.
+4.  Update this document with the new fixture's metadata.
+5.  Add read/write benchmark scenarios in `benchmark.ts` as needed.
