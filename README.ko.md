@@ -90,7 +90,7 @@ cargo add sheetkit
 
 ~~~~ toml
 [dependencies]
-sheetkit = "1.1.1"
+sheetkit = "1.2.0"
 ~~~~
 
 자세한 정보는 [crates.io]에서 확인할 수 있습니다.

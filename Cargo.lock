@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "clap",
  "pretty_assertions",
@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-core"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "aes",
  "base64",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-node"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-xml"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "quick-xml 0.42.0",
  "serde",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-zip"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "aes",
  "anyhow",

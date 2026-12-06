@@ -91,7 +91,7 @@ Or add `sheetkit` to your `Cargo.toml`:
 
 ~~~~ toml
 [dependencies]
-sheetkit = "1.1.1"
+sheetkit = "1.2.0"
 ~~~~
 
 [View on crates.io].

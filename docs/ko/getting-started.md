@@ -36,7 +36,7 @@ cargo add sheetkit
 
 ~~~~ toml
 [dependencies]
-sheetkit = { version = "1.1.1" }
+sheetkit = { version = "1.2.0" }
 ~~~~
 
 비밀번호로 보호된 `.xlsx` 파일을 다루려면 `encryption` 피처 플래그를

@@ -20,7 +20,7 @@ cargo add sheetkit
 
 ~~~~ toml
 [dependencies]
-sheetkit = "1.1.1"
+sheetkit = "1.2.0"
 ~~~~
 
 ### Node.js

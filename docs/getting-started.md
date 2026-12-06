@@ -36,7 +36,7 @@ Or add the dependency directly to your `Cargo.toml` file.
 
 ~~~~ toml
 [dependencies]
-sheetkit = { version = "1.1.1" }
+sheetkit = { version = "1.2.0" }
 ~~~~
 
 Enable the `encryption` feature flag if you need password-protected `.xlsx`

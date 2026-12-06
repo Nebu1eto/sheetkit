@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-core"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "aes",
  "base64",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-xml"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "quick-xml",
  "serde",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "sheetkit-zip"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "arbitrary",
  "crc32fast",

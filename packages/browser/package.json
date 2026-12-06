@@ -1,6 +1,6 @@
 {
   "name": "@sheetkit/browser",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "SheetKit for browsers and Web Workers, running on the WebAssembly binding",
   "license": "MIT OR Apache-2.0",
   "type": "module",
