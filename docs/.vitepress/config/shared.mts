@@ -2,7 +2,7 @@ import { type DefaultTheme, defineConfig } from 'vitepress';
 
 export const shared = defineConfig({
   title: 'SheetKit',
-  description: 'High-performance SpreadsheetML library for Rust and TypeScript',
+  description: 'SpreadsheetML (.xlsx) library for Rust, Node.js, and WebAssembly',
 
   lastUpdated: true,
   cleanUrls: true,

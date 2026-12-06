@@ -1,100 +1,110 @@
-## Sheet Management
+Sheet management
+================
+
+Create, delete, rename, copy, list, and activate sheets in a workbook.
 
 ### `new_sheet(name)` / `newSheet(name)`
 
-Create a new empty sheet. Returns the 0-based sheet index.
+Create a new empty sheet and return its 0-based index. Returns an error if
+`name` violates Excel sheet-name rules or already exists (matched
+case-insensitively).
 
 **Rust:**
 
-```rust
+~~~~ rust
 let index: usize = wb.new_sheet("Sales")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const index: number = wb.newSheet("Sales");
-```
+~~~~
 
 ### `delete_sheet(name)` / `deleteSheet(name)`
 
-Delete a sheet by name. Returns an error if the sheet does not exist or if it is the last remaining sheet (a workbook must always have at least one sheet).
+Delete a sheet by name. Returns an error if the sheet does not exist, if it is
+the last remaining sheet (a workbook must always have at least one sheet), or
+if the sheet has pivot table or slicer relationships.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_sheet("Sheet2")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteSheet("Sheet2");
-```
+~~~~
 
 ### `set_sheet_name(old, new)` / `setSheetName(old, new)`
 
-Rename a sheet. Returns an error if the old name does not exist or the new name is invalid or already taken.
+Rename an existing sheet. Returns an error if `old` does not exist, or if `new`
+violates sheet-name rules or already exists.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.set_sheet_name("Sheet1", "Summary")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.setSheetName("Sheet1", "Summary");
-```
+~~~~
 
 ### `copy_sheet(src, dst)` / `copySheet(src, dst)`
 
-Copy a sheet. Creates a new sheet named `dst` with the same content as `src`. Returns the 0-based index of the new sheet.
+Copy `src` into a new sheet named `dst` and return the new sheet's 0-based
+index. Returns an error if `src` does not exist, or if `dst` violates
+sheet-name rules or already exists.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let index: usize = wb.copy_sheet("Sheet1", "Sheet1_Copy")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const index: number = wb.copySheet("Sheet1", "Sheet1_Copy");
-```
+~~~~
 
 ### `get_sheet_index(name)` / `getSheetIndex(name)`
 
-Get the 0-based index of a sheet by name, or `None`/`null` if not found.
+Return the 0-based index of a sheet by name, or `None` / `null` if not found.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let idx: Option<usize> = wb.get_sheet_index("Sales");
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const idx: number | null = wb.getSheetIndex("Sales");
-```
+~~~~
 
 ### `get_active_sheet()` / `getActiveSheet()`
 
-Get the name of the currently active sheet.
+Return the name of the currently active sheet.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let name: &str = wb.get_active_sheet();
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const name: string = wb.getActiveSheet();
-```
+~~~~
 
 ### `set_active_sheet(name)` / `setActiveSheet(name)`
 
@@ -102,22 +112,21 @@ Set the active sheet by name. Returns an error if the sheet does not exist.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.set_active_sheet("Sales")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.setActiveSheet("Sales");
-```
+~~~~
 
-### Sheet Name Rules
+### Sheet name rules
 
-Sheet names must:
-- Be non-empty
-- Be at most 31 characters
-- Not contain `: \ / ? * [ ]`
-- Not start or end with a single quote (`'`)
+Every sheet name must satisfy these Excel constraints:
 
----
+ -  Must be non-empty.
+ -  Must be at most 31 characters.
+ -  Must not contain `: \ / ? * [ ]` or XML control characters.
+ -  Must not start or end with a single quote (`'`).

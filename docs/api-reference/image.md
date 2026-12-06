@@ -1,34 +1,54 @@
-## Images
+Images
+======
 
-Embed images into worksheets.
+Embed raster and vector images into worksheets and inspect or delete anchored
+pictures.
 
-### Supported Formats
 
-| Format | Extensions | MIME Type |
-| -------- | ----------- | ----------- |
-| PNG | `png` | `image/png` |
-| JPEG | `jpeg`, `jpg` | `image/jpeg` |
-| GIF | `gif` | `image/gif` |
-| BMP | `bmp` | `image/bmp` |
-| ICO | `ico` | `image/x-icon` |
-| TIFF | `tiff`, `tif` | `image/tiff` |
-| SVG | `svg` | `image/svg+xml` |
-| EMF | `emf` | `image/x-emf` |
-| EMZ | `emz` | `image/x-emz` |
-| WMF | `wmf` | `image/x-wmf` |
-| WMZ | `wmz` | `image/x-wmz` |
+Supported formats
+-----------------
 
-Format strings are case-insensitive (e.g., `"PNG"`, `"Svg"`, `"TIFF"` all work).
+SheetKit supports 11 image formats. Format strings are matched
+case-insensitively (for example, `"PNG"`, `"Svg"`, and `"TIFF"` are all
+accepted).
 
-### `add_image` / `addImage`
+| Format | Extensions    | MIME Type       |
+| ------ | ------------- | --------------- |
+| PNG    | `png`         | `image/png`     |
+| JPEG   | `jpeg`, `jpg` | `image/jpeg`    |
+| GIF    | `gif`         | `image/gif`     |
+| BMP    | `bmp`         | `image/bmp`     |
+| ICO    | `ico`         | `image/x-icon`  |
+| TIFF   | `tiff`, `tif` | `image/tiff`    |
+| SVG    | `svg`         | `image/svg+xml` |
+| EMF    | `emf`         | `image/x-emf`   |
+| EMZ    | `emz`         | `image/x-emz`   |
+| WMF    | `wmf`         | `image/x-wmf`   |
+| WMZ    | `wmz`         | `image/x-wmz`   |
 
-Add an image to a sheet at the specified cell position.
 
-**Rust:**
+Image operations
+----------------
 
-```rust
+### `add_image(sheet, config)` / `addImage(sheet, config)`
+
+Add an image to a worksheet anchored at the top-left corner of `from_cell`
+(`fromCell` in TypeScript).
+
+The following table lists the parameters for `add_image` and `addImage`.
+
+| Parameter (Rust / TS) | Rust Type      | TS Type         | Description                                      |
+| --------------------- | -------------- | --------------- | ------------------------------------------------ |
+| `sheet`               | `&str`         | `string`        | Target worksheet name                            |
+| `config`              | `&ImageConfig` | `JsImageConfig` | Image bytes, format, anchor cell, and dimensions |
+
+Add a PNG image anchored at `"B2"` in Rust.
+
+~~~~ rust
 use sheetkit::image::{ImageConfig, ImageFormat};
+use sheetkit::Workbook;
 
+let mut wb = Workbook::new();
 let image_data = std::fs::read("logo.png")?;
 let config = ImageConfig {
     data: image_data,
@@ -38,136 +58,166 @@ let config = ImageConfig {
     height_px: 100,
 };
 wb.add_image("Sheet1", &config)?;
-```
+~~~~
 
-**TypeScript:**
+Add the same PNG image anchored at `"B2"` in TypeScript.
 
-```typescript
-import { readFileSync } from "fs";
+~~~~ typescript
+import { readFileSync } from "node:fs";
+import { Workbook } from "@sheetkit/node";
 
+const wb = new Workbook();
 const imageData = readFileSync("logo.png");
 wb.addImage("Sheet1", {
     data: imageData,
-    format: "png",   // "png" | "jpeg" | "jpg" | "gif" | "bmp" | "ico" | "tiff" | "tif" | "svg" | "emf" | "emz" | "wmf" | "wmz"
+    format: "png",
     fromCell: "B2",
     widthPx: 200,
     heightPx: 100,
 });
-```
+~~~~
 
-### ImageConfig
+Returns `SheetNotFound` if `sheet` does not exist and `InvalidCellReference` if
+`from_cell` is invalid. Passing empty image data or zero dimensions returns an
+error, and passing an unrecognized format string in TypeScript (or to
+`ImageFormat::from_extension` in Rust) returns `UnsupportedImageFormat`.
 
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `data` | `Vec<u8>` | `Buffer` | Raw image bytes |
-| `format` | `ImageFormat` | `string` | See supported formats table above |
-| `from_cell` | `String` | `string` | Anchor cell (top-left corner) |
-| `width_px` | `u32` | `number` | Image width in pixels |
-| `height_px` | `u32` | `number` | Image height in pixels |
+### `delete_picture(sheet, cell)` / `deletePicture(sheet, cell)`
 
-Passing an unsupported format string returns an error with a message indicating the unrecognised format.
+Delete a picture anchored at `cell`. Searches both one-cell and two-cell
+anchors, removes the drawing anchor and relationship entry, and deletes the
+image media part and content type override if no other drawing references that
+image.
 
-### `delete_picture` / `deletePicture`
+The following table lists the parameters for `delete_picture` and
+`deletePicture`.
 
-Delete a picture anchored at the given cell. Removes the drawing anchor, image data, relationship entry, and content type for the picture. Searches both one-cell and two-cell anchors.
+| Parameter (Rust / TS) | Rust Type | TS Type  | Description                               |
+| --------------------- | --------- | -------- | ----------------------------------------- |
+| `sheet`               | `&str`    | `string` | Target worksheet name                     |
+| `cell`                | `&str`    | `string` | Anchor cell of the picture (e.g., `"B2"`) |
 
-Returns an error if no picture is found at the specified cell.
+Delete the picture anchored at `"B2"` in Rust.
 
-**Parameters:**
-
-| Parameter | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `sheet` | `&str` | `string` | Sheet name |
-| `cell` | `&str` | `string` | Anchor cell of the picture (e.g., `"B2"`) |
-
-**Rust:**
-
-```rust
+~~~~ rust
 wb.delete_picture("Sheet1", "B2")?;
-```
+~~~~
 
-**TypeScript:**
+Delete the same picture in TypeScript.
 
-```typescript
+~~~~ typescript
 wb.deletePicture("Sheet1", "B2");
-```
+~~~~
 
-### `get_pictures` / `getPictures`
+Returns `SheetNotFound` if `sheet` does not exist or `PictureNotFound` if no
+picture is anchored at `cell`.
 
-Get all pictures anchored at the given cell. Returns picture data, format, anchor cell reference, and dimensions for each picture found.
+### `get_pictures(sheet, cell)` / `getPictures(sheet, cell)`
 
-Each returned picture copies the image part it references. On untrusted workbooks, copies of one image part after the first count against a 256 MiB per-call budget; a file whose pictures at the cell would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Retrieve all pictures anchored at `cell`. Returns `Vec<PictureInfo>` in Rust
+and `JsPictureInfo[]` in TypeScript.
 
-**Parameters:**
+Each returned picture copies the image part it references. On untrusted
+workbooks, copies of the same image part beyond the first count toward a 256
+MiB per-call output budget. If the pictures at `cell` would exceed that budget,
+the call fails with `resource_limit_exceeded` (operation `data_traverse`,
+category `output`, dimension `output_bytes`) before copying any bytes.
 
-| Parameter | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `sheet` | `&str` | `string` | Sheet name |
-| `cell` | `&str` | `string` | Anchor cell to query (e.g., `"B2"`) |
+The following table lists the parameters for `get_pictures` and `getPictures`.
 
-**Returns:** `Vec<PictureInfo>` (Rust) / `JsPictureInfo[]` (TypeScript)
+| Parameter (Rust / TS) | Rust Type | TS Type  | Description                         |
+| --------------------- | --------- | -------- | ----------------------------------- |
+| `sheet`               | `&str`    | `string` | Target worksheet name               |
+| `cell`                | `&str`    | `string` | Anchor cell to query (e.g., `"B2"`) |
 
-**Rust:**
+Read all pictures anchored at `"B2"` in Rust.
 
-```rust
+~~~~ rust
 let pictures = wb.get_pictures("Sheet1", "B2")?;
 for pic in &pictures {
-    println!("Format: {}, Cell: {}, Size: {}x{}",
-        pic.format.extension(), pic.cell, pic.width_px, pic.height_px);
-    // pic.data contains the raw image bytes
+    println!(
+        "Format: {}, Cell: {}, Size: {}x{}",
+        pic.format.extension(),
+        pic.cell,
+        pic.width_px,
+        pic.height_px
+    );
+    // pic.data holds the raw image bytes
 }
-```
+~~~~
 
-**TypeScript:**
+Read all pictures anchored at `"B2"` in TypeScript.
 
-```typescript
+~~~~ typescript
 const pictures = wb.getPictures("Sheet1", "B2");
 for (const pic of pictures) {
     console.log(`Format: ${pic.format}, Cell: ${pic.cell}, Size: ${pic.widthPx}x${pic.heightPx}`);
-    // pic.data is a Buffer containing the raw image bytes
+    // pic.data is a Buffer holding the raw image bytes
 }
-```
+~~~~
 
-### `get_picture_cells` / `getPictureCells`
+Returns `SheetNotFound` if `sheet` does not exist or `InvalidCellReference` if
+`cell` is invalid.
 
-Get all cells that have pictures anchored to them on the given sheet.
+### `get_picture_cells(sheet)` / `getPictureCells(sheet)`
 
-**Parameters:**
+List all anchor cell references that contain pictures on `sheet`. Returns
+`Vec<String>` in Rust and `string[]` in TypeScript (for example,
+`["A1", "B2", "D5"]`).
 
-| Parameter | Rust Type | TS Type | Description |
-|---|---|---|---|
-| `sheet` | `&str` | `string` | Sheet name |
+The following table lists the parameters for `get_picture_cells` and
+`getPictureCells`.
 
-**Returns:** `Vec<String>` (Rust) / `string[]` (TypeScript) -- list of cell references (e.g., `["A1", "B2", "D5"]`)
+| Parameter (Rust / TS) | Rust Type | TS Type  | Description           |
+| --------------------- | --------- | -------- | --------------------- |
+| `sheet`               | `&str`    | `string` | Target worksheet name |
 
-**Rust:**
+List all cells with pictures on `Sheet1` in Rust.
 
-```rust
+~~~~ rust
 let cells = wb.get_picture_cells("Sheet1")?;
 for cell in &cells {
     println!("Picture at: {}", cell);
 }
-```
+~~~~
 
-**TypeScript:**
+List all cells with pictures on `Sheet1` in TypeScript.
 
-```typescript
+~~~~ typescript
 const cells = wb.getPictureCells("Sheet1");
 for (const cell of cells) {
     console.log(`Picture at: ${cell}`);
 }
-```
+~~~~
 
-### PictureInfo / JsPictureInfo
+Returns `SheetNotFound` if `sheet` does not exist.
 
-Information about a picture retrieved from a worksheet.
 
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `data` | `Vec<u8>` | `Buffer` | Raw image bytes |
-| `format` | `ImageFormat` | `string` | Image format (Rust enum / format extension string) |
-| `cell` | `String` | `string` | Anchor cell reference (e.g., `"B2"`) |
-| `width_px` / `widthPx` | `u32` | `number` | Image width in pixels |
-| `height_px` / `heightPx` | `u32` | `number` | Image height in pixels |
+Configuration and return types
+------------------------------
 
----
+### `ImageConfig`
+
+The `ImageConfig` struct (`JsImageConfig` in TypeScript) configures an image to
+embed on a worksheet.
+
+| Field (Rust / TS)        | Rust Type     | TS Type  | Description                                                |
+| ------------------------ | ------------- | -------- | ---------------------------------------------------------- |
+| `data`                   | `Vec<u8>`     | `Buffer` | Raw image bytes                                            |
+| `format`                 | `ImageFormat` | `string` | Image format (see [Supported formats](#supported-formats)) |
+| `from_cell` / `fromCell` | `String`      | `string` | Top-left anchor cell (e.g., `"B2"`)                        |
+| `width_px` / `widthPx`   | `u32`         | `number` | Image width in pixels (must be greater than `0`)           |
+| `height_px` / `heightPx` | `u32`         | `number` | Image height in pixels (must be greater than `0`)          |
+
+### `PictureInfo`
+
+The `PictureInfo` struct (`JsPictureInfo` in TypeScript) describes a picture
+returned by `get_pictures` or `getPictures`.
+
+| Field (Rust / TS)        | Rust Type     | TS Type  | Description                                                 |
+| ------------------------ | ------------- | -------- | ----------------------------------------------------------- |
+| `data`                   | `Vec<u8>`     | `Buffer` | Raw image bytes                                             |
+| `format`                 | `ImageFormat` | `string` | Image format enum in Rust or extension string in TypeScript |
+| `cell`                   | `String`      | `string` | Anchor cell reference (e.g., `"B2"`)                        |
+| `width_px` / `widthPx`   | `u32`         | `number` | Image width in pixels                                       |
+| `height_px` / `heightPx` | `u32`         | `number` | Image height in pixels                                      |

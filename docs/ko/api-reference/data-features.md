@@ -1,667 +1,575 @@
-## 셀 병합
+데이터 기능
+===========
 
-여러 셀을 하나로 병합하거나 해제하는 기능을 다룹니다.
+이 문서는 Rust와 TypeScript에서 사용하는 셀 병합, 하이퍼링크, 데이터 유효성
+검사, 메모, 자동 필터, 조건부 서식, Excel 테이블, 데이터 변환 유틸리티 API를
+다룹니다.
+
+시각 요소와 대화형 워크시트 요소는 다음 개별 문서를 참고하세요.
+
+ -  [차트](./chart.md)
+ -  [이미지](./image.md)
+ -  [도형](./shape.md)
+ -  [슬라이서](./slicer.md)
+ -  [양식 컨트롤](./form-control.md)
+
+
+셀 병합
+-------
+
+셀 병합은 직사각형 셀 범위를 하나의 시각적 셀로 합칩니다.
 
 ### `merge_cells(sheet, top_left, bottom_right)` / `mergeCells(sheet, topLeft, bottomRight)`
 
-셀 범위를 병합합니다.
+왼쪽 위 셀과 오른쪽 아래 셀로 지정한 범위를 병합합니다. 지정한 범위가 기존 병합
+영역과 겹치면 오류를 반환합니다.
 
 **Rust:**
 
-```rust
-wb.merge_cells("Sheet1", "A1", "D1")?;
-```
+~~~~ rust
+wb.merge_cells("Sheet1", "A1", "C3")?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-wb.mergeCells("Sheet1", "A1", "D1");
-```
+~~~~ typescript
+wb.mergeCells("Sheet1", "A1", "C3");
+~~~~
 
 ### `unmerge_cell(sheet, reference)` / `unmergeCell(sheet, reference)`
 
-병합을 해제합니다. 참조는 "A1:D1" 형식의 전체 범위 문자열입니다.
+병합된 셀 범위를 해제합니다. `reference` 인수는 병합된 정확한 범위 문자열(예:
+`"A1:C3"`)과 일치해야 합니다.
 
 **Rust:**
 
-```rust
-wb.unmerge_cell("Sheet1", "A1:D1")?;
-```
+~~~~ rust
+wb.unmerge_cell("Sheet1", "A1:C3")?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-wb.unmergeCell("Sheet1", "A1:D1");
-```
+~~~~ typescript
+wb.unmergeCell("Sheet1", "A1:C3");
+~~~~
 
 ### `get_merge_cells(sheet)` / `getMergeCells(sheet)`
 
-시트의 모든 병합 범위를 반환합니다.
+시트의 모든 병합 셀 범위를 문자열 목록으로 반환합니다.
 
 **Rust:**
 
-```rust
-let merged: Vec<String> = wb.get_merge_cells("Sheet1")?;
-// ["A1:D1", "B3:C5"]
-```
+~~~~ rust
+let ranges: Vec<String> = wb.get_merge_cells("Sheet1")?;
+// 예: ["A1:C3", "E5:F6"]
+~~~~
 
 **TypeScript:**
 
-```typescript
-const merged: string[] = wb.getMergeCells("Sheet1");
-```
+~~~~ typescript
+const ranges: string[] = wb.getMergeCells("Sheet1");
+~~~~
 
----
 
-## 하이퍼링크
+하이퍼링크
+----------
 
-셀에 하이퍼링크를 설정, 조회, 삭제하는 기능을 다룹니다. 외부 URL, 내부 시트 참조, 이메일의 세 가지 유형을 지원합니다.
+하이퍼링크는 셀을 외부 URL, 내부 시트 참조, 이메일 주소에 연결합니다.
 
-### `set_cell_hyperlink` / `setCellHyperlink`
+### `set_cell_hyperlink(sheet, cell, link, display, tooltip)` / `setCellHyperlink(sheet, cell, opts, policy?)`
 
-셀에 하이퍼링크를 설정합니다.
+셀이나 범위에 하이퍼링크를 설정합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::hyperlink::HyperlinkType;
 
-// External URL
+// 외부 URL
 wb.set_cell_hyperlink(
-    "Sheet1", "A1",
+    "Sheet1",
+    "A1",
     HyperlinkType::External("https://example.com".into()),
-    Some("Example Site"),  // display text
-    Some("Click here"),    // tooltip
+    Some("Example"),
+    Some("Click to visit"),
 )?;
 
-// Internal sheet reference
+// 내부 시트 참조
 wb.set_cell_hyperlink(
-    "Sheet1", "A2",
+    "Sheet1",
+    "B1",
     HyperlinkType::Internal("Sheet2!A1".into()),
-    None, None,
+    None,
+    None,
 )?;
 
-// Email
+// 이메일
 wb.set_cell_hyperlink(
-    "Sheet1", "A3",
+    "Sheet1",
+    "C1",
     HyperlinkType::Email("mailto:user@example.com".into()),
-    Some("Send email"), None,
+    None,
+    None,
 )?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
-// External URL
+~~~~ typescript
+// 외부 URL
 wb.setCellHyperlink("Sheet1", "A1", {
     linkType: "external",
     target: "https://example.com",
-    display: "Example Site",
-    tooltip: "Click here",
+    display: "Example",
+    tooltip: "Click to visit",
 });
 
-// Internal sheet reference
-wb.setCellHyperlink("Sheet1", "A2", {
+// 내부 시트 참조
+wb.setCellHyperlink("Sheet1", "B1", {
     linkType: "internal",
     target: "Sheet2!A1",
 });
 
-// Email
-wb.setCellHyperlink("Sheet1", "A3", {
+// 이메일
+wb.setCellHyperlink("Sheet1", "C1", {
     linkType: "email",
     target: "mailto:user@example.com",
-    display: "Send email",
 });
-```
+~~~~
 
-셀은 A1 형식의 셀 참조(`"B2"`)이거나, 왼쪽 위 셀에서 오른쪽 아래 셀로 이어지는 범위(`"B2:C3"`)여야 합니다. 대소문자, `$` 표시, 행 번호 앞의 0은 허용하며 저장할 때 표준 형태로 바꿉니다. 예를 들어 `"b2"`와 `"$B$2"`는 `"B2"`로, `"$b2:c$3"`은 `"B2:C3"`으로 저장합니다. 같은 셀이나 범위에 이미 링크가 있으면 그 링크가 어떤 표기로 저장되어 있든 새 링크로 교체합니다. 첫 셀이 마지막 셀보다 아래나 오른쪽에 있는 범위는 거부합니다.
+하이퍼링크 입력은 다음 규칙을 따릅니다.
 
-대상과 내부 위치는 비어 있으면 안 되며 최대 2,084 UTF-16 code unit, 표시 텍스트는 최대 2,084, 툴팁은 최대 255까지 허용됩니다(Office가 적용하는 한도입니다). 이메일 대상은 `mailto:`로 시작해야 하고, 외부 또는 이메일 대상에는 TAB을 포함한 제어 문자가 들어갈 수 없습니다. 셀 참조가 잘못되면 `InvalidCellReference`, 그 밖의 입력이 잘못되면 `InvalidArgument` 오류로 실패합니다.
+ -  **셀 참조:** `cell`은 `"b2"`, `"$B$2"`, `"$b2:c$3"`처럼 어떤 A1 표기의 단일
+    셀이나 왼쪽 위에서 오른쪽 아래로 이어지는 범위를 모두 허용합니다.
+    SheetKit은 이를 표준 형태(`"B2"`, `"B2:C3"`)로 정규화해 저장하며, 이전
+    표기와 관계없이 같은 대상의 기존 링크를 교체합니다. 모서리 순서가
+    잘못되었거나 문법이 틀리면 `InvalidCellReference` 오류를 반환합니다.
+ -  **길이 및 문자 제한:** 대상과 내부 위치는 비어 있지 않아야 하며 최대 2,084
+    UTF-16 코드 유닛, 표시 텍스트는 최대 2,084, 툴팁은 최대 255 코드 유닛까지
+    허용됩니다(Office 기준 한도). 이메일 대상은 `mailto:`로 시작해야 하며, 외부
+    또는 이메일 대상에는 `TAB`을 포함한 제어 문자가 들어갈 수 없습니다. 그 밖의
+    잘못된 값은 `InvalidArgument` 오류를 반환합니다.
+ -  **XML 저장 방식:** 외부 URL과 이메일 링크는 워크시트 `.rels` 파일에
+    `TargetMode="External"`로 저장되며, 내부 시트 링크는 `location` 속성만
+    사용합니다.
 
-> **보안:** SheetKit은 호출자의 의도를 알 수 없으므로 기본적으로 모든 URI scheme을 그대로 씁니다. `file:` URL이나 `\\host\share\x.xlsx` 같은 UNC 경로는 링크를 클릭할 때 사용자의 Windows 자격 증명을 해당 호스트로 보낼 수 있고, custom scheme(`ms-excel:`, `search-ms:`)은 로컬 프로그램을 실행합니다. 신뢰할 수 없는 입력에서 온 대상에는 scheme allowlist를 적용하세요. allowlist는 허용된 scheme이 없는 대상과 다른 워크북을 가리키는 내부 위치를 거부합니다. `allowedSchemes`에는 `:`를 뺀 scheme 이름을 적으며, 대소문자는 구분하지 않습니다.
+> **보안:** SheetKit은 호출자의 의도를 알 수 없으므로 기본적으로 모든 URI
+> 스킴을 그대로 기록합니다. `file:` URL이나 `\\host\share\x.xlsx` 같은 UNC
+> 경로는 링크를 클릭할 때 Windows 자격 증명을 해당 호스트로 전송할 수 있고,
+> `ms-excel:`, `search-ms:` 같은 사용자 지정 스킴은 로컬 프로그램을 실행합니다.
+> 신뢰할 수 없는 입력에는 `HyperlinkPolicy`(Rust) 또는 `policy`
+> 인수(TypeScript)로 스킴 허용 목록을 적용해, 허용되지 않은 스킴과 다른
+> 워크북을 가리키는 내부 위치를 거부하세요.
 
-```rust
+신뢰할 수 없는 대상을 쓸 때는 다음과 같이 허용 목록을 적용하세요.
+
+**Rust:**
+
+~~~~ rust
 use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
 
 let link = HyperlinkType::External(user_url);
-HyperlinkPolicy::web().check(&link)?; // http, https, mailto
+HyperlinkPolicy::web().check(&link)?; // http, https, mailto 허용
 wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
-```
+~~~~
 
-```typescript
+**TypeScript:**
+
+~~~~ typescript
 wb.setCellHyperlink(
     "Sheet1",
     "A1",
     { linkType: "external", target: userUrl },
     { allowedSchemes: ["http", "https", "mailto"] },
 );
-```
+~~~~
 
-### `get_cell_hyperlink` / `getCellHyperlink`
+### `get_cell_hyperlink(sheet, cell)` / `getCellHyperlink(sheet, cell)`
 
-셀의 하이퍼링크 정보를 조회합니다. 없으면 None / null을 반환합니다. 셀은 어떤 A1 표기로 지정해도 되므로, `"b2"`나 `"$B$2"`로도 `"B2"`로 저장된 링크를 찾습니다.
+셀의 하이퍼링크 정보를 가져옵니다. 하이퍼링크가 없으면 `None` / `null`을
+반환합니다. `cell`은 어떤 A1 표기로 지정해도 되므로 `"b2"`나 `"$B$2"`로도
+`"B2"`에 저장된 링크를 조회할 수 있습니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 if let Some(info) = wb.get_cell_hyperlink("Sheet1", "A1")? {
     // info.link_type, info.display, info.tooltip
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const info = wb.getCellHyperlink("Sheet1", "A1");
 if (info) {
-    console.log(info.linkType, info.target, info.display, info.tooltip);
+    // info.linkType, info.target, info.display, info.tooltip
 }
-```
+~~~~
 
-**JsHyperlinkInfo 구조:**
+### `delete_cell_hyperlink(sheet, cell)` / `deleteCellHyperlink(sheet, cell)`
 
-```typescript
-interface JsHyperlinkInfo {
-  linkType: string;     // "external" | "internal" | "email"
-  target: string;       // URL, sheet reference, or email address
-  display?: string;     // display text
-  tooltip?: string;     // tooltip text
-}
-```
-
-### `delete_cell_hyperlink` / `deleteCellHyperlink`
-
-셀의 하이퍼링크를 삭제합니다. 셀은 어떤 A1 표기로 지정해도 되며, 같은 셀이나 범위에 저장된 링크를 모두 삭제합니다.
+셀에서 하이퍼링크를 삭제합니다. `cell`은 어떤 A1 표기로 지정해도 되며, 해당
+셀이나 범위에 저장된 모든 링크를 제거합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_cell_hyperlink("Sheet1", "A1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteCellHyperlink("Sheet1", "A1");
-```
+~~~~
 
-> 외부/이메일 하이퍼링크는 워크시트 .rels 파일에 저장되고, 내부 하이퍼링크는 location 속성만 사용합니다.
+### `JsHyperlinkOptions` (TypeScript)
 
----
+Rust에서는 `HyperlinkType`(`External(String)`, `Internal(String)`,
+`Email(String)`)과 함께 `display`, `tooltip` 인수를 따로 전달합니다.
+TypeScript에서는 다음 필드를 가진 `JsHyperlinkOptions` 객체를 전달합니다.
 
-## 차트
+| 필드 (Rust / TS)             | Rust 타입                     | TS 타입   | 설명                                             |
+| ---------------------------- | ----------------------------- | --------- | ------------------------------------------------ |
+| `HyperlinkType` / `linkType` | `HyperlinkType`               | `string`  | 링크 유형(`"external"`, `"internal"`, `"email"`) |
+| — / `target`                 | — (`HyperlinkType` 내부 포함) | `string`  | 대상 URL, 내부 시트 참조 또는 `mailto:` 주소     |
+| `display` / `display`        | `Option<&str>`                | `string?` | 선택적 표시 텍스트                               |
+| `tooltip` / `tooltip`        | `Option<&str>`                | `string?` | 선택적 툴팁 텍스트                               |
 
-43가지 차트 유형을 지원합니다. `add_chart`로 시트에 차트를 추가하며, 셀 범위로 위치와 크기를 지정합니다.
+### `HyperlinkPolicy` / `JsHyperlinkPolicy`
 
-### `add_chart(sheet, from_cell, to_cell, config)` / `addChart(sheet, fromCell, toCell, config)`
+신뢰할 수 없는 외부 링크나 이메일 링크의 URI 스킴을 제한하고 다른 워크북을
+가리키는 내부 링크를 차단할 때 사용합니다.
 
-시트에 차트를 추가합니다. `from_cell`은 차트의 왼쪽 상단, `to_cell`은 오른쪽 하단 위치를 나타냅니다.
+| 필드 (Rust / TS)                     | Rust 타입     | TS 타입    | 설명                                                       |
+| ------------------------------------ | ------------- | ---------- | ---------------------------------------------------------- |
+| `allowed_schemes` / `allowedSchemes` | `Vec<String>` | `string[]` | 콜론(`:`)을 제외한 허용 URI 스킴 목록(ASCII 대소문자 무관) |
 
-**Rust:**
+### `HyperlinkInfo` / `JsHyperlinkInfo`
 
-```rust
-use sheetkit::chart::*;
+셀에 하이퍼링크가 있을 때 `get_cell_hyperlink` / `getCellHyperlink`가 반환하는
+구조체입니다.
 
-wb.add_chart("Sheet1", "E1", "L15", &ChartConfig {
-    chart_type: ChartType::Col,
-    title: Some("Sales Report".into()),
-    series: vec![
-        ChartSeries {
-            name: "Revenue".into(),
-            categories: "Sheet1!$A$2:$A$6".into(),
-            values: "Sheet1!$B$2:$B$6".into(),
-            x_values: None,
-            bubble_sizes: None,
-        },
-    ],
-    show_legend: true,
-    view_3d: None,
-})?;
-```
+| 필드 (Rust / TS)         | Rust 타입                 | TS 타입   | 설명                                                                                                   |
+| ------------------------ | ------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| `link_type` / `linkType` | `HyperlinkType`           | `string`  | TS에서는 `"external"`, `"internal"`, `"email"`, Rust에서는 대상 문자열을 담은 `HyperlinkType` 배리언트 |
+| — / `target`             | — (`link_type` 내부 포함) | `string`  | 대상 URL, 시트 참조 또는 이메일 주소(TS 전용)                                                          |
+| `display` / `display`    | `Option<String>`          | `string?` | 선택적 표시 텍스트                                                                                     |
+| `tooltip` / `tooltip`    | `Option<String>`          | `string?` | 선택적 툴팁 텍스트                                                                                     |
 
-**TypeScript:**
 
-```typescript
-wb.addChart("Sheet1", "E1", "L15", {
-    chartType: "col",
-    title: "Sales Report",
-    series: [
-        {
-            name: "Revenue",
-            categories: "Sheet1!$A$2:$A$6",
-            values: "Sheet1!$B$2:$B$6",
-        },
-    ],
-    showLegend: true,
-});
-```
+데이터 유효성 검사
+------------------
 
-### ChartSeries 구조
+데이터 유효성 검사는 워크시트 셀에 입력할 수 있는 값을 제한합니다.
 
-| 속성 | 타입 | 필수 | 설명 |
-| ------ | ------ | ------ | ------ |
-| `name` | `string` | O | 시리즈 이름 또는 셀 참조 |
-| `categories` | `string` | O | 카테고리 데이터 범위 |
-| `values` | `string` | O | 값 데이터 범위 |
-| `x_values` / `xValues` | `string?` | X | Scatter/Bubble용 X 축 범위 |
-| `bubble_sizes` / `bubbleSizes` | `string?` | X | Bubble 차트용 크기 범위 |
+### `add_data_validation(sheet, config)` / `addDataValidation(sheet, config)`
 
-### View3DConfig 구조
-
-3D 차트의 시점을 설정합니다. 3D 차트 유형에서는 지정하지 않으면 자동으로 기본값이 적용됩니다.
-
-| 속성 | 타입 | 설명 |
-| ------ | ------ | ------ |
-| `rot_x` / `rotX` | `i32?` / `number?` | X축 회전 각도 |
-| `rot_y` / `rotY` | `i32?` / `number?` | Y축 회전 각도 |
-| `depth_percent` / `depthPercent` | `u32?` / `number?` | 깊이 비율 (100 = 기본) |
-| `right_angle_axes` / `rightAngleAxes` | `bool?` / `boolean?` | 직각 축 사용 여부 |
-| `perspective` | `u32?` / `number?` | 원근 각도 |
-
-### 차트 유형 전체 목록 (41종)
-
-#### 세로 막대 (Column) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `col` | `ChartType::Col` | 세로 막대 |
-| `colStacked` | `ChartType::ColStacked` | 누적 세로 막대 |
-| `colPercentStacked` | `ChartType::ColPercentStacked` | 100% 누적 세로 막대 |
-| `col3D` | `ChartType::Col3D` | 3D 세로 막대 |
-| `col3DStacked` | `ChartType::Col3DStacked` | 3D 누적 세로 막대 |
-| `col3DPercentStacked` | `ChartType::Col3DPercentStacked` | 3D 100% 누적 세로 막대 |
-
-#### 가로 막대 (Bar) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `bar` | `ChartType::Bar` | 가로 막대 |
-| `barStacked` | `ChartType::BarStacked` | 누적 가로 막대 |
-| `barPercentStacked` | `ChartType::BarPercentStacked` | 100% 누적 가로 막대 |
-| `bar3D` | `ChartType::Bar3D` | 3D 가로 막대 |
-| `bar3DStacked` | `ChartType::Bar3DStacked` | 3D 누적 가로 막대 |
-| `bar3DPercentStacked` | `ChartType::Bar3DPercentStacked` | 3D 100% 누적 가로 막대 |
-
-#### 꺾은선 (Line) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `line` | `ChartType::Line` | 꺾은선 |
-| `lineStacked` | `ChartType::LineStacked` | 누적 꺾은선 |
-| `linePercentStacked` | `ChartType::LinePercentStacked` | 100% 누적 꺾은선 |
-| `line3D` | `ChartType::Line3D` | 3D 꺾은선 |
-
-#### 원형 (Pie) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `pie` | `ChartType::Pie` | 원형 |
-| `pie3D` | `ChartType::Pie3D` | 3D 원형 |
-| `doughnut` | `ChartType::Doughnut` | 도넛형 |
-
-#### 영역 (Area) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `area` | `ChartType::Area` | 영역 |
-| `areaStacked` | `ChartType::AreaStacked` | 누적 영역 |
-| `areaPercentStacked` | `ChartType::AreaPercentStacked` | 100% 누적 영역 |
-| `area3D` | `ChartType::Area3D` | 3D 영역 |
-| `area3DStacked` | `ChartType::Area3DStacked` | 3D 누적 영역 |
-| `area3DPercentStacked` | `ChartType::Area3DPercentStacked` | 3D 100% 누적 영역 |
-
-#### 분산형 (Scatter) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `scatter` | `ChartType::Scatter` | 분산형 (표식만) |
-| `scatterSmooth` | `ChartType::ScatterSmooth` | 부드러운 선 |
-| `scatterStraight` | `ChartType::ScatterLine` | 직선 |
-
-#### 방사형 (Radar) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `radar` | `ChartType::Radar` | 방사형 |
-| `radarFilled` | `ChartType::RadarFilled` | 채워진 방사형 |
-| `radarMarker` | `ChartType::RadarMarker` | 표식이 있는 방사형 |
-
-#### 주식 (Stock) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `stockHLC` | `ChartType::StockHLC` | 고가-저가-종가 |
-| `stockOHLC` | `ChartType::StockOHLC` | 시가-고가-저가-종가 |
-| `stockVHLC` | `ChartType::StockVHLC` | 거래량-고가-저가-종가 |
-| `stockVOHLC` | `ChartType::StockVOHLC` | 거래량-시가-고가-저가-종가 |
-
-#### 기타 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `bubble` | `ChartType::Bubble` | 거품형 |
-| `surface` | `ChartType::Surface` | 표면형 |
-| `surfaceTop` | `ChartType::Surface3D` | 3D 표면형 |
-| `surfaceWireframe` | `ChartType::SurfaceWireframe` | 와이어프레임 표면형 |
-| `surfaceTopWireframe` | `ChartType::SurfaceWireframe3D` | 3D 와이어프레임 표면형 |
-
-#### 콤보 (Combo) 차트
-
-| 타입 문자열 | Rust Enum | 설명 |
-| ------------ | ----------- | ------ |
-| `colLine` | `ChartType::ColLine` | 세로 막대 + 꺾은선 |
-| `colLineStacked` | `ChartType::ColLineStacked` | 누적 세로 막대 + 꺾은선 |
-| `colLinePercentStacked` | `ChartType::ColLinePercentStacked` | 100% 누적 세로 막대 + 꺾은선 |
-
----
-
-## 이미지
-
-시트에 이미지를 삽입하는 기능을 다룹니다. 11가지 형식을 지원합니다: PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ.
-
-### `add_image(sheet, config)` / `addImage(sheet, config)`
-
-시트에 이미지를 추가합니다.
+셀 범위에 유효성 검사 규칙을 추가합니다.
 
 **Rust:**
 
-```rust
-use sheetkit::image::{ImageConfig, ImageFormat};
-
-let data = std::fs::read("logo.png")?;
-wb.add_image("Sheet1", &ImageConfig {
-    data,
-    format: ImageFormat::Png,
-    from_cell: "A1".into(),
-    width_px: 200,
-    height_px: 100,
-})?;
-```
-
-**TypeScript:**
-
-```typescript
-import { readFileSync } from "fs";
-
-const data = readFileSync("logo.png");
-wb.addImage("Sheet1", {
-    data: data,
-    format: "png",
-    fromCell: "A1",
-    widthPx: 200,
-    heightPx: 100,
-});
-```
-
-### ImageConfig 구조
-
-| 속성 | 타입 | 설명 |
-| ------ | ------ | ------ |
-| `data` | `Vec<u8>` / `Buffer` | 이미지 바이너리 데이터 |
-| `format` | `ImageFormat` / `string` | 11가지 형식 지원 ([이미지](./image.md#지원-형식) 참조) |
-| `from_cell` / `fromCell` | `string` | 이미지 시작 위치 셀 |
-| `width_px` / `widthPx` | `u32` / `number` | 너비 (픽셀) |
-| `height_px` / `heightPx` | `u32` / `number` | 높이 (픽셀) |
-
----
-
-## 데이터 유효성 검사
-
-셀에 입력 제한 규칙을 설정하여 사용자 입력을 검증하는 기능을 다룹니다.
-
-### `add_data_validation` / `addDataValidation`
-
-데이터 유효성 검사 규칙을 추가합니다.
-
-**Rust:**
-
-```rust
+~~~~ rust
 use sheetkit::validation::*;
 
-// Dropdown list
-wb.add_data_validation("Sheet1", &DataValidationConfig {
-    sqref: "A1:A100".into(),
+// 드롭다운 목록
+let list_config = DataValidationConfig {
+    sqref: "B2:B100".to_string(),
     validation_type: ValidationType::List,
     operator: None,
-    formula1: Some("\"Option1,Option2,Option3\"".into()),
+    formula1: Some("\"Red,Green,Blue\"".to_string()),
     formula2: None,
     allow_blank: true,
     error_style: Some(ErrorStyle::Stop),
-    error_title: Some("Invalid".into()),
-    error_message: Some("Select from the list".into()),
-    prompt_title: Some("Selection".into()),
-    prompt_message: Some("Choose an option".into()),
+    error_title: Some("Invalid color".to_string()),
+    error_message: Some("Select a value from the list.".to_string()),
+    prompt_title: Some("Color".to_string()),
+    prompt_message: Some("Choose a color.".to_string()),
     show_input_message: true,
     show_error_message: true,
-})?;
+};
+wb.add_data_validation("Sheet1", &list_config)?;
 
-// Number range
-wb.add_data_validation("Sheet1", &DataValidationConfig {
-    sqref: "B1:B100".into(),
+// 정수 범위
+let range_config = DataValidationConfig {
+    sqref: "C2:C100".to_string(),
     validation_type: ValidationType::Whole,
     operator: Some(ValidationOperator::Between),
-    formula1: Some("1".into()),
-    formula2: Some("100".into()),
+    formula1: Some("1".to_string()),
+    formula2: Some("100".to_string()),
     allow_blank: true,
     error_style: Some(ErrorStyle::Stop),
     error_title: None,
-    error_message: Some("Enter a number between 1 and 100".into()),
+    error_message: Some("Enter a number between 1 and 100.".to_string()),
     prompt_title: None,
     prompt_message: None,
     show_input_message: false,
     show_error_message: true,
-})?;
-```
+};
+wb.add_data_validation("Sheet1", &range_config)?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-// Dropdown list
+~~~~ typescript
+// 드롭다운 목록
 wb.addDataValidation("Sheet1", {
-    sqref: "A1:A100",
+    sqref: "B2:B100",
     validationType: "list",
-    formula1: '"Option1,Option2,Option3"',
+    formula1: '"Red,Green,Blue"',
     allowBlank: true,
     errorStyle: "stop",
-    errorTitle: "Invalid",
-    errorMessage: "Select from the list",
-    promptTitle: "Selection",
-    promptMessage: "Choose an option",
+    errorTitle: "Invalid color",
+    errorMessage: "Select a value from the list.",
+    promptTitle: "Color",
+    promptMessage: "Choose a color.",
     showInputMessage: true,
     showErrorMessage: true,
 });
 
-// Number range
+// 정수 범위
 wb.addDataValidation("Sheet1", {
-    sqref: "B1:B100",
+    sqref: "C2:C100",
     validationType: "whole",
     operator: "between",
     formula1: "1",
     formula2: "100",
-    errorMessage: "Enter a number between 1 and 100",
+    errorMessage: "Enter a number between 1 and 100.",
     showErrorMessage: true,
 });
-```
+~~~~
 
-> Node.js에서 `validationType`은 지원되는 값(`none`, `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom`)만 허용되며, 지원되지 않는 값은 오류를 반환합니다. `sqref`는 유효한 셀 범위여야 합니다(예: `"A1:B10"`). `none` 이외의 타입에는 `formula1`이 필수이며, `between`/`notBetween` 연산자에는 `formula2`도 필수입니다.
+유효성 검사 규칙은 다음 조건을 만족해야 합니다.
 
-### `get_data_validations` / `getDataValidations`
+ -  TypeScript에서 `validationType`은 `none`, `list`, `whole`, `decimal`,
+    `date`, `time`, `textLength`, `custom` 중 하나여야 하며, 지원하지 않는 값은
+    오류를 반환합니다.
+ -  `sqref`는 `"A1:B10"`처럼 유효한 셀 범위여야 합니다.
+ -  `none` 이외의 유형에는 `formula1`이 필수입니다.
+ -  `between`과 `notBetween` 연산자에는 `formula2`도 필수입니다.
 
-시트의 모든 유효성 검사 규칙을 반환합니다.
+### `get_data_validations(sheet)` / `getDataValidations(sheet)`
+
+시트에 설정된 모든 데이터 유효성 검사 규칙을 가져옵니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let validations = wb.get_data_validations("Sheet1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const validations = wb.getDataValidations("Sheet1");
-```
+~~~~
 
-### `remove_data_validation` / `removeDataValidation`
+### `remove_data_validation(sheet, sqref)` / `removeDataValidation(sheet, sqref)`
 
-sqref로 유효성 검사를 제거합니다.
+`sqref` 범위로 지정한 데이터 유효성 검사 규칙을 삭제합니다.
 
 **Rust:**
 
-```rust
-wb.remove_data_validation("Sheet1", "A1:A100")?;
-```
+~~~~ rust
+wb.remove_data_validation("Sheet1", "B2:B100")?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-wb.removeDataValidation("Sheet1", "A1:A100");
-```
+~~~~ typescript
+wb.removeDataValidation("Sheet1", "B2:B100");
+~~~~
 
-### 유효성 검사 유형 (8종)
+### `DataValidationConfig` / `JsDataValidationConfig`
 
-| 값 | 설명 |
-| ---- | ------ |
-| `none` | 제한 없음 (프롬프트/메시지만 표시) |
-| `whole` | 정수 |
-| `decimal` | 소수 |
-| `list` | 드롭다운 목록 |
-| `date` | 날짜 |
-| `time` | 시각 |
-| `textLength` | 텍스트 길이 |
-| `custom` | 사용자 정의 수식 |
+유효성 검사 제약 조건, 입력 프롬프트, 오류 알림을 다음 필드로 구성합니다.
 
-### 연산자 (8종)
+| 필드 (Rust / TS)                          | Rust 타입                    | TS 타입    | 설명                                                          |
+| ----------------------------------------- | ---------------------------- | ---------- | ------------------------------------------------------------- |
+| `sqref` / `sqref`                         | `String`                     | `string`   | 대상 셀 범위(예: `"B2:B100"`)                                 |
+| `validation_type` / `validationType`      | `ValidationType`             | `string`   | 유효성 검사 규칙 유형                                         |
+| `operator` / `operator`                   | `Option<ValidationOperator>` | `string?`  | 비교 연산자(`list`에서는 사용하지 않음)                       |
+| `formula1` / `formula1`                   | `Option<String>`             | `string?`  | 첫 번째 수식 또는 제한 값                                     |
+| `formula2` / `formula2`                   | `Option<String>`             | `string?`  | 두 번째 수식 또는 값(`between` / `notBetween`)                |
+| `allow_blank` / `allowBlank`              | `bool`                       | `boolean?` | 빈 셀 허용 여부(TS 기본값: `false`)                           |
+| `error_style` / `errorStyle`              | `Option<ErrorStyle>`         | `string?`  | 오류 대화 상자 스타일(`"stop"`, `"warning"`, `"information"`) |
+| `error_title` / `errorTitle`              | `Option<String>`             | `string?`  | 오류 대화 상자 제목                                           |
+| `error_message` / `errorMessage`          | `Option<String>`             | `string?`  | 오류 대화 상자 메시지                                         |
+| `prompt_title` / `promptTitle`            | `Option<String>`             | `string?`  | 입력 프롬프트 제목                                            |
+| `prompt_message` / `promptMessage`        | `Option<String>`             | `string?`  | 입력 프롬프트 메시지                                          |
+| `show_input_message` / `showInputMessage` | `bool`                       | `boolean?` | 셀 선택 시 프롬프트 표시 여부(TS 기본값: `false`)             |
+| `show_error_message` / `showErrorMessage` | `bool`                       | `boolean?` | 잘못된 입력 시 오류 알림 표시 여부(TS 기본값: `false`)        |
 
-TypeScript 입력은 대소문자를 구분하지 않으며, 출력은 OOXML 규격에 맞는 camelCase를 사용합니다:
+### 유효성 검사 유형
 
-| 값 | 설명 |
-| ---- | ------ |
-| `between` | 사이 (범위) |
-| `notBetween` | 사이 아님 |
-| `equal` | 같음 |
-| `notEqual` | 같지 않음 |
-| `lessThan` | 미만 |
-| `lessThanOrEqual` | 이하 |
-| `greaterThan` | 초과 |
-| `greaterThanOrEqual` | 이상 |
+SheetKit은 여덟 가지 유효성 검사 유형을 지원합니다.
 
-### 오류 스타일 (3종)
+| Rust                         | TypeScript     | 설명                                 |
+| ---------------------------- | -------------- | ------------------------------------ |
+| `ValidationType::None`       | `"none"`       | 제한 없음(프롬프트 및 메시지만 표시) |
+| `ValidationType::Whole`      | `"whole"`      | 정수                                 |
+| `ValidationType::Decimal`    | `"decimal"`    | 소수                                 |
+| `ValidationType::List`       | `"list"`       | 드롭다운 목록                        |
+| `ValidationType::Date`       | `"date"`       | 날짜 값                              |
+| `ValidationType::Time`       | `"time"`       | 시각 값                              |
+| `ValidationType::TextLength` | `"textLength"` | 텍스트 길이 제한                     |
+| `ValidationType::Custom`     | `"custom"`     | 사용자 정의 수식                     |
 
-| 값 | 설명 |
-| ---- | ------ |
-| `stop` | 입력 차단 (기본) |
-| `warning` | 경고 (사용자가 무시 가능) |
-| `information` | 정보 (사용자가 무시 가능) |
+### 유효성 검사 연산자
 
----
+`Whole`, `Decimal`, `Date`, `Time`, `TextLength` 규칙에서 사용하는
+연산자입니다. TypeScript 입력은 대소문자를 구분하지 않으며, 출력은 OOXML 규격의
+camelCase 문자열을 반환합니다.
 
-## 코멘트
+| Rust                                     | TypeScript             | 설명                            |
+| ---------------------------------------- | ---------------------- | ------------------------------- |
+| `ValidationOperator::Between`            | `"between"`            | `formula1`과 `formula2` 사이    |
+| `ValidationOperator::NotBetween`         | `"notBetween"`         | `formula1`과 `formula2` 범위 밖 |
+| `ValidationOperator::Equal`              | `"equal"`              | `formula1`과 같음               |
+| `ValidationOperator::NotEqual`           | `"notEqual"`           | `formula1`과 같지 않음          |
+| `ValidationOperator::LessThan`           | `"lessThan"`           | `formula1` 미만                 |
+| `ValidationOperator::LessThanOrEqual`    | `"lessThanOrEqual"`    | `formula1` 이하                 |
+| `ValidationOperator::GreaterThan`        | `"greaterThan"`        | `formula1` 초과                 |
+| `ValidationOperator::GreaterThanOrEqual` | `"greaterThanOrEqual"` | `formula1` 이상                 |
 
-셀에 메모(코멘트)를 추가, 조회, 삭제하는 기능을 다룹니다.
+### 오류 스타일
 
-코멘트를 추가하면 SheetKit이 자동으로 VML(Vector Markup Language) 드로잉 파트(`xl/drawings/vmlDrawingN.vml`)와 워크시트 XML의 `<legacyDrawing>` 참조를 생성합니다. 이를 통해 Excel UI에서 코멘트 팝업 상자가 올바르게 렌더링됩니다.
+규칙에 어긋난 값을 입력했을 때 Excel의 동작 방식을 지정합니다.
 
-기존 VML 코멘트 드로잉이 포함된 워크북을 열면 SheetKit이 저장/열기 사이클을 통해 VML 파트를 보존합니다. 시트의 모든 코멘트가 제거되면 관련 VML 파트와 관계가 자동으로 정리됩니다.
+| Rust                      | TypeScript      | 설명                   |
+| ------------------------- | --------------- | ---------------------- |
+| `ErrorStyle::Stop`        | `"stop"`        | 잘못된 입력 차단       |
+| `ErrorStyle::Warning`     | `"warning"`     | 경고 표시 후 입력 허용 |
+| `ErrorStyle::Information` | `"information"` | 차단 없이 정보만 안내  |
 
-### `add_comment` / `addComment`
 
-셀에 코멘트를 추가합니다.
+메모
+----
+
+레거시 메모는 개별 셀에 일반 텍스트 주석을 붙입니다. Excel 2019 이상의 답글
+스레드와 작성자 추적 기능은 [스레드 댓글](./advanced.md#스레드-댓글)을
+참고하세요.
+
+메모를 추가하면 SheetKit이 자동으로 VML 드로잉
+파트(`xl/drawings/vmlDrawingN.vml`)와 워크시트 XML의 `<legacyDrawing>` 참조를
+생성해 Excel에서 메모 팝업 상자가 올바르게 표시됩니다. 기존 VML 파트는 저장 후
+다시 열 때도 보존되며, 시트의 모든 메모를 삭제하면 관련 VML 파트와 관계도
+자동으로 정리됩니다.
+
+### `add_comment(sheet, config)` / `addComment(sheet, config)`
+
+셀에 레거시 메모를 추가합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::comment::CommentConfig;
 
 wb.add_comment("Sheet1", &CommentConfig {
-    cell: "A1".into(),
-    author: "Admin".into(),
-    text: "Review this value".into(),
+    cell: "A1".to_string(),
+    author: "Alice".to_string(),
+    text: "Verify this value.".to_string(),
 })?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.addComment("Sheet1", {
     cell: "A1",
-    author: "Admin",
-    text: "Review this value",
+    author: "Alice",
+    text: "Verify this value.",
 });
-```
+~~~~
 
-### `get_comments` / `getComments`
+### `get_comments(sheet)` / `getComments(sheet)`
 
-시트의 모든 코멘트를 반환합니다.
+시트의 모든 레거시 메모를 가져옵니다.
 
-반환되는 코멘트마다 참조하는 작성자 항목의 이름이 복사됩니다. untrusted 워크북에서는 한 호출에서 작성자 항목을 처음 참조한 뒤에는 같은 항목의 작성자 이름을 복사할 때마다 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 메모마다 참조하는 작성자 이름이 복사됩니다. `untrusted` 워크북에서는
+한 호출에서 작성자 항목을 처음 참조한 뒤 같은 항목의 작성자 이름을 반복
+복사하는 분량이 호출당 256 MiB 한도에 포함되며, 이 한도를 넘으면 아무것도
+복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`,
+category `output`, dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let comments = wb.get_comments("Sheet1")?;
 for c in &comments {
     println!("{}: {} - {}", c.cell, c.author, c.text);
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const comments = wb.getComments("Sheet1");
 for (const c of comments) {
     console.log(`${c.cell}: ${c.author} - ${c.text}`);
 }
-```
+~~~~
 
-### `remove_comment` / `removeComment`
+### `remove_comment(sheet, cell)` / `removeComment(sheet, cell)`
 
-셀의 코멘트를 삭제합니다.
+셀에서 메모를 삭제합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.remove_comment("Sheet1", "A1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.removeComment("Sheet1", "A1");
-```
+~~~~
+
+### `CommentConfig` / `JsCommentConfig`
+
+메모 추가와 조회 모두 같은 구조체를 사용합니다.
+
+| 필드 (Rust / TS)    | Rust 타입 | TS 타입  | 설명                  |
+| ------------------- | --------- | -------- | --------------------- |
+| `cell` / `cell`     | `String`  | `string` | 셀 참조(예: `"A1"`)   |
+| `author` / `author` | `String`  | `string` | 메모 작성자 이름      |
+| `text` / `text`     | `String`  | `string` | 일반 텍스트 메모 본문 |
 
 ### VML 호환성
 
-Excel은 코멘트 노트 상자를 렌더링하기 위해 VML(Vector Markup Language)을 사용합니다. SheetKit은 다음을 자동으로 처리합니다:
+Excel은 레거시 메모 상자를 렌더링할 때 VML(Vector Markup Language)을
+사용합니다. SheetKit은 추가 API 호출 없이 다음 작업을 사용자가 별도로 처리하지
+않아도 자동으로 처리합니다.
 
-- 새 코멘트 생성 시 최소한의 VML 드로잉 파트 생성
-- 디스크에서 열린 워크북의 기존 VML 파트 보존
-- 워크시트 XML에 `<legacyDrawing>` 관계 참조 연결
-- VML 파트에 대한 적절한 콘텐츠 타입 항목 추가
-- 시트의 모든 코멘트가 제거될 때 VML 파트 및 관계 정리
+ -  새 메모를 만들 때 최소한의 VML 드로잉 파트 생성
+ -  디스크에서 연 워크북의 기존 VML 파트 보존
+ -  워크시트 XML에 `<legacyDrawing>` 관계 참조 연결
+ -  VML 파트에 필요한 콘텐츠 타입 항목 추가
+ -  시트의 모든 메모를 삭제할 때 VML 파트와 관계 정리
 
-추가적인 API 호출이 필요하지 않습니다. VML 처리는 사용자에게 투명하게 수행됩니다.
 
----
+자동 필터
+---------
 
-## 자동 필터
-
-데이터 범위에 자동 필터를 설정하거나 제거하는 기능을 다룹니다.
+자동 필터는 셀 범위의 첫 번째 행에 드롭다운 필터 컨트롤을 추가합니다.
 
 ### `set_auto_filter(sheet, range)` / `setAutoFilter(sheet, range)`
 
-셀 범위에 자동 필터를 설정합니다.
+셀 범위에 자동 필터를 설정합니다. 범위의 첫 번째 행이 필터 헤더가 됩니다.
 
 **Rust:**
 
-```rust
-wb.set_auto_filter("Sheet1", "A1:D10")?;
-```
+~~~~ rust
+wb.set_auto_filter("Sheet1", "A1:D100")?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-wb.setAutoFilter("Sheet1", "A1:D10");
-```
+~~~~ typescript
+wb.setAutoFilter("Sheet1", "A1:D100");
+~~~~
 
 ### `remove_auto_filter(sheet)` / `removeAutoFilter(sheet)`
 
@@ -669,234 +577,307 @@ wb.setAutoFilter("Sheet1", "A1:D10");
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.remove_auto_filter("Sheet1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.removeAutoFilter("Sheet1");
-```
+~~~~
 
----
 
-## 조건부 서식
+조건부 서식
+-----------
 
-셀 값이나 수식에 따라 자동으로 서식을 적용하는 17가지 규칙 유형을 지원합니다.
+조건부 서식은 셀 값이나 수식에 따라 셀 모양을 동적으로 바꾸는 17가지 규칙
+유형을 지원합니다.
 
-### `set_conditional_format` / `setConditionalFormat`
+### `set_conditional_format(sheet, sqref, rules)` / `setConditionalFormat(sheet, sqref, rules)`
 
-셀 범위에 조건부 서식 규칙을 설정합니다. 범위(`sqref`)는 공백으로 구분한 하나 이상의 항목이어야 합니다. 각 항목은 셀(`B5`), 두 셀로 지정한 범위(`A1:B10`), 열 전체 참조(`A:C`), 행 전체 참조(`2:5`) 중 하나이며, `$` 표시를 쓸 수 있습니다. 셀과 셀 범위는 입력한 그대로 저장합니다. 열 전체 참조와 행 전체 참조는 Excel처럼 셀 범위로 바꿔 저장합니다. 이때 `$` 표시는 빼고 순서는 오름차순으로 맞춥니다. 항목이 여러 개이면 공백 하나로 이어 저장합니다.
+대상 범위(`sqref`)에 하나 이상의 조건부 서식 규칙을 적용합니다.
 
-| 입력 | 저장되는 형태 |
-| --- | --- |
-| `A:A` | `A1:A1048576` |
-| `$C:A` | `A1:C1048576` |
-| `1:1` | `A1:XFD1` |
-| `5:2` | `A2:XFD5` |
-| `A1:B10 D1` | `A1:B10 D1` |
+`sqref` 정규화는 다음 규칙을 따릅니다.
 
-`get_conditional_formats` / `getConditionalFormats`는 저장된 형태를 반환합니다. 시트 이름이 붙은 참조(`Sheet1!A1`), 열이나 행 하나만 쓴 항목(`A`, `1`), 열과 행을 섞은 항목(`A:1`), 시트 범위를 벗어난 참조(`0:0`, `1048577:1048577`, `XFE:XFE`), `A1;B2`, `=A1`, 빈 문자열은 `InvalidReference` 오류로 실패합니다.
+ -  **허용 형식:** 공백으로 구분한 하나 이상의 항목이며, 각 항목은 셀(`D1`), 셀
+    범위(`A1:B10`), 열 전체 범위(`A:C`), 행 전체 범위(`2:5`) 중 하나입니다(`$`
+    표시 허용).
+ -  **저장 형태:** 셀과 두 셀 범위는 입력한 그대로 저장합니다. 열 전체 범위와
+    행 전체 범위는 `$` 표시를 빼고 오름차순 셀 범위로 정규화하며, 여러 항목은
+    공백 하나로 이어 저장합니다.
+ -  **거부 형식:** 시트 이름이 붙은 참조(`Sheet1!A1`), 단독 열이나 행(`A`,
+    `1`), 열과 행을 섞은 범위(`A:1`), 시트 범위를 벗어난 인덱스(`0:0`,
+    `1048577:1048577`, `XFE:XFE`), `A1;B2`, `=A1`, 빈 문자열은
+    `InvalidReference` 오류를 반환합니다.
 
-untrusted 워크북에서 사용자 지정 숫자 서식을 가진 규칙은 스타일시트의 숫자 서식, 셀 스타일 서식, 차등 서식 중 하나라도 이미 130,860개를 넘으면 워크북을 바꾸지 않고 `CellStylesExceeded` 오류로 실패합니다.
+다음 표는 `sqref` 입력이 저장될 때 정규화되는 방식을 보여줍니다.
+
+| 입력        | 저장되는 형태 |
+| ----------- | ------------- |
+| `A:A`       | `A1:A1048576` |
+| `$C:A`      | `A1:C1048576` |
+| `1:1`       | `A1:XFD1`     |
+| `5:2`       | `A2:XFD5`     |
+| `A1:B10 D1` | `A1:B10 D1`   |
+
+`untrusted` 워크북에서 사용자 지정 숫자 서식을 포함한 규칙은 스타일시트의 숫자
+서식, 셀 스타일 서식, 차등 서식 중 하나라도 이미 130,860개를 넘으면 워크북을
+변경하지 않고 `CellStylesExceeded` 오류로 실패합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{
     CfOperator, ConditionalFormatRule, ConditionalFormatType, ConditionalStyle, FillStyle,
     FontStyle, PatternType, StyleColor,
 };
 
-// cellIs rule
-wb.set_conditional_format("Sheet1", "A1:A100", &[
-    ConditionalFormatRule {
-        rule_type: ConditionalFormatType::CellIs {
-            operator: CfOperator::GreaterThan,
-            formula: "90".into(),
-            formula2: None,
-        },
-        format: Some(ConditionalStyle {
-            font: Some(FontStyle {
-                bold: true,
-                color: Some(StyleColor::Rgb("#006100".into())),
-                ..Default::default()
-            }),
-            fill: Some(FillStyle {
-                pattern: PatternType::Solid,
-                fg_color: Some(StyleColor::Rgb("#C6EFCE".into())),
-                bg_color: None,
-                gradient: None,
-            }),
-            border: None,
-            num_fmt: None,
-        }),
-        priority: Some(1),
-        stop_if_true: false,
+// 100보다 큰 셀을 빨간색으로 강조
+let rules = vec![ConditionalFormatRule {
+    rule_type: ConditionalFormatType::CellIs {
+        operator: CfOperator::GreaterThan,
+        formula: "100".to_string(),
+        formula2: None,
     },
-])?;
-```
+    format: Some(ConditionalStyle {
+        font: Some(FontStyle {
+            color: Some(StyleColor::Rgb("#FF0000".to_string())),
+            ..Default::default()
+        }),
+        fill: Some(FillStyle {
+            pattern: PatternType::Solid,
+            fg_color: Some(StyleColor::Rgb("#FFCCCC".to_string())),
+            bg_color: None,
+            gradient: None,
+        }),
+        border: None,
+        num_fmt: None,
+    }),
+    priority: Some(1),
+    stop_if_true: false,
+}];
+wb.set_conditional_format("Sheet1", "A1:A100", &rules)?;
+~~~~
 
 **TypeScript:**
 
-```typescript
-// cellIs rule
-wb.setConditionalFormat("Sheet1", "A1:A100", [
-    {
-        ruleType: "cellIs",
-        operator: "greaterThan",
-        formula: "90",
-        format: {
-            font: { bold: true, color: "#006100" },
-            fill: { pattern: "solid", fgColor: "#C6EFCE" },
-        },
-        priority: 1,
+~~~~ typescript
+wb.setConditionalFormat("Sheet1", "A1:A100", [{
+    ruleType: "cellIs",
+    operator: "greaterThan",
+    formula: "100",
+    format: {
+        font: { color: "#FF0000" },
+        fill: { pattern: "solid", fgColor: "#FFCCCC" },
     },
-]);
-```
+    priority: 1,
+}]);
+~~~~
 
-### 조건부 서식 예제
+### `get_conditional_formats(sheet)` / `getConditionalFormats(sheet)`
 
-#### colorScale (색상 스케일)
+시트의 모든 조건부 서식 규칙을 가져옵니다. 각 `sqref`는 저장된 형태로
+반환되므로 `"A:A"`로 설정한 규칙은 `"A1:A1048576"`을 반환합니다.
 
-```typescript
-wb.setConditionalFormat("Sheet1", "B1:B50", [
-    {
-        ruleType: "colorScale",
-        minType: "min",
-        minColor: "FFF8696B",  // red
-        midType: "percentile",
-        midValue: "50",
-        midColor: "FFFFEB84",  // yellow
-        maxType: "max",
-        maxColor: "FF63BE7B",  // green
-    },
-]);
-```
-
-#### dataBar (데이터 막대)
-
-```typescript
-wb.setConditionalFormat("Sheet1", "C1:C50", [
-    {
-        ruleType: "dataBar",
-        barColor: "FF638EC6",
-        showValue: true,
-    },
-]);
-```
-
-#### containsText (텍스트 포함)
-
-```typescript
-wb.setConditionalFormat("Sheet1", "D1:D100", [
-    {
-        ruleType: "containsText",
-        text: "Error",
-        format: {
-            font: { color: "#FF0000", bold: true },
-        },
-    },
-]);
-```
-
-### `get_conditional_formats` / `getConditionalFormats`
-
-시트의 모든 조건부 서식 규칙을 반환합니다.
-
-열 전체 참조와 행 전체 참조로 설정한 범위는 `set_conditional_format`이 저장한 셀 범위 형태(예: `A1:A1048576`)로 반환됩니다.
-
-반환되는 규칙마다 참조하는 차등 서식(dxf)이 복사됩니다. untrusted 워크북에서는 같은 차등 서식을 두 번째부터 복사한 분량이 호출당 256 MiB 한도에 포함되며, 이 한도를 넘는 파일은 아무것도 복사하기 전에 `resource_limit_exceeded` 오류(operation `data_traverse`, category `output`, dimension `output_bytes`)로 실패합니다.
+반환되는 규칙마다 참조하는 차등 서식(`dxf`)이 복사됩니다. `untrusted`
+워크북에서는 같은 차등 서식을 처음 참조한 뒤 반복 복사하는 분량이 호출당 256
+MiB 한도에 포함되며, 이 한도를 넘으면 아무것도 복사하기 전에
+`resource_limit_exceeded` 오류(operation `data_traverse`, category `output`,
+dimension `output_bytes`)로 실패합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let formats = wb.get_conditional_formats("Sheet1")?;
 // Vec<(String, Vec<ConditionalFormatRule>)>
-// (sqref, rules)
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const formats = wb.getConditionalFormats("Sheet1");
-// JsConditionalFormatEntry[]
+// JsConditionalFormatEntry[]: { sqref: string, rules: JsConditionalFormatRule[] }[]
 for (const entry of formats) {
     console.log(`Range: ${entry.sqref}, Rules: ${entry.rules.length}`);
 }
-```
+~~~~
 
-### `delete_conditional_format` / `deleteConditionalFormat`
+### `delete_conditional_format(sheet, sqref)` / `deleteConditionalFormat(sheet, sqref)`
 
-특정 셀 범위의 조건부 서식을 삭제합니다. 범위는 저장된 형태와 정확히 같거나, 위의 규칙으로 바꾼 결과가 같으면 일치합니다. 따라서 `"A:A"`로 지정해도 `A1:A1048576`으로 저장된 규칙이 삭제되고, 그 반대도 마찬가지입니다. 일치하는 규칙이 없어도 오류가 아닙니다.
+지정한 범위의 조건부 서식을 삭제합니다. 저장된 `sqref`가 인수와 정확히 같거나
+두 값을 정규화한 결과가 같으면 블록이 삭제되므로, `"A:A"`로 `A1:A1048576`을
+삭제할 수 있고 그 반대도 가능합니다. 일치하는 항목이 없어도 오류로 처리되지
+않습니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_conditional_format("Sheet1", "A1:A100")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteConditionalFormat("Sheet1", "A1:A100");
-```
+~~~~
 
-### 규칙 유형 (18종)
+### `ConditionalFormatRule` 및 `ConditionalStyle`
 
-| 규칙 유형 | 설명 | 필수 속성 |
-| ----------- | ------ | ----------- |
-| `cellIs` | 셀 값 비교 | `operator`, `formula`, `formula2`(between용) |
-| `expression` | 수식 결과 기반 | `formula` |
-| `colorScale` | 색상 스케일 | `minType/minColor`, `maxType/maxColor`, `midType/midColor`(선택) |
-| `dataBar` | 데이터 막대 | `barColor`, `showValue` |
-| `duplicateValues` | 중복 값 | -- |
-| `uniqueValues` | 고유 값 | -- |
-| `top10` | 상위 N개 | `rank`, `percent` |
-| `bottom10` | 하위 N개 | `rank`, `percent` |
-| `aboveAverage` | 평균 이상/이하 | `above`, `equalAverage` |
-| `containsBlanks` | 빈 셀 포함 | -- |
-| `notContainsBlanks` | 빈 셀 미포함 | -- |
-| `containsErrors` | 오류 포함 | -- |
-| `notContainsErrors` | 오류 미포함 | -- |
-| `containsText` | 텍스트 포함 | `text` |
-| `notContainsText` | 텍스트 미포함 | `text` |
-| `beginsWith` | 텍스트로 시작 | `text` |
-| `endsWith` | 텍스트로 끝남 | `text` |
-| `expression` | 사용자 정의 수식 | `formula` |
+모든 조건부 서식 규칙은 `ConditionalFormatRule`(Rust)과
+`JsConditionalFormatRule`(TypeScript)에서 다음 공통 필드를 받습니다.
 
-### CfValueType (색상 스케일/데이터 막대용)
+| 필드 (Rust / TS)              | Rust 타입                  | TS 타입               | 설명                                                          |
+| ----------------------------- | -------------------------- | --------------------- | ------------------------------------------------------------- |
+| `rule_type` / `ruleType`      | `ConditionalFormatType`    | `string`              | 규칙 유형 배리언트 또는 문자열(아래 표 참고)                  |
+| `format` / `format`           | `Option<ConditionalStyle>` | `JsConditionalStyle?` | 조건 일치 시 적용할 차등 스타일                               |
+| `priority` / `priority`       | `Option<u32>`              | `number?`             | 평가 우선순위(낮은 숫자일수록 우선 적용)                      |
+| `stop_if_true` / `stopIfTrue` | `bool`                     | `boolean?`            | 조건 일치 시 하위 우선순위 규칙 평가 중단(TS 기본값: `false`) |
 
-| 값 | 설명 |
-| ---- | ------ |
-| `num` | 숫자 값 |
-| `percent` | 백분율 |
-| `min` | 최소값 |
-| `max` | 최대값 |
-| `percentile` | 백분위수 |
-| `formula` | 수식 |
+`ConditionalStyle` / `JsConditionalStyle`은 조건 일치 시 적용할 차등
+서식(`dxf`)을 정의합니다.
 
----
+| 필드 (Rust / TS)           | Rust 타입             | TS 타입          | 설명                         |
+| -------------------------- | --------------------- | ---------------- | ---------------------------- |
+| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | 글꼴 재정의                  |
+| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | 채우기 재정의                |
+| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | 테두리 재정의                |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | 사용자 지정 숫자 서식 재정의 |
 
-## 테이블
+### 규칙 유형 (17종)
 
-테이블은 헤더, 스타일, 선택적 자동 필터가 포함된 구조화된 데이터 범위입니다. 테이블은 별도의 OOXML 파트(`xl/tables/tableN.xml`)로 저장되며 관계 및 콘텐츠 타입이 자동으로 연결됩니다.
+Rust에서는 `ConditionalFormatType` 열거형 배리언트 내부에 규칙별 필드가
+포함됩니다. TypeScript에서는 해당 필드가 `JsConditionalFormatRule` 객체에 직접
+위치합니다.
+
+| Rust 배리언트       | TS `ruleType`         | 필드 (Rust / TS)                                                                                                                                                                                                                   | 설명                                  |
+| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `CellIs`            | `"cellIs"`            | `operator`, `formula`, `formula2`                                                                                                                                                                                                  | 셀 값을 수식과 비교                   |
+| `Expression`        | `"expression"`        | `formula`                                                                                                                                                                                                                          | 참·거짓으로 평가되는 사용자 지정 수식 |
+| `ColorScale`        | `"colorScale"`        | `min_type` / `minType`, `min_value` / `minValue`, `min_color` / `minColor`, `mid_type` / `midType`, `mid_value` / `midValue`, `mid_color` / `midColor`, `max_type` / `maxType`, `max_value` / `maxValue`, `max_color` / `maxColor` | 2색 또는 3색 그라데이션 색상 스케일   |
+| `DataBar`           | `"dataBar"`           | `min_type` / `minType`, `min_value` / `minValue`, `max_type` / `maxType`, `max_value` / `maxValue`, `color` / `barColor`, `show_value` / `showValue`                                                                               | 셀 값에 비례하는 데이터 막대          |
+| `DuplicateValues`   | `"duplicateValues"`   | —                                                                                                                                                                                                                                  | 중복 값 강조                          |
+| `UniqueValues`      | `"uniqueValues"`      | —                                                                                                                                                                                                                                  | 고유 값 강조                          |
+| `Top10`             | `"top10"`             | `rank`, `percent`                                                                                                                                                                                                                  | 상위 N개 또는 상위 N% 값              |
+| `Bottom10`          | `"bottom10"`          | `rank`, `percent`                                                                                                                                                                                                                  | 하위 N개 또는 하위 N% 값              |
+| `AboveAverage`      | `"aboveAverage"`      | `above`, `equal_average` / `equalAverage`                                                                                                                                                                                          | 평균 이상 또는 이하 값                |
+| `ContainsBlanks`    | `"containsBlanks"`    | —                                                                                                                                                                                                                                  | 빈 셀                                 |
+| `NotContainsBlanks` | `"notContainsBlanks"` | —                                                                                                                                                                                                                                  | 비어 있지 않은 셀                     |
+| `ContainsErrors`    | `"containsErrors"`    | —                                                                                                                                                                                                                                  | 오류가 포함된 셀                      |
+| `NotContainsErrors` | `"notContainsErrors"` | —                                                                                                                                                                                                                                  | 오류가 없는 셀                        |
+| `ContainsText`      | `"containsText"`      | `text`                                                                                                                                                                                                                             | 특정 텍스트가 포함된 셀               |
+| `NotContainsText`   | `"notContainsText"`   | `text`                                                                                                                                                                                                                             | 특정 텍스트가 포함되지 않은 셀        |
+| `BeginsWith`        | `"beginsWith"`        | `text`                                                                                                                                                                                                                             | 특정 텍스트로 시작하는 셀             |
+| `EndsWith`          | `"endsWith"`          | `text`                                                                                                                                                                                                                             | 특정 텍스트로 끝나는 셀               |
+
+### `CfOperator` 값
+
+`cellIs` 규칙에서 셀 값을 비교할 때 사용하는 연산자입니다.
+
+| Rust                             | TypeScript             | 설명                           |
+| -------------------------------- | ---------------------- | ------------------------------ |
+| `CfOperator::LessThan`           | `"lessThan"`           | `formula` 미만                 |
+| `CfOperator::LessThanOrEqual`    | `"lessThanOrEqual"`    | `formula` 이하                 |
+| `CfOperator::Equal`              | `"equal"`              | `formula`와 같음               |
+| `CfOperator::NotEqual`           | `"notEqual"`           | `formula`와 같지 않음          |
+| `CfOperator::GreaterThanOrEqual` | `"greaterThanOrEqual"` | `formula` 이상                 |
+| `CfOperator::GreaterThan`        | `"greaterThan"`        | `formula` 초과                 |
+| `CfOperator::Between`            | `"between"`            | `formula`와 `formula2` 사이    |
+| `CfOperator::NotBetween`         | `"notBetween"`         | `formula`와 `formula2` 범위 밖 |
+
+### `CfValueType` 값
+
+`colorScale`과 `dataBar`에서 `min`, `mid`, `max` 임계값을 지정할 때 사용합니다.
+
+| Rust                      | TypeScript     | 설명             |
+| ------------------------- | -------------- | ---------------- |
+| `CfValueType::Num`        | `"num"`        | 숫자 상수        |
+| `CfValueType::Percent`    | `"percent"`    | 범위 내 백분율   |
+| `CfValueType::Min`        | `"min"`        | 범위 내 최솟값   |
+| `CfValueType::Max`        | `"max"`        | 범위 내 최댓값   |
+| `CfValueType::Percentile` | `"percentile"` | 범위 내 백분위수 |
+| `CfValueType::Formula`    | `"formula"`    | 수식 표현식      |
+
+### 예제
+
+다음 TypeScript 예제는 색상 스케일, 데이터 막대, 텍스트 규칙 설정 방법을
+보여줍니다.
+
+**색상 스케일(빨간색에서 노란색을 거쳐 녹색으로):**
+
+~~~~ typescript
+wb.setConditionalFormat("Sheet1", "B2:B50", [{
+    ruleType: "colorScale",
+    minType: "min",
+    minColor: "FFF8696B",
+    midType: "percentile",
+    midValue: "50",
+    midColor: "FFFFEB84",
+    maxType: "max",
+    maxColor: "FF63BE7B",
+}]);
+~~~~
+
+**데이터 막대:**
+
+~~~~ typescript
+wb.setConditionalFormat("Sheet1", "C2:C50", [{
+    ruleType: "dataBar",
+    barColor: "FF638EC6",
+    showValue: true,
+}]);
+~~~~
+
+**텍스트 포함:**
+
+~~~~ typescript
+wb.setConditionalFormat("Sheet1", "D2:D100", [{
+    ruleType: "containsText",
+    text: "urgent",
+    format: {
+        font: { bold: true, color: "#FF0000" },
+    },
+}]);
+~~~~
+
+
+테이블
+------
+
+테이블은 헤더, 스타일, 선택적 자동 필터를 갖춘 구조화된 데이터 범위입니다. 각
+테이블은 별도의 OOXML 파트(`xl/tables/tableN.xml`)로 저장되며 관계 및 콘텐츠
+타입이 자동으로 연결됩니다.
 
 ### `add_table(sheet, config)` / `addTable(sheet, config)`
 
-시트에 테이블을 생성합니다. 테이블 이름은 워크북 전체에서 고유해야 합니다.
+시트에 테이블을 생성합니다.
 
-테이블 이름과 display name은 Excel 규칙을 따릅니다. 길이는 1~255자이며, 문자, 밑줄, 백슬래시로 시작하고 이후에는 문자, 숫자, 마침표, 밑줄만 사용할 수 있습니다. `A1`, `R1C1`처럼 A1 또는 R1C1 cell reference로 읽히는 이름은 거부됩니다. Display name이 비어 있으면 테이블 이름을 사용합니다. 고유성은 대소문자를 구분하지 않으며 테이블 이름, display name, defined name 전체에 적용됩니다. 다른 테이블과 겹치면 `TableAlreadyExists`를, 잘못된 이름이거나 defined name과 겹치면 `InvalidArgument`를 반환합니다.
+테이블을 생성할 때는 다음 규칙이 적용됩니다.
 
-어느 열이든 `totals_row_function` 또는 `totals_row_label`을 지정하면 테이블에 합계 행이 생깁니다. 이때 `range`는 헤더와 최소 한 개의 데이터 행 뒤에 오는 합계 행을 마지막 행으로 포함해야 합니다. 자동 필터는 합계 행을 제외한 범위에 적용되며, `add_table`은 합계 행 셀에 레이블 또는 함수별 `SUBTOTAL` 수식을 기록합니다. 지원하는 함수는 `sum`, `min`, `max`, `average`, `count`, `countNums`, `stdDev`, `var`, `none`이며, 그 밖의 값은 `InvalidArgument`를 반환합니다.
-
-기존 파일의 계산 열 수식(`calculatedColumnFormula`)과 사용자 지정 합계 행 수식(`totalsRowFormula`)은 round trip 시 보존되지만, 아직 `TableConfig`로 설정할 수는 없습니다.
+ -  **이름 문법:** 테이블 이름과 표시 이름은 1~255자여야 하며, 문자, `_`, `\`로
+    시작하고 그 뒤에는 문자, 숫자, `.`, `_`만 사용할 수 있습니다. `A1`,
+    `R1C1`처럼 A1 또는 R1C1 셀 참조로 해석되는 이름은 거부됩니다.
+    `display_name` / `displayName`이 비어 있으면 `name`을 사용합니다.
+ -  **워크북 전체 고유성:** 고유성은 워크북 전체의 테이블 이름, 표시 이름,
+    정의된 이름을 대상으로 대소문자 구분 없이 검사합니다. 다른 테이블과 겹치면
+    `TableAlreadyExists`, 잘못된 이름이거나 정의된 이름과 겹치면
+    `InvalidArgument` 오류를 반환합니다.
+ -  **합계 행:** 열에 하나라도 `totals_row_function` / `totalsRowFunction`이나
+    `totals_row_label` / `totalsRowLabel`을 지정하면 테이블에 합계 행이
+    추가됩니다. 이때 `range`는 헤더와 최소 한 개의 데이터 행 뒤에 오는 합계
+    행을 마지막 행으로 포함해야 합니다. 자동 필터는 합계 행을 제외한 범위에
+    적용되며, `add_table`은 합계 행 셀에 레이블 또는 함수별 `SUBTOTAL` 수식을
+    기록합니다. 지원하는 함수는 `sum`, `min`, `max`, `average`, `count`,
+    `countNums`, `stdDev`, `var`, `none`이며, 그 밖의 값은 `InvalidArgument`
+    오류를 반환합니다.
+ -  **기존 수식 보존:** 기존 파일의 `calculatedColumnFormula`와
+    `totalsRowFormula`는 저장 후 다시 열 때도 보존되지만, 아직 `TableConfig`로
+    직접 설정할 수는 없습니다.
 
 **Rust:**
 
-```rust
-use sheetkit::table::{TableConfig, TableColumn};
+~~~~ rust
+use sheetkit::table::{TableColumn, TableConfig};
 
 let config = TableConfig {
     name: "Sales".to_string(),
@@ -913,11 +894,11 @@ let config = TableConfig {
     ..TableConfig::default()
 };
 wb.add_table("Sheet1", &config)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.addTable("Sheet1", {
     name: "Sales",
     displayName: "Sales",
@@ -931,140 +912,167 @@ wb.addTable("Sheet1", {
     styleName: "TableStyleMedium2",
     autoFilter: true,
 });
-```
+~~~~
 
 ### `get_tables(sheet)` / `getTables(sheet)`
 
-시트의 모든 테이블을 조회합니다.
+시트의 모든 테이블 목록을 가져옵니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let tables = wb.get_tables("Sheet1")?;
 for t in &tables {
     println!("{}: {} ({})", t.name, t.range, t.columns.join(", "));
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const tables = wb.getTables("Sheet1");
 for (const t of tables) {
     console.log(`${t.name}: ${t.range}`);
 }
-```
+~~~~
 
 ### `delete_table(sheet, name)` / `deleteTable(sheet, name)`
 
-시트에서 이름으로 테이블을 삭제합니다.
+시트에서 이름으로 테이블을 삭제합니다. 해당 시트에 테이블이 없으면 오류를
+반환합니다.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_table("Sheet1", "Sales")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteTable("Sheet1", "Sales");
-```
+~~~~
 
-### TableConfig
+### `TableConfig` / `JsTableConfig`
 
-| 필드 | Rust 타입 | TS 타입 | 설명 |
-| ------ | ----------- | --------- | ------ |
-| `name` | `String` | `string` | 내부 테이블 이름 (워크북 내 고유) |
-| `display_name` | `String` | `string` | UI에 표시되는 이름 |
-| `range` | `String` | `string` | 셀 범위 (예: "A1:D10") |
-| `columns` | `Vec<TableColumn>` | `TableColumn[]` | 열 정의 |
-| `show_header_row` | `bool` | `boolean?` | 헤더 행 표시 (기본값: true) |
-| `style_name` | `Option<String>` | `string?` | 테이블 스타일 (예: "TableStyleMedium2") |
-| `auto_filter` | `bool` | `boolean?` | 자동 필터 사용 (기본값: true) |
-| `show_first_column` | `bool` | `boolean?` | 첫 번째 열 강조 (기본값: false) |
-| `show_last_column` | `bool` | `boolean?` | 마지막 열 강조 (기본값: false) |
-| `show_row_stripes` | `bool` | `boolean?` | 행 줄무늬 표시 (기본값: true) |
-| `show_column_stripes` | `bool` | `boolean?` | 열 줄무늬 표시 (기본값: false) |
+테이블 이름, 범위, 열 정의, 스타일 옵션을 설정합니다.
 
-### TableColumn
+| 필드 (Rust / TS)                            | Rust 타입          | TS 타입           | 설명                                          |
+| ------------------------------------------- | ------------------ | ----------------- | --------------------------------------------- |
+| `name` / `name`                             | `String`           | `string`          | 내부 테이블 이름(워크북 내 고유)              |
+| `display_name` / `displayName`              | `String`           | `string`          | UI에 표시되는 이름                            |
+| `range` / `range`                           | `String`           | `string`          | 셀 범위(예: `"A1:C10"`)                       |
+| `columns` / `columns`                       | `Vec<TableColumn>` | `JsTableColumn[]` | 열 정의 목록                                  |
+| `show_header_row` / `showHeaderRow`         | `bool`             | `boolean?`        | 헤더 행 표시 여부(기본값: `true`)             |
+| `style_name` / `styleName`                  | `Option<String>`   | `string?`         | 테이블 스타일 이름(예: `"TableStyleMedium2"`) |
+| `auto_filter` / `autoFilter`                | `bool`             | `boolean?`        | 자동 필터 사용 여부(기본값: `true`)           |
+| `show_first_column` / `showFirstColumn`     | `bool`             | `boolean?`        | 첫 번째 열 강조 여부(기본값: `false`)         |
+| `show_last_column` / `showLastColumn`       | `bool`             | `boolean?`        | 마지막 열 강조 여부(기본값: `false`)          |
+| `show_row_stripes` / `showRowStripes`       | `bool`             | `boolean?`        | 행 줄무늬 표시 여부(기본값: `true`)           |
+| `show_column_stripes` / `showColumnStripes` | `bool`             | `boolean?`        | 열 줄무늬 표시 여부(기본값: `false`)          |
 
-| 필드 | Rust 타입 | TS 타입 | 설명 |
-| ------ | ----------- | --------- | ------ |
-| `name` | `String` | `string` | 열 헤더 이름 |
-| `totals_row_function` | `Option<String>` | `string?` | 합계 행 함수 (예: "sum", "count", "average") |
-| `totals_row_label` | `Option<String>` | `string?` | 합계 행 레이블 (첫 번째 열용) |
+### `TableColumn` / `JsTableColumn`
 
-### TableInfo (`get_tables` 반환 타입)
+각 열의 헤더 이름과 선택적 합계 행 동작을 정의합니다.
 
-| 필드 | Rust 타입 | TS 타입 | 설명 |
-| ------ | ----------- | --------- | ------ |
-| `name` | `String` | `string` | 테이블 이름 |
-| `display_name` | `String` | `string` | 표시 이름 |
-| `range` | `String` | `string` | 셀 범위 |
-| `show_header_row` | `bool` | `boolean` | 헤더 행 표시 여부 |
-| `auto_filter` | `bool` | `boolean` | 자동 필터 사용 여부 |
-| `columns` | `Vec<String>` | `string[]` | 열 헤더 이름 목록 |
-| `style_name` | `Option<String>` | `string \| null` | 테이블 스타일 이름 |
+| 필드 (Rust / TS)                            | Rust 타입        | TS 타입   | 설명                                                |
+| ------------------------------------------- | ---------------- | --------- | --------------------------------------------------- |
+| `name` / `name`                             | `String`         | `string`  | 열 헤더 이름                                        |
+| `totals_row_function` / `totalsRowFunction` | `Option<String>` | `string?` | 합계 행 함수(예: `"sum"`, `"count"`, `"average"`)   |
+| `totals_row_label` / `totalsRowLabel`       | `Option<String>` | `string?` | 합계 행 레이블(`totals_row_function`보다 우선 적용) |
 
-> 테이블 이름은 단일 시트가 아닌 워크북 전체에서 고유해야 합니다. 시트가 삭제되면 해당 시트의 모든 테이블이 자동으로 제거됩니다.
+### `TableInfo` / `JsTableInfo`
 
----
+`get_tables` / `getTables`가 반환하는 메타데이터 구조체입니다.
 
-## 데이터 변환 유틸리티 (Node.js 전용)
+| 필드 (Rust / TS)                    | Rust 타입        | TS 타입    | 설명                |
+| ----------------------------------- | ---------------- | ---------- | ------------------- |
+| `name` / `name`                     | `String`         | `string`   | 테이블 이름         |
+| `display_name` / `displayName`      | `String`         | `string`   | 표시 이름           |
+| `range` / `range`                   | `String`         | `string`   | 셀 범위             |
+| `show_header_row` / `showHeaderRow` | `bool`           | `boolean`  | 헤더 행 표시 여부   |
+| `auto_filter` / `autoFilter`        | `bool`           | `boolean`  | 자동 필터 사용 여부 |
+| `columns` / `columns`               | `Vec<String>`    | `string[]` | 열 헤더 이름 목록   |
+| `style_name` / `styleName`          | `Option<String>` | `string?`  | 테이블 스타일 이름  |
 
-시트 데이터와 일반적인 형식(JSON, CSV, HTML) 간의 변환을 위한 편의 메서드입니다. TypeScript/Node.js 바인딩에서만 사용할 수 있습니다.
+> **참고:** 테이블 이름은 단일 시트가 아니라 워크북 전체에서 고유해야 합니다.
+> 시트를 삭제하면 해당 시트의 모든 테이블도 자동으로 제거됩니다.
+
+
+데이터 변환 유틸리티
+--------------------
+
+TypeScript 바인딩은 워크시트 데이터를 일반 형식으로 변환하는 `toJSON`, `toCSV`,
+`toHTML`, `fromJSON` 메서드를 제공합니다. Rust에서 독립 실행형 CSV 직렬화를
+사용하려면 [Rust CSV 직렬화](#rust-csv-직렬화)를 참고하세요.
 
 ### `toJSON(sheet, options?)`
 
-시트를 객체 배열로 변환합니다. 각 객체는 첫 번째 행의 열 헤더를 키로 사용합니다.
+시트를 객체 배열로 변환합니다. 기본적으로 첫 번째 행의 열 헤더를 객체 키로, 각
+행의 셀 값을 속성 값으로 매핑합니다.
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = await Workbook.open("data.xlsx");
 const records = wb.toJSON("Sheet1");
 // [{ Name: "Alice", Age: 30, City: "Seoul" }, ...]
 
-// 옵션 사용
+// 사용자 지정 키 사용
 const records2 = wb.toJSON("Sheet1", { header: ["name", "age", "city"] });
-```
+~~~~
 
 ### `toCSV(sheet, options?)`
 
-시트를 CSV 문자열로 변환합니다. 필요한 경우 값이 인용되며 쉼표로 구분됩니다.
+시트를 CSV 문자열로 변환합니다. 필요한 값은 따옴표로 감싸고 쉼표로 구분합니다.
 
-모든 레코드는 1열부터 사용된 마지막 열까지 이어지고, 값이 없는 열마다 빈 필드가 들어가므로 각 값은 해당 헤더 아래에 놓입니다. 출력은 Rust `serialize_csv` 및 CLI와 바이트 단위로 같습니다.
+모든 레코드는 1열부터 사용된 마지막 열까지 이어지며, 값이 없는 열마다 빈 필드가
+들어가 모든 값이 해당 헤더 아래에 정렬됩니다. 출력은 Rust `serialize_csv` 및
+CLI와 바이트 단위로 같습니다.
 
-untrusted 워크북의 CSV 출력은 64 MiB(`MAX_CSV_OUTPUT_BYTES`)로 제한되며, 더 큰 `limits.maxOutputBytes`를 지정해도 이 값을 넘지 않습니다. trusted 워크북에는 기본 CSV 제한이 없고, 지정한 `maxOutputBytes`를 그대로 적용합니다. Rust의 `serialize_csv`와 `serialize_csv_with_policy`는 64 MiB 제한을 유지하며, `serialize_csv_with_limit(rows, policy, limit)`은 제한을 인수로 받습니다. 신뢰할 수 있는 데이터에는 `u64::MAX`를 넘기세요.
+`untrusted` 워크북의 CSV 출력은 `64 MiB`(`MAX_CSV_OUTPUT_BYTES`)로 제한되며, 더
+큰 `limits.maxOutputBytes`를 지정해도 `64 MiB`를 넘지 않습니다. `trusted`
+워크북에는 기본 CSV 제한이 없으며 전달한 `maxOutputBytes`를 그대로 적용합니다.
 
-```typescript
+~~~~ typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
-// 사용자 정의 구분자 사용
+// 사용자 지정 구분자 사용
 const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
-```
+~~~~
 
 ### `toHTML(sheet, options?)`
 
-시트를 HTML `<table>` 문자열로 변환합니다. 모든 텍스트 내용은 XSS 안전합니다(HTML 이스케이프 처리됩니다).
+시트를 HTML `<table>` 문자열로 변환합니다. 모든 텍스트 내용은 HTML 이스케이프
+처리되어 XSS로부터 안전합니다.
 
-각 행의 값은 해당 열에 놓입니다. 기본 sparse 모드에서는 빈 구간마다 빈 `<td>` 하나(두 열 이상이면 `colspan` 사용)가 들어가므로, 출력 크기는 값이 있는 셀 수에 비례합니다. `limits.maxOutputBytes`는 셀을 추가하기 전마다 확인합니다.
+각 행의 값은 자신의 열 위치에 배치됩니다. 기본 `sparse` 모드에서는 빈 구간마다
+빈 `<td>` 하나(두 열 이상을 덮으면 `colspan` 적용)가 들어가 출력 크기가 값이
+있는 셀 수에 비례합니다. `limits.maxOutputBytes`는 행이나 셀을 추가하기 전에
+확인합니다.
 
-`limits.maxOutputBytes`를 지정하지 않으면 HTML 출력은 untrusted 워크북에서 512 MiB로 제한되고, trusted 워크북에서는 제한이 없습니다.
+`limits.maxOutputBytes`를 지정하지 않으면 HTML 출력은 `untrusted` 워크북에서
+`512 MiB`로 제한되고 `trusted` 워크북에서는 제한이 없습니다.
 
-```typescript
+~~~~ typescript
 const html = wb.toHTML("Sheet1");
 // "<table><tr><td>Name</td>..."
 
-// CSS 클래스 적용
+// CSS 클래스 지정
 const html2 = wb.toHTML("Sheet1", { className: "data-table" });
-```
+~~~~
 
 ### `fromJSON(sheet, data, options?)`
 
-객체 배열을 시트에 씁니다. 기본적으로 객체의 키가 헤더 행을 구성하고 속성 값이 데이터 행을 채웁니다. 속성 값은 `CellValueInput`(`iso?: string | null`이 선택 사항인 `DateValueInput`과 `FormulaValueInput` 포함)을 받습니다. [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
+객체 배열을 시트에 씁니다. 기본적으로 객체의 키가 헤더 행을 구성하고 속성 값이
+데이터 행을 채웁니다. 속성 값은 `DateValueInput`(`iso?: string | null` 선택
+사항 포함)과 `FormulaValueInput`을 포함한 `CellValueInput`을 받습니다. 자세한
+내용은 [DateValue (TypeScript)](./cell.md#datevalue-typescript)를 참고하세요.
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 wb.fromJSON("Sheet1", [
     { Name: "Alice", Age: 30, City: "Seoul" },
@@ -1074,43 +1082,98 @@ await wb.save("output.xlsx");
 
 // 옵션 사용
 wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
-```
+~~~~
 
-> **보안:** 데이터 안의 `{ type: "formula", formula }` 객체는 실제 수식이 되며, `JSON.parse` 결과에도 이런 객체가 들어 있을 수 있습니다. 보낸 사람이 무해해 보이는 캐시 결과와 함께 DDE, `WEBSERVICE`, `HYPERLINK` 수식을 심을 수 있습니다. 신뢰할 수 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에 `TypeError`를 던집니다) 또는 `formulas: "text"`(수식 원문을 일반 문자열로 저장합니다)를 전달하세요. `"=1+1"` 같은 일반 문자열은 항상 텍스트로 저장됩니다. `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`도 수식 객체를 수식으로 쓰므로, 신뢰할 수 없는 값은 전달하기 전에 검증하세요.
+> **보안:** 데이터에 포함된 `{ type: "formula", formula }` 객체는 실제 수식으로
+> 기록되며, `JSON.parse` 결과에도 이런 객체가 들어 있을 수 있습니다. 전송자가
+> 무해해 보이는 캐시 결과와 함께 `DDE`, `WEBSERVICE`, `HYPERLINK` 수식을 심을
+> 수 있습니다. 신뢰할 수 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에
+> `TypeError` 발생) 또는 `formulas: "text"`(수식 원문을 일반 텍스트로 저장)를
+> 전달하세요. `"=1+1"` 같은 일반 문자열은 항상 텍스트로 저장됩니다.
+> `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`도 수식 객체를
+> 실제 수식으로 기록하므로 신뢰할 수 없는 값은 전달 전에 검증하세요.
+
+### Rust CSV 직렬화
+
+Rust에서는 독립 함수 `serialize_csv`, `serialize_csv_with_policy`,
+`serialize_csv_with_limit`를 사용해 타입이 지정된 희소 행을 RFC 4180 CSV
+바이트로 직렬화합니다.
+
+ -  `serialize_csv(rows)`: `CsvFormulaPolicy::SpreadsheetSafe`와
+    `64 MiB`(`MAX_CSV_OUTPUT_BYTES`) 제한으로 직렬화합니다.
+ -  `serialize_csv_with_policy(rows, formula_policy)`: `64 MiB` 제한을 유지한
+    채 `CsvFormulaPolicy::SpreadsheetSafe` 또는
+    `CsvFormulaPolicy::RawExchange`를 선택합니다.
+ -  `serialize_csv_with_limit(rows, formula_policy, limit)`:
+    `MAX_CSV_OUTPUT_BYTES` 대신 명시적 바이트 상한을 적용합니다. `trusted`
+    입력에는 `u64::MAX`를 전달하세요.
+
+~~~~ rust
+use sheetkit::{serialize_csv_with_limit, CellValue, CsvFormulaPolicy};
+
+let rows = vec![
+    (1, vec![(1, CellValue::String("Name".into())), (2, CellValue::String("Score".into()))]),
+    (2, vec![(1, CellValue::String("Alice".into())), (2, CellValue::Number(95.0))]),
+];
+let csv_bytes = serialize_csv_with_limit(&rows, CsvFormulaPolicy::SpreadsheetSafe, u64::MAX)?;
+~~~~
 
 ### 변환 옵션
 
-`ToJSONOptions`, `ToCSVOptions`, `ToHTMLOptions`는 traversal 옵션 `mode`와 `limits`도 받습니다. `limits`에서 지정하지 않은 필드는 워크북의 신뢰 수준에 맞는 기본 제한을 따릅니다. `toHTML`의 기본 출력 제한은 untrusted 워크북에서 512 MiB이고 trusted 워크북에서는 제한이 없습니다. [신뢰 수준](../guide/trust-levels.md)을 참고하세요.
+`ToJsonOptions`, `ToCsvOptions`, `ToHtmlOptions`는 `TraversalOptions`를 확장해
+`mode`와 `limits` 옵션을 함께 받습니다. `limits`에서 생략한 필드는 워크북의
+[신뢰 수준](../guide/trust-levels.md)에 따른 기본값을 사용합니다.
 
-**ToJSONOptions:**
+#### `ToJsonOptions`
 
-| 필드 | 타입 | 기본값 | 설명 |
-|------|------|--------|------|
-| `header` | `boolean \| string[]` | `true` | `true`이면 첫 행을 키로 씁니다. `false`이면 열 문자를 키로 쓰고 모든 행을 데이터로 읽습니다. 배열을 넘기면 그 값을 키로 쓰고 모든 행을 데이터로 읽습니다 |
+JSON 내보내기 시 헤더 매핑과 워크시트 순회 방식을 설정합니다.
 
-**ToCSVOptions:**
+| 필드     | 타입                  | 기본값        | 설명                                                                                                         |
+| -------- | --------------------- | ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `header` | `boolean \| string[]` | `true`        | `true`는 첫 행을 키로 사용, `false`는 열 문자 사용, 배열은 사용자 지정 키로 사용하고 모든 행을 데이터로 처리 |
+| `mode`   | `TraversalMode?`      | `'sparse'`    | 워크시트 순회 방식(`'sparse'` 또는 `'dense'`)                                                                |
+| `limits` | `TraversalLimits?`    | 워크북 기본값 | 순회 행, 열, 셀 수 및 출력 바이트 제한                                                                       |
 
-| 필드 | 타입 | 기본값 | 설명 |
-| ------ | ------ | -------- | ------ |
-| `delimiter` | `string` | `","` | 필드 구분자입니다 |
-| `quote` | `string` | `"\""` | 인용 문자입니다 |
-| `lineEnding` | `string` | `"\n"` | 줄 바꿈 문자 |
-| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 기본값은 수식으로 해석될 수 있는 텍스트를 중화합니다. 또한 구분자와 관계없이 `,`, `;`, TAB이 들어 있는 필드를 따옴표로 감싸, 다른 목록 구분자를 쓰는 스프레드시트에서도 필드가 나뉘지 않게 합니다. `'raw-exchange'`는 원문 그대로 교환할 때 명시적으로 선택합니다 |
-| `limits` | `TraversalLimits?` | 워크북의 기본 제한 | traversal과 반환하는 UTF-8 출력 바이트를 제한합니다. 지정하지 않은 필드는 워크북의 기본 제한을 따릅니다. `maxOutputBytes`를 지정하지 않으면 untrusted 워크북은 64 MiB, trusted 워크북은 제한이 없습니다. untrusted 워크북에서는 64 MiB보다 큰 값을 지정해도 64 MiB를 넘을 수 없습니다 |
+#### `ToCsvOptions`
 
-**ToHTMLOptions:**
+CSV 구문, 수식 무력화, 순회 제한을 설정합니다.
 
-| 필드 | 타입 | 기본값 | 설명 |
-|------|------|--------|------|
-| `className` | `string?` | `undefined` | `<table>` 요소의 CSS 클래스 |
+| 필드            | 타입                                   | 기본값               | 설명                                                                 |
+| --------------- | -------------------------------------- | -------------------- | -------------------------------------------------------------------- |
+| `delimiter`     | `string`                               | `","`                | 필드 구분자 문자                                                     |
+| `quote`         | `string`                               | `"\""`               | 따옴표 문자                                                          |
+| `lineEnding`    | `string`                               | `"\n"`               | 줄 바꿈 문자(`"\n"` 또는 `"\r\n"`)                                   |
+| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | 수식 무력화 및 구분자 안전 따옴표 정책                               |
+| `mode`          | `TraversalMode?`                       | `'sparse'`           | 워크시트 순회 방식(`'sparse'` 또는 `'dense'`)                        |
+| `limits`        | `TraversalLimits?`                     | 워크북 기본값        | 순회 제한(`untrusted` 워크북에서 `maxOutputBytes` 기본값은 `64 MiB`) |
 
-**FromJSONOptions:**
+`'spreadsheet-safe'`에서는 수식으로 해석될 수 있는 텍스트를 무력화하고,
+`delimiter` 설정과 관계없이 `,`, `;`, `TAB`이 들어 있는 필드를 따옴표로 감싸
+다른 목록 구분자를 쓰는 스프레드시트에서도 하나의 필드로 읽히도록 합니다. 원문
+그대로 교환해야 하는 비스프레드시트 소비자에는 `'raw-exchange'`를 명시적으로
+선택하세요. `untrusted` 워크북에서는 `limits.maxOutputBytes`가
+`64 MiB`(`MAX_CSV_OUTPUT_BYTES`)를 넘을 수 없습니다.
 
-| 필드 | 타입 | 기본값 | 설명 |
-| ------ | ------ | -------- | ------ |
-| `startCell` | `string` | `"A1"` | 쓰기 시작할 왼쪽 상단 셀 |
-| `header` | `boolean \| string[]` | `true` | `true`이면 객체 키를 헤더 행으로 씁니다. `false`이면 데이터 행만 씁니다. 배열을 넘기면 헤더 이름과 열 순서를 정하며, 배열에 없는 키가 행에 있으면 `TypeError`를 던집니다 |
-| `limits` | `FromJsonLimits?` | 유한한 기본값 | 가져오기 한 번의 행, 열, 셀 수와 보관하는 바이트를 제한합니다 |
-| `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | 수식 객체 처리 방식입니다. 실제 수식으로 쓰거나, 오류를 던지거나, 수식 원문을 텍스트로 저장합니다 |
+#### `ToHtmlOptions`
 
----
+HTML 테이블 스타일과 순회 제한을 설정합니다.
+
+| 필드        | 타입               | 기본값        | 설명                                                                  |
+| ----------- | ------------------ | ------------- | --------------------------------------------------------------------- |
+| `className` | `string?`          | `undefined`   | `<table>` 요소의 CSS 클래스                                           |
+| `mode`      | `TraversalMode?`   | `'sparse'`    | 워크시트 순회 방식(`'sparse'` 또는 `'dense'`)                         |
+| `limits`    | `TraversalLimits?` | 워크북 기본값 | 순회 제한(`untrusted` 워크북에서 `maxOutputBytes` 기본값은 `512 MiB`) |
+
+`trusted` 워크북에서는 `limits.maxOutputBytes`를 생략하면 `toHTML` 출력 크기에
+기본 제한이 적용되지 않습니다.
+
+#### `FromJsonOptions`
+
+쓰기 시작 위치, 헤더 기록 방식, 가져오기 제한, 수식 객체 처리 방식을 설정합니다.
+
+| 필드        | 타입                            | 기본값             | 설명                                                                                                                                    |
+| ----------- | ------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `startCell` | `string`                        | `"A1"`             | 쓰기를 시작할 왼쪽 위 셀                                                                                                                |
+| `header`    | `boolean \| string[]`           | `true`             | `true`는 객체 키를 헤더 행으로 기록, `false`는 데이터만 기록, 배열은 헤더 이름과 열 순서 지정(배열에 없는 키가 있으면 `TypeError` 발생) |
+| `limits`    | `FromJsonLimits?`               | 유한한 보안 기본값 | 한 번의 가져오기에서 허용하는 행, 열, 셀 수 및 보관 바이트 상한                                                                         |
+| `formulas`  | `'allow' \| 'reject' \| 'text'` | `'allow'`          | `{ type: 'formula' }` 객체 처리 방식(수식으로 기록, `TypeError` 발생, 원문 텍스트로 저장)                                               |

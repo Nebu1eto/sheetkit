@@ -1,51 +1,77 @@
-## Shapes
+Shapes
+======
 
-Insert preset geometry shapes into worksheets. Shapes are anchored between two cells (top-left and bottom-right) and can include text, fill colors, and line styling.
+Insert preset geometry shapes into worksheets. Shapes are anchored between two
+cells (top-left and bottom-right) and support text, fill colors, and line
+styling.
 
-### Supported Shape Types
 
-| Type | Preset Name | Description |
-|------|------------|-------------|
-| `rect` | `rect` | Rectangle |
-| `roundRect` | `roundRect` | Rounded rectangle |
-| `ellipse` | `ellipse` | Ellipse / circle |
-| `triangle` | `triangle` | Triangle |
-| `diamond` | `diamond` | Diamond |
-| `pentagon` | `pentagon` | Pentagon |
-| `hexagon` | `hexagon` | Hexagon |
-| `octagon` | `octagon` | Octagon |
-| `rightArrow` | `rightArrow` | Right arrow |
-| `leftArrow` | `leftArrow` | Left arrow |
-| `upArrow` | `upArrow` | Up arrow |
-| `downArrow` | `downArrow` | Down arrow |
-| `leftRightArrow` | `leftRightArrow` | Left-right arrow |
-| `upDownArrow` | `upDownArrow` | Up-down arrow |
-| `star4` | `star4` | 4-point star |
-| `star5` | `star5` | 5-point star |
-| `star6` | `star6` | 6-point star |
-| `flowChartProcess` | `flowChartProcess` | Flowchart process |
-| `flowChartDecision` | `flowChartDecision` | Flowchart decision |
-| `flowChartTerminator` | `flowChartTerminator` | Flowchart terminator |
-| `flowChartData` | `flowChartInputOutput` | Flowchart data (I/O) |
-| `heart` | `heart` | Heart |
-| `lightning` | `lightningBolt` | Lightning bolt |
-| `plus` | `mathPlus` | Plus sign |
-| `minus` | `mathMinus` | Minus sign |
-| `cloud` | `cloud` | Cloud |
-| `callout1` | `wedgeRectCallout` | Rectangular callout |
-| `callout2` | `wedgeRoundRectCallout` | Rounded rectangular callout |
+Supported shape types
+---------------------
 
-Shape type strings are case-insensitive. Aliases like `"rectangle"` for `"rect"`, `"circle"` for `"ellipse"`, and `"oval"` for `"ellipse"` are also accepted.
+SheetKit supports 28 preset shapes. In the table below, **Rust** lists the
+`ShapeType` enum variant, **TypeScript** lists the canonical `shapeType`
+string, and **OOXML Preset** lists the `a:prstGeom/@prst` value written to the
+drawing XML.
 
-### `add_shape` / `addShape`
+| Rust                             | TypeScript              | OOXML Preset            | Description                 |
+| -------------------------------- | ----------------------- | ----------------------- | --------------------------- |
+| `ShapeType::Rect`                | `"rect"`                | `rect`                  | Rectangle                   |
+| `ShapeType::RoundRect`           | `"roundRect"`           | `roundRect`             | Rounded rectangle           |
+| `ShapeType::Ellipse`             | `"ellipse"`             | `ellipse`               | Ellipse / circle            |
+| `ShapeType::Triangle`            | `"triangle"`            | `triangle`              | Triangle                    |
+| `ShapeType::Diamond`             | `"diamond"`             | `diamond`               | Diamond                     |
+| `ShapeType::Pentagon`            | `"pentagon"`            | `pentagon`              | Pentagon                    |
+| `ShapeType::Hexagon`             | `"hexagon"`             | `hexagon`               | Hexagon                     |
+| `ShapeType::Octagon`             | `"octagon"`             | `octagon`               | Octagon                     |
+| `ShapeType::RightArrow`          | `"rightArrow"`          | `rightArrow`            | Right arrow                 |
+| `ShapeType::LeftArrow`           | `"leftArrow"`           | `leftArrow`             | Left arrow                  |
+| `ShapeType::UpArrow`             | `"upArrow"`             | `upArrow`               | Up arrow                    |
+| `ShapeType::DownArrow`           | `"downArrow"`           | `downArrow`             | Down arrow                  |
+| `ShapeType::LeftRightArrow`      | `"leftRightArrow"`      | `leftRightArrow`        | Left-right arrow            |
+| `ShapeType::UpDownArrow`         | `"upDownArrow"`         | `upDownArrow`           | Up-down arrow               |
+| `ShapeType::Star4`               | `"star4"`               | `star4`                 | 4-point star                |
+| `ShapeType::Star5`               | `"star5"`               | `star5`                 | 5-point star                |
+| `ShapeType::Star6`               | `"star6"`               | `star6`                 | 6-point star                |
+| `ShapeType::FlowchartProcess`    | `"flowChartProcess"`    | `flowChartProcess`      | Flowchart process           |
+| `ShapeType::FlowchartDecision`   | `"flowChartDecision"`   | `flowChartDecision`     | Flowchart decision          |
+| `ShapeType::FlowchartTerminator` | `"flowChartTerminator"` | `flowChartTerminator`   | Flowchart terminator        |
+| `ShapeType::FlowchartData`       | `"flowChartData"`       | `flowChartInputOutput`  | Flowchart data (I/O)        |
+| `ShapeType::Heart`               | `"heart"`               | `heart`                 | Heart                       |
+| `ShapeType::Lightning`           | `"lightning"`           | `lightningBolt`         | Lightning bolt              |
+| `ShapeType::Plus`                | `"plus"`                | `mathPlus`              | Plus sign                   |
+| `ShapeType::Minus`               | `"minus"`               | `mathMinus`             | Minus sign                  |
+| `ShapeType::Cloud`               | `"cloud"`               | `cloud`                 | Cloud                       |
+| `ShapeType::Callout1`            | `"callout1"`            | `wedgeRectCallout`      | Rectangular callout         |
+| `ShapeType::Callout2`            | `"callout2"`            | `wedgeRoundRectCallout` | Rounded rectangular callout |
 
-Add a shape to a sheet, anchored between two cells.
+Shape type strings in TypeScript (and `ShapeType::parse` in Rust) are matched
+case-insensitively. Common aliases are also accepted: `"rectangle"` for
+`"rect"`, `"roundedRectangle"` for `"roundRect"`, `"circle"` and `"oval"` for
+`"ellipse"`, and OOXML preset names such as `"lightningBolt"`, `"mathPlus"`,
+`"mathMinus"`, `"wedgeRectCallout"`, and `"wedgeRoundRectCallout"`.
 
-**Rust:**
 
-```rust
-use sheetkit::{ShapeConfig, ShapeType};
+Shape operations
+----------------
 
+### `add_shape(sheet, config)` / `addShape(sheet, config)`
+
+Add a shape to a worksheet, anchored between `from_cell` and `to_cell`.
+
+The following table lists the parameters for `add_shape` and `addShape`.
+
+| Parameter (Rust / TS) | Rust Type      | TS Type         | Description                                 |
+| --------------------- | -------------- | --------------- | ------------------------------------------- |
+| `sheet`               | `&str`         | `string`        | Target worksheet name                       |
+| `config`              | `&ShapeConfig` | `JsShapeConfig` | Shape type, anchor cells, text, and styling |
+
+Add a styled rounded rectangle spanning from `"B2"` to `"F10"` in Rust.
+
+~~~~ rust
+use sheetkit::{ShapeConfig, ShapeType, Workbook};
+
+let mut wb = Workbook::new();
 let config = ShapeConfig {
     shape_type: ShapeType::RoundRect,
     from_cell: "B2".to_string(),
@@ -56,11 +82,14 @@ let config = ShapeConfig {
     line_width: Some(1.5),
 };
 wb.add_shape("Sheet1", &config)?;
-```
+~~~~
 
-**TypeScript:**
+Add the same shape in TypeScript.
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = new Workbook();
 wb.addShape("Sheet1", {
     shapeType: "roundRect",
     fromCell: "B2",
@@ -70,28 +99,44 @@ wb.addShape("Sheet1", {
     lineColor: "2F528F",
     lineWidth: 1.5,
 });
-```
+~~~~
 
-### ShapeConfig
+Returns `SheetNotFound` if `sheet` does not exist, `InvalidCellReference` if
+`from_cell` or `to_cell` is invalid, and `InvalidArgument` if `line_width` is
+non-finite or outside `0.0..=1584.0` points. Passing an unknown `shapeType`
+string in TypeScript (or to `ShapeType::parse` in Rust) returns an error
+(`Error::Internal` in Rust).
 
-| Field | Rust Type | TS Type | Required | Description |
-|---|---|---|---|---|
-| `shape_type` / `shapeType` | `ShapeType` | `string` | Yes | Preset geometry type (see table above) |
-| `from_cell` / `fromCell` | `String` | `string` | Yes | Top-left anchor cell (e.g., `"B2"`) |
-| `to_cell` / `toCell` | `String` | `string` | Yes | Bottom-right anchor cell (e.g., `"F10"`) |
-| `text` | `Option<String>` | `string?` | No | Text content displayed inside the shape |
-| `fill_color` / `fillColor` | `Option<String>` | `string?` | No | Fill color as hex (e.g., `"4472C4"`) |
-| `line_color` / `lineColor` | `Option<String>` | `string?` | No | Line/border color as hex (e.g., `"2F528F"`) |
-| `line_width` / `lineWidth` | `Option<f64>` | `number?` | No | Line width in points, from 0 to 1584 |
 
-Shapes do not require external relationship entries (unlike charts and images). They are embedded directly in the drawing XML.
+Configuration types
+-------------------
 
-### Notes
+### `ShapeConfig`
 
-- Shapes use the OOXML `<xdr:sp>` element inside a `<xdr:twoCellAnchor>`.
-- Fill and line colors use sRGB hex values (6 characters, no `#` prefix).
-- Line width is specified in points (1 point = 12700 EMU).
-- Multiple shapes can be added to the same sheet.
-- Shapes can coexist with charts and images on the same sheet.
+The `ShapeConfig` struct (`JsShapeConfig` in TypeScript) specifies the shape
+geometry, anchor bounds, and optional text and styling.
 
----
+| Field (Rust / TS)          | Rust Type        | TS Type   | Description                                                                       |
+| -------------------------- | ---------------- | --------- | --------------------------------------------------------------------------------- |
+| `shape_type` / `shapeType` | `ShapeType`      | `string`  | Preset shape type (required; see [Supported shape types](#supported-shape-types)) |
+| `from_cell` / `fromCell`   | `String`         | `string`  | Top-left anchor cell, such as `"B2"` (required)                                   |
+| `to_cell` / `toCell`       | `String`         | `string`  | Bottom-right anchor cell, such as `"F10"` (required)                              |
+| `text`                     | `Option<String>` | `string?` | Text displayed inside the shape (optional)                                        |
+| `fill_color` / `fillColor` | `Option<String>` | `string?` | 6-character sRGB hex fill color without `#`, such as `"4472C4"` (optional)        |
+| `line_color` / `lineColor` | `Option<String>` | `string?` | 6-character sRGB hex line color without `#`, such as `"2F528F"` (optional)        |
+| `line_width` / `lineWidth` | `Option<f64>`    | `number?` | Line width in points from `0` to `1584` (optional)                                |
+
+
+Behavior notes
+--------------
+
+Shapes do not require external relationship entries (unlike charts and images)
+because they are embedded directly in the drawing XML.
+
+ -  Each shape is written as an `<xdr:sp>` element inside `<xdr:twoCellAnchor>`.
+ -  Fill and line colors are passed through as sRGB hex strings (6 characters,
+    no `#` prefix) without insertion-time format validation.
+ -  Line width is converted from points to EMU internally (`1` point = `12,700`
+    EMU).
+ -  Multiple shapes can be added to the same worksheet and coexist with charts
+    and images.

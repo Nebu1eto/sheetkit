@@ -1,84 +1,122 @@
-## Merge Cells
+Data features
+=============
+
+This reference covers cell merging, hyperlinks, data validation, legacy
+comments, auto-filters, conditional formatting, Excel tables, and data
+conversion utilities across Rust and TypeScript.
+
+For visual and interactive worksheet elements, see the dedicated references:
+
+ -  [Charts](./chart.md)
+ -  [Images](./image.md)
+ -  [Shapes](./shape.md)
+ -  [Slicers](./slicer.md)
+ -  [Form controls](./form-control.md)
+
+
+Merge cells
+-----------
 
 Merge cells combines a rectangular range of cells into a single visual cell.
 
 ### `merge_cells(sheet, top_left, bottom_right)` / `mergeCells(sheet, topLeft, bottomRight)`
 
 Merge a range of cells defined by its top-left and bottom-right corners.
+Returns an error if the range overlaps an existing merged region.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.merge_cells("Sheet1", "A1", "C3")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.mergeCells("Sheet1", "A1", "C3");
-```
+~~~~
 
 ### `unmerge_cell(sheet, reference)` / `unmergeCell(sheet, reference)`
 
-Remove a merged cell range. The `reference` must match the exact range that was merged (e.g., "A1:C3").
+Remove a merged cell range. The `reference` argument must match the exact
+merged range string (for example, `"A1:C3"`).
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.unmerge_cell("Sheet1", "A1:C3")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.unmergeCell("Sheet1", "A1:C3");
-```
+~~~~
 
 ### `get_merge_cells(sheet)` / `getMergeCells(sheet)`
 
-Get all merged cell ranges on a sheet. Returns a list of range strings.
+Get all merged cell ranges on a sheet as a list of range strings.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let ranges: Vec<String> = wb.get_merge_cells("Sheet1")?;
 // e.g., ["A1:C3", "E5:F6"]
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const ranges: string[] = wb.getMergeCells("Sheet1");
-```
+~~~~
 
----
 
-## Hyperlinks
+Hyperlinks
+----------
 
-Hyperlinks can link cells to external URLs, internal sheet references, or email addresses.
+Hyperlinks link cells to external URLs, internal sheet references, or email
+addresses.
 
-### `set_cell_hyperlink` / `setCellHyperlink`
+### `set_cell_hyperlink(sheet, cell, link, display, tooltip)` / `setCellHyperlink(sheet, cell, opts, policy?)`
 
-Set a hyperlink on a cell.
+Set a hyperlink on a cell or range.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::hyperlink::HyperlinkType;
 
 // External URL
-wb.set_cell_hyperlink("Sheet1", "A1", HyperlinkType::External("https://example.com".into()), Some("Example"), Some("Click to visit"))?;
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "A1",
+    HyperlinkType::External("https://example.com".into()),
+    Some("Example"),
+    Some("Click to visit"),
+)?;
 
 // Internal sheet reference
-wb.set_cell_hyperlink("Sheet1", "B1", HyperlinkType::Internal("Sheet2!A1".into()), None, None)?;
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "B1",
+    HyperlinkType::Internal("Sheet2!A1".into()),
+    None,
+    None,
+)?;
 
 // Email
-wb.set_cell_hyperlink("Sheet1", "C1", HyperlinkType::Email("mailto:user@example.com".into()), None, None)?;
-```
+wb.set_cell_hyperlink(
+    "Sheet1",
+    "C1",
+    HyperlinkType::Email("mailto:user@example.com".into()),
+    None,
+    None,
+)?;
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 // External URL
 wb.setCellHyperlink("Sheet1", "A1", {
     linkType: "external",
@@ -98,327 +136,147 @@ wb.setCellHyperlink("Sheet1", "C1", {
     linkType: "email",
     target: "mailto:user@example.com",
 });
-```
+~~~~
 
-The cell is a cell or range reference in any A1 spelling, such as `"b2"`, `"$B$2"`, or `"$b2:c$3"`. It is stored in canonical form (`"B2"`, `"B2:C3"`) and replaces any link already on the same cell or range, whatever spelling that link was stored under. A range must run from its top-left to its bottom-right cell. Targets and internal locations must be non-empty and at most 2,084 UTF-16 code units, display text at most 2,084, and tooltips at most 255 (the limits Office enforces). Email targets must start with `mailto:`, and external or email targets must not contain control characters, including TAB. Other input fails with an invalid cell reference or invalid argument error.
+Hyperlink inputs follow these rules:
 
-> **Security:** any URI scheme is written by default, because SheetKit cannot know the caller's intent. A `file:` URL or UNC path such as `\\host\share\x.xlsx` can send the user's Windows credentials to that host when the link is clicked, and custom schemes (`ms-excel:`, `search-ms:`) start local programs. When targets come from untrusted input, apply a scheme allowlist. It rejects targets without an allowed scheme and internal locations that name another workbook.
+ -  **Cell reference:** `cell` accepts a single cell or a top-left to
+    bottom-right range in any A1 spelling, such as `"b2"`, `"$B$2"`, or
+    `"$b2:c$3"`. SheetKit stores it in canonical form (`"B2"`, `"B2:C3"`) and
+    replaces any existing link on that target, regardless of its prior
+    spelling. Reversed corners or invalid syntax return `InvalidCellReference`.
+ -  **Length and character limits:** Targets and internal locations must be
+    non-empty and at most 2,084 UTF-16 code units, display text at most 2,084,
+    and tooltips at most 255 (the limits Office enforces). Email targets must
+    start with `mailto:`, and external or email targets must not contain
+    control characters (including `TAB`). Other invalid values return
+    `InvalidArgument`.
+ -  **XML storage:** External and email links are stored in the worksheet
+    `.rels` file with `TargetMode="External"`, while internal sheet links use
+    only the `location` attribute.
 
-```rust
+> **Security:** SheetKit writes any URI scheme by default because it cannot
+> know your intent. A `file:` URL or UNC path such as `\\host\share\x.xlsx` can
+> leak Windows credentials when clicked, and custom schemes (`ms-excel:`,
+> `search-ms:`) launch local programs. For untrusted input, enforce a scheme
+> allowlist with `HyperlinkPolicy` (Rust) or the `policy` argument (TypeScript)
+> to reject unlisted schemes and internal locations pointing to another
+> workbook.
+
+Apply an allowlist before or while writing untrusted targets:
+
+**Rust:**
+
+~~~~ rust
 use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
 
 let link = HyperlinkType::External(user_url);
 HyperlinkPolicy::web().check(&link)?; // http, https, mailto
 wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
-```
+~~~~
 
-```typescript
+**TypeScript:**
+
+~~~~ typescript
 wb.setCellHyperlink(
     "Sheet1",
     "A1",
     { linkType: "external", target: userUrl },
     { allowedSchemes: ["http", "https", "mailto"] },
 );
-```
+~~~~
 
-### `get_cell_hyperlink` / `getCellHyperlink`
+### `get_cell_hyperlink(sheet, cell)` / `getCellHyperlink(sheet, cell)`
 
-Get hyperlink information for a cell, or `None`/`null` if no hyperlink exists. The cell may be written in any A1 spelling, so `"b2"` and `"$B$2"` find a link stored as `"B2"`.
+Get hyperlink information for a cell, or `None` / `null` if no hyperlink
+exists. `cell` accepts any A1 spelling, so `"b2"` and `"$B$2"` match a link
+stored as `"B2"`.
 
 **Rust:**
 
-```rust
+~~~~ rust
 if let Some(info) = wb.get_cell_hyperlink("Sheet1", "A1")? {
     // info.link_type, info.display, info.tooltip
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const info = wb.getCellHyperlink("Sheet1", "A1");
 if (info) {
     // info.linkType, info.target, info.display, info.tooltip
 }
-```
+~~~~
 
-### `delete_cell_hyperlink` / `deleteCellHyperlink`
+### `delete_cell_hyperlink(sheet, cell)` / `deleteCellHyperlink(sheet, cell)`
 
-Remove a hyperlink from a cell. The cell may be written in any A1 spelling; every link stored for the same cell or range is removed.
+Remove a hyperlink from a cell. `cell` accepts any A1 spelling, and every link
+stored for that cell or range is removed.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_cell_hyperlink("Sheet1", "A1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteCellHyperlink("Sheet1", "A1");
-```
+~~~~
 
-### HyperlinkOptions (TypeScript)
+### `JsHyperlinkOptions` (TypeScript)
 
-```typescript
-interface JsHyperlinkOptions {
-    linkType: string;    // "external" | "internal" | "email"
-    target: string;      // URL, sheet reference, or mailto address
-    display?: string;    // optional display text
-    tooltip?: string;    // optional tooltip text
-}
+In Rust, pass `HyperlinkType` (`External(String)`, `Internal(String)`, or
+`Email(String)`) along with separate `display` and `tooltip` arguments. In
+TypeScript, pass a `JsHyperlinkOptions` object with these fields:
 
-interface JsHyperlinkPolicy {
-    allowedSchemes: string[]; // schemes without ":", case-insensitive
-}
-```
+| Field (Rust / TS)            | Rust Type                  | TS Type   | Description                                         |
+| ---------------------------- | -------------------------- | --------- | --------------------------------------------------- |
+| `HyperlinkType` / `linkType` | `HyperlinkType`            | `string`  | Link kind: `"external"`, `"internal"`, or `"email"` |
+| — / `target`                 | — (inside `HyperlinkType`) | `string`  | URL, internal sheet reference, or `mailto:` address |
+| `display` / `display`        | `Option<&str>`             | `string?` | Optional display text                               |
+| `tooltip` / `tooltip`        | `Option<&str>`             | `string?` | Optional tooltip text                               |
 
-> Note: External and email hyperlinks are stored in the worksheet `.rels` file with `TargetMode="External"`. Internal hyperlinks use only a `location` attribute.
+### `HyperlinkPolicy` / `JsHyperlinkPolicy`
 
----
+Use a hyperlink policy to restrict URI schemes on untrusted external or email
+links and block cross-workbook internal links:
 
-## Charts
+| Field (Rust / TS)                    | Rust Type     | TS Type    | Description                                                                 |
+| ------------------------------------ | ------------- | ---------- | --------------------------------------------------------------------------- |
+| `allowed_schemes` / `allowedSchemes` | `Vec<String>` | `string[]` | Allowed URI schemes without trailing `:`, compared ASCII case-insensitively |
 
-Charts render data from cell ranges and are anchored between two cells (top-left and bottom-right corners of the chart area).
+### `HyperlinkInfo` / `JsHyperlinkInfo`
 
-### `add_chart` / `addChart`
+Returned by `get_cell_hyperlink` / `getCellHyperlink` when a hyperlink exists
+on the cell:
 
-Add a chart to a sheet.
+| Field (Rust / TS)        | Rust Type              | TS Type   | Description                                                                                             |
+| ------------------------ | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------- |
+| `link_type` / `linkType` | `HyperlinkType`        | `string`  | In TS: `"external"`, `"internal"`, or `"email"`; in Rust: `HyperlinkType` variant containing the target |
+| — / `target`             | — (inside `link_type`) | `string`  | Target URL, sheet reference, or email address (TS only)                                                 |
+| `display` / `display`    | `Option<String>`       | `string?` | Optional display text                                                                                   |
+| `tooltip` / `tooltip`    | `Option<String>`       | `string?` | Optional tooltip text                                                                                   |
 
-**Rust:**
 
-```rust
-use sheetkit::{ChartConfig, ChartSeries, ChartType};
+Data validation
+---------------
 
-let config = ChartConfig {
-    chart_type: ChartType::Col,
-    title: Some("Quarterly Sales".to_string()),
-    series: vec![ChartSeries {
-        name: "Revenue".to_string(),
-        categories: "Sheet1!$A$2:$A$5".to_string(),
-        values: "Sheet1!$B$2:$B$5".to_string(),
-        x_values: None,
-        bubble_sizes: None,
-    }],
-    show_legend: true,
-    view_3d: None,
-};
-wb.add_chart("Sheet1", "D1", "K15", &config)?;
-```
+Data validation restricts the values users can enter into worksheet cells.
 
-**TypeScript:**
-
-```typescript
-wb.addChart("Sheet1", "D1", "K15", {
-    chartType: "col",
-    title: "Quarterly Sales",
-    series: [{
-        name: "Revenue",
-        categories: "Sheet1!$A$2:$A$5",
-        values: "Sheet1!$B$2:$B$5",
-    }],
-    showLegend: true,
-});
-```
-
-### ChartConfig
-
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `chart_type` | `ChartType` | `string` | Chart type (see table below) |
-| `title` | `Option<String>` | `string?` | Chart title |
-| `series` | `Vec<ChartSeries>` | `JsChartSeries[]` | Data series |
-| `show_legend` | `bool` | `boolean?` | Show legend (default: true) |
-| `view_3d` | `Option<View3DConfig>` | `JsView3DConfig?` | 3D rotation settings |
-
-### ChartSeries
-
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `name` | `String` | `string` | Series name |
-| `categories` | `String` | `string` | Category axis range (e.g., "Sheet1!$A$2:$A$5") |
-| `values` | `String` | `string` | Value axis range (e.g., "Sheet1!$B$2:$B$5") |
-| `x_values` | `Option<String>` | `string?` | X-axis values (scatter/bubble charts only) |
-| `bubble_sizes` | `Option<String>` | `string?` | Bubble sizes (bubble charts only) |
-
-### Supported Chart Types (43 types)
-
-**Column charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Col` | `"col"` | Clustered column |
-| `ChartType::ColStacked` | `"colStacked"` | Stacked column |
-| `ChartType::ColPercentStacked` | `"colPercentStacked"` | 100% stacked column |
-| `ChartType::Col3D` | `"col3D"` | 3D clustered column |
-| `ChartType::Col3DStacked` | `"col3DStacked"` | 3D stacked column |
-| `ChartType::Col3DPercentStacked` | `"col3DPercentStacked"` | 3D 100% stacked column |
-
-**Bar charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Bar` | `"bar"` | Clustered bar |
-| `ChartType::BarStacked` | `"barStacked"` | Stacked bar |
-| `ChartType::BarPercentStacked` | `"barPercentStacked"` | 100% stacked bar |
-| `ChartType::Bar3D` | `"bar3D"` | 3D clustered bar |
-| `ChartType::Bar3DStacked` | `"bar3DStacked"` | 3D stacked bar |
-| `ChartType::Bar3DPercentStacked` | `"bar3DPercentStacked"` | 3D 100% stacked bar |
-
-**Line charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Line` | `"line"` | Line |
-| `ChartType::LineStacked` | `"lineStacked"` | Stacked line |
-| `ChartType::LinePercentStacked` | `"linePercentStacked"` | 100% stacked line |
-| `ChartType::Line3D` | `"line3D"` | 3D line |
-
-**Pie charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Pie` | `"pie"` | Pie |
-| `ChartType::Pie3D` | `"pie3D"` | 3D pie |
-
-**Area charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Area` | `"area"` | Area |
-| `ChartType::AreaStacked` | `"areaStacked"` | Stacked area |
-| `ChartType::AreaPercentStacked` | `"areaPercentStacked"` | 100% stacked area |
-| `ChartType::Area3D` | `"area3D"` | 3D area |
-| `ChartType::Area3DStacked` | `"area3DStacked"` | 3D stacked area |
-| `ChartType::Area3DPercentStacked` | `"area3DPercentStacked"` | 3D 100% stacked area |
-
-**Scatter charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Scatter` | `"scatter"` | Scatter (markers only) |
-| `ChartType::ScatterSmooth` | `"scatterSmooth"` | Scatter with smooth lines |
-| `ChartType::ScatterLine` | `"scatterLine"` | Scatter with straight lines |
-
-**Radar charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Radar` | `"radar"` | Radar |
-| `ChartType::RadarFilled` | `"radarFilled"` | Filled radar |
-| `ChartType::RadarMarker` | `"radarMarker"` | Radar with markers |
-
-**Stock charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::StockHLC` | `"stockHLC"` | High-Low-Close |
-| `ChartType::StockOHLC` | `"stockOHLC"` | Open-High-Low-Close |
-| `ChartType::StockVHLC` | `"stockVHLC"` | Volume-High-Low-Close |
-| `ChartType::StockVOHLC` | `"stockVOHLC"` | Volume-Open-High-Low-Close |
-
-**Surface charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Surface` | `"surface"` | 3D surface |
-| `ChartType::Surface3D` | `"surface3D"` | 3D surface (top view) |
-| `ChartType::SurfaceWireframe` | `"surfaceWireframe"` | Wireframe surface |
-| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | Wireframe surface (top view) |
-
-**Other charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::Doughnut` | `"doughnut"` | Doughnut |
-| `ChartType::Bubble` | `"bubble"` | Bubble |
-
-**Combo charts:**
-
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ChartType::ColLine` | `"colLine"` | Column + line combo |
-| `ChartType::ColLineStacked` | `"colLineStacked"` | Stacked column + line |
-| `ChartType::ColLinePercentStacked` | `"colLinePercentStacked"` | 100% stacked column + line |
-
-### View3DConfig
-
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `rot_x` | `Option<i32>` | `number?` | X-axis rotation angle |
-| `rot_y` | `Option<i32>` | `number?` | Y-axis rotation angle |
-| `depth_percent` | `Option<u32>` | `number?` | Depth as percentage of chart width |
-| `right_angle_axes` | `Option<bool>` | `boolean?` | Use right-angle axes |
-| `perspective` | `Option<u32>` | `number?` | Perspective field of view |
-
----
-
-## Images
-
-Embed images into worksheets. Supports 11 formats: PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ.
-
-### `add_image` / `addImage`
-
-Add an image to a sheet at the specified cell position.
-
-**Rust:**
-
-```rust
-use sheetkit::image::{ImageConfig, ImageFormat};
-
-let image_data = std::fs::read("logo.png")?;
-let config = ImageConfig {
-    data: image_data,
-    format: ImageFormat::Png,
-    from_cell: "B2".to_string(),
-    width_px: 200,
-    height_px: 100,
-};
-wb.add_image("Sheet1", &config)?;
-```
-
-**TypeScript:**
-
-```typescript
-import { readFileSync } from "fs";
-
-const imageData = readFileSync("logo.png");
-wb.addImage("Sheet1", {
-    data: imageData,
-    format: "png",   // "png" | "jpeg" | "jpg" | "gif" | "bmp" | "ico" | "tiff" | "tif" | "svg" | "emf" | "emz" | "wmf" | "wmz"
-    fromCell: "B2",
-    widthPx: 200,
-    heightPx: 100,
-});
-```
-
-### ImageConfig
-
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `data` | `Vec<u8>` | `Buffer` | Raw image bytes |
-| `format` | `ImageFormat` | `string` | 11 formats supported (see [Images](./image.md#supported-formats)) |
-| `from_cell` | `String` | `string` | Anchor cell (top-left corner) |
-| `width_px` | `u32` | `number` | Image width in pixels |
-| `height_px` | `u32` | `number` | Image height in pixels |
-
----
-
-## Data Validation
-
-Data validation restricts what values users can enter in cells.
-
-### `add_data_validation` / `addDataValidation`
+### `add_data_validation(sheet, config)` / `addDataValidation(sheet, config)`
 
 Add a validation rule to a cell range.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::validation::*;
 
 // Dropdown list
-let config = DataValidationConfig {
+let list_config = DataValidationConfig {
     sqref: "B2:B100".to_string(),
     validation_type: ValidationType::List,
     operator: None,
@@ -427,18 +285,37 @@ let config = DataValidationConfig {
     allow_blank: true,
     error_style: Some(ErrorStyle::Stop),
     error_title: Some("Invalid color".to_string()),
-    error_message: Some("Please select from the list.".to_string()),
+    error_message: Some("Select a value from the list.".to_string()),
     prompt_title: Some("Color".to_string()),
     prompt_message: Some("Choose a color.".to_string()),
     show_input_message: true,
     show_error_message: true,
 };
-wb.add_data_validation("Sheet1", &config)?;
-```
+wb.add_data_validation("Sheet1", &list_config)?;
+
+// Whole number range
+let range_config = DataValidationConfig {
+    sqref: "C2:C100".to_string(),
+    validation_type: ValidationType::Whole,
+    operator: Some(ValidationOperator::Between),
+    formula1: Some("1".to_string()),
+    formula2: Some("100".to_string()),
+    allow_blank: true,
+    error_style: Some(ErrorStyle::Stop),
+    error_title: None,
+    error_message: Some("Enter a number between 1 and 100.".to_string()),
+    prompt_title: None,
+    prompt_message: None,
+    show_input_message: false,
+    show_error_message: true,
+};
+wb.add_data_validation("Sheet1", &range_config)?;
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
+// Dropdown list
 wb.addDataValidation("Sheet1", {
     sqref: "B2:B100",
     validationType: "list",
@@ -446,222 +323,316 @@ wb.addDataValidation("Sheet1", {
     allowBlank: true,
     errorStyle: "stop",
     errorTitle: "Invalid color",
-    errorMessage: "Please select from the list.",
+    errorMessage: "Select a value from the list.",
     promptTitle: "Color",
     promptMessage: "Choose a color.",
     showInputMessage: true,
     showErrorMessage: true,
 });
-```
 
-> Note (Node.js): `validationType` must be a supported value (`none`, `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom`). Unknown values return an error. The `sqref` must be a valid cell range (e.g. `"A1:B10"`). For types other than `none`, `formula1` is required. For `between`/`notBetween` operators, `formula2` is also required.
+// Whole number range
+wb.addDataValidation("Sheet1", {
+    sqref: "C2:C100",
+    validationType: "whole",
+    operator: "between",
+    formula1: "1",
+    formula2: "100",
+    errorMessage: "Enter a number between 1 and 100.",
+    showErrorMessage: true,
+});
+~~~~
 
-### `get_data_validations` / `getDataValidations`
+Validation rules follow these requirements:
 
-Get all data validation rules on a sheet.
+ -  In TypeScript, `validationType` must be one of `none`, `list`, `whole`,
+    `decimal`, `date`, `time`, `textLength`, or `custom` (unknown values return
+    an error).
+ -  `sqref` must be a valid cell range such as `"A1:B10"`.
+ -  For types other than `none`, `formula1` is required.
+ -  For `between` and `notBetween` operators, `formula2` is also required.
+
+### `get_data_validations(sheet)` / `getDataValidations(sheet)`
+
+Get all data validation rules configured on a sheet.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let validations = wb.get_data_validations("Sheet1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const validations = wb.getDataValidations("Sheet1");
-```
+~~~~
 
-### `remove_data_validation` / `removeDataValidation`
+### `remove_data_validation(sheet, sqref)` / `removeDataValidation(sheet, sqref)`
 
-Remove a data validation rule by its cell range (sqref).
+Remove a data validation rule by its `sqref` range.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.remove_data_validation("Sheet1", "B2:B100")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.removeDataValidation("Sheet1", "B2:B100");
-```
+~~~~
 
-### Validation Types
+### `DataValidationConfig` / `JsDataValidationConfig`
 
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ValidationType::None` | `"none"` | No constraint (prompt/message only) |
-| `ValidationType::Whole` | `"whole"` | Whole number |
-| `ValidationType::Decimal` | `"decimal"` | Decimal number |
-| `ValidationType::List` | `"list"` | Dropdown list |
-| `ValidationType::Date` | `"date"` | Date value |
-| `ValidationType::Time` | `"time"` | Time value |
-| `ValidationType::TextLength` | `"textLength"` | Text length constraint |
-| `ValidationType::Custom` | `"custom"` | Custom formula |
+Configure validation constraints, input prompts, and error alerts using these
+fields:
 
-### Validation Operators
+| Field (Rust / TS)                         | Rust Type                    | TS Type    | Description                                                 |
+| ----------------------------------------- | ---------------------------- | ---------- | ----------------------------------------------------------- |
+| `sqref` / `sqref`                         | `String`                     | `string`   | Target cell range (for example, `"B2:B100"`)                |
+| `validation_type` / `validationType`      | `ValidationType`             | `string`   | Validation rule type                                        |
+| `operator` / `operator`                   | `Option<ValidationOperator>` | `string?`  | Comparison operator (not used for `list`)                   |
+| `formula1` / `formula1`                   | `Option<String>`             | `string?`  | Primary formula or constraint value                         |
+| `formula2` / `formula2`                   | `Option<String>`             | `string?`  | Secondary formula or value (`between` / `notBetween`)       |
+| `allow_blank` / `allowBlank`              | `bool`                       | `boolean?` | Allow empty cells (TS default: `false`)                     |
+| `error_style` / `errorStyle`              | `Option<ErrorStyle>`         | `string?`  | Alert dialog style (`"stop"`, `"warning"`, `"information"`) |
+| `error_title` / `errorTitle`              | `Option<String>`             | `string?`  | Error dialog title                                          |
+| `error_message` / `errorMessage`          | `Option<String>`             | `string?`  | Error dialog message                                        |
+| `prompt_title` / `promptTitle`            | `Option<String>`             | `string?`  | Input prompt title                                          |
+| `prompt_message` / `promptMessage`        | `Option<String>`             | `string?`  | Input prompt message                                        |
+| `show_input_message` / `showInputMessage` | `bool`                       | `boolean?` | Show prompt when cell is selected (TS default: `false`)     |
+| `show_error_message` / `showErrorMessage` | `bool`                       | `boolean?` | Show alert on invalid input (TS default: `false`)           |
 
-Used with `Whole`, `Decimal`, `Date`, `Time`, and `TextLength` types. TypeScript input is case-insensitive; output uses camelCase matching the OOXML spec:
+### Validation types
 
-| Rust | TypeScript |
-| --- | --- |
-| `ValidationOperator::Between` | `"between"` |
-| `ValidationOperator::NotBetween` | `"notBetween"` |
-| `ValidationOperator::Equal` | `"equal"` |
-| `ValidationOperator::NotEqual` | `"notEqual"` |
-| `ValidationOperator::LessThan` | `"lessThan"` |
-| `ValidationOperator::LessThanOrEqual` | `"lessThanOrEqual"` |
-| `ValidationOperator::GreaterThan` | `"greaterThan"` |
-| `ValidationOperator::GreaterThanOrEqual` | `"greaterThanOrEqual"` |
+SheetKit supports eight validation types:
 
-### Error Styles
+| Rust                         | TypeScript     | Description                         |
+| ---------------------------- | -------------- | ----------------------------------- |
+| `ValidationType::None`       | `"none"`       | No constraint (prompt/message only) |
+| `ValidationType::Whole`      | `"whole"`      | Whole number                        |
+| `ValidationType::Decimal`    | `"decimal"`    | Decimal number                      |
+| `ValidationType::List`       | `"list"`       | Dropdown list                       |
+| `ValidationType::Date`       | `"date"`       | Date value                          |
+| `ValidationType::Time`       | `"time"`       | Time value                          |
+| `ValidationType::TextLength` | `"textLength"` | Text length constraint              |
+| `ValidationType::Custom`     | `"custom"`     | Custom formula                      |
 
-| Rust | TypeScript | Description |
-| --- | --- | --- |
-| `ErrorStyle::Stop` | `"stop"` | Reject invalid input |
-| `ErrorStyle::Warning` | `"warning"` | Warn but allow |
-| `ErrorStyle::Information` | `"information"` | Inform only |
+### Validation operators
 
----
+Use these operators with `Whole`, `Decimal`, `Date`, `Time`, and `TextLength`
+rules. TypeScript accepts case-insensitive input and returns OOXML camelCase
+strings:
 
-## Comments
+| Rust                                     | TypeScript             | Description                         |
+| ---------------------------------------- | ---------------------- | ----------------------------------- |
+| `ValidationOperator::Between`            | `"between"`            | Between `formula1` and `formula2`   |
+| `ValidationOperator::NotBetween`         | `"notBetween"`         | Outside `formula1` and `formula2`   |
+| `ValidationOperator::Equal`              | `"equal"`              | Equal to `formula1`                 |
+| `ValidationOperator::NotEqual`           | `"notEqual"`           | Not equal to `formula1`             |
+| `ValidationOperator::LessThan`           | `"lessThan"`           | Less than `formula1`                |
+| `ValidationOperator::LessThanOrEqual`    | `"lessThanOrEqual"`    | Less than or equal to `formula1`    |
+| `ValidationOperator::GreaterThan`        | `"greaterThan"`        | Greater than `formula1`             |
+| `ValidationOperator::GreaterThanOrEqual` | `"greaterThanOrEqual"` | Greater than or equal to `formula1` |
 
-Comments (also known as notes) attach text annotations to individual cells.
+### Error styles
 
-When a comment is added, SheetKit automatically generates a VML (Vector Markup Language) drawing part (`xl/drawings/vmlDrawingN.vml`) and a `<legacyDrawing>` reference in the worksheet XML. This ensures that comments render correctly in the Excel UI, which requires VML legacy drawing support for note pop-up boxes.
+Choose how Excel responds when an entered value violates the rule:
 
-When opening an existing workbook that already contains VML comment drawings, SheetKit preserves the VML parts through the save/open cycle. When all comments on a sheet are removed, the associated VML part and relationships are cleaned up automatically.
+| Rust                      | TypeScript      | Description             |
+| ------------------------- | --------------- | ----------------------- |
+| `ErrorStyle::Stop`        | `"stop"`        | Reject invalid input    |
+| `ErrorStyle::Warning`     | `"warning"`     | Warn but allow entry    |
+| `ErrorStyle::Information` | `"information"` | Inform without blocking |
 
-### `add_comment` / `addComment`
 
-Add a comment to a cell.
+Comments
+--------
+
+Legacy comments (notes) attach plain-text annotations to individual cells. For
+Excel 2019+ reply threads and author tracking, see
+[Threaded comments](./advanced.md#threaded-comments).
+
+When you add a comment, SheetKit generates a VML drawing part
+(`xl/drawings/vmlDrawingN.vml`) and a `<legacyDrawing>` reference in the
+worksheet XML so Excel renders note pop-up boxes correctly. Existing VML parts
+are preserved across save and reopen, and all VML parts and relationships are
+cleaned up when you remove every comment on a sheet.
+
+### `add_comment(sheet, config)` / `addComment(sheet, config)`
+
+Add a legacy comment to a cell.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::comment::CommentConfig;
 
 wb.add_comment("Sheet1", &CommentConfig {
     cell: "A1".to_string(),
     author: "Alice".to_string(),
-    text: "Please verify this value.".to_string(),
+    text: "Verify this value.".to_string(),
 })?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.addComment("Sheet1", {
     cell: "A1",
     author: "Alice",
-    text: "Please verify this value.",
+    text: "Verify this value.",
 });
-```
+~~~~
 
-### `get_comments` / `getComments`
+### `get_comments(sheet)` / `getComments(sheet)`
 
-Get all comments on a sheet.
+Get all legacy comments on a sheet.
 
-Each returned comment copies the author name it references. On untrusted workbooks, after the first use of an author entry in this call, each additional copy of that entry's author name counts against a 256 MiB per-call budget; a file whose comments would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned comment copies the author name it references. On `untrusted`
+workbooks, repeated copies of the same author entry after its first use count
+against a 256 MiB per-call budget; exceeding that budget fails with
+`resource_limit_exceeded` (operation `data_traverse`, category `output`,
+dimension `output_bytes`) before copying anything.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let comments = wb.get_comments("Sheet1")?;
 for c in &comments {
-    println!("{}: {} (by {})", c.cell, c.text, c.author);
+    println!("{}: {} - {}", c.cell, c.author, c.text);
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const comments = wb.getComments("Sheet1");
-```
+for (const c of comments) {
+    console.log(`${c.cell}: ${c.author} - ${c.text}`);
+}
+~~~~
 
-### `remove_comment` / `removeComment`
+### `remove_comment(sheet, cell)` / `removeComment(sheet, cell)`
 
-Remove a comment from a specific cell.
+Remove a comment from a cell.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.remove_comment("Sheet1", "A1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.removeComment("Sheet1", "A1");
-```
+~~~~
 
-### VML Compatibility
+### `CommentConfig` / `JsCommentConfig`
 
-Excel uses VML (Vector Markup Language) for rendering comment note boxes. SheetKit handles the following automatically:
+Both adding and reading comments use the same structure:
 
-- Generating minimal VML drawing parts when new comments are created.
-- Preserving existing VML parts from workbooks opened from disk.
-- Wiring `<legacyDrawing>` relationship references in worksheet XML.
-- Adding the appropriate content type entries for VML parts.
-- Cleaning up VML parts and relationships when all comments on a sheet are removed.
+| Field (Rust / TS)   | Rust Type | TS Type  | Description                          |
+| ------------------- | --------- | -------- | ------------------------------------ |
+| `cell` / `cell`     | `String`  | `string` | Cell reference (for example, `"A1"`) |
+| `author` / `author` | `String`  | `string` | Comment author name                  |
+| `text` / `text`     | `String`  | `string` | Plain-text comment body              |
 
-No additional API calls are needed. The VML handling is transparent to the user.
+### VML compatibility
 
----
+Excel requires VML (Vector Markup Language) to display legacy comment boxes.
+SheetKit manages VML automatically without extra API calls:
 
-## Auto-Filter
+ -  Generates minimal VML drawing parts when you create new comments.
+ -  Preserves existing VML parts from workbooks opened from disk.
+ -  Wires `<legacyDrawing>` relationship references in worksheet XML.
+ -  Adds the content-type entries required for VML parts.
+ -  Removes VML parts and relationships when all comments on a sheet are
+    deleted.
 
-Auto-filter adds dropdown filter controls to a header row.
 
-### `set_auto_filter` / `setAutoFilter`
+Auto-filter
+-----------
 
-Set an auto-filter on a cell range. The first row of the range becomes the filter header.
+Auto-filter adds dropdown filter controls to the first row of a cell range.
+
+### `set_auto_filter(sheet, range)` / `setAutoFilter(sheet, range)`
+
+Set an auto-filter on a cell range. The top row of the range becomes the filter
+header.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.set_auto_filter("Sheet1", "A1:D100")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.setAutoFilter("Sheet1", "A1:D100");
-```
+~~~~
 
-### `remove_auto_filter` / `removeAutoFilter`
+### `remove_auto_filter(sheet)` / `removeAutoFilter(sheet)`
 
 Remove the auto-filter from a sheet.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.remove_auto_filter("Sheet1")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.removeAutoFilter("Sheet1");
-```
+~~~~
 
----
 
-## Conditional Formatting
+Conditional formatting
+----------------------
 
-Conditional formatting changes the appearance of cells based on rules applied to their values.
+Conditional formatting changes cell appearance dynamically using 17 rule types
+evaluated against cell values or formulas.
 
-### `set_conditional_format` / `setConditionalFormat`
+### `set_conditional_format(sheet, sqref, rules)` / `setConditionalFormat(sheet, sqref, rules)`
 
-Apply one or more conditional formatting rules to a cell range. The range (`sqref`) is one or more space-separated parts, such as `"A1:B10 D1"`. Each part is a cell (`D1`), a cell range (`A1:B10`), a whole-column range (`A:C`), or a whole-row range (`2:5`), with or without `$` markers. Whole-column and whole-row ranges are stored the way Excel stores them, as a cell range in ascending order without `$` markers: `A:A` becomes `A1:A1048576`, and `5:2` becomes `A2:XFD5`. Cells and cell ranges are stored as given, and parts are joined with single spaces. Anything else, such as a sheet-qualified reference (`Sheet1!A1`), a lone column or row (`A`, `1`), a range that mixes a column and a row (`A:1`), or a row or column outside the sheet (`0:0`, `XFE:XFE`), returns `InvalidReference`.
+Apply one or more conditional formatting rules to a target range (`sqref`).
 
-On untrusted workbooks, a rule with a custom number format fails with `CellStylesExceeded`, without changing the workbook, when the stylesheet already holds more than 130,860 number formats, cell style formats, or differential formats.
+`sqref` normalization follows these rules:
+
+ -  **Accepted parts:** One or more space-separated parts, each a cell (`D1`),
+    cell range (`A1:B10`), whole-column range (`A:C`), or whole-row range
+    (`2:5`), with or without `$` markers.
+ -  **Stored form:** Cells and two-cell ranges are stored as written.
+    Whole-column and whole-row ranges are normalized to ascending cell ranges
+    without `$` markers, and multiple parts are joined by single spaces.
+ -  **Rejected forms:** Sheet-qualified references (`Sheet1!A1`), lone columns
+    or rows (`A`, `1`), mixed column-row bounds (`A:1`), out-of-bounds indices
+    (`0:0`, `1048577:1048577`, `XFE:XFE`), `A1;B2`, `=A1`, and empty strings
+    return `InvalidReference`.
+
+These examples show how `sqref` inputs normalize when stored:
+
+| Input       | Stored form   |
+| ----------- | ------------- |
+| `A:A`       | `A1:A1048576` |
+| `$C:A`      | `A1:C1048576` |
+| `1:1`       | `A1:XFD1`     |
+| `5:2`       | `A2:XFD5`     |
+| `A1:B10 D1` | `A1:B10 D1`   |
+
+On `untrusted` workbooks, a rule with a custom number format fails with
+`CellStylesExceeded` without modifying the workbook when the stylesheet already
+holds more than 130,860 number formats, cell style formats, or differential
+formats.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{
     CfOperator, ConditionalFormatRule, ConditionalFormatType, ConditionalStyle, FillStyle,
     FontStyle, PatternType, StyleColor,
@@ -692,11 +663,11 @@ let rules = vec![ConditionalFormatRule {
     stop_if_true: false,
 }];
 wb.set_conditional_format("Sheet1", "A1:A100", &rules)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.setConditionalFormat("Sheet1", "A1:A100", [{
     ruleType: "cellIs",
     operator: "greaterThan",
@@ -707,133 +678,210 @@ wb.setConditionalFormat("Sheet1", "A1:A100", [{
     },
     priority: 1,
 }]);
-```
+~~~~
 
-### `get_conditional_formats` / `getConditionalFormats`
+### `get_conditional_formats(sheet)` / `getConditionalFormats(sheet)`
 
-Get all conditional formatting rules for a sheet.
+Get all conditional formatting rules on a sheet. Each `sqref` is returned in
+its stored form, so rules set on `"A:A"` return `"A1:A1048576"`.
 
-Each `sqref` is returned in its stored form, so rules set on `"A:A"` read back with `"A1:A1048576"`.
-
-Each returned rule copies the differential format it references. On untrusted workbooks, copies of one differential format after the first count against a 256 MiB per-call budget; a file whose rules would exceed it fails with `resource_limit_exceeded` (operation `data_traverse`, category `output`, dimension `output_bytes`) before anything is copied.
+Each returned rule copies the differential format (`dxf`) it references. On
+`untrusted` workbooks, repeated copies of the same differential format after
+the first use count against a 256 MiB per-call budget; exceeding it fails with
+`resource_limit_exceeded` (operation `data_traverse`, category `output`,
+dimension `output_bytes`) before copying anything.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let formats = wb.get_conditional_formats("Sheet1")?;
-// Vec<(sqref: String, rules: Vec<ConditionalFormatRule>)>
-```
+// Vec<(String, Vec<ConditionalFormatRule>)>
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const formats = wb.getConditionalFormats("Sheet1");
-// JsConditionalFormatEntry[]
-// { sqref: string, rules: JsConditionalFormatRule[] }[]
-```
+// JsConditionalFormatEntry[]: { sqref: string, rules: JsConditionalFormatRule[] }[]
+for (const entry of formats) {
+    console.log(`Range: ${entry.sqref}, Rules: ${entry.rules.length}`);
+}
+~~~~
 
-### `delete_conditional_format` / `deleteConditionalFormat`
+### `delete_conditional_format(sheet, sqref)` / `deleteConditionalFormat(sheet, sqref)`
 
-Remove conditional formatting for a specific cell range. A block is removed when its stored range equals `sqref` exactly, or when both normalize to the same form, so `"A:A"` removes a block stored as `A1:A1048576`. Removing nothing is not an error.
+Remove conditional formatting for a range. A block is removed when its stored
+`sqref` equals the argument exactly or when both normalize to the same form, so
+`"A:A"` removes `A1:A1048576` and vice versa. Removing nothing is not an error.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_conditional_format("Sheet1", "A1:A100")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteConditionalFormat("Sheet1", "A1:A100");
-```
+~~~~
 
-### Rule Types (17 types)
+### `ConditionalFormatRule` and `ConditionalStyle`
 
-| Rule Type | Description | Key Fields |
-| --- | --- | --- |
-| `cellIs` | Compare cell value against formula(s) | `operator`, `formula`, `formula2` |
-| `expression` | Custom formula evaluates to true/false | `formula` |
-| `colorScale` | Gradient color scale (2 or 3 colors) | `min/mid/max_type`, `min/mid/max_value`, `min/mid/max_color` |
-| `dataBar` | Data bar proportional to value | `min/max_type`, `min/max_value`, `bar_color`, `show_value` |
-| `duplicateValues` | Highlight duplicate values | (no extra fields) |
-| `uniqueValues` | Highlight unique values | (no extra fields) |
-| `top10` | Top N values | `rank`, `percent` |
-| `bottom10` | Bottom N values | `rank`, `percent` |
-| `aboveAverage` | Above/below average values | `above`, `equal_average` |
-| `containsBlanks` | Cells that are blank | (no extra fields) |
-| `notContainsBlanks` | Cells that are not blank | (no extra fields) |
-| `containsErrors` | Cells containing errors | (no extra fields) |
-| `notContainsErrors` | Cells without errors | (no extra fields) |
-| `containsText` | Cells containing specific text | `text` |
-| `notContainsText` | Cells not containing text | `text` |
-| `beginsWith` | Cells beginning with text | `text` |
-| `endsWith` | Cells ending with text | `text` |
+Every conditional formatting rule accepts these common fields on
+`ConditionalFormatRule` (Rust) and `JsConditionalFormatRule` (TypeScript):
 
-### CfOperator Values
+| Field (Rust / TS)             | Rust Type                  | TS Type               | Description                                                         |
+| ----------------------------- | -------------------------- | --------------------- | ------------------------------------------------------------------- |
+| `rule_type` / `ruleType`      | `ConditionalFormatType`    | `string`              | Rule type variant or string (see table below)                       |
+| `format` / `format`           | `Option<ConditionalStyle>` | `JsConditionalStyle?` | Differential style applied when the rule matches                    |
+| `priority` / `priority`       | `Option<u32>`              | `number?`             | Evaluation priority (lower number means higher precedence)          |
+| `stop_if_true` / `stopIfTrue` | `bool`                     | `boolean?`            | Stop evaluating lower-priority rules on match (TS default: `false`) |
 
-Used with `cellIs` rules: `lessThan`, `lessThanOrEqual`, `equal`, `notEqual`, `greaterThanOrEqual`, `greaterThan`, `between`, `notBetween`.
+`ConditionalStyle` / `JsConditionalStyle` defines the differential format
+(`dxf`) applied on match:
 
-### CfValueType Values
+| Field (Rust / TS)          | Rust Type             | TS Type          | Description                   |
+| -------------------------- | --------------------- | ---------------- | ----------------------------- |
+| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | Font overrides                |
+| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | Fill overrides                |
+| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | Border overrides              |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | Custom number format override |
 
-Used with `colorScale` and `dataBar` for min/mid/max: `num`, `percent`, `min`, `max`, `percentile`, `formula`.
+### Rule types (17 types)
+
+In Rust, `ConditionalFormatType` holds rule-specific fields inside each enum
+variant. In TypeScript, those fields sit directly on `JsConditionalFormatRule`:
+
+| Rust Variant        | TS `ruleType`         | Fields (Rust / TS)                                                                                                                                                                                                                 | Description                                |
+| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `CellIs`            | `"cellIs"`            | `operator`, `formula`, `formula2`                                                                                                                                                                                                  | Compare cell value against formula(s)      |
+| `Expression`        | `"expression"`        | `formula`                                                                                                                                                                                                                          | Custom formula evaluating to true or false |
+| `ColorScale`        | `"colorScale"`        | `min_type` / `minType`, `min_value` / `minValue`, `min_color` / `minColor`, `mid_type` / `midType`, `mid_value` / `midValue`, `mid_color` / `midColor`, `max_type` / `maxType`, `max_value` / `maxValue`, `max_color` / `maxColor` | Gradient color scale (2 or 3 colors)       |
+| `DataBar`           | `"dataBar"`           | `min_type` / `minType`, `min_value` / `minValue`, `max_type` / `maxType`, `max_value` / `maxValue`, `color` / `barColor`, `show_value` / `showValue`                                                                               | Data bar proportional to cell value        |
+| `DuplicateValues`   | `"duplicateValues"`   | —                                                                                                                                                                                                                                  | Highlight duplicate values                 |
+| `UniqueValues`      | `"uniqueValues"`      | —                                                                                                                                                                                                                                  | Highlight unique values                    |
+| `Top10`             | `"top10"`             | `rank`, `percent`                                                                                                                                                                                                                  | Top N values or percentage                 |
+| `Bottom10`          | `"bottom10"`          | `rank`, `percent`                                                                                                                                                                                                                  | Bottom N values or percentage              |
+| `AboveAverage`      | `"aboveAverage"`      | `above`, `equal_average` / `equalAverage`                                                                                                                                                                                          | Above or below average values              |
+| `ContainsBlanks`    | `"containsBlanks"`    | —                                                                                                                                                                                                                                  | Cells that are blank                       |
+| `NotContainsBlanks` | `"notContainsBlanks"` | —                                                                                                                                                                                                                                  | Cells that are not blank                   |
+| `ContainsErrors`    | `"containsErrors"`    | —                                                                                                                                                                                                                                  | Cells containing errors                    |
+| `NotContainsErrors` | `"notContainsErrors"` | —                                                                                                                                                                                                                                  | Cells without errors                       |
+| `ContainsText`      | `"containsText"`      | `text`                                                                                                                                                                                                                             | Cells containing specific text             |
+| `NotContainsText`   | `"notContainsText"`   | `text`                                                                                                                                                                                                                             | Cells not containing specific text         |
+| `BeginsWith`        | `"beginsWith"`        | `text`                                                                                                                                                                                                                             | Cells beginning with specific text         |
+| `EndsWith`          | `"endsWith"`          | `text`                                                                                                                                                                                                                             | Cells ending with specific text            |
+
+### `CfOperator` values
+
+Used with `cellIs` rules to compare cell values:
+
+| Rust                             | TypeScript             | Description                        |
+| -------------------------------- | ---------------------- | ---------------------------------- |
+| `CfOperator::LessThan`           | `"lessThan"`           | Less than `formula`                |
+| `CfOperator::LessThanOrEqual`    | `"lessThanOrEqual"`    | Less than or equal to `formula`    |
+| `CfOperator::Equal`              | `"equal"`              | Equal to `formula`                 |
+| `CfOperator::NotEqual`           | `"notEqual"`           | Not equal to `formula`             |
+| `CfOperator::GreaterThanOrEqual` | `"greaterThanOrEqual"` | Greater than or equal to `formula` |
+| `CfOperator::GreaterThan`        | `"greaterThan"`        | Greater than `formula`             |
+| `CfOperator::Between`            | `"between"`            | Between `formula` and `formula2`   |
+| `CfOperator::NotBetween`         | `"notBetween"`         | Outside `formula` and `formula2`   |
+
+### `CfValueType` values
+
+Used with `colorScale` and `dataBar` thresholds (`min`, `mid`, and `max`):
+
+| Rust                      | TypeScript     | Description            |
+| ------------------------- | -------------- | ---------------------- |
+| `CfValueType::Num`        | `"num"`        | Numeric constant       |
+| `CfValueType::Percent`    | `"percent"`    | Percentage of range    |
+| `CfValueType::Min`        | `"min"`        | Minimum value in range |
+| `CfValueType::Max`        | `"max"`        | Maximum value in range |
+| `CfValueType::Percentile` | `"percentile"` | Percentile of range    |
+| `CfValueType::Formula`    | `"formula"`    | Formula expression     |
 
 ### Examples
 
-**Color scale (green to red):**
+The TypeScript examples below demonstrate color scales, data bars, and text
+rules.
 
-```typescript
+**Color scale (red to yellow to green):**
+
+~~~~ typescript
 wb.setConditionalFormat("Sheet1", "B2:B50", [{
     ruleType: "colorScale",
     minType: "min",
-    minColor: "#63BE7B",
+    minColor: "FFF8696B",
+    midType: "percentile",
+    midValue: "50",
+    midColor: "FFFFEB84",
     maxType: "max",
-    maxColor: "#F8696B",
+    maxColor: "FF63BE7B",
 }]);
-```
+~~~~
 
 **Data bar:**
 
-```typescript
+~~~~ typescript
 wb.setConditionalFormat("Sheet1", "C2:C50", [{
     ruleType: "dataBar",
-    barColor: "#638EC6",
+    barColor: "FF638EC6",
     showValue: true,
 }]);
-```
+~~~~
 
 **Contains text:**
 
-```typescript
-wb.setConditionalFormat("Sheet1", "A1:A100", [{
+~~~~ typescript
+wb.setConditionalFormat("Sheet1", "D2:D100", [{
     ruleType: "containsText",
     text: "urgent",
     format: {
         font: { bold: true, color: "#FF0000" },
     },
 }]);
-```
+~~~~
 
----
 
-## Tables
+Tables
+------
 
-Tables are structured data ranges with headers, styling, and optional auto-filter. Tables are stored as separate OOXML parts (`xl/tables/tableN.xml`) with full relationship and content-type wiring.
+Tables are structured data ranges with headers, styling, and optional
+auto-filters. Each table is stored as a separate OOXML part
+(`xl/tables/tableN.xml`) with relationship and content-type wiring.
 
 ### `add_table(sheet, config)` / `addTable(sheet, config)`
 
-Create a table on a sheet. The table name must be unique across the entire workbook. Returns an error if the name is already taken, the configuration is invalid, or the sheet does not exist.
+Create a table on a sheet.
 
-Table names and display names follow Excel rules: 1 to 255 characters, starting with a letter, underscore, or backslash and continuing with letters, digits, periods, or underscores. Names that read as A1 or R1C1 cell references (such as `A1` or `R1C1`) are rejected. An empty display name falls back to the table name. Uniqueness is case-insensitive and covers table names, display names, and defined names. A clash with another table returns `TableAlreadyExists`; an invalid name or a clash with a defined name returns `InvalidArgument`.
+Table creation enforces these rules:
 
-When any column sets `totals_row_function` or `totals_row_label`, the table gets a totals row. The `range` must then include the totals row as its last row, after the header and at least one data row. The auto-filter covers the range without the totals row, and `add_table` writes each label, or a `SUBTOTAL` formula for each function, into the totals row cells. Supported functions are `sum`, `min`, `max`, `average`, `count`, `countNums`, `stdDev`, `var`, and `none`; any other value returns `InvalidArgument`.
-
-Calculated column formulas (`calculatedColumnFormula`) and custom totals row formulas (`totalsRowFormula`) in existing files are preserved on round trip, but they cannot yet be set through `TableConfig`.
+ -  **Naming syntax:** Table names and display names must be 1 to 255
+    characters, start with a letter, `_`, or `\`, and continue with letters,
+    digits, `.`, or `_`. Names that read as A1 or R1C1 cell references (such as
+    `A1` or `R1C1`) are rejected. An empty `display_name` / `displayName` falls
+    back to `name`.
+ -  **Workbook-wide uniqueness:** Uniqueness is checked case-insensitively
+    across all table names, display names, and defined names in the workbook. A
+    clash with another table returns `TableAlreadyExists`; an invalid name or a
+    clash with a defined name returns `InvalidArgument`.
+ -  **Totals row:** Setting `totals_row_function` / `totalsRowFunction` or
+    `totals_row_label` / `totalsRowLabel` on any column adds a totals row.
+    `range` must then include the totals row as its last row after the header
+    and at least one data row. Auto-filter covers the range without the totals
+    row, and `add_table` writes each label or `SUBTOTAL` formula into the
+    totals row cells. Supported functions are `sum`, `min`, `max`, `average`,
+    `count`, `countNums`, `stdDev`, `var`, and `none` (other values return
+    `InvalidArgument`).
+ -  **Preserved formulas:** Existing `calculatedColumnFormula` and
+    `totalsRowFormula` entries are preserved when saving and reopening files,
+    though `TableConfig` cannot set them yet.
 
 **Rust:**
 
-```rust
-use sheetkit::table::{TableConfig, TableColumn};
+~~~~ rust
+use sheetkit::table::{TableColumn, TableConfig};
 
 let config = TableConfig {
     name: "Sales".to_string(),
@@ -850,11 +898,11 @@ let config = TableConfig {
     ..TableConfig::default()
 };
 wb.add_table("Sheet1", &config)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.addTable("Sheet1", {
     name: "Sales",
     displayName: "Sales",
@@ -868,140 +916,171 @@ wb.addTable("Sheet1", {
     styleName: "TableStyleMedium2",
     autoFilter: true,
 });
-```
+~~~~
 
 ### `get_tables(sheet)` / `getTables(sheet)`
 
-List all tables on a sheet. Returns metadata for each table.
+List all tables on a sheet.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let tables = wb.get_tables("Sheet1")?;
 for t in &tables {
     println!("{}: {} ({})", t.name, t.range, t.columns.join(", "));
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const tables = wb.getTables("Sheet1");
 for (const t of tables) {
     console.log(`${t.name}: ${t.range}`);
 }
-```
+~~~~
 
 ### `delete_table(sheet, name)` / `deleteTable(sheet, name)`
 
-Remove a table from a sheet by name. Returns an error if the table is not found on the specified sheet.
+Remove a table from a sheet by name. Returns an error if the table is not found
+on that sheet.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.delete_table("Sheet1", "Sales")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.deleteTable("Sheet1", "Sales");
-```
+~~~~
 
-### TableConfig
+### `TableConfig` / `JsTableConfig`
 
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `name` | `String` | `string` | Internal table name (must be unique in workbook) |
-| `display_name` | `String` | `string` | Display name shown in the UI |
-| `range` | `String` | `string` | Cell range (e.g. "A1:D10") |
-| `columns` | `Vec<TableColumn>` | `TableColumn[]` | Column definitions |
-| `show_header_row` | `bool` | `boolean?` | Show header row (default: true) |
-| `style_name` | `Option<String>` | `string?` | Table style (e.g. "TableStyleMedium2") |
-| `auto_filter` | `bool` | `boolean?` | Enable auto-filter (default: true) |
-| `show_first_column` | `bool` | `boolean?` | Highlight first column (default: false) |
-| `show_last_column` | `bool` | `boolean?` | Highlight last column (default: false) |
-| `show_row_stripes` | `bool` | `boolean?` | Show row stripes (default: true) |
-| `show_column_stripes` | `bool` | `boolean?` | Show column stripes (default: false) |
+Configure table names, range, columns, and style options:
 
-### TableColumn
+| Field (Rust / TS)                           | Rust Type          | TS Type           | Description                                           |
+| ------------------------------------------- | ------------------ | ----------------- | ----------------------------------------------------- |
+| `name` / `name`                             | `String`           | `string`          | Internal table name (unique in workbook)              |
+| `display_name` / `displayName`              | `String`           | `string`          | Display name shown in the UI                          |
+| `range` / `range`                           | `String`           | `string`          | Cell range (for example, `"A1:C10"`)                  |
+| `columns` / `columns`                       | `Vec<TableColumn>` | `JsTableColumn[]` | Column definitions                                    |
+| `show_header_row` / `showHeaderRow`         | `bool`             | `boolean?`        | Show header row (default: `true`)                     |
+| `style_name` / `styleName`                  | `Option<String>`   | `string?`         | Table style name (for example, `"TableStyleMedium2"`) |
+| `auto_filter` / `autoFilter`                | `bool`             | `boolean?`        | Enable auto-filter (default: `true`)                  |
+| `show_first_column` / `showFirstColumn`     | `bool`             | `boolean?`        | Highlight first column (default: `false`)             |
+| `show_last_column` / `showLastColumn`       | `bool`             | `boolean?`        | Highlight last column (default: `false`)              |
+| `show_row_stripes` / `showRowStripes`       | `bool`             | `boolean?`        | Show alternating row stripes (default: `true`)        |
+| `show_column_stripes` / `showColumnStripes` | `bool`             | `boolean?`        | Show alternating column stripes (default: `false`)    |
 
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `name` | `String` | `string` | Column header name |
-| `totals_row_function` | `Option<String>` | `string?` | Totals row function (e.g. "sum", "count", "average") |
-| `totals_row_label` | `Option<String>` | `string?` | Totals row label (for the first column) |
+### `TableColumn` / `JsTableColumn`
 
-### TableInfo (returned by `get_tables`)
+Define each column header and optional totals row behavior:
 
-| Field | Rust Type | TS Type | Description |
-| --- | --- | --- | --- |
-| `name` | `String` | `string` | Table name |
-| `display_name` | `String` | `string` | Display name |
-| `range` | `String` | `string` | Cell range |
-| `show_header_row` | `bool` | `boolean` | Whether header row is shown |
-| `auto_filter` | `bool` | `boolean` | Whether auto-filter is enabled |
-| `columns` | `Vec<String>` | `string[]` | Column header names |
-| `style_name` | `Option<String>` | `string \| null` | Table style name |
+| Field (Rust / TS)                           | Rust Type        | TS Type   | Description                                                        |
+| ------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------ |
+| `name` / `name`                             | `String`         | `string`  | Column header name                                                 |
+| `totals_row_function` / `totalsRowFunction` | `Option<String>` | `string?` | Totals row function (for example, `"sum"`, `"count"`, `"average"`) |
+| `totals_row_label` / `totalsRowLabel`       | `Option<String>` | `string?` | Totals row label (takes precedence over `totals_row_function`)     |
 
-> Note: Table names must be unique across the entire workbook, not just within a single sheet. When a sheet is deleted, all tables on that sheet are removed automatically.
+### `TableInfo` / `JsTableInfo`
 
----
+Returned by `get_tables` / `getTables`:
 
-## Data Conversion Utilities (Node.js only)
+| Field (Rust / TS)                   | Rust Type        | TS Type    | Description                    |
+| ----------------------------------- | ---------------- | ---------- | ------------------------------ |
+| `name` / `name`                     | `String`         | `string`   | Table name                     |
+| `display_name` / `displayName`      | `String`         | `string`   | Display name                   |
+| `range` / `range`                   | `String`         | `string`   | Cell range                     |
+| `show_header_row` / `showHeaderRow` | `bool`           | `boolean`  | Whether header row is shown    |
+| `auto_filter` / `autoFilter`        | `bool`           | `boolean`  | Whether auto-filter is enabled |
+| `columns` / `columns`               | `Vec<String>`    | `string[]` | Column header names            |
+| `style_name` / `styleName`          | `Option<String>` | `string?`  | Table style name               |
 
-These convenience methods convert between sheet data and common formats. They are available only in the TypeScript/Node.js bindings.
+> **Note:** Table names must be unique across the entire workbook, not just
+> within a single sheet. Deleting a sheet automatically removes all tables on
+> that sheet.
+
+
+Data conversion utilities
+-------------------------
+
+The TypeScript bindings provide `toJSON`, `toCSV`, `toHTML`, and `fromJSON` to
+convert between worksheets and common formats. For standalone Rust CSV
+serialization, see [Rust CSV serialization](#rust-csv-serialization).
 
 ### `toJSON(sheet, options?)`
 
-Convert a sheet to an array of objects. Each object maps column headers (from the first row) to cell values.
+Convert a sheet to an array of objects mapping column headers (from the first
+row by default) to cell values.
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = await Workbook.open("data.xlsx");
 const records = wb.toJSON("Sheet1");
 // [{ Name: "Alice", Age: 30, City: "Seoul" }, ...]
 
-// With options
+// With custom keys
 const records2 = wb.toJSON("Sheet1", { header: ["name", "age", "city"] });
-```
+~~~~
 
 ### `toCSV(sheet, options?)`
 
-Convert a sheet to a CSV string. Values are quoted as needed and separated by commas.
+Convert a sheet to a CSV string. Values are quoted as needed and separated by
+commas.
 
-Every record spans columns 1 through the last used column, with an empty field for each column that has no value, so every value stays under its header. The output matches the Rust `serialize_csv` and the CLI byte for byte.
+Every record spans column 1 through the last used column, inserting an empty
+field for missing columns so values stay aligned under their headers. Output
+matches Rust `serialize_csv` and the CLI byte for byte.
 
-On an untrusted workbook the CSV is limited to 64 MiB (`MAX_CSV_OUTPUT_BYTES`), and a larger `limits.maxOutputBytes` is capped at that value. A trusted workbook has no default CSV limit and honors any `maxOutputBytes` you pass. In Rust, `serialize_csv` and `serialize_csv_with_policy` keep the 64 MiB limit, and `serialize_csv_with_limit(rows, policy, limit)` takes the limit as an argument; pass `u64::MAX` for trusted data.
+On an `untrusted` workbook, CSV output is limited to `64 MiB`
+(`MAX_CSV_OUTPUT_BYTES`), and any larger `limits.maxOutputBytes` is capped at
+`64 MiB`. A `trusted` workbook has no default CSV output cap and honors any
+`maxOutputBytes` you pass.
 
-```typescript
+~~~~ typescript
 const csv = wb.toCSV("Sheet1");
 // "Name,Age,City\nAlice,30,Seoul\n..."
 
 // With a custom delimiter
 const tsv = wb.toCSV("Sheet1", { delimiter: "\t" });
-```
+~~~~
 
 ### `toHTML(sheet, options?)`
 
-Convert a sheet to an HTML `<table>` string. All text content is XSS-safe (HTML-escaped).
+Convert a sheet to an HTML `<table>` string. All text content is HTML-escaped
+and XSS-safe.
 
-Each row keeps its values in their columns. In the default sparse mode, one empty `<td>` (with `colspan` when it covers more than one column) fills each gap, so the size of the output tracks the occupied cells. `limits.maxOutputBytes` is checked before each cell is added.
+Each row keeps its values in their columns. In the default `sparse` mode, one
+empty `<td>` (with `colspan` when covering multiple columns) fills each gap,
+keeping output size proportional to occupied cells. `limits.maxOutputBytes` is
+checked before adding rows or cells.
 
-Without `limits.maxOutputBytes`, the HTML is limited to 512 MiB on an untrusted workbook and is unlimited on a trusted one.
+Without `limits.maxOutputBytes`, HTML output is limited to `512 MiB` on an
+`untrusted` workbook and unlimited on a `trusted` workbook.
 
-```typescript
+~~~~ typescript
 const html = wb.toHTML("Sheet1");
 // "<table><tr><td>Name</td>..."
 
 // With CSS class
 const html2 = wb.toHTML("Sheet1", { className: "data-table" });
-```
+~~~~
 
 ### `fromJSON(sheet, data, options?)`
 
-Write an array of objects to a sheet. By default, object keys supply the header row and property values fill the data rows. Property values accept `CellValueInput` (including `DateValueInput` with optional `iso?: string | null` and `FormulaValueInput`); see [DateValue (TypeScript)](./cell.md#datevalue-typescript).
+Write an array of objects to a sheet. By default, object keys populate the
+header row and property values fill data rows. Property values accept
+`CellValueInput`, including `DateValueInput` (with optional
+`iso?: string | null`) and `FormulaValueInput`; see
+[DateValue (TypeScript)](./cell.md#datevalue-typescript).
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = new Workbook();
 wb.fromJSON("Sheet1", [
     { Name: "Alice", Age: 30, City: "Seoul" },
@@ -1011,43 +1090,99 @@ await wb.save("output.xlsx");
 
 // With options
 wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
-```
+~~~~
 
-> **Security:** a `{ type: "formula", formula }` object in the data becomes a live formula, and `JSON.parse` output can contain such objects. A sender can plant DDE, `WEBSERVICE`, or `HYPERLINK` formulas with a harmless-looking cached result. For JSON from untrusted sources pass `formulas: "reject"` (throw a `TypeError` before anything is written) or `formulas: "text"` (store the formula source as a plain string). Plain strings such as `"=1+1"` are always stored as text. `setCellValue`, `setCellValues`, `setRowValues`, and `setSheetData` also write formula objects as formulas, so validate untrusted values before passing them.
+> **Security:** `{ type: "formula", formula }` objects become live formulas,
+> and `JSON.parse` output can contain them. A sender can plant `DDE`,
+> `WEBSERVICE`, or `HYPERLINK` formulas alongside a benign cached result. For
+> untrusted JSON, pass `formulas: "reject"` (throws a `TypeError` before
+> writing) or `formulas: "text"` (stores the formula source as plain text).
+> Plain strings such as `"=1+1"` are always stored as text. `setCellValue`,
+> `setCellValues`, `setRowValues`, and `setSheetData` also write formula
+> objects as live formulas, so validate untrusted values before passing them.
 
-### Conversion Options
+### Rust CSV serialization
 
-`ToJSONOptions`, `ToCSVOptions`, and `ToHTMLOptions` also accept the traversal options `mode` and `limits`.
+In Rust, use the standalone functions `serialize_csv`,
+`serialize_csv_with_policy`, and `serialize_csv_with_limit` to serialize sparse
+typed rows to RFC 4180 CSV bytes:
 
-**ToJSONOptions:**
+ -  `serialize_csv(rows)`: Serializes with `CsvFormulaPolicy::SpreadsheetSafe`
+    and the `64 MiB` (`MAX_CSV_OUTPUT_BYTES`) cap.
+ -  `serialize_csv_with_policy(rows, formula_policy)`: Selects
+    `CsvFormulaPolicy::SpreadsheetSafe` or `CsvFormulaPolicy::RawExchange`
+    while keeping the `64 MiB` cap.
+ -  `serialize_csv_with_limit(rows, formula_policy, limit)`: Applies an
+    explicit byte ceiling instead of `MAX_CSV_OUTPUT_BYTES`; pass `u64::MAX`
+    for `trusted` input.
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `header` | `boolean \| string[]` | `true` | `true` uses the first row as keys; `false` uses column letters and treats every row as data; an array supplies the keys and treats every row as data |
+~~~~ rust
+use sheetkit::{serialize_csv_with_limit, CellValue, CsvFormulaPolicy};
 
-**ToCSVOptions:**
+let rows = vec![
+    (1, vec![(1, CellValue::String("Name".into())), (2, CellValue::String("Score".into()))]),
+    (2, vec![(1, CellValue::String("Alice".into())), (2, CellValue::Number(95.0))]),
+];
+let csv_bytes = serialize_csv_with_limit(&rows, CsvFormulaPolicy::SpreadsheetSafe, u64::MAX)?;
+~~~~
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `delimiter` | `string` | `","` | Field delimiter |
-| `quote` | `string` | `"\""` | Quote character |
-| `lineEnding` | `string` | `"\n"` | Line ending |
-| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | Neutralize formula-capable text by default and quote fields containing `,`, `;`, or TAB whatever the delimiter, so a spreadsheet that splits on another list separator still sees one field; raw exchange requires an explicit opt-in |
-| `limits` | `TraversalLimits?` | the workbook's defaults | Bounds traversal and returned UTF-8 output bytes. Fields you omit follow the workbook's [trust level](../guide/trust-levels.md). |
+### Conversion options
 
-**ToHTMLOptions:**
+`ToJsonOptions`, `ToCsvOptions`, and `ToHtmlOptions` extend `TraversalOptions`,
+accepting `mode` and `limits`. Omitted `limits` fields follow the workbook's
+[trust level](../guide/trust-levels.md).
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `className` | `string?` | `undefined` | CSS class for the `<table>` element |
+#### `ToJsonOptions`
 
-**FromJSONOptions:**
+Configure header mapping and worksheet traversal when exporting to JSON:
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `startCell` | `string` | `"A1"` | Top-left cell to start writing |
-| `header` | `boolean \| string[]` | `true` | `true` writes the object keys as the header row; `false` writes data rows only; an array sets the header names and column order, and a row key not in it throws a `TypeError` |
-| `limits` | `FromJsonLimits?` | finite secure defaults | Bounds rows, columns, cells, and retained bytes for one import |
-| `formulas` | `'allow' \| 'reject' \| 'text'` | `'allow'` | Treatment of formula objects: write live formulas, throw, or store the formula source as text |
+| Field    | Type                  | Default           | Description                                                                                                            |
+| -------- | --------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `header` | `boolean \| string[]` | `true`            | `true` uses first row as keys; `false` uses column letters; an array supplies custom keys and treats every row as data |
+| `mode`   | `TraversalMode?`      | `'sparse'`        | Worksheet traversal layout (`'sparse'` or `'dense'`)                                                                   |
+| `limits` | `TraversalLimits?`    | Workbook defaults | Traversal row, column, cell, and output byte limits                                                                    |
 
----
+#### `ToCsvOptions`
+
+Configure CSV syntax, formula neutralization, and traversal limits:
+
+| Field           | Type                                   | Default              | Description                                                                      |
+| --------------- | -------------------------------------- | -------------------- | -------------------------------------------------------------------------------- |
+| `delimiter`     | `string`                               | `","`                | Field delimiter character                                                        |
+| `quote`         | `string`                               | `"\""`               | Quote character                                                                  |
+| `lineEnding`    | `string`                               | `"\n"`               | Line ending (`"\n"` or `"\r\n"`)                                                 |
+| `formulaPolicy` | `'spreadsheet-safe' \| 'raw-exchange'` | `'spreadsheet-safe'` | Formula neutralization and delimiter-safe quoting policy                         |
+| `mode`          | `TraversalMode?`                       | `'sparse'`           | Worksheet traversal layout (`'sparse'` or `'dense'`)                             |
+| `limits`        | `TraversalLimits?`                     | Workbook defaults    | Traversal limits; `maxOutputBytes` defaults to `64 MiB` on `untrusted` workbooks |
+
+Under `'spreadsheet-safe'`, `toCSV` neutralizes formula-capable text and quotes
+any field containing `,`, `;`, or `TAB` regardless of `delimiter`, so
+spreadsheets configured for a different list separator still parse one field.
+Select `'raw-exchange'` explicitly for non-spreadsheet consumers that require
+raw text. On `untrusted` workbooks, `limits.maxOutputBytes` cannot exceed
+`64 MiB` (`MAX_CSV_OUTPUT_BYTES`).
+
+#### `ToHtmlOptions`
+
+Configure HTML table styling and traversal limits:
+
+| Field       | Type               | Default           | Description                                                                       |
+| ----------- | ------------------ | ----------------- | --------------------------------------------------------------------------------- |
+| `className` | `string?`          | `undefined`       | CSS class for the `<table>` element                                               |
+| `mode`      | `TraversalMode?`   | `'sparse'`        | Worksheet traversal layout (`'sparse'` or `'dense'`)                              |
+| `limits`    | `TraversalLimits?` | Workbook defaults | Traversal limits; `maxOutputBytes` defaults to `512 MiB` on `untrusted` workbooks |
+
+On `trusted` workbooks, `toHTML` has no default `maxOutputBytes` limit when
+`limits.maxOutputBytes` is omitted.
+
+#### `FromJsonOptions`
+
+Configure target range, header writing, import limits, and formula object
+handling:
+
+| Field       | Type                            | Default                | Description                                                                                                                                         |
+| ----------- | ------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startCell` | `string`                        | `"A1"`                 | Top-left cell to start writing                                                                                                                      |
+| `header`    | `boolean \| string[]`           | `true`                 | `true` writes object keys as header row; `false` writes data only; an array sets header names and column order (unknown row keys throw `TypeError`) |
+| `limits`    | `FromJsonLimits?`               | Finite secure defaults | Bounds rows, columns, cells, and retained bytes for one import                                                                                      |
+| `formulas`  | `'allow' \| 'reject' \| 'text'` | `'allow'`              | Handling of `{ type: 'formula' }` objects: write live formulas, throw `TypeError`, or store source as text                                          |

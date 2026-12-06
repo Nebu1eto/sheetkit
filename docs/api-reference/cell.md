@@ -1,13 +1,21 @@
-## Cell Operations
+Cell operations
+===============
 
-### `get_cell_value` / `getCellValue`
+Read, write, and format individual cell values across sheets.
 
-Read the typed value of a single cell.
+
+Reading and writing cells
+-------------------------
+
+### `get_cell_value(sheet, cell)` / `getCellValue(sheet, cell)`
+
+Read the typed value of a single cell. Missing or blank cells return
+`CellValue::Empty` in Rust and `null` in TypeScript.
 
 **Rust:**
 
-```rust
-use sheetkit::{Workbook, CellValue};
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
 
 let wb = Workbook::open("data.xlsx")?;
 let value: CellValue = wb.get_cell_value("Sheet1", "B3")?;
@@ -17,95 +25,173 @@ match value {
     CellValue::Number(n) => println!("Number: {n}"),
     CellValue::Bool(b) => println!("Bool: {b}"),
     CellValue::Date(serial) => println!("Date serial: {serial}"),
-    CellValue::Formula { expr, result } => println!("Formula: ={expr}"),
+    CellValue::Formula { expr, .. } => println!("Formula: ={expr}"),
     CellValue::Error(e) => println!("Error: {e}"),
     CellValue::RichString(runs) => println!("Rich text with {} runs", runs.len()),
     CellValue::Empty => println!("Empty"),
 }
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("data.xlsx");
 const value = wb.getCellValue("Sheet1", "B3");
-// value is: string | number | boolean | DateValue | FormulaValue | null
+// value: string | number | boolean | DateValue | FormulaValue | null
 // A formula cell returns { type: "formula", formula, result? } with its cached result.
-```
+~~~~
 
 #### How stored values are read
 
-`get_cell_value`, `get_rows`, `get_cols`, the streaming reader, and the row buffers behind `getRows`, `toJSON`, and `toCSV` share one classification, so a cell reads the same through every API:
+`get_cell_value`, `get_rows`, `get_cols`, the streaming reader, and the row
+buffers behind `getRows`, `toJSON`, and `toCSV` share one classification, so a
+cell reads identically through every API:
 
-- A number cell (`t="n"`, no type, or an unknown type) must hold a finite number. `NaN`, infinities, overflowing literals such as `1e999`, and other non-numeric text fail with an `invalid number` error. Surrounding XML whitespace is ignored.
-- A shared-string cell (`t="s"`) must hold an index into the shared string table. A malformed or out-of-range index is an error.
-- An error cell (`t="e"`) whose text is not an Excel error token such as `#N/A` reads as a string.
-- A boolean cell reads `true` for `1` or `true` in any letter case, and `false` otherwise.
-- An inline string reads as its direct text followed by every rich-text run. Phonetic runs are not part of the value. CDATA sections and character references are ordinary text.
-- A cached formula result follows the same rules. A cached value they reject reads as no cached result.
+ -  A number cell (`t="n"`, no `t` attribute, or an unknown type) must hold a
+    finite number. `NaN`, infinities, overflowing literals such as `1e999`, and
+    other non-numeric text fail with an `invalid number` error. Surrounding XML
+    whitespace is ignored.
+ -  A shared-string cell (`t="s"`) must hold a valid index into the shared
+    string table. A malformed or out-of-range index returns an error.
+ -  An error cell (`t="e"`) whose text is not an Excel error token such as
+    `#N/A` reads as a string.
+ -  A boolean cell reads `true` for `1` or `true` in any letter case, and
+    `false` otherwise.
+ -  An inline string reads as its direct text followed by every rich-text run.
+    Phonetic runs are excluded, and CDATA sections and character references are
+    treated as ordinary text.
+ -  A cached formula result follows the same rules. A cached value rejected by
+    these rules reads as having no cached result.
 
-A read that meets a value these rules reject fails as a whole instead of returning a partial or empty value.
+A read that encounters a value rejected by these rules fails as a whole rather
+than returning a partial or empty value.
 
-### `set_cell_value` / `setCellValue`
+### `set_cell_value(sheet, cell, value)` / `setCellValue(sheet, cell, value)`
 
-Write a value to a cell. Accepts strings, numbers, booleans, date values, or empty/null to clear.
+Write a value to a cell. Pass `CellValue::Empty` in Rust or `null` in
+TypeScript to clear the cell.
 
-Numbers, date serials, and number or date formula cached results must be finite: `NaN` and infinities return `Error::StreamNonFiniteValue` ("streamed numeric values must be finite"), the error the stream writer uses. `set_cell_values`, `set_row_values`, `set_sheet_data`, and buffer transfers apply the same rule. Rich-text run sizes must be finite and greater than 0. In Node.js, an object value needs its own `type` property: `"date"` with an own `serial`, or `"formula"` with an own `formula`. Any other `type`, or one inherited from a prototype, throws instead of writing a date or a formula.
+Numbers, date serials, and numeric or date cached formula results must be
+finite. Passing `NaN` or an infinity returns `Error::StreamNonFiniteValue`
+(`"streamed numeric values must be finite"`), the same error used by
+`StreamWriter`. `set_cell_values`, `set_row_values`, `set_sheet_data`, and
+buffer transfers enforce the same check. Rich-text run font sizes must be
+finite and greater than `0`.
+
+In Node.js, an object value requires an own `type` property: `"date"` with an
+own `serial`, or `"formula"` with an own `formula`. Any other `type`, or a
+`type` inherited from a prototype, throws instead of writing a date or formula.
 
 **Rust:**
 
-```rust
+~~~~ rust
+use sheetkit::CellValue;
+
 wb.set_cell_value("Sheet1", "A1", CellValue::String("Hello".into()))?;
-wb.set_cell_value("Sheet1", "A2", CellValue::Number(42.0))?;
-wb.set_cell_value("Sheet1", "A3", CellValue::Bool(true))?;
-wb.set_cell_value("Sheet1", "A4", CellValue::Empty)?;
+wb.set_cell_value("Sheet1", "B1", CellValue::Number(42.0))?;
+wb.set_cell_value("Sheet1", "C1", CellValue::Bool(true))?;
+wb.set_cell_value("Sheet1", "D1", CellValue::Empty)?;
 
 // Date from jiff types
 let date = jiff::civil::date(2025, 1, 15);
-wb.set_cell_value("Sheet1", "A5", CellValue::from(date))?;
-```
+wb.set_cell_value("Sheet1", "E1", CellValue::from(date))?;
 
-In Rust, `CellValue` implements `From<jiff::civil::Date>` and `From<jiff::civil::DateTime>`. See [Date Conversion Functions](./advanced.md#date-conversion-functions-rust-only) for `date_to_serial`, `datetime_to_serial`, `serial_to_date`, and `serial_to_datetime`.
+// Formula
+wb.set_cell_value(
+    "Sheet1",
+    "F1",
+    CellValue::Formula {
+        expr: "SUM(A1:B1)".into(),
+        result: None,
+    },
+)?;
+~~~~
+
+In Rust, `CellValue` implements `From<jiff::civil::Date>` and
+`From<jiff::civil::DateTime>`. See
+[Date conversion functions](./advanced.md#date-conversion-functions-rust-only)
+for `date_to_serial`, `datetime_to_serial`, `serial_to_date`, and
+`serial_to_datetime`.
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 wb.setCellValue("Sheet1", "A1", "Hello");
-wb.setCellValue("Sheet1", "A2", 42);
-wb.setCellValue("Sheet1", "A3", true);
-wb.setCellValue("Sheet1", "A4", null); // clear cell
+wb.setCellValue("Sheet1", "B1", 42);
+wb.setCellValue("Sheet1", "C1", true);
+wb.setCellValue("Sheet1", "D1", null); // clear cell
 
 // Date value
-wb.setCellValue("Sheet1", "A5", { type: "date", serial: 45000 });
-```
+wb.setCellValue("Sheet1", "E1", { type: "date", serial: 45000 });
 
-### CellValue Type Mapping
+// Formula value
+wb.setCellValue("Sheet1", "F1", { type: "formula", formula: "SUM(A1:B1)" });
+~~~~
 
-| Rust Variant | TypeScript Type | Description |
-| --- | --- | --- |
-| `CellValue::String(String)` | `string` | Text value |
-| `CellValue::Number(f64)` | `number` | Numeric value (integers stored as f64) |
-| `CellValue::Bool(bool)` | `boolean` | Boolean value |
-| `CellValue::Date(f64)` | `DateValue` | Date as Excel serial number |
-| `CellValue::Formula { expr, result }` | `FormulaValue` / `FormulaValueInput` | `getCellValue` returns `FormulaValue`; `getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput` |
-| `CellValue::Error(String)` | `string` | Error value (e.g., "#DIV/0!") |
-| `CellValue::RichString(Vec<RichTextRun>)` | `string` | Rich text (returned as concatenated plain text in TS) |
-| `CellValue::Empty` | `null` | Empty cell |
+> Both Rust and TypeScript fail if the sheet name does not exist or the cell
+> reference is invalid.
 
-### Text and Error Value Rules
 
-- Text whose UTF-8 length exceeds 32,767 bytes is rejected with `CellValueTooLong` (`cell value too long` in TypeScript). For rich text the lengths of all runs are added together.
-- An error value (`CellValue::Error`, or a formula result with `valueType: "error"`) must be one of Excel's error tokens: `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, `#BUSY!` or `#PYTHON!`. Any other value is rejected with `InvalidArgument`. This applies to `set_cell_value`, `set_cell_values`, `set_sheet_data`, the raw buffer transfer and the stream writer.
-- XML 1.0 forbids U+0000–U+001F except TAB, LF, and CR, and also forbids U+FFFE, U+FFFF, and lone surrogates (which cannot occur in Rust strings). In generated XML, SheetKit escapes these characters in spreadsheet cell strings and legacy note (comment) text using Excel's `_xHHHH_` form (for example `_x0001_`) and decodes them on open, so the value round-trips. A literal `_xHHHH_` sequence in those fields is saved as `_x005F_xHHHH_`, as Excel does, and `_xHHHH_` escapes in files written by Excel are decoded on open. In other generated XML fields (including threaded-comment text, names, hyperlinks, document properties, styles, charts, and so on), these characters are removed when the workbook is saved.
-- In generated XML, a carriage return in normal character data is saved as `&#13;`, and a tab, line feed, or carriage return in an attribute value is saved as a numeric character reference (comments, CDATA sections, and processing instructions pass through apart from character removal), so other XML readers see the value SheetKit stored.
+Cell value types and rules
+--------------------------
 
-### DateValue (TypeScript)
+### `CellValue` type mapping
 
-The exported TypeScript types for dates and cell values:
+The table below maps each Rust `CellValue` variant to its TypeScript
+representation across SheetKit read and write APIs.
 
-```typescript
+| Rust Variant                              | TypeScript Type                      | Description                                                                                                                                                                                            |
+| ----------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CellValue::Empty`                        | `null`                               | Empty cell                                                                                                                                                                                             |
+| `CellValue::String(String)`               | `string`                             | Text value                                                                                                                                                                                             |
+| `CellValue::Number(f64)`                  | `number`                             | Numeric value (integers stored as `f64`)                                                                                                                                                               |
+| `CellValue::Bool(bool)`                   | `boolean`                            | Boolean value                                                                                                                                                                                          |
+| `CellValue::Date(f64)`                    | `DateValue`                          | Date stored as an Excel serial number                                                                                                                                                                  |
+| `CellValue::Formula { expr, result }`     | `FormulaValue` / `FormulaValueInput` | `getCellValue` returns `FormulaValue`; `getRows` adds `formula`; `SheetData` returns the expression as the cell value; `getRowsRaw` stores it in `cellStringValues`; writes accept `FormulaValueInput` |
+| `CellValue::Error(String)`                | `string`                             | Error token such as `"#DIV/0!"`                                                                                                                                                                        |
+| `CellValue::RichString(Vec<RichTextRun>)` | `string`                             | Rich text (returned as concatenated plain text in TypeScript)                                                                                                                                          |
+
+### Text and error value rules
+
+Text and XML serialization enforce the following limits and escaping rules:
+
+ -  **Maximum text length**: Text whose UTF-8 byte length exceeds
+    `32,767 bytes` is rejected with `CellValueTooLong` (`cell value too long`
+    in TypeScript). For rich text, SheetKit sums the byte lengths of all runs.
+ -  **Allowed error tokens**: An error value (`CellValue::Error`, or a formula
+    result with `valueType: "error"`) must be one of Excel's error tokens:
+    `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`,
+    `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`,
+    `#CONNECT!`, `#BUSY!`, or `#PYTHON!`. Any other value is rejected with
+    `InvalidArgument` across `set_cell_value`, `set_cell_values`,
+    `set_sheet_data`, raw buffer transfer, and `StreamWriter`.
+ -  **Forbidden XML 1.0 characters**: XML 1.0 forbids `U+0000` through `U+001F`
+    (except TAB, LF, and CR), `U+FFFE`, `U+FFFF`, and lone surrogates (which
+    cannot occur in Rust strings). In spreadsheet cell strings and legacy note
+    (comment) text, SheetKit escapes these characters using Excel's `_xHHHH_`
+    notation (such as `_x0001_`) on save and decodes them on open. A literal
+    `_xHHHH_` sequence in those fields is saved as `_x005F_xHHHH_`, matching
+    Excel, and Excel's `_xHHHH_` escapes are decoded on open. In all other
+    generated XML fields (threaded comments, defined names, hyperlinks,
+    document properties, styles, charts), disallowed characters are stripped on
+    save.
+ -  **Whitespace preservation**: In generated XML, a carriage return in
+    character data is written as `&#13;`, and a tab, line feed, or carriage
+    return inside an attribute value is written as a numeric character
+    reference so external XML readers preserve the stored characters. Comments,
+    CDATA sections, and processing instructions pass through unchanged except
+    for disallowed character removal.
+
+### `DateValue` (TypeScript)
+
+TypeScript exports the following types for date and cell inputs:
+
+~~~~ typescript
 interface DateValue {
-  type: "date";   // always "date"
-  serial: number;  // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
+  type: "date";       // always "date"
+  serial: number;     // Excel serial number (1 = 1900-01-01; 60 maps to 1900-02-28)
   iso: string | null; // ISO 8601 string when converted, or null on failure
 }
 
@@ -136,122 +222,220 @@ type CellValueInput =
   | DateValueInput
   | FormulaValueInput
   | null;
-```
+~~~~
 
-Write APIs (`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`, `fromJSON`, and `JsStreamWriter`'s `writeRow`, `writeRows`, `writeRowWithStyle`) accept `CellValueInput`, so `iso` can be omitted when writing a date:
+Write APIs (`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`,
+`fromJSON`, and `JsStreamWriter`'s `writeRow`, `writeRows`,
+`writeRowWithStyle`) accept `CellValueInput`, so you can omit `iso` when
+writing a date:
 
-```typescript
+~~~~ typescript
 wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45000 });
-```
+~~~~
 
-Native `JsStreamWriter` methods declare wider `string` fields for `type` and `valueType` (re-exported as `NativeDateValueInput`, `NativeFormulaValueInput`, and `NativeFormulaResultValueInput`), so any `CellValueInput` is structurally assignable to the native writer input. At runtime, both `JsStreamWriter` and the `Workbook` cell-write methods (`setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`) share the native conversion: they check the top-level `type` and a cached result's `valueType`, and for a cached date they use `date.serial` without checking that `date.type` equals `'date'`, while `fromJSON` with `formulas: 'allow'` checks it. The `FormulaResultValueInput` declaration includes `valueType: 'formula'`, but write APIs reject nested formula results and unknown `valueType` values. At runtime, `'empty'` requires no payload field, `'boolean'` requires `boolValue`, `'number'` requires `numberValue`, `'date'` requires `date`, and `'string'` and `'error'` require `value`. In `fromJSON`, cached result values are validated only with the default `formulas: 'allow'` (which also rejects any defined payload field `value`, `numberValue`, `boolValue`, or `date` that does not match `valueType`, and requires finite `numberValue` and `date.serial`, `date.type === 'date'`, and strings of at most 32,767 UTF-8 bytes). With `formulas: 'text'`, `fromJSON` stores the formula source as text without validating the `result` value (an own accessor property on `result` is still rejected). With `formulas: 'reject'`, it rejects the formula object itself. `fromJSON` does not store `iso`, and a supplied `iso` string counts toward its retained-byte limit (`limits.maxRetainedBytes`).
+> A combined date-and-time serial adds the fraction of a day since midnight to
+> the integer day serial (for example, `0.5` is noon). Excel's 1900 leap-year
+> bug treats 1900 as a leap year: SheetKit maps serial `60` to `1900-02-28` and
+> serial `61` to `1900-03-01`.
 
-Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`, `SheetData`, `toJSON`, and `formula.result.date` in `getRows`, `getRowsIterator`, `SheetStreamReader`, and `getCols`) has `type: 'date'`, `serial: number`, and an own `iso` property (`string | null`). Both native reads and `SheetData`/`toJSON` produce the same `iso` strings: `YYYY-MM-DD` for whole-day serials and `YYYY-MM-DDTHH:MM:SS` (rounded to the second) for fractional serials, with a leading `+` for years `10000` through `262142` (such as `+10000-01-01` and `+262142-12-31T23:59:59`). Conversion fails and sets `iso: null` for non-finite values, serials below `1`, serials at `95051806` and above (after `262142-12-31`), and fractional times rounding to `24:00:00`; invalid stored cell values can fail the read before this conversion. For ordinary date cells, `getCols` and `openSheetReader` return the serial in `numberValue` and set `value` only if the ISO conversion succeeds; `getRows` and `getRowsIterator` return `numberValue` without `value`. When writing a date, `serial` determines the stored value and `iso` is optional and ignored (`JsStreamWriter` also accepts `iso: null`; `fromJSON` accepts an omitted, own `undefined`, or `null` `iso`, or a string of at most 64 UTF-8 bytes, without validating ISO syntax or comparing with `serial`). `set_cell_value` / `setCellValue` writes a plain date as a numeric cell with a date style; for newly written values, a `StreamWriter` date cell or a cached formula date result set through the write APIs is written as `t="d"` (`YYYY-MM-DDTHH:MM:SS`) only when `floor(serial)` is in `1..=2958465` (years `1900..=9999`) and the rounded time is below `24:00:00`. Other finite date serials are written as numeric cells without a `t` attribute, retaining any style (`s`) and formula (`<f>`). Unchanged `t="d"` cells already in an opened workbook keep `t="d"` and are not converted to numbers on save. Non-finite date serials are rejected before writing (`Error::StreamNonFiniteValue`, or `TypeError` in `fromJSON`); for cached formula dates, `fromJSON` validates the result value only with `formulas: 'allow'` (see above).
+#### Formula value input
 
-### Date Detection
+Native `JsStreamWriter` methods declare wider `string` types for `type` and
+`valueType` (re-exported as `NativeDateValueInput`, `NativeFormulaValueInput`,
+and `NativeFormulaResultValueInput`), so any `CellValueInput` is structurally
+assignable to native writer inputs. At runtime, `JsStreamWriter` and `Workbook`
+cell-write methods (`setCellValue`, `setCellValues`, `setRowValues`,
+`setSheetData`) share one native conversion path:
 
-Cells with built-in date number formats (IDs 14-22 and 45-47) are automatically read as `CellValue::Date` in Rust, or `DateValue` in TypeScript. Custom number formats containing date/time tokens (y, m, d, h, s) are also detected.
+ -  They validate the top-level `type` and the cached result's `valueType`.
+ -  Although `FormulaResultValueInput` includes `valueType: "formula"` in its
+    type union, write APIs reject nested formula results and unknown
+    `valueType` strings.
+ -  Each `valueType` requires its matching payload field: `"empty"` needs no
+    payload, `"boolean"` requires `boolValue`, `"number"` requires
+    `numberValue`, `"date"` requires `date`, and `"string"` and `"error"`
+    require `value`.
+ -  Native cell-write APIs read `date.serial` on cached formula dates without
+    checking `date.type === "date"`, whereas `fromJSON` with
+    `formulas: "allow"` enforces `date.type === "date"`.
 
-### `get_cell_formatted_value` / `getCellFormattedValue`
+#### Date serial and ISO formatting
 
-Return the display text for a cell by applying its number format. For numeric cells with a format style (date, percentage, thousands separator, etc.), the raw value is rendered through the format code. String cells return their text as-is. Empty cells return an empty string.
+Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`,
+`SheetData`, `toJSON`, and `formula.result.date` in `getRows`,
+`getRowsIterator`, `SheetStreamReader`, and `getCols`) includes `type: "date"`,
+`serial: number`, and an own `iso` property (`string | null`). Native reads and
+`SheetData`/`toJSON` produce identical `iso` output:
+
+ -  **Formatting**: Whole-day serials format as `YYYY-MM-DD`, and fractional
+    serials format as `YYYY-MM-DDTHH:MM:SS` rounded to the nearest second.
+    Years `10000` through `262142` include a leading `+` (for example,
+    `+10000-01-01` and `+262142-12-31T23:59:59`).
+ -  **Conversion failure (`iso: null`)**: Conversion fails for non-finite
+    values, serials below `1` (`1900-01-01`), serials at or above `95,051,806`
+    (after `262142-12-31`), and fractional times that round up to `24:00:00`.
+    Invalid stored cell XML can still fail the read before ISO conversion runs.
+ -  **Column vs. row iterators**: For ordinary date cells, `getCols` and
+    `openSheetReader` place the serial in `numberValue` and set `value` only
+    when ISO conversion succeeds. `getRows` and `getRowsIterator` return
+    `numberValue` without `value`.
+ -  **Writing dates**: `serial` determines the stored value and `iso` is
+    optional and ignored (`JsStreamWriter` also accepts `iso: null`).
+    `set_cell_value` / `setCellValue` writes a plain date as a numeric cell
+    with a date style. For newly written values, `StreamWriter` date cells and
+    cached formula date results are written as `t="d"` (`YYYY-MM-DDTHH:MM:SS`)
+    only when `floor(serial)` is in `1..=2,958,465` (years `1900` through
+    `9999`) and the rounded time is below `24:00:00`. Other finite date serials
+    are written as numeric cells without a `t` attribute while retaining their
+    style (`s`) and formula (`<f>`).
+ -  **Existing `t="d"` cells**: Unchanged `t="d"` cells in an opened workbook
+    keep `t="d"` on save instead of being converted to numbers. Non-finite date
+    serials are rejected before writing (`Error::StreamNonFiniteValue`, or
+    `TypeError` in `fromJSON`).
+
+#### `fromJSON` date handling
+
+`fromJSON` handles `iso` strings and formula results according to the selected
+`formulas` mode:
+
+ -  With the default `formulas: "allow"`, `fromJSON` validates cached formula
+    results: any payload field (`value`, `numberValue`, `boolValue`, or `date`)
+    that does not match `valueType` is rejected, `numberValue` and
+    `date.serial` must be finite, cached dates require `date.type === "date"`,
+    and strings must be at most `32,767 bytes` in UTF-8.
+ -  With `formulas: "text"`, `fromJSON` stores the formula expression as text
+    without validating `result` (an own accessor property on `result` is still
+    rejected).
+ -  With `formulas: "reject"`, `fromJSON` rejects formula objects.
+ -  For `DateValueInput`, `fromJSON` accepts an omitted, own `undefined`, or
+    `null` `iso`, or a string of up to `64 bytes` in UTF-8 without validating
+    ISO syntax or comparing it against `serial`. `fromJSON` does not store
+    `iso`, though any supplied `iso` string counts toward
+    `limits.maxRetainedBytes`.
+
+### Date detection
+
+Cells with built-in date number formats (IDs 14–22 and 45–47) are read as
+`CellValue::Date` in Rust or `DateValue` in TypeScript. Custom number formats
+containing date or time tokens (`y`, `m`, `d`, `h`, `s`) are also detected as
+dates.
+
+
+Formatting and occupancy
+------------------------
+
+### `get_cell_formatted_value(sheet, cell)` / `getCellFormattedValue(sheet, cell)`
+
+Return the display text for a cell by applying its number format. Numeric cells
+with a format style (date, percentage, thousands separator, and so on) are
+rendered through that format code. String cells return their text as stored,
+and empty cells return an empty string.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::Workbook;
 
 let wb = Workbook::open("data.xlsx")?;
 let formatted: String = wb.get_cell_formatted_value("Sheet1", "A1")?;
-// e.g., "1,234.50" for a number with #,##0.00 format
-// e.g., "2024-12-31" for a date serial with yyyy-mm-dd format
-```
+// e.g. "1,234.50" for a number with "#,##0.00" format
+// e.g. "2024-12-31" for a date serial with "yyyy-mm-dd" format
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
 const wb = await Workbook.open("data.xlsx");
 const text = wb.getCellFormattedValue("Sheet1", "A1");
 // "1,234.50", "2024-12-31", "85.00%", etc.
-```
+~~~~
 
-### `format_number` / `formatNumber`
+### `format_number(value, format_code)` / `formatNumber(value, formatCode)`
 
-Standalone utility that formats a numeric value using an Excel format code string. This does not require a workbook instance.
+Format a numeric value using an Excel format code string without requiring a
+workbook instance.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::format_number;
 
 assert_eq!(format_number(1234.5, "#,##0.00"), "1,234.50");
 assert_eq!(format_number(0.85, "0.00%"), "85.00%");
 assert_eq!(format_number(45657.0, "yyyy-mm-dd"), "2024-12-31");
 assert_eq!(format_number(0.5, "h:mm AM/PM"), "12:00 PM");
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 import { formatNumber } from "@sheetkit/node";
 
 formatNumber(1234.5, "#,##0.00");   // "1,234.50"
 formatNumber(0.85, "0.00%");        // "85.00%"
 formatNumber(45657, "yyyy-mm-dd");  // "2024-12-31"
 formatNumber(0.5, "h:mm AM/PM");    // "12:00 PM"
-```
+~~~~
 
-Supported format features:
+The table below lists the Excel format features supported by `format_number` /
+`formatNumber`.
 
-| Feature | Examples | Description |
-| --- | --- | --- |
-| General | `General` | Default display format |
-| Integer / Decimal | `0`, `0.00`, `#,##0.00` | Digit placeholders with optional thousands separator |
-| Percentage | `0%`, `0.00%` | Multiplies by 100 and appends % |
-| Scientific | `0.00E+00` | Exponential notation |
-| Date | `m/d/yyyy`, `yyyy-mm-dd`, `d-mmm-yy` | Date from Excel serial number |
-| Time | `h:mm`, `h:mm:ss`, `h:mm AM/PM` | Time from fractional day |
-| Date + Time | `m/d/yyyy h:mm` | Combined date and time |
-| Fractions | `# ?/?`, `# ??/??` | Fractional representation |
-| Multi-section | `pos;neg;zero;text` | Up to 4 sections separated by `;` |
-| Color codes | `[Red]0.00` | Color tags are parsed and stripped |
-| Literal text | `"text"`, `\x` | Quoted strings and escaped characters |
+| Feature           | Examples                             | Description                                          |
+| ----------------- | ------------------------------------ | ---------------------------------------------------- |
+| General           | `General`                            | Default display format                               |
+| Integer / Decimal | `0`, `0.00`, `#,##0.00`              | Digit placeholders with optional thousands separator |
+| Percentage        | `0%`, `0.00%`                        | Multiplies by 100 and appends `%`                    |
+| Scientific        | `0.00E+00`                           | Exponential notation                                 |
+| Date              | `m/d/yyyy`, `yyyy-mm-dd`, `d-mmm-yy` | Date from an Excel serial number                     |
+| Time              | `h:mm`, `h:mm:ss`, `h:mm AM/PM`      | Time from a fractional day                           |
+| Date + Time       | `m/d/yyyy h:mm`                      | Combined date and time                               |
+| Fractions         | `# ?/?`, `# ??/??`                   | Fractional representation                            |
+| Multi-section     | `pos;neg;zero;text`                  | Up to four sections separated by `;`                 |
+| Color codes       | `[Red]0.00`                          | Color tags are parsed and stripped                   |
+| Literal text      | `"text"`, `\x`                       | Quoted strings and escaped characters                |
 
-A format code longer than 4,096 bytes is not interpreted, and the value is formatted as `General` instead. Excel limits a custom format code to 255 characters, so this affects only malformed or hostile codes. The same rule applies to `get_cell_formatted_value` / `getCellFormattedValue` and to the `TEXT` formula function.
+A format code longer than `4,096 bytes` is not interpreted and falls back to
+`General`. Because Excel limits custom format codes to 255 characters, this cap
+affects only malformed or hostile inputs. The same limit applies to
+`get_cell_formatted_value` / `getCellFormattedValue` and the `TEXT` formula
+function.
 
-### `builtin_format_code` / `builtinFormatCode`
+### `builtin_format_code(id)` / `builtinFormatCode(id)`
 
-Look up the format code string for a built-in number format ID (0-49). Returns `None`/`null` for unrecognized IDs.
+Look up the format code string for a built-in number format ID (`0`–`49`).
+Returns `None` in Rust or `null` in TypeScript for unrecognized IDs.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::builtin_format_code;
 
 assert_eq!(builtin_format_code(0), Some("General"));
 assert_eq!(builtin_format_code(14), Some("m/d/yyyy"));
 assert_eq!(builtin_format_code(100), None);
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 import { builtinFormatCode } from "@sheetkit/node";
 
 builtinFormatCode(0);   // "General"
 builtinFormatCode(14);  // "m/d/yyyy"
 builtinFormatCode(100); // null
-```
+~~~~
 
 ### `get_occupied_cells(sheet)` (Rust only)
 
-Return a list of `(col, row)` coordinate pairs for every non-empty cell in a sheet. Both values are 1-based. Useful for iterating only over cells that contain data without scanning the entire grid.
+Return `(col, row)` coordinate pairs for every non-empty cell in a sheet. Both
+values are 1-based, letting you iterate over populated cells without scanning
+the full grid.
 
-```rust
+~~~~ rust
 let cells = wb.get_occupied_cells("Sheet1")?;
 for (col, row) in &cells {
-    println!("Cell at col {}, row {}", col, row);
+    println!("Cell at col {col}, row {row}");
 }
-```
-
----
+~~~~

@@ -1,102 +1,102 @@
-# SheetKit API Reference
+SheetKit API Reference
+======================
 
-SheetKit is a high-performance SpreadsheetML library for Rust and TypeScript. This document covers every public API method available in both the Rust crate and the TypeScript package.
+This reference documents every public method, type, and configuration option in
+the `sheetkit` Rust crate and the `@sheetkit/node` TypeScript package. Each
+section provides code examples under `**Rust:**` and `**TypeScript:**` headings.
 
----
+For task-oriented walkthroughs, see the [User Guide](../guide/index.md).
 
-## Table of Contents
 
-### Core Operations
+Reference by topic
+------------------
 
-- **[Workbook I/O](./workbook.md)**
-  Create new workbooks, open existing files (.xlsx, .xlsm, .xltx, .xltm, .xlam), save with various options, detect file format, preserve VBA projects, handle encrypted files, and use partial reading options for large files.
+The API reference spans 17 topic pages grouped by workflow area.
 
-- **[Cell Operations](./cell.md)**
-  Read and write cell values (string, number, boolean, date, formula, error, empty), batch get/set operations, and understand cell value type conversions between Rust and TypeScript.
+### Core operations
 
-- **[Sheet Management](./sheet.md)**
-  Create new sheets, delete existing sheets, rename sheets, copy sheets within or across workbooks, reorder sheets, get/set active sheet, and list all sheet names.
+These pages cover workbook lifecycle, sheet management, cell values, and
+row/column manipulation.
 
-- **[Row and Column Operations](./row-column.md)**
-  Insert and delete rows/columns, duplicate ranges, set heights and widths, hide/unhide rows and columns, manage outline levels for grouping, and apply styles to entire rows or columns.
+ -  **[Workbook I/O](./workbook.md)**: Create, open, and save `.xlsx`, `.xlsm`,
+    `.xltx`, `.xltm`, and `.xlam` files, read and write buffers, manage trust
+    levels and resource limits, configure `OpenOptions` and `SaveOptions`,
+    detect or set `WorkbookFormat`, and preserve VBA projects.
+ -  **[Sheet management](./sheet.md)**: Create, delete, rename, copy, list, and
+    activate sheets, and check Excel sheet-name constraints.
+ -  **[Cell operations](./cell.md)**: Read and write cell values, convert
+    `CellValue` and `DateValue` types, format values, and inspect date
+    detection rules.
+ -  **[Row and column operations](./row-column.md)**: Insert, delete,
+    duplicate, resize, hide, group, and style rows and columns, and iterate
+    over rows and columns.
 
-### Styling and Formatting
+### Styling and formatting
 
-- **[Styles](./style.md)**
-  Define and apply cell styles including fonts (bold, italic, size, color), fills (solid, gradient, pattern), borders (style, color, thickness), alignment (horizontal, vertical, rotation, wrap text), number formats (built-in and custom), and cell protection.
+This page covers cell styling primitives and gradient fills.
 
-### Content and Visualization
+ -  **[Styles](./style.md)**: Define and apply fonts, solid and gradient fills,
+    borders, alignment, number formats, and cell protection.
 
-- **[Charts](./chart.md)**
-  Create and configure 43 chart types (column, bar, line, pie, scatter, area, doughnut, radar, surface, bubble, stock, combo, and more), customize titles, legends, axes, data series, and 3D view options.
+### Content and visualization
 
-- **[Images](./image.md)**
-  Insert images in 11 formats (PNG, JPEG, GIF, BMP, ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ), position and size images, manage image anchoring, and retrieve image metadata.
+These pages cover charts, images, geometric shapes, slicers, and form controls.
 
-- **[Shapes](./shape.md)**
-  Add preset geometric shapes (rectangles, circles, arrows, callouts, stars, and more) with customizable position, size, fill, border, and text content.
+ -  **[Charts](./chart.md)**: Create and configure 57 chart types
+    (`ChartConfig`, `ChartSeries`, `View3DConfig`) with custom titles, legends,
+    axes, and 3D views.
+ -  **[Images](./image.md)**: Insert images in 11 formats (PNG, JPEG, GIF, BMP,
+    ICO, TIFF, SVG, EMF, EMZ, WMF, WMZ), control anchoring and size
+    (`ImageConfig`), and retrieve `PictureInfo` metadata.
+ -  **[Shapes](./shape.md)**: Add preset geometric shapes (`ShapeType`,
+    `ShapeConfig`) with custom position, size, fill, border, and text content.
+ -  **[Slicers](./slicer.md)**: Add visual filters for Excel tables
+    (`SlicerConfig`) and inspect `SlicerInfo` metadata and item selection.
+ -  **[Form controls](./form-control.md)**: Add interactive buttons, check
+    boxes, option buttons, spin buttons, scroll bars, group boxes, and labels
+    (`FormControlConfig`, `FormControlInfo`) with cell links and macro bindings.
 
-- **[Slicers](./slicer.md)**
-  Create visual filters for Excel tables, configure slicer appearance, manage slicer items and selection, and control slicer position and size.
+### Data features and formulas
 
-- **[Form Controls](./form-control.md)**
-  Add interactive form controls: buttons, check boxes, option buttons (radio buttons), spin buttons, scroll bars, group boxes, and labels with cell linking and macro assignment.
+These pages cover worksheet data structures, serialization utilities, and
+formula evaluation.
 
-### Data Features
+ -  **[Data features](./data-features.md)**: Merge cells, manage hyperlinks,
+    apply data validation and conditional formatting, add legacy comments,
+    configure auto-filters and Excel tables, and convert data to or from JSON,
+    CSV, and HTML.
+ -  **[Formulas](./formula.md)**: Evaluate formulas across 164 built-in
+    functions, configure `FormulaLimits` and `CellDataProvider`, and control
+    whole-column/row references and blank-cell handling.
 
-- **[Data Features](./data-features.md)**
-  Merge cells, create hyperlinks, apply data validation rules (list, number, date, text length, custom), add comments and threaded comments (Excel 2019+), enable auto-filter, apply conditional formatting (17 rule types), create and manage Excel tables, and use data conversion utilities (to/from JSON, CSV, HTML, SVG).
+### Streaming and large files
 
-### Advanced Features
+This page covers streaming readers/writers and raw binary buffer transfers.
 
-- **[Advanced](./advanced.md)**
-  Freeze and split panes, configure page layout and print settings, define named ranges, set document properties (author, title, subject, keywords, etc.), protect workbooks and sheets with passwords, evaluate formulas (110+ functions), create pivot tables, use StreamWriter for memory-efficient large file generation, access utility functions, add sparklines, work with theme colors, create rich text with inline formatting, encrypt and decrypt files, configure sheet view options (gridlines, zoom, formulas), and control sheet visibility (visible, hidden, very hidden).
+ -  **[Streaming and bulk transfer](./streaming-and-transfer.md)**: Generate
+    large sheets with `StreamWriter`, read rows forward with
+    `SheetStreamReader`, and transfer cell data in bulk using `getRowsBuffer`,
+    `getRowsBufferV2`, `SheetData`, and `setSheetDataBuffer`.
 
----
+### Security and layout
 
-## Quick Navigation by Topic
+These pages cover file encryption, protection settings, print layout, and view
+state.
 
-**Core Operations:**
-- [Workbook I/O](./workbook.md)
-- [Cell Operations](./cell.md)
-- [Sheet Management](./sheet.md)
+ -  **[Security and protection](./security-and-protection.md)**: Encrypt and
+    decrypt files with passwords, and configure workbook and sheet protection.
+ -  **[Layout and views](./layout-and-views.md)**: Configure freeze and split
+    panes, page layout and print settings, sheet view options (gridlines, zoom,
+    formula display), and sheet visibility.
 
-**Row and Column Management:**
-- [Row and Column Operations](./row-column.md)
+### Errors and advanced features
 
-**Styling and Formatting:**
-- [Styles](./style.md)
-- [Conditional Formatting](./data-features.md#conditional-formatting) (in Data Features)
+These pages cover structured error handling, workbook metadata, pivot tables,
+sparklines, and utility helpers.
 
-**Data and Content:**
-- [Cell Operations](./cell.md)
-- [Data Features](./data-features.md) (merge cells, hyperlinks, validation, comments, filters, tables, data conversion)
-- [Charts](./chart.md)
-- [Images](./image.md)
-- [Form Controls](./form-control.md)
-
-**Advanced Features:**
-- [Freeze/Split Panes](./advanced.md#freeze-split-panes)
-- [Page Layout](./advanced.md#page-layout)
-- [Defined Names](./advanced.md#defined-names)
-- [Document Properties](./advanced.md#document-properties)
-- [Workbook Protection](./advanced.md#workbook-protection)
-- [Sheet Protection](./advanced.md#sheet-protection)
-- [Formula Evaluation](./advanced.md#formula-evaluation)
-- [Pivot Tables](./advanced.md#pivot-tables)
-- [StreamWriter](./advanced.md#streamwriter)
-- [Utility Functions](./advanced.md#utility-functions)
-- [Sparklines](./advanced.md#sparklines)
-- [Theme Colors](./advanced.md#theme-colors)
-- [Rich Text](./advanced.md#rich-text)
-- [File Encryption](./advanced.md#file-encryption)
-- [Sheet View Options](./advanced.md#sheet-view-options)
-- [Sheet Visibility](./advanced.md#sheet-visibility)
-
----
-
-## API Overview
-
-Every section in this reference includes code examples for both **Rust** and **TypeScript/Node.js**. Follow the tabs or code block headers to find the implementation for your language.
-
-For a gentler introduction, see the [User Guide](../guide/index.md).
+ -  **[Errors and limits](./errors.md)**: Handle all 50 Rust `Error` variants,
+    `ResourceLimitError`, and `isResourceLimitError` in TypeScript.
+ -  **[Advanced features](./advanced.md)**: Configure defined names, document
+    properties, pivot tables, sparklines, theme colors, rich text, threaded
+    comments, VBA project extraction, and Rust date and cell-reference
+    utilities.

@@ -1,60 +1,91 @@
-## 양식 컨트롤 (Form Controls)
+양식 컨트롤
+===========
 
-시트에 양식 컨트롤을 삽입합니다. SheetKit은 워크시트 컨트롤 메타데이터와 컨트롤 속성 파트를 VML (Vector Markup Language) fallback과 함께 작성하며, 버튼, 체크 박스, 옵션 버튼, 스핀 버튼, 스크롤 바, 그룹 박스, 레이블을 지원합니다.
+워크시트에 양식 컨트롤을 삽입합니다. SheetKit은 워크시트 컨트롤 메타데이터와
+컨트롤 속성 파트를 VML(Vector Markup Language) 폴백과 함께 기록하며, 버튼, 체크
+박스, 옵션 버튼, 스핀 버튼, 스크롤 바, 그룹 박스, 레이블을 지원합니다.
 
-### 지원 컨트롤 타입
 
-| 타입 문자열 | Rust Enum | 설명 |
-|-------------|-----------|------|
-| `button` | `FormControlType::Button` | 명령 버튼 |
-| `checkbox` | `FormControlType::CheckBox` | 체크 박스 |
-| `optionButton` | `FormControlType::OptionButton` | 옵션 (라디오) 버튼 |
-| `spinButton` | `FormControlType::SpinButton` | 스핀 버튼 |
-| `scrollBar` | `FormControlType::ScrollBar` | 스크롤 바 |
-| `groupBox` | `FormControlType::GroupBox` | 그룹 박스 |
-| `label` | `FormControlType::Label` | 레이블 |
+지원 컨트롤 타입
+----------------
 
-컨트롤 타입 문자열은 대소문자를 구분하지 않습니다. `"radio"` (`"optionButton"` 대체), `"spin"` (`"spinButton"` 대체), `"scroll"` (`"scrollBar"` 대체), `"group"` (`"groupBox"` 대체) 등의 별칭도 허용됩니다.
+SheetKit은 7가지 양식 컨트롤 타입을 지원합니다. TypeScript의 타입 문자열(및
+Rust의 `FormControlType::parse`)은 대소문자를 구분하지 않습니다.
+
+| 타입 문자열    | Rust 배리언트                   | 설명              |
+| -------------- | ------------------------------- | ----------------- |
+| `button`       | `FormControlType::Button`       | 명령 버튼         |
+| `checkbox`     | `FormControlType::CheckBox`     | 체크 박스         |
+| `optionButton` | `FormControlType::OptionButton` | 옵션(라디오) 버튼 |
+| `spinButton`   | `FormControlType::SpinButton`   | 스핀 버튼         |
+| `scrollBar`    | `FormControlType::ScrollBar`    | 스크롤 바         |
+| `groupBox`     | `FormControlType::GroupBox`     | 그룹 박스         |
+| `label`        | `FormControlType::Label`        | 레이블            |
+
+`"checkbox"`의 별칭 `"check_box"`·`"check"`, `"optionButton"`의 별칭
+`"option_button"`·`"radio"`·`"radioButton"`·`"radio_button"`, `"spinButton"`의
+별칭 `"spin_button"`·`"spin"`·`"spinner"`, `"scrollBar"`의 별칭
+`"scroll_bar"`·`"scroll"`, `"groupBox"`의 별칭 `"group_box"`·`"group"`도 함께
+허용됩니다.
+
+
+양식 컨트롤 작업
+----------------
 
 ### `add_form_control(sheet, config)` / `addFormControl(sheet, config)`
 
-시트에 양식 컨트롤을 추가합니다.
+`cell`에 고정된 양식 컨트롤을 워크시트에 추가합니다. Rust에서는
+`FormControlConfig`의 편의 생성자 `button`, `checkbox`, `spin_button`,
+`scroll_bar`도 사용할 수 있습니다.
 
-**Rust:**
+`add_form_control`과 `addFormControl`의 매개변수는 다음과 같습니다.
 
-```rust
-use sheetkit::{FormControlConfig, FormControlType};
+| 매개변수 (Rust / TS) | Rust 타입           | TS 타입               | 설명                                  |
+| -------------------- | ------------------- | --------------------- | ------------------------------------- |
+| `sheet`              | `&str`              | `string`              | 대상 워크시트 이름                    |
+| `config`             | `FormControlConfig` | `JsFormControlConfig` | 컨트롤 타입, 배치 셀, 크기, 동작 옵션 |
 
-// Button
+Rust에서 버튼, 셀 연결 체크 박스, 스핀 버튼, 스크롤 바를 추가하는 예제입니다.
+
+~~~~ rust
+use sheetkit::{FormControlConfig, Workbook};
+
+let mut wb = Workbook::new();
+
+// 버튼
 let config = FormControlConfig::button("B2", "Click Me");
 wb.add_form_control("Sheet1", config)?;
 
-// Checkbox with cell link
+// 셀 연결이 포함된 체크 박스
 let mut config = FormControlConfig::checkbox("B4", "Enable Feature");
 config.cell_link = Some("$D$4".to_string());
 config.checked = Some(true);
 wb.add_form_control("Sheet1", config)?;
 
-// Spin button
+// 스핀 버튼
 let config = FormControlConfig::spin_button("E2", 0, 100);
 wb.add_form_control("Sheet1", config)?;
 
-// Scroll bar
+// 스크롤 바
 let config = FormControlConfig::scroll_bar("F2", 0, 200);
 wb.add_form_control("Sheet1", config)?;
-```
+~~~~
 
-**TypeScript:**
+TypeScript에서 같은 양식 컨트롤을 추가하는 예제입니다.
 
-```typescript
-// Button
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = new Workbook();
+
+// 버튼
 wb.addFormControl("Sheet1", {
     controlType: "button",
     cell: "B2",
     text: "Click Me",
 });
 
-// Checkbox with cell link
+// 셀 연결이 포함된 체크 박스
 wb.addFormControl("Sheet1", {
     controlType: "checkbox",
     cell: "B4",
@@ -63,7 +94,7 @@ wb.addFormControl("Sheet1", {
     checked: true,
 });
 
-// Spin button
+// 스핀 버튼
 wb.addFormControl("Sheet1", {
     controlType: "spinButton",
     cell: "E2",
@@ -73,7 +104,7 @@ wb.addFormControl("Sheet1", {
     currentValue: 50,
 });
 
-// Scroll bar
+// 스크롤 바
 wb.addFormControl("Sheet1", {
     controlType: "scrollBar",
     cell: "F2",
@@ -81,88 +112,133 @@ wb.addFormControl("Sheet1", {
     maxValue: 200,
     pageIncrement: 10,
 });
-```
+~~~~
+
+`sheet`가 없으면 `SheetNotFound`를, `cell`이나 `cell_link`가 잘못되었으면
+`InvalidCellReference`를 반환합니다. 알 수 없는 `controlType`을 전달하거나,
+`text` 또는 `macro_name`에 XML 1.0에서 허용되지 않는 문자가 들어 있거나,
+`width`·`height`가 `0` 이하이거나 유한하지 않거나 워크시트 범위를 넘으면
+`InvalidArgument`를 반환합니다. `min_value`가 `max_value`보다 크거나, 숫자
+범위·증감값이 Excel 상한인 `30000`을 넘거나, `increment`·`page_increment`가
+`0`일 때도 `InvalidArgument`를 반환합니다.
 
 ### `get_form_controls(sheet)` / `getFormControls(sheet)`
 
-시트의 모든 양식 컨트롤을 가져옵니다. `FormControlInfo` 객체 배열을 반환합니다.
+`sheet`의 모든 양식 컨트롤을 조회합니다. Rust에서는 `Vec<FormControlInfo>`를,
+TypeScript에서는 `JsFormControlInfo[]`를 반환합니다.
 
-**Rust:**
+`get_form_controls`와 `getFormControls`의 매개변수는 다음과 같습니다.
 
-```rust
+| 매개변수 (Rust / TS) | Rust 타입 | TS 타입  | 설명               |
+| -------------------- | --------- | -------- | ------------------ |
+| `sheet`              | `&str`    | `string` | 대상 워크시트 이름 |
+
+Rust에서 `Sheet1`의 모든 양식 컨트롤을 조회하는 예제입니다.
+
+~~~~ rust
 let controls = wb.get_form_controls("Sheet1")?;
 for ctrl in &controls {
     println!("{:?}: {}", ctrl.control_type, ctrl.cell);
 }
-```
+~~~~
 
-**TypeScript:**
+TypeScript에서 `Sheet1`의 모든 양식 컨트롤을 조회하는 예제입니다.
 
-```typescript
+~~~~ typescript
 const controls = wb.getFormControls("Sheet1");
 for (const ctrl of controls) {
     console.log(`${ctrl.controlType}: ${ctrl.cell}`);
 }
-```
+~~~~
+
+`sheet`가 없으면 `SheetNotFound`를 반환합니다.
 
 ### `delete_form_control(sheet, index)` / `deleteFormControl(sheet, index)`
 
-0부터 시작하는 인덱스로 양식 컨트롤을 삭제합니다.
+워크시트의 컨트롤 목록에서 0부터 시작하는 인덱스로 양식 컨트롤을 삭제합니다.
 
-**Rust:**
+`delete_form_control`과 `deleteFormControl`의 매개변수는 다음과 같습니다.
 
-```rust
+| 매개변수 (Rust / TS) | Rust 타입 | TS 타입  | 설명                          |
+| -------------------- | --------- | -------- | ----------------------------- |
+| `sheet`              | `&str`    | `string` | 대상 워크시트 이름            |
+| `index`              | `usize`   | `number` | 삭제할 컨트롤의 0 기반 인덱스 |
+
+Rust에서 `Sheet1`의 첫 번째 양식 컨트롤을 삭제하는 예제입니다.
+
+~~~~ rust
 wb.delete_form_control("Sheet1", 0)?;
-```
+~~~~
 
-**TypeScript:**
+TypeScript에서 `Sheet1`의 첫 번째 양식 컨트롤을 삭제하는 예제입니다.
 
-```typescript
+~~~~ typescript
 wb.deleteFormControl("Sheet1", 0);
-```
+~~~~
 
-### FormControlConfig 구조
+`sheet`가 없으면 `SheetNotFound`를 반환하며, `index`가 `sheet`의 컨트롤 수
+이상이거나 TypeScript에서 음수 또는 정수가 아닌 값이면 `InvalidArgument`를
+반환합니다.
 
-| 속성 | 타입 | 필수 | 설명 |
-|------|------|------|------|
-| `control_type` / `controlType` | `FormControlType` / `string` | 예 | 컨트롤 타입 (위 표 참조) |
-| `cell` | `string` | 예 | anchor 셀 (좌상단 모서리, 예: `"B2"`) |
-| `width` | `f64` / `number?` | 아니요 | 너비 (포인트 단위, 기본값 자동) |
-| `height` | `f64` / `number?` | 아니요 | 높이 (포인트 단위, 기본값 자동) |
-| `text` | `string?` | 아니요 | 표시 텍스트 (Button, CheckBox, OptionButton, GroupBox, Label) |
-| `macro_name` / `macroName` | `string?` | 아니요 | VBA 매크로 이름 (Button만 해당) |
-| `cell_link` / `cellLink` | `string?` | 아니요 | 값 바인딩을 위한 연결 셀 (CheckBox, OptionButton, SpinButton, ScrollBar) |
-| `checked` | `boolean?` | 아니요 | 초기 선택 상태 (CheckBox, OptionButton) |
-| `min_value` / `minValue` | `u32` / `number?` | 아니요 | 최솟값 (SpinButton, ScrollBar) |
-| `max_value` / `maxValue` | `u32` / `number?` | 아니요 | 최댓값 (SpinButton, ScrollBar) |
-| `increment` | `u32` / `number?` | 아니요 | 단계 증분 (SpinButton, ScrollBar) |
-| `page_increment` / `pageIncrement` | `u32` / `number?` | 아니요 | 페이지 증분 (ScrollBar만 해당) |
-| `current_value` / `currentValue` | `u32` / `number?` | 아니요 | 현재 값 (SpinButton, ScrollBar) |
-| `three_d` / `threeD` | `boolean?` | 아니요 | 3D 음영 활성화 (기본값: true) |
 
-### FormControlInfo 구조
+설정 및 반환 타입
+-----------------
 
-| 속성 | 타입 | 설명 |
-|------|------|------|
-| `control_type` / `controlType` | `FormControlType` / `string` | 컨트롤 타입 |
-| `cell` | `string` | anchor 셀 참조 |
-| `text` | `string?` | 표시 텍스트 |
-| `macro_name` / `macroName` | `string?` | VBA 매크로 이름 |
-| `cell_link` / `cellLink` | `string?` | 연결 셀 참조 |
-| `checked` | `boolean?` | 선택 상태 |
-| `current_value` / `currentValue` | `u32` / `number?` | 현재 값 |
-| `min_value` / `minValue` | `u32` / `number?` | 최솟값 |
-| `max_value` / `maxValue` | `u32` / `number?` | 최댓값 |
-| `increment` | `u32` / `number?` | 단계 증분 |
-| `page_increment` / `pageIncrement` | `u32` / `number?` | 페이지 증분 |
+### `FormControlConfig`
 
-### 참고사항
+`FormControlConfig` 구조체(TypeScript에서는 `JsFormControlConfig`)는 워크시트에
+추가할 양식 컨트롤의 설정을 정의합니다.
 
-- 양식 컨트롤은 DrawingML이 아닌 워크시트 컨트롤 메타데이터와 `xl/ctrlProps/` 파트 및 VML fallback(`xl/drawings/vmlDrawingN.vml`)을 사용합니다.
-- 양식 컨트롤은 같은 시트의 주석(comment)과 공존할 수 있습니다. 둘 다 있는 경우 VML 콘텐츠가 하나의 파일로 병합됩니다.
-- 양식 컨트롤은 차트, 이미지, 도형과도 같은 시트에서 공존할 수 있습니다.
-- `cellLink` 속성은 컨트롤의 값을 시트 셀에 바인딩합니다. 체크 박스의 경우 연결된 셀에 TRUE/FALSE가 설정됩니다. 스핀 버튼과 스크롤 바의 경우 숫자 값이 설정됩니다.
-- 버튼 컨트롤은 `macroName` 속성으로 VBA 매크로를 연결할 수 있습니다.
-- 너비/높이를 지정하지 않으면 컨트롤 타입별로 기본 크기가 자동 적용됩니다.
+| 필드 (Rust / TS)                   | Rust 타입         | TS 타입    | 설명                                                                    |
+| ---------------------------------- | ----------------- | ---------- | ----------------------------------------------------------------------- |
+| `control_type` / `controlType`     | `FormControlType` | `string`   | 컨트롤 타입(필수, [지원 컨트롤 타입](#지원-컨트롤-타입) 참고)           |
+| `cell`                             | `String`          | `string`   | 왼쪽 위 배치 셀(예: `"B2"`, 필수)                                       |
+| `width`                            | `Option<f64>`     | `number?`  | 너비(포인트 단위, 미지정 시 컨트롤 타입별 기본값 적용)                  |
+| `height`                           | `Option<f64>`     | `number?`  | 높이(포인트 단위, 미지정 시 컨트롤 타입별 기본값 적용)                  |
+| `text`                             | `Option<String>`  | `string?`  | Button, CheckBox, OptionButton, GroupBox, Label의 표시 텍스트(선택)     |
+| `macro_name` / `macroName`         | `Option<String>`  | `string?`  | Button 전용 VBA 매크로 이름(선택)                                       |
+| `cell_link` / `cellLink`           | `Option<String>`  | `string?`  | CheckBox, OptionButton, SpinButton, ScrollBar의 값 바인딩 연결 셀(선택) |
+| `checked`                          | `Option<bool>`    | `boolean?` | CheckBox와 OptionButton의 초기 선택 상태(선택)                          |
+| `min_value` / `minValue`           | `Option<u32>`     | `number?`  | SpinButton과 ScrollBar의 최솟값(`0`~`30000`, 선택)                      |
+| `max_value` / `maxValue`           | `Option<u32>`     | `number?`  | SpinButton과 ScrollBar의 최댓값(`0`~`30000`, 선택)                      |
+| `increment`                        | `Option<u32>`     | `number?`  | SpinButton과 ScrollBar의 단계별 증감값(`1`~`30000`, 선택)               |
+| `page_increment` / `pageIncrement` | `Option<u32>`     | `number?`  | ScrollBar 전용 페이지 단위 증감값(`1`~`30000`, 선택)                    |
+| `current_value` / `currentValue`   | `Option<u32>`     | `number?`  | SpinButton과 ScrollBar의 현재 값(선택)                                  |
+| `three_d` / `threeD`               | `Option<bool>`    | `boolean?` | 3D 음영 사용 여부(선택, 기본값: `true`)                                 |
 
----
+### `FormControlInfo`
+
+`FormControlInfo` 구조체(TypeScript에서는 `JsFormControlInfo`)는
+`get_form_controls`나 `getFormControls`가 반환하는 양식 컨트롤 정보를 담습니다.
+
+| 필드 (Rust / TS)                   | Rust 타입         | TS 타입    | 설명               |
+| ---------------------------------- | ----------------- | ---------- | ------------------ |
+| `control_type` / `controlType`     | `FormControlType` | `string`   | 컨트롤 타입        |
+| `cell`                             | `String`          | `string`   | 배치 셀 참조       |
+| `text`                             | `Option<String>`  | `string?`  | 표시 텍스트        |
+| `macro_name` / `macroName`         | `Option<String>`  | `string?`  | VBA 매크로 이름    |
+| `cell_link` / `cellLink`           | `Option<String>`  | `string?`  | 연결 셀 참조       |
+| `checked`                          | `Option<bool>`    | `boolean?` | 선택 상태          |
+| `current_value` / `currentValue`   | `Option<u32>`     | `number?`  | 현재 값            |
+| `min_value` / `minValue`           | `Option<u32>`     | `number?`  | 최솟값             |
+| `max_value` / `maxValue`           | `Option<u32>`     | `number?`  | 최댓값             |
+| `increment`                        | `Option<u32>`     | `number?`  | 단계별 증감값      |
+| `page_increment` / `pageIncrement` | `Option<u32>`     | `number?`  | 페이지 단위 증감값 |
+
+
+동작 참고 사항
+--------------
+
+양식 컨트롤은 DrawingML 대신 워크시트 컨트롤 메타데이터, `xl/ctrlProps/` 파트,
+그리고 VML 폴백(`xl/drawings/vmlDrawingN.vml`)을 사용합니다.
+
+ -  양식 컨트롤은 같은 시트의 메모와 공존할 수 있으며, 두 요소가 함께 있으면
+    하나의 VML 파일로 병합됩니다.
+ -  양식 컨트롤은 같은 시트의 차트, 이미지, 도형과도 함께 사용할 수 있습니다.
+ -  `cell_link`(TypeScript에서는 `cellLink`) 필드는 컨트롤의 값을 시트 셀에
+    바인딩하며, 체크 박스와 옵션 버튼은 `TRUE`/`FALSE`를, 스핀 버튼과 스크롤
+    바는 숫자 값을 기록합니다.
+ -  버튼 컨트롤은 `macro_name`(TypeScript에서는 `macroName`) 필드로 VBA
+    매크로를 연결합니다.
+ -  `width`나 `height`를 지정하지 않으면 컨트롤 타입별 기본 크기가 자동으로
+    적용됩니다.

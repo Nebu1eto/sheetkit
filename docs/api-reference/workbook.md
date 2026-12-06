@@ -1,98 +1,145 @@
-## Workbook I/O
+Workbook
+========
 
-The `Workbook` is the central type. It represents an in-memory `.xlsx` file and provides all operations for reading and writing spreadsheet data.
+The `Workbook` type represents an in-memory `.xlsx` package and exposes methods
+for reading, saving, configuring trust levels, and streaming worksheet data.
+
+
+Workbook I/O
+------------
 
 ### `Workbook::new()` / `new Workbook()`
 
-Create a new empty workbook containing a single sheet named "Sheet1".
+Create a new empty workbook containing a single sheet named `"Sheet1"`.
+
+A new workbook starts with trust level `trusted`, so saves, formula
+calculations, and outputs run without SheetKit's untrusted quantity limits.
+Pass explicit limits when you populate a new workbook with external data. See
+[Trust Levels](../guide/trust-levels.md).
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::Workbook;
 
 let wb = Workbook::new();
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 import { Workbook } from "@sheetkit/node";
 
 const wb = new Workbook();
-```
+~~~~
 
 ### `Workbook::open(path)` / `Workbook.open(path)`
 
-Open an existing `.xlsx` file from disk. Returns an error if the file cannot be read or is not a valid `.xlsx` archive.
+Open an existing `.xlsx` file from disk. Returns an error if the file cannot be
+read or is not a valid `.xlsx` archive. Opened workbooks default to trust level
+`untrusted` with finite resource limits.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let wb = Workbook::open("report.xlsx")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = await Workbook.open("report.xlsx");
-```
+~~~~
 
-> Note (Node.js): `Workbook.open(path)` is async and returns `Promise<Workbook>`. Use `Workbook.openSync(path)` for synchronous behavior.
+> **Note (Node.js):** `Workbook.open(path)` is async and returns
+> `Promise<Workbook>`. Use `Workbook.openSync(path)` for synchronous execution.
 
 ### `wb.save(path)` / `wb.save(path)`
 
-Save the workbook to a `.xlsx` file on disk. Overwrites the file if it already exists.
+Save the workbook to a `.xlsx` file on disk. Overwrites the destination if it
+already exists and compresses ZIP entries with Deflate.
 
 **Rust:**
 
-```rust
+~~~~ rust
 wb.save("output.xlsx")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 await wb.save("output.xlsx");
-```
+~~~~
 
-> Note (Node.js): `wb.save(path)` is async and returns `Promise<void>`. Use `wb.saveSync(path)` for synchronous behavior.
+> **Note (Node.js):** `wb.save(path)` is async and returns `Promise<void>`. Use
+> `wb.saveSync(path)` for synchronous execution.
 
-### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits, options)`
+### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits?, options?)`
 
-Path saves write the workbook to a `.sheetkit-*` temporary file in the destination directory and then rename it over the destination. If the save fails or the application crashes before the rename, the previous file stays intact; a hard kill can leave an orphan `.sheetkit-*` file behind. By default SheetKit does not ask the operating system to flush data to storage, so a power loss or OS crash shortly after a successful save can leave the previous version, the new one, or, depending on the file system and mount options, an empty or incomplete file.
+Path saves write the workbook to a `.sheetkit-*` temporary file in the
+destination directory and rename it over the destination. If the save fails or
+the process exits before the rename, the previous file stays intact; a hard
+kill can leave an orphan `.sheetkit-*` file behind.
 
-Pass `durable: true` when a save must survive a power loss. SheetKit then flushes the temporary file to storage before the rename and, on Unix, syncs the parent directory after it. On macOS the flush uses `F_FULLFSYNC` and costs several milliseconds per save. Windows has no directory sync, so only the file is flushed there. If the directory sync fails, the save returns an error whose message states that the new file is already in place. Network file systems and drives that ignore flush requests can weaken either guarantee.
+By default, SheetKit does not ask the operating system to flush data to
+storage. A power loss or OS crash shortly after a save can leave the previous
+version, the new version, or (depending on the file system and mount options)
+an empty or incomplete file.
+
+Pass `durable: true` when a save must survive a power loss. SheetKit flushes
+the temporary file to storage before the rename and, on Unix, syncs the parent
+directory afterward. On macOS, the flush uses `F_FULLFSYNC` and adds several
+milliseconds per save; on Windows, only the file is flushed because there is no
+directory sync. If the directory sync fails, the error message states that the
+new file is already in place. Network file systems and drives that ignore flush
+requests can weaken either guarantee.
+
+Use `wb.default_save_limits()` in Rust to apply the defaults for the workbook's
+trust level, or pass `undefined` in Node.js to use those defaults.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::SaveOptions;
 
 wb.save_with_options("output.xlsx", wb.default_save_limits(), SaveOptions { durable: true })?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
-// Sync
-wb.saveSync("output.xlsx", undefined, { durable: true });
-
+~~~~ typescript
 // Async
 await wb.save("output.xlsx", undefined, { durable: true });
-```
 
-Encrypted saves accept the same option through `save_with_password_with_options` in Rust and the trailing `options` argument of `saveWithPasswordSync` and `saveWithPassword` in Node.js.
+// Sync
+wb.saveSync("output.xlsx", undefined, { durable: true });
+~~~~
+
+Encrypted saves accept the same option through
+`save_with_password_with_options` in Rust and the trailing `options` argument
+of `saveWithPassword` and `saveWithPasswordSync` in Node.js.
 
 #### Symbolic links and the destination directory
 
-When the destination is a symbolic link, a path save replaces the file the link points to and keeps the link. The final target must have an extension of the same workbook format as the path you passed (`report.xlsx` may point to `2024/report.XLSX` but not to `report.xlsm`, `.profile`, or a name without an extension); otherwise the save fails with an I/O error before anything is written. A destination that exists but is not a regular file, such as a directory or a FIFO, is refused the same way.
+When the destination is a symbolic link, a path save replaces the file the link
+points to and keeps the link. The final target must have an extension of the
+same workbook format as the path you passed (`report.xlsx` may point to
+`2024/report.XLSX`, but not to `report.xlsm`, `.profile`, or a name without an
+extension); otherwise the save fails with an I/O error before anything is
+written. Existing non-regular files such as directories or FIFOs are refused
+the same way.
 
-Following links means that anyone who can create files in the destination directory can decide which workbook file of that format your save replaces. SheetKit trusts the destination directory. When you save into a directory that other users can write to, such as a shared export folder or `/tmp`, refuse symbolic links. The save then fails if the destination is a link, and a link planted after that check is replaced by the new file, never written through.
+Following links means anyone who can create files in the destination directory
+can redirect which workbook file of that format your save replaces. SheetKit
+trusts the destination directory by default. When saving into a directory
+writable by other users, such as a shared export folder or `/tmp`, refuse
+symbolic links. The save then fails if the destination is a link, and any link
+planted after that check is replaced by the new file rather than written
+through.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{SaveOptions, SaveSymlinkPolicy};
 
 wb.save_with_symlink_policy(
@@ -101,62 +148,71 @@ wb.save_with_symlink_policy(
     SaveOptions::default(),
     SaveSymlinkPolicy::Refuse,
 )?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 await wb.save("/srv/shared/report.xlsx", undefined, { followSymlinks: false });
-```
+~~~~
 
-Encrypted saves take the same policy through `save_with_password_with_symlink_policy` in Rust and `followSymlinks` in the `options` argument of `saveWithPasswordSync` and `saveWithPassword` in Node.js.
+Encrypted saves accept the same policy through
+`save_with_password_with_symlink_policy` in Rust and `followSymlinks` in the
+`options` argument of `saveWithPassword` and `saveWithPasswordSync` in Node.js.
 
-### `Workbook::open_from_buffer(data)` / `Workbook.openBufferSync(data)`
+### `Workbook::open_from_buffer(data)` / `Workbook.openBuffer(data)`
 
-Open a workbook from an in-memory byte buffer instead of a file path. Useful for processing uploaded files or data received over the network.
+Open a workbook from an in-memory byte buffer instead of a file path. Useful
+for processing uploaded files or data received over the network.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let data: Vec<u8> = std::fs::read("report.xlsx")?;
 let wb = Workbook::open_from_buffer(&data)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
-// Sync
+~~~~ typescript
 const data: Buffer = fs.readFileSync("report.xlsx");
-const wb = Workbook.openBufferSync(data);
 
 // Async
-const wb2 = await Workbook.openBuffer(data);
-```
+const wb = await Workbook.openBuffer(data);
 
-> Note (Node.js): `Workbook.openBuffer(data)` is async and returns `Promise<Workbook>`. Use `Workbook.openBufferSync(data)` for synchronous behavior.
+// Sync
+const wb2 = Workbook.openBufferSync(data);
+~~~~
 
-### `wb.save_to_buffer()` / `wb.writeBufferSync()`
+> **Note (Node.js):** `Workbook.openBuffer(data)` is async and returns
+> `Promise<Workbook>`. Use `Workbook.openBufferSync(data)` for synchronous
+> execution.
 
-Serialize the workbook to an in-memory byte buffer without writing to disk. Useful for sending files as HTTP responses or passing data between services.
+### `wb.save_to_buffer()` / `wb.writeBuffer(limits?)`
+
+Serialize the workbook to an in-memory byte buffer without writing to disk.
+Useful for sending files as HTTP responses or passing data between services.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let buf: Vec<u8> = wb.save_to_buffer()?;
 // buf contains valid .xlsx data
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
-// Sync
-const buf: Buffer = wb.writeBufferSync();
-
+~~~~ typescript
 // Async
-const buf2: Buffer = await wb.writeBuffer();
-```
+const buf: Buffer = await wb.writeBuffer();
 
-> Note (Node.js): `wb.writeBuffer()` is async and returns `Promise<Buffer>`. Use `wb.writeBufferSync()` for synchronous behavior.
+// Sync
+const buf2: Buffer = wb.writeBufferSync();
+~~~~
+
+> **Note (Node.js):** `wb.writeBuffer(limits?)` is async and returns
+> `Promise<Buffer>`. Use `wb.writeBufferSync(limits?)` for synchronous
+> execution.
 
 ### `wb.sheet_names()` / `wb.sheetNames`
 
@@ -164,323 +220,430 @@ Return the names of all sheets in workbook order.
 
 **Rust:**
 
-```rust
+~~~~ rust
 let names: Vec<&str> = wb.sheet_names();
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const names: string[] = wb.sheetNames;
-```
+~~~~
 
-> Note: In TypeScript, `sheetNames` is a getter property, not a method.
+> **Note (TypeScript):** `sheetNames` is a read-only getter property, not a
+> method.
 
 ### `wb.format()` / `wb.format`
 
-Get the detected or assigned workbook format. The format determines which OOXML content type is used for `xl/workbook.xml` on save. When a workbook is opened from a file, the format is auto-detected from the content types in the package.
+Get the detected or assigned workbook format. The format determines which OOXML
+content type is used for `xl/workbook.xml` on save. When a workbook is opened
+from a file, the format is auto-detected from the content types in the package.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{Workbook, WorkbookFormat};
 
 let wb = Workbook::open("report.xlsm")?;
 let fmt: WorkbookFormat = wb.format();
 assert_eq!(fmt, WorkbookFormat::Xlsm);
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = await Workbook.open("report.xlsm");
 const fmt: string = wb.format; // "xlsm"
-```
+~~~~
 
 ### `wb.set_format(format)` / `wb.format = ...`
 
-Set the workbook format explicitly. This overrides the auto-detected format and controls the content type emitted on save.
+Set the workbook format explicitly. This overrides the auto-detected format and
+controls the content type emitted on save.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{Workbook, WorkbookFormat};
 
 let mut wb = Workbook::new();
 wb.set_format(WorkbookFormat::Xlsm);
 wb.save("macros.xlsm")?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = new Workbook();
 wb.format = "xlsm";
 await wb.save("macros.xlsm");
-```
+~~~~
 
 ### `wb.trust()` / `wb.trust`
 
-Return the workbook's trust level: untrusted for opened files unless the open options say otherwise, trusted for `Workbook::new()` / `new Workbook()`. The level selects the default limits of every operation. See [Trust Levels](../guide/trust-levels.md).
+Return the workbook's trust level: `untrusted` for opened files unless
+`OpenOptions` specifies otherwise, and `trusted` for `Workbook::new()` /
+`new Workbook()`. The trust level selects the default limits of every
+operation. See [Trust Levels](../guide/trust-levels.md).
 
 **Rust:**
 
-```rust
-use sheetkit::{Trust, Workbook};
+~~~~ rust
+use sheetkit::{OpenOptions, Trust, Workbook};
 
-let wb = Workbook::open("report.xlsx")?;
-assert_eq!(wb.trust(), Trust::Untrusted);
+let wb = Workbook::open_with_options("report.xlsx", &OpenOptions::new().trust(Trust::Trusted))?;
+assert_eq!(wb.trust(), Trust::Trusted);
 assert_eq!(Workbook::new().trust(), Trust::Trusted);
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
-const wb = await Workbook.open("report.xlsx");
-wb.trust; // 'untrusted'
-new Workbook().trust; // 'trusted'
-```
+~~~~ typescript
+const wb = await Workbook.open("report.xlsx", { trust: "trusted" });
+wb.trust; // "trusted"
+new Workbook().trust; // "trusted"
+~~~~
 
-> Note: In TypeScript, `trust` is a read-only getter. Change it with `setTrust`.
+> **Note (TypeScript):** `trust` is a read-only getter of type `TrustLevel`
+> (`'trusted' | 'untrusted'`). Change it with `setTrust`.
 
 ### `wb.set_trust(level)` / `wb.setTrust(level)`
 
-Raise the trust level. Operations started afterwards, including sheets and auxiliary parts loaded lazily, use the limits of the new level. Limits set explicitly at open keep their values, and checks made during open stay final. Setting the current level again does nothing.
+Raise the trust level. Operations started afterward, including lazily loaded
+sheets and auxiliary parts, use the limits of the new level. Limits set
+explicitly at open keep their values, and checks made during open stay final.
+Setting the current level again does nothing.
 
-Lowering trust fails with `workbook trust cannot be lowered from trusted to untrusted` (`Error::InvalidArgument` in Rust; in Node.js an error whose message starts with `invalid argument:`) and leaves the workbook unchanged. In Node.js, a value other than `'trusted'` or `'untrusted'` throws `invalid argument: trust must be trusted or untrusted`, and the call also throws while an asynchronous save of the workbook is running.
+Lowering trust fails with
+`workbook trust cannot be lowered from trusted to untrusted`
+(`Error::InvalidArgument` in Rust; an error starting with `invalid argument:`
+in Node.js) and leaves the workbook unchanged. In Node.js, passing a value
+other than `'trusted'` or `'untrusted'` throws
+`invalid argument: trust must be trusted or untrusted`, and calling `setTrust`
+while an async save is running also throws.
 
 **Rust:**
 
-```rust
+~~~~ rust
 use sheetkit::{Trust, Workbook};
 
 let mut wb = Workbook::open("upload.xlsx")?;
 wb.set_trust(Trust::Trusted)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = await Workbook.open("upload.xlsx");
 wb.setTrust("trusted");
-```
+~~~~
 
 ### Default limits (Rust)
 
-These methods return the limits that operations without explicit limits use, resolved for the workbook's trust level. Build explicit limits from them with struct update syntax so the fields you do not set follow the workbook, for example `FormulaLimits { operation_range_cells: 1_000_000, ..wb.default_formula_limits() }`.
+These methods return the limits used by operations without explicit limits,
+resolved for the workbook's trust level. Build explicit limits from them with
+struct update syntax so unset fields follow the workbook. In Node.js, every
+limit object you pass starts from these defaults, and only the fields you set
+override them.
 
-| Method | Used by |
-| --- | --- |
-| `default_open_limits()` | Parts read after open, such as lazily loaded sheets |
-| `default_crypt_limits()` | Encrypted saves (requires the `encryption` feature) |
-| `default_vba_limits()` | `get_vba_modules` |
-| `default_save_limits()` | Saves without explicit limits |
-| `default_stream_limits()` | New stream writers without explicit limits |
-| `default_traversal_limits()` | Traversals without explicit limits (`get_rows`, raw buffers, rendering) |
-| `default_formula_limits()` | Formula parsing, editing, and calculation without explicit limits |
+The table lists each helper method, its return type, and the operations that
+consume it.
 
-In Node.js, every limit object you pass starts from these defaults, and the fields you set replace only those fields.
+| Method                       | Return type       | Used by                                                                 |
+| ---------------------------- | ----------------- | ----------------------------------------------------------------------- |
+| `default_open_limits()`      | `OpenLimits`      | Parts read after open, such as lazily loaded sheets                     |
+| `default_crypt_limits()`     | `CryptLimits`     | Encrypted saves (requires the `encryption` feature)                     |
+| `default_vba_limits()`       | `VbaLimits`       | `get_vba_modules`                                                       |
+| `default_save_limits()`      | `SaveLimits`      | Saves without explicit limits                                           |
+| `default_stream_limits()`    | `StreamLimits`    | New stream writers without explicit limits                              |
+| `default_traversal_limits()` | `TraversalLimits` | Traversals without explicit limits (`get_rows`, raw buffers, rendering) |
+| `default_formula_limits()`   | `FormulaLimits`   | Formula parsing, editing, and calculation without explicit limits       |
 
-### WorkbookFormat
-
-| Rust | TypeScript | Extension | Description |
-| --- | --- | --- | --- |
-| `WorkbookFormat::Xlsx` | `"xlsx"` | `.xlsx` | Standard spreadsheet (default) |
-| `WorkbookFormat::Xlsm` | `"xlsm"` | `.xlsm` | Macro-enabled spreadsheet |
-| `WorkbookFormat::Xltx` | `"xltx"` | `.xltx` | Template |
-| `WorkbookFormat::Xltm` | `"xltm"` | `.xltm` | Macro-enabled template |
-| `WorkbookFormat::Xlam` | `"xlam"` | `.xlam` | Macro-enabled add-in |
-
-### Extension-Based Save
-
-When saving, the target format is automatically inferred from the file extension. If the file path ends with a recognized extension (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`), the workbook format is updated before writing. Unrecognized extensions return an error.
+The following Rust example overrides `output_bytes` while inheriting the
+remaining save limits from the workbook.
 
 **Rust:**
 
-```rust
+~~~~ rust
+use sheetkit::SaveLimits;
+
+let limits = SaveLimits {
+    output_bytes: 256 * 1024 * 1024,
+    ..wb.default_save_limits()
+};
+wb.save_with_limits("output.xlsx", limits)?;
+~~~~
+
+### `WorkbookFormat`
+
+This table lists the supported OOXML workbook formats across Rust and
+TypeScript.
+
+| Rust                   | TypeScript | Extension | Description                    |
+| ---------------------- | ---------- | --------- | ------------------------------ |
+| `WorkbookFormat::Xlsx` | `"xlsx"`   | `.xlsx`   | Standard spreadsheet (default) |
+| `WorkbookFormat::Xlsm` | `"xlsm"`   | `.xlsm`   | Macro-enabled spreadsheet      |
+| `WorkbookFormat::Xltx` | `"xltx"`   | `.xltx`   | Template                       |
+| `WorkbookFormat::Xltm` | `"xltm"`   | `.xltm`   | Macro-enabled template         |
+| `WorkbookFormat::Xlam` | `"xlam"`   | `.xlam`   | Macro-enabled add-in           |
+
+### Extension-based save
+
+When saving to a file path, SheetKit infers the target format from the
+extension. Recognized extensions (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`)
+update the workbook format before writing; unrecognized extensions return an
+error.
+
+**Rust:**
+
+~~~~ rust
 let mut wb = Workbook::new();
 // Format is inferred from the ".xlsm" extension
 wb.save("output.xlsm")?;
 assert_eq!(wb.format(), WorkbookFormat::Xlsm);
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const wb = new Workbook();
-await wb.save("output.xlsm"); // format set to xlsm automatically
-```
+await wb.save("output.xlsm"); // format set to "xlsm" automatically
+~~~~
 
-When using `save_to_buffer()` / `writeBufferSync()`, the stored format is used as-is since there is no file extension to infer from. Set the format explicitly with `set_format()` before calling buffer save.
+When saving to a buffer with `save_to_buffer()` / `writeBuffer()`, SheetKit
+uses the stored format as-is because there is no file extension. Set the format
+with `set_format()` / `wb.format` beforehand.
 
-### VBA Preservation
+### VBA preservation
 
-Macro-enabled workbooks (`.xlsm`, `.xltm`) contain a VBA project blob (`xl/vbaProject.bin`). When such a file is opened and re-saved, the VBA project is preserved transparently. No additional API calls are needed -- the binary blob is stored in memory and written back on save.
-
-```rust
-// Open a macro-enabled file, modify data, save -- VBA macros are preserved
-let mut wb = Workbook::open("with_macros.xlsm")?;
-wb.set_cell_value("Sheet1", "A1", CellValue::String("Updated".into()))?;
-wb.save("with_macros.xlsm")?;
-```
-
-```typescript
-const wb = await Workbook.open("with_macros.xlsm");
-wb.setCellValue("Sheet1", "A1", "Updated");
-await wb.save("with_macros.xlsm"); // VBA preserved
-```
-
-### `OpenOptions`
-
-Options for controlling how a workbook is opened and parsed. All fields are optional. The limit defaults in this table apply to untrusted workbooks. With `trust` set to trusted, every limit you leave unset, or set to its untrusted default, is unlimited; `maxUnzipSize` and `maxZipEntries` apply as given, and `compressionRatioFloorBytes` keeps its value. See [Trust Levels](../guide/trust-levels.md).
-
-| Field | Rust type | TypeScript type | Default | Description |
-| --- | --- | --- | --- | --- |
-| `trust` | `Trust` | `'trusted' \| 'untrusted'?` | `'untrusted'` | Trust level of the opened workbook. Rust also offers `OpenOptions::trust`. |
-| `read_mode` / `readMode` | `ReadMode` | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'` | Controls how much of the file is parsed during open. |
-| `aux_parts` / `auxParts` | `AuxParts` | `'deferred' \| 'eager'?` | `'deferred'` | Controls when auxiliary parts (comments, charts, images) are parsed. |
-| `sheet_rows` / `sheetRows` | `Option<u32>` | `number?` | no row filter | Maximum number of rows to read per sheet. Rows beyond this limit are discarded; the finite open limits still apply when omitted. |
-| `sheets` | `Option<Vec<String>>` | `string[]?` | all | Only parse sheets whose names are in this list. Unselected sheets exist in the workbook but contain no data. |
-| `max_unzip_size` / `maxUnzipSize` | `Option<u64>` | `number?` | 512 MiB | Compatibility override for aggregate declared and actual ZIP bytes. Sets both aggregate limits and wins over them; applies as given in both trust modes. |
-| `max_zip_entries` / `maxZipEntries` | `Option<usize>` | `number?` | 4,096 | Compatibility override for the archive entry limit. The central directory is also limited to 1 KiB per allowed entry. Applies as given in both trust modes. |
-| `limits` | `OpenLimits` | n/a | finite secure defaults | Rust only. Independent limits for input, entries, XML, compression ratio, retained package bytes, and parsed XML elements. Node.js sets the fields below as top-level options. |
-| `limits.outer_input_bytes` / `maxOuterInputBytes` | `u64` | `number?` | 128 MiB | Bytes accepted from the outer ZIP or encrypted container. |
-| `limits.entry_declared_bytes` / `maxEntryDeclaredBytes` | `u64` | `number?` | 256 MiB | Size one archive entry may declare. Ceiling 1 GiB when untrusted. Rust also offers `OpenOptions::max_entry_declared_bytes`. |
-| `limits.entry_actual_bytes` / `maxEntryActualBytes` | `u64` | `number?` | 256 MiB | Bytes actually read from one archive entry. Ceiling 1 GiB when untrusted. Rust also offers `OpenOptions::max_entry_actual_bytes`. |
-| `limits.aggregate_declared_bytes` / `maxAggregateDeclaredBytes` | `u64` | `number?` | 512 MiB | Sum of the sizes archive entries declare. Ceiling 4 GiB when untrusted. `maxUnzipSize` wins when both are given. Rust also offers `OpenOptions::max_aggregate_declared_bytes`. |
-| `limits.aggregate_actual_bytes` / `maxAggregateActualBytes` | `u64` | `number?` | 512 MiB | Bytes actually read from all archive entries. Ceiling 4 GiB when untrusted. `maxUnzipSize` wins when both are given. Rust also offers `OpenOptions::max_aggregate_actual_bytes`. |
-| `limits.compression_ratio` / `maxCompressionRatio` | `u64` | `number?` | 100 | Uncompressed-to-compressed ratio of one entry above `compressionRatioFloorBytes`. Ceiling 1,000 when untrusted. Rust also offers `OpenOptions::max_compression_ratio`. |
-| `limits.retained_package_bytes` / `maxRetainedPackageBytes` | `u64` | `number?` | 512 MiB | Raw package bytes the opened workbook retains. Ceiling 2 GiB when untrusted. Rust also offers `OpenOptions::max_retained_package_bytes`. |
-| `limits.xml_bytes` / `maxXmlPartBytes` | `u64` | `number?` | 256 MiB | Bytes read from one XML part, including parts loaded lazily. |
-| `limits.parsed_element_bytes` / `maxParsedElementBytes` | `u64` | `number?` | 1 GiB | Fixed size of each retained list element that XML parsing creates during one open or one lazy sheet load (such as shared strings and their runs, style records, and relationships), excluding its heap-owned data and allocation overhead. Worksheet rows and cells are not counted. Must be from 1 byte to 4 GiB when untrusted; under trusted, omitting it or passing the 1 GiB untrusted default lifts the cap, while any other positive value (a positive safe integer in Node.js) remains in effect and may exceed 4 GiB. Exceeding it fails with a `retained_bytes` resource-limit error in the `xml` category. Rust also offers `OpenOptions::max_parsed_element_bytes`. |
-| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64` | `number?` | 8 MiB | Entries at or below this decompressed size skip the compression-ratio check; larger entries are checked as a whole. `0` checks every entry; hard ceiling 1 GiB when untrusted. Has no effect on a trusted workbook unless the ratio is set explicitly. Non-empty entries with zero compressed bytes always reject. |
-| `date_interpretation` / `dateInterpretation` | `DateInterpretation` | `'cellType' \| 'numFmt'?` | `'numFmt'` | Controls how date-formatted number cells are surfaced while reading. |
-| `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool` | `boolean?` | `false` | Reject password-protected files that use Standard Encryption, which has no integrity check. Requires the `encryption` feature in Rust. See [File Encryption](./advanced.md#file-encryption). |
-
-#### ReadMode
-
-| Value | Description |
-| ------- | ------------- |
-| `'lazy'` | Parse ZIP index and metadata only. Sheet XML is parsed on first access. Default for Node.js. |
-| `'eager'` | Parse all sheets and auxiliary parts during open. Same behavior as previous versions. |
-| `'stream'` | In the current Rust implementation, it follows the same open-path behavior as `'lazy'`: deferred sheet XML hydration and skipped eager auxiliary-part parsing. Keep using this mode for forward compatibility and streaming-oriented intent, and pair it with `openSheetReader()` when needed. |
-
-#### AuxParts
-
-| Value | Description |
-|-------|-------------|
-| `'deferred'` | Auxiliary parts are loaded on first access. Default. |
-| `'eager'` | All auxiliary parts are parsed during open. |
-
-#### DateInterpretation
-
-OOXML stores dates as `t="n"` number cells with a date number format attached, so the cell type alone never tells you that a value is a date. Choose how the reader should resolve that ambiguity. All read paths (`get_cell_value`, `get_rows` / `get_cols`, and the streaming reader) honor this option identically.
-
-| Value | Description |
-|-------|-------------|
-| `'numFmt'` | Default. Promote `t="n"` cells whose style references a built-in date format (IDs 14-22, 45-47) or a custom format code containing date/time tokens (`y`, `m`, `d`, `h`, `s`) to a date cell. Matches how Microsoft Excel authors files in practice. |
-| `'cellType'` | Spec-literal. Only `t="d"` cells become dates; `t="n"` cells remain numbers regardless of their number format. Opt in when the raw cell type must be the source of truth. |
-
-```rust
-use sheetkit::{DateInterpretation, OpenOptions, Workbook};
-
-// Opt into spec-literal interpretation (default is NumFmt).
-let opts = OpenOptions::new().date_interpretation(DateInterpretation::CellType);
-let wb = Workbook::open_with_options("strict.xlsx", &opts)?;
-```
-
-```typescript
-// Default behavior already promotes Excel-authored date cells.
-const wb = await Workbook.open("excel_report.xlsx");
-
-// Or opt into spec-literal interpretation.
-const strict = await Workbook.open("strict.xlsx", {
-  dateInterpretation: "cellType",
-});
-```
-
-### `Workbook::open_with_options(path, options)` / `Workbook.open(path, options?)`
-
-Open a `.xlsx` file with custom parsing options. When no options are provided, behaves identically to `Workbook::open`.
+Macro-enabled workbooks (`.xlsm`, `.xltm`) store a VBA project binary
+(`xl/vbaProject.bin`). When you open and re-save a macro-enabled file, SheetKit
+preserves the binary blob in memory and writes it back on save with no extra
+API calls.
 
 **Rust:**
 
-```rust
-use sheetkit::{Workbook, OpenOptions};
+~~~~ rust
+// Open a macro-enabled file, modify data, and save with VBA macros preserved
+let mut wb = Workbook::open("with_macros.xlsm")?;
+wb.set_cell_value("Sheet1", "A1", CellValue::String("Updated".into()))?;
+wb.save("with_macros.xlsm")?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+const wb = await Workbook.open("with_macros.xlsm");
+wb.setCellValue("Sheet1", "A1", "Updated");
+await wb.save("with_macros.xlsm"); // VBA preserved
+~~~~
+
+### `OpenOptions`
+
+Options for controlling how a workbook is opened and parsed. All fields are
+optional. The defaults listed in the table apply to `untrusted` workbooks. When
+`trust` is `'trusted'`, any limit you omit (or set to its untrusted default)
+becomes unlimited, while `maxUnzipSize` and `maxZipEntries` always apply as
+given and `compressionRatioFloorBytes` keeps its value. See
+[Trust Levels](../guide/trust-levels.md).
+
+In Rust, each `limits.*` field also has a matching `OpenOptions` builder method
+(such as `OpenOptions::trust`, `OpenOptions::max_entry_declared_bytes`, and
+`OpenOptions::max_parsed_element_bytes`).
+
+| Field (Rust / TS)                                                     | Rust Type             | TS Type                          | Default         | Description                                                                                                                                                      |
+| --------------------------------------------------------------------- | --------------------- | -------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `trust`                                                               | `Trust`               | `'trusted' \| 'untrusted'?`      | `'untrusted'`   | Trust level of the opened workbook.                                                                                                                              |
+| `read_mode` / `readMode`                                              | `ReadMode`            | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'`        | Controls how much of the file is parsed during open.                                                                                                             |
+| `aux_parts` / `auxParts`                                              | `AuxParts`            | `'deferred' \| 'eager'?`         | `'deferred'`    | Controls when auxiliary parts (comments, charts, images) are parsed.                                                                                             |
+| `sheet_rows` / `sheetRows`                                            | `Option<u32>`         | `number?`                        | no row filter   | Maximum rows to read per sheet; finite open limits still apply when omitted.                                                                                     |
+| `sheets`                                                              | `Option<Vec<String>>` | `string[]?`                      | all             | Only parse sheets whose names are in this list; unselected sheets remain empty.                                                                                  |
+| `max_unzip_size` / `maxUnzipSize`                                     | `Option<u64>`         | `number?`                        | 512 MiB         | Compatibility override setting both aggregate declared and actual ZIP byte limits.                                                                               |
+| `max_zip_entries` / `maxZipEntries`                                   | `Option<usize>`       | `number?`                        | 4,096           | Compatibility override for archive entry count (caps central directory to 1 KiB per entry).                                                                      |
+| `limits`                                                              | `OpenLimits`          | n/a                              | finite defaults | Rust only. Independent limits for input, entries, XML, ratio, retained bytes, and elements.                                                                      |
+| `limits.outer_input_bytes` / `maxOuterInputBytes`                     | `u64`                 | `number?`                        | 128 MiB         | Bytes accepted from the outer ZIP or encrypted container.                                                                                                        |
+| `limits.entry_declared_bytes` / `maxEntryDeclaredBytes`               | `u64`                 | `number?`                        | 256 MiB         | Size one archive entry may declare (ceiling 1 GiB when untrusted).                                                                                               |
+| `limits.entry_actual_bytes` / `maxEntryActualBytes`                   | `u64`                 | `number?`                        | 256 MiB         | Bytes actually read from one archive entry (ceiling 1 GiB when untrusted).                                                                                       |
+| `limits.aggregate_declared_bytes` / `maxAggregateDeclaredBytes`       | `u64`                 | `number?`                        | 512 MiB         | Sum of sizes declared by all entries (ceiling 4 GiB when untrusted; `maxUnzipSize` wins).                                                                        |
+| `limits.aggregate_actual_bytes` / `maxAggregateActualBytes`           | `u64`                 | `number?`                        | 512 MiB         | Sum of bytes actually read from all entries (ceiling 4 GiB when untrusted; `maxUnzipSize` wins).                                                                 |
+| `limits.compression_ratio` / `maxCompressionRatio`                    | `u64`                 | `number?`                        | 100             | Maximum uncompressed-to-compressed ratio above the floor (ceiling 1,000 when untrusted).                                                                         |
+| `limits.compression_ratio_floor_bytes` / `compressionRatioFloorBytes` | `u64`                 | `number?`                        | 8 MiB           | Decompressed size threshold below which the compression-ratio check is skipped (`0` checks all entries; ceiling 1 GiB when untrusted).                           |
+| `limits.retained_package_bytes` / `maxRetainedPackageBytes`           | `u64`                 | `number?`                        | 512 MiB         | Raw package bytes retained by the opened workbook (ceiling 2 GiB when untrusted).                                                                                |
+| `limits.xml_bytes` / `maxXmlPartBytes`                                | `u64`                 | `number?`                        | 256 MiB         | Bytes read from one XML part, including parts loaded lazily.                                                                                                     |
+| `limits.parsed_element_bytes` / `maxParsedElementBytes`               | `u64`                 | `number?`                        | 1 GiB           | Fixed size of retained XML list elements created during open or lazy sheet load.                                                                                 |
+| `date_interpretation` / `dateInterpretation`                          | `DateInterpretation`  | `'cellType' \| 'numFmt'?`        | `'numFmt'`      | Controls how date-formatted number cells are surfaced while reading.                                                                                             |
+| `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool`                | `boolean?`                       | `false`         | Reject Standard Encryption files without an integrity check (`encryption` feature in Rust). See [File Encryption](./security-and-protection.md#file-encryption). |
+
+Details for `limits.parsed_element_bytes` / `maxParsedElementBytes` and
+`compressionRatioFloorBytes`:
+
+ -  `parsed_element_bytes` counts only the fixed struct size of retained list
+    elements (shared strings and runs, style records, relationships), excluding
+    heap-owned data, allocation overhead, and worksheet rows or cells.
+ -  When `untrusted`, `parsed_element_bytes` accepts values from 1 byte to 4
+    GiB. Under `trusted`, omitting it or passing 1 GiB lifts the cap, while any
+    other positive value (a positive safe integer in Node.js) stays in effect
+    and may exceed 4 GiB.
+ -  Exceeding `parsed_element_bytes` fails with a `retained_bytes`
+    resource-limit error in the `xml` category.
+ -  `compression_ratio_floor_bytes` has no effect on a trusted workbook unless
+    a compression ratio is set explicitly; non-empty entries with zero
+    compressed bytes are always rejected.
+
+#### `ReadMode`
+
+This table lists the available read modes for opening a workbook.
+
+| Value      | Description                                                                                                                                                                                          |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'lazy'`   | Parse ZIP index and metadata only; sheet XML is parsed on first access. Default.                                                                                                                     |
+| `'eager'`  | Parse all sheets and auxiliary parts during open.                                                                                                                                                    |
+| `'stream'` | Uses the same open path as `'lazy'` in the current Rust implementation (deferred sheet XML hydration and skipped eager auxiliary-part parsing). Pair with `openSheetReader()` for forward streaming. |
+
+#### `AuxParts`
+
+This table controls when auxiliary parts such as comments, charts, and images
+are parsed.
+
+| Value        | Description                                    |
+| ------------ | ---------------------------------------------- |
+| `'deferred'` | Load auxiliary parts on first access. Default. |
+| `'eager'`    | Parse all auxiliary parts during open.         |
+
+#### `DateInterpretation`
+
+OOXML stores dates as `t="n"` number cells with a date number format attached,
+so the cell type attribute alone does not identify a date. All read paths
+(`get_cell_value`, `get_rows` / `get_cols`, and the streaming reader) honor
+this option identically.
+
+| Value        | Description                                                                                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'numFmt'`   | Default. Promote `t="n"` cells whose style references a built-in date format (IDs 14–22, 45–47) or a custom format containing date/time tokens (`y`, `m`, `d`, `h`, `s`) to a date cell. Matches Excel behavior. |
+| `'cellType'` | Spec-literal. Only `t="d"` cells become dates; `t="n"` cells stay numbers regardless of format. Opt in when the raw cell type must be the source of truth.                                                       |
+
+The following examples show how to opt into `cellType` interpretation in Rust
+and TypeScript.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{DateInterpretation, OpenOptions, Workbook};
+
+// Opt into spec-literal interpretation (default is NumFmt)
+let opts = OpenOptions::new().date_interpretation(DateInterpretation::CellType);
+let wb = Workbook::open_with_options("strict.xlsx", &opts)?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+// Default behavior promotes Excel-authored date cells
+const wb = await Workbook.open("excel_report.xlsx");
+
+// Opt into spec-literal interpretation
+const strict = await Workbook.open("strict.xlsx", {
+  dateInterpretation: "cellType",
+});
+~~~~
+
+### `Workbook::open_with_options(path, options)` / `Workbook.open(path, options?)`
+
+Open a `.xlsx` file with custom parsing options. Behaves identically to
+`Workbook::open` when options use their defaults.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{OpenOptions, Workbook};
 
 // Read only the first 100 rows of the "Sales" sheet
 let opts = OpenOptions::new()
     .sheet_rows(100)
     .sheets(vec!["Sales".to_string()]);
 let wb = Workbook::open_with_options("report.xlsx", &opts)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 // Read only the first 100 rows of the "Sales" sheet
-const wb = Workbook.openSync("report.xlsx", {
+const wb = await Workbook.open("report.xlsx", {
   sheetRows: 100,
   sheets: ["Sales"],
 });
 
 // With ZIP safety limits
 const wb2 = await Workbook.open("untrusted.xlsx", {
-  maxUnzipSize: 500_000_000,  // 500 MB
+  maxUnzipSize: 500_000_000, // 500 MB
   maxZipEntries: 5000,
 });
-```
+~~~~
 
-### `Workbook::open_from_buffer_with_options(data, options)` / `Workbook.openBufferSync(data, options?)`
+> **Note (Node.js):** Use `Workbook.openSync(path, options?)` when synchronous
+> execution is required.
+
+### `Workbook::open_from_buffer_with_options(data, options)` / `Workbook.openBuffer(data, options?)`
 
 Open a workbook from an in-memory buffer with custom parsing options.
 
 **Rust:**
 
-```rust
+~~~~ rust
+use sheetkit::{OpenOptions, Workbook};
+
 let data = std::fs::read("report.xlsx")?;
 let opts = OpenOptions::new().sheet_rows(50);
 let wb = Workbook::open_from_buffer_with_options(&data, &opts)?;
-```
+~~~~
 
 **TypeScript:**
 
-```typescript
+~~~~ typescript
 const data = fs.readFileSync("report.xlsx");
-const wb = Workbook.openBufferSync(data, { sheetRows: 50 });
-```
+const wb = await Workbook.openBuffer(data, { sheetRows: 50 });
+~~~~
 
-> Note (Node.js): The options parameter is optional in all open methods. Omitting it preserves backward compatibility.
+> **Note (Node.js):** The `options` parameter is optional in all open methods.
+> Use `Workbook.openBufferSync(data, options?)` for synchronous execution.
 
-### `wb.openSheetReader(sheet, opts?)` (TypeScript only)
+### `wb.openSheetReader(sheet, opts?)` (TypeScript only, async)
 
-Open a forward-only streaming reader for the named sheet. Reads rows in batches without loading the entire sheet into memory. Best used with `readMode: 'stream'`.
+Open a forward-only streaming reader for the named sheet. Reads rows in batches
+without loading the entire sheet into memory; pair with `readMode: "stream"`
+for large workbooks.
 
-```typescript
+**TypeScript:**
+
+~~~~ typescript
 const wb = await Workbook.open("large.xlsx", { readMode: "stream" });
 const reader = await wb.openSheetReader("Sheet1", { batchSize: 500 });
 
-// Async iterator: yields batches of JsRowData[]
+// Async iterator yielding batches of JsRowData[]
 for await (const batch of reader) {
   for (const row of batch) {
     console.log(row);
   }
 }
-```
+~~~~
 
-**Options:**
+This table lists the available options for `openSheetReader`.
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `batchSize` | `number?` | `1000` | Number of rows per batch. |
+| Field       | Type      | Default | Description               |
+| ----------- | --------- | ------- | ------------------------- |
+| `batchSize` | `number?` | `1000`  | Number of rows per batch. |
 
 **Returns:** `Promise<SheetStreamReader>`
 
-### `wb.open_sheet_reader(sheet)` / `wb.open_sheet_reader_owned(sheet)` (Rust)
+### `wb.open_sheet_reader(sheet)` / `wb.open_sheet_reader_owned(sheet)` (Rust only)
 
-Rust provides equivalent streaming reader APIs on `Workbook`:
+Open a forward-only streaming reader in Rust. Use `open_sheet_reader` when the
+reader lifetime can stay tied to `wb`, and `open_sheet_reader_owned` for FFI or
+contexts requiring a self-contained reader.
 
-```rust
+**Rust:**
+
+~~~~ rust
 use sheetkit::Workbook;
 
 let wb = Workbook::open("large.xlsx")?;
@@ -488,39 +651,87 @@ let wb = Workbook::open("large.xlsx")?;
 // Borrowed reader (lifetime tied to `wb`)
 let mut reader = wb.open_sheet_reader("Sheet1")?;
 
-// Owned reader (FFI-friendly, not tied to `wb` lifetime)
+// Owned reader (FFI-friendly, independent of `wb` lifetime)
 let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
-```
+~~~~
 
-Use `open_sheet_reader` for normal Rust workflows and `open_sheet_reader_owned` for contexts where a self-contained reader object is required.
+The streaming reader enforces the same worksheet XML rules as other read APIs:
 
-The reader returns only rows that are direct children of `sheetData`, ignores content after the root element, and reports worksheet XML that ends before the root element closes, malformed or duplicate attributes, non-canonical cell references, and a cell whose reference names another row as errors, as the other read APIs do. Cell values follow [How stored values are read](./cell.md#how-stored-values-are-read).
+ -  Returns only rows that are direct children of `sheetData` and ignores
+    content after the root element.
+ -  Reports an error for worksheet XML ending before the root element closes,
+    malformed or duplicate attributes, non-canonical cell references, or cells
+    whose reference names a different row.
+ -  Interprets cell values according to
+    [How stored values are read](./cell.md#how-stored-values-are-read).
 
 ### `SheetStreamReader`
 
-Forward-only streaming reader for worksheet data. Created via `Workbook.openSheetReader()`.
+Forward-only streaming reader for worksheet data, created via
+`wb.openSheetReader()`.
 
-**Methods:**
+This table lists the methods on `SheetStreamReader`.
 
-| Method | Return Type | Description |
-| --- | --- | --- |
-| `next(batchSize?)` | `Promise<JsRowData[] \| null>` | Read the next batch. Returns `null` when done. |
-| `close()` | `Promise<void>` | Release resources. Called automatically by `for await`. |
-| `[Symbol.asyncIterator]()` | `AsyncGenerator<JsRowData[]>` | Async iterator yielding batches. |
+| Method                     | Return Type                    | Description                                                         |
+| -------------------------- | ------------------------------ | ------------------------------------------------------------------- |
+| `next(batchSize?)`         | `Promise<JsRowData[] \| null>` | Read the next batch, or `null` when done.                           |
+| `close()`                  | `Promise<void>`                | Release resources (called automatically when `for await` finishes). |
+| `[Symbol.asyncIterator]()` | `AsyncGenerator<JsRowData[]>`  | Async iterator yielding row batches.                                |
 
 ### `wb.getRowsBufferV2(sheet, options?)` (TypeScript only)
 
-Serialize a sheet's cell data into a v2 binary buffer with inline strings. Unlike the v1 format (`getRowsBuffer`), the v2 format eliminates the global string table, enabling incremental row-by-row decoding. The v2 format is always sparse, and `options.limits` bounds the traversal as it does for `getRows`.
+Serialize a sheet's cell data into a sparse v2 binary buffer with inline
+strings. Unlike the v1 format (`getRowsBuffer`), v2 eliminates the global
+string table so callers can decode rows incrementally. `options.limits` bounds
+traversal the same way as `getRows`.
 
-By default every string is written inline and the header says version 2, the format SheetKit 1.0 produced. With `stringReferences: true`, a shared string that several cells use is stored once, in its first cell, and later cells hold a 4-byte reference to that cell (cell type `0x08`). A buffer that contains such references carries version 3 in its header; one without repeated strings stays at version 2. `SheetData`, the bundled decoders, and `setSheetDataBuffer` read both versions. A custom decoder must handle cell type `0x08` or reject version 3, and decoders from SheetKit 1.0 reject it. In Rust, pass `TraversalOptions::default().with_string_references(true)` to `sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options`.
+By default, every string is written inline with header version 2 (matching
+SheetKit 1.0). Passing `stringReferences: true` stores each repeated shared
+string once in its first cell and writes a 4-byte reference (cell type `0x08`)
+in subsequent cells.
 
-```typescript
+Buffers that contain string references carry header version 3; buffers without
+repeated strings remain at version 2. `SheetData`, the bundled decoders, and
+`setSheetDataBuffer` read both versions, whereas custom decoders must handle
+cell type `0x08` or reject version 3 (SheetKit 1.0 decoders reject version 3).
+Built-in readers (`getRows`, `getRowsRaw`, `getRowsIterator`, `toJSON`,
+`toCSV`, `toHTML`) enable string references internally, and `getRowsBuffer`
+(v1) ignores this option.
+
+**TypeScript:**
+
+~~~~ typescript
 const bufV2 = wb.getRowsBufferV2("Sheet1");
-const compact = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
-```
+const bufV3 = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
+~~~~
 
-The layout is described in [Architecture](../architecture.md#inline-string-format-v2).
+In Rust, pass `TraversalOptions::default().with_string_references(true)` to
+`sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2_with_options`.
 
-**Returns:** `Buffer`
+For the binary layout specification, see
+[Architecture](../architecture.md#inline-string-format-v2) and
+[Streaming and bulk transfer](./streaming-and-transfer.md).
 
----
+**Returns:** `Buffer` (`Bytes`)
+
+### `wb.set_sheet_data_buffer(sheet, buf, start_cell)` / `wb.setSheetDataBuffer(sheet, buf, startCell?)`
+
+Decode a raw transfer buffer (`raw_transfer` v1 or `raw_transfer_v2` v2/v3) and
+write its cells to `sheet`, placing the buffer's first cell at `start_cell`
+(required in Rust; optional in TypeScript, defaulting to `"A1"`). Decoding uses
+the workbook's traversal and formula limits, so a `trusted` workbook accepts
+buffers larger than untrusted defaults. On error, the target sheet remains
+unchanged. See [Streaming and bulk transfer](./streaming-and-transfer.md) for
+buffer transfer workflows.
+
+**Rust:**
+
+~~~~ rust
+wb.set_sheet_data_buffer("Sheet1", &buf, "A1")?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+wb.setSheetDataBuffer("Sheet1", buf, "A1");
+~~~~
