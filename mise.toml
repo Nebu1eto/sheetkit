@@ -3,7 +3,10 @@ min_version = "2026.9.2"
 [tools]
 pnpm = "12.16.1"
 rust = { version = "stable", components = ["clippy", "rustfmt"], targets = ["wasm32-wasip1"], mr_boxington = true }
-mr-boxington = "1.29.2"
+mr-boxington = "2.0.0"
 
 [settings]
 idiomatic_version_file_enable_tools = ["node"]
+
+[env]
+MBX_TARGET_MAX_AGE = "7d"
