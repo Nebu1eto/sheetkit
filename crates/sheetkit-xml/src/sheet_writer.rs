@@ -318,7 +318,6 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
     fn write_row(&mut self, row: &Row) -> Result<(), SheetWriteError> {
         let Row {
             r,
-            spans: _,
             s,
             custom_format,
             ht,
@@ -857,14 +856,8 @@ mod tests {
     fn row(r: u32, cells: Vec<Cell>) -> Row {
         Row {
             r,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells,
+            ..Default::default()
         }
     }
 
@@ -872,11 +865,7 @@ mod tests {
         Cell {
             r: CompactCellRef::new(reference).unwrap(),
             col: 1,
-            s: None,
-            t: CellTypeTag::None,
-            f: None,
-            v: None,
-            is: None,
+            ..Default::default()
         }
     }
 
@@ -901,8 +890,7 @@ mod tests {
     fn inline(t: Option<&str>) -> Box<InlineString> {
         Box::new(InlineString {
             t: t.map(str::to_string),
-            r: vec![],
-            r_ph: vec![],
+            ..Default::default()
         })
     }
 
@@ -994,7 +982,6 @@ mod tests {
     #[test]
     fn pin_w7_row_attributes() {
         let mut full = row(3, vec![]);
-        full.spans = Some("1:2".to_string());
         full.s = Some(4);
         full.custom_format = Some(true);
         full.ht = Some(15.75);
@@ -1096,20 +1083,11 @@ mod tests {
         let mut rich = cell("A1");
         rich.t = CellTypeTag::InlineString;
         rich.is = Some(Box::new(InlineString {
-            t: None,
             r: vec![
                 R {
                     r_pr: Some(RPr {
-                        r_font: None,
-                        family: None,
                         b: Some(BoolVal { val: Some(true) }),
-                        i: None,
-                        strike: None,
-                        color: None,
-                        sz: None,
-                        u: None,
-                        vert_align: None,
-                        scheme: None,
+                        ..Default::default()
                     }),
                     t: T {
                         xml_space: Some("preserve".to_string()),
@@ -1117,11 +1095,11 @@ mod tests {
                     },
                 },
                 R {
-                    r_pr: None,
                     t: T {
                         xml_space: None,
                         value: "plain".to_string(),
                     },
+                    ..Default::default()
                 },
             ],
             r_ph: vec![PhoneticRun {
@@ -1129,6 +1107,7 @@ mod tests {
                 eb: Some(1),
                 value: "x".to_string(),
             }],
+            ..Default::default()
         }));
         assert_cell_pin(
             rich,

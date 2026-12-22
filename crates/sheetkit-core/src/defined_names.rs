@@ -178,8 +178,8 @@ pub fn set_defined_name(
         name: name.to_string(),
         local_sheet_id,
         comment: comment.map(|c| c.to_string()),
-        hidden: None,
         value: value.to_string(),
+        ..Default::default()
     });
 
     Ok(())

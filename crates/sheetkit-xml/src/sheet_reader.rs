@@ -1410,7 +1410,6 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         let r = attributes.r.ok_or_else(|| Fail::Value(missing("@r")))?;
         self.rows.push(Row {
             r,
-            spans: None,
             s: attributes.s.flatten(),
             custom_format: attributes.custom_format.flatten(),
             ht: attributes.ht.flatten(),
@@ -1860,8 +1859,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     self.cell.scopes -= 1;
                     self.cell.is = Some(InlineString {
                         t: self.cell.is_t.take(),
-                        r: Vec::new(),
-                        r_ph: Vec::new(),
+                        ..Default::default()
                     });
                     self.cell.part = CellPart::Top;
                 }
@@ -1947,7 +1945,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     t: attributes.t,
                     reference: attributes.reference,
                     si: attributes.si.flatten(),
-                    value: None,
+                    ..Default::default()
                 });
                 self.cell.text.clear();
                 self.cell.part = CellPart::F;
@@ -1973,9 +1971,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                 CellPart::V => self.cell.v = Some(String::new()),
                 CellPart::Is => {
                     self.cell.is = Some(InlineString {
-                        t: None,
-                        r: Vec::new(),
-                        r_ph: Vec::new(),
+                        ..Default::default()
                     });
                 }
                 _ => {}

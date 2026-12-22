@@ -3960,10 +3960,8 @@ mod tests {
             .defined_names
             .push(DefinedName {
                 name: "Global".to_string(),
-                local_sheet_id: None,
-                comment: None,
-                hidden: None,
                 value: "Sheet3!$B$2".to_string(),
+                ..Default::default()
             });
         let views = wb.workbook_xml.book_views.as_mut().unwrap();
         let mut extra_view = views.workbook_views[0].clone();
@@ -4443,9 +4441,7 @@ mod tests {
                 hyperlinks: vec![sheetkit_xml::worksheet::Hyperlink {
                     reference: "A1".to_string(),
                     r_id: Some("missingHyperlink".to_string()),
-                    location: None,
-                    display: None,
-                    tooltip: None,
+                    ..Default::default()
                 }],
             });
         assert_copy_rejected_without_mutation(hyperlink);
@@ -4463,15 +4459,8 @@ mod tests {
         let mut page_setup = Workbook::new();
         page_setup.worksheets[0].1.get_mut().unwrap().page_setup =
             Some(sheetkit_xml::worksheet::PageSetup {
-                paper_size: None,
-                orientation: None,
-                scale: None,
-                fit_to_width: None,
-                fit_to_height: None,
-                first_page_number: None,
-                horizontal_dpi: None,
-                vertical_dpi: None,
                 r_id: Some("missingPrinter".to_string()),
+                ..Default::default()
             });
         assert_copy_rejected_without_mutation(page_setup);
     }

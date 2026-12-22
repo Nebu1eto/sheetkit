@@ -257,8 +257,7 @@ fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
         sz: f.size.map(|val| FontSize { val }),
         color: f.color.as_ref().map(style_color_to_xml_color),
         name: f.name.as_ref().map(|val| FontName { val: val.clone() }),
-        family: None,
-        scheme: None,
+        ..Default::default()
     });
 
     let fill = style.fill.as_ref().map(|f| Fill {
@@ -267,7 +266,7 @@ fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
             fg_color: f.fg_color.as_ref().map(style_color_to_xml_color),
             bg_color: f.bg_color.as_ref().map(style_color_to_xml_color),
         }),
-        gradient_fill: None,
+        ..Default::default()
     });
 
     let border = style.border.as_ref().map(|b| {
@@ -276,13 +275,12 @@ fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
             color: s.color.as_ref().map(style_color_to_xml_color),
         };
         Border {
-            diagonal_up: None,
-            diagonal_down: None,
             left: b.left.as_ref().map(side_to_xml),
             right: b.right.as_ref().map(side_to_xml),
             top: b.top.as_ref().map(side_to_xml),
             bottom: b.bottom.as_ref().map(side_to_xml),
             diagonal: b.diagonal.as_ref().map(side_to_xml),
+            ..Default::default()
         }
     });
 
@@ -308,7 +306,6 @@ fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
 /// Convert a `StyleColor` to an XML `Color`.
 fn style_color_to_xml_color(color: &StyleColor) -> sheetkit_xml::styles::Color {
     sheetkit_xml::styles::Color {
-        auto: None,
         indexed: match color {
             StyleColor::Indexed(i) => Some(*i),
             _ => None,
@@ -321,7 +318,7 @@ fn style_color_to_xml_color(color: &StyleColor) -> sheetkit_xml::styles::Color {
             StyleColor::Theme(t) => Some(*t),
             _ => None,
         },
-        tint: None,
+        ..Default::default()
     }
 }
 
@@ -506,35 +503,18 @@ fn rule_to_xml(
                 dxf_id,
                 priority,
                 operator: Some(operator.as_str().to_string()),
-                text: None,
                 stop_if_true,
-                above_average: None,
-                equal_average: None,
-                percent: None,
-                rank: None,
-                bottom: None,
                 formulas,
-                color_scale: None,
-                data_bar: None,
-                icon_set: None,
+                ..Default::default()
             }
         }
         ConditionalFormatType::Expression { formula } => CfRule {
             rule_type: "expression".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
             formulas: vec![formula.clone()],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::ColorScale {
             min_type,
@@ -553,8 +533,7 @@ fn rule_to_xml(
             }];
             let mut colors = vec![CfColor {
                 rgb: Some(min_color.clone()),
-                theme: None,
-                tint: None,
+                ..Default::default()
             }];
 
             if let Some(mt) = mid_type {
@@ -564,8 +543,7 @@ fn rule_to_xml(
                 });
                 colors.push(CfColor {
                     rgb: mid_color.clone(),
-                    theme: None,
-                    tint: None,
+                    ..Default::default()
                 });
             }
 
@@ -575,26 +553,16 @@ fn rule_to_xml(
             });
             colors.push(CfColor {
                 rgb: Some(max_color.clone()),
-                theme: None,
-                tint: None,
+                ..Default::default()
             });
 
             CfRule {
                 rule_type: "colorScale".to_string(),
-                dxf_id: None, // color scales do not use DXF
                 priority,
-                operator: None,
-                text: None,
                 stop_if_true,
-                above_average: None,
-                equal_average: None,
-                percent: None,
-                rank: None,
-                bottom: None,
-                formulas: vec![],
                 color_scale: Some(CfColorScale { cfvos, colors }),
-                data_bar: None,
-                icon_set: None,
+                // No dxf_id: color scales do not use DXF.
+                ..Default::default()
             }
         }
         ConditionalFormatType::DataBar {
@@ -617,97 +585,52 @@ fn rule_to_xml(
             ];
             CfRule {
                 rule_type: "dataBar".to_string(),
-                dxf_id: None, // data bars do not use DXF
                 priority,
-                operator: None,
-                text: None,
                 stop_if_true,
-                above_average: None,
-                equal_average: None,
-                percent: None,
-                rank: None,
-                bottom: None,
-                formulas: vec![],
-                color_scale: None,
                 data_bar: Some(CfDataBar {
                     show_value: if *show_value { None } else { Some(false) },
                     cfvos,
                     color: Some(CfColor {
                         rgb: Some(color.clone()),
-                        theme: None,
-                        tint: None,
+                        ..Default::default()
                     }),
                 }),
-                icon_set: None,
+                // No dxf_id: data bars do not use DXF.
+                ..Default::default()
             }
         }
         ConditionalFormatType::DuplicateValues => CfRule {
             rule_type: "duplicateValues".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::UniqueValues => CfRule {
             rule_type: "uniqueValues".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::Top10 { rank, percent } => CfRule {
             rule_type: "top10".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
             percent: if *percent { Some(true) } else { None },
             rank: Some(*rank),
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::Bottom10 { rank, percent } => CfRule {
             rule_type: "top10".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
             percent: if *percent { Some(true) } else { None },
             rank: Some(*rank),
             bottom: Some(true),
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::AboveAverage {
             above,
@@ -716,86 +639,38 @@ fn rule_to_xml(
             rule_type: "aboveAverage".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
             above_average: if *above { None } else { Some(false) },
             equal_average: if *equal_average { Some(true) } else { None },
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::ContainsBlanks => CfRule {
             rule_type: "containsBlanks".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::NotContainsBlanks => CfRule {
             rule_type: "notContainsBlanks".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::ContainsErrors => CfRule {
             rule_type: "containsErrors".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::NotContainsErrors => CfRule {
             rule_type: "notContainsErrors".to_string(),
             dxf_id,
             priority,
-            operator: None,
-            text: None,
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
-            formulas: vec![],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::ContainsText { text } => CfRule {
             rule_type: "containsText".to_string(),
@@ -804,19 +679,12 @@ fn rule_to_xml(
             operator: Some("containsText".to_string()),
             text: Some(text.clone()),
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
             formulas: vec![format!(
                 "NOT(ISERROR(SEARCH(\"{}\",{})))",
                 escape_formula_string(text),
                 first_cell
             )],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::NotContainsText { text } => CfRule {
             rule_type: "notContainsText".to_string(),
@@ -825,19 +693,12 @@ fn rule_to_xml(
             operator: Some("notContains".to_string()),
             text: Some(text.clone()),
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
             formulas: vec![format!(
                 "ISERROR(SEARCH(\"{}\",{}))",
                 escape_formula_string(text),
                 first_cell
             )],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::BeginsWith { text } => CfRule {
             rule_type: "beginsWith".to_string(),
@@ -846,20 +707,13 @@ fn rule_to_xml(
             operator: Some("beginsWith".to_string()),
             text: Some(text.clone()),
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
             formulas: vec![format!(
                 "LEFT({},LEN(\"{}\"))=\"{}\"",
                 first_cell,
                 escape_formula_string(text),
                 escape_formula_string(text)
             )],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
         ConditionalFormatType::EndsWith { text } => CfRule {
             rule_type: "endsWith".to_string(),
@@ -868,20 +722,13 @@ fn rule_to_xml(
             operator: Some("endsWith".to_string()),
             text: Some(text.clone()),
             stop_if_true,
-            above_average: None,
-            equal_average: None,
-            percent: None,
-            rank: None,
-            bottom: None,
             formulas: vec![format!(
                 "RIGHT({},LEN(\"{}\"))=\"{}\"",
                 first_cell,
                 escape_formula_string(text),
                 escape_formula_string(text)
             )],
-            color_scale: None,
-            data_bar: None,
-            icon_set: None,
+            ..Default::default()
         },
     }
 }

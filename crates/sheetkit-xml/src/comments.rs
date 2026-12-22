@@ -21,21 +21,21 @@ pub struct Comments {
 }
 
 /// Authors container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Authors {
     #[serde(rename = "author", default)]
     pub authors: Vec<String>,
 }
 
 /// Comment list container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CommentList {
     #[serde(rename = "comment", default)]
     pub comments: Vec<Comment>,
 }
 
 /// Individual comment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Comment {
     #[serde(rename = "@ref")]
     pub r#ref: String,
@@ -48,7 +48,7 @@ pub struct Comment {
 }
 
 /// Comment text content.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct CommentText {
     #[serde(rename = "r", default)]
     pub runs: Vec<CommentRun>,
@@ -67,8 +67,8 @@ impl<'de> Deserialize<'de> for CommentText {
                 .map(|element| match element {
                     CommentTextElement::Run(run) => run,
                     CommentTextElement::DirectText(t) => CommentRun {
-                        rpr: None,
                         t: t.value,
+                        ..Default::default()
                     },
                 })
                 .collect(),
@@ -101,7 +101,7 @@ struct CommentTextValue {
 }
 
 /// A text run within a comment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CommentRun {
     #[serde(rename = "rPr", skip_serializing_if = "Option::is_none")]
     pub rpr: Option<CommentRunProperties>,
@@ -116,7 +116,7 @@ pub struct CommentRun {
 }
 
 /// Run properties for comment text formatting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CommentRunProperties {
     #[serde(rename = "b", skip_serializing_if = "Option::is_none")]
     pub b: Option<BoldFlag>,
@@ -141,10 +141,10 @@ impl Default for Comments {
         Self {
             xmlns: namespaces::SPREADSHEET_ML.to_string(),
             authors: Authors {
-                authors: Vec::new(),
+                ..Default::default()
             },
             comment_list: CommentList {
-                comments: Vec::new(),
+                ..Default::default()
             },
         }
     }
@@ -172,13 +172,13 @@ mod tests {
             comment_list: CommentList {
                 comments: vec![Comment {
                     r#ref: "A1".to_string(),
-                    author_id: 0,
                     text: CommentText {
                         runs: vec![CommentRun {
-                            rpr: None,
                             t: "This is a comment".to_string(),
+                            ..Default::default()
                         }],
                     },
+                    ..Default::default()
                 }],
             },
         };

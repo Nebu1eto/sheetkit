@@ -34,10 +34,10 @@ pub(crate) fn add_comment_with_existing(
     let c = comments.get_or_insert_with(|| Comments {
         xmlns: namespaces::SPREADSHEET_ML.to_string(),
         authors: Authors {
-            authors: Vec::new(),
+            ..Default::default()
         },
         comment_list: CommentList {
-            comments: Vec::new(),
+            ..Default::default()
         },
     });
 
@@ -63,8 +63,8 @@ pub(crate) fn add_comment_with_existing(
         author_id,
         text: CommentText {
             runs: vec![CommentRun {
-                rpr: None,
                 t: config.text.clone(),
+                ..Default::default()
             }],
         },
     });

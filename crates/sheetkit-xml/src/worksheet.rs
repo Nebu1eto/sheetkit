@@ -111,7 +111,7 @@ pub struct SheetViews {
 }
 
 /// Individual sheet view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SheetView {
     #[serde(
         rename = "@tabSelected",
@@ -169,7 +169,7 @@ pub struct SheetView {
 }
 
 /// Pane definition for split or frozen panes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Pane {
     #[serde(rename = "@xSplit", skip_serializing_if = "Option::is_none")]
     pub x_split: Option<u32>,
@@ -188,7 +188,7 @@ pub struct Pane {
 }
 
 /// Cell selection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Selection {
     #[serde(rename = "@pane", skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
@@ -222,7 +222,7 @@ pub struct SheetPr {
 }
 
 /// Tab color specification.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TabColor {
     #[serde(rename = "@rgb", skip_serializing_if = "Option::is_none")]
     pub rgb: Option<String>,
@@ -255,7 +255,7 @@ pub struct OutlinePr {
 }
 
 /// Sheet format properties.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SheetFormatPr {
     #[serde(rename = "@defaultRowHeight")]
     pub default_row_height: f64,
@@ -424,7 +424,7 @@ pub struct Cols {
 }
 
 /// Individual column definition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Col {
     #[serde(rename = "@min")]
     pub min: u32,
@@ -466,14 +466,11 @@ pub struct SheetData {
 }
 
 /// A single row of cells.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Row {
     /// 1-based row number.
     #[serde(rename = "@r")]
     pub r: u32,
-
-    #[serde(skip)]
-    pub spans: Option<String>,
 
     #[serde(rename = "@s", skip_serializing_if = "Option::is_none")]
     pub s: Option<u32>,
@@ -658,7 +655,7 @@ impl<'de> Deserialize<'de> for CellTypeTag {
 }
 
 /// Cell formula.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CellFormula {
     #[serde(rename = "@t", skip_serializing_if = "Option::is_none")]
     pub t: Option<String>,
@@ -674,7 +671,7 @@ pub struct CellFormula {
 }
 
 /// Inline string within a cell.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InlineString {
     /// Decoded text; written and read as `ST_Xstring` (see [`crate::xstring`]).
     #[serde(
@@ -705,7 +702,7 @@ pub struct InlineString {
 }
 
 /// A phonetic annotation (`rPh`) attached to inline rich text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PhoneticRun {
     #[serde(rename = "@sb", skip_serializing_if = "Option::is_none")]
     pub sb: Option<u32>,
@@ -718,14 +715,14 @@ pub struct PhoneticRun {
 }
 
 /// Auto filter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AutoFilter {
     #[serde(rename = "@ref")]
     pub reference: String,
 }
 
 /// Data validations container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DataValidations {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -753,7 +750,7 @@ pub struct DataValidations {
 }
 
 /// Individual data validation rule.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DataValidation {
     #[serde(rename = "@type", skip_serializing_if = "Option::is_none")]
     pub validation_type: Option<String>,
@@ -870,7 +867,7 @@ pub struct Hyperlinks {
 }
 
 /// Individual hyperlink.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Hyperlink {
     #[serde(rename = "@ref")]
     pub reference: String,
@@ -915,7 +912,7 @@ pub struct PageMargins {
 }
 
 /// Page setup.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PageSetup {
     #[serde(rename = "@paperSize", skip_serializing_if = "Option::is_none")]
     pub paper_size: Option<u32>,
@@ -950,7 +947,7 @@ pub struct PageSetup {
 }
 
 /// Header and footer for printing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct HeaderFooter {
     #[serde(rename = "oddHeader", skip_serializing_if = "Option::is_none")]
     pub odd_header: Option<String>,
@@ -960,7 +957,7 @@ pub struct HeaderFooter {
 }
 
 /// Print options.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PrintOptions {
     #[serde(
         rename = "@gridLines",
@@ -1080,7 +1077,7 @@ pub struct ConditionalFormatting {
 }
 
 /// Conditional formatting rule.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfRule {
     #[serde(rename = "@type")]
     pub rule_type: String,
@@ -1159,7 +1156,7 @@ pub struct CfRule {
 }
 
 /// Color scale definition for conditional formatting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfColorScale {
     #[serde(
         rename = "cfvo",
@@ -1177,7 +1174,7 @@ pub struct CfColorScale {
 }
 
 /// Data bar definition for conditional formatting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfDataBar {
     #[serde(
         rename = "@showValue",
@@ -1199,7 +1196,7 @@ pub struct CfDataBar {
 }
 
 /// Icon set definition for conditional formatting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfIconSet {
     #[serde(rename = "@iconSet", skip_serializing_if = "Option::is_none")]
     pub icon_set: Option<String>,
@@ -1213,7 +1210,7 @@ pub struct CfIconSet {
 }
 
 /// Conditional formatting value object.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfVo {
     #[serde(rename = "@type")]
     pub value_type: String,
@@ -1223,7 +1220,7 @@ pub struct CfVo {
 }
 
 /// Color reference for conditional formatting.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CfColor {
     #[serde(rename = "@rgb", skip_serializing_if = "Option::is_none")]
     pub rgb: Option<String>,
@@ -1233,6 +1230,21 @@ pub struct CfColor {
 
     #[serde(rename = "@tint", skip_serializing_if = "Option::is_none")]
     pub tint: Option<f64>,
+}
+
+impl Default for Cell {
+    /// An empty cell at `A1`, since a reference always names a grid position.
+    fn default() -> Self {
+        Self {
+            r: CompactCellRef::default(),
+            col: 1,
+            s: None,
+            t: CellTypeTag::None,
+            f: None,
+            v: None,
+            is: None,
+        }
+    }
 }
 
 impl Default for WorksheetXml {
@@ -1314,33 +1326,22 @@ mod tests {
             sheet_data: SheetData {
                 rows: vec![Row {
                     r: 1,
-                    spans: Some("1:3".to_string()),
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: CompactCellRef::new("A1").unwrap(),
                             col: 1,
-                            s: None,
                             t: CellTypeTag::SharedString,
                             v: Some("0".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: CompactCellRef::new("B1").unwrap(),
                             col: 2,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("42".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 }],
             },
             ..WorksheetXml::default()
@@ -1366,16 +1367,12 @@ mod tests {
         let cell = Cell {
             r: CompactCellRef::new("C1").unwrap(),
             col: 3,
-            s: None,
-            t: CellTypeTag::None,
             v: Some("84".to_string()),
             f: Some(Box::new(CellFormula {
-                t: None,
-                reference: None,
-                si: None,
                 value: Some("A1+B1".to_string()),
+                ..Default::default()
             })),
-            is: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&cell).unwrap();
         assert!(xml.contains("A1+B1"));
@@ -1395,15 +1392,12 @@ mod tests {
         let cell = Cell {
             r: CompactCellRef::new("A1").unwrap(),
             col: 1,
-            s: None,
             t: CellTypeTag::InlineString,
-            v: None,
-            f: None,
             is: Some(Box::new(InlineString {
                 t: Some("Hello World".to_string()),
-                r: vec![],
-                r_ph: vec![],
+                ..Default::default()
             })),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&cell).unwrap();
         assert!(xml.contains("Hello World"));
@@ -1493,14 +1487,7 @@ mod tests {
     fn test_row_optional_fields_not_serialized() {
         let row = Row {
             r: 1,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
-            cells: vec![],
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&row).unwrap();
         assert!(!xml.contains("spans"));
@@ -1542,11 +1529,9 @@ mod tests {
             let cell = Cell {
                 r: CompactCellRef::new("A1").unwrap(),
                 col: 1,
-                s: None,
                 t: *tag,
                 v: Some("0".to_string()),
-                f: None,
-                is: None,
+                ..Default::default()
             };
             let xml = quick_xml::se::to_string(&cell).unwrap();
             assert!(
@@ -1560,11 +1545,8 @@ mod tests {
         let cell_none = Cell {
             r: CompactCellRef::new("A1").unwrap(),
             col: 1,
-            s: None,
-            t: CellTypeTag::None,
             v: Some("42".to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&cell_none).unwrap();
         assert!(
@@ -1583,10 +1565,8 @@ mod tests {
                     min: 1,
                     max: 1,
                     width: Some(15.0),
-                    style: None,
-                    hidden: None,
                     custom_width: Some(true),
-                    outline_level: None,
+                    ..Default::default()
                 }],
             }),
             ..WorksheetXml::default()
@@ -1627,8 +1607,7 @@ mod tests {
             code_name: Some("Sheet1".to_string()),
             tab_color: Some(TabColor {
                 rgb: Some("FF0000".to_string()),
-                theme: None,
-                indexed: None,
+                ..Default::default()
             }),
             ..SheetPr::default()
         };
@@ -1731,11 +1710,8 @@ mod tests {
         let cell = Cell {
             r: CompactCellRef::new("XFD1048576").unwrap(),
             col: 16384,
-            s: None,
-            t: CellTypeTag::None,
             v: Some("42".to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&cell).unwrap();
         assert!(xml.contains("XFD1048576"));

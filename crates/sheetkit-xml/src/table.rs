@@ -11,8 +11,7 @@
 //! criteria) and records the source text so unchanged parts can be written
 //! back verbatim via [`TableXml::unchanged_source`].
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeSet;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
@@ -21,17 +20,16 @@ use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::namespaces;
+use crate::raw::{
+    capture_fragment, is_depth_error, local_name, localize_fragment, name_prefix, read_attributes,
+    CaptureOptions, NamespaceScope, PartSource, MAX_FRAGMENT_DEPTH,
+};
 
-/// Deepest element nesting accepted in a table part, counting the root as
-/// level 1. Real table parts nest under ten levels (`table/extLst/ext/...`).
-/// The cap bounds the recursive `XmlFragment` serialize, clone, compare,
-/// and drop paths; at this depth a release build serializes a table within
-/// about 90 KiB of stack.
-const MAX_TABLE_XML_DEPTH: usize = 128;
+pub use crate::raw::{XmlFragment, XmlFragmentChild};
 
 fn table_depth_error() -> quick_xml::DeError {
     quick_xml::DeError::custom(format!(
-        "table part nests elements deeper than {MAX_TABLE_XML_DEPTH} levels"
+        "table part nests elements deeper than {MAX_FRAGMENT_DEPTH} levels"
     ))
 }
 
@@ -301,50 +299,14 @@ pub struct TableStyleInfoXml {
     pub show_column_stripes: Option<bool>,
 }
 
-/// A generic XML element preserved with its qualified names intact.
-///
-/// When serialized, the element name comes from the enclosing field or,
-/// for auto-filter children, from [`XmlFragment::name`].
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct XmlFragment {
-    pub name: String,
-    pub attributes: Vec<(String, String)>,
-    pub children: Vec<XmlFragmentChild>,
-}
-
-/// Content of an [`XmlFragment`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum XmlFragmentChild {
-    Element(XmlFragment),
-    Text(String),
-}
-
 /// Original table part text and the parsed state it corresponds to.
-///
-/// Equality always holds so that it never affects `TableXml` comparisons.
-#[derive(Clone, Default)]
-pub struct TableSource(Option<Arc<(String, TableXml)>>);
-
-impl PartialEq for TableSource {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl std::fmt::Debug for TableSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("TableSource")
-            .field(&self.0.as_ref().map(|s| s.0.len()))
-            .finish()
-    }
-}
+pub type TableSource = PartSource<TableXml>;
 
 impl TableXml {
     /// Return the original part text when the table has not been modified
     /// since [`parse_table_xml`] produced it; `None` otherwise.
     pub fn unchanged_source(&self) -> Option<&str> {
-        let snapshot = self.source.0.as_ref()?;
-        (self == &snapshot.1).then_some(snapshot.0.as_str())
+        self.source.unchanged(self)
     }
 }
 
@@ -497,24 +459,6 @@ impl Serialize for TableColumnXml {
     }
 }
 
-impl Serialize for XmlFragment {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        for (name, value) in &self.attributes {
-            map.serialize_entry(&format!("@{name}"), value)?;
-        }
-        for child in &self.children {
-            match child {
-                XmlFragmentChild::Element(element) => {
-                    map.serialize_entry(&element.name, element)?
-                }
-                XmlFragmentChild::Text(text) => map.serialize_entry("$text", text)?,
-            }
-        }
-        map.end()
-    }
-}
-
 #[derive(Default)]
 struct ColumnExtras {
     attributes: Vec<(String, String)>,
@@ -531,111 +475,25 @@ struct TableExtras {
     columns: Vec<ColumnExtras>,
 }
 
-fn local_name(name: &[u8]) -> &[u8] {
-    match name.iter().rposition(|b| *b == b':') {
-        Some(pos) => &name[pos + 1..],
-        None => name,
-    }
-}
-
-fn read_attributes(
-    start: &BytesStart<'_>,
-    prefixed_only: bool,
-) -> Result<Vec<(String, String)>, quick_xml::DeError> {
-    let mut attributes = Vec::new();
-    for attribute in start.attributes() {
-        let attribute = attribute?;
-        let key = attribute.key.as_ref().to_owned();
-        if prefixed_only && !key.contains(':') {
-            continue;
-        }
-        attributes.push((
-            key,
-            quick_xml::escape::unescape(&attribute.value)?.into_owned(),
-        ));
-    }
-    Ok(attributes)
-}
-
-fn new_fragment(start: &BytesStart<'_>) -> Result<XmlFragment, quick_xml::DeError> {
-    Ok(XmlFragment {
-        name: start.name().as_ref().to_owned(),
-        attributes: read_attributes(start, false)?,
-        children: Vec::new(),
-    })
-}
-
-/// Read a complete element starting at `start`, nested at `depth` levels
-/// below the document (root = 1), into an [`XmlFragment`] without
-/// recursion. Fails when any element of it nests deeper than
-/// [`MAX_TABLE_XML_DEPTH`].
-fn capture_fragment(
+/// Read a child of the table part that starts at `start`; `depth` counts the
+/// root as level 1.
+fn capture_table_fragment(
     reader: &mut Reader<&[u8]>,
     start: &BytesStart<'_>,
     empty: bool,
     depth: usize,
 ) -> Result<XmlFragment, quick_xml::DeError> {
-    if depth > MAX_TABLE_XML_DEPTH {
-        return Err(table_depth_error());
-    }
-    let mut fragment = new_fragment(start)?;
-    if empty {
-        return Ok(fragment);
-    }
-    // Open elements enclosing `fragment`, outermost first.
-    let mut ancestors: Vec<XmlFragment> = Vec::new();
-    // Text and entity references arrive as separate events; merge each run
-    // so that it becomes one text child, as a single unescaped text node.
-    let mut text = String::new();
-    loop {
-        let event = reader.read_event()?;
-        match event {
-            Event::Text(ref part) => {
-                text.push_str(part);
-                continue;
-            }
-            Event::GeneralRef(ref reference) => {
-                crate::push_general_ref(&mut text, reference)?;
-                continue;
-            }
-            _ => {}
+    let options = CaptureOptions {
+        max_depth: MAX_FRAGMENT_DEPTH,
+        keep_whitespace_text: false,
+    };
+    capture_fragment(reader, start, empty, depth, options).map_err(|error| {
+        if is_depth_error(&error, MAX_FRAGMENT_DEPTH) {
+            table_depth_error()
+        } else {
+            error
         }
-        if !text.trim().is_empty() {
-            fragment.children.push(XmlFragmentChild::Text(text.clone()));
-        }
-        text.clear();
-        match event {
-            Event::Start(child) => {
-                if depth + ancestors.len() + 1 > MAX_TABLE_XML_DEPTH {
-                    return Err(table_depth_error());
-                }
-                let child = new_fragment(&child)?;
-                ancestors.push(std::mem::replace(&mut fragment, child));
-            }
-            Event::Empty(child) => {
-                if depth + ancestors.len() + 1 > MAX_TABLE_XML_DEPTH {
-                    return Err(table_depth_error());
-                }
-                let element = new_fragment(&child)?;
-                fragment.children.push(XmlFragmentChild::Element(element));
-            }
-            Event::CData(data) => {
-                let text = data.into_inner().into_owned();
-                fragment.children.push(XmlFragmentChild::Text(text));
-            }
-            Event::End(_) => match ancestors.pop() {
-                Some(parent) => {
-                    let finished = std::mem::replace(&mut fragment, parent);
-                    fragment.children.push(XmlFragmentChild::Element(finished));
-                }
-                None => return Ok(fragment),
-            },
-            Event::Eof => {
-                return Err(quick_xml::DeError::UnexpectedEof);
-            }
-            _ => {}
-        }
-    }
+    })
 }
 
 fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
@@ -656,10 +514,10 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
         };
         // Depth of this element, counting the root as level 1.
         let depth = stack.len() + 1;
-        if depth > MAX_TABLE_XML_DEPTH {
+        if depth > MAX_FRAGMENT_DEPTH {
             return Err(table_depth_error());
         }
-        let name = local_name(start.name().as_ref().as_bytes()).to_vec();
+        let name = local_name(start.name().as_ref()).as_bytes().to_vec();
         // Every captured position has at most three ancestors.
         if stack.len() > 3 {
             if !empty {
@@ -673,15 +531,16 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
                 extras.root_attributes = read_attributes(&start, true)?;
             }
             ([b"table"], b"sortState") => {
-                extras.sort_state = Some(capture_fragment(&mut reader, &start, empty, depth)?);
+                extras.sort_state =
+                    Some(capture_table_fragment(&mut reader, &start, empty, depth)?);
                 continue;
             }
             ([b"table"], b"extLst") => {
-                extras.ext_lst = Some(capture_fragment(&mut reader, &start, empty, depth)?);
+                extras.ext_lst = Some(capture_table_fragment(&mut reader, &start, empty, depth)?);
                 continue;
             }
             ([b"table", b"autoFilter"], _) => {
-                let fragment = capture_fragment(&mut reader, &start, empty, depth)?;
+                let fragment = capture_table_fragment(&mut reader, &start, empty, depth)?;
                 extras.auto_filter_children.push(fragment);
                 continue;
             }
@@ -692,7 +551,7 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
                 });
             }
             ([b"table", b"tableColumns", b"tableColumn"], b"xmlColumnPr" | b"extLst") => {
-                let fragment = capture_fragment(&mut reader, &start, empty, depth)?;
+                let fragment = capture_table_fragment(&mut reader, &start, empty, depth)?;
                 if let Some(column) = extras.columns.last_mut() {
                     if name == b"xmlColumnPr" {
                         column.xml_column_pr = Some(fragment);
@@ -709,64 +568,6 @@ fn collect_table_extras(xml: &str) -> Result<TableExtras, quick_xml::DeError> {
         }
     }
     Ok(extras)
-}
-
-fn name_prefix(name: &str) -> Option<&str> {
-    name.split_once(':')
-        .map(|(prefix, _)| prefix)
-        .filter(|prefix| *prefix != "xmlns" && *prefix != "xml")
-}
-
-fn collect_fragment_prefixes(
-    fragment: &XmlFragment,
-    used: &mut BTreeSet<String>,
-    declared: &mut BTreeSet<String>,
-) {
-    if let Some(prefix) = name_prefix(&fragment.name) {
-        used.insert(prefix.to_string());
-    }
-    for (name, _) in &fragment.attributes {
-        if let Some(prefix) = name.strip_prefix("xmlns:") {
-            declared.insert(prefix.to_string());
-        } else if let Some(prefix) = name_prefix(name) {
-            used.insert(prefix.to_string());
-        }
-    }
-    for child in &fragment.children {
-        if let XmlFragmentChild::Element(element) = child {
-            collect_fragment_prefixes(element, used, declared);
-        }
-    }
-}
-
-/// Namespace declarations needed by `used` prefixes that are neither
-/// declared locally nor emitted on the table root.
-fn missing_declarations(
-    used: &BTreeSet<String>,
-    declared: &BTreeSet<String>,
-    root_namespaces: &BTreeMap<String, String>,
-    root_emitted: &BTreeSet<String>,
-) -> Vec<(String, String)> {
-    used.iter()
-        .filter(|prefix| !declared.contains(*prefix) && !root_emitted.contains(*prefix))
-        .filter_map(|prefix| {
-            root_namespaces
-                .get(prefix)
-                .map(|uri| (format!("xmlns:{prefix}"), uri.clone()))
-        })
-        .collect()
-}
-
-fn localize_fragment(
-    fragment: &mut XmlFragment,
-    root_namespaces: &BTreeMap<String, String>,
-    root_emitted: &BTreeSet<String>,
-) {
-    let mut used = BTreeSet::new();
-    let mut declared = BTreeSet::new();
-    collect_fragment_prefixes(fragment, &mut used, &mut declared);
-    let missing = missing_declarations(&used, &declared, root_namespaces, root_emitted);
-    fragment.attributes.extend(missing);
 }
 
 /// Keep allow-listed root attributes whose namespace prefixes are themselves
@@ -813,20 +614,21 @@ pub fn parse_table_xml(xml: &str) -> Result<TableXml, quick_xml::DeError> {
     let mut table = TableXml::deserialize(&mut deserializer)?;
     let extras = collect_table_extras(xml)?;
 
-    let root_namespaces: BTreeMap<String, String> = extras
-        .root_attributes
-        .iter()
-        .filter_map(|(name, value)| {
-            name.strip_prefix("xmlns:")
-                .map(|prefix| (prefix.to_string(), value.clone()))
-        })
-        .collect();
     let (root_kept, root_emitted) = filter_root_attributes(&extras.root_attributes);
     table.extra_attributes = root_kept;
+    // Prefixes that the table root re-emits need no declaration on fragments.
+    let scope = NamespaceScope::from_declarations(extras.root_attributes.iter().filter_map(
+        |(name, value)| {
+            name.strip_prefix("xmlns:")
+                .filter(|prefix| !root_emitted.contains(*prefix))
+                .map(|prefix| (prefix.to_string(), value.clone()))
+        },
+    ));
 
     let localize = |fragment: Option<XmlFragment>| {
         fragment.map(|mut fragment| {
-            localize_fragment(&mut fragment, &root_namespaces, &root_emitted);
+            // The root's default namespace is always the table's own.
+            localize_fragment(&mut fragment, &scope, "");
             fragment
         })
     };
@@ -840,30 +642,18 @@ pub fn parse_table_xml(xml: &str) -> Result<TableXml, quick_xml::DeError> {
             .collect();
     }
     for (column, column_extras) in table.table_columns.columns.iter_mut().zip(extras.columns) {
-        let used: BTreeSet<String> = column_extras
-            .attributes
-            .iter()
-            .filter_map(|(name, _)| name_prefix(name).map(str::to_string))
-            .collect();
-        let declared: BTreeSet<String> = column_extras
-            .attributes
-            .iter()
-            .filter_map(|(name, _)| name.strip_prefix("xmlns:").map(str::to_string))
-            .collect();
-        let mut attributes = column_extras.attributes;
-        attributes.extend(missing_declarations(
-            &used,
-            &declared,
-            &root_namespaces,
-            &root_emitted,
-        ));
-        column.extra_attributes = attributes;
+        let mut attributes = XmlFragment {
+            attributes: column_extras.attributes,
+            ..Default::default()
+        };
+        localize_fragment(&mut attributes, &scope, "");
+        column.extra_attributes = attributes.attributes;
         column.xml_column_pr = localize(column_extras.xml_column_pr);
         column.ext_lst = localize(column_extras.ext_lst);
     }
 
     let snapshot = table.clone();
-    table.source = TableSource(Some(Arc::new((xml.to_string(), snapshot))));
+    table.source = PartSource::new(xml.to_string(), snapshot);
     Ok(table)
 }
 
@@ -1254,8 +1044,8 @@ mod tests {
 
     #[test]
     fn test_parse_table_xml_at_depth_cap_is_stack_safe() {
-        assert!(parse_table_xml(&table_with_ext_nesting(MAX_TABLE_XML_DEPTH + 1)).is_err());
-        let xml = table_with_ext_nesting(MAX_TABLE_XML_DEPTH);
+        assert!(parse_table_xml(&table_with_ext_nesting(MAX_FRAGMENT_DEPTH + 1)).is_err());
+        let xml = table_with_ext_nesting(MAX_FRAGMENT_DEPTH);
         // Parse, clone, compare, serialize, and drop at the cap on a small stack.
         // Unoptimized serde frames are about five times larger.
         let stack_kib = if cfg!(debug_assertions) { 1024 } else { 256 };
@@ -1268,7 +1058,7 @@ mod tests {
                 parsed.reference = "A1:A3".to_string();
                 let out = quick_xml::se::to_string(&parsed).unwrap();
                 let chain = out.matches("<a>").count() + out.matches("<a/>").count();
-                assert_eq!(chain, MAX_TABLE_XML_DEPTH - 3);
+                assert_eq!(chain, MAX_FRAGMENT_DEPTH - 3);
                 drop(copy);
                 drop(parsed);
             })

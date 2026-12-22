@@ -10,7 +10,7 @@ use sheetkit_core::sst::SharedStringTable;
 use sheetkit_core::traversal::TraversalLimits;
 use sheetkit_core::Trust;
 use sheetkit_xml::styles::StyleSheet;
-use sheetkit_xml::worksheet::{Cell as SheetCell, CellTypeTag, CompactCellRef, Row, WorksheetXml};
+use sheetkit_xml::worksheet::{Cell as SheetCell, CompactCellRef, Row, WorksheetXml};
 
 /// Tracks the peak heap use of the current thread while tracking is on.
 struct TrackingAllocator;
@@ -100,25 +100,16 @@ fn number_cell(reference: &str, col: u32, value: &str) -> SheetCell {
     SheetCell {
         r: CompactCellRef::new(reference).unwrap(),
         col,
-        s: None,
-        t: CellTypeTag::None,
         v: Some(value.to_string()),
-        f: None,
-        is: None,
+        ..Default::default()
     }
 }
 
 fn row(r: u32, cells: Vec<SheetCell>) -> Row {
     Row {
         r,
-        spans: None,
-        s: None,
-        custom_format: None,
-        ht: None,
-        hidden: None,
-        custom_height: None,
-        outline_level: None,
         cells,
+        ..Default::default()
     }
 }
 

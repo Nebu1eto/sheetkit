@@ -30,22 +30,14 @@ fn worksheet_with_text(value: &str) -> (WorksheetXml, SharedStringTable) {
         sheet_data: SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![Cell {
                     r: CompactCellRef::new("A1").unwrap(),
                     col: 1,
-                    s: None,
                     t: CellTypeTag::SharedString,
                     v: Some("0".to_string()),
-                    f: None,
-                    is: None,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
         },
         ..WorksheetXml::default()
@@ -277,66 +269,50 @@ fn formula_sst_and_inline_rich_text_are_escaped_without_flattening_clones() {
         sheet_data: SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     Cell {
                         r: CompactCellRef::new("A1").unwrap(),
                         col: 1,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("0".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: CompactCellRef::new("B1").unwrap(),
                         col: 2,
-                        s: None,
-                        t: CellTypeTag::None,
-                        v: None,
                         f: Some(Box::new(CellFormula {
-                            t: None,
-                            reference: None,
-                            si: None,
                             value: Some("A1<&>".to_string()),
+                            ..Default::default()
                         })),
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: CompactCellRef::new("C1").unwrap(),
                         col: 3,
-                        s: None,
                         t: CellTypeTag::InlineString,
-                        v: None,
-                        f: None,
                         is: Some(Box::new(InlineString {
-                            t: None,
                             r: vec![
                                 R {
-                                    r_pr: None,
                                     t: T {
                                         xml_space: None,
                                         value: "rich<&".to_string(),
                                     },
+                                    ..Default::default()
                                 },
                                 R {
-                                    r_pr: None,
                                     t: T {
                                         xml_space: None,
                                         value: ">text".to_string(),
                                     },
+                                    ..Default::default()
                                 },
                             ],
-                            r_ph: Vec::new(),
+                            ..Default::default()
                         })),
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         },
         ..WorksheetXml::default()

@@ -900,12 +900,12 @@ impl Workbook {
             } else {
                 None
             },
-            revisions_password: None,
             lock_revision: if config.lock_revision {
                 Some(true)
             } else {
                 None
             },
+            ..Default::default()
         });
     }
 

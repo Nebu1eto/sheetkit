@@ -682,25 +682,16 @@ impl Default for StyleBuilder {
 fn style_color_to_xml(color: &StyleColor) -> Color {
     match color {
         StyleColor::Rgb(rgb) => Color {
-            auto: None,
-            indexed: None,
             rgb: Some(rgb.clone()),
-            theme: None,
-            tint: None,
+            ..Default::default()
         },
         StyleColor::Theme(t) => Color {
-            auto: None,
-            indexed: None,
-            rgb: None,
             theme: Some(*t),
-            tint: None,
+            ..Default::default()
         },
         StyleColor::Indexed(i) => Color {
-            auto: None,
             indexed: Some(*i),
-            rgb: None,
-            theme: None,
-            tint: None,
+            ..Default::default()
         },
     }
 }
@@ -744,8 +735,7 @@ fn font_style_to_xml(font: &FontStyle) -> Font {
         sz: font.size.map(|val| FontSize { val }),
         color: font.color.as_ref().map(style_color_to_xml),
         name: font.name.as_ref().map(|val| FontName { val: val.clone() }),
-        family: None,
-        scheme: None,
+        ..Default::default()
     }
 }
 
@@ -769,8 +759,8 @@ fn xml_font_to_style(font: &Font) -> FontStyle {
 fn fill_style_to_xml(fill: &FillStyle) -> Fill {
     if let Some(ref grad) = fill.gradient {
         return Fill {
-            pattern_fill: None,
             gradient_fill: Some(gradient_style_to_xml(grad)),
+            ..Default::default()
         };
     }
     Fill {
@@ -779,7 +769,7 @@ fn fill_style_to_xml(fill: &FillStyle) -> Fill {
             fg_color: fill.fg_color.as_ref().map(style_color_to_xml),
             bg_color: fill.bg_color.as_ref().map(style_color_to_xml),
         }),
-        gradient_fill: None,
+        ..Default::default()
     }
 }
 
@@ -874,13 +864,12 @@ fn xml_border_side_to_style(side: &BorderSide) -> Option<BorderSideStyle> {
 /// Convert a `BorderStyle` to the XML `Border` struct.
 fn border_style_to_xml(border: &BorderStyle) -> Border {
     Border {
-        diagonal_up: None,
-        diagonal_down: None,
         left: border.left.as_ref().map(border_side_to_xml),
         right: border.right.as_ref().map(border_side_to_xml),
         top: border.top.as_ref().map(border_side_to_xml),
         bottom: border.bottom.as_ref().map(border_side_to_xml),
         diagonal: border.diagonal.as_ref().map(border_side_to_xml),
+        ..Default::default()
     }
 }
 
@@ -1202,9 +1191,9 @@ pub(crate) fn add_style_with_scan_limit(
         } else {
             None
         },
-        quote_prefix: None,
         alignment,
         protection,
+        ..Default::default()
     };
 
     for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
@@ -1359,19 +1348,7 @@ mod tests {
     fn xf_with_num_fmt(id: u32) -> Xf {
         Xf {
             num_fmt_id: Some(id),
-            font_id: None,
-            fill_id: None,
-            border_id: None,
-            xf_id: None,
-            apply_number_format: None,
-            apply_font: None,
-            apply_fill: None,
-            apply_border: None,
-            apply_alignment: None,
-            apply_protection: None,
-            quote_prefix: None,
-            alignment: None,
-            protection: None,
+            ..Default::default()
         }
     }
 
@@ -1512,12 +1489,7 @@ mod tests {
             b: Some(BoolVal { val: Some(false) }),
             i: Some(BoolVal { val: Some(false) }),
             strike: Some(BoolVal { val: Some(false) }),
-            u: None,
-            sz: None,
-            color: None,
-            name: None,
-            family: None,
-            scheme: None,
+            ..Default::default()
         };
 
         let style = xml_font_to_style(&font);
@@ -1534,12 +1506,7 @@ mod tests {
             b: Some(BoolVal { val: None }),
             i: Some(BoolVal { val: None }),
             strike: Some(BoolVal { val: None }),
-            u: None,
-            sz: None,
-            color: None,
-            name: None,
-            family: None,
-            scheme: None,
+            ..Default::default()
         };
 
         let style = xml_font_to_style(&font);

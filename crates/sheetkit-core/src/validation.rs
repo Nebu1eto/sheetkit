@@ -378,7 +378,6 @@ pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
         validation_type: Some(config.validation_type.as_str().to_string()),
         operator: config.operator.as_ref().map(|o| o.as_str().to_string()),
         allow_blank: if config.allow_blank { Some(true) } else { None },
-        show_drop_down: None,
         show_input_message: if config.show_input_message {
             Some(true)
         } else {
@@ -390,7 +389,6 @@ pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
             None
         },
         error_style: config.error_style.as_ref().map(|e| e.as_str().to_string()),
-        ime_mode: None,
         error_title: config.error_title.clone(),
         error: config.error_message.clone(),
         prompt_title: config.prompt_title.clone(),
@@ -398,6 +396,7 @@ pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
         sqref: config.sqref.clone(),
         formula1: config.formula1.clone(),
         formula2: config.formula2.clone(),
+        ..Default::default()
     }
 }
 
@@ -431,10 +430,7 @@ pub fn add_validation(ws: &mut WorksheetXml, config: &DataValidationConfig) -> R
     let dv = config_to_xml(config);
     let dvs = ws.data_validations.get_or_insert_with(|| DataValidations {
         count: Some(0),
-        disable_prompts: None,
-        x_window: None,
-        y_window: None,
-        data_validations: Vec::new(),
+        ..Default::default()
     });
     dvs.data_validations.push(dv);
     dvs.count = Some(dvs.data_validations.len() as u32);
@@ -724,20 +720,8 @@ mod tests {
     fn test_unknown_type_defaults_to_none() {
         let dv = DataValidation {
             validation_type: Some("unknownFuture".to_string()),
-            operator: None,
-            allow_blank: None,
-            show_drop_down: None,
-            show_input_message: None,
-            show_error_message: None,
-            error_style: None,
-            ime_mode: None,
-            error_title: None,
-            error: None,
-            prompt_title: None,
-            prompt: None,
             sqref: "A1".to_string(),
-            formula1: None,
-            formula2: None,
+            ..Default::default()
         };
         let config = xml_to_config(&dv);
         assert_eq!(config.validation_type, ValidationType::None);
@@ -967,20 +951,10 @@ mod tests {
     fn test_show_drop_down_preserved_in_xml() {
         let dv = DataValidation {
             validation_type: Some("list".to_string()),
-            operator: None,
-            allow_blank: None,
             show_drop_down: Some(true),
-            show_input_message: None,
-            show_error_message: None,
-            error_style: None,
-            ime_mode: None,
-            error_title: None,
-            error: None,
-            prompt_title: None,
-            prompt: None,
             sqref: "A1".to_string(),
             formula1: Some("\"A,B\"".to_string()),
-            formula2: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&dv).unwrap();
         assert!(xml.contains("showDropDown"));
@@ -993,20 +967,10 @@ mod tests {
     fn test_ime_mode_preserved_in_xml() {
         let dv = DataValidation {
             validation_type: Some("whole".to_string()),
-            operator: None,
-            allow_blank: None,
-            show_drop_down: None,
-            show_input_message: None,
-            show_error_message: None,
-            error_style: None,
             ime_mode: Some("hiragana".to_string()),
-            error_title: None,
-            error: None,
-            prompt_title: None,
-            prompt: None,
             sqref: "A1".to_string(),
             formula1: Some("1".to_string()),
-            formula2: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&dv).unwrap();
         assert!(xml.contains("imeMode"));
@@ -1022,7 +986,7 @@ mod tests {
             disable_prompts: Some(true),
             x_window: Some(100),
             y_window: Some(200),
-            data_validations: Vec::new(),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&dvs).unwrap();
         assert!(xml.contains("disablePrompts"));

@@ -12,6 +12,7 @@
 //! - [`worksheet`] - `xl/worksheets/sheet*.xml` structures
 //! - [`styles`] - `xl/styles.xml` structures
 //! - [`shared_strings`] - `xl/sharedStrings.xml` structures
+//! - [`raw`] - generic XML fragments and retained part text
 
 pub mod boolean;
 pub mod cell_ref;
@@ -26,6 +27,7 @@ pub mod namespace_resolver;
 pub mod namespaces;
 pub mod pivot_cache;
 pub mod pivot_table;
+pub mod raw;
 pub mod relationships;
 mod serde_emulation;
 pub mod shared_strings;

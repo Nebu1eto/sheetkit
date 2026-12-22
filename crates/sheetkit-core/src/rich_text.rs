@@ -54,7 +54,6 @@ pub fn run_to_xml(run: &RichTextRun) -> R {
     let r_pr = if has_formatting {
         Some(RPr {
             r_font: run.font.as_ref().map(|val| FontName { val: val.clone() }),
-            family: None,
             b: if run.bold {
                 Some(BoolVal { val: None })
             } else {
@@ -65,16 +64,12 @@ pub fn run_to_xml(run: &RichTextRun) -> R {
             } else {
                 None
             },
-            strike: None,
             color: run.color.as_ref().map(|rgb| Color {
                 rgb: Some(rgb.clone()),
-                theme: None,
-                tint: None,
+                ..Default::default()
             }),
             sz: run.size.map(|val| FontSize { val }),
-            u: None,
-            vert_align: None,
-            scheme: None,
+            ..Default::default()
         })
     } else {
         None
@@ -125,8 +120,8 @@ pub fn xml_to_run(r: &R) -> RichTextRun {
 /// Convert a slice of [`RichTextRun`] into an XML `<si>` element (for the SST).
 pub fn runs_to_si(runs: &[RichTextRun]) -> Si {
     Si {
-        t: None,
         r: runs.iter().map(run_to_xml).collect(),
+        ..Default::default()
     }
 }
 
@@ -235,11 +230,11 @@ mod tests {
     #[test]
     fn test_xml_to_run_no_formatting() {
         let r = R {
-            r_pr: None,
             t: T {
                 xml_space: None,
                 value: "text".to_string(),
             },
+            ..Default::default()
         };
         let run = xml_to_run(&r);
         assert_eq!(run.text, "text");

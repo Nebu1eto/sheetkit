@@ -335,11 +335,8 @@ pub fn set_active_sheet_index(workbook_xml: &mut WorkbookXml, index: u32) {
 
     let book_views = workbook_xml.book_views.get_or_insert_with(|| BookViews {
         workbook_views: vec![WorkbookView {
-            x_window: None,
-            y_window: None,
-            window_width: None,
-            window_height: None,
             active_tab: Some(0),
+            ..Default::default()
         }],
     });
 
@@ -440,8 +437,7 @@ pub fn set_tab_color(ws: &mut WorksheetXml, rgb: &str) -> Result<()> {
     let sheet_pr = ws.sheet_pr.get_or_insert_with(SheetPr::default);
     sheet_pr.tab_color = Some(TabColor {
         rgb: Some(rgb.to_string()),
-        theme: None,
-        indexed: None,
+        ..Default::default()
     });
     Ok(())
 }
@@ -466,10 +462,7 @@ pub fn set_default_row_height(ws: &mut WorksheetXml, height: f64) -> Result<()> 
     }
     let fmt = ws.sheet_format_pr.get_or_insert(SheetFormatPr {
         default_row_height: DEFAULT_ROW_HEIGHT,
-        default_col_width: None,
-        custom_height: None,
-        outline_level_row: None,
-        outline_level_col: None,
+        ..Default::default()
     });
     fmt.default_row_height = height;
     Ok(())
@@ -498,10 +491,7 @@ pub fn set_default_col_width(ws: &mut WorksheetXml, width: f64) -> Result<()> {
     }
     let fmt = ws.sheet_format_pr.get_or_insert(SheetFormatPr {
         default_row_height: DEFAULT_ROW_HEIGHT,
-        default_col_width: None,
-        custom_height: None,
-        outline_level_row: None,
-        outline_level_col: None,
+        ..Default::default()
     });
     fmt.default_col_width = Some(width);
     Ok(())
@@ -559,16 +549,8 @@ pub fn set_panes(ws: &mut WorksheetXml, cell: &str) -> Result<()> {
 
     let sheet_views = ws.sheet_views.get_or_insert_with(|| SheetViews {
         sheet_views: vec![SheetView {
-            tab_selected: None,
-            show_grid_lines: None,
-            show_formulas: None,
-            show_row_col_headers: None,
-            zoom_scale: None,
-            view: None,
-            top_left_cell: None,
             workbook_view_id: 0,
-            pane: None,
-            selection: vec![],
+            ..Default::default()
         }],
     });
 
@@ -667,16 +649,8 @@ pub fn set_sheet_view_options(ws: &mut WorksheetXml, opts: &SheetViewOptions) ->
 
     let sheet_views = ws.sheet_views.get_or_insert_with(|| SheetViews {
         sheet_views: vec![SheetView {
-            tab_selected: None,
-            show_grid_lines: None,
-            show_formulas: None,
-            show_row_col_headers: None,
-            zoom_scale: None,
-            view: None,
-            top_left_cell: None,
             workbook_view_id: 0,
-            pane: None,
-            selection: vec![],
+            ..Default::default()
         }],
     });
 

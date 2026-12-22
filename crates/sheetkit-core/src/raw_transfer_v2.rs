@@ -813,25 +813,17 @@ mod tests {
         Cell {
             r: CompactCellRef::new(col_ref).unwrap(),
             col: col_num,
-            s: None,
             t,
             v: v.map(|s| s.to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         }
     }
 
     fn make_row(row_num: u32, cells: Vec<Cell>) -> Row {
         Row {
             r: row_num,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells,
+            ..Default::default()
         }
     }
 
@@ -1020,10 +1012,8 @@ mod tests {
         let sst = SharedStringTable::new();
         let mut cell = make_cell("A1", 1, CellTypeTag::None, Some("84"));
         cell.f = Some(Box::new(CellFormula {
-            t: None,
-            reference: None,
-            si: None,
             value: Some("A2+B2".to_string()),
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![cell])]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
@@ -1050,16 +1040,14 @@ mod tests {
         let mut across = make_cell("C2", 3, CellTypeTag::None, Some("2"));
         across.f = Some(Box::new(CellFormula {
             t: Some("shared".to_string()),
-            reference: None,
             si: Some(7),
-            value: None,
+            ..Default::default()
         }));
         let mut down = make_cell("B3", 2, CellTypeTag::None, Some("3"));
         down.f = Some(Box::new(CellFormula {
             t: Some("shared".to_string()),
-            reference: None,
             si: Some(7),
-            value: None,
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![
             make_row(2, vec![master, across]),
@@ -1095,30 +1083,28 @@ mod tests {
         let mut follower = make_cell("B1", 2, CellTypeTag::None, Some("2"));
         follower.f = Some(Box::new(CellFormula {
             t: Some("shared".to_string()),
-            reference: None,
             si: Some(12),
-            value: None,
+            ..Default::default()
         }));
         let mut rich = make_cell("C1", 3, CellTypeTag::InlineString, None);
         rich.is = Some(Box::new(InlineString {
-            t: None,
             r: vec![
                 R {
-                    r_pr: None,
                     t: T {
                         xml_space: None,
                         value: "Rich".to_string(),
                     },
+                    ..Default::default()
                 },
                 R {
-                    r_pr: None,
                     t: T {
                         xml_space: None,
                         value: " Text".to_string(),
                     },
+                    ..Default::default()
                 },
             ],
-            r_ph: vec![],
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![master, follower, rich])]);
 
@@ -1137,16 +1123,14 @@ mod tests {
         let mut cached = make_cell("A1", 1, CellTypeTag::None, Some("17"));
         cached.f = Some(Box::new(CellFormula {
             t: Some("shared".to_string()),
-            reference: None,
             si: Some(99),
-            value: None,
+            ..Default::default()
         }));
         let mut missing = make_cell("B1", 2, CellTypeTag::None, None);
         missing.f = Some(Box::new(CellFormula {
             t: Some("shared".to_string()),
-            reference: None,
             si: Some(99),
-            value: None,
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![cached, missing])]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
@@ -1162,8 +1146,7 @@ mod tests {
         let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
         cell.is = Some(Box::new(InlineString {
             t: Some("Inline Text".to_string()),
-            r: vec![],
-            r_ph: vec![],
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![cell])]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
@@ -1183,8 +1166,7 @@ mod tests {
         let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
         cell.is = Some(Box::new(InlineString {
             t: Some("A < B & C".to_string()),
-            r: vec![],
-            r_ph: vec![],
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![cell])]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
@@ -1198,21 +1180,20 @@ mod tests {
         let sst = SharedStringTable::new();
         let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
         cell.is = Some(Box::new(InlineString {
-            t: None,
             r: vec![
                 R {
-                    r_pr: None,
                     t: T {
                         xml_space: None,
                         value: "Bold".to_string(),
                     },
+                    ..Default::default()
                 },
                 R {
-                    r_pr: None,
                     t: T {
                         xml_space: Some("preserve".to_string()),
                         value: " Text & More".to_string(),
                     },
+                    ..Default::default()
                 },
             ],
             r_ph: vec![sheetkit_xml::worksheet::PhoneticRun {
@@ -1220,6 +1201,7 @@ mod tests {
                 eb: Some(4),
                 value: "phonetic".to_string(),
             }],
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![cell])]);
         let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();

@@ -272,6 +272,13 @@ impl CompactCellRef {
     }
 }
 
+impl Default for CompactCellRef {
+    /// The first cell of the grid, `A1`.
+    fn default() -> Self {
+        Self::from_coordinates(1, 1).expect("A1 is inside the grid")
+    }
+}
+
 impl fmt::Display for CompactCellRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())

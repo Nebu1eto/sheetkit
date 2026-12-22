@@ -175,15 +175,7 @@ pub fn set_page_setup(
     fit_to_height: Option<u32>,
 ) -> Result<()> {
     let setup = ws.page_setup.get_or_insert(PageSetup {
-        paper_size: None,
-        orientation: None,
-        scale: None,
-        fit_to_width: None,
-        fit_to_height: None,
-        first_page_number: None,
-        horizontal_dpi: None,
-        vertical_dpi: None,
-        r_id: None,
+        ..Default::default()
     });
 
     if let Some(o) = orientation {
@@ -246,8 +238,7 @@ pub fn set_header_footer(
     footer: Option<&str>,
 ) -> Result<()> {
     let hf = ws.header_footer.get_or_insert(HeaderFooter {
-        odd_header: None,
-        odd_footer: None,
+        ..Default::default()
     });
     if let Some(h) = header {
         hf.odd_header = Some(h.to_string());
@@ -280,10 +271,7 @@ pub fn set_print_options(
     v_centered: Option<bool>,
 ) -> Result<()> {
     let opts = ws.print_options.get_or_insert(PrintOptions {
-        grid_lines: None,
-        headings: None,
-        horizontal_centered: None,
-        vertical_centered: None,
+        ..Default::default()
     });
     if let Some(gl) = grid_lines {
         opts.grid_lines = Some(gl);

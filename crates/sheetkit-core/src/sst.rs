@@ -142,7 +142,7 @@ impl SharedStringTable {
                             },
                             value: s.to_string(),
                         }),
-                        r: vec![],
+                        ..Default::default()
                     }
                 }
             })
@@ -437,24 +437,24 @@ mod tests {
                 xml_space: None,
                 value: text.to_string(),
             }),
-            r: vec![],
+            ..Default::default()
         };
         let spaced = |text: &str| Si {
             t: Some(T {
                 xml_space: Some("preserve".to_string()),
                 value: text.to_string(),
             }),
-            r: vec![],
+            ..Default::default()
         };
         let rich = |text: &str| Si {
-            t: None,
             r: vec![R {
-                r_pr: None,
                 t: T {
                     xml_space: None,
                     value: text.to_string(),
                 },
+                ..Default::default()
             }],
+            ..Default::default()
         };
         let items = vec![
             plain("a"),
@@ -577,21 +577,21 @@ mod tests {
                         xml_space: None,
                         value: "Name".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "Age".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "City".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -619,23 +619,23 @@ mod tests {
             count: Some(1),
             unique_count: Some(1),
             items: vec![Si {
-                t: None,
                 r: vec![
                     R {
-                        r_pr: None,
                         t: T {
                             xml_space: None,
                             value: "Bold".to_string(),
                         },
+                        ..Default::default()
                     },
                     R {
-                        r_pr: None,
                         t: T {
                             xml_space: None,
                             value: " Normal".to_string(),
                         },
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 
@@ -738,14 +738,14 @@ mod tests {
             count: Some(1),
             unique_count: Some(1),
             items: vec![Si {
-                t: None,
                 r: vec![R {
-                    r_pr: None,
                     t: T {
                         xml_space: None,
                         value: "Hello".to_string(),
                     },
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
         };
         let mut table = SharedStringTable::from_sst(xml_sst);
@@ -768,23 +768,23 @@ mod tests {
             count: Some(1),
             unique_count: Some(1),
             items: vec![Si {
-                t: None,
                 r: vec![
                     R {
-                        r_pr: None,
                         t: T {
                             xml_space: None,
                             value: "Bold".to_string(),
                         },
+                        ..Default::default()
                     },
                     R {
-                        r_pr: None,
                         t: T {
                             xml_space: None,
                             value: " Normal".to_string(),
                         },
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
         let table = SharedStringTable::from_sst(xml_sst);
@@ -804,7 +804,7 @@ mod tests {
                     xml_space: Some("preserve".to_string()),
                     value: " leading space".to_string(),
                 }),
-                r: vec![],
+                ..Default::default()
             }],
         };
         let table = SharedStringTable::from_sst(xml_sst);
@@ -836,21 +836,21 @@ mod tests {
                         xml_space: None,
                         value: "Alpha".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "Beta".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "Gamma".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -877,33 +877,33 @@ mod tests {
                         xml_space: None,
                         value: "Plain".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
-                    t: None,
                     r: vec![
                         R {
-                            r_pr: None,
                             t: T {
                                 xml_space: None,
                                 value: "Rich".to_string(),
                             },
+                            ..Default::default()
                         },
                         R {
-                            r_pr: None,
                             t: T {
                                 xml_space: None,
                                 value: " Text".to_string(),
                             },
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: Some("preserve".to_string()),
                         value: " spaced ".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -940,11 +940,11 @@ mod tests {
                     value: " direct ".to_string(),
                 }),
                 r: vec![R {
-                    r_pr: None,
                     t: T {
                         xml_space: Some("preserve".to_string()),
                         value: " rich ".to_string(),
                     },
+                    ..Default::default()
                 }],
             }],
         };

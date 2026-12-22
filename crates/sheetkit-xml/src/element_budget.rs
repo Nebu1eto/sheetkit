@@ -142,6 +142,12 @@ pub(crate) fn charge(bytes: u64) -> bool {
     })
 }
 
+/// The error of a typed reader or fragment capture whose [`charge`] was
+/// refused.
+pub(crate) fn exhausted<E: serde::de::Error>() -> E {
+    E::custom("typed XML element budget exceeded")
+}
+
 /// The bytes charged to the active scope so far, for [`rollback`]; `None`
 /// without an active scope.
 pub(crate) fn checkpoint() -> Option<u64> {
@@ -183,9 +189,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for BudgetedVecVisitor<T> {
         let mut values = Vec::new();
         while let Some(value) = seq.next_element()? {
             if !charge(element_bytes) {
-                return Err(serde::de::Error::custom(
-                    "typed XML element budget exceeded",
-                ));
+                return Err(exhausted());
             }
             values.push(value);
         }

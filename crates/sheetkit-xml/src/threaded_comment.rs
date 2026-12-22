@@ -35,7 +35,7 @@ pub struct ThreadedComments {
 }
 
 /// Individual threaded comment entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename = "threadedComment")]
 pub struct ThreadedComment {
     #[serde(rename = "@ref")]
@@ -136,9 +136,8 @@ mod tests {
                     date_time: "2024-01-15T10:30:00.00".to_string(),
                     person_id: "{PERSON-1}".to_string(),
                     id: "{COMMENT-1}".to_string(),
-                    parent_id: None,
-                    done: None,
                     text: "Initial comment".to_string(),
+                    ..Default::default()
                 },
                 ThreadedComment {
                     cell_ref: "A1".to_string(),
@@ -203,9 +202,8 @@ mod tests {
             date_time: "2024-06-01T08:00:00.00".to_string(),
             person_id: "{P1}".to_string(),
             id: "{C1}".to_string(),
-            parent_id: None,
-            done: None,
             text: "Simple comment".to_string(),
+            ..Default::default()
         };
 
         let xml = quick_xml::se::to_string(&tc).unwrap();

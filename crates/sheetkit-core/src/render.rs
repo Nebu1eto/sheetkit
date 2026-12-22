@@ -2160,11 +2160,8 @@ mod tests {
         Cell {
             r: r.try_into().unwrap(),
             col,
-            s: None,
-            t: CellTypeTag::None,
             v: Some(v.to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         }
     }
 
@@ -2172,11 +2169,9 @@ mod tests {
         Cell {
             r: r.try_into().unwrap(),
             col,
-            s: None,
             t: CellTypeTag::SharedString,
             v: Some(sst_idx.to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         }
     }
 
@@ -2191,25 +2186,13 @@ mod tests {
             rows: vec![
                 Row {
                     r: 1,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![make_sst_cell("A1", 1, 0), make_sst_cell("B1", 2, 1)],
+                    ..Default::default()
                 },
                 Row {
                     r: 2,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![make_sst_cell("A2", 1, 2), make_num_cell("B2", 2, "95")],
+                    ..Default::default()
                 },
             ],
         };
@@ -2330,14 +2313,8 @@ mod tests {
         let mut ws = WorksheetXml::default();
         ws.sheet_data.rows = vec![Row {
             r: 1,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells: vec![make_num_cell("A1", 1, "1"), make_num_cell("A1", 1, "2")],
+            ..Default::default()
         }];
         let options = default_options("Sheet1");
         let exact = TraversalLimits::new(1, 1, 2, 1024 * 1024).unwrap();
@@ -2372,14 +2349,8 @@ mod tests {
         let mut ws = WorksheetXml::default();
         let duplicate_row = Row {
             r: 1,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells: vec![make_num_cell("A1", 1, "1")],
+            ..Default::default()
         };
         ws.sheet_data.rows = vec![duplicate_row.clone(), duplicate_row];
         let options = default_options("Sheet1");
@@ -2441,25 +2412,13 @@ mod tests {
         ws.sheet_data.rows = vec![
             Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![make_num_cell("A1", 1, "1")],
+                ..Default::default()
             },
             Row {
                 r: 1_048_576,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![make_num_cell("A1048576", 1, "2")],
+                ..Default::default()
             },
         ];
         let options = default_options("Sheet1");
@@ -2612,9 +2571,8 @@ mod tests {
                 max: visible_columns as u32,
                 width: Some(10.0 + index as f64),
                 style: Some(index as u32),
-                hidden: None,
                 custom_width: Some(true),
-                outline_level: None,
+                ..Default::default()
             });
         }
         ws.cols = Some(Cols { cols: definitions });
@@ -2750,11 +2708,8 @@ mod tests {
             cols: vec![Col {
                 min: 1,
                 max: 1,
-                width: None,
                 style: Some(style_id),
-                hidden: None,
-                custom_width: None,
-                outline_level: None,
+                ..Default::default()
             }],
         });
 
@@ -2772,11 +2727,8 @@ mod tests {
             cols: vec![Col {
                 min: 1,
                 max: 2,
-                width: None,
                 style: Some(3),
-                hidden: None,
-                custom_width: None,
-                outline_level: None,
+                ..Default::default()
             }],
         });
 
@@ -2866,33 +2818,23 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     Cell {
                         r: "A1".try_into().unwrap(),
                         col: 1,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("0".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "B1".try_into().unwrap(),
                         col: 2,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("1".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 
@@ -2911,14 +2853,7 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
-                cells: vec![],
+                ..Default::default()
             }],
         };
 
@@ -3348,14 +3283,8 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells,
+                ..Default::default()
             }],
         };
         shared.sheet_data = SheetData {
@@ -3396,17 +3325,11 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     make_num_cell("A1", 1, "1E+19"),
                     make_num_cell("B1", 2, "9223372036854776000"),
                 ],
+                ..Default::default()
             }],
         };
         let svg = render_to_svg(
@@ -3526,10 +3449,7 @@ mod tests {
             r: name.as_str().try_into().unwrap(),
             col,
             s: random_style(rng, ids, allow_bad),
-            t: CellTypeTag::None,
-            v: None,
-            f: None,
-            is: None,
+            ..Default::default()
         };
         match rng.below(9) {
             0 => cell.v = Some(rng.pick(&["1", "-2.5", "1e300", "0.1", "abc"]).to_string()),
@@ -3549,16 +3469,13 @@ mod tests {
                 cell.t = CellTypeTag::InlineString;
                 cell.is = Some(Box::new(InlineString {
                     t: Some("inline <b> & co".to_string()),
-                    r: vec![],
-                    r_ph: vec![],
+                    ..Default::default()
                 }));
             }
             5 => {
                 cell.f = Some(Box::new(sheetkit_xml::worksheet::CellFormula {
-                    t: None,
-                    reference: None,
-                    si: None,
                     value: Some("SUM(A1:B2)".to_string()),
+                    ..Default::default()
                 }));
                 if rng.chance(50) {
                     cell.v = Some("42".to_string());
@@ -3595,18 +3512,15 @@ mod tests {
             }
             ws.sheet_data.rows.push(Row {
                 r: row,
-                spans: None,
                 s: random_style(rng, ids, allow_bad),
-                custom_format: None,
                 ht: if rng.chance(40) {
                     Some(rng.pick(&[15.0, 14.4, 30.25, 0.0, 9.75, 100.0, 12.3]))
                 } else {
                     None
                 },
                 hidden: rng.chance(10).then_some(true),
-                custom_height: None,
-                outline_level: None,
                 cells,
+                ..Default::default()
             });
         }
         if rng.chance(70) {
@@ -3628,8 +3542,7 @@ mod tests {
                         .then(|| rng.pick(&[3.5, 20.0, 0.0, 8.43, 13.7])),
                     style: random_style(rng, ids, allow_bad),
                     hidden: rng.chance(10).then_some(true),
-                    custom_width: None,
-                    outline_level: None,
+                    ..Default::default()
                 });
             }
             ws.cols = Some(Cols { cols });
@@ -3811,31 +3724,22 @@ mod tests {
                     max: 2,
                     width: Some(5.0),
                     style: Some(ids[1]),
-                    hidden: None,
-                    custom_width: None,
-                    outline_level: None,
+                    ..Default::default()
                 },
                 Col {
                     min: 7,
                     max: 9,
-                    width: None,
                     style: Some(ids[4]),
                     hidden: Some(true),
-                    custom_width: None,
-                    outline_level: None,
+                    ..Default::default()
                 },
             ],
         });
         ws.sheet_data.rows.push(Row {
             r: 2_000,
-            spans: None,
             s: Some(ids[9]),
-            custom_format: None,
             ht: Some(14.4),
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
-            cells: vec![],
+            ..Default::default()
         });
         for (range, headers) in [
             ("A1:J3000", false),

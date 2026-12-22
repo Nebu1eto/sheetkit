@@ -275,7 +275,7 @@ mod tests {
                     xml_space: None,
                     value: "a\u{1}_x0041_".to_string(),
                 }),
-                r: vec![],
+                ..Default::default()
             }],
         };
         let xml = quick_xml::se::to_string(&sst).unwrap();
@@ -284,8 +284,7 @@ mod tests {
 
         let inline = InlineString {
             t: Some("\u{b}".to_string()),
-            r: vec![],
-            r_ph: vec![],
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string_with_root("is", &inline).unwrap();
         assert!(xml.contains("<t>_x000B_</t>"), "{xml}");
@@ -297,8 +296,8 @@ mod tests {
         assert_eq!(parsed.r[0].t.value, "C");
 
         let run = CommentRun {
-            rpr: None,
             t: "\u{1}".to_string(),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string_with_root("r", &run).unwrap();
         assert!(xml.contains("<t>_x0001_</t>"), "{xml}");

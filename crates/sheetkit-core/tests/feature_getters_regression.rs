@@ -548,10 +548,7 @@ fn custom_number_formats_refuse_to_scan_an_oversized_dxf_table() {
             count: None,
             dxfs: vec![
                 sheetkit_xml::styles::Dxf {
-                    font: None,
-                    num_fmt: None,
-                    fill: None,
-                    border: None,
+                    ..Default::default()
                 };
                 OVERSIZED_STYLE_TABLE
             ],

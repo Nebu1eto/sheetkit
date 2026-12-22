@@ -31,7 +31,7 @@ pub struct Sst {
 }
 
 /// Shared String Item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Si {
     /// Plain text content.
     #[serde(rename = "t", skip_serializing_if = "Option::is_none")]
@@ -47,7 +47,7 @@ pub struct Si {
 }
 
 /// Text element with optional space preservation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct T {
     #[serde(
         rename = "@xml:space",
@@ -67,7 +67,7 @@ pub struct T {
 }
 
 /// Rich text run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct R {
     /// Run properties (formatting).
     #[serde(rename = "rPr", skip_serializing_if = "Option::is_none")]
@@ -79,7 +79,7 @@ pub struct R {
 }
 
 /// Run properties (text formatting within a rich text run).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct RPr {
     #[serde(rename = "rFont", skip_serializing_if = "Option::is_none")]
     pub r_font: Option<FontName>,
@@ -146,7 +146,7 @@ pub struct FontSize {
 }
 
 /// Color.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Color {
     #[serde(rename = "@rgb", skip_serializing_if = "Option::is_none")]
     pub rgb: Option<String>,
@@ -242,14 +242,14 @@ mod tests {
                         xml_space: None,
                         value: "Hello".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "World".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -276,14 +276,14 @@ mod tests {
                         xml_space: None,
                         value: "Name".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
                 Si {
                     t: Some(T {
                         xml_space: None,
                         value: "Age".to_string(),
                     }),
-                    r: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -299,22 +299,15 @@ mod tests {
             count: Some(1),
             unique_count: Some(1),
             items: vec![Si {
-                t: None,
                 r: vec![
                     R {
                         r_pr: Some(RPr {
                             r_font: Some(FontName {
                                 val: "Calibri".to_string(),
                             }),
-                            family: None,
                             b: Some(BoolVal { val: None }),
-                            i: None,
-                            strike: None,
-                            color: None,
                             sz: Some(FontSize { val: 11.0 }),
-                            u: None,
-                            vert_align: None,
-                            scheme: None,
+                            ..Default::default()
                         }),
                         t: T {
                             xml_space: None,
@@ -322,13 +315,14 @@ mod tests {
                         },
                     },
                     R {
-                        r_pr: None,
                         t: T {
                             xml_space: None,
                             value: " Normal".to_string(),
                         },
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 
@@ -422,7 +416,7 @@ mod tests {
                     xml_space: None,
                     value: "test".to_string(),
                 }),
-                r: vec![],
+                ..Default::default()
             }],
         };
         let xml = quick_xml::se::to_string(&sst).unwrap();

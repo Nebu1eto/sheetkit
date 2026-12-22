@@ -997,17 +997,19 @@ fn worksheet_writer_matches_serde_for_fixtures() {
     let encryption =
         root.join("crates/sheetkit-core/tests/fixtures/encryption/msoffcrypto-tool-v6.0.0");
     let plain = std::fs::read(encryption.join("agile-plain.xlsx")).unwrap();
-    let encrypted = std::fs::read(encryption.join("agile-password.xlsx")).unwrap();
-    for (label, mut workbook) in [
-        (
-            "agile-plain.xlsx",
-            Workbook::open_from_buffer(&plain).unwrap(),
-        ),
-        (
+    let packages = std::iter::once((
+        "agile-plain.xlsx",
+        Workbook::open_from_buffer(&plain).unwrap(),
+    ));
+    #[cfg(feature = "encryption")]
+    let packages = {
+        let encrypted = std::fs::read(encryption.join("agile-password.xlsx")).unwrap();
+        packages.chain(std::iter::once((
             "agile-password.xlsx",
             Workbook::open_from_buffer_with_password(&encrypted, "Password1234_").unwrap(),
-        ),
-    ] {
+        )))
+    };
+    for (label, mut workbook) in packages {
         dirty_every_sheet(&mut workbook);
         assert!(
             assert_same_save(label, &workbook).is_some(),
@@ -1128,14 +1130,8 @@ const POSITIONS: [Position; 6] = [
 fn plain_row(r: u32, cells: Vec<Cell>) -> Row {
     Row {
         r,
-        spans: None,
-        s: None,
-        custom_format: None,
-        ht: None,
-        hidden: None,
-        custom_height: None,
-        outline_level: None,
         cells,
+        ..Default::default()
     }
 }
 
@@ -1143,11 +1139,7 @@ fn plain_cell(column: u32, row: u32) -> Cell {
     Cell {
         r: CompactCellRef::from_coordinates(column, row).unwrap(),
         col: column,
-        s: None,
-        t: CellTypeTag::None,
-        f: None,
-        v: None,
-        is: None,
+        ..Default::default()
     }
 }
 
@@ -1161,10 +1153,7 @@ fn worksheet_with_value(value: &str, positions: &[Position]) -> WorksheetXml {
             Position::FormulaText | Position::FormulaType | Position::FormulaRef => {
                 let formula = cell.f.get_or_insert_with(|| {
                     Box::new(CellFormula {
-                        t: None,
-                        reference: None,
-                        si: None,
-                        value: None,
+                        ..Default::default()
                     })
                 });
                 match position {
@@ -1177,8 +1166,7 @@ fn worksheet_with_value(value: &str, positions: &[Position]) -> WorksheetXml {
                 cell.t = CellTypeTag::InlineString;
                 cell.is = Some(Box::new(InlineString {
                     t: Some(value.to_string()),
-                    r: vec![],
-                    r_ph: vec![],
+                    ..Default::default()
                 }));
             }
             Position::Namespace => worksheet.xmlns = value.to_string(),
@@ -1385,11 +1373,11 @@ fn generated_inline(rng: &mut XorShift) -> InlineString {
         r: if rich {
             (0..1 + rng.index(3))
                 .map(|_| R {
-                    r_pr: None,
                     t: T {
                         xml_space: maybe(rng, 50, |_| "preserve".to_string()),
                         value: generated_text(rng),
                     },
+                    ..Default::default()
                 })
                 .collect()
         } else {
@@ -1505,7 +1493,6 @@ fn generated_worksheet(rng: &mut XorShift, pool: &WorksheetXml) -> WorksheetXml 
     for _ in 0..rng.index(7) {
         r += 1 + u32::try_from(rng.below(3)).unwrap_or(0);
         let mut row = plain_row(r, vec![]);
-        row.spans = maybe(rng, 20, |_| "1:3".to_string());
         row.s = maybe(rng, 20, |rng| u32::try_from(rng.below(100)).unwrap_or(0));
         row.custom_format = maybe(rng, 20, |rng| rng.chance(50));
         row.ht = maybe(rng, 20, |rng| match rng.below(4) {
@@ -1666,8 +1653,7 @@ fn wide_rows_flush_within_a_row() {
             cell.t = CellTypeTag::InlineString;
             cell.is = Some(Box::new(InlineString {
                 t: Some(text.clone()),
-                r: vec![],
-                r_ph: vec![],
+                ..Default::default()
             }));
             cell
         })
@@ -1921,29 +1907,22 @@ fn shared_strings_writer_matches_save_filter_exhaustively() {
         let mut table = table_from_items(vec![
             Si {
                 t: Some(text(Some(value.as_str()))),
-                r: vec![],
+                ..Default::default()
             },
             Si {
                 t: Some(text(None)),
-                r: vec![],
+                ..Default::default()
             },
             Si {
-                t: None,
                 r: vec![R {
                     r_pr: Some(RPr {
                         r_font: Some(FontName { val: value.clone() }),
-                        family: None,
-                        b: None,
-                        i: None,
-                        strike: None,
-                        color: None,
-                        sz: None,
-                        u: None,
-                        vert_align: None,
                         scheme: Some(FontScheme { val: value.clone() }),
+                        ..Default::default()
                     }),
                     t: text(Some(value.as_str())),
                 }],
+                ..Default::default()
             },
         ]);
         table.add(value);

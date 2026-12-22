@@ -658,12 +658,6 @@ impl StreamWriter {
         let sheet_views = SheetViews {
             sheet_views: vec![SheetView {
                 tab_selected: Some(true),
-                show_grid_lines: None,
-                show_formulas: None,
-                show_row_col_headers: None,
-                zoom_scale: None,
-                view: None,
-                top_left_cell: None,
                 workbook_view_id: 0,
                 pane: Some(Pane {
                     x_split: if *x_split > 0 { Some(*x_split) } else { None },
@@ -672,7 +666,7 @@ impl StreamWriter {
                     active_pane: Some(active_pane.to_string()),
                     state: Some("frozen".to_string()),
                 }),
-                selection: vec![],
+                ..Default::default()
             }],
         };
 
@@ -693,10 +687,8 @@ impl StreamWriter {
                 min,
                 max,
                 width: Some(width),
-                style: None,
-                hidden: None,
                 custom_width: Some(true),
-                outline_level: None,
+                ..Default::default()
             });
         }
         for &(col_num, ref opts) in &self.col_options {

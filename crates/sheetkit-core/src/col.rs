@@ -469,11 +469,7 @@ fn find_or_create_col(ws: &mut WorksheetXml, col_num: u32) -> &mut Col {
     cols.cols.push(Col {
         min: col_num,
         max: col_num,
-        width: None,
-        style: None,
-        hidden: None,
-        custom_width: None,
-        outline_level: None,
+        ..Default::default()
     });
     let last = cols.cols.len() - 1;
     &mut cols.cols[last]
@@ -492,72 +488,45 @@ mod tests {
             rows: vec![
                 Row {
                     r: 1,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: "A1".try_into().unwrap(),
                             col: 1,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("10".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "B1".try_into().unwrap(),
                             col: 2,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("20".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "D1".try_into().unwrap(),
                             col: 4,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("40".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
                 Row {
                     r: 2,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: "A2".try_into().unwrap(),
                             col: 1,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("100".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "C2".try_into().unwrap(),
                             col: 3,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("300".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
             ],
         };
@@ -827,10 +796,8 @@ mod tests {
                     min: 7,
                     max: 8,
                     width: Some(20.0),
-                    style: None,
-                    hidden: None,
                     custom_width: Some(true),
-                    outline_level: None,
+                    ..Default::default()
                 },
             ],
         });
@@ -1065,63 +1032,42 @@ mod tests {
             rows: vec![
                 Row {
                     r: 1,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: "A1".try_into().unwrap(),
                             col: 1,
-                            s: None,
                             t: CellTypeTag::SharedString,
                             v: Some("0".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "B1".try_into().unwrap(),
                             col: 2,
-                            s: None,
                             t: CellTypeTag::SharedString,
                             v: Some("1".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
                 Row {
                     r: 2,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: "A2".try_into().unwrap(),
                             col: 1,
-                            s: None,
                             t: CellTypeTag::SharedString,
                             v: Some("2".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "B2".try_into().unwrap(),
                             col: 2,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("30".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
             ],
         };
@@ -1148,42 +1094,27 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     Cell {
                         r: "AA1".try_into().unwrap(),
                         col: 27,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("1".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "B1".try_into().unwrap(),
                         col: 2,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("2".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "A1".try_into().unwrap(),
                         col: 1,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("3".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 

@@ -81,7 +81,7 @@ pub struct Fonts {
 }
 
 /// Individual font definition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Font {
     #[serde(rename = "b", skip_serializing_if = "Option::is_none")]
     pub b: Option<BoolVal>,
@@ -126,7 +126,7 @@ pub struct Fills {
 }
 
 /// Individual fill definition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Fill {
     #[serde(rename = "patternFill", skip_serializing_if = "Option::is_none")]
     pub pattern_fill: Option<PatternFill>,
@@ -210,7 +210,7 @@ pub struct Borders {
 }
 
 /// Individual border definition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Border {
     #[serde(
         rename = "@diagonalUp",
@@ -245,7 +245,7 @@ pub struct Border {
 }
 
 /// Border side definition.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct BorderSide {
     #[serde(rename = "@style", skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -283,7 +283,7 @@ pub struct CellXfs {
 }
 
 /// Cell format entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Xf {
     #[serde(rename = "@numFmtId", skip_serializing_if = "Option::is_none")]
     pub num_fmt_id: Option<u32>,
@@ -364,7 +364,7 @@ pub struct Xf {
 }
 
 /// Cell alignment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Alignment {
     #[serde(rename = "@horizontal", skip_serializing_if = "Option::is_none")]
     pub horizontal: Option<String>,
@@ -396,7 +396,7 @@ pub struct Alignment {
 }
 
 /// Cell protection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Protection {
     #[serde(
         rename = "@locked",
@@ -430,7 +430,7 @@ pub struct CellStyles {
 }
 
 /// Individual named cell style.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CellStyle {
     #[serde(rename = "@name")]
     pub name: String,
@@ -457,7 +457,7 @@ pub struct Dxfs {
 }
 
 /// Individual differential format.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Dxf {
     #[serde(rename = "font", skip_serializing_if = "Option::is_none")]
     pub font: Option<Font>,
@@ -473,7 +473,7 @@ pub struct Dxf {
 }
 
 /// Table styles container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TableStyles {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -486,7 +486,7 @@ pub struct TableStyles {
 }
 
 /// Color definition (used across fonts, fills, borders).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Color {
     #[serde(
         rename = "@auto",
@@ -573,17 +573,10 @@ impl Default for StyleSheet {
             fonts: Fonts {
                 count: Some(1),
                 fonts: vec![Font {
-                    b: None,
-                    i: None,
-                    strike: None,
-                    u: None,
                     sz: Some(FontSize { val: 11.0 }),
                     color: Some(Color {
-                        auto: None,
-                        indexed: None,
-                        rgb: None,
                         theme: Some(1),
-                        tint: None,
+                        ..Default::default()
                     }),
                     name: Some(FontName {
                         val: "Calibri".to_string(),
@@ -592,6 +585,7 @@ impl Default for StyleSheet {
                     scheme: Some(FontScheme {
                         val: "minor".to_string(),
                     }),
+                    ..Default::default()
                 }],
             },
             fills: Fills {
@@ -603,7 +597,7 @@ impl Default for StyleSheet {
                             fg_color: None,
                             bg_color: None,
                         }),
-                        gradient_fill: None,
+                        ..Default::default()
                     },
                     Fill {
                         pattern_fill: Some(PatternFill {
@@ -611,35 +605,29 @@ impl Default for StyleSheet {
                             fg_color: None,
                             bg_color: None,
                         }),
-                        gradient_fill: None,
+                        ..Default::default()
                     },
                 ],
             },
             borders: Borders {
                 count: Some(1),
                 borders: vec![Border {
-                    diagonal_up: None,
-                    diagonal_down: None,
                     left: Some(BorderSide {
-                        style: None,
-                        color: None,
+                        ..Default::default()
                     }),
                     right: Some(BorderSide {
-                        style: None,
-                        color: None,
+                        ..Default::default()
                     }),
                     top: Some(BorderSide {
-                        style: None,
-                        color: None,
+                        ..Default::default()
                     }),
                     bottom: Some(BorderSide {
-                        style: None,
-                        color: None,
+                        ..Default::default()
                     }),
                     diagonal: Some(BorderSide {
-                        style: None,
-                        color: None,
+                        ..Default::default()
                     }),
+                    ..Default::default()
                 }],
             },
             cell_style_xfs: Some(CellStyleXfs {
@@ -649,16 +637,7 @@ impl Default for StyleSheet {
                     font_id: Some(0),
                     fill_id: Some(0),
                     border_id: Some(0),
-                    xf_id: None,
-                    apply_number_format: None,
-                    apply_font: None,
-                    apply_fill: None,
-                    apply_border: None,
-                    apply_alignment: None,
-                    apply_protection: None,
-                    quote_prefix: None,
-                    alignment: None,
-                    protection: None,
+                    ..Default::default()
                 }],
             }),
             cell_xfs: CellXfs {
@@ -669,23 +648,15 @@ impl Default for StyleSheet {
                     fill_id: Some(0),
                     border_id: Some(0),
                     xf_id: Some(0),
-                    apply_number_format: None,
-                    apply_font: None,
-                    apply_fill: None,
-                    apply_border: None,
-                    apply_alignment: None,
-                    apply_protection: None,
-                    quote_prefix: None,
-                    alignment: None,
-                    protection: None,
+                    ..Default::default()
                 }],
             },
             cell_styles: Some(CellStyles {
                 count: Some(1),
                 cell_styles: vec![CellStyle {
                     name: "Normal".to_string(),
-                    xf_id: 0,
                     builtin_id: Some(0),
+                    ..Default::default()
                 }],
             }),
             dxfs: None,
@@ -853,15 +824,11 @@ mod tests {
         let font = Font {
             b: Some(BoolVal { val: None }),
             i: Some(BoolVal { val: None }),
-            strike: None,
-            u: None,
             sz: Some(FontSize { val: 12.0 }),
-            color: None,
             name: Some(FontName {
                 val: "Arial".to_string(),
             }),
-            family: None,
-            scheme: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&font).unwrap();
         assert!(xml.contains("<b"));
@@ -894,11 +861,8 @@ mod tests {
     #[test]
     fn test_color_rgb() {
         let color = Color {
-            auto: None,
-            indexed: None,
             rgb: Some("FF0000FF".to_string()),
-            theme: None,
-            tint: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&color).unwrap();
         assert!(xml.contains("rgb=\"FF0000FF\""));
@@ -909,11 +873,9 @@ mod tests {
     #[test]
     fn test_color_theme_with_tint() {
         let color = Color {
-            auto: None,
-            indexed: None,
-            rgb: None,
             theme: Some(4),
             tint: Some(0.399_975_585_192_419_2),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&color).unwrap();
         let parsed: Color = quick_xml::de::from_str(&xml).unwrap();
@@ -924,22 +886,14 @@ mod tests {
     #[test]
     fn test_border_with_style() {
         let border = Border {
-            diagonal_up: None,
-            diagonal_down: None,
             left: Some(BorderSide {
                 style: Some("thin".to_string()),
                 color: Some(Color {
                     auto: Some(true),
-                    indexed: None,
-                    rgb: None,
-                    theme: None,
-                    tint: None,
+                    ..Default::default()
                 }),
             }),
-            right: None,
-            top: None,
-            bottom: None,
-            diagonal: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&border).unwrap();
         assert!(xml.contains("style=\"thin\""));
@@ -962,22 +916,14 @@ mod tests {
             fill_id: Some(0),
             border_id: Some(0),
             xf_id: Some(0),
-            apply_number_format: None,
-            apply_font: None,
-            apply_fill: None,
-            apply_border: None,
             apply_alignment: Some(true),
-            apply_protection: None,
-            quote_prefix: None,
             alignment: Some(Alignment {
                 horizontal: Some("center".to_string()),
                 vertical: Some("center".to_string()),
                 wrap_text: Some(true),
-                text_rotation: None,
-                indent: None,
-                shrink_to_fit: None,
+                ..Default::default()
             }),
-            protection: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&xf).unwrap();
         assert!(xml.contains("alignment"));

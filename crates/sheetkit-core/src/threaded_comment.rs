@@ -200,8 +200,8 @@ pub fn add_threaded_comment(
         person_id,
         id: comment_id.clone(),
         parent_id: input.parent_id.clone(),
-        done: None,
         text: input.text.clone(),
+        ..Default::default()
     });
 
     Ok(comment_id)
@@ -976,9 +976,8 @@ mod tests {
                 date_time: "2024-01-01T00:00:00.00".to_string(),
                 person_id: "{EXISTING-PERSON-ID}".to_string(),
                 id: "{EXISTING-COMMENT-ID}".to_string(),
-                parent_id: None,
-                done: None,
                 text: "Pre-existing".to_string(),
+                ..Default::default()
             }],
         });
 

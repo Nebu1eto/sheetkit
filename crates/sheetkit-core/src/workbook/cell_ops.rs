@@ -145,11 +145,7 @@ impl Workbook {
                     Cell {
                         r: cell_ref,
                         col,
-                        s: None,
-                        t: CellTypeTag::None,
-                        v: None,
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 );
                 insert_pos
@@ -382,11 +378,7 @@ impl Workbook {
                     Cell {
                         r: cell_ref,
                         col,
-                        s: None,
-                        t: CellTypeTag::None,
-                        v: None,
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 );
                 insert_pos
@@ -784,11 +776,7 @@ impl Workbook {
                     cells.push(Cell {
                         r: crate::utils::cell_ref::compact_cell_ref(col, row_num)?,
                         col,
-                        s: None,
-                        t: CellTypeTag::None,
-                        v: None,
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     });
                 }
             }
@@ -1093,10 +1081,8 @@ pub(crate) fn value_to_xml_cell(
         }
         CellValue::Formula { expr, result } => {
             xml_cell.f = Some(Box::new(CellFormula {
-                t: None,
-                reference: None,
-                si: None,
                 value: Some(expr),
+                ..Default::default()
             }));
             if let Some(result) = result {
                 write_formula_cached_result(xml_cell, *result);
@@ -1148,14 +1134,7 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
 pub(crate) fn new_row(row_num: u32) -> Row {
     Row {
         r: row_num,
-        spans: None,
-        s: None,
-        custom_format: None,
-        ht: None,
-        hidden: None,
-        custom_height: None,
-        outline_level: None,
-        cells: vec![],
+        ..Default::default()
     }
 }
 
@@ -1448,11 +1427,9 @@ mod tests {
         let cell = Cell {
             r: "A1".try_into().unwrap(),
             col: 1,
-            s: None,
             t: CellTypeTag::Date,
             v: Some("2024-06-15".to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -1467,11 +1444,9 @@ mod tests {
         let cell = Cell {
             r: "A1".try_into().unwrap(),
             col: 1,
-            s: None,
             t: CellTypeTag::Date,
             v: Some("45292.5".to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -1486,16 +1461,13 @@ mod tests {
         let cell = Cell {
             r: "A1".try_into().unwrap(),
             col: 1,
-            s: None,
             t: CellTypeTag::Date,
             v: Some("2024-06-15".to_string()),
             f: Some(Box::new(CellFormula {
-                t: None,
-                reference: None,
-                si: None,
                 value: Some("TODAY()".to_string()),
+                ..Default::default()
             })),
-            is: None,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -2789,13 +2761,11 @@ mod tests {
 
     #[test]
     fn shared_formula_followers_resolve_in_cell_row_and_column_reads() {
-        use sheetkit_xml::worksheet::{Cell, CellFormula, CellTypeTag, Row, SheetData};
+        use sheetkit_xml::worksheet::{Cell, CellFormula, Row, SheetData};
 
         let shared = |cell: &str, col: u32, master: Option<&str>, si: u32, cached: &str| Cell {
             r: cell.try_into().unwrap(),
             col,
-            s: None,
-            t: CellTypeTag::None,
             v: Some(cached.to_string()),
             f: Some(Box::new(CellFormula {
                 t: Some("shared".to_string()),
@@ -2803,18 +2773,12 @@ mod tests {
                 si: Some(si),
                 value: master.map(str::to_string),
             })),
-            is: None,
+            ..Default::default()
         };
         let row = |r: u32, cells: Vec<Cell>| Row {
             r,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells,
+            ..Default::default()
         };
         let mut wb = Workbook::new();
         wb.worksheet_mut("Sheet1").unwrap().sheet_data = SheetData {
@@ -3341,11 +3305,7 @@ mod write_setup_tests {
                             Cell {
                                 r: cell_ref,
                                 col,
-                                s: None,
-                                t: CellTypeTag::None,
-                                v: None,
-                                f: None,
-                                is: None,
+                                ..Default::default()
                             },
                         );
                         insert_pos

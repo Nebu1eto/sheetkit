@@ -827,14 +827,7 @@ fn find_or_create_row(ws: &mut WorksheetXml, row: u32) -> &mut Row {
                 pos,
                 Row {
                     r: row,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
-                    cells: vec![],
+                    ..Default::default()
                 },
             );
             &mut ws.sheet_data.rows[pos]
@@ -855,71 +848,41 @@ mod tests {
             rows: vec![
                 Row {
                     r: 1,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![
                         Cell {
                             r: "A1".try_into().unwrap(),
                             col: 1,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("10".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                         Cell {
                             r: "B1".try_into().unwrap(),
                             col: 2,
-                            s: None,
-                            t: CellTypeTag::None,
                             v: Some("20".to_string()),
-                            f: None,
-                            is: None,
+                            ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
                 Row {
                     r: 2,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![Cell {
                         r: "A2".try_into().unwrap(),
                         col: 1,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("30".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 Row {
                     r: 5,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![Cell {
                         r: "C5".try_into().unwrap(),
                         col: 3,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("50".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
         };
@@ -933,33 +896,23 @@ mod tests {
         let mut ws = WorksheetXml::default();
         ws.sheet_data.rows.push(Row {
             r: 1,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
             cells: vec![
                 Cell {
                     r: "A1".try_into().unwrap(),
                     col: 1,
-                    s: None,
                     t: CellTypeTag::SharedString,
                     v: Some("0".to_string()),
-                    f: None,
-                    is: None,
+                    ..Default::default()
                 },
                 Cell {
                     r: "B1".try_into().unwrap(),
                     col: 2,
-                    s: None,
                     t: CellTypeTag::SharedString,
                     v: Some("0".to_string()),
-                    f: None,
-                    is: None,
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         });
         let exact = u64::try_from(std::mem::size_of::<(u32, Vec<(u32, CellValue)>)>()).unwrap()
             + 2 * (u64::try_from(std::mem::size_of::<(u32, CellValue)>()).unwrap() + 1_024);
@@ -1051,14 +1004,7 @@ mod tests {
         let mut ws = WorksheetXml::default();
         ws.sheet_data.rows.push(Row {
             r: MAX_ROWS,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            hidden: None,
-            custom_height: None,
-            outline_level: None,
-            cells: vec![],
+            ..Default::default()
         });
         let result = insert_rows(&mut ws, 1, 1);
         assert!(result.is_err());
@@ -1406,33 +1352,23 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     Cell {
                         r: "A1".try_into().unwrap(),
                         col: 1,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("0".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "B1".try_into().unwrap(),
                         col: 2,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("1".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 
@@ -1451,51 +1387,36 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![
                     Cell {
                         r: "A1".try_into().unwrap(),
                         col: 1,
-                        s: None,
                         t: CellTypeTag::SharedString,
                         v: Some("0".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "B1".try_into().unwrap(),
                         col: 2,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("42.5".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "C1".try_into().unwrap(),
                         col: 3,
-                        s: None,
                         t: CellTypeTag::Boolean,
                         v: Some("1".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                     Cell {
                         r: "D1".try_into().unwrap(),
                         col: 4,
-                        s: None,
                         t: CellTypeTag::Error,
                         v: Some("#DIV/0!".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     },
                 ],
+                ..Default::default()
             }],
         };
 
@@ -1514,53 +1435,30 @@ mod tests {
             rows: vec![
                 Row {
                     r: 1,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![Cell {
                         r: "A1".try_into().unwrap(),
                         col: 1,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("1".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 // Row 2 exists but has no cells (e.g., only has row height set).
                 Row {
                     r: 2,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
                     ht: Some(30.0),
-                    hidden: None,
                     custom_height: Some(true),
-                    outline_level: None,
-                    cells: vec![],
+                    ..Default::default()
                 },
                 Row {
                     r: 3,
-                    spans: None,
-                    s: None,
-                    custom_format: None,
-                    ht: None,
-                    hidden: None,
-                    custom_height: None,
-                    outline_level: None,
                     cells: vec![Cell {
                         r: "A3".try_into().unwrap(),
                         col: 1,
-                        s: None,
-                        t: CellTypeTag::None,
                         v: Some("3".to_string()),
-                        f: None,
-                        is: None,
+                        ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
         };
@@ -1579,27 +1477,17 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![Cell {
                     r: "A1".try_into().unwrap(),
                     col: 1,
-                    s: None,
-                    t: CellTypeTag::None,
                     v: Some("42".to_string()),
                     f: Some(Box::new(sheetkit_xml::worksheet::CellFormula {
-                        t: None,
-                        reference: None,
-                        si: None,
                         value: Some("B1+C1".to_string()),
+                        ..Default::default()
                     })),
-                    is: None,
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
         };
 
@@ -1618,10 +1506,8 @@ mod tests {
     #[test]
     fn test_formula_cached_results_preserve_cell_types() {
         let formula = sheetkit_xml::worksheet::CellFormula {
-            t: None,
-            reference: None,
-            si: None,
             value: Some("A1".to_string()),
+            ..Default::default()
         };
         let sst = SharedStringTable::new();
 
@@ -1669,10 +1555,8 @@ mod tests {
     #[test]
     fn test_invalid_error_payloads_are_classified_as_text() {
         let formula = sheetkit_xml::worksheet::CellFormula {
-            t: None,
-            reference: None,
-            si: None,
             value: Some("A1".to_string()),
+            ..Default::default()
         };
         let sst = SharedStringTable::new();
 
@@ -1702,26 +1586,17 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![Cell {
                     r: "A1".try_into().unwrap(),
                     col: 1,
-                    s: None,
                     t: CellTypeTag::InlineString,
-                    v: None,
-                    f: None,
                     is: Some(Box::new(sheetkit_xml::worksheet::InlineString {
                         t: Some("inline text".to_string()),
-                        r: vec![],
-                        r_ph: vec![],
+                        ..Default::default()
                     })),
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
         };
 
@@ -1806,14 +1681,8 @@ mod tests {
         ws.sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
-                spans: None,
-                s: None,
-                custom_format: None,
-                ht: None,
-                hidden: None,
-                custom_height: None,
-                outline_level: None,
                 cells: vec![cell],
+                ..Default::default()
             }],
         };
         ws
@@ -1823,11 +1692,9 @@ mod tests {
         Cell {
             r: "A1".try_into().unwrap(),
             col: 1,
-            s: None,
             t,
             v: Some(v.to_string()),
-            f: None,
-            is: None,
+            ..Default::default()
         }
     }
 
@@ -1856,18 +1723,18 @@ mod tests {
     fn inline_rich_text_is_visible_text() {
         let sst = SharedStringTable::new();
         let run = |text: &str| sheetkit_xml::shared_strings::R {
-            r_pr: None,
             t: sheetkit_xml::shared_strings::T {
                 xml_space: None,
                 value: text.to_string(),
             },
+            ..Default::default()
         };
         let mut cell = value_cell(CellTypeTag::InlineString, "ignored");
         cell.v = None;
         cell.is = Some(Box::new(sheetkit_xml::worksheet::InlineString {
             t: Some("lead".to_string()),
             r: vec![run("-rich"), run("-inline")],
-            r_ph: vec![],
+            ..Default::default()
         }));
         let ws = single_cell_sheet(cell.clone());
         let rows = get_rows(&ws, &sst, &[]).unwrap();
@@ -2238,24 +2105,18 @@ mod tests {
         let formulas = [
             None,
             Some(sheetkit_xml::worksheet::CellFormula {
-                t: None,
-                reference: None,
-                si: None,
                 value: Some("SUM(A1:A2)".to_string()),
+                ..Default::default()
             }),
             Some(sheetkit_xml::worksheet::CellFormula {
-                t: None,
-                reference: None,
-                si: None,
-                value: None,
+                ..Default::default()
             }),
         ];
         let inlines = [
             None,
             Some(sheetkit_xml::worksheet::InlineString {
                 t: Some("inline text".to_string()),
-                r: vec![],
-                r_ph: vec![],
+                ..Default::default()
             }),
         ];
         let inputs = classification_inputs(4);

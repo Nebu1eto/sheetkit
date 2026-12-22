@@ -100,7 +100,7 @@ pub struct FileSharing {
 }
 
 /// Workbook properties.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorkbookPr {
     #[serde(
         rename = "@date1904",
@@ -249,7 +249,7 @@ pub struct BookViews {
 }
 
 /// Individual workbook view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorkbookView {
     #[serde(rename = "@xWindow", skip_serializing_if = "Option::is_none")]
     pub x_window: Option<i32>,
@@ -323,7 +323,7 @@ pub struct DefinedNames {
 }
 
 /// Individual defined name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DefinedName {
     #[serde(rename = "@name")]
     pub name: String,
@@ -349,7 +349,7 @@ pub struct DefinedName {
 }
 
 /// Workbook-level protection settings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorkbookProtection {
     #[serde(rename = "@workbookPassword", skip_serializing_if = "Option::is_none")]
     pub workbook_password: Option<String>,
@@ -635,29 +635,11 @@ mod tests {
                 lowest_edited: Some("7".to_string()),
                 rup_build: Some("27425".to_string()),
             }),
-            file_sharing: None,
             workbook_pr: Some(WorkbookPr {
                 date1904: Some(false),
-                date_compatibility: None,
-                filter_privacy: None,
                 default_theme_version: Some(166925),
-                show_objects: None,
-                backup_file: None,
-                code_name: None,
-                check_compatibility: None,
-                auto_compress_pictures: None,
-                refresh_all_connections: None,
-                save_external_link_values: None,
-                update_links: None,
-                hide_pivot_field_list: None,
-                show_pivot_chart_filter: None,
-                allow_refresh_query: None,
-                publish_items: None,
-                show_border_unselected_tables: None,
-                prompted_solutions: None,
-                show_ink_annotation: None,
+                ..Default::default()
             }),
-            workbook_protection: None,
             book_views: Some(BookViews {
                 workbook_views: vec![WorkbookView {
                     x_window: Some(0),
@@ -675,8 +657,6 @@ mod tests {
                     r_id: "rId1".to_string(),
                 }],
             },
-            external_references: None,
-            defined_names: None,
             calc_pr: Some(CalcPr {
                 calc_id: Some(191029),
                 calc_mode: None,
@@ -692,8 +672,7 @@ mod tests {
                 concurrent_manual_count: None,
                 force_full_calc: None,
             }),
-            ole_size: None,
-            pivot_caches: None,
+            ..Default::default()
         };
 
         let xml = quick_xml::se::to_string(&wb).unwrap();
@@ -869,11 +848,8 @@ mod tests {
     #[test]
     fn test_workbook_protection_optional_fields_skipped() {
         let prot = WorkbookProtection {
-            workbook_password: None,
             lock_structure: Some(true),
-            lock_windows: None,
-            revisions_password: None,
-            lock_revision: None,
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&prot).unwrap();
         assert!(!xml.contains("workbookPassword"));
@@ -889,9 +865,7 @@ mod tests {
             workbook_protection: Some(WorkbookProtection {
                 workbook_password: Some("CC23".to_string()),
                 lock_structure: Some(true),
-                lock_windows: None,
-                revisions_password: None,
-                lock_revision: None,
+                ..Default::default()
             }),
             ..WorkbookXml::default()
         };
@@ -908,31 +882,11 @@ mod tests {
         let wb = WorkbookXml {
             workbook_pr: Some(WorkbookPr {
                 date1904: Some(false),
-                date_compatibility: None,
-                filter_privacy: None,
-                default_theme_version: None,
-                show_objects: None,
-                backup_file: None,
-                code_name: None,
-                check_compatibility: None,
-                auto_compress_pictures: None,
-                refresh_all_connections: None,
-                save_external_link_values: None,
-                update_links: None,
-                hide_pivot_field_list: None,
-                show_pivot_chart_filter: None,
-                allow_refresh_query: None,
-                publish_items: None,
-                show_border_unselected_tables: None,
-                prompted_solutions: None,
-                show_ink_annotation: None,
+                ..Default::default()
             }),
             workbook_protection: Some(WorkbookProtection {
-                workbook_password: None,
                 lock_structure: Some(true),
-                lock_windows: None,
-                revisions_password: None,
-                lock_revision: None,
+                ..Default::default()
             }),
             book_views: Some(BookViews {
                 workbook_views: vec![WorkbookView {
@@ -940,7 +894,7 @@ mod tests {
                     y_window: Some(0),
                     window_width: Some(28800),
                     window_height: Some(12210),
-                    active_tab: None,
+                    ..Default::default()
                 }],
             }),
             ..WorkbookXml::default()

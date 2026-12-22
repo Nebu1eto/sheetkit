@@ -194,18 +194,18 @@ pub fn set_cell_hyperlink(
             hyperlinks.hyperlinks.push(Hyperlink {
                 reference,
                 r_id: Some(rid),
-                location: None,
                 display: display.map(|s| s.to_string()),
                 tooltip: tooltip.map(|s| s.to_string()),
+                ..Default::default()
             });
         }
         HyperlinkType::Internal(location) => {
             hyperlinks.hyperlinks.push(Hyperlink {
                 reference,
-                r_id: None,
                 location: Some(location.clone()),
                 display: display.map(|s| s.to_string()),
                 tooltip: tooltip.map(|s| s.to_string()),
+                ..Default::default()
             });
         }
     }
@@ -932,9 +932,7 @@ mod tests {
         Hyperlink {
             reference: cell.to_string(),
             r_id: Some(rid.to_string()),
-            location: None,
-            display: None,
-            tooltip: None,
+            ..Default::default()
         }
     }
 
@@ -1150,17 +1148,13 @@ mod tests {
             hyperlinks: vec![
                 Hyperlink {
                     reference: "b2:c3".to_string(),
-                    r_id: None,
                     location: Some("Sheet1!A1".to_string()),
-                    display: None,
-                    tooltip: None,
+                    ..Default::default()
                 },
                 Hyperlink {
                     reference: "not a cell".to_string(),
-                    r_id: None,
                     location: Some("Sheet1!A2".to_string()),
-                    display: None,
-                    tooltip: None,
+                    ..Default::default()
                 },
             ],
         });

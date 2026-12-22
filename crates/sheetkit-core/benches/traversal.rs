@@ -14,25 +14,17 @@ fn cell(reference: &str, row: u32) -> Cell {
     Cell {
         r: CompactCellRef::new(reference).expect("valid benchmark cell reference"),
         col: 1,
-        s: None,
         t: CellTypeTag::Number,
         v: Some(row.to_string()),
-        f: None,
-        is: None,
+        ..Default::default()
     }
 }
 
 fn row(number: u32, reference: &str) -> Row {
     Row {
         r: number,
-        spans: None,
-        s: None,
-        custom_format: None,
-        ht: None,
-        hidden: None,
-        custom_height: None,
-        outline_level: None,
         cells: vec![cell(reference, number)],
+        ..Default::default()
     }
 }
 

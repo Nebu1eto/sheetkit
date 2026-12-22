@@ -488,28 +488,18 @@ mod tests {
         sheetkit_xml::worksheet::Cell {
             r: CompactCellRef::new(reference).unwrap(),
             col: 0,
-            s: None,
-            t: sheetkit_xml::worksheet::CellTypeTag::None,
-            v: None,
-            f: None,
-            is: None,
+            ..Default::default()
         }
     }
 
     fn worksheet_row(row: u32, references: &[&str]) -> sheetkit_xml::worksheet::Row {
         sheetkit_xml::worksheet::Row {
             r: row,
-            spans: None,
-            s: None,
-            custom_format: None,
-            ht: None,
-            custom_height: None,
-            hidden: None,
-            outline_level: None,
             cells: references
                 .iter()
                 .map(|reference| worksheet_cell(reference))
                 .collect(),
+            ..Default::default()
         }
     }
 

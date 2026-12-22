@@ -29,34 +29,14 @@ impl Workbook {
             }),
             // Excel-like workbookPr default.
             workbook_pr: Some(sheetkit_xml::workbook::WorkbookPr {
-                date1904: None,
-                date_compatibility: None,
-                filter_privacy: None,
                 default_theme_version: Some(166925),
-                show_objects: None,
-                backup_file: None,
-                code_name: None,
-                check_compatibility: None,
-                auto_compress_pictures: None,
-                refresh_all_connections: None,
-                save_external_link_values: None,
-                update_links: None,
-                hide_pivot_field_list: None,
-                show_pivot_chart_filter: None,
-                allow_refresh_query: None,
-                publish_items: None,
-                show_border_unselected_tables: None,
-                prompted_solutions: None,
-                show_ink_annotation: None,
+                ..Default::default()
             }),
             // Minimal book view default (active tab only).
             book_views: Some(sheetkit_xml::workbook::BookViews {
                 workbook_views: vec![sheetkit_xml::workbook::WorkbookView {
-                    x_window: None,
-                    y_window: None,
-                    window_width: None,
-                    window_height: None,
                     active_tab: Some(0),
+                    ..Default::default()
                 }],
             }),
             ..WorkbookXml::default()

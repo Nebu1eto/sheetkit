@@ -257,6 +257,22 @@ pub struct BarChart {
     pub ax_ids: Vec<UintVal>,
 }
 
+impl Default for BarChart {
+    /// An empty chart with the schema defaults: clustered columns.
+    fn default() -> Self {
+        Self {
+            bar_dir: StringVal {
+                val: "col".to_string(),
+            },
+            grouping: StringVal {
+                val: "clustered".to_string(),
+            },
+            series: Vec::new(),
+            ax_ids: Vec::new(),
+        }
+    }
+}
+
 /// 3D bar chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bar3DChart {
@@ -769,8 +785,8 @@ mod tests {
             grouping: StringVal {
                 val: "clustered".to_string(),
             },
-            series: vec![],
             ax_ids: vec![UintVal { val: 1 }, UintVal { val: 2 }],
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&bar).unwrap();
         assert!(xml.contains("col"));
