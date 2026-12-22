@@ -100,8 +100,7 @@ pub struct WorkbookXml {
     #[serde(skip_deserializing)]
     pub web_publish_objects: Option<XmlFragment>,
 
-    /// Extension list (`extLst`). Serialization leaves it out; the writer of
-    /// the part inserts the extension list itself.
+    /// Extension list (`extLst`).
     #[serde(skip_deserializing)]
     pub ext_lst: Option<XmlFragment>,
 
@@ -173,13 +172,25 @@ static WORKBOOK_RULES: [CaptureRule; 10] = [
 /// Parse `xl/workbook.xml`, including the root attributes and the children that
 /// have no typed model.
 ///
-/// Fails on the errors of the serde reader, and when a captured fragment is
-/// nested too deeply or exceeds the active element budget.
+/// Fails only when the serde reader does. When the content without a typed
+/// model nests deeper than [`MAX_FRAGMENT_DEPTH`] or does not fit the active
+/// [element budget](crate::element_budget), none of it is kept and the budget
+/// is not charged for it.
 pub fn parse_workbook_xml(xml: &str) -> Result<WorkbookXml, DeError> {
     let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
     deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
     let mut workbook = WorkbookXml::deserialize(&mut deserializer)?;
-    read_root_attributes(xml, &mut workbook)?;
+    let checkpoint = crate::element_budget::checkpoint();
+    if capture_untyped_content(xml, &mut workbook).is_err() {
+        crate::element_budget::rollback(checkpoint);
+    }
+    Ok(workbook)
+}
+
+/// Add the root attributes and the children without a typed model to
+/// `workbook`. No child is added when one of them cannot be captured.
+fn capture_untyped_content(xml: &str, workbook: &mut WorkbookXml) -> Result<(), DeError> {
+    read_root_attributes(xml, workbook)?;
 
     let options = CaptureOptions {
         max_depth: MAX_FRAGMENT_DEPTH,
@@ -236,7 +247,7 @@ pub fn parse_workbook_xml(xml: &str) -> Result<WorkbookXml, DeError> {
             }
         }
     }
-    Ok(workbook)
+    Ok(())
 }
 
 /// Fill `extra_attributes` from the root element of `xml`, and take the main
@@ -364,9 +375,7 @@ impl Serialize for WorkbookContent<'_> {
         wb.serialize_child(map, "webPublishing", wb.web_publishing.as_ref())?;
         wb.serialize_child(map, "fileRecoveryPr", recovery)?;
         wb.serialize_child(map, "webPublishObjects", wb.web_publish_objects.as_ref())?;
-        // The core writer still adds the extension list as text, so writing
-        // `ext_lst` here would duplicate it.
-        wb.serialize_foreign(map, "extLst")?;
+        wb.serialize_child(map, "extLst", wb.ext_lst.as_ref())?;
         state.end()
     }
 }
@@ -1548,16 +1557,8 @@ mod tests {
         let workbook = parse_workbook_xml(RICH_WORKBOOK).unwrap();
         let written = quick_xml::se::to_string(&workbook).unwrap();
 
-        let mut expected = tree(RICH_WORKBOOK);
-        let ext_lst = expected.children.pop();
-        assert_eq!(tree(&written), expected);
+        assert_eq!(tree(&written), tree(RICH_WORKBOOK));
 
-        // The extension list stays with the caller, able to stand alone.
-        let kept = workbook.ext_lst().unwrap().to_xml_string();
-        assert_eq!(
-            ext_lst,
-            Some(crate::raw::XmlFragmentChild::Element(tree_below(&kept)))
-        );
         let uris: Vec<_> = workbook
             .ext_lst()
             .unwrap()
@@ -1571,22 +1572,31 @@ mod tests {
                 "{140A7094-0E35-4892-8432-C4D2E57EDEB5}"
             ]
         );
-        assert!(kept.contains(
-            "xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\""
-        ));
 
-        let mut reparsed = parse_workbook_xml(&written).unwrap();
-        reparsed.ext_lst.clone_from(&workbook.ext_lst);
-        assert_eq!(reparsed, workbook);
+        assert_eq!(parse_workbook_xml(&written).unwrap(), workbook);
     }
 
-    /// [`tree`] of an element that is not the document root in the source.
-    fn tree_below(xml: &str) -> XmlFragment {
-        let mut element = tree(xml);
-        element
-            .attributes
-            .retain(|(name, _)| !name.starts_with("xmlns"));
-        element
+    #[test]
+    fn content_that_cannot_be_kept_does_not_fail_the_part() {
+        use crate::element_budget::{violation, ElementBudgetScope};
+
+        let with_ext = |content: &str| {
+            let list = format!("<extLst><ext uri=\"{{X}}\">{content}</ext>");
+            RICH_WORKBOOK.replace("<extLst>", &list)
+        };
+        let depth = MAX_FRAGMENT_DEPTH + 1;
+        let deep = with_ext(&format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth)));
+        let typed: WorkbookXml = quick_xml::de::from_str(&deep).unwrap();
+        let parsed = parse_workbook_xml(&deep).unwrap();
+        assert_eq!(parsed.sheets, typed.sheets);
+        assert_eq!(parsed.ext_lst, None);
+
+        let large = with_ext(&"<a/>".repeat(10_000));
+        let _scope = ElementBudgetScope::enter(100_000);
+        let parsed = parse_workbook_xml(&large).unwrap();
+        assert_eq!(parsed.sheets, typed.sheets);
+        assert_eq!(parsed.ext_lst, None);
+        assert_eq!(violation(), None);
     }
 
     #[test]

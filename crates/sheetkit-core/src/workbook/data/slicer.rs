@@ -85,6 +85,7 @@ impl Workbook {
             xmlns: sheetkit_xml::namespaces::SLICER_2009.to_string(),
             xmlns_mc: Some(sheetkit_xml::namespaces::MC.to_string()),
             slicers: vec![slicer_def],
+            source: Default::default(),
         };
 
         // Look up the actual table by name and validate it exists on this sheet.
@@ -119,6 +120,7 @@ impl Workbook {
                 table_id: real_table_id,
                 column: real_column,
             }),
+            source: Default::default(),
         };
 
         // Prove the anchor can be allocated before committing package state.

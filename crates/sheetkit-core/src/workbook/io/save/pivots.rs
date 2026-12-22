@@ -1,39 +1,46 @@
 //! Pivot tables, pivot caches, slicers and slicer caches.
 
+use super::core_parts::source_or_model;
 use super::plan::{PartBody, PartOrder, SavePlan, XmlModel};
 use super::*;
 
 impl Workbook {
     /// Plan the parsed pivot and slicer parts. Their relationships and content
-    /// types are maintained when the parts are edited.
+    /// types are maintained when the parts are edited. A part that was not
+    /// edited is written from the text it was read from.
     pub(super) fn plan_pivots<'a>(&'a self, plan: &mut SavePlan<'a>) -> Result<()> {
         let mut add = |path: &str, body| plan.add_new(path, PartOrder::Pivots, None, body);
         for (path, table) in &self.pivot_tables {
-            add(path, PartBody::Xml(XmlModel::PivotTable(table)))?;
+            let model = XmlModel::PivotTable(table);
+            add(path, source_or_model(table.unchanged_source(), model))?;
         }
         for (path, definition) in &self.pivot_cache_defs {
             let model = XmlModel::PivotCacheDefinition(definition);
-            add(path, PartBody::Xml(model))?;
+            add(path, source_or_model(definition.unchanged_source(), model))?;
         }
         for (path, records) in &self.pivot_cache_records {
-            let definition = self.definition_of_records(path);
-            add(
-                path,
-                PartBody::PivotCacheRecords {
+            let body = match records.source_xml() {
+                Some(xml) => PartBody::XmlBytes(xml.as_bytes().into()),
+                None => PartBody::PivotCacheRecords {
                     records,
-                    definition,
+                    definition: self.definition_of_records(path),
                 },
-            )?;
+            };
+            add(path, body)?;
         }
         for (path, slicers) in &self.slicer_defs {
-            add(path, PartBody::Xml(XmlModel::Slicers(slicers)))?;
+            let model = XmlModel::Slicers(slicers);
+            add(path, source_or_model(slicers.unchanged_source(), model))?;
         }
         for (path, cache) in &self.slicer_caches {
-            let xml = format!(
-                "{XML_DECLARATION}\n{}",
-                sheetkit_xml::slicer::serialize_slicer_cache(cache),
-            );
-            add(path, PartBody::GeneratedXml(xml))?;
+            let body = match cache.unchanged_source() {
+                Some(xml) => PartBody::XmlBytes(xml.as_bytes().into()),
+                None => PartBody::GeneratedXml(format!(
+                    "{XML_DECLARATION}\n{}",
+                    sheetkit_xml::slicer::serialize_slicer_cache(cache),
+                )),
+            };
+            add(path, body)?;
         }
         Ok(())
     }

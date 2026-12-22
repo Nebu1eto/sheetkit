@@ -62,7 +62,8 @@ fn read_stylesheet<A: ArchiveAccess>(
     package: &mut PackageParts,
 ) -> Result<StyleSheet> {
     let styles_path = package.fixed_parts.entry("xl/styles.xml");
-    if let Some(stylesheet) = read_xml_entry(archive, &styles_path)? {
+    let parse = sheetkit_xml::styles::parse_stylesheet_xml;
+    if let Some(stylesheet) = read_source_part(archive, &styles_path, parse)? {
         context.known_paths.insert(styles_path);
         return stylesheet;
     }
@@ -85,6 +86,41 @@ fn read_stylesheet<A: ArchiveAccess>(
         content_type: mime_types::STYLES.to_string(),
     });
     Ok(StyleSheet::default())
+}
+
+/// Read an optional XML part with `parse`, a reader that keeps the text of the
+/// part for an unchanged save. The outer result carries archive failures, the
+/// inner one the errors of [`parse_source_part`].
+pub(super) fn read_source_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
+    archive: &mut A,
+    name: &str,
+    parse: impl FnOnce(&str) -> std::result::Result<T, quick_xml::DeError>,
+) -> Result<Option<Result<T>>> {
+    // The part-size limits admit the text, so it is not charged a second time
+    // as a retained part, as for tables.
+    let bytes = read_optional_part(archive, name, true, false)?;
+    Ok(bytes.map(|bytes| parse_source_part(&bytes, parse)))
+}
+
+/// Parse a part with `parse`, which also keeps content that has no typed
+/// model. When only that content is unacceptable, for example because it nests
+/// too deeply, the part is read without it instead of failing the open; the
+/// error, if any, is that of the typed reader.
+pub(super) fn parse_source_part<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    parse: impl FnOnce(&str) -> std::result::Result<T, quick_xml::DeError>,
+) -> Result<T> {
+    if let Ok(xml) = std::str::from_utf8(bytes) {
+        match parse(xml) {
+            Ok(part) => return Ok(part),
+            // The budget stays exhausted, so the typed reader fails as well.
+            Err(error) if sheetkit_xml::element_budget::violation().is_some() => {
+                return Err(typed_xml_error(error));
+            }
+            Err(_) => {}
+        }
+    }
+    deserialize_xml_bytes(bytes)
 }
 
 /// Read the VBA project, if any, in every mode.

@@ -26,7 +26,9 @@ impl Workbook {
                     write_package_bytes_part(zip, path, bytes, options, limit)?;
                 }
                 PartBody::SharedStrings(table) => {
-                    write_shared_strings_part(zip, path, table, options, limit)?;
+                    if !self.copy_unchanged_shared_strings(zip, path, limit)? {
+                        write_shared_strings_part(zip, path, table, options, limit)?;
+                    }
                 }
                 PartBody::PivotCacheRecords {
                     records,

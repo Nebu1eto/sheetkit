@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::raw::PartSource;
+
 /// Root element for a slicer definition part (`xl/slicers/slicer{N}.xml`).
 ///
 /// Contains one or more slicer definitions that describe visual filter controls
@@ -24,6 +26,34 @@ pub struct SlicerDefinitions {
 
     #[serde(rename = "slicer", default)]
     pub slicers: Vec<SlicerDefinition>,
+
+    /// Source text and the state it was parsed into.
+    #[serde(skip)]
+    pub source: PartSource<Self>,
+}
+
+impl SlicerDefinitions {
+    /// The original part text when the model is unchanged since it was parsed.
+    ///
+    /// Always `None` for a model that was not read with [`parse_slicer_definitions_xml`].
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
+}
+
+/// Parse a slicers part and remember the text for
+/// [`SlicerDefinitions::unchanged_source`].
+///
+/// Fails when serde rejects the part or the active
+/// [element budget](crate::element_budget) is exhausted. The caller enters the
+/// budget scope.
+pub fn parse_slicer_definitions_xml(xml: &str) -> Result<SlicerDefinitions, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut definitions = SlicerDefinitions::deserialize(&mut deserializer)?;
+    let snapshot = definitions.clone();
+    definitions.source = PartSource::new(xml.to_string(), snapshot);
+    Ok(definitions)
 }
 
 /// A single slicer definition within the slicers part.
@@ -76,6 +106,17 @@ pub struct SlicerCacheDefinition {
     pub name: String,
     pub source_name: String,
     pub table_slicer_cache: Option<TableSlicerCache>,
+    /// Source text and the state it was parsed into.
+    pub source: PartSource<Self>,
+}
+
+impl SlicerCacheDefinition {
+    /// The original part text when the model is unchanged since it was parsed.
+    ///
+    /// Always `None` for a model that was not read with [`parse_slicer_cache`].
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
 }
 
 /// Tabular slicer cache linking the slicer to a table column.
@@ -128,7 +169,8 @@ pub fn serialize_slicer_cache(def: &SlicerCacheDefinition) -> String {
     xml
 }
 
-/// Parse a `SlicerCacheDefinition` from XML.
+/// Parse a `SlicerCacheDefinition` from XML and remember the text for
+/// [`SlicerCacheDefinition::unchanged_source`].
 ///
 /// Uses namespace-aware event parsing, so element prefixes are irrelevant and
 /// attribute values are entity-decoded with either quote style. The root must
@@ -186,11 +228,15 @@ pub fn parse_slicer_cache(xml: &str) -> Option<SlicerCacheDefinition> {
     }
 
     let (name, source_name) = root?;
-    Some(SlicerCacheDefinition {
+    let mut cache = SlicerCacheDefinition {
         name,
         source_name,
         table_slicer_cache,
-    })
+        source: PartSource::default(),
+    };
+    let snapshot = cache.clone();
+    cache.source = PartSource::new(xml.to_string(), snapshot);
+    Some(cache)
 }
 
 /// Look up an unprefixed attribute by name and entity-decode its value.
@@ -239,6 +285,7 @@ mod tests {
                 locked_position: None,
                 row_height: 241300,
             }],
+            source: PartSource::default(),
         };
 
         let xml = quick_xml::se::to_string(&defs).unwrap();
@@ -260,6 +307,7 @@ mod tests {
                 table_id: 1,
                 column: 2,
             }),
+            source: PartSource::default(),
         };
 
         let xml = serialize_slicer_cache(&cache);
@@ -275,6 +323,21 @@ mod tests {
         let tsc = parsed.table_slicer_cache.unwrap();
         assert_eq!(tsc.table_id, 1);
         assert_eq!(tsc.column, 2);
+    }
+
+    #[test]
+    fn unchanged_parts_return_their_source() {
+        let xml = r#"<slicers xmlns:x="urn:x"><slicer name="A" cache="C" rowHeight="1" level="2" x:uid="1"/></slicers>"#;
+        let mut definitions = parse_slicer_definitions_xml(xml).unwrap();
+        assert_eq!(definitions.unchanged_source(), Some(xml));
+        definitions.slicers[0].name = "B".to_string();
+        assert_eq!(definitions.unchanged_source(), None);
+
+        let xml = r#"<slicerCacheDefinition name="C" sourceName="S"><pivotTables/></slicerCacheDefinition>"#;
+        let mut cache = parse_slicer_cache(xml).unwrap();
+        assert_eq!(cache.unchanged_source(), Some(xml));
+        cache.source_name = "T".to_string();
+        assert_eq!(cache.unchanged_source(), None);
     }
 
     #[test]
@@ -326,6 +389,7 @@ mod tests {
                     row_height: 241300,
                 },
             ],
+            source: PartSource::default(),
         };
 
         let xml = quick_xml::se::to_string(&defs).unwrap();
@@ -341,6 +405,7 @@ mod tests {
             name: "Slicer_X".to_string(),
             source_name: "ColumnX".to_string(),
             table_slicer_cache: None,
+            source: PartSource::default(),
         };
 
         let xml = serialize_slicer_cache(&cache);
@@ -358,6 +423,7 @@ mod tests {
             name: "Slicer_A&B".to_string(),
             source_name: "Col<1>".to_string(),
             table_slicer_cache: None,
+            source: PartSource::default(),
         };
 
         let xml = serialize_slicer_cache(&cache);
@@ -374,6 +440,7 @@ mod tests {
                 table_id: 3,
                 column: 4,
             }),
+            source: PartSource::default(),
         };
 
         let mut current = cache.clone();

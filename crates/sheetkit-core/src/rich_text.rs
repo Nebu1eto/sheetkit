@@ -271,7 +271,9 @@ mod tests {
 
         let items = r#"<si><r><rPr><b val="0"/><i val="false"/></rPr><t>off</t></r><r><rPr><b/><i val="1"/></rPr><t>on</t></r></si>"#;
         let package = package_with_shared_strings(items, 1);
-        let workbook = crate::workbook::Workbook::open_from_buffer(&package).unwrap();
+        let mut workbook = crate::workbook::Workbook::open_from_buffer(&package).unwrap();
+        // An unchanged table is copied; a new string makes the save write it.
+        workbook.set_cell_value("Sheet1", "B1", "new").unwrap();
         let saved = workbook.save_to_buffer().unwrap();
         let part = shared_strings_part(&saved);
         assert!(

@@ -1,6 +1,7 @@
 //! The parts that describe the package: entry names, content types, package
 //! and workbook relationships, and `xl/workbook.xml`.
 
+use super::core_parts::parse_source_part;
 use super::*;
 use crate::cfb_util::{cfb_bytes_fat_is_bounded, CfbBytes};
 
@@ -102,7 +103,10 @@ pub(super) fn read_package_parts<A: ArchiveAccess>(
             });
         return Err(missing_part(&target, "_rels/.rels"));
     };
-    let workbook_xml: WorkbookXml = deserialize_xml_bytes(&raw_workbook_xml)?;
+    let workbook_xml = parse_source_part(
+        &raw_workbook_xml,
+        sheetkit_xml::workbook::parse_workbook_xml,
+    )?;
     context.known_paths.insert(workbook_path);
 
     let workbook_rels_path = fixed_parts.entry("xl/_rels/workbook.xml.rels");

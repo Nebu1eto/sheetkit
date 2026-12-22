@@ -318,7 +318,7 @@ impl Workbook {
         let mut pivot_cache_defs = self.pivot_cache_defs.clone();
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::PivotCaches) {
             for (path, bytes) in entries {
-                if !path.contains("pivotCacheDefinition")
+                if self.deferred_parts.is_pivot_cache_records(path)
                     || pivot_cache_defs
                         .iter()
                         .any(|(existing, _)| existing == path)
@@ -463,6 +463,9 @@ impl Workbook {
 
                 self.pivot_cache_defs
                     .retain(|(path, _)| path != &cache_path);
+                // A definition that could not be read is still deferred.
+                self.deferred_parts
+                    .remove_path(AuxCategory::PivotCaches, &cache_path);
                 if let Some(records_path) = records_path {
                     self.pivot_cache_records
                         .retain(|(path, _)| path != &records_path);

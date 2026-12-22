@@ -1,6 +1,7 @@
 //! The auxiliary parts loaded by AuxParts::EagerLoad, except the drawing
 //! graph: notes, document properties, pivots, slicers, threads and tables.
 
+use super::core_parts::read_source_part;
 use super::package::FixedPartNames;
 use super::sheets::SheetParts;
 use super::*;
@@ -69,7 +70,8 @@ impl AuxParts {
     ) -> Result<()> {
         if let Some(relationship) = find_relationship(rels, rel_types::COMMENTS) {
             let path = resolve_relationship_target(sheet_path, &relationship.target);
-            match read_xml_entry::<Comments, _>(archive, &path)? {
+            let parse = sheetkit_xml::comments::parse_comments_xml;
+            match read_source_part(archive, &path, parse)? {
                 Some(Ok(comments)) => {
                     self.comments[sheet_idx] = Some(comments);
                     context.known_paths.insert(path);
@@ -152,13 +154,16 @@ impl AuxParts {
             let path = entry.part_name.trim_start_matches('/');
             match entry.content_type.as_str() {
                 mime_types::PIVOT_CACHE_DEFINITION => {
-                    load_listed_part(archive, context, path, &mut self.pivot_cache_defs)?;
+                    let parse = sheetkit_xml::pivot_cache::parse_pivot_cache_definition_xml;
+                    load_listed_part(archive, context, path, parse, &mut self.pivot_cache_defs)?;
                 }
                 mime_types::PIVOT_TABLE => {
-                    load_listed_part(archive, context, path, &mut self.pivot_tables)?;
+                    let parse = sheetkit_xml::pivot_table::parse_pivot_table_xml;
+                    load_listed_part(archive, context, path, parse, &mut self.pivot_tables)?;
                 }
                 mime_types::PIVOT_CACHE_RECORDS => {
-                    load_listed_part(archive, context, path, &mut self.pivot_cache_records)?;
+                    let parse = sheetkit_xml::pivot_cache::parse_pivot_cache_records_xml;
+                    load_listed_part(archive, context, path, parse, &mut self.pivot_cache_records)?;
                 }
                 _ => {}
             }
@@ -176,7 +181,8 @@ impl AuxParts {
         for entry in &content_types.overrides {
             let path = entry.part_name.trim_start_matches('/');
             if entry.content_type == mime_types::SLICER {
-                load_listed_part(archive, context, path, &mut self.slicer_defs)?;
+                let parse = sheetkit_xml::slicer::parse_slicer_definitions_xml;
+                load_listed_part(archive, context, path, parse, &mut self.slicer_defs)?;
             } else if entry.content_type == mime_types::SLICER_CACHE {
                 let cache = read_optional_part(archive, path, true, false)?.and_then(|bytes| {
                     std::str::from_utf8(&bytes)
@@ -214,7 +220,11 @@ impl AuxParts {
                 continue;
             };
             let path = resolve_relationship_target(sheet_path, &relationship.target);
-            match read_xml_entry::<ThreadedComments, _>(archive, &path)? {
+            match read_source_part(
+                archive,
+                &path,
+                sheetkit_xml::threaded_comment::parse_threaded_comments_xml,
+            )? {
                 Some(Ok(threaded)) => {
                     self.threaded_comments[sheet_idx] = Some(threaded);
                     context.known_paths.insert(path.clone());
@@ -235,7 +245,11 @@ impl AuxParts {
             if attempt > 0 && parse_failed {
                 break;
             }
-            match read_xml_entry::<PersonList, _>(archive, &path)? {
+            match read_source_part(
+                archive,
+                &path,
+                sheetkit_xml::threaded_comment::parse_person_list_xml,
+            )? {
                 Some(Ok(persons)) => {
                     context.known_paths.insert(path);
                     self.person_list = persons;
@@ -296,17 +310,23 @@ impl AuxParts {
     }
 }
 
-/// Parse the part that a content type override lists at `path` and append it
-/// to `parts`. An absent or unreadable part is left to be preserved as is.
+/// Read the part that a content type override lists at `path` with `parse` and
+/// append it to `parts`. An absent or unreadable part is left to be preserved
+/// as is; an exhausted element budget is an error.
 fn load_listed_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     context: &mut OpenContext<'_>,
     path: &str,
+    parse: impl FnOnce(&str) -> std::result::Result<T, quick_xml::DeError>,
     parts: &mut Vec<(String, T)>,
 ) -> Result<()> {
-    if let Some(part) = read_optional_xml_part::<T, _>(archive, path)? {
-        context.known_paths.insert(path.to_string());
-        parts.push((path.to_string(), part));
+    match read_source_part(archive, path, parse)? {
+        Some(Ok(part)) => {
+            context.known_paths.insert(path.to_string());
+            parts.push((path.to_string(), part));
+        }
+        Some(Err(error @ Error::ResourceLimitExceeded(_))) => return Err(error),
+        Some(Err(_)) | None => {}
     }
     Ok(())
 }

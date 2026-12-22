@@ -10,6 +10,7 @@ use std::sync::Arc;
 use sheetkit_xml::shared_strings::{Si, Sst, T};
 
 use crate::rich_text::{xml_to_run, RichTextRun};
+use crate::utils::needs_space_preserve;
 
 /// Runtime shared string table for efficient string lookup and insertion.
 ///
@@ -20,7 +21,10 @@ use crate::rich_text::{xml_to_run, RichTextRun};
 /// cloning the string data a second time.
 #[derive(Debug)]
 pub struct SharedStringTable {
+    /// Changed only by `push`, so an item keeps its index and its content.
     read_data: Arc<SharedStringReadData>,
+    /// Number of items taken from the part the table was loaded from.
+    loaded_len: usize,
     /// Dedup index, built from `read_data` on the first insertion.
     index: Option<Box<DedupIndex>>,
 }
@@ -74,6 +78,7 @@ impl SharedStringTable {
                 strings: Vec::new(),
                 si_items: Vec::new(),
             }),
+            loaded_len: 0,
             index: None,
         }
     }
@@ -116,6 +121,7 @@ impl SharedStringTable {
         }
 
         Self {
+            loaded_len: strings.len(),
             read_data: Arc::new(SharedStringReadData { strings, si_items }),
             index: None,
         }
@@ -198,12 +204,9 @@ impl SharedStringTable {
         if let Some(&idx) = self.index_mut().plain.get(s) {
             return idx;
         }
-        let idx = self.read_data.strings.len();
         let rc: Arc<str> = s.into();
-        self.index_mut().plain.insert(Arc::clone(&rc), idx);
-        let data = Arc::make_mut(&mut self.read_data);
-        data.strings.push(rc);
-        data.si_items.push(None);
+        let idx = self.push(Arc::clone(&rc), None);
+        self.index_mut().plain.insert(rc, idx);
         idx
     }
 
@@ -215,12 +218,9 @@ impl SharedStringTable {
         if let Some(&idx) = self.index_mut().plain.get(s.as_str()) {
             return idx;
         }
-        let idx = self.read_data.strings.len();
         let rc: Arc<str> = s.into();
-        self.index_mut().plain.insert(Arc::clone(&rc), idx);
-        let data = Arc::make_mut(&mut self.read_data);
-        data.strings.push(rc);
-        data.si_items.push(None);
+        let idx = self.push(Arc::clone(&rc), None);
+        self.index_mut().plain.insert(rc, idx);
         idx
     }
 
@@ -238,13 +238,28 @@ impl SharedStringTable {
         if let Some(&idx) = self.index_mut().rich.get(&key) {
             return idx;
         }
-        let idx = self.read_data.strings.len();
-        let rc: Arc<str> = si_to_string(&si).into();
+        let idx = self.push(si_to_string(&si).into(), Some(Box::new(si)));
         self.index_mut().rich.insert(key, idx);
-        let data = Arc::make_mut(&mut self.read_data);
-        data.strings.push(rc);
-        data.si_items.push(Some(Box::new(si)));
         idx
+    }
+
+    /// Append an item and return its index. This is the only change a table
+    /// supports: worksheets refer to items by index, and [`Self::is_as_loaded`]
+    /// detects changes by the number of items.
+    fn push(&mut self, text: Arc<str>, si: Option<Box<Si>>) -> usize {
+        let data = Arc::make_mut(&mut self.read_data);
+        let idx = data.strings.len();
+        data.strings.push(text);
+        data.si_items.push(si);
+        idx
+    }
+
+    /// Whether the table holds exactly the items it was loaded with, so that
+    /// the part it was loaded from still describes it.
+    pub(crate) fn is_as_loaded(&self) -> bool {
+        debug_assert_eq!(self.read_data.strings.len(), self.read_data.si_items.len());
+        debug_assert!(self.read_data.strings.len() >= self.loaded_len);
+        self.read_data.strings.len() == self.loaded_len
     }
 
     /// Get rich text runs for an SST entry, if it has formatting.
@@ -277,6 +292,7 @@ impl SharedStringTable {
     pub(crate) fn clone_for_read(&self) -> Self {
         Self {
             read_data: Arc::clone(&self.read_data),
+            loaded_len: self.loaded_len,
             index: None,
         }
     }
@@ -304,28 +320,6 @@ impl Default for SharedStringTable {
 /// structure.
 fn rich_key(si: &Si) -> String {
     format!("{si:?}")
-}
-
-/// Check whether a string needs `xml:space="preserve"`: it starts or ends
-/// with a space, or holds two spaces in a row, a line feed, a carriage
-/// return, or a tab. Without it a reader may drop whitespace-only text, so
-/// a value such as "\r" would read back empty. One pass over the bytes;
-/// these ASCII bytes never occur inside a multi-byte character.
-fn needs_space_preserve(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.first() == Some(&b' ') || bytes.last() == Some(&b' ') {
-        return true;
-    }
-    let mut after_space = false;
-    for &byte in bytes {
-        match byte {
-            b'\n' | b'\r' | b'\t' => return true,
-            b' ' if after_space => return true,
-            b' ' => after_space = true,
-            _ => after_space = false,
-        }
-    }
-    false
 }
 
 /// Extract the plain-text content of a shared string item.
@@ -535,6 +529,38 @@ pub(crate) mod tests {
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot.get(0), Some("original"));
         assert_eq!(snapshot.get(1), None);
+    }
+
+    #[test]
+    fn only_new_items_change_a_loaded_table() {
+        let part = r#"<sst><si><t>plain</t></si><si><r><rPr><b/></rPr><t>rich</t></r></si><si><t>plain</t></si></sst>"#;
+        let rich = |text: &str| RichTextRun {
+            text: text.to_string(),
+            font: None,
+            size: None,
+            bold: true,
+            italic: false,
+            color: None,
+        };
+        let load = || SharedStringTable::from_sst(quick_xml::de::from_str(part).unwrap());
+
+        let mut table = load();
+        assert!(table.is_as_loaded());
+        assert_eq!(table.add("plain"), 0);
+        assert_eq!(table.add_owned("plain".to_string()), 0);
+        assert_eq!(table.add_rich_text(&[rich("rich")]), 1);
+        assert!(table.is_as_loaded());
+        assert!(table.clone_for_read().is_as_loaded());
+
+        table.add("new");
+        assert!(!table.is_as_loaded());
+        assert!(!table.clone_for_read().is_as_loaded());
+        let mut table = load();
+        table.add_owned("new".to_string());
+        assert!(!table.is_as_loaded());
+        let mut table = load();
+        table.add_rich_text(&[rich("new")]);
+        assert!(!table.is_as_loaded());
     }
 
     #[test]

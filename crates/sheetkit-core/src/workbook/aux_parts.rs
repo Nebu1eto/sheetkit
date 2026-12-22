@@ -11,11 +11,13 @@
 /// Untouched deferred parts are written back as raw bytes for perfect
 /// round-trip fidelity.
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Classifies a ZIP path into a deferred part category, or `None`
-/// if the path does not belong to any recognized auxiliary category.
+/// Classifies a ZIP path into a deferred part category by the usual part
+/// names, or `None` if the path does not belong to any recognized auxiliary
+/// category. The package may declare another category for a part; see
+/// [`Workbook::file_deferred_parts`].
 pub(crate) fn classify_deferred_path(path: &str) -> Option<AuxCategory> {
     if path.starts_with("xl/comments") && path.ends_with(".xml") {
         return Some(AuxCategory::Comments);
@@ -94,9 +96,183 @@ pub(crate) enum AuxCategory {
 #[derive(Debug, Default)]
 pub(crate) struct DeferredAuxParts {
     entries: HashMap<AuxCategory, Vec<(String, Vec<u8>)>>,
-    hydrated: u32,
+    /// Roles that the package declares and part names do not tell.
+    declared: DeclaredRoles,
     dirty: u32,
     parsed: ParsedPartCache,
+}
+
+/// What a package declares about its auxiliary parts, by part path.
+#[derive(Debug, Default)]
+struct DeclaredRoles(HashMap<String, PartRole>);
+
+impl DeclaredRoles {
+    /// Record the part at `path` as `role` unless a role is known already.
+    /// Parts with a fixed name and relationship parts keep the category that
+    /// their name tells.
+    fn declare(&mut self, path: String, role: PartRole) {
+        let has_fixed_name = matches!(
+            classify_deferred_path(&path),
+            Some(AuxCategory::DocProperties | AuxCategory::Vba)
+        );
+        if !has_fixed_name && !path.ends_with(".rels") {
+            self.0.entry(path).or_insert(role);
+        }
+    }
+
+    /// Declare the internal targets of the relationships of `owner` whose type
+    /// `role_of` knows. A sheet has at most one notes part, one thread part
+    /// and one drawing, and a workbook one person list, so only the first
+    /// relationship of these types counts. A sheet can have two VML parts: one
+    /// for notes and controls, one for header and footer images.
+    fn declare_targets(
+        &mut self,
+        owner: &str,
+        relationships: &Relationships,
+        role_of: impl Fn(&str) -> Option<PartRole>,
+    ) {
+        let mut seen_single = HashSet::new();
+        for relationship in &relationships.relationships {
+            let rel_type = relationship.rel_type.as_str();
+            let is_single = matches!(
+                rel_type,
+                rel_types::COMMENTS
+                    | rel_types::DRAWING
+                    | REL_TYPE_THREADED_COMMENT
+                    | REL_TYPE_PERSON
+            );
+            if is_external(relationship) || (is_single && !seen_single.insert(rel_type)) {
+                continue;
+            }
+            if let Some(role) = role_of(rel_type) {
+                let target = resolve_relationship_target(owner, &relationship.target);
+                self.declare(target, role);
+            }
+        }
+    }
+
+    /// The declared role of `path`, otherwise the one its name tells.
+    fn role_of(&self, path: &str) -> PartRole {
+        let declared = self.0.get(path).copied();
+        declared.unwrap_or_else(|| PartRole::of_name(path))
+    }
+
+    /// Forget the roles that agree with the part names.
+    fn keep_exceptions(&mut self) {
+        self.0.retain(|path, role| PartRole::of_name(path) != *role);
+    }
+}
+
+/// The kind of part that a relationship type, a content type or a part name
+/// stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartRole {
+    /// A part of this category, except pivot cache records.
+    Aux(AuxCategory),
+    /// The records of a pivot cache, in [`AuxCategory::PivotCaches`].
+    PivotCacheRecords,
+    /// A part that SheetKit copies without interpretation.
+    Opaque,
+}
+
+impl PartRole {
+    fn category(self) -> Option<AuxCategory> {
+        match self {
+            Self::Aux(category) => Some(category),
+            Self::PivotCacheRecords => Some(AuxCategory::PivotCaches),
+            Self::Opaque => None,
+        }
+    }
+
+    fn of_name(path: &str) -> Self {
+        match classify_deferred_path(path) {
+            Some(AuxCategory::PivotCaches) if path.contains("pivotCacheRecords") => {
+                Self::PivotCacheRecords
+            }
+            Some(category) => Self::Aux(category),
+            None => Self::Opaque,
+        }
+    }
+
+    /// The role of a part with `content_type`. Only the parts that a complete
+    /// open also finds by content type have one, and the companions of a
+    /// chart; notes, threads, persons and tables belong to a sheet or the
+    /// workbook through a relationship.
+    fn of_content_type(content_type: &str) -> Option<Self> {
+        let category = match content_type {
+            mime_types::DRAWING => AuxCategory::Drawings,
+            mime_types::CHART => AuxCategory::Charts,
+            mime_types::PIVOT_TABLE => AuxCategory::PivotTables,
+            mime_types::PIVOT_CACHE_DEFINITION => AuxCategory::PivotCaches,
+            mime_types::PIVOT_CACHE_RECORDS => return Some(Self::PivotCacheRecords),
+            mime_types::SLICER => AuxCategory::Slicers,
+            mime_types::SLICER_CACHE => AuxCategory::SlicerCaches,
+            "application/vnd.ms-office.chartstyle+xml"
+            | "application/vnd.ms-office.chartcolorstyle+xml"
+            | "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml"
+            | "application/vnd.openxmlformats-officedocument.themeOverride+xml" => {
+                return Some(Self::Opaque)
+            }
+            _ => return None,
+        };
+        Some(Self::Aux(category))
+    }
+
+    /// The role of the target of a workbook relationship.
+    fn of_workbook_target(rel_type: &str) -> Option<Self> {
+        let category = match rel_type {
+            rel_types::PIVOT_CACHE_DEF => AuxCategory::PivotCaches,
+            rel_types::SLICER_CACHE => AuxCategory::SlicerCaches,
+            REL_TYPE_PERSON => AuxCategory::PersonList,
+            _ => return None,
+        };
+        Some(Self::Aux(category))
+    }
+
+    /// The role of the target of a sheet relationship.
+    fn of_sheet_target(rel_type: &str) -> Option<Self> {
+        let category = match rel_type {
+            rel_types::COMMENTS => AuxCategory::Comments,
+            rel_types::VML_DRAWING => AuxCategory::Vml,
+            rel_types::DRAWING => AuxCategory::Drawings,
+            rel_types::PIVOT_TABLE => AuxCategory::PivotTables,
+            rel_types::TABLE => AuxCategory::Tables,
+            rel_types::SLICER => AuxCategory::Slicers,
+            REL_TYPE_THREADED_COMMENT => AuxCategory::ThreadedComments,
+            _ => return None,
+        };
+        Some(Self::Aux(category))
+    }
+
+    /// The role of the target of a drawing relationship.
+    fn of_drawing_target(rel_type: &str) -> Option<Self> {
+        match rel_type {
+            rel_types::CHART => Some(Self::Aux(AuxCategory::Charts)),
+            rel_types::IMAGE => Some(Self::Aux(AuxCategory::Images)),
+            _ => None,
+        }
+    }
+
+    /// The role of the target of a pivot cache relationship.
+    fn of_pivot_cache_target(rel_type: &str) -> Option<Self> {
+        (rel_type == rel_types::PIVOT_CACHE_RECORDS).then_some(Self::PivotCacheRecords)
+    }
+
+    /// The role of the target of a chart relationship. The styles, colors,
+    /// drawn shapes, theme override and embedded data belong to their chart
+    /// and are copied with it. Excel keeps the styles and colors next to the
+    /// charts, where their names would make them charts of their own.
+    fn of_chart_target(rel_type: &str) -> Option<Self> {
+        const COMPANIONS: [&str; 6] = [
+            "http://schemas.microsoft.com/office/2011/relationships/chartStyle",
+            "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/themeOverride",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
+        ];
+        COMPANIONS.contains(&rel_type).then_some(Self::Opaque)
+    }
 }
 
 /// Memoized parse results for deferred parts, for `&self` getters that must
@@ -138,16 +314,47 @@ impl DeferredAuxParts {
         Self::default()
     }
 
-    /// Insert a deferred part, classifying it by ZIP path.
+    /// Insert a deferred part under the category that the package declares for
+    /// it, or else the one its ZIP path tells.
     /// Returns true if the path was classified and stored, false if unknown.
     pub(crate) fn insert(&mut self, path: String, data: Vec<u8>) -> bool {
-        if let Some(cat) = classify_deferred_path(&path) {
+        if let Some(cat) = self.declared.role_of(&path).category() {
             self.parsed.clear();
             self.entries.entry(cat).or_default().push((path, data));
             true
         } else {
             false
         }
+    }
+
+    /// Use `declared` from now on: move the stored parts that it puts in
+    /// another category, and return those that are not auxiliary parts.
+    fn declare(&mut self, mut declared: DeclaredRoles) -> Vec<(String, Vec<u8>)> {
+        self.parsed.clear();
+        declared.keep_exceptions();
+        self.declared = declared;
+        let mut misfiled = Vec::new();
+        for (category, parts) in &mut self.entries {
+            let declared = &self.declared;
+            misfiled.extend(parts.extract_if(.., |(path, _)| {
+                declared.role_of(path).category() != Some(*category)
+            }));
+        }
+        let mut opaque = Vec::new();
+        for (path, data) in misfiled {
+            if self.declared.role_of(&path).category().is_some() {
+                self.insert(path, data);
+            } else {
+                opaque.push((path, data));
+            }
+        }
+        opaque
+    }
+
+    /// Whether the pivot cache part at `path` holds records rather than the
+    /// cache definition.
+    pub(crate) fn is_pivot_cache_records(&self, path: &str) -> bool {
+        self.declared.role_of(path) == PartRole::PivotCacheRecords
     }
 
     /// Returns true when no deferred parts are stored.
@@ -164,7 +371,6 @@ impl DeferredAuxParts {
     /// Used during hydration to move raw bytes into typed fields.
     pub(crate) fn take(&mut self, cat: AuxCategory) -> Vec<(String, Vec<u8>)> {
         self.parsed.clear();
-        self.hydrated |= category_bit(cat);
         self.entries.remove(&cat).unwrap_or_default()
     }
 
@@ -235,12 +441,6 @@ impl DeferredAuxParts {
         self.dirty |= category_bit(cat);
     }
 
-    /// Check if a category has been hydrated.
-    #[allow(dead_code)]
-    pub(crate) fn is_hydrated(&self, cat: AuxCategory) -> bool {
-        self.hydrated & category_bit(cat) != 0
-    }
-
     /// Check if a category is dirty (modified after hydration).
     pub(crate) fn is_dirty(&self, cat: AuxCategory) -> bool {
         self.dirty & category_bit(cat) != 0
@@ -284,7 +484,10 @@ fn category_bit(cat: AuxCategory) -> u32 {
 
 use super::Workbook;
 use crate::error::{Error, Result};
-use sheetkit_xml::relationships::rel_types;
+use crate::workbook_paths::resolve_relationship_target;
+use sheetkit_xml::content_types::mime_types;
+use sheetkit_xml::relationships::{rel_types, Relationship, Relationships};
+use sheetkit_xml::threaded_comment::{REL_TYPE_PERSON, REL_TYPE_THREADED_COMMENT};
 
 /// Decode an auxiliary XML part as strict UTF-8, the encoding the main parts
 /// are read with. Returns the text, or `Error::XmlDeserialize` naming
@@ -304,7 +507,17 @@ pub(crate) fn aux_part_error(path: &str, error: impl std::fmt::Display) -> Error
 /// when the active element budget is exhausted, or otherwise the error from
 /// [`aux_part_error`].
 pub(crate) fn parse_aux_xml<T: serde::de::DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
-    super::io::xml_from_str(decode_aux_xml(path, bytes)?).map_err(|error| {
+    parse_aux_part(path, bytes, |xml| super::io::xml_from_str(xml))
+}
+
+/// [`parse_aux_xml`] with the reader of a part that keeps more than its typed
+/// model, such as the text for an unchanged save.
+pub(crate) fn parse_aux_part<T>(
+    path: &str,
+    bytes: &[u8],
+    parse: impl FnOnce(&str) -> std::result::Result<T, quick_xml::DeError>,
+) -> Result<T> {
+    parse(decode_aux_xml(path, bytes)?).map_err(|error| {
         match sheetkit_xml::element_budget::violation() {
             Some(violation) => super::budget::typed_element_limit_error(violation),
             None => aux_part_error(path, error),
@@ -330,7 +543,130 @@ fn rels_path_to_owner(rels_path: &str) -> String {
     }
 }
 
+/// Whether the target of `relationship` lies outside the package.
+fn is_external(relationship: &Relationship) -> bool {
+    relationship
+        .target_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
+}
+
 impl Workbook {
+    /// File the auxiliary parts that an open left unread under the categories
+    /// the package declares: by relationship, then by content type override,
+    /// then by part name. Getters and edits then find a part under any name,
+    /// as a complete open does.
+    ///
+    /// `unread_paths` limits this to the parts that a complete open could not
+    /// read; `None` stands for an open that skipped all auxiliary parts.
+    pub(crate) fn file_deferred_parts(&mut self, unread_paths: Option<&HashSet<String>>) {
+        let declared = self.declared_roles();
+        let deferred: Vec<(String, Vec<u8>)> = self
+            .unknown_parts
+            .extract_if(.., |(path, _)| {
+                unread_paths.is_none_or(|paths| paths.contains(path))
+                    && declared.role_of(path).category().is_some()
+            })
+            .collect();
+        let opaque = self.deferred_parts.declare(declared);
+        self.unknown_parts.extend(opaque);
+        for (path, bytes) in deferred {
+            self.deferred_parts.insert(path, bytes);
+        }
+    }
+
+    /// The roles of all parts that a relationship of the workbook, a sheet, a
+    /// drawing, a pivot cache or a chart, or else a content type override,
+    /// names.
+    fn declared_roles(&self) -> DeclaredRoles {
+        let mut typed = DeclaredRoles::default();
+        for entry in &self.content_types.overrides {
+            if let Some(role) = PartRole::of_content_type(&entry.content_type) {
+                typed.declare(entry.part_name.trim_start_matches('/').to_string(), role);
+            }
+        }
+
+        let mut declared = DeclaredRoles::default();
+        declared.declare_targets(
+            "xl/workbook.xml",
+            &self.workbook_rels,
+            PartRole::of_workbook_target,
+        );
+        for index in 0..self.worksheets.len() {
+            if let Some(rels) = self.worksheet_rels.get(&index) {
+                let sheet_path = self.sheet_part_path(index);
+                declared.declare_targets(&sheet_path, rels, PartRole::of_sheet_target);
+            }
+        }
+
+        // The remaining relationships are still raw. Their scope keeps this
+        // pass out of the budget of the open.
+        let _scope = sheetkit_xml::element_budget::ElementBudgetScope::enter_with(
+            self.limits.open.parsed_element_bytes,
+            self.limits.event_buffer,
+        );
+        let unknown = self
+            .unknown_parts
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()));
+        let mut chart_rels = Vec::new();
+        for (path, bytes) in unknown.chain(self.deferred_parts.remaining_parts()) {
+            if !path.ends_with(".rels") {
+                continue;
+            }
+            let owner = rels_path_to_owner(path);
+            let role = declared.0.get(&owner).copied();
+            let role_of = match role.unwrap_or_else(|| typed.role_of(&owner)).category() {
+                Some(AuxCategory::Drawings) => {
+                    let role = PartRole::Aux(AuxCategory::DrawingRels);
+                    declared.0.insert(path.to_string(), role);
+                    PartRole::of_drawing_target
+                }
+                Some(AuxCategory::PivotCaches) => PartRole::of_pivot_cache_target,
+                // Which parts are charts is known after the drawings.
+                _ => {
+                    chart_rels.push((owner, path, bytes));
+                    continue;
+                }
+            };
+            if let Ok(rels) = parse_aux_xml::<Relationships>(path, bytes) {
+                declared.declare_targets(&owner, &rels, role_of);
+            }
+        }
+        for (owner, path, bytes) in chart_rels {
+            let role = declared.0.get(&owner).copied();
+            let role = role.unwrap_or_else(|| typed.role_of(&owner));
+            if role != PartRole::Aux(AuxCategory::Charts) {
+                continue;
+            }
+            if let Ok(rels) = parse_aux_xml::<Relationships>(path, bytes) {
+                declared.declare_targets(&owner, &rels, PartRole::of_chart_target);
+            }
+        }
+
+        for (path, role) in typed.0 {
+            declared.0.entry(path).or_insert(role);
+        }
+        declared
+    }
+
+    /// Path and bytes of the unread person list: the part that the workbook
+    /// relationship names, else the one with the usual name.
+    pub(crate) fn deferred_person_list(&self) -> Option<(&str, &[u8])> {
+        let related = self
+            .workbook_rels
+            .relationships
+            .iter()
+            .find(|relationship| relationship.rel_type == REL_TYPE_PERSON)
+            .map(|person| resolve_relationship_target("xl/workbook.xml", &person.target));
+        let entries = self.deferred_parts.entries(AuxCategory::PersonList)?;
+        let find = |wanted: &str| entries.iter().find(|(path, _)| path == wanted);
+        related
+            .and_then(|path| find(&path))
+            .or_else(|| find("xl/persons/person.xml"))
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+    }
+
     /// Hydrate deferred document properties (core, app, custom) into typed fields.
     ///
     /// Parses raw bytes for `docProps/core.xml`, `docProps/app.xml`, and
@@ -418,7 +754,7 @@ impl Workbook {
             .is_some_and(|entries| {
                 entries
                     .iter()
-                    .any(|(path, _)| !path.contains("pivotCacheRecords"))
+                    .any(|(path, _)| !self.deferred_parts.is_pivot_cache_records(path))
             });
         if !self.deferred_parts.has_category(AuxCategory::PivotTables) && !has_cache_definitions {
             return;
@@ -426,7 +762,8 @@ impl Workbook {
 
         let pt_entries = self.deferred_parts.take(AuxCategory::PivotTables);
         for (path, bytes) in pt_entries {
-            match parse_aux_xml::<sheetkit_xml::pivot_table::PivotTableDefinition>(&path, &bytes) {
+            let parse = sheetkit_xml::pivot_table::parse_pivot_table_xml;
+            match parse_aux_part(&path, &bytes, parse) {
                 Ok(pt) => self.pivot_tables.push((path, pt)),
                 Err(_) => {
                     self.deferred_parts.insert(path, bytes);
@@ -436,11 +773,12 @@ impl Workbook {
 
         let cache_entries = self.deferred_parts.take(AuxCategory::PivotCaches);
         for (path, bytes) in cache_entries {
-            if path.contains("pivotCacheRecords") {
+            if self.deferred_parts.is_pivot_cache_records(&path) {
                 self.deferred_parts.insert(path, bytes);
                 continue;
             }
-            match parse_aux_xml::<sheetkit_xml::pivot_cache::PivotCacheDefinition>(&path, &bytes) {
+            let parse = sheetkit_xml::pivot_cache::parse_pivot_cache_definition_xml;
+            match parse_aux_part(&path, &bytes, parse) {
                 Ok(pcd) => self.pivot_cache_defs.push((path, pcd)),
                 Err(_) => {
                     self.deferred_parts.insert(path, bytes);
@@ -463,8 +801,8 @@ impl Workbook {
 
         let slicer_entries = self.deferred_parts.take(AuxCategory::Slicers);
         for (path, bytes) in slicer_entries {
-            if let Ok(sd) = parse_aux_xml::<sheetkit_xml::slicer::SlicerDefinitions>(&path, &bytes)
-            {
+            let parse = sheetkit_xml::slicer::parse_slicer_definitions_xml;
+            if let Ok(sd) = parse_aux_part(&path, &bytes, parse) {
                 self.slicer_defs.push((path, sd));
             } else {
                 self.deferred_parts.insert(path, bytes);
@@ -505,24 +843,23 @@ impl Workbook {
             .unwrap_or(&[]);
         let mut threaded = Vec::with_capacity(tc_entries.len());
         for (path, bytes) in tc_entries {
-            threaded.push(parse_aux_xml::<
-                sheetkit_xml::threaded_comment::ThreadedComments,
-            >(path, bytes)?);
-        }
-        let owners = self.sheets_referencing_parts(
-            sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
-            tc_entries,
-        );
-        let mut person_list = None;
-        for (path, bytes) in self
-            .deferred_parts
-            .entries(AuxCategory::PersonList)
-            .unwrap_or(&[])
-        {
-            person_list = Some(parse_aux_xml::<sheetkit_xml::threaded_comment::PersonList>(
-                path, bytes,
+            threaded.push(parse_aux_part(
+                path,
+                bytes,
+                sheetkit_xml::threaded_comment::parse_threaded_comments_xml,
             )?);
         }
+        let owners = self.sheets_referencing_parts(REL_TYPE_THREADED_COMMENT, tc_entries);
+        let person_list = self
+            .deferred_person_list()
+            .map(|(path, bytes)| {
+                parse_aux_part(
+                    path,
+                    bytes,
+                    sheetkit_xml::threaded_comment::parse_person_list_xml,
+                )
+            })
+            .transpose()?;
         self.deferred_parts.take(AuxCategory::ThreadedComments);
         self.deferred_parts.take(AuxCategory::PersonList);
 
@@ -543,25 +880,6 @@ impl Workbook {
         Ok(())
     }
 
-    /// Hydrate deferred VBA project binary.
-    #[allow(dead_code)]
-    pub(crate) fn hydrate_vba(&mut self) {
-        if !self.deferred_parts.has_category(AuxCategory::Vba) {
-            return;
-        }
-
-        if let Some(bytes) = self
-            .deferred_parts
-            .remove_path(AuxCategory::Vba, "xl/vbaProject.bin")
-        {
-            if self.vba_blob.is_none() {
-                self.vba_blob = Some(bytes);
-            }
-        }
-
-        self.deferred_parts.mark_dirty(AuxCategory::Vba);
-    }
-
     /// Hydrate deferred drawings, charts, images, and their relationships.
     ///
     /// This is the most complex hydration because drawings reference charts and
@@ -571,7 +889,6 @@ impl Workbook {
         let _scope = self.aux_parse_scope();
         use sheetkit_xml::chart::ChartSpace;
         use sheetkit_xml::drawing::WsDr;
-        use sheetkit_xml::relationships::Relationships;
 
         let needs_drawings = self.deferred_parts.has_category(AuxCategory::Drawings);
         let needs_charts = self.deferred_parts.has_category(AuxCategory::Charts);
@@ -848,7 +1165,6 @@ mod tests {
         let comments = deferred.take(AuxCategory::Comments);
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].0, "xl/comments1.xml");
-        assert!(deferred.is_hydrated(AuxCategory::Comments));
         assert!(!deferred.has_category(AuxCategory::Comments));
     }
 

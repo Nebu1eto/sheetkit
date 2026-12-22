@@ -39,8 +39,11 @@ impl Workbook {
 
         if let Some(ref path) = comment_path {
             if let Some(raw_bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
-                let parsed: sheetkit_xml::comments::Comments =
-                    crate::workbook::aux::parse_aux_xml(path, raw_bytes)?;
+                let parsed = crate::workbook::aux::parse_aux_part(
+                    path,
+                    raw_bytes,
+                    sheetkit_xml::comments::parse_comments_xml,
+                )?;
                 self.deferred_parts.remove_path(AuxCategory::Comments, path);
                 match &mut self.sheet_comments[sheet_idx] {
                     Some(existing) => {
@@ -72,9 +75,8 @@ impl Workbook {
                                 .comment_list
                                 .comments
                                 .push(sheetkit_xml::comments::Comment {
-                                    r#ref: comment.r#ref,
                                     author_id: new_author_id,
-                                    text: comment.text,
+                                    ..comment
                                 });
                         }
                         self.sheet_comments[sheet_idx] = Some(merged);
@@ -87,18 +89,7 @@ impl Workbook {
             }
         }
 
-        let vml_path = self
-            .worksheet_rels
-            .get(&sheet_idx)
-            .and_then(|rels| {
-                rels.relationships
-                    .iter()
-                    .find(|r| r.rel_type == rel_types::VML_DRAWING)
-            })
-            .map(|rel| {
-                let sheet_path = self.sheet_part_path(sheet_idx);
-                resolve_relationship_target(&sheet_path, &rel.target)
-            });
+        let vml_path = self.note_vml_path(sheet_idx);
 
         if let Some(ref path) = vml_path {
             if let Some(vml_bytes) = self.deferred_parts.remove_path(AuxCategory::Vml, path) {
@@ -350,17 +341,20 @@ impl Workbook {
     /// Get all persons in the person list.
     pub fn get_persons(&self) -> Vec<PersonData> {
         let _scope = self.aux_parse_scope();
-        use crate::workbook::aux::AuxCategory;
 
         if !self.person_list.persons.is_empty() {
             return crate::threaded_comment::get_persons(&self.person_list);
         }
 
         let persons = self
-            .deferred_parts
-            .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
-            .and_then(|bytes| {
-                crate::workbook::aux::parse_aux_xml("xl/persons/person.xml", bytes).ok()
+            .deferred_person_list()
+            .and_then(|(path, bytes)| {
+                crate::workbook::aux::parse_aux_part(
+                    path,
+                    bytes,
+                    sheetkit_xml::threaded_comment::parse_person_list_xml,
+                )
+                .ok()
             })
             .unwrap_or_else(|| self.person_list.clone());
         crate::threaded_comment::get_persons(&persons)
@@ -377,7 +371,7 @@ impl Workbook {
         sheetkit_xml::threaded_comment::PersonList,
     )> {
         let _scope = self.aux_parse_scope();
-        use crate::workbook::aux::{parse_aux_xml, AuxCategory};
+        use crate::workbook::aux::{parse_aux_part, AuxCategory};
 
         let mut threaded = self
             .sheet_threaded_comments
@@ -402,17 +396,22 @@ impl Workbook {
                     .deferred_parts
                     .get_path(AuxCategory::ThreadedComments, &tc_path)
                 {
-                    threaded = Some(parse_aux_xml(&tc_path, bytes)?);
+                    threaded = Some(parse_aux_part(
+                        &tc_path,
+                        bytes,
+                        sheetkit_xml::threaded_comment::parse_threaded_comments_xml,
+                    )?);
                 }
             }
         }
 
         let persons = if self.person_list.persons.is_empty() {
-            match self
-                .deferred_parts
-                .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
-            {
-                Some(bytes) => parse_aux_xml("xl/persons/person.xml", bytes)?,
+            match self.deferred_person_list() {
+                Some((path, bytes)) => parse_aux_part(
+                    path,
+                    bytes,
+                    sheetkit_xml::threaded_comment::parse_person_list_xml,
+                )?,
                 None => self.person_list.clone(),
             }
         } else {

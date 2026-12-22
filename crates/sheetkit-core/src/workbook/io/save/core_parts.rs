@@ -1,11 +1,14 @@
 //! Workbook, styles, shared strings, theme, calculation chain and VBA parts.
 
+use std::borrow::Cow;
+
 use super::plan::{internal_target, push_relationship, PartBody, PartOrder, SavePlan, XmlModel};
 use super::worksheet_emit::{
-    extension_relationship_ids, find_extension_list, partition_slicer_rids, retained_extensions,
-    TableSlicerIndex, PIVOT_SLICER_CACHES_EXT_URI, TABLE_SLICER_CACHES_EXT_URI,
+    partition_slicer_rids, TableSlicerIndex, PIVOT_SLICER_CACHES_EXT_URI,
+    TABLE_SLICER_CACHES_EXT_URI,
 };
 use super::*;
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
 const WORKBOOK_PATH: &str = "xl/workbook.xml";
 const STYLES_PATH: &str = "xl/styles.xml";
@@ -34,7 +37,10 @@ impl Workbook {
         let body = self.workbook_part_body(plan, slicers)?;
         plan.add_new(WORKBOOK_PATH, PartOrder::Workbook, None, body)?;
 
-        let styles = PartBody::Xml(XmlModel::Styles(&self.stylesheet));
+        let styles = source_or_model(
+            self.stylesheet.unchanged_source(),
+            XmlModel::Styles(&self.stylesheet),
+        );
         plan.add_new(STYLES_PATH, PartOrder::Styles, None, styles)?;
         link_workbook_part(plan, STYLES_PATH, rel_types::STYLES, mime_types::STYLES);
 
@@ -45,8 +51,9 @@ impl Workbook {
         Ok(())
     }
 
-    /// The original workbook XML while the model is unchanged, otherwise the
-    /// serialized model. Slicer caches are listed from their relationships.
+    /// The original workbook XML while the model is unchanged and lists the
+    /// current slicer caches, otherwise the serialized model with the slicer
+    /// caches that its relationships name.
     fn workbook_part_body(
         &self,
         plan: &SavePlan<'_>,
@@ -62,20 +69,15 @@ impl Workbook {
                 (relationship.id.as_str(), slicers.cache_is_table(&path))
             })
             .collect();
-        let raw = self.raw_workbook_xml.as_deref();
-        if !slicer_cache_rids.is_empty() {
-            return serialize_workbook_with_slicer_extensions(
-                &self.workbook_xml,
-                raw,
-                &slicer_cache_rids,
-            )
-            .map(PartBody::GeneratedXml);
-        }
-        Ok(match (raw, &self.workbook_xml_baseline) {
-            (Some(raw), Some(baseline)) if self.workbook_xml == *baseline => {
-                PartBody::XmlBytes(raw.into())
+        let workbook = list_slicer_caches(&self.workbook_xml, &slicer_cache_rids);
+        if let (Some(raw), Some(baseline)) = (&self.raw_workbook_xml, &self.workbook_xml_baseline) {
+            if *workbook == *baseline {
+                return Ok(PartBody::XmlBytes(raw.into()));
             }
-            _ => PartBody::Xml(XmlModel::Workbook(&self.workbook_xml)),
+        }
+        Ok(match workbook {
+            Cow::Borrowed(model) => PartBody::Xml(XmlModel::Workbook(model)),
+            Cow::Owned(model) => PartBody::GeneratedXml(serialize_xml(&model)?),
         })
     }
 
@@ -100,6 +102,32 @@ impl Workbook {
             mime_types::SHARED_STRINGS,
         );
         Ok(())
+    }
+
+    /// Copy the shared string part of the source package to `zip` when no item
+    /// was added since it was loaded. Items are only ever appended, so every
+    /// index in the worksheets then still names the item it was written for.
+    ///
+    /// The size and checksum of the source part are verified under `limit`
+    /// before anything is written. Returns `false`, with `zip` unchanged, when
+    /// the table has to be serialized: it was changed or built in memory, or
+    /// the package has no such part, holds it under another letter case, or
+    /// fails the verification. As for unchanged worksheets, a source file that
+    /// changes during the copy itself is an error.
+    pub(super) fn copy_unchanged_shared_strings<W: std::io::Write + std::io::Seek>(
+        &self,
+        zip: &mut zip::ZipWriter<W>,
+        path: &str,
+        limit: u64,
+    ) -> Result<bool> {
+        let Some(source) = &self.package_source else {
+            return Ok(false);
+        };
+        if !self.sst_runtime.is_as_loaded() || source.worksheet_save_metrics(path, limit).is_err() {
+            return Ok(false);
+        }
+        source.raw_copy_part(path, zip)?;
+        Ok(true)
     }
 
     /// Write the VBA project when the workbook has one and `format` can hold
@@ -238,6 +266,15 @@ impl Workbook {
     }
 }
 
+/// The text a part was read from when its model is unchanged, otherwise the
+/// model to serialize.
+pub(super) fn source_or_model<'a>(source: Option<&'a str>, model: XmlModel<'a>) -> PartBody<'a> {
+    match source {
+        Some(xml) => PartBody::XmlBytes(xml.as_bytes().into()),
+        None => PartBody::Xml(model),
+    }
+}
+
 /// Whether `path` is a signature of the VBA project, such as
 /// `xl/vbaProjectSignature.bin` or `xl/vbaProjectSignatureAgile.bin`.
 fn is_vba_signature(path: &str) -> bool {
@@ -270,63 +307,127 @@ fn link_workbook_part(plan: &mut SavePlan<'_>, path: &str, rel_type: &str, conte
     }
 }
 
-fn serialize_workbook_with_slicer_extensions(
-    workbook: &WorkbookXml,
-    raw_workbook: Option<&[u8]>,
+/// The workbook model with its slicer cache extensions naming exactly the
+/// relationships in `slicer_cache_rids`, each with its backing (see
+/// [`partition_slicer_rids`]). Borrows the model when it already does.
+fn list_slicer_caches<'a>(
+    workbook: &'a WorkbookXml,
     slicer_cache_rids: &[(&str, Option<bool>)],
-) -> Result<String> {
-    let mut body =
-        quick_xml::se::to_string(workbook).map_err(|error| Error::XmlParse(error.to_string()))?;
-    let raw_layout = raw_workbook
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|raw| find_extension_list(raw).map(|layout| (raw, layout)));
-    let table_listed = raw_layout
-        .as_ref()
-        .map(|(raw, layout)| extension_relationship_ids(raw, layout, TABLE_SLICER_CACHES_EXT_URI))
+) -> Cow<'a, WorkbookXml> {
+    let extensions = |uri: &'static str| {
+        let children = workbook.ext_lst().map(|list| list.children.as_slice());
+        let children = children.unwrap_or_default().iter();
+        children.filter_map(move |child| extension_with_uri(child, uri))
+    };
+    let table_listed = extensions(TABLE_SLICER_CACHES_EXT_URI)
+        .next()
+        .map(relationship_ids)
         .unwrap_or_default();
     let (table_rids, pivot_rids) = partition_slicer_rids(slicer_cache_rids, &table_listed);
-    let entries = raw_layout
-        .map(|(raw, layout)| {
-            retained_extensions(
-                raw,
-                &layout,
-                &[PIVOT_SLICER_CACHES_EXT_URI, TABLE_SLICER_CACHES_EXT_URI],
-            )
-        })
-        .unwrap_or_default();
-    let caches = |rids: &[&str]| {
-        rids.iter()
-            .map(|rid| {
-                format!(
-                    "<x14:slicerCache r:id=\"{}\" xmlns:r=\"{}\"/>",
-                    quick_xml::escape::escape(*rid),
-                    sheetkit_xml::namespaces::RELATIONSHIPS,
-                )
-            })
-            .collect::<String>()
+
+    let lists = [
+        (PIVOT_SLICER_CACHES_EXT_URI, "x14", pivot_rids),
+        (TABLE_SLICER_CACHES_EXT_URI, "x15", table_rids),
+    ];
+    let mut result = Cow::Borrowed(workbook);
+    for (uri, prefix, rids) in lists {
+        let mut current = extensions(uri);
+        let is_current = match (current.next(), current.next()) {
+            (None, _) => rids.is_empty(),
+            (Some(extension), None) => {
+                let wanted: HashSet<String> = rids.iter().map(|rid| rid.to_string()).collect();
+                !rids.is_empty() && relationship_ids(extension) == wanted
+            }
+            _ => false,
+        };
+        if is_current {
+            continue;
+        }
+
+        let ext_lst = &mut result.to_mut().ext_lst;
+        let list = ext_lst.get_or_insert_with(|| fragment("extLst", &[], Vec::new()));
+        // The new extension takes the place of the first one it replaces.
+        let is_old = |child: &XmlFragmentChild| extension_with_uri(child, uri).is_some();
+        let position = list.children.iter().position(is_old);
+        list.children.retain(|child| !is_old(child));
+        if !rids.is_empty() {
+            let extension = slicer_caches_extension(uri, prefix, &rids);
+            let position = position.unwrap_or(list.children.len());
+            list.children
+                .insert(position, XmlFragmentChild::Element(extension));
+        }
+        if list.children.is_empty() {
+            *ext_lst = None;
+        }
+    }
+    result
+}
+
+/// `child` when it is an `ext` whose `uri` contains `uri` in any letter case.
+fn extension_with_uri<'a>(child: &'a XmlFragmentChild, uri: &str) -> Option<&'a XmlFragment> {
+    let XmlFragmentChild::Element(element) = child else {
+        return None;
     };
-    let x14 = sheetkit_xml::namespaces::SLICER_2009;
-    let x15 = sheetkit_xml::namespaces::SLICER_2010;
-    let mut slicer_entries = String::new();
-    if !pivot_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{PIVOT_SLICER_CACHES_EXT_URI}}}\"><x14:slicerCaches xmlns:x14=\"{x14}\">{}</x14:slicerCaches></ext>",
-            caches(&pivot_rids)
-        ));
+    let has_uri = |value: &str| {
+        let (value, uri) = (value.as_bytes(), uri.as_bytes());
+        value
+            .windows(uri.len())
+            .any(|window| window.eq_ignore_ascii_case(uri))
+    };
+    (element.local_name() == "ext" && element.attr("uri").is_some_and(has_uri)).then_some(element)
+}
+
+/// The values of all prefixed `id` attributes, such as `r:id`, below `extension`.
+fn relationship_ids(extension: &XmlFragment) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let mut open = vec![extension];
+    while let Some(element) = open.pop() {
+        for (name, value) in &element.attributes {
+            if name.ends_with(":id") {
+                ids.insert(value.clone());
+            }
+        }
+        open.extend(element.children.iter().filter_map(|child| match child {
+            XmlFragmentChild::Element(element) => Some(element),
+            XmlFragmentChild::Text(_) => None,
+        }));
     }
-    if !table_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{TABLE_SLICER_CACHES_EXT_URI}}}\" xmlns:x15=\"{x15}\"><x15:slicerCaches xmlns:x14=\"{x14}\">{}</x15:slicerCaches></ext>",
-            caches(&table_rids)
-        ));
+    ids
+}
+
+/// The `ext` that lists the slicer caches `rids` in a `slicerCaches` element
+/// with this namespace prefix.
+fn slicer_caches_extension(uri: &str, prefix: &str, rids: &[&str]) -> XmlFragment {
+    let caches = rids
+        .iter()
+        .map(|rid| fragment("x14:slicerCache", &[("r:id", rid)], Vec::new()))
+        .map(XmlFragmentChild::Element)
+        .collect();
+    let list = fragment(&format!("{prefix}:slicerCaches"), &[], caches);
+    let braced_uri = format!("{{{uri}}}");
+    let mut attributes = vec![
+        ("uri", braced_uri.as_str()),
+        ("xmlns:x14", sheetkit_xml::namespaces::SLICER_2009),
+        ("xmlns:r", sheetkit_xml::namespaces::RELATIONSHIPS),
+    ];
+    if prefix == "x15" {
+        attributes.push(("xmlns:x15", sheetkit_xml::namespaces::SLICER_2010));
     }
-    let closing = "</workbook>";
-    let position = body
-        .rfind(closing)
-        .ok_or_else(|| Error::XmlParse("workbook closing tag missing".to_string()))?;
-    body.insert_str(
-        position,
-        &format!("<extLst>{entries}{slicer_entries}</extLst>"),
-    );
-    Ok(format!("{XML_DECLARATION}\n{body}"))
+    fragment("ext", &attributes, vec![XmlFragmentChild::Element(list)])
+}
+
+/// An element with these attributes and children.
+fn fragment(
+    name: &str,
+    attributes: &[(&str, &str)],
+    children: Vec<XmlFragmentChild>,
+) -> XmlFragment {
+    XmlFragment {
+        name: name.to_string(),
+        attributes: attributes
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        children,
+    }
 }

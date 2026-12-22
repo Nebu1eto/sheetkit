@@ -74,8 +74,9 @@ impl Workbook {
             aux.load_tables(archive, &mut context, &sheets)?;
         }
         let vba_blob = core_parts::read_vba_project(archive, &mut context, &package.workbook_rels)?;
+        let unread_paths = (!options.skip_aux_parts()).then(|| aux.deferred_paths.clone());
 
-        assemble::assemble_workbook(
+        let mut workbook = assemble::assemble_workbook(
             archive,
             context,
             assemble::OpenedParts {
@@ -86,7 +87,9 @@ impl Workbook {
                 graph,
                 vba_blob,
             },
-        )
+        )?;
+        workbook.file_deferred_parts(unread_paths.as_ref());
+        Ok(workbook)
     }
 }
 
