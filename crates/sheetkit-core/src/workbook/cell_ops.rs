@@ -125,8 +125,13 @@ impl Workbook {
         if let Some(group) = master_group {
             let mut budget = FormulaBudget::for_mutation_prevalidated(self.limits.formula);
             materialize_groups(ws, &[group], &mut budget)?;
+            self.mark_sheet_dirty(sheet_idx);
+        } else {
+            self.mark_sheet_dirty_keeping_groups(sheet_idx);
+            if let CellValue::Formula { expr, .. } = &value {
+                self.note_written_formula(sheet_idx, expr.contains('!'));
+            }
         }
-        self.mark_sheet_dirty(sheet_idx);
 
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
         if value == CellValue::Empty {
@@ -281,8 +286,10 @@ impl Workbook {
         if let Some(size) = style.font.as_ref().and_then(|font| font.size) {
             crate::rich_text::validate_font_size(size)?;
         }
+        let (stylesheet, index) = self.stylesheet.indexed();
         crate::style::add_style_with_scan_limit(
-            &mut self.stylesheet,
+            stylesheet,
+            index,
             style,
             self.limits.style_scan_entries,
         )
@@ -310,7 +317,7 @@ impl Workbook {
         }
 
         let sheet_idx = self.sheet_index(sheet)?;
-        let ws = self.worksheet_mut_by_index(sheet_idx)?;
+        let ws = self.worksheet_mut_keeping_groups(sheet_idx)?;
 
         let (col, row_num) = cell_name_to_coordinates(cell)?;
         find_or_create_cell(ws, col, row_num)?.s = Some(style_id);
@@ -701,9 +708,10 @@ impl Workbook {
             sort_and_dedup(&mut master_groups);
             let mut budget = FormulaBudget::for_mutation_prevalidated(self.limits.formula);
             materialize_groups(ws, &master_groups, &mut budget)?;
+            self.forget_shared_formulas(sheet_idx);
         }
         self.invalidate_streamed(sheet_idx);
-        self.mark_sheet_dirty(sheet_idx);
+        self.mark_sheet_dirty_keeping_groups(sheet_idx);
 
         let sheet_rows = &mut self.worksheets[sheet_idx]
             .1
@@ -722,6 +730,7 @@ impl Workbook {
         // Removals are deferred so that positions stay stable while writes
         // are applied in input order.
         let mut removed: HashSet<(u32, u32)> = HashSet::new();
+        let mut names_a_sheet = false;
         for (row_num, col, value) in writes {
             let Ok(row_idx) = sheet_rows.binary_search_by_key(&row_num, |row| row.r) else {
                 continue;
@@ -745,6 +754,9 @@ impl Workbook {
                     meta.ext_lst = None;
                 });
             }
+            if let CellValue::Formula { expr, .. } = &value {
+                names_a_sheet = names_a_sheet || expr.contains('!');
+            }
             value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, date_system);
         }
 
@@ -763,6 +775,7 @@ impl Workbook {
             }
         }
 
+        self.note_written_formula(sheet_idx, names_a_sheet);
         Ok(())
     }
 

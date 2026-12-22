@@ -20,8 +20,11 @@ const VML_OFFICE_NAMESPACE: &str = "urn:schemas-microsoft-com:office:office";
 /// The parts that a copy adds to the workbook. Two relationships to one part
 /// lead to one copy.
 pub(super) struct PartCopies {
-    /// Part names in use, also in ASCII lower case.
-    occupied: HashSet<String>,
+    /// Part names in use before the copy, also in ASCII lower case.
+    pub(super) occupied: HashSet<String>,
+    /// Numbers in use by the lower-case prefix and suffix of the names. Every
+    /// name that a copy takes comes from here.
+    numbers: HashMap<(String, String), PartNumbers>,
     /// New path of each copied part, by its source path.
     paths: HashMap<String, String>,
     parts: Vec<PartCopy>,
@@ -49,6 +52,7 @@ impl PartCopies {
     pub(super) fn new(occupied: HashSet<String>) -> Self {
         Self {
             occupied,
+            numbers: HashMap::new(),
             paths: HashMap::new(),
             parts: Vec::new(),
         }
@@ -56,9 +60,11 @@ impl PartCopies {
 
     /// Take a free name `{prefix}{number}{suffix}` for the copy of `source`.
     pub(super) fn allocate(&mut self, source: &str, prefix: &str, suffix: &str) -> String {
-        let path = next_numbered_part_path(prefix, suffix, &self.occupied);
-        self.occupied.insert(path.to_ascii_lowercase());
-        self.occupied.insert(path.clone());
+        let key = (prefix.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+        let numbers = self.numbers.entry(key);
+        let numbers =
+            numbers.or_insert_with(|| PartNumbers::collect(&self.occupied, prefix, suffix));
+        let path = format!("{prefix}{}{suffix}", numbers.take());
         self.paths.insert(source.to_string(), path.clone());
         path
     }

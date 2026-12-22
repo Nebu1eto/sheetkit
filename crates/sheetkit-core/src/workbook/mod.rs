@@ -96,7 +96,7 @@ use crate::threaded_comment::{PersonData, PersonInput, ThreadedCommentData, Thre
 use crate::utils::cell_ref::{cell_name_to_coordinates, column_name_to_number};
 use crate::validation::DataValidationConfig;
 use crate::workbook_paths::{
-    default_relationships, relationship_part_path, relative_relationship_target,
+    default_relationships, part_number, relationship_part_path, relative_relationship_target,
     resolve_relationship_target, sheet_relationships, SheetKind,
 };
 
@@ -113,6 +113,10 @@ pub mod open_options;
 pub(crate) mod package_reader;
 mod raw_chart;
 mod ref_holders;
+#[cfg(test)]
+mod shared_index_tests;
+mod sheet_drawings;
+mod sheet_links;
 mod sheet_ops;
 mod source;
 #[cfg(test)]
@@ -234,7 +238,7 @@ pub struct Workbook {
     /// worksheets are opaque: package-backed, never included, materialized or
     /// dirty, and represented by an empty placeholder in `worksheets`.
     sheet_kinds: Vec<SheetKind>,
-    stylesheet: StyleSheet,
+    stylesheet: crate::style::StyleTables,
     sst_runtime: SharedStringTable,
     /// Per-sheet comments, parallel to the `worksheets` vector.
     sheet_comments: Vec<Option<Comments>>,
@@ -259,8 +263,8 @@ pub struct Workbook {
     part_numbers: HashMap<(String, String), sheet_ops::PartNumbers>,
     /// Maps sheet index -> drawing index in `drawings`.
     worksheet_drawings: HashMap<usize, usize>,
-    /// Per-sheet worksheet relationship files.
-    worksheet_rels: HashMap<usize, Relationships>,
+    /// Per-sheet worksheet relationship files, with the hyperlink indexes.
+    worksheet_rels: sheet_links::SheetRelationships,
     /// Per-drawing relationship files: drawing_index -> Relationships.
     drawing_rels: HashMap<usize, Relationships>,
     /// Core document properties (docProps/core.xml).
@@ -290,7 +294,7 @@ pub struct Workbook {
     sheet_sparklines_hydrated: Vec<bool>,
     /// Per-sheet VML drawing bytes (for legacy comment rendering), parallel to `worksheets`.
     /// `None` means no VML part exists for that sheet.
-    sheet_vml: Vec<Option<Vec<u8>>>,
+    sheet_vml: sheet_drawings::SheetDrawings,
     /// ZIP entries not recognized by the parser, preserved for round-trip fidelity.
     /// Each entry is (zip_path, raw_bytes).
     unknown_parts: Vec<(String, Vec<u8>)>,
@@ -544,16 +548,25 @@ impl Workbook {
     /// serialized on save, even if raw bytes exist. Clean sheets can use
     /// raw-byte passthrough for zero-cost round-trip.
     pub(crate) fn mark_sheet_dirty(&mut self, idx: usize) {
+        self.forget_shared_formulas(idx);
+        self.mark_sheet_dirty_keeping_groups(idx);
+    }
+
+    /// [`Self::mark_sheet_dirty`] for an edit that neither moves a cell nor
+    /// changes one that holds the text of a shared formula. When it writes
+    /// formulas, also call [`Self::note_written_formula`].
+    fn mark_sheet_dirty_keeping_groups(&mut self, idx: usize) {
         debug_assert_eq!(
             self.sheet_kind(idx),
             SheetKind::Worksheet,
             "an opaque sheet has no typed content to save"
         );
-        self.forget_shared_formulas(idx);
         if self.holds_limited_rows(idx) {
             // The edit is kept outside the worksheet model. Without the model,
             // reads and the save parse the complete sheet.
             self.worksheets[idx].1.take();
+            self.forget_shared_formulas(idx);
+            self.worksheet_rels.forget_links(idx);
         }
         if idx < self.sheet_dirty.len() {
             self.sheet_dirty[idx] = true;
@@ -575,7 +588,7 @@ impl Workbook {
     }
 
     /// The shared formulas of the sheet at `idx`, collected once and kept until
-    /// the sheet is mutated. Deferred sheets are hydrated.
+    /// a mutation of the sheet can change them. Deferred sheets are hydrated.
     pub(crate) fn shared_formula_index(&self, idx: usize) -> Result<Arc<SharedFormulaIndex>> {
         let kept = || {
             self.shared_formulas
@@ -598,6 +611,19 @@ impl Workbook {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&idx);
+    }
+
+    /// Keep [`Self::shared_formula_index`] of the sheet at `idx` right when
+    /// ordinary formulas are written to cells of it. `names_a_sheet` is whether
+    /// the text of one of them contains `!`.
+    fn note_written_formula(&mut self, idx: usize, names_a_sheet: bool) {
+        let kept = self
+            .shared_formulas
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if names_a_sheet && kept.get(&idx).is_some_and(|index| !index.names_a_sheet()) {
+            kept.remove(&idx);
+        }
     }
 
     pub(crate) fn remember_raw_graph_part(&mut self, path: String, bytes: Vec<u8>) {
@@ -803,6 +829,7 @@ impl Workbook {
     /// Keep `ws`, which has all rows of the sheet at `idx`, as its model.
     fn hold_complete_sheet(&mut self, idx: usize, ws: WorksheetXml) {
         self.forget_shared_formulas(idx);
+        self.worksheet_rels.forget_links(idx);
         self.worksheets[idx].1 = initialized_lock(ws);
         self.sheet_materialized[idx] = true;
     }
@@ -810,10 +837,17 @@ impl Workbook {
     /// Hydrate if needed and return a mutable reference to the worksheet
     /// at the given index. Callers must hold `&mut self`.
     pub(crate) fn worksheet_mut_by_index(&mut self, idx: usize) -> Result<&mut WorksheetXml> {
+        self.forget_shared_formulas(idx);
+        self.worksheet_mut_keeping_groups(idx)
+    }
+
+    /// [`Self::worksheet_mut_by_index`] for an edit as in
+    /// [`Self::mark_sheet_dirty_keeping_groups`].
+    fn worksheet_mut_keeping_groups(&mut self, idx: usize) -> Result<&mut WorksheetXml> {
         self.reject_opaque_sheet(idx)?;
         self.reject_streamed_mutation(idx)?;
         self.ensure_hydrated(idx)?;
-        self.mark_sheet_dirty(idx);
+        self.mark_sheet_dirty_keeping_groups(idx);
         Ok(self.worksheets[idx].1.get_mut().unwrap())
     }
 

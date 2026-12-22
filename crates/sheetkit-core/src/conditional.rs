@@ -8,9 +8,9 @@
 use crate::color::parse_argb;
 use crate::error::{Error, Result};
 use crate::style::{
-    border_style_to_xml, defined_num_fmt_code, fill_style_to_xml, font_style_to_xml,
-    has_other_code, xml_border_to_style, xml_fill_to_style, xml_font_to_style, BorderStyle,
-    FillStyle, FontStyle, NumFmtStyle, PatternType,
+    border_style_to_xml, fill_style_to_xml, font_style_to_xml, xml_border_to_style,
+    xml_fill_to_style, xml_font_to_style, BorderStyle, FillStyle, FontStyle, NumFmtStyle,
+    PatternType, StyleIndex,
 };
 use sheetkit_xml::styles::{Dxf, Dxfs, Fill, NumFmt, StyleSheet};
 use sheetkit_xml::worksheet::{
@@ -191,14 +191,19 @@ pub struct ConditionalFormatRule {
 /// equal entry exists. Existing entries are never changed or moved: tables,
 /// pivot tables and sheets that are not loaded refer to them by index too.
 /// Tables of more than `scan_limit` entries are not searched.
-fn find_or_add_dxf(stylesheet: &mut StyleSheet, dxf: Dxf, scan_limit: usize) -> u32 {
+fn find_or_add_dxf(
+    stylesheet: &mut StyleSheet,
+    index: &mut StyleIndex,
+    dxf: Dxf,
+    scan_limit: usize,
+) -> u32 {
     let dxfs = stylesheet.dxfs.get_or_insert_with(|| Dxfs {
         count: Some(0),
         dxfs: Vec::new(),
     });
     if dxfs.dxfs.len() <= scan_limit {
-        if let Some(index) = dxfs.dxfs.iter().position(|existing| *existing == dxf) {
-            return index as u32;
+        if let Some(position) = index.dxf(&dxfs.dxfs, &dxf) {
+            return position as u32;
         }
     }
 
@@ -209,25 +214,15 @@ fn find_or_add_dxf(stylesheet: &mut StyleSheet, dxf: Dxf, scan_limit: usize) -> 
 }
 
 /// Return a non-conflicting custom number format ID for a DXF.
-fn custom_num_fmt_id(stylesheet: &StyleSheet, format_code: &str) -> u32 {
-    let cell_num_fmts = stylesheet
-        .num_fmts
-        .iter()
-        .flat_map(|num_fmts| num_fmts.num_fmts.iter());
-    let dxf_num_fmts = stylesheet
-        .dxfs
-        .iter()
-        .flat_map(|dxfs| dxfs.dxfs.iter())
-        .filter_map(|dxf| dxf.num_fmt.as_ref());
-
-    let mut next_id = 164;
-    for num_fmt in cell_num_fmts.chain(dxf_num_fmts) {
-        if num_fmt.format_code == format_code && !has_other_code(num_fmt) {
-            return num_fmt.num_fmt_id;
-        }
-        next_id = next_id.max(num_fmt.num_fmt_id.saturating_add(1));
+fn custom_num_fmt_id(stylesheet: &StyleSheet, index: &mut StyleIndex, format_code: &str) -> u32 {
+    let existing = index
+        .num_fmt_by_code(stylesheet, format_code)
+        .or_else(|| index.dxf_num_fmt_by_code(stylesheet, format_code));
+    if let Some(num_fmt) = existing {
+        return num_fmt.num_fmt_id;
     }
-    next_id
+    let highest = index.highest_num_fmt_id(stylesheet).unwrap_or(0);
+    highest.saturating_add(1).max(164)
 }
 
 /// Convert a `ConditionalStyle` to the XML `Dxf` struct.
@@ -235,10 +230,16 @@ fn custom_num_fmt_id(stylesheet: &StyleSheet, format_code: &str) -> u32 {
 /// A custom number format gets its ID in [`set_conditional_format`]. Fails on
 /// an invalid color and on a `Builtin` number format whose code is neither
 /// built-in nor defined in `stylesheet`, because `formatCode` is required.
-fn conditional_style_to_dxf(stylesheet: &StyleSheet, style: &ConditionalStyle) -> Result<Dxf> {
+pub(crate) fn conditional_style_to_dxf(
+    stylesheet: &StyleSheet,
+    index: &mut StyleIndex,
+    style: &ConditionalStyle,
+) -> Result<Dxf> {
     let num_fmt = match &style.num_fmt {
         Some(NumFmtStyle::Builtin(id)) => {
-            let code = defined_num_fmt_code(stylesheet, *id)
+            let defined = index.num_fmt_by_id(stylesheet, *id);
+            let code = defined
+                .map(|format| format.format_code.as_str())
                 .or_else(|| crate::numfmt::builtin_format_code(*id))
                 .ok_or_else(|| {
                     Error::InvalidArgument(format!(
@@ -807,17 +808,19 @@ pub fn set_conditional_format(
     set_conditional_format_with_scan_limit(
         ws,
         stylesheet,
+        &mut StyleIndex::scanning(),
         sqref,
         rules,
         crate::style::MAX_SCANNED_STYLE_ENTRIES,
     )
 }
 
-/// [`set_conditional_format`] with an explicit bound on the style tables a
-/// custom number format scans.
+/// [`set_conditional_format`] with the index of `stylesheet` and an explicit
+/// bound on the style tables a custom number format reads.
 pub(crate) fn set_conditional_format_with_scan_limit(
     ws: &mut WorksheetXml,
     stylesheet: &mut StyleSheet,
+    index: &mut StyleIndex,
     sqref: &str,
     rules: &[ConditionalFormatRule],
     scan_limit: usize,
@@ -859,7 +862,7 @@ pub(crate) fn set_conditional_format_with_scan_limit(
         let cf_rule = rule_to_xml(rule, priority, first_cell)?;
         let dxf = match &rule.format {
             Some(style) if uses_dxf(&rule.rule_type) => {
-                Some(conditional_style_to_dxf(stylesheet, style)?)
+                Some(conditional_style_to_dxf(stylesheet, index, style)?)
             }
             _ => None,
         };
@@ -876,9 +879,9 @@ pub(crate) fn set_conditional_format_with_scan_limit(
             if let (Some(NumFmtStyle::Custom(code)), Some(num_fmt)) =
                 (style_num_fmt, &mut dxf.num_fmt)
             {
-                num_fmt.num_fmt_id = custom_num_fmt_id(stylesheet, code);
+                num_fmt.num_fmt_id = custom_num_fmt_id(stylesheet, index, code);
             }
-            cf_rule.dxf_id = Some(find_or_add_dxf(stylesheet, dxf, scan_limit));
+            cf_rule.dxf_id = Some(find_or_add_dxf(stylesheet, index, dxf, scan_limit));
         }
         xml_rules.push(cf_rule);
     }
@@ -2179,7 +2182,9 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
+        let dxf =
+            conditional_style_to_dxf(&default_stylesheet(), &mut StyleIndex::default(), &style)
+                .unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let font = roundtrip.font.unwrap();
@@ -2202,7 +2207,9 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
+        let dxf =
+            conditional_style_to_dxf(&default_stylesheet(), &mut StyleIndex::default(), &style)
+                .unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let fill = roundtrip.fill.unwrap();
@@ -2223,7 +2230,9 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
+        let dxf =
+            conditional_style_to_dxf(&default_stylesheet(), &mut StyleIndex::default(), &style)
+                .unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let border = roundtrip.border.unwrap();

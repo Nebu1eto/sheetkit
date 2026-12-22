@@ -23,6 +23,12 @@ use sheetkit_xml::cell_ref::parse_a1_reference;
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::coordinates_to_cell_name;
 
+mod index;
+
+pub(crate) use index::HyperlinkIndex;
+#[cfg(test)]
+pub(crate) use index::VISITED;
+
 /// Maximum length, in UTF-16 code units, of a hyperlink target or internal
 /// location. Office limits the `location` attribute to 2084 characters
 /// (MS-OI29500 Part 1, 18.3.1.47); external targets use the same bound.
@@ -192,7 +198,7 @@ pub fn set_cell_hyperlinks(
 
 /// A hyperlink that passed [`validate_hyperlink`].
 pub(crate) struct ValidHyperlink<'a> {
-    key: HyperlinkRefKey,
+    pub(crate) key: HyperlinkRefKey,
     /// Canonical form of the reference.
     reference: String,
     link: &'a HyperlinkType,
@@ -211,7 +217,8 @@ pub(crate) fn validate_hyperlinks<'a>(
 }
 
 /// Replace the links on the cells and ranges of `links` with `links`. The
-/// last entry for a reference wins.
+/// last entry for a reference wins. Reads all links; [`HyperlinkIndex::write`]
+/// gives the same result without.
 pub(crate) fn write_hyperlinks(
     ws: &mut WorksheetXml,
     rels: &mut Relationships,
@@ -328,11 +335,11 @@ fn is_mailto(target: &str) -> bool {
 }
 
 /// Coordinates of a hyperlink reference: a cell, or a range's two corners.
-type HyperlinkRefKey = ((u32, u32), Option<(u32, u32)>);
+pub(crate) type HyperlinkRefKey = ((u32, u32), Option<(u32, u32)>);
 
 /// Parses a hyperlink reference into its coordinates, accepting any A1
 /// spelling and either corner order.
-fn hyperlink_ref_key(reference: &str) -> std::result::Result<HyperlinkRefKey, String> {
+pub(crate) fn hyperlink_ref_key(reference: &str) -> std::result::Result<HyperlinkRefKey, String> {
     let cell = |part: &str| {
         parse_a1_reference(part)
             .map(|parsed| (parsed.column(), parsed.row()))
@@ -411,10 +418,20 @@ pub fn get_cell_hyperlink(
         None => return Ok(None),
     };
 
+    Ok(describe_link(hl, |rid| {
+        rels.relationships.iter().find(|r| r.id == *rid)
+    }))
+}
+
+/// What a stored link shows, or `None` when it has neither a relationship nor
+/// a location. `relationship` finds the one with an ID.
+fn describe_link<'r>(
+    hl: &Hyperlink,
+    relationship: impl FnOnce(&str) -> Option<&'r Relationship>,
+) -> Option<HyperlinkInfo> {
     let link_type = if let Some(ref rid) = hl.r_id {
         // Look up the relationship target.
-        let rel = rels.relationships.iter().find(|r| r.id == *rid);
-        match rel {
+        match relationship(rid) {
             Some(r) => {
                 let mut target = r.target.clone();
                 if let Some(location) = hl.location.as_deref().filter(|l| !l.is_empty()) {
@@ -434,18 +451,15 @@ pub fn get_cell_hyperlink(
                 HyperlinkType::External(String::new())
             }
         }
-    } else if let Some(ref location) = hl.location {
-        HyperlinkType::Internal(location.clone())
     } else {
-        // No r:id and no location; should not happen in valid files.
-        return Ok(None);
+        HyperlinkType::Internal(hl.location.clone()?)
     };
 
-    Ok(Some(HyperlinkInfo {
+    Some(HyperlinkInfo {
         link_type,
         display: hl.display.clone(),
         tooltip: hl.tooltip.clone(),
-    }))
+    })
 }
 
 /// Delete a hyperlink from a cell.

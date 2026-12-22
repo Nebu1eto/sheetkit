@@ -23,18 +23,16 @@ impl Workbook {
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         let link = crate::hyperlink::validate_hyperlink(cell, &link, display, tooltip)?;
-        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
-        crate::hyperlink::write_hyperlinks(ws, rels, vec![link]);
-        Ok(())
+        self.write_hyperlinks(sheet_idx, vec![link])
     }
 
     /// Set several hyperlinks on a sheet.
     ///
     /// Each entry is the cell or range, the target, the optional display text,
     /// and the optional tooltip. The result is the same as calling
-    /// [`Self::set_cell_hyperlink`] for each entry in order, but the existing
-    /// links are read only once, so prefer this method for many links. An
-    /// invalid entry returns its error and leaves the sheet unchanged.
+    /// [`Self::set_cell_hyperlink`] for each entry in order, at a lower cost
+    /// when many links are replaced. An invalid entry returns its error and
+    /// leaves the sheet unchanged.
     pub fn set_cell_hyperlinks(
         &mut self,
         sheet: &str,
@@ -42,26 +40,23 @@ impl Workbook {
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         let links = crate::hyperlink::validate_hyperlinks(links)?;
-        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
-        crate::hyperlink::write_hyperlinks(ws, rels, links);
-        Ok(())
+        self.write_hyperlinks(sheet_idx, links)
     }
 
-    /// The worksheet at `sheet_idx`, marked as changed, and its relationships.
-    fn hyperlink_parts_mut(
+    fn write_hyperlinks(
         &mut self,
         sheet_idx: usize,
-    ) -> Result<(&mut WorksheetXml, &mut Relationships)> {
-        self.worksheet_mut_by_index(sheet_idx)?;
+        links: Vec<crate::hyperlink::ValidHyperlink<'_>>,
+    ) -> Result<()> {
+        self.worksheet_mut_keeping_groups(sheet_idx)?;
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-        let rels = self
-            .worksheet_rels
-            .entry(sheet_idx)
-            .or_insert_with(|| Relationships {
-                xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-                relationships: vec![],
+        let keys: Vec<_> = links.iter().map(|link| Some(link.key)).collect();
+        let keys = keys.into_iter();
+        self.worksheet_rels
+            .edit_links(sheet_idx, ws, keys, |index, ws, rels| {
+                index.write(ws, rels, links);
             });
-        Ok((ws, rels))
+        Ok(())
     }
 
     /// Get hyperlink information for a cell.
@@ -76,12 +71,12 @@ impl Workbook {
     ) -> Result<Option<crate::hyperlink::HyperlinkInfo>> {
         let sheet_idx = self.sheet_index(sheet)?;
         let ws = self.worksheet_ref_by_index(sheet_idx)?;
-        let empty_rels = Relationships {
-            xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-            relationships: vec![],
-        };
-        let rels = self.worksheet_rels.get(&sheet_idx).unwrap_or(&empty_rels);
-        crate::hyperlink::get_cell_hyperlink(ws, rels, cell)
+        if ws.hyperlinks.is_none() {
+            return Ok(None);
+        }
+        let key = crate::hyperlink::hyperlink_ref_key(cell).ok();
+        let links = &self.worksheet_rels;
+        Ok(links.read_links(sheet_idx, ws, key, |index, rels| index.get(ws, rels, cell)))
     }
 
     /// Delete a hyperlink from a cell.
@@ -91,7 +86,13 @@ impl Workbook {
     /// in any A1 spelling.
     pub fn delete_cell_hyperlink(&mut self, sheet: &str, cell: &str) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
-        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
-        crate::hyperlink::delete_cell_hyperlink(ws, rels, cell)
+        self.worksheet_mut_keeping_groups(sheet_idx)?;
+        let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
+        let key = std::iter::once(crate::hyperlink::hyperlink_ref_key(cell).ok());
+        self.worksheet_rels
+            .edit_links(sheet_idx, ws, key, |index, ws, rels| {
+                index.delete(ws, rels, cell);
+            });
+        Ok(())
     }
 }

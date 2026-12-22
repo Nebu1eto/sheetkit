@@ -96,6 +96,13 @@ pub(crate) fn default_relationships() -> Relationships {
     }
 }
 
+/// The number in `path` when it reads `{prefix}{number}{suffix}`.
+pub(crate) fn part_number(path: &str, prefix: &str, suffix: &str) -> Option<usize> {
+    let digits = path.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    let is_plain = digits == "0" || !digits.starts_with(['0', '+']);
+    digits.parse().ok().filter(|_| is_plain)
+}
+
 /// Resolve a relationship target against the source part path.
 ///
 /// Both arguments are OOXML package-internal paths (e.g. `xl/workbook.xml`).

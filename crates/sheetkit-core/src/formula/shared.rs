@@ -19,7 +19,7 @@ pub(crate) struct SharedFormulaIndex {
     names_a_sheet: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Master {
     col: u32,
     row: u32,
@@ -62,6 +62,13 @@ impl SharedFormulaIndex {
     /// sheet name. Without one, no cell of the sheet refers to another sheet.
     pub(crate) fn names_a_sheet(&self) -> bool {
         self.names_a_sheet
+    }
+
+    /// Whether this index, kept during edits, answers like `new`. It may still
+    /// say that a formula names a sheet when none does any more.
+    #[cfg(test)]
+    pub(crate) fn agrees_with(&self, new: &Self) -> bool {
+        self.masters == new.masters && (self.names_a_sheet || !new.names_a_sheet)
     }
 
     /// The groups whose master text matches `is_wanted`, in ascending order.

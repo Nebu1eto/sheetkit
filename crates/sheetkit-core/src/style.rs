@@ -15,6 +15,10 @@ use sheetkit_xml::styles::{
 
 use crate::error::{Error, Result};
 
+mod index;
+
+pub(crate) use index::{StyleIndex, StyleTables};
+
 /// Maximum number of cell XFs Excel supports.
 const MAX_CELL_XFS: usize = 65430;
 
@@ -762,11 +766,9 @@ fn xfs_equal(a: &Xf, b: &Xf) -> bool {
 }
 
 /// Find `xml_font` in the fonts list or add it. Returns its 0-based index.
-fn add_or_find_font(fonts: &mut Fonts, xml_font: Font) -> u32 {
-    for (i, existing) in fonts.fonts.iter().enumerate() {
-        if fonts_equal(existing, &xml_font) {
-            return i as u32;
-        }
+fn add_or_find_font(fonts: &mut Fonts, index: &mut StyleIndex, xml_font: Font) -> u32 {
+    if let Some(position) = index.font(&fonts.fonts, &xml_font) {
+        return position as u32;
     }
 
     let id = fonts.fonts.len() as u32;
@@ -776,11 +778,9 @@ fn add_or_find_font(fonts: &mut Fonts, xml_font: Font) -> u32 {
 }
 
 /// Find `xml_fill` in the fills list or add it. Returns its 0-based index.
-fn add_or_find_fill(fills: &mut Fills, xml_fill: Fill) -> u32 {
-    for (i, existing) in fills.fills.iter().enumerate() {
-        if fills_equal(existing, &xml_fill) {
-            return i as u32;
-        }
+fn add_or_find_fill(fills: &mut Fills, index: &mut StyleIndex, xml_fill: Fill) -> u32 {
+    if let Some(position) = index.fill(&fills.fills, &xml_fill) {
+        return position as u32;
     }
 
     let id = fills.fills.len() as u32;
@@ -790,11 +790,9 @@ fn add_or_find_fill(fills: &mut Fills, xml_fill: Fill) -> u32 {
 }
 
 /// Find `xml_border` in the borders list or add it. Returns its 0-based index.
-fn add_or_find_border(borders: &mut Borders, xml_border: Border) -> u32 {
-    for (i, existing) in borders.borders.iter().enumerate() {
-        if borders_equal(existing, &xml_border) {
-            return i as u32;
-        }
+fn add_or_find_border(borders: &mut Borders, index: &mut StyleIndex, xml_border: Border) -> u32 {
+    if let Some(position) = index.border(&borders.borders, &xml_border) {
+        return position as u32;
     }
 
     let id = borders.borders.len() as u32;
@@ -842,8 +840,8 @@ pub(crate) fn check_num_fmt_scan(stylesheet: &StyleSheet, limit: usize) -> Resul
 }
 
 /// The lowest ID >= 164 that no number format defines and no cell, cell-style,
-/// or differential format refers to.
-fn lowest_free_num_fmt_id(stylesheet: &StyleSheet) -> Result<u32> {
+/// or differential format refers to, found by reading all of them.
+fn lowest_free_num_fmt_id(stylesheet: &StyleSheet) -> Option<u32> {
     let num_fmts = stylesheet
         .num_fmts
         .as_ref()
@@ -883,9 +881,6 @@ fn lowest_free_num_fmt_id(stylesheet: &StyleSheet) -> Result<u32> {
     used.iter()
         .position(|used| !used)
         .and_then(|offset| u32::try_from(offset).ok()?.checked_add(CUSTOM_NUM_FMT_BASE))
-        .ok_or_else(|| {
-            Error::InvalidArgument("no unused custom number format ID available".to_string())
-        })
 }
 
 /// Whether `id` is a number format that readers know without a definition:
@@ -933,17 +928,18 @@ pub(crate) fn has_other_code(format: &NumFmt) -> bool {
 /// A new format gets the lowest ID >= 164 not defined in `numFmts` and not
 /// referenced by any cell, cell-style, or differential format. Returns an
 /// error without mutating the stylesheet if no such ID remains.
-fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
-    if let Some(existing) = stylesheet
-        .num_fmts
-        .iter()
-        .flat_map(|nfs| nfs.num_fmts.iter())
-        .find(|nf| nf.format_code == fmt && !has_other_code(nf))
-    {
+fn add_or_find_num_fmt(
+    stylesheet: &mut StyleSheet,
+    index: &mut StyleIndex,
+    fmt: &str,
+) -> Result<u32> {
+    if let Some(existing) = index.num_fmt_by_code(stylesheet, fmt) {
         return Ok(existing.num_fmt_id);
     }
 
-    let next_id = lowest_free_num_fmt_id(stylesheet)?;
+    let next_id = index.lowest_free_num_fmt_id(stylesheet).ok_or_else(|| {
+        Error::InvalidArgument("no unused custom number format ID available".to_string())
+    })?;
 
     let num_fmts = stylesheet.num_fmts.get_or_insert_with(|| NumFmts {
         count: Some(0),
@@ -967,21 +963,23 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
 /// neither built-in nor defined in the stylesheet, a text rotation other than
 /// 0-180 or 255, and an indent above 250.
 pub fn add_style(stylesheet: &mut StyleSheet, style: &Style) -> Result<u32> {
-    add_style_with_scan_limit(stylesheet, style, MAX_SCANNED_STYLE_ENTRIES)
+    let index = &mut StyleIndex::scanning();
+    add_style_with_scan_limit(stylesheet, index, style, MAX_SCANNED_STYLE_ENTRIES)
 }
 
-/// [`add_style`] with an explicit bound on the style tables deduplication
-/// scans.
+/// [`add_style`] with the index of `stylesheet` and an explicit bound on the
+/// style tables deduplication reads.
 pub(crate) fn add_style_with_scan_limit(
     stylesheet: &mut StyleSheet,
+    index: &mut StyleIndex,
     style: &Style,
     scan_limit: usize,
 ) -> Result<u32> {
     if stylesheet.cell_xfs.xfs.len() >= MAX_CELL_XFS {
         return Err(Error::CellStylesExceeded { max: MAX_CELL_XFS });
     }
-    // Deduplication scans every table it touches, so bound those tables
-    // before any mutation.
+    // Deduplication reads every table it touches at least once, so bound those
+    // tables before any mutation.
     if style.font.is_some() {
         check_scanned_style_table(stylesheet.fonts.fonts.len(), scan_limit)?;
     }
@@ -1014,22 +1012,26 @@ pub(crate) fn add_style_with_scan_limit(
     let sizes_before = table_sizes(stylesheet);
     let num_fmt_id = match &style.num_fmt {
         Some(NumFmtStyle::Builtin(id)) => {
-            if !is_builtin_num_fmt(*id) && defined_num_fmt_code(stylesheet, *id).is_none() {
+            if !is_builtin_num_fmt(*id) && index.num_fmt_by_id(stylesheet, *id).is_none() {
                 return Err(Error::InvalidArgument(format!(
                     "number format ID {id} is neither built-in nor defined in the workbook"
                 )));
             }
             *id
         }
-        Some(NumFmtStyle::Custom(code)) => add_or_find_num_fmt(stylesheet, code)?,
+        Some(NumFmtStyle::Custom(code)) => add_or_find_num_fmt(stylesheet, index, code)?,
         None => 0, // General
     };
 
     // Index 0 is the default font, the empty fill and the empty border.
-    let font_id = font.map_or(0, |font| add_or_find_font(&mut stylesheet.fonts, font));
-    let fill_id = fill.map_or(0, |fill| add_or_find_fill(&mut stylesheet.fills, fill));
+    let font_id = font.map_or(0, |font| {
+        add_or_find_font(&mut stylesheet.fonts, index, font)
+    });
+    let fill_id = fill.map_or(0, |fill| {
+        add_or_find_fill(&mut stylesheet.fills, index, fill)
+    });
     let border_id = border.map_or(0, |border| {
-        add_or_find_border(&mut stylesheet.borders, border)
+        add_or_find_border(&mut stylesheet.borders, index, border)
     });
 
     let alignment = style.alignment.as_ref().map(alignment_style_to_xml);
@@ -1070,10 +1072,9 @@ pub(crate) fn add_style_with_scan_limit(
             let style = named.zip(index).and_then(|(xfs, index)| xfs.get(index));
             style.is_some_and(|style| style.ext_lst.is_some())
         };
-        for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
-            if xfs_equal(existing, &xf) && !adds_an_extension(existing) {
-                return Ok(i as u32);
-            }
+        let is_usable = |existing: &Xf| !adds_an_extension(existing);
+        if let Some(position) = index.cell_xf(&stylesheet.cell_xfs.xfs, &xf, is_usable) {
+            return Ok(position as u32);
         }
     }
 
@@ -1091,6 +1092,7 @@ pub(crate) fn add_style_with_scan_limit(
 /// Fails without a change when `xf_id` does not exist or the table is full.
 pub(crate) fn clone_xf_with_num_fmt(
     stylesheet: &mut StyleSheet,
+    index: &mut StyleIndex,
     xf_id: u32,
     num_fmt_id: u32,
 ) -> Result<u32> {
@@ -1101,7 +1103,7 @@ pub(crate) fn clone_xf_with_num_fmt(
         apply_number_format: Some(true),
         ..source.ok_or(Error::StyleNotFound { id: xf_id })?.clone()
     };
-    if let Some(id) = xfs.iter().position(|existing| *existing == xf) {
+    if let Some(id) = index.cell_xf(xfs, &xf, |existing| *existing == xf) {
         return Ok(id as u32);
     }
     if xfs.len() >= MAX_CELL_XFS {
@@ -1116,30 +1118,39 @@ pub(crate) fn clone_xf_with_num_fmt(
 /// when it has a date number format, otherwise a copy with the short date
 /// format. A cell without a style, or with one that does not exist, counts as
 /// having style 0.
-pub(crate) fn date_style_for(stylesheet: &mut StyleSheet, current: Option<u32>) -> Result<u32> {
+pub(crate) fn date_style_for(tables: &mut StyleTables, current: Option<u32>) -> Result<u32> {
+    let (stylesheet, index) = tables.indexed();
     let xfs = &mut stylesheet.cell_xfs.xfs;
     if xfs.is_empty() {
         // Cells without a style use the first entry, so it must not be the date.
         xfs.push(Xf::default());
     }
     let id = current.filter(|id| (*id as usize) < xfs.len()).unwrap_or(0);
-    if style_is_date(stylesheet, id) {
+    let code_of = |id| Some(index.num_fmt_by_id(stylesheet, id)?.format_code.as_str());
+    if xf_is_date(stylesheet.cell_xfs.xfs.get(id as usize), code_of) {
         return Ok(id);
     }
-    clone_xf_with_num_fmt(stylesheet, id, builtin_num_fmts::DATE_MDY)
+    clone_xf_with_num_fmt(stylesheet, index, id, builtin_num_fmts::DATE_MDY)
 }
 
 /// Whether the cell format `style_id` has a date or time number format.
 /// [`compute_style_is_date`] answers this for all cell formats at once.
 pub(crate) fn style_is_date(stylesheet: &StyleSheet, style_id: u32) -> bool {
-    let Some(xf) = stylesheet.cell_xfs.xfs.get(style_id as usize) else {
+    let xf = stylesheet.cell_xfs.xfs.get(style_id as usize);
+    xf_is_date(xf, |id| defined_num_fmt_code(stylesheet, id))
+}
+
+/// Whether `xf` has a date or time number format. `code_of` returns the code
+/// that the workbook defines for a number format ID.
+fn xf_is_date<'s>(xf: Option<&Xf>, code_of: impl FnOnce(u32) -> Option<&'s str>) -> bool {
+    let Some(xf) = xf else {
         return false;
     };
     let num_fmt_id = xf.num_fmt_id.unwrap_or(0);
     if num_fmt_id < CUSTOM_NUM_FMT_BASE {
         return crate::cell::is_date_num_fmt(num_fmt_id);
     }
-    defined_num_fmt_code(stylesheet, num_fmt_id).is_some_and(crate::cell::is_date_format_code)
+    code_of(num_fmt_id).is_some_and(crate::cell::is_date_format_code)
 }
 
 /// Get the `Style` from a style ID (reverse lookup from XML components).
@@ -2226,8 +2237,9 @@ mod tests {
             ..FontStyle::default()
         };
 
-        let id1 = add_or_find_font(&mut ss.fonts, font_style_to_xml(&font).unwrap());
-        let id2 = add_or_find_font(&mut ss.fonts, font_style_to_xml(&font).unwrap());
+        let index = &mut StyleIndex::default();
+        let id1 = add_or_find_font(&mut ss.fonts, index, font_style_to_xml(&font).unwrap());
+        let id2 = add_or_find_font(&mut ss.fonts, index, font_style_to_xml(&font).unwrap());
         assert_eq!(id1, id2);
         // Default has 1 font, we added 1.
         assert_eq!(ss.fonts.fonts.len(), 2);
@@ -2236,13 +2248,14 @@ mod tests {
     #[test]
     fn test_multiple_custom_num_fmts() {
         let mut ss = default_stylesheet();
-        let id1 = add_or_find_num_fmt(&mut ss, "0.0%").unwrap();
-        let id2 = add_or_find_num_fmt(&mut ss, "#,##0").unwrap();
+        let index = &mut StyleIndex::default();
+        let id1 = add_or_find_num_fmt(&mut ss, index, "0.0%").unwrap();
+        let id2 = add_or_find_num_fmt(&mut ss, index, "#,##0").unwrap();
         assert_eq!(id1, 164);
         assert_eq!(id2, 165);
 
         // Same format returns same id.
-        let id3 = add_or_find_num_fmt(&mut ss, "0.0%").unwrap();
+        let id3 = add_or_find_num_fmt(&mut ss, index, "0.0%").unwrap();
         assert_eq!(id3, 164);
     }
 
@@ -2290,7 +2303,8 @@ mod tests {
         ss.cell_xfs.xfs.push(xf);
         ss.cell_xfs.count = Some(ss.cell_xfs.xfs.len() as u32);
 
-        assert_eq!(add_or_find_num_fmt(&mut ss, "0.0000").unwrap(), 165);
+        let index = &mut StyleIndex::default();
+        assert_eq!(add_or_find_num_fmt(&mut ss, index, "0.0000").unwrap(), 165);
     }
 
     #[test]
@@ -2319,7 +2333,8 @@ mod tests {
             apply_fill: Some(false),
             ..Default::default()
         });
-        let id = clone_xf_with_num_fmt(&mut ss, 1, 14).unwrap();
+        let index = &mut StyleIndex::default();
+        let id = clone_xf_with_num_fmt(&mut ss, index, 1, 14).unwrap();
         assert_eq!(id, 2);
         assert_eq!(ss.cell_xfs.count, Some(3));
         let expected = Xf {
@@ -2331,13 +2346,13 @@ mod tests {
 
         // An equal format is found in a full table, a new one has no room.
         ss.cell_xfs.xfs.resize(MAX_CELL_XFS, Xf::default());
-        assert_eq!(clone_xf_with_num_fmt(&mut ss, 1, 14).unwrap(), 2);
+        assert_eq!(clone_xf_with_num_fmt(&mut ss, index, 1, 14).unwrap(), 2);
         assert!(matches!(
-            clone_xf_with_num_fmt(&mut ss, 1, 15),
+            clone_xf_with_num_fmt(&mut ss, index, 1, 15),
             Err(Error::CellStylesExceeded { max: MAX_CELL_XFS })
         ));
         assert!(matches!(
-            clone_xf_with_num_fmt(&mut ss, u32::MAX, 14),
+            clone_xf_with_num_fmt(&mut ss, index, u32::MAX, 14),
             Err(Error::StyleNotFound { id: u32::MAX })
         ));
         assert_eq!(ss.cell_xfs.xfs.len(), MAX_CELL_XFS);
@@ -2347,6 +2362,7 @@ mod tests {
     fn a_date_style_never_becomes_the_default_format() {
         let mut ss = default_stylesheet();
         ss.cell_xfs.xfs.clear();
+        let mut ss = StyleTables::from(ss);
         assert_eq!(date_style_for(&mut ss, None).unwrap(), 1);
         assert!(!style_is_date(&ss, 0));
         assert!(style_is_date(&ss, 1));

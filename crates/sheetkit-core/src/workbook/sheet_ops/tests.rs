@@ -3269,3 +3269,84 @@ fn merge_cut_to_one_cell_at_the_last_row_is_dropped() {
     wb.insert_rows("Sheet1", 1, 1).unwrap();
     assert!(wb.get_merge_cells("Sheet1").unwrap().is_empty());
 }
+
+/// The path search as it was before [`PartNumbers`].
+fn first_free_path(prefix: &str, suffix: &str, existing: &HashSet<String>) -> String {
+    let paths = (1usize..).map(|number| format!("{prefix}{number}{suffix}"));
+    let mut free = paths
+        .filter(|path| !existing.contains(path) && !existing.contains(&path.to_ascii_lowercase()));
+    free.next().unwrap()
+}
+
+#[test]
+fn part_numbers_agree_with_probing_each_path() {
+    use crate::test_random::{case_count, Rng};
+
+    let names = [
+        ("xl/ctrlProps/ctrlProp", ".xml"),
+        ("xl/drawings/vmlDrawing", ".vml"),
+        ("xl/drawings/VMLdrawing", ".vml"),
+        ("xl/media/image", ".png"),
+        ("xl/media/image", ".PNG"),
+        ("xl/media/", ".png"),
+        ("xl/data", ""),
+    ];
+    for seed in 0..case_count(200) {
+        let rng = &mut Rng::new(seed);
+        let mut occupied = HashSet::new();
+        for _ in 0..rng.below(20) {
+            let (prefix, suffix) = rng.pick(&names);
+            let number = rng.pick(&["1", "2", "3", "4", "5", "7", "9", "01", "+3", "", "0", "x"]);
+            let path = format!("{prefix}{number}{suffix}");
+            occupied.insert(path.to_ascii_lowercase());
+            occupied.insert(path);
+        }
+        let mut copies = PartCopies::new(occupied.clone());
+        for step in 0..12 {
+            let (prefix, suffix) = rng.pick(&names);
+            let expected = first_free_path(prefix, suffix, &occupied);
+            let actual = copies.allocate("source", prefix, suffix);
+            assert_eq!(actual, expected, "seed {seed}, step {step}");
+            occupied.insert(actual.to_ascii_lowercase());
+            occupied.insert(actual);
+        }
+    }
+}
+
+/// A copy of a sheet with several controls reads the names in use once, and the
+/// drawings of the other sheets not at all.
+#[test]
+fn a_sheet_copy_reads_names_and_drawings_once() {
+    let mut workbook = Workbook::new();
+    for row in 1..=5 {
+        let control = crate::control::FormControlConfig::button(&format!("C{}", row * 3), "b");
+        workbook.add_form_control("Sheet1", control).unwrap();
+    }
+    let bytes = workbook.save_to_buffer().unwrap();
+    let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
+    let mut copy = |number: usize| {
+        crate::control::SEARCHED_BYTES.set(0);
+        workbook
+            .copy_sheet("Sheet1", &format!("Copy{number}"))
+            .unwrap();
+        crate::control::SEARCHED_BYTES.get()
+    };
+    copy(1);
+    let early = copy(2);
+    for number in 3..30 {
+        copy(number);
+    }
+    let late = copy(30);
+    // One longer number per shape at most.
+    assert!(late <= early + 100, "{early} bytes at first, {late} later");
+
+    let occupied = workbook.occupied_part_paths();
+    let mut copies = PartCopies::new(occupied);
+    let paths: Vec<String> = (0..5)
+        .map(|_| copies.allocate("source", "xl/ctrlProps/ctrlProp", ".xml"))
+        .collect();
+    let expected: Vec<String> = (156..161)
+        .map(|number| format!("xl/ctrlProps/ctrlProp{number}.xml"))
+        .collect();
+    assert_eq!(paths, expected);
+}

@@ -37,36 +37,37 @@ impl RelationshipUses {
     }
 }
 
-/// Numbers of the parts whose names share a prefix and a suffix.
+/// Numbers of the parts whose names share a prefix and a suffix. Part names are
+/// case-insensitive.
 #[derive(Debug, Default)]
 pub(super) struct PartNumbers {
-    /// Numbers in use when the names were collected.
-    taken: HashSet<usize>,
+    /// Numbers in use when the names were collected, in ascending order.
+    taken: Vec<usize>,
     /// The number handed out last; every smaller one is in use.
     last: usize,
 }
 
-/// The number in `path` when it reads `{prefix}{number}{suffix}`.
-fn part_number(path: &str, prefix: &str, suffix: &str) -> Option<usize> {
-    let digits = path.strip_prefix(prefix)?.strip_suffix(suffix)?;
-    let number: usize = digits.parse().ok()?;
-    (number.to_string() == digits).then_some(number)
-}
+impl PartNumbers {
+    /// Collect the numbers in use from `occupied`, which also holds every path
+    /// in ASCII lower case, as [`Workbook::occupied_part_paths`] returns it.
+    fn collect(occupied: &HashSet<String>, prefix: &str, suffix: &str) -> Self {
+        let (prefix, suffix) = (prefix.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+        let paths = occupied.iter();
+        let mut taken: Vec<usize> = paths
+            .filter_map(|path| part_number(path, &prefix, &suffix))
+            .collect();
+        taken.sort_unstable();
+        Self { taken, last: 0 }
+    }
 
-fn next_numbered_part_path(
-    prefix: &str,
-    suffix: &str,
-    existing: &std::collections::HashSet<String>,
-) -> String {
-    let mut number = 1usize;
-    loop {
-        let candidate = format!("{prefix}{number}{suffix}");
-        // `existing` also holds ASCII-lowercased paths; OPC part names are
-        // case-insensitive, so a case variant of a used name is taken too.
-        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
-            return candidate;
+    /// Take the lowest free number.
+    fn take(&mut self) -> usize {
+        loop {
+            self.last += 1;
+            if self.taken.binary_search(&self.last).is_err() {
+                return self.last;
+            }
         }
-        number += 1;
     }
 }
 
@@ -1094,8 +1095,8 @@ impl Workbook {
 
         self.validate_sheet_copy(src_idx)?;
         let occupied_paths = self.occupied_part_paths();
-        let copy = self.clone_sheet_parts(src_idx, target, &occupied_paths)?;
-        self.commit_sheet_copy(src_idx, target, copy, occupied_paths)
+        let copy = self.clone_sheet_parts(src_idx, target, occupied_paths)?;
+        self.commit_sheet_copy(src_idx, target, copy)
     }
 
     /// Check that every relationship of the sheet at `src_idx` can be copied and
@@ -1269,9 +1270,9 @@ impl Workbook {
         &self,
         src_idx: usize,
         target: &str,
-        occupied_paths: &HashSet<String>,
+        occupied_paths: HashSet<String>,
     ) -> Result<SheetCopy> {
-        let mut parts = PartCopies::new(occupied_paths.clone());
+        let mut parts = PartCopies::new(occupied_paths);
         let mut streamed = self
             .streamed_sheets
             .get(&src_idx)
@@ -1414,12 +1415,14 @@ impl Workbook {
             .map(|(path, part)| (path.as_str(), part.as_slice()));
         let unread = unread
             .chain(self.deferred_parts.remaining_parts())
-            .filter(|(path, _)| path.to_ascii_lowercase().ends_with(".vml"))
+            .filter(|(path, _)| {
+                let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+                extension.eq_ignore_ascii_case("vml")
+            })
             .map(|(_, part)| part);
-        let loaded = self.sheet_vml.iter().filter_map(Option::as_deref);
-        let next = loaded
-            .chain(unread)
+        let next = unread
             .map(crate::control::next_vml_shape_id)
+            .chain(self.sheet_vml.next_shape_id())
             .max();
         let text = String::from_utf8_lossy(vml);
         let moved = next.and_then(|next| {
@@ -1521,8 +1524,7 @@ impl Workbook {
         &mut self,
         src_idx: usize,
         target: &str,
-        copy: SheetCopy,
-        occupied_paths: HashSet<String>,
+        mut copy: SheetCopy,
     ) -> Result<usize> {
         let idx = crate::sheet::add_sheet_with_occupied_paths(
             &mut self.workbook_xml,
@@ -1531,7 +1533,7 @@ impl Workbook {
             &mut self.worksheets,
             target,
             copy.worksheet,
-            occupied_paths,
+            std::mem::take(&mut copy.parts.occupied),
         )?;
         self.append_sheet_path();
         self.sheet_sparklines
@@ -1701,7 +1703,7 @@ impl Workbook {
     pub(crate) fn reindex_sheet_maps_after_delete(&mut self, removed_idx: usize) {
         self.sheet_paths.remove(removed_idx);
         self.sheet_kinds.remove(removed_idx);
-        self.worksheet_rels = self
+        *self.worksheet_rels = self
             .worksheet_rels
             .iter()
             .filter_map(|(idx, rels)| {
@@ -1867,7 +1869,8 @@ impl Workbook {
 
     pub(crate) fn next_available_part_path(&self, prefix: &str, suffix: &str) -> String {
         let occupied = self.occupied_part_paths();
-        next_numbered_part_path(prefix, suffix, &occupied)
+        let number = PartNumbers::collect(&occupied, prefix, suffix).take();
+        format!("{prefix}{number}{suffix}")
     }
 
     /// Take the first free path `{prefix}{number}{suffix}` for a new drawing,
@@ -1879,21 +1882,11 @@ impl Workbook {
     pub(super) fn allocate_graph_part_path(&mut self, prefix: &str, suffix: &str) -> String {
         let key = (prefix.to_string(), suffix.to_string());
         if !self.part_numbers.contains_key(&key) {
-            let taken = self
-                .occupied_part_paths()
-                .iter()
-                .filter_map(|path| part_number(path, prefix, suffix))
-                .collect();
-            self.part_numbers
-                .insert(key.clone(), PartNumbers { taken, last: 0 });
+            let numbers = PartNumbers::collect(&self.occupied_part_paths(), prefix, suffix);
+            self.part_numbers.insert(key.clone(), numbers);
         }
         let numbers = self.part_numbers.entry(key).or_default();
-        loop {
-            numbers.last += 1;
-            if !numbers.taken.contains(&numbers.last) {
-                return format!("{prefix}{}{suffix}", numbers.last);
-            }
-        }
+        format!("{prefix}{}{suffix}", numbers.take())
     }
 
     /// Generate the next relationship ID for a worksheet's rels.

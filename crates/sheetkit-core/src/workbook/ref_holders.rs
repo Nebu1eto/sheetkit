@@ -903,6 +903,9 @@ impl Workbook {
             is_target || (is_visited && self.shared_formula_index(owner)?.names_a_sheet());
         let mut removed_links = Vec::new();
         walk.changed = false;
+        if walk.pass == Pass::Apply {
+            self.worksheet_rels.forget_links(owner);
+        }
         if let Some(worksheet) = self.worksheets[owner].1.get_mut().filter(|_| is_visited) {
             walk.worksheet(worksheet, owner, scan_cells, &mut removed_links)?;
         }

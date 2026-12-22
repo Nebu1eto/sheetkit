@@ -49,9 +49,11 @@ impl Workbook {
         crate::conditional::normalize_sqref(sqref)?;
         self.worksheet_mut_by_index(idx)?;
         let ws = self.worksheets[idx].1.get_mut().unwrap();
+        let (stylesheet, index) = self.stylesheet.indexed();
         crate::conditional::set_conditional_format_with_scan_limit(
             ws,
-            &mut self.stylesheet,
+            stylesheet,
+            index,
             sqref,
             rules,
             self.limits.style_scan_entries,

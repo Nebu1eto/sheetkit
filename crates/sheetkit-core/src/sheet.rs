@@ -18,6 +18,7 @@ use crate::protection::legacy_password_hash;
 use crate::utils::cell_ref::{cell_name_to_coordinates, is_unquoted_sheet_name_char};
 use crate::utils::constants::{MAX_SHEET_NAME_LENGTH, SHEET_NAME_INVALID_CHARS};
 use crate::workbook::initialized_lock;
+use crate::workbook_paths::part_number;
 
 /// Validate a sheet name according to Excel rules.
 ///
@@ -98,37 +99,40 @@ fn next_worksheet_target(
     content_types: &ContentTypes,
     occupied_paths: impl IntoIterator<Item = String>,
 ) -> String {
-    let mut used: std::collections::HashSet<String> = existing_rels
+    // The number of a sheet part whose path starts at `xl/` or below it.
+    let number = |path: &str| {
+        let path = path.trim_start_matches('/');
+        let path = path.strip_prefix("xl/").unwrap_or(path);
+        part_number(path, "worksheets/sheet", ".xml")
+    };
+    let without_folder = |mut path: &str| {
+        while let Some(rest) = path.strip_prefix("/xl/") {
+            path = rest;
+        }
+        number(path)
+    };
+    let mut used: HashSet<usize> = existing_rels
         .iter()
         .filter(|rel| rel.rel_type == rel_types::WORKSHEET)
-        .map(|rel| rel.target.trim_start_matches('/').to_string())
+        .filter_map(|rel| number(&rel.target))
         .collect();
     used.extend(
         content_types
             .overrides
             .iter()
             .filter(|entry| entry.content_type == mime_types::WORKSHEET)
-            .map(|entry| {
-                entry
-                    .part_name
-                    .trim_start_matches("/xl/")
-                    .trim_start_matches('/')
-                    .to_string()
-            }),
+            .filter_map(|entry| without_folder(&entry.part_name)),
     );
-    used.extend(occupied_paths.into_iter().map(|path| {
-        path.trim_start_matches("/xl/")
-            .trim_start_matches('/')
-            .to_string()
-    }));
+    used.extend(
+        occupied_paths
+            .into_iter()
+            .filter_map(|path| without_folder(&path)),
+    );
     let mut number = 1usize;
-    loop {
-        let target = format!("worksheets/sheet{number}.xml");
-        if !used.contains(target.as_str()) && !used.contains(format!("xl/{target}").as_str()) {
-            return target;
-        }
+    while used.contains(&number) {
         number += 1;
     }
+    format!("worksheets/sheet{number}.xml")
 }
 
 /// Find the index (0-based) of a sheet by name.
@@ -1727,5 +1731,77 @@ mod tests {
             .to_string();
         assert!(!message.chars().any(char::is_control), "{message}");
         assert!(message.contains("ctl\\u{1}"), "{message}");
+    }
+
+    /// The search as it was before the numbers were collected.
+    fn probed_worksheet_target(
+        rels: &[Relationship],
+        content_types: &ContentTypes,
+        occupied: &[String],
+    ) -> String {
+        let trim = |path: &str| {
+            let path = path.trim_start_matches("/xl/");
+            path.trim_start_matches('/').to_string()
+        };
+        let sheets = rels
+            .iter()
+            .filter(|rel| rel.rel_type == rel_types::WORKSHEET);
+        let sheets = sheets.map(|rel| rel.target.trim_start_matches('/').to_string());
+        let overrides = content_types.overrides.iter();
+        let overrides = overrides.filter(|entry| entry.content_type == mime_types::WORKSHEET);
+        let overrides = overrides.map(|entry| trim(&entry.part_name));
+        let occupied = occupied.iter().map(|path| trim(path));
+        let used: HashSet<String> = sheets.chain(overrides).chain(occupied).collect();
+        let mut targets = (1usize..).map(|number| format!("worksheets/sheet{number}.xml"));
+        let is_free =
+            |target: &String| !used.contains(target) && !used.contains(&format!("xl/{target}"));
+        targets.find(is_free).unwrap()
+    }
+
+    #[test]
+    fn a_new_sheet_gets_the_same_path_as_by_probing() {
+        use crate::test_random::{case_count, Rng};
+
+        for seed in 0..case_count(300) {
+            let rng = &mut Rng::new(seed);
+            let folders = [
+                "", "/", "xl/", "/xl/", "/xl//xl/", "//xl/", "/xl/xl/", "other/",
+            ];
+            let numbers = ["1", "2", "3", "4", "5", "01", "+1", ""];
+            let mut paths = || -> Vec<String> {
+                let count = rng.below(6);
+                let path = |_| {
+                    let (folder, number) = (rng.pick(&folders), rng.pick(&numbers));
+                    format!("{folder}worksheets/sheet{number}.xml")
+                };
+                (0..count).map(path).collect()
+            };
+            let types = [rel_types::WORKSHEET, rel_types::STYLES];
+            let rels = paths()
+                .into_iter()
+                .enumerate()
+                .map(|(number, target)| Relationship {
+                    id: format!("rId{number}"),
+                    rel_type: types[number / 4].to_string(),
+                    target,
+                    target_mode: None,
+                });
+            let rels: Vec<Relationship> = rels.collect();
+            let types = [mime_types::WORKSHEET, mime_types::STYLES];
+            let overrides = paths().into_iter().enumerate();
+            let content_types = ContentTypes {
+                overrides: overrides
+                    .map(|(number, part_name)| ContentTypeOverride {
+                        part_name,
+                        content_type: types[number / 4].to_string(),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let occupied = paths();
+            let expected = probed_worksheet_target(&rels, &content_types, &occupied);
+            let actual = next_worksheet_target(&rels, &content_types, occupied);
+            assert_eq!(actual, expected, "seed {seed}");
+        }
     }
 }

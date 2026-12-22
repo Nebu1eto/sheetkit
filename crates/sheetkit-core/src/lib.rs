@@ -43,6 +43,8 @@ pub mod style;
 pub mod table;
 #[cfg(test)]
 mod test_clock;
+#[cfg(test)]
+mod test_random;
 pub mod theme;
 pub mod threaded_comment;
 pub mod traversal;

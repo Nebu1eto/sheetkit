@@ -6,6 +6,8 @@
 //! markup needed to add form controls and parses existing VML to read
 //! them back.
 
+use std::borrow::Cow;
+
 use sheetkit_xml::raw::XmlFragment;
 
 use crate::error::{Error, Result};
@@ -856,18 +858,30 @@ pub(crate) fn is_control_relationship(rel_type: &str) -> bool {
         || rel_type.ends_with("/control")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes of VML drawings this thread has searched for shape IDs.
+    pub(crate) static SEARCHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Return an unused VML shape ID after all existing shape IDs.
 pub(crate) fn next_vml_shape_id(vml_bytes: &[u8]) -> usize {
-    let text = String::from_utf8_lossy(vml_bytes);
+    #[cfg(test)]
+    SEARCHED_BYTES.with(|bytes| bytes.set(bytes.get() + vml_bytes.len()));
+    let text = std::str::from_utf8(vml_bytes)
+        .map_or_else(|_| String::from_utf8_lossy(vml_bytes), Cow::Borrowed);
     let mut next = 1025usize;
-    let mut remaining = text.as_ref();
-    while let Some(index) = remaining.find("_x0000_s") {
-        let digits = &remaining[index + "_x0000_s".len()..];
-        let length = digits.bytes().take_while(u8::is_ascii_digit).count();
-        if let Ok(id) = digits[..length].parse::<usize>() {
-            next = next.max(id.saturating_add(1));
+    // Shape IDs read `_x0000_s1025`. Searching for one character is much faster
+    // than searching for the prefix, and each new sheet searches all drawings.
+    let mut previous = "";
+    for piece in text.split('_').skip(1) {
+        if let Some(digits) = piece.strip_prefix('s').filter(|_| previous == "x0000") {
+            let length = digits.bytes().take_while(u8::is_ascii_digit).count();
+            if let Ok(id) = digits[..length].parse::<usize>() {
+                next = next.max(id.saturating_add(1));
+            }
         }
-        remaining = &digits[length..];
+        previous = piece;
     }
     next
 }
@@ -2145,5 +2159,50 @@ mod tests {
         .unwrap();
         let names = strict_element_names(&merged);
         assert_eq!(names.iter().filter(|name| *name == "shape").count(), 3);
+    }
+
+    /// The search as it was before it split the text at underscores.
+    fn next_shape_id_by_prefix(vml_bytes: &[u8]) -> usize {
+        let text = String::from_utf8_lossy(vml_bytes);
+        let mut next = 1025usize;
+        let mut remaining = text.as_ref();
+        while let Some(index) = remaining.find("_x0000_s") {
+            let digits = &remaining[index + "_x0000_s".len()..];
+            let length = digits.bytes().take_while(u8::is_ascii_digit).count();
+            if let Ok(id) = digits[..length].parse::<usize>() {
+                next = next.max(id.saturating_add(1));
+            }
+            remaining = &digits[length..];
+        }
+        next
+    }
+
+    #[test]
+    fn the_next_shape_id_agrees_with_a_search_for_the_prefix() {
+        use crate::test_random::{case_count, Rng};
+
+        let pieces: [&[u8]; 12] = [
+            b"_x0000_s",
+            b"_x0000",
+            b"x0000_s",
+            b"_",
+            b"s",
+            b"2000",
+            b"2049",
+            b"99999999999999999999999",
+            b"x",
+            b"\xff",
+            "\u{e9}".as_bytes(),
+            b"\"/>",
+        ];
+        for seed in 0..case_count(500) {
+            let rng = &mut Rng::new(seed);
+            let count = rng.below(12);
+            let vml: Vec<u8> = (0..count)
+                .flat_map(|_| rng.pick(&pieces).to_vec())
+                .collect();
+            let expected = next_shape_id_by_prefix(&vml);
+            assert_eq!(next_vml_shape_id(&vml), expected, "{}", vml.escape_ascii());
+        }
     }
 }
