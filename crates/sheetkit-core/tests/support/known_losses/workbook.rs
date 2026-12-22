@@ -2,18 +2,6 @@ use super::KnownLoss;
 
 pub const KNOWN_LOSSES: &[KnownLoss] = &[
     (
-        "note-on-data",
-        "lazy|eager",
-        "[Content_Types].xml",
-        "(package) override for absent part xl/comments1.xml",
-    ),
-    (
-        "read|note|thread|all",
-        "lazy|eager",
-        "[Content_Types].xml",
-        "(package) override for absent part xl/comments2.xml",
-    ),
-    (
         "*",
         "eager-aux",
         "xl/slicerCaches/slicerCache1.xml",
@@ -29,79 +17,7 @@ pub const KNOWN_LOSSES: &[KnownLoss] = &[
         "*",
         "*",
         "xl/workbook.xml",
-        "workbook/bookViews/workbookView@firstSheet",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/bookViews/workbookView@showSheetTabs",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/bookViews/workbookView@tabRatio",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
         "workbook/customWorkbookViews/**",
     ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/definedNames/definedName[RunReport]@description",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/definedNames/definedName[RunReport]@function",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/definedNames/definedName[RunReport]@functionGroupId",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/definedNames/definedName[RunReport]@shortcutKey",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/definedNames/definedName[RunReport]@vbProcedure",
-    ),
     ("*", "*", "xl/workbook.xml", "workbook/functionGroups/**"),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/workbookProtection@workbookAlgorithmName",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/workbookProtection@workbookHashValue",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/workbookProtection@workbookSaltValue",
-    ),
-    (
-        "*",
-        "*",
-        "xl/workbook.xml",
-        "workbook/workbookProtection@workbookSpinCount",
-    ),
 ];

@@ -255,186 +255,10 @@ pub(super) fn parse_worksheet_control_entries_reader<R: std::io::BufRead>(
     Ok(entries)
 }
 
-/// Register `content_type` for a part that SheetKit writes. Every other
-/// Override whose part name matches `part_name` under ASCII case folding is
-/// removed, so an entry read from the file can neither decide nor duplicate
-/// the type of the part. An existing exact entry keeps its position.
-pub(super) fn register_owned_override(
-    content_types: &mut ContentTypes,
-    part_name: &str,
-    content_type: &str,
-) {
-    let mut present = false;
-    content_types.overrides.retain(|entry| {
-        if !entry.part_name.eq_ignore_ascii_case(part_name) {
-            return true;
-        }
-        let keep = !present && entry.part_name == part_name && entry.content_type == content_type;
-        present |= keep;
-        keep
-    });
-    if !present {
-        content_types.overrides.push(ContentTypeOverride {
-            part_name: part_name.to_string(),
-            content_type: content_type.to_string(),
-        });
-    }
-}
-
-/// Keep one content-type entry per part name and per extension, compared
-/// ASCII case-insensitively as OPC requires; duplicates are forbidden.
-///
-/// In each group of Overrides the last entry whose part name is exactly a
-/// part written by this save wins, otherwise the last entry. SheetKit
-/// appends its own registrations after the entries read from the file, so
-/// the type of a part SheetKit adds is not decided by a template entry. In
-/// each group of Defaults the last entry wins. Input without duplicates is
-/// left unchanged.
-pub(super) fn drop_conflicting_content_types(
-    content_types: &mut ContentTypes,
-    generated_paths: &HashSet<String>,
-    preserved_paths: &HashSet<String>,
-) {
-    let override_keys: Vec<String> = content_types
-        .overrides
-        .iter()
-        .map(|entry| entry.part_name.trim_start_matches('/').to_ascii_lowercase())
-        .collect();
-    let mut winners: HashMap<&str, (usize, bool)> = HashMap::with_capacity(override_keys.len());
-    for (index, (entry, key)) in content_types
-        .overrides
-        .iter()
-        .zip(&override_keys)
-        .enumerate()
-    {
-        let path = entry.part_name.trim_start_matches('/');
-        let written = generated_paths.contains(path) || preserved_paths.contains(path);
-        let winner = winners.entry(key).or_insert((index, written));
-        if written || !winner.1 {
-            *winner = (index, written);
-        }
-    }
-    if winners.len() != override_keys.len() {
-        let mut keep = override_keys
-            .iter()
-            .enumerate()
-            .map(|(index, key)| winners[key.as_str()].0 == index);
-        content_types
-            .overrides
-            .retain(|_| keep.next().unwrap_or(true));
-    }
-
-    let default_keys: Vec<String> = content_types
-        .defaults
-        .iter()
-        .map(|entry| entry.extension.to_ascii_lowercase())
-        .collect();
-    let mut last: HashMap<&str, usize> = HashMap::with_capacity(default_keys.len());
-    for (index, key) in default_keys.iter().enumerate() {
-        last.insert(key, index);
-    }
-    if last.len() != default_keys.len() {
-        let mut keep = default_keys
-            .iter()
-            .enumerate()
-            .map(|(index, key)| last[key.as_str()] == index);
-        content_types
-            .defaults
-            .retain(|_| keep.next().unwrap_or(true));
-    }
-}
-
-pub(super) fn next_control_property_path(existing: &HashSet<String>) -> String {
-    let mut number = 1usize;
-    loop {
-        let candidate = format!("xl/ctrlProps/ctrlProp{number}.xml");
-        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
-            return candidate;
-        }
-        number += 1;
-    }
-}
-
-pub(super) fn next_numbered_package_path(
-    existing: &HashSet<String>,
-    prefix: &str,
-    suffix: &str,
-) -> String {
-    let mut number = 1usize;
-    loop {
-        let candidate = format!("{prefix}{number}{suffix}");
-        if !existing.contains(&candidate) && !existing.contains(&candidate.to_ascii_lowercase()) {
-            return candidate;
-        }
-        number += 1;
-    }
-}
-
-pub(super) fn serialize_workbook_with_slicer_extensions(
-    workbook: &WorkbookXml,
-    raw_workbook: Option<&[u8]>,
-    slicer_cache_rids: &[(&str, Option<bool>)],
-) -> Result<String> {
-    let mut body =
-        quick_xml::se::to_string(workbook).map_err(|error| Error::XmlParse(error.to_string()))?;
-    let raw_layout = raw_workbook
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|raw| find_extension_list(raw).map(|layout| (raw, layout)));
-    let table_listed = raw_layout
-        .as_ref()
-        .map(|(raw, layout)| extension_relationship_ids(raw, layout, TABLE_SLICER_CACHES_EXT_URI))
-        .unwrap_or_default();
-    let (table_rids, pivot_rids) = partition_slicer_rids(slicer_cache_rids, &table_listed);
-    let entries = raw_layout
-        .map(|(raw, layout)| {
-            retained_extensions(
-                raw,
-                &layout,
-                &[PIVOT_SLICER_CACHES_EXT_URI, TABLE_SLICER_CACHES_EXT_URI],
-            )
-        })
-        .unwrap_or_default();
-    let caches = |rids: &[&str]| {
-        rids.iter()
-            .map(|rid| {
-                format!(
-                    "<x14:slicerCache r:id=\"{}\" xmlns:r=\"{}\"/>",
-                    quick_xml::escape::escape(*rid),
-                    sheetkit_xml::namespaces::RELATIONSHIPS,
-                )
-            })
-            .collect::<String>()
-    };
-    let x14 = sheetkit_xml::namespaces::SLICER_2009;
-    let x15 = sheetkit_xml::namespaces::SLICER_2010;
-    let mut slicer_entries = String::new();
-    if !pivot_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{PIVOT_SLICER_CACHES_EXT_URI}}}\"><x14:slicerCaches xmlns:x14=\"{x14}\">{}</x14:slicerCaches></ext>",
-            caches(&pivot_rids)
-        ));
-    }
-    if !table_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{TABLE_SLICER_CACHES_EXT_URI}}}\" xmlns:x15=\"{x15}\"><x15:slicerCaches xmlns:x14=\"{x14}\">{}</x15:slicerCaches></ext>",
-            caches(&table_rids)
-        ));
-    }
-    let closing = "</workbook>";
-    let position = body
-        .rfind(closing)
-        .ok_or_else(|| Error::XmlParse("workbook closing tag missing".to_string()))?;
-    body.insert_str(
-        position,
-        &format!("<extLst>{entries}{slicer_entries}</extLst>"),
-    );
-    Ok(format!("{XML_DECLARATION}\n{body}"))
-}
-
 /// Workbook extension listing pivot-table slicer caches (`x14:slicerCaches`).
 pub(super) const PIVOT_SLICER_CACHES_EXT_URI: &str = "BBE1A952-AA13-448E-AADC-164F8A28A991";
 /// Workbook extension listing table slicer caches (`x15:slicerCaches`).
-const TABLE_SLICER_CACHES_EXT_URI: &str = "46BE6895-7355-4a93-B00E-2C351335B9C9";
+pub(super) const TABLE_SLICER_CACHES_EXT_URI: &str = "46BE6895-7355-4a93-B00E-2C351335B9C9";
 /// Worksheet extension listing pivot-table slicer parts.
 const PIVOT_SLICER_LIST_EXT_URI: &str = "A8765BA9-456A-4DAB-B4F3-ACF838C121DE";
 /// Worksheet extension listing table slicer parts.
@@ -445,7 +269,7 @@ const TABLE_SLICER_LIST_EXT_URI: &str = "3A4CF648-6AED-40f4-86FF-DC5316D8AED3";
 /// Entries with unknown backing keep the extension the source file listed
 /// them under (`table_listed` holds the IDs the source table-slicer
 /// extension referenced) and default to pivot-backed.
-fn partition_slicer_rids<'a>(
+pub(super) fn partition_slicer_rids<'a>(
     rids: &[(&'a str, Option<bool>)],
     table_listed: &HashSet<String>,
 ) -> (Vec<&'a str>, Vec<&'a str>) {
@@ -556,26 +380,27 @@ impl Workbook {
     }
 }
 
-/// Return the contents of the first `extLst` in SheetKit-serialized markup.
-///
-/// Only for XML produced by the serializer in this module, which escapes
-/// `<` in text and attribute values and emits no comments or CDATA, so a
-/// substring search cannot hit escaped data. File-derived XML must use
-/// [`find_extension_list`].
-fn ext_list_contents(xml: &str) -> Option<String> {
-    let start = xml.find("<extLst")?;
-    let content_start = xml[start..].find('>')? + start + 1;
-    let end = xml[content_start..].find("</extLst>")? + content_start;
-    Some(xml[content_start..end].to_string())
+/// Byte range of the `extLst` that ends SheetKit-serialized worksheet markup,
+/// tags included. Lists nested in other elements (conditional formatting
+/// rules, filters, sheet views) are never matched. Limited to generated XML,
+/// where the list is written as the last child without attributes.
+fn generated_extension_list(xml: &str) -> Option<std::ops::Range<usize>> {
+    let end = xml.strip_suffix("</worksheet>")?.len();
+    let body = xml[..end].strip_suffix("</extLst>")?;
+    Some(body.rfind("<extLst>")?..end)
 }
 
-/// Remove the first `extLst` from SheetKit-serialized markup; see
-/// [`ext_list_contents`] for why this is limited to generated XML.
+/// The contents of the list [`generated_extension_list`] finds.
+fn ext_list_contents(xml: &str) -> Option<String> {
+    let list = &xml[generated_extension_list(xml)?];
+    let contents = list.strip_prefix("<extLst>")?.strip_suffix("</extLst>")?;
+    Some(contents.to_string())
+}
+
+/// Remove the list [`generated_extension_list`] finds.
 fn remove_extension_list(mut xml: String) -> String {
-    if let Some(start) = xml.find("<extLst") {
-        if let Some(end) = xml[start..].find("</extLst>") {
-            xml.replace_range(start..start + end + "</extLst>".len(), "");
-        }
+    if let Some(range) = generated_extension_list(&xml) {
+        xml.replace_range(range, "");
     }
     xml
 }
@@ -715,7 +540,7 @@ pub(super) fn retained_extensions(
 /// Collect the unescaped values of every `id` attribute (any prefix, such
 /// as `r:id`) inside the first direct `ext` child of `layout` whose `uri`
 /// contains `uri` (ASCII case-insensitive).
-fn extension_relationship_ids(
+pub(super) fn extension_relationship_ids(
     xml: &str,
     layout: &ExtensionListLayout,
     uri: &str,
