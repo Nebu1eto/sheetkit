@@ -2524,7 +2524,7 @@ fn provider_results_shadow_cells_on_every_sheet_and_current_sheet() {
         ("Other", 2, 3, CellValue::Number(30.0)),
         ("Other", 1, 5, CellValue::Number(5.0)),
         ("Other", 3, 2, CellValue::Empty),
-        ("Missing", 3, 2, CellValue::Empty),
+        ("Missing", 3, 2, CellValue::Error("#REF!".to_string())),
     ];
     for current in ["Sheet1", "Other", "Missing", "Sheet1"] {
         provider.set_current_sheet(current);
@@ -2542,7 +2542,7 @@ fn provider_results_shadow_cells_on_every_sheet_and_current_sheet() {
 #[test]
 fn occupied_cells_contract_holds() {
     use crate::formula::budget::{FormulaBudget, FormulaLimits};
-    use crate::formula::eval::{CellArea, CellSnapshot};
+    use crate::formula::eval::{CellArea, CellDataProvider as _, CellSnapshot};
     use crate::trust::Trust;
 
     let mut state = 0x3c6e_f372_fe94_f82b_u64;
@@ -2608,11 +2608,23 @@ fn occupied_cells_contract_holds() {
                 min_row: c.min(d),
                 max_row: c.max(d),
             };
-            for sheet in ["Sheet1", "Other", "Missing"] {
+            for sheet in ["Sheet1", "Other"] {
                 assert_listing_contract(&evaluate, sheet, area);
                 assert_listing_contract(&calculate, sheet, area);
+            }
+            for sheet in ["Sheet1", "Other", "Missing"] {
                 assert_listing_contract(&snapshot, sheet, area);
             }
+            // One error stands for a range of a sheet that does not exist.
+            let mut listed = Vec::new();
+            calculate
+                .occupied_cells("Missing", area, &mut listed)
+                .unwrap();
+            assert_eq!(listed, [(area.min_col, area.min_row)]);
+            assert_eq!(
+                calculate.get_cell("Missing", area.min_col, area.min_row),
+                CellValue::Error("#REF!".to_string())
+            );
         }
         evaluate.take_error().unwrap();
         calculate.take_error().unwrap();

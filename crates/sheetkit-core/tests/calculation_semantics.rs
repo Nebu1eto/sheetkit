@@ -1,0 +1,323 @@
+//! Calculation of workbooks as Excel writes them: shared formulas, formulas
+//! that SheetKit cannot calculate, and references to other sheets.
+//! `evaluate_formula` and `calculate_all` must agree on all of them.
+
+mod support;
+
+use sheetkit_core::cell::CellValue;
+use sheetkit_core::error::Error;
+use sheetkit_core::formula::FormulaLimits;
+use sheetkit_core::workbook::Workbook;
+use support::package::{part_text, with_part};
+
+const SHEET: &str = "Sheet1";
+const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
+
+/// An untrusted workbook with the sheets Sheet1, which holds `rows`, and Data.
+fn workbook(rows: &str) -> Workbook {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Data").unwrap();
+    wb.set_cell_value("Data", "A1", 99.0).unwrap();
+    wb.set_cell_value(SHEET, "A1", 0.0).unwrap();
+    let bytes = wb.save_to_buffer().unwrap();
+    let xml = part_text(&bytes, SHEET_PART);
+    let (head, rest) = xml.split_once("<sheetData>").unwrap();
+    let (_, tail) = rest.split_once("</sheetData>").unwrap();
+    let xml = format!("{head}<sheetData>{rows}</sheetData>{tail}");
+    Workbook::open_from_buffer(&with_part(&bytes, SHEET_PART, xml)).unwrap()
+}
+
+fn number(value: f64) -> CellValue {
+    CellValue::Number(value)
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::String(value.to_string())
+}
+
+fn error(code: &str) -> CellValue {
+    CellValue::Error(code.to_string())
+}
+
+/// The cached result of the formula in `cell`.
+fn cached(wb: &Workbook, cell: &str) -> Option<CellValue> {
+    match wb.get_cell_value(SHEET, cell).unwrap() {
+        CellValue::Formula { result, .. } => result.map(|value| *value),
+        value => panic!("{cell} should hold a formula, got {value:?}"),
+    }
+}
+
+/// Checks the value of each cell, read by `evaluate_formula` before anything
+/// is calculated, then stored by `calculate_all`, then read again.
+fn check(wb: &mut Workbook, cells: &[(&str, CellValue)]) {
+    for (cell, expected) in cells {
+        let value = wb.evaluate_formula(SHEET, cell).unwrap();
+        assert_eq!(&value, expected, "{cell} read by evaluate_formula");
+    }
+    wb.calculate_all().unwrap();
+    for (cell, expected) in cells {
+        assert_eq!(cached(wb, cell).as_ref(), Some(expected), "{cell} stored");
+        let value = wb.evaluate_formula(SHEET, cell).unwrap();
+        assert_eq!(&value, expected, "{cell} read after calculate_all");
+    }
+}
+
+/// A1:A3 with 1, 2, 3 and B1:B3 filled down from `A1*2`, with the cached
+/// values 2, 4, 6 and their sum in B4.
+const FILL_DOWN: &str = r#"
+<row r="1"><c r="A1"><v>1</v></c>
+  <c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f><v>2</v></c></row>
+<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>4</v></c></row>
+<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/><v>6</v></c></row>
+<row r="4"><c r="B4"><f>SUM(B1:B3)</f><v>12</v></c></row>"#;
+
+#[test]
+fn shared_formula_followers_are_calculated() {
+    let mut wb = workbook(FILL_DOWN);
+    for (cell, value) in [("A1", 100.0), ("A2", 200.0), ("A3", 300.0)] {
+        wb.set_cell_value(SHEET, cell, value).unwrap();
+    }
+    assert_eq!(
+        wb.evaluate_formula(SHEET, "SUM(B1:B3)+B2").unwrap(),
+        number(1600.0)
+    );
+    check(
+        &mut wb,
+        &[
+            ("B1", number(200.0)),
+            ("B2", number(400.0)),
+            ("B3", number(600.0)),
+            ("B4", number(1200.0)),
+        ],
+    );
+
+    // The group stays shared in the file.
+    let bytes = wb.save_to_buffer().unwrap();
+    assert!(part_text(&bytes, SHEET_PART).contains("<f t=\"shared\" si=\"0\"/><v>400</v>"));
+}
+
+#[test]
+fn unusual_shared_groups_are_calculated() {
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>0</v></c></row>
+<row r="2"><c r="A2"><v>2</v></c>
+  <c r="B2"><f t="shared" ref="D1:D9" si="0">A2+Data!$A$1</f><v>0</v></c></row>
+<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0">A3*7</f><v>0</v></c></row>
+<row r="4"><c r="B4"><f t="shared" si="5"/><v>41</v></c><c r="C4"><f>B4+1</f></c></row>
+<row r="5"><c r="B5"><f t="shared" si="5"/></c><c r="C5"><f>B5+1</f></c></row>"#,
+    );
+    check(
+        &mut wb,
+        &[
+            // A follower above its master, which lies outside its own range.
+            ("B1", number(100.0)),
+            ("B2", number(101.0)),
+            // A member with text of its own.
+            ("B3", number(21.0)),
+            // Members of a group without a master keep what they have.
+            ("B4", number(41.0)),
+            ("C4", number(42.0)),
+            ("C5", number(1.0)),
+        ],
+    );
+    assert_eq!(cached(&wb, "B5"), None);
+}
+
+#[test]
+fn a_long_chain_of_followers_is_evaluated_once_per_cell() {
+    const ROWS: u32 = 12_000;
+    let mut rows = String::from(
+        "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>1</v></c></row>\
+         <row r=\"2\"><c r=\"A2\"><v>1</v></c>\
+         <c r=\"B2\"><f t=\"shared\" ref=\"B2:B12000\" si=\"3\">B1+A2</f></c></row>",
+    );
+    for row in 3..=ROWS {
+        rows.push_str(&format!(
+            "<row r=\"{row}\"><c r=\"A{row}\"><v>1</v></c>\
+             <c r=\"B{row}\"><f t=\"shared\" si=\"3\"/></c></row>"
+        ));
+    }
+    let mut wb = workbook(&rows);
+    // Each cell takes three steps, one per node of its formula. A chain that
+    // is resolved in parts starts some formulas a second time.
+    let limits = FormulaLimits {
+        operation_evaluation_steps: u64::from(ROWS) * 5,
+        ..FormulaLimits::secure_default()
+    };
+    for formula in ["B12000", "MAX(B11000:B12000)", "B12000+B6000-B6000"] {
+        assert_eq!(
+            wb.evaluate_formula_with_limits(SHEET, formula, limits)
+                .unwrap(),
+            number(f64::from(ROWS)),
+            "{formula}"
+        );
+    }
+    wb.calculate_all().unwrap();
+    assert_eq!(cached(&wb, "B12000"), Some(number(f64::from(ROWS))));
+}
+
+#[test]
+fn cycles_through_followers_are_reported_when_they_are_reached() {
+    // B1 = B2, its follower B2 = B3, and B3 = B1.
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">B2</f><v>1</v></c></row>
+<row r="2"><c r="B2"><f t="shared" si="0"/><v>1</v></c></row>
+<row r="3"><c r="B3"><f>B1</f><v>1</v></c></row>"#,
+    );
+    for formula in ["B2", "IFERROR(SUM(B1:B3),0)", "IF(TRUE,B1,0)"] {
+        assert!(
+            matches!(
+                wb.evaluate_formula(SHEET, formula),
+                Err(Error::CircularReference { .. })
+            ),
+            "{formula}"
+        );
+    }
+    assert_eq!(
+        wb.evaluate_formula(SHEET, "IF(FALSE,B2,0)").unwrap(),
+        number(0.0)
+    );
+    assert!(matches!(
+        wb.calculate_all(),
+        Err(Error::CircularReference { .. })
+    ));
+    assert_eq!(cached(&wb, "B2"), Some(number(1.0)));
+}
+
+#[test]
+fn formulas_that_cannot_be_calculated_keep_their_cached_values() {
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>SUM(Sales)</f><v>123</v></c>
+  <c r="C1"><f>B1+A1</f><v>0</v></c></row>
+<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f>_xlfn.IFS(A1=1,5,TRUE,6)</f><v>5</v></c>
+  <c r="C2"><f>SUM(B1:B12)</f><v>0</v></c></row>
+<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>SUM(Table1[Qty])</f><v>77</v></c></row>
+<row r="4"><c r="B4"><f>_xlfn.XLOOKUP(1,A1:A3,A1:A3)</f><v>1</v></c></row>
+<row r="5"><c r="B5"><f t="array" ref="B5">SUM(A1:A3*A1:A3)</f><v>14</v></c></row>
+<row r="6"><c r="B6"><f>SUM({1,2;3,4})</f><v>10</v></c></row>
+<row r="7"><c r="B7"><f>[1]Prices!$A$1*2</f><v>8</v></c></row>
+<row r="8"><c r="B8"><f>'[1]Unit prices'!A1</f><v>9</v></c></row>
+<row r="9"><c r="B9"><f>SUM('Sheet1:Data'!A1)</f><v>100</v></c></row>
+<row r="10"><c r="B10"><f t="dataTable" ref="B10:B11" dt2D="0" dtr="0" r1="A1"/><v>30</v></c></row>
+<row r="11"><c r="B11"><v>31</v></c></row>
+<row r="12"><c r="B12"><f t="array" ref="B12:B13">A1:A2</f><v>1</v></c>
+  <c r="C12" t="str"><f>_xlfn.TEXTJOIN(",",TRUE,A1:A3)</f><v>1,2,3</v></c>
+  <c r="D12"><f>C12&amp;"!"</f></c></row>
+<row r="13"><c r="B13"><v>2</v></c></row>"#,
+    );
+    let sum = 123.0 + 5.0 + 77.0 + 1.0 + 14.0 + 10.0 + 8.0 + 9.0 + 100.0 + 30.0 + 31.0 + 1.0;
+    check(
+        &mut wb,
+        &[
+            ("B1", number(123.0)),
+            ("B2", number(5.0)),
+            ("B3", number(77.0)),
+            ("B4", number(1.0)),
+            ("B5", number(14.0)),
+            ("B6", number(10.0)),
+            ("B7", number(8.0)),
+            ("B8", number(9.0)),
+            ("B9", number(100.0)),
+            ("B10", number(30.0)),
+            ("B12", number(1.0)),
+            ("C12", text("1,2,3")),
+            ("C1", number(124.0)),
+            ("C2", number(sum)),
+            ("D12", text("1,2,3!")),
+        ],
+    );
+}
+
+#[test]
+fn a_formula_without_a_cached_value_becomes_an_error() {
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOSUCH(1)</f></c><c r="C1"><f>B1+1</f></c></row>
+<row r="2"><c r="B2"><f>SUM({1,2})</f></c><c r="C2"><f>SUM(B2,A1)</f></c></row>
+<row r="3"><c r="B3"><f>IFERROR(NOSUCH(1),4)</f></c><c r="C3"><f>B3+1</f></c></row>"#,
+    );
+    check(
+        &mut wb,
+        &[
+            ("B1", error("#NAME?")),
+            ("C1", error("#NAME?")),
+            ("B2", error("#VALUE!")),
+            ("C2", error("#VALUE!")),
+            ("B3", number(4.0)),
+            ("C3", number(5.0)),
+        ],
+    );
+}
+
+#[test]
+fn array_formulas_that_only_aggregate_are_calculated() {
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="A1"><v>1</v></c>
+  <c r="B1" cm="1" vm="2"><f t="array" ref="B1">SUM(A1:A2)*2</f><v>0</v></c>
+  <c r="C1" cm="1" vm="2"><f t="array" ref="C1">MAX(A1:A2)</f><v>2</v></c></row>
+<row r="2"><c r="A2"><v>2</v></c></row>"#,
+    );
+    check(&mut wb, &[("B1", number(6.0)), ("C1", number(2.0))]);
+
+    // The value metadata goes with the replaced value of B1 only; the cell
+    // metadata marks the formula as a dynamic array and stays.
+    let xml = part_text(&wb.save_to_buffer().unwrap(), SHEET_PART);
+    let cell = |name: &str| {
+        let start = xml.find(&format!("<c r=\"{name}\"")).unwrap();
+        let end = xml[start..].find('>').unwrap();
+        &xml[start..start + end]
+    };
+    assert!(cell("B1").contains("cm=\"1\"") && !cell("B1").contains("vm="));
+    assert!(cell("C1").contains("cm=\"1\"") && cell("C1").contains("vm=\"2\""));
+}
+
+#[test]
+fn sheet_names_match_in_any_case_and_missing_sheets_are_ref_errors() {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Data").unwrap();
+    wb.new_sheet("Übersicht").unwrap();
+    wb.set_cell_value("Data", "A1", 98.0).unwrap();
+    // The formulas of the first sheet depend on formulas of later sheets, so
+    // the order has to see through the spelling.
+    wb.set_cell_formula("Data", "A2", "A1+1").unwrap();
+    wb.set_cell_formula("Übersicht", "A1", "DATA!A2*2").unwrap();
+    let cases = [
+        ("data!A2", number(99.0)),
+        ("'DATA'!A2+Data!A2", number(198.0)),
+        ("SUM(dATA!A1:A2)", number(197.0)),
+        ("SUM(data!A:A)", number(197.0)),
+        ("übersicht!A1", number(198.0)),
+        ("Missing!A1", error("#REF!")),
+        ("Missing!A1+1", error("#REF!")),
+        ("SUM(Missing!A1:B9)", error("#REF!")),
+        ("SUM(Missing!A:XFD)", error("#REF!")),
+        ("IFERROR(Missing!A1,7)", number(7.0)),
+        ("IF(FALSE,Missing!A1,3)", number(3.0)),
+    ];
+    let mut cells = Vec::new();
+    for (row, (formula, expected)) in cases.into_iter().enumerate() {
+        let cell = format!("B{}", row + 1);
+        wb.set_cell_formula(SHEET, &cell, formula).unwrap();
+        assert_eq!(
+            wb.evaluate_formula(SHEET, formula).unwrap(),
+            expected,
+            "{formula}"
+        );
+        cells.push((cell, expected));
+    }
+    let cells: Vec<_> = cells
+        .iter()
+        .map(|(cell, expected)| (cell.as_str(), expected.clone()))
+        .collect();
+    check(&mut wb, &cells);
+
+    wb.set_cell_formula("Data", "A1", "SHEET1!B1").unwrap();
+    assert!(matches!(
+        wb.calculate_all(),
+        Err(Error::CircularReference { .. })
+    ));
+}

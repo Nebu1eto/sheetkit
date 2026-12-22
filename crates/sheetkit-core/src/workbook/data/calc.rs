@@ -1,12 +1,18 @@
 //! Formula evaluation, workbook calculation and the workbook cell provider.
 
 use super::*;
+use crate::formula::ast::Expr;
+use crate::formula::shared::SharedFormulaIndex;
 
 impl Workbook {
     /// Evaluate a single formula string in the context of `sheet`.
     ///
     /// Cell references are read directly from the current workbook state when
     /// the formula needs them; unreferenced cells are never materialized.
+    /// Referenced formulas are evaluated, each once, except for those that
+    /// [`calculate_all`](Self::calculate_all) does not recalculate, which
+    /// read as their cached value. No cell is changed. A reference to a sheet
+    /// that does not exist is `#REF!`; sheet names match in any case.
     pub fn evaluate_formula(&self, sheet: &str, formula: &str) -> Result<CellValue> {
         self.evaluate_formula_with_limits(sheet, formula, self.default_formula_limits())
     }
@@ -40,6 +46,13 @@ impl Workbook {
     /// Recalculate every formula cell across all sheets and store the
     /// computed result back into each cell. Uses a dependency graph and
     /// topological sort so formulas are evaluated after their dependencies.
+    ///
+    /// A formula that SheetKit cannot calculate keeps its cached value, and
+    /// formulas that refer to it read that value: one with an unknown
+    /// function, a defined name, a structured reference, an array constant or
+    /// a reference to another workbook, a data table, and an array formula
+    /// that needs array evaluation. Without a cached value it becomes the
+    /// error it evaluates to, `#VALUE!` when it cannot be parsed.
     ///
     /// Uses the workbook's formula limits
     /// ([`Workbook::default_formula_limits`]).
@@ -82,12 +95,7 @@ impl Workbook {
             })?;
             for row in &ws.sheet_data.rows {
                 for cell in &row.cells {
-                    if cell
-                        .f
-                        .as_ref()
-                        .and_then(|f| f.value.as_deref())
-                        .is_some_and(|formula| !formula.is_empty())
-                    {
+                    if cell.f.as_deref().is_some_and(has_formula) {
                         formula_count += 1;
                     }
                 }
@@ -100,6 +108,11 @@ impl Workbook {
         let capacity = usize::try_from(formula_count)
             .map_err(|_| Error::Internal("too many formula cells".to_string()))?;
         let allocation_error = || Error::Internal("formula cell allocation failed".to_string());
+
+        // Reads cell data directly from the hydrated sheets.
+        let first_sheet = sheet_names.first().cloned().unwrap_or_default();
+        let mut provider = WorkbookCellProvider::new(self, &first_sheet, &budget)?;
+        provider.reserve_results(capacity)?;
 
         // Parse as formulas are discovered so cumulative limits are enforced
         // before retaining attacker-controlled formula collections. Each
@@ -115,69 +128,53 @@ impl Workbook {
         parsed_slots
             .try_reserve_exact(capacity)
             .map_err(|_| allocation_error())?;
-        let mut invalid = Vec::new();
         for (sheet_idx, sn) in sheet_names.iter().enumerate() {
             let ws = self.worksheets[sheet_idx].1.get().ok_or_else(|| {
                 Error::Internal("formula source sheet is not hydrated".to_string())
             })?;
             for (row_pos, row) in ws.sheet_data.rows.iter().enumerate() {
                 for (cell_pos, cell) in row.cells.iter().enumerate() {
-                    if let Some(ref f) = cell.f {
-                        let formula_str = f.value.as_deref().unwrap_or_default();
-                        if !formula_str.is_empty() {
-                            let (c, r) = cell_name_to_coordinates(cell.r.as_str())?;
+                    let Some(formula) = cell.f.as_deref().filter(|f| has_formula(f)) else {
+                        continue;
+                    };
+                    let (c, r) = cell_name_to_coordinates(cell.r.as_str())?;
+                    // A follower without a master is not calculated.
+                    let Some(text) = provider.formula_text(sheet_idx, formula, c, r)? else {
+                        continue;
+                    };
+                    match provider.parse_stored(cell, formula, &text)? {
+                        StoredFormula::Calculated(expr) => {
                             let coord = CellCoord {
                                 sheet: sn.clone(),
                                 col: c,
                                 row: r,
                             };
-                            let slot = FormulaCellSlot {
+                            parsed_cells.push((coord, expr));
+                            parsed_slots.push(FormulaCellSlot {
                                 sheet_idx,
                                 row_pos,
                                 cell_pos,
-                            };
-                            match crate::formula::parser::parse_formula_with_budget(
-                                formula_str,
-                                &budget,
-                            ) {
-                                Ok(expr) => {
-                                    parsed_cells.push((coord, expr));
-                                    parsed_slots.push(slot);
-                                }
-                                Err(error @ Error::ResourceLimitExceeded(_)) => return Err(error),
-                                Err(_) => {
-                                    budget.charge_output_bytes(7)?;
-                                    invalid.try_reserve(1).map_err(|_| allocation_error())?;
-                                    invalid.push((slot, c, r));
-                                }
-                            }
+                            });
+                        }
+                        StoredFormula::Kept(value) => {
+                            budget.charge_output_bytes(text_bytes(&value))?;
+                            provider.keep_value(sheet_idx, c, r, value);
                         }
                     }
                 }
             }
         }
 
-        // Order only valid expressions. Invalid formulas are written to the
-        // progressive snapshot before dependent expressions run.
         let eval_order = order_formula_cells(&parsed_cells, &budget)?;
 
+        // Evaluate in dependency order, recording results progressively
+        // so later formulas see already-computed results. The provider
+        // owns the only copy of each result until it is written back.
         let results = {
-            // Read cell data directly from the hydrated sheets.
-            let first_sheet = sheet_names.first().cloned().unwrap_or_default();
-            let mut provider = WorkbookCellProvider::new(self, &first_sheet, &budget)?;
-            provider.reserve_results(capacity)?;
-
-            // Evaluate in dependency order, recording results progressively
-            // so later formulas see already-computed results. The provider
-            // owns the only copy of each result until it is written back.
-            for (slot, col, row) in invalid {
-                provider.push_result(slot, col, row, CellValue::Error("#VALUE!".to_string()));
-            }
-
             for idx in eval_order {
                 let (coord, parsed) = &parsed_cells[idx];
                 let slot = parsed_slots[idx];
-                provider.set_current_sheet(&coord.sheet);
+                provider.set_current_sheet(&sheet_names[slot.sheet_idx]);
                 budget.begin_formula();
                 let mut evaluator =
                     crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
@@ -191,13 +188,7 @@ impl Workbook {
                     Ok(result) => result,
                     Err(error) => {
                         let cached = formula_error_to_cached_value(&error).ok_or(error)?;
-                        let output_bytes = match &cached {
-                            CellValue::String(value) | CellValue::Error(value) => {
-                                value.len() as u64
-                            }
-                            _ => 0,
-                        };
-                        budget.charge_output_bytes(output_bytes)?;
+                        budget.charge_output_bytes(text_bytes(&cached))?;
                         cached
                     }
                 };
@@ -245,6 +236,9 @@ impl Workbook {
             if changed {
                 cell.v = new_v;
                 cell.t = new_t;
+                // The value metadata describes the replaced value; the cell
+                // metadata (dynamic array) belongs to the formula.
+                cell.update_meta(|meta| meta.vm = 0);
                 self.mark_sheet_dirty(sheet_idx);
             }
         }
@@ -276,11 +270,180 @@ pub(super) struct FormulaCellSlot {
     pub(super) cell_pos: usize,
 }
 
+/// A parsed stored formula, as [`WorkbookCellProvider::parse_stored`]
+/// classifies it.
+enum StoredFormula {
+    /// The expression to calculate.
+    Calculated(Expr),
+    /// The cached value of a formula that SheetKit cannot calculate.
+    Kept(CellValue),
+}
+
+/// Whether `calculate_all` looks at the cell of `formula`: it has formula
+/// text or shares the text of another cell. A data table has neither.
+fn has_formula(formula: &CellFormula) -> bool {
+    formula
+        .value
+        .as_deref()
+        .is_some_and(|text| !text.is_empty())
+        || crate::formula::shared::follower_group(formula).is_some()
+}
+
+/// Whether evaluating `expr`, stored in `formula`, like an ordinary formula
+/// gives its result. An array formula must fill one cell and pass ranges only
+/// to functions that aggregate them; any other needs array evaluation.
+fn needs_no_array_evaluation(formula: &CellFormula, expr: &Expr) -> bool {
+    if formula.t.as_deref() != Some("array") {
+        return true;
+    }
+    if formula
+        .reference
+        .as_deref()
+        .and_then(|reference| reference.split_once(':'))
+        .is_some_and(|(first, last)| first != last)
+    {
+        return false;
+    }
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Range { .. } => return false,
+            Expr::Function { name, args } => {
+                let aggregates = matches!(
+                    name.to_ascii_uppercase().as_str(),
+                    "AND"
+                        | "AVERAGE"
+                        | "COLUMNS"
+                        | "COUNT"
+                        | "COUNTA"
+                        | "COUNTBLANK"
+                        | "MAX"
+                        | "MEDIAN"
+                        | "MIN"
+                        | "OR"
+                        | "PRODUCT"
+                        | "ROWS"
+                        | "SUM"
+                );
+                let consumed = |arg: &&Expr| aggregates && matches!(arg, Expr::Range { .. });
+                stack.extend(args.iter().filter(|arg| !consumed(arg)));
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Bytes of the text that `value` holds.
+fn text_bytes(value: &CellValue) -> u64 {
+    match value {
+        CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
+        CellValue::RichString(runs) => runs
+            .iter()
+            .map(|run| run.text.len() as u64)
+            .fold(0_u64, u64::saturating_add),
+        _ => 0,
+    }
+}
+
+/// Bytes charged for copying `value` out of a cell, the same as
+/// [`cell_cloned_payload_bytes`](crate::row::cell_cloned_payload_bytes)
+/// charges for the stored cell, without the cached result of a formula.
+fn read_bytes(value: &CellValue) -> u64 {
+    match value {
+        CellValue::Formula { expr, .. } => (expr.len() + std::mem::size_of::<CellValue>()) as u64,
+        value => text_bytes(value),
+    }
+}
+
+/// Rows held by one page of [`DecodedCells`].
+const PAGE_ROWS: usize = 256;
+
+/// Cells that a calculation decodes before [`DecodedCells`] keeps any. A
+/// formula that reads a few cells does not pay for a page.
+const UNCACHED_READS: usize = 256;
+
+/// Bytes that [`DecodedCells`] holds before it stops taking values. Every
+/// value can be decoded again, so reaching this costs time only.
+const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// One decoded column in pages of [`PAGE_ROWS`] rows; `None` is a page or a
+/// cell that has not been read.
+type DecodedColumn = Vec<Option<Box<[Option<CellValue>]>>>;
+
+/// Stored cell values decoded during one calculation, so that a range read
+/// by many formulas is searched and parsed once. The memory is bounded by
+/// [`MAX_DECODED_BYTES`]; copies handed out are charged on every read.
+#[derive(Default)]
+struct DecodedCells {
+    /// Columns by sheet index and 1-based column number.
+    sheets: Vec<Vec<DecodedColumn>>,
+    bytes: usize,
+    /// Values offered so far, up to [`UNCACHED_READS`].
+    offered: usize,
+}
+
+impl DecodedCells {
+    /// The value of a cell that was read before.
+    #[inline]
+    fn get(&self, sheet_idx: usize, col: u32, row: u32) -> Option<&CellValue> {
+        let row = row as usize;
+        self.sheets
+            .get(sheet_idx)?
+            .get(col as usize)?
+            .get(row / PAGE_ROWS)?
+            .as_deref()?
+            .get(row % PAGE_ROWS)?
+            .as_ref()
+    }
+
+    /// Keeps a copy of `value` unless it is among the first
+    /// [`UNCACHED_READS`] or the memory bound is reached.
+    fn insert(&mut self, sheet_idx: usize, col: u32, row: u32, value: &CellValue) {
+        /// Lengthens `items` so that `index` is valid; returns the bytes added.
+        fn grow<T: Clone + Default>(items: &mut Vec<T>, index: usize) -> usize {
+            let added = (index + 1).saturating_sub(items.len());
+            if added > 0 {
+                items.resize(index + 1, T::default());
+            }
+            added * std::mem::size_of::<T>()
+        }
+
+        if self.offered < UNCACHED_READS {
+            self.offered += 1;
+            return;
+        }
+        if self.bytes >= MAX_DECODED_BYTES {
+            return;
+        }
+        let row = row as usize;
+        self.bytes += grow(&mut self.sheets, sheet_idx);
+        let columns = &mut self.sheets[sheet_idx];
+        self.bytes += grow(columns, col as usize);
+        let column = &mut columns[col as usize];
+        self.bytes += grow(column, row / PAGE_ROWS);
+        let page = column[row / PAGE_ROWS].get_or_insert_with(|| {
+            self.bytes += PAGE_ROWS * std::mem::size_of::<Option<CellValue>>();
+            vec![None; PAGE_ROWS].into_boxed_slice()
+        });
+        self.bytes += read_bytes(value) as usize;
+        page[row % PAGE_ROWS] = Some(value.clone());
+    }
+}
+
 /// Formula data provider that reads cells directly from the workbook.
 ///
-/// A cell is converted only when the evaluator asks for it. Rows and cells
-/// are found by binary search on their sorted row numbers and cached
-/// columns. Results recorded with [`WorkbookCellProvider::push_result`]
+/// A cell is converted only when the evaluator asks for it, and values that
+/// are read again come from [`DecodedCells`]. Rows and cells are found by
+/// binary search on their sorted row numbers and cached columns. A formula cell reads as its formula, with the text of its master
+/// for a shared-formula follower, or as its cached value when SheetKit cannot
+/// calculate it. Every cell of a sheet that does not exist reads as `#REF!`.
+/// Results recorded with [`WorkbookCellProvider::push_result`]
 /// shadow the stored cell values; the provider holds the only copy of each
 /// until [`WorkbookCellProvider::into_results`] hands them back for
 /// write-back. The string payload of every returned value
@@ -300,8 +463,11 @@ pub(super) struct WorkbookCellProvider<'a, 's> {
     /// Per sheet index, the smallest area holding every recorded result, so
     /// that reads outside it skip hashing into `results`.
     result_bounds: Vec<Option<crate::formula::eval::CellArea>>,
-    /// Results in the order they were computed, with their write-back slots.
-    values: Vec<(FormulaCellSlot, u32, u32, CellValue)>,
+    /// Results in the order they were computed, with their write-back slots;
+    /// a value from [`keep_value`](Self::keep_value) has none.
+    values: Vec<(Option<FormulaCellSlot>, u32, u32, CellValue)>,
+    /// Stored cells decoded so far.
+    decoded: std::cell::RefCell<DecodedCells>,
     current_sheet: &'s str,
     /// The lookup's answer for `current_sheet`, once a read has asked.
     current_sheet_idx: std::cell::Cell<Option<Option<usize>>>,
@@ -313,6 +479,40 @@ pub(super) struct WorkbookCellProvider<'a, 's> {
 struct ProviderSheets<'a> {
     sheets: Vec<&'a WorksheetXml>,
     lookup: HashMap<&'a str, usize>,
+    /// The answers for names that `lookup` does not hold: a sheet spelled in
+    /// another case, or `None` when there is no such sheet.
+    other_spellings: std::cell::RefCell<HashMap<String, Option<usize>>>,
+    /// Shared-formula masters by sheet index, collected when a follower of
+    /// the sheet is first read.
+    shared: Vec<std::cell::OnceCell<SharedFormulaIndex>>,
+}
+
+impl ProviderSheets<'_> {
+    /// The index of the sheet `name`, in any case. An exact match wins.
+    #[inline]
+    fn index_of(&self, name: &str) -> Option<usize> {
+        match self.lookup.get(name) {
+            Some(&index) => Some(index),
+            None => self.index_of_other_spelling(name),
+        }
+    }
+
+    #[cold]
+    fn index_of_other_spelling(&self, name: &str) -> Option<usize> {
+        if let Some(&index) = self.other_spellings.borrow().get(name) {
+            return index;
+        }
+        let index = self
+            .lookup
+            .iter()
+            .filter(|(candidate, _)| crate::sheet::sheet_names_equal(candidate, name))
+            .map(|(_, &index)| index)
+            .min();
+        self.other_spellings
+            .borrow_mut()
+            .insert(name.to_string(), index);
+        index
+    }
 }
 
 impl<'a, 's> WorkbookCellProvider<'a, 's> {
@@ -351,6 +551,7 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
             results: HashMap::new(),
             result_bounds: Vec::new(),
             values: Vec::new(),
+            decoded: std::cell::RefCell::default(),
             current_sheet,
             current_sheet_idx: std::cell::Cell::new(None),
             budget,
@@ -384,9 +585,12 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
             sheets.push(workbook.worksheet_ref_by_index(idx)?);
             lookup.insert(name.as_str(), idx);
         }
-        Ok(self
-            .sheets
-            .get_or_init(|| ProviderSheets { sheets, lookup }))
+        Ok(self.sheets.get_or_init(|| ProviderSheets {
+            shared: sheets.iter().map(|_| Default::default()).collect(),
+            sheets,
+            lookup,
+            other_spellings: Default::default(),
+        }))
     }
 
     /// Changes the sheet that unqualified references resolve against.
@@ -400,12 +604,12 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
     #[inline]
     fn sheet_index(&self, sheets: &ProviderSheets<'a>, sheet: &str) -> Option<usize> {
         if sheet != self.current_sheet {
-            return sheets.lookup.get(sheet).copied();
+            return sheets.index_of(sheet);
         }
         if let Some(index) = self.current_sheet_idx.get() {
             return index;
         }
-        let index = sheets.lookup.get(sheet).copied();
+        let index = sheets.index_of(sheet);
         self.current_sheet_idx.set(Some(index));
         index
     }
@@ -431,13 +635,30 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
         row: u32,
         value: CellValue,
     ) {
+        self.record(Some(slot), slot.sheet_idx, col, row, value);
+    }
+
+    /// Makes later reads of a formula cell return `value`, its cached value,
+    /// which is not written back.
+    fn keep_value(&mut self, sheet_idx: usize, col: u32, row: u32, value: CellValue) {
+        self.record(None, sheet_idx, col, row, value);
+    }
+
+    fn record(
+        &mut self,
+        slot: Option<FormulaCellSlot>,
+        sheet_idx: usize,
+        col: u32,
+        row: u32,
+        value: CellValue,
+    ) {
         self.results
-            .insert((slot.sheet_idx, col, row), self.values.len());
+            .insert((sheet_idx, col, row), self.values.len());
         self.values.push((slot, col, row, value));
-        if self.result_bounds.len() <= slot.sheet_idx {
-            self.result_bounds.resize(slot.sheet_idx + 1, None);
+        if self.result_bounds.len() <= sheet_idx {
+            self.result_bounds.resize(sheet_idx + 1, None);
         }
-        let bounds = &mut self.result_bounds[slot.sheet_idx];
+        let bounds = &mut self.result_bounds[sheet_idx];
         *bounds = Some(match *bounds {
             Some(area) => crate::formula::eval::CellArea {
                 min_col: area.min_col.min(col),
@@ -467,9 +688,125 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
             .map(|(_, _, _, value)| value)
     }
 
-    /// Returns every recorded result in computation order.
-    fn into_results(self) -> Vec<(FormulaCellSlot, u32, u32, CellValue)> {
+    /// Returns every result to write back, in computation order.
+    fn into_results(self) -> impl Iterator<Item = (FormulaCellSlot, u32, u32, CellValue)> {
         self.values
+            .into_iter()
+            .filter_map(|(slot, col, row, value)| Some((slot?, col, row, value)))
+    }
+
+    /// The formula text of the cell at `(col, row)` that stores `formula`: its
+    /// own, or its master's moved to the cell for a shared-formula follower.
+    /// `None` when the group has no master, or the formula is a data table or
+    /// has no text.
+    fn formula_text<'c>(
+        &self,
+        sheet_idx: usize,
+        formula: &'c CellFormula,
+        col: u32,
+        row: u32,
+    ) -> Result<Option<std::borrow::Cow<'c, str>>> {
+        use crate::formula::shared;
+
+        if formula.t.as_deref() == Some("dataTable") {
+            return Ok(None);
+        }
+        if let Some(si) = shared::follower_group(formula) {
+            let sheets = self.sheets()?;
+            let index = sheets.shared[sheet_idx]
+                .get_or_init(|| shared::build_index(sheets.sheets[sheet_idx]));
+            let text = shared::follower_text(index, si, col, row)?;
+            return Ok(text.map(std::borrow::Cow::Owned));
+        }
+        let text = formula.value.as_deref().filter(|text| !text.is_empty());
+        Ok(text.map(std::borrow::Cow::Borrowed))
+    }
+
+    /// Parses `text`, the formula of `cell`, on the calculation's budget and
+    /// decides whether SheetKit can calculate it. One that it cannot keeps
+    /// its cached value, or is calculated to an error when it has none. The
+    /// sheet names of the expression are those of the workbook.
+    fn parse_stored(
+        &self,
+        cell: &Cell,
+        formula: &CellFormula,
+        text: &str,
+    ) -> Result<StoredFormula> {
+        let sheets = self.sheets()?;
+        let mut expr = match crate::formula::parser::parse_formula_with_budget(text, self.budget) {
+            Ok(expr) => expr,
+            Err(error @ Error::ResourceLimitExceeded(_)) => return Err(error),
+            Err(_) => {
+                return Ok(match self.cached_value(cell)? {
+                    Some(value) => StoredFormula::Kept(value),
+                    None => StoredFormula::Calculated(Expr::Error("#VALUE!".to_string())),
+                });
+            }
+        };
+        let external = text.contains('!') && resolve_sheet_names(&mut expr, sheets);
+        let has_value = cell.v.is_some() || cell.is.is_some();
+        if has_value
+            && (external
+                || crate::formula::eval::unsupported_reason(&expr).is_some()
+                || !needs_no_array_evaluation(formula, &expr))
+        {
+            if let Some(value) = self.cached_value(cell)? {
+                expr.release();
+                return Ok(StoredFormula::Kept(value));
+            }
+        }
+        Ok(StoredFormula::Calculated(expr))
+    }
+
+    /// The cached value of the formula cell `cell`, if it has a valid one.
+    fn cached_value(&self, cell: &Cell) -> Result<Option<CellValue>> {
+        Ok(match self.workbook.xml_cell_to_value(cell)? {
+            CellValue::Formula { result, .. } => result.map(|value| *value),
+            _ => None,
+        })
+    }
+
+    /// Decodes the stored cell at `(col, row)` after charging the bytes to
+    /// copy. A formula that SheetKit cannot calculate reads as its cached
+    /// value, and as blank when it has neither text nor value.
+    fn read_stored(
+        &self,
+        sheets: &ProviderSheets<'a>,
+        sheet_idx: usize,
+        col: u32,
+        row: u32,
+    ) -> Result<CellValue> {
+        let rows = &sheets.sheets[sheet_idx].sheet_data.rows;
+        let Ok(row_pos) = rows.binary_search_by_key(&row, |r| r.r) else {
+            return Ok(CellValue::Empty);
+        };
+        let cells = &rows[row_pos].cells;
+        let Ok(cell_pos) = cells.binary_search_by_key(&col, |c| c.col) else {
+            return Ok(CellValue::Empty);
+        };
+        let cell = &cells[cell_pos];
+        self.budget
+            .charge_read_bytes(crate::row::cell_cloned_payload_bytes(
+                cell,
+                &self.workbook.sst_runtime,
+            ))?;
+        let Some(formula) = cell.f.as_deref() else {
+            return self.workbook.xml_cell_to_value(cell);
+        };
+        let Some(text) = self.formula_text(sheet_idx, formula, col, row)? else {
+            return Ok(self.cached_value(cell)?.unwrap_or(CellValue::Empty));
+        };
+        Ok(match self.parse_stored(cell, formula, &text)? {
+            StoredFormula::Kept(value) => value,
+            StoredFormula::Calculated(Expr::Error(code)) => CellValue::Error(code),
+            StoredFormula::Calculated(expr) => {
+                expr.release();
+                CellValue::Formula {
+                    expr: text.into_owned(),
+                    result: None,
+                }
+            }
+        })
     }
 
     /// Returns the first failure recorded while reading cells, if any.
@@ -516,39 +853,27 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
             }
         };
         let Some(sheet_idx) = self.sheet_index(sheets, sheet) else {
-            return CellValue::Empty;
+            return CellValue::Error("#REF!".to_string());
         };
         if let Some(value) = self.recorded_result(sheet_idx, col, row) {
-            let bytes = match value {
-                CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
-                CellValue::RichString(runs) => runs
-                    .iter()
-                    .map(|run| run.text.len() as u64)
-                    .fold(0_u64, u64::saturating_add),
-                _ => 0,
-            };
-            if !self.charge(bytes) {
+            if !self.charge(text_bytes(value)) {
                 return CellValue::Empty;
             }
             return value.clone();
         }
-        let rows = &sheets.sheets[sheet_idx].sheet_data.rows;
-        let Ok(row_pos) = rows.binary_search_by_key(&row, |r| r.r) else {
-            return CellValue::Empty;
-        };
-        let cells = &rows[row_pos].cells;
-        let Ok(cell_pos) = cells.binary_search_by_key(&col, |c| c.col) else {
-            return CellValue::Empty;
-        };
-        let cell = &cells[cell_pos];
-        if !self.charge(crate::row::cell_cloned_payload_bytes(
-            cell,
-            &self.workbook.sst_runtime,
-        )) {
-            return CellValue::Empty;
+        if let Some(value) = self.decoded.borrow().get(sheet_idx, col, row) {
+            if !self.charge(read_bytes(value)) {
+                return CellValue::Empty;
+            }
+            return value.clone();
         }
-        match self.workbook.xml_cell_to_value(cell) {
-            Ok(value) => value,
+        match self.read_stored(sheets, sheet_idx, col, row) {
+            Ok(value) => {
+                self.decoded
+                    .borrow_mut()
+                    .insert(sheet_idx, col, row, &value);
+                value
+            }
             Err(error) => {
                 self.record_error(error);
                 CellValue::Empty
@@ -561,7 +886,9 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
     }
 
     /// Lists every stored cell of `area`; recorded results belong to stored
-    /// formula cells, so they are listed too. Builds the sheet lookup like
+    /// formula cells, so they are listed too. For a sheet that does not exist
+    /// it lists the first cell only: one `#REF!` stands for the range, whose
+    /// area may be a whole sheet. Builds the sheet lookup like
     /// [`get_cell`](Self::get_cell) and records its failure the same way.
     fn occupied_cells(
         &self,
@@ -583,11 +910,56 @@ impl crate::formula::eval::CellDataProvider for WorkbookCellProvider<'_, '_> {
             }
         };
         let Some(sheet_idx) = self.sheet_index(sheets, sheet) else {
+            out.try_reserve(1)
+                .map_err(|_| crate::formula::eval::range_allocation_error())?;
+            out.push((area.min_col, area.min_row));
             return Ok(OccupiedCells::Listed);
         };
         list_stored_cells(&sheets.sheets[sheet_idx].sheet_data.rows, area, out)?;
         Ok(OccupiedCells::Listed)
     }
+}
+
+/// Gives every sheet name in `expr` that differs only in case from a sheet of
+/// the workbook the spelling of that sheet. Returns whether `expr` refers to
+/// another workbook or to several sheets at once, which only a name with
+/// characters that no sheet name may have does.
+fn resolve_sheet_names(expr: &mut Expr, sheets: &ProviderSheets<'_>) -> bool {
+    let mut external = false;
+    let mut resolve = |cell: &mut crate::formula::ast::CellReference| {
+        let Some(name) = &mut cell.sheet else {
+            return;
+        };
+        if sheets.lookup.contains_key(name.as_str()) {
+            return;
+        }
+        if name.contains(['[', ']', ':']) {
+            external = true;
+        } else if let Some(index) = sheets.index_of(name) {
+            let spelling = sheets.lookup.iter().find(|(_, &other)| other == index);
+            if let Some((spelling, _)) = spelling {
+                *name = spelling.to_string();
+            }
+        }
+    };
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::CellRef(cell) => resolve(cell),
+            Expr::Range { start, end } => {
+                resolve(start);
+                resolve(end);
+            }
+            Expr::Function { args, .. } => stack.extend(args),
+            Expr::BinaryOp { left, right, .. } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            _ => {}
+        }
+    }
+    external
 }
 
 /// Appends the `(col, row)` of every cell of sorted `rows` inside `area`,
@@ -626,5 +998,73 @@ fn formula_error_to_cached_value(error: &Error) -> Option<CellValue> {
             Some(CellValue::Error(code.to_string()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formula::eval::CellDataProvider as _;
+    use crate::trust::Trust;
+
+    fn budget() -> crate::formula::budget::FormulaBudget {
+        use crate::formula::budget::{FormulaBudget, FormulaLimits};
+        FormulaBudget::for_calculation_with_trust(
+            FormulaLimits::for_trust(Trust::Trusted),
+            Trust::Trusted,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_cell_is_decoded_once_and_results_replace_it() {
+        let mut wb = Workbook::new();
+        wb.new_sheet("Other").unwrap();
+        wb.set_cell_value("Sheet1", "C700", "text").unwrap();
+        wb.set_cell_value("Other", "C700", 5.0).unwrap();
+        let budget = budget();
+        let mut provider = WorkbookCellProvider::new(&wb, "Sheet1", &budget).unwrap();
+        for row in 0..UNCACHED_READS as u32 {
+            assert_eq!(provider.get_cell("Other", 1, row + 1), CellValue::Empty);
+        }
+        assert!(provider.decoded.borrow().sheets.is_empty());
+        let first = provider.get_cell("Sheet1", 3, 700);
+        assert_eq!(first, CellValue::String("text".to_string()));
+        assert_eq!(provider.get_cell("Other", 3, 700), CellValue::Number(5.0));
+        assert_eq!(provider.get_cell("Sheet1", 3, 1), CellValue::Empty);
+
+        // A marker in place of each decoded value shows where reads go.
+        let marker = CellValue::Number(-1.0);
+        for (sheet_idx, row) in [(0, 700), (1, 700), (0, 1)] {
+            let mut decoded = provider.decoded.borrow_mut();
+            assert!(decoded.get(sheet_idx, 3, row).is_some());
+            decoded.insert(sheet_idx, 3, row, &marker);
+        }
+        for (sheet, row) in [
+            ("Sheet1", 700),
+            ("Other", 700),
+            ("OTHER", 700),
+            ("Sheet1", 1),
+        ] {
+            assert_eq!(provider.get_cell(sheet, 3, row), marker);
+        }
+        provider.keep_value(0, 3, 700, CellValue::Bool(true));
+        assert_eq!(provider.get_cell("Sheet1", 3, 700), CellValue::Bool(true));
+        provider.take_error().unwrap();
+        assert_eq!(provider.into_results().count(), 0);
+    }
+
+    #[test]
+    fn decoded_values_stop_at_the_memory_bound() {
+        let mut decoded = DecodedCells {
+            offered: UNCACHED_READS,
+            ..DecodedCells::default()
+        };
+        let text = CellValue::String("x".repeat(MAX_DECODED_BYTES / 4));
+        for row in 1..=9 {
+            decoded.insert(0, 1, row, &text);
+        }
+        let held = (1..=9).filter(|&row| decoded.get(0, 1, row).is_some());
+        assert_eq!(held.count(), 4);
     }
 }

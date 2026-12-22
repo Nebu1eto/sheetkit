@@ -10,6 +10,7 @@ pub mod functions;
 pub mod parser;
 #[cfg(test)]
 mod range_differential;
+pub(crate) mod shared;
 
 pub use ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 pub use budget::{FormulaBudget, FormulaLimits};
