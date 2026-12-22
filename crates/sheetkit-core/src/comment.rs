@@ -67,7 +67,9 @@ pub(crate) fn add_comment_with_existing(
                 t: config.text.clone(),
                 ..Default::default()
             }],
+            ..Default::default()
         },
+        ..Default::default()
     });
 }
 
@@ -437,6 +439,34 @@ mod tests {
         let comments: Option<Comments> = None;
         let all = get_all_comments(&comments);
         assert!(all.is_empty());
+    }
+
+    #[test]
+    fn adding_and_removing_notes_keeps_the_formatting_of_the_others() {
+        let existing = r#"<comment ref="A1" authorId="0" shapeId="0"><text><r><rPr><rFont val="Arial"/><b val="false"/><i/><color rgb="FFFF0000"/></rPr><t xml:space="preserve"> red </t></r></text></comment>"#;
+        let xml = format!(
+            r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Ann</author></authors><commentList>{existing}</commentList></comments>"#
+        );
+        let mut comments = Some(sheetkit_xml::comments::parse_comments_xml(&xml).unwrap());
+        add_comment(
+            &mut comments,
+            &CommentConfig {
+                cell: "B2".to_string(),
+                author: "Bob".to_string(),
+                text: "New".to_string(),
+            },
+        );
+        let written = quick_xml::se::to_string(comments.as_ref().unwrap()).unwrap();
+        assert!(written.contains(existing), "{written}");
+        assert!(
+            written.contains(
+                r#"<comment ref="B2" authorId="1"><text><r><t>New</t></r></text></comment>"#
+            ),
+            "{written}"
+        );
+        assert!(remove_comment(&mut comments, "B2"));
+        let written = quick_xml::se::to_string(comments.as_ref().unwrap()).unwrap();
+        assert!(written.contains(existing), "{written}");
     }
 
     #[test]

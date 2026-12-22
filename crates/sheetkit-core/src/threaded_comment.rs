@@ -156,6 +156,7 @@ fn find_or_create_person_with_collision_check(
         id: id.clone(),
         user_id: user_id.map(|s| s.to_string()),
         provider_id: provider_id.map(|s| s.to_string()),
+        ..Default::default()
     });
     id
 }
@@ -965,8 +966,7 @@ mod tests {
         pl.persons.push(Person {
             display_name: "Existing".to_string(),
             id: "{EXISTING-PERSON-ID}".to_string(),
-            user_id: None,
-            provider_id: None,
+            ..Default::default()
         });
 
         let mut tc = Some(ThreadedComments {
@@ -979,6 +979,7 @@ mod tests {
                 text: "Pre-existing".to_string(),
                 ..Default::default()
             }],
+            ..Default::default()
         });
 
         let new_id = add_threaded_comment(
