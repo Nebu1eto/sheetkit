@@ -10,17 +10,13 @@ use sheetkit_xml::content_types::{mime_types, ContentTypeOverride, ContentTypes}
 use sheetkit_xml::relationships::{rel_types, Relationship, Relationships};
 use sheetkit_xml::workbook::{SheetEntry, WorkbookXml};
 use sheetkit_xml::worksheet::{
-    Pane, Selection, SheetFormatPr, SheetPr, SheetProtection, SheetView, SheetViews, TabColor,
-    WorksheetXml,
+    Pane, Selection, SheetProtection, SheetView, SheetViews, WorksheetXml,
 };
 
 use crate::error::{Echo, Error, Result};
 use crate::protection::legacy_password_hash;
 use crate::utils::cell_ref::cell_name_to_coordinates;
-use crate::utils::constants::{
-    DEFAULT_ROW_HEIGHT, MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MAX_SHEET_NAME_LENGTH,
-    SHEET_NAME_INVALID_CHARS,
-};
+use crate::utils::constants::{MAX_SHEET_NAME_LENGTH, SHEET_NAME_INVALID_CHARS};
 use crate::workbook::initialized_lock;
 
 /// Validate a sheet name according to Excel rules.
@@ -347,10 +343,10 @@ pub fn set_active_sheet_index(workbook_xml: &mut WorkbookXml, index: u32) {
 
 /// Configuration for sheet protection.
 ///
-/// All boolean fields default to `false`, meaning the corresponding action is
-/// forbidden when protection is enabled. Set a field to `true` to allow that
-/// action even when the sheet is protected.
-#[derive(Debug, Clone, Default)]
+/// A permission set to `true` allows the action while the sheet is protected,
+/// and `false` forbids it. The defaults match Excel: `select_locked_cells` and
+/// `select_unlocked_cells` are `true`, every other permission is `false`.
+#[derive(Debug, Clone)]
 pub struct SheetProtectionConfig {
     /// Optional password. Hashed with the legacy Excel algorithm.
     pub password: Option<String>,
@@ -382,37 +378,63 @@ pub struct SheetProtectionConfig {
     pub pivot_tables: bool,
 }
 
+impl Default for SheetProtectionConfig {
+    /// No password; only selecting locked and unlocked cells is allowed.
+    fn default() -> Self {
+        Self {
+            password: None,
+            select_locked_cells: true,
+            select_unlocked_cells: true,
+            format_cells: false,
+            format_columns: false,
+            format_rows: false,
+            insert_columns: false,
+            insert_rows: false,
+            insert_hyperlinks: false,
+            delete_columns: false,
+            delete_rows: false,
+            sort: false,
+            auto_filter: false,
+            pivot_tables: false,
+        }
+    }
+}
+
 /// Protect a sheet with optional password and permission settings.
 ///
-/// When a sheet is protected, users cannot edit cells unless specific
-/// permissions are granted via the config. The password is hashed using
-/// the legacy Excel algorithm.
+/// Locked cells cannot be edited while the sheet is protected. A `true` field
+/// in `config` allows the action; by default only `select_locked_cells` and
+/// `select_unlocked_cells` are `true`. The password is hashed using the legacy
+/// Excel algorithm.
 pub fn protect_sheet(ws: &mut WorksheetXml, config: &SheetProtectionConfig) -> Result<()> {
     let hashed = config.password.as_ref().map(|p| {
         let h = legacy_password_hash(p);
         format!("{:04X}", h)
     });
 
-    let to_opt = |v: bool| if v { Some(true) } else { None };
+    // The XML attributes mean "this action is locked", and an absent attribute
+    // takes the schema default: selection is unlocked, everything else locked.
+    let lock_selection = |allowed: bool| (!allowed).then_some(true);
+    let unlock = |allowed: bool| allowed.then_some(false);
 
     ws.sheet_protection = Some(SheetProtection {
         password: hashed,
         sheet: Some(true),
         objects: Some(true),
         scenarios: Some(true),
-        select_locked_cells: to_opt(config.select_locked_cells),
-        select_unlocked_cells: to_opt(config.select_unlocked_cells),
-        format_cells: to_opt(config.format_cells),
-        format_columns: to_opt(config.format_columns),
-        format_rows: to_opt(config.format_rows),
-        insert_columns: to_opt(config.insert_columns),
-        insert_rows: to_opt(config.insert_rows),
-        insert_hyperlinks: to_opt(config.insert_hyperlinks),
-        delete_columns: to_opt(config.delete_columns),
-        delete_rows: to_opt(config.delete_rows),
-        sort: to_opt(config.sort),
-        auto_filter: to_opt(config.auto_filter),
-        pivot_tables: to_opt(config.pivot_tables),
+        select_locked_cells: lock_selection(config.select_locked_cells),
+        select_unlocked_cells: lock_selection(config.select_unlocked_cells),
+        format_cells: unlock(config.format_cells),
+        format_columns: unlock(config.format_columns),
+        format_rows: unlock(config.format_rows),
+        insert_columns: unlock(config.insert_columns),
+        insert_rows: unlock(config.insert_rows),
+        insert_hyperlinks: unlock(config.insert_hyperlinks),
+        delete_columns: unlock(config.delete_columns),
+        delete_rows: unlock(config.delete_rows),
+        sort: unlock(config.sort),
+        auto_filter: unlock(config.auto_filter),
+        pivot_tables: unlock(config.pivot_tables),
     });
 
     Ok(())
@@ -430,80 +452,6 @@ pub fn is_sheet_protected(ws: &WorksheetXml) -> bool {
         .as_ref()
         .and_then(|p| p.sheet)
         .unwrap_or(false)
-}
-
-/// Set the tab color of a sheet using an RGB hex string (e.g. "FF0000" for red).
-pub fn set_tab_color(ws: &mut WorksheetXml, rgb: &str) -> Result<()> {
-    let sheet_pr = ws.sheet_pr.get_or_insert_with(SheetPr::default);
-    sheet_pr.tab_color = Some(TabColor {
-        rgb: Some(rgb.to_string()),
-        ..Default::default()
-    });
-    Ok(())
-}
-
-/// Get the tab color of a sheet as an RGB hex string.
-pub fn get_tab_color(ws: &WorksheetXml) -> Option<String> {
-    ws.sheet_pr
-        .as_ref()
-        .and_then(|pr| pr.tab_color.as_ref())
-        .and_then(|tc| tc.rgb.clone())
-}
-
-/// Set the default row height for a sheet.
-///
-/// Returns an error if the height exceeds [`MAX_ROW_HEIGHT`] (409).
-pub fn set_default_row_height(ws: &mut WorksheetXml, height: f64) -> Result<()> {
-    if height > MAX_ROW_HEIGHT {
-        return Err(Error::RowHeightExceeded {
-            height,
-            max: MAX_ROW_HEIGHT,
-        });
-    }
-    let fmt = ws.sheet_format_pr.get_or_insert(SheetFormatPr {
-        default_row_height: DEFAULT_ROW_HEIGHT,
-        ..Default::default()
-    });
-    fmt.default_row_height = height;
-    Ok(())
-}
-
-/// Get the default row height for a sheet.
-///
-/// Returns [`DEFAULT_ROW_HEIGHT`] (15.0) if no sheet format properties are set.
-pub fn get_default_row_height(ws: &WorksheetXml) -> f64 {
-    ws.sheet_format_pr
-        .as_ref()
-        .map(|f| f.default_row_height)
-        .unwrap_or(DEFAULT_ROW_HEIGHT)
-}
-
-/// Set the default column width for a sheet.
-///
-/// Valid range: `0.0 ..= 255.0` ([`MAX_COLUMN_WIDTH`]). Any other width,
-/// including NaN, returns [`Error::ColumnWidthExceeded`].
-pub fn set_default_col_width(ws: &mut WorksheetXml, width: f64) -> Result<()> {
-    if !(0.0..=MAX_COLUMN_WIDTH).contains(&width) {
-        return Err(Error::ColumnWidthExceeded {
-            width,
-            max: MAX_COLUMN_WIDTH,
-        });
-    }
-    let fmt = ws.sheet_format_pr.get_or_insert(SheetFormatPr {
-        default_row_height: DEFAULT_ROW_HEIGHT,
-        ..Default::default()
-    });
-    fmt.default_col_width = Some(width);
-    Ok(())
-}
-
-/// Get the default column width for a sheet.
-///
-/// Returns `None` if no default column width has been set.
-pub fn get_default_col_width(ws: &WorksheetXml) -> Option<f64> {
-    ws.sheet_format_pr
-        .as_ref()
-        .and_then(|f| f.default_col_width)
 }
 
 /// Set freeze panes on a worksheet.
@@ -823,7 +771,7 @@ mod tests {
     fn test_protect_sheet_with_permissions() {
         let mut ws = WorksheetXml::default();
         let config = SheetProtectionConfig {
-            password: None,
+            select_locked_cells: false,
             format_cells: true,
             insert_rows: true,
             delete_columns: true,
@@ -832,134 +780,13 @@ mod tests {
         };
         protect_sheet(&mut ws, &config).unwrap();
 
-        let prot = ws.sheet_protection.as_ref().unwrap();
-        assert_eq!(prot.format_cells, Some(true));
-        assert_eq!(prot.insert_rows, Some(true));
-        assert_eq!(prot.delete_columns, Some(true));
-        assert_eq!(prot.sort, Some(true));
-        // Fields not set should be None (meaning forbidden)
-        assert!(prot.format_columns.is_none());
-        assert!(prot.format_rows.is_none());
-        assert!(prot.insert_columns.is_none());
-        assert!(prot.insert_hyperlinks.is_none());
-        assert!(prot.delete_rows.is_none());
-        assert!(prot.auto_filter.is_none());
-        assert!(prot.pivot_tables.is_none());
-        assert!(prot.select_locked_cells.is_none());
-        assert!(prot.select_unlocked_cells.is_none());
-    }
-
-    // -- Tab color tests --
-
-    #[test]
-    fn test_set_tab_color() {
-        let mut ws = WorksheetXml::default();
-        set_tab_color(&mut ws, "FF0000").unwrap();
-
-        assert!(ws.sheet_pr.is_some());
-        let tab_color = ws.sheet_pr.as_ref().unwrap().tab_color.as_ref().unwrap();
-        assert_eq!(tab_color.rgb, Some("FF0000".to_string()));
-    }
-
-    #[test]
-    fn test_get_tab_color() {
-        let mut ws = WorksheetXml::default();
-        set_tab_color(&mut ws, "00FF00").unwrap();
-        assert_eq!(get_tab_color(&ws), Some("00FF00".to_string()));
-    }
-
-    #[test]
-    fn test_get_tab_color_none() {
-        let ws = WorksheetXml::default();
-        assert_eq!(get_tab_color(&ws), None);
-    }
-
-    // -- Default row height tests --
-
-    #[test]
-    fn test_set_default_row_height() {
-        let mut ws = WorksheetXml::default();
-        set_default_row_height(&mut ws, 20.0).unwrap();
-
-        assert!(ws.sheet_format_pr.is_some());
+        let xml = quick_xml::se::to_string(ws.sheet_protection.as_ref().unwrap()).unwrap();
         assert_eq!(
-            ws.sheet_format_pr.as_ref().unwrap().default_row_height,
-            20.0
+            xml,
+            "<SheetProtection sheet=\"true\" objects=\"true\" scenarios=\"true\" \
+             selectLockedCells=\"true\" formatCells=\"false\" insertRows=\"false\" \
+             deleteColumns=\"false\" sort=\"false\"/>"
         );
-    }
-
-    #[test]
-    fn test_get_default_row_height() {
-        let ws = WorksheetXml::default();
-        assert_eq!(get_default_row_height(&ws), DEFAULT_ROW_HEIGHT);
-
-        let mut ws2 = WorksheetXml::default();
-        set_default_row_height(&mut ws2, 25.0).unwrap();
-        assert_eq!(get_default_row_height(&ws2), 25.0);
-    }
-
-    #[test]
-    fn test_set_default_row_height_exceeds_max() {
-        let mut ws = WorksheetXml::default();
-        let result = set_default_row_height(&mut ws, 500.0);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            Error::RowHeightExceeded { .. }
-        ));
-    }
-
-    // -- Default column width tests --
-
-    #[test]
-    fn test_set_default_col_width() {
-        let mut ws = WorksheetXml::default();
-        set_default_col_width(&mut ws, 12.0).unwrap();
-
-        assert!(ws.sheet_format_pr.is_some());
-        assert_eq!(
-            ws.sheet_format_pr.as_ref().unwrap().default_col_width,
-            Some(12.0)
-        );
-    }
-
-    #[test]
-    fn test_get_default_col_width() {
-        let ws = WorksheetXml::default();
-        assert_eq!(get_default_col_width(&ws), None);
-
-        let mut ws2 = WorksheetXml::default();
-        set_default_col_width(&mut ws2, 18.5).unwrap();
-        assert_eq!(get_default_col_width(&ws2), Some(18.5));
-    }
-
-    #[test]
-    fn test_set_default_col_width_exceeds_max() {
-        let mut ws = WorksheetXml::default();
-        let result = set_default_col_width(&mut ws, 300.0);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            Error::ColumnWidthExceeded { .. }
-        ));
-    }
-
-    #[test]
-    fn test_set_default_col_width_rejects_widths_outside_range() {
-        for width in [f64::NAN, -1.0, -0.5, f64::INFINITY, f64::NEG_INFINITY] {
-            let mut ws = WorksheetXml::default();
-            let result = set_default_col_width(&mut ws, width);
-            assert!(
-                matches!(result, Err(Error::ColumnWidthExceeded { max, .. }) if max == MAX_COLUMN_WIDTH),
-                "{width}: {result:?}"
-            );
-            assert_eq!(get_default_col_width(&ws), None, "{width}");
-        }
-        for width in [0.0, MAX_COLUMN_WIDTH] {
-            let mut ws = WorksheetXml::default();
-            set_default_col_width(&mut ws, width).unwrap();
-            assert_eq!(get_default_col_width(&ws), Some(width));
-        }
     }
 
     // -- Existing tests below --
