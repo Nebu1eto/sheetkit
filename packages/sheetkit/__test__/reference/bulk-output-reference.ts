@@ -4,6 +4,10 @@
  * used only by bulk-output-equivalence.spec.ts to prove that the tuned code
  * keeps every output identical. Each body reads a row buffer that the caller
  * produces with the options the library method would use.
+ *
+ * Two later behaviour changes are applied to the copies: strings keep a
+ * leading byte order mark, and toJSON derives unique keys from the header row
+ * (see `headerKeys`).
  */
 import assert from 'node:assert';
 import {
@@ -71,7 +75,7 @@ const MAX_POSITIONAL_CELLS = 10_000_000;
 /** Positional cells allowed per occupied cell when that exceeds `MAX_POSITIONAL_CELLS`. */
 const POSITIONAL_CELLS_PER_OCCUPIED_CELL = 4;
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeUtf8(bytes: Uint8Array): string {
   try {
@@ -1064,6 +1068,21 @@ function jsonKeysAvoidPrototype(keys: ReadonlyArray<string | undefined>): boolea
   return true;
 }
 
+/** Header texts as unique keys: column letters for empty ones, then `_2`, `_3`, ... */
+function headerKeys(minCol: number, texts: string[]): string[] {
+  const keys: string[] = [];
+
+  for (const [index, text] of texts.entries()) {
+    const base = text || columnNumberToLetter(minCol + index);
+    let key = base;
+
+    for (let suffix = 2; keys.includes(key); suffix++) key = `${base}_${suffix}`;
+    keys.push(key);
+  }
+
+  return keys;
+}
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -1113,11 +1132,14 @@ export function referenceToJson(buf: Buffer, options?: ToJsonOptions): Record<st
     if (Array.isArray(headerOpt)) {
       keys = headerOpt;
     } else if (headerOpt === true || headerOpt === undefined) {
-      keys = [];
+      const texts = new Map(
+        rows[0].cells.map(({ column, value }) => [column, cellValueToString(value)]),
+      );
 
-      for (const { column, value } of rows[0].cells) {
-        keys[column - sd.minCol] = cellValueToString(value);
-      }
+      keys = headerKeys(
+        sd.minCol,
+        Array.from({ length: sd.colCount }, (_, i) => texts.get(sd.minCol + i) ?? ''),
+      );
 
       dataStartIndex = 1;
     }
@@ -1182,7 +1204,10 @@ export function referenceToJson(buf: Buffer, options?: ToJsonOptions): Record<st
     keys = headerOpt;
     dataStartIndex = 0;
   } else if (headerOpt === true || headerOpt === undefined) {
-    keys = rows[0].map((v) => cellValueToString(v));
+    keys = headerKeys(
+      sd.minCol,
+      rows[0].map((v) => cellValueToString(v)),
+    );
     dataStartIndex = 1;
   } else {
     const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);

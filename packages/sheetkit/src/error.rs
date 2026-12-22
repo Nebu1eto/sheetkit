@@ -150,10 +150,6 @@ impl SavePathTask {
             resource_error: None,
         }
     }
-
-    pub(crate) fn into_async_task(self) -> AsyncTask<Self> {
-        AsyncTask::new(self)
-    }
 }
 
 #[napi]
@@ -197,10 +193,6 @@ impl WriteBufferTask {
             limits,
             resource_error: None,
         }
-    }
-
-    pub(crate) fn into_async_task(self) -> AsyncTask<Self> {
-        AsyncTask::new(self)
     }
 }
 
@@ -249,10 +241,6 @@ impl SavePasswordTask {
             symlinks,
             resource_error: None,
         }
-    }
-
-    pub(crate) fn into_async_task(self) -> AsyncTask<Self> {
-        AsyncTask::new(self)
     }
 }
 
@@ -313,7 +301,7 @@ impl Task for WriteBufferTask {
     }
 }
 
-pub(crate) struct OpenPathTask {
+pub struct OpenPathTask {
     path: String,
     options: sheetkit_core::workbook::OpenOptions,
     resource_error: Option<ResourceLimitError>,
@@ -358,7 +346,7 @@ impl Task for OpenPathTask {
     }
 }
 
-pub(crate) struct OpenBufferTask {
+pub struct OpenBufferTask {
     data: Vec<u8>,
     options: sheetkit_core::workbook::OpenOptions,
     resource_error: Option<ResourceLimitError>,
@@ -405,7 +393,7 @@ impl Task for OpenBufferTask {
     }
 }
 
-pub(crate) struct OpenPasswordTask {
+pub struct OpenPasswordTask {
     path: String,
     password: zeroize::Zeroizing<String>,
     options: sheetkit_core::workbook::OpenOptions,
@@ -460,7 +448,7 @@ impl Task for OpenPasswordTask {
     }
 }
 
-pub(crate) struct OpenBufferPasswordTask {
+pub struct OpenBufferPasswordTask {
     data: Vec<u8>,
     password: zeroize::Zeroizing<String>,
     options: sheetkit_core::workbook::OpenOptions,

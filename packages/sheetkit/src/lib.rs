@@ -6,15 +6,17 @@ mod stream;
 mod types;
 
 use napi::bindgen_prelude::*;
+use napi::Task;
 #[cfg(target_os = "wasi")]
 use napi_derive::module_init;
 use napi_derive::napi;
 
-use sheetkit_core::cell::CellValue;
+use sheetkit_core::cell::{CellValue, DateSystem};
 use sheetkit_core::chart::{ChartConfig, ChartSeries, View3DConfig};
 use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::conditional::ConditionalFormatRule;
 use sheetkit_core::doc_props::CustomPropertyValue;
+use sheetkit_core::hyperlink::CellHyperlink;
 use sheetkit_core::image::ImageConfig;
 use sheetkit_core::page_layout::PageMarginsConfig;
 use sheetkit_core::pivot::{PivotDataField, PivotField, PivotTableConfig};
@@ -318,6 +320,16 @@ fn validate_stream_batch_size(
     sheetkit_core::stream_reader::validate_stream_batch_size_u64(batch_size as u64)
 }
 
+/// Run a save on the worker pool and return its promise.
+///
+/// A method that returns an `AsyncTask` keeps napi's borrow of `self` until
+/// the task settles, and every mutating method then fails with napi's own
+/// message. The task holds its own reference to the core workbook, so the
+/// borrow is not needed, and `Workbook::inner_mut` reports the pending save.
+fn spawn_save<'env, T: Task + 'env>(env: &Env, task: T) -> Result<PromiseRaw<'env, T::JsValue>> {
+    Ok(env.spawn(task)?.promise_object())
+}
+
 /// Excel workbook for reading and writing .xlsx files.
 #[napi]
 pub struct Workbook {
@@ -331,6 +343,8 @@ impl Workbook {
         }
     }
 
+    /// The core workbook for a change. Fails while an async save, which reads
+    /// the same workbook on another thread, has not settled.
     fn inner_mut(&mut self) -> Result<&mut sheetkit_core::workbook::Workbook> {
         std::sync::Arc::get_mut(&mut self.inner)
             .ok_or_else(|| Error::from_reason("workbook has an async save operation in progress"))
@@ -362,7 +376,6 @@ impl Workbook {
     }
 
     /// Open an existing .xlsx file from disk asynchronously.
-    #[allow(private_interfaces)]
     #[napi(catch_unwind)]
     pub fn open(
         env: Env,
@@ -393,22 +406,21 @@ impl Workbook {
     }
 
     /// Save the workbook to a .xlsx file using destination-preserving atomic replacement.
-    #[allow(private_interfaces)]
-    #[napi(catch_unwind)]
+    #[napi(catch_unwind, ts_return_type = "Promise<void>")]
     pub fn save(
         &self,
         env: Env,
         path: String,
         limits: Option<JsSaveLimits>,
         options: Option<JsSaveOptions>,
-    ) -> Result<AsyncTask<SavePathTask>> {
+    ) -> Result<PromiseRaw<'_, ()>> {
         let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
             .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
-        Ok(
-            SavePathTask::new(self.inner.clone(), path, limits, options, symlinks)
-                .into_async_task(),
+        spawn_save(
+            &env,
+            SavePathTask::new(self.inner.clone(), path, limits, options, symlinks),
         )
     }
 
@@ -428,7 +440,6 @@ impl Workbook {
     }
 
     /// Open a workbook from an in-memory Buffer asynchronously.
-    #[allow(private_interfaces)]
     #[napi(catch_unwind)]
     pub fn open_buffer(
         env: Env,
@@ -462,7 +473,6 @@ impl Workbook {
     }
 
     /// Open an encrypted .xlsx file using a password asynchronously.
-    #[allow(private_interfaces)]
     #[napi(catch_unwind)]
     pub fn open_with_password(
         env: Env,
@@ -496,7 +506,6 @@ impl Workbook {
     }
 
     /// Open an encrypted workbook from an in-memory Buffer asynchronously.
-    #[allow(private_interfaces)]
     #[napi(catch_unwind)]
     pub fn open_buffer_with_password(
         env: Env,
@@ -530,16 +539,15 @@ impl Workbook {
     }
 
     /// Serialize the workbook to an in-memory Buffer asynchronously.
-    #[allow(private_interfaces)]
     #[napi(catch_unwind)]
     pub fn write_buffer(
         &self,
         env: Env,
         limits: Option<JsSaveLimits>,
-    ) -> Result<AsyncTask<WriteBufferTask>> {
+    ) -> Result<PromiseRaw<'_, Buffer>> {
         let limits = js_save_limits_to_core(limits.as_ref(), self.inner.default_save_limits())
             .map_err(|error| map_core_error(&env, error))?;
-        Ok(WriteBufferTask::new(self.inner.clone(), limits).into_async_task())
+        spawn_save(&env, WriteBufferTask::new(self.inner.clone(), limits))
     }
 
     /// Save the workbook as an encrypted .xlsx file.
@@ -570,8 +578,7 @@ impl Workbook {
     }
 
     /// Save an encrypted workbook for the TypeScript async rejection bridge.
-    #[allow(private_interfaces)]
-    #[napi(catch_unwind)]
+    #[napi(catch_unwind, ts_return_type = "Promise<void>")]
     pub fn save_with_password(
         &self,
         env: Env,
@@ -579,21 +586,23 @@ impl Workbook {
         password: Utf16String,
         limits: Option<JsCryptLimits>,
         options: Option<JsSaveOptions>,
-    ) -> Result<AsyncTask<SavePasswordTask>> {
+    ) -> Result<PromiseRaw<'_, ()>> {
         let password = js_password(password).map_err(|error| map_core_error(&env, error))?;
         let limits = js_crypt_limits_to_core(limits.as_ref(), self.inner.default_crypt_limits())
             .map_err(|error| map_core_error(&env, error))?;
         let symlinks = js_save_symlink_policy_to_core(options.as_ref());
         let options = js_save_options_to_core(options.as_ref());
-        Ok(SavePasswordTask::new(
-            self.inner.clone(),
-            path,
-            password,
-            limits,
-            options,
-            symlinks,
+        spawn_save(
+            &env,
+            SavePasswordTask::new(
+                self.inner.clone(),
+                path,
+                password,
+                limits,
+                options,
+                symlinks,
+            ),
         )
-        .into_async_task())
     }
 
     /// Get the names of all sheets in workbook order.
@@ -853,6 +862,24 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
+    /// Remove `count` rows starting at the given 1-based row number and shift
+    /// the rows below them up. The part of the band past the last row is
+    /// ignored, and a count of 0 changes nothing.
+    #[napi(catch_unwind)]
+    pub fn remove_rows(
+        &mut self,
+        env: Env,
+        sheet: String,
+        start_row: f64,
+        count: f64,
+    ) -> Result<()> {
+        let start_row = checked_u32("startRow", start_row).map_err(invalid_arg)?;
+        let count = checked_u32("count", count).map_err(invalid_arg)?;
+        self.inner_mut()?
+            .remove_rows(&sheet, start_row, count)
+            .map_err(|error| map_core_error(&env, error))
+    }
+
     /// Duplicate a row (1-based).
     #[napi(catch_unwind)]
     pub fn duplicate_row(&mut self, env: Env, sheet: String, row: f64) -> Result<()> {
@@ -1010,6 +1037,17 @@ impl Workbook {
     pub fn remove_col(&mut self, env: Env, sheet: String, col: String) -> Result<()> {
         self.inner_mut()?
             .remove_col(&sheet, &col)
+            .map_err(|error| map_core_error(&env, error))
+    }
+
+    /// Remove `count` columns starting at the given column letter and shift
+    /// the columns to their right left. The part of the band past the last
+    /// column is ignored, and a count of 0 changes nothing.
+    #[napi(catch_unwind)]
+    pub fn remove_cols(&mut self, env: Env, sheet: String, col: String, count: f64) -> Result<()> {
+        let count = checked_u32("count", count).map_err(invalid_arg)?;
+        self.inner_mut()?
+            .remove_cols(&sheet, &col, count)
             .map_err(|error| map_core_error(&env, error))
     }
 
@@ -1293,15 +1331,17 @@ impl Workbook {
             validation_type: parse_validation_type(&config.validation_type)?,
             operator: config
                 .operator
-                .as_ref()
-                .and_then(|s| parse_validation_operator(s)),
+                .as_deref()
+                .map(parse_validation_operator)
+                .transpose()?,
             formula1: config.formula1,
             formula2: config.formula2,
             allow_blank: config.allow_blank.unwrap_or(false),
             error_style: config
                 .error_style
-                .as_ref()
-                .and_then(|s| parse_error_style(s)),
+                .as_deref()
+                .map(parse_error_style)
+                .transpose()?,
             error_title: config.error_title,
             error_message: config.error_message,
             prompt_title: config.prompt_title,
@@ -1529,15 +1569,19 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Add a person to the person list. Returns the person ID.
+    /// Add a person to the person list. Returns the person ID, which is the
+    /// existing one when the list already names the person. Throws when the
+    /// person list of the opened file cannot be read.
     #[napi(catch_unwind)]
-    pub fn add_person(&mut self, input: JsPersonInput) -> Result<String> {
+    pub fn add_person(&mut self, env: Env, input: JsPersonInput) -> Result<String> {
         let core_input = PersonInput {
             display_name: input.display_name,
             user_id: input.user_id,
             provider_id: input.provider_id,
         };
-        Ok(self.inner_mut()?.add_person(&core_input))
+        self.inner_mut()?
+            .try_add_person(&core_input)
+            .map_err(|error| map_core_error(&env, error))
     }
 
     /// Get all persons in the person list.
@@ -1635,10 +1679,12 @@ impl Workbook {
         core_app_props_to_js(&self.inner.get_app_props())
     }
 
-    /// Set a custom property. Value can be string, number, or boolean.
+    /// Set a custom property. Value can be string, number, or boolean. A
+    /// number must be finite.
     #[napi(catch_unwind)]
     pub fn set_custom_property(
         &mut self,
+        env: Env,
         name: String,
         value: Either3<String, f64, bool>,
     ) -> Result<()> {
@@ -1653,8 +1699,9 @@ impl Workbook {
             }
             Either3::C(b) => CustomPropertyValue::Bool(b),
         };
-        self.inner_mut()?.set_custom_property(&name, prop_value);
-        Ok(())
+        self.inner_mut()?
+            .try_set_custom_property(&name, prop_value)
+            .map_err(|error| map_core_error(&env, error))
     }
 
     /// Get a custom property value, or null if not found.
@@ -1771,9 +1818,14 @@ impl Workbook {
     pub fn set_page_setup(&mut self, env: Env, sheet: String, setup: JsPageSetup) -> Result<()> {
         let orientation = setup
             .orientation
-            .as_ref()
-            .and_then(|s| parse_orientation(s));
-        let paper_size = setup.paper_size.as_ref().and_then(|s| parse_paper_size(s));
+            .as_deref()
+            .map(parse_orientation)
+            .transpose()?;
+        let paper_size = setup
+            .paper_size
+            .as_deref()
+            .map(parse_paper_size)
+            .transpose()?;
         self.inner_mut()?
             .set_page_setup(
                 &sheet,
@@ -1909,13 +1961,11 @@ impl Workbook {
         opts: JsHyperlinkOptions,
         policy: Option<JsHyperlinkPolicy>,
     ) -> Result<()> {
-        let link = parse_hyperlink_type(&opts)?;
-        if let Some(policy) = policy {
-            sheetkit_core::hyperlink::HyperlinkPolicy {
-                allowed_schemes: policy.allowed_schemes,
-            }
-            .check(&link)
-            .map_err(|error| map_core_error(&env, error))?;
+        let link = parse_hyperlink_type(&opts.link_type, &opts.target)?;
+        if let Some(policy) = policy.map(js_hyperlink_policy_to_core) {
+            policy
+                .check(&link)
+                .map_err(|error| map_core_error(&env, error))?;
         }
         self.inner_mut()?
             .set_cell_hyperlink(
@@ -1925,6 +1975,39 @@ impl Workbook {
                 opts.display.as_deref(),
                 opts.tooltip.as_deref(),
             )
+            .map_err(|error| map_core_error(&env, error))
+    }
+
+    /// Set several hyperlinks on a sheet. The result is the same as calling
+    /// setCellHyperlink for each entry in order, but the links already on the
+    /// sheet are read only once. An invalid entry, or one that `policy`
+    /// rejects, throws and leaves the sheet unchanged.
+    #[napi(catch_unwind)]
+    pub fn set_cell_hyperlinks(
+        &mut self,
+        env: Env,
+        sheet: String,
+        links: Vec<JsCellHyperlink>,
+        policy: Option<JsHyperlinkPolicy>,
+    ) -> Result<()> {
+        let policy = policy.map(js_hyperlink_policy_to_core);
+        let mut core_links: Vec<CellHyperlink<'_>> = Vec::with_capacity(links.len());
+        for entry in &links {
+            let link = parse_hyperlink_type(&entry.link_type, &entry.target)?;
+            if let Some(policy) = &policy {
+                policy
+                    .check(&link)
+                    .map_err(|error| map_core_error(&env, error))?;
+            }
+            core_links.push((
+                &entry.cell,
+                link,
+                entry.display.as_deref(),
+                entry.tooltip.as_deref(),
+            ));
+        }
+        self.inner_mut()?
+            .set_cell_hyperlinks(&sheet, &core_links)
             .map_err(|error| map_core_error(&env, error))
     }
 
@@ -2223,7 +2306,10 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Evaluate a formula string against the current workbook data.
+    /// Evaluate a formula string against the current workbook data. A failure
+    /// that Excel shows in a cell is returned as its error text, such as
+    /// "#DIV/0!" or "#NAME?"; syntax errors, circular references, and
+    /// exceeded limits throw.
     #[napi(catch_unwind)]
     pub fn evaluate_formula(
         &self,
@@ -2538,7 +2624,10 @@ impl Workbook {
             .map_err(|error| map_core_error(&env, error))
     }
 
-    /// Protect a sheet with optional password and permission settings.
+    /// Protect a sheet with optional password and permission settings. A
+    /// permission set to true allows the action. Without `config`, or for a
+    /// field left out, selecting cells is allowed and every other action is
+    /// not.
     #[napi(catch_unwind)]
     pub fn protect_sheet(
         &mut self,
@@ -2579,17 +2668,12 @@ impl Workbook {
         sheet: String,
         opts: JsSheetViewOptions,
     ) -> Result<()> {
-        use sheetkit_core::sheet::ViewMode;
         let core_opts = sheetkit_core::sheet::SheetViewOptions {
             show_gridlines: opts.show_gridlines,
             show_formulas: opts.show_formulas,
             show_row_col_headers: opts.show_row_col_headers,
             zoom_scale: checked_opt_u32("zoomScale", opts.zoom_scale).map_err(invalid_arg)?,
-            view_mode: opts.view_mode.as_deref().map(|s| match s {
-                "pageBreak" | "pageBreakPreview" => ViewMode::PageBreak,
-                "pageLayout" => ViewMode::PageLayout,
-                _ => ViewMode::Normal,
-            }),
+            view_mode: opts.view_mode.as_deref().map(parse_view_mode).transpose()?,
             top_left_cell: opts.top_left_cell,
         };
         self.inner_mut()?
@@ -2615,14 +2699,40 @@ impl Workbook {
     }
 
     /// Get the workbook format ("xlsx", "xlsm", "xltx", "xltm", "xlam").
-    #[napi(catch_unwind)]
-    pub fn get_format(&self) -> String {
+    #[napi(
+        catch_unwind,
+        ts_return_type = "'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam'"
+    )]
+    pub fn get_format(&self) -> &'static str {
         match self.inner.format() {
-            WorkbookFormat::Xlsx => "xlsx".to_string(),
-            WorkbookFormat::Xlsm => "xlsm".to_string(),
-            WorkbookFormat::Xltx => "xltx".to_string(),
-            WorkbookFormat::Xltm => "xltm".to_string(),
-            WorkbookFormat::Xlam => "xlam".to_string(),
+            WorkbookFormat::Xlsx => "xlsx",
+            WorkbookFormat::Xlsm => "xlsm",
+            WorkbookFormat::Xltx => "xltx",
+            WorkbookFormat::Xltm => "xltm",
+            WorkbookFormat::Xlam => "xlam",
+        }
+    }
+
+    /// Set the workbook format, which decides the content type of the
+    /// workbook part in the next save. Unknown names throw.
+    #[napi(catch_unwind)]
+    pub fn set_format(
+        &mut self,
+        #[napi(ts_arg_type = "'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam'")] format: String,
+    ) -> Result<()> {
+        let format = parse_workbook_format(&format)?;
+        self.inner_mut()?.set_format(format);
+        Ok(())
+    }
+
+    /// The date system of the workbook: "1904" for files that count days from
+    /// 1904-01-01, "1900" for all others. Date serials that this API returns
+    /// and accepts count from 1900 in both systems.
+    #[napi(catch_unwind, getter, ts_return_type = "'1900' | '1904'")]
+    pub fn date_system(&self) -> &'static str {
+        match self.inner.date_system() {
+            DateSystem::V1900 => "1900",
+            DateSystem::V1904 => "1904",
         }
     }
 
@@ -2895,6 +3005,9 @@ impl NativeSheetStreamReader {
     }
 
     /// Returns true if there are potentially more rows to read.
+    ///
+    /// @deprecated SheetKit does not use it. Read until `nextBatch` returns
+    /// null instead.
     #[napi(catch_unwind)]
     pub fn has_more(&self) -> Result<bool> {
         let reader = self

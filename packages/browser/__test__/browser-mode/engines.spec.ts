@@ -8,8 +8,9 @@ import {
 } from '../../dist/index.js';
 import {
   additionChain,
-  CHAIN_WITHIN_CEILING,
+  CHAIN_LINKS,
   DEEPEST_FORMULAS,
+  FORMULA_PAST_CEILING,
   referenceChain,
 } from './formulas.js';
 import { readZip, storedEntry, writeZip } from './zip.js';
@@ -28,10 +29,7 @@ const TABLE_DEPTH_CAP = 128;
 /** Deepest element nesting the XML reader accepts, counting the root. */
 const XML_DEPTH_LIMIT = 65_535;
 
-/**
- * Ceiling of the weighted native recursion of one evaluation on WebAssembly.
- * A chain of plain references passes it by one unit at its 153rd link.
- */
+/** Ceiling of the weighted native recursion of one evaluation on WebAssembly. */
 const WASM_RECURSION_LIMIT = 2_600;
 
 /** What `worker.ts` answers: computed values by name. */
@@ -266,28 +264,36 @@ describe('@sheetkit/browser in a real browser', () => {
       chain: 1_024,
     });
 
-    // The module bounds the native stack that evaluation recurses through,
-    // so in a worker too a chain of formula cells past that bound fails with
-    // the limit error, and the module keeps evaluating.
+    // The module bounds the native stack that evaluation recurses through, so
+    // in a worker too a formula past that bound fails with the limit error,
+    // and the module keeps evaluating. A chain of formula cells does not
+    // recurse as deep as it is long, so 1,000 links give their value.
     const chained = new Workbook();
 
-    referenceChain(chained, 'B', CHAIN_WITHIN_CEILING);
-    expect(chained.evaluateFormula('Sheet1', 'B1')).toBe(7);
+    referenceChain(chained, 'A', CHAIN_LINKS);
+    expect(chained.evaluateFormula('Sheet1', 'A1')).toBe(7);
+
+    const past = resourceLimitErrorOf(() =>
+      chained.evaluateFormula('Sheet1', FORMULA_PAST_CEILING),
+    );
+
+    expect(past.limit).toBe(BigInt(WASM_RECURSION_LIMIT));
+    expect(past.observed).toBeGreaterThan(past.limit);
     expect(await askWorker('cells')).toEqual({
       past: {
         message:
           'resource limit exceeded: operation=formula_calculate category=formula ' +
           `dimension=nesting_depth limit=${WASM_RECURSION_LIMIT} ` +
-          `observed=${WASM_RECURSION_LIMIT + 1} stage=calculate`,
+          `observed=${past.observed} stage=calculate`,
         code: 'resource_limit_exceeded',
         operation: 'formula_calculate',
         category: 'formula',
         dimension: 'nesting_depth',
         limit: String(WASM_RECURSION_LIMIT),
-        observed: String(WASM_RECURSION_LIMIT + 1),
+        observed: String(past.observed),
         stage: 'calculate',
       },
-      within: 7,
+      chain: 7,
     });
   });
 

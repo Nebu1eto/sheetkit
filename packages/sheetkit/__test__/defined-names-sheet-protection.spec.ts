@@ -1,7 +1,8 @@
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Workbook } from '../index.js';
+import { type JsSheetProtectionConfig, Workbook } from '../index.js';
+import { entryText, readZip } from './helpers/zip.js';
 
 const TEST_DIR = import.meta.dirname;
 
@@ -166,6 +167,46 @@ describe('Sheet Protection', () => {
       sort: true,
     });
     expect(wb.isSheetProtected('Sheet1')).toBe(true);
+  });
+
+  it('should allow the actions set to true and lock the others in the saved XML', () => {
+    const attributes = (config?: JsSheetProtectionConfig): string[] => {
+      const wb = new Workbook();
+      wb.protectSheet('Sheet1', config);
+      const xml = entryText(readZip(wb.writeBufferSync()), 'xl/worksheets/sheet1.xml');
+      const element = /<sheetProtection ([^>]*)\/>/.exec(xml);
+
+      return (element?.[1] ?? '').split(' ').sort();
+    };
+
+    // The attributes mean "locked": the two selection attributes default to
+    // false in the schema, all others to true.
+    const locked = ['objects="true"', 'scenarios="true"', 'sheet="true"'];
+
+    expect(attributes()).toEqual(locked);
+    expect(attributes({})).toEqual(locked);
+    expect(attributes({ selectLockedCells: true, formatCells: false })).toEqual(locked);
+    expect(attributes({ formatCells: true, sort: true })).toEqual(
+      ['formatCells="false"', ...locked, 'sort="false"'].sort(),
+    );
+    expect(attributes({ selectLockedCells: false, selectUnlockedCells: false })).toEqual(
+      [...locked, 'selectLockedCells="true"', 'selectUnlockedCells="true"'].sort(),
+    );
+    expect(
+      attributes({
+        formatCells: true,
+        formatColumns: true,
+        formatRows: true,
+        insertColumns: true,
+        insertRows: true,
+        insertHyperlinks: true,
+        deleteColumns: true,
+        deleteRows: true,
+        sort: true,
+        autoFilter: true,
+        pivotTables: true,
+      }),
+    ).toHaveLength(locked.length + 11);
   });
 
   it('should unprotect a sheet', () => {

@@ -1,9 +1,9 @@
 import { type CellValue, isResourceLimitError, Workbook } from '../../dist/index.js';
 import {
   additionChain,
-  CHAIN_PAST_CEILING,
-  CHAIN_WITHIN_CEILING,
+  CHAIN_LINKS,
   DEEPEST_FORMULAS,
+  FORMULA_PAST_CEILING,
   referenceChain,
 } from './formulas.js';
 
@@ -44,19 +44,18 @@ function limitErrorOf(call: () => void) {
 /**
  * Answer bytes with what the workbook they hold reads back as, `nesting`
  * with the values of the deepest accepted formulas, and `cells` with the
- * error of a chain of formula cells past the recursion ceiling and then the
- * value of one within it.
+ * error of one formula past the recursion ceiling and then the value of a
+ * long chain of formula cells.
  */
 self.onmessage = (event: MessageEvent<Uint8Array | 'nesting' | 'cells'>) => {
   if (event.data === 'cells') {
     const workbook = new Workbook();
 
-    referenceChain(workbook, 'A', CHAIN_PAST_CEILING);
-    referenceChain(workbook, 'B', CHAIN_WITHIN_CEILING);
+    referenceChain(workbook, 'A', CHAIN_LINKS);
 
-    const past = limitErrorOf(() => workbook.evaluateFormula('Sheet1', 'A1'));
+    const past = limitErrorOf(() => workbook.evaluateFormula('Sheet1', FORMULA_PAST_CEILING));
 
-    self.postMessage({ past, within: evaluate(workbook, 'B1') });
+    self.postMessage({ past, chain: evaluate(workbook, 'A1') });
 
     return;
   }

@@ -8,10 +8,11 @@ use sheetkit_core::conditional::{
     CfOperator, CfValueType, ConditionalFormatRule, ConditionalFormatType, ConditionalStyle,
 };
 use sheetkit_core::doc_props::{AppProperties, DocProperties};
-use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkType};
+use sheetkit_core::hyperlink::{HyperlinkInfo, HyperlinkPolicy, HyperlinkType};
 use sheetkit_core::image::ImageFormat;
 use sheetkit_core::page_layout::{Orientation, PaperSize};
 use sheetkit_core::pivot::AggregateFunction;
+use sheetkit_core::sheet::ViewMode;
 use sheetkit_core::style::{
     AlignmentStyle, BorderLineStyle, BorderSideStyle, BorderStyle, FillStyle, FontStyle,
     HorizontalAlign, NumFmtStyle, PatternType, ProtectionStyle, Style, StyleColor, VerticalAlign,
@@ -19,6 +20,7 @@ use sheetkit_core::style::{
 use sheetkit_core::validation::{
     DataValidationConfig, ErrorStyle, ValidationOperator, ValidationType,
 };
+use sheetkit_core::workbook::WorkbookFormat;
 
 use crate::types::*;
 
@@ -96,18 +98,21 @@ pub(crate) fn parse_column_name(col: &str) -> napi::Result<u32> {
         .map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
-pub(crate) fn parse_paper_size(s: &str) -> Option<PaperSize> {
-    match s.to_lowercase().as_str() {
-        "letter" => Some(PaperSize::Letter),
-        "tabloid" => Some(PaperSize::Tabloid),
-        "legal" => Some(PaperSize::Legal),
-        "a3" => Some(PaperSize::A3),
-        "a4" => Some(PaperSize::A4),
-        "a5" => Some(PaperSize::A5),
-        "b4" => Some(PaperSize::B4),
-        "b5" => Some(PaperSize::B5),
-        _ => None,
-    }
+const PAPER_SIZES: &[&str] = &["letter", "tabloid", "legal", "a3", "a4", "a5", "b4", "b5"];
+
+/// Parse a paper size name (case-insensitive). Unknown names are rejected.
+pub(crate) fn parse_paper_size(s: &str) -> Result<PaperSize> {
+    Ok(match s.to_lowercase().as_str() {
+        "letter" => PaperSize::Letter,
+        "tabloid" => PaperSize::Tabloid,
+        "legal" => PaperSize::Legal,
+        "a3" => PaperSize::A3,
+        "a4" => PaperSize::A4,
+        "a5" => PaperSize::A5,
+        "b4" => PaperSize::B4,
+        "b5" => PaperSize::B5,
+        _ => return Err(unknown_enum_error("paper size", s, PAPER_SIZES)),
+    })
 }
 
 pub(crate) fn paper_size_to_string(ps: &PaperSize) -> String {
@@ -123,12 +128,48 @@ pub(crate) fn paper_size_to_string(ps: &PaperSize) -> String {
     }
 }
 
-pub(crate) fn parse_orientation(s: &str) -> Option<Orientation> {
-    match s.to_lowercase().as_str() {
-        "portrait" => Some(Orientation::Portrait),
-        "landscape" => Some(Orientation::Landscape),
-        _ => None,
-    }
+/// Parse a page orientation (case-insensitive). Unknown names are rejected.
+pub(crate) fn parse_orientation(s: &str) -> Result<Orientation> {
+    Ok(match s.to_lowercase().as_str() {
+        "portrait" => Orientation::Portrait,
+        "landscape" => Orientation::Landscape,
+        _ => {
+            return Err(unknown_enum_error(
+                "page orientation",
+                s,
+                &["portrait", "landscape"],
+            ))
+        }
+    })
+}
+
+/// Parse a sheet view mode. `pageBreak` is short for `pageBreakPreview`, the
+/// name that reads return. Unknown names are rejected.
+pub(crate) fn parse_view_mode(s: &str) -> Result<ViewMode> {
+    Ok(match s {
+        "normal" => ViewMode::Normal,
+        "pageBreak" | "pageBreakPreview" => ViewMode::PageBreak,
+        "pageLayout" => ViewMode::PageLayout,
+        _ => {
+            return Err(unknown_enum_error(
+                "view mode",
+                s,
+                &["normal", "pageBreak", "pageBreakPreview", "pageLayout"],
+            ))
+        }
+    })
+}
+
+/// Parse a workbook format name, which is its file extension without the dot
+/// (case-insensitive). Unknown names are rejected.
+pub(crate) fn parse_workbook_format(s: &str) -> Result<WorkbookFormat> {
+    WorkbookFormat::from_extension(s).ok_or_else(|| {
+        unknown_enum_error(
+            "workbook format",
+            s,
+            &["xlsx", "xlsm", "xltx", "xltm", "xlam"],
+        )
+    })
 }
 
 pub(crate) fn orientation_to_string(o: &Orientation) -> String {
@@ -351,15 +392,22 @@ impl StreamBatchWriter {
     }
 }
 
-pub(crate) fn parse_hyperlink_type(opts: &JsHyperlinkOptions) -> Result<HyperlinkType> {
-    match opts.link_type.to_lowercase().as_str() {
-        "external" => Ok(HyperlinkType::External(opts.target.clone())),
-        "internal" => Ok(HyperlinkType::Internal(opts.target.clone())),
-        "email" => Ok(HyperlinkType::Email(opts.target.clone())),
+/// Build a hyperlink from its type name (case-insensitive) and target.
+/// Unknown type names are rejected.
+pub(crate) fn parse_hyperlink_type(link_type: &str, target: &str) -> Result<HyperlinkType> {
+    match link_type.to_lowercase().as_str() {
+        "external" => Ok(HyperlinkType::External(target.to_string())),
+        "internal" => Ok(HyperlinkType::Internal(target.to_string())),
+        "email" => Ok(HyperlinkType::Email(target.to_string())),
         _ => Err(Error::from_reason(format!(
-            "unknown hyperlink type: {}",
-            opts.link_type
+            "unknown hyperlink type: {link_type}"
         ))),
+    }
+}
+
+pub(crate) fn js_hyperlink_policy_to_core(policy: JsHyperlinkPolicy) -> HyperlinkPolicy {
+    HyperlinkPolicy {
+        allowed_schemes: policy.allowed_schemes,
     }
 }
 
@@ -491,20 +539,17 @@ fn serial_to_iso(serial: f64) -> Option<String> {
     sheetkit_core::cell::serial_to_iso(serial)
 }
 
-pub(crate) fn parse_style_color(s: &str) -> Option<StyleColor> {
-    if let Some(rgb) = s.strip_prefix('#') {
-        (rgb.len() == 6 && rgb.chars().all(|c| c.is_ascii_hexdigit()))
-            .then(|| StyleColor::Rgb(format!("FF{}", rgb.to_ascii_uppercase())))
-    } else if s.len() == 8 && s.chars().all(|c| c.is_ascii_hexdigit()) {
-        Some(StyleColor::Rgb(s.to_ascii_uppercase()))
-    } else if s.len() == 6 && s.chars().all(|c| c.is_ascii_hexdigit()) {
-        Some(StyleColor::Rgb(format!("FF{}", s.to_ascii_uppercase())))
-    } else if let Some(theme_str) = s.strip_prefix("theme:") {
-        theme_str.parse::<u32>().ok().map(StyleColor::Theme)
-    } else if let Some(indexed_str) = s.strip_prefix("indexed:") {
-        indexed_str.parse::<u32>().ok().map(StyleColor::Indexed)
+/// Convert a color string of a style. `theme:N` and `indexed:N` select a
+/// palette entry. Any other text goes to the core unchanged, which accepts
+/// `RRGGBB` and `AARRGGBB` hex and rejects the rest, as it does for Rust.
+pub(crate) fn parse_style_color(s: &str) -> StyleColor {
+    let index = |prefix: &str| s.strip_prefix(prefix)?.parse::<u32>().ok();
+    if let Some(theme) = index("theme:") {
+        StyleColor::Theme(theme)
+    } else if let Some(indexed) = index("indexed:") {
+        StyleColor::Indexed(indexed)
     } else {
-        None
+        StyleColor::Rgb(s.to_string())
     }
 }
 
@@ -630,10 +675,7 @@ fn js_border_side_to_core(side: &JsBorderSideStyle) -> Result<Option<BorderSideS
     };
     Ok(style.map(|style| BorderSideStyle {
         style,
-        color: side
-            .color
-            .as_ref()
-            .and_then(|color| parse_style_color(color)),
+        color: side.color.as_deref().map(parse_style_color),
     }))
 }
 
@@ -661,8 +703,8 @@ fn js_fill_to_core(f: &JsFillStyle) -> Result<FillStyle> {
             .map(parse_pattern_type)
             .transpose()?
             .unwrap_or(PatternType::None),
-        fg_color: f.fg_color.as_ref().and_then(|s| parse_style_color(s)),
-        bg_color: f.bg_color.as_ref().and_then(|s| parse_style_color(s)),
+        fg_color: f.fg_color.as_deref().map(parse_style_color),
+        bg_color: f.bg_color.as_deref().map(parse_style_color),
         gradient: None,
     })
 }
@@ -698,7 +740,7 @@ pub(crate) fn js_style_to_core(js: &JsStyle) -> Result<Style> {
             italic: f.italic.unwrap_or(false),
             underline: f.underline.unwrap_or(false),
             strikethrough: f.strikethrough.unwrap_or(false),
-            color: f.color.as_ref().and_then(|s| parse_style_color(s)),
+            color: f.color.as_deref().map(parse_style_color),
         }),
         fill: js.fill.as_ref().map(js_fill_to_core).transpose()?,
         border: js.border.as_ref().map(js_border_to_core).transpose()?,
@@ -812,27 +854,54 @@ pub(crate) fn parse_validation_type(s: &str) -> Result<ValidationType> {
     Ok(validation_type)
 }
 
-pub(crate) fn parse_validation_operator(s: &str) -> Option<ValidationOperator> {
-    match s.to_lowercase().as_str() {
-        "between" => Some(ValidationOperator::Between),
-        "notbetween" => Some(ValidationOperator::NotBetween),
-        "equal" => Some(ValidationOperator::Equal),
-        "notequal" => Some(ValidationOperator::NotEqual),
-        "lessthan" => Some(ValidationOperator::LessThan),
-        "lessthanorequal" => Some(ValidationOperator::LessThanOrEqual),
-        "greaterthan" => Some(ValidationOperator::GreaterThan),
-        "greaterthanorequal" => Some(ValidationOperator::GreaterThanOrEqual),
-        _ => None,
-    }
+const COMPARISON_OPERATORS: &[&str] = &[
+    "between",
+    "notBetween",
+    "equal",
+    "notEqual",
+    "lessThan",
+    "lessThanOrEqual",
+    "greaterThan",
+    "greaterThanOrEqual",
+];
+
+/// Parse a data validation operator (case-insensitive). Unknown names are
+/// rejected.
+pub(crate) fn parse_validation_operator(s: &str) -> Result<ValidationOperator> {
+    Ok(match s.to_lowercase().as_str() {
+        "between" => ValidationOperator::Between,
+        "notbetween" => ValidationOperator::NotBetween,
+        "equal" => ValidationOperator::Equal,
+        "notequal" => ValidationOperator::NotEqual,
+        "lessthan" => ValidationOperator::LessThan,
+        "lessthanorequal" => ValidationOperator::LessThanOrEqual,
+        "greaterthan" => ValidationOperator::GreaterThan,
+        "greaterthanorequal" => ValidationOperator::GreaterThanOrEqual,
+        _ => {
+            return Err(unknown_enum_error(
+                "validation operator",
+                s,
+                COMPARISON_OPERATORS,
+            ))
+        }
+    })
 }
 
-pub(crate) fn parse_error_style(s: &str) -> Option<ErrorStyle> {
-    match s.to_lowercase().as_str() {
-        "stop" => Some(ErrorStyle::Stop),
-        "warning" => Some(ErrorStyle::Warning),
-        "information" => Some(ErrorStyle::Information),
-        _ => None,
-    }
+/// Parse a data validation error style (case-insensitive). Unknown names are
+/// rejected.
+pub(crate) fn parse_error_style(s: &str) -> Result<ErrorStyle> {
+    Ok(match s.to_lowercase().as_str() {
+        "stop" => ErrorStyle::Stop,
+        "warning" => ErrorStyle::Warning,
+        "information" => ErrorStyle::Information,
+        _ => {
+            return Err(unknown_enum_error(
+                "validation error style",
+                s,
+                &["stop", "warning", "information"],
+            ))
+        }
+    })
 }
 
 pub(crate) fn validation_type_to_string(vt: &ValidationType) -> String {
@@ -1015,7 +1084,7 @@ pub(crate) fn js_conditional_style_to_core(js: &JsConditionalStyle) -> Result<Co
             italic: f.italic.unwrap_or(false),
             underline: f.underline.unwrap_or(false),
             strikethrough: f.strikethrough.unwrap_or(false),
-            color: f.color.as_ref().and_then(|s| parse_style_color(s)),
+            color: f.color.as_deref().map(parse_style_color),
         }),
         fill: js.fill.as_ref().map(js_fill_to_core).transpose()?,
         border: js.border.as_ref().map(js_border_to_core).transpose()?,
@@ -1515,24 +1584,31 @@ pub(crate) fn parse_aggregate_function(s: &str) -> Result<AggregateFunction> {
     Ok(func)
 }
 
+/// Convert sheet protection permissions. A field left out takes the core
+/// default: selecting cells is allowed, everything else is not.
 pub(crate) fn js_sheet_protection_to_core(
     js: &crate::types::JsSheetProtectionConfig,
 ) -> sheetkit_core::sheet::SheetProtectionConfig {
+    let defaults = sheetkit_core::sheet::SheetProtectionConfig::default();
     sheetkit_core::sheet::SheetProtectionConfig {
         password: js.password.clone(),
-        select_locked_cells: js.select_locked_cells.unwrap_or(false),
-        select_unlocked_cells: js.select_unlocked_cells.unwrap_or(false),
-        format_cells: js.format_cells.unwrap_or(false),
-        format_columns: js.format_columns.unwrap_or(false),
-        format_rows: js.format_rows.unwrap_or(false),
-        insert_columns: js.insert_columns.unwrap_or(false),
-        insert_rows: js.insert_rows.unwrap_or(false),
-        insert_hyperlinks: js.insert_hyperlinks.unwrap_or(false),
-        delete_columns: js.delete_columns.unwrap_or(false),
-        delete_rows: js.delete_rows.unwrap_or(false),
-        sort: js.sort.unwrap_or(false),
-        auto_filter: js.auto_filter.unwrap_or(false),
-        pivot_tables: js.pivot_tables.unwrap_or(false),
+        select_locked_cells: js
+            .select_locked_cells
+            .unwrap_or(defaults.select_locked_cells),
+        select_unlocked_cells: js
+            .select_unlocked_cells
+            .unwrap_or(defaults.select_unlocked_cells),
+        format_cells: js.format_cells.unwrap_or(defaults.format_cells),
+        format_columns: js.format_columns.unwrap_or(defaults.format_columns),
+        format_rows: js.format_rows.unwrap_or(defaults.format_rows),
+        insert_columns: js.insert_columns.unwrap_or(defaults.insert_columns),
+        insert_rows: js.insert_rows.unwrap_or(defaults.insert_rows),
+        insert_hyperlinks: js.insert_hyperlinks.unwrap_or(defaults.insert_hyperlinks),
+        delete_columns: js.delete_columns.unwrap_or(defaults.delete_columns),
+        delete_rows: js.delete_rows.unwrap_or(defaults.delete_rows),
+        sort: js.sort.unwrap_or(defaults.sort),
+        auto_filter: js.auto_filter.unwrap_or(defaults.auto_filter),
+        pivot_tables: js.pivot_tables.unwrap_or(defaults.pivot_tables),
     }
 }
 
@@ -2194,11 +2270,16 @@ pub(crate) fn js_sparkline_to_core(
     Ok(SparklineConfig {
         data_range: js.data_range.clone(),
         location: js.location.clone(),
-        sparkline_type: js
-            .sparkline_type
-            .as_deref()
-            .and_then(SparklineType::parse)
-            .unwrap_or_default(),
+        sparkline_type: match js.sparkline_type.as_deref() {
+            Some(name) => SparklineType::parse(name).ok_or_else(|| {
+                unknown_enum_error(
+                    "sparkline type",
+                    name,
+                    &["line", "column", "stacked", "winloss"],
+                )
+            })?,
+            None => SparklineType::default(),
+        },
         markers: js.markers.unwrap_or(false),
         high_point: js.high_point.unwrap_or(false),
         low_point: js.low_point.unwrap_or(false),
@@ -2244,18 +2325,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_rgb_style_colors_to_uppercase_argb() {
-        assert!(
-            matches!(parse_style_color("#a1b2c3"), Some(StyleColor::Rgb(value)) if value == "FFA1B2C3")
-        );
-        assert!(
-            matches!(parse_style_color("a1b2c3"), Some(StyleColor::Rgb(value)) if value == "FFA1B2C3")
-        );
-        assert!(
-            matches!(parse_style_color("80a1b2c3"), Some(StyleColor::Rgb(value)) if value == "80A1B2C3")
-        );
-        assert!(parse_style_color("#12345").is_none());
-        assert!(parse_style_color("GG0000").is_none());
+    fn color_strings_reach_the_core_unchanged_unless_they_name_a_palette_entry() {
+        for text in ["#a1b2c3", "80a1b2c3", "red", "", "theme:", "indexed:-1"] {
+            assert_eq!(parse_style_color(text), StyleColor::Rgb(text.to_string()));
+        }
+        assert_eq!(parse_style_color("theme:4"), StyleColor::Theme(4));
+        assert_eq!(parse_style_color("indexed:10"), StyleColor::Indexed(10));
     }
 
     #[test]

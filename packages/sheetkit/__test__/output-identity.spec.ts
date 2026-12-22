@@ -21,6 +21,12 @@ const FIXTURES = join(
  * decodeRowsBuffer(getRowsBufferV2), toJSON(), toJSON({ header: false }),
  * and toJSON({ mode: 'dense' }). Each hash is the first 16 hex digits of the
  * SHA-256 of the JSON serialization, which fixes values and key order.
+ *
+ * The toJSON() hashes of merged-cells, mixed-workload/Sheet1, and
+ * mixed-workload/Summary were recorded again when an empty header cell got
+ * its column letter as the key: these sheets have empty cells in their first
+ * row. bulk-output-equivalence.spec.ts checks the same fixtures against the
+ * reference implementation.
  */
 const EXPECTED: ReadonlyArray<readonly [string, string, string, string, string]> = [
   [
@@ -61,16 +67,16 @@ const EXPECTED: ReadonlyArray<readonly [string, string, string, string, string]>
   [
     'merged-cells.xlsx/Sheet1',
     '0a50a9ec93b1be67',
-    'e166a5e1ea07720a',
+    '91f86a8a1c069d1e',
     'bd61535e51c1ab3a',
-    '982d63b1f546f6f9',
+    '24568cb60e1b2a2b',
   ],
   [
     'mixed-workload.xlsx/Sheet1',
     'f8a0f6fbcad95367',
-    'b85582c6c70de090',
+    '2fba15885bf2da02',
     'ef11f6b563e368be',
-    '1874e2bfc829c496',
+    '2fba15885bf2da02',
   ],
   [
     'mixed-workload.xlsx/Employees',
@@ -82,9 +88,9 @@ const EXPECTED: ReadonlyArray<readonly [string, string, string, string, string]>
   [
     'mixed-workload.xlsx/Summary',
     '31ef1c6169caf5d2',
-    '8465a5fbc5029673',
+    '7d4243586ad834ac',
     'fa1fcd6b672f225d',
-    '1962e30cf10537b4',
+    'c9ff2987c371faca',
   ],
   [
     'multi-sheet.xlsx/Sheet1',

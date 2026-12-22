@@ -281,11 +281,12 @@ pub struct JsPageSetup {
     pub paper_size: Option<String>,
     /// Orientation: "portrait" or "landscape".
     pub orientation: Option<String>,
-    /// Print scale percentage (10-400).
+    /// Print scale percentage (10-400). Ignored when printing while a fit
+    /// count is set.
     pub scale: Option<f64>,
-    /// Fit to this many pages wide.
+    /// Fit to this many pages wide, or 0 for as many as needed.
     pub fit_to_width: Option<f64>,
-    /// Fit to this many pages tall.
+    /// Fit to this many pages tall, or 0 for as many as needed.
     pub fit_to_height: Option<f64>,
 }
 
@@ -313,6 +314,21 @@ pub struct JsHeaderFooter {
 
 #[napi(object)]
 pub struct JsHyperlinkOptions {
+    /// Type of hyperlink: "external", "internal", or "email".
+    pub link_type: String,
+    /// The target URL, sheet reference, or email address.
+    pub target: String,
+    /// Optional display text.
+    pub display: Option<String>,
+    /// Optional tooltip text.
+    pub tooltip: Option<String>,
+}
+
+/// One hyperlink for `setCellHyperlinks`.
+#[napi(object)]
+pub struct JsCellHyperlink {
+    /// The cell or range that carries the link, in any A1 spelling.
+    pub cell: String,
     /// Type of hyperlink: "external", "internal", or "email".
     pub link_type: String,
     /// The target URL, sheet reference, or email address.
@@ -381,21 +397,21 @@ pub struct JsConditionalFormatRule {
     pub min_type: Option<String>,
     /// Color scale minimum value.
     pub min_value: Option<String>,
-    /// Color scale minimum color (ARGB hex).
+    /// Color scale minimum color, `RRGGBB` or `AARRGGBB` hex.
     pub min_color: Option<String>,
     /// Color scale middle value type.
     pub mid_type: Option<String>,
     /// Color scale middle value.
     pub mid_value: Option<String>,
-    /// Color scale middle color (ARGB hex).
+    /// Color scale middle color, `RRGGBB` or `AARRGGBB` hex.
     pub mid_color: Option<String>,
     /// Color scale maximum value type.
     pub max_type: Option<String>,
     /// Color scale maximum value.
     pub max_value: Option<String>,
-    /// Color scale maximum color (ARGB hex).
+    /// Color scale maximum color, `RRGGBB` or `AARRGGBB` hex.
     pub max_color: Option<String>,
-    /// Data bar color (ARGB hex).
+    /// Data bar color, `RRGGBB` or `AARRGGBB` hex.
     pub bar_color: Option<String>,
     /// Whether to show the cell value alongside the data bar.
     pub show_value: Option<bool>,
@@ -585,36 +601,37 @@ pub struct JsDefinedNameInfo {
     pub comment: Option<String>,
 }
 
-/// Configuration for sheet protection.
+/// Configuration for sheet protection. A permission set to true allows the
+/// action on the protected sheet.
 #[napi(object)]
 pub struct JsSheetProtectionConfig {
     /// Optional password (hashed with legacy Excel algorithm).
     pub password: Option<String>,
-    /// Allow selecting locked cells.
+    /// Allow selecting locked cells. Defaults to true.
     pub select_locked_cells: Option<bool>,
-    /// Allow selecting unlocked cells.
+    /// Allow selecting unlocked cells. Defaults to true.
     pub select_unlocked_cells: Option<bool>,
-    /// Allow formatting cells.
+    /// Allow formatting cells. Defaults to false.
     pub format_cells: Option<bool>,
-    /// Allow formatting columns.
+    /// Allow formatting columns. Defaults to false.
     pub format_columns: Option<bool>,
-    /// Allow formatting rows.
+    /// Allow formatting rows. Defaults to false.
     pub format_rows: Option<bool>,
-    /// Allow inserting columns.
+    /// Allow inserting columns. Defaults to false.
     pub insert_columns: Option<bool>,
-    /// Allow inserting rows.
+    /// Allow inserting rows. Defaults to false.
     pub insert_rows: Option<bool>,
-    /// Allow inserting hyperlinks.
+    /// Allow inserting hyperlinks. Defaults to false.
     pub insert_hyperlinks: Option<bool>,
-    /// Allow deleting columns.
+    /// Allow deleting columns. Defaults to false.
     pub delete_columns: Option<bool>,
-    /// Allow deleting rows.
+    /// Allow deleting rows. Defaults to false.
     pub delete_rows: Option<bool>,
-    /// Allow sorting.
+    /// Allow sorting. Defaults to false.
     pub sort: Option<bool>,
-    /// Allow using auto-filter.
+    /// Allow using auto-filter. Defaults to false.
     pub auto_filter: Option<bool>,
-    /// Allow using pivot tables.
+    /// Allow using pivot tables. Defaults to false.
     pub pivot_tables: Option<bool>,
 }
 
@@ -744,6 +761,8 @@ pub struct JsOpenOptions {
     #[napi(ts_type = "'trusted' | 'untrusted'")]
     pub trust: Option<String>,
     /// Maximum rows read per sheet. Omit to use the worksheet format maximum.
+    /// The first operation that can change a sheet loads all of its rows, so
+    /// a save keeps them; later reads of that sheet see every row.
     pub sheet_rows: Option<f64>,
     /// Only parse sheets whose names are in this list. Omit to parse all sheets.
     pub sheets: Option<Vec<String>>,

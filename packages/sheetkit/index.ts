@@ -5,6 +5,7 @@ import type {
   DateValueInput as NativeDateValueInput,
   JsAppProperties,
   JsCellEntry as NativeJsCellEntry,
+  JsCellHyperlink,
   JsChartConfig,
   JsColData,
   JsCommentConfig,
@@ -64,7 +65,7 @@ export type {
 } from './binding.js';
 
 import {
-  JsStreamWriter,
+  type JsStreamWriter as NativeStreamWriter,
   type NativeSheetStreamReader,
   Workbook as NativeWorkbook,
 } from './binding.js';
@@ -102,6 +103,7 @@ export type {
   JsAppProperties,
   JsBorderSideStyle,
   JsBorderStyle,
+  JsCellHyperlink,
   JsChartConfig,
   JsChartSeries,
   JsColCell,
@@ -193,6 +195,12 @@ export type AuxParts = 'deferred' | 'eager';
  *   spec-literal behavior.
  */
 export type DateInterpretation = 'cellType' | 'numFmt';
+
+/** Workbook file format, named by its file extension. */
+export type WorkbookFormat = 'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam';
+
+/** Day count that a workbook's stored dates use: from 1900 or from 1904-01-01. */
+export type DateSystem = '1900' | '1904';
 
 /** Worksheet traversal layout. Dense traversal is available only for v1 buffers. */
 export type TraversalMode = 'sparse' | 'dense';
@@ -441,7 +449,11 @@ export interface OpenOptions {
   readMode?: ReadMode;
   /** Only parse sheets whose names are in this list. Omit to parse all sheets. */
   sheets?: string[];
-  /** Maximum rows read per sheet. Omit to use the worksheet format maximum. */
+  /**
+   * Maximum rows read per sheet. Omit to use the worksheet format maximum.
+   * The first operation that can change a sheet loads all of its rows, so a
+   * save keeps them; later reads of that sheet see every row.
+   */
   sheetRows?: number;
   /**
    * Maximum total decompressed size of all ZIP entries in bytes. Sets both
@@ -788,11 +800,13 @@ export interface JsCellEntry {
 type NativeCellValueInput = Parameters<NativeWorkbook['setCellValue']>[2];
 
 /** True for the date and formula members of a declared cell value input. */
-function isStructuredCellValue(value: CellValueInput): value is DateValueInput | FormulaValueInput {
+function isStructuredCellValue(
+  value: NativeCellValueInput,
+): value is Extract<NativeCellValueInput, object> {
   return typeof value === 'object' && value !== null;
 }
 
-function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
+function toNativeCellValue(value: NativeCellValueInput): NativeCellValueInput {
   if (!isStructuredCellValue(value)) return value;
   // An own-property copy: a polluted Object.prototype cannot supply `type`,
   // `result`, or `iso` to the native reader.
@@ -814,7 +828,12 @@ function toNativeCellValue(value: CellValueInput): NativeCellValueInput {
 }
 
 export interface ToJsonOptions extends TraversalOptions {
-  /** Use first row as keys (true), or provide custom key names. */
+  /**
+   * Use the first row as keys (true, the default), use column letters
+   * (false), or provide custom key names. With the first row, an empty header
+   * cell gives its column letter as the key, and a name that an earlier column
+   * already uses gets the suffix `_2`, `_3`, and so on.
+   */
   header?: boolean | string[];
 }
 
@@ -913,7 +932,9 @@ const DEFAULT_FROM_JSON_MAX_RETAINED_BYTES = 512 * 1_024 * 1_024;
 const HARD_FROM_JSON_MAX_RETAINED_BYTES = 2 * 1_024 * 1_024 * 1_024;
 const FROM_JSON_KEY_OVERHEAD_BYTES = 16;
 const FROM_JSON_ENTRY_OVERHEAD_BYTES = 64;
-const MAX_FROM_JSON_CELL_STRING_BYTES = 32_767;
+
+/** Excel's cell text limit in UTF-16 code units, the unit of `string.length`. */
+const MAX_FROM_JSON_CELL_STRING_LENGTH = 32_767;
 const MAX_FROM_JSON_DATE_ISO_BYTES = 64;
 
 interface ResolvedFromJsonLimits {
@@ -1136,15 +1157,13 @@ function snapshotFormulaResult(candidate: UntrustedObject): JsonFormulaResultSna
         throw new TypeError('Invalid JSON formula result');
       }
 
-      const bytes = utf8ByteLength(stringValue.value);
-
-      if (bytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
+      if (stringValue.value.length > MAX_FROM_JSON_CELL_STRING_LENGTH) {
         throw new TypeError('JSON cell string exceeds the Excel limit');
       }
 
       return {
         value: Object.freeze({ valueType: valueType.value, value: stringValue.value }),
-        retainedBytes: bytes,
+        retainedBytes: utf8ByteLength(stringValue.value),
       };
     }
 
@@ -1175,13 +1194,11 @@ function snapshotJsonCellValue(
   if (value === undefined || value === null) return { value: null, retainedBytes: 0 };
 
   if (isStringValue(value)) {
-    const bytes = utf8ByteLength(value);
-
-    if (bytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
+    if (value.length > MAX_FROM_JSON_CELL_STRING_LENGTH) {
       throw new TypeError('JSON cell string exceeds the Excel limit');
     }
 
-    return { value, retainedBytes: bytes };
+    return { value, retainedBytes: utf8ByteLength(value) };
   }
 
   if (isBooleanValue(value)) return { value, retainedBytes: 1 };
@@ -1726,20 +1743,39 @@ function columnLetterKeys(minCol: number, count: number): string[] {
 }
 
 /**
+ * Object keys for the columns of a header row that starts at column `minCol`:
+ * the header text, or the column letter where it is empty. A key that an
+ * earlier column already has gets the first free suffix `_2`, `_3`, ...
+ */
+function headerKeys(minCol: number, headers: readonly string[]): string[] {
+  const used = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+
+  return headers.map((header, index) => {
+    const base = header === '' ? columnNumberToLetter(minCol + index) : header;
+    let key = base;
+
+    if (used.has(base)) {
+      let suffix = nextSuffix.get(base) ?? 2;
+
+      while (used.has(`${base}_${suffix}`)) suffix++;
+      key = `${base}_${suffix}`;
+      nextSuffix.set(base, suffix + 1);
+    }
+
+    used.add(key);
+
+    return key;
+  });
+}
+
+/**
  * True when assigning each derived key to an ordinary object creates an own
  * data property: every key is a string absent from `Object.prototype`, so no
  * inherited setter, accessor, or read-only property can intercept the store.
  */
-function jsonKeysAvoidPrototype(keys: ReadonlyArray<string | undefined>): boolean {
-  for (let index = 0; index < keys.length; index++) {
-    const key = keys[index];
-
-    if (key === undefined) continue;
-
-    if (!isStringValue(key) || key in Object.prototype) return false;
-  }
-
-  return true;
+function jsonKeysAvoidPrototype(keys: readonly string[]): boolean {
+  return keys.every((key) => isStringValue(key) && !(key in Object.prototype));
 }
 
 function escapeHtml(s: string): string {
@@ -2010,7 +2046,113 @@ class SheetStreamReader {
   }
 }
 
-/** Excel workbook for reading and writing .xlsx files. */
+/** The native writer behind a {@link JsStreamWriter}. */
+let nativeStreamWriter: (writer: JsStreamWriter) => NativeStreamWriter;
+
+/**
+ * Forward-only writer for one new worksheet. Create it with
+ * `Workbook.newStreamWriter()` and pass it to `Workbook.applyStreamWriter()`.
+ */
+class JsStreamWriter {
+  #native: NativeStreamWriter;
+
+  static {
+    nativeStreamWriter = (writer) => writer.#native;
+  }
+
+  /** @internal Use Workbook.newStreamWriter() instead. */
+  constructor(native: NativeStreamWriter) {
+    this.#native = native;
+  }
+
+  /** Get the sheet name. */
+  get sheetName(): string {
+    return this.#native.sheetName;
+  }
+
+  /** Set column width (1-based column number). */
+  setColWidth(col: number, width: number): void {
+    this.#native.setColWidth(col, width);
+  }
+
+  /** Set column width for a range of columns. */
+  setColWidthRange(minCol: number, maxCol: number, width: number): void {
+    this.#native.setColWidthRange(minCol, maxCol, width);
+  }
+
+  /** Write a row of values. Rows must be written in ascending order. */
+  writeRow(row: number, values: NativeCellValueInput[]): void {
+    this.#native.writeRow(row, values.map(toNativeCellValue));
+  }
+
+  /**
+   * Write multiple rows at once starting at the given row number.
+   * More efficient than calling writeRow in a loop because it crosses
+   * the FFI boundary only once.
+   */
+  writeRows(startRow: number, rows: NativeCellValueInput[][]): void {
+    this.#native.writeRows(
+      startRow,
+      rows.map((row) => row.map(toNativeCellValue)),
+    );
+  }
+
+  /** Write a row with a specific style ID applied to all cells. */
+  writeRowWithStyle(row: number, values: NativeCellValueInput[], styleId: number): void {
+    this.#native.writeRowWithStyle(row, values.map(toNativeCellValue), styleId);
+  }
+
+  /** Add a merge cell reference (e.g., "A1:C3"). */
+  addMergeCell(reference: string): void {
+    this.#native.addMergeCell(reference);
+  }
+
+  /** Set column style for a single column (1-based). */
+  setColStyle(col: number, styleId: number): void {
+    this.#native.setColStyle(col, styleId);
+  }
+
+  /** Set column visibility (1-based). */
+  setColVisible(col: number, visible: boolean): void {
+    this.#native.setColVisible(col, visible);
+  }
+
+  /** Set column outline level (1-based, level 0-7). */
+  setColOutlineLevel(col: number, level: number): void {
+    this.#native.setColOutlineLevel(col, level);
+  }
+
+  /**
+   * Set freeze panes. `topLeftCell` is the cell below and to the right of the
+   * frozen area (e.g., "A2" freezes row 1).
+   */
+  setFreezePanes(topLeftCell: string): void {
+    this.#native.setFreezePanes(topLeftCell);
+  }
+
+  /**
+   * Discard the rows written so far and release the writer's spool file now
+   * instead of at garbage collection. Calling it again, or after
+   * applyStreamWriter, does nothing. Later writes throw
+   * "StreamWriter already consumed".
+   */
+  close(): void {
+    this.#native.close();
+  }
+
+  /** Same as {@link JsStreamWriter.close}, for `using` declarations. */
+  [Symbol.dispose](): void {
+    this.close();
+  }
+}
+
+/**
+ * Excel workbook for reading and writing .xlsx files.
+ *
+ * While the promise of `save`, `writeBuffer`, or `saveWithPassword` is
+ * pending, methods that change the workbook, and `getComments` and
+ * `getFormControls`, throw "workbook has an async save operation in progress".
+ */
 class Workbook {
   #native: NativeWorkbook;
 
@@ -2278,6 +2420,16 @@ class Workbook {
     this.#native.removeRow(sheet, row);
   }
 
+  /**
+   * Remove `count` rows starting at the given 1-based row number and shift the
+   * rows below them up. The part of the band past the last row is ignored, and
+   * a count of 0 changes nothing. One call is much faster than `count` calls of
+   * {@link removeRow} and has the same result.
+   */
+  removeRows(sheet: string, startRow: number, count: number): void {
+    this.#native.removeRows(sheet, startRow, count);
+  }
+
   /** Duplicate a row (1-based). */
   duplicateRow(sheet: string, row: number): void {
     this.#native.duplicateRow(sheet, row);
@@ -2351,6 +2503,15 @@ class Workbook {
   /** Remove a column by letter. */
   removeCol(sheet: string, col: string): void {
     this.#native.removeCol(sheet, col);
+  }
+
+  /**
+   * Remove `count` columns starting at the given column letter and shift the
+   * columns to their right left. The part of the band past the last column is
+   * ignored, and a count of 0 changes nothing.
+   */
+  removeCols(sheet: string, col: string, count: number): void {
+    this.#native.removeCols(sheet, col, count);
   }
 
   /** Add a style definition. Returns the style ID for use with setCellStyle. */
@@ -2536,7 +2697,11 @@ class Workbook {
     this.#native.resolveThreadedComment(sheet, commentId, done);
   }
 
-  /** Add a person to the person list. Returns the person ID. */
+  /**
+   * Add a person to the person list. Returns the person ID, which is the
+   * existing one when the list already names the person. Throws when the person
+   * list of the opened file cannot be read.
+   */
   addPerson(input: JsPersonInput): string {
     return this.#native.addPerson(ownSnapshot(input));
   }
@@ -2558,7 +2723,7 @@ class Workbook {
 
   /** Create a new stream writer for a new sheet. */
   newStreamWriter(sheetName: string, limits?: StreamLimits | JsStreamLimits): JsStreamWriter {
-    return this.#native.newStreamWriter(sheetName, ownSnapshot(limits));
+    return new JsStreamWriter(this.#native.newStreamWriter(sheetName, ownSnapshot(limits)));
   }
 
   /**
@@ -2568,7 +2733,7 @@ class Workbook {
    * `style not found` before writing any output while one is still missing.
    */
   applyStreamWriter(writer: JsStreamWriter): number {
-    return this.#native.applyStreamWriter(writer);
+    return this.#native.applyStreamWriter(nativeStreamWriter(writer));
   }
 
   /**
@@ -2603,7 +2768,7 @@ class Workbook {
     return this.#native.getAppProps();
   }
 
-  /** Set a custom property. Value can be string, number, or boolean. */
+  /** Set a custom property. Value can be string, number, or boolean; a number must be finite. */
   setCustomProperty(name: string, value: string | number | boolean): void {
     this.#native.setCustomProperty(name, value);
   }
@@ -2725,6 +2890,16 @@ class Workbook {
     policy?: JsHyperlinkPolicy,
   ): void {
     this.#native.setCellHyperlink(sheet, cell, ownSnapshot(opts), ownSnapshot(policy));
+  }
+
+  /**
+   * Set several hyperlinks on a sheet. The result is the same as calling
+   * {@link setCellHyperlink} for each entry in order, but the links already on
+   * the sheet are read only once, so prefer it for many links. An invalid
+   * entry, or one that `policy` rejects, throws and leaves the sheet unchanged.
+   */
+  setCellHyperlinks(sheet: string, links: JsCellHyperlink[], policy?: JsHyperlinkPolicy): void {
+    this.#native.setCellHyperlinks(sheet, ownSnapshot(links), ownSnapshot(policy));
   }
 
   /**
@@ -2864,7 +3039,12 @@ class Workbook {
     this.#native.fillFormula(sheet, range, formula, ownSnapshot(limits));
   }
 
-  /** Evaluate a formula string against the current workbook data. */
+  /**
+   * Evaluate a formula string against the current workbook data. A failure
+   * that Excel shows in a cell is returned as its error text, such as
+   * "#DIV/0!" or "#NAME?"; syntax errors, circular references, and exceeded
+   * limits throw.
+   */
   evaluateFormula(sheet: string, formula: string, limits?: FormulaLimits): CellValue {
     // SAFETY: evaluate_formula (src/lib.rs) converts its result with
     // cell_value_to_either, whose only object output is a DateValue with
@@ -2972,7 +3152,11 @@ class Workbook {
     this.#native.deleteDefinedName(name, scope);
   }
 
-  /** Protect a sheet with optional password and permission settings. */
+  /**
+   * Protect a sheet with optional password and permission settings. A
+   * permission set to true allows the action. Without `config`, or for a field
+   * left out, selecting cells is allowed and every other action is not.
+   */
   protectSheet(sheet: string, config?: JsSheetProtectionConfig | undefined | null): void {
     this.#native.protectSheet(sheet, ownSnapshot(config));
   }
@@ -2987,7 +3171,10 @@ class Workbook {
     return this.#native.isSheetProtected(sheet);
   }
 
-  /** Convert sheet data to an array of JSON objects. */
+  /**
+   * Convert sheet data to an array of JSON objects, one per row. See
+   * {@link ToJsonOptions.header} for the keys.
+   */
   toJSON(sheet: string, options?: ToJsonOptions): Record<string, CellValue>[] {
     options = ownSnapshot(options);
     const buf = this.#rowsBuffer(sheet, options);
@@ -2999,45 +3186,38 @@ class Workbook {
       if (rows.length === 0) return [];
 
       const headerOpt = options?.header;
-      let keys: Array<string | undefined> | null = null;
+      const minCol = sd.minCol;
+      let keys: string[];
       let dataStartIndex = 0;
 
       if (Array.isArray(headerOpt)) {
         keys = headerOpt;
       } else if (headerOpt === true || headerOpt === undefined) {
-        keys = [];
+        const headers = new Array<string>(sd.colCount).fill('');
 
         for (const { column, value } of rows[0].cells) {
-          keys[column - sd.minCol] = cellValueToString(value);
+          headers[column - minCol] = cellValueToString(value);
         }
 
+        keys = headerKeys(minCol, headers);
         dataStartIndex = 1;
+      } else {
+        keys = columnLetterKeys(minCol, sd.colCount);
       }
 
       const result: Record<string, CellValue>[] = [];
 
       // Workbook-derived keys that cannot reach Object.prototype use ordinary
       // objects; caller-supplied headers keep the null-prototype construction.
-      const plainKeys =
-        keys === null
-          ? columnLetterKeys(sd.minCol, sd.colCount)
-          : Array.isArray(headerOpt)
-            ? null
-            : keys;
-
-      if (plainKeys !== null && jsonKeysAvoidPrototype(plainKeys)) {
-        const minCol = sd.minCol;
-
+      if (!Array.isArray(headerOpt) && jsonKeysAvoidPrototype(keys)) {
         for (let rowIndex = dataStartIndex; rowIndex < rows.length; rowIndex++) {
           const cells = rows[rowIndex].cells;
           const obj: Record<string, CellValue> = {};
 
           for (let cellIndex = 0; cellIndex < cells.length; cellIndex++) {
             const { column, value } = cells[cellIndex];
-            const key = plainKeys[column - minCol];
 
-            if (key === undefined) continue;
-            obj[key] = value;
+            obj[keys[column - minCol]] = value;
           }
 
           result.push(obj);
@@ -3050,7 +3230,7 @@ class Workbook {
         const obj = createJsonOutputObject();
 
         for (const { column, value } of rows[rowIndex].cells) {
-          const key = keys === null ? columnNumberToLetter(column) : keys[column - sd.minCol];
+          const key = keys[column - minCol];
 
           if (key === undefined) continue;
           obj[key] = value;
@@ -3074,7 +3254,7 @@ class Workbook {
       keys = headerOpt;
       dataStartIndex = 0;
     } else if (headerOpt === true || headerOpt === undefined) {
-      keys = rows[0].map((v) => cellValueToString(v));
+      keys = headerKeys(sd.minCol, rows[0].map(cellValueToString));
       dataStartIndex = 1;
     } else {
       const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
@@ -3369,7 +3549,7 @@ class Workbook {
         const key = keys[offset];
         const keyBytes = utf8ByteLength(key);
 
-        if (keyBytes > MAX_FROM_JSON_CELL_STRING_BYTES) {
+        if (key.length > MAX_FROM_JSON_CELL_STRING_LENGTH) {
           throw new TypeError('JSON cell string exceeds the Excel limit');
         }
 
@@ -3390,9 +3570,30 @@ class Workbook {
     this.#native.setCellValues(sheet, entries);
   }
 
-  /** Get the workbook format ("xlsx", "xlsm", "xltx", "xltm", "xlam"). */
-  getFormat(): string {
+  /** Get the workbook format; the same as {@link format}. */
+  getFormat(): WorkbookFormat {
     return this.#native.getFormat();
+  }
+
+  /**
+   * The workbook format, detected on open. Setting it decides the content type
+   * of the workbook part in the next save; an unknown name throws.
+   */
+  get format(): WorkbookFormat {
+    return this.getFormat();
+  }
+
+  set format(format: WorkbookFormat) {
+    this.#native.setFormat(format);
+  }
+
+  /**
+   * The date system of the workbook: `'1904'` for files that count days from
+   * 1904-01-01, `'1900'` for all others. Date serials that this API returns
+   * and accepts count from 1900 in both systems.
+   */
+  get dateSystem(): DateSystem {
+    return this.#native.dateSystem;
   }
 
   /** Set sheet view options (gridlines, zoom, view mode, etc.). */
@@ -3448,20 +3649,5 @@ function builtinFormatCode(id: number): string | null {
 }
 
 export type { CellTypeName, RawRowsResult, RowData };
-
-declare module './binding.js' {
-  interface JsStreamWriter {
-    /** Same as {@link JsStreamWriter.close}, for `using` declarations. */
-    [Symbol.dispose](): void;
-  }
-}
-
-Object.defineProperty(JsStreamWriter.prototype, Symbol.dispose, {
-  value(this: JsStreamWriter): void {
-    this.close();
-  },
-  configurable: true,
-  writable: true,
-});
 
 export { builtinFormatCode, formatNumber, JsStreamWriter, SheetData, SheetStreamReader, Workbook };

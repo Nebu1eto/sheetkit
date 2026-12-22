@@ -140,9 +140,7 @@ describe('write validation', () => {
 
     const wb = new Workbook();
 
-    // The stream writer is a native class; inherited properties there are
-    // left to the binding-wide own-property work.
-    expect(writeEverywhere(wb, inherited, null).slice(0, 4)).toEqual(ALL_REJECTED.slice(0, 4));
+    expect(writeEverywhere(wb, inherited, inherited)).toEqual(ALL_REJECTED);
     expect(wb.getRows('Sheet1')).toEqual([]);
 
     const legit = new Workbook();

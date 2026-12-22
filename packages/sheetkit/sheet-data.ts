@@ -94,7 +94,8 @@ interface StringRefCache {
   readonly values: string[];
 }
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+// `ignoreBOM` keeps a leading U+FEFF, which is part of the cell text.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeUtf8(bytes: Uint8Array): string {
   try {

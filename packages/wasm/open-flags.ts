@@ -24,10 +24,10 @@ type OpenFlag =
   | 'O_SYNC';
 
 /** Open flag values by name, as the `constants` of `node:fs` give them. */
-export type OpenFlagConstants = Partial<Record<OpenFlag, number>>;
+type OpenFlagConstants = Partial<Record<OpenFlag, number>>;
 
 /** Which values WASI emits: Windows ones on Windows Node.js, Linux ones elsewhere. */
-export type FlagEmitter = 'linux' | 'windows';
+type FlagEmitter = 'linux' | 'windows';
 
 const LINUX_FLAGS: Readonly<Record<OpenFlag, number>> = {
   O_WRONLY: 0x1,
@@ -71,7 +71,7 @@ export function hostFlagEmitter(): FlagEmitter {
  * outside the flags of `emitter`, which wasm-util does not emit, pass
  * through unchanged. The result is an unsigned 32-bit integer.
  */
-export function openFlagTranslation(
+function openFlagTranslation(
   emitter: FlagEmitter,
   constants: OpenFlagConstants | undefined,
 ): ((flags: number) => number) | undefined {

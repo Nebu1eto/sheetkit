@@ -13,11 +13,18 @@ export function additionChain(count: number): string {
   return Array.from({ length: count }, () => '1').join('+');
 }
 
-/** Links of a chain of formula cells that the WebAssembly module evaluates. */
-export const CHAIN_WITHIN_CEILING = 100;
+/**
+ * Links of a chain of formula cells. Evaluated inside one another they would
+ * weigh several times the module's recursion ceiling.
+ */
+export const CHAIN_LINKS = 1_000;
 
-/** Links of a chain of formula cells far past the module's recursion ceiling. */
-export const CHAIN_PAST_CEILING = 1_000;
+/**
+ * One formula of calls and additions inside one another, which stays below
+ * the parser's nesting ceiling of 128 and weighs more than the module's
+ * recursion ceiling.
+ */
+export const FORMULA_PAST_CEILING = `${'1+SUM('.repeat(100)}1${')'.repeat(100)}`;
 
 /**
  * Fill `{column}1` through `{column}{links}` of Sheet1 with formulas that each

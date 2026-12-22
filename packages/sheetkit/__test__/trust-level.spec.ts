@@ -167,8 +167,9 @@ describe('workbook trust level', () => {
     const workbook = untrustedWorkbook();
     const pending = workbook.writeBuffer();
 
-    // The pending save holds a native borrow, so every mutation is refused.
-    expect(() => workbook.setTrust('trusted')).toThrow('cannot be borrowed mutably');
+    expect(() => workbook.setTrust('trusted')).toThrow(
+      'workbook has an async save operation in progress',
+    );
     expect(workbook.trust).toBe('untrusted');
 
     await pending;

@@ -24,7 +24,8 @@ const EMPTY_ROW_OFFSET = 0xffffffff;
 const MAX_ROWS = 1_048_576;
 const MAX_COLUMNS = 16_384;
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+// `ignoreBOM` keeps a leading U+FEFF, which is part of the cell text.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeUtf8(bytes: Uint8Array): string {
   try {
@@ -127,7 +128,7 @@ const EMPTY_STRING_TABLE: ValidatedStringTable = {
   },
 };
 
-export interface ValidatedBufferHeader {
+interface ValidatedBufferHeader {
   version: number;
   rowCount: number;
   colCount: number;
@@ -1051,7 +1052,7 @@ function fillCellValueV2(
   }
 }
 
-export interface ValidatedBufferV1 {
+interface ValidatedBufferV1 {
   format: 'v1';
   view: DataView;
   header: ValidatedBufferHeader;
@@ -1065,7 +1066,7 @@ export interface ValidatedBufferV1 {
   formulaCells: number;
 }
 
-export interface ValidatedBufferV2 {
+interface ValidatedBufferV2 {
   format: 'v2';
   buf: Bytes;
   view: DataView;
@@ -1079,7 +1080,7 @@ export interface ValidatedBufferV2 {
   formulaCells: number;
 }
 
-export type ValidatedBuffer = ValidatedBufferV1 | ValidatedBufferV2;
+type ValidatedBuffer = ValidatedBufferV1 | ValidatedBufferV2;
 
 /**
  * Re-wrap a native buffer in a zero-copy JS view so decode loops see a

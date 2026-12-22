@@ -5341,7 +5341,7 @@ describe('Number Format - formatNumber', () => {
 
   it('should format fractions', () => {
     expect(formatNumber(1.5, '# ?/?')).toBe('1 1/2');
-    expect(formatNumber(0.333, '# ??/??')).toBe('1/3');
+    expect(formatNumber(0.333, '# ??/??')).toBe('  1/3 ');
   });
 
   it('should handle multi-section formats', () => {

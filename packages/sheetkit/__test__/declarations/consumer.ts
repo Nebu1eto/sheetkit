@@ -2,9 +2,12 @@ import {
   type CellValue,
   type CellValueInput,
   type DateValue,
+  type DateSystem,
   type DateValueInput,
   type FormulaLimits,
   isResourceLimitError,
+  type JsCellHyperlink,
+  JsStreamWriter,
   type NativeDateValue,
   type NativeFormulaValueInput,
   type OpenOptions,
@@ -12,6 +15,7 @@ import {
   type SaveOptions,
   type TraversalOptions,
   Workbook,
+  type WorkbookFormat,
 } from '@sheetkit/node';
 import {
   type JsFormulaLimits,
@@ -157,3 +161,59 @@ declare const nativeReadDate: NativeDateValue;
 streamWriter.writeRows(5, [[nativeReadDate, writtenNullIso]]);
 
 nativeWorkbook.setCellValue('Sheet1', 'A1', { type: 'date', serial: 45_000 });
+
+// The exported writer keeps the value types of the native one.
+const exportedWriter: JsStreamWriter = streamWriter;
+
+type NativeWriter = ReturnType<NativeWorkbook['newStreamWriter']>;
+
+const writerValues: Equal<
+  Parameters<JsStreamWriter['writeRow']>,
+  Parameters<NativeWriter['writeRow']>
+> = true;
+
+const writerRows: Equal<
+  Parameters<JsStreamWriter['writeRows']>,
+  Parameters<NativeWriter['writeRows']>
+> = true;
+
+const writerIndex: number = workbook.applyStreamWriter(exportedWriter);
+
+exportedWriter[Symbol.dispose]();
+
+void [writerValues, writerRows, writerIndex, exportedWriter instanceof JsStreamWriter];
+
+// `format` reads and accepts the same closed set of names.
+const format: WorkbookFormat = workbook.format;
+
+workbook.format = 'xlsm';
+
+const formatNames: Equal<WorkbookFormat, 'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam'> = true;
+const sameFormat: string = workbook.getFormat();
+const dateSystem: DateSystem = workbook.dateSystem;
+const dateSystemNames: Equal<DateSystem, '1900' | '1904'> = true;
+
+void [format, formatNames, sameFormat, dateSystem, dateSystemNames];
+
+workbook.removeRows('Sheet1', 2, 3);
+
+workbook.removeCols('Sheet1', 'B', 3);
+
+const cellLinks: JsCellHyperlink[] = [
+  { cell: 'A1', linkType: 'external', target: 'https://example.com/' },
+];
+
+workbook.setCellHyperlinks('Sheet1', cellLinks, { allowedSchemes: ['https'] });
+
+// Async saves settle without a value.
+const saved: Equal<ReturnType<Workbook['save']>, Promise<void>> = true;
+const nativeSaved: Equal<ReturnType<NativeWorkbook['save']>, Promise<void>> = true;
+
+const nativeEncrypted: Equal<ReturnType<NativeWorkbook['saveWithPassword']>, Promise<void>> = true;
+
+const nativeWritten: Equal<
+  ReturnType<NativeWorkbook['writeBuffer']>,
+  Promise<ReturnType<NativeWorkbook['writeBufferSync']>>
+> = true;
+
+void [saved, nativeSaved, nativeEncrypted, nativeWritten];

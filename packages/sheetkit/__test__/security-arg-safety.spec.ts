@@ -326,14 +326,30 @@ describe('error messages bound and escape echoed values', () => {
     expect(pattern.message.length).toBeLessThan(300);
   });
 
-  it('bounds cell text echoed by formula coercion errors', () => {
+  it('bounds cell text echoed by errors and keeps it out of formula results', () => {
     const wb = new Workbook();
+    const text = 'x'.repeat(30_000);
 
-    wb.setCellValue('Sheet1', 'A1', 'x'.repeat(30_000));
-    const error = captureError(() => wb.evaluateFormula('Sheet1', 'A1*2'));
+    wb.setCellValue('Sheet1', 'F1', text);
+    wb.addTable('Sheet1', {
+      name: 'Table1',
+      displayName: 'Table1',
+      range: 'A1:B2',
+      columns: [{ name: 'Region' }, { name: 'Sales' }],
+    });
 
-    expect(error.message).toBe(
-      'formula evaluation error: cannot convert "' + 'x'.repeat(64) + '..." to number',
+    // A failed conversion is an error value, which does not quote the text.
+    expect(wb.evaluateFormula('Sheet1', 'F1*2')).toBe('#VALUE!');
+
+    const error = captureError(() =>
+      wb.addSlicer('Sheet1', {
+        name: 'Slicer1',
+        cell: 'D1',
+        tableName: 'Table1',
+        columnName: String(wb.getCellValue('Sheet1', 'F1')),
+      }),
     );
+
+    expect(error.message).toBe("column '" + 'x'.repeat(64) + "...' not found in table 'Table1'");
   });
 });

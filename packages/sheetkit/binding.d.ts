@@ -58,7 +58,12 @@ export declare class JsStreamWriter {
 export declare class NativeSheetStreamReader {
   /** Read the next batch of rows. Returns null when there are no more rows. */
   nextBatch(batchSize?: number | undefined | null): Array<JsRowData> | null
-  /** Returns true if there are potentially more rows to read. */
+  /**
+   * Returns true if there are potentially more rows to read.
+   *
+   * @deprecated SheetKit does not use it. Read until `nextBatch` returns
+   * null instead.
+   */
   hasMore(): boolean
   /**
    * Read the next batch of rows as a compact buffer that the TypeScript
@@ -179,6 +184,12 @@ export declare class Workbook {
   insertRows(sheet: string, startRow: number, count: number): void
   /** Remove a row (1-based). */
   removeRow(sheet: string, row: number): void
+  /**
+   * Remove `count` rows starting at the given 1-based row number and shift
+   * the rows below them up. The part of the band past the last row is
+   * ignored, and a count of 0 changes nothing.
+   */
+  removeRows(sheet: string, startRow: number, count: number): void
   /** Duplicate a row (1-based). */
   duplicateRow(sheet: string, row: number): void
   /** Set the height of a row (1-based). */
@@ -209,6 +220,12 @@ export declare class Workbook {
   insertCols(sheet: string, col: string, count: number): void
   /** Remove a column by letter. */
   removeCol(sheet: string, col: string): void
+  /**
+   * Remove `count` columns starting at the given column letter and shift
+   * the columns to their right left. The part of the band past the last
+   * column is ignored, and a count of 0 changes nothing.
+   */
+  removeCols(sheet: string, col: string, count: number): void
   /** Add a style definition. Returns the style ID for use with setCellStyle. */
   addStyle(style: JsStyle): number
   /** Get the style ID applied to a cell, or null if default. */
@@ -286,7 +303,11 @@ export declare class Workbook {
   deleteThreadedComment(sheet: string, commentId: string): void
   /** Set the resolved (done) state of a threaded comment. */
   resolveThreadedComment(sheet: string, commentId: string, done: boolean): void
-  /** Add a person to the person list. Returns the person ID. */
+  /**
+   * Add a person to the person list. Returns the person ID, which is the
+   * existing one when the list already names the person. Throws when the
+   * person list of the opened file cannot be read.
+   */
   addPerson(input: JsPersonInput): string
   /** Get all persons in the person list. */
   getPersons(): Array<JsPersonData>
@@ -311,7 +332,10 @@ export declare class Workbook {
   setAppProps(props: JsAppProperties): void
   /** Get application properties. */
   getAppProps(): JsAppProperties
-  /** Set a custom property. Value can be string, number, or boolean. */
+  /**
+   * Set a custom property. Value can be string, number, or boolean. A
+   * number must be finite.
+   */
   setCustomProperty(name: string, value: string | number | boolean): void
   /** Get a custom property value, or null if not found. */
   getCustomProperty(name: string): string | number | boolean | null
@@ -366,6 +390,13 @@ export declare class Workbook {
    * allowlist before anything is written.
    */
   setCellHyperlink(sheet: string, cell: string, opts: JsHyperlinkOptions, policy?: JsHyperlinkPolicy | undefined | null): void
+  /**
+   * Set several hyperlinks on a sheet. The result is the same as calling
+   * setCellHyperlink for each entry in order, but the links already on the
+   * sheet are read only once. An invalid entry, or one that `policy`
+   * rejects, throws and leaves the sheet unchanged.
+   */
+  setCellHyperlinks(sheet: string, links: Array<JsCellHyperlink>, policy?: JsHyperlinkPolicy | undefined | null): void
   /**
    * Get hyperlink information for a cell, or null if no hyperlink exists.
    * `cell` matches the stored reference in any A1 spelling.
@@ -423,7 +454,12 @@ export declare class Workbook {
    * for each row relative to the first cell.
    */
   fillFormula(sheet: string, range: string, formula: string, limits?: JsFormulaLimits | undefined | null): void
-  /** Evaluate a formula string against the current workbook data. */
+  /**
+   * Evaluate a formula string against the current workbook data. A failure
+   * that Excel shows in a cell is returned as its error text, such as
+   * "#DIV/0!" or "#NAME?"; syntax errors, circular references, and
+   * exceeded limits throw.
+   */
   evaluateFormula(sheet: string, formula: string, limits?: JsFormulaLimits | undefined | null): null | boolean | number | string | DateValue
   /** Recalculate all formula cells in the workbook. */
   calculateAll(limits?: JsFormulaLimits | undefined | null): void
@@ -468,7 +504,12 @@ export declare class Workbook {
   getDefinedNames(): Array<JsDefinedNameInfo>
   /** Delete a defined name by name and optional scope (sheet name). */
   deleteDefinedName(name: string, scope?: string | undefined | null): void
-  /** Protect a sheet with optional password and permission settings. */
+  /**
+   * Protect a sheet with optional password and permission settings. A
+   * permission set to true allows the action. Without `config`, or for a
+   * field left out, selecting cells is allowed and every other action is
+   * not.
+   */
   protectSheet(sheet: string, config?: JsSheetProtectionConfig | undefined | null): void
   /** Remove sheet protection. */
   unprotectSheet(sheet: string): void
@@ -479,7 +520,18 @@ export declare class Workbook {
   /** Get sheet view options. */
   getSheetViewOptions(sheet: string): JsSheetViewOptions
   /** Get the workbook format ("xlsx", "xlsm", "xltx", "xltm", "xlam"). */
-  getFormat(): string
+  getFormat(): 'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam'
+  /**
+   * Set the workbook format, which decides the content type of the
+   * workbook part in the next save. Unknown names throw.
+   */
+  setFormat(format: 'xlsx' | 'xlsm' | 'xltx' | 'xltm' | 'xlam'): void
+  /**
+   * The date system of the workbook: "1904" for files that count days from
+   * 1904-01-01, "1900" for all others. Date serials that this API returns
+   * and accepts count from 1900 in both systems.
+   */
+  get dateSystem(): '1900' | '1904'
   /** Add a table to a sheet. */
   addTable(sheet: string, config: JsTableConfig): void
   /** Get all tables on a sheet. */
@@ -608,6 +660,20 @@ export interface JsCellEntry {
   value: string | number | boolean | DateValueInput | FormulaValueInput | null
 }
 
+/** One hyperlink for `setCellHyperlinks`. */
+export interface JsCellHyperlink {
+  /** The cell or range that carries the link, in any A1 spelling. */
+  cell: string
+  /** Type of hyperlink: "external", "internal", or "email". */
+  linkType: string
+  /** The target URL, sheet reference, or email address. */
+  target: string
+  /** Optional display text. */
+  display?: string
+  /** Optional tooltip text. */
+  tooltip?: string
+}
+
 export interface JsChartConfig {
   chartType: string
   title?: string
@@ -696,21 +762,21 @@ export interface JsConditionalFormatRule {
   minType?: string
   /** Color scale minimum value. */
   minValue?: string
-  /** Color scale minimum color (ARGB hex). */
+  /** Color scale minimum color, `RRGGBB` or `AARRGGBB` hex. */
   minColor?: string
   /** Color scale middle value type. */
   midType?: string
   /** Color scale middle value. */
   midValue?: string
-  /** Color scale middle color (ARGB hex). */
+  /** Color scale middle color, `RRGGBB` or `AARRGGBB` hex. */
   midColor?: string
   /** Color scale maximum value type. */
   maxType?: string
   /** Color scale maximum value. */
   maxValue?: string
-  /** Color scale maximum color (ARGB hex). */
+  /** Color scale maximum color, `RRGGBB` or `AARRGGBB` hex. */
   maxColor?: string
-  /** Data bar color (ARGB hex). */
+  /** Data bar color, `RRGGBB` or `AARRGGBB` hex. */
   barColor?: string
   /** Whether to show the cell value alongside the data bar. */
   showValue?: boolean
@@ -1007,7 +1073,11 @@ export interface JsOpenOptions {
    * specification limits, safety checks, and limits set explicitly.
    */
   trust?: 'trusted' | 'untrusted'
-  /** Maximum rows read per sheet. Omit to use the worksheet format maximum. */
+  /**
+   * Maximum rows read per sheet. Omit to use the worksheet format maximum.
+   * The first operation that can change a sheet loads all of its rows, so
+   * a save keeps them; later reads of that sheet see every row.
+   */
   sheetRows?: number
   /** Only parse sheets whose names are in this list. Omit to parse all sheets. */
   sheets?: Array<string>
@@ -1075,11 +1145,14 @@ export interface JsPageSetup {
   paperSize?: string
   /** Orientation: "portrait" or "landscape". */
   orientation?: string
-  /** Print scale percentage (10-400). */
+  /**
+   * Print scale percentage (10-400). Ignored when printing while a fit
+   * count is set.
+   */
   scale?: number
-  /** Fit to this many pages wide. */
+  /** Fit to this many pages wide, or 0 for as many as needed. */
   fitToWidth?: number
-  /** Fit to this many pages tall. */
+  /** Fit to this many pages tall, or 0 for as many as needed. */
   fitToHeight?: number
 }
 
@@ -1253,35 +1326,38 @@ export interface JsShapeConfig {
   lineWidth?: number
 }
 
-/** Configuration for sheet protection. */
+/**
+ * Configuration for sheet protection. A permission set to true allows the
+ * action on the protected sheet.
+ */
 export interface JsSheetProtectionConfig {
   /** Optional password (hashed with legacy Excel algorithm). */
   password?: string
-  /** Allow selecting locked cells. */
+  /** Allow selecting locked cells. Defaults to true. */
   selectLockedCells?: boolean
-  /** Allow selecting unlocked cells. */
+  /** Allow selecting unlocked cells. Defaults to true. */
   selectUnlockedCells?: boolean
-  /** Allow formatting cells. */
+  /** Allow formatting cells. Defaults to false. */
   formatCells?: boolean
-  /** Allow formatting columns. */
+  /** Allow formatting columns. Defaults to false. */
   formatColumns?: boolean
-  /** Allow formatting rows. */
+  /** Allow formatting rows. Defaults to false. */
   formatRows?: boolean
-  /** Allow inserting columns. */
+  /** Allow inserting columns. Defaults to false. */
   insertColumns?: boolean
-  /** Allow inserting rows. */
+  /** Allow inserting rows. Defaults to false. */
   insertRows?: boolean
-  /** Allow inserting hyperlinks. */
+  /** Allow inserting hyperlinks. Defaults to false. */
   insertHyperlinks?: boolean
-  /** Allow deleting columns. */
+  /** Allow deleting columns. Defaults to false. */
   deleteColumns?: boolean
-  /** Allow deleting rows. */
+  /** Allow deleting rows. Defaults to false. */
   deleteRows?: boolean
-  /** Allow sorting. */
+  /** Allow sorting. Defaults to false. */
   sort?: boolean
-  /** Allow using auto-filter. */
+  /** Allow using auto-filter. Defaults to false. */
   autoFilter?: boolean
-  /** Allow using pivot tables. */
+  /** Allow using pivot tables. Defaults to false. */
   pivotTables?: boolean
 }
 
