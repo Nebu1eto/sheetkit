@@ -2,13 +2,25 @@
 
 use super::*;
 
+const CORE_PART: &str = "docProps/core.xml";
+const APP_PART: &str = "docProps/app.xml";
+const CUSTOM_PART: &str = "docProps/custom.xml";
+
 impl Workbook {
     /// Set the core document properties (title, author, etc.).
+    ///
+    /// Replaces all core properties. They are saved in `docProps/core.xml`; a
+    /// core properties part that the opened package keeps elsewhere is removed.
     pub fn set_doc_props(&mut self, props: crate::doc_props::DocProperties) {
         self.hydrate_doc_props();
         self.core_properties = Some(props.to_core_properties());
-        self.mark_doc_prop_dirty("docProps/core.xml");
-        self.ensure_doc_props_content_types();
+        self.mark_doc_prop_dirty(CORE_PART);
+        self.remove_relocated_core_part();
+        self.register_doc_prop_part(
+            CORE_PART,
+            mime_types::CORE_PROPERTIES,
+            rel_types::CORE_PROPERTIES,
+        );
     }
 
     /// Get the core document properties.
@@ -20,7 +32,8 @@ impl Workbook {
         }
 
         self.deferred_parts
-            .get_path(AuxCategory::DocProperties, "docProps/core.xml")
+            .get_path(AuxCategory::DocProperties, CORE_PART)
+            .or_else(|| self.relocated_core_part().map(|(_, bytes)| bytes))
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(|xml| sheetkit_xml::doc_props::deserialize_core_properties(xml).ok())
             .as_ref()
@@ -32,8 +45,12 @@ impl Workbook {
     pub fn set_app_props(&mut self, props: crate::doc_props::AppProperties) {
         self.hydrate_doc_props();
         self.app_properties = Some(props.to_extended_properties());
-        self.mark_doc_prop_dirty("docProps/app.xml");
-        self.ensure_doc_props_content_types();
+        self.mark_doc_prop_dirty(APP_PART);
+        self.register_doc_prop_part(
+            APP_PART,
+            mime_types::EXTENDED_PROPERTIES,
+            rel_types::EXTENDED_PROPERTIES,
+        );
     }
 
     /// Get the application properties.
@@ -46,11 +63,10 @@ impl Workbook {
         }
 
         self.deferred_parts
-            .get_path(AuxCategory::DocProperties, "docProps/app.xml")
+            .get_path(AuxCategory::DocProperties, APP_PART)
             .and_then(|bytes| {
                 crate::workbook::aux::parse_aux_xml::<sheetkit_xml::doc_props::ExtendedProperties>(
-                    "docProps/app.xml",
-                    bytes,
+                    APP_PART, bytes,
                 )
                 .ok()
             })
@@ -59,30 +75,50 @@ impl Workbook {
             .unwrap_or_default()
     }
 
-    /// Set a custom property by name. If a property with the same name already
-    /// exists, its value is replaced.
-    ///
-    /// A new property gets the lowest unused pid (>= 2). In the unreachable
-    /// case that every pid is taken, the workbook is left unchanged.
+    /// Set a custom property by name, like [`Self::try_set_custom_property`],
+    /// but leave the workbook unchanged where that method returns an error.
     pub fn set_custom_property(
         &mut self,
         name: &str,
         value: crate::doc_props::CustomPropertyValue,
     ) {
+        // The signature has no error channel, and a rejected value must not
+        // panic. Callers that need the reason use the fallible method.
+        let _ = self.try_set_custom_property(name, value);
+    }
+
+    /// Set a custom property by name. If a property with the same name already
+    /// exists, its value is replaced and a link to a defined name is removed.
+    /// Every other property is kept, including those of types that
+    /// [`CustomPropertyValue`](crate::doc_props::CustomPropertyValue) cannot
+    /// represent.
+    ///
+    /// A new property gets the lowest unused pid (>= 2). Returns
+    /// `Error::InvalidArgument` and leaves the workbook unchanged when `value`
+    /// is a NaN or infinite number, or when every pid is taken.
+    pub fn try_set_custom_property(
+        &mut self,
+        name: &str,
+        value: crate::doc_props::CustomPropertyValue,
+    ) -> Result<()> {
+        crate::doc_props::check_custom_property_value(name, &value)?;
         self.hydrate_doc_props();
         let props = self
             .custom_properties
             .get_or_insert_with(sheetkit_xml::doc_props::CustomProperties::default);
-        // Exhaustion needs more than four billion properties; the signature
-        // has no error channel, so skip the write rather than panic.
-        if crate::doc_props::set_custom_property(props, name, value).is_err() {
-            return;
-        }
-        self.mark_doc_prop_dirty("docProps/custom.xml");
-        self.ensure_custom_props_content_types();
+        crate::doc_props::set_custom_property(props, name, value)?;
+        self.mark_doc_prop_dirty(CUSTOM_PART);
+        self.register_doc_prop_part(
+            CUSTOM_PART,
+            mime_types::CUSTOM_PROPERTIES,
+            rel_types::CUSTOM_PROPERTIES,
+        );
+        Ok(())
     }
 
-    /// Get a custom property value by name, or `None` if it does not exist.
+    /// Get a custom property value by name, or `None` if it does not exist or
+    /// its type has no [`CustomPropertyValue`](crate::doc_props::CustomPropertyValue)
+    /// variant.
     pub fn get_custom_property(&self, name: &str) -> Option<crate::doc_props::CustomPropertyValue> {
         use crate::workbook::aux::AuxCategory;
 
@@ -91,7 +127,7 @@ impl Workbook {
         }
 
         self.deferred_parts
-            .get_path(AuxCategory::DocProperties, "docProps/custom.xml")
+            .get_path(AuxCategory::DocProperties, CUSTOM_PART)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(|xml| sheetkit_xml::doc_props::deserialize_custom_properties(xml).ok())
             .as_ref()
@@ -105,7 +141,7 @@ impl Workbook {
         if let Some(ref mut props) = self.custom_properties {
             let deleted = crate::doc_props::delete_custom_property(props, name);
             if deleted {
-                self.mark_doc_prop_dirty("docProps/custom.xml");
+                self.mark_doc_prop_dirty(CUSTOM_PART);
             }
             deleted
         } else {
@@ -113,66 +149,73 @@ impl Workbook {
         }
     }
 
-    /// Ensure content types contains entries for core and extended properties.
-    fn ensure_doc_props_content_types(&mut self) {
-        let core_part = "/docProps/core.xml";
-        let app_part = "/docProps/app.xml";
-
-        let has_core = self
-            .content_types
-            .overrides
+    /// Declare the content type of the document property part `path` and link
+    /// the part from the package root, unless that is already the case.
+    fn register_doc_prop_part(&mut self, path: &str, content_type: &str, rel_type: &str) {
+        let overrides = &mut self.content_types.overrides;
+        if !overrides
             .iter()
-            .any(|o| o.part_name == core_part);
-        if !has_core {
-            self.content_types.overrides.push(ContentTypeOverride {
-                part_name: core_part.to_string(),
-                content_type: mime_types::CORE_PROPERTIES.to_string(),
+            .any(|entry| entry.part_name.strip_prefix('/') == Some(path))
+        {
+            overrides.push(ContentTypeOverride {
+                part_name: format!("/{path}"),
+                content_type: content_type.to_string(),
             });
         }
 
-        let has_app = self
-            .content_types
-            .overrides
+        // The target is compared too: Strict packages use other type names.
+        let relationships = &mut self.package_rels.relationships;
+        if !relationships
             .iter()
-            .any(|o| o.part_name == app_part);
-        if !has_app {
-            self.content_types.overrides.push(ContentTypeOverride {
-                part_name: app_part.to_string(),
-                content_type: mime_types::EXTENDED_PROPERTIES.to_string(),
-            });
-        }
-    }
-
-    /// Ensure content types and package rels contain entries for custom properties.
-    fn ensure_custom_props_content_types(&mut self) {
-        self.ensure_doc_props_content_types();
-
-        let custom_part = "/docProps/custom.xml";
-        let has_custom = self
-            .content_types
-            .overrides
-            .iter()
-            .any(|o| o.part_name == custom_part);
-        if !has_custom {
-            self.content_types.overrides.push(ContentTypeOverride {
-                part_name: custom_part.to_string(),
-                content_type: mime_types::CUSTOM_PROPERTIES.to_string(),
-            });
-        }
-
-        let has_custom_rel = self
-            .package_rels
-            .relationships
-            .iter()
-            .any(|r| r.rel_type == rel_types::CUSTOM_PROPERTIES);
-        if !has_custom_rel {
-            let rid = crate::sheet::next_rid(&self.package_rels.relationships);
-            self.package_rels.relationships.push(Relationship {
-                id: rid,
-                rel_type: rel_types::CUSTOM_PROPERTIES.to_string(),
-                target: "docProps/custom.xml".to_string(),
+            .any(|rel| rel.rel_type == rel_type || internal_target(rel).as_deref() == Some(path))
+        {
+            let id = crate::sheet::next_rid(relationships);
+            relationships.push(Relationship {
+                id,
+                rel_type: rel_type.to_string(),
+                target: path.to_string(),
                 target_mode: None,
             });
         }
     }
+
+    /// Path and bytes of the core properties part that the opened package keeps
+    /// at another path than `docProps/core.xml`, as packages written through
+    /// .NET's `System.IO.Packaging` do.
+    fn relocated_core_part(&self) -> Option<(&str, &[u8])> {
+        let target = self
+            .package_rels
+            .relationships
+            .iter()
+            .filter(|rel| rel.rel_type == rel_types::CORE_PROPERTIES)
+            .find_map(internal_target)
+            .filter(|target| target != CORE_PART)?;
+        self.unknown_parts
+            .iter()
+            .find(|(path, _)| *path == target)
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+    }
+
+    /// Drop the part that [`Self::relocated_core_part`] finds together with its
+    /// relationship and content type. A package may hold only one core
+    /// properties part.
+    fn remove_relocated_core_part(&mut self) {
+        let Some(relocated) = self.relocated_core_part().map(|(path, _)| path.to_string()) else {
+            return;
+        };
+        self.unknown_parts.retain(|(path, _)| *path != relocated);
+        self.package_rels
+            .relationships
+            .retain(|rel| internal_target(rel).as_ref() != Some(&relocated));
+        self.content_types
+            .overrides
+            .retain(|entry| entry.part_name.strip_prefix('/') != Some(relocated.as_str()));
+    }
+}
+
+/// The part that the package relationship `rel` names, or `None` for an
+/// external target.
+fn internal_target(rel: &Relationship) -> Option<String> {
+    (rel.target_mode.as_deref() != Some("External"))
+        .then(|| resolve_relationship_target("", &rel.target))
 }

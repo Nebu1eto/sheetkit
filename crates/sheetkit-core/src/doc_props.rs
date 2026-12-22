@@ -142,7 +142,8 @@ impl CustomPropertyValue {
     }
 }
 
-/// Find a custom property by name and return its value, or None.
+/// Find a custom property by name and return its value, or `None` when there is
+/// none or its type has no [`CustomPropertyValue`] variant.
 pub(crate) fn find_custom_property(
     props: &sheetkit_xml::doc_props::CustomProperties,
     name: &str,
@@ -150,11 +151,15 @@ pub(crate) fn find_custom_property(
     props
         .properties
         .iter()
-        .find(|p| p.name == name)
+        .find(|p| p.name == name && p.raw_value.is_none())
         .map(|p| CustomPropertyValue::from_xml(&p.value))
 }
 
 /// Set a custom property by name (insert or update).
+///
+/// An existing property keeps its fmtid and pid. Its value, whatever its type,
+/// is replaced, and its link to a defined name is removed, because a linked
+/// value follows the workbook content instead of the value set here.
 ///
 /// A new property gets the lowest unused pid in `2..=u32::MAX` (pids 0 and 1
 /// are reserved by OOXML), so gaps left by deleted properties are reused.
@@ -167,6 +172,8 @@ pub(crate) fn set_custom_property(
 ) -> Result<()> {
     if let Some(existing) = props.properties.iter_mut().find(|p| p.name == name) {
         existing.value = value.to_xml();
+        existing.raw_value = None;
+        existing.link_target = None;
         return Ok(());
     }
 
@@ -180,8 +187,20 @@ pub(crate) fn set_custom_property(
         pid: next_pid,
         name: name.to_string(),
         value: value.to_xml(),
+        ..Default::default()
     });
     Ok(())
+}
+
+/// Reject a value that a custom property must not hold: a NaN or infinite
+/// number.
+pub(crate) fn check_custom_property_value(name: &str, value: &CustomPropertyValue) -> Result<()> {
+    match value {
+        CustomPropertyValue::Float(number) if !number.is_finite() => Err(Error::InvalidArgument(
+            format!("custom property '{name}' must be a finite number, got {number}"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Remove a custom property by name. Returns true if found and removed.

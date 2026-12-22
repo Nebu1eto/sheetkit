@@ -11,6 +11,10 @@ use quick_xml::Writer;
 use serde::{Deserialize, Serialize};
 
 use crate::namespaces;
+use crate::raw::{
+    capture_fragment, localize_fragment, CaptureOptions, NamespaceScope, XmlFragment,
+    MAX_FRAGMENT_DEPTH,
+};
 
 /// Core document properties (docProps/core.xml).
 ///
@@ -262,17 +266,6 @@ pub struct ExtendedProperties {
     pub manager: Option<String>,
 }
 
-impl ExtendedProperties {
-    /// Create a new `ExtendedProperties` with the standard namespace set.
-    pub fn with_defaults() -> Self {
-        Self {
-            xmlns: namespaces::EXTENDED_PROPERTIES.to_string(),
-            xmlns_vt: Some(namespaces::VT.to_string()),
-            ..Default::default()
-        }
-    }
-}
-
 /// Custom properties collection (`docProps/custom.xml`).
 ///
 /// Because the child value elements use a `vt:` namespace prefix that
@@ -283,12 +276,19 @@ pub struct CustomProperties {
 }
 
 /// A single custom property entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CustomProperty {
     pub fmtid: String,
     pub pid: u32,
     pub name: String,
+    /// The typed value. Ignored when `raw_value` is set.
     pub value: CustomPropertyValue,
+    /// The value element as read, when [`CustomPropertyValue`] cannot hold it
+    /// (for example `vt:lpstr` or `vt:vector`). Written back in place of
+    /// `value`, below a root that binds the prefix `vt`.
+    pub raw_value: Option<XmlFragment>,
+    /// The defined name whose content the property follows (`linkTarget`).
+    pub link_target: Option<String>,
 }
 
 /// The typed value of a custom property.
@@ -301,8 +301,25 @@ pub enum CustomPropertyValue {
     DateTime(String),
 }
 
+impl Default for CustomPropertyValue {
+    /// An empty string.
+    fn default() -> Self {
+        Self::String(String::new())
+    }
+}
+
 /// Standard fmtid used for custom properties.
 pub const CUSTOM_PROPERTY_FMTID: &str = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}";
+
+/// Format a number as `xsd:double`, whose non-finite values are spelled `INF`,
+/// `-INF`, and `NaN`.
+fn format_double(value: f64) -> String {
+    if value.is_infinite() {
+        if value > 0.0 { "INF" } else { "-INF" }.to_string()
+    } else {
+        value.to_string()
+    }
+}
 
 /// Serialize `CustomProperties` to its XML string representation.
 pub fn serialize_custom_properties(props: &CustomProperties) -> String {
@@ -327,7 +344,20 @@ pub fn serialize_custom_properties(props: &CustomProperties) -> String {
         elem.push_attribute(("fmtid", prop.fmtid.as_str()));
         elem.push_attribute(("pid", prop.pid.to_string().as_str()));
         elem.push_attribute(("name", prop.name.as_str()));
+        if let Some(link_target) = &prop.link_target {
+            elem.push_attribute(("linkTarget", link_target.as_str()));
+        }
         writer.write_event(Event::Start(elem)).unwrap();
+
+        if let Some(raw_value) = &prop.raw_value {
+            writer
+                .get_mut()
+                .extend_from_slice(raw_value.to_xml_string().as_bytes());
+            writer
+                .write_event(Event::End(BytesEnd::new("property")))
+                .unwrap();
+            continue;
+        }
 
         match &prop.value {
             CustomPropertyValue::String(s) => {
@@ -355,7 +385,7 @@ pub fn serialize_custom_properties(props: &CustomProperties) -> String {
                     .write_event(Event::Start(BytesStart::new("vt:r8")))
                     .unwrap();
                 writer
-                    .write_event(Event::Text(BytesText::new(&f.to_string())))
+                    .write_event(Event::Text(BytesText::new(&format_double(*f))))
                     .unwrap();
                 writer
                     .write_event(Event::End(BytesEnd::new("vt:r8")))
@@ -400,33 +430,71 @@ pub fn serialize_custom_properties(props: &CustomProperties) -> String {
 }
 
 /// A `property` element whose closing tag has not been reached yet.
-struct PendingProperty {
+struct PendingProperty<'a> {
     fmtid: Option<String>,
     pid: Option<u32>,
     name: Option<String>,
+    link_target: Option<String>,
     /// Element depth of the `property` element itself.
     depth: usize,
     /// Number of direct child elements seen; only the first is the value.
     value_children: usize,
-    value_tag: Option<Vec<u8>>,
+    value_element: Option<ValueElement<'a>>,
     value_text: String,
 }
 
-impl PendingProperty {
+/// The value element of a property and the reader state right after its start
+/// tag, from which the element can be read again as a fragment.
+struct ValueElement<'a> {
+    start: BytesStart<'a>,
+    empty: bool,
+    reader: Reader<&'a [u8]>,
+}
+
+impl ValueElement<'_> {
+    /// Read the element, a child of a `property` at `property_depth`, as a
+    /// fragment to be written below the root of a new custom properties part.
+    /// `scope` holds the declarations of the enclosing elements. Returns `None`
+    /// when the element exceeds the depth limit or the element budget.
+    fn capture(mut self, property_depth: usize, scope: &NamespaceScope) -> Option<XmlFragment> {
+        let options = CaptureOptions {
+            max_depth: MAX_FRAGMENT_DEPTH,
+            keep_whitespace_text: true,
+        };
+        let mut fragment = capture_fragment(
+            &mut self.reader,
+            &self.start,
+            self.empty,
+            property_depth + 1,
+            options,
+        )
+        .ok()?;
+        localize_fragment(&mut fragment, scope, namespaces::CUSTOM_PROPERTIES);
+        // The root that the serializer writes already makes this declaration.
+        fragment
+            .attributes
+            .retain(|(name, uri)| name != "xmlns:vt" || uri != namespaces::VT);
+        Some(fragment)
+    }
+}
+
+impl<'a> PendingProperty<'a> {
     fn from_start(e: &BytesStart<'_>, depth: usize) -> Result<Self, String> {
         let mut pending = Self {
             fmtid: None,
             pid: None,
             name: None,
+            link_target: None,
             depth,
             value_children: 0,
-            value_tag: None,
+            value_element: None,
             value_text: String::new(),
         };
         for attr in e.attributes().flatten() {
             let slot = match attr.key.as_ref().as_bytes() {
                 b"fmtid" => &mut pending.fmtid,
                 b"name" => &mut pending.name,
+                b"linkTarget" => &mut pending.link_target,
                 b"pid" => {
                     let raw = quick_xml::escape::unescape(&attr.value).map_err(xml_error)?;
                     pending.pid = raw.trim().parse().ok();
@@ -443,16 +511,24 @@ impl PendingProperty {
         Ok(pending)
     }
 
-    fn start_value(&mut self, local_name: &[u8]) {
+    /// Note a direct child element whose start tag `reader` has just read.
+    fn start_value(&mut self, start: &BytesStart<'a>, empty: bool, reader: &Reader<&'a [u8]>) {
         self.value_children += 1;
         if self.value_children == 1 {
-            self.value_tag = Some(local_name.to_vec());
+            self.value_element = Some(ValueElement {
+                start: start.clone(),
+                empty,
+                reader: reader.clone(),
+            });
         }
     }
 
-    fn finish(self) -> Option<CustomProperty> {
-        let text = self.value_text;
-        let value = match self.value_tag.as_deref()? {
+    /// Convert the value element, or `None` when its type or content has no
+    /// typed representation.
+    fn typed_value(&mut self) -> Option<CustomPropertyValue> {
+        let tag = self.value_element.as_ref()?.start.local_name();
+        let text = std::mem::take(&mut self.value_text);
+        Some(match tag.as_ref().as_bytes() {
             b"lpwstr" => CustomPropertyValue::String(text),
             b"i4" => CustomPropertyValue::Int(text.trim().parse().ok()?),
             b"r8" => CustomPropertyValue::Float(text.trim().parse().ok()?),
@@ -462,12 +538,27 @@ impl PendingProperty {
             }
             b"filetime" => CustomPropertyValue::DateTime(text.trim().to_string()),
             _ => return None,
+        })
+    }
+
+    /// Build the property at its closing tag. `scope` holds the namespace
+    /// declarations of the root and of the property. Returns `None` when a
+    /// required attribute is missing or the value cannot be kept.
+    fn finish(mut self, scope: Option<&NamespaceScope>) -> Option<CustomProperty> {
+        let (value, raw_value) = match self.typed_value() {
+            Some(value) => (value, None),
+            None => {
+                let raw = self.value_element?.capture(self.depth, scope?)?;
+                (CustomPropertyValue::default(), Some(raw))
+            }
         };
         Some(CustomProperty {
             fmtid: self.fmtid?,
             pid: self.pid?,
             name: self.name?,
             value,
+            raw_value,
+            link_target: self.link_target,
         })
     }
 }
@@ -477,34 +568,37 @@ impl PendingProperty {
 /// Each `property` element is finalized at its closing tag, so empty,
 /// whitespace-only, and CDATA string values are preserved. Attribute values
 /// are entity-decoded. Value elements are matched by local name regardless of
-/// prefix; properties with unsupported value types (e.g. `vt:vector`) are
-/// skipped.
+/// prefix. A value that [`CustomPropertyValue`] cannot hold (e.g. `vt:vector`)
+/// is kept in `raw_value`. A property without a value, `fmtid`, `pid`, or
+/// `name` is skipped, and so is one whose raw value nests deeper than
+/// [`MAX_FRAGMENT_DEPTH`] or exceeds the active element budget.
 pub fn deserialize_custom_properties(xml: &str) -> Result<CustomProperties, String> {
     let mut reader = Reader::from_str(xml);
 
     let mut props = CustomProperties::default();
     let mut depth = 0usize;
     let mut pending: Option<PendingProperty> = None;
+    // `None` once a malformed declaration makes prefixes unreliable.
+    let mut scope = Some(NamespaceScope::default());
 
     loop {
         let event = reader.read_event().map_err(xml_error)?;
         match &event {
             Event::Start(e) => {
                 depth += 1;
+                scope = scope.and_then(|mut scope| scope.push(e).ok().map(|()| scope));
                 match pending.as_mut() {
                     None if e.local_name().as_ref().as_bytes() == b"property" => {
                         pending = Some(PendingProperty::from_start(e, depth)?);
                     }
-                    Some(p) if depth == p.depth + 1 => {
-                        p.start_value(e.local_name().as_ref().as_bytes())
-                    }
+                    Some(p) if depth == p.depth + 1 => p.start_value(e, false, &reader),
                     _ => {}
                 }
             }
             Event::Empty(e) => {
                 if let Some(p) = pending.as_mut() {
                     if depth == p.depth {
-                        p.start_value(e.local_name().as_ref().as_bytes());
+                        p.start_value(e, true, &reader);
                     }
                 }
             }
@@ -517,9 +611,11 @@ pub fn deserialize_custom_properties(xml: &str) -> Result<CustomProperties, Stri
             }
             Event::End(_) => {
                 if pending.as_ref().is_some_and(|p| p.depth == depth) {
-                    if let Some(prop) = pending.take().and_then(PendingProperty::finish) {
-                        props.properties.push(prop);
-                    }
+                    let finished = pending.take().and_then(|p| p.finish(scope.as_ref()));
+                    props.properties.extend(finished);
+                }
+                if let Some(scope) = scope.as_mut() {
+                    scope.pop();
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -656,14 +752,6 @@ mod tests {
     }
 
     #[test]
-    fn test_extended_properties_with_defaults() {
-        let props = ExtendedProperties::with_defaults();
-        assert_eq!(props.xmlns, namespaces::EXTENDED_PROPERTIES);
-        assert_eq!(props.xmlns_vt.as_deref(), Some(namespaces::VT));
-        assert!(props.application.is_none());
-    }
-
-    #[test]
     fn test_extended_properties_skip_none_fields() {
         let props = ExtendedProperties {
             xmlns: namespaces::EXTENDED_PROPERTIES.to_string(),
@@ -695,12 +783,14 @@ mod tests {
                     pid: 2,
                     name: "Project".to_string(),
                     value: CustomPropertyValue::String("SheetKit".to_string()),
+                    ..Default::default()
                 },
                 CustomProperty {
                     fmtid: CUSTOM_PROPERTY_FMTID.to_string(),
                     pid: 3,
                     name: "Version".to_string(),
                     value: CustomPropertyValue::Int(42),
+                    ..Default::default()
                 },
             ],
         };
@@ -719,30 +809,35 @@ mod tests {
                     pid: 2,
                     name: "StringProp".to_string(),
                     value: CustomPropertyValue::String("hello".to_string()),
+                    ..Default::default()
                 },
                 CustomProperty {
                     fmtid: CUSTOM_PROPERTY_FMTID.to_string(),
                     pid: 3,
                     name: "IntProp".to_string(),
                     value: CustomPropertyValue::Int(-7),
+                    ..Default::default()
                 },
                 CustomProperty {
                     fmtid: CUSTOM_PROPERTY_FMTID.to_string(),
                     pid: 4,
                     name: "FloatProp".to_string(),
                     value: CustomPropertyValue::Float(3.15),
+                    ..Default::default()
                 },
                 CustomProperty {
                     fmtid: CUSTOM_PROPERTY_FMTID.to_string(),
                     pid: 5,
                     name: "BoolProp".to_string(),
                     value: CustomPropertyValue::Bool(true),
+                    ..Default::default()
                 },
                 CustomProperty {
                     fmtid: CUSTOM_PROPERTY_FMTID.to_string(),
                     pid: 6,
                     name: "DateProp".to_string(),
                     value: CustomPropertyValue::DateTime("2024-01-01T00:00:00Z".to_string()),
+                    ..Default::default()
                 },
             ],
         };
@@ -772,6 +867,7 @@ mod tests {
                 pid: 2,
                 name: "MyProp".to_string(),
                 value: CustomPropertyValue::String("MyValue".to_string()),
+                ..Default::default()
             }],
         };
 
@@ -793,6 +889,7 @@ mod tests {
                 pid: 2,
                 name: "Flag".to_string(),
                 value: CustomPropertyValue::Bool(false),
+                ..Default::default()
             }],
         };
 
@@ -807,6 +904,7 @@ mod tests {
             pid,
             name: name.to_string(),
             value: CustomPropertyValue::String(value.to_string()),
+            ..Default::default()
         }
     }
 
@@ -825,6 +923,7 @@ mod tests {
                     pid: 8,
                     name: "Count&Co".to_string(),
                     value: CustomPropertyValue::Int(3),
+                    ..Default::default()
                 },
             ],
         };
@@ -863,6 +962,7 @@ mod tests {
                     pid: 5,
                     name: "Num".to_string(),
                     value: CustomPropertyValue::Int(7),
+                    ..Default::default()
                 },
             ]
         );
@@ -879,6 +979,78 @@ mod tests {
 </Properties>"#;
 
         let parsed = deserialize_custom_properties(xml).unwrap();
+        assert_eq!(parsed.properties.len(), 2);
+        let vector = &parsed.properties[0];
+        assert_eq!(vector.value, CustomPropertyValue::default());
+        assert_eq!(
+            vector.raw_value.as_ref().unwrap().to_xml_string(),
+            r#"<vt:vector size="1" baseType="lpwstr"><vt:lpwstr>inner</vt:lpwstr></vt:vector>"#
+        );
+        assert_eq!(parsed.properties[1], string_prop(3, "After", "ok"));
+    }
+
+    #[test]
+    fn test_custom_properties_keep_unconverted_values_and_link_targets() {
+        let kept = [
+            r#"name="Ansi"><vt:lpstr> a &amp; b </vt:lpstr></property>"#,
+            r#"name="Void"><vt:empty/></property>"#,
+            r#"name="Wide"><vt:i4>99999999999</vt:i4></property>"#,
+            r#"name="Linked" linkTarget="A&amp;B"><vt:r8>1.5</vt:r8></property>"#,
+            r#"name="Endless"><vt:r8>-INF</vt:r8></property>"#,
+        ];
+        let mut xml = format!(
+            r#"<Properties xmlns="{}" xmlns:vt="{}">"#,
+            namespaces::CUSTOM_PROPERTIES,
+            namespaces::VT
+        );
+        for (pid, rest) in (2..).zip(kept) {
+            xml.push_str(&format!(
+                r#"<property fmtid="{CUSTOM_PROPERTY_FMTID}" pid="{pid}" {rest}"#
+            ));
+        }
+        xml.push_str("</Properties>");
+
+        let parsed = deserialize_custom_properties(&xml).unwrap();
+        let raw: Vec<bool> = parsed
+            .properties
+            .iter()
+            .map(|p| p.raw_value.is_some())
+            .collect();
+        assert_eq!(raw, [true, true, true, false, false]);
+        assert_eq!(parsed.properties[3].link_target.as_deref(), Some("A&B"));
+
+        let written = serialize_custom_properties(&parsed);
+        assert_eq!(written.split_once("?>").unwrap().1, xml);
+    }
+
+    #[test]
+    fn test_custom_properties_raw_value_carries_foreign_declarations() {
+        let xml = format!(
+            r#"<p:Properties xmlns:p="{}" xmlns="{}" xmlns:x="urn:x"><p:property fmtid="{CUSTOM_PROPERTY_FMTID}" pid="2" name="V"><vector x:a="1"><lpstr>v</lpstr></vector></p:property></p:Properties>"#,
+            namespaces::CUSTOM_PROPERTIES,
+            namespaces::VT
+        );
+        let parsed = deserialize_custom_properties(&xml).unwrap();
+        let raw = parsed.properties[0].raw_value.as_ref().unwrap();
+        assert_eq!(raw.attr("xmlns"), Some(namespaces::VT));
+        assert_eq!(raw.attr("xmlns:x"), Some("urn:x"));
+        let written = serialize_custom_properties(&parsed);
+        assert_eq!(deserialize_custom_properties(&written).unwrap(), parsed);
+    }
+
+    #[test]
+    fn test_custom_properties_too_deep_value_does_not_fail_the_part() {
+        let deep = format!(
+            "{}{}",
+            "<vt:vector>".repeat(MAX_FRAGMENT_DEPTH),
+            "</vt:vector>".repeat(MAX_FRAGMENT_DEPTH)
+        );
+        let xml = format!(
+            r#"<Properties xmlns="{}" xmlns:vt="{}"><property fmtid="{CUSTOM_PROPERTY_FMTID}" pid="2" name="Deep">{deep}</property><property fmtid="{CUSTOM_PROPERTY_FMTID}" pid="3" name="After"><vt:lpwstr>ok</vt:lpwstr></property></Properties>"#,
+            namespaces::CUSTOM_PROPERTIES,
+            namespaces::VT
+        );
+        let parsed = deserialize_custom_properties(&xml).unwrap();
         assert_eq!(parsed.properties, vec![string_prop(3, "After", "ok")]);
     }
 
@@ -937,9 +1109,13 @@ mod tests {
 
     #[test]
     fn test_extended_properties_special_chars_and_empty_values() {
-        let mut props = ExtendedProperties::with_defaults();
-        props.company = Some("A&B <c> \"d\" 'e'".to_string());
-        props.manager = Some(String::new());
+        let props = ExtendedProperties {
+            xmlns: namespaces::EXTENDED_PROPERTIES.to_string(),
+            xmlns_vt: Some(namespaces::VT.to_string()),
+            company: Some("A&B <c> \"d\" 'e'".to_string()),
+            manager: Some(String::new()),
+            ..Default::default()
+        };
 
         let mut current = props.clone();
         for _ in 0..3 {

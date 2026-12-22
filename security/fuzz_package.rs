@@ -2664,6 +2664,14 @@ fn mutate_step(
             );
             let _ = touch!(
                 trace,
+                "try_set_custom_property",
+                wb.try_set_custom_property(
+                    "FuzzNumber",
+                    sheetkit_core::doc_props::CustomPropertyValue::Float(f64::NAN)
+                )
+            );
+            let _ = touch!(
+                trace,
                 "delete_custom_property",
                 wb.delete_custom_property("Project")
             );
