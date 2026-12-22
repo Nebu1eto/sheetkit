@@ -64,7 +64,11 @@ pub(crate) fn strip_function_prefix(name: &str) -> &str {
 #[inline(never)]
 pub(crate) fn resolve_function(name: &str) -> Option<Builtin> {
     let name = name.to_ascii_uppercase();
-    let name = strip_function_prefix(&name);
+    builtin(strip_function_prefix(&name))
+}
+
+/// The built-in function `name`, given in uppercase and without a prefix.
+pub(crate) fn builtin(name: &str) -> Option<Builtin> {
     let func: Option<FunctionFn> = match name {
         "SUM" => Some(fn_sum),
         "AVERAGE" => Some(fn_average),
@@ -274,6 +278,58 @@ fn scalar_ranges(name: &str) -> ScalarRange {
         | "ISODD" | "NETWORKDAYS" | "NOMINAL" | "OCT2BIN" | "OCT2DEC" | "OCT2HEX" | "QUOTIENT"
         | "RANDBETWEEN" | "WEEKNUM" | "WORKDAY" | "XIRR" | "XNPV" => ScalarRange::Reject,
         _ => ScalarRange::Intersect,
+    }
+}
+
+/// What a parameter that reads a whole range does with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RangeParameter {
+    /// Computes one value from its cells.
+    Cells,
+    /// Looks values up in it. SheetKit accepts nothing but a range here;
+    /// Excel also accepts one cell and an array that it calculates.
+    Table,
+    /// Computes one value from its cells, or from an array that Excel
+    /// calculates when the argument is an expression over ranges.
+    Array,
+    /// Reads its position: the result is an array in an array formula.
+    Position,
+}
+
+/// How the parameter `index` of the function `name` (uppercase) reads a
+/// range, or `None` when it takes one value.
+pub(crate) fn range_parameter(name: &str, index: usize) -> Option<RangeParameter> {
+    let (kind, reads_range) = match name {
+        "AND" | "AVERAGE" | "CONCAT" | "COUNT" | "COUNTA" | "COUNTBLANK" | "IMPRODUCT"
+        | "IMSUM" | "MAX" | "MEDIAN" | "MIN" | "OR" | "PRODUCT" | "SUM" | "XOR" => {
+            (RangeParameter::Cells, true)
+        }
+        "COUNTIF" | "LARGE" | "SMALL" => (RangeParameter::Cells, index == 0),
+        "COUNTIFS" => (RangeParameter::Cells, index.is_multiple_of(2)),
+        "AVERAGEIF" | "SUMIF" => (RangeParameter::Cells, index != 1),
+        "AVERAGEIFS" | "SUMIFS" => (RangeParameter::Cells, index == 0 || index % 2 == 1),
+        "NPV" | "XNPV" => (RangeParameter::Cells, index >= 1),
+        "XIRR" => (RangeParameter::Cells, index <= 1),
+        "RANK" => (RangeParameter::Cells, index == 1),
+        "NETWORKDAYS" | "WORKDAY" => (RangeParameter::Cells, index == 2),
+        "HLOOKUP" | "MATCH" | "VLOOKUP" => (RangeParameter::Table, index == 1),
+        "LOOKUP" => (RangeParameter::Table, index >= 1),
+        "INDEX" => (RangeParameter::Table, index == 0),
+        "COLUMNS" | "MODE" | "ROWS" => (RangeParameter::Array, true),
+        "IRR" => (RangeParameter::Array, index == 0),
+        "COLUMN" | "ROW" => (RangeParameter::Position, true),
+        _ => return None,
+    };
+    reads_range.then_some(kind)
+}
+
+/// Whether the function `name` (uppercase) may return its argument `index` as
+/// it is, so that Excel passes a range on to the function around it.
+pub(crate) fn may_return_argument(name: &str, index: usize) -> bool {
+    match name {
+        "CHOOSE" | "IF" | "SWITCH" => index >= 1,
+        "IFS" => index % 2 == 1,
+        _ => false,
     }
 }
 

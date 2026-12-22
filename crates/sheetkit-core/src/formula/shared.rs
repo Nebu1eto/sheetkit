@@ -4,7 +4,7 @@
 //! holds only the group index `si`, and its formula is the master's text with
 //! relative references moved by the distance between the two cells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sheetkit_xml::worksheet::{CellFormula, WorksheetXml};
 
@@ -173,6 +173,7 @@ fn plan_members(
 ) -> Result<Vec<Member>> {
     let mut index = build_index(ws);
     if let Some(only) = only {
+        let only: HashSet<u32> = only.iter().copied().collect();
         index.masters.retain(|si, _| only.contains(si));
     }
     let mut members = Vec::new();

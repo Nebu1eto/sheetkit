@@ -152,6 +152,15 @@ pub trait CellDataProvider {
     }
 }
 
+/// Hands over the trees of stored formulas that a cell provider has parsed,
+/// so that evaluating them does not parse and charge their text again.
+pub(crate) trait ParsedFormulas {
+    /// The tree of the formula that the last
+    /// [`get_cell`](CellDataProvider::get_cell) call returned, or `None` when
+    /// that call did not parse it.
+    fn take_parsed(&self) -> Option<ReleaseOnDrop<Expr>>;
+}
+
 /// In-memory snapshot of cell data, decoupled from any Workbook borrow.
 pub struct CellSnapshot {
     /// Values by sheet, then by `(row, col)`.
@@ -668,6 +677,9 @@ enum CellEntry {
 /// resource limit, a circular reference, or an internal failure.
 pub struct Evaluator<'a> {
     provider: &'a dyn CellDataProvider,
+    /// Where the trees of formulas read from `provider` come from, if it
+    /// parses them.
+    parsed: Option<&'a dyn ParsedFormulas>,
     /// The sheet names behind the keys of the fields below.
     sheets: SheetNames,
     /// The referenced formulas being evaluated, including suspended ones.
@@ -682,6 +694,9 @@ pub struct Evaluator<'a> {
     /// The referenced formulas that unwinding left unfinished, innermost
     /// first.
     suspended: Vec<CellKey>,
+    /// The trees of formulas that unwinding left unfinished, for the next
+    /// time each is evaluated.
+    trees: HashMap<CellKey, ReleaseOnDrop<Expr>>,
     /// Whether the next referenced formula is evaluated by
     /// [`resolve_suspended`](Self::resolve_suspended).
     resuming: bool,
@@ -736,12 +751,14 @@ impl<'a> Evaluator<'a> {
     ) -> Self {
         Self {
             provider,
+            parsed: None,
             sheets: SheetNames::default(),
             eval_stack: HashSet::new(),
             memo: HashMap::new(),
             rooted: false,
             too_deep: false,
             suspended: Vec::new(),
+            trees: HashMap::new(),
             resuming: false,
             depth: 0,
             position: (1, 1),
@@ -770,6 +787,13 @@ impl<'a> Evaluator<'a> {
     /// The system of the date serials in this evaluation.
     pub(crate) fn date_system(&self) -> DateSystem {
         self.date_system
+    }
+
+    /// Evaluates the trees that `source`, the evaluator's provider, hands
+    /// over with stored formulas instead of parsing their text.
+    pub(crate) fn with_parsed_formulas(mut self, source: &'a dyn ParsedFormulas) -> Self {
+        self.parsed = Some(source);
+        self
     }
 
     /// Returns the evaluator with `limit` as the ceiling of its weighted
@@ -853,6 +877,7 @@ impl<'a> Evaluator<'a> {
     fn eval_root(&mut self, expr: &Expr) -> Result<CellValue> {
         self.memo.clear();
         self.suspended.clear();
+        self.trees.clear();
         self.too_deep = false;
         self.rooted = true;
         let result = loop {
@@ -867,6 +892,7 @@ impl<'a> Evaluator<'a> {
         };
         self.rooted = false;
         self.suspended.clear();
+        self.trees.clear();
         self.eval_stack.clear();
         result
     }
@@ -1111,10 +1137,7 @@ impl<'a> Evaluator<'a> {
         start: &CellReference,
         end: &CellReference,
     ) -> Result<Vec<CellValue>> {
-        let sheet = match start.sheet.as_deref() {
-            Some(sheet) => sheet.to_string(),
-            None => self.current_sheet().to_string(),
-        };
+        let sheet = self.range_sheet(start, end)?;
         let start_col = column_name_to_number(&start.col)?;
         let end_col = column_name_to_number(&end.col)?;
         let start_row = start.row;
@@ -1182,10 +1205,7 @@ impl<'a> Evaluator<'a> {
         end: &CellReference,
         sink: &mut S,
     ) -> Result<CellArea> {
-        let sheet = match start.sheet.as_deref() {
-            Some(sheet) => sheet.to_string(),
-            None => self.current_sheet().to_string(),
-        };
+        let sheet = self.range_sheet(start, end)?;
         let start_col = column_name_to_number(&start.col)?;
         let end_col = column_name_to_number(&end.col)?;
         let start_row = start.row;
@@ -1315,6 +1335,18 @@ impl<'a> Evaluator<'a> {
     }
 
     // -- Private helpers --
+
+    /// The sheet that holds the range from `start` to `end`, or #REF! when
+    /// its ends lie on different sheets.
+    fn range_sheet(&self, start: &CellReference, end: &CellReference) -> Result<String> {
+        if spans_sheets(start, end) {
+            return Err(Error::FormulaError("#REF!".to_string()));
+        }
+        Ok(match start.sheet.as_deref() {
+            Some(sheet) => sheet.to_string(),
+            None => self.current_sheet().to_string(),
+        })
+    }
 
     /// Evaluates `expr` for [`eval_expr`](Self::eval_expr), its only caller,
     /// into which it is inlined so that a nested function call costs one
@@ -1523,34 +1555,60 @@ impl<'a> Evaluator<'a> {
     /// [`enter_cell`](Self::enter_cell).
     #[inline(always)]
     fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellValue> {
-        let parsed = match self.enter_cell(sheet, col, row, weight)? {
+        let mut parsed = match self.enter_cell(sheet, col, row, weight)? {
             CellEntry::Value(value) => return Ok(value),
             CellEntry::Formula(parsed) => parsed,
         };
         let result = self.eval_expr(&parsed);
-        drop(parsed);
-        self.leave_cell(result)
+        self.leave_cell(result, Some(&mut parsed))
     }
 
     /// Reads the cell for [`resolve_cell`](Self::resolve_cell). A formula
-    /// evaluated before is returned as its result. Any other is returned
-    /// parsed, with the cell's sheet and position as the context, the cell on
-    /// the cycle stack, and `weight`, the native recursion of the caller's
-    /// frame, charged; [`leave_cell`](Self::leave_cell) undoes that once it
-    /// is evaluated. A failing parse is undone here.
+    /// evaluated before is returned as its result, and any other as
+    /// [`enter_formula`](Self::enter_formula) describes.
     #[inline(never)]
     fn enter_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellEntry> {
+        if self.resuming {
+            let key = (self.sheets.index(sheet), col, row);
+            if let Some(tree) = self.trees.remove(&key) {
+                return self.enter_formula(key, sheet, weight, Ok(tree));
+            }
+        }
         // Only formulas need a key, so plain range reads build none.
-        let expr = match self.provider.get_cell(sheet, col, row) {
+        let text = match self.provider.get_cell(sheet, col, row) {
             CellValue::Formula { expr, .. } => expr,
             other => return Ok(CellEntry::Value(other)),
         };
+        let mut tree = self.parsed.and_then(|source| source.take_parsed());
         let key = (self.sheets.index(sheet), col, row);
-        let resumed = std::mem::take(&mut self.resuming);
         if let Some(value) = self.memo.get(&key) {
+            self.resuming = false;
             self.budget.charge_read_bytes(text_bytes(value))?;
             return Ok(CellEntry::Value(value.clone()));
         }
+        if tree.is_none() && !self.trees.is_empty() {
+            tree = self.trees.remove(&key);
+        }
+        self.enter_formula(key, sheet, weight, tree.ok_or(text))
+    }
+
+    /// Starts the evaluation of the formula of the cell `key` on `sheet`,
+    /// given its tree or else its text, which is parsed.
+    ///
+    /// The formula is returned parsed, with the cell's sheet and position as
+    /// the context, the cell on the cycle stack, and `weight`, the native
+    /// recursion of the caller's frame, charged;
+    /// [`leave_cell`](Self::leave_cell) undoes that once it is evaluated. A
+    /// failing parse is undone here.
+    fn enter_formula(
+        &mut self,
+        key: CellKey,
+        sheet: &str,
+        weight: u64,
+        formula: std::result::Result<ReleaseOnDrop<Expr>, String>,
+    ) -> Result<CellEntry> {
+        let resumed = std::mem::take(&mut self.resuming);
+        let (_, col, row) = key;
         if self.eval_stack.contains(&key) {
             let col_name = column_number_to_name(col)?;
             return Err(Error::CircularReference {
@@ -1559,12 +1617,12 @@ impl<'a> Evaluator<'a> {
         }
         if self.rooted && self.cell_contexts.len() >= MAX_NESTED_CELLS {
             self.too_deep = true;
-            self.suspend(key)?;
+            self.suspend(key, formula.ok())?;
             // Never reported: the chain has room at a lower level.
             return Err(Error::Internal("formula chain interrupted".to_string()));
         }
         if let Err(error) = self.enter_native(weight) {
-            self.suspend(key)?;
+            self.suspend(key, formula.ok())?;
             return Err(error);
         }
         self.eval_stack.insert(key);
@@ -1578,22 +1636,31 @@ impl<'a> Evaluator<'a> {
             resumed,
         };
         self.cell_contexts.push(context);
-        match crate::formula::parser::parse_formula_with_budget(&expr, &self.budget) {
+        let text = match formula {
+            Ok(tree) => return Ok(CellEntry::Formula(tree)),
+            Err(text) => text,
+        };
+        match crate::formula::parser::parse_formula_with_budget(&text, &self.budget) {
             Ok(parsed) => Ok(CellEntry::Formula(ReleaseOnDrop(parsed))),
-            Err(error) => self.leave_cell(Err(error)).map(CellEntry::Value),
+            Err(error) => self.leave_cell(Err(error), None).map(CellEntry::Value),
         }
     }
 
-    /// Restores what [`enter_cell`](Self::enter_cell) replaced for the
+    /// Restores what [`enter_formula`](Self::enter_formula) replaced for the
     /// innermost referenced formula, and returns the value of its cell given
-    /// the `result` of its expression.
+    /// the `result` of its expression, `tree`.
     ///
     /// The value is kept for later references, charged to the formula's read
     /// window like a cell of a range. A formula interrupted by a nesting
     /// limit is resolved here when it is nested less deeply than
-    /// [`RESOLVING_CELLS`], and otherwise recorded for the caller that does.
+    /// [`RESOLVING_CELLS`], and otherwise recorded for the caller that does;
+    /// its tree is then moved out of `tree` to be evaluated again.
     #[inline(never)]
-    fn leave_cell(&mut self, result: Result<CellValue>) -> Result<CellValue> {
+    fn leave_cell(
+        &mut self,
+        result: Result<CellValue>,
+        tree: Option<&mut ReleaseOnDrop<Expr>>,
+    ) -> Result<CellValue> {
         let Some(context) = self.cell_contexts.pop() else {
             return result;
         };
@@ -1621,7 +1688,9 @@ impl<'a> Evaluator<'a> {
                 if !self.too_deep {
                     return Err(error);
                 }
-                self.suspend(context.key)?;
+                let tree =
+                    tree.map(|tree| ReleaseOnDrop(std::mem::replace(&mut **tree, Expr::Missing)));
+                self.suspend(context.key, tree)?;
                 if self.rooted && !context.resumed && self.cell_contexts.len() < RESOLVING_CELLS {
                     return self.resolve_interrupted(context.key, error);
                 }
@@ -1631,14 +1700,21 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Records that a nesting limit kept the formula of the cell `key` from
-    /// being evaluated, for [`resolve_suspended`](Self::resolve_suspended).
+    /// being evaluated, for [`resolve_suspended`](Self::resolve_suspended),
+    /// and keeps its `tree`, if it was parsed, until then.
     #[cold]
-    fn suspend(&mut self, key: CellKey) -> Result<()> {
+    fn suspend(&mut self, key: CellKey, tree: Option<ReleaseOnDrop<Expr>>) -> Result<()> {
         if self.rooted {
             self.suspended
                 .try_reserve(1)
                 .map_err(|_| range_allocation_error())?;
             self.suspended.push(key);
+            if let Some(tree) = tree {
+                self.trees
+                    .try_reserve(1)
+                    .map_err(|_| range_allocation_error())?;
+                self.trees.insert(key, tree);
+            }
         }
         Ok(())
     }
@@ -1805,25 +1881,59 @@ fn error_into_value(error: Error) -> Result<CellValue> {
     }
 }
 
+/// Where [`unsupported_reason`] meets an expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// One value is expected; a range gives one cell (implicit intersection).
+    Value,
+    /// The argument of a parameter that reads a whole range.
+    Range,
+    /// Inside an expression that stands for such an argument: parentheses,
+    /// or what IF returns. Excel reads a range here whole, but the evaluator
+    /// would pick one cell.
+    PassedRange,
+    /// Excel calculates the expression for every cell of its ranges.
+    Array,
+}
+
 /// Why SheetKit cannot calculate the parsed formula `expr`, or `None` when
-/// it can.
+/// it can. `array` tells that it is an array formula.
 ///
 /// Reports unknown functions, defined names (a `#NAME?` literal, or a name
-/// such as `Rate1` that reads as a cell outside the grid), and references
-/// outside the grid. Array constants and structured references have no
-/// syntax tree: parsing them fails, so the caller classifies those.
-pub(crate) fn unsupported_reason(expr: &Expr) -> Option<&'static str> {
+/// such as `Rate1` that reads as a cell outside the grid), references outside
+/// the grid, and expressions that Excel calculates as an array where the
+/// evaluator would use one cell of a range. The latter are, besides those of
+/// an array formula, the arguments that Excel calculates as an array in any
+/// formula, such as the lookup vector of LOOKUP, and a range that
+/// parentheses, IF, IFS, CHOOSE, or SWITCH pass on to a function that reads
+/// ranges. Array constants and structured references have no syntax tree:
+/// parsing them fails, so the caller classifies those.
+pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static str> {
+    const ARRAY: Option<&str> = Some("array evaluation");
     fn outside_grid(cell: &CellReference) -> bool {
         !(1..=MAX_ROWS).contains(&cell.row) || column_name_to_number(&cell.col).is_err()
     }
-    let mut stack = vec![expr];
-    while let Some(expr) = stack.pop() {
+    let mut stack = vec![(expr, if array { Place::Array } else { Place::Value })];
+    while let Some((expr, place)) = stack.pop() {
         match expr {
             Expr::Function { name, args } => {
-                if functions::resolve_function(name).is_none() {
+                let name = name.to_ascii_uppercase();
+                let name = functions::strip_function_prefix(&name);
+                if functions::builtin(name).is_none() {
                     return Some("unknown function");
                 }
-                stack.extend(args);
+                if name == "INDEX"
+                    && matches!(place, Place::PassedRange | Place::Array)
+                    && args.iter().skip(1).any(selects_whole_line)
+                {
+                    return ARRAY;
+                }
+                for (index, arg) in args.iter().enumerate() {
+                    match argument_place(name, index, arg, place) {
+                        Some(place) => stack.push((arg, place)),
+                        None => return ARRAY,
+                    }
+                }
             }
             Expr::Error(code) if code == "#NAME?" => return Some("defined name"),
             Expr::CellRef(cell) if outside_grid(cell) => {
@@ -1832,15 +1942,73 @@ pub(crate) fn unsupported_reason(expr: &Expr) -> Option<&'static str> {
             Expr::Range { start, end } if outside_grid(start) || outside_grid(end) => {
                 return Some("defined name or reference outside the grid");
             }
-            Expr::BinaryOp { left, right, .. } => {
-                stack.push(left);
-                stack.push(right);
+            Expr::Range { .. } if matches!(place, Place::PassedRange | Place::Array) => {
+                return ARRAY;
             }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            Expr::BinaryOp { left, right, .. } => {
+                let place = operand_place(place);
+                stack.push((left, place));
+                stack.push((right, place));
+            }
+            Expr::UnaryOp { operand, .. } => stack.push((operand, operand_place(place))),
+            Expr::Paren(inner) => stack.push((inner, passed_place(place))),
             _ => {}
         }
     }
     None
+}
+
+/// The place of the operands of an operator at `place`.
+fn operand_place(place: Place) -> Place {
+    match place {
+        Place::Array => Place::Array,
+        _ => Place::Value,
+    }
+}
+
+/// The place of an expression whose value the expression at `place` returns.
+fn passed_place(place: Place) -> Place {
+    match place {
+        Place::Range => Place::PassedRange,
+        place => place,
+    }
+}
+
+/// The place of `arg`, the argument `index` of a call of the function `name`
+/// (uppercase) at `place`, or `None` when the evaluator cannot use it.
+fn argument_place(name: &str, index: usize, arg: &Expr, place: Place) -> Option<Place> {
+    use functions::RangeParameter;
+
+    let Some(parameter) = functions::range_parameter(name, index) else {
+        return Some(if functions::may_return_argument(name, index) {
+            passed_place(place)
+        } else {
+            operand_place(place)
+        });
+    };
+    let is_index = matches!(arg, Expr::Function { name, .. } if name.eq_ignore_ascii_case("INDEX"));
+    let is_range = match arg {
+        Expr::Range { .. } | Expr::Error(_) => true,
+        _ => is_index && place != Place::Array,
+    };
+    match parameter {
+        RangeParameter::Position if place == Place::Array => Some(Place::Array),
+        _ if is_range => Some(Place::Range),
+        RangeParameter::Table if !is_index => None,
+        RangeParameter::Array => Some(Place::Array),
+        _ if place == Place::Array => Some(Place::Array),
+        _ => Some(Place::Range),
+    }
+}
+
+/// Whether `number`, a row or column number of INDEX, selects every row or
+/// column.
+fn selects_whole_line(number: &Expr) -> bool {
+    match number {
+        Expr::Number(number) => *number == 0.0,
+        Expr::Missing => true,
+        _ => false,
+    }
 }
 
 /// Bytes of the text that `value` holds.
@@ -1925,6 +2093,19 @@ pub(crate) fn range_area(start: &CellReference, end: &CellReference) -> Option<C
         max_col: start_col.max(end_col),
         max_row: start.row.max(end.row),
     })
+}
+
+/// Whether the range from `start` to `end` is no range on one sheet: its ends
+/// name different sheets, or only the second one names a sheet. Excel writes
+/// the sheet of a range before its first cell; `Q1:Q4!A1` is the cell A1 of
+/// every sheet from Q1 to Q4.
+#[inline]
+pub(crate) fn spans_sheets(start: &CellReference, end: &CellReference) -> bool {
+    match (&start.sheet, &end.sheet) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(start), Some(end)) => !crate::sheet::sheet_names_equal(start, end),
+    }
 }
 
 // -- Type coercion helpers (pub for use by function implementations) --
@@ -3549,14 +3730,14 @@ mod tests {
             "Sheet2!XFD1048576",
         ] {
             let expr = parse_formula(formula).unwrap();
-            assert_eq!(unsupported_reason(&expr), None, "{formula}");
+            assert_eq!(unsupported_reason(&expr, false), None, "{formula}");
         }
         for (formula, reason) in [
             ("1+(-SUM(_xlfn.XLOOKUP(1,A1,B1)))", "unknown function"),
             ("SUM(1,#NAME?)", "defined name"),
         ] {
             let expr = parse_formula(formula).unwrap();
-            assert_eq!(unsupported_reason(&expr), Some(reason), "{formula}");
+            assert_eq!(unsupported_reason(&expr, false), Some(reason), "{formula}");
         }
         let outside = |col: &str, row| {
             Expr::CellRef(CellReference {
@@ -3569,7 +3750,7 @@ mod tests {
         };
         for expr in [outside("RATE", 1), outside("A", 0), outside("A", 1_048_577)] {
             assert_eq!(
-                unsupported_reason(&expr),
+                unsupported_reason(&expr, false),
                 Some("defined name or reference outside the grid")
             );
         }
