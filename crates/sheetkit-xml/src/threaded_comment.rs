@@ -278,7 +278,7 @@ pub fn parse_person_list_xml(xml: &str) -> Result<PersonList, quick_xml::DeError
         if captured.rule == PART_EXT_LST {
             list.ext_lst.get_or_insert(captured.fragment);
         } else if let Some(person) = persons.next() {
-            person.keep_unmodelled(captured.fragment, &list.xmlns);
+            person.keep_unmodelled(captured.fragment, &list.xmlns)?;
         }
     }
     Ok(list)
@@ -306,8 +306,13 @@ fn capture(
 impl Person {
     /// Take what the typed fields do not cover from `element`, the whole
     /// localized `person` element. `default_ns` is the default namespace of the
-    /// person list.
-    fn keep_unmodelled(&mut self, element: XmlFragment, default_ns: &str) {
+    /// person list. Fails when the element budget does not cover the namespace
+    /// declarations that the extension list repeats.
+    fn keep_unmodelled(
+        &mut self,
+        element: XmlFragment,
+        default_ns: &str,
+    ) -> Result<(), quick_xml::DeError> {
         let (declarations, attributes): (Vec<_>, Vec<_>) = element
             .attributes
             .into_iter()
@@ -336,16 +341,17 @@ impl Person {
             XmlFragmentChild::Element(element) if element.local_name() == "extLst" => Some(element),
             _ => None,
         });
-        self.ext_lst = ext_lst.map(|mut ext_lst| {
+        if let Some(mut ext_lst) = ext_lst {
             let inherited = [(String::new(), default_ns.to_string())];
             let declared = declarations.into_iter().map(|(name, uri)| {
                 let prefix = name.strip_prefix("xmlns:").unwrap_or_default().to_string();
                 (prefix, uri)
             });
             let scope = NamespaceScope::from_declarations(inherited.into_iter().chain(declared));
-            localize_fragment(&mut ext_lst, &scope, default_ns);
-            ext_lst
-        });
+            localize_fragment(&mut ext_lst, &scope, default_ns)?;
+            self.ext_lst = Some(ext_lst);
+        }
+        Ok(())
     }
 }
 

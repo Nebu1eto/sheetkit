@@ -10,8 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::namespaces;
 use crate::raw::{
-    capture_by_rules, CaptureOptions, CaptureRule, NameMatch, PartSource, XmlFragment,
-    MAX_FRAGMENT_DEPTH,
+    capture_by_rules, charge_attributes, CaptureOptions, CaptureRule, NameMatch, PartSource,
+    XmlFragment, MAX_FRAGMENT_DEPTH,
 };
 pub use crate::shared_strings::{BoolVal as BoldFlag, FontSize, RPr as CommentRunProperties};
 use crate::shared_strings::{
@@ -455,7 +455,11 @@ fn capture_fragments(xml: &str, comments: &mut Comments) -> Result<(), quick_xml
             comment.comment_pr.get_or_insert(Box::new(fragment));
         } else {
             // The element is written with this prefix, whatever the source used.
-            fragment.set_attr("xmlns:mc", namespaces::MC.to_string());
+            if fragment.attr("xmlns:mc") != Some(namespaces::MC) {
+                let declaration = [("xmlns:mc".to_string(), namespaces::MC.to_string())];
+                charge_attributes(&declaration)?;
+                fragment.set_attr("xmlns:mc", namespaces::MC.to_string());
+            }
             comment.alternate_content.get_or_insert(Box::new(fragment));
         }
     }

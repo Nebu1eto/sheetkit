@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::plan::{internal_target, push_relationship, PartBody, PartOrder, SavePlan, XmlModel};
 use super::worksheet_emit::{
-    partition_slicer_rids, TableSlicerIndex, PIVOT_SLICER_CACHES_EXT_URI,
+    is_extension, partition_slicer_rids, TableSlicerIndex, PIVOT_SLICER_CACHES_EXT_URI,
     TABLE_SLICER_CACHES_EXT_URI,
 };
 use super::*;
@@ -363,18 +363,12 @@ fn list_slicer_caches<'a>(
     result
 }
 
-/// `child` when it is an `ext` whose `uri` contains `uri` in any letter case.
-fn extension_with_uri<'a>(child: &'a XmlFragmentChild, uri: &str) -> Option<&'a XmlFragment> {
+/// `child` when it is the `ext` with the identifier `guid`.
+fn extension_with_uri<'a>(child: &'a XmlFragmentChild, guid: &str) -> Option<&'a XmlFragment> {
     let XmlFragmentChild::Element(element) = child else {
         return None;
     };
-    let has_uri = |value: &str| {
-        let (value, uri) = (value.as_bytes(), uri.as_bytes());
-        value
-            .windows(uri.len())
-            .any(|window| window.eq_ignore_ascii_case(uri))
-    };
-    (element.local_name() == "ext" && element.attr("uri").is_some_and(has_uri)).then_some(element)
+    (element.local_name() == "ext" && is_extension(element, guid)).then_some(element)
 }
 
 /// The values of all prefixed `id` attributes, such as `r:id`, below `extension`.

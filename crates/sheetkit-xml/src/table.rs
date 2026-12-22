@@ -625,31 +625,31 @@ pub fn parse_table_xml(xml: &str) -> Result<TableXml, quick_xml::DeError> {
         },
     ));
 
-    let localize = |fragment: Option<XmlFragment>| {
-        fragment.map(|mut fragment| {
+    let localize = |mut fragment: Option<XmlFragment>| {
+        if let Some(fragment) = &mut fragment {
             // The root's default namespace is always the table's own.
-            localize_fragment(&mut fragment, &scope, "");
-            fragment
-        })
+            localize_fragment(fragment, &scope, "")?;
+        }
+        Ok::<_, quick_xml::DeError>(fragment)
     };
-    table.sort_state = localize(extras.sort_state);
-    table.ext_lst = localize(extras.ext_lst);
+    table.sort_state = localize(extras.sort_state)?;
+    table.ext_lst = localize(extras.ext_lst)?;
     if let Some(auto_filter) = table.auto_filter.as_mut() {
         auto_filter.children = extras
             .auto_filter_children
             .into_iter()
-            .filter_map(|fragment| localize(Some(fragment)))
-            .collect();
+            .filter_map(|fragment| localize(Some(fragment)).transpose())
+            .collect::<Result<_, _>>()?;
     }
     for (column, column_extras) in table.table_columns.columns.iter_mut().zip(extras.columns) {
         let mut attributes = XmlFragment {
             attributes: column_extras.attributes,
             ..Default::default()
         };
-        localize_fragment(&mut attributes, &scope, "");
+        localize_fragment(&mut attributes, &scope, "")?;
         column.extra_attributes = attributes.attributes;
-        column.xml_column_pr = localize(column_extras.xml_column_pr);
-        column.ext_lst = localize(column_extras.ext_lst);
+        column.xml_column_pr = localize(column_extras.xml_column_pr)?;
+        column.ext_lst = localize(column_extras.ext_lst)?;
     }
 
     let snapshot = table.clone();

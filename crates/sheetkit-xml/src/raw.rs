@@ -111,11 +111,7 @@ impl XmlFragment {
     /// Approximate memory held by the subtree: 48 bytes for every element,
     /// attribute, and text node plus the length of all names, values, and text.
     pub fn retained_bytes(&self) -> usize {
-        let attributes: usize = self
-            .attributes
-            .iter()
-            .map(|(name, value)| NODE_BYTES + name.len() + value.len())
-            .sum();
+        let attributes: usize = self.attributes.iter().map(attribute_bytes).sum();
         let children: usize = self
             .children
             .iter()
@@ -179,6 +175,22 @@ impl Serialize for XmlFragment {
         }
         map.end()
     }
+}
+
+/// What [`XmlFragment::retained_bytes`] counts for one attribute.
+fn attribute_bytes((name, value): &(String, String)) -> usize {
+    NODE_BYTES + name.len() + value.len()
+}
+
+/// Charge attributes that are added to a captured fragment against the active
+/// [element budget](crate::element_budget), before the fragment gets them.
+/// Fails when the budget is exhausted.
+pub(crate) fn charge_attributes(attributes: &[(String, String)]) -> Result<(), DeError> {
+    let bytes: usize = attributes.iter().map(attribute_bytes).sum();
+    if !crate::element_budget::charge(bytes as u64) {
+        return Err(crate::element_budget::exhausted());
+    }
+    Ok(())
 }
 
 /// Append `text` with markup characters escaped. Characters that XML parsers
@@ -425,11 +437,16 @@ fn read_content(
 /// compatibility attributes such as `mc:Choice/@Requires`. A default
 /// namespace declaration is added when unprefixed elements rely on an in-scope
 /// default that differs from `destination_default_ns`.
+///
+/// The added declarations are charged against the active
+/// [element budget](crate::element_budget), because every fragment repeats
+/// those that the document makes once. Fails, with `fragment` unchanged, when
+/// the budget is exhausted.
 pub fn localize_fragment(
     fragment: &mut XmlFragment,
     scope: &NamespaceScope,
     destination_default_ns: &str,
-) {
+) -> Result<(), DeError> {
     let mut unbound = BTreeSet::new();
     collect_unbound_prefixes(fragment, &mut HashMap::new(), &mut unbound);
     let missing: Vec<(String, String)> = unbound
@@ -444,7 +461,9 @@ pub fn localize_fragment(
             }
         })
         .collect();
+    charge_attributes(&missing)?;
     fragment.attributes.extend(missing);
+    Ok(())
 }
 
 /// Collect the prefixes used in `fragment` where neither the element nor an
@@ -617,7 +636,7 @@ pub fn capture_by_rules(
         {
             let mut fragment =
                 capture_fragment(&mut reader, &start, empty, open.len() + 1, options)?;
-            localize_fragment(&mut fragment, &scope, destination_default_ns);
+            localize_fragment(&mut fragment, &scope, destination_default_ns)?;
             captured.push(Captured {
                 rule: rule.id,
                 ordinals: open.iter().skip(1).map(|element| element.ordinal).collect(),
@@ -920,6 +939,24 @@ mod tests {
         let error = run().unwrap_err();
         assert_eq!(error.to_string(), "typed XML element budget exceeded");
         assert!(violation().is_some());
+    }
+
+    #[test]
+    fn inherited_declarations_are_charged_before_a_fragment_is_kept() {
+        let xml = r#"<root xmlns="urn:main" xmlns:v="urn:vendor"><list><item><v:ext/></item></list></root>"#;
+        let bytes = capture(xml, &[NESTED])[0].fragment.retained_bytes();
+        assert_eq!(bytes, 2 * 48 + "v:extxmlns:vurn:vendor".len());
+
+        let run = || capture_by_rules(xml.as_bytes(), &[NESTED], &[], OPTIONS, MAIN);
+        {
+            let _scope = ElementBudgetScope::enter(bytes as u64);
+            assert!(run().is_ok());
+            assert!(violation().is_none());
+        }
+        let _scope = ElementBudgetScope::enter(bytes as u64 - 1);
+        let error = run().unwrap_err();
+        assert_eq!(error.to_string(), "typed XML element budget exceeded");
+        assert_eq!(violation().unwrap().observed, bytes as u64);
     }
 
     #[test]

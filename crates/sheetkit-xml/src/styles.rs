@@ -16,8 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::namespaces;
 use crate::raw::{
-    capture_by_rules, local_name, name_prefix, read_attributes, CaptureOptions, CaptureRule,
-    NameMatch, PartSource, XmlFragment, MAX_FRAGMENT_DEPTH,
+    capture_by_rules, charge_attributes, local_name, name_prefix, read_attributes, CaptureOptions,
+    CaptureRule, NameMatch, PartSource, XmlFragment, MAX_FRAGMENT_DEPTH,
 };
 use crate::worksheet::ElementWriter;
 use crate::worksheet_capture::ALTERNATE_CONTENT;
@@ -355,7 +355,7 @@ pub fn parse_stylesheet_xml(xml: &str) -> Result<StyleSheet, DeError> {
         let ignorable = IgnorablePrefixes::of_root(xml)?;
         for item in captured {
             let mut fragment = item.fragment;
-            ignorable.keep_on(&mut fragment);
+            ignorable.keep_on(&mut fragment)?;
             let index = item
                 .ordinals
                 .last()
@@ -455,7 +455,8 @@ impl IgnorablePrefixes {
     }
 
     /// Mark the ignorable namespaces that `fragment` declares on its root.
-    pub(crate) fn keep_on(&self, fragment: &mut XmlFragment) {
+    /// Fails when the element budget does not cover the added attributes.
+    pub(crate) fn keep_on(&self, fragment: &mut XmlFragment) -> Result<(), DeError> {
         let used: Vec<&str> = self
             .prefixes
             .iter()
@@ -465,10 +466,18 @@ impl IgnorablePrefixes {
         let (prefix, uri) = &self.compatibility;
         let name = format!("{prefix}:Ignorable");
         if used.is_empty() || fragment.attr(&name).is_some() {
-            return;
+            return Ok(());
         }
-        fragment.set_attr(&format!("xmlns:{prefix}"), uri.clone());
-        fragment.set_attr(&name, used.join(" "));
+        let mut added = vec![
+            (format!("xmlns:{prefix}"), uri.clone()),
+            (name, used.join(" ")),
+        ];
+        added.retain(|(name, value)| fragment.attr(name) != Some(value.as_str()));
+        charge_attributes(&added)?;
+        for (name, value) in added {
+            fragment.set_attr(&name, value);
+        }
+        Ok(())
     }
 }
 

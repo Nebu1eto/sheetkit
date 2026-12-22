@@ -23,9 +23,10 @@ use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 
 use support::package::{
-    assert_package_consistent, content_type, part_text, parts, relationships, rezip,
+    assert_package_consistent, content_type, package_problems, part_text, parts, relationships,
+    rezip,
 };
-use support::rich_fixture::chart_sheet_workbook;
+use support::rich_fixture::{chart_sheet_workbook, rich_workbook};
 
 type Parts = BTreeMap<String, Vec<u8>>;
 
@@ -918,5 +919,107 @@ fn an_encrypted_compound_file_is_recognized_in_every_build() {
                 if message == "this build has no encryption support"),
             "{error}"
         );
+    }
+}
+
+/// Makes the XML of a part malformed right before its last tag.
+fn break_part(parts: &mut Parts, path: &str) {
+    let content = parts.get_mut(path).unwrap();
+    let end = content.iter().rposition(|byte| *byte == b'<').unwrap();
+    content.splice(end..end, b"<broken <".iter().copied());
+}
+
+/// Breaks every auxiliary part of `healthy`, one at a time, and asserts that a
+/// complete open and a save, untouched or with an edited cell on each sheet,
+/// keep all parts, their links and their content types.
+fn assert_an_unreadable_part_costs_nothing(healthy: &Parts) {
+    // An edit drops the calculation chain, and a loaded person list gets the
+    // relationship that it lacks.
+    const CALC_CHAIN: &str = "xl/calcChain.xml";
+    let core = [
+        CONTENT_TYPES,
+        WORKBOOK,
+        "xl/styles.xml",
+        "xl/sharedStrings.xml",
+        CALC_CHAIN,
+    ];
+    let breakable = healthy.keys().filter(|path| {
+        (path.ends_with(".xml") || path.ends_with(".vml"))
+            && !path.starts_with("xl/worksheets/")
+            && !core.contains(&path.as_str())
+    });
+    let options = OpenOptions::new()
+        .read_mode(ReadMode::Eager)
+        .aux_parts(AuxParts::EagerLoad);
+    for broken in breakable {
+        let mut input = healthy.clone();
+        break_part(&mut input, broken);
+        let problems = package_problems(&input);
+        for is_edited in [false, true] {
+            let context = format!("{broken}, edited: {is_edited}");
+            let mut workbook = open(&rezip(&input), &options);
+            if is_edited {
+                for sheet in ["Data", "Notes", "Drawing", "Pivot"] {
+                    workbook.set_cell_value(sheet, "Z99", 1.0).unwrap();
+                }
+            }
+            let output = parts(&workbook.save_to_buffer().unwrap());
+            assert!(input[broken] == output[broken], "{context}: it changed");
+            for path in input.keys().filter(|path| *path != CALC_CHAIN) {
+                assert!(output.contains_key(path), "{context}: lost {path}");
+                let types = [&input, &output].map(|parts| content_type(parts, path));
+                assert_eq!(types[0], types[1], "{context}: {path}");
+                if path.ends_with(".rels") {
+                    continue;
+                }
+                let kept = relationships(&output, path);
+                for link in relationships(&input, path) {
+                    let is_kept = kept.iter().any(|kept| {
+                        (&kept.rel_type, &kept.target) == (&link.rel_type, &link.target)
+                    });
+                    assert!(
+                        is_kept || link.target == CALC_CHAIN,
+                        "{context}: {path} lost {link:?}"
+                    );
+                }
+            }
+            for problem in package_problems(&output) {
+                assert!(problems.contains(&problem), "{context}: {problem:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_part_does_not_cost_a_complete_open_other_parts() {
+    let mut healthy = parts(&rich_workbook());
+    assert_an_unreadable_part_costs_nothing(&healthy);
+
+    // Without its relationship the person list is found by its usual name.
+    let rels = String::from_utf8(healthy[WORKBOOK_RELS].clone()).unwrap();
+    let start = rels.find("<Relationship Id=\"rId12\"").unwrap();
+    let end = start + rels[start..].find("/>").unwrap() + 2;
+    assert!(rels[start..end].contains("persons/person.xml"));
+    let rels = format!("{}{}", &rels[..start], &rels[end..]);
+    healthy.insert(WORKBOOK_RELS.to_string(), rels.into_bytes());
+    assert_an_unreadable_part_costs_nothing(&healthy);
+}
+
+#[test]
+fn a_pivot_table_is_deleted_with_the_cache_parts_that_cannot_be_read() {
+    let healthy = parts(&rich_workbook());
+    for broken in [
+        "xl/pivotCache/pivotCacheDefinition1.xml",
+        "xl/pivotCache/pivotCacheRecords1.xml",
+    ] {
+        let mut input = healthy.clone();
+        break_part(&mut input, broken);
+        for (mode, options) in modes() {
+            let mut workbook = open(&rezip(&input), &options);
+            workbook.delete_pivot_table("PivotTable1").unwrap();
+            let output = workbook.save_to_buffer().unwrap();
+            assert!(!parts(&output).contains_key(broken), "{mode}: {broken}");
+            assert_package_consistent(&output);
+        }
     }
 }

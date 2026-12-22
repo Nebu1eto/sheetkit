@@ -150,20 +150,24 @@ impl AuxParts {
         context: &mut OpenContext<'_>,
         content_types: &ContentTypes,
     ) -> Result<()> {
+        let deferred = &mut self.deferred_paths;
         for entry in &content_types.overrides {
             let path = entry.part_name.trim_start_matches('/');
             match entry.content_type.as_str() {
                 mime_types::PIVOT_CACHE_DEFINITION => {
                     let parse = sheetkit_xml::pivot_cache::parse_pivot_cache_definition_xml;
-                    load_listed_part(archive, context, path, parse, &mut self.pivot_cache_defs)?;
+                    let parts = &mut self.pivot_cache_defs;
+                    load_listed_part(archive, context, path, parse, parts, deferred)?;
                 }
                 mime_types::PIVOT_TABLE => {
                     let parse = sheetkit_xml::pivot_table::parse_pivot_table_xml;
-                    load_listed_part(archive, context, path, parse, &mut self.pivot_tables)?;
+                    let parts = &mut self.pivot_tables;
+                    load_listed_part(archive, context, path, parse, parts, deferred)?;
                 }
                 mime_types::PIVOT_CACHE_RECORDS => {
                     let parse = sheetkit_xml::pivot_cache::parse_pivot_cache_records_xml;
-                    load_listed_part(archive, context, path, parse, &mut self.pivot_cache_records)?;
+                    let parts = &mut self.pivot_cache_records;
+                    load_listed_part(archive, context, path, parse, parts, deferred)?;
                 }
                 _ => {}
             }
@@ -178,20 +182,25 @@ impl AuxParts {
         context: &mut OpenContext<'_>,
         content_types: &ContentTypes,
     ) -> Result<()> {
+        let deferred = &mut self.deferred_paths;
         for entry in &content_types.overrides {
             let path = entry.part_name.trim_start_matches('/');
             if entry.content_type == mime_types::SLICER {
                 let parse = sheetkit_xml::slicer::parse_slicer_definitions_xml;
-                load_listed_part(archive, context, path, parse, &mut self.slicer_defs)?;
+                let parts = &mut self.slicer_defs;
+                load_listed_part(archive, context, path, parse, parts, deferred)?;
             } else if entry.content_type == mime_types::SLICER_CACHE {
-                let cache = read_optional_part(archive, path, true, false)?.and_then(|bytes| {
-                    std::str::from_utf8(&bytes)
-                        .ok()
-                        .and_then(sheetkit_xml::slicer::parse_slicer_cache)
-                });
+                let Some(bytes) = read_optional_part(archive, path, true, false)? else {
+                    continue;
+                };
+                let cache = std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(sheetkit_xml::slicer::parse_slicer_cache);
                 if let Some(cache) = cache {
                     context.known_paths.insert(path.to_string());
                     self.slicer_caches.push((path.to_string(), cache));
+                } else {
+                    deferred.insert(path.to_string());
                 }
             }
         }
@@ -201,7 +210,8 @@ impl AuxParts {
     /// Load the threaded comments of every sheet and the person list.
     ///
     /// Lazy hydration is all-or-nothing for these parts, so one failure
-    /// keeps all of them deferred.
+    /// keeps all of them deferred. The parts are claimed together at the end:
+    /// one that is claimed but not loaded would be missing from a save.
     pub(super) fn load_threaded_comments<A: ArchiveAccess>(
         &mut self,
         archive: &mut A,
@@ -209,7 +219,9 @@ impl AuxParts {
         sheets: &SheetParts,
         workbook_rels: &Relationships,
     ) -> Result<()> {
+        // Every part of the group that was read or named.
         let mut paths: Vec<String> = Vec::new();
+        let mut read_paths: Vec<String> = Vec::new();
         let mut parse_failed = false;
         for (sheet_idx, sheet_path) in sheets.paths.iter().enumerate() {
             let relationship = sheets
@@ -227,7 +239,7 @@ impl AuxParts {
             )? {
                 Some(Ok(threaded)) => {
                     self.threaded_comments[sheet_idx] = Some(threaded);
-                    context.known_paths.insert(path.clone());
+                    read_paths.push(path.clone());
                 }
                 Some(Err(_)) => parse_failed = true,
                 None => {}
@@ -238,38 +250,36 @@ impl AuxParts {
         // The person list named by the workbook, else the default part.
         let related = find_relationship(workbook_rels, REL_TYPE_PERSON)
             .map(|person| resolve_relationship_target("xl/workbook.xml", &person.target));
-        let candidates = related
+        let candidates: Vec<String> = related
             .into_iter()
-            .chain(std::iter::once("xl/persons/person.xml".to_string()));
-        for (attempt, path) in candidates.enumerate() {
-            if attempt > 0 && parse_failed {
+            .chain(std::iter::once("xl/persons/person.xml".to_string()))
+            .collect();
+        for path in &candidates {
+            if parse_failed {
                 break;
             }
             match read_source_part(
                 archive,
-                &path,
+                path,
                 sheetkit_xml::threaded_comment::parse_person_list_xml,
             )? {
                 Some(Ok(persons)) => {
-                    context.known_paths.insert(path);
+                    read_paths.push(path.clone());
                     self.person_list = persons;
                     break;
                 }
-                Some(Err(_)) => {
-                    parse_failed = true;
-                    paths.push(path);
-                }
+                Some(Err(_)) => parse_failed = true,
                 None => {}
             }
         }
 
         if parse_failed {
-            for path in paths {
-                context.known_paths.remove(&path);
-                self.deferred_paths.insert(path);
-            }
+            self.deferred_paths.extend(paths);
+            self.deferred_paths.extend(candidates);
             self.threaded_comments.fill(None);
             self.person_list = PersonList::default();
+        } else {
+            context.known_paths.extend(read_paths);
         }
         Ok(())
     }
@@ -311,14 +321,15 @@ impl AuxParts {
 }
 
 /// Read the part that a content type override lists at `path` with `parse` and
-/// append it to `parts`. An absent or unreadable part is left to be preserved
-/// as is; an exhausted element budget is an error.
+/// append it to `parts`. An unreadable part is added to `deferred`, an absent
+/// one is passed over, and an exhausted element budget is an error.
 fn load_listed_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     context: &mut OpenContext<'_>,
     path: &str,
     parse: impl FnOnce(&str) -> std::result::Result<T, quick_xml::DeError>,
     parts: &mut Vec<(String, T)>,
+    deferred: &mut HashSet<String>,
 ) -> Result<()> {
     match read_source_part(archive, path, parse)? {
         Some(Ok(part)) => {
@@ -326,7 +337,10 @@ fn load_listed_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
             parts.push((path.to_string(), part));
         }
         Some(Err(error @ Error::ResourceLimitExceeded(_))) => return Err(error),
-        Some(Err(_)) | None => {}
+        Some(Err(_)) => {
+            deferred.insert(path.to_string());
+        }
+        None => {}
     }
     Ok(())
 }

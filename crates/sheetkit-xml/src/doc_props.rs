@@ -623,7 +623,7 @@ impl ValueElement<'_> {
             options,
         )
         .ok()?;
-        localize_fragment(&mut fragment, scope, namespaces::CUSTOM_PROPERTIES);
+        localize_fragment(&mut fragment, scope, namespaces::CUSTOM_PROPERTIES).ok()?;
         // The root that the serializer writes already makes this declaration.
         fragment
             .attributes

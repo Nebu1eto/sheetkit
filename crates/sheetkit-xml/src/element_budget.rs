@@ -293,4 +293,115 @@ mod tests {
         drop(scope);
         assert_eq!(event_buffer_limit(), Some(DEFAULT_EVENT_BUFFER_LIMIT));
     }
+
+    /// What `read` charges for `xml`, which it must accept at exactly this limit
+    /// and refuse one byte below it.
+    fn exact_charge(read: fn(&str) -> bool, xml: &str) -> u64 {
+        let used = {
+            let _scope = ElementBudgetScope::enter(u64::MAX);
+            assert!(read(xml), "{xml}");
+            checkpoint().unwrap()
+        };
+        {
+            let _scope = ElementBudgetScope::enter(used);
+            assert!(read(xml) && violation().is_none(), "{xml}");
+        }
+        let _scope = ElementBudgetScope::enter(used - 1);
+        assert!(!read(xml) && violation().is_some(), "{xml}");
+        used
+    }
+
+    #[test]
+    fn declarations_copied_from_the_root_cost_as_much_as_own_ones() {
+        const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const THREADS: &str =
+            "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+        const CUSTOM: &str =
+            "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
+        const V: &str = r#" xmlns:v="urn:vendor""#;
+        const IGNORABLE: &str = r#" xmlns:v="urn:vendor" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="v""#;
+        const OTHER_MC: &str =
+            r#" xmlns:z="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+        const BOTH_MC: &str = r#" xmlns:z="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+
+        fn worksheet(xml: &str) -> bool {
+            let mut sheet = quick_xml::de::from_str(xml).unwrap();
+            crate::worksheet_capture::capture_into(&mut sheet, xml.as_bytes()).is_ok()
+        }
+        let styles = |xml: &str| crate::styles::parse_stylesheet_xml(xml).is_ok();
+        let table = |xml: &str| crate::table::parse_table_xml(xml).is_ok();
+        let persons = |xml: &str| crate::threaded_comment::parse_person_list_xml(xml).is_ok();
+        let notes = |xml: &str| crate::comments::parse_comments_xml(xml).is_ok();
+        let custom = |xml: &str| {
+            let read = crate::doc_props::deserialize_custom_properties(xml);
+            read.is_ok() && violation().is_none()
+        };
+        // Reader, document, what the root declares, what the element declares.
+        type Case = (fn(&str) -> bool, String, &'static str, &'static str);
+        let cases: [Case; 9] = [
+            (
+                worksheet,
+                format!("<worksheet xmlns='{MAIN}' ROOT><sheetData/><extLst><ext OWN><v:a/></ext></extLst></worksheet>"),
+                V,
+                V,
+            ),
+            (
+                worksheet,
+                format!("<worksheet xmlns='{MAIN}' ROOT><sheetData/><extLst><ext OWN><v:a/></ext></extLst></worksheet>"),
+                IGNORABLE,
+                IGNORABLE,
+            ),
+            (
+                styles,
+                format!("<styleSheet xmlns='{MAIN}' ROOT><fonts/><fills/><borders/><cellXfs/><extLst OWN><ext><v:a/></ext></extLst></styleSheet>"),
+                IGNORABLE,
+                IGNORABLE,
+            ),
+            (
+                table,
+                format!("<table xmlns='{MAIN}' ROOT id='1' name='T' displayName='T' ref='A1:A2'><tableColumns count='1'><tableColumn id='1' name='A'/></tableColumns><extLst OWN><ext><v:a/></ext></extLst></table>"),
+                V,
+                V,
+            ),
+            (
+                table,
+                format!("<table xmlns='{MAIN}' ROOT id='1' name='T' displayName='T' ref='A1:A2'><autoFilter ref='A1:A2'><filterColumn OWN colId='0'><v:a/></filterColumn></autoFilter><tableColumns count='1'><tableColumn id='1' name='A'/></tableColumns></table>"),
+                V,
+                V,
+            ),
+            (
+                table,
+                format!("<table xmlns='{MAIN}' ROOT id='1' name='T' displayName='T' ref='A1:A2'><tableColumns count='1'><tableColumn id='1' name='A'><extLst OWN><ext><v:a/></ext></extLst></tableColumn></tableColumns></table>"),
+                V,
+                V,
+            ),
+            (
+                persons,
+                format!("<personList xmlns='{THREADS}' ROOT><person OWN displayName='A' id='1'><extLst><ext><v:a/></ext></extLst></person></personList>"),
+                V,
+                V,
+            ),
+            (
+                notes,
+                format!("<comments xmlns='{MAIN}' ROOT><authors><author>A</author></authors><commentList><comment ref='A1' authorId='0'><text><t>n</t></text><z:AlternateContent OWN/></comment></commentList></comments>"),
+                OTHER_MC,
+                BOTH_MC,
+            ),
+            (
+                custom,
+                format!("<Properties xmlns='{CUSTOM}' ROOT><property fmtid='F' pid='2' name='P'><v:a OWN/></property></Properties>"),
+                V,
+                V,
+            ),
+        ];
+        for (read, document, root, own) in cases {
+            let inherited = document.replace("ROOT", root).replace("OWN", "");
+            let declared = document.replace("ROOT", "").replace("OWN", own);
+            let (inherited, declared) = (
+                exact_charge(read, &inherited),
+                exact_charge(read, &declared),
+            );
+            assert_eq!(inherited, declared, "{document}");
+        }
+    }
 }

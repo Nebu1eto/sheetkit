@@ -24,17 +24,14 @@ enum OwnedExtension {
 }
 
 impl OwnedExtension {
-    /// Whether `ext` is this extension; GUIDs compare ASCII case-insensitively.
+    /// Whether `ext` is this extension.
     fn holds(self, ext: &XmlFragment) -> bool {
         let guid = match self {
             Self::Sparklines => SPARKLINE_EXT_URI,
             Self::PivotSlicers => PIVOT_SLICER_LIST_EXT_URI,
             Self::TableSlicers => TABLE_SLICER_LIST_EXT_URI,
         };
-        ext.attr("uri").is_some_and(|uri| {
-            uri.to_ascii_lowercase()
-                .contains(&guid.to_ascii_lowercase())
-        })
+        is_extension(ext, guid)
     }
 
     /// The relationship IDs that this extension names in `list`.
@@ -45,6 +42,19 @@ impl OwnedExtension {
         }
         ids
     }
+}
+
+/// Whether the whole `uri` of the extension `ext` is `guid`. Braces, letter case
+/// and surrounding white space do not matter; a longer identifier that only
+/// contains the GUID belongs to someone else.
+pub(super) fn is_extension(ext: &XmlFragment, guid: &str) -> bool {
+    ext.attr("uri").is_some_and(|uri| {
+        let uri = uri.trim();
+        let braced = uri
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'));
+        braced.unwrap_or(uri).eq_ignore_ascii_case(guid)
+    })
 }
 
 /// Collect every `id` attribute, such as `r:id`, below `fragment`.
@@ -759,6 +769,32 @@ mod tests {
         /// How many stored sparklines this thread has read.
         pub(super) static READ_SPARKLINES: std::cell::Cell<usize> =
             const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn an_extension_is_identified_by_its_whole_uri() {
+        let guid = SPARKLINE_EXT_URI;
+        let holds = |uri: &str| is_extension(&element("ext", &[("uri", uri)], Vec::new()), guid);
+        let lower = guid.to_ascii_lowercase();
+        for uri in [
+            guid,
+            &lower,
+            &format!("{{{guid}}}"),
+            &format!(" {{{lower}}} "),
+        ] {
+            assert!(holds(uri), "{uri}");
+        }
+        for uri in [
+            "",
+            "{}",
+            &format!("{{{guid}"),
+            &format!("{guid}}}"),
+            &format!("{{{guid}}}1"),
+            &format!("urn:vendor:{guid}"),
+        ] {
+            assert!(!holds(uri), "{uri}");
+        }
+        assert!(!is_extension(&element("ext", &[], Vec::new()), guid));
     }
 
     #[test]

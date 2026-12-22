@@ -22,6 +22,7 @@ use support::rich_fixture::{rich_workbook, DATA_SHEET, PIVOT_SHEET};
 const DATA: &str = "xl/worksheets/sheet1.xml";
 const PIVOT: &str = "xl/worksheets/sheet4.xml";
 const STYLES: &str = "xl/styles.xml";
+const WORKBOOK: &str = "xl/workbook.xml";
 
 /// Opens `input` in every read mode, applies `edit`, and returns the packages.
 fn edited(input: &[u8], edit: impl Fn(&mut Workbook) -> Result<()>) -> Vec<Vec<u8>> {
@@ -539,5 +540,58 @@ fn controls_without_the_usual_wrapper_keep_their_properties() {
         let sheet = part_text(&output, DATA);
         assert!(sheet.contains("altText=\"Include tax\""), "{sheet}");
         assert_eq!(sheet.matches("<controls").count(), 1, "{sheet}");
+    }
+}
+
+#[test]
+fn an_extension_that_only_contains_a_known_guid_is_kept() {
+    let vendor: String = [
+        "BBE1A952-AA13-448E-AADC-164F8A28A991",
+        "46BE6895-7355-4a93-B00E-2C351335B9C9",
+        "A8765BA9-456A-4DAB-B4F3-ACF838C121DE",
+        "3A4CF648-6AED-40f4-86FF-DC5316D8AED3",
+        "05C60535-1F16-4fd2-B633-F4F36F0B64E0",
+    ]
+    .iter()
+    .flat_map(|guid| {
+        [
+            format!("urn:vendor:{guid}:metadata"),
+            format!("{{{guid}}}-2"),
+            format!("{{{guid}"),
+        ]
+    })
+    .map(|uri| format!("<ext uri=\"{uri}\"><v:data xmlns:v=\"urn:vendor\">keep</v:data></ext>"))
+    .collect();
+    let with_vendor = |input: &[u8], path: &str, end: &str| {
+        let list = format!("<extLst>{vendor}</extLst>{end}");
+        let has_list = part_text(input, path).contains(&format!("</extLst>{end}"));
+        let (from, to) = if has_list {
+            (format!("</extLst>{end}"), format!("{vendor}</extLst>{end}"))
+        } else {
+            (end.to_string(), list)
+        };
+        replaced_once(input, path, &from, &to)
+    };
+    let mut plain = Workbook::new();
+    plain.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+    let plain = plain.save_to_buffer().unwrap();
+    for (input, sheet) in [(plain, "Sheet1"), (rich_workbook(), DATA_SHEET)] {
+        let input = with_vendor(&input, WORKBOOK, "</workbook>");
+        let input = with_vendor(&input, DATA, "</worksheet>");
+        for output in edited(&input, |_| Ok(())) {
+            for path in [WORKBOOK, DATA] {
+                assert_eq!(part_text(&output, path), part_text(&input, path), "{path}");
+            }
+        }
+        let edits = edited(&input, |workbook| {
+            workbook.set_cell_value(sheet, "Z9", 1.0)?;
+            workbook.set_defined_name("Added", "Sheet1!$A$1", None, None)
+        });
+        for output in edits {
+            for path in [WORKBOOK, DATA] {
+                let text = part_text(&output, path);
+                assert!(text.contains(&vendor), "{path}: {text}");
+            }
+        }
     }
 }

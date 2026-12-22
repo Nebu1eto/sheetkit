@@ -345,7 +345,7 @@ fn try_capture(worksheet: &mut WorksheetXml, document: &[u8]) -> Result<(), DeEr
     let text = std::str::from_utf8(document).map_err(DeError::custom)?;
     let ignorable = IgnorablePrefixes::of_root(text)?;
     for mut item in captured {
-        ignorable.keep_on(&mut item.fragment);
+        ignorable.keep_on(&mut item.fragment)?;
         attach(worksheet, item);
     }
     Ok(())
