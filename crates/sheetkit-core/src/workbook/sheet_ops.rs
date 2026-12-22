@@ -143,7 +143,10 @@ fn clone_threaded_comments_with_new_ids(
 }
 
 impl Workbook {
+    /// Extend the per-sheet vectors for the empty worksheet that was just
+    /// appended to `worksheets`, the workbook part and its relationships.
     fn append_empty_sheet_state(&mut self) {
+        self.append_sheet_path();
         if self.sheet_comments.len() < self.worksheets.len() {
             self.sheet_comments.push(None);
         }
@@ -183,7 +186,37 @@ impl Workbook {
         }
     }
 
-    /// Return the names of all sheets in workbook order.
+    /// Record the part path of the worksheet that was just appended to the
+    /// workbook part and its relationships.
+    fn append_sheet_path(&mut self) {
+        let path = self
+            .workbook_xml
+            .sheets
+            .sheets
+            .last()
+            .and_then(|sheet| {
+                self.workbook_rels
+                    .relationships
+                    .iter()
+                    .rev()
+                    .find(|relationship| relationship.id == sheet.r_id)
+            })
+            .map_or_else(
+                || self.sheet_part_path(self.sheet_paths.len()),
+                |relationship| {
+                    crate::workbook_paths::resolve_relationship_target(
+                        "xl/workbook.xml",
+                        &relationship.target,
+                    )
+                },
+            );
+        self.sheet_paths.push(path);
+        self.sheet_kinds.push(SheetKind::Worksheet);
+    }
+
+    /// Return the names of all sheets in workbook order. Chart, dialog and
+    /// macro sheets are listed too, although their content cannot be read or
+    /// edited.
     pub fn sheet_names(&self) -> Vec<&str> {
         self.worksheets
             .iter()
@@ -208,7 +241,9 @@ impl Workbook {
         Ok(idx)
     }
 
-    /// Delete a sheet by name.
+    /// Delete a worksheet by name.
+    ///
+    /// Returns [`Error::InvalidArgument`] for a chart, dialog or macro sheet.
     pub fn delete_sheet(&mut self, name: &str) -> Result<()> {
         let idx = self.sheet_index(name)?;
         self.assert_parallel_vecs_in_sync();
@@ -429,14 +464,20 @@ impl Workbook {
             }
         }
 
+        // The parts of an opaque sheet stay deferred: a save copies the sheet
+        // itself, so the relationship ids in it must keep their targets.
         let comment_entries = self.deferred_parts.take(AuxCategory::Comments);
         for (path, bytes) in comment_entries {
+            let owner = self.find_sheet_for_owned_rel_path(rel_types::COMMENTS, &path);
+            if owner.is_some_and(|idx| self.sheet_kind(idx) != SheetKind::Worksheet) {
+                self.deferred_parts.insert(path, bytes);
+                continue;
+            }
             let xml = std::str::from_utf8(&bytes)
                 .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
             let comments: Comments = super::io::xml_from_str(xml)
                 .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
-            if let Some(sheet_idx) = self.find_sheet_for_owned_rel_path(rel_types::COMMENTS, &path)
-            {
+            if let Some(sheet_idx) = owner {
                 self.sheet_comments[sheet_idx] = Some(comments);
             }
         }
@@ -445,7 +486,11 @@ impl Workbook {
             if let Some(sheet_idx) =
                 self.find_sheet_for_owned_rel_path(rel_types::VML_DRAWING, &path)
             {
-                self.sheet_vml[sheet_idx] = Some(bytes);
+                if self.sheet_kind(sheet_idx) == SheetKind::Worksheet {
+                    self.sheet_vml[sheet_idx] = Some(bytes);
+                } else {
+                    self.deferred_parts.insert(path, bytes);
+                }
             }
         }
         if !self.deferred_parts.is_empty() {
@@ -769,6 +814,8 @@ impl Workbook {
     /// corruption from mismatched indices.
     fn assert_parallel_vecs_in_sync(&self) {
         let n = self.worksheets.len();
+        debug_assert_eq!(self.sheet_paths.len(), n, "sheet_paths desync");
+        debug_assert_eq!(self.sheet_kinds.len(), n, "sheet_kinds desync");
         debug_assert_eq!(self.sheet_comments.len(), n, "sheet_comments desync");
         debug_assert_eq!(self.sheet_sparklines.len(), n, "sheet_sparklines desync");
         debug_assert_eq!(
@@ -824,7 +871,9 @@ impl Workbook {
         Ok(())
     }
 
-    /// Copy a sheet, returning the 0-based index of the new copy.
+    /// Copy a worksheet, returning the 0-based index of the new copy.
+    ///
+    /// Returns [`Error::InvalidArgument`] for a chart, dialog or macro sheet.
     pub fn copy_sheet(&mut self, source: &str, target: &str) -> Result<usize> {
         let _scope = self.aux_parse_scope();
         let src_idx = self.sheet_index(source)?;
@@ -1212,6 +1261,7 @@ impl Workbook {
             cloned_worksheet,
             occupied_aux_paths,
         )?;
+        self.append_sheet_path();
         self.sheet_comments
             .push(self.sheet_comments[src_idx].clone());
         self.sheet_sparklines
@@ -1398,8 +1448,11 @@ impl Workbook {
         Ok(idx)
     }
 
-    /// Reindex per-sheet maps after deleting a sheet.
+    /// Remove the path and kind of a deleted sheet and reindex the per-sheet
+    /// maps.
     pub(crate) fn reindex_sheet_maps_after_delete(&mut self, removed_idx: usize) {
+        self.sheet_paths.remove(removed_idx);
+        self.sheet_kinds.remove(removed_idx);
         self.worksheet_rels = self
             .worksheet_rels
             .iter()

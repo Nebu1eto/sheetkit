@@ -242,7 +242,6 @@ impl DeferredAuxParts {
     }
 
     /// Check if a category is dirty (modified after hydration).
-    #[allow(dead_code)]
     pub(crate) fn is_dirty(&self, cat: AuxCategory) -> bool {
         self.dirty & category_bit(cat) != 0
     }

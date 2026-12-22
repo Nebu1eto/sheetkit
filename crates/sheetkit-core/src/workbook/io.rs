@@ -12,6 +12,7 @@ mod worksheet_emit;
 use atomic::atomic_write_file;
 #[cfg(feature = "encryption")]
 use atomic::read_bounded_file;
+use open::reject_compound_file;
 pub(crate) use open::validate_materialized_worksheet_table_parts;
 #[cfg(test)]
 use open::{deserialize_shared_strings_from_bytes, shared_strings_need_raw_scan};
@@ -72,6 +73,8 @@ impl Workbook {
                 "Sheet1".to_string(),
                 initialized_lock(WorksheetXml::default()),
             )],
+            sheet_paths: vec!["xl/worksheets/sheet1.xml".to_string()],
+            sheet_kinds: vec![SheetKind::Worksheet],
             stylesheet: StyleSheet::default(),
             sst_runtime,
             sheet_comments: vec![None],
@@ -128,8 +131,15 @@ impl Workbook {
 
     /// Open an existing `.xlsx` file from disk.
     ///
-    /// If the file is encrypted (CFB container), returns
-    /// [`Error::FileEncrypted`]. Use [`Workbook::open_with_password`] instead.
+    /// If the file is encrypted (a CFB container with an `EncryptionInfo`
+    /// stream), returns [`Error::FileEncrypted`]; use
+    /// `Workbook::open_with_password` instead. Without the `encryption`
+    /// feature it returns [`Error::UnsupportedEncryption`]. Any other CFB
+    /// container, such as a legacy `.xls` file, returns [`Error::Zip`].
+    ///
+    /// Chart, dialog and macro sheets are kept: they are listed by
+    /// [`Workbook::sheet_names`] and saved unchanged, but reading or editing
+    /// one returns [`Error::InvalidArgument`].
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         Self::open_with_options(path, &OpenOptions::default())
     }
@@ -142,29 +152,12 @@ impl Workbook {
     /// The file is opened directly via `std::fs::File` and the ZIP archive
     /// is read from the file handle, avoiding a full `std::fs::read` copy.
     pub fn open_with_options<P: AsRef<Path>>(path: P, options: &OpenOptions) -> Result<Self> {
-        let file_path = path.as_ref();
-
-        // Detect encrypted files (CFB container) by reading the magic bytes.
-        #[cfg(feature = "encryption")]
-        {
-            let mut header = [0u8; 8];
-            if let Ok(mut f) = std::fs::File::open(file_path) {
-                use std::io::Read as _;
-                if f.read_exact(&mut header).is_ok() {
-                    if let Ok(crate::crypt::ContainerFormat::Cfb) =
-                        crate::crypt::detect_container_format(&header)
-                    {
-                        return Err(Error::FileEncrypted);
-                    }
-                }
-            }
-        }
-
-        let file = std::fs::File::open(file_path)?;
+        let file = std::fs::File::open(path)?;
         let outer_size = file.metadata()?.len();
         let profile = crate::trust::LimitProfile::resolve_options(options)?;
         let mut budget = OpenBudget::new_for(profile.open, profile.trust)?;
         budget.check_outer_input(outer_size)?;
+        reject_compound_file(&file, || std::io::BufReader::new(&file))?;
         // One central-directory parse serves both open and later lazy reads.
         let package = open_package_archive(PackageInput::file(file), profile.open)?;
         let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
@@ -293,20 +286,11 @@ impl Workbook {
 
     /// Open a workbook from an in-memory buffer with custom parsing options.
     pub fn open_from_buffer_with_options(data: &[u8], options: &OpenOptions) -> Result<Self> {
-        // Detect encrypted files (CFB container)
-        #[cfg(feature = "encryption")]
-        if data.len() >= 8 {
-            if let Ok(crate::crypt::ContainerFormat::Cfb) =
-                crate::crypt::detect_container_format(data)
-            {
-                return Err(Error::FileEncrypted);
-            }
-        }
-
         let outer_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
         let profile = crate::trust::LimitProfile::resolve_options(options)?;
         let mut budget = OpenBudget::new_for(profile.open, profile.trust)?;
         budget.check_outer_input(outer_size)?;
+        reject_compound_file(data, || std::io::Cursor::new(data))?;
         budget.charge_retained(outer_size)?;
         let package = open_package_archive(PackageInput::buffer(data.into()), profile.open)?;
         let mut archive = PackageReader::from_archive(package.clone(), &mut budget)?;
@@ -659,36 +643,15 @@ fn reject_save_metric(
     Ok(())
 }
 
+/// Row and cell counts of an in-memory worksheet part whose size is within
+/// `limit`.
 fn worksheet_xml_metrics(bytes: &[u8], limit: u64) -> Result<(u64, u64)> {
     reject_save_metric(
         crate::resource::ResourceDimension::XmlBytes,
         u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         limit,
     )?;
-    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(bytes));
-    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    let mut buffer = Vec::with_capacity(4096);
-    let mut rows = 0u64;
-    let mut cells = 0u64;
-    loop {
-        buffer.clear();
-        match reader
-            .read_event_into(&mut buffer)
-            .map_err(|error| Error::XmlParse(error.to_string()))?
-        {
-            quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
-                match element.local_name().as_ref().as_bytes() {
-                    b"row" => rows = rows.saturating_add(1),
-                    b"c" => cells = cells.saturating_add(1),
-                    _ => {}
-                }
-            }
-            quick_xml::events::Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok((rows, cells))
+    crate::workbook::source::count_rows_and_cells(bytes)
 }
 
 fn streamed_worksheet_xml_bytes(streamed: &crate::stream::StreamedSheetData) -> u64 {
@@ -881,8 +844,8 @@ fn serialize_pivot_cache_records(
 
 /// Deserialize a `WorksheetXml` from raw XML bytes.
 ///
-/// This is the on-demand counterpart of `read_xml_part` for worksheet data
-/// that was stored as raw bytes during open (lazy mode or filtered-out sheets).
+/// For worksheet bytes held in memory (`raw_sheet_xml`). Sheets that still
+/// live in the package are parsed from `package_source` instead.
 /// After deserialization, cell column numbers are populated and rows/cells
 /// are sorted for binary-search correctness.
 pub(super) fn deserialize_worksheet_xml(
@@ -1070,8 +1033,7 @@ pub(crate) fn read_xml_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     name: &str,
 ) -> Result<T> {
-    read_xml_entry(archive, name, PartPresence::Required)?
-        .ok_or_else(|| Error::Internal(format!("required part was not read: {name}")))?
+    read_xml_entry(archive, name)?.ok_or_else(|| Error::Zip(format!("missing part '{name}'")))?
 }
 
 /// Read an optional XML part. Returns `None` when the entry is absent or its
@@ -1081,7 +1043,7 @@ fn read_optional_xml_part<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     name: &str,
 ) -> Result<Option<T>> {
-    match read_xml_entry(archive, name, PartPresence::Optional)? {
+    match read_xml_entry(archive, name)? {
         Some(Ok(part)) => Ok(Some(part)),
         // An exhausted element budget is a limit failure, not a decode failure.
         Some(Err(error @ Error::ResourceLimitExceeded(_))) => Err(error),
@@ -1096,20 +1058,16 @@ enum PartPresence {
     Optional,
 }
 
-/// Stream-deserialize one XML entry. The outer result carries archive
-/// failures; the inner result carries XML deserialization failures.
+/// Stream-deserialize one XML entry, or return `None` when it is absent. The
+/// outer result carries archive failures; the inner result carries XML
+/// deserialization failures.
 fn read_xml_entry<T: serde::de::DeserializeOwned, A: ArchiveAccess>(
     archive: &mut A,
     name: &str,
-    presence: PartPresence,
 ) -> Result<Option<Result<T>>> {
     let (parsed, read_error) = {
-        let entry = match presence {
-            PartPresence::Required => archive.entry(name, true)?,
-            PartPresence::Optional => match archive.entry_optional(name, true)? {
-                Some(entry) => entry,
-                None => return Ok(None),
-            },
+        let Some(entry) = archive.entry_optional(name, true)? else {
+            return Ok(None);
         };
         let mut source = PartReader::new(entry, None);
         let parsed = {

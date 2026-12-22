@@ -118,6 +118,7 @@ fn test_sparse_worksheet_paths_save_with_package_integrity() {
         .find(|relationship| relationship.id == first_rid)
         .unwrap()
         .target = "worksheets/sheet2.xml".to_string();
+    wb.sheet_paths[0] = "xl/worksheets/sheet2.xml".to_string();
     let worksheet_override = wb
         .content_types
         .overrides
@@ -143,6 +144,7 @@ fn test_new_sheet_skips_unknown_worksheet_path_collision() {
         .find(|relationship| relationship.id == first_rid)
         .unwrap()
         .target = "worksheets/sheet9.xml".to_string();
+    wb.sheet_paths[0] = "xl/worksheets/sheet9.xml".to_string();
     wb.content_types
         .overrides
         .iter_mut()
@@ -2300,11 +2302,13 @@ fn column_edits_shift_and_drop_column_page_breaks() {
                 id: 2,
                 max: None,
                 man: Some(true),
+                ..Default::default()
             },
             sheetkit_xml::worksheet::Break {
                 id: 5,
                 max: None,
                 man: Some(true),
+                ..Default::default()
             },
         ],
     });

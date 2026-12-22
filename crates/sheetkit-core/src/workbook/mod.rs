@@ -97,7 +97,7 @@ use crate::utils::constants::MAX_CELL_CHARS;
 use crate::validation::DataValidationConfig;
 use crate::workbook_paths::{
     default_relationships, relationship_part_path, relative_relationship_target,
-    resolve_relationship_target,
+    resolve_relationship_target, sheet_relationships, SheetKind,
 };
 
 #[path = "aux_parts.rs"]
@@ -208,8 +208,16 @@ pub struct Workbook {
     /// When a sheet is eagerly parsed, the `OnceLock` is initialized at open
     /// time. When a sheet is deferred in lazy mode, the lock is empty and the
     /// first call to [`worksheet_ref`] or [`worksheet_mut`] hydrates it on
-    /// demand. Original bytes are retained in `raw_sheet_xml` in either case.
+    /// demand from `package_source`. In either case the original bytes stay
+    /// in `package_source` and are not copied into `raw_sheet_xml`.
     worksheets: Vec<(String, OnceLock<WorksheetXml>)>,
+    /// Package path of each sheet part, parallel to `worksheets`. Resolved
+    /// from the workbook relationships when a sheet is opened or added.
+    sheet_paths: Vec<String>,
+    /// Kind of each sheet, parallel to `worksheets`. Sheets that are not
+    /// worksheets are opaque: package-backed, never included, materialized or
+    /// dirty, and represented by an empty placeholder in `worksheets`.
+    sheet_kinds: Vec<SheetKind>,
     stylesheet: StyleSheet,
     sst_runtime: SharedStringTable,
     /// Per-sheet comments, parallel to the `worksheets` vector.
@@ -228,7 +236,6 @@ pub struct Workbook {
     /// Image parts: (zip path like "xl/media/image1.png", raw bytes).
     images: Vec<(String, Vec<u8>)>,
     /// Maps sheet index -> drawing index in `drawings`.
-    #[allow(dead_code)]
     worksheet_drawings: HashMap<usize, usize>,
     /// Per-sheet worksheet relationship files.
     worksheet_rels: HashMap<usize, Relationships>,
@@ -273,9 +280,9 @@ pub struct Workbook {
     vba_blob: Option<Vec<u8>>,
     /// Table parts: (zip path like "xl/tables/table1.xml", TableXml data, sheet_index).
     tables: Vec<(String, sheetkit_xml::table::TableXml, usize)>,
-    /// Original sheet XML bytes, parallel to `worksheets`.
-    /// Opened sheets retain `Some(bytes)` for exact clean-owner passthrough,
-    /// whether parsed eagerly, filtered out, or deferred in Lazy/Stream mode.
+    /// Sheet XML bytes held in memory, parallel to `worksheets`. When set,
+    /// they take the place of the part in `package_source`. Opened sheets
+    /// start with `None`, because a clean save copies their package entry.
     raw_sheet_xml: Vec<Option<Vec<u8>>>,
     /// Worksheet-level extension fragments retained independently from the
     /// full XML source for opaque sparkline/slicer metadata preservation.
@@ -315,7 +322,6 @@ pub struct Workbook {
     /// the (empty placeholder) WorksheetXml.
     streamed_sheets: HashMap<usize, crate::stream::StreamedSheetData>,
     /// Backing storage for the xlsx package, retained for lazy part access.
-    #[allow(dead_code)]
     package_source: Option<PackageSource>,
     /// Read mode used when this workbook was opened.
     read_mode: ReadMode,
@@ -446,14 +452,52 @@ impl Workbook {
         self.format = format;
     }
 
-    /// Get the 0-based index of a sheet by name. O(1) via HashMap.
+    /// Get the 0-based index of a worksheet by name. O(1) via HashMap.
+    ///
+    /// Rejects a chart, dialog or macro sheet, whose content cannot be read
+    /// or edited, so that every operation on a named sheet does so by
+    /// default. Use [`Self::any_sheet_index`] for operations that touch only
+    /// the sheet's entry in the workbook part.
     pub(crate) fn sheet_index(&self, sheet: &str) -> Result<usize> {
+        let idx = self.any_sheet_index(sheet)?;
+        self.reject_opaque_sheet(idx)?;
+        Ok(idx)
+    }
+
+    /// Get the 0-based index of a sheet of any kind by name.
+    pub(crate) fn any_sheet_index(&self, sheet: &str) -> Result<usize> {
         self.sheet_name_index
             .get(sheet)
             .copied()
             .ok_or_else(|| Error::SheetNotFound {
                 name: sheet.to_string(),
             })
+    }
+
+    /// Kind of the sheet at `idx`.
+    pub(crate) fn sheet_kind(&self, idx: usize) -> SheetKind {
+        self.sheet_kinds
+            .get(idx)
+            .copied()
+            .unwrap_or(SheetKind::Worksheet)
+    }
+
+    /// Fail unless the sheet at `idx` is a worksheet.
+    #[inline]
+    pub(crate) fn reject_opaque_sheet(&self, idx: usize) -> Result<()> {
+        match self.sheet_kind(idx) {
+            SheetKind::Worksheet => Ok(()),
+            kind => Err(self.opaque_sheet_error(idx, kind)),
+        }
+    }
+
+    #[cold]
+    fn opaque_sheet_error(&self, idx: usize, kind: SheetKind) -> Error {
+        Error::InvalidArgument(format!(
+            "sheet '{}' is a {} and cannot be read or edited",
+            self.worksheets[idx].0,
+            kind.label()
+        ))
     }
 
     /// Discard streamed backing for an explicitly whole-sheet replacement.
@@ -471,10 +515,15 @@ impl Workbook {
         Ok(())
     }
 
-    /// Mark a sheet as dirty (modified). Dirty sheets are always serialized
-    /// on save, even if raw bytes exist. Clean sheets can use raw-byte
-    /// passthrough for zero-cost round-trip.
+    /// Mark a worksheet as dirty (modified). Dirty sheets are always
+    /// serialized on save, even if raw bytes exist. Clean sheets can use
+    /// raw-byte passthrough for zero-cost round-trip.
     pub(crate) fn mark_sheet_dirty(&mut self, idx: usize) {
+        debug_assert_eq!(
+            self.sheet_kind(idx),
+            SheetKind::Worksheet,
+            "an opaque sheet has no typed content to save"
+        );
         if idx < self.sheet_dirty.len() {
             self.sheet_dirty[idx] = true;
         }
@@ -556,6 +605,10 @@ impl Workbook {
 
     /// Get an immutable reference to the worksheet XML by index.
     /// Deferred sheets are hydrated lazily via `OnceLock`.
+    ///
+    /// An opaque sheet yields its empty placeholder, so that loops over all
+    /// sheets find nothing in it. Operations on a named sheet reject opaque
+    /// sheets in [`Self::sheet_index`] instead.
     pub(crate) fn worksheet_ref_by_index(&self, idx: usize) -> Result<&WorksheetXml> {
         if let Some(ws) = self.worksheets[idx].1.get() {
             return Ok(ws);
@@ -599,16 +652,39 @@ impl Workbook {
     /// Rebuild the sheet name -> index lookup after any structural change
     /// to the worksheets vector.
     pub(crate) fn rebuild_sheet_index(&mut self) {
+        debug_assert!(
+            self.sheet_paths_match_relationships(),
+            "sheet_paths or sheet_kinds desync"
+        );
         self.sheet_name_index.clear();
         for (i, (name, _ws_lock)) in self.worksheets.iter().enumerate() {
             self.sheet_name_index.insert(name.clone(), i);
         }
     }
 
+    /// Whether the cached sheet paths and kinds equal a fresh resolution of
+    /// the workbook relationships.
+    fn sheet_paths_match_relationships(&self) -> bool {
+        let resolved = sheet_relationships(&self.workbook_xml, &self.workbook_rels);
+        self.sheet_paths.len() == resolved.len()
+            && self.sheet_kinds.len() == resolved.len()
+            && resolved.iter().enumerate().all(|(idx, sheet)| {
+                sheet.is_some_and(|(relationship, kind)| {
+                    self.sheet_kinds[idx] == kind
+                        && self.sheet_paths[idx]
+                            == resolve_relationship_target("xl/workbook.xml", &relationship.target)
+                })
+            })
+    }
+
     /// Ensure the sheet at the given index is hydrated (parsed from raw XML).
     /// This is used by `&mut self` methods that need a mutable `OnceLock`
     /// reference via `get_mut()`, which requires the lock to be initialized.
+    /// The empty placeholder of an opaque sheet stays as it is.
     fn ensure_hydrated(&mut self, idx: usize) -> Result<()> {
+        if self.sheet_kind(idx) != SheetKind::Worksheet {
+            return Ok(());
+        }
         if self.worksheets[idx].1.get().is_some() {
             // OnceLock is set. If raw bytes are still present, this is a
             // placeholder (filtered-out sheet with WorksheetXml::default()).
@@ -665,13 +741,19 @@ impl Workbook {
     /// Hydrate if needed and return a mutable reference to the worksheet
     /// at the given index. Callers must hold `&mut self`.
     pub(crate) fn worksheet_mut_by_index(&mut self, idx: usize) -> Result<&mut WorksheetXml> {
+        self.reject_opaque_sheet(idx)?;
         self.reject_streamed_mutation(idx)?;
         self.ensure_hydrated(idx)?;
         self.mark_sheet_dirty(idx);
         Ok(self.worksheets[idx].1.get_mut().unwrap())
     }
 
+    /// Parse a worksheet from the package under the `sheet_rows` limit. An
+    /// opaque sheet yields an empty worksheet without reading its part.
     fn deserialize_package_sheet(&self, idx: usize) -> Result<WorksheetXml> {
+        if self.sheet_kind(idx) != SheetKind::Worksheet {
+            return Ok(WorksheetXml::default());
+        }
         let source = self.package_source.as_ref().ok_or_else(|| {
             Error::Internal(format!("sheet at index {idx} has no package source"))
         })?;
@@ -698,7 +780,10 @@ impl Workbook {
         Ok(worksheet)
     }
 
+    /// Parse a complete worksheet from the package in order to write it
+    /// again. Fails for an opaque sheet, which must be copied instead.
     fn deserialize_package_sheet_for_save(&self, idx: usize) -> Result<WorksheetXml> {
+        self.reject_opaque_sheet(idx)?;
         let source = self.package_source.as_ref().ok_or_else(|| {
             Error::Internal(format!("sheet at index {idx} has no package source"))
         })?;
@@ -724,20 +809,13 @@ impl Workbook {
         Ok(worksheet)
     }
 
-    /// Resolve the part path for a sheet index from workbook relationships.
-    /// Falls back to the default `xl/worksheets/sheet{N}.xml` naming.
+    /// Package path of the sheet part at `sheet_idx`. Falls back to the
+    /// default `xl/worksheets/sheet{N}.xml` naming for an unknown index.
     pub(crate) fn sheet_part_path(&self, sheet_idx: usize) -> String {
-        if let Some(sheet_entry) = self.workbook_xml.sheets.sheets.get(sheet_idx) {
-            if let Some(rel) = self
-                .workbook_rels
-                .relationships
-                .iter()
-                .find(|r| r.id == sheet_entry.r_id && r.rel_type == rel_types::WORKSHEET)
-            {
-                return resolve_relationship_target("xl/workbook.xml", &rel.target);
-            }
-        }
-        format!("xl/worksheets/sheet{}.xml", sheet_idx + 1)
+        self.sheet_paths
+            .get(sheet_idx)
+            .cloned()
+            .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", sheet_idx + 1))
     }
 
     fn owned_drawing_path(&self, sheet_idx: usize) -> Option<String> {
@@ -750,7 +828,10 @@ impl Workbook {
             .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
     }
 
+    /// Fail before any mutation when the sheet is opaque or its drawing
+    /// cannot be parsed.
     fn ensure_owned_drawing_hydratable(&self, sheet_idx: usize) -> Result<()> {
+        self.reject_opaque_sheet(sheet_idx)?;
         let _scope = self.aux_parse_scope();
         let Some(owned_path) = self.owned_drawing_path(sheet_idx) else {
             return Ok(());

@@ -161,7 +161,7 @@ impl Workbook {
         sheet: &str,
         visibility: crate::sheet::SheetVisibility,
     ) -> Result<()> {
-        let idx = self.sheet_index(sheet)?;
+        let idx = self.any_sheet_index(sheet)?;
 
         if visibility != crate::sheet::SheetVisibility::Visible {
             let visible_count = self
@@ -191,7 +191,7 @@ impl Workbook {
 
     /// Get the visibility state of a sheet.
     pub fn get_sheet_visibility(&self, sheet: &str) -> Result<crate::sheet::SheetVisibility> {
-        let idx = self.sheet_index(sheet)?;
+        let idx = self.any_sheet_index(sheet)?;
         let entry = &self.workbook_xml.sheets.sheets[idx];
         Ok(crate::sheet::SheetVisibility::from_xml_str(
             entry.state.as_deref(),
@@ -206,7 +206,7 @@ impl Workbook {
         match scope {
             None => Ok(crate::defined_names::DefinedNameScope::Workbook),
             Some(sheet_name) => {
-                let idx = self.sheet_index(sheet_name)?;
+                let idx = self.any_sheet_index(sheet_name)?;
                 Ok(crate::defined_names::DefinedNameScope::Sheet(idx as u32))
             }
         }

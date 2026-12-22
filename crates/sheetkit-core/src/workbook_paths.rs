@@ -1,4 +1,88 @@
-use sheetkit_xml::relationships::Relationships;
+use std::collections::HashMap;
+
+use sheetkit_xml::relationships::{rel_types, Relationship, Relationships};
+use sheetkit_xml::workbook::WorkbookXml;
+
+const TRANSITIONAL_RELATIONSHIPS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const STRICT_RELATIONSHIPS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+const MICROSOFT_RELATIONSHIPS: &str = "http://schemas.microsoft.com/office/2006/relationships/";
+
+/// What the part behind a `<sheet>` entry of the workbook is.
+///
+/// Every kind except [`SheetKind::Worksheet`] is opaque: the sheet keeps its
+/// place in the workbook and its part is written back unchanged, but its
+/// content cannot be read or edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheetKind {
+    Worksheet,
+    ChartSheet,
+    DialogSheet,
+    /// Excel 4 macro sheet, in either of its two relationship types.
+    MacroSheet,
+}
+
+impl SheetKind {
+    /// Kind of the part that a workbook relationship of `rel_type` names, or
+    /// `None` when it does not name a sheet.
+    fn from_relationship_type(rel_type: &str) -> Option<Self> {
+        if rel_type == rel_types::WORKSHEET {
+            return Some(Self::Worksheet);
+        }
+        if let Some(name) = rel_type.strip_prefix(MICROSOFT_RELATIONSHIPS) {
+            return matches!(name, "xlMacrosheet" | "xlIntlMacrosheet").then_some(Self::MacroSheet);
+        }
+        let name = rel_type
+            .strip_prefix(TRANSITIONAL_RELATIONSHIPS)
+            .or_else(|| rel_type.strip_prefix(STRICT_RELATIONSHIPS))?;
+        match name {
+            "chartsheet" => Some(Self::ChartSheet),
+            "dialogsheet" => Some(Self::DialogSheet),
+            "macrosheet" => Some(Self::MacroSheet),
+            _ => None,
+        }
+    }
+
+    /// Name of the kind for error messages.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Worksheet => "worksheet",
+            Self::ChartSheet => "chart sheet",
+            Self::DialogSheet => "dialog sheet",
+            Self::MacroSheet => "macro sheet",
+        }
+    }
+}
+
+/// The relationship and kind of every sheet in workbook order; `None` for a
+/// sheet without a relationship to a sheet part.
+///
+/// Reads the relationships once. When an id occurs several times, the first
+/// worksheet relationship with it wins, then the first one to another sheet
+/// kind.
+pub(crate) fn sheet_relationships<'r>(
+    workbook_xml: &WorkbookXml,
+    workbook_rels: &'r Relationships,
+) -> Vec<Option<(&'r Relationship, SheetKind)>> {
+    let mut by_id: HashMap<&str, (&Relationship, SheetKind)> = HashMap::new();
+    for relationship in &workbook_rels.relationships {
+        let Some(kind) = SheetKind::from_relationship_type(&relationship.rel_type) else {
+            continue;
+        };
+        let entry = by_id
+            .entry(&relationship.id)
+            .or_insert((relationship, kind));
+        if kind == SheetKind::Worksheet && entry.1 != SheetKind::Worksheet {
+            *entry = (relationship, kind);
+        }
+    }
+    workbook_xml
+        .sheets
+        .sheets
+        .iter()
+        .map(|sheet| by_id.get(sheet.r_id.as_str()).copied())
+        .collect()
+}
 
 /// Longest part name, in bytes, that a save reuses from a relationship
 /// target. Longer targets get a freshly allocated part name instead.

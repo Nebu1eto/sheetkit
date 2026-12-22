@@ -1,0 +1,167 @@
+//! The last step of an open: keep every unclaimed entry and build the
+//! `Workbook`.
+
+use super::aux_parts::AuxParts;
+use super::core_parts::CoreParts;
+use super::graph::GraphParts;
+use super::package::PackageParts;
+use super::sheets::SheetParts;
+use super::*;
+use crate::workbook::aux::{classify_deferred_path, DeferredAuxParts};
+
+/// ZIP paths with the original bytes.
+type RawParts = Vec<(String, Vec<u8>)>;
+
+/// Everything the part families read.
+pub(super) struct OpenedParts {
+    pub(super) package: PackageParts,
+    pub(super) sheets: SheetParts,
+    pub(super) core: CoreParts,
+    pub(super) aux: AuxParts,
+    pub(super) graph: GraphParts,
+    pub(super) vba_blob: Option<Vec<u8>>,
+}
+
+/// Preserve the entries that no family claimed and build the workbook. The
+/// caller sets the package source and the encryption type.
+pub(super) fn assemble_workbook<A: ArchiveAccess>(
+    archive: &mut A,
+    context: OpenContext<'_>,
+    parts: OpenedParts,
+) -> Result<Workbook> {
+    let (unknown_parts, deferred_parts) = read_unclaimed_entries(archive, &context, &parts)?;
+    if let Some(error) = archive.pending_error() {
+        return Err(error);
+    }
+    // Parts whose decode failures are tolerated still charged the budget.
+    check_element_budget()?;
+
+    let OpenContext {
+        options, profile, ..
+    } = context;
+    let OpenedParts {
+        package,
+        sheets,
+        core,
+        aux,
+        graph,
+        vba_blob,
+    } = parts;
+    let sheet_count = sheets.worksheets.len();
+    let sheet_name_index = sheets
+        .worksheets
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (name.clone(), index))
+        .collect();
+    let skip_aux = options.skip_aux_parts();
+    // An opaque sheet has no sparklines to read later.
+    let sheet_sparklines_hydrated = sheets
+        .kinds
+        .iter()
+        .map(|kind| !skip_aux || *kind != SheetKind::Worksheet)
+        .collect();
+
+    Ok(Workbook {
+        format: package.format,
+        content_types: package.content_types,
+        package_rels: package.package_rels,
+        workbook_xml_baseline: Some(package.workbook_xml.clone()),
+        workbook_xml: package.workbook_xml,
+        raw_workbook_xml: Some(package.raw_workbook_xml),
+        workbook_rels: package.workbook_rels,
+        worksheets: sheets.worksheets,
+        sheet_paths: sheets.paths,
+        sheet_kinds: sheets.kinds,
+        stylesheet: core.stylesheet,
+        sst_runtime: core.sst_runtime,
+        sheet_comments: aux.comments,
+        charts: graph.charts,
+        raw_charts: graph.raw_charts,
+        drawings: graph.drawings,
+        raw_graph_parts: graph.raw_graph_parts,
+        dirty_graph_parts: HashSet::new(),
+        images: graph.images,
+        worksheet_drawings: graph.worksheet_drawings,
+        worksheet_rels: sheets.rels,
+        drawing_rels: graph.drawing_rels,
+        core_properties: aux.core_properties,
+        app_properties: aux.app_properties,
+        custom_properties: aux.custom_properties,
+        raw_doc_props: aux.raw_doc_props,
+        dirty_doc_props: HashSet::new(),
+        pivot_tables: aux.pivot_tables,
+        pivot_cache_defs: aux.pivot_cache_defs,
+        pivot_cache_records: aux.pivot_cache_records,
+        theme_xml: core.theme_xml,
+        theme_colors: core.theme_colors,
+        sheet_name_index,
+        sheet_sparklines: sheets.sparklines,
+        sheet_sparklines_hydrated,
+        sheet_vml: aux.vml,
+        unknown_parts,
+        deferred_parts,
+        vba_blob,
+        tables: aux.tables,
+        // Every opened sheet starts clean. A later owner mutation marks only
+        // its sheet dirty.
+        sheet_dirty: vec![false; sheet_count],
+        sheet_included: sheets.included,
+        sheet_materialized: sheets.materialized,
+        sheet_package_backed: vec![true; sheet_count],
+        raw_sheet_xml: vec![None; sheet_count],
+        raw_sheet_extensions: vec![None; sheet_count],
+        slicer_defs: aux.slicer_defs,
+        slicer_caches: aux.slicer_caches,
+        sheet_threaded_comments: aux.threaded_comments,
+        person_list: aux.person_list,
+        sheet_form_controls: vec![vec![]; sheet_count],
+        sheet_controls_dirty: vec![false; sheet_count],
+        streamed_sheets: HashMap::new(),
+        package_source: None,
+        read_mode: options.read_mode,
+        sheet_rows_limit: options.sheet_rows,
+        date_interpretation: options.date_interpretation,
+        #[cfg(feature = "encryption")]
+        encryption_type: None,
+        limit_request: crate::trust::LimitRequest::from_options(options),
+        limits: *profile,
+    })
+}
+
+/// Read every ZIP entry that no part family claimed. Auxiliary parts that
+/// were skipped or unreadable become deferred parts, indexed by type; all
+/// other entries become unknown parts, preserved for round-trip.
+fn read_unclaimed_entries<A: ArchiveAccess>(
+    archive: &mut A,
+    context: &OpenContext<'_>,
+    parts: &OpenedParts,
+) -> Result<(RawParts, DeferredAuxParts)> {
+    let skip_aux = context.options.skip_aux_parts();
+    let mut unknown_parts = RawParts::new();
+    let mut deferred_parts = DeferredAuxParts::new();
+    for name in archive.entry_names() {
+        if context.known_paths.contains(&name) {
+            continue;
+        }
+        // Every remaining entry is preserved, so a corrupt one must fail the
+        // open instead of disappearing on the next save.
+        let bytes = read_bytes_part(archive, &name)?;
+        // A fixed part left unread here (document properties in Lazy mode)
+        // is kept under its canonical name, the name that hydration looks up
+        // and that saves write.
+        let name = parts
+            .package
+            .fixed_parts
+            .canonical(&name)
+            .map_or(name, str::to_string);
+        if (skip_aux || parts.aux.deferred_paths.contains(&name))
+            && classify_deferred_path(&name).is_some()
+        {
+            deferred_parts.insert(name, bytes);
+        } else {
+            unknown_parts.push((name, bytes));
+        }
+    }
+    Ok((unknown_parts, deferred_parts))
+}

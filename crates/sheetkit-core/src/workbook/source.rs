@@ -470,7 +470,8 @@ fn check_xml_part_bytes(limit: u64, observed: u64) -> Result<()> {
     Ok(())
 }
 
-fn count_rows_and_cells<R: BufRead>(reader: R) -> Result<(u64, u64)> {
+/// Count the `row` and `c` elements of a worksheet part, in any namespace.
+pub(crate) fn count_rows_and_cells<R: BufRead>(reader: R) -> Result<(u64, u64)> {
     let mut reader = quick_xml::Reader::from_reader(reader);
     // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
     reader.config_mut().allow_dangling_amp = true;
