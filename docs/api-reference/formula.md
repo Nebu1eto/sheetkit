@@ -172,7 +172,10 @@ Comparison and conversion rules
  -  Exact `MATCH`, `VLOOKUP`, and `HLOOKUP` of a text value accept the wildcards
     `*` and `?`. Write `~*`, `~?`, or `~~` for the characters themselves.
  -  `SUMIF` and `AVERAGEIF` give the last range the shape of the first one,
-    starting from its top-left cell.
+    starting from its top-left cell. `calculate_all` / `calculateAll` counts
+    every formula cell of that shape towards `operation_dependency_edges`, also
+    for a call in a branch that is not taken. A short last range such as `B1`
+    in `SUMIF(C1:C10000,1,B1)` therefore costs as much as `B1:B10000`.
  -  Criteria such as `">=2/1/2024"` compare dates. `YYYY-MM-DD` and `MM/DD/YYYY`
     are recognized.
  -  Sheet names match in any letter case. The function prefixes `_xlfn.` and
