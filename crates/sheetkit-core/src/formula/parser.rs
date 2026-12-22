@@ -999,19 +999,24 @@ fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
     ))
 }
 
-/// Parse a defined name, optionally prefixed with a sheet name, as the
-/// `#NAME?` error: the evaluator cannot resolve names. A word that starts a
-/// call, a range, a sheet prefix or a structured reference is not a name.
+/// Parse a defined name, optionally prefixed with a sheet name, or the
+/// `Sheet1!#REF!` that stands for a deleted cell of a sheet. A word that
+/// starts a call, a range, a sheet prefix or a structured reference is not a
+/// name.
 fn parse_name(input: &str) -> IResult<&str, Expr> {
-    let (input, _) = opt(parse_sheet_prefix)(input)?;
-    if !input.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-        return Err(reference_error(input));
+    let (name, sheet) = opt(parse_sheet_prefix)(input)?;
+    if sheet.is_some() && name.starts_with("#REF!") {
+        return parse_error_literal(name);
     }
-    let rest = input.trim_start_matches(is_unquoted_sheet_name_char);
+    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return Err(reference_error(name));
+    }
+    let rest = name.trim_start_matches(is_unquoted_sheet_name_char);
     if rest.starts_with([':', '!', '[']) || trim_multispace(rest).starts_with('(') {
-        return Err(reference_error(input));
+        return Err(reference_error(name));
     }
-    Ok((rest, Expr::Error("#NAME?".to_string())))
+    let text = &input[..input.len() - rest.len()];
+    Ok((rest, Expr::Name(text.to_string())))
 }
 
 fn reference_error(input: &str) -> nom::Err<nom::error::Error<&str>> {

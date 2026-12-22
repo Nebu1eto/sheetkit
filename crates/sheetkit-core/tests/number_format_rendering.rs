@@ -7,11 +7,14 @@
 //! 0 and 60 as `m/d/yyyy` (1/0/1900 and 2/29/1900), and whether `h:mm` cuts off
 //! or rounds 12:29:59.9997 and 0:00:59.9.
 
-use sheetkit_core::cell::{is_date_format_code, CellValue};
+mod support;
+
+use sheetkit_core::cell::{is_date_format_code, CellValue, DateSystem};
 use sheetkit_core::numfmt::{builtin_format_code, format_number};
 use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::style::{NumFmtStyle, Style};
 use sheetkit_core::workbook::Workbook;
+use support::package::{part_text, with_part};
 
 /// Checks every `(value, code, expected text)` row and reports all mismatches.
 fn check(rows: &[(f64, &str, &str)]) {
@@ -232,6 +235,53 @@ fn seconds_round_once_and_carry() {
         (-0.0625, "[h]:mm", "-1:30"),
         (seconds(75.25), "[s].00", "75.25"),
     ]);
+}
+
+/// The sign belongs to the rounded value, so a part of a second keeps it and a
+/// value that rounds to zero has none.
+#[test]
+fn negative_times_keep_their_sign_below_one_second() {
+    // Seconds, format code, and the text without a sign. In the 1904 system
+    // every date section has the sign first; the 1900 system puts one before
+    // an elapsed time only.
+    let cases = [
+        (0.25, "[s].000", "0.250", true),
+        (0.25, "[h]:mm:ss.0", "0:00:00.3", true),
+        (0.25, "[mm]:ss.00", "00:00.25", true),
+        (0.25, "[s]", "0", false),
+        (0.5, "[s]", "1", true),
+        (0.0004, "[s].000", "0.000", false),
+        (0.0005, "[s].000", "0.001", true),
+        (0.9996, "[s].000", "1.000", true),
+        (0.9996, "[s].0", "1.0", true),
+        (1.25, "[s].000", "1.250", true),
+        (86_400.25, "[h]:mm:ss.00", "24:00:00.25", true),
+        (0.25, "hh:mm:ss.000", "00:00:00.250", true),
+        (0.04, "hh:mm:ss.0", "00:00:00.0", false),
+        (0.25, "hh:mm:ss", "00:00:00", false),
+        (0.25, "[s].000;[s].000", "0.250", false),
+    ];
+    let mut wb = Workbook::new();
+    let bytes = wb.save_to_buffer().unwrap();
+    let xml = part_text(&bytes, "xl/workbook.xml");
+    let xml = xml.replacen("<workbookPr ", "<workbookPr date1904=\"1\" ", 1);
+    let wb_1904 = Workbook::open_from_buffer(&with_part(&bytes, "xl/workbook.xml", xml)).unwrap();
+    assert_eq!(wb_1904.date_system(), DateSystem::V1904);
+    wb.set_cell_value("Sheet1", "A1", 0.0).unwrap();
+    for (seconds, code, text, negative) in cases {
+        for (wb, elapsed_only) in [(&wb, true), (&wb_1904, false)] {
+            let signed = negative && (!elapsed_only || code.starts_with('['));
+            for (sign, expected) in [("", ""), ("-", if signed { "-" } else { "" })] {
+                let formula = format!("TEXT({sign}{seconds}/86400,\"{code}\")");
+                assert_eq!(
+                    wb.evaluate_formula("Sheet1", &formula).unwrap(),
+                    CellValue::String(format!("{expected}{text}")),
+                    "{formula}, 1904: {}",
+                    !elapsed_only
+                );
+            }
+        }
+    }
 }
 
 #[test]

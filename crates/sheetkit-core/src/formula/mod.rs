@@ -5,6 +5,8 @@
 
 pub mod ast;
 pub mod budget;
+#[cfg(test)]
+mod dependency_differential;
 pub mod eval;
 pub mod functions;
 pub mod parser;

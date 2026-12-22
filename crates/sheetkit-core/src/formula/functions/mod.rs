@@ -23,7 +23,7 @@ use std::cmp::Ordering;
 use crate::cell::CellValue;
 use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
-use crate::formula::ast::Expr;
+use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
     coerce_to_bool, coerce_to_number, coerce_to_string, compare_numbers, compare_text,
     finite_number, range_allocation_error, range_area, split_gaps, CellArea, CountNumbersSink,
@@ -326,14 +326,37 @@ pub(crate) fn range_parameter(name: &str, index: usize) -> Option<RangeParameter
     reads_range.then_some(kind)
 }
 
-/// Whether the function `name` (uppercase) uses only the position and size of a
-/// reference in its arguments. It never reads the cells, so they need not be
-/// calculated first and may include the cell of the formula.
-pub(crate) fn uses_only_position(name: &str) -> bool {
-    matches!(
-        strip_function_prefix(name),
-        "COLUMN" | "COLUMNS" | "ROW" | "ROWS"
-    )
+/// What a call of a function reads for its arguments.
+pub(crate) enum ArgumentReads<'e> {
+    /// The value of every argument, each on its own.
+    Values,
+    /// Nothing but the row and column numbers of an INDEX call: the function
+    /// uses the position and size of a reference. The cells need not be
+    /// calculated first and may include the cell of the formula.
+    Position,
+    /// The values of the first two arguments and, for the third one, the given
+    /// cells on the sheet of the given reference, or nothing.
+    Resized(Option<(&'e CellReference, CellArea)>),
+}
+
+/// How the function `name` (uppercase) reads `args` when it is called.
+pub(crate) fn argument_reads<'e>(name: &str, args: &'e [Expr]) -> ArgumentReads<'e> {
+    match (strip_function_prefix(name), args) {
+        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", _) => ArgumentReads::Position,
+        // The cells that an INDEX call selects are not known yet: the arguments
+        // count as written, and `calculate_all` calculates any other cell when
+        // the function reads it.
+        ("AVERAGEIF" | "SUMIF", [range, _, values])
+            if !lookup::is_selected_range(range) && !lookup::is_selected_range(values) =>
+        {
+            match value_area(values, range) {
+                Ok(None) => ArgumentReads::Values,
+                Ok(area) => ArgumentReads::Resized(area),
+                Err(_) => ArgumentReads::Resized(None),
+            }
+        }
+        _ => ArgumentReads::Values,
+    }
 }
 
 /// Whether the function `name` (uppercase) may return its argument `index` as
@@ -650,31 +673,32 @@ pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
     let resolved = ctx.resolve_index(arg)?;
     match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => ctx.read_range(start, end),
-        Expr::Error(code) => Err(Error::FormulaError(code.clone())),
-        arg => Ok(RangeView::single(ctx.eval_expr(arg)?)),
+        arg => match arg.error_code() {
+            Some(code) => Err(Error::FormulaError(code.to_string())),
+            None => Ok(RangeView::single(ctx.eval_expr(arg)?)),
+        },
     }
 }
 
-/// The expression that SUMIF and AVERAGEIF read in place of `arg`, their
-/// last argument, or `None` to read `arg` itself.
+/// The cells that SUMIF and AVERAGEIF read for `arg`, their last argument,
+/// and a reference that names their sheet, or `None` when they read `arg` as
+/// it is.
 ///
 /// Excel uses only the top-left cell of a reference there and gives it the
-/// shape of `criteria_range`, the first argument with an INDEX call already
+/// shape of `criteria_range`, the first argument; INDEX calls in both must be
 /// resolved. Rows below the grid are left out, and so are columns beyond it
 /// when the shape has one row; otherwise such columns give #REF!.
-pub(crate) fn value_range(
-    arg: &Expr,
+pub(crate) fn value_area<'e>(
+    arg: &'e Expr,
     criteria_range: &Expr,
-    ctx: &mut Evaluator,
-) -> Result<Option<Box<Expr>>> {
-    let resolved = ctx.resolve_index(arg)?;
-    let (start, end) = match resolved.as_deref().unwrap_or(arg) {
+) -> Result<Option<(&'e CellReference, CellArea)>> {
+    let (start, end) = match arg {
         Expr::Range { start, end } => (start, end),
         Expr::CellRef(cell) => (cell, cell),
-        _ => return Ok(resolved),
+        _ => return Ok(None),
     };
     let Some(given) = range_area(start, end).filter(|area| area.min_row <= MAX_ROWS) else {
-        return Ok(resolved);
+        return Ok(None);
     };
     let (width, height) = match criteria_range {
         Expr::Range { start, end } => {
@@ -693,10 +717,24 @@ pub(crate) fn value_range(
         max_row: last(given.min_row, height).min(u64::from(MAX_ROWS)) as u32,
         ..given
     };
-    if area == given {
+    Ok((area != given).then_some((start, area)))
+}
+
+/// The expression that SUMIF and AVERAGEIF read in place of `arg`, their
+/// last argument, or `None` to read `arg` itself: the cells of [`value_area`]
+/// for `criteria_range`, the first argument with an INDEX call already
+/// resolved.
+pub(crate) fn value_range(
+    arg: &Expr,
+    criteria_range: &Expr,
+    ctx: &mut Evaluator,
+) -> Result<Option<Box<Expr>>> {
+    let resolved = ctx.resolve_index(arg)?;
+    let area = value_area(resolved.as_deref().unwrap_or(arg), criteria_range)?;
+    let Some((origin, area)) = area else {
         return Ok(resolved);
-    }
-    Ok(Some(Box::new(lookup::area_range(start, area)?)))
+    };
+    Ok(Some(Box::new(lookup::area_range(origin, area)?)))
 }
 
 /// How many logical values the arguments of AND, OR, or XOR hold.

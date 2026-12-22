@@ -193,7 +193,7 @@ fn position_functions_do_not_depend_on_the_cells_of_their_reference() {
     let cell = |name: &str, formula: &str| format!("<c r=\"{name}\"><f>{formula}</f><v>0</v></c>");
     let mut wb = workbook(&format!(
         "<row r=\"3\">{}</row><row r=\"4\">{}{}{}</row><row r=\"5\">{}{}{}{}{}</row>\
-         <row r=\"6\">{}</row>",
+         <row r=\"6\">{}{}{}</row>",
         cell("A3", "ROWS($1:3)"),
         cell("A4", "ROW(A5)*10+A3"),
         cell("B4", "SUM(COLUMN(B4),COLUMNS($A4:B4))"),
@@ -204,6 +204,11 @@ fn position_functions_do_not_depend_on_the_cells_of_their_reference() {
         cell("D5", "ROW(E5)"),
         cell("E5", "COLUMN(D5)+D5"),
         cell("A6", "SUM(A3:A5)"),
+        cell("B6", "ROW(INDEX(A1:B6,A3,1))+COLUMN(INDEX(B6:C6,2))"),
+        cell(
+            "C6",
+            "ROWS(INDEX(A1:C6,0,1))*COLUMNS(INDEX(INDEX(A1:C6,0,0),1,0))"
+        ),
     ));
     check(
         &mut wb,
@@ -218,6 +223,8 @@ fn position_functions_do_not_depend_on_the_cells_of_their_reference() {
             ("D5", number(5.0)),
             ("E5", number(9.0)),
             ("A6", number(61.0)),
+            ("B6", number(6.0)),
+            ("C6", number(18.0)),
         ],
     );
 }
@@ -228,7 +235,8 @@ fn a_cycle_beside_a_position_function_is_reported() {
         "ROW(A5)+A5",
         "ROWS(A1:A5)+SUM(A1:A5)",
         "ROW(INDEX(A1:A5,A5))",
-        "ROW(INDEX(A1:A5,2))",
+        "COLUMNS(INDEX(INDEX(A1:B5,0,A5),1))",
+        "SUM(INDEX(A1:A5,2))",
         "ADDRESS(A5,1)",
         "ROW(A1)+B5",
     ] {
@@ -378,4 +386,181 @@ fn sheet_names_match_in_any_case_and_missing_sheets_are_ref_errors() {
         wb.calculate_all(),
         Err(Error::CircularReference { .. })
     ));
+}
+
+/// SUMIF and AVERAGEIF give their last range the shape of the first one. The
+/// cells that this adds are precedents like the written ones.
+#[test]
+fn conditional_sums_follow_the_cells_that_they_read() {
+    // Each reads B2, most of them without naming it. The INDEX calls select the shape or the place only while
+    // the formula is evaluated.
+    for call in [
+        "(C1:C2,1,B1)",
+        "(C1:C2,1,Sheet1!B1)",
+        "(INDEX(C1:D2,0,1),1,B1)",
+        "(INDEX(INDEX(C1:D2,0,1),0,1),1,B1:B1)",
+        "(C1:C2,1,INDEX(B1:B1,1))",
+        "(D2:D3,1,B2:B9)",
+    ] {
+        for function in ["SUMIF", "AVERAGEIF"] {
+            for precedent in [
+                "<f>ROW(Missing!A1)</f>",
+                "<f>RAND()</f>",
+                "<f>data!A2+RAND()</f>",
+                "<f>B4+RANDBETWEEN(1,1000000)</f>",
+                "<f>SUM(Rate)</f><v>12</v>",
+                "<f>SUM(Rate)</f>",
+            ] {
+                let formula = format!("{function}{call}");
+                let mut wb = workbook(&format!(
+                    "<row r=\"1\"><c r=\"A1\"><f>{formula}</f></c>\
+                       <c r=\"C1\"><v>0</v></c></row>\
+                     <row r=\"2\"><c r=\"A2\"><f>{formula}+0</f></c>\
+                       <c r=\"B2\">{precedent}</c><c r=\"C2\"><v>1</v></c>\
+                       <c r=\"D2\"><v>1</v></c></row>\
+                     <row r=\"4\"><c r=\"B4\"><f>B5*2</f></c></row>\
+                     <row r=\"5\"><c r=\"B5\"><f>1+RAND()</f></c></row>"
+                ));
+                wb.calculate_all().unwrap();
+                let expected = cached(&wb, "B2");
+                assert!(expected.is_some());
+                for cell in ["A1", "A2"] {
+                    let context = format!("{cell}: {formula} over {precedent}");
+                    assert_eq!(cached(&wb, cell), expected, "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_sums_are_cycles_only_over_the_cells_that_they_read() {
+    let calculate = |cell: &str, formula: &str| {
+        let row = &cell[1..];
+        let mut wb = workbook(&format!(
+            "<row r=\"1\"><c r=\"C1\"><v>1</v></c><c r=\"D1\"><v>7</v></c></row>\
+             <row r=\"{row}\"><c r=\"{cell}\"><f>{formula}</f></c></row>"
+        ));
+        wb.calculate_all().map(|()| cached(&wb, cell))
+    };
+    for formula in [
+        "SUMIF(C1:C2,1,B1)",
+        "AVERAGEIF(C1:C2,1,B1)",
+        "SUMIF(INDEX(C1:C2,0,1),1,B1)",
+        "SUMIF(C1:C2,1,INDEX(A1:B1,2))",
+    ] {
+        let result = calculate("B2", formula);
+        assert!(
+            matches!(result, Err(Error::CircularReference { .. })),
+            "{formula}: {result:?}"
+        );
+    }
+    let sum = calculate("D4", "SUMIF(C1:C2,1,D1:D9)").unwrap();
+    assert_eq!(sum, Some(number(7.0)));
+}
+
+/// `#NAME?` typed into a formula is an error value like any other; only a name
+/// that SheetKit cannot resolve keeps the cached value.
+#[test]
+fn an_error_literal_is_not_a_defined_name() {
+    let mut wb = workbook(
+        r#"
+<row r="1"><c r="A1"><v>4</v></c><c r="B1"><f>IFERROR(#NAME?,A1)</f><v>1</v></c>
+  <c r="C1"><f>IFERROR(Rate,A1)</f><v>1</v></c></row>
+<row r="2"><c r="B2"><f>IF(ISERROR(#NAME?),A1*2,0)</f><v>1</v></c>
+  <c r="C2"><f>A1+Sheet1!Rate</f><v>1</v></c></row>
+<row r="3"><c r="B3"><f>ERROR.TYPE(#NAME?)*A1</f><v>1</v></c>
+  <c r="C3"><f>COUNTIF(Rate,1)</f></c></row>
+<row r="4"><c r="B4"><f>IFERROR(Sheet1!#REF!,A1)</f><v>1</v></c>
+  <c r="C4"><f>ROWS(Rate)</f></c></row>"#,
+    );
+    for a1 in [4.0, 9.0] {
+        wb.set_cell_value(SHEET, "A1", a1).unwrap();
+        check(
+            &mut wb,
+            &[
+                ("B1", number(a1)),
+                ("B2", number(a1 * 2.0)),
+                ("B3", number(a1 * 5.0)),
+                ("B4", number(a1)),
+                ("C1", number(1.0)),
+                ("C2", number(1.0)),
+                ("C3", error("#NAME?")),
+                ("C4", error("#NAME?")),
+            ],
+        );
+    }
+}
+
+/// Every stored value must be what its formula gives for the values stored in
+/// the other cells, also after RAND and where INDEX selects a range. The
+/// references of a formula point to later rows, so no formula has a cycle and
+/// none is calculated in the order of the cells.
+#[test]
+fn stored_values_agree_with_each_other() {
+    const ROWS: u64 = 8;
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = move |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let cases = std::env::var("SHEETKIT_DIFF_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(25);
+    for _ in 0..cases {
+        let mut wb = Workbook::new();
+        let mut formulas = Vec::new();
+        for row in 1..=ROWS {
+            for column in ["A", "B", "C", "D"] {
+                let cell = format!("{column}{row}");
+                if row == ROWS || below(3) == 0 {
+                    wb.set_cell_value(SHEET, &cell, below(4) as f64).unwrap();
+                    continue;
+                }
+                let mut reference = || {
+                    let sheet = ["", "", "sheet1!"][below(3) as usize];
+                    let column = ["A", "B", "C", "D"][below(4) as usize];
+                    format!("{sheet}{column}{}", row + 1 + below(ROWS - row))
+                };
+                let (first, second, third) = (reference(), reference(), reference());
+                let area = format!("{first}:D{ROWS}");
+                let (one, two) = (1 + below(2), below(3));
+                let formula = match below(14) {
+                    0 => format!("{first}+{second}"),
+                    1 => format!("SUM({area},{second})"),
+                    2 | 3 => format!("SUMIF({area},\">{two}\",{second})"),
+                    4 => format!("SUMIF({first},{second},{area})"),
+                    5 => format!("SUMIF(INDEX({area},0,{one}),\">0\",{second})"),
+                    6 => format!("AVERAGEIF({area},\">=0\",INDEX({area},{one},{one}))"),
+                    7 => "RAND()".to_string(),
+                    8 => format!("RANDBETWEEN(0,3)+{first}"),
+                    9 => format!("IF({first}>1,{second},{third})"),
+                    10 => format!("ROW(INDEX(A1:D{ROWS},{one}+INT({first}),{one}))"),
+                    11 => "ROW(Missing!A1)".to_string(),
+                    12 => format!("IFERROR({first},{second})"),
+                    _ => format!("COUNTIF({area},\">0\")*ROWS(A1:{second})"),
+                };
+                wb.set_cell_formula(SHEET, &cell, &formula).unwrap();
+                formulas.push((cell, formula));
+            }
+        }
+        wb.calculate_all().unwrap();
+
+        let values: Vec<CellValue> = formulas
+            .iter()
+            .map(|(cell, _)| cached(&wb, cell).unwrap())
+            .collect();
+        for ((cell, _), value) in formulas.iter().zip(&values) {
+            wb.set_cell_value(SHEET, cell, value.clone()).unwrap();
+        }
+        for ((cell, formula), value) in formulas.iter().zip(&values) {
+            if !formula.starts_with("RAND") {
+                let result = wb.evaluate_formula(SHEET, formula).unwrap();
+                assert_eq!(result, *value, "{cell}: {formula} in {formulas:?}");
+            }
+        }
+    }
 }

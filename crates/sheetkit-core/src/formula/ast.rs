@@ -13,6 +13,9 @@ pub enum Expr {
     Bool(bool),
     /// Error literal (#N/A, #VALUE!, #REF!, #DIV/0!, #NUM!, #NAME?, #NULL!)
     Error(String),
+    /// Defined name as written, with its sheet (e.g., Rate, Sheet1!Rate). The
+    /// evaluator does not resolve names: the value is `#NAME?`.
+    Name(String),
     /// Omitted function argument (e.g., the second argument in `IF(A1,,1)`)
     Missing,
     /// Cell reference (e.g., A1, $B$2)
@@ -40,6 +43,16 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// The error that stands in place of a reference: the code of an error
+    /// literal, or `#NAME?` for a defined name.
+    pub(crate) fn error_code(&self) -> Option<&str> {
+        match self {
+            Self::Error(code) => Some(code),
+            Self::Name(_) => Some("#NAME?"),
+            _ => None,
+        }
+    }
+
     /// Return `(nodes, nesting depth, binary-chain depth)` iteratively.
     ///
     /// Binary branches are tracked independently because the parser builds

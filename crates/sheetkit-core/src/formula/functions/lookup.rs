@@ -42,8 +42,8 @@ fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, usize, usi
 fn read_table(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, CellArea)> {
     let resolved = ctx.resolve_index(expr)?;
     let expr = resolved.as_deref().unwrap_or(expr);
-    if let Expr::Error(code) = expr {
-        return Err(Error::FormulaError(code.clone()));
+    if let Some(code) = expr.error_code() {
+        return Err(Error::FormulaError(code.to_string()));
     }
     let (start, end) = extract_range(expr)?;
     let area = table_area(start, end)?;
@@ -284,6 +284,24 @@ pub(crate) fn index_range(args: &[Expr], ctx: &mut Evaluator) -> Result<Expr> {
     area_range(start, area)
 }
 
+/// Calls `visit` with every row and column number of `arg`, an INDEX call over
+/// a range, and of the INDEX calls nested as its array. Finding the position of
+/// `arg` with [`index_range`] evaluates these and nothing else. Any other `arg`
+/// has none.
+pub(crate) fn index_numbers<'e>(arg: &'e Expr, mut visit: impl FnMut(&'e Expr)) {
+    let mut call = index_arguments(arg).filter(|args| indexes_range(args));
+    while let Some(args) = call {
+        args[1..].iter().for_each(&mut visit);
+        call = index_arguments(&args[0]);
+    }
+}
+
+/// Whether `arg` is an INDEX call over a range, so that the cells it stands for
+/// are known only after its row and column numbers are.
+pub(crate) fn is_selected_range(arg: &Expr) -> bool {
+    index_arguments(arg).is_some_and(indexes_range)
+}
+
 /// The reference to `area` on the sheet of `origin`.
 pub(crate) fn area_range(origin: &CellReference, area: CellArea) -> Result<Expr> {
     let corner = |col, row| -> Result<CellReference> {
@@ -373,9 +391,14 @@ pub fn fn_row(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     match resolved.as_deref().unwrap_or(&args[0]) {
         Expr::CellRef(cell_ref) => Ok(CellValue::Number(cell_ref.row as f64)),
         Expr::Range { start, .. } => Ok(CellValue::Number(start.row as f64)),
-        Expr::Error(code) => Ok(CellValue::Error(code.clone())),
-        _ => Ok(CellValue::Error("#VALUE!".to_string())),
+        other => Ok(no_position(other)),
     }
+}
+
+/// The result of a position function for `arg`, which is no reference: the
+/// error in its place, or #VALUE!.
+fn no_position(arg: &Expr) -> CellValue {
+    CellValue::Error(arg.error_code().unwrap_or("#VALUE!").to_string())
 }
 
 /// COLUMN([reference]) - returns the column number of a reference.
@@ -394,8 +417,7 @@ pub fn fn_column(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             let col = column_name_to_number(&start.col)?;
             Ok(CellValue::Number(col as f64))
         }
-        Expr::Error(code) => Ok(CellValue::Error(code.clone())),
-        _ => Ok(CellValue::Error("#VALUE!".to_string())),
+        other => Ok(no_position(other)),
     }
 }
 
@@ -409,8 +431,7 @@ pub fn fn_rows(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             Ok(CellValue::Number(rows))
         }
         Expr::CellRef(_) => Ok(CellValue::Number(1.0)),
-        Expr::Error(code) => Ok(CellValue::Error(code.clone())),
-        _ => Ok(CellValue::Error("#VALUE!".to_string())),
+        other => Ok(no_position(other)),
     }
 }
 
@@ -426,8 +447,7 @@ pub fn fn_columns(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             Ok(CellValue::Number(cols))
         }
         Expr::CellRef(_) => Ok(CellValue::Number(1.0)),
-        Expr::Error(code) => Ok(CellValue::Error(code.clone())),
-        _ => Ok(CellValue::Error("#VALUE!".to_string())),
+        other => Ok(no_position(other)),
     }
 }
 

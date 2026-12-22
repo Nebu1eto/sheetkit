@@ -67,8 +67,10 @@ fn argument_values(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
     let resolved = ctx.resolve_index(arg)?;
     match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => ctx.expand_range(start, end),
-        Expr::Error(code) => Err(Error::FormulaError(code.clone())),
-        arg => Ok(vec![ctx.eval_expr(arg)?]),
+        arg => match arg.error_code() {
+            Some(code) => Err(Error::FormulaError(code.to_string())),
+            None => Ok(vec![ctx.eval_expr(arg)?]),
+        },
     }
 }
 
@@ -642,8 +644,8 @@ pub(crate) fn read_range(
 fn read_table(expr: &Expr, ctx: &mut Evaluator) -> Result<(Vec<CellValue>, CellArea)> {
     let resolved = ctx.resolve_index(expr)?;
     let expr = resolved.as_deref().unwrap_or(expr);
-    if let Expr::Error(code) = expr {
-        return Err(Error::FormulaError(code.clone()));
+    if let Some(code) = expr.error_code() {
+        return Err(Error::FormulaError(code.to_string()));
     }
     let (start, end) = extract_range(expr)?;
     let start_col = column_name_to_number(&start.col)?;

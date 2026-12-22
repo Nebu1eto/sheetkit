@@ -184,7 +184,7 @@ fn tokens_outside_the_grid_are_names() {
     ] {
         assert_eq!(
             parse_formula(token).unwrap(),
-            Expr::Error("#NAME?".to_string()),
+            Expr::Name(token.to_string()),
             "{token}"
         );
         assert_eq!(

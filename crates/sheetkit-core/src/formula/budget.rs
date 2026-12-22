@@ -78,9 +78,10 @@ pub struct FormulaLimits {
     pub operation_range_cells: u64,
     /// Dependency-graph work during calculation: one unit per single-cell
     /// reference, per range reference, per formula column a range covers,
-    /// and per formula cell inside a range. References in `ROW`, `ROWS`,
-    /// `COLUMN`, and `COLUMNS` cost nothing. Default 67,108,864; ceiling
-    /// 1,073,741,824.
+    /// and per formula cell inside a range. In `ROW`, `ROWS`, `COLUMN`, and
+    /// `COLUMNS` only the row and column numbers of an `INDEX` call cost
+    /// anything, and the last range of `SUMIF` and `AVERAGEIF` counts with
+    /// the shape of the first one. Default 67,108,864; ceiling 1,073,741,824.
     pub operation_dependency_edges: u64,
     /// Ready-queue pushes and pops while ordering formulas, two per formula.
     /// `calculate_all` checks two per formula cell before parsing any, so

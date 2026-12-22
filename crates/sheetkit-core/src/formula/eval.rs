@@ -704,6 +704,9 @@ pub struct Evaluator<'a> {
     position: (u32, u32),
     /// Whether `position` is the cell of the formula being evaluated.
     in_cell: bool,
+    /// The cell of the provider's sheet that holds the top-level formula, if
+    /// reading it is a circular reference.
+    own_cell: Option<(u32, u32)>,
     /// The direct arguments of the function being called.
     direct_arguments: DirectArguments,
     /// Whether a direct argument of the function being called was a range
@@ -763,6 +766,7 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             position: (1, 1),
             in_cell: false,
+            own_cell: None,
             direct_arguments: DirectArguments::NONE,
             rejected_range: false,
             sheet_override: None,
@@ -840,6 +844,28 @@ impl<'a> Evaluator<'a> {
         self.position
     }
 
+    /// Evaluates the formula of the cell `(col, row)` on the provider's sheet:
+    /// sets the position, and makes reading that cell a circular reference.
+    pub(crate) fn for_cell(mut self, col: u32, row: u32) -> Self {
+        self.set_position(col, row);
+        self.own_cell = Some((col, row));
+        self
+    }
+
+    /// The sheet, column, row and value of every referenced formula that the
+    /// last top-level expression evaluated, as a calculation stores them.
+    pub(crate) fn into_referenced_values(
+        self,
+    ) -> impl Iterator<Item = (String, u32, u32, CellValue)> {
+        let names = self.sheets.names;
+        self.memo
+            .into_iter()
+            .map(move |((sheet, col, row), mut value)| {
+                normalize_zero(&mut value);
+                (names[sheet].clone(), col, row, value)
+            })
+    }
+
     /// Evaluate an AST expression node.
     ///
     /// A failure that belongs in the cell is returned as an error value, not
@@ -894,11 +920,8 @@ impl<'a> Evaluator<'a> {
         self.suspended.clear();
         self.trees.clear();
         self.eval_stack.clear();
-        // -0 becomes 0, the only zero that Excel stores. Within a formula -0
-        // may occur: no operator or function tells it from 0. Adding 0 changes
-        // no other number.
-        if let Ok(CellValue::Number(n) | CellValue::Date(n)) = &mut result {
-            *n += 0.0;
+        if let Ok(value) = &mut result {
+            normalize_zero(value);
         }
         result
     }
@@ -1364,6 +1387,7 @@ impl<'a> Evaluator<'a> {
             Expr::String(s) => Ok(CellValue::String(s.clone())),
             Expr::Bool(b) => Ok(CellValue::Bool(*b)),
             Expr::Error(e) => Ok(CellValue::Error(e.clone())),
+            Expr::Name(_) => Ok(CellValue::Error("#NAME?".to_string())),
             Expr::Missing => Ok(CellValue::Empty),
             Expr::CellRef(cell_ref) => self.eval_cell_ref(cell_ref),
             Expr::Range { start, end } => {
@@ -1616,7 +1640,8 @@ impl<'a> Evaluator<'a> {
     ) -> Result<CellEntry> {
         let resumed = std::mem::take(&mut self.resuming);
         let (_, col, row) = key;
-        if self.eval_stack.contains(&key) {
+        let own = self.own_cell == Some((col, row)) && sheet == self.provider.current_sheet();
+        if own || self.eval_stack.contains(&key) {
             let col_name = column_number_to_name(col)?;
             return Err(Error::CircularReference {
                 cell: format!("{col_name}{row}"),
@@ -1828,6 +1853,15 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// Turns -0 into 0, the only zero that Excel stores. Within a formula -0 may
+/// occur: no operator or function tells it from 0. Adding 0 changes no other
+/// number.
+fn normalize_zero(value: &mut CellValue) {
+    if let CellValue::Number(n) | CellValue::Date(n) = value {
+        *n += 0.0;
+    }
+}
+
 /// The value of a function call given the `result` of the function body and
 /// whether a direct argument was a range it rejects.
 #[inline]
@@ -1906,15 +1940,14 @@ enum Place {
 /// Why SheetKit cannot calculate the parsed formula `expr`, or `None` when
 /// it can. `array` tells that it is an array formula.
 ///
-/// Reports unknown functions, defined names (a `#NAME?` literal, or a name
-/// such as `Rate1` that reads as a cell outside the grid), references outside
-/// the grid, and expressions that Excel calculates as an array where the
-/// evaluator would use one cell of a range. The latter are, besides those of
-/// an array formula, the arguments that Excel calculates as an array in any
-/// formula, such as the lookup vector of LOOKUP, and a range that
-/// parentheses, IF, IFS, CHOOSE, or SWITCH pass on to a function that reads
-/// ranges. Array constants and structured references have no syntax tree:
-/// parsing them fails, so the caller classifies those.
+/// Reports unknown functions, defined names, references outside the grid, and
+/// expressions that Excel calculates as an array where the evaluator would use
+/// one cell of a range. A `#NAME?` literal is an error value and no name. The
+/// array expressions are, besides those of an array formula, the arguments
+/// that Excel calculates as an array in any formula, such as the lookup vector
+/// of LOOKUP, and a range that parentheses, IF, IFS, CHOOSE, or SWITCH pass on
+/// to a function that reads ranges. Array constants and structured references
+/// have no syntax tree: parsing them fails, so the caller classifies those.
 pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static str> {
     const ARRAY: Option<&str> = Some("array evaluation");
     fn outside_grid(cell: &CellReference) -> bool {
@@ -1942,7 +1975,7 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
                     }
                 }
             }
-            Expr::Error(code) if code == "#NAME?" => return Some("defined name"),
+            Expr::Name(_) => return Some("defined name"),
             Expr::CellRef(cell) if outside_grid(cell) => {
                 return Some("defined name or reference outside the grid");
             }
@@ -1995,7 +2028,7 @@ fn argument_place(name: &str, index: usize, arg: &Expr, place: Place) -> Option<
     };
     let is_index = matches!(arg, Expr::Function { name, .. } if name.eq_ignore_ascii_case("INDEX"));
     let is_range = match arg {
-        Expr::Range { .. } | Expr::Error(_) => true,
+        Expr::Range { .. } | Expr::Error(_) | Expr::Name(_) => true,
         _ => is_index && place != Place::Array,
     };
     match parameter {
@@ -2408,18 +2441,84 @@ impl SheetFormulaIndex {
     }
 }
 
-/// The arguments of a call of the function `name` (uppercase) that may read
-/// cells, last first: all but the references whose position alone counts. An
-/// argument that is computed, as in `ROW(INDEX(A1:A5,2))`, may read cells.
-fn reading_arguments<'e>(name: &str, args: &'e [Expr]) -> impl Iterator<Item = &'e Expr> {
-    let only_position = functions::uses_only_position(name);
-    args.iter().rev().filter(move |&arg| {
-        let mut arg = arg;
-        while let Expr::Paren(inner) = arg {
-            arg = inner;
+/// The cells of one reference that a formula reads, on the named sheet or on
+/// the sheet of the formula.
+#[derive(Clone, Copy)]
+enum Precedent<'e> {
+    Cell(Option<&'e str>, u32, u32),
+    Range(Option<&'e str>, CellArea),
+}
+
+/// A part of a formula that [`visit_precedents`] has still to look at.
+enum Unvisited<'e> {
+    Expr(&'e Expr),
+    Precedent(Precedent<'e>),
+}
+
+/// Calls `visit` with every reference that `expr` reads, from left to right,
+/// whichever branches the evaluation takes. The cells are those that the
+/// functions read: the value range of SUMIF has the shape of the first one,
+/// and ROW needs no cell at all. Only a value range whose place or shape an
+/// INDEX call selects counts as written.
+///
+/// `stack` is scratch space, empty on entry and after success.
+fn visit_precedents<'e>(
+    expr: &'e Expr,
+    stack: &mut Vec<Unvisited<'e>>,
+    mut visit: impl FnMut(Precedent<'e>) -> Result<()>,
+) -> Result<()> {
+    use functions::ArgumentReads;
+
+    stack.push(Unvisited::Expr(expr));
+    while let Some(next) = stack.pop() {
+        let expr = match next {
+            Unvisited::Expr(expr) => expr,
+            Unvisited::Precedent(precedent) => {
+                visit(precedent)?;
+                continue;
+            }
+        };
+        match expr {
+            Expr::CellRef(cell) => {
+                if let Ok(col) = column_name_to_number(&cell.col) {
+                    visit(Precedent::Cell(cell.sheet.as_deref(), col, cell.row))?;
+                }
+            }
+            Expr::Range { start, end } => {
+                if let Some(area) = range_area(start, end) {
+                    visit(Precedent::Range(start.sheet.as_deref(), area))?;
+                }
+            }
+            Expr::Function { name, args } => match functions::argument_reads(name, args) {
+                ArgumentReads::Values => stack.extend(args.iter().rev().map(Unvisited::Expr)),
+                ArgumentReads::Position => {
+                    let first = stack.len();
+                    if let [arg] = args.as_slice() {
+                        functions::lookup::index_numbers(arg, |number| {
+                            stack.push(Unvisited::Expr(number));
+                        });
+                    }
+                    stack[first..].reverse();
+                }
+                ArgumentReads::Resized(area) => {
+                    if let Some((origin, area)) = area {
+                        let values = Precedent::Range(origin.sheet.as_deref(), area);
+                        stack.push(Unvisited::Precedent(values));
+                    }
+                    stack.extend(args[..2].iter().rev().map(Unvisited::Expr));
+                }
+            },
+            Expr::BinaryOp { left, right, .. } => {
+                stack.push(Unvisited::Expr(right));
+                stack.push(Unvisited::Expr(left));
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
+                stack.push(Unvisited::Expr(operand));
+            }
+            _ => {}
         }
-        !(only_position && matches!(arg, Expr::CellRef(_) | Expr::Range { .. }))
-    })
+    }
+    Ok(())
 }
 
 /// Call `visit` with the index of every formula cell whose value `expr` needs.
@@ -2430,10 +2529,9 @@ fn reading_arguments<'e>(name: &str, args: &'e [Expr]) -> impl Iterator<Item = &
 /// without formulas therefore cost the same as a single reference.
 ///
 /// `current_index` is the entry of `index` for the sheet of the formula.
-/// `stack` is scratch space, empty on entry and after success.
 fn visit_formula_dependencies<'e>(
     expr: &'e Expr,
-    stack: &mut Vec<&'e Expr>,
+    stack: &mut Vec<Unvisited<'e>>,
     current_index: Option<&SheetFormulaIndex>,
     index: &HashMap<&str, SheetFormulaIndex>,
     budget: Option<&FormulaBudget>,
@@ -2443,47 +2541,30 @@ fn visit_formula_dependencies<'e>(
         Some(sheet) => index.get(sheet),
         None => current_index,
     };
-    stack.push(expr);
-    while let Some(expr) = stack.pop() {
-        match expr {
-            Expr::CellRef(cell_ref) => {
-                let Ok(col) = column_name_to_number(&cell_ref.col) else {
-                    continue;
-                };
-                if let Some(budget) = budget {
-                    budget.charge_dependency_edges(1)?;
-                }
-                if let Some(found) = sheet_index(cell_ref.sheet.as_deref())
-                    .and_then(|sheet_index| sheet_index.find(col, cell_ref.row))
-                {
+    visit_precedents(expr, stack, |precedent| {
+        if let Some(budget) = budget {
+            budget.charge_dependency_edges(1)?;
+        }
+        match precedent {
+            Precedent::Cell(sheet, col, row) => {
+                if let Some(found) = sheet_index(sheet).and_then(|index| index.find(col, row)) {
                     visit(found);
                 }
             }
-            Expr::Range { start, end } => {
-                let (Ok(start_col), Ok(end_col)) = (
-                    column_name_to_number(&start.col),
-                    column_name_to_number(&end.col),
-                ) else {
-                    continue;
+            Precedent::Range(sheet, area) => {
+                let Some(sheet_index) = sheet_index(sheet) else {
+                    return Ok(());
                 };
-                if let Some(budget) = budget {
-                    budget.charge_dependency_edges(1)?;
-                }
-                let Some(sheet_index) = sheet_index(start.sheet.as_deref()) else {
-                    continue;
-                };
-                let (min_col, max_col) = (start_col.min(end_col), start_col.max(end_col));
-                let (min_row, max_row) = (start.row.min(end.row), start.row.max(end.row));
                 let first = sheet_index
                     .columns
-                    .partition_point(|&(col, _, _)| col < min_col);
+                    .partition_point(|&(col, _, _)| col < area.min_col);
                 for &(col, from, to) in &sheet_index.columns[first..] {
-                    if col > max_col {
+                    if col > area.max_col {
                         break;
                     }
                     let cells = &sheet_index.cells[from..to];
-                    let low = cells.partition_point(|&(_, row, _)| row < min_row);
-                    let high = cells.partition_point(|&(_, row, _)| row <= max_row);
+                    let low = cells.partition_point(|&(_, row, _)| row < area.min_row);
+                    let high = cells.partition_point(|&(_, row, _)| row <= area.max_row);
                     if let Some(budget) = budget {
                         let found = u64::try_from(high - low).unwrap_or(u64::MAX);
                         budget.charge_dependency_edges(found.saturating_add(1))?;
@@ -2493,18 +2574,9 @@ fn visit_formula_dependencies<'e>(
                     }
                 }
             }
-            Expr::Function { name, args } => {
-                stack.extend(reading_arguments(name, args));
-            }
-            Expr::BinaryOp { left, right, .. } => {
-                stack.push(right);
-                stack.push(left);
-            }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
-            _ => {}
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Order workbook formula cells so that each one follows every formula cell
@@ -2573,7 +2645,7 @@ pub(crate) fn order_formula_cells(
         .try_reserve_exact(count + 1)
         .map_err(|_| ordering_allocation_error())?;
     offsets.resize(count + 1, 0);
-    let mut stack: Vec<&Expr> = Vec::new();
+    let mut stack = Vec::new();
     // The formulas of a sheet are listed together, so its index is looked up
     // once.
     let mut sheet = "";
@@ -2724,73 +2796,36 @@ fn extract_cell_refs(
     budget: &FormulaBudget,
 ) -> Result<Vec<CellCoord>> {
     let mut refs = Vec::new();
-    let mut stack = vec![expr];
-    while let Some(expr) = stack.pop() {
-        match expr {
-            Expr::CellRef(cell_ref) => {
-                let sheet = cell_ref
-                    .sheet
-                    .as_deref()
-                    .unwrap_or(current_sheet)
-                    .to_string();
-                if let Ok(col) = column_name_to_number(&cell_ref.col) {
-                    budget.charge_dependency_edges(1)?;
-                    refs.try_reserve(1).map_err(|_| {
-                        Error::Internal("formula graph allocation failed".to_string())
-                    })?;
-                    refs.push(CellCoord {
-                        sheet,
-                        col,
-                        row: cell_ref.row,
-                    });
-                }
+    visit_precedents(expr, &mut Vec::new(), |precedent| {
+        let (sheet, area) = match precedent {
+            Precedent::Cell(sheet, col, row) => {
+                let area = CellArea {
+                    min_col: col,
+                    min_row: row,
+                    max_col: col,
+                    max_row: row,
+                };
+                (sheet, area)
             }
-            Expr::Range { start, end } => {
-                let sheet = start.sheet.as_deref().unwrap_or(current_sheet).to_string();
-                if let (Ok(start_col), Ok(end_col)) = (
-                    column_name_to_number(&start.col),
-                    column_name_to_number(&end.col),
-                ) {
-                    let min_col = start_col.min(end_col);
-                    let max_col = start_col.max(end_col);
-                    let min_row = start.row.min(end.row);
-                    let max_row = start.row.max(end.row);
-                    let width = u64::from(max_col - min_col).checked_add(1).ok_or_else(|| {
-                        Error::Internal("formula range width overflow".to_string())
-                    })?;
-                    let height = u64::from(max_row - min_row).checked_add(1).ok_or_else(|| {
-                        Error::Internal("formula range height overflow".to_string())
-                    })?;
-                    let area = width.saturating_mul(height);
-                    budget.charge_dependency_edges(area)?;
-                    let capacity = usize::try_from(area).map_err(|_| {
-                        Error::Internal("formula graph capacity overflow".to_string())
-                    })?;
-                    refs.try_reserve(capacity).map_err(|_| {
-                        Error::Internal("formula graph allocation failed".to_string())
-                    })?;
-                    for r in min_row..=max_row {
-                        for c in min_col..=max_col {
-                            refs.push(CellCoord {
-                                sheet: sheet.clone(),
-                                col: c,
-                                row: r,
-                            });
-                        }
-                    }
-                }
+            Precedent::Range(sheet, area) => (sheet, area),
+        };
+        let sheet = sheet.unwrap_or(current_sheet);
+        budget.charge_dependency_edges(area.len())?;
+        let count = usize::try_from(area.len())
+            .map_err(|_| Error::Internal("formula graph capacity overflow".to_string()))?;
+        refs.try_reserve(count)
+            .map_err(|_| Error::Internal("formula graph allocation failed".to_string()))?;
+        for row in area.min_row..=area.max_row {
+            for col in area.min_col..=area.max_col {
+                refs.push(CellCoord {
+                    sheet: sheet.to_string(),
+                    col,
+                    row,
+                });
             }
-            Expr::Function { name, args } => {
-                stack.extend(reading_arguments(name, args));
-            }
-            Expr::BinaryOp { left, right, .. } => {
-                stack.push(right);
-                stack.push(left);
-            }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
-            _ => {}
         }
-    }
+        Ok(())
+    })?;
     Ok(refs)
 }
 
@@ -3784,6 +3819,7 @@ mod tests {
             "SUM(A1:A3)+IFERROR(B1,-2%)",
             "_xlfn.IFS(A1,1)",
             "#N/A",
+            "IFERROR(#NAME?,A1)",
             "Sheet2!XFD1048576",
         ] {
             let expr = parse_formula(formula).unwrap();
@@ -3791,7 +3827,8 @@ mod tests {
         }
         for (formula, reason) in [
             ("1+(-SUM(_xlfn.XLOOKUP(1,A1,B1)))", "unknown function"),
-            ("SUM(1,#NAME?)", "defined name"),
+            ("SUM(1,Rate,#NAME?)", "defined name"),
+            ("COUNTIF(Sheet1!Rate1,1)", "defined name"),
         ] {
             let expr = parse_formula(formula).unwrap();
             assert_eq!(unsupported_reason(&expr, false), Some(reason), "{formula}");

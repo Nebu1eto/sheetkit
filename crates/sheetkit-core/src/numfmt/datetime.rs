@@ -46,7 +46,6 @@ struct Moment {
     precision: usize,
     /// Whole seconds of the absolute value of the serial.
     elapsed: u64,
-    negative: bool,
 }
 
 impl Moment {
@@ -80,15 +79,21 @@ impl Moment {
             digits,
             precision,
             elapsed,
-            negative: serial < 0.0,
         }
+    }
+
+    /// Whether the serial is zero after rounding.
+    fn is_zero(&self) -> bool {
+        self.elapsed == 0 && self.digits.trailing_zeros().is_none()
     }
 }
 
 /// Appends `serial` as rendered through a date section. A serial without a calendar date,
 /// such as one below 1 or from 2958466 on in the 1900 system, shows 1900-01-01
 /// and no weekday; the time still comes from its fraction. The 1904 system
-/// shows a negative serial as its absolute value after a minus sign.
+/// shows a negative serial as its absolute value after a minus sign, and both
+/// systems put one before the first elapsed time. A serial that rounds to zero
+/// at the last fraction digit has no sign.
 pub(super) fn push_section(
     out: &mut String,
     serial: f64,
@@ -116,10 +121,10 @@ pub(super) fn push_section(
         precision,
         date_system,
     );
-    if signed && moment.elapsed > 0 {
+    let mut sign_pending = serial < 0.0 && !moment.is_zero();
+    if signed && std::mem::take(&mut sign_pending) {
         out.push('-');
     }
-    let mut sign_pending = moment.negative && moment.elapsed > 0;
     for token in section.tokens {
         match token {
             Token::Date(part) => {

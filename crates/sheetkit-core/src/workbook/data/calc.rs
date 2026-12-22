@@ -56,6 +56,8 @@ impl Workbook {
     /// Recalculate every formula cell across all sheets and store the
     /// computed result back into each cell. Uses a dependency graph and
     /// topological sort so formulas are evaluated after their dependencies.
+    /// A formula that is read before its turn, because an INDEX call selects
+    /// the cells that SUMIF or AVERAGEIF adds, is calculated then, once.
     ///
     /// A formula that SheetKit cannot calculate keeps its cached value, and
     /// formulas that refer to it read that value: one with an unknown
@@ -185,19 +187,31 @@ impl Workbook {
         // so later formulas see already-computed results. The provider
         // owns the only copy of each result until it is written back.
         let results = {
+            // Formulas calculated before their turn; their results are recorded.
+            let mut calculated_early = 0_usize;
             for idx in eval_order {
                 let (coord, parsed) = &parsed_cells[idx];
                 let slot = parsed_slots[idx];
+                if calculated_early > 0
+                    && provider
+                        .recorded_result(slot.sheet_idx, coord.col, coord.row)
+                        .is_some()
+                {
+                    calculated_early -= 1;
+                    continue;
+                }
                 provider.set_current_sheet(&sheet_names[slot.sheet_idx]);
                 budget.begin_formula();
                 let mut evaluator =
                     crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget)
-                        .with_date_system(date_system);
-                evaluator.set_position(coord.col, coord.row);
+                        .with_parsed_formulas(&provider)
+                        .with_date_system(date_system)
+                        .for_cell(coord.col, coord.row);
                 // A formula cell never holds a blank: a blank result is 0.
                 let evaluated = evaluator
                     .eval_expr(parsed)
                     .map(crate::formula::eval::blank_as_zero);
+                let referenced = evaluator.into_referenced_values();
                 provider.take_error()?;
                 let result = match evaluated {
                     Ok(result) => result,
@@ -207,6 +221,13 @@ impl Workbook {
                         cached
                     }
                 };
+                // The order puts every precedent first that the formula names,
+                // so only cells selected during the evaluation are left.
+                for (sheet, col, row, value) in referenced {
+                    let slot = provider.formula_slot(&sheet, col, row)?;
+                    provider.push_result(slot, col, row, value);
+                    calculated_early += 1;
+                }
                 provider.push_result(slot, coord.col, coord.row, result);
             }
             provider.into_results()
@@ -717,6 +738,21 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
             .filter_map(|(slot, col, row, value)| Some((slot?, col, row, value)))
     }
 
+    /// The position of the stored formula cell `(col, row)` on `sheet`.
+    fn formula_slot(&self, sheet: &str, col: u32, row: u32) -> Result<FormulaCellSlot> {
+        let sheets = self.sheets()?;
+        let position = self.sheet_index(sheets, sheet).and_then(|sheet_idx| {
+            let rows = &sheets.sheets[sheet_idx].sheet_data.rows;
+            let (row_pos, cell_pos) = stored_cell_position(rows, col, row)?;
+            Some(FormulaCellSlot {
+                sheet_idx,
+                row_pos: row_pos as u32,
+                cell_pos: cell_pos as u32,
+            })
+        });
+        position.ok_or_else(|| Error::Internal("referenced formula is not stored".to_string()))
+    }
+
     /// The formula text of the cell at `(col, row)` that stores `formula`: its
     /// own, or its master's moved to the cell for a shared-formula follower.
     /// `None` when the group has no master, or the formula is a data table or
@@ -1007,10 +1043,22 @@ fn resolve_sheet_names(expr: &mut Expr, sheets: &ProviderSheets<'_>) -> bool {
 /// The cell at `(col, row)` of sorted `rows`, if it is stored.
 #[inline]
 fn find_stored_cell(rows: &[sheetkit_xml::worksheet::Row], col: u32, row: u32) -> Option<&Cell> {
+    let (row_pos, cell_pos) = stored_cell_position(rows, col, row)?;
+    Some(&rows[row_pos].cells[cell_pos])
+}
+
+/// The index of the row in sorted `rows` and of the cell in that row that hold
+/// `(col, row)`, if the cell is stored.
+#[inline]
+fn stored_cell_position(
+    rows: &[sheetkit_xml::worksheet::Row],
+    col: u32,
+    row: u32,
+) -> Option<(usize, usize)> {
     let row_pos = rows.binary_search_by_key(&row, |r| r.r).ok()?;
     let cells = &rows[row_pos].cells;
     let cell_pos = cells.binary_search_by_key(&col, |c| c.col).ok()?;
-    Some(&cells[cell_pos])
+    Some((row_pos, cell_pos))
 }
 
 /// Appends the `(col, row)` of every cell of sorted `rows` inside `area`,
