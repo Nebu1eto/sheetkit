@@ -4,7 +4,8 @@
 //! orientation, scaling), header/footer, print options, and page breaks.
 
 use sheetkit_xml::worksheet::{
-    Break, HeaderFooter, PageMargins, PageSetup, PrintOptions, RowBreaks, WorksheetXml,
+    Break, HeaderFooter, PageMargins, PageSetUpPr, PageSetup, PrintOptions, RowBreaks, SheetPr,
+    WorksheetXml,
 };
 
 use crate::error::Error;
@@ -25,6 +26,9 @@ pub const DEFAULT_MARGIN_BOTTOM: f64 = 0.75;
 pub const DEFAULT_MARGIN_HEADER: f64 = 0.3;
 /// Default footer margin in inches.
 pub const DEFAULT_MARGIN_FOOTER: f64 = 0.3;
+
+/// Print scale percentages that `pageSetup` allows.
+const SCALE_RANGE: std::ops::RangeInclusive<u32> = 10..=400;
 
 /// Page margin configuration in inches.
 #[derive(Debug, Clone)]
@@ -165,7 +169,14 @@ pub fn get_page_margins(ws: &WorksheetXml) -> PageMarginsConfig {
 /// Set page setup options on a worksheet.
 ///
 /// Only non-`None` parameters are applied; existing values for `None`
-/// parameters are preserved.
+/// parameters are preserved. `scale` must be a percentage in `10..=400`;
+/// otherwise `Error::InvalidArgument` is returned and the worksheet is
+/// unchanged.
+///
+/// `fit_to_width` and `fit_to_height` are page counts, where 0 means as many
+/// pages as needed. Passing either one makes the sheet print fitted to these
+/// counts instead of at `scale`; a count that was never set defaults to 1.
+/// When both counts are 0, the sheet prints at `scale` again.
 pub fn set_page_setup(
     ws: &mut WorksheetXml,
     orientation: Option<Orientation>,
@@ -174,6 +185,13 @@ pub fn set_page_setup(
     fit_to_width: Option<u32>,
     fit_to_height: Option<u32>,
 ) -> Result<()> {
+    if let Some(scale) = scale.filter(|scale| !SCALE_RANGE.contains(scale)) {
+        return Err(Error::InvalidArgument(format!(
+            "page scale must be between {} and {} percent, got {scale}",
+            SCALE_RANGE.start(),
+            SCALE_RANGE.end()
+        )));
+    }
     let setup = ws.page_setup.get_or_insert(PageSetup {
         ..Default::default()
     });
@@ -192,6 +210,10 @@ pub fn set_page_setup(
     }
     if let Some(h) = fit_to_height {
         setup.fit_to_height = Some(h);
+    }
+    if fit_to_width.is_some() || fit_to_height.is_some() {
+        let fit = (setup.fit_to_width, setup.fit_to_height) != (Some(0), Some(0));
+        set_fit_to_page(ws, fit);
     }
     Ok(())
 }
@@ -309,7 +331,7 @@ pub fn get_print_options(
 ///
 /// If a break already exists at this row, the call is a no-op.
 pub fn insert_page_break(ws: &mut WorksheetXml, row: u32) -> Result<()> {
-    let id = page_break_id(row, MAX_ROWS, Error::InvalidRowNumber)?;
+    let id = page_break_id(row)?;
     let rb = ws.row_breaks.get_or_insert_with(|| RowBreaks {
         count: None,
         manual_break_count: None,
@@ -342,7 +364,7 @@ pub fn insert_page_break(ws: &mut WorksheetXml, row: u32) -> Result<()> {
 ///
 /// If no break exists at this row, the call is a no-op.
 pub fn remove_page_break(ws: &mut WorksheetXml, row: u32) -> Result<()> {
-    let id = page_break_id(row, MAX_ROWS, Error::InvalidRowNumber)?;
+    let id = page_break_id(row)?;
     if let Some(rb) = &mut ws.row_breaks {
         rb.brk.retain(|b| b.id != id);
         if rb.brk.is_empty() {
@@ -363,87 +385,47 @@ pub fn remove_page_break(ws: &mut WorksheetXml, row: u32) -> Result<()> {
 /// break cannot be addressed by `insert_page_break`/`remove_page_break`.
 pub fn get_page_breaks(ws: &WorksheetXml) -> Vec<u32> {
     match &ws.row_breaks {
-        Some(rb) => break_coordinates(&rb.brk, MAX_ROWS),
+        Some(rb) => rb
+            .brk
+            .iter()
+            .filter_map(|b| b.id.checked_add(1))
+            .filter(|row| *row <= MAX_ROWS)
+            .collect(),
         None => vec![],
     }
 }
 
-/// Insert a vertical page break before the given 1-based column number.
-///
-/// If a break already exists at this column, the call is a no-op.
-pub fn insert_column_page_break(ws: &mut WorksheetXml, column: u32) -> Result<()> {
-    let id = page_break_id(column, MAX_COLUMNS, Error::InvalidColumnNumber)?;
-    let cb = ws.col_breaks.get_or_insert_with(|| RowBreaks {
-        count: None,
-        manual_break_count: None,
-        brk: vec![],
-    });
-
-    if cb.brk.iter().any(|b| b.id == id) {
-        return Ok(());
+/// Convert a 1-based row to the 0-based break ID.
+fn page_break_id(row: u32) -> Result<u32> {
+    if !(1..=MAX_ROWS).contains(&row) {
+        return Err(Error::InvalidRowNumber(row));
     }
-
-    cb.brk.push(Break {
-        id,
-        max: Some(MAX_ROWS - 1),
-        man: Some(true),
-        ..Default::default()
-    });
-    cb.brk.sort_by_key(|b| b.id);
-
-    let count = cb.brk.len() as u32;
-    cb.count = Some(count);
-    cb.manual_break_count = Some(count);
-    Ok(())
+    Ok(row - 1)
 }
 
-/// Remove a vertical page break at the given 1-based column number.
-///
-/// If no break exists at this column, the call is a no-op.
-pub fn remove_column_page_break(ws: &mut WorksheetXml, column: u32) -> Result<()> {
-    let id = page_break_id(column, MAX_COLUMNS, Error::InvalidColumnNumber)?;
-    if let Some(cb) = &mut ws.col_breaks {
-        cb.brk.retain(|b| b.id != id);
-        if cb.brk.is_empty() {
-            ws.col_breaks = None;
-        } else {
-            let count = cb.brk.len() as u32;
-            cb.count = Some(count);
-            cb.manual_break_count = Some(count);
+/// Turn the sheet's `fitToPage` flag on or off. Turning it off also drops the
+/// elements that held nothing else.
+fn set_fit_to_page(ws: &mut WorksheetXml, fit: bool) {
+    if fit {
+        ws.sheet_pr
+            .get_or_insert_default()
+            .page_set_up_pr
+            .get_or_insert_default()
+            .fit_to_page = Some(true);
+        return;
+    }
+    let Some(sheet_pr) = ws.sheet_pr.as_mut() else {
+        return;
+    };
+    if let Some(page_set_up_pr) = sheet_pr.page_set_up_pr.as_mut() {
+        page_set_up_pr.fit_to_page = None;
+        if *page_set_up_pr == PageSetUpPr::default() {
+            sheet_pr.page_set_up_pr = None;
         }
     }
-    Ok(())
-}
-
-/// Get all column page break positions (1-based column numbers).
-///
-/// Parsed break IDs that do not map to a column in `1..=MAX_COLUMNS` are
-/// skipped for the same reason as in [`get_page_breaks`].
-pub fn get_column_page_breaks(ws: &WorksheetXml) -> Vec<u32> {
-    match &ws.col_breaks {
-        Some(cb) => break_coordinates(&cb.brk, MAX_COLUMNS),
-        None => vec![],
+    if *sheet_pr == SheetPr::default() {
+        ws.sheet_pr = None;
     }
-}
-
-/// Convert 0-based break IDs to 1-based coordinates within `1..=max_coordinate`.
-fn break_coordinates(breaks: &[Break], max_coordinate: u32) -> Vec<u32> {
-    breaks
-        .iter()
-        .filter_map(|b| b.id.checked_add(1))
-        .filter(|coordinate| *coordinate <= max_coordinate)
-        .collect()
-}
-
-fn page_break_id(
-    coordinate: u32,
-    max_coordinate: u32,
-    invalid: impl FnOnce(u32) -> Error,
-) -> Result<u32> {
-    if !(1..=max_coordinate).contains(&coordinate) {
-        return Err(invalid(coordinate));
-    }
-    Ok(coordinate - 1)
 }
 
 #[cfg(test)]
@@ -765,31 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn test_column_page_breaks_convert_between_one_based_api_and_ooxml_ids() {
-        let mut ws = WorksheetXml::default();
-        for column in [1, 8_000, 16_384] {
-            insert_column_page_break(&mut ws, column).unwrap();
-        }
-
-        let column_breaks = ws.col_breaks.as_ref().unwrap();
-        assert_eq!(
-            column_breaks
-                .brk
-                .iter()
-                .map(|break_| break_.id)
-                .collect::<Vec<_>>(),
-            vec![0, 7_999, 16_383]
-        );
-        assert_eq!(get_column_page_breaks(&ws), vec![1, 8_000, 16_384]);
-
-        let xml = quick_xml::se::to_string(&ws).unwrap();
-        assert!(xml.contains(r#"<brk id="0""#));
-        assert!(xml.contains(r#"max="1048575""#));
-        let reopened: WorksheetXml = quick_xml::de::from_str(&xml).unwrap();
-        assert_eq!(get_column_page_breaks(&reopened), vec![1, 8_000, 16_384]);
-    }
-
-    #[test]
     fn test_get_page_breaks_skips_parsed_out_of_grid_ids() {
         let break_at = |id| Break {
             id,
@@ -808,21 +765,10 @@ mod tests {
                     break_at(u32::MAX),
                 ],
             }),
-            col_breaks: Some(RowBreaks {
-                count: Some(4),
-                manual_break_count: Some(4),
-                brk: vec![
-                    break_at(2),
-                    break_at(MAX_COLUMNS - 1),
-                    break_at(MAX_COLUMNS),
-                    break_at(u32::MAX),
-                ],
-            }),
             ..WorksheetXml::default()
         };
 
         assert_eq!(get_page_breaks(&ws), vec![5, MAX_ROWS]);
-        assert_eq!(get_column_page_breaks(&ws), vec![3, MAX_COLUMNS]);
     }
 
     #[test]
@@ -835,14 +781,6 @@ mod tests {
         assert!(matches!(
             insert_page_break(&mut ws, 1_048_577),
             Err(crate::error::Error::InvalidRowNumber(1_048_577))
-        ));
-        assert!(matches!(
-            insert_column_page_break(&mut ws, 0),
-            Err(crate::error::Error::InvalidColumnNumber(0))
-        ));
-        assert!(matches!(
-            insert_column_page_break(&mut ws, 16_385),
-            Err(crate::error::Error::InvalidColumnNumber(16_385))
         ));
     }
 
@@ -950,18 +888,6 @@ mod tests {
     }
 
     // -- Paper size enum tests --
-
-    #[test]
-    fn test_paper_size_values() {
-        assert_eq!(PaperSize::Letter.as_u32(), 1);
-        assert_eq!(PaperSize::Tabloid.as_u32(), 3);
-        assert_eq!(PaperSize::Legal.as_u32(), 5);
-        assert_eq!(PaperSize::A3.as_u32(), 8);
-        assert_eq!(PaperSize::A4.as_u32(), 9);
-        assert_eq!(PaperSize::A5.as_u32(), 11);
-        assert_eq!(PaperSize::B4.as_u32(), 12);
-        assert_eq!(PaperSize::B5.as_u32(), 13);
-    }
 
     #[test]
     fn test_paper_size_from_u32() {

@@ -2513,6 +2513,15 @@ fn mutate_step(
                 HyperlinkType::Internal(format!("'{sheet}'!B2")),
                 HyperlinkType::Email(format!("mailto:{text}@example.com")),
             ];
+            let entries: Vec<_> = links
+                .iter()
+                .map(|link| ("AU1", link.clone(), Some(text.as_str()), None))
+                .collect();
+            let _ = call!(
+                trace,
+                "set_cell_hyperlinks",
+                wb.set_cell_hyperlinks(sheet, &entries)
+            );
             for (index, link) in links.into_iter().enumerate() {
                 let cell = format!("AT{}", index + 1);
                 let _ = call!(

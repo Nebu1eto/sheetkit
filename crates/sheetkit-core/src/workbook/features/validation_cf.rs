@@ -4,6 +4,10 @@ use super::*;
 
 impl Workbook {
     /// Add a data validation rule to a sheet.
+    ///
+    /// `config.sqref` accepts the same references as
+    /// [`Self::set_conditional_format`] and is stored the same way. See
+    /// [`crate::validation::add_validation`] for the errors.
     pub fn add_data_validation(
         &mut self,
         sheet: &str,
@@ -20,6 +24,9 @@ impl Workbook {
     }
 
     /// Remove a data validation rule matching the given cell range from a sheet.
+    ///
+    /// Matches stored ranges exactly or in their normalized form, so
+    /// `"A:A"` removes rules stored as `A1:A1048576`.
     pub fn remove_data_validation(&mut self, sheet: &str, sqref: &str) -> Result<()> {
         let ws = self.worksheet_mut(sheet)?;
         crate::validation::remove_validation(ws, sqref)
@@ -39,9 +46,8 @@ impl Workbook {
         rules: &[ConditionalFormatRule],
     ) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
-        self.invalidate_streamed(idx);
-        self.ensure_hydrated(idx)?;
-        self.mark_sheet_dirty(idx);
+        crate::conditional::normalize_sqref(sqref)?;
+        self.worksheet_mut_by_index(idx)?;
         let ws = self.worksheets[idx].1.get_mut().unwrap();
         crate::conditional::set_conditional_format_with_scan_limit(
             ws,

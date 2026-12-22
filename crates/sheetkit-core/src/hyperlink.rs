@@ -165,63 +165,125 @@ pub fn set_cell_hyperlink(
     display: Option<&str>,
     tooltip: Option<&str>,
 ) -> Result<()> {
-    let reference = validate_hyperlink(cell, link, display, tooltip)?;
+    let link = validate_hyperlink(cell, link, display, tooltip)?;
+    write_hyperlinks(ws, rels, vec![link]);
+    Ok(())
+}
 
-    // Allocate before mutating so an allocation failure leaves state intact.
-    let new_rid = match link {
-        HyperlinkType::External(_) | HyperlinkType::Email(_) => Some(next_rel_id(ws, rels)?),
-        HyperlinkType::Internal(_) => None,
+/// One link for [`set_cell_hyperlinks`]: the cell or range, the target, the
+/// optional display text, and the optional tooltip.
+pub type CellHyperlink<'a> = (&'a str, HyperlinkType, Option<&'a str>, Option<&'a str>);
+
+/// Set several hyperlinks.
+///
+/// The result is the same as calling [`set_cell_hyperlink`] for each entry in
+/// order, so the last entry for a cell wins. The existing links are read only
+/// once, which makes this much faster for many links. All entries are
+/// validated first; on an error the worksheet is unchanged.
+pub fn set_cell_hyperlinks(
+    ws: &mut WorksheetXml,
+    rels: &mut Relationships,
+    links: &[CellHyperlink<'_>],
+) -> Result<()> {
+    let links = validate_hyperlinks(links)?;
+    write_hyperlinks(ws, rels, links);
+    Ok(())
+}
+
+/// A hyperlink that passed [`validate_hyperlink`].
+pub(crate) struct ValidHyperlink<'a> {
+    key: HyperlinkRefKey,
+    /// Canonical form of the reference.
+    reference: String,
+    link: &'a HyperlinkType,
+    display: Option<&'a str>,
+    tooltip: Option<&'a str>,
+}
+
+/// Validate every entry of a [`set_cell_hyperlinks`] call.
+pub(crate) fn validate_hyperlinks<'a>(
+    links: &'a [CellHyperlink<'a>],
+) -> Result<Vec<ValidHyperlink<'a>>> {
+    links
+        .iter()
+        .map(|(cell, link, display, tooltip)| validate_hyperlink(cell, link, *display, *tooltip))
+        .collect()
+}
+
+/// Replace the links on the cells and ranges of `links` with `links`. The
+/// last entry for a reference wins.
+pub(crate) fn write_hyperlinks(
+    ws: &mut WorksheetXml,
+    rels: &mut Relationships,
+    links: Vec<ValidHyperlink<'_>>,
+) {
+    // Sorted by reference, then position, so that the last entry for a
+    // reference ends its run.
+    let mut keys: Vec<(HyperlinkRefKey, usize)> = links
+        .iter()
+        .enumerate()
+        .map(|(index, link)| (link.key, index))
+        .collect();
+    keys.sort_unstable();
+    let is_last = |link: &ValidHyperlink<'_>, index: usize| {
+        let end = keys.partition_point(|(key, _)| *key <= link.key);
+        keys[..end].last() == Some(&(link.key, index))
     };
+    let links: Vec<_> = links
+        .iter()
+        .enumerate()
+        .filter(|(index, link)| is_last(link, *index))
+        .map(|(_, link)| link)
+        .collect();
+    if links.is_empty() {
+        return;
+    }
 
-    // Remove any existing hyperlink on this cell first.
-    delete_cell_hyperlink(ws, rels, &reference)?;
+    let targets = links
+        .iter()
+        .filter(|link| !matches!(link.link, HyperlinkType::Internal(_)))
+        .count();
+    let mut rel_ids = unused_rel_ids(ws, rels, targets).into_iter();
+    remove_hyperlinks(ws, rels, |stored| {
+        hyperlink_ref_key(stored)
+            .is_ok_and(|key| keys.binary_search_by(|(known, _)| known.cmp(&key)).is_ok())
+    });
 
     let hyperlinks = ws
         .hyperlinks
         .get_or_insert_with(|| Hyperlinks { hyperlinks: vec![] });
-
-    match link {
-        HyperlinkType::External(url) | HyperlinkType::Email(url) => {
-            let rid = new_rid.ok_or_else(|| {
-                Error::Internal("hyperlink relationship ID was not allocated".to_string())
-            })?;
-            rels.relationships.push(Relationship {
-                id: rid.clone(),
-                rel_type: rel_types::HYPERLINK.to_string(),
-                target: url.clone(),
-                target_mode: Some("External".to_string()),
-            });
-            hyperlinks.hyperlinks.push(Hyperlink {
-                reference,
-                r_id: Some(rid),
-                display: display.map(|s| s.to_string()),
-                tooltip: tooltip.map(|s| s.to_string()),
-                ..Default::default()
-            });
-        }
-        HyperlinkType::Internal(location) => {
-            hyperlinks.hyperlinks.push(Hyperlink {
-                reference,
-                location: Some(location.clone()),
-                display: display.map(|s| s.to_string()),
-                tooltip: tooltip.map(|s| s.to_string()),
-                ..Default::default()
-            });
-        }
+    for link in links {
+        let (r_id, location) = match link.link {
+            HyperlinkType::External(url) | HyperlinkType::Email(url) => {
+                let id = rel_ids.next();
+                rels.relationships.extend(id.clone().map(|id| Relationship {
+                    id,
+                    rel_type: rel_types::HYPERLINK.to_string(),
+                    target: url.clone(),
+                    target_mode: Some("External".to_string()),
+                }));
+                (id, None)
+            }
+            HyperlinkType::Internal(location) => (None, Some(location.clone())),
+        };
+        hyperlinks.hyperlinks.push(Hyperlink {
+            reference: link.reference.clone(),
+            r_id,
+            location,
+            display: link.display.map(str::to_string),
+            tooltip: link.tooltip.map(str::to_string),
+        });
     }
-
-    Ok(())
 }
 
-/// Validate the reference, target, and text of a hyperlink before writing,
-/// and return the canonical reference.
-fn validate_hyperlink(
+/// Validate the reference, target, and text of a hyperlink before writing.
+pub(crate) fn validate_hyperlink<'a>(
     cell: &str,
-    link: &HyperlinkType,
-    display: Option<&str>,
-    tooltip: Option<&str>,
-) -> Result<String> {
-    let reference = validate_hyperlink_ref(cell)?;
+    link: &'a HyperlinkType,
+    display: Option<&'a str>,
+    tooltip: Option<&'a str>,
+) -> Result<ValidHyperlink<'a>> {
+    let (key, reference) = validate_hyperlink_ref(cell)?;
     let target = match link {
         HyperlinkType::External(target)
         | HyperlinkType::Email(target)
@@ -247,17 +309,22 @@ fn validate_hyperlink(
                 "hyperlink target must not contain control characters".to_string(),
             ))
         }
-        HyperlinkType::Email(target)
-            if !target
-                .get(..7)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:")) =>
-        {
-            Err(Error::InvalidArgument(
-                "email hyperlink target must start with mailto:".to_string(),
-            ))
-        }
-        _ => Ok(reference),
+        HyperlinkType::Email(target) if !is_mailto(target) => Err(Error::InvalidArgument(
+            "email hyperlink target must start with mailto:".to_string(),
+        )),
+        _ => Ok(ValidHyperlink {
+            key,
+            reference,
+            link,
+            display,
+            tooltip,
+        }),
     }
+}
+
+/// Whether `target` has the `mailto` scheme, in any letter case.
+fn is_mailto(target: &str) -> bool {
+    uri_scheme(target).is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto"))
 }
 
 /// Coordinates of a hyperlink reference: a cell, or a range's two corners.
@@ -278,21 +345,23 @@ fn hyperlink_ref_key(reference: &str) -> std::result::Result<HyperlinkRefKey, St
 }
 
 /// Accept an A1 cell reference or a top-left to bottom-right range and
-/// return it uppercase, without absolute markers or leading row zeros.
-fn validate_hyperlink_ref(cell: &str) -> Result<String> {
-    let (first, last) = hyperlink_ref_key(cell).map_err(|error| {
+/// return its coordinates and its spelling in uppercase, without absolute
+/// markers or leading row zeros.
+fn validate_hyperlink_ref(cell: &str) -> Result<(HyperlinkRefKey, String)> {
+    let key = hyperlink_ref_key(cell).map_err(|error| {
         Error::InvalidCellReference(format!("invalid hyperlink cell reference: {error}"))
     })?;
     let name = |(col, row): (u32, u32)| coordinates_to_cell_name(col, row);
+    let (first, last) = key;
     let Some(last) = last else {
-        return name(first);
+        return Ok((key, name(first)?));
     };
     if last.0 < first.0 || last.1 < first.1 {
         return Err(Error::InvalidCellReference(
             "hyperlink range must run from top-left to bottom-right".to_string(),
         ));
     }
-    Ok(format!("{}:{}", name(first)?, name(last)?))
+    Ok((key, format!("{}:{}", name(first)?, name(last)?)))
 }
 
 /// Returns a matcher for stored hyperlink references that denote the same
@@ -322,6 +391,10 @@ fn check_utf16_len(what: &str, value: &str, max: usize) -> Result<()> {
 /// Returns `None` if the cell has no hyperlink. `cell` matches a stored
 /// reference that denotes the same cell or range in any A1 spelling, so
 /// `"b2"` and `"$B$2"` find a link stored as `"B2"`.
+///
+/// Excel may store the part of a URL after `#` as the link's `location`. The
+/// returned target then is the whole URL, `target#location`. A target with
+/// the `mailto` scheme, in any letter case, is an [`HyperlinkType::Email`].
 pub fn get_cell_hyperlink(
     ws: &WorksheetXml,
     rels: &Relationships,
@@ -343,11 +416,17 @@ pub fn get_cell_hyperlink(
         let rel = rels.relationships.iter().find(|r| r.id == *rid);
         match rel {
             Some(r) => {
-                let target = &r.target;
-                if target.starts_with("mailto:") {
-                    HyperlinkType::Email(target.clone())
+                let mut target = r.target.clone();
+                if let Some(location) = hl.location.as_deref().filter(|l| !l.is_empty()) {
+                    let fragment = format!("#{location}");
+                    if !target.ends_with(&fragment) {
+                        target.push_str(&fragment);
+                    }
+                }
+                if is_mailto(&target) {
+                    HyperlinkType::Email(target)
                 } else {
-                    HyperlinkType::External(target.clone())
+                    HyperlinkType::External(target)
                 }
             }
             None => {
@@ -380,29 +459,32 @@ pub fn delete_cell_hyperlink(
     rels: &mut Relationships,
     cell: &str,
 ) -> Result<()> {
-    let hyperlinks = match &mut ws.hyperlinks {
-        Some(h) => h,
-        None => return Ok(()),
-    };
+    remove_hyperlinks(ws, rels, hyperlink_ref_matcher(cell));
+    Ok(())
+}
 
-    // Find and remove the hyperlink for this cell.
-    let matches = hyperlink_ref_matcher(cell);
+/// Remove the hyperlinks whose stored reference `matches`, and the hyperlink
+/// relationships that only they used.
+fn remove_hyperlinks(
+    ws: &mut WorksheetXml,
+    rels: &mut Relationships,
+    matches: impl Fn(&str) -> bool,
+) {
+    let Some(hyperlinks) = &mut ws.hyperlinks else {
+        return;
+    };
     let removed: Vec<Hyperlink> = hyperlinks
         .hyperlinks
         .extract_if(.., |h| matches(&h.reference))
         .collect();
 
-    let still_referenced: HashSet<&str> = hyperlinks
-        .hyperlinks
-        .iter()
-        .filter_map(|h| h.r_id.as_deref())
-        .collect();
-    let orphaned: HashSet<&str> = removed
-        .iter()
-        .filter_map(|h| h.r_id.as_deref())
-        .filter(|rid| !still_referenced.contains(rid))
-        .collect();
+    let mut orphaned: HashSet<&str> = removed.iter().filter_map(|h| h.r_id.as_deref()).collect();
     if !orphaned.is_empty() {
+        for hyperlink in &hyperlinks.hyperlinks {
+            if let Some(rid) = &hyperlink.r_id {
+                orphaned.remove(rid.as_str());
+            }
+        }
         rels.relationships
             .retain(|r| !(orphaned.contains(r.id.as_str()) && r.rel_type == rel_types::HYPERLINK));
     }
@@ -411,33 +493,33 @@ pub fn delete_cell_hyperlink(
     if hyperlinks.hyperlinks.is_empty() {
         ws.hyperlinks = None;
     }
-
-    Ok(())
 }
 
-/// Return the lowest unused `rId{n}` (n >= 1) for a worksheet rels collection.
+/// Return the `count` lowest unused `rId{n}` (n >= 1) for a worksheet rels
+/// collection.
 ///
 /// IDs used by existing relationships and by hyperlink `r:id` references in
-/// the worksheet (including dangling ones) are skipped. Never overflows.
-fn next_rel_id(ws: &WorksheetXml, rels: &Relationships) -> Result<String> {
-    let hyperlink_rids = ws
-        .hyperlinks
-        .iter()
-        .flat_map(|h| h.hyperlinks.iter())
-        .filter_map(|h| h.r_id.as_deref());
-    let used: HashSet<u32> = rels
-        .relationships
-        .iter()
-        .map(|r| r.id.as_str())
-        .chain(hyperlink_rids)
-        .filter_map(|id| id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()))
-        .collect();
-    (1..=u32::MAX)
-        .find(|n| !used.contains(n))
+/// the worksheet (including dangling ones) are skipped.
+fn unused_rel_ids(ws: &WorksheetXml, rels: &Relationships, count: usize) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let hyperlinks = ws.hyperlinks.as_ref().map_or(&[][..], |h| &h.hyperlinks);
+    // At most this many numbers are needed: the used ones and `count` more.
+    let candidates = rels.relationships.len() + hyperlinks.len() + count;
+    let mut used = vec![false; candidates + 1];
+    let ids = rels.relationships.iter().map(|r| r.id.as_str());
+    for id in ids.chain(hyperlinks.iter().filter_map(|h| h.r_id.as_deref())) {
+        let number = id.strip_prefix("rId").and_then(|n| n.parse::<usize>().ok());
+        if let Some(slot) = number.and_then(|n| used.get_mut(n)) {
+            *slot = true;
+        }
+    }
+    (1..=candidates)
+        .filter(|n| !used[*n])
+        .take(count)
         .map(|n| format!("rId{n}"))
-        .ok_or_else(|| {
-            Error::InvalidArgument("no unused worksheet relationship ID available".to_string())
-        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -915,8 +997,8 @@ mod tests {
             ],
         };
         assert_eq!(
-            next_rel_id(&WorksheetXml::default(), &rels).unwrap(),
-            "rId2"
+            unused_rel_ids(&WorksheetXml::default(), &rels, 3),
+            ["rId2", "rId4", "rId5"]
         );
     }
     fn ext_rel(id: &str, target: &str) -> Relationship {
@@ -978,7 +1060,7 @@ mod tests {
             hyperlinks: vec![rid_hyperlink("A1", "rId1")],
         });
         let rels = empty_rels();
-        assert_eq!(next_rel_id(&ws, &rels).unwrap(), "rId2");
+        assert_eq!(unused_rel_ids(&ws, &rels, 1), ["rId2"]);
     }
 
     fn shared_rel_fixture() -> (WorksheetXml, Relationships) {

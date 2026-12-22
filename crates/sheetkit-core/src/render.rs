@@ -21,7 +21,7 @@ use crate::style::{
 use crate::theme::{default_theme_colors, resolve_theme_color};
 use crate::traversal::{CheckedRect, TraversalLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, column_number_to_name};
-use sheetkit_xml::styles::{StyleSheet, Xf};
+use sheetkit_xml::styles::{Color, StyleSheet, Xf};
 use sheetkit_xml::theme::ThemeColors;
 use sheetkit_xml::worksheet::{Cell, CellTypeTag, InlineString, Row, WorksheetXml};
 
@@ -238,7 +238,7 @@ struct ColumnMetadataIndex {
 }
 
 impl ColumnMetadataIndex {
-    fn build(ws: &WorksheetXml, min_col: u32, max_col: u32) -> Result<(Self, usize)> {
+    fn build(ws: &WorksheetXml, min_col: u32, max_col: u32) -> Result<Self> {
         let count = usize::try_from(u64::from(max_col - min_col) + 1)
             .map_err(|_| Error::Internal("render column count is not addressable".to_string()))?;
 
@@ -265,11 +265,9 @@ impl ColumnMetadataIndex {
             })?;
         next_unresolved.extend(0..parent_count);
 
-        let mut resolution_work = 0usize;
         if let Some(columns) = ws.cols.as_ref() {
             // Resolve in source order to preserve the renderer's first-match semantics.
             for column in &columns.cols {
-                resolution_work = resolution_work.saturating_add(1);
                 if column.min > column.max || column.max < min_col || column.min > max_col {
                     continue;
                 }
@@ -287,7 +285,6 @@ impl ColumnMetadataIndex {
                         .map(col_width_to_px)
                         .unwrap_or(DEFAULT_COL_WIDTH_PX);
                     styles[offset] = column.style.unwrap_or(0);
-                    resolution_work = resolution_work.saturating_add(1);
 
                     let next = find_next_unresolved(&mut next_unresolved, offset + 1);
                     next_unresolved[offset] = next;
@@ -296,7 +293,7 @@ impl ColumnMetadataIndex {
             }
         }
 
-        Ok((Self { widths, styles }, resolution_work))
+        Ok(Self { widths, styles })
     }
 }
 
@@ -319,17 +316,22 @@ fn find_next_unresolved(parent: &mut [usize], index: usize) -> usize {
 /// and borders are converted once per in-range stylesheet index, so retained
 /// memory is bounded by the stylesheet rather than by the number of distinct
 /// cell style ids. Number formats and protection are never resolved.
+///
+/// Tinted theme colors are stored as the resolved RGB color, because
+/// `StyleColor` cannot hold a tint.
 struct StyleCache<'s> {
     stylesheet: &'s StyleSheet,
+    theme: &'s ThemeColors,
     fonts: HashMap<u32, Option<FontStyle>>,
     fills: HashMap<u32, Option<FillStyle>>,
     borders: HashMap<u32, Option<BorderStyle>>,
 }
 
 impl<'s> StyleCache<'s> {
-    fn new(stylesheet: &'s StyleSheet) -> Self {
+    fn new(stylesheet: &'s StyleSheet, theme: &'s ThemeColors) -> Self {
         Self {
             stylesheet,
+            theme,
             fonts: HashMap::new(),
             fills: HashMap::new(),
             borders: HashMap::new(),
@@ -342,27 +344,52 @@ impl<'s> StyleCache<'s> {
 
     /// Fill of the cell format `style_id`, as `get_style(..).fill`.
     fn fill(&mut self, style_id: u32) -> Option<&FillStyle> {
-        let stylesheet = self.stylesheet;
+        let (stylesheet, theme) = (self.stylesheet, self.theme);
         let fill_id = self.xf(style_id)?.fill_id?;
         if fill_id as usize >= stylesheet.fills.fills.len() {
             return None;
         }
         self.fills
             .entry(fill_id)
-            .or_insert_with(|| fill_style_at(stylesheet, fill_id))
+            .or_insert_with(|| {
+                let mut fill = fill_style_at(stylesheet, fill_id)?;
+                let source = stylesheet.fills.fills[fill_id as usize]
+                    .pattern_fill
+                    .as_ref();
+                apply_theme_tint(
+                    &mut fill.fg_color,
+                    source.and_then(|pattern| pattern.fg_color.as_ref()),
+                    theme,
+                );
+                Some(fill)
+            })
             .as_ref()
     }
 
     /// Border of the cell format `style_id`, as `get_style(..).border`.
     fn border(&mut self, style_id: u32) -> Option<&BorderStyle> {
-        let stylesheet = self.stylesheet;
+        let (stylesheet, theme) = (self.stylesheet, self.theme);
         let border_id = self.xf(style_id)?.border_id?;
         if border_id as usize >= stylesheet.borders.borders.len() {
             return None;
         }
         self.borders
             .entry(border_id)
-            .or_insert_with(|| border_style_at(stylesheet, border_id))
+            .or_insert_with(|| {
+                let mut border = border_style_at(stylesheet, border_id)?;
+                let source = &stylesheet.borders.borders[border_id as usize];
+                for (side, source) in [
+                    (&mut border.left, &source.left),
+                    (&mut border.right, &source.right),
+                    (&mut border.top, &source.top),
+                    (&mut border.bottom, &source.bottom),
+                ] {
+                    if let (Some(side), Some(source)) = (side, source) {
+                        apply_theme_tint(&mut side.color, source.color.as_ref(), theme);
+                    }
+                }
+                Some(border)
+            })
             .as_ref()
     }
 
@@ -372,7 +399,7 @@ impl<'s> StyleCache<'s> {
         &mut self,
         style_id: u32,
     ) -> (Option<&FontStyle>, Option<AlignmentStyle>) {
-        let stylesheet = self.stylesheet;
+        let (stylesheet, theme) = (self.stylesheet, self.theme);
         let Some(xf) = self.xf(style_id) else {
             return (None, None);
         };
@@ -381,11 +408,31 @@ impl<'s> StyleCache<'s> {
             Some(font_id) if (font_id as usize) < stylesheet.fonts.fonts.len() => self
                 .fonts
                 .entry(font_id)
-                .or_insert_with(|| font_style_at(stylesheet, font_id))
+                .or_insert_with(|| {
+                    let mut font = font_style_at(stylesheet, font_id)?;
+                    let source = &stylesheet.fonts.fonts[font_id as usize];
+                    apply_theme_tint(&mut font.color, source.color.as_ref(), theme);
+                    Some(font)
+                })
                 .as_ref(),
             _ => None,
         };
         (font, alignment)
+    }
+}
+
+/// Replace the theme color in `color` by its tinted RGB value when `source`,
+/// the stylesheet color it was read from, has a tint. Resolved the same way as
+/// `Workbook::get_theme_color`.
+fn apply_theme_tint(color: &mut Option<StyleColor>, source: Option<&Color>, theme: &ThemeColors) {
+    let Some(StyleColor::Theme(index)) = *color else {
+        return;
+    };
+    let Some(tint) = source.and_then(|source| source.tint) else {
+        return;
+    };
+    if let Some(tinted) = resolve_theme_color(theme, index, Some(tint)) {
+        *color = Some(StyleColor::Rgb(tinted));
     }
 }
 
@@ -827,10 +874,10 @@ pub(crate) fn render_to_svg_with_theme_and_limits(
     let mut svg = SvgOutput::new(output_limit);
     let default_font_family = css_font_family_attribute(&options.default_font_family, &svg)?;
 
-    let (min_col, min_row, max_col, max_row) = compute_range(ws, sst, options, limits)?;
+    let (min_col, min_row, max_col, max_row) = compute_range(ws, options, limits)?;
     let _rect = render_checked_rect(min_col, min_row, max_col, max_row, limits)?;
 
-    let (column_metadata, _metadata_work) = ColumnMetadataIndex::build(ws, min_col, max_col)?;
+    let column_metadata = ColumnMetadataIndex::build(ws, min_col, max_col)?;
     let col_widths = column_metadata.widths.as_slice();
     let rows = RowAxis::build(ws, min_row, max_row)?;
 
@@ -875,7 +922,7 @@ pub(crate) fn render_to_svg_with_theme_and_limits(
 
     // Render column headers
     if options.show_headers {
-        render_column_headers(&mut svg, col_widths, min_col, header_x_offset, options)?;
+        render_column_headers(&mut svg, col_widths, min_col, header_x_offset)?;
         render_row_headers(&mut svg, &rows, total_height, header_y_offset)?;
     }
 
@@ -890,7 +937,7 @@ pub(crate) fn render_to_svg_with_theme_and_limits(
     )?;
 
     // Render cell fills
-    let mut styles = StyleCache::new(stylesheet);
+    let mut styles = StyleCache::new(stylesheet, theme);
     render_cell_fills(&mut svg, &mut styles, theme, &grid)?;
 
     // Render gridlines
@@ -941,7 +988,6 @@ fn render_checked_rect(
 /// Determine the range of cells to render.
 fn compute_range(
     ws: &WorksheetXml,
-    _sst: &SharedStringTable,
     options: &RenderOptions,
     limits: TraversalLimits,
 ) -> Result<(u32, u32, u32, u32)> {
@@ -1026,7 +1072,6 @@ fn render_column_headers(
     col_widths: &[f64],
     min_col: u32,
     x_offset: f64,
-    _options: &RenderOptions,
 ) -> Result<()> {
     let total_w: f64 = col_widths.iter().sum();
     svg.push_str(&format!(
@@ -1691,10 +1736,10 @@ mod reference {
         let mut svg = SvgOutput::new(output_limit);
         let default_font_family = css_font_family_attribute(&options.default_font_family, &svg)?;
 
-        let (min_col, min_row, max_col, max_row) = compute_range(ws, sst, options, limits)?;
+        let (min_col, min_row, max_col, max_row) = compute_range(ws, options, limits)?;
         let _rect = render_checked_rect(min_col, min_row, max_col, max_row, limits)?;
 
-        let (column_metadata, _metadata_work) = ColumnMetadataIndex::build(ws, min_col, max_col)?;
+        let column_metadata = ColumnMetadataIndex::build(ws, min_col, max_col)?;
         let col_widths = column_metadata.widths.as_slice();
         let row_heights = compute_row_heights(ws, min_row, max_row)?;
 
@@ -1754,7 +1799,7 @@ mod reference {
         };
 
         // Render cell fills
-        let mut styles = StyleCache::new(stylesheet);
+        let mut styles = StyleCache::new(stylesheet, theme);
         render_cell_fills(&mut svg, ws, &mut styles, theme, &layouts)?;
 
         // Render gridlines
@@ -2145,9 +2190,75 @@ mod reference {
 mod tests {
     use super::*;
     use crate::sst::SharedStringTable;
-    use crate::style::{add_style, StyleBuilder};
+    use crate::style::{add_style, BorderSideStyle, Style};
     use sheetkit_xml::styles::StyleSheet;
     use sheetkit_xml::worksheet::{Cell, CellTypeTag, Col, Cols, Row, SheetData, WorksheetXml};
+
+    fn rgb(color: &str) -> StyleColor {
+        StyleColor::Rgb(color.to_string())
+    }
+
+    fn font_style(font: FontStyle) -> Style {
+        Style {
+            font: Some(font),
+            ..Default::default()
+        }
+    }
+
+    fn pattern_style(pattern: PatternType, color: StyleColor) -> Style {
+        Style {
+            fill: Some(FillStyle {
+                pattern,
+                fg_color: Some(color),
+                bg_color: None,
+                gradient: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn solid_style(color: &str) -> Style {
+        pattern_style(PatternType::Solid, rgb(color))
+    }
+
+    fn border_side(style: BorderLineStyle, color: StyleColor) -> Option<BorderSideStyle> {
+        Some(BorderSideStyle {
+            style,
+            color: Some(color),
+        })
+    }
+
+    fn border_box(style: BorderLineStyle, color: StyleColor) -> Option<BorderStyle> {
+        Some(BorderStyle {
+            left: border_side(style, color.clone()),
+            right: border_side(style, color.clone()),
+            top: border_side(style, color.clone()),
+            bottom: border_side(style, color),
+            diagonal: None,
+        })
+    }
+
+    fn aligned_style(horizontal: HorizontalAlign) -> Style {
+        Style {
+            alignment: Some(AlignmentStyle {
+                horizontal: Some(horizontal),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Solid fill, font and border in the theme colors 4, 5 and 6.
+    fn theme_colored_style() -> Style {
+        Style {
+            font: Some(FontStyle {
+                color: Some(StyleColor::Theme(5)),
+                ..Default::default()
+            }),
+            border: border_box(BorderLineStyle::Thin, StyleColor::Theme(6)),
+            ..pattern_style(PatternType::Solid, StyleColor::Theme(4))
+        }
+    }
 
     fn default_options(sheet: &str) -> RenderOptions {
         RenderOptions {
@@ -2258,10 +2369,11 @@ mod tests {
         let mut ss = StyleSheet::default();
         let style = add_style(
             &mut ss,
-            &StyleBuilder::new()
-                .font_name("My \"Font\" & <Co>")
-                .font_size(12.0)
-                .build(),
+            &font_style(FontStyle {
+                name: Some("My \"Font\" & <Co>".to_string()),
+                size: Some(12.0),
+                ..Default::default()
+            }),
         )
         .unwrap();
         for row in &mut ws.sheet_data.rows {
@@ -2560,7 +2672,7 @@ mod tests {
     }
 
     #[test]
-    fn column_metadata_index_resolves_overlaps_once_with_first_definition_winning() {
+    fn column_metadata_index_resolves_overlaps_with_first_definition_winning() {
         let mut ws = WorksheetXml::default();
         let definition_count = 4_096usize;
         let visible_columns = 64usize;
@@ -2577,10 +2689,8 @@ mod tests {
         }
         ws.cols = Some(Cols { cols: definitions });
 
-        let (metadata, resolution_work) =
-            ColumnMetadataIndex::build(&ws, 1, visible_columns as u32).unwrap();
+        let metadata = ColumnMetadataIndex::build(&ws, 1, visible_columns as u32).unwrap();
 
-        assert_eq!(resolution_work, definition_count + visible_columns);
         assert_eq!(metadata.widths.len(), visible_columns);
         assert_eq!(metadata.styles.len(), visible_columns);
         assert!(metadata
@@ -2649,7 +2759,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let bold_style = StyleBuilder::new().bold(true).build();
+        let bold_style = font_style(FontStyle {
+            bold: true,
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &bold_style).unwrap();
 
         // Apply style to cell A1
@@ -2670,7 +2783,7 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let fill_style = StyleBuilder::new().solid_fill("FFFFFF00").build();
+        let fill_style = solid_style("FFFFFF00");
         let style_id = add_style(&mut ss, &fill_style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -2689,8 +2802,7 @@ mod tests {
     fn test_render_applies_row_style_when_cell_has_no_style() {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
-        let style_id =
-            add_style(&mut ss, &StyleBuilder::new().solid_fill("FFFF0000").build()).unwrap();
+        let style_id = add_style(&mut ss, &solid_style("FFFF0000")).unwrap();
         ws.sheet_data.rows[0].s = Some(style_id);
 
         let svg = render_to_svg(&ws, &sst, &ss, &default_options("Sheet1")).unwrap();
@@ -2702,8 +2814,7 @@ mod tests {
     fn test_render_applies_column_style_when_cell_and_row_have_no_style() {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
-        let style_id =
-            add_style(&mut ss, &StyleBuilder::new().solid_fill("FF00FF00").build()).unwrap();
+        let style_id = add_style(&mut ss, &solid_style("FF00FF00")).unwrap();
         ws.cols = Some(Cols {
             cols: vec![Col {
                 min: 1,
@@ -2741,16 +2852,7 @@ mod tests {
     fn test_render_resolves_theme_colors_with_default_theme() {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
-        let style_id = add_style(
-            &mut ss,
-            &StyleBuilder::new()
-                .fill_pattern(PatternType::Solid)
-                .fill_fg_color(StyleColor::Theme(4))
-                .font_color(StyleColor::Theme(5))
-                .border_all(BorderLineStyle::Thin, StyleColor::Theme(6))
-                .build(),
-        )
-        .unwrap();
+        let style_id = add_style(&mut ss, &theme_colored_style()).unwrap();
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
 
         let svg = render_to_svg(&ws, &sst, &ss, &default_options("Sheet1")).unwrap();
@@ -2764,16 +2866,7 @@ mod tests {
     fn test_render_resolves_theme_colors_with_supplied_theme() {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
-        let style_id = add_style(
-            &mut ss,
-            &StyleBuilder::new()
-                .fill_pattern(PatternType::Solid)
-                .fill_fg_color(StyleColor::Theme(4))
-                .font_color(StyleColor::Theme(5))
-                .border_all(BorderLineStyle::Thin, StyleColor::Theme(6))
-                .build(),
-        )
-        .unwrap();
+        let style_id = add_style(&mut ss, &theme_colored_style()).unwrap();
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
         let mut theme = crate::theme::default_theme_colors();
         theme.colors[4] = "FF112233".to_string();
@@ -2793,7 +2886,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new().font_color_rgb("FFFF0000").build();
+        let style = font_style(FontStyle {
+            color: Some(rgb("FFFF0000")),
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -2849,23 +2945,29 @@ mod tests {
 
     #[test]
     fn test_render_xml_escaping() {
+        let text = "</text><script>a & b</script>";
+        let mut sst = SharedStringTable::new();
+        sst.add(text);
         let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
-            rows: vec![Row {
-                r: 1,
-                ..Default::default()
-            }],
-        };
+        ws.sheet_data.rows = vec![Row {
+            r: 1,
+            cells: vec![make_sst_cell("A1", 1, 0)],
+            ..Default::default()
+        }];
 
-        let sst = SharedStringTable::new();
-        let ss = StyleSheet::default();
-        let opts = default_options("Sheet1");
+        let svg = render_to_svg(
+            &ws,
+            &sst,
+            &StyleSheet::default(),
+            &default_options("Sheet1"),
+        )
+        .unwrap();
 
-        let svg = render_to_svg(&ws, &sst, &ss, &opts).unwrap();
-
-        // Verify valid XML - at minimum it parses as SVG
-        assert!(svg.starts_with("<svg"));
-        assert!(svg.ends_with("</svg>"));
+        assert!(!svg.contains("<script>"));
+        assert!(
+            svg.contains(">&lt;/text&gt;&lt;script&gt;a &amp; b&lt;/script&gt;</text>"),
+            "{svg}"
+        );
     }
 
     #[test]
@@ -2927,9 +3029,7 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new()
-            .horizontal_align(HorizontalAlign::Center)
-            .build();
+        let style = aligned_style(HorizontalAlign::Center);
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -2949,9 +3049,7 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new()
-            .horizontal_align(HorizontalAlign::Right)
-            .build();
+        let style = aligned_style(HorizontalAlign::Right);
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -2971,7 +3069,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new().italic(true).build();
+        let style = font_style(FontStyle {
+            italic: true,
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -2991,12 +3092,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new()
-            .border_all(
-                BorderLineStyle::Thin,
-                StyleColor::Rgb("FF000000".to_string()),
-            )
-            .build();
+        let style = Style {
+            border: border_box(BorderLineStyle::Thin, rgb("FF000000")),
+            ..Default::default()
+        };
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -3055,7 +3154,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new().underline(true).build();
+        let style = font_style(FontStyle {
+            underline: true,
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -3075,7 +3177,10 @@ mod tests {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new().strikethrough(true).build();
+        let style = font_style(FontStyle {
+            strikethrough: true,
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -3109,25 +3214,15 @@ mod tests {
     }
 
     #[test]
-    fn test_style_color_to_hex_no_double_hash() {
-        let color = StyleColor::Rgb("#00FF00".to_string());
-        let hex = style_color_to_hex(&color, &default_theme_colors()).unwrap();
-        assert!(
-            !hex.starts_with("##"),
-            "should not produce double hash, got: {hex}"
-        );
-        assert_eq!(hex, "#00FF00");
-    }
-
-    #[test]
     fn test_render_underline_and_strikethrough_merged() {
         let (mut ws, sst) = simple_ws_and_sst();
         let mut ss = StyleSheet::default();
 
-        let style = StyleBuilder::new()
-            .underline(true)
-            .strikethrough(true)
-            .build();
+        let style = font_style(FontStyle {
+            underline: true,
+            strikethrough: true,
+            ..Default::default()
+        });
         let style_id = add_style(&mut ss, &style).unwrap();
 
         ws.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -3204,10 +3299,13 @@ mod tests {
     /// reference it, so every xf is a distinct style id with the same font.
     fn shared_font_stylesheet(name_len: usize, count: usize) -> StyleSheet {
         let mut ss = StyleSheet::default();
-        let style = StyleBuilder::new()
-            .font_name(&"F".repeat(name_len))
-            .solid_fill("FF00FF00")
-            .build();
+        let style = Style {
+            font: Some(FontStyle {
+                name: Some("F".repeat(name_len)),
+                ..Default::default()
+            }),
+            ..solid_style("FF00FF00")
+        };
         let id = add_style(&mut ss, &style).unwrap() as usize;
         let xf = ss.cell_xfs.xfs[id].clone();
         for _ in 0..count {
@@ -3220,7 +3318,8 @@ mod tests {
     fn style_cache_retains_one_entry_per_stylesheet_component() {
         let ss = shared_font_stylesheet(4096, 1000);
         let style_count = ss.cell_xfs.xfs.len() as u32;
-        let mut cache = StyleCache::new(&ss);
+        let theme = default_theme_colors();
+        let mut cache = StyleCache::new(&ss, &theme);
         let mut first_name = None;
         for style_id in 0..style_count + 10 {
             let name = cache
@@ -3253,7 +3352,8 @@ mod tests {
             xf.num_fmt_id = Some(100_000 + id);
             ss.cell_xfs.xfs.push(xf);
         }
-        let mut cache = StyleCache::new(&ss);
+        let theme = default_theme_colors();
+        let mut cache = StyleCache::new(&ss, &theme);
         for style_id in 1..=100 {
             assert!(cache.font_and_alignment(style_id).0.is_none());
             assert!(cache.fill(style_id).is_none());
@@ -3372,43 +3472,77 @@ mod tests {
     /// invalid so that error positions are compared too.
     fn differential_stylesheet() -> (StyleSheet, Vec<u32>) {
         let mut ss = StyleSheet::default();
-        let builders = [
-            StyleBuilder::new().solid_fill("FFFFFF00"),
-            StyleBuilder::new()
-                .fill_pattern(PatternType::Solid)
-                .fill_fg_color(StyleColor::Theme(4)),
-            StyleBuilder::new()
-                .fill_pattern(PatternType::Gray125)
-                .fill_fg_color_rgb("FF00FF00"),
-            StyleBuilder::new()
-                .border_all(BorderLineStyle::Thin, StyleColor::Rgb("FF112233".into())),
-            StyleBuilder::new().border_left(BorderLineStyle::Medium, StyleColor::Theme(6)),
-            StyleBuilder::new()
-                .bold(true)
-                .italic(true)
-                .font_size(14.0)
-                .horizontal_align(HorizontalAlign::Center)
-                .vertical_align(VerticalAlign::Top),
-            StyleBuilder::new()
-                .underline(true)
-                .strikethrough(true)
-                .horizontal_align(HorizontalAlign::Right)
-                .vertical_align(VerticalAlign::Center),
-            StyleBuilder::new()
-                .font_color(StyleColor::Theme(5))
-                .font_name("Odd \"Name\" & <Co>"),
-            StyleBuilder::new()
-                .solid_fill("FF0000FF")
-                .border_bottom(BorderLineStyle::Thick, StyleColor::Rgb("FFABCDEF".into()))
-                .font_color_rgb("FFFF0000"),
-            StyleBuilder::new().horizontal_align(HorizontalAlign::CenterContinuous),
-            StyleBuilder::new().solid_fill("FF123456"),
-            StyleBuilder::new()
-                .border_top(BorderLineStyle::Hair, StyleColor::Rgb("FF654321".into())),
+        let styles = [
+            solid_style("FFFFFF00"),
+            pattern_style(PatternType::Solid, StyleColor::Theme(4)),
+            pattern_style(PatternType::Gray125, rgb("FF00FF00")),
+            Style {
+                border: border_box(BorderLineStyle::Thin, rgb("FF112233")),
+                ..Default::default()
+            },
+            Style {
+                border: Some(BorderStyle {
+                    left: border_side(BorderLineStyle::Medium, StyleColor::Theme(6)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Style {
+                font: Some(FontStyle {
+                    bold: true,
+                    italic: true,
+                    size: Some(14.0),
+                    ..Default::default()
+                }),
+                alignment: Some(AlignmentStyle {
+                    horizontal: Some(HorizontalAlign::Center),
+                    vertical: Some(VerticalAlign::Top),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Style {
+                font: Some(FontStyle {
+                    underline: true,
+                    strikethrough: true,
+                    ..Default::default()
+                }),
+                alignment: Some(AlignmentStyle {
+                    horizontal: Some(HorizontalAlign::Right),
+                    vertical: Some(VerticalAlign::Center),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            font_style(FontStyle {
+                color: Some(StyleColor::Theme(5)),
+                name: Some("Odd \"Name\" & <Co>".to_string()),
+                ..Default::default()
+            }),
+            Style {
+                font: Some(FontStyle {
+                    color: Some(rgb("FFFF0000")),
+                    ..Default::default()
+                }),
+                border: Some(BorderStyle {
+                    bottom: border_side(BorderLineStyle::Thick, rgb("FFABCDEF")),
+                    ..Default::default()
+                }),
+                ..solid_style("FF0000FF")
+            },
+            aligned_style(HorizontalAlign::CenterContinuous),
+            solid_style("FF123456"),
+            Style {
+                border: Some(BorderStyle {
+                    top: border_side(BorderLineStyle::Hair, rgb("FF654321")),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
         ];
         let mut ids = vec![0];
-        for builder in builders {
-            ids.push(add_style(&mut ss, &builder.build()).unwrap());
+        for style in styles {
+            ids.push(add_style(&mut ss, &style).unwrap());
         }
         // Corrupt the last fill and the last border colors after the fact.
         let bad_fill = ids[11];

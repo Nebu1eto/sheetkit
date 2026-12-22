@@ -45,6 +45,18 @@ fn worksheet_with_text(value: &str) -> (WorksheetXml, SharedStringTable) {
     (worksheet, sst)
 }
 
+/// Stylesheet and style ID whose font color is `color` as a file may store it.
+/// It is written into the model directly, because `add_style` may reject or
+/// normalize it.
+fn stylesheet_with_font_color(color: &str) -> (StyleSheet, u32) {
+    let mut stylesheet = StyleSheet::default();
+    let style = StyleBuilder::new().font_color_rgb("FF123456").build();
+    let style_id = add_style(&mut stylesheet, &style).unwrap();
+    let font = stylesheet.fonts.fonts.last_mut().unwrap();
+    font.color.as_mut().unwrap().rgb = Some(color.to_string());
+    (stylesheet, style_id)
+}
+
 fn assert_well_formed_svg(svg: &str) {
     let mut reader = Reader::from_str(svg);
     let mut buffer = Vec::new();
@@ -172,14 +184,7 @@ fn rgb_colors_accept_only_six_or_eight_ascii_hex_digits() {
 
     for color in invalid {
         let (mut worksheet, sst) = worksheet_with_text("safe");
-        let mut stylesheet = StyleSheet::default();
-        let style_id = add_style(
-            &mut stylesheet,
-            &StyleBuilder::new()
-                .font_color(StyleColor::Rgb(color.to_string()))
-                .build(),
-        )
-        .unwrap();
+        let (stylesheet, style_id) = stylesheet_with_font_color(color);
         worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
 
         let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -200,14 +205,7 @@ fn rgb_and_argb_colors_render_as_rgb_attributes() {
         ("#80A1B2C3", "#A1B2C3"),
     ] {
         let (mut worksheet, sst) = worksheet_with_text("safe");
-        let mut stylesheet = StyleSheet::default();
-        let style_id = add_style(
-            &mut stylesheet,
-            &StyleBuilder::new()
-                .font_color(StyleColor::Rgb(input.to_string()))
-                .build(),
-        )
-        .unwrap();
+        let (stylesheet, style_id) = stylesheet_with_font_color(input);
         worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
 
         let svg = render_to_svg(&worksheet, &sst, &stylesheet, &options()).unwrap();
@@ -217,17 +215,28 @@ fn rgb_and_argb_colors_render_as_rgb_attributes() {
 
 #[test]
 fn malformed_fill_and_border_colors_are_rejected() {
-    let styles = [
-        StyleBuilder::new().solid_fill("not-hex").build(),
-        StyleBuilder::new()
-            .border_all(BorderLineStyle::Thin, StyleColor::Rgb("AéééZ".to_string()))
-            .build(),
-    ];
+    let style = StyleBuilder::new()
+        .solid_fill("FF123456")
+        .border_left(BorderLineStyle::Thin, StyleColor::Rgb("FF123456".into()))
+        .build();
+    let mut valid = StyleSheet::default();
+    let style_id = add_style(&mut valid, &style).unwrap();
 
-    for style in styles {
+    let mut bad_fill = valid.clone();
+    let pattern = bad_fill
+        .fills
+        .fills
+        .last_mut()
+        .unwrap()
+        .pattern_fill
+        .as_mut();
+    pattern.unwrap().fg_color.as_mut().unwrap().rgb = Some("not-hex".to_string());
+    let mut bad_border = valid;
+    let left = bad_border.borders.borders.last_mut().unwrap().left.as_mut();
+    left.unwrap().color.as_mut().unwrap().rgb = Some("AéééZ".to_string());
+
+    for stylesheet in [bad_fill, bad_border] {
         let (mut worksheet, sst) = worksheet_with_text("safe");
-        let mut stylesheet = StyleSheet::default();
-        let style_id = add_style(&mut stylesheet, &style).unwrap();
         worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
 
         let outcome = catch_unwind(AssertUnwindSafe(|| {

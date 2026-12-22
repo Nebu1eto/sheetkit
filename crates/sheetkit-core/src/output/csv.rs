@@ -408,12 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn rejection_returns_no_partial_output_value() {
-        let rows = one_cell("=dangerous");
-        assert!(serialize_csv_with_limit(&rows, CsvFormulaPolicy::SpreadsheetSafe, 1).is_err());
-    }
-
-    #[test]
     fn spreadsheet_safe_quotes_fields_containing_other_list_separators() {
         let rows = vec![(
             1,

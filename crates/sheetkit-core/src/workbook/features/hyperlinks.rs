@@ -22,9 +22,37 @@ impl Workbook {
         tooltip: Option<&str>,
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
-        self.invalidate_streamed(sheet_idx);
-        self.ensure_hydrated(sheet_idx)?;
-        self.mark_sheet_dirty(sheet_idx);
+        let link = crate::hyperlink::validate_hyperlink(cell, &link, display, tooltip)?;
+        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
+        crate::hyperlink::write_hyperlinks(ws, rels, vec![link]);
+        Ok(())
+    }
+
+    /// Set several hyperlinks on a sheet.
+    ///
+    /// Each entry is the cell or range, the target, the optional display text,
+    /// and the optional tooltip. The result is the same as calling
+    /// [`Self::set_cell_hyperlink`] for each entry in order, but the existing
+    /// links are read only once, so prefer this method for many links. An
+    /// invalid entry returns its error and leaves the sheet unchanged.
+    pub fn set_cell_hyperlinks(
+        &mut self,
+        sheet: &str,
+        links: &[crate::hyperlink::CellHyperlink<'_>],
+    ) -> Result<()> {
+        let sheet_idx = self.sheet_index(sheet)?;
+        let links = crate::hyperlink::validate_hyperlinks(links)?;
+        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
+        crate::hyperlink::write_hyperlinks(ws, rels, links);
+        Ok(())
+    }
+
+    /// The worksheet at `sheet_idx`, marked as changed, and its relationships.
+    fn hyperlink_parts_mut(
+        &mut self,
+        sheet_idx: usize,
+    ) -> Result<(&mut WorksheetXml, &mut Relationships)> {
+        self.worksheet_mut_by_index(sheet_idx)?;
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
         let rels = self
             .worksheet_rels
@@ -33,13 +61,14 @@ impl Workbook {
                 xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
                 relationships: vec![],
             });
-        crate::hyperlink::set_cell_hyperlink(ws, rels, cell, &link, display, tooltip)
+        Ok((ws, rels))
     }
 
     /// Get hyperlink information for a cell.
     ///
     /// Returns `None` if the cell has no hyperlink. `cell` matches the
-    /// stored reference in any A1 spelling.
+    /// stored reference in any A1 spelling. See
+    /// [`crate::hyperlink::get_cell_hyperlink`] for how the target is read.
     pub fn get_cell_hyperlink(
         &self,
         sheet: &str,
@@ -62,17 +91,7 @@ impl Workbook {
     /// in any A1 spelling.
     pub fn delete_cell_hyperlink(&mut self, sheet: &str, cell: &str) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
-        self.invalidate_streamed(sheet_idx);
-        self.ensure_hydrated(sheet_idx)?;
-        self.mark_sheet_dirty(sheet_idx);
-        let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-        let rels = self
-            .worksheet_rels
-            .entry(sheet_idx)
-            .or_insert_with(|| Relationships {
-                xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-                relationships: vec![],
-            });
+        let (ws, rels) = self.hyperlink_parts_mut(sheet_idx)?;
         crate::hyperlink::delete_cell_hyperlink(ws, rels, cell)
     }
 }

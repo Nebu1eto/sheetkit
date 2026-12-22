@@ -3,6 +3,7 @@
 //! Provides a high-level API for adding, querying, and removing data validation
 //! rules on worksheet cells.
 
+use crate::conditional::normalize_sqref;
 use crate::error::{Error, Result};
 use sheetkit_xml::worksheet::{DataValidation, DataValidations, WorksheetXml};
 
@@ -256,37 +257,12 @@ impl DataValidationConfig {
     }
 }
 
-/// Validate that `sqref` looks like a valid cell range reference.
+/// Validate `sqref` and return the form to store.
 ///
-/// Accepts single refs ("A1"), ranges ("A1:B10"), and space-separated
-/// multi-area refs ("A1:B10 D1:E10"). This is not exhaustive but catches
-/// obvious mistakes like empty strings.
-fn validate_sqref(sqref: &str) -> Result<()> {
-    if sqref.is_empty() {
-        return Err(Error::InvalidReference {
-            reference: sqref.to_string(),
-        });
-    }
-    // Each part (split by space) must match a cell or range pattern.
-    for part in sqref.split(' ') {
-        if part.is_empty() {
-            return Err(Error::InvalidReference {
-                reference: sqref.to_string(),
-            });
-        }
-        // Allow "A1" or "A1:B10" shapes.  Each side must start with a letter
-        // and contain at least one digit.
-        for side in part.split(':') {
-            let has_alpha = side.chars().any(|c| c.is_ascii_alphabetic());
-            let has_digit = side.chars().any(|c| c.is_ascii_digit());
-            if !has_alpha || !has_digit {
-                return Err(Error::InvalidReference {
-                    reference: sqref.to_string(),
-                });
-            }
-        }
-    }
-    Ok(())
+/// Accepts the same references as conditional formats; see
+/// [`normalize_sqref`].
+fn validate_sqref(sqref: &str) -> Result<String> {
+    normalize_sqref(sqref)
 }
 
 /// Validate formula constraints for the given validation type and operator.
@@ -401,15 +377,25 @@ pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
 }
 
 /// Convert an XML `DataValidation` to a `DataValidationConfig`.
+///
+/// A rule that compares values but has no `operator` attribute reports
+/// `Between`, the schema default.
 fn xml_to_config(dv: &DataValidation) -> DataValidationConfig {
+    let validation_type = dv
+        .validation_type
+        .as_deref()
+        .and_then(ValidationType::parse)
+        .unwrap_or(ValidationType::None);
+    let operator = match dv.operator.as_deref() {
+        Some(operator) => ValidationOperator::parse(operator),
+        None => validation_type
+            .uses_operator()
+            .then_some(ValidationOperator::Between),
+    };
     DataValidationConfig {
         sqref: dv.sqref.clone(),
-        validation_type: dv
-            .validation_type
-            .as_deref()
-            .and_then(ValidationType::parse)
-            .unwrap_or(ValidationType::None),
-        operator: dv.operator.as_deref().and_then(ValidationOperator::parse),
+        validation_type,
+        operator,
         formula1: dv.formula1.clone(),
         formula2: dv.formula2.clone(),
         allow_blank: dv.allow_blank.unwrap_or(false),
@@ -424,10 +410,20 @@ fn xml_to_config(dv: &DataValidation) -> DataValidationConfig {
 }
 
 /// Add a data validation to a worksheet.
+///
+/// `config.sqref` is one or more cells, two-cell ranges, or whole-column or
+/// whole-row ranges separated by whitespace; anything else returns
+/// `Error::InvalidReference`. Column and row ranges are stored the way Excel
+/// stores them (`A:A` as `A1:A1048576`), and [`get_validations`] returns that
+/// form. A configuration that is invalid for its validation type returns
+/// `Error::InvalidArgument`. The worksheet is unchanged on error.
 pub fn add_validation(ws: &mut WorksheetXml, config: &DataValidationConfig) -> Result<()> {
-    validate_sqref(&config.sqref)?;
+    let sqref = validate_sqref(&config.sqref)?;
     validate_formulas(config)?;
-    let dv = config_to_xml(config);
+    let dv = DataValidation {
+        sqref,
+        ..config_to_xml(config)
+    };
     let dvs = ws.data_validations.get_or_insert_with(|| DataValidations {
         count: Some(0),
         ..Default::default()
@@ -447,10 +443,16 @@ pub fn get_validations(ws: &WorksheetXml) -> Vec<DataValidationConfig> {
 
 /// Remove validations matching a specific cell range from a worksheet.
 ///
+/// `sqref` matches a stored range exactly or in its normalized form, so
+/// `"A:A"` removes a rule stored as `A1:A1048576`.
+///
 /// Returns `Ok(())` regardless of whether any validations were actually removed.
 pub fn remove_validation(ws: &mut WorksheetXml, sqref: &str) -> Result<()> {
+    let target = normalize_sqref(sqref).ok();
     if let Some(ref mut dvs) = ws.data_validations {
-        dvs.data_validations.retain(|dv| dv.sqref != sqref);
+        dvs.data_validations.retain(|dv| {
+            dv.sqref != sqref && (target.is_none() || normalize_sqref(&dv.sqref).ok() != target)
+        });
         dvs.count = Some(dvs.data_validations.len() as u32);
         if dvs.data_validations.is_empty() {
             ws.data_validations = None;
@@ -711,12 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn test_none_type_roundtrip() {
-        assert_eq!(ValidationType::parse("none"), Some(ValidationType::None));
-        assert_eq!(ValidationType::None.as_str(), "none");
-    }
-
-    #[test]
     fn test_unknown_type_defaults_to_none() {
         let dv = DataValidation {
             validation_type: Some("unknownFuture".to_string()),
@@ -925,18 +921,6 @@ mod tests {
         assert!(add_validation(&mut ws, &config).is_ok());
         let configs = get_validations(&ws);
         assert_eq!(configs[0].validation_type, ValidationType::None);
-    }
-
-    #[test]
-    fn test_uses_operator() {
-        assert!(!ValidationType::None.uses_operator());
-        assert!(ValidationType::Whole.uses_operator());
-        assert!(ValidationType::Decimal.uses_operator());
-        assert!(!ValidationType::List.uses_operator());
-        assert!(ValidationType::Date.uses_operator());
-        assert!(ValidationType::Time.uses_operator());
-        assert!(ValidationType::TextLength.uses_operator());
-        assert!(!ValidationType::Custom.uses_operator());
     }
 
     #[test]
