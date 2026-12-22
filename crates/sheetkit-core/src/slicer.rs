@@ -204,17 +204,4 @@ mod tests {
         assert_eq!(slicer_cache_name("Category"), "Slicer_Category");
         assert_eq!(slicer_cache_name("My Filter"), "Slicer_My_Filter");
     }
-
-    #[test]
-    fn test_slicer_info_struct() {
-        let info = SlicerInfo {
-            name: "StatusFilter".to_string(),
-            caption: "Status".to_string(),
-            table_name: "Table1".to_string(),
-            column_name: "Status".to_string(),
-            style: Some("SlicerStyleLight1".to_string()),
-        };
-        assert_eq!(info.name, "StatusFilter");
-        assert_eq!(info.column_name, "Status");
-    }
 }

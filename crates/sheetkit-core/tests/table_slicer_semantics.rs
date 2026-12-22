@@ -1,0 +1,294 @@
+//! Rules for tables, slicers and sparklines: what `add_table`, `delete_table`
+//! and `add_sparkline` refuse, and the colors of the sparkline presets.
+
+mod support;
+
+use sheetkit_core::cell::CellValue;
+use sheetkit_core::error::Error;
+use sheetkit_core::slicer::SlicerConfig;
+use sheetkit_core::sparkline::SparklineConfig;
+use sheetkit_core::table::{TableColumn, TableConfig};
+use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
+use support::package::{part_text, parts, with_part};
+
+const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
+
+fn table(name: &str, range: &str, columns: &[&str]) -> TableConfig {
+    TableConfig {
+        name: name.to_string(),
+        display_name: name.to_string(),
+        range: range.to_string(),
+        columns: columns
+            .iter()
+            .map(|name| TableColumn {
+                name: name.to_string(),
+                totals_row_function: None,
+                totals_row_label: None,
+            })
+            .collect(),
+        ..TableConfig::default()
+    }
+}
+
+fn slicer(name: &str, table: &str, column: &str) -> SlicerConfig {
+    SlicerConfig {
+        name: name.to_string(),
+        cell: "F2".to_string(),
+        table_name: table.to_string(),
+        column_name: column.to_string(),
+        caption: None,
+        style: None,
+        width: None,
+        height: None,
+        show_caption: None,
+        column_count: None,
+    }
+}
+
+/// The same package opened lazily, eagerly, and with every part loaded.
+fn open_in_every_mode(bytes: &[u8]) -> Vec<Workbook> {
+    [
+        OpenOptions::new(),
+        OpenOptions::new().read_mode(ReadMode::Eager),
+        OpenOptions::new()
+            .read_mode(ReadMode::Eager)
+            .aux_parts(AuxParts::EagerLoad),
+    ]
+    .iter()
+    .map(|options| Workbook::open_from_buffer_with_options(bytes, options).unwrap())
+    .collect()
+}
+
+fn message(result: Result<(), Error>) -> String {
+    match result {
+        Err(Error::InvalidArgument(message)) => message,
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_table_with_a_slicer_cannot_be_deleted() {
+    let mut created = Workbook::new();
+    created.new_sheet("Dashboard").unwrap();
+    created
+        .add_table("Sheet1", &table("Other", "A10:B12", &["Id", "Name"]))
+        .unwrap();
+    created
+        .add_table("Sheet1", &table("Sales", "A1:B4", &["Region", "Units"]))
+        .unwrap();
+    // The slicer sits on another sheet than its table.
+    created
+        .add_slicer("Dashboard", &slicer("RegionFilter", "Sales", "Region"))
+        .unwrap();
+    let before = created.save_to_buffer().unwrap();
+
+    let mut workbooks = open_in_every_mode(&before);
+    workbooks.push(created);
+    for mut workbook in workbooks {
+        let expected = parts(&workbook.save_to_buffer().unwrap());
+        assert_eq!(
+            message(workbook.delete_table("Sheet1", "Sales")),
+            "table 'Sales' is used by slicer 'RegionFilter'; delete the slicer first"
+        );
+        assert_eq!(parts(&workbook.save_to_buffer().unwrap()), expected);
+
+        // A table without a slicer is not held back by the slicer of another.
+        workbook.delete_table("Sheet1", "Other").unwrap();
+        workbook.delete_slicer("Dashboard", "RegionFilter").unwrap();
+        workbook.delete_table("Sheet1", "Sales").unwrap();
+        let saved = parts(&workbook.save_to_buffer().unwrap());
+        assert!(!saved
+            .keys()
+            .any(|path| path.contains("/tables/") || path.contains("/slicer")));
+    }
+}
+
+#[test]
+fn tables_with_empty_or_repeated_column_names_are_rejected() {
+    for (columns, expected) in [
+        (["X", "x"], "\"x\" is repeated"),
+        (["\u{c9}t\u{e9}", "\u{e9}t\u{e9}"], "is repeated"),
+        (["X", ""], "table column 2 has an empty name"),
+    ] {
+        for show_header_row in [true, false] {
+            let mut workbook = Workbook::new();
+            let config = TableConfig {
+                show_header_row,
+                ..table("Sales", "A1:B4", &columns)
+            };
+            let message = message(workbook.add_table("Sheet1", &config));
+            assert!(message.contains(expected), "{message}");
+            assert!(workbook.get_tables("Sheet1").unwrap().is_empty());
+            let cell = workbook.get_cell_value("Sheet1", "A1").unwrap();
+            assert_eq!(cell, CellValue::Empty);
+        }
+    }
+}
+
+#[test]
+fn tables_must_not_overlap_on_one_sheet() {
+    let mut created = Workbook::new();
+    created.new_sheet("Other").unwrap();
+    created
+        .add_table("Sheet1", &table("First", "C3:D6", &["A", "B"]))
+        .unwrap();
+    let bytes = created.save_to_buffer().unwrap();
+
+    for mut workbook in open_in_every_mode(&bytes) {
+        for range in ["C3:D6", "B2:C3", "D6:E9", "D1:E3", "D4:C5"] {
+            let config = table("Second", range, &["A", "B"]);
+            assert_eq!(
+                message(workbook.add_table("Sheet1", &config)),
+                format!("table range {range} overlaps table 'First' (C3:D6)")
+            );
+        }
+        assert_eq!(workbook.get_tables("Sheet1").unwrap().len(), 1);
+
+        // Touching ranges and the same range on another sheet are fine.
+        for (sheet, name, range) in [
+            ("Sheet1", "Left", "A3:B6"),
+            ("Sheet1", "Right", "E3:F6"),
+            ("Sheet1", "Above", "C1:D2"),
+            ("Sheet1", "Below", "C7:D9"),
+            ("Other", "Elsewhere", "C3:D6"),
+        ] {
+            workbook
+                .add_table(sheet, &table(name, range, &["A", "B"]))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn sparkline_references_are_validated() {
+    let mut workbook = Workbook::new();
+    for location in ["not a cell", "B1:B2", "Sheet1!B1", "XFE1", "A0", "B"] {
+        let config = SparklineConfig::new("Sheet1!A1:A10", location);
+        let message = message(workbook.add_sparkline("Sheet1", &config));
+        assert!(message.contains("sparkline location"), "{message}");
+    }
+    for range in [
+        "garbage",
+        "A1:",
+        "A1:A9,C1:C9",
+        "SUM(A1:A9)",
+        "-A1",
+        "Sheet1!A1:Sheet2!A9",
+        "My Data!A1:A9",
+        "A1:XFE9",
+        "1",
+        "#REF!",
+    ] {
+        let config = SparklineConfig::new(range, "B1");
+        let message = message(workbook.add_sparkline("Sheet1", &config));
+        assert!(message.contains("sparkline data range"), "{message}");
+    }
+    assert!(workbook.get_sparklines("Sheet1").unwrap().is_empty());
+
+    for range in [
+        "A1:A10",
+        "A1",
+        "Sheet1!$A$1:$A$10",
+        "'My ''own'' data'!A1:J1",
+        "Sheet1!A:A",
+        "2:2",
+    ] {
+        workbook
+            .add_sparkline("Sheet1", &SparklineConfig::new(range, "B1"))
+            .unwrap_or_else(|error| panic!("{range}: {error}"));
+    }
+}
+
+fn styled(style: Option<u32>, location: &str) -> SparklineConfig {
+    SparklineConfig {
+        style,
+        ..SparklineConfig::new("Sheet1!A1:A5", location)
+    }
+}
+
+#[test]
+fn sparkline_presets_write_their_colors() {
+    let group = |style| {
+        let mut workbook = Workbook::new();
+        workbook
+            .add_sparkline("Sheet1", &styled(style, "B1"))
+            .unwrap();
+        let xml = part_text(&workbook.save_to_buffer().unwrap(), SHEET_PART);
+        let (_, rest) = xml.split_once("<x14:sparklineGroup>").unwrap();
+        let (colors, _) = rest.split_once("<x14:sparklines>").unwrap();
+        colors.to_string()
+    };
+    assert_eq!(group(None), "");
+    assert_eq!(
+        group(Some(0)),
+        concat!(
+            r#"<x14:colorSeries theme="4" tint="-0.499984740745262"/>"#,
+            r#"<x14:colorNegative theme="5"/>"#,
+            r#"<x14:colorAxis rgb="FF000000"/>"#,
+            r#"<x14:colorMarkers theme="4" tint="-0.499984740745262"/>"#,
+            r#"<x14:colorFirst theme="4" tint="0.39997558519241921"/>"#,
+            r#"<x14:colorLast theme="4" tint="0.39997558519241921"/>"#,
+            r#"<x14:colorHigh theme="4"/>"#,
+            r#"<x14:colorLow theme="4"/>"#,
+        )
+    );
+    assert_eq!(
+        group(Some(33)),
+        concat!(
+            r#"<x14:colorSeries rgb="FF00B050"/>"#,
+            r#"<x14:colorNegative rgb="FFFF0000"/>"#,
+            r#"<x14:colorAxis rgb="FF000000"/>"#,
+            r#"<x14:colorMarkers rgb="FF0070C0"/>"#,
+            r#"<x14:colorFirst rgb="FFFFC000"/>"#,
+            r#"<x14:colorLast rgb="FFFFC000"/>"#,
+            r#"<x14:colorHigh rgb="FF00B050"/>"#,
+            r#"<x14:colorLow rgb="FFFF0000"/>"#,
+        )
+    );
+}
+
+#[test]
+fn sparkline_presets_are_read_back() {
+    let mut configs: Vec<SparklineConfig> = (0..36)
+        .map(|style| styled(Some(style), &format!("B{}", style + 1)))
+        .collect();
+    configs.push(styled(None, "B37"));
+    let mut created = Workbook::new();
+    for config in &configs {
+        created.add_sparkline("Sheet1", config).unwrap();
+    }
+    let bytes = created.save_to_buffer().unwrap();
+
+    for mut workbook in open_in_every_mode(&bytes) {
+        assert_eq!(workbook.get_sparklines("Sheet1").unwrap(), configs);
+        // An added sparkline rewrites the extension; the presets stay.
+        let added = styled(Some(35), "C1");
+        workbook.add_sparkline("Sheet1", &added).unwrap();
+        let saved = workbook.save_to_buffer().unwrap();
+        let reopened = Workbook::open_from_buffer(&saved).unwrap();
+        let mut expected = configs.clone();
+        expected.push(added);
+        assert_eq!(reopened.get_sparklines("Sheet1").unwrap(), expected);
+    }
+}
+
+#[test]
+fn sparkline_colors_that_are_no_preset_have_no_style() {
+    let mut created = Workbook::new();
+    created
+        .add_sparkline("Sheet1", &styled(Some(28), "B1"))
+        .unwrap();
+    let bytes = created.save_to_buffer().unwrap();
+    let xml = part_text(&bytes, SHEET_PART);
+    for (from, to) in [
+        ("<x14:colorSeries rgb=\"FF376092\"/>", ""),
+        ("FF376092", "FF376093"),
+        ("rgb=\"FF376092\"", "theme=\"4\""),
+        ("rgb=\"FF376092\"", "rgb=\"FF376092\" tint=\"0.5\""),
+    ] {
+        let changed = xml.replacen(from, to, 1);
+        assert_ne!(changed, xml);
+        let workbook = Workbook::open_from_buffer(&with_part(&bytes, SHEET_PART, changed)).unwrap();
+        assert_eq!(workbook.get_sparklines("Sheet1").unwrap()[0].style, None);
+    }
+}

@@ -19,7 +19,9 @@ impl Workbook {
     /// Add a table to a sheet.
     ///
     /// Creates the table XML part, adds the appropriate relationship and
-    /// content type entries. The table name must be unique within the workbook.
+    /// content type entries. The table name must be unique within the workbook,
+    /// column names must be non-empty and unique ignoring case, and the range
+    /// must not overlap another table on the sheet.
     /// Header names are written into the header row; when a column defines a
     /// totals label or function, the label or `SUBTOTAL` formula is written into
     /// the last row of `config.range`, which is the totals row.
@@ -56,6 +58,15 @@ impl Workbook {
             return Err(Error::InvalidArgument(format!(
                 "table name conflicts with defined name: {}",
                 defined.name
+            )));
+        }
+
+        if let Some((_, other, _)) = self.tables.iter().find(|(_, table, idx)| {
+            *idx == sheet_idx && crate::table::table_ranges_overlap(&config.range, &table.reference)
+        }) {
+            return Err(Error::InvalidArgument(format!(
+                "table range {} overlaps table '{}' ({})",
+                config.range, other.name, other.reference
             )));
         }
 
@@ -137,7 +148,9 @@ impl Workbook {
 
     /// Delete a table from a sheet by name.
     ///
-    /// Removes the table part, relationship, and content type entries.
+    /// Removes the table part, relationship, and content type entries. Fails
+    /// without changing the workbook while a slicer on any sheet filters the
+    /// table; delete the slicer first.
     pub fn delete_table(&mut self, sheet: &str, table_name: &str) -> Result<()> {
         use crate::workbook::aux::AuxCategory;
 
@@ -148,16 +161,68 @@ impl Workbook {
             .tables
             .iter()
             .position(|(_, t, idx)| t.name == table_name && *idx == sheet_idx);
-        match pos {
-            Some(i) => {
-                self.tables.remove(i);
-                self.deferred_parts.mark_dirty(AuxCategory::Tables);
-                self.mark_sheet_dirty(sheet_idx);
-                Ok(())
-            }
-            None => Err(Error::TableNotFound {
+        let Some(pos) = pos else {
+            return Err(Error::TableNotFound {
                 name: table_name.to_string(),
-            }),
+            });
+        };
+        if let Some(slicer) = self.slicer_of_table(self.tables[pos].1.id) {
+            return Err(Error::InvalidArgument(format!(
+                "table '{table_name}' is used by slicer '{slicer}'; delete the slicer first"
+            )));
         }
+        self.tables.remove(pos);
+        self.deferred_parts.mark_dirty(AuxCategory::Tables);
+        self.mark_sheet_dirty(sheet_idx);
+        Ok(())
+    }
+
+    /// The name of a slicer that filters the table with the ID `table_id`, or
+    /// `None` when no slicer cache of the workbook references the table. A cache
+    /// that no slicer shows is reported by its own name. Parts that are not
+    /// loaded yet are read but stay deferred.
+    fn slicer_of_table(&self, table_id: u32) -> Option<String> {
+        use crate::workbook::aux::{decode_aux_xml, parse_aux_part, AuxCategory};
+        use sheetkit_xml::slicer::{
+            parse_slicer_cache, parse_slicer_definitions_xml, SlicerCacheDefinition,
+            SlicerDefinitions,
+        };
+
+        let _scope = self.aux_parse_scope();
+        let filters_table = |cache: &SlicerCacheDefinition| {
+            let source = cache.table_slicer_cache.as_ref();
+            source.is_some_and(|source| source.table_id == table_id)
+        };
+        let deferred = |category| self.deferred_parts.entries(category).unwrap_or_default();
+        let loaded_cache = self.slicer_caches.iter().map(|(_, cache)| cache);
+        let cache_name = loaded_cache
+            .filter(|cache| filters_table(cache))
+            .map(|cache| cache.name.clone())
+            .next()
+            .or_else(|| {
+                deferred(AuxCategory::SlicerCaches)
+                    .iter()
+                    .filter_map(|(path, bytes)| {
+                        parse_slicer_cache(decode_aux_xml(path, bytes).ok()?)
+                    })
+                    .find(|cache| filters_table(cache))
+                    .map(|cache| cache.name)
+            })?;
+
+        let shown_by = |definitions: &SlicerDefinitions| {
+            let mut slicers = definitions.slicers.iter();
+            let slicer = slicers.find(|slicer| slicer.cache == cache_name)?;
+            Some(slicer.name.clone())
+        };
+        let loaded = self.slicer_defs.iter().find_map(|(_, defs)| shown_by(defs));
+        let slicer = loaded.or_else(|| {
+            let parts = deferred(AuxCategory::Slicers).iter();
+            parts
+                .filter_map(|(path, bytes)| {
+                    parse_aux_part(path, bytes, parse_slicer_definitions_xml).ok()
+                })
+                .find_map(|definitions| shown_by(&definitions))
+        });
+        Some(slicer.unwrap_or(cache_name))
     }
 }

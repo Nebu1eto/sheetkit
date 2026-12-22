@@ -105,14 +105,7 @@ pub struct PivotTableInfo {
 }
 
 /// Builds the pivot table definition XML from config and field names.
-pub fn build_pivot_table_xml(
-    config: &PivotTableConfig,
-    cache_id: u32,
-    field_names: &[String],
-) -> Result<sheetkit_xml::pivot_table::PivotTableDefinition> {
-    build_pivot_table_xml_with_items(config, cache_id, field_names, &vec![0; field_names.len()])
-}
-
+/// `item_counts` holds the number of shared items of each field.
 pub(crate) fn build_pivot_table_xml_with_items(
     config: &PivotTableConfig,
     cache_id: u32,
@@ -272,56 +265,6 @@ pub(crate) fn build_pivot_table_xml_with_items(
         data_fields,
         source: Default::default(),
     })
-}
-
-/// Builds the pivot cache definition XML.
-pub fn build_pivot_cache_definition(
-    source_sheet: &str,
-    source_range: &str,
-    field_names: &[String],
-) -> sheetkit_xml::pivot_cache::PivotCacheDefinition {
-    use sheetkit_xml::pivot_cache::*;
-
-    let cache_fields = CacheFields {
-        count: Some(field_names.len() as u32),
-        fields: field_names
-            .iter()
-            .map(|name| CacheField {
-                name: name.clone(),
-                num_fmt_id: Some(0),
-                shared_items: Some(SharedItems {
-                    contains_semi_mixed_types: None,
-                    contains_string: None,
-                    contains_number: None,
-                    contains_blank: None,
-                    contains_mixed_types: None,
-                    contains_integer: None,
-                    min_value: None,
-                    max_value: None,
-                    count: Some(0),
-                    string_items: vec![],
-                    number_items: vec![],
-                }),
-            })
-            .collect(),
-    };
-
-    PivotCacheDefinition {
-        xmlns: sheetkit_xml::namespaces::SPREADSHEET_ML.to_string(),
-        xmlns_r: sheetkit_xml::namespaces::RELATIONSHIPS.to_string(),
-        r_id: None,
-        record_count: Some(0),
-        refresh_on_load: Some(true),
-        cache_source: CacheSource {
-            source_type: "worksheet".to_string(),
-            worksheet_source: Some(WorksheetSource {
-                reference: source_range.to_string(),
-                sheet: source_sheet.to_string(),
-            }),
-        },
-        cache_fields,
-        source: Default::default(),
-    }
 }
 
 #[derive(Clone)]
@@ -642,7 +585,9 @@ mod tests {
             "Sales".to_string(),
         ];
 
-        let def = build_pivot_table_xml(&config, 0, &field_names).unwrap();
+        let def =
+            build_pivot_table_xml_with_items(&config, 0, &field_names, &vec![0; field_names.len()])
+                .unwrap();
         assert_eq!(def.name, "PivotTable1");
         assert_eq!(def.cache_id, 0);
         assert_eq!(def.data_caption.as_deref(), Some("Values"));
@@ -702,7 +647,9 @@ mod tests {
             "Revenue".to_string(),
         ];
 
-        let def = build_pivot_table_xml(&config, 1, &field_names).unwrap();
+        let def =
+            build_pivot_table_xml_with_items(&config, 1, &field_names, &vec![0; field_names.len()])
+                .unwrap();
         assert_eq!(def.cache_id, 1);
 
         // Region = axisRow, Quarter = axisCol
@@ -734,7 +681,8 @@ mod tests {
         };
         let field_names = vec!["Actual".to_string()];
 
-        let result = build_pivot_table_xml(&config, 0, &field_names);
+        let result =
+            build_pivot_table_xml_with_items(&config, 0, &field_names, &vec![0; field_names.len()]);
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("NonExistent"));
@@ -758,50 +706,12 @@ mod tests {
         };
         let field_names = vec!["Amount".to_string()];
 
-        let def = build_pivot_table_xml(&config, 0, &field_names).unwrap();
+        let def =
+            build_pivot_table_xml_with_items(&config, 0, &field_names, &vec![0; field_names.len()])
+                .unwrap();
         assert!(def.row_fields.is_none());
         assert!(def.col_fields.is_none());
         assert!(def.data_fields.is_some());
-    }
-
-    #[test]
-    fn test_build_pivot_cache_definition() {
-        let field_names = vec![
-            "Name".to_string(),
-            "Region".to_string(),
-            "Sales".to_string(),
-        ];
-        let def = build_pivot_cache_definition("Sheet1", "A1:C10", &field_names);
-
-        assert_eq!(def.xmlns, sheetkit_xml::namespaces::SPREADSHEET_ML);
-        assert_eq!(def.cache_source.source_type, "worksheet");
-        let ws = def.cache_source.worksheet_source.unwrap();
-        assert_eq!(ws.sheet, "Sheet1");
-        assert_eq!(ws.reference, "A1:C10");
-
-        assert_eq!(def.cache_fields.count, Some(3));
-        assert_eq!(def.cache_fields.fields.len(), 3);
-        assert_eq!(def.cache_fields.fields[0].name, "Name");
-        assert_eq!(def.cache_fields.fields[1].name, "Region");
-        assert_eq!(def.cache_fields.fields[2].name, "Sales");
-
-        // Each field should have empty shared items
-        for field in &def.cache_fields.fields {
-            assert!(field.shared_items.is_some());
-            let items = field.shared_items.as_ref().unwrap();
-            assert_eq!(items.count, Some(0));
-        }
-
-        assert_eq!(def.record_count, Some(0));
-        assert!(def.r_id.is_none());
-    }
-
-    #[test]
-    fn test_build_pivot_cache_definition_empty_fields() {
-        let field_names: Vec<String> = vec![];
-        let def = build_pivot_cache_definition("Sheet1", "A1:A1", &field_names);
-        assert_eq!(def.cache_fields.count, Some(0));
-        assert!(def.cache_fields.fields.is_empty());
     }
 
     #[test]
@@ -1018,22 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn test_pivot_table_info_struct() {
-        let info = PivotTableInfo {
-            name: "PT1".to_string(),
-            source_sheet: "Data".to_string(),
-            source_range: "A1:D10".to_string(),
-            target_sheet: "Report".to_string(),
-            location: "A3:E20".to_string(),
-        };
-        assert_eq!(info.name, "PT1");
-        assert_eq!(info.source_sheet, "Data");
-        assert_eq!(info.source_range, "A1:D10");
-        assert_eq!(info.target_sheet, "Report");
-        assert_eq!(info.location, "A3:E20");
-    }
-
-    #[test]
     fn test_build_pivot_table_xml_generates_default_display_name() {
         let config = PivotTableConfig {
             name: "PT".to_string(),
@@ -1058,7 +952,9 @@ mod tests {
         };
         let field_names = vec!["Amount".to_string(), "Count".to_string()];
 
-        let def = build_pivot_table_xml(&config, 0, &field_names).unwrap();
+        let def =
+            build_pivot_table_xml_with_items(&config, 0, &field_names, &vec![0; field_names.len()])
+                .unwrap();
         let data_fields = def.data_fields.unwrap();
 
         // No display_name -> auto-generated
@@ -1068,27 +964,5 @@ mod tests {
         );
         // Custom display_name preserved
         assert_eq!(data_fields.fields[1].name, Some("Total Count".to_string()));
-    }
-
-    #[test]
-    fn test_error_pivot_table_not_found() {
-        let err = Error::PivotTableNotFound {
-            name: "Missing".to_string(),
-        };
-        assert_eq!(err.to_string(), "pivot table 'Missing' not found");
-    }
-
-    #[test]
-    fn test_error_pivot_table_already_exists() {
-        let err = Error::PivotTableAlreadyExists {
-            name: "PT1".to_string(),
-        };
-        assert_eq!(err.to_string(), "pivot table 'PT1' already exists");
-    }
-
-    #[test]
-    fn test_error_invalid_source_range() {
-        let err = Error::InvalidSourceRange("bad range".to_string());
-        assert_eq!(err.to_string(), "invalid source range: bad range");
     }
 }

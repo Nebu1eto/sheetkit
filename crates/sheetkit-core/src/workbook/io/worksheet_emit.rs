@@ -1,7 +1,9 @@
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
 use super::*;
-use crate::sparkline::SparklineConfig;
+use crate::sparkline::{
+    preset_colors, preset_with_colors, PresetColor, SparklineConfig, PRESET_COLOR_ELEMENTS,
+};
 
 /// GUID of the worksheet extension that holds the sparkline groups.
 const SPARKLINE_EXT_URI: &str = "05C60535-1F16-4fd2-B633-F4F36F0B64E0";
@@ -440,8 +442,70 @@ fn sparkline_group(config: &SparklineConfig) -> XmlFragment {
             element("x14:sparkline", &[], children)
         })
         .collect();
-    let sparklines = element("x14:sparklines", &[], sparklines);
-    element("x14:sparklineGroup", &attributes, vec![sparklines])
+    let mut children = config.style.map_or_else(Vec::new, preset_color_elements);
+    children.push(element("x14:sparklines", &[], sparklines));
+    element("x14:sparklineGroup", &attributes, children)
+}
+
+/// The color children of a sparkline group with the style preset `style`.
+fn preset_color_elements(style: u32) -> Vec<XmlFragment> {
+    let Some(colors) = preset_colors(style) else {
+        return Vec::new();
+    };
+    let mut elements: Vec<XmlFragment> = PRESET_COLOR_ELEMENTS
+        .iter()
+        .zip(colors)
+        .map(|(name, color)| {
+            let name = format!("x14:{name}");
+            match color {
+                PresetColor::Theme(index, tint) => {
+                    let index = index.to_string();
+                    let mut attributes = vec![("theme", index.as_str())];
+                    if !tint.is_empty() {
+                        attributes.push(("tint", tint));
+                    }
+                    element(&name, &attributes, Vec::new())
+                }
+                PresetColor::Rgb(rgb) => element(&name, &[("rgb", rgb)], Vec::new()),
+            }
+        })
+        .collect();
+    // Every preset draws a black axis; `colorAxis` follows `colorNegative`.
+    elements.insert(
+        2,
+        element("x14:colorAxis", &[("rgb", "FF000000")], Vec::new()),
+    );
+    elements
+}
+
+/// The style preset that the colors of the sparkline group `group_xml` match
+/// exactly.
+fn parse_sparkline_style(group_xml: &str) -> Option<u32> {
+    let settings = &group_xml[..group_xml.find("<x14:sparklines>")?];
+    preset_with_colors(|name, color| {
+        let tag = settings
+            .split_once(&format!("<x14:{name} "))
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map(|(attributes, _)| format!(" {attributes}"));
+        let Some(tag) = tag else {
+            return false;
+        };
+        let theme = extract_xml_attr(&tag, "theme");
+        let rgb = extract_xml_attr(&tag, "rgb");
+        let tint = extract_xml_attr(&tag, "tint").map_or(Some(0.0), |tint| tint.parse().ok());
+        match color {
+            PresetColor::Theme(index, expected) => {
+                let expected = if expected.is_empty() { "0" } else { expected };
+                theme.and_then(|theme| theme.parse().ok()) == Some(index)
+                    && tint == expected.parse::<f64>().ok()
+            }
+            PresetColor::Rgb(expected) => {
+                theme.is_none()
+                    && tint == Some(0.0)
+                    && rgb.is_some_and(|rgb| rgb.eq_ignore_ascii_case(expected))
+            }
+        }
+    })
 }
 
 /// The sparklines in the captured extension list of a worksheet.
@@ -511,6 +575,7 @@ pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<SparklineConfig> {
         let show_axis = extract_xml_bool_attr(group_xml, "displayXAxis");
         let line_weight =
             extract_xml_attr(group_xml, "lineWeight").and_then(|s| s.parse::<f64>().ok());
+        let style = parse_sparkline_style(group_xml);
 
         // Parse individual sparkline entries within this group.
         let mut sp_from = 0;
@@ -539,7 +604,7 @@ pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<SparklineConfig> {
                     negative_points,
                     show_axis,
                     line_weight,
-                    style: None,
+                    style,
                 });
             }
             sp_from = sp_abs_end;

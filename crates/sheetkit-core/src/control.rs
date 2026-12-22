@@ -651,11 +651,6 @@ fn parse_single_control(shape_xml: &str) -> Option<FormControlInfo> {
     let obj_type = extract_attr(cd_xml, "ObjectType")?;
     let control_type = FormControlType::from_object_type(&obj_type)?;
 
-    // Skip Note types (comments).
-    if obj_type == "Note" {
-        return None;
-    }
-
     let cell = extract_anchor_cell(cd_xml).unwrap_or_default();
     let text = extract_textbox_text(shape_xml);
     let macro_name = extract_element(cd_xml, "x:FmlaMacro");
@@ -866,12 +861,6 @@ impl FormControlInfo {
             three_d: None,
         }
     }
-}
-
-/// Count existing VML shapes in VML bytes to determine the next shape ID.
-pub fn count_vml_shapes(vml_bytes: &[u8]) -> usize {
-    let vml_str = String::from_utf8_lossy(vml_bytes);
-    vml_str.matches("<v:shape ").count()
 }
 
 /// Return an unused VML shape ID after all existing shape IDs.
@@ -1488,18 +1477,6 @@ mod tests {
         let comment_vml = crate::vml::build_vml_drawing(&["A1"]);
         let controls = parse_form_controls(&comment_vml);
         assert!(controls.is_empty(), "comment shapes should be ignored");
-    }
-
-    #[test]
-    fn test_count_vml_shapes() {
-        let vml = build_form_control_vml(
-            &[
-                FormControlConfig::button("A1", "B1"),
-                FormControlConfig::checkbox("A3", "C1"),
-            ],
-            1025,
-        );
-        assert_eq!(count_vml_shapes(vml.as_bytes()), 2);
     }
 
     #[test]

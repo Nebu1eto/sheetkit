@@ -3,6 +3,8 @@
 //! Provides functions for creating, listing, and deleting OOXML table parts on
 //! worksheets, as well as the existing auto-filter helpers.
 
+use std::collections::HashSet;
+
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
@@ -295,6 +297,20 @@ fn table_range_bounds(range: &str) -> Result<(u32, u32, u32, u32)> {
     ))
 }
 
+/// Whether two table ranges share a cell. A range that cannot be read shares
+/// none.
+pub(crate) fn table_ranges_overlap(left: &str, right: &str) -> bool {
+    let (Ok(left), Ok(right)) = (table_range_bounds(left), table_range_bounds(right)) else {
+        return false;
+    };
+    let (left_start_col, left_start_row, left_end_col, left_end_row) = left;
+    let (right_start_col, right_start_row, right_end_col, right_end_row) = right;
+    left_start_col <= right_end_col
+        && right_start_col <= left_end_col
+        && left_start_row <= right_end_row
+        && right_start_row <= left_end_row
+}
+
 /// Totals row functions accepted by `TableColumn::totals_row_function` and
 /// the `SUBTOTAL` function number written for each.
 const TOTALS_ROW_FUNCTIONS: [(&str, Option<u32>); 9] = [
@@ -415,6 +431,21 @@ pub(crate) fn validate_table_config(config: &TableConfig) -> Result<()> {
             config.columns.len()
         )));
     }
+    let mut names = HashSet::with_capacity(config.columns.len());
+    for (index, column) in config.columns.iter().enumerate() {
+        if column.name.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "table column {} has an empty name",
+                index + 1
+            )));
+        }
+        if !names.insert(column.name.to_lowercase()) {
+            return Err(Error::InvalidArgument(format!(
+                "table column names must be unique ignoring case: {:?} is repeated",
+                column.name
+            )));
+        }
+    }
     for column in &config.columns {
         if let Some(function) = &column.totals_row_function {
             if !TOTALS_ROW_FUNCTIONS
@@ -505,45 +536,6 @@ mod tests {
         set_auto_filter(&mut ws, "A1:D20").unwrap();
 
         assert_eq!(ws.auto_filter.as_ref().unwrap().reference, "A1:D20");
-    }
-
-    #[test]
-    fn test_table_config_creation() {
-        let config = TableConfig {
-            name: "Table1".to_string(),
-            display_name: "Table1".to_string(),
-            range: "A1:D10".to_string(),
-            columns: vec![
-                TableColumn {
-                    name: "Name".to_string(),
-                    totals_row_function: None,
-                    totals_row_label: None,
-                },
-                TableColumn {
-                    name: "Age".to_string(),
-                    totals_row_function: None,
-                    totals_row_label: None,
-                },
-                TableColumn {
-                    name: "City".to_string(),
-                    totals_row_function: None,
-                    totals_row_label: None,
-                },
-                TableColumn {
-                    name: "Score".to_string(),
-                    totals_row_function: None,
-                    totals_row_label: None,
-                },
-            ],
-            show_header_row: true,
-            style_name: Some("TableStyleMedium2".to_string()),
-            auto_filter: true,
-            ..TableConfig::default()
-        };
-
-        assert_eq!(config.name, "Table1");
-        assert_eq!(config.columns.len(), 4);
-        assert!(config.auto_filter);
     }
 
     #[test]
