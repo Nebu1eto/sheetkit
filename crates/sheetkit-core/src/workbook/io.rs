@@ -17,9 +17,7 @@ use open::reject_compound_file;
 pub(crate) use open::validate_materialized_worksheet_table_parts;
 #[cfg(test)]
 use open::{deserialize_shared_strings_from_bytes, shared_strings_need_raw_scan};
-pub(crate) use worksheet_emit::{
-    captured_sparklines, move_captured_sparklines, parse_sparklines_from_xml,
-};
+pub(crate) use worksheet_emit::{captured_sparklines, parse_sparklines_from_xml};
 
 /// VBA project relationship type URI.
 const VBA_PROJECT_REL_TYPE: &str =
@@ -120,6 +118,7 @@ impl Workbook {
             sheet_form_controls: vec![vec![]],
             sheet_controls_dirty: vec![false],
             streamed_sheets: HashMap::new(),
+            shared_formulas: Default::default(),
             package_source: None,
             read_mode: ReadMode::default(),
             sheet_rows_limit: None,

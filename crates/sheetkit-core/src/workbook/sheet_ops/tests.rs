@@ -2,6 +2,7 @@ use super::*;
 use crate::chart::{ChartSeries, ChartType};
 use crate::image::ImageFormat;
 use crate::workbook::aux::AuxCategory;
+use sheetkit_xml::worksheet_capture::{OpaqueChild, WorksheetSlot};
 use std::io::Read;
 use tempfile::TempDir;
 
@@ -1313,7 +1314,12 @@ fn test_structural_edit_updates_target_references_workbook_wide() {
         .f
         .as_ref()
         .unwrap();
-    assert_eq!(shared.reference.as_deref(), Some("A3:B3"));
+    // The edit turns shared formulas of the sheet into plain ones.
+    assert_eq!(shared.value.as_deref(), Some("A3"));
+    assert_eq!(
+        (&shared.t, &shared.reference, shared.si),
+        (&None, &None, None)
+    );
     assert_eq!(wb.get_tables("Sheet1").unwrap()[0].range, "A3:B5");
     assert_eq!(
         wb.tables[0].1.auto_filter.as_ref().unwrap().reference,
@@ -1952,15 +1958,23 @@ fn test_structural_edit_rejects_unresolved_chart_owner_on_other_sheet() {
 fn test_structural_edit_rejects_filtered_sheet_reference_overflow_atomically() {
     let mut workbook = Workbook::new();
     workbook.new_sheet("Filtered").unwrap();
-    workbook
-        .set_cell_hyperlink(
-            "Filtered",
-            "A1",
-            crate::hyperlink::HyperlinkType::Internal("Sheet1!XFD1".into()),
-            None,
-            None,
-        )
-        .unwrap();
+    // A consolidation of the filtered sheet reads the last column of Sheet1.
+    let element = |name: &str, attributes: &[(&str, &str)], children| XmlFragment {
+        name: name.to_string(),
+        attributes: attributes
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        children,
+    };
+    let source = element("dataRef", &[("ref", "XFD1"), ("sheet", "Sheet1")], vec![]);
+    let sources = element("dataRefs", &[], vec![XmlFragmentChild::Element(source)]);
+    let children = vec![XmlFragmentChild::Element(sources)];
+    let filtered = workbook.worksheet_mut("Filtered").unwrap();
+    filtered.opaque.push(OpaqueChild {
+        slot: WorksheetSlot::DataConsolidate,
+        fragment: element("dataConsolidate", &[], children),
+    });
     let original = workbook.save_to_buffer().unwrap();
     let options = OpenOptions::new()
         .read_mode(ReadMode::Eager)
@@ -2275,8 +2289,8 @@ fn duplicate_row_expands_shared_formula_copies_from_master() {
     assert_eq!(child_copy.value.as_deref(), Some("A4*2"));
     assert_eq!((child_copy.t, child_copy.si), (None, None));
     let master = formula_at(1);
-    assert_eq!(master.si, Some(0));
-    assert_eq!(master.reference.as_deref(), Some("B1:B3"));
+    assert_eq!(master.value.as_deref(), Some("A1*2"));
+    assert_eq!((master.t, master.si, master.reference), (None, None, None));
 }
 
 #[test]
@@ -2342,6 +2356,70 @@ fn column_edits_shift_and_drop_column_page_breaks() {
         (Some(1), Some(1))
     );
     assert!(wb.worksheet_ref("Sheet1").unwrap().row_breaks.is_none());
+}
+
+/// Two sheets whose column A shares the formula `text` in two rows.
+fn shared_formula_workbook(text: &str) -> Workbook {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Other").unwrap();
+    for sheet in ["Sheet1", "Other"] {
+        for cell in ["A1", "A2"] {
+            wb.set_cell_formula(sheet, cell, text).unwrap();
+        }
+        let rows = &mut wb.worksheet_mut(sheet).unwrap().sheet_data.rows;
+        for (index, row) in rows.iter_mut().enumerate() {
+            let formula = row.cells[0].f.as_mut().unwrap();
+            formula.t = Some("shared".into());
+            formula.si = Some(0);
+            formula.value = formula.value.take().filter(|_| index == 0);
+        }
+    }
+    wb
+}
+
+#[test]
+fn shared_formula_index_is_kept_until_the_sheet_changes() {
+    use std::sync::Arc;
+
+    let mut wb = shared_formula_workbook("B1");
+    let text = |wb: &Workbook| {
+        let index = wb.shared_formula_index(0).unwrap();
+        crate::formula::shared::follower_text(&index, 0, 1, 2).unwrap()
+    };
+    let first = wb.shared_formula_index(0).unwrap();
+    assert!(Arc::ptr_eq(&first, &wb.shared_formula_index(0).unwrap()));
+    wb.set_cell_value("Other", "C1", 1.0).unwrap();
+    assert!(Arc::ptr_eq(&first, &wb.shared_formula_index(0).unwrap()));
+    assert_eq!(text(&wb).as_deref(), Some("B2"));
+
+    wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+    assert_eq!(text(&wb), None);
+
+    // A deleted sheet does not leave its formulas to the one that takes its
+    // position.
+    assert!(!wb.shared_formula_index(1).unwrap().names_a_sheet());
+    wb.delete_sheet("Sheet1").unwrap();
+    assert_eq!(text(&wb).as_deref(), Some("B2"));
+}
+
+#[test]
+fn structural_edit_over_the_formula_budget_changes_no_sheet() {
+    let mut wb = shared_formula_workbook("Sheet1!B1");
+    let is_shared = |wb: &Workbook, sheet: usize| {
+        let ws = wb.worksheet_ref_by_index(sheet).unwrap();
+        ws.sheet_data.rows[1].cells[0].f.as_ref().unwrap().si == Some(0)
+    };
+    // Each sheet has one follower, and the budget covers the first alone.
+    wb.limits.formula.operation_input_bytes = 10;
+    wb.sheet_dirty = vec![false; 2];
+    let error = wb.insert_rows("Sheet1", 1, 1).unwrap_err();
+    assert!(matches!(error, Error::ResourceLimitExceeded(_)), "{error}");
+    assert!(is_shared(&wb, 0) && is_shared(&wb, 1));
+    assert_eq!(wb.sheet_dirty, [false, false]);
+
+    wb.limits.formula.operation_input_bytes = 18;
+    wb.insert_rows("Sheet1", 1, 1).unwrap();
+    assert!(!is_shared(&wb, 0) && !is_shared(&wb, 1));
 }
 
 #[test]

@@ -14,7 +14,7 @@ impl Workbook {
     /// ensure pre-existing comments are preserved. When the comments part
     /// cannot be decoded or parsed, returns its typed error and leaves the
     /// comment and VML parts deferred, so save writes the original bytes back.
-    pub(super) fn hydrate_comments(&mut self, sheet_idx: usize) -> Result<()> {
+    pub(in crate::workbook) fn hydrate_comments(&mut self, sheet_idx: usize) -> Result<()> {
         let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 

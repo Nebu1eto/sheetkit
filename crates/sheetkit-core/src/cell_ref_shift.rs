@@ -89,15 +89,6 @@ impl StructuralShift {
         }
     }
 
-    /// Shift a cell position, or return `None` when the cell was removed.
-    pub(crate) fn shift_cell(self, col: u32, row: u32) -> Option<(u32, u32)> {
-        if self.is_row_axis() {
-            self.shift_index(row).map(|row| (col, row))
-        } else {
-            self.shift_index(col).map(|col| (col, row))
-        }
-    }
-
     /// Shift a position that must survive the edit, such as a drawing anchor
     /// or a selection. Positions inside a removed band collapse onto the first
     /// row or column that follows the band.

@@ -602,18 +602,7 @@ fn try_resolve_cell_value_slow(
 /// Cell references inside shifted rows are updated so that e.g. "B5" becomes
 /// "B8" when 3 rows are inserted at row 5.
 pub fn insert_rows(ws: &mut WorksheetXml, start_row: u32, count: u32) -> Result<()> {
-    if start_row == 0 {
-        return Err(Error::InvalidRowNumber(0));
-    }
-    if count == 0 {
-        return Ok(());
-    }
-    // Validate that shifting won't exceed MAX_ROWS.
-    let max_existing = ws.sheet_data.rows.iter().map(|r| r.r).max().unwrap_or(0);
-    let furthest = max_existing.max(start_row);
-    if furthest.checked_add(count).is_none_or(|v| v > MAX_ROWS) {
-        return Err(Error::InvalidRowNumber(furthest.saturating_add(count)));
-    }
+    check_insert_rows(ws, start_row, count)?;
 
     // Shift rows that are >= start_row downward by `count`.
     // Iterate in reverse to avoid overwriting.
@@ -628,27 +617,65 @@ pub fn insert_rows(ws: &mut WorksheetXml, start_row: u32, count: u32) -> Result<
     Ok(())
 }
 
-/// Remove a single row, shifting rows below it upward by one.
-pub fn remove_row(ws: &mut WorksheetXml, row: u32) -> Result<()> {
-    if row == 0 {
+/// Check that [`insert_rows`] with the same arguments would succeed.
+pub(crate) fn check_insert_rows(ws: &WorksheetXml, start_row: u32, count: u32) -> Result<()> {
+    if start_row == 0 {
         return Err(Error::InvalidRowNumber(0));
     }
-
-    // Remove the target row via binary search.
-    if let Ok(idx) = ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) {
-        ws.sheet_data.rows.remove(idx);
+    if count == 0 {
+        return Ok(());
     }
+    let max_existing = ws.sheet_data.rows.iter().map(|r| r.r).max().unwrap_or(0);
+    let furthest = max_existing.max(start_row);
+    if furthest.checked_add(count).is_none_or(|v| v > MAX_ROWS) {
+        return Err(Error::InvalidRowNumber(furthest.saturating_add(count)));
+    }
+    check_cell_references(ws, start_row)
+}
 
-    // Shift rows above `row` upward.
-    for r in ws.sheet_data.rows.iter_mut() {
-        if r.r > row {
-            let new_row_num = r.r - 1;
-            shift_row_cells(r, new_row_num)?;
-            r.r = new_row_num;
+/// Check that every cell of the rows from `first_row` on has a valid
+/// reference, so that shifting them cannot stop halfway.
+fn check_cell_references(ws: &WorksheetXml, first_row: u32) -> Result<()> {
+    let moved = ws.sheet_data.rows.iter().filter(|row| row.r >= first_row);
+    for cell in moved.flat_map(|row| &row.cells) {
+        cell_name_to_coordinates(cell.r.as_str())?;
+    }
+    Ok(())
+}
+
+/// Remove a single row, shifting rows below it upward by one.
+pub fn remove_row(ws: &mut WorksheetXml, row: u32) -> Result<()> {
+    remove_rows(ws, row, 1)
+}
+
+/// Remove `count` rows starting at `start_row`, shifting the rows below them
+/// upward by `count`. The part of the band past the last row is ignored.
+pub fn remove_rows(ws: &mut WorksheetXml, start_row: u32, count: u32) -> Result<()> {
+    check_remove_rows(ws, start_row, count)?;
+    if count == 0 {
+        return Ok(());
+    }
+    let last_removed = start_row.saturating_add(count - 1);
+    ws.sheet_data
+        .rows
+        .retain(|row| !(start_row..=last_removed).contains(&row.r));
+    for row in ws.sheet_data.rows.iter_mut() {
+        if row.r > last_removed {
+            let new_row_num = row.r - count;
+            shift_row_cells(row, new_row_num)?;
+            row.r = new_row_num;
         }
     }
 
     Ok(())
+}
+
+/// Check that [`remove_rows`] with the same arguments would succeed.
+pub(crate) fn check_remove_rows(ws: &WorksheetXml, start_row: u32, count: u32) -> Result<()> {
+    if start_row == 0 {
+        return Err(Error::InvalidRowNumber(0));
+    }
+    check_cell_references(ws, start_row.saturating_add(count))
 }
 
 /// Duplicate a row, inserting the copy directly below the source row.

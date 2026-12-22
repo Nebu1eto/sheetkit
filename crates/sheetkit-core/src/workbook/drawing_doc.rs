@@ -183,15 +183,15 @@ impl DrawingIndex {
     /// succeed.
     pub(crate) fn check_move<F>(&self, path: &str, move_point: F) -> Result<()>
     where
-        F: Fn(u32, u32) -> Result<(u32, u32)>,
+        F: FnMut(u32, u32) -> Result<(u32, u32)>,
     {
         self.marker_changes(path, move_point).map(drop)
     }
 
     /// The new number for every marker coordinate that a move changes.
-    fn marker_changes<F>(&self, path: &str, move_point: F) -> Result<Vec<(Range<usize>, u32)>>
+    fn marker_changes<F>(&self, path: &str, mut move_point: F) -> Result<Vec<(Range<usize>, u32)>>
     where
-        F: Fn(u32, u32) -> Result<(u32, u32)>,
+        F: FnMut(u32, u32) -> Result<(u32, u32)>,
     {
         let mut changes = Vec::new();
         let mut change = |old: &Coordinate, new: u32| {
@@ -199,7 +199,7 @@ impl DrawingIndex {
                 changes.push((old.span.clone(), new));
             }
         };
-        let moved = |marker: &Marker| -> Result<(u32, u32)> {
+        let mut moved = |marker: &Marker| -> Result<(u32, u32)> {
             let (col, row) = move_point(marker.col.value, marker.row.value)?;
             Ok((
                 keep_on_grid(marker.col.value, col, MAX_COLUMNS),
@@ -429,7 +429,7 @@ impl DrawingDoc {
     /// `Error::InvalidArgument` naming `path`.
     pub(crate) fn move_markers<F>(&mut self, path: &str, move_point: F) -> Result<bool>
     where
-        F: Fn(u32, u32) -> Result<(u32, u32)>,
+        F: FnMut(u32, u32) -> Result<(u32, u32)>,
     {
         let mut changes = self.index.marker_changes(path, move_point)?;
         if changes.is_empty() {

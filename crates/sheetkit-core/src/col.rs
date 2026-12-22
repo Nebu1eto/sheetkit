@@ -264,25 +264,10 @@ pub fn get_col_outline_level(ws: &WorksheetXml, col: &str) -> Result<u8> {
 /// "C3" becomes "E3".
 pub fn insert_cols(ws: &mut WorksheetXml, col: &str, count: u32) -> Result<()> {
     let start_col = column_name_to_number(col)?;
+    let spans = check_insert_cols(ws, start_col, count)?;
     if count == 0 {
         return Ok(());
     }
-
-    // Validate we won't exceed max columns.
-    let max_existing = ws
-        .sheet_data
-        .rows
-        .iter()
-        .flat_map(|r| r.cells.iter())
-        .filter_map(|c| cell_name_to_coordinates(c.r.as_str()).ok())
-        .map(|(col_n, _)| col_n)
-        .max()
-        .unwrap_or(0);
-    let furthest = max_existing.max(start_col);
-    if furthest.checked_add(count).is_none_or(|v| v > MAX_COLUMNS) {
-        return Err(Error::InvalidColumnNumber(furthest.saturating_add(count)));
-    }
-    let spans = validated_col_spans(ws)?;
 
     // Shift cell references.
     for row in ws.sheet_data.rows.iter_mut() {
@@ -324,6 +309,33 @@ pub fn insert_cols(ws: &mut WorksheetXml, col: &str, count: u32) -> Result<()> {
     Ok(())
 }
 
+/// Check that [`insert_cols`] at column number `start_col` would succeed.
+/// Returns the bounds of the `<col>` spans; see [`validated_col_spans`].
+pub(crate) fn check_insert_cols(
+    ws: &WorksheetXml,
+    start_col: u32,
+    count: u32,
+) -> Result<Vec<(u32, u32)>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let furthest = check_cell_columns(ws)?.max(start_col);
+    if furthest.checked_add(count).is_none_or(|v| v > MAX_COLUMNS) {
+        return Err(Error::InvalidColumnNumber(furthest.saturating_add(count)));
+    }
+    validated_col_spans(ws)
+}
+
+/// Check that every cell has a valid reference, so that shifting them cannot
+/// stop halfway. Returns the last column with a cell, 0 when there is none.
+fn check_cell_columns(ws: &WorksheetXml) -> Result<u32> {
+    let mut last = 0;
+    for cell in ws.sheet_data.rows.iter().flat_map(|row| &row.cells) {
+        last = last.max(cell_name_to_coordinates(cell.r.as_str())?.0);
+    }
+    Ok(last)
+}
+
 /// Validate every `<col>` span and return its bounds with `max` clamped to
 /// the last worksheet column. Spans with `min` outside `1..=MAX_COLUMNS` or
 /// `max < min` are rejected.
@@ -347,23 +359,37 @@ fn validated_col_spans(ws: &WorksheetXml) -> Result<Vec<(u32, u32)>> {
 
 /// Remove a single column, shifting columns to its right leftward by one.
 pub fn remove_col(ws: &mut WorksheetXml, col: &str) -> Result<()> {
-    let col_num = column_name_to_number(col)?;
-    let spans = validated_col_spans(ws)?;
+    remove_cols(ws, col, 1)
+}
 
-    // Remove cells in the target column and shift cells to the right.
+/// Check that [`remove_cols`] would succeed. Returns the bounds of the `<col>`
+/// spans; see [`validated_col_spans`].
+pub(crate) fn check_remove_cols(ws: &WorksheetXml) -> Result<Vec<(u32, u32)>> {
+    check_cell_columns(ws)?;
+    validated_col_spans(ws)
+}
+
+/// Remove `count` columns starting at `col`, shifting the columns to their right
+/// leftward by `count`. The part of the band past the last column is ignored.
+pub fn remove_cols(ws: &mut WorksheetXml, col: &str, count: u32) -> Result<()> {
+    let first = column_name_to_number(col)?;
+    let spans = check_remove_cols(ws)?;
+    if count == 0 {
+        return Ok(());
+    }
+    let last = first.saturating_add(count - 1);
+
+    // Remove cells in the band and shift cells to its right.
     for row in ws.sheet_data.rows.iter_mut() {
-        // Remove cells at the target column.
         row.cells.retain(|cell| {
             cell_name_to_coordinates(cell.r.as_str())
-                .map(|(c, _)| c != col_num)
+                .map(|(c, _)| !(first..=last).contains(&c))
                 .unwrap_or(true)
         });
-
-        // Shift cells that are to the right of the removed column.
         for cell in row.cells.iter_mut() {
             let (c, r) = cell_name_to_coordinates(cell.r.as_str())?;
-            if c > col_num {
-                let new_col = c - 1;
+            if c > last {
+                let new_col = c - count;
                 cell.r = compact_cell_ref(new_col, r)?;
                 cell.col = new_col;
             }
@@ -372,22 +398,25 @@ pub fn remove_col(ws: &mut WorksheetXml, col: &str) -> Result<()> {
 
     // Shift Col definitions.
     if let Some(ref mut cols) = ws.cols {
-        for (c, (min, max)) in cols.cols.iter_mut().zip(spans) {
-            c.min = min;
-            c.max = max;
-        }
-        // Remove col entries that exactly span the removed column only.
-        cols.cols
-            .retain(|c| !(c.min == col_num && c.max == col_num));
-
-        for c in cols.cols.iter_mut() {
-            if c.min > col_num {
-                c.min -= 1;
+        let mut kept = Vec::with_capacity(cols.cols.len());
+        for (mut c, (min, max)) in std::mem::take(&mut cols.cols).into_iter().zip(spans) {
+            // An entry that spans only removed columns goes with them.
+            if min >= first && max <= last {
+                continue;
             }
-            if c.max >= col_num {
-                c.max -= 1;
-            }
+            c.min = if min > last {
+                min - count
+            } else {
+                min.min(first)
+            };
+            c.max = if max > last {
+                max - count
+            } else {
+                max.min(first - 1)
+            };
+            kept.push(c);
         }
+        cols.cols = kept;
 
         // Remove the Cols wrapper if it's now empty.
         if cols.cols.is_empty() {

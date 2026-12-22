@@ -10,7 +10,6 @@ use sheetkit_xml::worksheet::{CellFormula, WorksheetXml};
 
 use crate::cell_ref_shift::shift_cell_references_with_abs_and_scope;
 use crate::error::Result;
-#[cfg(test)]
 use crate::formula::budget::FormulaBudget;
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
@@ -18,6 +17,7 @@ use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 #[derive(Debug)]
 pub(crate) struct SharedFormulaIndex {
     masters: HashMap<u32, Master>,
+    names_a_sheet: bool,
 }
 
 #[derive(Debug)]
@@ -32,12 +32,17 @@ struct Master {
 /// a master outside its own range still counts.
 pub(crate) fn build_index(ws: &WorksheetXml) -> SharedFormulaIndex {
     let mut masters = HashMap::new();
+    let mut names_a_sheet = false;
     for row in &ws.sheet_data.rows {
         for cell in &row.cells {
             let Some(formula) = cell.f.as_deref() else {
                 continue;
             };
-            let (Some(si), Some(text)) = (group(formula), own_text(formula)) else {
+            let Some(text) = own_text(formula) else {
+                continue;
+            };
+            names_a_sheet = names_a_sheet || text.contains('!');
+            let Some(si) = group(formula) else {
                 continue;
             };
             masters.entry(si).or_insert_with(|| Master {
@@ -47,7 +52,29 @@ pub(crate) fn build_index(ws: &WorksheetXml) -> SharedFormulaIndex {
             });
         }
     }
-    SharedFormulaIndex { masters }
+    SharedFormulaIndex {
+        masters,
+        names_a_sheet,
+    }
+}
+
+impl SharedFormulaIndex {
+    /// Whether the text of any formula cell, shared or not, may contain a
+    /// sheet name. Without one, no cell of the sheet refers to another sheet.
+    pub(crate) fn names_a_sheet(&self) -> bool {
+        self.names_a_sheet
+    }
+
+    /// The groups whose master text matches `is_wanted`, in ascending order.
+    pub(crate) fn groups_where(&self, is_wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+        let wanted = self.masters.iter();
+        let mut groups: Vec<u32> = wanted
+            .filter(|(_, master)| is_wanted(&master.text))
+            .map(|(&si, _)| si)
+            .collect();
+        groups.sort_unstable();
+        groups
+    }
 }
 
 /// The group index of a follower: a shared formula cell without text of its
@@ -99,41 +126,65 @@ pub(crate) fn follower_text(
     .map(Some)
 }
 
-/// Rewrites every cell of group `si` as a plain formula and removes `t`,
-/// `ref`, `si`. Cached values stay. Followers of a group without a master
-/// have no text to derive and are left as they are.
+/// Rewrites every cell of the given groups as a plain formula and removes
+/// `t`, `ref`, `si`. Cached values stay. Followers of a group without a
+/// master have no text to derive and are left as they are.
 ///
 /// The work is charged to `budget`, a mutation budget, before any cell
 /// changes: on error `ws` is unchanged. A second call finds no such group and
 /// does nothing.
-#[cfg(test)]
-pub(crate) fn materialize_group(
+pub(crate) fn materialize_groups(
     ws: &mut WorksheetXml,
-    si: u32,
+    groups: &[u32],
     budget: &mut FormulaBudget,
 ) -> Result<()> {
-    materialize(ws, Some(si), budget)
+    let members = plan_members(ws, Some(groups), budget)?;
+    replace_members(ws, members);
+    Ok(())
 }
 
-/// Applies [`materialize_group`] to every group of the sheet, with one budget
-/// and all or nothing.
-#[cfg(test)]
+/// Applies [`materialize_groups`] to every group of the sheet.
 pub(crate) fn materialize_all(ws: &mut WorksheetXml, budget: &mut FormulaBudget) -> Result<()> {
-    materialize(ws, None, budget)
+    let members = plan_members(ws, None, budget)?;
+    replace_members(ws, members);
+    Ok(())
 }
 
-/// Materializes group `only`, or every group.
-#[cfg(test)]
-fn materialize(ws: &mut WorksheetXml, only: Option<u32>, budget: &FormulaBudget) -> Result<()> {
-    let index = build_index(ws);
-    // The position of each member and the text it gets, `None` for its own.
-    let mut members: Vec<(usize, usize, Option<String>)> = Vec::new();
+/// Charges to `budget` what [`materialize_groups`] charges for `groups`, or
+/// [`materialize_all`] for `None`, and changes nothing. An edit that
+/// materializes groups of several sheets checks all of them this way first.
+pub(crate) fn check_materialization(
+    ws: &WorksheetXml,
+    groups: Option<&[u32]>,
+    budget: &mut FormulaBudget,
+) -> Result<()> {
+    plan_members(ws, groups, budget).map(drop)
+}
+
+/// Row and cell position of a group member and the text it gets, `None` when it
+/// keeps its own.
+type Member = (usize, usize, Option<String>);
+
+/// The members of the groups `only`, or of every group, charged to `budget`.
+fn plan_members(
+    ws: &WorksheetXml,
+    only: Option<&[u32]>,
+    budget: &FormulaBudget,
+) -> Result<Vec<Member>> {
+    let mut index = build_index(ws);
+    if let Some(only) = only {
+        index.masters.retain(|si, _| only.contains(si));
+    }
+    let mut members = Vec::new();
+    if index.masters.is_empty() {
+        return Ok(members);
+    }
     for (row_pos, row) in ws.sheet_data.rows.iter().enumerate() {
         for (cell_pos, cell) in row.cells.iter().enumerate() {
             let Some(formula) = cell.f.as_deref() else {
                 continue;
             };
-            let Some(si) = group(formula).filter(|&si| only.is_none_or(|only| only == si)) else {
+            let Some(si) = group(formula) else {
                 continue;
             };
             let Some(master) = index.masters.get(&si) else {
@@ -151,6 +202,11 @@ fn materialize(ws: &mut WorksheetXml, only: Option<u32>, budget: &FormulaBudget)
             members.push((row_pos, cell_pos, text));
         }
     }
+    Ok(members)
+}
+
+/// Turns the planned members into plain formulas.
+fn replace_members(ws: &mut WorksheetXml, members: Vec<Member>) {
     for (row_pos, cell_pos, text) in members {
         if let Some(formula) = &mut ws.sheet_data.rows[row_pos].cells[cell_pos].f {
             formula.t = None;
@@ -161,7 +217,6 @@ fn materialize(ws: &mut WorksheetXml, only: Option<u32>, budget: &FormulaBudget)
             }
         }
     }
-    Ok(())
 }
 
 /// The group index of a member of a shared formula, master or follower.
@@ -331,10 +386,10 @@ mod tests {
         let mut ws = sheet(&before);
         // A second call changes nothing.
         for _ in 0..2 {
-            materialize_group(&mut ws, 0, &mut budget()).unwrap();
+            materialize_groups(&mut ws, &[0], &mut budget()).unwrap();
             assert_eq!(stored(&ws), group_0);
         }
-        materialize_group(&mut ws, 2, &mut budget()).unwrap();
+        materialize_groups(&mut ws, &[2], &mut budget()).unwrap();
         assert_eq!(stored(&ws), group_0);
         for _ in 0..2 {
             materialize_all(&mut ws, &mut budget()).unwrap();
@@ -350,7 +405,7 @@ mod tests {
                 ("B2", Some(0), None, None),
                 ("B3", Some(0), None, None),
             ]);
-            materialize_group(&mut ws, 0, &mut budget()).unwrap();
+            materialize_groups(&mut ws, &[0], &mut budget()).unwrap();
             let row = ws.sheet_data.rows.iter_mut();
             for cell in row.flat_map(|row| &mut row.cells) {
                 if cell.r.as_str() == overwritten {

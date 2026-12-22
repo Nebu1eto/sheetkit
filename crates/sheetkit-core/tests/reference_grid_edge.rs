@@ -122,8 +122,8 @@ fn stored_data_pushed_off_the_grid_is_an_error() {
     let mut link = Workbook::new();
     link.set_cell_hyperlink(
         "Sheet1",
-        "A1",
-        HyperlinkType::Internal("Sheet1!B1048576".into()),
+        "B1048576",
+        HyperlinkType::Internal("Sheet1!A1".into()),
         None,
         None,
     )

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
 use sheetkit_xml::chart::ChartSpace;
@@ -87,6 +87,7 @@ use crate::chart::ChartConfig;
 use crate::comment::CommentConfig;
 use crate::conditional::ConditionalFormatRule;
 use crate::error::{Error, Result};
+use crate::formula::shared::SharedFormulaIndex;
 use crate::image::ImageConfig;
 use crate::pivot::{PivotTableConfig, PivotTableInfo};
 use crate::protection::WorkbookProtectionConfig;
@@ -112,6 +113,7 @@ mod io;
 pub mod open_options;
 pub(crate) mod package_reader;
 mod raw_chart;
+mod ref_holders;
 mod sheet_ops;
 mod source;
 #[cfg(test)]
@@ -334,6 +336,9 @@ pub struct Workbook {
     /// are written by streaming from their temp files instead of serializing
     /// the (empty placeholder) WorksheetXml.
     streamed_sheets: HashMap<usize, crate::stream::StreamedSheetData>,
+    /// Shared formulas by sheet index, collected on demand. An entry exists
+    /// only while the formulas of its sheet are unchanged.
+    shared_formulas: Mutex<HashMap<usize, Arc<SharedFormulaIndex>>>,
     /// Backing storage for the xlsx package, retained for lazy part access.
     package_source: Option<PackageSource>,
     /// Read mode used when this workbook was opened.
@@ -537,9 +542,36 @@ impl Workbook {
             SheetKind::Worksheet,
             "an opaque sheet has no typed content to save"
         );
+        self.forget_shared_formulas(idx);
         if idx < self.sheet_dirty.len() {
             self.sheet_dirty[idx] = true;
         }
+    }
+
+    /// The shared formulas of the sheet at `idx`, collected once and kept until
+    /// the sheet is mutated. Deferred sheets are hydrated.
+    pub(crate) fn shared_formula_index(&self, idx: usize) -> Result<Arc<SharedFormulaIndex>> {
+        let kept = || {
+            self.shared_formulas
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(index) = kept().get(&idx) {
+            return Ok(Arc::clone(index));
+        }
+        let worksheet = self.worksheet_ref_by_index(idx)?;
+        let index = Arc::new(crate::formula::shared::build_index(worksheet));
+        kept().insert(idx, Arc::clone(&index));
+        Ok(index)
+    }
+
+    /// Drop what [`Self::shared_formula_index`] keeps for the sheet at `idx`,
+    /// because its formulas change.
+    fn forget_shared_formulas(&mut self, idx: usize) {
+        self.shared_formulas
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&idx);
     }
 
     pub(crate) fn remember_raw_graph_part(&mut self, path: String, bytes: Vec<u8>) {
@@ -664,6 +696,10 @@ impl Workbook {
             "sheet_paths or sheet_kinds desync"
         );
         self.sheet_name_index.clear();
+        self.shared_formulas
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         for (i, (name, _ws_lock)) in self.worksheets.iter().enumerate() {
             self.sheet_name_index.insert(name.clone(), i);
         }
@@ -697,6 +733,7 @@ impl Workbook {
             // placeholder (filtered-out sheet with WorksheetXml::default()).
             // Replace the placeholder with properly parsed data.
             if !self.sheet_materialized.get(idx).copied().unwrap_or(true) {
+                self.forget_shared_formulas(idx);
                 if let Some(Some(bytes)) = self.raw_sheet_xml.get(idx) {
                     let ws = io::deserialize_worksheet_xml_with_row_limit(
                         std::io::Cursor::new(bytes.as_slice()),

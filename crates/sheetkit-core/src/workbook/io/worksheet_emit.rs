@@ -516,33 +516,6 @@ pub(crate) fn captured_sparklines(ext_lst: &[XmlFragment]) -> Vec<SparklineConfi
         .collect()
 }
 
-/// Move the sparklines in the captured extension list `ext_lst` along with a
-/// structural edit, which keeps the settings that [`SparklineConfig`] lacks.
-/// `data_ranges` and `locations` map each changed reference to its new text.
-pub(crate) fn move_captured_sparklines(
-    ext_lst: &mut [XmlFragment],
-    data_ranges: &HashMap<String, String>,
-    locations: &HashMap<String, String>,
-) {
-    for ext in ext_lst
-        .iter_mut()
-        .filter(|ext| OwnedExtension::Sparklines.holds(ext))
-    {
-        ext.for_each_mut(&mut |element| {
-            let moved = match element.name.as_str() {
-                "xm:f" => data_ranges,
-                "xm:sqref" => locations,
-                _ => return,
-            };
-            if let [XmlFragmentChild::Text(text)] = element.children.as_mut_slice() {
-                if let Some(reference) = moved.get(text.as_str()) {
-                    text.clone_from(reference);
-                }
-            }
-        });
-    }
-}
-
 /// Parse sparkline configurations from raw worksheet XML content.
 pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<SparklineConfig> {
     use crate::sparkline::SparklineType;

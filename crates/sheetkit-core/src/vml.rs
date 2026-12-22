@@ -14,6 +14,7 @@ use quick_xml::Reader;
 use sheetkit_xml::namespace_resolver::NamespaceResolver;
 
 use crate::utils::cell_ref::cell_name_to_coordinates;
+use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// Default comment box width in columns (roughly 2 columns).
 const DEFAULT_COMMENT_WIDTH_COLS: u32 = 2;
@@ -205,7 +206,6 @@ pub(crate) fn sync_note_shapes<'a>(
 /// cell and stays on the grid. Everything else keeps its bytes. Returns `None`
 /// when the VML cannot be parsed, a note shape does not name its cell, or no
 /// shape remains.
-#[cfg(test)]
 pub(crate) fn move_note_shapes(
     vml_bytes: &[u8],
     mut moved: impl FnMut(NoteCell) -> Option<NoteCell>,
@@ -242,24 +242,114 @@ pub(crate) fn move_note_shapes(
 
 /// `anchor` moved by the distance between two cells, less where the box would
 /// leave the grid. Returns `None` for text that is not an anchor.
-#[cfg(test)]
 fn move_anchor(anchor: &str, from: NoteCell, to: NoteCell) -> Option<String> {
-    use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
+    let anchor = parse_anchor(anchor)?;
+    let moved = anchor_area(&anchor).moved_by(
+        i64::from(to.0) - i64::from(from.0),
+        i64::from(to.1) - i64::from(from.1),
+    );
+    Some(anchor_text(&anchor, moved))
+}
 
+/// The numbers of an `x:Anchor` text: left column, offset, top row, offset,
+/// right column, offset, bottom row, offset.
+type Anchor = [i64; 8];
+
+fn parse_anchor(anchor: &str) -> Option<Anchor> {
     let parsed: Result<Vec<i64>, _> = anchor.split(',').map(|part| part.trim().parse()).collect();
-    let mut values = <[i64; 8]>::try_from(parsed.ok()?).ok()?;
-    // Left column, offset, top row, offset, right column, offset, bottom row, offset.
-    for (first, last, from, to, size) in [
-        (0, 4, from.1, to.1, MAX_COLUMNS),
-        (2, 6, from.0, to.0, MAX_ROWS),
-    ] {
-        let room_before = -values[first].max(0);
-        let room_after = i64::from(size) - 1 - values[last].clamp(0, i64::from(size) - 1);
-        let distance = (i64::from(to) - i64::from(from)).clamp(room_before, room_after);
-        values[first] = values[first].saturating_add(distance);
-        values[last] = values[last].saturating_add(distance);
+    Anchor::try_from(parsed.ok()?).ok()
+}
+
+fn anchor_area(anchor: &Anchor) -> BoxArea {
+    BoxArea {
+        from: (anchor[2], anchor[0]),
+        to: (anchor[6], anchor[4]),
     }
-    Some(values.map(|value| value.to_string()).join(", "))
+}
+
+/// The text of `anchor` with its corners in the cells of `area`.
+fn anchor_text(anchor: &Anchor, area: BoxArea) -> String {
+    let mut values = *anchor;
+    (values[2], values[0]) = area.from;
+    (values[6], values[4]) = area.to;
+    values.map(|value| value.to_string()).join(", ")
+}
+
+/// The cells that hold the first and the last corner of a box, each as
+/// zero-based row and column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BoxArea {
+    pub(crate) from: (i64, i64),
+    pub(crate) to: (i64, i64),
+}
+
+impl BoxArea {
+    /// The box moved with its size kept, less far where it would leave the
+    /// grid.
+    pub(crate) fn moved_by(self, rows: i64, columns: i64) -> Self {
+        let distance = |first: i64, last: i64, wanted: i64, size: u32| {
+            let end = i64::from(size) - 1;
+            wanted.clamp(-first.max(0), end - last.clamp(0, end))
+        };
+        let rows = distance(self.from.0, self.to.0, rows, MAX_ROWS);
+        let columns = distance(self.from.1, self.to.1, columns, MAX_COLUMNS);
+        let moved =
+            |(row, column): (i64, i64)| (row.saturating_add(rows), column.saturating_add(columns));
+        Self {
+            from: moved(self.from),
+            to: moved(self.to),
+        }
+    }
+}
+
+/// A shape of a VML drawing that stands on the grid and is not a note, such as
+/// a form control or the picture of an embedded object.
+#[derive(Debug)]
+pub(crate) struct ControlShape {
+    /// The number that a `control` element of the worksheet calls `shapeId`.
+    pub(crate) id: Option<u32>,
+    anchor: Option<(Range<usize>, Anchor)>,
+    /// The references in its linked cell and list range, with their places.
+    pub(crate) links: Vec<(Range<usize>, String)>,
+}
+
+impl ControlShape {
+    /// The cells under the corners of the shape.
+    pub(crate) fn area(&self) -> Option<BoxArea> {
+        self.anchor.as_ref().map(|(_, anchor)| anchor_area(anchor))
+    }
+
+    /// The edit that puts the corners of the shape into the cells of `area`.
+    pub(crate) fn move_to(&self, area: BoxArea) -> Option<TextEdit> {
+        let (range, anchor) = self.anchor.as_ref()?;
+        Some((range.clone(), anchor_text(anchor, area)))
+    }
+}
+
+/// The control shapes in document order. Returns `None` when the VML cannot be
+/// parsed.
+pub(crate) fn control_shapes(vml: &str) -> Option<Vec<ControlShape>> {
+    let mut controls = Vec::new();
+    for shape in scan_vml_shapes(vml)? {
+        if !shape.is_control {
+            continue;
+        }
+        let anchor = shape.texts[ANCHOR].clone().and_then(|range| {
+            let anchor = parse_anchor(vml.get(range.clone())?)?;
+            Some((range, anchor))
+        });
+        let mut links = Vec::with_capacity(shape.links.len());
+        for range in shape.links {
+            let text = quick_xml::escape::unescape(vml.get(range.clone())?).ok()?;
+            links.push((range, text.into_owned()));
+        }
+        controls.push(ControlShape {
+            id: shape.id,
+            anchor,
+            links,
+        });
+    }
+    Some(controls)
 }
 
 /// Default shapes for the notes on `cells`. `namespaces` is added to the
@@ -299,14 +389,17 @@ fn is_vml_shape(namespaces: &NamespaceResolver, name: QName<'_>) -> bool {
         && in_namespace(&namespaces.resolve_element(name).0, VML_NS, b"v")
 }
 
-fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> bool {
-    element.local_name().as_ref() == "ClientData"
+/// Whether an Excel `ClientData` element makes its shape a note. `None` for
+/// every other element.
+fn client_data_is_note(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> Option<bool> {
+    let is_client_data = element.local_name().as_ref() == "ClientData"
         && in_namespace(
             &namespaces.resolve_element(element.name()).0,
             EXCEL_NS,
             b"x",
-        )
-        && element
+        );
+    is_client_data.then(|| {
+        element
             .attributes()
             .flatten()
             .find(|attr| attr.key.as_ref().as_bytes() == b"ObjectType")
@@ -316,23 +409,47 @@ fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>)
                     .map(|value| value.into_owned())
             })
             .is_some_and(|value| value.trim() == "Note")
+    })
 }
 
-/// An outermost VML `shape` element and, for a note, the text ranges that tell
-/// where it is.
+/// The number in the shape ID `_x0000_s1025`. A shape with a name of its own
+/// has it in `o:spid`.
+fn shape_number(element: &BytesStart<'_>) -> Option<u32> {
+    element.attributes().flatten().find_map(|attribute| {
+        let is_id = matches!(attribute.key.local_name().as_ref(), "id" | "spid");
+        let value = attribute.value.trim();
+        value
+            .strip_prefix("_x0000_s")
+            .filter(|_| is_id)?
+            .parse()
+            .ok()
+    })
+}
+
+/// An outermost VML `shape` element and, for a note or a control, the text
+/// ranges that tell where it is.
 #[derive(Debug)]
 struct ScannedShape {
     range: Range<usize>,
+    id: Option<u32>,
     is_note: bool,
+    /// Whether it stands on the grid without being a note.
+    is_control: bool,
     /// Text ranges of the elements at [`ROW`], [`COLUMN`] and [`ANCHOR`].
     texts: [Option<Range<usize>>; 3],
+    /// Text ranges of the elements [`LINK_ELEMENTS`] of a control.
+    links: Vec<Range<usize>>,
 }
+
+/// Elements of a control that name cells: the linked cell, the list range, and
+/// the cell that a text box shows.
+const LINK_ELEMENTS: [&str; 3] = ["FmlaLink", "FmlaRange", "FmlaTxbx"];
 
 /// Index of the note's row in [`ScannedShape::texts`].
 const ROW: usize = 0;
 /// Index of the note's column in [`ScannedShape::texts`].
 const COLUMN: usize = 1;
-/// Index of the position of the note's box in [`ScannedShape::texts`].
+/// Index of the position of the box in [`ScannedShape::texts`].
 const ANCHOR: usize = 2;
 
 impl ScannedShape {
@@ -370,15 +487,20 @@ fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape>> {
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 if let Some(shape) = open_shape.as_mut() {
-                    if is_note_client_data(&namespaces, e) {
-                        shape.is_note = true;
+                    match client_data_is_note(&namespaces, e) {
+                        Some(true) => shape.is_note = true,
+                        Some(false) => shape.is_control = true,
+                        None => {}
                     }
                     text_start = event_end;
                 } else if is_vml_shape(&namespaces, e.name()) {
                     let mut shape = ScannedShape {
                         range: event_start..event_start,
+                        id: shape_number(e),
                         is_note: false,
+                        is_control: false,
                         texts: [None, None, None],
+                        links: Vec::new(),
                     };
                     if matches!(event, Event::Empty(_)) {
                         shape.range.end = event_end;
@@ -394,18 +516,25 @@ fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape>> {
                         shape.range.end = event_end;
                         shapes.push(shape);
                     }
-                } else if let Some(shape) = open_shape.as_mut().filter(|shape| shape.is_note) {
+                } else if let Some(shape) = open_shape
+                    .as_mut()
+                    .filter(|shape| shape.is_note || shape.is_control)
+                {
+                    let namespace = namespaces.resolve_element(e.name()).0;
+                    if !in_namespace(&namespace, EXCEL_NS, b"x") {
+                        continue;
+                    }
                     let field = match e.local_name().as_ref() {
                         "Row" => ROW,
                         "Column" => COLUMN,
                         "Anchor" => ANCHOR,
+                        name if shape.is_control && LINK_ELEMENTS.contains(&name) => {
+                            shape.links.push(text_start..event_start);
+                            continue;
+                        }
                         _ => continue,
                     };
-                    let text = &mut shape.texts[field];
-                    let namespace = namespaces.resolve_element(e.name()).0;
-                    if text.is_none() && in_namespace(&namespace, EXCEL_NS, b"x") {
-                        *text = Some(text_start..event_start);
-                    }
+                    shape.texts[field].get_or_insert(text_start..event_start);
                 }
             }
             Event::Eof => break,
@@ -415,8 +544,11 @@ fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape>> {
     open_shape.is_none().then_some(shapes)
 }
 
+/// New text for a range of a document.
+pub(crate) type TextEdit = (Range<usize>, String);
+
 /// The edit that cuts `range` and one line break after it.
-fn removal(vml: &str, range: &Range<usize>) -> (Range<usize>, String) {
+fn removal(vml: &str, range: &Range<usize>) -> TextEdit {
     let rest = vml.get(range.end..).unwrap_or_default();
     let line_break = if rest.starts_with("\r\n") {
         2
@@ -428,7 +560,7 @@ fn removal(vml: &str, range: &Range<usize>) -> (Range<usize>, String) {
 
 /// `text` with each range replaced by its new content. The edits are in
 /// document order and do not overlap.
-fn splice(text: &str, edits: Vec<(Range<usize>, String)>) -> Option<String> {
+pub(crate) fn splice(text: &str, edits: Vec<TextEdit>) -> Option<String> {
     let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
     for (range, content) in edits {
