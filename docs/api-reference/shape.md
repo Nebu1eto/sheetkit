@@ -103,9 +103,10 @@ wb.addShape("Sheet1", {
 
 Returns `SheetNotFound` if `sheet` does not exist, `InvalidCellReference` if
 `from_cell` or `to_cell` is invalid, and `InvalidArgument` if a color
-is not hex text or if `line_width` is non-finite or outside `0.0..=1584.0`
-points. Passing an unknown `shapeType` string in TypeScript (or to
-`ShapeType::parse` in Rust) returns an error (`Error::Internal` in Rust).
+is not hex text (the message names the fill or the line) or if `line_width` is
+non-finite or outside `0.0..=1584.0` points. Passing an unknown `shapeType`
+string in TypeScript (or to `ShapeType::parse` in Rust) returns an error
+(`Error::Internal` in Rust).
 
 
 Configuration types

@@ -346,9 +346,10 @@ Formatting and occupancy
 
 Return the display text for a cell by applying its number format. Numeric cells
 with a format style (date, percentage, thousands separator, and so on) are
-rendered through that format code. String cells return their text as stored,
-and empty cells return an empty string. Dates of a 1904 workbook are formatted
-in that system.
+rendered through that format code. Text goes through the text section of the
+format code and is returned as stored when the code has none. Empty cells
+return an empty string, and logical values and errors ignore the number format.
+Dates of a 1904 workbook are formatted in that system.
 
 **Rust:**
 
@@ -415,7 +416,12 @@ The table below lists the Excel format features supported by `format_number` /
 | Color codes         | `[Red]0.00`, `[Color11]0`            | Color tags are parsed and stripped                                                  |
 | Currency and locale | `[$$-409]#,##0.00`                   | The currency text is shown; the locale is ignored                                   |
 | Elapsed time        | `[h]:mm`, `[mm]:ss`                  | Hours, minutes, or seconds beyond one day or hour                                   |
+| Text section        | `0;-0;0;"<"@">"`, `"x: "@`           | Applied to text; `@` stands for the text                                            |
 | Literal text        | `"text"`, `\x`                       | Quoted strings and escaped characters, kept at their position                       |
+
+The text section is the fourth section, or the last one when it contains `@`.
+`@` stands for the text: `"x: "@` shows `abc` as `x: abc`, and `0.00;;;` hides
+it. The built-in accounting formats 41 to 44 put a space on each side of text.
 
 Digits fill their placeholders from the right, `0` pads with zeros, `?` pads
 with spaces, and `#` drops insignificant zeros. The decimal point of the code

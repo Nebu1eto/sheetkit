@@ -101,11 +101,11 @@ wb.addShape("Sheet1", {
 ~~~~
 
 `sheet`가 없으면 `SheetNotFound`를, `from_cell`이나 `to_cell`이 잘못되었으면
-`InvalidCellReference`를, 색상이 16진수 텍스트가 아니거나 `line_width`가
-유한하지 않거나 `0.0..=1584.0` 포인트 범위를 벗어나면 `InvalidArgument`를
-반환합니다. TypeScript의 `addShape`(또는 Rust의 `ShapeType::parse`)에 알 수
-없는 도형 타입 문자열을 전달하면 오류(Rust에서는 `Error::Internal`)를
-반환합니다.
+`InvalidCellReference`를, 색상이 16진수 텍스트가 아니거나(메시지에 채우기인지
+선인지 표시됩니다) `line_width`가 유한하지 않거나 `0.0..=1584.0` 포인트 범위를
+벗어나면 `InvalidArgument`를 반환합니다. TypeScript의 `addShape`(또는 Rust의
+`ShapeType::parse`)에 알 수 없는 도형 타입 문자열을 전달하면 오류(Rust에서는
+`Error::Internal`)를 반환합니다.
 
 
 설정 타입

@@ -72,8 +72,8 @@ wb.unsetPanes('Sheet1');
 
 시트를 지정한 페이지 수에 맞추려면 `fit_to_width`나
 `fit_to_height`(`fitToWidth`, `fitToHeight`)를 설정하세요. 페이지 수 `0`은
-필요한 만큼의 페이지를 뜻합니다. 페이지 수가 설정된 동안에는 `scale`이 인쇄에
-적용되지 않습니다.
+필요한 만큼의 페이지를 뜻합니다. 그러면 이후 호출에서 페이지 수 없이 `scale`을
+설정할 때까지 `scale`이 인쇄에 적용되지 않습니다.
 
 ### Rust
 

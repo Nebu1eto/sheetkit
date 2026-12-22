@@ -382,8 +382,8 @@ Rust와 Node.js 전반에 새 기능을 구현할 때는 다음 단계를 따르
 
 `packages/sheetkit/__test__/*.spec.ts` 아래에 기능별 테스트 파일(예:
 `sparkline.spec.ts`, `vba.spec.ts`, `trust-level.spec.ts`)을 추가해 바인딩을
-검증하세요. 일반적인 워크북 동작을 추가하는 경우라면
-`packages/sheetkit/__test__/index.spec.ts`를 확장하세요.
+검증하세요. 일반적인 워크북 기능의 테스트는 `features/cells.spec.ts`처럼
+`packages/sheetkit/__test__/features/<feature>.spec.ts`에 작성하세요.
 
 ### 6단계: 재빌드 및 검증
 

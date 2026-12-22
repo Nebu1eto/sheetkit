@@ -168,8 +168,10 @@ are preserved.
 
 Setting a fit count turns on fit to page, and `scale` is then ignored in print,
 also when you pass both. A count of `0` means as many pages as needed, and an
-unset count means 1. Setting both counts to `0` turns fit to page off again. In
-TypeScript, an unknown orientation or paper size throws.
+unset count means 1. Setting both counts to `0`, or setting `scale` without a
+count, turns fit to page off again. The stored counts stay and apply again when
+a later call sets a count. In TypeScript, an unknown orientation or paper size
+throws.
 
 **Rust:**
 
@@ -534,6 +536,10 @@ one sheet in the workbook must remain visible at all times.
 Set the visibility state of `sheet`. Returns an `InvalidArgument` error if
 hiding `sheet` would leave no visible sheets in the workbook. Chart, dialog, and
 macro sheets can be hidden and count as visible sheets.
+
+When you hide the active sheet, the next visible sheet becomes active, or the
+nearest visible one before it when none follows. Showing the sheet again does
+not activate it.
 
 **Rust:**
 

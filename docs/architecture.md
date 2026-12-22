@@ -269,7 +269,8 @@ operation supplies a visitor that answers for each reference whether to keep,
 replace, or remove it. The walk runs twice, first as a check that changes
 nothing and then to apply the answers, so an edit that fails leaves the
 workbook unchanged. A new place that stores a cell address must be added to
-this walk. Pivot tables are not part of it.
+this walk. Pivot tables and the extensions of single rows, cells, and rules are
+not part of it.
 
 ### SharedStrings (SST)
 

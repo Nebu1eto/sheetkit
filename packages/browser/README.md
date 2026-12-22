@@ -163,10 +163,10 @@ Differences from @sheetkit/node
     call-stack exhaustion, disables the instance so every later call throws an
     error with code `GenericFailure`. Discard existing workbooks and reload the
     page or worker to recover.
- -  `evaluateFormula` on a long chain of formula cells can stop with a
-    `nesting_depth` resource-limit error where `@sheetkit/node` returns a
-    value; `calculateAll` is not affected. See
-    [Known Limitations].
+ -  One formula that nests operators and functions deeply, such as
+    `1+SUM(1+SUM(...))` beyond 55 levels, stops with a `nesting_depth`
+    resource-limit error where `@sheetkit/node` returns a value. Chains of
+    formula cells can have any length. See [Known Limitations].
  -  `workbook.fromJSON` cannot detect a `Proxy` in the browser, so it does not
     reject proxy rows up front as `@sheetkit/node` does.
  -  Paths resolve in the in-memory file system described above, not on disk.

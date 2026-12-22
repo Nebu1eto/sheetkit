@@ -152,6 +152,12 @@ Excel은 아래로 채운 수식을 한 번만 저장하고 다른 셀이 이를
 셀이 먼저 일반 수식으로 변환됩니다. 이전에는 수식을 잃거나 잘못된 셀을
 가리켰습니다. 파일 크기는 수식 텍스트만큼 늘어납니다.
 
+이제 공유 수식과 `fill_formula` / `fillFormula`에서 행 전체와 열 전체 참조도
+수식과 함께 이동합니다. `SUM(3:3)`을 한 행 아래로 채우면 `SUM(4:4)`가 됩니다.
+`Jan:Dec!A1`처럼 여러 시트에 걸친 참조도 마찬가지입니다. 1.2에서는 첫 번째 셀의
+참조가 그대로 남았습니다. 이런 참조가 시트 범위를 벗어나게 되면
+`fill_formula`는 `InvalidRowNumber`를 반환합니다.
+
 ### 참조와 이름
 
  -  수식의 시트 이름은 대소문자를 구분하지 않습니다. `Data.2024!A1`에는
@@ -167,24 +173,25 @@ Excel은 아래로 채운 수식을 한 번만 저장하고 다른 셀이 이를
 
 ### 함수 결과
 
-| 함수                                          | 1.2                                    | 1.3                                                                                |
-| --------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------- |
-| `ROUND`, `ROUNDUP`, `ROUNDDOWN`               | 이진 값을 반올림: `ROUND(1.005,2)`는 1 | 15자리 값을 반올림: 1.01                                                           |
-| `FLOOR`, `CEILING`, `LOG`                     | `FLOOR(0.3,0.1)`은 0.2                 | 0.3. `LOG(1000)`은 정확히 3                                                        |
-| `FACT`                                        | 매우 큰 인수에서 패닉 또는 제한 오류   | 171부터 `#NUM!`                                                                    |
-| `ERF`, `ERFC`                                 | 약 1E-7까지 정확                       | 약 1E-15까지 정확                                                                  |
-| `INDEX`                                       | 행 벡터나 0 인덱스에서 `#REF!`         | 행을 따라 셈. 0은 행 또는 열 전체를 선택                                           |
-| 정확히 일치하는 `MATCH`, `VLOOKUP`, `HLOOKUP` | `*`, `?`, `~`를 문자 그대로 취급       | 텍스트 조회에서 와일드카드 사용. `~`로 이스케이프                                  |
-| `SUMIF`, `AVERAGEIF`                          | 합계 범위를 지정한 그대로 사용         | 합계 범위가 첫 번째 범위와 같은 모양이 됨                                          |
-| `SUMIF(S)`, `AVERAGEIF(S)`                    | 오류 셀을 건너뜀                       | 일치하는 셀 중 첫 번째 오류를 반환                                                 |
-| `COUNTIF`와 그 밖의 조건식                    | `"<0"`과 `"*"`가 오류 셀을 셈          | 오류 셀은 자신의 코드에만 일치. `">=2/1/2024"`는 날짜를 비교                       |
-| `AND`, `OR`, `XOR`                            | 범위 안의 텍스트에서 `#VALUE!`         | 범위 안의 텍스트와 빈 셀을 무시. 모든 인수를 검사하므로 `OR(TRUE,"x")`는 `#VALUE!` |
-| `TRIM`                                        | 탭, 줄바꿈, 줄 바꿈 없는 공백도 제거   | 공백 문자만 제거                                                                   |
-| `TEXT`                                        | 텍스트에 `#VALUE!`                     | 숫자가 아닌 텍스트를 그대로 반환                                                   |
-| `WEEKDAY`, `WEEKNUM`                          | 유형 11~17에서 `#NUM!`                 | 지원하며, `WEEKNUM`은 유형 21도 지원                                               |
-| `ADDRESS`                                     | 시트 이름에 따옴표 없음                | 필요한 이름은 따옴표로 묶음. 시트 범위를 벗어나면 `#VALUE!`                        |
-| `0^0`, `POWER(0,0)`                           | 1                                      | `#NUM!`                                                                            |
-| `YEAR(1/0)` 같은 오류 인수                    | 대부분 `#VALUE!`                       | 오류 자체인 `#DIV/0!`                                                              |
+| 함수                                          | 1.2                                          | 1.3                                                                                |
+| --------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `ROUND`, `ROUNDUP`, `ROUNDDOWN`               | 이진 값을 반올림: `ROUND(1.005,2)`는 1       | 15자리 값을 반올림: 1.01                                                           |
+| `FLOOR`, `CEILING`, `LOG`                     | `FLOOR(0.3,0.1)`은 0.2. `LOG(2,1)`은 `#NUM!` | 0.3. `LOG(1000)`은 정확히 3. `LOG(2,1)`은 `#DIV/0!`                                |
+| `FACT`                                        | 매우 큰 인수에서 패닉 또는 제한 오류         | 171부터 `#NUM!`                                                                    |
+| `ERF`, `ERFC`                                 | 약 1E-7까지 정확                             | 약 1E-15까지 정확                                                                  |
+| `INDEX`                                       | 행 벡터, 0 인덱스, 음수 인덱스에서 `#REF!`   | 행을 따라 셈. 0은 행 또는 열 전체를 선택. 음수 인덱스는 `#VALUE!`                  |
+| 정확히 일치하는 `MATCH`, `VLOOKUP`, `HLOOKUP` | `*`, `?`, `~`를 문자 그대로 취급             | 텍스트 조회에서 와일드카드 사용. `~`로 이스케이프                                  |
+| `SUMIF`, `AVERAGEIF`                          | 합계 범위를 지정한 그대로 사용               | 합계 범위가 첫 번째 범위와 같은 모양이 됨                                          |
+| `SUMIF(S)`, `AVERAGEIF(S)`                    | 오류 셀을 건너뜀                             | 일치하는 셀 중 첫 번째 오류를 반환                                                 |
+| `COUNTIF`와 그 밖의 조건식                    | `"<0"`과 `"*"`가 오류 셀을 셈                | 오류 셀은 자신의 코드에만 일치. `">=2/1/2024"`는 날짜를 비교                       |
+| `AND`, `OR`, `XOR`                            | 범위 안의 텍스트에서 `#VALUE!`               | 범위 안의 텍스트와 빈 셀을 무시. 모든 인수를 검사하므로 `OR(TRUE,"x")`는 `#VALUE!` |
+| `TRIM`                                        | 탭, 줄바꿈, 줄 바꿈 없는 공백도 제거         | 공백 문자만 제거                                                                   |
+| `TEXT`                                        | 텍스트에 `#VALUE!`. `TEXT(TRUE,"0")`은 `1`   | 텍스트에 서식 코드의 텍스트 섹션을 적용. 논리값은 `TRUE`나 `FALSE`                 |
+| `WEEKDAY`, `WEEKNUM`                          | 유형 11~17에서 `#NUM!`                       | 지원하며, `WEEKNUM`은 유형 21도 지원                                               |
+| `ADDRESS`                                     | 시트 이름에 따옴표 없음                      | 필요한 이름은 따옴표로 묶음. 시트 범위를 벗어나면 `#VALUE!`                        |
+| `0^0`, `POWER(0,0)`                           | 1                                            | `#NUM!`                                                                            |
+| `ROUND(-0.4,0)`처럼 결과가 -0인 수식          | -0                                           | 0                                                                                  |
+| `YEAR(1/0)` 같은 오류 인수                    | 대부분 `#VALUE!`                             | 오류 자체인 `#DIV/0!`                                                              |
 
 비교, 조회, 조건식은 숫자를 유효 숫자 15자리로 비교하고(`0.1+0.2=0.3`은
 `TRUE`), 텍스트는 모든 문자 체계에서 대소문자를 구분하지 않고 비교합니다.
@@ -204,22 +211,25 @@ Excel은 아래로 채운 수식을 한 번만 저장하고 다른 셀이 이를
 `getCellFormattedValue`, `TEXT`는 파일 형식 표준의 자리 표시자 규칙을 따르는 새
 포매터를 함께 사용합니다.
 
-| 값과 서식 코드               | 1.2              | 1.3                                          |
-| ---------------------------- | ---------------- | -------------------------------------------- |
-| 1234, `00000`                | `1234`           | `01234`                                      |
-| 5551234567, `(000) 000-0000` | `(5551234567) -` | `(555) 123-4567`                             |
-| 0, `#,###`                   | `0`              | 빈 텍스트                                    |
-| 1, `0.##`                    | `1`              | `1.`                                         |
-| 0.5, `.00`                   | `0.50`           | `.50`                                        |
-| 0.333, `# ??/??`             | `1/3`            | 앞에 공백 두 개, 뒤에 공백 하나가 있는 `1/3` |
-| 1234.5, `[$$-409]#,##0.00`   | `1,234.50`       | `$1,234.50`                                  |
-| -5, `$0.00`                  | `$-5.00`         | `-$5.00`                                     |
-| 0.285, `0%`                  | `28%`            | `29%`                                        |
-| 123456789012, `General`      | `123456789012`   | `1.23457E+11`                                |
-| 0.00001, `General`           | `1.000000E-5`    | `1E-05`                                      |
-| 시각 16:30, `h"h"mm`         | `16h01`          | `16h30`                                      |
-| 1.5시간, `[hh]:mm`           | `1:30`           | `01:30`                                      |
-| 1월의 모든 날짜, `mmmmm`     | `01`             | `J`                                          |
+| 값과 서식 코드                | 1.2              | 1.3                                          |
+| ----------------------------- | ---------------- | -------------------------------------------- |
+| 1234, `00000`                 | `1234`           | `01234`                                      |
+| 5551234567, `(000) 000-0000`  | `(5551234567) -` | `(555) 123-4567`                             |
+| 0, `#,###`                    | `0`              | 빈 텍스트                                    |
+| 1, `0.##`                     | `1`              | `1.`                                         |
+| 0.5, `.00`                    | `0.50`           | `.50`                                        |
+| 0.333, `# ??/??`              | `1/3`            | 앞에 공백 두 개, 뒤에 공백 하나가 있는 `1/3` |
+| 1234.5, `[$$-409]#,##0.00`    | `1,234.50`       | `$1,234.50`                                  |
+| -5, `$0.00`                   | `$-5.00`         | `-$5.00`                                     |
+| 0.285, `0%`                   | `28%`            | `29%`                                        |
+| 123456789012, `General`       | `123456789012`   | `1.23457E+11`                                |
+| 0.00001, `General`            | `1.000000E-5`    | `1E-05`                                      |
+| 시각 16:30, `h"h"mm`          | `16h01`          | `16h30`                                      |
+| 1.5시간, `[hh]:mm`            | `1:30`           | `01:30`                                      |
+| 1월의 모든 날짜, `mmmmm`      | `01`             | `J`                                          |
+| 텍스트 `abc`, `0.00;;;`       | `abc`            | 빈 텍스트                                    |
+| 텍스트 `abc`, `"x: "@`        | `abc`            | `x: abc`                                     |
+| 텍스트 `abc`, 회계 서식 41~44 | `abc`            | 양쪽에 공백이 하나씩 있는 `abc`              |
 
 **대응:** 서식이 적용된 텍스트의 스냅샷을 갱신하세요. 분수나 `?`로 채워진
 공백이 필요 없으면 결과의 앞뒤 공백을 제거하세요.
@@ -272,8 +282,9 @@ API는 모든 워크북에서 날짜에 1900 시리얼을 사용하며, 셀, 스
 
 `OpenOptions::sheet_rows` / `sheetRows`를 지정해 연 워크북에서 시트를 변경하고
 저장하면 제한을 넘는 행이 사라졌습니다. 이제 시트를 변경할 수 있는 첫 작업에서
-모든 행을 로드하며, 이후 그 시트를 읽으면 모든 행이 반환됩니다. 이런 워크북에서
-행이나 열을 삽입, 삭제, 복제하는 작업은 여전히 거부됩니다.
+모든 행을 로드하며, 이후 그 시트를 읽으면 모든 행이 반환됩니다. 시트의 이름을
+바꾸거나 삭제할 때는 그 시트를 참조하는 시트마다 모든 행을 로드합니다. 이런
+워크북에서 행이나 열을 삽입, 삭제, 복제하는 작업은 여전히 거부됩니다.
 
 
 스타일과 색상
@@ -323,25 +334,36 @@ run은 대소문자와 관계없이 `#`이 있거나 없는 `RRGGBB` 또는 `AAR
 ### 시트 이름 변경과 삭제
 
 `set_sheet_name` / `setSheetName`은 시트에 대한 모든 참조를 갱신합니다. 수식,
-정의된 이름, 데이터 유효성 검사, 조건부 서식, 링크, 스파크라인, 테이블, 차트,
-양식 컨트롤, 피벗 원본이 해당합니다. `delete_sheet` / `deleteSheet`는 이 참조를
-`#REF!`로 바꿉니다. 1.2에서는 참조에 이전 이름이 남아 있었고 다음 계산에서 빈
-셀을 읽었습니다.
+정의된 이름, 데이터 유효성 검사, 조건부 서식, 링크, 스파크라인, 테이블,
+차트(트리맵 같은 확장 차트 포함), 양식 컨트롤, 피벗 원본, 피벗 차트가
+해당합니다. `delete_sheet` / `deleteSheet`는 이 참조를 `#REF!`로 바꾸며, 피벗
+원본에는 이전 이름이 남습니다. 1.2에서는 참조에 이전 이름이 남아 있었고 다음
+계산에서 빈 셀을 읽었습니다.
 
 `INDIRECT("Data!A1")`처럼 문자열 리터럴 안에 있는 텍스트는 그대로 둡니다.
 캐시된 결과는 다음 계산까지 유지됩니다. 마지막으로 표시된 시트를 삭제하면
 오류가 발생하며, `StreamWriter`로 쓴 행에서 이름을 사용하는 시트의 이름을
-바꾸거나 삭제할 때도 오류가 발생합니다. 두 작업 모두 지연 모드로 연 워크북의
-모든 시트를 한 번씩 읽고 손상된 시트가 있으면 오류를 보고합니다.
+바꾸거나 삭제할 때도 오류가 발생합니다. 시간 표시 막대가 있는 시트는 더 이상
+삭제할 수 없으므로 Excel에서 시간 표시 막대를 제거하세요. 두 작업 모두 지연
+모드로 연 워크북의 모든 시트를 한 번씩 읽고 손상된 시트가 있으면 오류를
+보고합니다.
+
+활성 시트를 삭제하거나 숨기면 다음에 있는 표시된 시트나, 없으면 앞쪽에서 가장
+가까운 표시된 시트가 활성 시트가 됩니다. 1.2에서는 숨겨진 시트가 활성 시트가
+되거나 활성 상태로 남을 수 있었습니다. 머리글의 그림처럼 삭제한 시트만 사용하던
+파트는 파일에서 제거됩니다.
 
 **대응:** 이름을 바꾼 뒤 수식을 다시 쓰는 코드를 제거하세요.
 
 ### 시트 복사와 활성화
 
 `copy_sheet` / `copySheet`는 인쇄 영역처럼 시트에 속한 이름도 복사하며, 프린터
-설정, 양식 컨트롤, Excel이 기록한 메모가 있는 시트에서 더 이상 실패하지
-않습니다. `set_active_sheet` / `setActiveSheet`는 탭 선택도 옮깁니다. 1.2에서는
-이전 탭이 선택된 채 남아 파일에 두 탭이 선택된 것으로 표시되었습니다.
+설정, 양식 컨트롤, 확장 차트, SmartArt, Excel이 기록한 메모가 있는 시트에서 더
+이상 실패하지 않습니다. 복사한 차트는 스타일과 포함된 워크북을, 복사한 양식
+컨트롤은 모든 설정을 유지합니다. 드로잉, 차트, 메모가 파일에 없는 파트를
+사용하면 복사는 `InvalidArgument`로 실패합니다. `set_active_sheet` /
+`setActiveSheet`는 탭 선택도 옮깁니다. 1.2에서는 이전 탭이 선택된 채 남아
+파일에 두 탭이 선택된 것으로 표시되었습니다.
 
 ### 차트, 대화 상자, 매크로 시트
 
@@ -405,7 +427,8 @@ invalid argument: sheet 'Chart1' is a chart sheet and cannot be read or edited
     `delete_table`은 실패하므로 슬라이서를 먼저 삭제하세요.
  -  **스파크라인.** `style`이 이제 프리셋의 색상을 설정합니다.
     `get_sparklines`는 모든 색상이 일치하면 프리셋을 반환하므로, Excel 기본
-    색상을 사용하는 그룹은 스타일 0으로 읽힙니다. `location`은 단일 셀,
+    색상을 사용하는 그룹은 스타일 0으로 읽힙니다. 스파크라인을 추가하거나
+    제거해도 나머지 스파크라인의 색상과 축은 유지됩니다. `location`은 단일 셀,
     `data_range`는 범위여야 합니다. 시트 이름은 수식에서처럼
     `'My Data'!A1:A9`와 같이 따옴표로 묶으세요.
  -  **데이터 유효성 검사.** 열 전체와 행 전체를 지정할 수 있으며
@@ -414,11 +437,25 @@ invalid argument: sheet 'Chart1' is a chart sheet and cannot be read or edited
     읽힙니다.
  -  **페이지 설정.** `fit_to_width`나 `fit_to_height`를 설정하면 페이지에
     맞춤이 켜지므로 페이지 수가 적용되고 인쇄할 때 `scale`은 무시됩니다. 0은
-    필요한 만큼의 페이지를 뜻합니다. 10~400을 벗어난 `scale`은 오류입니다.
+    필요한 만큼의 페이지를 뜻합니다. 페이지 수 없이 `scale`을 설정하면 페이지에
+    맞춤이 다시 꺼집니다. 10~400을 벗어난 `scale`은 오류입니다.
+ -  **피벗 테이블.** 이 피벗 테이블만 필터링하는 슬라이서나 시간 표시 막대가
+    있으면 `delete_pivot_table` / `deletePivotTable`이 `InvalidArgument`를
+    반환합니다. 슬라이서는 먼저 삭제하고, 시간 표시 막대는 Excel에서만 제거할
+    수 있습니다. 삭제한 피벗 테이블의 차트는 일반 차트가 됩니다.
+ -  **양식 컨트롤.** 컨트롤을 추가하거나 삭제해도 SheetKit이 만들 수 없는
+    종류를 포함한 나머지 컨트롤과 설정이 유지됩니다. 1.2에서는 매크로 같은
+    설정이 사라지거나 컨트롤이 삭제될 수 있었습니다. `get_form_controls`는 다른
+    프로그램이 기록한 컨트롤도 찾으므로 인덱스가 1.2와 다를 수 있습니다.
+ -  **조건부 서식.** 우선순위가 음수인 규칙이 있어도 시트를 읽을 수 있습니다.
+    우선순위는 0으로 읽히고 파일에서는 원래 숫자를 유지합니다.
  -  **스트리밍된 시트.** `StreamWriter`로 만든 시트에 조건부 서식이나
     하이퍼링크를 설정하면 `StreamedSheetMutation`을 반환합니다. 1.2에서는
     스트리밍한 행이 사라졌습니다.
  -  **차트.** 누적형 2D 가로 막대와 세로 막대를 완전히 겹치도록 기록합니다.
+ -  **문서 속성.** `set_doc_props`와 `set_app_props`는 `lastPrinted`나
+    `HyperlinkBase`처럼 대응하는 필드가 없는 속성을 유지합니다. 생략한 필드는
+    이전과 마찬가지로 제거됩니다.
  -  **사용자 정의 속성.** 속성 하나를 설정해도 SheetKit이 모델링하지 않는
     타입을 포함해 다른 속성이 유지됩니다. 연결된 속성은 값을 설정하면 연결이
     해제됩니다. NaN과 무한대는 거부됩니다. Node.js는 오류를 던지고, Rust에서는
@@ -525,11 +562,13 @@ Rust API
 
 `worksheet`, `workbook`, `styles`, `shared_strings`, `comments`,
 `threaded_comment`, `pivot_table`, `pivot_cache`, `slicer` 모듈의 공개 구조체
-대부분과 `chart::BarChart`, `doc_props::CustomProperty`에 새 공개 필드가
+대부분과 `chart::BarChart`, `drawing::SrgbClr`, 그리고 `doc_props`의
+`CoreProperties`, `ExtendedProperties`, `CustomProperty`에 새 공개 필드가
 추가되었습니다. 모든 필드를 나열한 리터럴은 더 이상 컴파일되지 않습니다.
 
 **대응:** `Default`를 구현하는 타입은 리터럴 끝에 `..Default::default()`를
 추가하세요. 새 필드가 `source`뿐이면 `source: Default::default()`를 설정하세요.
+`SrgbClr`에는 `alpha: None`을 추가하세요.
 
 두 타입이 변경되었습니다.
 
@@ -559,18 +598,18 @@ Rust API
 `sheetkit-core`와 `sheetkit-xml`의 다음 공개 항목은 `sheetkit`에서 내보내지
 않았고, Node.js 패키지에서 사용하지 않았으며, API로 문서화되지도 않았습니다.
 
-| 모듈                         | 제거된 항목                                                                                                                            | 대체 항목                                     |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `sheetkit_core::sheet`       | `add_sheet`, `copy_sheet`                                                                                                              | `Workbook::new_sheet`, `Workbook::copy_sheet` |
-| `sheetkit_core::sheet`       | `set_tab_color`, `get_tab_color`, `set_default_row_height`, `get_default_row_height`, `set_default_col_width`, `get_default_col_width` | `sheetkit_xml::worksheet` 필드                |
-| `sheetkit_core::row`         | `resolve_sst_value`, `parse_cell_type_value`, `duplicate_row_to`                                                                       | `try_parse_cell_type_value`, `duplicate_row`  |
-| `sheetkit_core::style`       | `StyleBuilder`                                                                                                                         | `Style` 구조체                                |
-| `sheetkit_core::page_layout` | `insert_column_page_break`, `remove_column_page_break`, `get_column_page_breaks`                                                       | 없음                                          |
-| `sheetkit_core::doc_props`   | `WorkbookSettings`, `CalcSettings`                                                                                                     | 없음                                          |
-| `sheetkit_core::pivot`       | `build_pivot_table_xml`, `build_pivot_cache_definition`                                                                                | `Workbook::add_pivot_table`                   |
-| `sheetkit_core::formula`     | `topological_sort`, `Evaluator::eval_arg`, `functions::lookup_function`, `functions::matches_criteria`                                 | 없음                                          |
-| 그 밖의 `sheetkit_core` 모듈 | `crypt::EncryptionInfo`, `control::count_vml_shapes`, `sparkline::SparklineGroupConfig`, `vml::extract_vml_comment_cells`              | 없음                                          |
-| `sheetkit_xml`               | `doc_props::ExtendedProperties::with_defaults`, `relationships::rel_types::{EXTERNAL_LINK, CHARTSHEET}`                                | 없음                                          |
+| 모듈                         | 제거된 항목                                                                                                                                                     | 대체 항목                                     |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `sheetkit_core::sheet`       | `add_sheet`, `copy_sheet`                                                                                                                                       | `Workbook::new_sheet`, `Workbook::copy_sheet` |
+| `sheetkit_core::sheet`       | `set_tab_color`, `get_tab_color`, `set_default_row_height`, `get_default_row_height`, `set_default_col_width`, `get_default_col_width`                          | `sheetkit_xml::worksheet` 필드                |
+| `sheetkit_core::row`         | `resolve_sst_value`, `parse_cell_type_value`, `duplicate_row_to`                                                                                                | `try_parse_cell_type_value`, `duplicate_row`  |
+| `sheetkit_core::style`       | `StyleBuilder`                                                                                                                                                  | `Style` 구조체                                |
+| `sheetkit_core::page_layout` | `insert_column_page_break`, `remove_column_page_break`, `get_column_page_breaks`                                                                                | 없음                                          |
+| `sheetkit_core::doc_props`   | `WorkbookSettings`, `CalcSettings`                                                                                                                              | 없음                                          |
+| `sheetkit_core::pivot`       | `build_pivot_table_xml`, `build_pivot_cache_definition`                                                                                                         | `Workbook::add_pivot_table`                   |
+| `sheetkit_core::formula`     | `topological_sort`, `Evaluator::eval_arg`, `functions::lookup_function`, `functions::matches_criteria`                                                          | 없음                                          |
+| 그 밖의 `sheetkit_core` 모듈 | `crypt::EncryptionInfo`, `control::{count_vml_shapes, strip_form_control_shapes_from_vml}`, `sparkline::SparklineGroupConfig`, `vml::extract_vml_comment_cells` | 없음                                          |
+| `sheetkit_xml`               | `doc_props::ExtendedProperties::with_defaults`, `relationships::rel_types::{EXTERNAL_LINK, CHARTSHEET}`                                                         | 없음                                          |
 
 
 새 API

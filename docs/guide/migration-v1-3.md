@@ -154,6 +154,12 @@ inserting and removing rows or columns, turns the other cells into ordinary
 formulas first. Before, they lost their formula or pointed at wrong cells. The
 file grows by the formula text.
 
+Whole rows and columns move with the formula now, in shared formulas and in
+`fill_formula` / `fillFormula`: `SUM(3:3)` filled one row down is `SUM(4:4)`.
+So do references over several sheets, such as `Jan:Dec!A1`. In 1.2 they stayed
+as in the first cell. `fill_formula` returns `InvalidRowNumber` when such a
+reference would leave the grid.
+
 ### References and names
 
  -  Sheet names in formulas match in any letter case. `Data.2024!A1` needs no
@@ -169,24 +175,25 @@ file grows by the formula text.
 
 ### Function results
 
-| Function                             | 1.2                                                 | 1.3                                                                                                    |
-| ------------------------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `ROUND`, `ROUNDUP`, `ROUNDDOWN`      | Rounded the binary value: `ROUND(1.005,2)` is 1     | Rounds the value at 15 digits: 1.01                                                                    |
-| `FLOOR`, `CEILING`, `LOG`            | `FLOOR(0.3,0.1)` is 0.2                             | 0.3; `LOG(1000)` is exactly 3                                                                          |
-| `FACT`                               | Panic or limit error for huge arguments             | `#NUM!` from 171                                                                                       |
-| `ERF`, `ERFC`                        | Accurate to about 1E-7                              | Accurate to about 1E-15                                                                                |
-| `INDEX`                              | `#REF!` for a row vector or a 0 index               | Counts along the row; 0 selects the whole row or column                                                |
-| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`  | `*`, `?`, and `~` were literal                      | Wildcards in text lookups; escape them with `~`                                                        |
-| `SUMIF`, `AVERAGEIF`                 | Used the sum range as given                         | The sum range takes the shape of the first range                                                       |
-| `SUMIF(S)`, `AVERAGEIF(S)`           | Skipped error cells                                 | Return the first error among the matching cells                                                        |
-| `COUNTIF` and other criteria         | `"<0"` and `"*"` counted error cells                | Error cells match only their own code; `">=2/1/2024"` compares dates                                   |
-| `AND`, `OR`, `XOR`                   | Text in a range gave `#VALUE!`                      | Text and blank cells in a range are ignored; every argument is checked, so `OR(TRUE,"x")` is `#VALUE!` |
-| `TRIM`                               | Also removed tabs, line breaks, and no-break spaces | Removes only the space character                                                                       |
-| `TEXT`                               | `#VALUE!` for text                                  | Returns text that is not a number unchanged                                                            |
-| `WEEKDAY`, `WEEKNUM`                 | `#NUM!` for types 11 to 17                          | Supported, and type 21 for `WEEKNUM`                                                                   |
-| `ADDRESS`                            | Sheet name without quotes                           | Quoted when the name needs it; `#VALUE!` outside the grid                                              |
-| `0^0`, `POWER(0,0)`                  | 1                                                   | `#NUM!`                                                                                                |
-| Error arguments, such as `YEAR(1/0)` | Often `#VALUE!`                                     | The error itself, `#DIV/0!`                                                                            |
+| Function                               | 1.2                                                      | 1.3                                                                                                    |
+| -------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `ROUND`, `ROUNDUP`, `ROUNDDOWN`        | Rounded the binary value: `ROUND(1.005,2)` is 1          | Rounds the value at 15 digits: 1.01                                                                    |
+| `FLOOR`, `CEILING`, `LOG`              | `FLOOR(0.3,0.1)` is 0.2; `LOG(2,1)` is `#NUM!`           | 0.3; `LOG(1000)` is exactly 3; `LOG(2,1)` is `#DIV/0!`                                                 |
+| `FACT`                                 | Panic or limit error for huge arguments                  | `#NUM!` from 171                                                                                       |
+| `ERF`, `ERFC`                          | Accurate to about 1E-7                                   | Accurate to about 1E-15                                                                                |
+| `INDEX`                                | `#REF!` for a row vector, a 0 index, or a negative index | Counts along the row; 0 selects the whole row or column; a negative index is `#VALUE!`                 |
+| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`    | `*`, `?`, and `~` were literal                           | Wildcards in text lookups; escape them with `~`                                                        |
+| `SUMIF`, `AVERAGEIF`                   | Used the sum range as given                              | The sum range takes the shape of the first range                                                       |
+| `SUMIF(S)`, `AVERAGEIF(S)`             | Skipped error cells                                      | Return the first error among the matching cells                                                        |
+| `COUNTIF` and other criteria           | `"<0"` and `"*"` counted error cells                     | Error cells match only their own code; `">=2/1/2024"` compares dates                                   |
+| `AND`, `OR`, `XOR`                     | Text in a range gave `#VALUE!`                           | Text and blank cells in a range are ignored; every argument is checked, so `OR(TRUE,"x")` is `#VALUE!` |
+| `TRIM`                                 | Also removed tabs, line breaks, and no-break spaces      | Removes only the space character                                                                       |
+| `TEXT`                                 | `#VALUE!` for text; `TEXT(TRUE,"0")` is `1`              | Formats text with the text section of the code; logical values give `TRUE` or `FALSE`                  |
+| `WEEKDAY`, `WEEKNUM`                   | `#NUM!` for types 11 to 17                               | Supported, and type 21 for `WEEKNUM`                                                                   |
+| `ADDRESS`                              | Sheet name without quotes                                | Quoted when the name needs it; `#VALUE!` outside the grid                                              |
+| `0^0`, `POWER(0,0)`                    | 1                                                        | `#NUM!`                                                                                                |
+| Results of -0, such as `ROUND(-0.4,0)` | -0                                                       | 0                                                                                                      |
+| Error arguments, such as `YEAR(1/0)`   | Often `#VALUE!`                                          | The error itself, `#DIV/0!`                                                                            |
 
 Comparisons, lookups, and criteria compare numbers at 15 significant digits
 (`0.1+0.2=0.3` is `TRUE`) and text without regard to letter case in any script.
@@ -207,22 +214,25 @@ Cells, dates, and number formats
 `getCellFormattedValue`, and `TEXT` share a new formatter that follows the
 placeholder rules of the file format standard.
 
-| Value and code               | 1.2              | 1.3                                     |
-| ---------------------------- | ---------------- | --------------------------------------- |
-| 1234, `00000`                | `1234`           | `01234`                                 |
-| 5551234567, `(000) 000-0000` | `(5551234567) -` | `(555) 123-4567`                        |
-| 0, `#,###`                   | `0`              | Empty text                              |
-| 1, `0.##`                    | `1`              | `1.`                                    |
-| 0.5, `.00`                   | `0.50`           | `.50`                                   |
-| 0.333, `# ??/??`             | `1/3`            | `1/3` with two spaces before, one after |
-| 1234.5, `[$$-409]#,##0.00`   | `1,234.50`       | `$1,234.50`                             |
-| -5, `$0.00`                  | `$-5.00`         | `-$5.00`                                |
-| 0.285, `0%`                  | `28%`            | `29%`                                   |
-| 123456789012, `General`      | `123456789012`   | `1.23457E+11`                           |
-| 0.00001, `General`           | `1.000000E-5`    | `1E-05`                                 |
-| 16:30 as a time, `h"h"mm`    | `16h01`          | `16h30`                                 |
-| 1.5 hours, `[hh]:mm`         | `1:30`           | `01:30`                                 |
-| Any January date, `mmmmm`    | `01`             | `J`                                     |
+| Value and code                          | 1.2              | 1.3                                     |
+| --------------------------------------- | ---------------- | --------------------------------------- |
+| 1234, `00000`                           | `1234`           | `01234`                                 |
+| 5551234567, `(000) 000-0000`            | `(5551234567) -` | `(555) 123-4567`                        |
+| 0, `#,###`                              | `0`              | Empty text                              |
+| 1, `0.##`                               | `1`              | `1.`                                    |
+| 0.5, `.00`                              | `0.50`           | `.50`                                   |
+| 0.333, `# ??/??`                        | `1/3`            | `1/3` with two spaces before, one after |
+| 1234.5, `[$$-409]#,##0.00`              | `1,234.50`       | `$1,234.50`                             |
+| -5, `$0.00`                             | `$-5.00`         | `-$5.00`                                |
+| 0.285, `0%`                             | `28%`            | `29%`                                   |
+| 123456789012, `General`                 | `123456789012`   | `1.23457E+11`                           |
+| 0.00001, `General`                      | `1.000000E-5`    | `1E-05`                                 |
+| 16:30 as a time, `h"h"mm`               | `16h01`          | `16h30`                                 |
+| 1.5 hours, `[hh]:mm`                    | `1:30`           | `01:30`                                 |
+| Any January date, `mmmmm`               | `01`             | `J`                                     |
+| Text `abc`, `0.00;;;`                   | `abc`            | Empty text                              |
+| Text `abc`, `"x: "@`                    | `abc`            | `x: abc`                                |
+| Text `abc`, accounting formats 41 to 44 | `abc`            | `abc` with a space on each side         |
 
 **Action:** Update snapshots of formatted text. Trim the result where fraction
 or `?` padding is unwanted.
@@ -276,7 +286,8 @@ that calls the row buffer functions or builds a `SheetStreamReader` or
 A workbook opened with `OpenOptions::sheet_rows` / `sheetRows` lost the rows
 past the limit when a sheet was changed and saved. The first operation that can
 change a sheet now loads all of its rows, and later reads of that sheet return
-every row. Inserting, removing, and duplicating rows or columns is still
+every row. Renaming or deleting a sheet does the same with each sheet that
+refers to it. Inserting, removing, and duplicating rows or columns is still
 refused in such a workbook.
 
 
@@ -330,15 +341,22 @@ Sheets
 
 `set_sheet_name` / `setSheetName` updates every reference to the sheet:
 formulas, defined names, validations, conditional formats, links, sparklines,
-tables, charts, form controls, and pivot sources. `delete_sheet` /
-`deleteSheet` turns them into `#REF!`. In 1.2 the references kept the old name,
-and the next calculation read blank cells.
+tables, charts (extended charts such as treemaps included), form controls,
+pivot sources, and pivot charts. `delete_sheet` / `deleteSheet` turns them into
+`#REF!`, except in pivot sources, which keep the old name. In 1.2 the
+references kept the old name, and the next calculation read blank cells.
 
 Text in string literals, as in `INDIRECT("Data!A1")`, stays. Cached results stay
 until the next calculation. Deleting the last visible sheet is an error, and so
 is a rename or delete while rows written by a `StreamWriter` name the sheet.
+A sheet with a timeline can no longer be deleted; remove the timeline in Excel.
 Both operations read every sheet of a lazily opened workbook once and report a
 damaged one.
+
+Deleting or hiding the active sheet activates the next visible sheet, or the
+nearest visible one before it. In 1.2 a hidden sheet could become or stay
+active. The parts that only the deleted sheet used, such as pictures in its
+header, are removed from the file.
 
 **Action:** Remove code that rewrites formulas after a rename.
 
@@ -346,9 +364,12 @@ damaged one.
 
 `copy_sheet` / `copySheet` copies names that belong to the sheet, such as its
 print area, and no longer fails for sheets with printer settings, form
-controls, or notes written by Excel. `set_active_sheet` / `setActiveSheet` also
-moves the tab selection. In 1.2 the old tab stayed selected, so the file marked
-two tabs.
+controls, extended charts, SmartArt, or notes written by Excel. Copied charts
+keep their styles and embedded workbooks, and copied form controls keep all
+their settings. A drawing, chart, or note that uses a part missing from the file
+makes the copy fail with `InvalidArgument`. `set_active_sheet` /
+`setActiveSheet` also moves the tab selection. In 1.2 the old tab stayed
+selected, so the file marked two tabs.
 
 ### Chart, dialog, and macro sheets
 
@@ -413,20 +434,34 @@ Data features and page setup
     `delete_table` fails while a slicer uses the table; delete the slicer first.
  -  **Sparklines.** `style` now sets the colors of the preset, and
     `get_sparklines` reports a preset when all its colors match, so groups with
-    Excel's default colors read as style 0. `location` must be one cell, and
-    `data_range` a range. Quote sheet names as in a formula:
-    `'My Data'!A1:A9`.
+    Excel's default colors read as style 0. Adding or removing a sparkline
+    keeps the colors and axes of the others. `location` must be one cell, and
+    `data_range` a range. Quote sheet names as in a formula: `'My Data'!A1:A9`.
  -  **Data validation.** Whole columns and rows are accepted and read back as
     `A1:A1048576` or `A2:XFD5`. Text that is not a range is
     `InvalidReference`. A rule in a file without an operator reads as
     `between`.
  -  **Page setup.** Setting `fit_to_width` or `fit_to_height` turns on fit to
     page, so the counts take effect and `scale` is ignored in print. A count of
-    0 means as many pages as needed. `scale` outside 10 to 400 is an error.
+    0 means as many pages as needed. Setting `scale` without a count turns fit
+    to page off again. `scale` outside 10 to 400 is an error.
+ -  **Pivot tables.** `delete_pivot_table` / `deletePivotTable` returns
+    `InvalidArgument` while a slicer or timeline filters only that pivot table.
+    Delete the slicer first; a timeline can only be removed in Excel. Charts of
+    the deleted pivot table become ordinary charts.
+ -  **Form controls.** Adding or deleting a control keeps the others with their
+    settings, including kinds that SheetKit cannot create. In 1.2 they could
+    lose settings such as their macro or be deleted. `get_form_controls` also
+    finds controls that other programs wrote, so indexes can differ from 1.2.
+ -  **Conditional formats.** A rule with a negative priority no longer stops the
+    sheet from opening. It reads as priority 0 and keeps its number in the file.
  -  **Streamed sheets.** Setting a conditional format or a hyperlink on a sheet
     from a `StreamWriter` returns `StreamedSheetMutation`. In 1.2 it dropped the
     streamed rows.
  -  **Charts.** Stacked 2D bars and columns are written with full overlap.
+ -  **Document properties.** `set_doc_props` and `set_app_props` keep
+    properties that have no field, such as `lastPrinted` and `HyperlinkBase`.
+    As before, a field that you leave out is removed.
  -  **Custom properties.** Setting one property keeps the others, including
     types that SheetKit does not model. A linked property loses its link when
     you set its value. NaN and infinities are rejected: Node.js throws, and in
@@ -534,13 +569,13 @@ Rust API
 
 Most public structs in the modules `worksheet`, `workbook`, `styles`,
 `shared_strings`, `comments`, `threaded_comment`, `pivot_table`,
-`pivot_cache`, and `slicer`, and `chart::BarChart` and
-`doc_props::CustomProperty`, have new public fields. A literal that names every
-field no longer compiles.
+`pivot_cache`, and `slicer`, and `chart::BarChart`, `drawing::SrgbClr`, and
+`CoreProperties`, `ExtendedProperties`, and `CustomProperty` in `doc_props`,
+have new public fields. A literal that names every field no longer compiles.
 
 **Action:** End such literals with `..Default::default()` where the type
-implements `Default`, or set `source: Default::default()` where that is the only
-new field.
+implements `Default`, or set `source: Default::default()` where that is the
+only new field. `SrgbClr` needs `alpha: None`.
 
 Two types changed:
 
@@ -570,18 +605,18 @@ warning but are planned for removal in 2.0. In Node.js,
 These public items of `sheetkit-core` and `sheetkit-xml` were not exported by
 `sheetkit`, not used by the Node.js package, and not documented as API:
 
-| Module                        | Removed items                                                                                                                          | Use instead                                   |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `sheetkit_core::sheet`        | `add_sheet`, `copy_sheet`                                                                                                              | `Workbook::new_sheet`, `Workbook::copy_sheet` |
-| `sheetkit_core::sheet`        | `set_tab_color`, `get_tab_color`, `set_default_row_height`, `get_default_row_height`, `set_default_col_width`, `get_default_col_width` | The `sheetkit_xml::worksheet` fields          |
-| `sheetkit_core::row`          | `resolve_sst_value`, `parse_cell_type_value`, `duplicate_row_to`                                                                       | `try_parse_cell_type_value`, `duplicate_row`  |
-| `sheetkit_core::style`        | `StyleBuilder`                                                                                                                         | The `Style` struct                            |
-| `sheetkit_core::page_layout`  | `insert_column_page_break`, `remove_column_page_break`, `get_column_page_breaks`                                                       | None                                          |
-| `sheetkit_core::doc_props`    | `WorkbookSettings`, `CalcSettings`                                                                                                     | None                                          |
-| `sheetkit_core::pivot`        | `build_pivot_table_xml`, `build_pivot_cache_definition`                                                                                | `Workbook::add_pivot_table`                   |
-| `sheetkit_core::formula`      | `topological_sort`, `Evaluator::eval_arg`, `functions::lookup_function`, `functions::matches_criteria`                                 | None                                          |
-| Other `sheetkit_core` modules | `crypt::EncryptionInfo`, `control::count_vml_shapes`, `sparkline::SparklineGroupConfig`, `vml::extract_vml_comment_cells`              | None                                          |
-| `sheetkit_xml`                | `doc_props::ExtendedProperties::with_defaults`, `relationships::rel_types::{EXTERNAL_LINK, CHARTSHEET}`                                | None                                          |
+| Module                        | Removed items                                                                                                                                                   | Use instead                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `sheetkit_core::sheet`        | `add_sheet`, `copy_sheet`                                                                                                                                       | `Workbook::new_sheet`, `Workbook::copy_sheet` |
+| `sheetkit_core::sheet`        | `set_tab_color`, `get_tab_color`, `set_default_row_height`, `get_default_row_height`, `set_default_col_width`, `get_default_col_width`                          | The `sheetkit_xml::worksheet` fields          |
+| `sheetkit_core::row`          | `resolve_sst_value`, `parse_cell_type_value`, `duplicate_row_to`                                                                                                | `try_parse_cell_type_value`, `duplicate_row`  |
+| `sheetkit_core::style`        | `StyleBuilder`                                                                                                                                                  | The `Style` struct                            |
+| `sheetkit_core::page_layout`  | `insert_column_page_break`, `remove_column_page_break`, `get_column_page_breaks`                                                                                | None                                          |
+| `sheetkit_core::doc_props`    | `WorkbookSettings`, `CalcSettings`                                                                                                                              | None                                          |
+| `sheetkit_core::pivot`        | `build_pivot_table_xml`, `build_pivot_cache_definition`                                                                                                         | `Workbook::add_pivot_table`                   |
+| `sheetkit_core::formula`      | `topological_sort`, `Evaluator::eval_arg`, `functions::lookup_function`, `functions::matches_criteria`                                                          | None                                          |
+| Other `sheetkit_core` modules | `crypt::EncryptionInfo`, `control::{count_vml_shapes, strip_form_control_shapes_from_vml}`, `sparkline::SparklineGroupConfig`, `vml::extract_vml_comment_cells` | None                                          |
+| `sheetkit_xml`                | `doc_props::ExtendedProperties::with_defaults`, `relationships::rel_types::{EXTERNAL_LINK, CHARTSHEET}`                                                         | None                                          |
 
 
 New APIs

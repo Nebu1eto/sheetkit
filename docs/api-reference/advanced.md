@@ -186,7 +186,9 @@ timestamps (`docProps/core.xml`).
 
 #### `set_doc_props(props)` / `setDocProps(props)`
 
-Set core document properties.
+Set core document properties. The call replaces all fields of `DocProperties`:
+a field that you leave out is removed. Properties that have no field, such as
+`lastPrinted`, `language`, and `version`, are kept.
 
 **Rust:**
 
@@ -259,7 +261,9 @@ Application properties store generator and organization metadata
 
 #### `set_app_props(props)` / `setAppProps(props)`
 
-Set application properties.
+Set application properties. The call replaces all fields of `AppProperties`: a
+field that you leave out is removed. Properties that have no field, such as
+`HyperlinkBase`, `ScaleCrop`, and the list of sheet titles, are kept.
 
 **Rust:**
 
@@ -477,8 +481,14 @@ for (const t of tables) {
 
 ### `delete_pivot_table(name)` / `deletePivotTable(name)`
 
-Delete a pivot table by name. Returns an error if the pivot table does not
-exist.
+Delete a pivot table by name. Charts of the pivot table stay as ordinary charts,
+its conditional formats become ordinary rules, and slicers or timelines that
+also filter another pivot table lose only their link to this one.
+
+Returns an error if the pivot table does not exist. Returns `InvalidArgument`
+and changes nothing while a slicer or timeline filters only this pivot table;
+the message names it. Delete the slicer first with `delete_slicer` /
+`deleteSlicer`. SheetKit cannot delete a timeline; remove it in Excel.
 
 **Rust:**
 
@@ -596,8 +606,7 @@ wb.addSparkline("Sheet1", {
 
 Retrieve all sparklines on a worksheet. `style` is set when the colors of a
 sparkline group are exactly those of a preset. Other custom colors are not
-reported, and adding or removing a sparkline on the sheet drops them; see
-[Known Limitations](../guide/known-limitations.md#a-sparkline-edit-rewrites-every-sparkline-group-of-the-sheet).
+reported. They stay in the file, also when you add or remove another sparkline.
 
 **Rust:**
 
@@ -859,14 +868,14 @@ if (runs) {
 
 Each run describes one text segment and its formatting:
 
-| Field (Rust / TS) | Rust Type        | TS Type    | Description                                                                      |
-| ----------------- | ---------------- | ---------- | -------------------------------------------------------------------------------- |
-| `text`            | `String`         | `string`   | Plain text content of this run                                                   |
-| `font`            | `Option<String>` | `string?`  | Font family name (for example, `"Arial"`)                                        |
-| `size`            | `Option<f64>`    | `number?`  | Font size in points (must be finite and `> 0`)                                   |
-| `bold`            | `bool`           | `boolean?` | Bold text flag                                                                   |
-| `italic`          | `bool`           | `boolean?` | Italic text flag                                                                 |
-| `color`           | `Option<String>` | `string?`  | `RRGGBB` or `AARRGGBB` hex color, with or without `#` (for example, `"#FF0000"`) |
+| Field (Rust / TS) | Rust Type        | TS Type    | Description                                                                                                 |
+| ----------------- | ---------------- | ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `text`            | `String`         | `string`   | Plain text content of this run                                                                              |
+| `font`            | `Option<String>` | `string?`  | Font family name (for example, `"Arial"`)                                                                   |
+| `size`            | `Option<f64>`    | `number?`  | Font size in points (must be finite and `> 0`)                                                              |
+| `bold`            | `bool`           | `boolean?` | Bold text flag                                                                                              |
+| `italic`          | `bool`           | `boolean?` | Italic text flag                                                                                            |
+| `color`           | `Option<String>` | `string?`  | `RRGGBB` or `AARRGGBB` hex color, with or without `#` (for example, `"#FF0000"`); read back as `"FFFF0000"` |
 
 ### `CellValue::RichString` (Rust only)
 

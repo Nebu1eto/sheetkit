@@ -72,7 +72,8 @@ size, orientation, print options, headers and footers, and row page breaks.
 
 To fit a sheet on a number of pages, set `fit_to_width` or `fit_to_height`
 (`fitToWidth` or `fitToHeight`). A count of `0` means as many pages as needed.
-While a count is set, `scale` has no effect in print.
+`scale` then has no effect in print until a later call sets `scale` without a
+count.
 
 ### Rust
 

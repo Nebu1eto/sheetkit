@@ -389,9 +389,9 @@ identically.
 
 Add test cases in a feature-specific spec file under
 `packages/sheetkit/__test__/*.spec.ts` (for example, `sparkline.spec.ts`,
-`vba.spec.ts`, or `trust-level.spec.ts`), or extend
-`packages/sheetkit/__test__/index.spec.ts` when adding general workbook
-coverage.
+`vba.spec.ts`, or `trust-level.spec.ts`). Tests of a general workbook feature
+belong in `packages/sheetkit/__test__/features/<feature>.spec.ts`, such as
+`features/cells.spec.ts`.
 
 ### Step 6: Rebuild and verify
 

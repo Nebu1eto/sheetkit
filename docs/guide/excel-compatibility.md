@@ -56,7 +56,7 @@ The test sheet sets `A1` empty, `A2` = `TRUE`, `A3` = `FALSE`, `A4` = text
 | -------------------------------------------------------------------------- | --------------------------------------------------- | ------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
 | `AVERAGE`, `SUM`, `MIN`, `MAX`, `COUNT` over `A1:A5`                       | `calculate_all` / `evaluate_formula`: 5, 5, 5, 5, 1 | 5, 5, 5, 5, 1 | MATCH  | Booleans, text, and empty cells inside a range argument are ignored.                                                 |
 | `AVERAGE(B1:B3)` (all empty) and `AVERAGE(A2:A4)` (only booleans and text) | `#DIV/0!`                                           | `#DIV/0!`     | MATCH  |                                                                                                                      |
-| `MIN`, `MAX`, `SUM` over `B1:B3`                                           | 0                                                   | 0             | MATCH  | SheetKit returns `SUM` of an empty range as negative zero (`-0.0`), which compares equal to 0.                       |
+| `MIN`, `MAX`, `SUM` over `B1:B3`                                           | 0                                                   | 0             | MATCH  |                                                                                                                      |
 | Direct scalar arguments: `AVERAGE(TRUE)`, `SUM("3")`, `SUM(TRUE)`          | 1, 3, 1                                             | 1, 3, 1       | MATCH  | Booleans and numeric text passed directly as scalar arguments are included.                                          |
 | `AVERAGE("x")`                                                             | `#VALUE!`                                           | `#VALUE!`     | MATCH  | `calculate_all` and `evaluate_formula` both return the error as a value.                                             |
 | `COUNT(TRUE,"3","x")`, `COUNT("3")`, `COUNT(TRUE)`                         | 2, 1, 1                                             | 2, 1, 1       | MATCH  | Booleans and numeric text passed directly to `COUNT` are counted; through cell references, only numbers are counted. |
@@ -276,6 +276,8 @@ Excel itself.
     0.0001.
  -  A negative number that rounds to zero keeps its sign: -0.001 with `0.00` is
     `-0.00`.
+ -  Digit placeholders in a text section show as their own characters, and
+    `General` in the fourth section shows the text.
  -  Serial 0 shows as 1900-01-01 and serial 60 as 1900-02-28, where Excel shows
     1/0/1900 and 2/29/1900.
  -  In a 1904 workbook, a negative date or time shows its absolute value after a
@@ -290,6 +292,9 @@ Excel itself.
     the locale.
  -  `LOOKUP`, `INDEX`, `MODE`, `IRR`, `ROWS`, and `COLUMNS` calculate arrays in
     ordinary formulas. SheetKit keeps the stored result of such formulas.
+ -  `LOG` with base 1 is `#DIV/0!`, `INDEX` with a negative row or column
+    number is `#VALUE!`, and `TEXT(TRUE,"0")` is `TRUE`.
+ -  A reference in a shared formula that would leave the grid stops at its edge.
  -  `COUNTA` over a missing sheet is 1. `FLOOR(0,0)` is `#DIV/0!`.
  -  A wildcard lookup for `*` matches empty text. `MODE` treats numbers that are
     equal at 15 digits as one value.
@@ -303,6 +308,8 @@ Excel itself.
     and drawings stay at the edge as well.
  -  `delete_sheet` writes `#REF!` in place of the whole reference. Excel keeps
     the cell behind it, as in `#REF!A1`.
+ -  Hiding or deleting the active sheet activates the next visible sheet, or
+    the nearest one before it.
  -  A form control whose linked cell is deleted links to `#REF!`.
  -  The cell text limit of 32,767 counts UTF-16 code units.
 
@@ -318,6 +325,9 @@ Excel itself.
  -  Excel opens a workbook whose only visible sheet is a chart sheet, and
     accepts retained revision and extension data in a workbook that another
     program edited.
+ -  A pivot chart becomes an ordinary chart when the name of its pivot table is
+    removed from it.
+ -  Excel ignores old sheet names in the title list of `docProps/app.xml`.
  -  `location` on an external link is joined to the target with `#`.
 
 [rust_xlsxwriter]: https://crates.io/crates/rust_xlsxwriter

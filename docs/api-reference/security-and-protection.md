@@ -399,7 +399,7 @@ wb.protectSheet("Sheet1", {
     sort: true,
 });
 
-// Protect with defaults (all actions forbidden, no password)
+// Protect with the defaults (no password)
 wb.protectSheet("Sheet1");
 ~~~~
 

@@ -183,7 +183,9 @@ wb.deleteDefinedName("LocalRange", "Sheet1");
 
 #### `set_doc_props(props)` / `setDocProps(props)`
 
-핵심 문서 속성을 설정합니다.
+핵심 문서 속성을 설정합니다. 호출할 때마다 `DocProperties`의 모든 필드를
+교체하므로 생략한 필드는 제거됩니다. `lastPrinted`, `language`, `version`처럼
+대응하는 필드가 없는 속성은 유지됩니다.
 
 **Rust:**
 
@@ -256,7 +258,9 @@ console.log(props.title);
 
 #### `set_app_props(props)` / `setAppProps(props)`
 
-애플리케이션 속성을 설정합니다.
+애플리케이션 속성을 설정합니다. 호출할 때마다 `AppProperties`의 모든 필드를
+교체하므로 생략한 필드는 제거됩니다. `HyperlinkBase`, `ScaleCrop`, 시트 제목
+목록처럼 대응하는 필드가 없는 속성은 유지됩니다.
 
 **Rust:**
 
@@ -472,7 +476,15 @@ for (const t of tables) {
 
 ### `delete_pivot_table(name)` / `deletePivotTable(name)`
 
-이름으로 피벗 테이블을 삭제합니다. 해당 피벗 테이블이 없으면 오류를 반환합니다.
+이름으로 피벗 테이블을 삭제합니다. 이 피벗 테이블의 차트는 일반 차트로 남고,
+조건부 서식은 일반 규칙이 됩니다. 다른 피벗 테이블도 필터링하는 슬라이서나 시간
+표시 막대에서는 이 피벗 테이블과의 연결만 제거됩니다.
+
+해당 피벗 테이블이 없으면 오류를 반환합니다. 이 피벗 테이블만 필터링하는
+슬라이서나 시간 표시 막대가 있으면 아무것도 변경하지 않고 `InvalidArgument`를
+반환하며, 메시지에 그 이름이 표시됩니다. 슬라이서는 `delete_slicer` /
+`deleteSlicer`로 먼저 삭제하세요. 시간 표시 막대는 SheetKit으로 삭제할 수
+없으므로 Excel에서 제거하세요.
 
 **Rust:**
 
@@ -591,10 +603,7 @@ wb.addSparkline("Sheet1", {
 
 워크시트에 등록된 모든 스파크라인을 가져옵니다. `style`은 스파크라인 그룹의
 색상이 프리셋과 정확히 일치할 때만 설정됩니다. 그 밖의 사용자 지정 색상은
-반환되지 않으며, 시트에서 스파크라인을 추가하거나 제거하면 사라집니다. 자세한
-내용은
-[알려진 제한 사항](../guide/known-limitations.md#스파크라인을-편집하면-시트의-모든-스파크라인-그룹이-다시-기록됩니다)을
-참고하세요.
+반환되지 않지만, 다른 스파크라인을 추가하거나 제거해도 파일에 그대로 남습니다.
 
 **Rust:**
 
@@ -855,14 +864,14 @@ if (runs) {
 
 각 요소는 텍스트 한 구간과 서식 속성을 나타냅니다.
 
-| 필드 (Rust / TS) | Rust 타입        | TS 타입    | 설명                                                                   |
-| ---------------- | ---------------- | ---------- | ---------------------------------------------------------------------- |
-| `text`           | `String`         | `string`   | 이 구간의 일반 텍스트 내용                                             |
-| `font`           | `Option<String>` | `string?`  | 글꼴 이름(예: `"Arial"`)                                               |
-| `size`           | `Option<f64>`    | `number?`  | 글꼴 크기(포인트, 유한한 양수)                                         |
-| `bold`           | `bool`           | `boolean?` | 굵게 표시 여부                                                         |
-| `italic`         | `bool`           | `boolean?` | 기울임꼴 표시 여부                                                     |
-| `color`          | `Option<String>` | `string?`  | `RRGGBB` 또는 `AARRGGBB` 16진수 색상. `#`은 생략 가능(예: `"#FF0000"`) |
+| 필드 (Rust / TS) | Rust 타입        | TS 타입    | 설명                                                                                          |
+| ---------------- | ---------------- | ---------- | --------------------------------------------------------------------------------------------- |
+| `text`           | `String`         | `string`   | 이 구간의 일반 텍스트 내용                                                                    |
+| `font`           | `Option<String>` | `string?`  | 글꼴 이름(예: `"Arial"`)                                                                      |
+| `size`           | `Option<f64>`    | `number?`  | 글꼴 크기(포인트, 유한한 양수)                                                                |
+| `bold`           | `bool`           | `boolean?` | 굵게 표시 여부                                                                                |
+| `italic`         | `bool`           | `boolean?` | 기울임꼴 표시 여부                                                                            |
+| `color`          | `Option<String>` | `string?`  | `RRGGBB` 또는 `AARRGGBB` 16진수 색상. `#`은 생략 가능(예: `"#FF0000"`). `"FFFF0000"`으로 읽힘 |
 
 ### `CellValue::RichString` (Rust 전용)
 

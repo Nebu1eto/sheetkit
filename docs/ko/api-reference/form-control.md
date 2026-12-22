@@ -156,6 +156,7 @@ for (const ctrl of controls) {
 ### `delete_form_control(sheet, index)` / `deleteFormControl(sheet, index)`
 
 워크시트의 컨트롤 목록에서 0부터 시작하는 인덱스로 양식 컨트롤을 삭제합니다.
+시트의 다른 컨트롤과 메모는 그대로 유지됩니다.
 
 `delete_form_control`과 `deleteFormControl`의 매개변수는 다음과 같습니다.
 
@@ -238,6 +239,8 @@ wb.deleteFormControl("Sheet1", 0);
  -  `cell_link`(TypeScript에서는 `cellLink`) 필드는 컨트롤의 값을 시트 셀에
     바인딩하며, 체크 박스와 옵션 버튼은 `TRUE`/`FALSE`를, 스핀 버튼과 스크롤
     바는 숫자 값을 기록합니다.
+ -  컨트롤을 추가하거나 삭제해도 나머지 컨트롤은 바뀌지 않습니다. 드롭다운,
+    목록 상자, ActiveX 컨트롤처럼 SheetKit이 만들 수 없는 종류도 마찬가지입니다.
  -  행이나 열을 편집하면 컨트롤이 연결된 셀, 목록 범위와 함께 이동하고, 시트
     이름을 바꾸면 이 참조들도 갱신됩니다. 연결된 셀이 삭제되면 링크는 `#REF!`가
     됩니다.

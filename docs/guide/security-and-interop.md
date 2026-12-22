@@ -265,19 +265,25 @@ After an edit, SheetKit writes again only the parts that the edit changes, and
 keeps in them what it does not model:
 
  -  **Worksheets**: attributes, extension lists (such as extended data
-    validation, conditional formats, and sparklines), and elements that
+    validation, conditional formats, and sparklines, also those of single
+    rows, cells, and rules), alternatives for older programs, and elements that
     SheetKit has no API for, such as protected ranges, scenarios, ignored
     errors, and embedded objects.
- -  **Styles, shared strings, and the workbook part**: custom palettes, table
-    and slicer style definitions, phonetic guides, run formatting, custom
-    views, function groups, and modern password hashes.
+ -  **Styles, shared strings, and the workbook part**: custom palettes,
+    extensions of cell formats (such as check boxes in cells), table and slicer
+    style definitions, phonetic guides, run formatting, custom views, function
+    groups, and modern password hashes.
  -  **Drawings**: an edit changes only the text of the object concerned. Groups,
     connectors, pictures, and charts that you did not touch stay as they are.
+ -  **Form controls**: macros, print settings, and controls that SheetKit
+    cannot create.
+ -  **Document properties**: properties that the setters have no field for.
  -  **Notes and threads**: formatting, box size and position, mentions, and part
     names.
  -  **Pivot tables, pivot caches, slicers, theme, and VBA**: written with their
     original bytes unless you add or delete one. Renaming a sheet changes only
-    the sheet name in a pivot cache.
+    the sheet name in a pivot cache. Deleting a pivot table removes its entry
+    from slicers and timelines that it shares.
  -  **Unknown ZIP entries**: any ZIP entry SheetKit does not explicitly handle
     (such as `customXml/`, `xl/printerSettings/`, add-in parts, or custom OPC
     parts) is copied unchanged.

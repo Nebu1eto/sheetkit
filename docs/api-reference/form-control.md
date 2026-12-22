@@ -158,6 +158,7 @@ Returns `SheetNotFound` if `sheet` does not exist.
 ### `delete_form_control(sheet, index)` / `deleteFormControl(sheet, index)`
 
 Delete a form control by its 0-based index in the worksheet's control list.
+Other controls and notes on the sheet stay as they are.
 
 The following table lists the parameters for `delete_form_control` and
 `deleteFormControl`.
@@ -242,6 +243,9 @@ with a VML fallback (`xl/drawings/vmlDrawingN.vml`) rather than DrawingML.
  -  The `cell_link` (`cellLink` in TypeScript) field binds a control's value to
     a worksheet cell: `TRUE`/`FALSE` for check boxes and option buttons, or the
     numeric value for spin buttons and scroll bars.
+ -  Adding or deleting a control leaves the others unchanged, including kinds
+    that SheetKit cannot create, such as drop-downs, list boxes, and ActiveX
+    controls.
  -  Row and column edits move a control together with its linked cell and list
     range, and renaming a sheet updates them. When the linked cell is deleted,
     the link becomes `#REF!`.

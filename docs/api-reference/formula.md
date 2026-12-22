@@ -41,8 +41,10 @@ wb.setCellFormula("Sheet1", "C1", "SUM(A1:B1)");
 
 Fill a single-column range with a formula, shifting row references by the row
 offset from the first cell in the range. Absolute row references such as `$1`
-stay fixed. Multi-column ranges and descending ranges return an
-`InvalidCellReference` error.
+stay fixed. Whole rows (`3:3`) and references over several sheets
+(`Jan:Dec!A1`) shift as well. Multi-column ranges and descending ranges return
+an `InvalidCellReference` error, and a reference that would leave the grid
+returns `InvalidRowNumber`.
 
 In Rust, use `fill_formula_with_limits` to pass explicit `FormulaLimits`.
 
@@ -491,27 +493,27 @@ operators (`+`, `-`, `*`, `/`, `^`, `&`, and comparison operators).
 
 ### Text and conversion (19)
 
-| Function      | Description                                                              |
-| ------------- | ------------------------------------------------------------------------ |
-| `LEN`         | Character length of text                                                 |
-| `LOWER`       | Convert text to lowercase                                                |
-| `UPPER`       | Convert text to uppercase                                                |
-| `TRIM`        | Remove leading, trailing, and repeated spaces (only the space character) |
-| `LEFT`        | Leftmost characters                                                      |
-| `RIGHT`       | Rightmost characters                                                     |
-| `MID`         | Substring from a starting position                                       |
-| `CONCATENATE` | Join text strings                                                        |
-| `CONCAT`      | Join text strings and ranges                                             |
-| `FIND`        | Case-sensitive substring search                                          |
-| `SEARCH`      | Case-insensitive substring search                                        |
-| `SUBSTITUTE`  | Replace matching text occurrences                                        |
-| `REPLACE`     | Replace characters by position                                           |
-| `REPT`        | Repeat text a given number of times                                      |
-| `EXACT`       | Case-sensitive exact comparison                                          |
-| `T`           | Return text value or empty string                                        |
-| `PROPER`      | Capitalize the first letter of each word                                 |
-| `VALUE`       | Convert numeric text to a number                                         |
-| `TEXT`        | Format a number with a format string; other text is returned unchanged   |
+| Function      | Description                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------- |
+| `LEN`         | Character length of text                                                                                    |
+| `LOWER`       | Convert text to lowercase                                                                                   |
+| `UPPER`       | Convert text to uppercase                                                                                   |
+| `TRIM`        | Remove leading, trailing, and repeated spaces (only the space character)                                    |
+| `LEFT`        | Leftmost characters                                                                                         |
+| `RIGHT`       | Rightmost characters                                                                                        |
+| `MID`         | Substring from a starting position                                                                          |
+| `CONCATENATE` | Join text strings                                                                                           |
+| `CONCAT`      | Join text strings and ranges                                                                                |
+| `FIND`        | Case-sensitive substring search                                                                             |
+| `SEARCH`      | Case-insensitive substring search                                                                           |
+| `SUBSTITUTE`  | Replace matching text occurrences                                                                           |
+| `REPLACE`     | Replace characters by position                                                                              |
+| `REPT`        | Repeat text a given number of times                                                                         |
+| `EXACT`       | Case-sensitive exact comparison                                                                             |
+| `T`           | Return text value or empty string                                                                           |
+| `PROPER`      | Capitalize the first letter of each word                                                                    |
+| `VALUE`       | Convert numeric text to a number                                                                            |
+| `TEXT`        | Format a number with a format string; text uses the text section, and logical values give `TRUE` or `FALSE` |
 
 ### Information (13)
 

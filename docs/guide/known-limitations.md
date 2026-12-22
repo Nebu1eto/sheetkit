@@ -244,6 +244,18 @@ complete sheet first and keep all of its rows.
     sheet and reopen the workbook.
  -  **Status**: Behaves as designed.
 
+### Ranges inside kept extensions do not move
+
+SheetKit keeps extension lists of single rows, cells, and conditional formatting
+rules, but does not interpret them. Inserting or removing rows or columns and
+renaming a sheet leave the ranges and sheet names inside them unchanged.
+Extended conditional formats, extended validations, and sparklines of the sheet
+are not affected: SheetKit updates those.
+
+ -  **Impact**: such an extension can refer to the old cells after the edit.
+ -  **Workaround**: none.
+ -  **Status**: Not scheduled.
+
 ### Some chart references are not updated by row and column edits
 
 `insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`, and `remove_col`
@@ -252,7 +264,8 @@ values, and bubble sizes). They do not update chart title references,
 multi-level category references, data label ranges, error bar ranges, or Excel
 2013 extension references (the `c15` namespace). Renaming or deleting a sheet
 leaves the same references unchanged. This applies to both charts created with
-`add_chart` and charts read from a file.
+`add_chart` and charts read from a file. In extended charts, such as treemaps
+and waterfall charts, all formulas are updated.
 
  -  **Impact**: after rows or columns are inserted or removed above or to the
     left of the referenced cells, these references continue pointing at the old
@@ -274,11 +287,12 @@ same column in Excel removes the categories from the series.
 
 ### A renamed sheet keeps its old name in a few places
 
-`set_sheet_name` / `setSheetName` updates formulas, names, rules, links, charts,
-and form controls. It does not change sheet names in string literals such as
-`INDIRECT("Data!A1")`, in shape text linked to a cell, in links stored as
-external relationships to `#Sheet!A1`, or in the sheet titles of
-`docProps/app.xml`.
+`set_sheet_name` / `setSheetName` updates formulas, names, rules, links,
+charts, pivot sources, and form controls. It does not change sheet names in
+string literals such as `INDIRECT("Data!A1")`, in shape text linked to a cell,
+in links stored as external relationships to `#Sheet!A1`, or in the sheet
+titles (`TitlesOfParts`) of `docProps/app.xml`. No sheet operation updates
+those titles, so they can also name deleted sheets.
 
  -  **Impact**: those places still name the old sheet.
  -  **Workaround**: search for the old name after a rename.
@@ -293,6 +307,28 @@ those leftover formulas display as `=SUBTOTAL(102,#REF!)`.
  -  **Impact**: orphaned totals formulas evaluate to `#REF!` in Excel.
  -  **Workaround**: clear the totals row cells after calling `delete_table`.
  -  **Status**: Not scheduled.
+
+
+Charts
+------
+
+### Some chart types are written in a form that Excel may show differently
+
+`add_chart` / `addChart` writes these chart types with other elements than the
+file format standard (ECMA-376) or the name of the type asks for:
+
+| Chart types                                                     | Written as                                                                                                       |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `scatter`, `scatterSmooth`, `scatterLine`, `bubble`, `bubble3D` | One category axis (`c:catAx`) and one value axis. These charts have numbers on both axes and need two value axes |
+| `line3D`                                                        | A `c:line3DChart` with two axis IDs. The standard requires three                                                 |
+| `surface`, `surfaceWireframe`                                   | The flat `c:surfaceChart`, the element of a contour chart, instead of `c:surface3DChart`                         |
+
+ -  **Impact**: Excel may repair or reject such a chart, or show it differently,
+    for example `surface` as a contour chart. The current output has not been
+    checked in Excel.
+ -  **Workaround**: use `surface3D` or `surfaceWireframe3D` for a surface in 3D.
+    There is none for the other types.
+ -  **Status**: Known defect of this version.
 
 
 Tables, slicers, and comments
@@ -322,16 +358,15 @@ table keeps its original content through a save and through other edits.
  -  **Workaround**: create pivot table slicers in Excel.
  -  **Status**: Not scheduled.
 
-### A sparkline edit rewrites every sparkline group of the sheet
+### Timelines cannot be edited or deleted
 
-Adding or removing a sparkline writes all groups of that sheet again from
-SheetKit's model. The model holds the fields of `SparklineConfig`, including
-style presets, but not custom colors, axis limits, or other settings. Other
-edits keep the groups unchanged.
+A timeline of an opened file is kept, but no API reads, changes, or deletes it.
+`delete_pivot_table` / `deletePivotTable` returns `InvalidArgument` while a
+timeline filters only that pivot table, and `delete_sheet` / `deleteSheet`
+returns it for a sheet that shows a timeline.
 
- -  **Impact**: custom colors and axis settings of existing sparklines on that
-    sheet are lost.
- -  **Workaround**: edit such sparklines in Excel.
+ -  **Impact**: the pivot table or the sheet cannot be deleted.
+ -  **Workaround**: remove the timeline in Excel.
  -  **Status**: Not scheduled.
 
 ### Persons stay in the file after their comments are deleted
@@ -395,12 +430,23 @@ the kind of a sheet.
 ### Some sheets cannot be copied
 
 `copy_sheet` / `copySheet` returns `InvalidArgument` for a sheet with a pivot
-table, a slicer, an embedded object, a background picture, or an image in its
-header or footer. A copied sheet refers to the original wherever a formula,
-sparkline, or chart names the original.
+table, a slicer, an embedded object, an ActiveX control, a form control with
+its own picture, a background picture, or an image in its header or footer. A
+copied sheet refers to the original wherever a formula, sparkline, chart, or
+linked cell of a form control names the original.
 
  -  **Impact**: the copy fails and changes nothing.
  -  **Workaround**: copy the sheet in Excel.
+ -  **Status**: Not scheduled.
+
+### A hidden sheet can be made active
+
+`set_active_sheet` / `setActiveSheet` accepts a hidden sheet and does not show
+it. In a file with several workbook windows it changes only the first window.
+
+ -  **Impact**: the saved file names a hidden sheet as the active one. How Excel
+    shows such a file has not been checked.
+ -  **Workaround**: check `get_sheet_visibility` / `getSheetVisibility` first.
  -  **Status**: Not scheduled.
 
 
@@ -487,8 +533,10 @@ drops the following:
     that SheetKit models;
  -  the layout hints `spans` and `x14ac:dyDescent` of rows, which Excel derives
     from the content;
- -  extension lists directly inside `sheetViews`, `conditionalFormatting`, or a
-    cell format of the stylesheet;
+ -  extension lists and `mc:AlternateContent` directly inside the `hyperlinks`
+    and `tableParts` lists of a sheet;
+ -  `mc:AlternateContent` in the stylesheet, except around number formats;
+ -  elements of `docProps/app.xml` that the file format standard does not name;
  -  custom document properties without a value, name, or valid ID.
 
 An element that SheetKit does not model must be well-formed XML and nest at most
