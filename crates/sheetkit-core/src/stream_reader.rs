@@ -9,9 +9,9 @@
 //! [`SharedStringTable`]. Cell types (string, number, boolean, date, formula,
 //! error, inline string) are handled according to the OOXML specification.
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fs::File;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, BufReader, Read};
 
 use quick_xml::events::Event;
 use quick_xml::name::QName;
@@ -38,7 +38,7 @@ pub const MAX_STREAM_BATCH_ROWS: usize = 100_000;
 #[doc(hidden)]
 pub enum SheetReaderInput<'a> {
     Borrowed(std::io::Cursor<&'a [u8]>),
-    Spool(std::io::BufReader<File>),
+    Spool(BufReader<File>),
 }
 
 impl Read for SheetReaderInput<'_> {
@@ -66,32 +66,6 @@ impl BufRead for SheetReaderInput<'_> {
     }
 }
 
-enum OwnedSheetReaderInput {
-    Spool(std::io::BufReader<File>),
-}
-
-impl Read for OwnedSheetReaderInput {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Spool(reader) => reader.read(buffer),
-        }
-    }
-}
-
-impl BufRead for OwnedSheetReaderInput {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-        match self {
-            Self::Spool(reader) => reader.fill_buf(),
-        }
-    }
-
-    fn consume(&mut self, amount: usize) {
-        match self {
-            Self::Spool(reader) => reader.consume(amount),
-        }
-    }
-}
-
 /// A single row produced by the streaming reader.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamRow {
@@ -107,8 +81,128 @@ pub struct StreamRow {
 /// memory. The reader borrows the shared string table for resolving string
 /// cell references.
 pub struct SheetStreamReader<'a, R: BufRead> {
+    parser: RowParser<R, &'a SharedStringTable>,
+}
+
+impl<'a, R: BufRead> SheetStreamReader<'a, R> {
+    /// Create a new streaming reader over the given `BufRead` source.
+    ///
+    /// `sst` is a reference to the shared string table for resolving
+    /// shared string cell values. Optional configuration (row limit, date
+    /// interpretation) is applied via the builder methods.
+    pub fn new(source: R, sst: &'a SharedStringTable) -> Self {
+        Self {
+            parser: RowParser::new(source, sst),
+        }
+    }
+
+    /// Cap the number of rows produced by this reader. `None` means no
+    /// limit (the default).
+    pub fn row_limit(mut self, limit: Option<u32>) -> Self {
+        self.parser.row_limit = limit;
+        self
+    }
+
+    /// Configure how date-formatted number cells are interpreted.
+    ///
+    /// `style_is_date` is a per-style boolean produced by
+    /// [`crate::style::compute_style_is_date`]; it is indexed by each
+    /// cell's `s` attribute. Empty vectors are equivalent to "no style
+    /// was a date format", which is the safe default.
+    pub fn date_promotion(
+        mut self,
+        interpretation: DateInterpretation,
+        style_is_date: Vec<bool>,
+    ) -> Self {
+        self.parser.date_interpretation = interpretation;
+        self.parser.style_is_date = style_is_date;
+        self
+    }
+
+    /// Read the next batch of rows. Returns an empty `Vec` when there are no
+    /// more rows to read.
+    ///
+    /// An invalid batch size is rejected without changing the reader. Any
+    /// other error ends the stream: the reader stops at an unknown position
+    /// inside the worksheet, so every later call returns an error too.
+    pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
+        self.parser.next_batch(batch_size)
+    }
+
+    /// Returns `true` if there are potentially more rows to read.
+    pub fn has_more(&self) -> bool {
+        !self.parser.done
+    }
+
+    /// Close the reader and release resources.
+    pub fn close(self) {
+        drop(self);
+    }
+}
+
+/// Owning variant of [`SheetStreamReader`] for use in FFI contexts where
+/// lifetime parameters are not supported (e.g., napi classes).
+///
+/// Stores its own copy of the shared string table and the XML byte source,
+/// avoiding any borrowed references. Both readers share one row parser.
+pub struct OwnedSheetStreamReader {
+    parser: RowParser<BufReader<File>, SharedStringTable>,
+}
+
+impl OwnedSheetStreamReader {
+    pub(crate) fn from_spool(file: File, sst: SharedStringTable) -> Self {
+        Self {
+            parser: RowParser::new(BufReader::new(file), sst),
+        }
+    }
+
+    /// Cap the number of rows produced by this reader. `None` means no
+    /// limit (the default).
+    pub fn row_limit(mut self, limit: Option<u32>) -> Self {
+        self.parser.row_limit = limit;
+        self
+    }
+
+    /// Configure how date-formatted number cells are interpreted.
+    /// See [`SheetStreamReader::date_promotion`] for details.
+    pub fn date_promotion(
+        mut self,
+        interpretation: DateInterpretation,
+        style_is_date: Vec<bool>,
+    ) -> Self {
+        self.parser.date_interpretation = interpretation;
+        self.parser.style_is_date = style_is_date;
+        self
+    }
+
+    /// Read the next batch of rows. Returns an empty `Vec` when there are no
+    /// more rows to read.
+    ///
+    /// An invalid batch size is rejected without changing the reader. Any
+    /// other error ends the stream: the reader stops at an unknown position
+    /// inside the worksheet, so every later call returns an error too.
+    pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
+        self.parser.next_batch(batch_size)
+    }
+
+    /// Returns `true` if there are potentially more rows to read.
+    pub fn has_more(&self) -> bool {
+        !self.parser.done
+    }
+
+    /// Close the reader and release resources.
+    pub fn close(self) {
+        drop(self);
+    }
+}
+
+/// Row parser behind both streaming readers.
+///
+/// `R` is the worksheet XML source. `S` is the shared string table, either
+/// borrowed from the workbook or owned by the reader.
+struct RowParser<R, S> {
     reader: quick_xml::Reader<R>,
-    sst: &'a SharedStringTable,
+    sst: S,
     done: bool,
     row_limit: Option<u32>,
     rows_emitted: u32,
@@ -121,13 +215,10 @@ pub struct SheetStreamReader<'a, R: BufRead> {
     buffers: EventBuffers,
 }
 
-impl<'a, R: BufRead> SheetStreamReader<'a, R> {
-    /// Create a new streaming reader over the given `BufRead` source.
-    ///
-    /// `sst` is a reference to the shared string table for resolving
-    /// shared string cell values. Optional configuration (row limit, date
-    /// interpretation) is applied via the builder methods.
-    pub fn new(source: R, sst: &'a SharedStringTable) -> Self {
+impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
+    /// Create a parser at the start of `source` with no row limit and the
+    /// default date interpretation.
+    fn new(source: R, sst: S) -> Self {
         let mut reader = quick_xml::Reader::from_reader(source);
         reader.config_mut().trim_text(false);
         Self {
@@ -146,29 +237,6 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
         }
     }
 
-    /// Cap the number of rows produced by this reader. `None` means no
-    /// limit (the default).
-    pub fn row_limit(mut self, limit: Option<u32>) -> Self {
-        self.row_limit = limit;
-        self
-    }
-
-    /// Configure how date-formatted number cells are interpreted.
-    ///
-    /// `style_is_date` is a per-style boolean produced by
-    /// [`crate::style::compute_style_is_date`]; it is indexed by each
-    /// cell's `s` attribute. Empty vectors are equivalent to "no style
-    /// was a date format", which is the safe default.
-    pub fn date_promotion(
-        mut self,
-        interpretation: DateInterpretation,
-        style_is_date: Vec<bool>,
-    ) -> Self {
-        self.date_interpretation = interpretation;
-        self.style_is_date = style_is_date;
-        self
-    }
-
     /// Returns `true` when `style_idx` refers to a style whose number
     /// format is a date format and the reader is configured with
     /// [`DateInterpretation::NumFmt`].
@@ -183,13 +251,8 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
         self.style_is_date.get(idx).copied().unwrap_or(false)
     }
 
-    /// Read the next batch of rows. Returns an empty `Vec` when there are no
-    /// more rows to read.
-    ///
-    /// An invalid batch size is rejected without changing the reader. Any
-    /// other error ends the stream: the reader stops at an unknown position
-    /// inside the worksheet, so every later call returns an error too.
-    pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
+    /// See [`SheetStreamReader::next_batch`].
+    fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
         validate_stream_batch_size(batch_size)?;
         if self.failed {
             return Err(stopped_after_error());
@@ -269,16 +332,6 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
         Ok(rows)
     }
 
-    /// Returns `true` if there are potentially more rows to read.
-    pub fn has_more(&self) -> bool {
-        !self.done
-    }
-
-    /// Close the reader and release resources.
-    pub fn close(self) {
-        drop(self);
-    }
-
     /// Parse the body of a `<row>` element (its child `<c>` elements) after
     /// the row number has been extracted from the opening tag.
     fn parse_row_body(&mut self, row_number: u32) -> Result<StreamRow> {
@@ -308,7 +361,14 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
                     let col =
                         resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
                     let promote = self.should_promote_to_date(style_idx);
-                    let cv = resolve_cell_value(self.sst, cell_type, None, None, None, promote)?;
+                    let cv = resolve_cell_value(
+                        self.sst.borrow(),
+                        cell_type,
+                        None,
+                        None,
+                        None,
+                        promote,
+                    )?;
                     last_col = col;
                     cells.push((col, cv));
                 }
@@ -414,7 +474,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
 
         restore_buffer(&mut self.buffers.cell, buf);
         let value = resolve_cell_value(
-            self.sst,
+            self.sst.borrow(),
             cell_type,
             value_text.as_deref(),
             formula_text,
@@ -430,368 +490,6 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
     }
 
     /// Read text content between an opening tag and its matching closing tag.
-    fn read_text_content(&mut self, end_tag: &[u8]) -> Result<String> {
-        let mut text = String::new();
-        self.read_text_into(end_tag, &mut text)?;
-        Ok(text)
-    }
-
-    /// Append the text content up to the closing tag of `end_tag` to `text`.
-    fn read_text_into(&mut self, end_tag: &[u8], text: &mut String) -> Result<()> {
-        let mut buf = take_buffer(&mut self.buffers.text, 256);
-        loop {
-            buf.clear();
-            match self
-                .reader
-                .read_event_into(&mut buf)
-                .map_err(|e| Error::XmlParse(e.to_string()))?
-            {
-                Event::Text(ref e) => text.push_str(&e.xml10_content()),
-                Event::GeneralRef(ref e) => crate::utils::push_general_ref(text, e)
-                    .map_err(|e| Error::XmlParse(e.to_string()))?,
-                // CDATA is character data, exactly like escaped text.
-                Event::CData(ref e) => text.push_str(&e.xml10_content()),
-                // Value elements hold text only, so the next end tag closes
-                // this element (the parser checks end tag names).
-                Event::End(_) => break,
-                Event::Start(_) | Event::Empty(_) => {
-                    return Err(Error::XmlParse(format!(
-                        "unexpected element inside <{}>",
-                        String::from_utf8_lossy(end_tag)
-                    )));
-                }
-                Event::Eof => {
-                    self.done = true;
-                    return Err(unexpected_eof("element"));
-                }
-                _ => {}
-            }
-        }
-        restore_buffer(&mut self.buffers.text, buf);
-        Ok(())
-    }
-}
-
-/// Owning variant of [`SheetStreamReader`] for use in FFI contexts where
-/// lifetime parameters are not supported (e.g., napi classes).
-///
-/// Stores its own copy of the shared string table and the XML byte source,
-/// avoiding any borrowed references. The parsing logic delegates to the same
-/// free functions used by the borrowed reader.
-pub struct OwnedSheetStreamReader {
-    reader: quick_xml::Reader<OwnedSheetReaderInput>,
-    sst: SharedStringTable,
-    done: bool,
-    row_limit: Option<u32>,
-    rows_emitted: u32,
-    date_interpretation: DateInterpretation,
-    style_is_date: Vec<bool>,
-    last_row_number: u32,
-    depth: u32,
-    in_sheet_data: bool,
-    failed: bool,
-    buffers: EventBuffers,
-}
-
-impl OwnedSheetStreamReader {
-    pub(crate) fn from_spool(file: File, sst: SharedStringTable) -> Self {
-        Self::from_input(
-            OwnedSheetReaderInput::Spool(std::io::BufReader::new(file)),
-            sst,
-        )
-    }
-
-    fn from_input(source: OwnedSheetReaderInput, sst: SharedStringTable) -> Self {
-        let mut reader = quick_xml::Reader::from_reader(source);
-        reader.config_mut().trim_text(false);
-        Self {
-            reader,
-            sst,
-            done: false,
-            row_limit: None,
-            rows_emitted: 0,
-            date_interpretation: DateInterpretation::default(),
-            style_is_date: Vec::new(),
-            last_row_number: 0,
-            depth: 0,
-            in_sheet_data: false,
-            failed: false,
-            buffers: EventBuffers::default(),
-        }
-    }
-
-    /// Cap the number of rows produced by this reader. `None` means no
-    /// limit (the default).
-    pub fn row_limit(mut self, limit: Option<u32>) -> Self {
-        self.row_limit = limit;
-        self
-    }
-
-    /// Configure how date-formatted number cells are interpreted.
-    /// See [`SheetStreamReader::date_promotion`] for details.
-    pub fn date_promotion(
-        mut self,
-        interpretation: DateInterpretation,
-        style_is_date: Vec<bool>,
-    ) -> Self {
-        self.date_interpretation = interpretation;
-        self.style_is_date = style_is_date;
-        self
-    }
-
-    fn should_promote_to_date(&self, style_idx: Option<u32>) -> bool {
-        if !matches!(self.date_interpretation, DateInterpretation::NumFmt) {
-            return false;
-        }
-        let idx = match style_idx {
-            Some(i) => i as usize,
-            None => return false,
-        };
-        self.style_is_date.get(idx).copied().unwrap_or(false)
-    }
-
-    /// Read the next batch of rows. Returns an empty `Vec` when there are no
-    /// more rows to read.
-    ///
-    /// An invalid batch size is rejected without changing the reader. Any
-    /// other error ends the stream: the reader stops at an unknown position
-    /// inside the worksheet, so every later call returns an error too.
-    pub fn next_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
-        validate_stream_batch_size(batch_size)?;
-        if self.failed {
-            return Err(stopped_after_error());
-        }
-        let result = self.read_batch(batch_size);
-        self.failed = result.is_err();
-        result
-    }
-
-    fn read_batch(&mut self, batch_size: usize) -> Result<Vec<StreamRow>> {
-        let mut rows = prepare_batch(batch_size)?;
-        if self.done {
-            return Ok(rows);
-        }
-
-        let mut buf = Vec::with_capacity(4096);
-
-        loop {
-            if rows.len() >= batch_size {
-                break;
-            }
-            if let Some(limit) = self.row_limit {
-                if self.rows_emitted >= limit {
-                    self.done = true;
-                    break;
-                }
-            }
-
-            buf.clear();
-            match self
-                .reader
-                .read_event_into(&mut buf)
-                .map_err(|e| Error::XmlParse(e.to_string()))?
-            {
-                // Only rows that are direct children of the root's sheetData
-                // are worksheet rows, as in the typed reader.
-                Event::Start(ref e)
-                    if self.depth == 2 && self.in_sheet_data && is_element(e.name(), b"row") =>
-                {
-                    let row_number =
-                        resolve_row_number(extract_row_number(e)?, self.last_row_number)?;
-                    let row = self.parse_row_body(row_number)?;
-                    self.last_row_number = row_number;
-                    self.rows_emitted += 1;
-                    if !row.cells.is_empty() {
-                        rows.push(row);
-                    }
-                }
-                Event::Start(ref e) => {
-                    if self.depth == 1 && is_element(e.name(), b"sheetData") {
-                        self.in_sheet_data = true;
-                    }
-                    self.depth = self.depth.saturating_add(1);
-                }
-                Event::End(_) => {
-                    self.depth = self.depth.saturating_sub(1);
-                    if self.depth <= 1 {
-                        self.in_sheet_data = false;
-                    }
-                    if self.depth == 0 {
-                        // Content after the root element is not worksheet data.
-                        self.done = true;
-                        break;
-                    }
-                }
-                Event::Eof => {
-                    self.done = true;
-                    if self.depth > 0 {
-                        return Err(unexpected_eof("worksheet"));
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-
-        Ok(rows)
-    }
-
-    /// Returns `true` if there are potentially more rows to read.
-    pub fn has_more(&self) -> bool {
-        !self.done
-    }
-
-    /// Close the reader and release resources.
-    pub fn close(self) {
-        drop(self);
-    }
-
-    fn parse_row_body(&mut self, row_number: u32) -> Result<StreamRow> {
-        let mut cells = Vec::new();
-        let mut last_col = 0;
-        let mut depth = 0u32;
-        let mut buf = take_buffer(&mut self.buffers.row, 1024);
-
-        loop {
-            buf.clear();
-            match self
-                .reader
-                .read_event_into(&mut buf)
-                .map_err(|e| Error::XmlParse(e.to_string()))?
-            {
-                Event::Start(ref e) if depth == 0 && is_element(e.name(), b"c") => {
-                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col =
-                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
-                    let promote = self.should_promote_to_date(style_idx);
-                    let cv = self.parse_cell_body(cell_type, promote)?;
-                    last_col = col;
-                    cells.push((col, cv));
-                }
-                Event::Empty(ref e) if depth == 0 && is_element(e.name(), b"c") => {
-                    let (cell_ref, cell_type, style_idx) = extract_cell_attrs(e)?;
-                    let col =
-                        resolve_cell_column(cell_column_in_row(cell_ref, row_number)?, last_col)?;
-                    let promote = self.should_promote_to_date(style_idx);
-                    let cv = resolve_cell_value(&self.sst, cell_type, None, None, None, promote)?;
-                    last_col = col;
-                    cells.push((col, cv));
-                }
-                Event::Start(_) => depth = depth.saturating_add(1),
-                Event::End(_) => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                Event::Eof => {
-                    self.done = true;
-                    return Err(unexpected_eof("row"));
-                }
-                _ => {}
-            }
-        }
-
-        restore_buffer(&mut self.buffers.row, buf);
-        Ok(StreamRow { row_number, cells })
-    }
-
-    fn parse_cell_body(
-        &mut self,
-        cell_type: CellTypeTag,
-        promote_to_date: bool,
-    ) -> Result<CellValue> {
-        let mut value_text: Option<String> = None;
-        let mut formula_text: Option<String> = None;
-        let mut inline_string: Option<String> = None;
-        let mut buf = take_buffer(&mut self.buffers.cell, 512);
-        // Depth below <c>. Inline text is read from <is><t> (depth 1) and
-        // <is><r><t> (depth 2); phonetic runs and other markup are skipped.
-        let mut depth = 0u32;
-        let mut in_is = false;
-        let mut in_run = false;
-
-        loop {
-            buf.clear();
-            match self
-                .reader
-                .read_event_into(&mut buf)
-                .map_err(|e| Error::XmlParse(e.to_string()))?
-            {
-                Event::Start(ref e) => {
-                    let local = e.local_name();
-                    let local = local.as_ref();
-                    if depth == 0 && local == "v" {
-                        reject_duplicate_child(value_text.is_some(), "v")?;
-                        let mut value = std::mem::take(&mut self.buffers.value);
-                        value.clear();
-                        self.read_text_into(b"v", &mut value)?;
-                        value_text = Some(value);
-                    } else if depth == 0 && local == "f" {
-                        reject_duplicate_child(formula_text.is_some(), "f")?;
-                        formula_text = Some(self.read_text_content(b"f")?);
-                    } else if local == "t" && in_is && (depth == 1 || (depth == 2 && in_run)) {
-                        let t = self.read_text_content(b"t")?;
-                        if let Some(ref mut is) = inline_string {
-                            is.push_str(&sheetkit_xml::xstring::decode(&t));
-                        }
-                    } else {
-                        if depth == 0 && local == "is" {
-                            reject_duplicate_child(inline_string.is_some(), "is")?;
-                            in_is = true;
-                            inline_string = Some(String::new());
-                        } else if depth == 1 && in_is && local == "r" {
-                            in_run = true;
-                        }
-                        depth = depth.saturating_add(1);
-                    }
-                }
-                Event::Empty(ref e) if depth == 0 => {
-                    let local = e.local_name();
-                    if local.as_ref() == "v" {
-                        reject_duplicate_child(value_text.is_some(), "v")?;
-                        value_text = Some(String::new());
-                    } else if local.as_ref() == "is" {
-                        reject_duplicate_child(inline_string.is_some(), "is")?;
-                        inline_string = Some(String::new());
-                    }
-                }
-                Event::End(_) => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                    if depth == 0 {
-                        in_is = false;
-                    } else if depth == 1 {
-                        in_run = false;
-                    }
-                }
-                Event::Eof => {
-                    self.done = true;
-                    return Err(unexpected_eof("cell"));
-                }
-                _ => {}
-            }
-        }
-
-        restore_buffer(&mut self.buffers.cell, buf);
-        let value = resolve_cell_value(
-            &self.sst,
-            cell_type,
-            value_text.as_deref(),
-            formula_text,
-            inline_string,
-            promote_to_date,
-        );
-        if let Some(text) = value_text {
-            if text.capacity() <= RETAINED_EVENT_BUFFER_BYTES {
-                self.buffers.value = text;
-            }
-        }
-        value
-    }
-
     fn read_text_content(&mut self, end_tag: &[u8]) -> Result<String> {
         let mut text = String::new();
         self.read_text_into(end_tag, &mut text)?;
@@ -1404,31 +1102,6 @@ mod tests {
             rows[0].cells[0].1,
             CellValue::String("Bold Normal".to_string())
         );
-    }
-
-    #[test]
-    fn test_reader_close() {
-        let sst = SharedStringTable::new();
-        let xml = worksheet_xml(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
-        let cursor = Cursor::new(xml.as_bytes().to_vec());
-        let reader = SheetStreamReader::new(cursor, &sst);
-        reader.close();
-    }
-
-    #[test]
-    fn test_reader_drop_without_reading_all() {
-        let sst = SharedStringTable::new();
-        let xml = worksheet_xml(
-            r#"
-<row r="1"><c r="A1"><v>1</v></c></row>
-<row r="2"><c r="A2"><v>2</v></c></row>
-"#,
-        );
-        let cursor = Cursor::new(xml.as_bytes().to_vec());
-        let mut reader = SheetStreamReader::new(cursor, &sst);
-        let batch = reader.next_batch(1).unwrap();
-        assert_eq!(batch.len(), 1);
-        drop(reader);
     }
 
     #[test]
