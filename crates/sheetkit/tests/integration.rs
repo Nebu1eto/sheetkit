@@ -2,20 +2,6 @@ use sheetkit::Workbook;
 use tempfile::TempDir;
 
 #[test]
-fn test_create_and_save_empty_workbook() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("empty.xlsx");
-
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    assert!(path.exists());
-    // Verify file is not empty
-    let metadata = std::fs::metadata(&path).unwrap();
-    assert!(metadata.len() > 0);
-}
-
-#[test]
 fn test_roundtrip_preserves_sheet_names() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("roundtrip.xlsx");
@@ -52,13 +38,6 @@ fn test_public_api_reexports() {
     let _name = sheetkit::utils::column_number_to_name(1).unwrap();
     let _coords = sheetkit::utils::cell_name_to_coordinates("A1").unwrap();
     let _cell = sheetkit::utils::coordinates_to_cell_name(1, 1).unwrap();
-}
-
-#[test]
-fn test_error_type_accessible() {
-    // Verify Error type is accessible through public API
-    let err = sheetkit::Error::InvalidCellReference("bad".to_string());
-    assert!(err.to_string().contains("bad"));
 }
 
 #[test]

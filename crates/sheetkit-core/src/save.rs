@@ -6,6 +6,7 @@ use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
 };
 use crate::trust::{bound_violation, Trust, UNLIMITED};
+use std::path::Path;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -187,6 +188,27 @@ pub enum SaveSymlinkPolicy {
     /// check is replaced by the new file, never written through. Use this
     /// when saving into a directory that other users can write to.
     Refuse,
+}
+
+/// Publish `bytes` at `path` through the same code path as a workbook save, for
+/// files derived from a workbook such as a CSV export.
+///
+/// The bytes go to a temporary file (prefix `.sheetkit-`) in the destination
+/// directory, which is flushed to storage and renamed over the destination; a
+/// failure leaves the previous file intact. As with a workbook save, a new file
+/// gets mode 0666 narrowed by the umask and an existing file keeps its
+/// permissions (Unix).
+///
+/// `symlinks` decides how a destination that is a symbolic link is treated.
+/// With [`SaveSymlinkPolicy::Follow`] the final target must have the same
+/// extension as `path` (for a workbook extension, the same workbook format).
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] when the destination is refused by the symlink rules,
+/// is not a regular file, or cannot be written.
+pub fn write_file_atomic(path: &Path, bytes: &[u8], symlinks: SaveSymlinkPolicy) -> Result<()> {
+    symlinks.publish(path, bytes)
 }
 
 /// Finite limits for one streamed-sheet construction operation.

@@ -110,6 +110,20 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+impl crate::save::SaveSymlinkPolicy {
+    /// Write `bytes` to `path` the way a default workbook save does, treating a
+    /// symbolic link according to `self`. The temporary file is flushed to
+    /// storage before the rename. Backs
+    /// [`write_file_atomic`](crate::save::write_file_atomic).
+    pub(crate) fn publish(self, path: &Path, bytes: &[u8]) -> Result<()> {
+        atomic_write_file(path, crate::save::SaveOptions::default(), self, |file| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })
+    }
+}
+
 fn sync_temporary_file(file: &std::fs::File) -> std::io::Result<()> {
     #[cfg(test)]
     SYNC_CALLS.with(|calls| calls.borrow_mut().push("file"));
@@ -121,17 +135,26 @@ fn sync_temporary_file(file: &std::fs::File) -> std::io::Result<()> {
 ///
 /// Fails with `InvalidInput` when `symlinks` refuses a link at `path`, when a
 /// followed link ends at a name whose extension is not of the same workbook
-/// format as `path`, or when the destination exists but is not a regular file.
+/// format as `path` (for a `path` that is not a workbook name: not the same
+/// extension), or when the destination exists but is not a regular file.
 pub(crate) fn resolve_save_destination(
     path: &Path,
     symlinks: crate::save::SaveSymlinkPolicy,
 ) -> std::io::Result<(std::path::PathBuf, Option<std::fs::Permissions>)> {
     const MAX_SYMLINK_HOPS: usize = 40;
     let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
-    let format_of = |path: &Path| {
+    let extension_of = |path: &Path| {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .and_then(WorkbookFormat::from_extension)
+            .map(str::to_ascii_lowercase)
+    };
+    let format_of =
+        |path: &Path| extension_of(path).and_then(|ext| WorkbookFormat::from_extension(&ext));
+    // A workbook path accepts a target of the same workbook format. Any other
+    // path accepts only its own extension, so it never reaches a workbook.
+    let same_kind = |path: &Path, target: &Path| match format_of(path) {
+        Some(format) => format_of(target) == Some(format),
+        None => extension_of(target) == extension_of(path),
     };
     let mut current = path.to_path_buf();
     for _ in 0..MAX_SYMLINK_HOPS {
@@ -167,9 +190,7 @@ pub(crate) fn resolve_save_destination(
             }
             _ => {}
         }
-        if current != path
-            && (format_of(&current).is_none() || format_of(&current) != format_of(path))
-        {
+        if current != path && !same_kind(path, &current) {
             return Err(invalid(format!(
                 "save destination {} is a symbolic link to {}, whose extension is not of the \
                  same workbook format",

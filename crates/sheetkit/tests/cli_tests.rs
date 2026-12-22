@@ -7,33 +7,20 @@ use std::process::Command;
 use zip::write::SimpleFileOptions;
 
 fn cli_bin() -> PathBuf {
-    // cargo test builds the test binary in the target directory.
-    // The CLI binary is built separately with the "cli" feature.
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.pop(); // crates/
-    path.pop(); // project root
-    path.push("target");
-    path.push("debug");
-    path.push("sheetkit");
-    path
+    PathBuf::from(env!("CARGO_BIN_EXE_sheetkit"))
 }
 
+/// Temporary directory for the shared fixtures, inside the target directory.
 fn fixture_path() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.push("tests");
-    path.push("fixtures");
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-fixtures");
+    std::fs::create_dir_all(&path).unwrap();
     path
 }
 
 fn create_fixture() -> PathBuf {
     static INIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     INIT.get_or_init(|| {
-        let dir = fixture_path();
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("cli_test.xlsx");
-        if path.exists() {
-            return path;
-        }
+        let path = fixture_path().join("cli_test.xlsx");
         let mut wb = sheetkit::Workbook::new();
         wb.set_cell_value("Sheet1", "A1", "Name").unwrap();
         wb.set_cell_value("Sheet1", "B1", "Value").unwrap();
@@ -160,10 +147,11 @@ fn stderr(output: &std::process::Output) -> String {
 }
 
 #[test]
-fn test_cli_no_args_shows_help() {
+fn test_cli_no_args_is_a_usage_error() {
     let output = run_cli(&[]);
-    // With no subcommand, clap should show an error or help text
-    assert!(!output.status.success() || !stdout(&output).is_empty());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("Usage:"), "{}", stderr(&output));
 }
 
 #[test]
@@ -935,5 +923,163 @@ fn cli_trusted_flag_keeps_output_of_small_files_identical() {
         assert_eq!(untrusted.status.code(), trusted.status.code(), "{args:?}");
         assert_eq!(untrusted.stdout, trusted.stdout, "{args:?}");
         assert_eq!(untrusted.stderr, trusted.stderr, "{args:?}");
+    }
+}
+
+/// Runs `set` on the shared fixture and returns the value stored in A1.
+fn set_a1(value: &str) -> sheetkit::CellValue {
+    let fixture = create_fixture();
+    let dir = tempfile::TempDir::new().unwrap();
+    let output_path = dir.path().join("set.xlsx");
+    let output = run_cli(&[
+        "set",
+        fixture.to_str().unwrap(),
+        "Sheet1",
+        "A1",
+        value,
+        "-o",
+        output_path.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let wb = sheetkit::Workbook::open(&output_path).unwrap();
+    wb.get_cell_value("Sheet1", "A1").unwrap()
+}
+
+#[test]
+fn test_cli_set_accepts_negative_numbers() {
+    assert_eq!(set_a1("-5"), sheetkit::CellValue::Number(-5.0));
+    assert_eq!(set_a1("-2.5"), sheetkit::CellValue::Number(-2.5));
+}
+
+#[test]
+fn test_cli_set_stores_non_finite_spellings_as_text() {
+    for text in ["NaN", "inf", "Infinity", "1e999"] {
+        assert_eq!(set_a1(text), sheetkit::CellValue::String(text.to_string()));
+    }
+}
+
+#[test]
+fn test_cli_convert_refuses_to_overwrite_its_input() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let workbook_path = dir.path().join("self.xlsx");
+    let mut wb = sheetkit::Workbook::new();
+    wb.set_cell_value("Sheet1", "A1", "keep").unwrap();
+    wb.save(&workbook_path).unwrap();
+    let original = std::fs::read(&workbook_path).unwrap();
+
+    let indirect = dir.path().join(".").join("self.xlsx");
+    let mut outputs = vec![workbook_path.clone(), indirect];
+    if cfg!(unix) {
+        let hard_link = dir.path().join("hard-link.csv");
+        std::fs::hard_link(&workbook_path, &hard_link).unwrap();
+        outputs.push(hard_link);
+    }
+    for target in outputs {
+        let output = run_cli(&[
+            "convert",
+            workbook_path.to_str().unwrap(),
+            "-f",
+            "csv",
+            "-o",
+            target.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{target:?}");
+        assert!(
+            stderr(&output).contains("is the input file"),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(std::fs::read(&workbook_path).unwrap(), original);
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+    }
+}
+
+/// Converts the shared fixture to `output_path` in a shell with umask 022.
+#[cfg(unix)]
+fn convert_with_umask_022(output_path: &std::path::Path) -> std::process::Output {
+    let fixture = create_fixture();
+    Command::new("sh")
+        .args(["-c", "umask 022 && exec \"$0\" \"$@\""])
+        .arg(cli_bin())
+        .arg("convert")
+        .arg(fixture)
+        .args(["-f", "csv", "-o"])
+        .arg(output_path)
+        .output()
+        .expect("failed to execute CLI binary")
+}
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cli_convert_honors_umask_and_keeps_existing_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let created = dir.path().join("created.csv");
+    let output = convert_with_umask_022(&created);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(mode_of(&created), 0o644);
+
+    let existing = dir.path().join("existing.csv");
+    std::fs::write(&existing, b"old").unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o664)).unwrap();
+    let output = convert_with_umask_022(&existing);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(mode_of(&existing), 0o664);
+    assert_ne!(std::fs::read(&existing).unwrap(), b"old");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cli_convert_follows_a_symlinked_output_of_the_same_extension() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let target = dir.path().join("target.csv");
+    let link = dir.path().join("link.csv");
+    std::fs::write(&target, b"old").unwrap();
+    std::os::unix::fs::symlink("target.csv", &link).unwrap();
+
+    let output = convert_with_umask_022(&link);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(std::fs::read_to_string(&target).unwrap().contains("Alpha"));
+
+    let other = dir.path().join("other.xlsx");
+    let to_other = dir.path().join("to-other.csv");
+    std::fs::write(&other, b"not a csv").unwrap();
+    std::os::unix::fs::symlink("other.xlsx", &to_other).unwrap();
+    let output = convert_with_umask_022(&to_other);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(std::fs::read(&other).unwrap(), b"not a csv");
+    assert!(std::fs::symlink_metadata(&to_other).unwrap().is_symlink());
+}
+
+#[test]
+fn test_cli_read_into_a_closed_pipe_exits_quietly() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let workbook_path = dir.path().join("many-rows.xlsx");
+    let mut wb = sheetkit::Workbook::new();
+    for row in 1..=200_000 {
+        wb.set_cell_value("Sheet1", &format!("A{row}"), f64::from(row))
+            .unwrap();
+    }
+    wb.save(&workbook_path).unwrap();
+
+    for format in ["table", "csv", "json"] {
+        let mut child = Command::new(cli_bin())
+            .args(["read", workbook_path.to_str().unwrap(), "--format", format])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("failed to execute CLI binary");
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{format}: {}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{format}: {}", stderr(&output));
     }
 }

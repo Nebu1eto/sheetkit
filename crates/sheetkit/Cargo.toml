@@ -20,11 +20,10 @@ sheetkit-core = { workspace = true }
 clap = { version = "4", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 serde = { workspace = true, optional = true }
-tempfile = { workspace = true, optional = true }
 
 [features]
 encryption = ["sheetkit-core/encryption"]
-cli = ["dep:clap", "dep:serde", "dep:serde_json", "dep:tempfile"]
+cli = ["dep:clap", "dep:serde", "dep:serde_json"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -7,6 +7,7 @@ use std::process;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand, ValueEnum};
 use sheetkit::{OpenOptions, Trust, Workbook};
+use sheetkit_core::save::{write_file_atomic, SaveSymlinkPolicy};
 
 mod output;
 
@@ -85,6 +86,7 @@ enum Commands {
         /// Cell reference (e.g. A1, B2).
         cell: String,
         /// Value to set.
+        #[arg(allow_negative_numbers = true)]
         value: String,
         /// Output file path.
         #[arg(short, long)]
@@ -571,6 +573,13 @@ fn cmd_convert(
     csv_formula_policy: sheetkit::CsvFormulaPolicy,
     trust: Trust,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if is_same_file(file, output) {
+        return Err(format!(
+            "output {} is the input file; choose a different output path",
+            output.display()
+        )
+        .into());
+    }
     let wb = open_workbook(file, trust)?;
     let sheet_name = sheet.unwrap_or_else(|| wb.get_active_sheet());
     let rows = wb.get_rows_with_limits(sheet_name, cli_row_limits(&wb, CliOutput::File)?)?;
@@ -589,16 +598,26 @@ fn cmd_convert(
     Ok(())
 }
 
+/// Reports whether both paths name one existing file: equal canonical paths,
+/// or on Unix the same device and inode (hard links).
+fn is_same_file(first: &Path, second: &Path) -> bool {
+    if let (Ok(first), Ok(second)) = (first.canonicalize(), second.canonicalize()) {
+        if first == second {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let (Ok(first), Ok(second)) = (std::fs::metadata(first), std::fs::metadata(second)) {
+            return first.dev() == second.dev() && first.ino() == second.ino();
+        }
+    }
+    false
+}
+
 fn publish_csv(output: &Path, csv: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-    staged.write_all(csv)?;
-    staged.flush()?;
-    staged.as_file().sync_all()?;
-    staged.persist(output).map_err(|error| error.error)?;
+    write_file_atomic(output, csv, SaveSymlinkPolicy::Follow)?;
     Ok(())
 }
 
@@ -644,23 +663,28 @@ fn cli_row_limits(wb: &Workbook, output: CliOutput) -> sheetkit::Result<sheetkit
     )
 }
 
+/// Writes `bytes` to standard output. A reader that closed the pipe early (as
+/// `head` does) is not an error.
 fn write_stdout(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    std::io::stdout().lock().write_all(bytes)?;
-    Ok(())
+    let mut stdout = std::io::stdout().lock();
+    match stdout.write_all(bytes).and_then(|()| stdout.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Parse a user-provided string into an appropriate CellValue.
-/// Recognizes booleans and numbers; otherwise treats as string.
+/// Recognizes booleans and finite numbers; otherwise treats as string.
 fn parse_cell_input(input: &str) -> sheetkit::CellValue {
     match input.to_uppercase().as_str() {
         "TRUE" => return sheetkit::CellValue::Bool(true),
         "FALSE" => return sheetkit::CellValue::Bool(false),
         _ => {}
     }
-    if let Ok(n) = input.parse::<f64>() {
-        return sheetkit::CellValue::Number(n);
+    match input.parse::<f64>() {
+        Ok(n) if n.is_finite() => sheetkit::CellValue::Number(n),
+        _ => sheetkit::CellValue::String(input.to_string()),
     }
-    sheetkit::CellValue::String(input.to_string())
 }
 
 #[cfg(test)]
