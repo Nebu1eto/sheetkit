@@ -48,6 +48,9 @@ impl Workbook {
     /// populates `sheet_form_controls` so that add/delete/get operations work
     /// correctly on files with pre-existing controls.
     ///
+    /// The drawing of a sheet is read once, also when it holds no controls: every
+    /// edit of a note calls this. Later changes of the drawing keep the controls
+    /// and the configurations in step.
     pub(super) fn hydrate_form_controls(&mut self, idx: usize) {
         while self.sheet_form_controls.len() <= idx {
             self.sheet_form_controls.push(vec![]);
@@ -56,11 +59,13 @@ impl Workbook {
             return;
         }
         if let Some(Some(vml_bytes)) = self.sheet_vml.get(idx) {
-            let vml_str = String::from_utf8_lossy(vml_bytes);
-            let parsed = crate::control::parse_form_control_configs(&vml_str);
-            if !parsed.is_empty() {
-                self.sheet_form_controls[idx] = parsed;
+            let sheet_path = self.sheet_part_path(idx);
+            if self.deferred_parts.are_controls_read(&sheet_path) {
+                return;
             }
+            let vml_str = String::from_utf8_lossy(vml_bytes);
+            self.sheet_form_controls[idx] = crate::control::parse_form_control_configs(&vml_str);
+            self.deferred_parts.mark_controls_read(sheet_path);
         }
     }
 
@@ -117,13 +122,13 @@ impl Workbook {
                 self.sheet_form_controls[idx].len()
             )));
         }
-        if let Some(Some(vml_bytes)) = self.sheet_vml.get(idx) {
-            let shape_ids = crate::control::form_control_shape_ids(vml_bytes);
-            let remaining = crate::control::remove_form_control_shape(vml_bytes, index);
-            if let Some(shape_id) = shape_ids.get(index).copied().flatten() {
+        let vml = self.sheet_vml[idx].as_deref();
+        let cut = vml.and_then(|vml| crate::control::cut_form_control(vml, index));
+        if let Some(cut) = cut {
+            if let Some(shape_id) = cut.shape_id {
                 self.remove_control_properties(idx, shape_id)?;
             }
-            self.sheet_vml[idx] = remaining;
+            self.sheet_vml[idx] = cut.remaining;
             self.drop_pictures_of_last_shape(idx);
         }
         self.sheet_form_controls[idx].remove(index);

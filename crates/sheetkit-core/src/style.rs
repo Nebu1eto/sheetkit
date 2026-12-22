@@ -1063,13 +1063,15 @@ pub(crate) fn add_style_with_scan_limit(
     // No cell format can already use a part that was added just now.
     if table_sizes(stylesheet) == sizes_before {
         let named = stylesheet.cell_style_xfs.as_ref().map(|styles| &styles.xfs);
-        let named_style_is_extended = |existing: &Xf| {
-            let index = existing.xf_id.and_then(|id| usize::try_from(id).ok());
+        // A new format is one of the Normal style, whatever extension that has.
+        let adds_an_extension = |existing: &Xf| {
+            let index = existing.xf_id.filter(|id| *id != 0);
+            let index = index.and_then(|id| usize::try_from(id).ok());
             let style = named.zip(index).and_then(|(xfs, index)| xfs.get(index));
             style.is_some_and(|style| style.ext_lst.is_some())
         };
         for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
-            if xfs_equal(existing, &xf) && !named_style_is_extended(existing) {
+            if xfs_equal(existing, &xf) && !adds_an_extension(existing) {
                 return Ok(i as u32);
             }
         }

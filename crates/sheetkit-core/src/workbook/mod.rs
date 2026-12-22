@@ -184,6 +184,12 @@ fn spool_worksheet_xml(worksheet: &WorksheetXml, limit: u64) -> Result<std::fs::
     Ok(file)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has read a source sheet for one of its elements.
+    static SPOOLED_SHEETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether a sheet has notes or form controls, which are drawn by VML.
 fn has_note_relationship(relationships: &[Relationship]) -> bool {
     relationships.iter().any(|relationship| {
@@ -759,22 +765,39 @@ impl Workbook {
         if self.sheet_kind(idx) != SheetKind::Worksheet {
             return Ok(());
         }
-        let flag = |flags: &[bool]| flags.get(idx).copied().unwrap_or(true);
+        // Every cell edit comes here.
+        if self.is_materialized(idx) {
+            return Ok(());
+        }
+        match self.unread_sheet(idx)? {
+            Some(ws) => self.hold_complete_sheet(idx, ws),
+            None => self.sheet_materialized[idx] = true,
+        }
+        Ok(())
+    }
+
+    /// The sheet at `idx` with all of its rows, or `None` when its model has them
+    /// already. An operation that can still fail reads this and keeps it with
+    /// [`Self::hold_complete_sheet`] once it succeeds.
+    fn unread_sheet(&self, idx: usize) -> Result<Option<WorksheetXml>> {
+        if self.is_materialized(idx) {
+            return Ok(None);
+        }
         if self.worksheets[idx].1.get().is_some() {
-            if flag(&self.sheet_materialized) {
-                return Ok(());
-            }
             let has_source = matches!(self.raw_sheet_xml.get(idx), Some(Some(_)))
                 || self.has_package_source(idx);
-            let is_placeholder = !flag(&self.sheet_included);
+            let is_placeholder = !self.sheet_included.get(idx).copied().unwrap_or(true);
             if !has_source || !(is_placeholder || self.holds_limited_rows(idx)) {
-                self.sheet_materialized[idx] = true;
-                return Ok(());
+                return Ok(None);
             }
         }
-        let ws = self.parse_sheet_source(idx, None)?;
-        self.hold_complete_sheet(idx, ws);
-        Ok(())
+        self.parse_sheet_source(idx, None).map(Some)
+    }
+
+    /// Whether the model of the sheet at `idx` is known to have all of its rows.
+    fn is_materialized(&self, idx: usize) -> bool {
+        self.worksheets[idx].1.get().is_some()
+            && self.sheet_materialized.get(idx).copied().unwrap_or(true)
     }
 
     /// Keep `ws`, which has all rows of the sheet at `idx`, as its model.
@@ -866,6 +889,8 @@ impl Workbook {
     /// The decompressed part of a package-backed sheet; `None` for a sheet
     /// that was created after open.
     fn spool_source_sheet(&self, idx: usize) -> Result<Option<std::fs::File>> {
+        #[cfg(test)]
+        SPOOLED_SHEETS.with(|sheets| sheets.set(sheets.get() + 1));
         let is_package_backed = self.sheet_package_backed.get(idx).copied();
         match &self.package_source {
             Some(source) if is_package_backed.unwrap_or(false) => source
@@ -899,15 +924,14 @@ impl Workbook {
                 .legacy_drawing
                 .as_ref()
                 .map(|drawing| drawing.r_id.clone()),
+            None if !self.has_package_source(sheet_idx) => None,
             // An unreadable sheet names nothing; opening it reports the error.
             None => self
-                .spool_source_sheet(sheet_idx)
-                .ok()
-                .flatten()
-                .and_then(|spool| {
-                    source::find_legacy_drawing_id(std::io::BufReader::new(spool)).ok()
-                })
-                .flatten(),
+                .deferred_parts
+                .legacy_drawing_id(sheet_path.clone(), || {
+                    let spool = self.spool_source_sheet(sheet_idx).ok().flatten()?;
+                    source::find_legacy_drawing_id(std::io::BufReader::new(spool)).ok()?
+                }),
         }?;
         drawings
             .into_iter()

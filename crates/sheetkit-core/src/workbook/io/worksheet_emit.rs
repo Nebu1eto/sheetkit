@@ -355,7 +355,8 @@ impl Workbook {
     ) -> Result<()> {
         let worksheet = self.worksheet_mut_by_index(sheet_idx)?;
         let mut equal = 0;
-        retain_sparklines(&mut worksheet.ext_lst, &mut |sparkline| {
+        let location = Some(removed.location.as_str());
+        retain_sparklines(&mut worksheet.ext_lst, location, &mut |sparkline| {
             if sparkline != removed {
                 return true;
             }
@@ -439,7 +440,7 @@ fn merged_sparklines(
     }
     let mut list = captured.to_vec();
     let mut added: VecDeque<&SparklineConfig> = current.iter().collect();
-    retain_sparklines(&mut list, &mut |sparkline| {
+    retain_sparklines(&mut list, None, &mut |sparkline| {
         let position = added.iter().position(|current| *current == sparkline);
         position
             .and_then(|position| added.remove(position))
@@ -507,20 +508,50 @@ fn child_mut<'a>(element: &'a mut XmlFragment, local: &str) -> Option<&'a mut Xm
 /// Remove the sparklines of an extension list that `keep` rejects. A group, a
 /// list of groups and an extension go away with the last sparkline in them.
 /// `keep` is called once for each one that [`captured_sparklines`] returns, in
-/// that order.
-fn retain_sparklines(list: &mut Vec<XmlFragment>, keep: &mut dyn FnMut(&SparklineConfig) -> bool) {
+/// that order. With `location`, only the sparklines in this cell are read, and all
+/// others stay.
+fn retain_sparklines(
+    list: &mut Vec<XmlFragment>,
+    location: Option<&str>,
+    keep: &mut dyn FnMut(&SparklineConfig) -> bool,
+) {
+    let is_wanted =
+        |sparkline: &XmlFragment| location.is_none_or(|cell| has_location(sparkline, cell));
     list.retain_mut(|ext| {
         retain_children(ext, "sparklineGroups", &mut |groups| {
             retain_children(groups, "sparklineGroup", &mut |group| {
+                let has_wanted = group
+                    .children_named("sparklines")
+                    .any(|list| list.children_named("sparkline").any(is_wanted));
+                if !has_wanted {
+                    return true;
+                }
                 let settings = group_settings(group);
                 retain_children(group, "sparklines", &mut |sparklines| {
                     retain_children(sparklines, "sparkline", &mut |sparkline| {
+                        if !is_wanted(sparkline) {
+                            return true;
+                        }
                         sparkline_config(&settings, sparkline).is_none_or(|config| keep(&config))
                     })
                 })
             })
         })
     });
+}
+
+/// Whether the `sparkline` element stands in `cell`, without a copy of its text.
+fn has_location(sparkline: &XmlFragment, cell: &str) -> bool {
+    let Some(location) = sparkline.children_named("sqref").next() else {
+        return false;
+    };
+    let mut rest = Some(cell);
+    for child in &location.children {
+        if let XmlFragmentChild::Text(text) = child {
+            rest = rest.and_then(|rest| rest.strip_prefix(text.as_str()));
+        }
+    }
+    rest == Some("")
 }
 
 /// Remove the children named `local` that `keep` rejects. Returns whether
@@ -677,6 +708,8 @@ fn group_settings(group: &XmlFragment) -> SparklineConfig {
 /// The sparkline `element` of a group with `settings`; `None` when it has no
 /// data range or no location.
 fn sparkline_config(settings: &SparklineConfig, element: &XmlFragment) -> Option<SparklineConfig> {
+    #[cfg(test)]
+    tests::READ_SPARKLINES.with(|read| read.set(read.get() + 1));
     let text = |name: &str| {
         let element = element.children_named(name).next()?;
         let parts = element.children.iter().filter_map(|child| match child {
@@ -716,4 +749,45 @@ pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<SparklineConfig> {
         return Vec::new();
     }
     extension_fragments(xml).map_or_else(|_| Vec::new(), |list| captured_sparklines(&list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many stored sparklines this thread has read.
+        pub(super) static READ_SPARKLINES: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn removing_a_sparkline_reads_only_those_in_its_cell() {
+        let mut workbook = Workbook::new();
+        for row in 1..=20 {
+            let sparkline = SparklineConfig::new("Sheet1!A1:A9", &format!("D{row}"));
+            workbook.add_sparkline("Sheet1", &sparkline).unwrap();
+        }
+        let bytes = workbook.save_to_buffer().unwrap();
+        let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
+        // The first removal reads all of them.
+        workbook.remove_sparkline("Sheet1", "D20").unwrap();
+        let read = || READ_SPARKLINES.with(std::cell::Cell::get);
+        let before = read();
+        for row in 1..=15 {
+            let cell = format!("D{row}");
+            workbook.remove_sparkline("Sheet1", &cell).unwrap();
+        }
+        assert_eq!(read() - before, 15);
+        let saved = workbook.save_to_buffer().unwrap();
+        let sparklines = Workbook::open_from_buffer(&saved)
+            .unwrap()
+            .get_sparklines("Sheet1")
+            .unwrap();
+        let cells: Vec<&str> = sparklines
+            .iter()
+            .map(|sparkline| sparkline.location.as_str())
+            .collect();
+        assert_eq!(cells, ["D16", "D17", "D18", "D19"]);
+    }
 }

@@ -333,7 +333,9 @@ impl Workbook {
         self.visit_reference_holders(sheet_idx, Pass::Check, &mut visitor)?;
         self.materialize_shared_formulas(sheet_idx)?;
         move_cells(self.worksheet_mut_by_index(sheet_idx)?)?;
-        self.visit_reference_holders(sheet_idx, Pass::Apply, &mut visitor)
+        self.visit_reference_holders(sheet_idx, Pass::Apply, &mut visitor)?;
+        self.drop_pictures_of_last_shape(sheet_idx);
+        Ok(())
     }
 
     /// Turn the shared formulas that an edit of the sheet at `sheet_idx` can

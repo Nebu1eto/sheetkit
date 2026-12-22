@@ -849,6 +849,116 @@ fn removed_notes_and_tables_take_their_parts_along() {
     }
 }
 
+/// The types of the relationships of the sheet `name` and of all that they lead to.
+fn named_types(package: &Parts, name: &str) -> Vec<String> {
+    let workbook = String::from_utf8(package["xl/workbook.xml"].clone()).unwrap();
+    let entry = workbook.split("<sheet ").find(|entry| {
+        let name = format!("name=\"{name}\"");
+        entry.contains(&name)
+    });
+    let id = entry.unwrap().split("r:id=\"").nth(1).unwrap();
+    let id = id.split('"').next().unwrap();
+    let mut sheets = relationships(package, "xl/workbook.xml").into_iter();
+    let sheet = sheets.find(|entry| entry.id == id).unwrap().target;
+    let mut types: Vec<String> = closure(package, &sheet)
+        .iter()
+        .flat_map(|owner| relationships(package, owner))
+        .map(|entry| entry.rel_type)
+        .collect();
+    types.sort();
+    types
+}
+
+/// What a session has added to a sheet or removed from it does not stop a copy,
+/// nor does it matter that the sheet is a copy itself.
+#[test]
+fn a_copy_takes_the_sheet_as_the_session_left_it() {
+    type Edit = fn(&mut Workbook);
+    let add_table: Edit = |wb| {
+        let range = "AA1:AB4".to_string();
+        let table = TableConfig {
+            range,
+            ..table("Fresh")
+        };
+        wb.add_table("Main", &table).unwrap();
+    };
+    let delete_table: Edit = |wb| wb.delete_table("Main", "Sales").unwrap();
+    let delete_thread: Edit = |wb| {
+        let thread = wb.get_threaded_comments("Main").unwrap();
+        wb.delete_threaded_comment("Main", &thread[0].id).unwrap();
+    };
+    let delete_note: Edit = |wb| wb.remove_comment("Main", "F20").unwrap();
+    let add_note: Edit = |wb| wb.add_comment("Main", &note("G2")).unwrap();
+    let delete_rows: Edit = |wb| {
+        for _ in 0..30 {
+            wb.remove_row("Main", 5).unwrap();
+        }
+    };
+    let input = main_sheet_with_everything();
+    // Tables, notes and threads that remain.
+    let cases: [(&str, &[Edit], [usize; 3]); 9] = [
+        ("unchanged", &[], [1, 1, 2]),
+        ("table added", &[add_table], [2, 1, 2]),
+        ("table deleted", &[delete_table], [0, 1, 2]),
+        ("table replaced", &[delete_table, add_table], [1, 1, 2]),
+        ("thread deleted", &[delete_thread], [1, 1, 0]),
+        ("note deleted", &[delete_note], [1, 0, 2]),
+        ("no comment", &[delete_thread, delete_note], [1, 0, 0]),
+        (
+            "note replaced",
+            &[delete_thread, delete_note, add_note],
+            [1, 1, 0],
+        ),
+        ("rows deleted", &[delete_rows], [1, 0, 0]),
+    ];
+    for (label, edits, counts) in cases {
+        for (mode, mut wb) in opened(&input) {
+            let label = format!("{mode} {label}");
+            for edit in edits {
+                edit(&mut wb);
+            }
+            wb.copy_sheet("Main", "Copy")
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            wb.copy_sheet("Copy", "Copy 2")
+                .unwrap_or_else(|error| panic!("{label}, second copy: {error}"));
+            let bytes = saved(&wb);
+            let output = parts(&bytes);
+            for (state, mut wb) in [("in memory", wb), ("saved", reopen(&bytes))] {
+                for sheet in ["Main", "Copy", "Copy 2"] {
+                    let found = [
+                        wb.get_tables(sheet).unwrap().len(),
+                        wb.get_comments(sheet).unwrap().len(),
+                        wb.get_threaded_comments(sheet).unwrap().len(),
+                    ];
+                    assert_eq!(found, counts, "{label}: {sheet} {state}");
+                }
+            }
+            let types = named_types(&output, "Main");
+            for copy in ["Copy", "Copy 2"] {
+                assert_eq!(named_types(&output, copy), types, "{label}: {copy}");
+            }
+        }
+    }
+
+    // The picture in the header still cannot be copied, with or without notes.
+    for (mode, mut wb) in opened(&with_header_image(&input)) {
+        for _ in 0..2 {
+            let before = parts(&saved(&wb));
+            let result = wb.copy_sheet("Main", "Copy");
+            assert!(
+                matches!(&result, Err(Error::InvalidArgument(_))),
+                "{mode}: {result:?}"
+            );
+            assert!(parts(&saved(&wb)) == before, "{mode}");
+            delete_note(&mut wb);
+            let threads = wb.get_threaded_comments("Main").unwrap();
+            if !threads.is_empty() {
+                delete_thread(&mut wb);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_picture_goes_with_the_last_control() {
     let mut wb = Workbook::new();

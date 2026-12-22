@@ -100,6 +100,10 @@ pub(crate) struct DeferredAuxParts {
     declared: DeclaredRoles,
     dirty: u32,
     parsed: ParsedPartCache,
+    /// Part paths of the sheets whose drawing was searched for form controls.
+    controls_read: HashSet<String>,
+    /// What [`Self::legacy_drawing_id`] has read, by sheet path.
+    legacy_drawing_ids: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// What a package declares about its auxiliary parts, by part path.
@@ -442,6 +446,30 @@ impl DeferredAuxParts {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, shared);
         Some(value)
+    }
+
+    /// Whether the drawing of the sheet at `sheet_path` was searched for form
+    /// controls.
+    pub(crate) fn are_controls_read(&self, sheet_path: &str) -> bool {
+        self.controls_read.contains(sheet_path)
+    }
+
+    /// Note that the drawing of the sheet at `sheet_path` was searched for form
+    /// controls.
+    pub(crate) fn mark_controls_read(&mut self, sheet_path: String) {
+        self.controls_read.insert(sheet_path);
+    }
+
+    /// The relationship ID in the `legacyDrawing` element of the package part at
+    /// `sheet_path`, which never changes. `read` reads it the first time.
+    pub(crate) fn legacy_drawing_id(
+        &self,
+        sheet_path: String,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let ids = self.legacy_drawing_ids.lock();
+        let mut ids = ids.unwrap_or_else(PoisonError::into_inner);
+        ids.entry(sheet_path).or_insert_with(read).clone()
     }
 
     /// Mark a category as dirty (modified after hydration).

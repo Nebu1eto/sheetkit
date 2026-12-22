@@ -670,6 +670,12 @@ impl<'a> ScannedShape<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes of VML drawings this thread has scanned.
+    pub(crate) static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What one pass over a VML drawing finds.
 #[derive(Debug, Default)]
 pub(crate) struct VmlScan<'a> {
@@ -708,6 +714,8 @@ impl<'a> VmlScan<'a> {
     /// Collect the shapes. Returns `None` if the markup cannot be parsed or a
     /// shape is not closed.
     fn read(&mut self, vml: &'a str) -> Option<()> {
+        #[cfg(test)]
+        SCANNED_BYTES.with(|bytes| bytes.set(bytes.get() + vml.len()));
         let bom = byte_order_mark_len(vml);
         let mut reader = lenient_reader(vml.get(bom..)?);
         let mut namespaces = NamespaceResolver::new();

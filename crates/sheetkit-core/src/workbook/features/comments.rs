@@ -203,7 +203,7 @@ impl Workbook {
 
     /// Remove the pictures that the notes and controls of a sheet showed once the
     /// sheet has neither notes nor a drawing for them.
-    pub(super) fn drop_pictures_of_last_shape(&mut self, idx: usize) {
+    pub(in crate::workbook) fn drop_pictures_of_last_shape(&mut self, idx: usize) {
         if self.sheet_vml[idx].is_some() || self.sheet_comments[idx].is_some() {
             return;
         }

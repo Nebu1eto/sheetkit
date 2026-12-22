@@ -881,19 +881,28 @@ pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<Option<u32>> {
         .collect()
 }
 
-/// Cut the shape of the form control at `control_index` out of a VML drawing.
-/// Everything else keeps its bytes. Returns `None` when nothing drawn remains.
-pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) -> Option<Vec<u8>> {
+/// A form control that was cut out of a VML drawing.
+pub(crate) struct CutControl {
+    /// The number in its shape ID, which the worksheet calls `shapeId`.
+    pub(crate) shape_id: Option<u32>,
+    /// The rest of the drawing, with its bytes; `None` when nothing drawn remains.
+    pub(crate) remaining: Option<Vec<u8>>,
+}
+
+/// Cut the form control at `control_index` out of a VML drawing. Returns `None`
+/// when the drawing has fewer controls.
+pub(crate) fn cut_form_control(vml_bytes: &[u8], control_index: usize) -> Option<CutControl> {
     let vml = String::from_utf8_lossy(vml_bytes);
     let scan = VmlScan::of(&vml);
     let mut controls = scan
         .shapes
         .iter()
         .filter(|shape| control_config(&vml, shape).is_some());
-    let Some(removed) = controls.nth(control_index) else {
-        return Some(vml_bytes.to_vec());
-    };
-    scan.without_shapes(&vml, |shape| std::ptr::eq(shape, removed))
+    let cut = controls.nth(control_index)?;
+    Some(CutControl {
+        shape_id: cut.id,
+        remaining: scan.without_shapes(&vml, |shape| std::ptr::eq(shape, cut)),
+    })
 }
 
 #[cfg(test)]
@@ -2109,11 +2118,13 @@ mod tests {
             vec![Some(1027)]
         );
 
-        let removed = remove_form_control_shape(COMMENTED_SHAPE_VML.as_bytes(), 0).unwrap();
-        let removed = String::from_utf8(removed).unwrap();
+        let cut = cut_form_control(COMMENTED_SHAPE_VML.as_bytes(), 0).unwrap();
+        assert_eq!(cut.shape_id, Some(1027));
+        let removed = String::from_utf8(cut.remaining.unwrap()).unwrap();
         strict_element_names(&removed);
         assert!(!removed.contains("_x0000_s1027"), "{removed}");
         assert!(removed.contains("_x0000_s1029"), "{removed}");
+        assert!(cut_form_control(COMMENTED_SHAPE_VML.as_bytes(), 1).is_none());
     }
 
     #[test]

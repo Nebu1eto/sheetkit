@@ -2732,3 +2732,148 @@ fn workbook_with_empty_defined_name_value_opens() {
     assert_eq!(names[0].value, "");
     reopened.save_to_buffer().unwrap();
 }
+
+fn note(cell: String) -> crate::comment::CommentConfig {
+    crate::comment::CommentConfig {
+        cell,
+        author: "Ann".to_string(),
+        text: "Check".to_string(),
+    }
+}
+
+/// `workbook` saved and opened in every mode that defers the drawing or not.
+fn reopened_in_all_modes(workbook: &Workbook) -> Vec<Workbook> {
+    let bytes = workbook.save_to_buffer().unwrap();
+    let modes = [ReadMode::Lazy, ReadMode::Eager, ReadMode::Stream];
+    let options = modes.into_iter().flat_map(|mode| {
+        [
+            crate::workbook::AuxParts::Deferred,
+            crate::workbook::AuxParts::EagerLoad,
+        ]
+        .map(|parts| OpenOptions::new().read_mode(mode).aux_parts(parts))
+    });
+    options
+        .map(|options| Workbook::open_from_buffer_with_options(&bytes, &options).unwrap())
+        .collect()
+}
+
+/// How many bytes of VML `edit` scans.
+fn scanned_bytes(edit: impl FnOnce()) -> usize {
+    let bytes = || crate::vml::SCANNED_BYTES.with(std::cell::Cell::get);
+    let before = bytes();
+    edit();
+    bytes() - before
+}
+
+#[test]
+fn edits_of_notes_and_threads_read_the_stored_drawing_once() {
+    let mut workbook = Workbook::new();
+    for row in 1..=20 {
+        workbook
+            .add_comment("Sheet1", &note(format!("A{row}")))
+            .unwrap();
+    }
+    let thread = crate::threaded_comment::ThreadedCommentInput {
+        author: "Ann".to_string(),
+        text: "Topic".to_string(),
+        parent_id: None,
+    };
+    for mut workbook in reopened_in_all_modes(&workbook) {
+        workbook.hydrate_comments(0).unwrap();
+        let drawing = workbook.sheet_vml[0].as_ref().unwrap().len();
+        let scanned = scanned_bytes(|| {
+            for row in 1..=10 {
+                workbook
+                    .add_comment("Sheet1", &note(format!("B{row}")))
+                    .unwrap();
+                workbook
+                    .remove_comment("Sheet1", &format!("A{row}"))
+                    .unwrap();
+                let id = workbook
+                    .add_threaded_comment("Sheet1", &format!("C{row}"), &thread)
+                    .unwrap();
+                workbook.delete_threaded_comment("Sheet1", &id).unwrap();
+                assert!(workbook.get_form_controls("Sheet1").unwrap().is_empty());
+            }
+        });
+        // Listing no controls scans nothing else.
+        assert_eq!(scanned, drawing);
+
+        // A control that comes later is found, and so is one of a sheet that takes
+        // the name of a deleted part.
+        let button = crate::control::FormControlConfig::button("E5", "Run");
+        workbook.add_form_control("Sheet1", button.clone()).unwrap();
+        assert_eq!(workbook.get_form_controls("Sheet1").unwrap().len(), 1);
+        workbook.copy_sheet("Sheet1", "Copy").unwrap();
+        workbook.delete_sheet("Sheet1").unwrap();
+        workbook.copy_sheet("Copy", "Copy 2").unwrap();
+        for sheet in ["Copy", "Copy 2"] {
+            let controls = workbook.get_form_controls(sheet).unwrap();
+            assert_eq!(controls.len(), 1, "{sheet}");
+            assert_eq!(workbook.get_comments(sheet).unwrap().len(), 20, "{sheet}");
+        }
+        let bytes = workbook.save_to_buffer().unwrap();
+        let mut saved = Workbook::open_from_buffer(&bytes).unwrap();
+        assert_eq!(saved.get_form_controls("Copy 2").unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn deleting_a_stored_control_scans_the_drawing_once() {
+    let mut workbook = Workbook::new();
+    for row in 1..=10 {
+        let button = crate::control::FormControlConfig::button(&format!("B{row}"), "Run");
+        workbook.add_form_control("Sheet1", button).unwrap();
+    }
+    for mut workbook in reopened_in_all_modes(&workbook) {
+        workbook.hydrate_comments(0).unwrap();
+        let drawing = workbook.sheet_vml[0].as_ref().unwrap().len();
+        let scanned = scanned_bytes(|| {
+            for _ in 0..4 {
+                workbook.delete_form_control("Sheet1", 1).unwrap();
+            }
+        });
+        assert!(scanned <= 5 * drawing, "{scanned} of {drawing}");
+        let controls = workbook.get_form_controls("Sheet1").unwrap();
+        let cells: Vec<&str> = controls
+            .iter()
+            .map(|control| control.cell.as_str())
+            .collect();
+        assert_eq!(cells, ["B1", "B6", "B7", "B8", "B9", "B10"]);
+    }
+}
+
+/// On a sheet whose only VML drawing belongs to the header, notes have to look
+/// into the sheet for the drawing of their own.
+#[test]
+fn notes_look_for_their_drawing_once() {
+    let mut workbook = Workbook::new();
+    workbook.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
+    let header = "xl/drawings/vmlDrawing1.vml";
+    assert!(workbook
+        .deferred_parts
+        .insert(header.to_string(), b"<xml/>".to_vec()));
+    let relationship = Relationship {
+        id: "rId1".to_string(),
+        rel_type: rel_types::VML_DRAWING.to_string(),
+        target: "../drawings/vmlDrawing1.vml".to_string(),
+        target_mode: None,
+    };
+    let relationships = workbook
+        .worksheet_rels
+        .entry(0)
+        .or_insert_with(crate::workbook_paths::default_relationships);
+    relationships.relationships.push(relationship);
+
+    let spooled = || crate::workbook::SPOOLED_SHEETS.with(std::cell::Cell::get);
+    let before = spooled();
+    for row in 1..=10 {
+        workbook
+            .add_comment("Sheet1", &note(format!("B{row}")))
+            .unwrap();
+    }
+    assert_eq!(spooled() - before, 1);
+    assert!(workbook.sheet_vml[0].is_none());
+}

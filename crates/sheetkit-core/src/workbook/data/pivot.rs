@@ -106,7 +106,7 @@ impl Workbook {
         let limits = limits.validate_for(self.trust())?;
         let mut output_budget = PivotOutputBudget::new(limits);
         Self::charge_pivot_config(config, &mut output_budget)?;
-        self.sheet_index(&config.source_sheet)?;
+        let source_idx = self.sheet_index(&config.source_sheet)?;
         let target_idx = self.sheet_index(&config.target_sheet)?;
 
         if self
@@ -119,10 +119,17 @@ impl Workbook {
             });
         }
 
+        // The cache holds the items of all rows, also of those that
+        // `OpenOptions::sheet_rows` leaves out.
+        let complete_source = self.unread_sheet(source_idx)?;
+        let source = match &complete_source {
+            Some(source) => source,
+            None => self.worksheet_ref_by_index(source_idx)?,
+        };
         // Admit the complete dense source before allocating rows or mutating
         // deferred/typed pivot state.
         let (field_names, source_rows) = self.read_pivot_source_with_limits(
-            &config.source_sheet,
+            source,
             &config.source_range,
             limits,
             &mut output_budget,
@@ -240,6 +247,9 @@ impl Workbook {
 
         // All parsing, allocation, construction, and serialization has
         // succeeded. Hydrate and commit the staged graph in one final phase.
+        if let Some(source) = complete_source {
+            self.hold_complete_sheet(source_idx, source);
+        }
         self.hydrate_pivot_tables();
         self.pivot_tables.push((pt_path.clone(), pt_def));
         self.pivot_cache_defs.push((pcd_path.clone(), pcd));
@@ -1086,7 +1096,7 @@ impl Workbook {
 
     fn read_pivot_source_with_limits(
         &self,
-        sheet: &str,
+        ws: &sheetkit_xml::worksheet::WorksheetXml,
         range: &str,
         limits: TraversalLimits,
         output_budget: &mut PivotOutputBudget,
@@ -1107,7 +1117,6 @@ impl Workbook {
             .map_err(|_| Error::InvalidSourceRange(range.to_string()))?;
         let data_height = usize::try_from(rect.row_count().saturating_sub(1))
             .map_err(|_| Error::InvalidSourceRange(range.to_string()))?;
-        let ws = self.worksheet_ref(sheet)?;
 
         output_budget.charge_array::<String>(width)?;
         output_budget.charge_array::<Vec<CellValue>>(data_height)?;

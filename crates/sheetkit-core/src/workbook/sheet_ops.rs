@@ -175,6 +175,7 @@ fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Rela
     };
     let legacy_drawing = &mut worksheet.legacy_drawing;
     legacy_drawing.take_if(|drawing| !known.contains(drawing.r_id.as_str()));
+    worksheet.table_parts = None;
     worksheet
         .opaque
         .retain(|child| is_controls(child.slot) || is_resolved(&child.fragment));
@@ -1072,8 +1073,8 @@ impl Workbook {
     ///
     /// An error changes nothing. Returns [`Error::InvalidArgument`] for a chart,
     /// dialog or macro sheet, for a sheet with content that cannot be copied, such
-    /// as a pivot table, a slicer or a header picture, and when a part that the
-    /// sheet uses is missing in the file.
+    /// as a pivot table, a slicer or a header picture, and when a part that a
+    /// drawing, chart or note of the sheet uses is missing in the file.
     pub fn copy_sheet(&mut self, source: &str, target: &str) -> Result<usize> {
         let _scope = self.aux_parse_scope();
         let src_idx = self.sheet_index(source)?;
@@ -1139,11 +1140,19 @@ impl Workbook {
                 .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
                 .collect()
         };
-        let is_only_part = |rel_type: &str, content_type: &str, is_loaded: bool| match targets(
-            rel_type,
-        )
-        .as_slice()
-        {
+        // Removing the last note or thread or a table of a sheet leaves the
+        // relationship to its part until a save. The package has the part, but no
+        // store of the workbook does.
+        let is_removed = |path: &str| {
+            let source = self.package_source.as_ref();
+            self.stored_part(path).is_none() && source.is_some_and(|source| source.has_part(path))
+        };
+        let current_targets = |rel_type: &str, has_model: bool| -> Vec<String> {
+            let mut paths = targets(rel_type);
+            paths.retain(|path| has_model || !is_removed(path));
+            paths
+        };
+        let is_only_part = |paths: &[String], content_type: &str, is_loaded: bool| match paths {
             [] => true,
             [path] => is_loaded && self.has_content_type(path, content_type),
             _ => false,
@@ -1155,7 +1164,7 @@ impl Workbook {
         let has_threads = self.sheet_threaded_comments[src_idx].is_some();
         let controls = &self.sheet_form_controls[src_idx];
         let has_vml = has_notes || self.sheet_vml[src_idx].is_some() || !controls.is_empty();
-        let vml = targets(rel_types::VML_DRAWING);
+        let vml = current_targets(rel_types::VML_DRAWING, has_vml);
         let vml_is_resolved = match vml.as_slice() {
             [] => true,
             [path] => {
@@ -1170,18 +1179,19 @@ impl Workbook {
         let controls_are_resolved = control_parts.iter().all(|path| {
             is_unknown_part(path) && self.has_content_type(path, mime_types::CONTROL_PROPERTIES)
         });
-        let table_parts = targets(rel_types::TABLE);
         let source_tables: Vec<&String> = self
             .tables
             .iter()
             .filter(|(_, _, sheet_idx)| *sheet_idx == src_idx)
             .map(|(path, _, _)| path)
             .collect();
-        let tables_are_resolved = table_parts.is_empty()
-            || (table_parts.len() == source_tables.len()
-                && table_parts.iter().all(|path| {
-                    source_tables.contains(&path) && self.has_content_type(path, mime_types::TABLE)
-                }));
+        let tables_are_resolved = targets(rel_types::TABLE).iter().all(|path| {
+            if source_tables.contains(&path) {
+                self.has_content_type(path, mime_types::TABLE)
+            } else {
+                is_removed(path)
+            }
+        });
         let drawing = self
             .worksheet_drawings
             .get(&src_idx)
@@ -1191,7 +1201,11 @@ impl Workbook {
 
         for (is_resolved, relationship) in [
             (
-                is_only_part(rel_types::COMMENTS, mime_types::COMMENTS, has_notes),
+                is_only_part(
+                    &current_targets(rel_types::COMMENTS, has_notes),
+                    mime_types::COMMENTS,
+                    has_notes,
+                ),
                 "comments relationship is",
             ),
             (vml_is_resolved, "VML relationship is"),
@@ -1199,14 +1213,21 @@ impl Workbook {
             (tables_are_resolved, "table relationship is"),
             (
                 is_only_part(
-                    sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+                    &current_targets(
+                        sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+                        has_threads,
+                    ),
                     sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE,
                     has_threads,
                 ),
                 "threaded-comment relationship is",
             ),
             (
-                is_only_part(rel_types::DRAWING, mime_types::DRAWING, drawing_is_loaded),
+                is_only_part(
+                    &targets(rel_types::DRAWING),
+                    mime_types::DRAWING,
+                    drawing_is_loaded,
+                ),
                 "drawing relationship is",
             ),
             (

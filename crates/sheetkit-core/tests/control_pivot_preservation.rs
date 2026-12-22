@@ -1281,3 +1281,64 @@ fn custom_views_leave_a_deleted_sheet() {
         }
     }
 }
+
+/// The pivot table parts of `bytes`, with their paths.
+fn pivot_parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut found = parts(bytes);
+    found.retain(|path, _| path.starts_with("xl/pivot"));
+    found
+}
+
+/// A pivot table counts the items of all rows, also when the workbook was opened
+/// with some of them or without the source sheet.
+#[test]
+fn a_pivot_table_reads_the_complete_source() {
+    let mut workbook = Workbook::new();
+    workbook.new_sheet("Ann's Report").unwrap();
+    workbook.set_cell_value("Sheet1", "A1", "Region").unwrap();
+    workbook.set_cell_value("Sheet1", "B1", "Sales").unwrap();
+    for row in 2..=41 {
+        let region = format!("Region {}", row % 20);
+        let (name, amount) = (format!("A{row}"), format!("B{row}"));
+        workbook.set_cell_value("Sheet1", &name, region).unwrap();
+        let value = f64::from(row);
+        workbook.set_cell_value("Sheet1", &amount, value).unwrap();
+    }
+    let input = workbook.save_to_buffer().unwrap();
+    let config = |range: &str| PivotTableConfig {
+        source_range: range.to_string(),
+        ..pivot("First", "A3")
+    };
+    workbook.add_pivot_table(&config("A1:B41")).unwrap();
+    let expected = pivot_parts(&workbook.save_to_buffer().unwrap());
+    let cache = &expected["xl/pivotCache/pivotCacheDefinition1.xml"];
+    let cache = String::from_utf8(cache.clone()).unwrap();
+    assert!(cache.contains("Region 0") && cache.contains("Region 19"));
+
+    let stream = OpenOptions::new().read_mode(ReadMode::Stream);
+    for (mode, options) in options().into_iter().chain([("stream", stream)]) {
+        let without_source = options.clone().sheets(vec!["Ann's Report".to_string()]);
+        for (label, options, visible) in [
+            ("sheet_rows", options.sheet_rows(5), 5),
+            ("sheets", without_source, 0),
+        ] {
+            let context = format!("{mode} {label}");
+            let mut workbook = open(&input, &options);
+            let rows = |workbook: &Workbook| workbook.get_rows("Sheet1").unwrap().len();
+            // The column C has no header. An error loads nothing.
+            let result = workbook.add_pivot_table(&config("A1:C41"));
+            assert!(
+                matches!(&result, Err(Error::InvalidSourceRange(_))),
+                "{context}: {result:?}"
+            );
+            assert_eq!(rows(&workbook), visible, "{context}");
+
+            workbook.add_pivot_table(&config("A1:B41")).unwrap();
+            assert_eq!(rows(&workbook), 41, "{context}");
+            let output = save(&workbook, &context);
+            assert!(pivot_parts(&output) == expected, "{context}");
+            let source = |bytes: &[u8]| part_text(bytes, SHEET);
+            assert_eq!(source(&output), source(&input), "{context}");
+        }
+    }
+}

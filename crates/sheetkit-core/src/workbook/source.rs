@@ -213,6 +213,11 @@ impl PackageSource {
             .map_err(Error::Io)
     }
 
+    /// Whether the package has an entry named `path`.
+    pub(crate) fn has_part(&self, path: &str) -> bool {
+        self.archive.index_for_name(path).is_some()
+    }
+
     /// Decompress one XML part into an anonymous disk spool with a finite
     /// actual-byte boundary from `limits`. Memory usage remains independent
     /// of part size.

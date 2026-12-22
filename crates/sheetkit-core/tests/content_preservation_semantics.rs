@@ -176,6 +176,45 @@ fn cell_format_extensions_stay_and_are_not_given_to_other_styles() {
     );
 }
 
+/// Every format that add_style creates is one of the Normal style, so an extension
+/// of that style says nothing about a single format.
+#[test]
+fn equal_styles_share_a_format_when_the_normal_style_is_extended() {
+    const FIRST_STYLE: &str =
+        "<cellStyleXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"";
+    let extension = "<extLst><ext uri=\"{00000000-0000-0000-0000-0000000000D1}\"/></extLst>";
+    let input = replaced_once(
+        &rich_workbook(),
+        STYLES,
+        &format!("{FIRST_STYLE}/>"),
+        &format!("{FIRST_STYLE}>{extension}</xf>"),
+    );
+    let bold = Style {
+        font: Some(FontStyle {
+            bold: true,
+            ..FontStyle::default()
+        }),
+        ..Style::default()
+    };
+    let outputs = edited(&input, |workbook| {
+        assert_eq!(workbook.add_style(&Style::default())?, 0);
+        for _ in 0..3 {
+            assert_eq!(workbook.add_style(&bold)?, 4);
+            // The stored format of this look has a check box of its own.
+            assert_eq!(workbook.add_style(&style_of_check_box())?, 5);
+        }
+        Ok(())
+    });
+    for output in outputs {
+        let styles = part_text(&output, STYLES);
+        assert!(styles.contains(extension), "{styles}");
+        let formats = &styles[styles.find("<cellXfs").unwrap()..styles.find("</cellXfs>").unwrap()];
+        let formats: Vec<&str> = formats.split("<xf ").skip(1).collect();
+        let extended: Vec<bool> = formats.iter().map(|xf| xf.contains("<extLst")).collect();
+        assert_eq!(extended, [false, false, false, true, false, false]);
+    }
+}
+
 #[test]
 fn number_formats_with_a_second_code_are_kept_and_not_reused() {
     let outputs = edited(&rich_workbook(), |workbook| {
