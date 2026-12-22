@@ -813,7 +813,7 @@ impl Workbook {
             let xml_cell = &mut row.cells[cell_idx];
             if !removed.is_empty() && removed.remove(&(row_num, col)) {
                 xml_cell.s = None;
-                xml_cell.ph = false;
+                xml_cell.update_meta(|meta| meta.ph = false);
             }
             value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
         }
@@ -1059,8 +1059,10 @@ pub(crate) fn value_to_xml_cell(
     // Clear previous values. The metadata records describe the old content (a
     // dynamic array formula, a rich value), so they go with it.
     xml_cell.t = CellTypeTag::None;
-    xml_cell.cm = 0;
-    xml_cell.vm = 0;
+    xml_cell.update_meta(|meta| {
+        meta.cm = 0;
+        meta.vm = 0;
+    });
     xml_cell.v = None;
     xml_cell.f = None;
     xml_cell.is = None;
@@ -1335,8 +1337,10 @@ mod tests {
             wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
             let ws = wb.worksheet_mut("Sheet1").unwrap();
             let cell = &mut ws.sheet_data.rows[0].cells[0];
-            cell.cm = 3;
-            cell.vm = 4;
+            cell.update_meta(|meta| {
+                meta.cm = 3;
+                meta.vm = 4;
+            });
             wb
         };
         type Edit = fn(&mut Workbook) -> Result<()>;

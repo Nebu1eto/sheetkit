@@ -5,7 +5,7 @@
 use std::fmt;
 
 use serde::de::Deserializer;
-use serde::ser::{SerializeMap, Serializer};
+use serde::ser::{SerializeMap, SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cell_ref::CompactCellRef;
@@ -1050,51 +1050,64 @@ fn explicit_row<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Er
 }
 
 /// A single cell.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// A sheet holds one of these per cell, so rare content is boxed; see the size
+/// check below the type.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(from = "CellRepr")]
 pub struct Cell {
     /// Cell reference (e.g., "A1").
-    #[serde(rename = "@r")]
     pub r: CompactCellRef,
 
     /// Cached 1-based column number parsed from `r`. Populated at load time
     /// or at creation time to avoid repeated string parsing. A cell read
     /// without `r` holds [`Cell::IMPLICIT`] until its position is assigned.
-    #[serde(skip)]
     pub col: u32,
 
     /// Style index.
-    #[serde(rename = "@s", skip_serializing_if = "Option::is_none")]
     pub s: Option<u32>,
 
     /// Cell data type.
-    #[serde(rename = "@t", default, skip_serializing_if = "CellTypeTag::is_none")]
     pub t: CellTypeTag,
 
-    /// 1-based index of the cell metadata record (dynamic arrays); 0 is none.
-    #[serde(rename = "@cm", skip_serializing_if = "is_zero")]
-    pub cm: u32,
-
-    /// 1-based index of the value metadata record (rich values); 0 is none.
-    #[serde(rename = "@vm", skip_serializing_if = "is_zero")]
-    pub vm: u32,
-
-    /// Whether phonetic text is shown.
-    #[serde(rename = "@ph", skip_serializing_if = "is_false")]
-    pub ph: bool,
+    /// The attributes `cm`, `vm` and `ph`, `None` when the cell has none of
+    /// them. Read and change them through [`Cell::meta`] and
+    /// [`Cell::update_meta`], which keep it that way.
+    pub rare: Option<Box<CellMeta>>,
 
     /// Cell formula. Declared before the value because CT_Cell is the
     /// sequence (f, v, is) and serde serializes in field order.
-    #[serde(rename = "f", skip_serializing_if = "Option::is_none")]
     pub f: Option<Box<CellFormula>>,
 
     /// Cached cell value.
-    #[serde(rename = "v", skip_serializing_if = "Option::is_none")]
     pub v: Option<String>,
 
     /// Inline string.
-    #[serde(rename = "is", skip_serializing_if = "Option::is_none")]
     pub is: Option<Box<InlineString>>,
+}
+
+// Every 8 bytes here cost 4 MB per 500,000 cells, plus allocator rounding. In
+// v1.2.0 the type had 64 bytes and no padding; `rare` is the one pointer added
+// since. Box a new rare attribute in `CellMeta` instead of raising the limit.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Cell>() <= 72);
+
+/// Cell attributes that almost no cell has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CellMeta {
+    /// 1-based index of the cell metadata record (dynamic arrays); 0 is none.
+    pub cm: u32,
+    /// 1-based index of the value metadata record (rich values); 0 is none.
+    pub vm: u32,
+    /// Whether phonetic text is shown.
+    pub ph: bool,
+}
+
+impl CellMeta {
+    /// The value for [`Cell::rare`]; allocates only when an attribute is set.
+    pub fn boxed(self) -> Option<Box<Self>> {
+        (self != Self::default()).then(|| Box::new(self))
+    }
 }
 
 impl Cell {
@@ -1102,14 +1115,64 @@ impl Cell {
     /// directly to the right of the cell before it in the file. Its `r` holds a
     /// placeholder.
     pub const IMPLICIT: u32 = u32::MAX;
+
+    /// The attributes `cm`, `vm` and `ph`; all unset for an ordinary cell.
+    pub fn meta(&self) -> CellMeta {
+        self.rare.as_deref().copied().unwrap_or_default()
+    }
+
+    /// Change the attributes `cm`, `vm` and `ph`. Storage exists afterwards
+    /// only if one of them is set.
+    pub fn update_meta(&mut self, change: impl FnOnce(&mut CellMeta)) {
+        let mut meta = self.meta();
+        change(&mut meta);
+        self.rare = meta.boxed();
+    }
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
+// Written by hand because `rare` stands for three attributes between `t` and
+// `f`. The order is that of the schema, CT_Cell.
+impl Serialize for Cell {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            r,
+            col: _,
+            s,
+            t,
+            rare: _,
+            f,
+            v,
+            is,
+        } = self;
+        let CellMeta { cm, vm, ph } = self.meta();
+        let mut cell = serializer.serialize_struct("Cell", 9)?;
+        cell.serialize_field("@r", r)?;
+        if s.is_some() {
+            cell.serialize_field("@s", s)?;
+        }
+        if !t.is_none() {
+            cell.serialize_field("@t", t)?;
+        }
+        if cm != 0 {
+            cell.serialize_field("@cm", &cm)?;
+        }
+        if vm != 0 {
+            cell.serialize_field("@vm", &vm)?;
+        }
+        if ph {
+            cell.serialize_field("@ph", &ph)?;
+        }
+        if f.is_some() {
+            cell.serialize_field("f", f)?;
+        }
+        if v.is_some() {
+            cell.serialize_field("v", v)?;
+        }
+        if is.is_some() {
+            cell.serialize_field("is", is)?;
+        }
+        cell.end()
+    }
 }
 
 /// A `c` element as serde reads it.
@@ -1154,9 +1217,12 @@ impl From<CellRepr> for Cell {
             col: if repr.r.is_some() { 0 } else { Self::IMPLICIT },
             s: repr.s,
             t: repr.t,
-            cm: repr.cm.unwrap_or(0),
-            vm: repr.vm.unwrap_or(0),
-            ph: repr.ph.unwrap_or(false),
+            rare: CellMeta {
+                cm: repr.cm.unwrap_or(0),
+                vm: repr.vm.unwrap_or(0),
+                ph: repr.ph.unwrap_or(false),
+            }
+            .boxed(),
             f: repr.f,
             v,
             is: repr.is,
@@ -1328,13 +1394,14 @@ pub struct CellFormula {
     )]
     pub del2: Option<bool>,
 
-    /// First input cell of a data table.
+    /// First input cell of a data table. Boxed, like `r2`, because only data
+    /// tables have it and every formula cell holds one of these structs.
     #[serde(rename = "@r1", skip_serializing_if = "Option::is_none")]
-    pub r1: Option<String>,
+    pub r1: Option<Box<String>>,
 
     /// Second input cell of a data table.
     #[serde(rename = "@r2", skip_serializing_if = "Option::is_none")]
-    pub r2: Option<String>,
+    pub r2: Option<Box<String>>,
 
     /// Whether the cell is calculated on the next recalculation.
     #[serde(
@@ -1357,6 +1424,10 @@ pub struct CellFormula {
     #[serde(rename = "$value", skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
 }
+
+// Formula cells are common; box what only some formulas have.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<CellFormula>() <= 104);
 
 /// Inline string within a cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -2225,9 +2296,7 @@ impl Default for Cell {
             col: 1,
             s: None,
             t: CellTypeTag::None,
-            cm: 0,
-            vm: 0,
-            ph: false,
+            rare: None,
             f: None,
             v: None,
             is: None,
@@ -2626,6 +2695,29 @@ mod tests {
         assert_eq!(parsed.custom_height, Some(true));
         assert_eq!(parsed.outline_level_row, Some(2));
         assert_eq!(parsed.outline_level_col, Some(1));
+    }
+
+    #[test]
+    fn cells_without_rare_attributes_allocate_nothing_for_them() {
+        let read = |attributes: &str| -> Cell {
+            quick_xml::de::from_str(&format!("<c r=\"A1\"{attributes}><v>1</v></c>")).unwrap()
+        };
+        assert_eq!(read("").rare, None);
+        assert_eq!(read(" cm=\"0\" vm=\"0\" ph=\"0\"").rare, None);
+
+        let mut cell = read(" cm=\"3\" vm=\"4\" ph=\"true\"");
+        assert_eq!(
+            cell.meta(),
+            CellMeta {
+                cm: 3,
+                vm: 4,
+                ph: true,
+            }
+        );
+        cell.update_meta(|meta| meta.vm = 0);
+        assert_eq!((cell.meta().cm, cell.meta().vm), (3, 0));
+        cell.update_meta(|meta| *meta = CellMeta::default());
+        assert_eq!(cell.rare, None);
     }
 
     #[test]

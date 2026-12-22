@@ -33,8 +33,8 @@ use crate::serde_emulation::{
     push_reference, version_sensitive, visit_attributes, Ns, SkipBuffer, StopAt,
 };
 use crate::worksheet::{
-    explicit_row_number, normalize_cell_value, Cell, CellFormula, CellTypeTag, CompactCellRef,
-    InlineString, Row, SheetData, WorksheetXml,
+    explicit_row_number, normalize_cell_value, Cell, CellFormula, CellMeta, CellTypeTag,
+    CompactCellRef, InlineString, Row, SheetData, WorksheetXml,
 };
 use crate::worksheet_capture::capture_into;
 
@@ -1479,6 +1479,10 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             }
         }
         let attributes = std::mem::take(&mut self.row.attributes);
+        // The buffer is reused, so that a stored row has no spare capacity: all
+        // rows of a sheet are held before anything could shrink them.
+        let mut cells = Vec::with_capacity(self.row.cells.len());
+        cells.append(&mut self.row.cells);
         self.rows.push(Row {
             r: attributes.r.unwrap_or(Row::IMPLICIT),
             s: attributes.s.flatten(),
@@ -1491,7 +1495,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             thick_top: attributes.thick_top.flatten(),
             thick_bot: attributes.thick_bot.flatten(),
             ph: attributes.ph.flatten(),
-            cells: std::mem::take(&mut self.row.cells),
+            cells,
         });
         self.ns.pop();
         self.state = State::SheetData;
@@ -2024,8 +2028,8 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                         "t" => formula.t = Some(value.into_owned()),
                         "ref" => formula.reference = Some(value.into_owned()),
                         "si" => formula.si = parse_simple_str(&value)?,
-                        "r1" => formula.r1 = Some(value.into_owned()),
-                        "r2" => formula.r2 = Some(value.into_owned()),
+                        "r1" => formula.r1 = Some(Box::new(value.into_owned())),
+                        "r2" => formula.r2 = Some(Box::new(value.into_owned())),
                         "aca" => formula.aca = crate::boolean::parse(&value),
                         "dt2D" => formula.dt2d = crate::boolean::parse(&value),
                         "dtr" => formula.dtr = crate::boolean::parse(&value),
@@ -2088,9 +2092,12 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             },
             s: attributes.s.flatten(),
             t,
-            cm: attributes.cm.flatten().unwrap_or(0),
-            vm: attributes.vm.flatten().unwrap_or(0),
-            ph: attributes.ph.flatten().unwrap_or(false),
+            rare: CellMeta {
+                cm: attributes.cm.flatten().unwrap_or(0),
+                vm: attributes.vm.flatten().unwrap_or(0),
+                ph: attributes.ph.flatten().unwrap_or(false),
+            }
+            .boxed(),
             f: self.cell.f.take().map(Box::new),
             v,
             is: self.cell.is.take().map(Box::new),

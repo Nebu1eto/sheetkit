@@ -1428,15 +1428,17 @@ fn generated_cell(rng: &mut XorShift, column: u32, row: u32) -> Cell {
             dtr: generated_bool(rng),
             del1: generated_bool(rng),
             del2: generated_bool(rng),
-            r1: maybe(rng, 10, generated_text),
-            r2: maybe(rng, 10, generated_text),
+            r1: maybe(rng, 10, generated_text).map(Box::new),
+            r2: maybe(rng, 10, generated_text).map(Box::new),
             ca: generated_bool(rng),
             bx: generated_bool(rng),
         })
     });
-    cell.cm = maybe(rng, 10, |rng| u32::try_from(rng.below(3)).unwrap_or(0)).unwrap_or(0);
-    cell.vm = maybe(rng, 10, |rng| u32::try_from(rng.next() >> 32).unwrap_or(0)).unwrap_or(0);
-    cell.ph = rng.chance(10);
+    cell.update_meta(|meta| {
+        meta.cm = maybe(rng, 10, |rng| u32::try_from(rng.below(3)).unwrap_or(0)).unwrap_or(0);
+        meta.vm = maybe(rng, 10, |rng| u32::try_from(rng.next() >> 32).unwrap_or(0)).unwrap_or(0);
+        meta.ph = rng.chance(10);
+    });
     cell.v = maybe(rng, 60, generated_text);
     cell.is = maybe(rng, 25, |rng| Box::new(generated_inline(rng)));
     cell

@@ -601,13 +601,26 @@ mod tests {
     }
 
     #[test]
+    fn rows_are_read_without_spare_capacity() {
+        let cells: String = ["A", "B", "C", "D", "E"]
+            .map(|column| format!("<c r=\"{column}1\"><v>1</v></c>"))
+            .concat();
+        let xml = sheet(&format!(
+            "<sheetData><row r=\"1\">{cells}</row></sheetData>"
+        ));
+        let rows = read(&xml).sheet_data.rows;
+        assert_eq!(rows[0].cells.len(), 5);
+        assert_eq!(rows[0].cells.capacity(), 5, "all rows are held at once");
+    }
+
+    #[test]
     fn unparsable_new_attributes_read_as_absent() {
         let worksheet = read(&sheet(
             r#"<sheetPr published="maybe"/><sheetFormatPr defaultRowHeight="15" baseColWidth="x"/><sheetData><row r="1" ph="?"><c r="A1" cm="-1" vm="" ph="x"><f ca="?">1</f></c></row></sheetData><conditionalFormatting sqref="A1"><cfRule type="aboveAverage" priority="1" stdDev="1.5"/></conditionalFormatting>"#,
         ));
         let row = &worksheet.sheet_data.rows[0];
         let cell = &row.cells[0];
-        assert_eq!((row.ph, cell.cm, cell.vm, cell.ph), (None, 0, 0, false));
+        assert_eq!((row.ph, &cell.rare), (None, &None));
         assert_eq!(cell.f.as_deref().unwrap().ca, None);
         assert_eq!(worksheet.sheet_pr.unwrap().published, None);
         assert_eq!(worksheet.sheet_format_pr.unwrap().base_col_width, None);

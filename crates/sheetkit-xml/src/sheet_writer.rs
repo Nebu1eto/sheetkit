@@ -14,8 +14,8 @@ use serde::ser::{self, Impossible, Serialize, SerializeStruct};
 
 use crate::raw::XmlFragment;
 use crate::worksheet::{
-    needs_space_preserved, Cell, CellFormula, InlineString, LegacyDrawingRef, Row, SheetData,
-    TableParts, WorksheetXml,
+    needs_space_preserved, Cell, CellFormula, CellMeta, InlineString, LegacyDrawingRef, Row,
+    SheetData, TableParts, WorksheetXml,
 };
 use crate::worksheet_capture::{OpaqueChild, WorksheetSlot, ALTERNATE_CONTENT};
 
@@ -449,9 +449,7 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             col: _,
             s,
             t,
-            cm,
-            vm,
-            ph,
+            rare,
             f,
             v,
             is,
@@ -475,14 +473,16 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             self.buffer.push_str(tag);
             self.buffer.push('"');
         }
-        if *cm != 0 {
-            self.push_u32_attribute("cm", *cm);
-        }
-        if *vm != 0 {
-            self.push_u32_attribute("vm", *vm);
-        }
-        if *ph {
-            self.push_bool_attribute("ph", true);
+        if let Some(CellMeta { cm, vm, ph }) = rare.as_deref() {
+            if *cm != 0 {
+                self.push_u32_attribute("cm", *cm);
+            }
+            if *vm != 0 {
+                self.push_u32_attribute("vm", *vm);
+            }
+            if *ph {
+                self.push_bool_attribute("ph", true);
+            }
         }
         if f.is_none() && v.is_none() && is.is_none() {
             self.buffer.push_str("/>");
