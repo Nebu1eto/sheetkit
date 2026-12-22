@@ -298,28 +298,32 @@ pub(crate) fn needs_quotes_in_formula(name: &str) -> bool {
             .any(|word| name.eq_ignore_ascii_case(word))
 }
 
-/// The views of a worksheet in the first workbook window, the one whose active
-/// sheet [`set_active_sheet_index`] sets.
-fn first_window_views(ws: &WorksheetXml) -> impl Iterator<Item = &SheetView> {
+/// Whether the tab of a worksheet is selected in the workbook window `window`.
+pub(crate) fn is_tab_selected(ws: &WorksheetXml, window: u32) -> bool {
     let views = ws.sheet_views.iter().flat_map(|views| &views.sheet_views);
-    views.filter(|view| view.workbook_view_id == 0)
+    let mut views = views.filter(|view| view.workbook_view_id == window);
+    views.any(|view| view.tab_selected == Some(true))
 }
 
-/// Whether the tab of a worksheet is selected.
-pub(crate) fn is_tab_selected(ws: &WorksheetXml) -> bool {
-    first_window_views(ws).any(|view| view.tab_selected == Some(true))
-}
-
-/// Select the tab of a worksheet or not.
-pub(crate) fn set_tab_selected(ws: &mut WorksheetXml, is_selected: bool) {
-    if is_selected && ws.sheet_views.is_none() {
-        ws.sheet_views = Some(SheetViews {
-            sheet_views: vec![SheetView::default()],
+/// Select the tab of a worksheet in the workbook window `window` or not. A sheet
+/// without a view in that window gets one when it is selected.
+pub(crate) fn set_tab_selected(ws: &mut WorksheetXml, window: u32, is_selected: bool) {
+    let new_view = |window| SheetView {
+        workbook_view_id: window,
+        ..SheetView::default()
+    };
+    if is_selected {
+        let views = ws.sheet_views.get_or_insert_with(|| SheetViews {
+            sheet_views: vec![new_view(0)],
         });
+        let views = &mut views.sheet_views;
+        if views.iter().all(|view| view.workbook_view_id != window) {
+            views.push(new_view(window));
+        }
     }
     let views = ws.sheet_views.iter_mut();
     for view in views.flat_map(|views| &mut views.sheet_views) {
-        if view.workbook_view_id == 0 {
+        if view.workbook_view_id == window {
             view.tab_selected = is_selected.then_some(true);
         }
     }

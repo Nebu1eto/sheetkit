@@ -158,7 +158,7 @@ fn first_visible_tab_of_every_view_follows_the_sheet_list() -> Result<()> {
                 workbook.set_sheet_visibility("Sheet3", SheetVisibility::Hidden)?;
                 workbook.delete_sheet("Sheet2")
             },
-            [(Some(1), Some(1)), (Some(2), Some(2)), (None, Some(2))],
+            [(Some(2), Some(2)), (Some(2), Some(2)), (None, Some(2))],
         ),
     ];
     for (name, edit, expected) in cases {

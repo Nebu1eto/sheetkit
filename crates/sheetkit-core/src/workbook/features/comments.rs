@@ -198,6 +198,18 @@ impl Workbook {
                 .as_deref()
                 .and_then(crate::vml::strip_vml_comment_shapes_from_vml);
         }
+        self.drop_pictures_of_last_shape(idx);
+    }
+
+    /// Remove the pictures that the notes and controls of a sheet showed once the
+    /// sheet has neither notes nor a drawing for them.
+    pub(super) fn drop_pictures_of_last_shape(&mut self, idx: usize) {
+        if self.sheet_vml[idx].is_some() || self.sheet_comments[idx].is_some() {
+            return;
+        }
+        if let Some(path) = self.note_vml_path(idx) {
+            self.remove_relationships_of(&path);
+        }
     }
 
     /// Add a threaded comment to a cell on the given sheet.

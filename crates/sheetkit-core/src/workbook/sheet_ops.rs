@@ -1,12 +1,15 @@
 use super::aux::{internal_target, is_external, rels_path_to_owner};
 use super::drawing_doc::{DrawingDoc, DrawingIndex};
+use super::raw_chart::is_chart_relationship;
 use super::ref_holders::SheetNameEdit;
 use super::*;
 use active_sheet::select_streamed_tab;
+use part_copies::PartCopies;
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 use sheetkit_xml::workbook::DefinedName;
 
 mod active_sheet;
+mod part_copies;
 mod rows_cols;
 mod structural;
 #[cfg(test)]
@@ -18,6 +21,20 @@ struct RelationshipUses {
     counts: HashMap<String, usize>,
     /// Targets in each relationship part that is kept as bytes, by its path.
     raw_targets: HashMap<String, Vec<String>>,
+}
+
+impl RelationshipUses {
+    /// Take back the uses by the relationship part `rels_path`. Returns its
+    /// targets.
+    fn release(&mut self, rels_path: &str) -> Vec<String> {
+        let targets = self.raw_targets.remove(rels_path).unwrap_or_default();
+        for target in &targets {
+            if let Some(count) = self.counts.get_mut(target) {
+                *count -= 1;
+            }
+        }
+        targets
+    }
 }
 
 /// Numbers of the parts whose names share a prefix and a suffix.
@@ -140,7 +157,8 @@ fn validate_worksheet_relationship_ids(
 
 /// Remove from the copy of a worksheet what names a relationship that
 /// `relationships`, those of the copy, do not have. A save writes the note
-/// drawing, tables and controls of the copy with relationships of their own.
+/// drawing, tables and controls of the copy with relationships of their own,
+/// except a note drawing that the copy has a relationship to already.
 fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Relationships) {
     let known: HashSet<&str> = relationships
         .relationships
@@ -152,7 +170,8 @@ fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Rela
         collect_relationship_prefixes(fragment, &mut prefixes);
         references_resolve(fragment, &prefixes, &known)
     };
-    worksheet.legacy_drawing = None;
+    let legacy_drawing = &mut worksheet.legacy_drawing;
+    legacy_drawing.take_if(|drawing| !known.contains(drawing.r_id.as_str()));
     worksheet
         .opaque
         .retain(|child| is_resolved(&child.fragment));
@@ -191,12 +210,17 @@ fn references_resolve(fragment: &XmlFragment, prefixes: &[&str], known: &HashSet
         })
 }
 
+/// Copy the threads of a sheet under new IDs, which `occupied_ids` gets too.
+/// Returns the copy and the new IDs by the old ones in ASCII upper case.
 fn clone_threaded_comments_with_new_ids(
     source: &sheetkit_xml::threaded_comment::ThreadedComments,
-    occupied_ids: &mut std::collections::HashSet<String>,
-) -> sheetkit_xml::threaded_comment::ThreadedComments {
+    occupied_ids: &mut HashSet<String>,
+) -> (
+    sheetkit_xml::threaded_comment::ThreadedComments,
+    HashMap<String, String>,
+) {
     let mut cloned = source.clone();
-    let mut remapped = std::collections::HashMap::new();
+    let mut remapped = HashMap::new();
     for comment in &mut cloned.comments {
         let new_id = loop {
             let candidate = format!("{{{}}}", uuid::Uuid::new_v4().to_string().to_uppercase());
@@ -204,17 +228,17 @@ fn clone_threaded_comments_with_new_ids(
                 break candidate;
             }
         };
-        remapped.insert(comment.id.clone(), new_id.clone());
+        remapped.insert(comment.id.to_ascii_uppercase(), new_id.clone());
         comment.id = new_id;
     }
     for comment in &mut cloned.comments {
         if let Some(parent_id) = &mut comment.parent_id {
-            if let Some(new_parent_id) = remapped.get(parent_id) {
+            if let Some(new_parent_id) = remapped.get(&parent_id.to_ascii_uppercase()) {
                 *parent_id = new_parent_id.clone();
             }
         }
     }
-    cloned
+    (cloned, remapped)
 }
 
 /// What [`Workbook::copy_sheet`] adds to the workbook, apart from the notes,
@@ -229,25 +253,17 @@ struct SheetCopy {
     part_paths: HashMap<String, String>,
     drawing: Option<DrawingCopy>,
     tables: Vec<(String, sheetkit_xml::table::TableXml)>,
-    /// Source path, new path and content of printer settings.
-    printer_settings: Vec<(String, String, Vec<u8>)>,
+    /// The parts that the sheet, its drawings and its tables name.
+    parts: PartCopies,
     /// The names of the source sheet, still under its index.
     local_names: Vec<DefinedName>,
 }
 
-/// A cloned drawing with the parts that it shows, under new paths.
+/// A cloned drawing under a new path, with relationships to copied parts.
 struct DrawingCopy {
     path: String,
     drawing: DrawingDoc,
     relationships: Relationships,
-    charts: Vec<(String, ChartCopy)>,
-    images: Vec<(String, Vec<u8>)>,
-}
-
-/// A cloned chart in the form in which the workbook holds its original.
-enum ChartCopy {
-    Typed(Box<ChartSpace>),
-    Raw(Vec<u8>),
 }
 
 impl Workbook {
@@ -433,17 +449,6 @@ impl Workbook {
                 self.workbook_xml.defined_names = None;
             }
         }
-        if let Some(book_views) = &mut self.workbook_xml.book_views {
-            let last_sheet_idx = self.worksheets.len().saturating_sub(1) as u32;
-            for view in &mut book_views.workbook_views {
-                if let Some(tab) = &mut view.first_sheet {
-                    if *tab > idx as u32 {
-                        *tab -= 1;
-                    }
-                    *tab = (*tab).min(last_sheet_idx);
-                }
-            }
-        }
 
         // Remove all per-sheet parallel data at once. After delete_sheet
         // above, worksheets has already been shortened by 1 so these
@@ -481,53 +486,10 @@ impl Workbook {
         if let Some(drawing_idx) = deleted_drawing_idx {
             self.remove_unreferenced_drawing(drawing_idx);
         }
-        self.remove_unreferenced_unknown_targets(&deleted_direct_targets);
+        self.remove_unreferenced_parts(deleted_direct_targets);
         self.rebuild_sheet_index();
         self.replace_deleted_active_sheet(idx);
         Ok(())
-    }
-
-    fn remove_unreferenced_unknown_targets(&mut self, deleted_targets: &[String]) {
-        if deleted_targets.is_empty() {
-            return;
-        }
-        // Resolve every remaining internal relationship once, then test each
-        // deleted target against the set instead of rescanning per target.
-        let mut referenced = HashSet::new();
-        let mut add_internal_targets = |source_path: &str, rels: &Relationships| {
-            for relationship in &rels.relationships {
-                if relationship.target_mode.as_deref() != Some("External") {
-                    referenced.insert(crate::workbook_paths::resolve_relationship_target(
-                        source_path,
-                        &relationship.target,
-                    ));
-                }
-            }
-        };
-        for (sheet_idx, rels) in &self.worksheet_rels {
-            add_internal_targets(&self.sheet_part_path(*sheet_idx), rels);
-        }
-        add_internal_targets("xl/workbook.xml", &self.workbook_rels);
-        add_internal_targets("", &self.package_rels);
-        for (drawing_idx, rels) in &self.drawing_rels {
-            add_internal_targets(&self.drawings[*drawing_idx].0, rels);
-        }
-        let unreferenced: HashSet<&str> = deleted_targets
-            .iter()
-            .map(String::as_str)
-            .filter(|target| !referenced.contains(*target))
-            .collect();
-        if unreferenced.is_empty() {
-            return;
-        }
-        self.unknown_parts
-            .retain(|(path, _)| !unreferenced.contains(path.as_str()));
-        self.content_types.overrides.retain(|entry| {
-            !entry
-                .part_name
-                .strip_prefix('/')
-                .is_some_and(|path| unreferenced.contains(path))
-        });
     }
 
     fn hydrate_lifecycle_parts_for_delete(&mut self, deleted_sheet_idx: usize) -> Result<()> {
@@ -609,15 +571,14 @@ impl Workbook {
             if let Some(sheet_idx) =
                 self.find_sheet_for_owned_rel_path(rel_types::VML_DRAWING, &path)
             {
-                if sheet_idx == deleted_sheet_idx {
-                    continue;
-                }
-                if self.sheet_kind(sheet_idx) == SheetKind::Worksheet
+                if sheet_idx != deleted_sheet_idx
+                    && self.sheet_kind(sheet_idx) == SheetKind::Worksheet
                     && self.note_vml_path(sheet_idx).as_deref() == Some(path.as_str())
                 {
                     self.sheet_vml[sheet_idx] = Some(bytes);
                 } else {
-                    // The drawing of a header image, which no operation edits.
+                    // The drawing of a header image, which no operation edits, or
+                    // one of the deleted sheet, which goes with its images below.
                     self.deferred_parts.insert(path, bytes);
                 }
             }
@@ -800,7 +761,7 @@ impl Workbook {
                             {
                                 self.images.push((path, bytes));
                             }
-                        } else if relationship.rel_type == rel_types::CHART {
+                        } else if is_chart_relationship(&relationship.rel_type) {
                             if let Some(bytes) =
                                 self.deferred_parts.remove_path(AuxCategory::Charts, &path)
                             {
@@ -854,10 +815,12 @@ impl Workbook {
         self.remove_unreferenced_parts(targets);
     }
 
-    /// Remove the charts, images and uninterpreted parts among `candidates`
-    /// that no relationship of the package names any more, each with its own
+    /// Remove the parts among `candidates` that no model holds and no
+    /// relationship of the package names any more, each with its own
     /// relationships, and then every part that only those named: the style,
-    /// colors and embedded data of a chart, for example.
+    /// colors and embedded data of a chart, for example, or the image in the
+    /// drawing of a header. For a part that a model holds, this removes its
+    /// relationships.
     ///
     /// Keeps all of them when a relationship part cannot be read, because it
     /// may name one of them.
@@ -865,22 +828,39 @@ impl Workbook {
         if candidates.is_empty() {
             return;
         }
-        let Some(mut uses) = self.relationship_uses() else {
+        if let Some(uses) = self.relationship_uses() {
+            self.remove_unused_parts(candidates, HashSet::new(), uses);
+        }
+    }
+
+    /// Remove the relationships of the part at `path`, which a model held and an
+    /// edit removed, and every part that only they named. A part that gets the
+    /// path later would inherit them.
+    pub(super) fn remove_relationships_of(&mut self, path: &str) {
+        let rels_path = relationship_part_path(path);
+        if self.stored_part(&rels_path).is_none() {
             return;
-        };
-        let mut removed = HashSet::new();
-        let mut pending = candidates;
+        }
+        if let Some(mut uses) = self.relationship_uses() {
+            let targets = uses.release(&rels_path);
+            self.remove_unused_parts(targets, HashSet::from([rels_path]), uses);
+        }
+    }
+
+    /// Remove the parts in `removed`, and those in `pending` without a use in
+    /// `uses` with everything that only they name.
+    fn remove_unused_parts(
+        &mut self,
+        mut pending: Vec<String>,
+        mut removed: HashSet<String>,
+        mut uses: RelationshipUses,
+    ) {
         while let Some(path) = pending.pop() {
             if uses.counts.get(&path).is_some_and(|count| *count > 0) {
                 continue;
             }
             let rels_path = relationship_part_path(&path);
-            for target in uses.raw_targets.remove(&rels_path).unwrap_or_default() {
-                if let Some(count) = uses.counts.get_mut(&target) {
-                    *count -= 1;
-                }
-                pending.push(target);
-            }
+            pending.extend(uses.release(&rels_path));
             removed.insert(rels_path);
             removed.insert(path);
         }
@@ -896,6 +876,7 @@ impl Workbook {
             .retain(|path| !removed.contains(path));
         self.unknown_parts
             .retain(|(path, _)| !removed.contains(path));
+        self.deferred_parts.remove_all(&removed);
         self.content_types
             .overrides
             .retain(|entry| !removed.contains(entry.part_name.trim_start_matches('/')));
@@ -1048,7 +1029,14 @@ impl Workbook {
     /// area, with their references to the source changed to the copy, and its tab
     /// is not selected.
     ///
-    /// Returns [`Error::InvalidArgument`] for a chart, dialog or macro sheet.
+    /// Everything that the drawing, notes and tables of the sheet show is copied
+    /// too: charts with their styles, drawn shapes and embedded data, pictures and
+    /// queries. Linked files stay linked.
+    ///
+    /// An error changes nothing. Returns [`Error::InvalidArgument`] for a chart,
+    /// dialog or macro sheet, for a sheet with content that cannot be copied, such
+    /// as a pivot table, a slicer or a header picture, and when a part that the
+    /// sheet uses is missing in the file.
     pub fn copy_sheet(&mut self, source: &str, target: &str) -> Result<usize> {
         let _scope = self.aux_parse_scope();
         let src_idx = self.sheet_index(source)?;
@@ -1066,15 +1054,15 @@ impl Workbook {
         self.hydrate_sparklines_for_sheet(src_idx);
         self.ensure_hydrated(src_idx)?;
 
+        self.validate_sheet_copy(src_idx)?;
         let occupied_paths = self.occupied_part_paths();
-        self.validate_sheet_copy(src_idx, &occupied_paths)?;
         let copy = self.clone_sheet_parts(src_idx, target, &occupied_paths)?;
         self.commit_sheet_copy(src_idx, target, copy, occupied_paths)
     }
 
     /// Check that every relationship of the sheet at `src_idx` can be copied and
     /// names a loaded part of the right type.
-    fn validate_sheet_copy(&self, src_idx: usize, occupied_paths: &HashSet<String>) -> Result<()> {
+    fn validate_sheet_copy(&self, src_idx: usize) -> Result<()> {
         let no_relationships = default_relationships();
         let relationships = self.worksheet_rels.get(&src_idx);
         let relationships = relationships.unwrap_or(&no_relationships);
@@ -1135,7 +1123,8 @@ impl Workbook {
             [] => true,
             [path] => {
                 has_vml
-                    && (occupied_paths.contains(path)
+                    && (self.stored_part(path).is_some()
+                        || self.declared_content_type(path).is_some()
                         || self.has_content_type(path, mime_types::VML_DRAWING))
             }
             _ => false,
@@ -1227,13 +1216,16 @@ impl Workbook {
         target: &str,
         occupied_paths: &HashSet<String>,
     ) -> Result<SheetCopy> {
+        let mut parts = PartCopies::new(occupied_paths.clone());
         let mut streamed = self
             .streamed_sheets
             .get(&src_idx)
             .map(crate::stream::StreamedSheetData::try_clone)
             .transpose()?;
         if let Some(streamed) = &mut streamed {
-            select_streamed_tab(&mut streamed.sheet_views_xml, false);
+            for window in 0..self.window_tabs().len() {
+                select_streamed_tab(&mut streamed.sheet_views_xml, window, false);
+            }
         }
 
         let sheet_path = self.sheet_part_path(src_idx);
@@ -1242,37 +1234,30 @@ impl Workbook {
             .get(&src_idx)
             .cloned()
             .unwrap_or_else(default_relationships);
-        relationships.relationships.retain(|relationship| {
-            [
-                rel_types::HYPERLINK,
-                rel_types::DRAWING,
-                rel_types::PRINTER_SETTINGS,
-            ]
-            .contains(&relationship.rel_type.as_str())
-        });
-        let drawing = self.clone_sheet_drawing(src_idx, occupied_paths)?;
         let mut part_paths = HashMap::new();
-        let mut printer_settings = Vec::new();
-        let mut reserved_paths = occupied_paths.clone();
+        if let Some((id, path)) = self.copy_note_vml(src_idx, &mut parts)? {
+            part_paths.insert(id, path);
+        }
+        relationships.relationships.retain(|relationship| {
+            part_paths.contains_key(&relationship.id)
+                || [
+                    rel_types::HYPERLINK,
+                    rel_types::DRAWING,
+                    rel_types::PRINTER_SETTINGS,
+                ]
+                .contains(&relationship.rel_type.as_str())
+        });
+        let drawing = self.clone_sheet_drawing(src_idx, &mut parts)?;
         for relationship in &relationships.relationships {
-            if relationship.rel_type == rel_types::DRAWING {
-                let path = drawing.as_ref().map(|drawing| drawing.path.clone());
-                part_paths.extend(path.map(|path| (relationship.id.clone(), path)));
-            } else if relationship.rel_type == rel_types::PRINTER_SETTINGS {
-                let source_path = resolve_relationship_target(&sheet_path, &relationship.target);
-                let mut parts = self.unknown_parts.iter();
-                let Some((_, bytes)) = parts.find(|(path, _)| *path == source_path) else {
-                    continue;
-                };
-                let path = next_numbered_part_path(
-                    "xl/printerSettings/printerSettings",
-                    ".bin",
-                    &reserved_paths,
-                );
-                reserved_paths.insert(path.clone());
-                part_paths.insert(relationship.id.clone(), path.clone());
-                printer_settings.push((source_path, path, bytes.clone()));
-            }
+            let path = match relationship.rel_type.as_str() {
+                rel_types::DRAWING => drawing.as_ref().map(|drawing| drawing.path.clone()),
+                rel_types::PRINTER_SETTINGS => {
+                    let source = resolve_relationship_target(&sheet_path, &relationship.target);
+                    self.copy_part(&mut parts, &source, rel_types::PRINTER_SETTINGS)?
+                }
+                _ => None,
+            };
+            part_paths.extend(path.map(|path| (relationship.id.clone(), path)));
         }
 
         let mut worksheet = self.worksheet_ref_by_index(src_idx)?.clone();
@@ -1304,18 +1289,56 @@ impl Workbook {
             relationships,
             part_paths,
             drawing,
-            tables: self.clone_sheet_tables(src_idx, occupied_paths)?,
-            printer_settings,
+            tables: self.clone_sheet_tables(src_idx, &mut parts)?,
+            parts,
             local_names,
         })
     }
 
-    /// Clone the drawing of the sheet at `src_idx` with its charts and images.
-    /// `None` for a sheet without a drawing.
+    /// Copy the relationships that the note shapes of the sheet at `src_idx` use,
+    /// such as the one to the picture in the background of a note. Returns the ID
+    /// of the relationship to the drawing and the new path of the drawing.
+    ///
+    /// Without such shapes this returns `None`, and a save gives the drawing of
+    /// the copy a name.
+    fn copy_note_vml(
+        &self,
+        src_idx: usize,
+        parts: &mut PartCopies,
+    ) -> Result<Option<(String, String)>> {
+        let Some(vml) = self.copied_vml(src_idx) else {
+            return Ok(None);
+        };
+        let Some(source) = self.note_vml_path(src_idx) else {
+            return Ok(None);
+        };
+        let sheet_path = self.sheet_part_path(src_idx);
+        let relationships = self.worksheet_rels.get(&src_idx).into_iter();
+        let id = relationships
+            .flat_map(|relationships| &relationships.relationships)
+            .find(|relationship| {
+                relationship.rel_type == rel_types::VML_DRAWING
+                    && resolve_relationship_target(&sheet_path, &relationship.target) == source
+            })
+            .map(|relationship| relationship.id.clone());
+        let path = parts.allocate(&source, "xl/drawings/vmlDrawing", ".vml");
+        let is_copied = self.copy_relationships_of(parts, &source, &path, Some(&vml))?;
+        Ok(id.filter(|_| is_copied).map(|id| (id, path)))
+    }
+
+    /// The note shapes for a copy of the sheet at `src_idx`. A save draws the
+    /// controls of the copy.
+    fn copied_vml(&self, src_idx: usize) -> Option<Vec<u8>> {
+        let vml = self.sheet_vml[src_idx].as_deref()?;
+        crate::control::strip_form_control_shapes_from_vml(vml)
+    }
+
+    /// Clone the drawing of the sheet at `src_idx` and copy what it shows to
+    /// `parts`. `None` for a sheet without a drawing.
     fn clone_sheet_drawing(
         &self,
         src_idx: usize,
-        occupied_paths: &HashSet<String>,
+        parts: &mut PartCopies,
     ) -> Result<Option<DrawingCopy>> {
         let Some(drawing_idx) = self.worksheet_drawings.get(&src_idx) else {
             return Ok(None);
@@ -1324,7 +1347,7 @@ impl Workbook {
             .drawings
             .get(*drawing_idx)
             .ok_or_else(|| Error::InvalidArgument("worksheet drawing part is missing".into()))?;
-        let path = next_numbered_part_path("xl/drawings/drawing", ".xml", occupied_paths);
+        let path = parts.allocate(source_path, "xl/drawings/drawing", ".xml");
         // A drawing that only holds shapes has no relationships.
         let mut relationships = self
             .drawing_rels
@@ -1332,82 +1355,41 @@ impl Workbook {
             .cloned()
             .unwrap_or_else(default_relationships);
         validate_drawing_relationship_ids(source_drawing, &relationships)?;
-        let mut charts = Vec::new();
-        let mut images = Vec::new();
-        let mut reserved_paths = occupied_paths.clone();
         for relationship in &mut relationships.relationships {
             // Linked files and hyperlinks name nothing in the package.
             if is_external(relationship) || relationship.rel_type == rel_types::HYPERLINK {
                 continue;
             }
-            let source_part = resolve_relationship_target(source_path, &relationship.target);
-            let new_part = if relationship.rel_type == rel_types::IMAGE {
-                let (_, bytes) = self
-                    .images
-                    .iter()
-                    .find(|(path, _)| *path == source_part)
-                    .ok_or_else(|| {
-                        Error::InvalidArgument(format!(
-                            "drawing image target '{source_part}' is missing"
-                        ))
-                    })?;
-                let (_, extension) = source_part.rsplit_once('.').ok_or_else(|| {
-                    Error::InvalidArgument(format!(
-                        "drawing image target '{source_part}' has no extension"
-                    ))
-                })?;
-                let suffix = format!(".{extension}");
-                let new_part = next_numbered_part_path("xl/media/image", &suffix, &reserved_paths);
-                images.push((new_part.clone(), bytes.clone()));
-                new_part
-            } else if relationship.rel_type == rel_types::CHART {
-                let new_part = next_numbered_part_path("xl/charts/chart", ".xml", &reserved_paths);
-                let mut typed = self.charts.iter();
-                let mut raw = self.raw_charts.iter();
-                let chart = if let Some((_, chart)) = typed.find(|(path, _)| *path == source_part) {
-                    ChartCopy::Typed(Box::new(chart.clone()))
-                } else if let Some((_, xml)) = raw.find(|(path, _)| *path == source_part) {
-                    ChartCopy::Raw(xml.clone())
-                } else {
-                    return Err(Error::InvalidArgument(format!(
-                        "drawing chart target '{source_part}' is missing"
-                    )));
-                };
-                charts.push((new_part.clone(), chart));
-                new_part
-            } else {
-                return Err(Error::InvalidArgument(format!(
-                    "cannot copy unsupported drawing relationship type '{}'",
-                    relationship.rel_type
-                )));
-            };
-            relationship.target = relative_relationship_target(&path, &new_part);
-            reserved_paths.insert(new_part);
+            let source = resolve_relationship_target(source_path, &relationship.target);
+            let copied = self.copy_part(parts, &source, &relationship.rel_type)?;
+            let copied = copied.ok_or_else(|| {
+                Error::InvalidArgument(format!("drawing target '{source}' is missing"))
+            })?;
+            relationship.target = relative_relationship_target(&path, &copied);
         }
         Ok(Some(DrawingCopy {
             path,
             drawing: source_drawing.clone(),
             relationships,
-            charts,
-            images,
         }))
     }
 
-    /// Clone the tables of the sheet at `src_idx` under free IDs and names.
+    /// Clone the tables of the sheet at `src_idx` under free IDs and names, and
+    /// copy what they name to `parts`.
     fn clone_sheet_tables(
         &self,
         src_idx: usize,
-        occupied_paths: &HashSet<String>,
+        parts: &mut PartCopies,
     ) -> Result<Vec<(String, sheetkit_xml::table::TableXml)>> {
         let mut table_ids = self.tables.iter().map(|(_, table, _)| table.id);
         let mut last_id = table_ids.by_ref().max().unwrap_or(0);
-        let mut reserved_paths = occupied_paths.clone();
         let mut cloned = Vec::new();
         let mut taken_names = self.taken_table_names();
         let tables = self.tables.iter();
-        for (_, source, _) in tables.filter(|(_, _, sheet_idx)| *sheet_idx == src_idx) {
-            let path = next_numbered_part_path("xl/tables/table", ".xml", &reserved_paths);
-            reserved_paths.insert(path.clone());
+        for (source_path, source, _) in tables.filter(|(_, _, sheet_idx)| *sheet_idx == src_idx) {
+            let path = parts.allocate(source_path, "xl/tables/table", ".xml");
+            // The query that fills the table.
+            self.copy_relationships_of(parts, source_path, &path, None)?;
             let mut table = source.clone();
             last_id = last_id
                 .checked_add(1)
@@ -1448,16 +1430,10 @@ impl Workbook {
             occupied_paths,
         )?;
         self.append_sheet_path();
-        self.sheet_comments
-            .push(self.sheet_comments[src_idx].clone());
         self.sheet_sparklines
             .push(self.sheet_sparklines[src_idx].clone());
         self.sheet_sparklines_hydrated.push(true);
-        self.sheet_vml.push(
-            self.sheet_vml[src_idx]
-                .as_deref()
-                .and_then(crate::control::strip_form_control_shapes_from_vml),
-        );
+        self.sheet_vml.push(self.copied_vml(src_idx));
         self.raw_sheet_xml.push(None);
         self.sheet_dirty.push(true);
         self.sheet_included.push(true);
@@ -1469,9 +1445,18 @@ impl Workbook {
             .flatten()
             .flat_map(|threaded| threaded.comments.iter().map(|comment| comment.id.clone()))
             .collect();
+        let mut notes = self.sheet_comments[src_idx].clone();
         let threads = self.sheet_threaded_comments[src_idx]
             .as_ref()
-            .map(|threads| clone_threaded_comments_with_new_ids(threads, &mut occupied_thread_ids));
+            .map(|threads| {
+                let (threads, new_ids) =
+                    clone_threaded_comments_with_new_ids(threads, &mut occupied_thread_ids);
+                if let Some(notes) = &mut notes {
+                    crate::threaded_comment::rename_threads_in_notes(notes, &new_ids);
+                }
+                threads
+            });
+        self.sheet_comments.push(notes);
         self.sheet_threaded_comments.push(threads);
         self.sheet_form_controls
             .push(self.sheet_form_controls[src_idx].clone());
@@ -1493,19 +1478,7 @@ impl Workbook {
         if let Some(drawing) = copy.drawing {
             self.commit_drawing_copy(idx, drawing);
         }
-        for (source_path, path, bytes) in copy.printer_settings {
-            let source_name = format!("/{source_path}");
-            let mut overrides = self.content_types.overrides.iter();
-            let declared = overrides.find(|entry| entry.part_name == source_name);
-            // Without an entry of its own, the part is typed by its extension.
-            if let Some(content_type) = declared.map(|entry| entry.content_type.clone()) {
-                self.content_types.overrides.push(ContentTypeOverride {
-                    part_name: format!("/{path}"),
-                    content_type,
-                });
-            }
-            self.unknown_parts.push((path, bytes));
-        }
+        self.commit_part_copies(copy.parts);
         for (path, table) in copy.tables {
             self.tables.push((path, table, idx));
         }
@@ -1525,10 +1498,9 @@ impl Workbook {
         Ok(idx)
     }
 
-    /// Add the cloned drawing of the new sheet at `idx` with its parts.
+    /// Add the cloned drawing of the new sheet at `idx`.
     fn commit_drawing_copy(&mut self, idx: usize, copy: DrawingCopy) {
         let drawing_idx = self.drawings.len();
-        self.part_numbers.clear();
         self.content_types.overrides.push(ContentTypeOverride {
             part_name: format!("/{}", copy.path),
             content_type: mime_types::DRAWING.to_string(),
@@ -1539,18 +1511,6 @@ impl Workbook {
             self.drawing_rels.insert(drawing_idx, copy.relationships);
             self.mark_drawing_relationships_dirty(drawing_idx);
         }
-        for (path, chart) in copy.charts {
-            self.content_types.overrides.push(ContentTypeOverride {
-                part_name: format!("/{path}"),
-                content_type: mime_types::CHART.to_string(),
-            });
-            self.mark_graph_part_dirty(&path);
-            match chart {
-                ChartCopy::Typed(chart) => self.charts.push((path, *chart)),
-                ChartCopy::Raw(xml) => self.raw_charts.push((path, xml)),
-            }
-        }
-        self.images.extend(copy.images);
     }
 
     /// Get a sheet's 0-based index by name. Returns `None` if not found.
@@ -1759,6 +1719,12 @@ impl Workbook {
             .map(|entry| entry.part_name.trim_start_matches('/').to_string())
             .collect();
         paths.extend((0..self.worksheets.len()).map(|idx| self.sheet_part_path(idx)));
+        // Among them the note drawings, which have no content type of their own.
+        for (sheet_idx, rels) in &self.worksheet_rels {
+            let sheet_path = self.sheet_part_path(*sheet_idx);
+            let rels = rels.relationships.iter();
+            paths.extend(rels.filter_map(|rel| internal_target(&sheet_path, rel)));
+        }
         paths.extend(self.charts.iter().map(|(path, _)| path.clone()));
         paths.extend(self.raw_charts.iter().map(|(path, _)| path.clone()));
         paths.extend(self.drawings.iter().map(|(path, _)| path.clone()));

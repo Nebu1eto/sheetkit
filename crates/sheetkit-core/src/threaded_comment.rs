@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use sheetkit_xml::comments::Comments;
 use sheetkit_xml::threaded_comment::{Person, PersonList, ThreadedComment, ThreadedComments};
 
 use crate::comment::{canonical_cell, canonical_or_given, names_cell};
@@ -441,6 +442,18 @@ pub fn is_legacy_placeholder(text: &str) -> bool {
 /// starts with Excel's placeholder. Ordinary notes never match.
 pub fn is_legacy_twin(author: &str, text: &str) -> bool {
     author.starts_with("tc=") && is_legacy_placeholder(text)
+}
+
+/// Make the legacy comments in `notes` mirror the threads of a copied sheet:
+/// their author names a thread by its ID. `new_ids` holds the new ID of each
+/// thread by its old one in ASCII upper case.
+pub(crate) fn rename_threads_in_notes(notes: &mut Comments, new_ids: &HashMap<String, String>) {
+    for author in &mut notes.authors.authors {
+        let id = author.strip_prefix("tc=").map(str::to_ascii_uppercase);
+        if let Some(new) = id.and_then(|id| new_ids.get(&id)) {
+            *author = format!("tc={new}");
+        }
+    }
 }
 
 /// Build the legacy comment Excel requires for the thread on `cell`.

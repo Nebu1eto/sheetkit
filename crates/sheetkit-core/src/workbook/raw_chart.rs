@@ -1,16 +1,21 @@
-//! Series formula rewriting for chart parts kept as raw XML.
+//! Formula rewriting for chart parts kept as raw XML.
 //!
 //! Chart parts that the typed chart model cannot read stay as their original
 //! bytes. A structural edit rewrites only the text of the series formula
 //! elements that the typed chart path visits and copies every other byte,
 //! including namespaces, unknown elements, extension lists, and whitespace,
 //! unchanged.
+//!
+//! The chart types that Excel 2016 added, such as treemaps and waterfalls, have
+//! a part of another kind, an extended chart. There every `f` and `nf` element
+//! holds a formula.
 
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use sheetkit_xml::namespace_resolver::NamespaceResolver;
+use sheetkit_xml::relationships::rel_types;
 
 use super::aux::{aux_part_error, decode_aux_xml};
 use crate::error::{Error, Result};
@@ -20,6 +25,19 @@ const CHART_NAMESPACES: [&str; 2] = [
     "http://schemas.openxmlformats.org/drawingml/2006/chart",
     "http://purl.oclc.org/ooxml/drawingml/chart",
 ];
+
+/// Namespace of extended charts.
+const EXTENDED_CHART_NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+/// Type of the relationship from a drawing to an extended chart.
+const EXTENDED_CHART_RELATIONSHIP: &str =
+    "http://schemas.microsoft.com/office/2014/relationships/chartEx";
+/// Content type of an extended chart.
+pub(crate) const EXTENDED_CHART_CONTENT_TYPE: &str = "application/vnd.ms-office.chartex+xml";
+
+/// Whether a relationship of this type leads from a drawing to a chart.
+pub(crate) fn is_chart_relationship(rel_type: &str) -> bool {
+    rel_type == rel_types::CHART || rel_type == EXTENDED_CHART_RELATIONSHIP
+}
 
 /// Series layout of a chart group, which decides its formula sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +133,31 @@ fn matched_step(
     }
 }
 
+/// Whether `element` belongs to an extended chart.
+fn is_extended(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> bool {
+    let (namespace, _) = namespaces.resolve_element(element.name());
+    matches!(namespace, ResolveResult::Bound(name) if name.as_ref() == EXTENDED_CHART_NAMESPACE)
+}
+
+/// Whether the chart part `raw` is an extended chart, told by its root element.
+pub(crate) fn is_extended_chart(raw: &[u8]) -> bool {
+    let mut reader = quick_xml::Reader::from_reader(raw);
+    let mut namespaces = NamespaceResolver::new();
+    loop {
+        let Ok(event) = reader.read_event() else {
+            return false;
+        };
+        if namespaces.observe(&event).is_err() {
+            return false;
+        }
+        match &event {
+            Event::Start(root) | Event::Empty(root) => return is_extended(&namespaces, root),
+            Event::Eof => return false,
+            _ => {}
+        }
+    }
+}
+
 /// Decoded text of an open series formula element.
 struct OpenFormula {
     /// Byte offset of the first content byte.
@@ -131,11 +174,12 @@ fn position(reader: &quick_xml::Reader<&[u8]>, path: &str) -> Result<usize> {
         .map_err(|_| aux_part_error(path, "XML offset exceeds the address space"))
 }
 
-/// Rewrite the series formulas of the raw chart part at `path`.
+/// Rewrite the formulas of the raw chart part at `path`.
 ///
 /// Visits the formula elements that the typed chart path visits, in the
 /// Transitional or Strict chart namespace under any prefix or in no
-/// namespace, and passes each decoded formula text to `rewrite`. Returns the
+/// namespace, and all formulas of an extended chart. Passes each decoded
+/// formula text to `rewrite`. Returns the
 /// patched bytes, or `None` when no formula changed. Only the content of a
 /// changed formula element is replaced, escaped; every other byte is kept.
 ///
@@ -200,7 +244,7 @@ where
                 _ => {
                     return Err(aux_part_error(
                         path,
-                        "a chart series formula must contain only text",
+                        "a chart formula must contain only text",
                     ));
                 }
             }
@@ -208,17 +252,22 @@ where
         }
         match &event {
             Event::Start(element) => {
-                if steps.len() == depth {
-                    if let Some(step) = matched_step(&namespaces, element, steps.last().copied()) {
-                        steps.push(step);
-                        if step == Step::Formula {
-                            formula = Some(OpenFormula {
-                                content_start: position(&reader, path)?,
-                                text: String::new(),
-                                opaque: false,
-                            });
-                        }
-                    }
+                let is_extended_formula = matches!(element.local_name().as_ref(), "f" | "nf")
+                    && is_extended(&namespaces, element);
+                let step = match steps.last().copied() {
+                    // `steps` is empty in an extended chart, whose elements
+                    // open no other step, and is again when the formula ends.
+                    _ if is_extended_formula => Some(Step::Formula),
+                    parent if steps.len() == depth => matched_step(&namespaces, element, parent),
+                    _ => None,
+                };
+                steps.extend(step);
+                if step == Some(Step::Formula) {
+                    formula = Some(OpenFormula {
+                        content_start: position(&reader, path)?,
+                        text: String::new(),
+                        opaque: false,
+                    });
                 }
                 depth += 1;
             }

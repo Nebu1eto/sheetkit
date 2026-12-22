@@ -156,6 +156,10 @@ impl Workbook {
     ///
     /// At least one sheet must remain visible. Returns an error if hiding
     /// this sheet would leave no visible sheets.
+    ///
+    /// If the hidden sheet was the active one, the next visible sheet becomes
+    /// active, or else the nearest visible one before it. This applies to every
+    /// window of the workbook. Showing the sheet again does not activate it.
     pub fn set_sheet_visibility(
         &mut self,
         sheet: &str,
@@ -186,6 +190,9 @@ impl Workbook {
         }
 
         self.workbook_xml.sheets.sheets[idx].state = visibility.as_xml_str().map(|s| s.to_string());
+        if visibility != crate::sheet::SheetVisibility::Visible {
+            self.leave_hidden_sheet(idx);
+        }
         Ok(())
     }
 

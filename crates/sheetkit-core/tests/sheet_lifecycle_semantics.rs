@@ -17,10 +17,13 @@ use sheetkit_core::sparkline::SparklineConfig;
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use support::package::{assert_package_consistent, part_text, parts, replaced, with_part};
+use support::package::{
+    assert_package_consistent, part_text, parts, relationships, replaced, with_part, REFERENCE_NS,
+};
 use support::rich_fixture::{
     chart_sheet_workbook, rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET, PIVOT_SHEET,
 };
+use support::xml_tree::{parse_xml, Element};
 
 const DATA: &str = "xl/worksheets/sheet1.xml";
 const NOTES: &str = "xl/worksheets/sheet2.xml";
@@ -314,7 +317,6 @@ fn a_rename_of_an_opened_workbook_changes_only_the_names() {
             (CONTROL_VML, "Notes!", "Memo!"),
             (NOTES, "", ""),
             (DRAWING, "", ""),
-            ("xl/worksheets/sheet4.xml", "", ""),
             ("xl/pivotTables/pivotTable1.xml", "", ""),
             ("xl/pivotCache/pivotCacheRecords1.xml", "", ""),
             ("xl/drawings/drawing1.xml", "", ""),
@@ -323,6 +325,17 @@ fn a_rename_of_an_opened_workbook_changes_only_the_names() {
             let expected = part_text(&input, path).replace(from, to);
             assert_eq!(part_text(&output, path), expected, "{mode}: {path}");
         }
+        // The sheet of the pivot table. Rewriting it can move the namespaces of its
+        // sparklines from the root to the extension.
+        let pivot_sheet = |package: &[u8]| {
+            let text = part_text(package, "xl/worksheets/sheet4.xml");
+            let (_, cells) = text.split_once("<dimension").unwrap();
+            let (cells, extension) = cells.split_once("<ext ").unwrap();
+            let (_, sparklines) = extension.split_once("<x14:sparklineGroups>").unwrap();
+            [cells.to_string(), sparklines.replace("&apos;", "'")]
+        };
+        let expected = pivot_sheet(&input).map(|text| text.replace("Data!", "'A&amp;B'!"));
+        assert_eq!(pivot_sheet(&output), expected, "{mode}");
         let chart = part_text(&output, CHART).replace("&apos;", "'");
         let expected = part_text(&input, CHART).replace("Data!", "'A&amp;B'!");
         assert_eq!(chart, expected, "{mode}");
@@ -548,6 +561,179 @@ fn a_visible_sheet_replaces_a_deleted_active_one() {
             assert_eq!(wb.sheet_names()[tab], shown, "{label} {mode}");
         }
     }
+}
+
+/// The active sheet of every workbook window. Checks that the windows agree with
+/// the sheets: the active one and a stated first one are visible, and the active
+/// one is the only sheet that the window selects.
+fn active_sheets(label: &str, bytes: &[u8]) -> Vec<String> {
+    let parts = parts(bytes);
+    let root = |path: &str| parse_xml(&parts[path]).unwrap();
+    let workbook = root(WORKBOOK);
+    let list = |name: &str| {
+        let list = workbook.children.iter().find(|child| child.local == name);
+        list.map_or(&[][..], |list| &list.children[..])
+    };
+    let number = |element: &Element, name: &str| -> Option<usize> {
+        element
+            .attribute("", name)
+            .map(|text| text.parse().unwrap())
+    };
+    let sheets = list("sheets");
+    let is_visible = |index: usize| {
+        let state = sheets[index].attribute("", "state");
+        state.unwrap_or("visible") == "visible"
+    };
+    let targets = relationships(&parts, WORKBOOK);
+    let part_of = |sheet: &Element| {
+        let id = sheet.attribute(REFERENCE_NS, "id").unwrap();
+        let target = targets.iter().find(|target| target.id == id).unwrap();
+        root(&target.target)
+    };
+    let mut active = Vec::new();
+    for (window, view) in list("bookViews").iter().enumerate() {
+        let tab = number(view, "activeTab").unwrap_or(0);
+        assert!(is_visible(tab), "{label}: window {window} shows {tab}");
+        if let Some(first) = number(view, "firstSheet") {
+            assert!(is_visible(first), "{label}: window {window} from {first}");
+        }
+        let mut selected = Vec::new();
+        for (index, sheet) in sheets.iter().enumerate() {
+            part_of(sheet).walk(&mut |element| {
+                let is_view = element.local == "sheetView"
+                    && number(element, "workbookViewId") == Some(window)
+                    && matches!(element.attribute("", "tabSelected"), Some("1" | "true"));
+                if is_view {
+                    selected.push(index);
+                }
+            });
+        }
+        assert_eq!(selected, [tab], "{label}: window {window}");
+        active.push(sheets[tab].attribute("", "name").unwrap().to_string());
+    }
+    active
+}
+
+/// The sheets S0 to S4 in three windows: the first two show S2 and begin with it,
+/// the third shows S0. S3 is hidden, and S4 has no views yet.
+fn three_windows() -> Vec<u8> {
+    let mut wb = Workbook::new();
+    wb.set_sheet_name("Sheet1", "S0").unwrap();
+    for name in ["S1", "S2", "S3", "S4"] {
+        wb.new_sheet(name).unwrap();
+    }
+    wb.set_sheet_visibility("S3", SheetVisibility::Hidden)
+        .unwrap();
+    let mut bytes = saved(&wb);
+    for (number, selected) in [(1, "2"), (2, ""), (3, "01"), (4, "")] {
+        let views: String = ["0", "1", "2"]
+            .iter()
+            .map(|window| match selected.contains(window) {
+                true => format!("<sheetView tabSelected=\"1\" workbookViewId=\"{window}\"/>"),
+                false => format!("<sheetView workbookViewId=\"{window}\"><selection/></sheetView>"),
+            })
+            .collect();
+        let path = format!("xl/worksheets/sheet{number}.xml");
+        let views = format!("<sheetViews>{views}</sheetViews><sheetData");
+        bytes = replaced(&bytes, &path, "<sheetData", &views);
+    }
+    let text = part_text(&bytes, WORKBOOK);
+    let start = text.find("<bookViews>").unwrap();
+    let end = text.find("</bookViews>").unwrap();
+    let views = r#"<bookViews><workbookView firstSheet="2" activeTab="2"/><workbookView firstSheet="2" activeTab="2"/><workbookView/>"#;
+    let text = format!("{}{views}{}", &text[..start], &text[end..]);
+    with_part(&bytes, WORKBOOK, text)
+}
+
+#[test]
+fn a_visible_sheet_replaces_a_hidden_active_one_in_every_window() {
+    type Edit = fn(&mut Workbook) -> sheetkit_core::error::Result<()>;
+    let cases: [(&str, Edit, [&str; 3]); 6] = [
+        (
+            "hide",
+            |wb| wb.set_sheet_visibility("S2", SheetVisibility::Hidden),
+            ["S4", "S4", "S0"],
+        ),
+        (
+            "hide deeply",
+            |wb| wb.set_sheet_visibility("S2", SheetVisibility::VeryHidden),
+            ["S4", "S4", "S0"],
+        ),
+        (
+            "hide the last ones",
+            |wb| {
+                wb.set_sheet_visibility("S4", SheetVisibility::Hidden)?;
+                wb.set_sheet_visibility("S2", SheetVisibility::Hidden)
+            },
+            ["S1", "S1", "S0"],
+        ),
+        (
+            "hide the first one",
+            |wb| wb.set_sheet_visibility("S0", SheetVisibility::Hidden),
+            ["S2", "S2", "S1"],
+        ),
+        (
+            "hide and show",
+            |wb| {
+                wb.set_sheet_visibility("S2", SheetVisibility::Hidden)?;
+                wb.set_sheet_visibility("S2", SheetVisibility::Visible)
+            },
+            ["S4", "S4", "S0"],
+        ),
+        ("delete", |wb| wb.delete_sheet("S2"), ["S4", "S4", "S0"]),
+    ];
+    let input = three_windows();
+    assert_eq!(active_sheets("input", &input), ["S2", "S2", "S0"]);
+    for (label, edit, expected) in cases {
+        for (mode, mut wb) in opened(&input) {
+            let label = format!("{label} {mode}");
+            edit(&mut wb).unwrap();
+            assert_eq!(wb.get_active_sheet(), expected[0], "{label}");
+            assert_eq!(active_sheets(&label, &saved(&wb)), expected, "{label}");
+            // The same after an edit of the cells.
+            for sheet in ["S0", "S1", "S4"] {
+                wb.set_cell_value(sheet, "C3", 1.0).unwrap();
+            }
+            assert_eq!(active_sheets(&label, &saved(&wb)), expected, "{label}");
+        }
+    }
+}
+
+/// Excel edits all selected sheets together, so a hidden sheet must not be one of
+/// them.
+#[test]
+fn a_hidden_sheet_is_not_selected() {
+    let input = replaced(
+        &three_windows(),
+        NOTES,
+        "<sheetView workbookViewId=\"0\">",
+        "<sheetView tabSelected=\"1\" workbookViewId=\"0\">",
+    );
+    for (mode, mut wb) in opened(&input) {
+        wb.set_sheet_visibility("S1", SheetVisibility::Hidden)
+            .unwrap();
+        assert_eq!(active_sheets(mode, &saved(&wb)), ["S2", "S2", "S0"]);
+        // The last visible sheet cannot be hidden, and nothing changes then.
+        for sheet in ["S2", "S4"] {
+            wb.set_sheet_visibility(sheet, SheetVisibility::Hidden)
+                .unwrap();
+        }
+        let before = saved(&wb);
+        let error = wb.set_sheet_visibility("S0", SheetVisibility::VeryHidden);
+        assert!(matches!(error, Err(Error::InvalidArgument(_))), "{mode}");
+        assert_eq!(saved(&wb), before, "{mode}");
+    }
+}
+
+#[test]
+fn a_streamed_sheet_replaces_a_hidden_active_one() {
+    let mut wb = Workbook::new();
+    let mut writer = wb.new_stream_writer("Streamed").unwrap();
+    writer.write_row(1, &[CellValue::Number(1.0)]).unwrap();
+    wb.apply_stream_writer(writer).unwrap();
+    wb.set_sheet_visibility("Sheet1", SheetVisibility::Hidden)
+        .unwrap();
+    assert_eq!(active_sheets("streamed", &saved(&wb)), ["Streamed"]);
 }
 
 #[test]

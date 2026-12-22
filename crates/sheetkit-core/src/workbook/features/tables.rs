@@ -171,7 +171,9 @@ impl Workbook {
                 "table '{table_name}' is used by slicer '{slicer}'; delete the slicer first"
             )));
         }
-        self.tables.remove(pos);
+        let (path, _, _) = self.tables.remove(pos);
+        // The query that filled the table.
+        self.remove_relationships_of(&path);
         self.deferred_parts.mark_dirty(AuxCategory::Tables);
         self.mark_sheet_dirty(sheet_idx);
         Ok(())

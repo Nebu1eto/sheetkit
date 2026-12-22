@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::workbook::drawing_doc::DrawingDoc;
+use crate::workbook::raw_chart::{is_chart_relationship, EXTENDED_CHART_CONTENT_TYPE};
 
 /// Drawings, charts and images.
 #[derive(Default)]
@@ -82,7 +83,7 @@ impl GraphParts {
 
             for relationship in &rels.relationships {
                 let target = || resolve_relationship_target(&drawing_path, &relationship.target);
-                if relationship.rel_type == rel_types::CHART {
+                if is_chart_relationship(&relationship.rel_type) {
                     self.load_chart(archive, context, target())?;
                 } else if relationship.rel_type == rel_types::IMAGE {
                     let image_path = target();
@@ -97,8 +98,10 @@ impl GraphParts {
             self.drawing_rels.insert(drawing_idx, rels);
         }
 
-        for path in override_paths(content_types, mime_types::CHART) {
-            self.load_chart(archive, context, path.to_string())?;
+        for content_type in [mime_types::CHART, EXTENDED_CHART_CONTENT_TYPE] {
+            for path in override_paths(content_types, content_type) {
+                self.load_chart(archive, context, path.to_string())?;
+            }
         }
         Ok(())
     }

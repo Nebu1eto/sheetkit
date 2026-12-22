@@ -784,14 +784,23 @@ fn chart_formulas(chart: &mut ChartSpace) -> Vec<&mut String> {
     formulas
 }
 
-/// The owner sheet of `chart_path` in an owner map, or the error that rejects a
-/// walk when the chart has none.
-fn chart_owner(owners: &HashMap<String, usize>, chart_path: &str) -> Result<usize> {
-    owners.get(chart_path).copied().ok_or_else(|| {
-        Error::InvalidArgument(format!(
-            "cannot structurally edit a workbook with an unresolved chart owner '{chart_path}'"
-        ))
-    })
+/// The owner sheet of the chart `raw` in an owner map, or the error that rejects
+/// a walk when the chart has none.
+///
+/// An extended chart may do without: its formulas name their sheet, and earlier
+/// releases left such charts behind when they replaced a drawing.
+fn chart_owner(
+    owners: &HashMap<String, usize>,
+    chart_path: &str,
+    raw: Option<&[u8]>,
+) -> Result<Option<usize>> {
+    let owner = owners.get(chart_path).copied();
+    if owner.is_some() || raw.is_some_and(raw_chart::is_extended_chart) {
+        return Ok(owner);
+    }
+    Err(Error::InvalidArgument(format!(
+        "cannot structurally edit a workbook with an unresolved chart owner '{chart_path}'"
+    )))
 }
 
 /// Zero-based row and column of a cell reference.
@@ -930,12 +939,12 @@ impl Workbook {
         }
         // The owner decides what a reference without a sheet name means.
         let owners = walk.target.map(|_| self.chart_owners());
-        let owner_of = |path: &str| {
+        let owner_of = |path: &str, raw: Option<&[u8]>| {
             let owners = owners.as_ref();
-            owners.map(|owners| chart_owner(owners, path)).transpose()
+            owners.map_or(Ok(None), |owners| chart_owner(owners, path, raw))
         };
         for (path, chart) in &mut self.charts {
-            let owner = owner_of(path)?;
+            let owner = owner_of(path, None)?;
             walk.changed = false;
             for formula in chart_formulas(chart) {
                 walk.visit(Holder::ChartFormula, RefKind::Formula, owner, formula)?;
@@ -964,7 +973,7 @@ impl Workbook {
             if typed.contains(path.as_str()) {
                 continue;
             }
-            let owner = owner_of(path)?;
+            let owner = owner_of(path, Some(data))?;
             let mut retained = self.raw_graph_parts.get_mut(path);
             let raw: &[u8] = match &retained {
                 Some(retained) if !self.dirty_graph_parts.contains(path) => retained,
@@ -1092,7 +1101,7 @@ impl Workbook {
         let owners = self.chart_owners();
         io::check_element_budget()?;
         for (path, bytes) in charts {
-            chart_owner(&owners, path)?;
+            chart_owner(&owners, path, Some(bytes))?;
             super::raw_chart::rewrite_raw_chart_formulas(path, bytes, |formula| {
                 Ok(formula.to_string())
             })?;
@@ -1163,7 +1172,7 @@ impl Workbook {
                                 rels.relationships
                                     .iter()
                                     .filter(|relationship| {
-                                        relationship.rel_type == rel_types::CHART
+                                        raw_chart::is_chart_relationship(&relationship.rel_type)
                                     })
                                     .map(|relationship| {
                                         resolve_relationship_target(

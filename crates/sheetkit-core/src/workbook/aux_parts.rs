@@ -201,7 +201,7 @@ impl PartRole {
     fn of_content_type(content_type: &str) -> Option<Self> {
         let category = match content_type {
             mime_types::DRAWING => AuxCategory::Drawings,
-            mime_types::CHART => AuxCategory::Charts,
+            mime_types::CHART | EXTENDED_CHART_CONTENT_TYPE => AuxCategory::Charts,
             mime_types::PIVOT_TABLE => AuxCategory::PivotTables,
             mime_types::PIVOT_CACHE_DEFINITION => AuxCategory::PivotCaches,
             mime_types::PIVOT_CACHE_RECORDS => return Some(Self::PivotCacheRecords),
@@ -247,7 +247,7 @@ impl PartRole {
     /// The role of the target of a drawing relationship.
     fn of_drawing_target(rel_type: &str) -> Option<Self> {
         match rel_type {
-            rel_types::CHART => Some(Self::Aux(AuxCategory::Charts)),
+            kind if is_chart_relationship(kind) => Some(Self::Aux(AuxCategory::Charts)),
             rel_types::IMAGE => Some(Self::Aux(AuxCategory::Images)),
             _ => None,
         }
@@ -386,6 +386,14 @@ impl DeferredAuxParts {
         None
     }
 
+    /// Remove the parts at `paths` from every category.
+    pub(crate) fn remove_all(&mut self, paths: &HashSet<String>) {
+        self.parsed.clear();
+        for parts in self.entries.values_mut() {
+            parts.retain(|(path, _)| !paths.contains(path));
+        }
+    }
+
     /// Borrow all deferred entries for a category without consuming them.
     pub(crate) fn entries(&self, cat: AuxCategory) -> Option<&[(String, Vec<u8>)]> {
         self.entries.get(&cat).map(Vec::as_slice)
@@ -483,6 +491,7 @@ fn category_bit(cat: AuxCategory) -> u32 {
 }
 
 use super::drawing_doc::DrawingDoc;
+use super::raw_chart::{is_chart_relationship, EXTENDED_CHART_CONTENT_TYPE};
 use super::Workbook;
 use crate::error::{Error, Result};
 use crate::workbook_paths::resolve_relationship_target;
