@@ -237,26 +237,23 @@ fn rule_extension_list_stays_in_the_rule_on_a_sheet_with_sparklines() -> Result<
     const PART: &str = "xl/worksheets/sheet1.xml";
     let input = rich_workbook();
     let source = parse_xml(part_text(&input, PART).as_bytes()).unwrap();
-    // The other modes drop the sparklines of an edited sheet (a known loss), so
-    // only this one writes the original list back.
-    let options = OpenOptions::new()
-        .read_mode(ReadMode::Eager)
-        .aux_parts(AuxParts::EagerLoad);
-    let mut workbook = Workbook::open_from_buffer_with_options(&input, &options)?;
-    let before = workbook.get_sparklines(DATA_SHEET)?;
-    assert_eq!(before.len(), 1);
-    workbook.set_cell_value(DATA_SHEET, "B2", CellValue::Number(11.0))?;
-    let saved = workbook.save_to_buffer()?;
-    let sheet = parse_xml(part_text(&saved, PART).as_bytes()).unwrap();
-    let list = sheet_extensions(&sheet, &source);
-    assert_eq!(
-        uris(list)
-            .into_iter()
-            .filter(|uri| *uri == SPARKLINE_EXT_URI)
-            .count(),
-        1
-    );
-    let reopened = Workbook::open_from_buffer(&saved)?;
-    assert_eq!(reopened.get_sparklines(DATA_SHEET)?, before);
+    for options in options() {
+        let mut workbook = Workbook::open_from_buffer_with_options(&input, &options)?;
+        let before = workbook.get_sparklines(DATA_SHEET)?;
+        assert_eq!(before.len(), 1);
+        workbook.set_cell_value(DATA_SHEET, "B2", CellValue::Number(11.0))?;
+        let saved = workbook.save_to_buffer()?;
+        let sheet = parse_xml(part_text(&saved, PART).as_bytes()).unwrap();
+        let list = sheet_extensions(&sheet, &source);
+        assert_eq!(
+            uris(list)
+                .into_iter()
+                .filter(|uri| *uri == SPARKLINE_EXT_URI)
+                .count(),
+            1
+        );
+        let reopened = Workbook::open_from_buffer(&saved)?;
+        assert_eq!(reopened.get_sparklines(DATA_SHEET)?, before);
+    }
     Ok(())
 }
