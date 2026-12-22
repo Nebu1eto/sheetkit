@@ -2380,6 +2380,15 @@ fn mutate_step(
                     provider_id: None,
                 })
             );
+            let _ = touch!(
+                trace,
+                "try_add_person",
+                wb.try_add_person(&PersonInput {
+                    display_name: "Fuzz person".to_string(),
+                    user_id: Some(text.clone()),
+                    provider_id: None,
+                })
+            );
             let input = ThreadedCommentInput {
                 author: "Fuzz".to_string(),
                 text: text.clone(),

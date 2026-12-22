@@ -5,6 +5,9 @@
 use sheetkit_xml::comments::{Authors, Comment, CommentList, CommentRun, CommentText, Comments};
 use sheetkit_xml::namespaces;
 
+use crate::error::Result;
+use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
+
 /// Configuration for a cell comment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommentConfig {
@@ -16,18 +19,43 @@ pub struct CommentConfig {
     pub text: String,
 }
 
-/// Add a comment to a sheet's comments collection.
+/// The canonical form of a cell reference: `a1` and `$A$1` become `A1`.
 ///
-/// If `comments` is `None`, a new `Comments` structure is created.
-pub fn add_comment(comments: &mut Option<Comments>, config: &CommentConfig) {
-    add_comment_with_existing(comments, config, true);
+/// Returns `Error::InvalidCellReference` for anything but one cell.
+pub(crate) fn canonical_cell(cell: &str) -> Result<String> {
+    let (col, row) = cell_name_to_coordinates(cell)?;
+    coordinates_to_cell_name(col, row)
 }
 
-/// Add a comment, scanning for an existing comment on the same cell only
+/// `cell` in canonical form, or unchanged when it is not a cell reference.
+pub(crate) fn canonical_or_given(cell: &str) -> String {
+    canonical_cell(cell).unwrap_or_else(|_| cell.to_string())
+}
+
+/// Whether the reference `stored` in a part names the cell `canonical`. Earlier
+/// versions stored references as the caller wrote them.
+pub(crate) fn names_cell(stored: &str, canonical: &str) -> bool {
+    stored == canonical
+        || (stored.bytes().any(|b| b == b'$' || b.is_ascii_lowercase())
+            && canonical_cell(stored).is_ok_and(|cell| cell == canonical))
+}
+
+/// Add a comment to a sheet's comments collection.
+///
+/// If `comments` is `None`, a new `Comments` structure is created. The cell
+/// reference is stored in its canonical form; text that is not a reference is
+/// stored as given, because this function cannot report it.
+pub fn add_comment(comments: &mut Option<Comments>, config: &CommentConfig) {
+    add_comment_with_existing(comments, &canonical_or_given(&config.cell), config, true);
+}
+
+/// Add a comment on `cell`, a canonical reference that is used instead of the
+/// one in `config`, scanning for an existing comment on the same cell only
 /// when `may_exist` is true. Callers that already searched the cell pass the
 /// search result to avoid a second full scan.
 pub(crate) fn add_comment_with_existing(
     comments: &mut Option<Comments>,
+    cell: &str,
     config: &CommentConfig,
     may_exist: bool,
 ) {
@@ -55,12 +83,12 @@ pub(crate) fn add_comment_with_existing(
     if may_exist {
         c.comment_list
             .comments
-            .retain(|comment| comment.r#ref != config.cell);
+            .retain(|comment| !names_cell(&comment.r#ref, cell));
     }
 
     // Add the new comment.
     c.comment_list.comments.push(Comment {
-        r#ref: config.cell.clone(),
+        r#ref: cell.to_string(),
         author_id,
         text: CommentText {
             runs: vec![CommentRun {
@@ -77,18 +105,18 @@ pub(crate) fn add_comment_with_existing(
 ///
 /// Returns `None` if there is no comment on the cell.
 pub fn get_comment(comments: &Option<Comments>, cell: &str) -> Option<CommentConfig> {
-    let index = find_comment_index(comments, cell)?;
+    let index = find_comment_index(comments, &canonical_or_given(cell))?;
     comment_config_at(comments, index)
 }
 
-/// Index of the first comment on `cell`, if any.
+/// Index of the first comment on `cell`, a canonical reference, if any.
 pub(crate) fn find_comment_index(comments: &Option<Comments>, cell: &str) -> Option<usize> {
     comments
         .as_ref()?
         .comment_list
         .comments
         .iter()
-        .position(|cm| cm.r#ref == cell)
+        .position(|cm| names_cell(&cm.r#ref, cell))
 }
 
 /// Build the configuration of the comment at `index`.
@@ -125,11 +153,12 @@ pub(crate) fn comment_config_at(
 ///
 /// Returns `true` if a comment was found and removed.
 pub fn remove_comment(comments: &mut Option<Comments>, cell: &str) -> bool {
+    let cell = canonical_or_given(cell);
     if let Some(ref mut c) = comments {
         let before = c.comment_list.comments.len();
         c.comment_list
             .comments
-            .retain(|comment| comment.r#ref != cell);
+            .retain(|comment| !names_cell(&comment.r#ref, &cell));
         let removed = c.comment_list.comments.len() < before;
 
         // Clean up if no comments remain.

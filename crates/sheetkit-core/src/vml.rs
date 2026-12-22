@@ -4,6 +4,10 @@
 //! comment/note pop-up boxes in the UI. This module generates minimal VML
 //! markup for new comments and tracks preserved VML bytes for round-tripping.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ops::Range;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::{QName, ResolveResult};
 use quick_xml::Reader;
@@ -21,7 +25,7 @@ const DEFAULT_COMMENT_HEIGHT_ROWS: u32 = 4;
 /// `cells` is a list of cell references (e.g. `["A1", "B3"]`).
 /// Returns the VML XML string.
 pub fn build_vml_drawing(cells: &[&str]) -> String {
-    let shapes = build_comment_shapes(cells, 1025);
+    let shapes = build_comment_shapes(&cell_positions(cells), 1025, 0, "");
 
     let mut doc = String::with_capacity(1024 + shapes.len());
     doc.push_str("<xml xmlns:v=\"urn:schemas-microsoft-com:vml\"");
@@ -43,25 +47,68 @@ pub fn build_vml_drawing(cells: &[&str]) -> String {
 /// Merge regenerated comment shapes into preserved VML content.
 pub fn merge_vml_comments(existing_vml: &[u8], cells: &[&str], start_shape_id: usize) -> Vec<u8> {
     let existing = String::from_utf8_lossy(existing_vml);
-    let shapes = build_comment_shapes(cells, start_shape_id);
-    if let Some(close_pos) = crate::control::vml_root_end_offset(&existing) {
-        let mut result = String::with_capacity(existing.len() + shapes.len());
-        result.push_str(&existing[..close_pos]);
-        if !existing.contains("_x0000_t202") {
-            result.push_str(
-                " <v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" \
-                 o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\">\n\
-                  <v:stroke joinstyle=\"miter\"/>\n\
-                  <v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>\n\
-                 </v:shapetype>\n",
-            );
-        }
-        result.push_str(&shapes);
-        result.push_str("</xml>\n");
-        result.into_bytes()
-    } else {
-        build_vml_drawing(cells).into_bytes()
+    insert_comment_shapes(&existing, &cell_positions(cells), start_shape_id, 0)
+        .unwrap_or_else(|| build_vml_drawing(cells))
+        .into_bytes()
+}
+
+/// Add a default shape for each of `cells` before the end of the root element.
+///
+/// Shape IDs start at `start_shape_id`, and the new shapes are stacked above
+/// the first `shapes_below` ones. Returns `None` when the root has no end tag.
+fn insert_comment_shapes(
+    existing: &str,
+    cells: &[NoteCell],
+    start_shape_id: usize,
+    shapes_below: usize,
+) -> Option<String> {
+    let bom = byte_order_mark_len(existing);
+    let close_pos = bom + crate::control::vml_root_end_offset(existing.get(bom..)?)?;
+    let namespaces = missing_namespace_declarations(existing);
+    let shapes = build_comment_shapes(cells, start_shape_id, shapes_below, &namespaces);
+    let mut result = String::with_capacity(existing.len() + shapes.len());
+    result.push_str(existing.get(..close_pos)?);
+    if !existing.contains("_x0000_t202") {
+        result.push_str(&format!(
+            " <v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" \
+             o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"{namespaces}>\n\
+              <v:stroke joinstyle=\"miter\"/>\n\
+              <v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>\n\
+             </v:shapetype>\n"
+        ));
     }
+    result.push_str(&shapes);
+    result.push_str(existing.get(close_pos..)?);
+    Some(result)
+}
+
+/// Length of the byte order mark at the start of `text`. The XML reader skips
+/// the mark without counting it in its positions.
+fn byte_order_mark_len(text: &str) -> usize {
+    if text.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    }
+}
+
+/// Declarations of the prefixes that generated shapes use and that `vml` does
+/// not declare itself, because its producer chose other prefixes.
+fn missing_namespace_declarations(vml: &str) -> String {
+    let mut declarations = String::new();
+    for (prefix, uri) in [
+        ("v", "urn:schemas-microsoft-com:vml"),
+        ("o", "urn:schemas-microsoft-com:office:office"),
+        ("x", "urn:schemas-microsoft-com:office:excel"),
+    ] {
+        let is_declared = ['"', '\'']
+            .iter()
+            .any(|quote| vml.contains(&format!("xmlns:{prefix}={quote}{uri}{quote}")));
+        if !is_declared {
+            declarations.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        }
+    }
+    declarations
 }
 
 /// VML namespace URI for `v:` elements.
@@ -77,23 +124,162 @@ const EXCEL_NS: &[u8] = b"urn:schemas-microsoft-com:office:excel";
 /// All other content is preserved byte-for-byte. Returns `None` when no
 /// non-comment shape remains or the VML cannot be parsed.
 pub fn strip_vml_comment_shapes_from_vml(vml_bytes: &[u8]) -> Option<Vec<u8>> {
-    filter_vml_shapes(vml_bytes, |is_note| !is_note)
+    let vml = String::from_utf8_lossy(vml_bytes);
+    let shapes = scan_vml_shapes(&vml)?;
+    if shapes.iter().all(|shape| shape.is_note) {
+        return None;
+    }
+    let edits = shapes
+        .iter()
+        .filter(|shape| shape.is_note)
+        .map(|shape| removal(&vml, &shape.range))
+        .collect();
+    splice(&vml, edits).map(String::into_bytes)
 }
 
-fn build_comment_shapes(cells: &[&str], start_shape_id: usize) -> String {
-    let mut shapes = String::new();
-    for (i, cell) in cells.iter().enumerate() {
-        if let Ok((col, row)) = cell_name_to_coordinates(cell) {
-            let anchor = comment_anchor(col, row);
-            write_vml_shape(
-                &mut shapes,
-                start_shape_id + i,
-                i + 1,
-                &anchor,
-                row - 1,
-                col - 1,
-            );
+/// Zero-based row and column of the cell that a note belongs to.
+pub(crate) type NoteCell = (u32, u32);
+
+/// The cells of the valid references among `cells`.
+pub(crate) fn cell_positions(cells: &[&str]) -> Vec<NoteCell> {
+    cells
+        .iter()
+        .filter_map(|cell| cell_name_to_coordinates(cell).ok())
+        .map(|(col, row)| (row - 1, col - 1))
+        .collect()
+}
+
+/// Whether the VML holds a note shape. VML that cannot be parsed counts as
+/// holding one when its text names the object type.
+pub(crate) fn has_note_shapes(vml_bytes: &[u8]) -> bool {
+    let vml = String::from_utf8_lossy(vml_bytes);
+    match scan_vml_shapes(&vml) {
+        Some(shapes) => shapes.iter().any(|shape| shape.is_note),
+        None => vml.contains("ObjectType=\"Note\""),
+    }
+}
+
+/// Make the note shapes of the VML match `cells`: cut the shapes of other
+/// cells and add a default shape for each cell without one.
+///
+/// Everything else keeps its bytes, and the result is borrowed when nothing
+/// changes. New shapes get IDs above all existing ones. Returns `None` when the
+/// VML cannot be parsed or a note shape does not name its cell.
+pub(crate) fn sync_note_shapes<'a>(
+    vml_bytes: &'a [u8],
+    cells: &[NoteCell],
+) -> Option<Cow<'a, [u8]>> {
+    let vml = String::from_utf8_lossy(vml_bytes);
+    let shapes = scan_vml_shapes(&vml)?;
+    let wanted: HashSet<NoteCell> = cells.iter().copied().collect();
+    let mut drawn = HashSet::with_capacity(cells.len());
+    let mut edits = Vec::new();
+    for shape in shapes.iter().filter(|shape| shape.is_note) {
+        let cell = shape.cell(&vml)?;
+        if wanted.contains(&cell) {
+            drawn.insert(cell);
+        } else {
+            edits.push(removal(&vml, &shape.range));
         }
+    }
+    let missing: Vec<NoteCell> = cells
+        .iter()
+        .copied()
+        .filter(|cell| drawn.insert(*cell))
+        .collect();
+    if edits.is_empty() && missing.is_empty() {
+        return Some(Cow::Borrowed(vml_bytes));
+    }
+    let mut synced = splice(&vml, edits)?;
+    if !missing.is_empty() {
+        let start_id = crate::control::next_vml_shape_id(vml_bytes);
+        synced = insert_comment_shapes(&synced, &missing, start_id, shapes.len())?;
+    }
+    Some(Cow::Owned(synced.into_bytes()))
+}
+
+/// Move the note shapes of the VML with their cells after a structural edit.
+///
+/// `moved` maps the cell of a note to its new cell, or to `None` when the cell
+/// was deleted, which cuts the shape. A box moves by the same distance as its
+/// cell and stays on the grid. Everything else keeps its bytes. Returns `None`
+/// when the VML cannot be parsed, a note shape does not name its cell, or no
+/// shape remains.
+#[cfg(test)]
+pub(crate) fn move_note_shapes(
+    vml_bytes: &[u8],
+    mut moved: impl FnMut(NoteCell) -> Option<NoteCell>,
+) -> Option<Vec<u8>> {
+    let vml = String::from_utf8_lossy(vml_bytes);
+    let shapes = scan_vml_shapes(&vml)?;
+    let mut edits = Vec::new();
+    let mut remaining = shapes.len();
+    for shape in shapes.iter().filter(|shape| shape.is_note) {
+        let cell = shape.cell(&vml)?;
+        let Some(target) = moved(cell) else {
+            edits.push(removal(&vml, &shape.range));
+            remaining -= 1;
+            continue;
+        };
+        if target == cell {
+            continue;
+        }
+        let start = edits.len();
+        edits.push((shape.texts[ROW].clone()?, target.0.to_string()));
+        edits.push((shape.texts[COLUMN].clone()?, target.1.to_string()));
+        if let Some(range) = &shape.texts[ANCHOR] {
+            if let Some(anchor) = move_anchor(vml.get(range.clone())?, cell, target) {
+                edits.push((range.clone(), anchor));
+            }
+        }
+        edits[start..].sort_by_key(|(range, _)| range.start);
+    }
+    if remaining == 0 {
+        return None;
+    }
+    splice(&vml, edits).map(String::into_bytes)
+}
+
+/// `anchor` moved by the distance between two cells, less where the box would
+/// leave the grid. Returns `None` for text that is not an anchor.
+#[cfg(test)]
+fn move_anchor(anchor: &str, from: NoteCell, to: NoteCell) -> Option<String> {
+    use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
+
+    let parsed: Result<Vec<i64>, _> = anchor.split(',').map(|part| part.trim().parse()).collect();
+    let mut values = <[i64; 8]>::try_from(parsed.ok()?).ok()?;
+    // Left column, offset, top row, offset, right column, offset, bottom row, offset.
+    for (first, last, from, to, size) in [
+        (0, 4, from.1, to.1, MAX_COLUMNS),
+        (2, 6, from.0, to.0, MAX_ROWS),
+    ] {
+        let room_before = -values[first].max(0);
+        let room_after = i64::from(size) - 1 - values[last].clamp(0, i64::from(size) - 1);
+        let distance = (i64::from(to) - i64::from(from)).clamp(room_before, room_after);
+        values[first] = values[first].saturating_add(distance);
+        values[last] = values[last].saturating_add(distance);
+    }
+    Some(values.map(|value| value.to_string()).join(", "))
+}
+
+/// Default shapes for the notes on `cells`. `namespaces` is added to the
+/// attributes of every shape.
+fn build_comment_shapes(
+    cells: &[NoteCell],
+    start_shape_id: usize,
+    shapes_below: usize,
+    namespaces: &str,
+) -> String {
+    let mut shapes = String::new();
+    for (i, &(row, col)) in cells.iter().enumerate() {
+        write_vml_shape(
+            &mut shapes,
+            start_shape_id.saturating_add(i),
+            shapes_below + i + 1,
+            &comment_anchor(col + 1, row + 1),
+            (row, col),
+            namespaces,
+        );
     }
     shapes
 }
@@ -132,61 +318,93 @@ fn is_note_client_data(namespaces: &NamespaceResolver, element: &BytesStart<'_>)
             .is_some_and(|value| value.trim() == "Note")
 }
 
-/// Remove VML `shape` elements for which `keep(is_note)` returns false.
-///
-/// Byte ranges of removed shapes (plus one trailing line break) are cut from
-/// the original text; everything else is preserved. Returns `None` if no shape
-/// is kept or the markup cannot be parsed.
-fn filter_vml_shapes<F>(vml_bytes: &[u8], mut keep: F) -> Option<Vec<u8>>
-where
-    F: FnMut(bool) -> bool,
-{
-    let vml = String::from_utf8_lossy(vml_bytes);
-    let mut reader = Reader::from_str(&vml);
+/// An outermost VML `shape` element and, for a note, the text ranges that tell
+/// where it is.
+#[derive(Debug)]
+struct ScannedShape {
+    range: Range<usize>,
+    is_note: bool,
+    /// Text ranges of the elements at [`ROW`], [`COLUMN`] and [`ANCHOR`].
+    texts: [Option<Range<usize>>; 3],
+}
+
+/// Index of the note's row in [`ScannedShape::texts`].
+const ROW: usize = 0;
+/// Index of the note's column in [`ScannedShape::texts`].
+const COLUMN: usize = 1;
+/// Index of the position of the note's box in [`ScannedShape::texts`].
+const ANCHOR: usize = 2;
+
+impl ScannedShape {
+    /// The cell of the note, or `None` when the shape does not name one.
+    fn cell(&self, vml: &str) -> Option<NoteCell> {
+        let number = |text: usize| -> Option<u32> {
+            vml.get(self.texts[text].clone()?)?.trim().parse().ok()
+        };
+        Some((number(ROW)?, number(COLUMN)?))
+    }
+}
+
+/// The outermost VML shapes in document order. Returns `None` if the markup
+/// cannot be parsed or a shape is not closed.
+fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape>> {
+    let bom = byte_order_mark_len(vml);
+    let mut reader = Reader::from_str(vml.get(bom..)?);
     let mut namespaces = NamespaceResolver::new();
     // Legacy VML textboxes may contain HTML-style unclosed tags such as `<br>`.
     reader.config_mut().check_end_names = false;
     // Text is never read here; keep accepting a bare `&` in legacy markup.
     reader.config_mut().allow_dangling_amp = true;
 
-    // Start offset and note flag of the shape currently open.
-    let mut open_shape: Option<(usize, bool)> = None;
-    let mut removals: Vec<(usize, usize)> = Vec::new();
-    let mut retained = false;
+    let mut shapes = Vec::new();
+    // The shape currently open; its range ends where it starts.
+    let mut open_shape: Option<ScannedShape> = None;
+    // Start of the text of the `Row`, `Column` or `Anchor` element last opened.
+    let mut text_start = 0;
 
     loop {
-        let event_start = usize::try_from(reader.buffer_position()).ok()?;
+        let event_start = bom + usize::try_from(reader.buffer_position()).ok()?;
         let event = reader.read_event().ok()?;
+        let event_end = bom + usize::try_from(reader.buffer_position()).ok()?;
         namespaces.observe(&event).ok()?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
-                let is_empty = matches!(event, Event::Empty(_));
-                if let Some((_, is_note)) = open_shape.as_mut() {
+                if let Some(shape) = open_shape.as_mut() {
                     if is_note_client_data(&namespaces, e) {
-                        *is_note = true;
+                        shape.is_note = true;
                     }
+                    text_start = event_end;
                 } else if is_vml_shape(&namespaces, e.name()) {
-                    if is_empty {
-                        if keep(false) {
-                            retained = true;
-                        } else {
-                            let end = usize::try_from(reader.buffer_position()).ok()?;
-                            removals.push((event_start, end));
-                        }
+                    let mut shape = ScannedShape {
+                        range: event_start..event_start,
+                        is_note: false,
+                        texts: [None, None, None],
+                    };
+                    if matches!(event, Event::Empty(_)) {
+                        shape.range.end = event_end;
+                        shapes.push(shape);
                     } else {
-                        open_shape = Some((event_start, false));
+                        open_shape = Some(shape);
                     }
                 }
             }
             Event::End(ref e) => {
-                if open_shape.is_some() && is_vml_shape(&namespaces, e.name()) {
-                    if let Some((start, is_note)) = open_shape.take() {
-                        if keep(is_note) {
-                            retained = true;
-                        } else {
-                            let end = usize::try_from(reader.buffer_position()).ok()?;
-                            removals.push((start, end));
-                        }
+                if is_vml_shape(&namespaces, e.name()) {
+                    if let Some(mut shape) = open_shape.take() {
+                        shape.range.end = event_end;
+                        shapes.push(shape);
+                    }
+                } else if let Some(shape) = open_shape.as_mut().filter(|shape| shape.is_note) {
+                    let field = match e.local_name().as_ref() {
+                        "Row" => ROW,
+                        "Column" => COLUMN,
+                        "Anchor" => ANCHOR,
+                        _ => continue,
+                    };
+                    let text = &mut shape.texts[field];
+                    let namespace = namespaces.resolve_element(e.name()).0;
+                    if text.is_none() && in_namespace(&namespace, EXCEL_NS, b"x") {
+                        *text = Some(text_start..event_start);
                     }
                 }
             }
@@ -194,27 +412,32 @@ where
             _ => {}
         }
     }
+    open_shape.is_none().then_some(shapes)
+}
 
-    if open_shape.is_some() || !retained {
-        return None;
-    }
+/// The edit that cuts `range` and one line break after it.
+fn removal(vml: &str, range: &Range<usize>) -> (Range<usize>, String) {
+    let rest = vml.get(range.end..).unwrap_or_default();
+    let line_break = if rest.starts_with("\r\n") {
+        2
+    } else {
+        usize::from(rest.starts_with('\n'))
+    };
+    (range.start..range.end + line_break, String::new())
+}
 
-    let mut result = String::with_capacity(vml.len());
+/// `text` with each range replaced by its new content. The edits are in
+/// document order and do not overlap.
+fn splice(text: &str, edits: Vec<(Range<usize>, String)>) -> Option<String> {
+    let mut result = String::with_capacity(text.len());
     let mut cursor = 0;
-    for (start, end) in removals {
-        result.push_str(vml.get(cursor..start)?);
-        let rest = vml.get(end..)?;
-        cursor = end
-            + if rest.starts_with("\r\n") {
-                2
-            } else if rest.starts_with('\n') {
-                1
-            } else {
-                0
-            };
+    for (range, content) in edits {
+        result.push_str(text.get(cursor..range.start)?);
+        result.push_str(&content);
+        cursor = range.end;
     }
-    result.push_str(vml.get(cursor..)?);
-    Some(result.into_bytes())
+    result.push_str(text.get(cursor..)?);
+    Some(result)
 }
 
 /// Write a single VML shape element for a comment to the output string.
@@ -223,8 +446,8 @@ fn write_vml_shape(
     shape_id: usize,
     z_index: usize,
     anchor: &str,
-    row_0: u32,
-    col_0: u32,
+    (row_0, col_0): NoteCell,
+    namespaces: &str,
 ) {
     use std::fmt::Write;
     let _ = write!(out, " <v:shape id=\"_x0000_s{}\"", shape_id);
@@ -235,7 +458,10 @@ fn write_vml_shape(
          width:108pt;height:59.25pt;z-index:{};visibility:hidden\"",
         z_index
     );
-    out.push_str(" fillcolor=\"#ffffe1\" o:insetmode=\"auto\">\n");
+    let _ = writeln!(
+        out,
+        " fillcolor=\"#ffffe1\" o:insetmode=\"auto\"{namespaces}>"
+    );
     out.push_str("  <v:fill color2=\"#ffffe1\"/>\n");
     out.push_str("  <v:shadow on=\"t\" color=\"black\" obscured=\"t\"/>\n");
     out.push_str("  <v:path o:connecttype=\"none\"/>\n");
@@ -260,45 +486,6 @@ fn comment_anchor(col: u32, row: u32) -> String {
     let right_col = col + DEFAULT_COMMENT_WIDTH_COLS;
     let bottom_row = top_row + DEFAULT_COMMENT_HEIGHT_ROWS;
     format!("{left_col}, 15, {top_row}, 10, {right_col}, 15, {bottom_row}, 4")
-}
-
-/// Extract comment cell references from an existing VML drawing XML string.
-///
-/// Scans for `<x:Row>` and `<x:Column>` elements in the VML and returns
-/// (row_0based, col_0based) pairs.
-pub fn extract_vml_comment_cells(vml_xml: &str) -> Vec<(u32, u32)> {
-    let mut cells = Vec::new();
-    let mut current_row: Option<u32> = None;
-    let mut current_col: Option<u32> = None;
-
-    for line in vml_xml.lines() {
-        let trimmed = line.trim();
-        if let Some(val) = extract_element_value(trimmed, "x:Row") {
-            current_row = val.parse().ok();
-        }
-        if let Some(val) = extract_element_value(trimmed, "x:Column") {
-            current_col = val.parse().ok();
-        }
-        if let (Some(row), Some(col)) = (current_row, current_col) {
-            cells.push((row, col));
-            current_row = None;
-            current_col = None;
-        }
-    }
-    cells
-}
-
-/// Simple extraction of text content from an XML element like `<tag>value</tag>`.
-///
-/// The closing tag is searched only after the first opening tag, so malformed
-/// input yields `None` instead of an invalid slice.
-fn extract_element_value<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let val_start = line.find(&open)? + open.len();
-    let rest = line.get(val_start..)?;
-    let len = rest.find(&close)?;
-    rest.get(..len)
 }
 
 #[cfg(test)]
@@ -336,12 +523,9 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_vml_comment_cells() {
+    fn built_shapes_name_their_cells() {
         let vml = build_vml_drawing(&["B3", "D10"]);
-        let cells = extract_vml_comment_cells(&vml);
-        assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0], (2, 1));
-        assert_eq!(cells[1], (9, 3));
+        assert_eq!(note_cells(&vml), [(2, 1), (9, 3)]);
     }
 
     #[test]
@@ -350,71 +534,6 @@ mod tests {
         assert!(anchor.contains(", "));
         let parts: Vec<&str> = anchor.split(", ").collect();
         assert_eq!(parts.len(), 8);
-    }
-
-    #[test]
-    fn test_extract_element_value() {
-        assert_eq!(
-            extract_element_value("<x:Row>5</x:Row>", "x:Row"),
-            Some("5")
-        );
-        assert_eq!(
-            extract_element_value("<x:Column>3</x:Column>", "x:Column"),
-            Some("3")
-        );
-        assert_eq!(extract_element_value("no match here", "x:Row"), None);
-    }
-
-    #[test]
-    fn test_extract_vml_comment_cells_never_panics_on_malformed_tags() {
-        let cases: &[(&str, Vec<(u32, u32)>)] = &[
-            ("</x:Row><x:Row>0</x:Row>", vec![]),
-            (
-                "</x:Row><x:Row>0</x:Row><x:Column>1</x:Column>",
-                vec![(0, 1)],
-            ),
-            ("</x:Column><x:Column>", vec![]),
-            ("<x:Row>1", vec![]),
-            ("<x:Row></x:Row>", vec![]),
-            (
-                "<x:Row>1</x:Row><x:Row>2</x:Row><x:Column>3</x:Column>",
-                vec![(1, 3)],
-            ),
-            (
-                "<x:Row><x:Row>4</x:Row></x:Row><x:Column>5</x:Column>",
-                vec![],
-            ),
-            ("</x:Row>", vec![]),
-            ("", vec![]),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(&extract_vml_comment_cells(input), expected, "{input}");
-        }
-
-        let pieces = [
-            "<x:Row>",
-            "</x:Row>",
-            "<x:Column>",
-            "</x:Column>",
-            "7",
-            "\n",
-            "\u{e9}",
-        ];
-        let mut input = String::new();
-        for a in pieces {
-            for b in pieces {
-                for c in pieces {
-                    for d in pieces {
-                        input.clear();
-                        input.push_str(a);
-                        input.push_str(b);
-                        input.push_str(c);
-                        input.push_str(d);
-                        let _ = extract_vml_comment_cells(&input);
-                    }
-                }
-            }
-        }
     }
 
     const VML_NS_HEADER: &str = "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\">";
@@ -500,7 +619,7 @@ mod tests {
 
         let stripped = strip_vml_comment_shapes_from_vml(vml.as_bytes()).unwrap();
         let merged = String::from_utf8(merge_vml_comments(&stripped, &["C3"], 3000)).unwrap();
-        assert_eq!(extract_vml_comment_cells(&merged), vec![(2, 2)]);
+        assert_eq!(note_cells(&merged), [(2, 2)]);
         assert!(merged.contains("_x0000_s2000"));
     }
 
@@ -557,5 +676,78 @@ mod tests {
                 "{name}: {elapsed:?} exceeds {bound:?} (control {control_time:?})"
             );
         }
+    }
+
+    /// The cells of the note shapes, in document order.
+    fn note_cells(vml: &str) -> Vec<NoteCell> {
+        let shapes = scan_vml_shapes(vml).unwrap();
+        let notes = shapes.iter().filter(|shape| shape.is_note);
+        notes.map(|shape| shape.cell(vml).unwrap()).collect()
+    }
+
+    #[test]
+    fn sync_adds_and_cuts_only_the_shapes_that_differ() {
+        let vml = build_vml_drawing(&["A1", "B2"]).replace("108pt", "300pt");
+        let same = sync_note_shapes(vml.as_bytes(), &[(1, 1), (0, 0)]).unwrap();
+        assert!(matches!(same, Cow::Borrowed(_)));
+
+        let synced = sync_note_shapes(vml.as_bytes(), &[(1, 1), (4, 2), (4, 2)]).unwrap();
+        let synced = String::from_utf8(synced.into_owned()).unwrap();
+        assert_eq!(note_cells(&synced), [(1, 1), (4, 2)]);
+        assert_eq!(synced.matches("300pt").count(), 1);
+        assert!(synced.contains("id=\"_x0000_s1027\""), "{synced}");
+        assert!(synced.contains("z-index:3"), "{synced}");
+    }
+
+    #[test]
+    fn sync_reads_other_prefixes_and_declares_its_own() {
+        let vml = "\u{feff}<?xml version='1.0'?><xml xmlns:s=\"urn:schemas-microsoft-com:vml\" xmlns:e='urn:schemas-microsoft-com:office:excel'><s:shape id='_x0000_s99999999999999999999'><e:ClientData ObjectType='Note'><e:Row> 3 </e:Row><e:Column>4</e:Column></e:ClientData></s:shape></xml><!-- end -->";
+        let synced = sync_note_shapes(vml.as_bytes(), &[(3, 4), (0, 0)]).unwrap();
+        let synced = String::from_utf8(synced.into_owned()).unwrap();
+        assert_eq!(note_cells(&synced), [(3, 4), (0, 0)]);
+        assert!(synced.ends_with("</xml><!-- end -->"), "{synced}");
+        let start = vml.find("</xml>").unwrap();
+        assert_eq!(synced[..start], vml[..start]);
+        for prefix in ["v", "o", "x"] {
+            assert!(synced.contains(&format!(" xmlns:{prefix}=\"")), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn sync_refuses_note_shapes_that_it_cannot_place() {
+        let vml = build_vml_drawing(&["A1"]);
+        for broken in [
+            vml.replace("<x:Row>0</x:Row>", ""),
+            vml.replace("<x:Row>0</x:Row>", "<x:Row>-1</x:Row>"),
+            vml.replace("</v:shape>", ""),
+            String::new(),
+        ] {
+            assert!(sync_note_shapes(broken.as_bytes(), &[(0, 0), (1, 1)]).is_none());
+        }
+    }
+
+    #[test]
+    fn moved_shapes_keep_their_size_and_stay_on_the_grid() {
+        let vml = build_vml_drawing(&["B3", "C9", "D1"]).replace("108pt", "300pt");
+        let moved = move_note_shapes(vml.as_bytes(), |(row, column)| match row {
+            2 => Some((1_048_575, column + 1)),
+            8 => None,
+            _ => Some((row, column)),
+        });
+        let moved = String::from_utf8(moved.unwrap()).unwrap();
+        assert_eq!(note_cells(&moved), [(1_048_575, 2), (0, 3)]);
+        assert_eq!(moved.matches("300pt").count(), 2);
+        assert!(
+            moved.contains("<x:Anchor>3, 15, 1048571, 10, 5, 15, 1048575, 4</x:Anchor>"),
+            "{moved}"
+        );
+        assert!(moved.contains(&format!("<x:Anchor>{}</x:Anchor>", comment_anchor(4, 1))));
+
+        assert_eq!(
+            move_anchor("0, 0, 1, 0, 2, 0, 3, 0", (5, 5), (0, 0)).as_deref(),
+            Some("0, 0, 0, 0, 2, 0, 2, 0")
+        );
+        assert_eq!(move_anchor("1, 2, 3", (0, 0), (1, 1)), None);
+        assert!(move_note_shapes(vml.as_bytes(), |_| None).is_none());
     }
 }

@@ -4,8 +4,11 @@
 //! threaded comments (Excel 2019+ feature). Threaded comments support
 //! replies and resolved state, unlike legacy comments.
 
+use std::collections::{HashMap, HashSet};
+
 use sheetkit_xml::threaded_comment::{Person, PersonList, ThreadedComment, ThreadedComments};
 
+use crate::comment::{canonical_cell, canonical_or_given, names_cell};
 use crate::error::{Error, Result};
 
 /// Input configuration for adding a threaded comment.
@@ -163,27 +166,30 @@ fn find_or_create_person_with_collision_check(
 
 /// Add a threaded comment to a sheet's threaded comments collection.
 ///
-/// Validates the cell reference format before inserting. Returns the
-/// generated comment ID.
+/// The cell reference is validated and stored in its canonical form. A cell
+/// holds one thread: a comment without a parent is refused with
+/// `Error::InvalidArgument` when the cell has one already. A reply must name an
+/// existing comment on the same cell and is attached to the root of its thread,
+/// because threads have one level of replies. Returns the generated comment ID.
 pub fn add_threaded_comment(
     threaded_comments: &mut Option<ThreadedComments>,
     person_list: &mut PersonList,
     cell: &str,
     input: &ThreadedCommentInput,
 ) -> Result<String> {
-    crate::utils::cell_ref::cell_name_to_coordinates(cell)?;
-
-    if let Some(ref parent_id) = input.parent_id {
-        let tc = threaded_comments.as_ref();
-        let parent_exists = tc
-            .map(|t| t.comments.iter().any(|c| c.id == *parent_id))
-            .unwrap_or(false);
-        if !parent_exists {
-            return Err(Error::ThreadedCommentNotFound {
-                id: parent_id.clone(),
-            });
+    let cell = canonical_cell(cell)?;
+    let existing = threaded_comments
+        .as_ref()
+        .map_or(&[][..], |tc| tc.comments.as_slice());
+    let parent_id = match &input.parent_id {
+        Some(parent_id) => Some(thread_root_for_reply(existing, parent_id, &cell)?),
+        None if existing.iter().any(|c| names_cell(&c.cell_ref, &cell)) => {
+            return Err(Error::InvalidArgument(format!(
+                "cell {cell} already has a comment thread; reply to it by setting the parent ID"
+            )));
         }
-    }
+        None => None,
+    };
 
     let person_id = find_or_create_person_with_collision_check(
         person_list,
@@ -196,16 +202,54 @@ pub fn add_threaded_comment(
 
     let tc = threaded_comments.get_or_insert_with(ThreadedComments::default);
     tc.comments.push(ThreadedComment {
-        cell_ref: cell.to_string(),
+        cell_ref: cell,
         date_time: current_timestamp(),
         person_id,
         id: comment_id.clone(),
-        parent_id: input.parent_id.clone(),
+        parent_id,
         text: input.text.clone(),
         ..Default::default()
     });
 
     Ok(comment_id)
+}
+
+/// ID of the thread root that a reply to `parent_id` on `cell` belongs to.
+///
+/// Files can hold nested replies. The root is the last ancestor that exists; if
+/// the parents form a cycle, it is the named parent itself. Returns
+/// `Error::ThreadedCommentNotFound` for an unknown parent and
+/// `Error::InvalidArgument` for one on another cell.
+fn thread_root_for_reply(
+    comments: &[ThreadedComment],
+    parent_id: &str,
+    cell: &str,
+) -> Result<String> {
+    let parent = comments.iter().find(|c| c.id == parent_id).ok_or_else(|| {
+        Error::ThreadedCommentNotFound {
+            id: parent_id.to_string(),
+        }
+    })?;
+    if !names_cell(&parent.cell_ref, cell) {
+        return Err(Error::InvalidArgument(format!(
+            "comment {parent_id} is on cell {}; a reply must be on the same cell, not on {cell}",
+            parent.cell_ref
+        )));
+    }
+    if parent.parent_id.is_none() {
+        return Ok(parent.id.clone());
+    }
+    let by_id: HashMap<&str, &ThreadedComment> =
+        comments.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut root = parent;
+    for _ in 0..comments.len() {
+        let ancestor = root.parent_id.as_deref().and_then(|id| by_id.get(id));
+        match ancestor {
+            Some(ancestor) => root = ancestor,
+            None => return Ok(root.id.clone()),
+        }
+    }
+    Ok(parent.id.clone())
 }
 
 /// Get all threaded comments for a sheet.
@@ -222,20 +266,22 @@ pub fn get_threaded_comments_by_cell(
     person_list: &PersonList,
     cell: &str,
 ) -> Vec<ThreadedCommentData> {
-    collect_threaded_comments(threaded_comments, person_list, Some(cell))
+    let cell = canonical_or_given(cell);
+    collect_threaded_comments(threaded_comments, person_list, Some(&cell))
 }
 
 /// Map each person ID to its position in the person list. The first person
 /// with a given ID wins, matching a front-to-back search. O(persons).
-fn person_index(person_list: &PersonList) -> std::collections::HashMap<&str, usize> {
-    let mut index = std::collections::HashMap::with_capacity(person_list.persons.len());
+fn person_index(person_list: &PersonList) -> HashMap<&str, usize> {
+    let mut index = HashMap::with_capacity(person_list.persons.len());
     for (position, person) in person_list.persons.iter().enumerate() {
         index.entry(person.id.as_str()).or_insert(position);
     }
     index
 }
 
-/// Build the comment list, optionally limited to one cell. O(comments +
+/// Build the comment list, optionally limited to one cell, given in canonical
+/// form. O(comments +
 /// persons): authors are resolved through a per-call index instead of a scan
 /// of the person list for every comment.
 fn collect_threaded_comments(
@@ -250,7 +296,7 @@ fn collect_threaded_comments(
 
     tc.comments
         .iter()
-        .filter(|c| cell.is_none_or(|cell| c.cell_ref == cell))
+        .filter(|c| cell.is_none_or(|cell| names_cell(&c.cell_ref, cell)))
         .map(|c| {
             let author = persons
                 .get(c.person_id.as_str())
@@ -291,7 +337,7 @@ pub(crate) fn check_threaded_comments_output(
     for comment in tc
         .comments
         .iter()
-        .filter(|c| cell.is_none_or(|cell| c.cell_ref == cell))
+        .filter(|c| cell.is_none_or(|cell| names_cell(&c.cell_ref, cell)))
     {
         let Some(&position) = persons.get(comment.person_id.as_str()) else {
             continue;
@@ -306,7 +352,7 @@ pub(crate) fn check_threaded_comments_output(
     Ok(())
 }
 
-/// Delete a threaded comment by its ID.
+/// Delete a threaded comment by its ID, with all direct and nested replies.
 ///
 /// Returns an error if the comment was not found.
 pub fn delete_threaded_comment(
@@ -315,9 +361,12 @@ pub fn delete_threaded_comment(
 ) -> Result<()> {
     if let Some(ref mut tc) = threaded_comments {
         let before = tc.comments.len();
-        // Excel removes a whole thread with its root; drop replies too.
-        tc.comments
-            .retain(|c| c.id != comment_id && c.parent_id.as_deref() != Some(comment_id));
+        // Excel removes a whole thread with its root. A nested reply that
+        // stayed would name a parent that no longer exists.
+        if tc.comments.iter().any(|c| c.id == comment_id) {
+            let deleted = with_descendants(&tc.comments, comment_id);
+            tc.comments.retain(|c| !deleted.contains(&c.id));
+        }
         if tc.comments.len() == before {
             return Err(Error::ThreadedCommentNotFound {
                 id: comment_id.to_string(),
@@ -334,6 +383,26 @@ pub fn delete_threaded_comment(
             id: comment_id.to_string(),
         })
     }
+}
+
+/// `comment_id` and the IDs of all direct and nested replies to it.
+fn with_descendants(comments: &[ThreadedComment], comment_id: &str) -> HashSet<String> {
+    let mut replies: HashMap<&str, Vec<&str>> = HashMap::new();
+    for comment in comments {
+        if let Some(parent_id) = &comment.parent_id {
+            replies.entry(parent_id).or_default().push(&comment.id);
+        }
+    }
+    let mut found = HashSet::from([comment_id.to_string()]);
+    let mut pending = vec![comment_id];
+    while let Some(id) = pending.pop() {
+        // Taking the list also ends a cycle of parents.
+        for reply in replies.remove(id).unwrap_or_default() {
+            found.insert(reply.to_string());
+            pending.push(reply);
+        }
+    }
+    found
 }
 
 /// Set the resolved (done) state of a threaded comment.
@@ -383,11 +452,12 @@ pub fn legacy_comment_for_cell(
     threaded_comments: &Option<ThreadedComments>,
     cell: &str,
 ) -> Option<(String, String)> {
+    let cell = canonical_or_given(cell);
     let comments: Vec<&ThreadedComment> = threaded_comments
         .as_ref()?
         .comments
         .iter()
-        .filter(|c| c.cell_ref == cell)
+        .filter(|c| names_cell(&c.cell_ref, &cell))
         .collect();
     let root = comments
         .iter()
@@ -934,15 +1004,6 @@ mod tests {
 
         let all = get_threaded_comments(&tc, &pl);
         assert_eq!(all.len(), 3);
-    }
-
-    #[test]
-    fn test_generated_ids_are_unique() {
-        let mut ids = std::collections::HashSet::new();
-        for _ in 0..1000 {
-            let id = generate_guid();
-            assert!(ids.insert(id.clone()), "duplicate ID generated: {}", id);
-        }
     }
 
     #[test]

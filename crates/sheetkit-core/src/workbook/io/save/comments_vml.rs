@@ -88,7 +88,7 @@ impl Workbook {
             // one that no operation on the notes has loaded.
             let is_dirty = self.sheet_dirty.get(index).copied().unwrap_or(true);
             if let Some(comments) = comments {
-                if is_dirty && (vml.is_some() || !self.has_deferred_note_vml(index)) {
+                if is_dirty && (vml.is_some() || !self.has_unloaded_note_vml(index, comments)) {
                     vml = Some(vml_with_notes(vml, comments));
                 }
             }
@@ -303,13 +303,17 @@ impl Workbook {
             .collect()
     }
 
-    /// Whether the drawing of the sheet's notes is still deferred. Every edit
-    /// of the notes loads it first.
-    fn has_deferred_note_vml(&self, index: usize) -> bool {
+    /// Whether a source part that has not been loaded draws the notes of the
+    /// sheet. An edit of the notes loads the part first, except a structural
+    /// edit when the part is an unknown one; changed notes then need a new
+    /// drawing.
+    fn has_unloaded_note_vml(&self, index: usize, comments: &Comments) -> bool {
         self.note_vml_path(index).is_some_and(|path| {
             self.deferred_parts
                 .get_path(crate::workbook::aux::AuxCategory::Vml, &path)
                 .is_some()
+                || (comments.unchanged_source().is_some()
+                    && self.unknown_parts.iter().any(|(stored, _)| *stored == path))
         })
     }
 
@@ -484,7 +488,9 @@ impl Workbook {
             .collect())
     }
 
-    /// Plan the loaded threaded comments and the person list. A part that was
+    /// Plan the loaded threaded comments and the person list. The list is written
+    /// when it names someone, even without a thread, or when there is a thread. A
+    /// person list that was not read stays as it is. A part that was
     /// read from the source keeps its path and its relationship. Relationships
     /// to parts that are neither written nor still preserved are dropped.
     pub(super) fn plan_threaded_comments<'a>(&'a self, plan: &mut SavePlan<'a>) -> Result<()> {
@@ -544,16 +550,24 @@ impl Workbook {
                 PartBody::Xml(XmlModel::ThreadedComments(threads)),
             );
         }
-        let has_threads = self.sheet_threaded_comments.iter().any(Option::is_some);
 
         const WORKBOOK_PATH: &str = "xl/workbook.xml";
         const DEFAULT_PATH: &str = "xl/persons/person.xml";
+        let has_unread_persons = self.deferred_person_list().is_some()
+            || plan.workbook_rels.relationships.iter().any(|relationship| {
+                relationship.rel_type == REL_TYPE_PERSON
+                    && internal_target(WORKBOOK_PATH, relationship)
+                        .is_some_and(|path| preserved.contains(&path.to_ascii_lowercase()))
+            });
+        let writes_persons = !has_unread_persons
+            && (!self.person_list.persons.is_empty()
+                || self.sheet_threaded_comments.iter().any(Option::is_some));
         let stored = plan
             .workbook_rels
             .relationships
             .iter()
             .find_map(|relationship| {
-                if !has_threads || relationship.rel_type != REL_TYPE_PERSON {
+                if !writes_persons || relationship.rel_type != REL_TYPE_PERSON {
                     return None;
                 }
                 let path = internal_target(WORKBOOK_PATH, relationship)?;
@@ -571,7 +585,7 @@ impl Workbook {
                     .is_none_or(|target| is_preserved(plan, &preserved, &target))
         });
         plan.workbook_rels.relationships = relationships;
-        if has_threads {
+        if writes_persons {
             let path = match stored {
                 Some((path, _)) => path,
                 None => {
@@ -601,25 +615,31 @@ fn is_preserved(plan: &SavePlan<'_>, preserved: &HashSet<String>, target: &str) 
         || (!plan.claims(target) && !plan.lacks(target))
 }
 
-/// VML that shows `comments`. Existing note shapes are kept; otherwise a
-/// default shape per note is added next to the unrelated shapes.
+/// VML that shows `comments`. The drawing of unchanged notes stays as it is;
+/// after an edit only the shapes of removed and new notes change. VML in which
+/// the note shapes cannot be told apart gets a default shape for every note.
 fn vml_with_notes<'a>(vml: Option<Cow<'a, [u8]>>, comments: &Comments) -> Cow<'a, [u8]> {
-    let has_note_shapes = vml
-        .as_deref()
-        .is_some_and(|vml| String::from_utf8_lossy(vml).contains("ObjectType=\"Note\""));
-    let cells = || -> Vec<&str> {
-        let comments = &comments.comment_list.comments;
-        comments
-            .iter()
-            .map(|comment| comment.r#ref.as_str())
-            .collect()
+    let cells: Vec<&str> = comments
+        .comment_list
+        .comments
+        .iter()
+        .map(|comment| comment.r#ref.as_str())
+        .collect();
+    let Some(vml) = vml else {
+        return crate::vml::build_vml_drawing(&cells).into_bytes().into();
     };
-    match vml {
-        Some(vml) if has_note_shapes => vml,
-        Some(vml) => {
-            let start_id = crate::control::next_vml_shape_id(&vml);
-            crate::vml::merge_vml_comments(&vml, &cells(), start_id).into()
+    if comments.unchanged_source().is_some() && crate::vml::has_note_shapes(&vml) {
+        return vml;
+    }
+    let synced = crate::vml::sync_note_shapes(&vml, &crate::vml::cell_positions(&cells));
+    if let Some(synced) = synced {
+        return synced.into_owned().into();
+    }
+    match crate::vml::strip_vml_comment_shapes_from_vml(&vml) {
+        Some(rest) => {
+            let start_id = crate::control::next_vml_shape_id(&rest);
+            crate::vml::merge_vml_comments(&rest, &cells, start_id).into()
         }
-        None => crate::vml::build_vml_drawing(&cells()).into_bytes().into(),
+        None => crate::vml::build_vml_drawing(&cells).into_bytes().into(),
     }
 }
