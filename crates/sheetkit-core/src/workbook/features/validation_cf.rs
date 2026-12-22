@@ -13,8 +13,7 @@ impl Workbook {
         sheet: &str,
         config: &DataValidationConfig,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::validation::add_validation(ws, config)
+        self.edit_worksheet(sheet, |ws| crate::validation::add_validation(ws, config))
     }
 
     /// Get all data validation rules for a sheet.
@@ -28,8 +27,7 @@ impl Workbook {
     /// Matches stored ranges exactly or in their normalized form, so
     /// `"A:A"` removes rules stored as `A1:A1048576`.
     pub fn remove_data_validation(&mut self, sheet: &str, sqref: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::validation::remove_validation(ws, sqref)
+        self.edit_worksheet(sheet, |ws| crate::validation::remove_validation(ws, sqref))
     }
 
     /// Set conditional formatting rules on a cell range of a sheet.
@@ -47,7 +45,8 @@ impl Workbook {
     ) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
         crate::conditional::normalize_sqref(sqref)?;
-        self.worksheet_mut_by_index(idx)?;
+        self.reject_streamed_mutation(idx)?;
+        self.ensure_hydrated(idx)?;
         let ws = self.worksheets[idx].1.get_mut().unwrap();
         let (stylesheet, index) = self.stylesheet.indexed();
         crate::conditional::set_conditional_format_with_scan_limit(
@@ -57,7 +56,9 @@ impl Workbook {
             sqref,
             rules,
             self.limits.style_scan_entries,
-        )
+        )?;
+        self.mark_sheet_dirty(idx);
+        Ok(())
     }
 
     /// Get all conditional formatting rules for a sheet.
@@ -85,7 +86,8 @@ impl Workbook {
     /// `"A:A"` deletes rules stored as `A1:A1048576`. See
     /// [`crate::conditional::delete_conditional_format`].
     pub fn delete_conditional_format(&mut self, sheet: &str, sqref: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::conditional::delete_conditional_format(ws, sqref)
+        self.edit_worksheet(sheet, |ws| {
+            crate::conditional::delete_conditional_format(ws, sqref)
+        })
     }
 }

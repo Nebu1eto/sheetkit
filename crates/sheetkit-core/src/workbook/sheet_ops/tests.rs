@@ -3263,11 +3263,16 @@ fn test_stream_copy_sheet_preserves_data() {
 }
 
 #[test]
-fn merge_cut_to_one_cell_at_the_last_row_is_dropped() {
+fn an_insertion_that_would_cut_a_merge_to_one_cell_is_refused() {
     let mut wb = Workbook::new();
     wb.merge_cells("Sheet1", "A1048575", "A1048576").unwrap();
-    wb.insert_rows("Sheet1", 1, 1).unwrap();
-    assert!(wb.get_merge_cells("Sheet1").unwrap().is_empty());
+    let error = wb.insert_rows("Sheet1", 1, 1).unwrap_err();
+    assert!(
+        matches!(error, Error::InvalidRowNumber(1_048_577)),
+        "{error}"
+    );
+    let merges = wb.get_merge_cells("Sheet1").unwrap();
+    assert_eq!(merges, ["A1048575:A1048576"]);
 }
 
 /// The path search as it was before [`PartNumbers`].

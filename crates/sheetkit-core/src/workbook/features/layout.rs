@@ -12,8 +12,7 @@ impl Workbook {
     /// For example, `"A2"` freezes row 1, `"B1"` freezes column A, and `"B2"`
     /// freezes both row 1 and column A.
     pub fn set_panes(&mut self, sheet: &str, cell: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::sheet::set_panes(ws, cell)
+        self.edit_worksheet(sheet, |ws| crate::sheet::set_panes(ws, cell))
     }
 
     /// Remove any freeze or split panes from a sheet.
@@ -38,8 +37,9 @@ impl Workbook {
         sheet: &str,
         margins: &crate::page_layout::PageMarginsConfig,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::set_page_margins(ws, margins)
+        self.edit_worksheet(sheet, |ws| {
+            crate::page_layout::set_page_margins(ws, margins)
+        })
     }
 
     /// Get page margins for a sheet, returning Excel defaults if not set.
@@ -64,15 +64,16 @@ impl Workbook {
         fit_to_width: Option<u32>,
         fit_to_height: Option<u32>,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::set_page_setup(
-            ws,
-            orientation,
-            paper_size,
-            scale,
-            fit_to_width,
-            fit_to_height,
-        )
+        self.edit_worksheet(sheet, |ws| {
+            crate::page_layout::set_page_setup(
+                ws,
+                orientation,
+                paper_size,
+                scale,
+                fit_to_width,
+                fit_to_height,
+            )
+        })
     }
 
     /// Get the page orientation for a sheet.
@@ -109,8 +110,9 @@ impl Workbook {
         header: Option<&str>,
         footer: Option<&str>,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::set_header_footer(ws, header, footer)
+        self.edit_worksheet(sheet, |ws| {
+            crate::page_layout::set_header_footer(ws, header, footer)
+        })
     }
 
     /// Get the header and footer text for a sheet.
@@ -128,8 +130,9 @@ impl Workbook {
         h_centered: Option<bool>,
         v_centered: Option<bool>,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::set_print_options(ws, grid_lines, headings, h_centered, v_centered)
+        self.edit_worksheet(sheet, |ws| {
+            crate::page_layout::set_print_options(ws, grid_lines, headings, h_centered, v_centered)
+        })
     }
 
     /// Get print options for a sheet.
@@ -142,14 +145,12 @@ impl Workbook {
 
     /// Insert a horizontal page break before the given 1-based row.
     pub fn insert_page_break(&mut self, sheet: &str, row: u32) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::insert_page_break(ws, row)
+        self.edit_worksheet(sheet, |ws| crate::page_layout::insert_page_break(ws, row))
     }
 
     /// Remove a horizontal page break at the given 1-based row.
     pub fn remove_page_break(&mut self, sheet: &str, row: u32) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::page_layout::remove_page_break(ws, row)
+        self.edit_worksheet(sheet, |ws| crate::page_layout::remove_page_break(ws, row))
     }
 
     /// Get all row page break positions (1-based row numbers).
@@ -166,8 +167,7 @@ impl Workbook {
         sheet: &str,
         opts: &crate::sheet::SheetViewOptions,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::sheet::set_sheet_view_options(ws, opts)
+        self.edit_worksheet(sheet, |ws| crate::sheet::set_sheet_view_options(ws, opts))
     }
 
     /// Get the current sheet view display options.

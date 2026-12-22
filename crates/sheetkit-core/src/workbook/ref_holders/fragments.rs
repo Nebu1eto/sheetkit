@@ -95,8 +95,8 @@ impl Walk<'_> {
                     && (names_external_book(element)
                         || self.attribute(element, "sheet", holder, RefKind::SheetName, None)?)
             }
-            "pane" => {
-                let holder = Holder::PaneTopLeft;
+            "pane" | "customSheetView" => {
+                let holder = Holder::ViewTopLeft;
                 self.attribute(element, "topLeftCell", holder, RefKind::Cell, own)?;
                 true
             }

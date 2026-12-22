@@ -5,8 +5,7 @@ use super::*;
 impl Workbook {
     /// Set an auto-filter on a sheet for the given cell range.
     pub fn set_auto_filter(&mut self, sheet: &str, range: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::table::set_auto_filter(ws, range)
+        self.edit_worksheet(sheet, |ws| crate::table::set_auto_filter(ws, range))
     }
 
     /// Remove the auto-filter from a sheet.
@@ -80,18 +79,22 @@ impl Workbook {
         let table_path = self.next_available_part_path("xl/tables/table", ".xml");
         let table_xml = crate::table::build_table_xml(config, table_id);
 
-        for (cell, name) in header_cells {
-            self.set_cell_value(sheet, &cell, name)?;
-        }
-        for (cell, content) in totals_cells {
-            match content {
-                crate::table::TotalsCell::Label(label) => {
-                    self.set_cell_value(sheet, &cell, label)?;
+        let header = header_cells
+            .into_iter()
+            .map(|(cell, name)| (cell, CellValue::String(name)));
+        let totals = totals_cells.into_iter().map(|(cell, content)| {
+            let value = match content {
+                crate::table::TotalsCell::Label(label) => CellValue::String(label),
+                crate::table::TotalsCell::Formula(expr) => {
+                    CellValue::Formula { expr, result: None }
                 }
-                crate::table::TotalsCell::Formula(formula) => {
-                    self.set_cell_formula(sheet, &cell, &formula)?;
-                }
-            }
+            };
+            (cell, value)
+        });
+        // One call, because either all of these cells change or none.
+        let cells: Vec<(String, CellValue)> = header.chain(totals).collect();
+        if !cells.is_empty() {
+            self.set_cell_values(sheet, cells)?;
         }
         self.tables.push((table_path, table_xml, sheet_idx));
         self.deferred_parts.mark_dirty(AuxCategory::Tables);

@@ -675,7 +675,27 @@ impl Workbook {
         self.sheet_dirty.get(idx).copied().unwrap_or(false)
     }
 
-    /// Get a mutable reference to the worksheet XML for the named sheet.
+    /// Change the worksheet XML of the named sheet with `edit`, which must leave it
+    /// as it was when it returns an error. The sheet is marked as dirty only after
+    /// `edit` succeeded, so that a save writes it as it was read after a refused
+    /// change.
+    ///
+    /// Streamed sheets are rejected as in [`Self::worksheet_mut`].
+    pub(crate) fn edit_worksheet<T>(
+        &mut self,
+        sheet: &str,
+        edit: impl FnOnce(&mut WorksheetXml) -> Result<T>,
+    ) -> Result<T> {
+        let idx = self.sheet_index(sheet)?;
+        self.reject_streamed_mutation(idx)?;
+        self.ensure_hydrated(idx)?;
+        let edited = edit(self.worksheets[idx].1.get_mut().unwrap())?;
+        self.mark_sheet_dirty(idx);
+        Ok(edited)
+    }
+
+    /// Get a mutable reference to the worksheet XML for the named sheet, for a
+    /// change that cannot fail; use [`Self::edit_worksheet`] for one that can.
     ///
     /// Random-access mutation of streamed sheets is rejected because their
     /// backing rows are not materialized in this worksheet XML.

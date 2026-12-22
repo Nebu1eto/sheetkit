@@ -13,9 +13,12 @@ use sheetkit_core::control::FormControlConfig;
 use sheetkit_core::error::{Error, Result};
 use sheetkit_core::hyperlink::HyperlinkType;
 use sheetkit_core::sparkline::SparklineConfig;
+use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use support::package::{assert_package_consistent, part_text, parts, replaced, with_part};
+use support::package::{
+    assert_package_consistent, part_text, parts, replaced, with_part, REFERENCE_NS,
+};
 use support::rich_fixture::{rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET};
 
 const DATA: &str = "xl/worksheets/sheet1.xml";
@@ -666,6 +669,275 @@ fn positions_stay_at_the_edge_of_the_grid() {
         "{error}"
     );
     assert_same_parts("off grid", &wb.save_to_buffer().unwrap(), &before);
+}
+
+/// Checks that every mode refuses to insert `count` columns before the first
+/// one, and rows likewise, because something would come to lie one place behind
+/// the last one. Nothing changes.
+fn assert_off_grid(label: &str, input: &[u8], count: u32) {
+    for (mode, options) in modes() {
+        let mut wb = Workbook::open_from_buffer_with_options(input, &options).unwrap();
+        let before = wb.save_to_buffer().unwrap();
+        let columns = wb.insert_cols("Sheet1", "A", count);
+        assert!(
+            matches!(columns, Err(Error::InvalidColumnNumber(16_385))),
+            "{mode}: {label}: {columns:?}"
+        );
+        let rows = wb.insert_rows("Sheet1", 1, count);
+        assert!(
+            matches!(rows, Err(Error::InvalidRowNumber(1_048_577))),
+            "{mode}: {label}: {rows:?}"
+        );
+        assert_same_parts(mode, &wb.save_to_buffer().unwrap(), &before);
+    }
+}
+
+/// An insertion that would cut a range at the edge of the grid is refused like
+/// one that would push a cell off it.
+#[test]
+fn an_insertion_never_cuts_stored_ranges() {
+    let custom_view = concat!(
+        r#"<customSheetViews><customSheetView guid="{00000000-0000-0000-0000-0000000000A1}">"#,
+        r#"<autoFilter ref="A1:XFC1048575"/></customSheetView></customSheetViews>"#,
+    );
+    let extension = concat!(
+        r#"<extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}">"#,
+        r#"<x14:dataValidations xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" count="1"><x14:dataValidation type="whole">"#,
+        r#"<x14:formula1><xm:f>1</xm:f></x14:formula1><xm:sqref>A1:XFC1048575</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#,
+    );
+    let rule = concat!(
+        r#"<conditionalFormatting sqref="B2 A1:XFC1048575"><cfRule type="expression" priority="1">"#,
+        r#"<formula>TRUE</formula></cfRule></conditionalFormatting>"#,
+    );
+    let validation = concat!(
+        r#"<dataValidations count="1"><dataValidation type="whole" sqref="B2 A1:XFC1048575">"#,
+        r#"<formula1>1</formula1></dataValidation></dataValidations>"#,
+    );
+    for (count, content) in [
+        (
+            2,
+            r#"<mergeCells count="1"><mergeCell ref="A1:XFC1048575"/></mergeCells>"#,
+        ),
+        // They end on the edge, but only one cell would be left.
+        (
+            1,
+            r#"<mergeCells count="2"><mergeCell ref="XFC1:XFD1"/><mergeCell ref="A1048575:A1048576"/></mergeCells>"#,
+        ),
+        (2, r#"<autoFilter ref="A1:XFC1048575"/>"#),
+        (2, custom_view),
+        (2, rule),
+        (2, validation),
+        (2, extension),
+        (
+            2,
+            r#"<protectedRanges><protectedRange name="Inputs" sqref="A1:XFC1048575"/></protectedRanges>"#,
+        ),
+        (
+            1,
+            r#"<scenarios><scenario name="Low"><inputCells r="XFD1048576" val="1"/></scenario></scenarios>"#,
+        ),
+        (
+            2,
+            r#"<hyperlinks><hyperlink ref="A1:XFC1048575" location="Sheet1!A1"/></hyperlinks>"#,
+        ),
+    ] {
+        let input = sheet_package(&format!("<sheetData/>{content}"));
+        assert_off_grid(content, &input, count);
+    }
+
+    for (count, name, value) in [
+        (
+            2,
+            "_xlnm.Print_Area",
+            "Sheet1!$A$1:$B$2,Sheet1!$A$1:$XFC$1048575",
+        ),
+        (
+            1,
+            "_xlnm.Print_Titles",
+            "Sheet1!$XFD:$XFD,Sheet1!$1048576:$1048576",
+        ),
+    ] {
+        let mut wb = Workbook::new();
+        wb.set_defined_name(name, value, Some("Sheet1"), None)
+            .unwrap();
+        assert_off_grid(name, &wb.save_to_buffer().unwrap(), count);
+    }
+}
+
+/// The range of a filter may end on the last column and stay there, but its
+/// criteria belong to one column each.
+#[test]
+fn an_insertion_never_drops_a_filter_criterion() {
+    let input = sheet_package(concat!(
+        r#"<sheetData/><autoFilter ref="A1:XFD9"><filterColumn colId="16383">"#,
+        r#"<filters><filter val="x"/></filters></filterColumn></autoFilter>"#,
+    ));
+    for (mode, options) in modes() {
+        let mut wb = Workbook::open_from_buffer_with_options(&input, &options).unwrap();
+        let error = wb.insert_cols("Sheet1", "A", 1).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidColumnNumber(16_385)),
+            "{mode}: {error}"
+        );
+        let same = part_text(&wb.save_to_buffer().unwrap(), DATA);
+        assert_eq!(same, part_text(&input, DATA), "{mode}");
+    }
+}
+
+/// A sheet with a table without cells, which no check of cells protects.
+fn table_package(range: &str) -> Vec<u8> {
+    let column = |name: &str| TableColumn {
+        name: name.to_string(),
+        totals_row_function: None,
+        totals_row_label: None,
+    };
+    let table = TableConfig {
+        name: "Sales".to_string(),
+        display_name: "Sales".to_string(),
+        range: range.to_string(),
+        columns: vec![column("Product"), column("Price")],
+        show_header_row: false,
+        auto_filter: false,
+        ..TableConfig::default()
+    };
+    let mut wb = Workbook::new();
+    wb.add_table("Sheet1", &table).unwrap();
+    wb.save_to_buffer().unwrap()
+}
+
+/// The defect: the last column went off the grid and its definition with it.
+#[test]
+fn an_insertion_never_cuts_a_table() {
+    let refused: [(&str, Edit); 5] = [
+        ("XFC1:XFD10", |wb| wb.insert_cols("Sheet1", "A", 1)),
+        ("XFC1:XFD10", |wb| wb.insert_cols("Sheet1", "XFD", 1)),
+        ("XFB1:XFC10", |wb| wb.insert_cols("Sheet1", "A", 2)),
+        ("XFB1:XFC10", |wb| wb.insert_cols("Sheet1", "XFC", 3)),
+        ("A1:B1048575", |wb| wb.insert_rows("Sheet1", 1, 2)),
+    ];
+    for (range, edit) in refused {
+        let input = table_package(range);
+        for (mode, options) in modes() {
+            let mut wb = Workbook::open_from_buffer_with_options(&input, &options).unwrap();
+            let before = wb.save_to_buffer().unwrap();
+            let error = edit(&mut wb).expect_err(range);
+            assert!(
+                matches!(
+                    error,
+                    Error::InvalidColumnNumber(16_385..) | Error::InvalidRowNumber(1_048_577)
+                ),
+                "{mode}: {range}: {error}"
+            );
+            assert_same_parts(mode, &wb.save_to_buffer().unwrap(), &before);
+        }
+    }
+
+    let accepted: [(&str, Edit, &str); 3] = [
+        (
+            "XFB1:XFC10",
+            |wb| wb.insert_cols("Sheet1", "A", 1),
+            "XFC1:XFD10",
+        ),
+        (
+            "A1:B1048575",
+            |wb| wb.insert_rows("Sheet1", 1, 1),
+            "A2:B1048576",
+        ),
+        // It ends on the last row already and stays there.
+        (
+            "A1:B1048576",
+            |wb| wb.insert_rows("Sheet1", 1, 1),
+            "A2:B1048576",
+        ),
+    ];
+    for (range, edit, expected) in accepted {
+        for (mode, saved) in edited(&table_package(range), edit) {
+            let table = part_text(&saved, TABLE);
+            let expected = format!("ref=\"{expected}\"");
+            let columns = ["name=\"Product\"", "name=\"Price\""];
+            assert_contains(mode, &table, &[expected.as_str(), columns[0], columns[1]]);
+        }
+    }
+}
+
+/// With a relationship, the location of a link is a place in another workbook.
+/// Only the cell of the link moves.
+#[test]
+fn a_place_in_another_workbook_stays() {
+    let links = format!(
+        concat!(
+            r#"<sheetData/><hyperlinks><hyperlink xmlns:r="{}" ref="E2" r:id="rId1" location="Sheet1!A2"/>"#,
+            r#"<hyperlink ref="E3" location="Sheet1!A2"/></hyperlinks>"#,
+        ),
+        REFERENCE_NS
+    );
+    let input = with_part(
+        &sheet_package(&links),
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        concat!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" "#,
+            r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" "#,
+            r#"Target="https://example.com/book.xlsx" TargetMode="External"/></Relationships>"#,
+        ),
+    );
+    let cases: [(Edit, [&str; 3]); 4] = [
+        (|wb| wb.insert_rows("Sheet1", 2, 1), ["E3", "E4", "A3"]),
+        (|wb| wb.insert_cols("Sheet1", "A", 1), ["F2", "F3", "B2"]),
+        (|wb| wb.remove_row("Sheet1", 1), ["E1", "E2", "A1"]),
+        (|wb| wb.remove_col("Sheet1", "B"), ["D2", "D3", "A2"]),
+    ];
+    for (edit, [external, local, target]) in cases {
+        for (mode, saved) in edited(&input, edit) {
+            let sheet = part_text(&saved, DATA);
+            let links: Vec<&str> = sheet.split("<hyperlink ").skip(1).collect();
+            assert_contains(
+                mode,
+                links[0],
+                &[&format!("ref=\"{external}\""), "location=\"Sheet1!A2\""],
+            );
+            assert_contains(
+                mode,
+                links[1],
+                &[
+                    &format!("ref=\"{local}\""),
+                    &format!("location=\"Sheet1!{target}\""),
+                ],
+            );
+        }
+    }
+}
+
+/// A view keeps showing the cells that it showed, like its panes and selections.
+#[test]
+fn the_first_visible_cell_moves_with_its_cells() {
+    let views = |cell: &str| {
+        format!(
+            concat!(
+                r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="{0}"><selection activeCell="{0}" sqref="{0}"/></sheetView></sheetViews>"#,
+                r#"<sheetData/><customSheetViews><customSheetView guid="{{00000000-0000-0000-0000-0000000000A1}}" topLeftCell="{0}"/></customSheetViews>"#,
+            ),
+            cell
+        )
+    };
+    let cases: [(&str, Edit, &str); 5] = [
+        ("B8", |wb| wb.insert_rows("Sheet1", 2, 2), "B10"),
+        ("B8", |wb| wb.insert_cols("Sheet1", "A", 1), "C8"),
+        ("B8", |wb| wb.remove_rows("Sheet1", 2, 3), "B5"),
+        ("B8", |wb| wb.remove_col("Sheet1", "B"), "B8"),
+        (
+            "XFD1048576",
+            |wb| wb.insert_rows("Sheet1", 2, 2),
+            "XFD1048576",
+        ),
+    ];
+    for (before, edit, after) in cases {
+        for (mode, saved) in edited(&sheet_package(&views(before)), edit) {
+            let sheet = part_text(&saved, DATA);
+            let expected = format!("topLeftCell=\"{after}\"");
+            assert_eq!(sheet.matches(&expected).count(), 2, "{mode}: {sheet}");
+            assert_contains(mode, &sheet, &[&format!("activeCell=\"{after}\"")]);
+        }
+    }
 }
 
 #[test]

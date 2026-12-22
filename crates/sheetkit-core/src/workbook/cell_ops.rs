@@ -1,6 +1,8 @@
 use super::*;
 use crate::date_serial::{DateSerials, DateSystem};
-use crate::formula::shared::{follower_group, follower_text, materialize_groups};
+use crate::formula::shared::{
+    check_materialization, follower_group, follower_text, materialize_groups,
+};
 use crate::formula::FormulaBudget;
 use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
@@ -96,8 +98,8 @@ impl Workbook {
     /// Write `value` at `(col, row_num)` of the sheet at `sheet_idx`. The
     /// caller has resolved the sheet, parsed the reference and checked the
     /// value's numbers and formula budget. Stored strings, streamed sheets,
-    /// hydration, the date style and the formulas that depend on the replaced
-    /// cell are checked here, in that order, before the sheet changes.
+    /// hydration, the formulas that depend on the replaced cell and the date style
+    /// are checked here, in that order, before the sheet or the styles change.
     fn set_cell_value_at(
         &mut self,
         sheet_idx: usize,
@@ -118,6 +120,11 @@ impl Workbook {
         let master_group = current.and_then(shared_master_group);
         let date_style = if matches!(value, CellValue::Date(_)) {
             let style = current.and_then(|cell| cell.s);
+            // The style is registered below, so nothing after it may fail.
+            if let Some(group) = master_group {
+                let mut budget = FormulaBudget::for_mutation_prevalidated(self.limits.formula);
+                check_materialization(ws, Some(&[group]), &mut budget)?;
+            }
             Some(crate::style::date_style_for(&mut self.stylesheet, style)?)
         } else {
             None
@@ -317,9 +324,8 @@ impl Workbook {
         }
 
         let sheet_idx = self.sheet_index(sheet)?;
-        let ws = self.worksheet_mut_keeping_groups(sheet_idx)?;
-
         let (col, row_num) = cell_name_to_coordinates(cell)?;
+        let ws = self.worksheet_mut_keeping_groups(sheet_idx)?;
         find_or_create_cell(ws, col, row_num)?.s = Some(style_id);
         Ok(())
     }
@@ -329,16 +335,16 @@ impl Workbook {
     /// `top_left` and `bottom_right` are cell references like "A1" and "C3".
     /// Returns an error if the range overlaps with an existing merge region.
     pub fn merge_cells(&mut self, sheet: &str, top_left: &str, bottom_right: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::merge::merge_cells(ws, top_left, bottom_right)
+        self.edit_worksheet(sheet, |ws| {
+            crate::merge::merge_cells(ws, top_left, bottom_right)
+        })
     }
 
     /// Remove a merged cell range from the given sheet.
     ///
     /// `reference` is the exact range string like "A1:C3".
     pub fn unmerge_cell(&mut self, sheet: &str, reference: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::merge::unmerge_cell(ws, reference)
+        self.edit_worksheet(sheet, |ws| crate::merge::unmerge_cell(ws, reference))
     }
 
     /// Get all merged cell ranges on the given sheet.

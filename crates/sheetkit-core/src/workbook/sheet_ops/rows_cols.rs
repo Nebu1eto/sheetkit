@@ -9,8 +9,7 @@ type SparseCols = Vec<(String, Vec<(u32, CellValue)>)>;
 impl Workbook {
     /// Set the height of a row in points.
     pub fn set_row_height(&mut self, sheet: &str, row: u32, height: f64) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::row::set_row_height(ws, row, height)
+        self.edit_worksheet(sheet, |ws| crate::row::set_row_height(ws, row, height))
     }
 
     /// Get the height of a row.
@@ -21,8 +20,7 @@ impl Workbook {
 
     /// Set the visibility of a row.
     pub fn set_row_visible(&mut self, sheet: &str, row: u32, visible: bool) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::row::set_row_visible(ws, row, visible)
+        self.edit_worksheet(sheet, |ws| crate::row::set_row_visible(ws, row, visible))
     }
 
     /// Get the visibility of a row. Returns true if visible (not hidden).
@@ -33,8 +31,9 @@ impl Workbook {
 
     /// Set the outline level of a row.
     pub fn set_row_outline_level(&mut self, sheet: &str, row: u32, level: u8) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::row::set_row_outline_level(ws, row, level)
+        self.edit_worksheet(sheet, |ws| {
+            crate::row::set_row_outline_level(ws, row, level)
+        })
     }
 
     /// Get the outline level of a row. Returns 0 if not set.
@@ -50,8 +49,7 @@ impl Workbook {
         if style_id as usize >= self.stylesheet.cell_xfs.xfs.len() {
             return Err(Error::StyleNotFound { id: style_id });
         }
-        let ws = self.worksheet_mut(sheet)?;
-        crate::row::set_row_style(ws, row, style_id)
+        self.edit_worksheet(sheet, |ws| crate::row::set_row_style(ws, row, style_id))
     }
 
     /// Get the style ID for a row. Returns 0 (default) if not set.
@@ -113,8 +111,7 @@ impl Workbook {
 
     /// Set the width of a column.
     pub fn set_col_width(&mut self, sheet: &str, col: &str, width: f64) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::col::set_col_width(ws, col, width)
+        self.edit_worksheet(sheet, |ws| crate::col::set_col_width(ws, col, width))
     }
 
     /// Get the width of a column.
@@ -125,8 +122,7 @@ impl Workbook {
 
     /// Set the visibility of a column.
     pub fn set_col_visible(&mut self, sheet: &str, col: &str, visible: bool) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::col::set_col_visible(ws, col, visible)
+        self.edit_worksheet(sheet, |ws| crate::col::set_col_visible(ws, col, visible))
     }
 
     /// Get the visibility of a column. Returns true if visible (not hidden).
@@ -137,8 +133,9 @@ impl Workbook {
 
     /// Set the outline level of a column.
     pub fn set_col_outline_level(&mut self, sheet: &str, col: &str, level: u8) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::col::set_col_outline_level(ws, col, level)
+        self.edit_worksheet(sheet, |ws| {
+            crate::col::set_col_outline_level(ws, col, level)
+        })
     }
 
     /// Get the outline level of a column. Returns 0 if not set.
@@ -154,8 +151,7 @@ impl Workbook {
         if style_id as usize >= self.stylesheet.cell_xfs.xfs.len() {
             return Err(Error::StyleNotFound { id: style_id });
         }
-        let ws = self.worksheet_mut(sheet)?;
-        crate::col::set_col_style(ws, col, style_id)
+        self.edit_worksheet(sheet, |ws| crate::col::set_col_style(ws, col, style_id))
     }
 
     /// Get the style ID for a column. Returns 0 (default) if not set.

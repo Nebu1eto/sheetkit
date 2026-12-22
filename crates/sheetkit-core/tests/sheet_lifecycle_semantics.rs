@@ -14,11 +14,13 @@ use sheetkit_core::hyperlink::HyperlinkType;
 use sheetkit_core::pivot::{AggregateFunction, PivotDataField, PivotField, PivotTableConfig};
 use sheetkit_core::sheet::SheetVisibility;
 use sheetkit_core::sparkline::SparklineConfig;
+use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 use support::package::{
-    assert_package_consistent, part_text, parts, relationships, replaced, with_part, REFERENCE_NS,
+    assert_package_consistent, edit_part, part_text, parts, relationships, replaced, replaced_once,
+    with_part, REFERENCE_NS,
 };
 use support::rich_fixture::{
     chart_sheet_workbook, rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET, PIVOT_SHEET,
@@ -1032,6 +1034,94 @@ fn unreadable_charts_and_chart_sheets_do_not_stop_a_rename() {
         let output = saved(&wb);
         assert_eq!(reopen(output.clone()).sheet_names(), ["Sales", "Overview"]);
         assert_contains(mode, &part_text(&output, CHART), &["Sales!$B$2:$B$4<"]);
+    }
+}
+
+/// With a relationship, the location of a link is a place in another workbook,
+/// which can have a sheet of the same name.
+#[test]
+fn a_place_in_another_workbook_keeps_its_sheet() {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Data").unwrap();
+    let local = HyperlinkType::Internal("Data!A2".to_string());
+    wb.set_cell_hyperlink("Sheet1", "E3", local, None, None)
+        .unwrap();
+    let url = "https://example.com/book.xlsx".to_string();
+    wb.set_cell_hyperlink("Sheet1", "E2", HyperlinkType::External(url), None, None)
+        .unwrap();
+    let input = replaced_once(
+        &saved(&wb),
+        DATA,
+        "r:id=\"rId1\"",
+        "r:id=\"rId1\" location=\"Data!A2\"",
+    );
+
+    for (mode, mut wb) in opened(&input) {
+        wb.copy_sheet("Sheet1", "Copy").unwrap();
+        wb.set_sheet_name("Data", "New").unwrap();
+        for (target, remove) in [("New!A2", false), ("#REF!", true)] {
+            if remove {
+                wb.delete_sheet("New").unwrap();
+            }
+            let output = saved(&wb);
+            let copy = parts(&output)
+                .into_keys()
+                .rfind(|path| path.starts_with("xl/worksheets/sheet"))
+                .unwrap();
+            for sheet in [DATA, &copy] {
+                let sheet = part_text(&output, sheet);
+                assert_eq!(
+                    sheet.matches("location=\"Data!A2\"").count(),
+                    1,
+                    "{mode}: {sheet}"
+                );
+                assert_contains(mode, &sheet, &[&format!("location=\"{target}\"")]);
+            }
+        }
+    }
+}
+
+/// XML may write any character as a reference to its number: also the mark that
+/// ends a sheet name, and the letters of the name.
+#[test]
+fn encoded_sheet_names_in_table_formulas_follow_the_sheet() {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Data").unwrap();
+    let column = |name: &str| TableColumn {
+        name: name.to_string(),
+        totals_row_function: None,
+        totals_row_label: None,
+    };
+    let table = TableConfig {
+        name: "Sales".to_string(),
+        display_name: "Sales".to_string(),
+        range: "A1:B3".to_string(),
+        columns: vec![column("Product"), column("Price")],
+        ..TableConfig::default()
+    };
+    wb.add_table("Sheet1", &table).unwrap();
+    let plain = edit_part(&saved(&wb), TABLE, |xml| {
+        let end = xml.rfind("/></tableColumns>").unwrap();
+        let formula = "><calculatedColumnFormula>FORMULA</calculatedColumnFormula></tableColumn>";
+        format!("{}{formula}{}", &xml[..end], &xml[end + "/>".len()..])
+    });
+    for formula in [
+        "Data&#33;A2",
+        "Data&#x21;A2",
+        "D&#97;ta&#33;A2",
+        "&#x27;Data&#x27;&#x21;A2",
+    ] {
+        let input = replaced_once(&plain, TABLE, "FORMULA", formula);
+        for (mode, mut wb) in opened(&input) {
+            wb.set_sheet_name("Data", "New").unwrap();
+            let formula = "<calculatedColumnFormula>New!A2</calculatedColumnFormula>";
+            assert_contains(mode, &part_text(&saved(&wb), TABLE), &[formula]);
+        }
+        for (mode, mut wb) in opened(&input) {
+            wb.delete_sheet("Data").unwrap();
+            let formula = "<calculatedColumnFormula>#REF!</calculatedColumnFormula>";
+            assert_contains(mode, &part_text(&saved(&wb), TABLE), &[formula]);
+        }
     }
 }
 

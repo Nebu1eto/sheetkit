@@ -13,6 +13,18 @@ struct ShiftVisitor {
 }
 
 impl ShiftVisitor {
+    /// The ranges of a print area or of print titles after the edit, with
+    /// `#REF!` for deleted cells. They are settings of the sheet, so one that
+    /// would leave the grid is an error, as for other stored content.
+    fn shift_print_ranges(&self, text: &str, is_local: bool) -> Result<String> {
+        crate::cell_ref_shift::shift_stored_references_structural(
+            text,
+            is_local,
+            |name| crate::sheet::sheet_names_equal(name, &self.sheet_name),
+            self.edit,
+        )
+    }
+
     /// The formula `text` after the edit, with `#REF!` for deleted cells.
     fn shift_formula(&self, text: &str, is_local: bool) -> Result<String> {
         crate::cell_ref_shift::shift_references_structural(
@@ -39,33 +51,33 @@ impl ShiftVisitor {
     }
 
     /// The addresses of stored content after the edit, `None` when all of them
-    /// are deleted. Content that would leave the grid is an error, except where
-    /// losing it loses nothing that a user entered.
+    /// are deleted. Content of which a part would leave the grid is an error,
+    /// unless it ends on the last row or column already.
+    ///
+    /// Three holders are no content: a page break behind the last row or column
+    /// divides nothing, the used range is only a hint, and the input cell of a
+    /// data table is a reference, which a formula would lose too.
     fn shift_content(&self, holder: Holder, text: &str) -> Result<Option<String>> {
         use crate::cell_ref_shift::is_single_cell_reference;
 
         let shifted = crate::cell_ref_shift::shift_sqref_structural(text, self.edit);
         let may_leave = matches!(
             holder,
-            Holder::PageBreak
-                | Holder::Dimension
-                | Holder::TableRow
-                | Holder::TableColumn
-                | Holder::FilterColumn
-                | Holder::DataTableInput
-                | Holder::OpaqueCell
+            Holder::PageBreak | Holder::Dimension | Holder::DataTableInput
         );
         let shifted = match shifted {
             Err(Error::InvalidRowNumber(_) | Error::InvalidColumnNumber(_)) if may_leave => None,
             shifted => shifted?,
         };
-        // A deletion, or an insertion that cuts a merge at the edge of the
-        // grid, can leave a single cell.
-        Ok(shifted.filter(|new| {
-            holder != Holder::MergeCell
-                || !is_single_cell_reference(new)
-                || (!self.edit.is_removal() && is_single_cell_reference(text))
-        }))
+        // A deletion, or an insertion before a merge that ends at the edge of the
+        // grid, can leave a single cell, which is no merge.
+        let ends_merge =
+            holder == Holder::MergeCell && shifted.as_deref().is_some_and(is_single_cell_reference);
+        match self.edit.is_removal() {
+            true if ends_merge => Ok(None),
+            false if ends_merge && !is_single_cell_reference(text) => Err(self.edit.edge_error()),
+            _ => Ok(shifted),
+        }
     }
 }
 
@@ -76,11 +88,14 @@ impl RefVisitor for ShiftVisitor {
             (
                 Holder::HyperlinkLocation
                 | Holder::Selection
-                | Holder::PaneTopLeft
+                | Holder::ViewTopLeft
                 | Holder::DrawingAnchor
                 | Holder::ControlAnchor,
                 _,
             ) => Some(self.shift_position(site.text, is_local)?),
+            (Holder::PrintArea | Holder::PrintTitles, _) => {
+                Some(self.shift_print_ranges(site.text, is_local)?)
+            }
             (_, RefKind::Formula) => Some(self.shift_formula(site.text, is_local)?),
             (holder, _) if is_local => self.shift_content(holder, site.text)?,
             _ => return Ok(SiteOutcome::Keep),
@@ -155,7 +170,9 @@ impl Workbook {
     /// References to moved cells follow them on every sheet, in formulas,
     /// defined names, validations, charts, form controls and all other places
     /// that name cells, except pivot tables. An edit that would push stored
-    /// content off the grid returns an error and changes nothing.
+    /// content off the grid, or a part of a table, merge, filter, rule or print
+    /// area, returns an error and changes nothing. A range that ends on the last
+    /// row already stays there.
     pub fn insert_rows(&mut self, sheet: &str, start_row: u32, count: u32) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         if count == 0 {

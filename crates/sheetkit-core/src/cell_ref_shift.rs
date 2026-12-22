@@ -127,18 +127,45 @@ impl StructuralShift {
         }
     }
 
-    /// The error for a stored `area` that an insertion pushes off the grid. It
-    /// names the row or column where the area would have started.
-    fn off_grid_error(self, area: &RefArea) -> Error {
-        let start = |of: fn(&RefEndpoint) -> Option<u32>| {
-            let first = area.end.iter().chain([&area.start]).filter_map(of).min();
-            first.and_then(|first| self.shift_index(first)).unwrap_or(0)
-        };
+    /// The error for an insertion that moves content to the row or column
+    /// `index`, which is outside the grid.
+    fn off_grid_error(self, index: u32) -> Error {
         if self.is_row_axis() {
-            Error::InvalidRowNumber(start(|endpoint| endpoint.row))
+            Error::InvalidRowNumber(index)
         } else {
-            Error::InvalidColumnNumber(start(|endpoint| endpoint.col))
+            Error::InvalidColumnNumber(index)
         }
+    }
+
+    /// The error for an insertion that pushes what is in the last row or column
+    /// off the grid.
+    pub(crate) fn edge_error(self) -> Error {
+        self.off_grid_error(self.shift_index(self.axis_max()).unwrap_or(0))
+    }
+
+    /// [`Self::apply`] for the address of stored content, of which an insertion
+    /// must not push any part off the grid. Only a range that ends on the last
+    /// row or column already may lose its end: it stays there.
+    ///
+    /// The error names the row or column where the content would have started,
+    /// or, when that is on the grid, where it would have ended.
+    fn apply_to_content(self, area: &RefArea) -> Result<RefEdit> {
+        let index = |endpoint: &RefEndpoint| match self.is_row_axis() {
+            true => endpoint.row,
+            false => endpoint.col,
+        };
+        let ends = [area.end.as_ref().unwrap_or(&area.start), &area.start].map(index);
+        if let (false, [Some(one), Some(other)]) = (self.is_removal(), ends) {
+            let max = self.axis_max();
+            let (first, last) = (one.min(other), one.max(other));
+            for (old, is_pinned) in [(first, false), (last, last == max)] {
+                let new = self.shift_index(old).unwrap_or(old);
+                if new > max && !is_pinned {
+                    return Err(self.off_grid_error(new));
+                }
+            }
+        }
+        Ok(self.apply(area))
     }
 
     /// Apply the edit to a parsed reference area. The end of a range that
@@ -982,6 +1009,27 @@ where
     })
 }
 
+/// [`shift_references_structural`] for a formula that lists stored ranges, such
+/// as a print area. An insertion that would push part of one off the grid is an
+/// error, as in [`shift_sqref_structural`].
+pub(crate) fn shift_stored_references_structural<P>(
+    text: &str,
+    shift_local: bool,
+    shift_qualified_sheet: P,
+    edit: StructuralShift,
+) -> Result<String>
+where
+    P: Fn(&str) -> bool + Copy,
+{
+    shift_with_capacity(text, text.len(), |scope, area| {
+        if scope.selects(shift_local, shift_qualified_sheet) {
+            edit.apply_to_content(area)
+        } else {
+            Ok(RefEdit::Keep)
+        }
+    })
+}
+
 /// Apply a structural edit to a space-separated sqref list.
 ///
 /// Entries fully inside a removed band are dropped and partially covered
@@ -990,9 +1038,9 @@ where
 ///
 /// # Errors
 ///
-/// The entries address stored data, so an insertion that pushes a whole entry
-/// off the grid is an error. An entry that only ends past the grid is cut at
-/// its edge.
+/// The entries address stored data, so an insertion that pushes an entry or a
+/// part of it off the grid is an error. An entry that ends on the last row or
+/// column already stays there.
 pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Result<Option<String>> {
     let mut kept = Vec::new();
     let mut saw_entry = false;
@@ -1000,10 +1048,7 @@ pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Resu
         saw_entry = true;
         match parse_area_at(piece, 0) {
             Some(ParsedArea { area, range, .. }) if range.end == piece.len() => {
-                match edit.apply(&area) {
-                    RefEdit::Delete if !edit.is_removal() => {
-                        return Err(edit.off_grid_error(&area));
-                    }
+                match edit.apply_to_content(&area)? {
                     RefEdit::Delete => {}
                     RefEdit::Keep => kept.push(piece.to_string()),
                     RefEdit::Replace(area) => kept.push(format_area(&area, ":")?),

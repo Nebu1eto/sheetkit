@@ -69,11 +69,14 @@ pub(crate) enum Holder {
     /// The target of an internal hyperlink.
     HyperlinkLocation,
     Selection,
-    PaneTopLeft,
+    /// The first visible cell of a sheet view or of one of its panes.
+    ViewTopLeft,
     /// The whole row or column that follows a page break.
     PageBreak,
     DefinedName,
     PrintArea,
+    /// The rows and columns that every printed page repeats.
+    PrintTitles,
     TableRef,
     /// The whole header or totals row of a table.
     TableRow,
@@ -376,7 +379,9 @@ impl Walk<'_> {
                     removed_links.extend(link.r_id.clone());
                     return Ok(false);
                 }
-                if let Some(location) = &mut link.location {
+                // With a relationship, the location is a place in its target.
+                let location = link.location.as_mut().filter(|_| link.r_id.is_none());
+                if let Some(location) = location {
                     walk.visit(Holder::HyperlinkLocation, RefKind::Formula, own, location)?;
                 }
                 Ok(true)
@@ -464,12 +469,10 @@ impl Walk<'_> {
             .iter_mut()
             .flat_map(|views| &mut views.sheet_views)
         {
-            if let Some(top_left) = view
-                .pane
-                .as_mut()
-                .and_then(|pane| pane.top_left_cell.as_mut())
-            {
-                self.visit(Holder::PaneTopLeft, RefKind::Cell, own, top_left)?;
+            let pane = view.pane.as_mut();
+            let pane = pane.and_then(|pane| pane.top_left_cell.as_mut());
+            for top_left in view.top_left_cell.iter_mut().chain(pane) {
+                self.visit(Holder::ViewTopLeft, RefKind::Cell, own, top_left)?;
             }
             for selection in &mut view.selection {
                 if let Some(cell) = &mut selection.active_cell {
@@ -569,7 +572,8 @@ impl Walk<'_> {
     }
 
     /// Visit a table. An edit that would leave it without a part that every
-    /// table must have is an error.
+    /// table must have is an error. The visitor refuses an insertion that would
+    /// push a column of it off the grid.
     fn table(&mut self, table: &mut TableXml, owner: usize) -> Result<()> {
         let own = Some(owner);
         if self.is_target(own) {
@@ -870,6 +874,7 @@ impl Workbook {
             for name in &mut names.defined_names {
                 let holder = match name.name.as_str() {
                     "_xlnm.Print_Area" => Holder::PrintArea,
+                    "_xlnm.Print_Titles" => Holder::PrintTitles,
                     _ => Holder::DefinedName,
                 };
                 let owner = name.local_sheet_id.map(|id| id as usize);

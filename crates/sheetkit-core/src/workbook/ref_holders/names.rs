@@ -25,8 +25,9 @@ impl RefVisitor for SheetNameEdit {
     }
 }
 
-/// Whether the XML of a worksheet may name a sheet: it holds an exclamation
-/// mark, a character reference that could be one, or a consolidation source.
+/// Whether the XML of a worksheet or table may name a sheet: it holds an
+/// exclamation mark, a character reference that could be one, or a consolidation
+/// source. Every other filter on stored XML must allow for such references too.
 fn may_name_a_sheet(mut xml: impl BufRead) -> std::io::Result<bool> {
     const SOURCE: &[u8] = b"dataRef";
     let mut matched = 0;
@@ -163,8 +164,11 @@ impl Workbook {
             }
         }
         let tables = self.deferred_parts.entries(aux::AuxCategory::Tables);
-        if tables.is_some_and(|tables| tables.iter().any(|(_, xml)| xml.contains(&b'!'))) {
-            self.hydrate_tables()?;
+        for (_, xml) in tables.unwrap_or_default() {
+            if may_name_a_sheet(xml.as_slice())? {
+                self.hydrate_tables()?;
+                break;
+            }
         }
         self.load_linked_controls(None);
         self.walk_holders(None, except, Pass::Check, edit)?;

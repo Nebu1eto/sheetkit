@@ -136,14 +136,12 @@ impl Workbook {
         sheet: &str,
         config: &crate::sheet::SheetProtectionConfig,
     ) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::sheet::protect_sheet(ws, config)
+        self.edit_worksheet(sheet, |ws| crate::sheet::protect_sheet(ws, config))
     }
 
     /// Remove sheet protection.
     pub fn unprotect_sheet(&mut self, sheet: &str) -> Result<()> {
-        let ws = self.worksheet_mut(sheet)?;
-        crate::sheet::unprotect_sheet(ws)
+        self.edit_worksheet(sheet, crate::sheet::unprotect_sheet)
     }
 
     /// Check if a sheet is protected.

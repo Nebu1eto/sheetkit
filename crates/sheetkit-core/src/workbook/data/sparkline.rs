@@ -32,6 +32,8 @@ impl Workbook {
     /// of its group keep their settings, and other groups are not changed.
     pub fn remove_sparkline(&mut self, sheet: &str, location: &str) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
+        self.reject_streamed_mutation(idx)?;
+        self.ensure_hydrated(idx)?;
         self.hydrate_sparklines_for_sheet(idx);
         let sparklines = self
             .sheet_sparklines
