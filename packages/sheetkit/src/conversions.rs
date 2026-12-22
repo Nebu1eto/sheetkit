@@ -1204,266 +1204,30 @@ pub(crate) fn js_cf_rule_to_core(js: &JsConditionalFormatRule) -> Result<Conditi
     })
 }
 
+/// The Node.js name of a conditional formatting rule type.
+fn cf_rule_type_name(rule_type: &ConditionalFormatType) -> &'static str {
+    match rule_type {
+        ConditionalFormatType::CellIs { .. } => "cellIs",
+        ConditionalFormatType::Expression { .. } => "expression",
+        ConditionalFormatType::ColorScale { .. } => "colorScale",
+        ConditionalFormatType::DataBar { .. } => "dataBar",
+        ConditionalFormatType::DuplicateValues => "duplicateValues",
+        ConditionalFormatType::UniqueValues => "uniqueValues",
+        ConditionalFormatType::Top10 { .. } => "top10",
+        ConditionalFormatType::Bottom10 { .. } => "bottom10",
+        ConditionalFormatType::AboveAverage { .. } => "aboveAverage",
+        ConditionalFormatType::ContainsBlanks => "containsBlanks",
+        ConditionalFormatType::NotContainsBlanks => "notContainsBlanks",
+        ConditionalFormatType::ContainsErrors => "containsErrors",
+        ConditionalFormatType::NotContainsErrors => "notContainsErrors",
+        ConditionalFormatType::ContainsText { .. } => "containsText",
+        ConditionalFormatType::NotContainsText { .. } => "notContainsText",
+        ConditionalFormatType::BeginsWith { .. } => "beginsWith",
+        ConditionalFormatType::EndsWith { .. } => "endsWith",
+    }
+}
+
 pub(crate) fn core_cf_rule_to_js(rule: &ConditionalFormatRule) -> JsConditionalFormatRule {
-    let (rule_type, operator, formula, formula2, text, rank, percent, above, equal_average) =
-        match &rule.rule_type {
-            ConditionalFormatType::CellIs {
-                operator,
-                formula,
-                formula2,
-            } => (
-                "cellIs".to_string(),
-                Some(cf_operator_to_string(operator)),
-                Some(formula.clone()),
-                formula2.clone(),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::Expression { formula } => (
-                "expression".to_string(),
-                None,
-                Some(formula.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::ColorScale { .. } => (
-                "colorScale".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::DataBar { .. } => (
-                "dataBar".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::DuplicateValues => (
-                "duplicateValues".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::UniqueValues => (
-                "uniqueValues".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::Top10 { rank, percent } => (
-                "top10".to_string(),
-                None,
-                None,
-                None,
-                None,
-                Some(f64::from(*rank)),
-                Some(*percent),
-                None,
-                None,
-            ),
-            ConditionalFormatType::Bottom10 { rank, percent } => (
-                "bottom10".to_string(),
-                None,
-                None,
-                None,
-                None,
-                Some(f64::from(*rank)),
-                Some(*percent),
-                None,
-                None,
-            ),
-            ConditionalFormatType::AboveAverage {
-                above,
-                equal_average,
-            } => (
-                "aboveAverage".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(*above),
-                Some(*equal_average),
-            ),
-            ConditionalFormatType::ContainsBlanks => (
-                "containsBlanks".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::NotContainsBlanks => (
-                "notContainsBlanks".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::ContainsErrors => (
-                "containsErrors".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::NotContainsErrors => (
-                "notContainsErrors".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::ContainsText { text } => (
-                "containsText".to_string(),
-                None,
-                None,
-                None,
-                Some(text.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::NotContainsText { text } => (
-                "notContainsText".to_string(),
-                None,
-                None,
-                None,
-                Some(text.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::BeginsWith { text } => (
-                "beginsWith".to_string(),
-                None,
-                None,
-                None,
-                Some(text.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-            ConditionalFormatType::EndsWith { text } => (
-                "endsWith".to_string(),
-                None,
-                None,
-                None,
-                Some(text.clone()),
-                None,
-                None,
-                None,
-                None,
-            ),
-        };
-
-    let (
-        min_type,
-        min_value,
-        min_color,
-        mid_type,
-        mid_value,
-        mid_color,
-        max_type,
-        max_value,
-        max_color,
-        bar_color,
-        show_value,
-    ) = match &rule.rule_type {
-        ConditionalFormatType::ColorScale {
-            min_type,
-            min_value,
-            min_color,
-            mid_type,
-            mid_value,
-            mid_color,
-            max_type,
-            max_value,
-            max_color,
-        } => (
-            Some(cf_value_type_to_string(min_type)),
-            min_value.clone(),
-            Some(min_color.clone()),
-            mid_type.as_ref().map(cf_value_type_to_string),
-            mid_value.clone(),
-            mid_color.clone(),
-            Some(cf_value_type_to_string(max_type)),
-            max_value.clone(),
-            Some(max_color.clone()),
-            None,
-            None,
-        ),
-        ConditionalFormatType::DataBar {
-            min_type,
-            min_value,
-            max_type,
-            max_value,
-            color,
-            show_value,
-        } => (
-            Some(cf_value_type_to_string(min_type)),
-            min_value.clone(),
-            None,
-            None,
-            None,
-            None,
-            Some(cf_value_type_to_string(max_type)),
-            max_value.clone(),
-            None,
-            Some(color.clone()),
-            Some(*show_value),
-        ),
-        _ => (
-            None, None, None, None, None, None, None, None, None, None, None,
-        ),
-    };
-
     let format = rule.format.as_ref().map(|s| JsConditionalStyle {
         font: s.font.as_ref().map(|f| JsFontStyle {
             name: f.name.clone(),
@@ -1535,31 +1299,104 @@ pub(crate) fn core_cf_rule_to_js(rule: &ConditionalFormatRule) -> JsConditionalF
         }),
     });
 
-    JsConditionalFormatRule {
-        rule_type,
-        operator,
-        formula,
-        formula2,
-        text,
-        rank,
-        percent,
-        above,
-        equal_average,
-        min_type,
-        min_value,
-        min_color,
-        mid_type,
-        mid_value,
-        mid_color,
-        max_type,
-        max_value,
-        max_color,
-        bar_color,
-        show_value,
+    let mut js = JsConditionalFormatRule {
+        rule_type: cf_rule_type_name(&rule.rule_type).to_string(),
+        operator: None,
+        formula: None,
+        formula2: None,
+        text: None,
+        rank: None,
+        percent: None,
+        above: None,
+        equal_average: None,
+        min_type: None,
+        min_value: None,
+        min_color: None,
+        mid_type: None,
+        mid_value: None,
+        mid_color: None,
+        max_type: None,
+        max_value: None,
+        max_color: None,
+        bar_color: None,
+        show_value: None,
         format,
         priority: rule.priority.map(f64::from),
         stop_if_true: if rule.stop_if_true { Some(true) } else { None },
+    };
+
+    match &rule.rule_type {
+        ConditionalFormatType::CellIs {
+            operator,
+            formula,
+            formula2,
+        } => {
+            js.operator = Some(cf_operator_to_string(operator));
+            js.formula = Some(formula.clone());
+            js.formula2 = formula2.clone();
+        }
+        ConditionalFormatType::Expression { formula } => js.formula = Some(formula.clone()),
+        ConditionalFormatType::ColorScale {
+            min_type,
+            min_value,
+            min_color,
+            mid_type,
+            mid_value,
+            mid_color,
+            max_type,
+            max_value,
+            max_color,
+        } => {
+            js.min_type = Some(cf_value_type_to_string(min_type));
+            js.min_value = min_value.clone();
+            js.min_color = Some(min_color.clone());
+            js.mid_type = mid_type.as_ref().map(cf_value_type_to_string);
+            js.mid_value = mid_value.clone();
+            js.mid_color = mid_color.clone();
+            js.max_type = Some(cf_value_type_to_string(max_type));
+            js.max_value = max_value.clone();
+            js.max_color = Some(max_color.clone());
+        }
+        ConditionalFormatType::DataBar {
+            min_type,
+            min_value,
+            max_type,
+            max_value,
+            color,
+            show_value,
+        } => {
+            js.min_type = Some(cf_value_type_to_string(min_type));
+            js.min_value = min_value.clone();
+            js.max_type = Some(cf_value_type_to_string(max_type));
+            js.max_value = max_value.clone();
+            js.bar_color = Some(color.clone());
+            js.show_value = Some(*show_value);
+        }
+        ConditionalFormatType::Top10 { rank, percent }
+        | ConditionalFormatType::Bottom10 { rank, percent } => {
+            js.rank = Some(f64::from(*rank));
+            js.percent = Some(*percent);
+        }
+        ConditionalFormatType::AboveAverage {
+            above,
+            equal_average,
+        } => {
+            js.above = Some(*above);
+            js.equal_average = Some(*equal_average);
+        }
+        ConditionalFormatType::ContainsText { text }
+        | ConditionalFormatType::NotContainsText { text }
+        | ConditionalFormatType::BeginsWith { text }
+        | ConditionalFormatType::EndsWith { text } => js.text = Some(text.clone()),
+        ConditionalFormatType::DuplicateValues
+        | ConditionalFormatType::UniqueValues
+        | ConditionalFormatType::ContainsBlanks
+        | ConditionalFormatType::NotContainsBlanks
+        | ConditionalFormatType::ContainsErrors
+        | ConditionalFormatType::NotContainsErrors => {}
     }
+
+    js
 }
 
 pub(crate) fn parse_aggregate_function(s: &str) -> Result<AggregateFunction> {

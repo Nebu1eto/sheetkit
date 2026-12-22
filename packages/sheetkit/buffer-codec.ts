@@ -1,5 +1,6 @@
 import { asciiSlice, type Bytes, bytesView, isValidUtf8 } from './platform.js';
 import type { JsRowCell, JsRowData } from './binding.js';
+import { cachedColumnName, columnNameCache } from './column-names.js';
 
 const CELL_STRIDE = 9;
 const TYPE_EMPTY = 0x00;
@@ -164,32 +165,6 @@ export interface RawRowsResult {
   totalRows: number;
   /** Total number of cells across all rows. */
   totalCells: number;
-}
-
-const colNameCache: string[] = [];
-
-function cachedColumnName(n: number): string {
-  if (n <= 0) return '';
-  const idx = n - 1;
-
-  if (idx < colNameCache.length) {
-    return colNameCache[idx];
-  }
-
-  for (let i = colNameCache.length; i <= idx; i++) {
-    let num = i + 1;
-    let name = '';
-
-    while (num > 0) {
-      num--;
-      name = String.fromCharCode(65 + (num % 26)) + name;
-      num = Math.floor(num / 26);
-    }
-
-    colNameCache.push(name);
-  }
-
-  return colNameCache[idx];
 }
 
 function detectMagic(view: DataView): number {
@@ -1282,7 +1257,7 @@ function decodeAndValidateRowCellsV2(
       throw new Error('Invalid buffer: truncated v2 cell payload');
     }
 
-    const colName = colNameCache[columnNameOffset + column];
+    const colName = columnNameCache[columnNameOffset + column];
 
     if (type === TYPE_NUMBER) {
       cells.push({

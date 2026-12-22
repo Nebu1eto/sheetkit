@@ -5,9 +5,9 @@ import { isProxy as nodeIsProxy } from 'node:util/types';
 /**
  * Platform layer for the TypeScript wrapper (Node.js implementation).
  *
- * `index.ts`, `buffer-codec.ts`, `sheet-data.ts`, and `open-options.ts` reach
- * every runtime-specific API through this module, so another runtime can
- * compile the same sources against its own implementation of these exports.
+ * Every other module of the wrapper reaches runtime-specific APIs only through
+ * this one, so another runtime can compile the same sources against its own
+ * implementation of these exports.
  * Keep each function a single call: they sit on hot decode paths.
  */
 

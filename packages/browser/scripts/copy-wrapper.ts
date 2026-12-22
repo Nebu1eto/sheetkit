@@ -17,6 +17,12 @@ const WRAPPER_FILES: ReadonlyArray<readonly [name: string, importsBinding: boole
   ['buffer-codec.ts', true],
   ['sheet-data.ts', false],
   ['open-options.ts', true],
+  ['export-common.ts', false],
+  ['export-csv.ts', false],
+  ['export-html.ts', false],
+  ['export-json.ts', false],
+  ['import-json.ts', true],
+  ['column-names.ts', false],
 ];
 
 const BINDING_SPECIFIER = /(['"])\.\/binding\.js\1/g;

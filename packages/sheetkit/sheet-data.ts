@@ -4,6 +4,7 @@ import {
   type ValidatedRowIndexEntry,
   type ValidatedStringTable,
 } from './buffer-codec.js';
+import { columnNumberToName } from './column-names.js';
 
 /** An Excel date value represented by its serial number. */
 export interface DateValue {
@@ -151,18 +152,6 @@ const TYPE_NAMES: CellTypeName[] = [
   // A validated string reference names a string or rich-string record.
   'string',
 ];
-
-function columnNumberToName(n: number): string {
-  let name = '';
-
-  while (n > 0) {
-    n--;
-    name = String.fromCharCode(65 + (n % 26)) + name;
-    n = Math.floor(n / 26);
-  }
-
-  return name;
-}
 
 /** The stable resource-limit error for positional rows that would amplify a sparse buffer. */
 function positionalLimitError(limit: number, observed: number): Error {
