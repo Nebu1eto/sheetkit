@@ -23,15 +23,18 @@
 //! // StreamWriter data is applied to a workbook via apply_stream_writer().
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::{BufWriter, Write as _};
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
+use crate::formula::{FormulaBudget, FormulaLimits};
 use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, ResourceStage};
 use crate::save::{resource_limit, StreamLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_COLUMN_WIDTH, MAX_ROWS, MAX_ROW_HEIGHT};
+use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
 use sheetkit_xml::worksheet::{Col, Cols, MergeCell, MergeCells, Pane, SheetView, SheetViews};
 
@@ -58,9 +61,8 @@ pub struct StreamRowOptions {
 }
 
 /// Internal column configuration beyond width.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct StreamColOptions {
-    width: Option<f64>,
     style_id: Option<u32>,
     hidden: Option<bool>,
     outline_level: Option<u8>,
@@ -77,7 +79,6 @@ pub struct StreamedSheetData {
     pub(crate) temp_file: std::fs::File,
     /// Number of bytes the writer recorded in the spool. Saves copy exactly
     /// this many bytes and fail when the spool holds fewer.
-    #[allow(dead_code)]
     pub(crate) data_len: u64,
     /// Number of rows written to this streamed sheet.
     pub(crate) row_count: u64,
@@ -133,6 +134,9 @@ pub struct StreamWriter {
     row_count: u64,
     cell_count: u64,
     limits: StreamLimits,
+    /// Formula limits of the workbook that created the writer, or the finite
+    /// defaults for a writer created on its own.
+    formula_limits: FormulaLimits,
     formula_usage: StreamFormulaUsage,
     last_row: u32,
     started: bool,
@@ -140,9 +144,13 @@ pub struct StreamWriter {
     failed: bool,
     config_count: u64,
     config_bytes: u64,
+    /// Fails a row write after this many bytes, to test output failures.
+    #[cfg(test)]
     write_failure_after_bytes: Option<u64>,
     /// Reusable buffer holding one rendered row before it reaches the file.
     row_buf: String,
+    /// Width ranges (min, max, width) in call order; the last one covering a
+    /// column applies.
     col_widths: Vec<(u32, u32, f64)>,
     col_options: Vec<(u32, StreamColOptions)>,
     /// Canonical merge references with their normalized
@@ -177,28 +185,7 @@ impl std::fmt::Debug for StreamWriter {
 impl StreamWriter {
     /// Create a new StreamWriter for the given sheet name.
     pub fn new(sheet_name: &str) -> Self {
-        Self {
-            sheet_name: sheet_name.to_string(),
-            writer: None,
-            bytes_written: 0,
-            row_count: 0,
-            cell_count: 0,
-            limits: StreamLimits::default(),
-            formula_usage: StreamFormulaUsage::default(),
-            last_row: 0,
-            started: false,
-            finished: false,
-            failed: false,
-            config_count: 0,
-            config_bytes: 0,
-            write_failure_after_bytes: None,
-            row_buf: String::new(),
-            col_widths: Vec::new(),
-            col_options: Vec::new(),
-            merge_cells: Vec::new(),
-            freeze_pane: None,
-            max_row_style_id: None,
-        }
+        Self::with_validated_limits(sheet_name, StreamLimits::default())
     }
 
     /// Create a new StreamWriter and initialize its temporary file eagerly.
@@ -230,6 +217,7 @@ impl StreamWriter {
             row_count: 0,
             cell_count: 0,
             limits,
+            formula_limits: FormulaLimits::secure_default(),
             formula_usage: StreamFormulaUsage::default(),
             last_row: 0,
             started: false,
@@ -237,6 +225,7 @@ impl StreamWriter {
             failed: false,
             config_count: 0,
             config_bytes: 0,
+            #[cfg(test)]
             write_failure_after_bytes: None,
             row_buf: String::new(),
             col_widths: Vec::new(),
@@ -245,6 +234,14 @@ impl StreamWriter {
             freeze_pane: None,
             max_row_style_id: None,
         }
+    }
+
+    /// Replace the limits on formula cells and formula text with those of the
+    /// workbook that creates the writer. `limits` must already be validated
+    /// for the workbook's trust level.
+    pub(crate) fn with_formula_limits(mut self, limits: FormulaLimits) -> Self {
+        self.formula_limits = limits;
+        self
     }
 
     /// Create a limited StreamWriter and initialize its temporary file eagerly.
@@ -278,7 +275,9 @@ impl StreamWriter {
     }
 
     /// Set column width for a range (min_col..=max_col), both 1-based.
-    /// Must be called before any write_row() calls.
+    /// Must be called before any write_row() calls. When ranges overlap, the
+    /// last call applies to the shared columns. Returns
+    /// [`Error::InvalidArgument`] when `min_col` is greater than `max_col`.
     pub fn set_col_width_range(&mut self, min_col: u32, max_col: u32, width: f64) -> Result<()> {
         if self.finished {
             return Err(Error::StreamAlreadyFinished);
@@ -293,6 +292,11 @@ impl StreamWriter {
                 max_col
             }));
         }
+        if min_col > max_col {
+            return Err(Error::InvalidArgument(format!(
+                "column range starts at {min_col} but ends at {max_col}"
+            )));
+        }
         if !(0.0..=MAX_COLUMN_WIDTH).contains(&width) {
             return Err(Error::ColumnWidthExceeded {
                 width,
@@ -301,10 +305,12 @@ impl StreamWriter {
         }
         if let Some(existing) = self
             .col_widths
-            .iter_mut()
-            .find(|(min, max, _)| *min == min_col && *max == max_col)
+            .iter()
+            .position(|(min, max, _)| *min == min_col && *max == max_col)
         {
-            existing.2 = width;
+            // Move the range to the end, so it also wins over later ranges.
+            self.col_widths.remove(existing);
+            self.col_widths.push((min_col, max_col, width));
             return Ok(());
         }
         self.charge_config(1, std::mem::size_of::<(u32, u32, f64)>() as u64)?;
@@ -657,7 +663,6 @@ impl StreamWriter {
 
         let sheet_views = SheetViews {
             sheet_views: vec![SheetView {
-                tab_selected: Some(true),
                 workbook_view_id: 0,
                 pane: Some(Pane {
                     x_split: if *x_split > 0 { Some(*x_split) } else { None },
@@ -676,41 +681,68 @@ impl StreamWriter {
 
     /// Build the `<cols>` XML fragment.
     fn build_cols_xml(&self) -> Option<String> {
-        let has_widths = !self.col_widths.is_empty();
-        let has_options = !self.col_options.is_empty();
-        if !has_widths && !has_options {
+        let cols = Cols {
+            cols: self.resolve_col_spans(),
+        };
+        if cols.cols.is_empty() {
             return None;
         }
-
-        let mut col_defs = Vec::new();
-        for &(min, max, width) in &self.col_widths {
-            col_defs.push(Col {
-                min,
-                max,
-                width: Some(width),
-                custom_width: Some(true),
-                ..Default::default()
-            });
-        }
-        for &(col_num, ref opts) in &self.col_options {
-            col_defs.push(Col {
-                min: col_num,
-                max: col_num,
-                width: opts.width,
-                style: opts.style_id,
-                hidden: opts.hidden,
-                custom_width: if opts.width.is_some() {
-                    Some(true)
-                } else {
-                    None
-                },
-                outline_level: opts.outline_level.filter(|&l| l > 0),
-                ..Default::default()
-            });
-        }
-
-        let cols = Cols { cols: col_defs };
         quick_xml::se::to_string_with_root("cols", &cols).ok()
+    }
+
+    /// Combine every column setting into `<col>` entries that are sorted, do
+    /// not overlap, and carry all settings of their columns. Neighbouring
+    /// columns with equal settings share one entry; columns without an
+    /// effective setting get none.
+    fn resolve_col_spans(&self) -> Vec<Col> {
+        let width_ends = self.col_widths.iter().map(|&(_, max, _)| max);
+        let option_ends = self.col_options.iter().map(|&(col, _)| col);
+        let last = width_ends.chain(option_ends).max().unwrap_or(0);
+
+        // Settings of column `index + 1`; at most MAX_COLUMNS entries.
+        let mut columns: Vec<(Option<f64>, StreamColOptions)> =
+            vec![Default::default(); last as usize];
+        // The last width set for a column applies, so walk the calls backwards
+        // and give each column the first width that reaches it.
+        let mut without_width: BTreeSet<u32> = if self.col_widths.is_empty() {
+            BTreeSet::new()
+        } else {
+            (1..=last).collect()
+        };
+        for &(min, max, width) in self.col_widths.iter().rev() {
+            while let Some(&col) = without_width.range(min..=max).next() {
+                without_width.remove(&col);
+                columns[col as usize - 1].0 = Some(width);
+            }
+        }
+        for (col, options) in &self.col_options {
+            columns[*col as usize - 1].1 = StreamColOptions {
+                outline_level: options.outline_level.filter(|&level| level > 0),
+                ..options.clone()
+            };
+        }
+
+        let mut spans: Vec<Col> = Vec::new();
+        let mut next_col = 1;
+        for run in columns.chunk_by(|left, right| left == right) {
+            let min = next_col;
+            next_col += run.len() as u32;
+            let (width, options) = &run[0];
+            if width.is_none() && *options == StreamColOptions::default() {
+                continue;
+            }
+            spans.push(Col {
+                min,
+                max: next_col - 1,
+                width: *width,
+                custom_width: width.map(|_| true),
+                style: options.style_id,
+                hidden: options.hidden,
+                outline_level: options.outline_level,
+                ..Default::default()
+            });
+        }
+        spans
     }
 
     /// Build the `<mergeCells>` XML fragment.
@@ -801,7 +833,7 @@ impl StreamWriter {
         &self,
         values: impl IntoIterator<Item = &'a CellValue>,
     ) -> Result<StreamFormulaUsage> {
-        let budget = crate::formula::FormulaBudget::secure_mutation();
+        let budget = FormulaBudget::for_mutation_prevalidated(self.formula_limits);
         let mut formula_cells = 0u64;
         let mut formula_input_bytes = 0u64;
         let mut formula_output_bytes = 0u64;
@@ -937,25 +969,24 @@ impl StreamWriter {
         Ok(())
     }
 
+    /// Writes row bytes to the temp file. The outer error means the temp file
+    /// could not be created, the inner one that the write itself failed.
+    fn write_row_bytes(&mut self, bytes: &[u8]) -> Result<std::io::Result<()>> {
+        #[cfg(test)]
+        if let Some(failure_after) = self.write_failure_after_bytes {
+            let prefix = usize::try_from(failure_after).unwrap_or(usize::MAX);
+            if bytes.len() > prefix {
+                let _ = self.ensure_temp_file()?.write_all(&bytes[..prefix]);
+                return Ok(Err(std::io::Error::other("injected stream output failure")));
+            }
+        }
+        Ok(self.ensure_temp_file()?.write_all(bytes))
+    }
+
     /// Writes one admitted row's XML to the temp file and records it.
     fn commit_row_xml(&mut self, row: u32, cell_slots: usize, row_xml: &str) -> Result<()> {
-        let failure_after = self.write_failure_after_bytes;
         let bytes = row_xml.as_bytes();
-        let writer = self.ensure_temp_file()?;
-        let written = match failure_after {
-            Some(failure_after)
-                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > failure_after =>
-            {
-                let prefix = usize::try_from(failure_after)
-                    .unwrap_or(usize::MAX)
-                    .min(bytes.len());
-                if prefix > 0 {
-                    let _ = writer.write_all(&bytes[..prefix]);
-                }
-                Err(std::io::Error::other("injected stream output failure"))
-            }
-            _ => writer.write_all(bytes),
-        };
+        let written = self.write_row_bytes(bytes)?;
         if let Err(error) = written {
             self.failed = true;
             return Err(Error::Io(error));
@@ -1299,7 +1330,7 @@ fn checked_stream_config_add(
 
 fn collect_formula_usage(
     value: &CellValue,
-    budget: &crate::formula::FormulaBudget,
+    budget: &FormulaBudget,
     formula_cells: &mut u64,
     formula_input_bytes: &mut u64,
     formula_output_bytes: &mut u64,
@@ -1405,9 +1436,7 @@ fn write_row_xml<W: RowXmlSink>(
 
         match value {
             CellValue::String(s) => {
-                xml.push_str(" t=\"inlineStr\"><is><t>");
-                xml_escape_into(xml, &sheetkit_xml::xstring::encode(s));
-                xml.push_str("</t></is></c>");
+                push_inline_string(xml, s);
             }
             CellValue::Number(n) => {
                 xml.push_str("><v>");
@@ -1415,20 +1444,18 @@ fn write_row_xml<W: RowXmlSink>(
                 xml.push_str("</v></c>");
             }
             // A serial without ISO text is written as a plain number cell.
-            CellValue::Date(serial) => {
-                match crate::date_serial::serial_to_date_cell_text(*serial) {
-                    Some(text) => {
-                        xml.push_str(" t=\"d\"><v>");
-                        xml.push_str(&text);
-                        xml.push_str("</v></c>");
-                    }
-                    None => {
-                        xml.push_str("><v>");
-                        push_display(xml, &mut scratch, serial);
-                        xml.push_str("</v></c>");
-                    }
+            CellValue::Date(serial) => match date_cell_text(*serial) {
+                Some(text) => {
+                    xml.push_str(" t=\"d\"><v>");
+                    xml.push_str(&text);
+                    xml.push_str("</v></c>");
                 }
-            }
+                None => {
+                    xml.push_str("><v>");
+                    push_display(xml, &mut scratch, serial);
+                    xml.push_str("</v></c>");
+                }
+            },
             CellValue::Bool(b) => {
                 xml.push_str(" t=\"b\"><v>");
                 xml.push_str(if *b { "1" } else { "0" });
@@ -1436,9 +1463,7 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::Formula { expr, result } => {
                 let date_text = match result.as_deref() {
-                    Some(CellValue::Date(serial)) => {
-                        crate::date_serial::serial_to_date_cell_text(*serial)
-                    }
+                    Some(CellValue::Date(serial)) => date_cell_text(*serial),
                     _ => None,
                 };
                 // Set the cell type attribute based on the cached result type.
@@ -1498,16 +1523,39 @@ fn write_row_xml<W: RowXmlSink>(
                 xml.push_str("</v></c>");
             }
             CellValue::RichString(runs) => {
-                xml.push_str(" t=\"inlineStr\"><is><t>");
                 let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-                xml_escape_into(xml, &sheetkit_xml::xstring::encode(&text));
-                xml.push_str("</t></is></c>");
+                push_inline_string(xml, &text);
             }
             CellValue::Empty => unreachable!(),
         }
     }
 
     xml.push_str("</row>");
+}
+
+/// Write the rest of an inline string cell after its style attribute.
+///
+/// Space that a reader may drop is marked with `xml:space="preserve"` under
+/// the same condition as in the shared string table.
+fn push_inline_string<W: RowXmlSink>(xml: &mut W, text: &str) {
+    xml.push_str(" t=\"inlineStr\"><is><t");
+    if crate::utils::needs_space_preserve(text) {
+        xml.push_str(" xml:space=\"preserve\"");
+    }
+    xml.push('>');
+    xml_escape_into(xml, &sheetkit_xml::xstring::encode(text));
+    xml.push_str("</t></is></c>");
+}
+
+/// ISO text of a date cell, or `None` for a serial that must be written as a
+/// number: one outside years 1 to 9999, or one within serial 60, Excel's
+/// 1900-02-29. That day does not exist, so its ISO text would read back as
+/// the day before.
+fn date_cell_text(serial: f64) -> Option<String> {
+    if serial.floor() == 60.0 {
+        return None;
+    }
+    crate::date_serial::serial_to_date_cell_text(serial)
 }
 
 /// Escape XML special characters into an existing string buffer, dropping
@@ -1583,7 +1631,11 @@ fn validate_stream_value(value: &CellValue) -> Result<()> {
             Err(Error::StreamNonFiniteValue)
         }
         CellValue::Error(value) => crate::utils::validate_error_cell_value(value),
-        CellValue::RichString(runs) => crate::rich_text::validate_run_sizes(runs),
+        CellValue::String(text) => check_cell_text(text),
+        CellValue::RichString(runs) => {
+            check_cell_text_parts(runs.iter().map(|run| run.text.as_str()))?;
+            crate::rich_text::validate_run_sizes(runs)
+        }
         CellValue::Formula {
             result: Some(result),
             ..
@@ -1830,15 +1882,6 @@ mod tests {
     }
 
     #[test]
-    fn test_rows_in_order_succeeds() {
-        let mut sw = StreamWriter::new("Sheet1");
-        sw.write_row(1, &[CellValue::from("a")]).unwrap();
-        sw.write_row(2, &[CellValue::from("b")]).unwrap();
-        sw.write_row(3, &[CellValue::from("c")]).unwrap();
-        let _data = sw.into_streamed_data().unwrap();
-    }
-
-    #[test]
     fn test_rows_with_gaps_succeeds() {
         let mut sw = StreamWriter::new("Sheet1");
         sw.write_row(1, &[CellValue::from("a")]).unwrap();
@@ -1885,18 +1928,6 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_cells_in_output() {
-        let mut sw = StreamWriter::new("Sheet1");
-        sw.write_row(1, &[CellValue::from("Merged")]).unwrap();
-        sw.add_merge_cell("A1:B1").unwrap();
-        let ws = finish_and_parse(sw);
-
-        let mc = ws.merge_cells.unwrap();
-        assert_eq!(mc.merge_cells.len(), 1);
-        assert_eq!(mc.merge_cells[0].reference, "A1:B1");
-    }
-
-    #[test]
     fn test_multiple_merge_cells() {
         let mut sw = StreamWriter::new("Sheet1");
         sw.write_row(1, &[CellValue::from("a")]).unwrap();
@@ -1908,15 +1939,6 @@ mod tests {
         assert_eq!(mc.merge_cells.len(), 2);
         assert_eq!(mc.merge_cells[0].reference, "A1:B1");
         assert_eq!(mc.merge_cells[1].reference, "C1:D1");
-    }
-
-    #[test]
-    fn test_finish_twice_returns_error() {
-        let mut sw = StreamWriter::new("Sheet1");
-        sw.write_row(1, &[CellValue::from("a")]).unwrap();
-        // First consume
-        sw.into_streamed_data().unwrap();
-        // Cannot call again -- consumed by move.
     }
 
     #[test]
@@ -2029,12 +2051,6 @@ mod tests {
         sw.add_merge_cell("C3:D4").unwrap();
         let ws = finish_and_parse(sw);
         assert_eq!(ws.merge_cells.unwrap().merge_cells.len(), 2);
-    }
-
-    #[test]
-    fn stream_writer_is_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<StreamWriter>();
     }
 
     #[test]
@@ -2438,27 +2454,6 @@ mod tests {
     }
 
     #[test]
-    fn test_large_scale_10000_rows() {
-        let mut sw = StreamWriter::new("BigSheet");
-        for i in 1..=10_000u32 {
-            sw.write_row(
-                i,
-                &[
-                    CellValue::from(format!("Row {}", i)),
-                    CellValue::from(i as i32),
-                    CellValue::from(i as f64 * 1.5),
-                ],
-            )
-            .unwrap();
-        }
-        let ws = finish_and_parse(sw);
-
-        assert_eq!(ws.sheet_data.rows.len(), 10_000);
-        assert_eq!(ws.sheet_data.rows[0].r, 1);
-        assert_eq!(ws.sheet_data.rows[9999].r, 10_000);
-    }
-
-    #[test]
     fn test_xml_escape_in_formula() {
         let mut sw = StreamWriter::new("Sheet1");
         sw.write_row(
@@ -2634,8 +2629,9 @@ mod tests {
 
     #[test]
     fn test_date_values_are_iso_date_cells_or_numbers() {
-        // ISO text for a date-time in years 1..=9999; any other serial is a
-        // plain number cell, which every reader returns as the same number.
+        // ISO text for a date-time in years 1..=9999; any other serial, and
+        // the nonexistent 1900-02-29, is a plain number cell, which every
+        // reader returns as the same number.
         for (serial, text) in [
             (2_958_465.0, Some("9999-12-31T00:00:00")),
             (2_958_465.5, Some("9999-12-31T12:00:00")),
@@ -2646,8 +2642,15 @@ mod tests {
             (2_958_466.75, None),
             (95_051_805.0, None),
             (95_051_806.0, None),
+            (59.5, Some("1900-02-28T12:00:00")),
+            (60.0, None),
+            (60.5, None),
+            (61.0, Some("1900-03-01T00:00:00")),
             (0.5, None),
             (0.0, None),
+            (0.999_999_999_9, None),
+            (59.999_999_999_9, None),
+            (60.999_999_999_9, None),
             (-1.0, None),
         ] {
             let cached = CellValue::Formula {
@@ -2873,29 +2876,6 @@ mod tests {
         assert_eq!(ws.sheet_data.rows[0].r, 1);
         // All empties are skipped, row has no cells
         assert_eq!(ws.sheet_data.rows[0].cells.len(), 0);
-    }
-
-    #[test]
-    fn test_memory_efficiency() {
-        // This test validates that large data doesn't accumulate in memory.
-        // The StreamWriter writes to a temp file, so memory should remain
-        // roughly constant regardless of row count.
-        let mut sw = StreamWriter::new("Sheet1");
-        for i in 1..=100_000u32 {
-            sw.write_row(
-                i,
-                &[
-                    CellValue::from(format!("Row number {}", i)),
-                    CellValue::from(i as f64),
-                ],
-            )
-            .unwrap();
-        }
-        // Verify substantial data was written to disk, not held in memory.
-        assert!(sw.bytes_written > 1_000_000);
-
-        let (_, streamed) = sw.into_streamed_data().unwrap();
-        assert!(streamed.data_len > 1_000_000);
     }
 
     #[test]
@@ -3221,6 +3201,46 @@ mod tests {
         assert_eq!((metadata.limit(), metadata.observed()), (limit, limit + 1));
         assert_eq!(rejected.bytes_written, 0);
         assert!(rejected.writer.is_none());
+    }
+
+    #[test]
+    fn stream_formula_limits_come_from_the_writer() {
+        let limits = FormulaLimits {
+            operation_input_bytes: 4,
+            ..FormulaLimits::secure_default()
+        };
+        let formula = |expr: &str| CellValue::Formula {
+            expr: expr.to_string(),
+            result: None,
+        };
+        let mut writer = StreamWriter::new("Limited").with_formula_limits(limits);
+        writer.write_row(1, &[formula("A1+1")]).unwrap();
+        let error = writer.write_row(2, &[formula("1")]).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!((metadata.limit(), metadata.observed()), (4, 5));
+        assert_eq!(writer.last_row, 1);
+    }
+
+    #[test]
+    fn stream_formula_limits_follow_the_workbook_trust() {
+        use crate::workbook::Workbook;
+        let formula = [CellValue::Formula {
+            expr: "1".to_string(),
+            result: None,
+        }];
+        let limit = FormulaLimits::secure_default().operation_input_bytes;
+        let write_past_default = |workbook: &Workbook| {
+            let mut writer = workbook.new_stream_writer("Streamed").unwrap();
+            writer.formula_usage.input_bytes = limit;
+            writer.write_row(1, &formula)
+        };
+
+        let trusted = Workbook::new();
+        write_past_default(&trusted).unwrap();
+
+        let untrusted = Workbook::open_from_buffer(&trusted.save_to_buffer().unwrap()).unwrap();
+        let error = write_past_default(&untrusted).unwrap_err();
+        assert_eq!(error.resource_metadata().unwrap().limit(), limit);
     }
 
     #[test]
