@@ -1040,7 +1040,6 @@ pub(crate) fn vml_root_end_offset(vml: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[allow(clippy::cloned_ref_to_slice_refs)]
 mod tests {
     use super::*;
 
@@ -1999,7 +1998,7 @@ mod tests {
             three_d: None,
         };
 
-        let vml = build_form_control_vml(&[config.clone()], 1025);
+        let vml = build_form_control_vml(std::slice::from_ref(&config), 1025);
         let parsed = parse_form_controls(&vml);
         assert_eq!(parsed.len(), 1);
         let roundtripped = parsed[0].to_config();

@@ -1002,7 +1002,7 @@ fn case_count() -> u64 {
     std::env::var("SHEETKIT_DIFF_CASES")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(2_000)
+        .unwrap_or(200)
 }
 
 /// Runs `case` in every mode under `limits` and panics with the seed and

@@ -425,10 +425,6 @@ pub(crate) fn inline_string_visible_text<'a>(
 }
 
 impl SharedFormulaResolver {
-    pub(crate) fn new(ws: &WorksheetXml, budget: &mut RawValueBudget) -> Result<Self> {
-        Self::with_index(ws, None, budget)
-    }
-
     /// Resolver of a sheet without formula cells, equal to what [`Self::new`]
     /// builds for it: no masters, nothing charged, no scan.
     pub(crate) fn without_formulas() -> Self {
@@ -437,12 +433,8 @@ impl SharedFormulaResolver {
         }
     }
 
-    /// Collects shared-formula masters, limited to index `only` when set.
-    pub(crate) fn with_index(
-        ws: &WorksheetXml,
-        only: Option<u32>,
-        budget: &mut RawValueBudget,
-    ) -> Result<Self> {
+    /// Collects the shared-formula masters of `ws`.
+    pub(crate) fn new(ws: &WorksheetXml, budget: &mut RawValueBudget) -> Result<Self> {
         let mut masters = HashMap::new();
         for row in &ws.sheet_data.rows {
             for cell in &row.cells {
@@ -455,7 +447,7 @@ impl SharedFormulaResolver {
                 let (Some(si), Some(value)) = (formula.si, formula.value.as_deref()) else {
                     continue;
                 };
-                if value.is_empty() || only.is_some_and(|wanted| wanted != si) {
+                if value.is_empty() {
                     continue;
                 }
                 if let std::collections::hash_map::Entry::Vacant(entry) = masters.entry(si) {
@@ -526,25 +518,22 @@ impl SharedFormulaResolver {
 /// followers pay nothing.
 pub(crate) struct SharedFollowers<'a> {
     ws: &'a WorksheetXml,
-    only: Option<u32>,
     budget: RawValueBudget,
     resolver: Option<SharedFormulaResolver>,
 }
 
 impl<'a> SharedFollowers<'a> {
     /// `admitted_bytes` is output already charged against `limits` by the
-    /// read; `only` restricts master collection to one shared index.
+    /// read.
     pub(crate) fn new(
         ws: &'a WorksheetXml,
         limits: TraversalLimits,
         admitted_bytes: u64,
-        only: Option<u32>,
     ) -> Result<Self> {
         let mut budget = RawValueBudget::new(limits);
         budget.charge_u64(admitted_bytes)?;
         Ok(Self {
             ws,
-            only,
             budget,
             resolver: None,
         })
@@ -569,7 +558,7 @@ impl<'a> SharedFollowers<'a> {
         }
         let resolver = match self.resolver.take() {
             Some(resolver) => resolver,
-            None => SharedFormulaResolver::with_index(self.ws, self.only, &mut self.budget)?,
+            None => SharedFormulaResolver::new(self.ws, &mut self.budget)?,
         };
         let resolved = resolver.formula_for(cell, &mut self.budget);
         if let Some(resolved) = resolved? {

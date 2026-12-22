@@ -393,7 +393,6 @@ pub fn fn_fact(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 #[cfg(test)]
-#[allow(clippy::manual_range_contains)]
 mod tests {
     use crate::cell::CellValue;
     use crate::formula::eval::{evaluate, CellSnapshot};
@@ -705,7 +704,7 @@ mod tests {
     #[test]
     fn rand_returns_number() {
         if let CellValue::Number(n) = eval("RAND()") {
-            assert!(n >= 0.0 && n < 1.0);
+            assert!((0.0..1.0).contains(&n));
         } else {
             panic!("expected number");
         }
@@ -716,7 +715,7 @@ mod tests {
     #[test]
     fn randbetween_returns_integer_in_range() {
         if let CellValue::Number(n) = eval("RANDBETWEEN(1,10)") {
-            assert!(n >= 1.0 && n <= 10.0);
+            assert!((1.0..=10.0).contains(&n));
             assert_eq!(n, n.floor());
         } else {
             panic!("expected number");

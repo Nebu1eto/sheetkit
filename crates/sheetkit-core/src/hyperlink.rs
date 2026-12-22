@@ -523,7 +523,6 @@ fn unused_rel_ids(ws: &WorksheetXml, rels: &Relationships, count: usize) -> Vec<
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use sheetkit_xml::namespaces;
@@ -854,8 +853,11 @@ mod tests {
 
     #[test]
     fn test_get_nonexistent_hyperlink_with_empty_container() {
-        let mut ws = WorksheetXml::default();
-        ws.hyperlinks = Some(Hyperlinks { hyperlinks: vec![] });
+        let hyperlinks = Some(Hyperlinks { hyperlinks: vec![] });
+        let ws = WorksheetXml {
+            hyperlinks,
+            ..Default::default()
+        };
         let rels = empty_rels();
 
         let result = get_cell_hyperlink(&ws, &rels, "A1").unwrap();
@@ -1055,19 +1057,25 @@ mod tests {
 
     #[test]
     fn test_next_rel_id_skips_dangling_hyperlink_rids() {
-        let mut ws = WorksheetXml::default();
-        ws.hyperlinks = Some(Hyperlinks {
+        let hyperlinks = Some(Hyperlinks {
             hyperlinks: vec![rid_hyperlink("A1", "rId1")],
         });
+        let ws = WorksheetXml {
+            hyperlinks,
+            ..Default::default()
+        };
         let rels = empty_rels();
         assert_eq!(unused_rel_ids(&ws, &rels, 1), ["rId2"]);
     }
 
     fn shared_rel_fixture() -> (WorksheetXml, Relationships) {
-        let mut ws = WorksheetXml::default();
-        ws.hyperlinks = Some(Hyperlinks {
+        let hyperlinks = Some(Hyperlinks {
             hyperlinks: vec![rid_hyperlink("A1", "rId1"), rid_hyperlink("B1", "rId1")],
         });
+        let ws = WorksheetXml {
+            hyperlinks,
+            ..Default::default()
+        };
         let mut rels = empty_rels();
         rels.relationships
             .push(ext_rel("rId1", "https://shared.com"));
@@ -1123,10 +1131,13 @@ mod tests {
 
     #[test]
     fn test_delete_hyperlink_keeps_non_hyperlink_relationship() {
-        let mut ws = WorksheetXml::default();
-        ws.hyperlinks = Some(Hyperlinks {
+        let hyperlinks = Some(Hyperlinks {
             hyperlinks: vec![rid_hyperlink("A1", "rId1")],
         });
+        let mut ws = WorksheetXml {
+            hyperlinks,
+            ..Default::default()
+        };
         let mut rels = empty_rels();
         rels.relationships.push(Relationship {
             id: "rId1".to_string(),

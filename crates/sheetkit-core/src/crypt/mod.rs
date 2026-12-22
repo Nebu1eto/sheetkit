@@ -28,6 +28,7 @@ pub use standard::{StandardEncryptionHeader, StandardEncryptionVerifier};
 
 use std::io::{Read, Seek};
 
+use crate::cfb_util::CFB_MAGIC;
 use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
@@ -679,9 +680,6 @@ fn limit_error(
         None => Error::Internal("invalid crypt resource-limit state".to_string()),
     }
 }
-
-/// CFB magic bytes: `D0 CF 11 E0 A1 B1 1A E1`.
-const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// ZIP magic bytes: `PK\x03\x04`.
 const ZIP_MAGIC: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];

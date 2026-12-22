@@ -123,6 +123,13 @@ struct StreamFormulaUsage {
     output_bytes: u64,
 }
 
+/// Running totals that the writer checks against its cumulative limits.
+struct StreamTotals {
+    rows: u64,
+    cells: u64,
+    output_bytes: u64,
+}
+
 /// A streaming worksheet writer that writes rows directly to a temp file.
 ///
 /// Rows must be written in ascending order. Each row is serialized to XML
@@ -420,23 +427,13 @@ impl StreamWriter {
         let next_formula_usage =
             self.preflight_formula_values(rows.iter().flat_map(|row| row.iter()))?;
 
-        let mut next_row_count = self.row_count;
-        let mut next_cell_count = self.cell_count;
-        let mut next_bytes = self.bytes_written;
+        let mut next_totals = self.totals();
         for (i, values) in rows.iter().enumerate() {
             let offset = u32::try_from(i).map_err(|_| Error::InvalidRowNumber(u32::MAX))?;
             let row_num = start_row
                 .checked_add(offset)
                 .ok_or(Error::InvalidRowNumber(u32::MAX))?;
-            self.preflight_row(
-                row_num,
-                values,
-                None,
-                None,
-                &mut next_row_count,
-                &mut next_cell_count,
-                &mut next_bytes,
-            )?;
+            self.preflight_row(row_num, values, None, None, &mut next_totals)?;
         }
         self.formula_usage = next_formula_usage;
         let mut row_xml = self.take_row_buffer();
@@ -808,18 +805,7 @@ impl StreamWriter {
             self.date_system,
             self.limits.row_xml_bytes,
         )
-        .and_then(|row_xml_bytes| {
-            let mut next_row_count = self.row_count;
-            let mut next_cell_count = self.cell_count;
-            let mut next_bytes = self.bytes_written;
-            self.charge_row_totals(
-                values,
-                row_xml_bytes,
-                &mut next_row_count,
-                &mut next_cell_count,
-                &mut next_bytes,
-            )
-        })
+        .and_then(|row_xml_bytes| self.charge_row_totals(values, row_xml_bytes, &mut self.totals()))
         .and_then(|()| {
             self.formula_usage = next_formula_usage;
             self.commit_row_xml(row, values.len(), &row_xml)
@@ -883,16 +869,13 @@ impl StreamWriter {
         Ok(next)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn preflight_row(
         &self,
         row: u32,
         values: &[CellValue],
         cell_style_id: Option<u32>,
         options: Option<&StreamRowOptions>,
-        row_count: &mut u64,
-        cell_count: &mut u64,
-        output_bytes: &mut u64,
+        totals: &mut StreamTotals,
     ) -> Result<()> {
         self.validate_row_structure(row, values, options)?;
         validate_stream_values(values)?;
@@ -904,7 +887,16 @@ impl StreamWriter {
             self.date_system,
             self.limits.row_xml_bytes,
         )?;
-        self.charge_row_totals(values, row_xml_bytes, row_count, cell_count, output_bytes)
+        self.charge_row_totals(values, row_xml_bytes, totals)
+    }
+
+    /// Returns the totals admitted so far.
+    fn totals(&self) -> StreamTotals {
+        StreamTotals {
+            rows: self.row_count,
+            cells: self.cell_count,
+            output_bytes: self.bytes_written,
+        }
     }
 
     /// Checks the cumulative row, cell, and byte limits for one admitted row.
@@ -912,24 +904,22 @@ impl StreamWriter {
         &self,
         values: &[CellValue],
         row_xml_bytes: u64,
-        row_count: &mut u64,
-        cell_count: &mut u64,
-        output_bytes: &mut u64,
+        totals: &mut StreamTotals,
     ) -> Result<()> {
-        *row_count = checked_stream_add(
-            *row_count,
+        totals.rows = checked_stream_add(
+            totals.rows,
             1,
             self.limits.row_count,
             ResourceDimension::RowCount,
         )?;
-        *cell_count = checked_stream_add(
-            *cell_count,
+        totals.cells = checked_stream_add(
+            totals.cells,
             u64::try_from(values.len()).unwrap_or(u64::MAX),
             self.limits.cell_count,
             ResourceDimension::CellCount,
         )?;
-        *output_bytes = checked_stream_add(
-            *output_bytes,
+        totals.output_bytes = checked_stream_add(
+            totals.output_bytes,
             row_xml_bytes,
             self.limits.output_bytes,
             ResourceDimension::OutputBytes,

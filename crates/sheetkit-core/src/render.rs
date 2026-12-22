@@ -2186,7 +2186,6 @@ mod reference {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use crate::sst::SharedStringTable;
@@ -2292,8 +2291,7 @@ mod tests {
         sst.add("Score"); // 1
         sst.add("Alice"); // 2
 
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![
                 Row {
                     r: 1,
@@ -2306,6 +2304,10 @@ mod tests {
                     ..Default::default()
                 },
             ],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
         (ws, sst)
     }
@@ -2910,8 +2912,7 @@ mod tests {
         sst.add("Hello");
         sst.add("World");
 
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![
@@ -2932,6 +2933,10 @@ mod tests {
                 ],
                 ..Default::default()
             }],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
 
         let ss = StyleSheet::default();
@@ -3421,8 +3426,7 @@ mod tests {
 
     #[test]
     fn render_shows_large_integers_without_saturating() {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![
@@ -3431,6 +3435,10 @@ mod tests {
                 ],
                 ..Default::default()
             }],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
         let svg = render_to_svg(
             &ws,

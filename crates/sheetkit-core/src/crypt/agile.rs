@@ -1723,7 +1723,6 @@ fn parse_key_encryptor_attrs(
 }
 
 #[cfg(test)]
-#[allow(clippy::explicit_counter_loop)]
 mod tests {
     use super::*;
     use crate::resource::{ResourceDimension, ResourceStage};

@@ -1776,7 +1776,6 @@ fn write_sparse_data(
 }
 
 #[cfg(test)]
-#[allow(clippy::needless_range_loop)]
 mod tests {
     use super::*;
     use crate::rich_text::RichTextRun;
@@ -2436,15 +2435,12 @@ mod tests {
 
         let result = raw_buffer_to_cells(&buf).unwrap();
         assert_eq!(result.len(), 5);
-        for r in 0..5 {
-            assert_eq!(result[r].0, (r + 1) as u32);
-            assert_eq!(result[r].1.len(), 5);
-            for c in 0..5 {
+        for (r, (row_num, cells)) in result.iter().enumerate() {
+            assert_eq!(*row_num, (r + 1) as u32);
+            assert_eq!(cells.len(), 5);
+            for (c, cell) in cells.iter().enumerate() {
                 let expected = ((r + 1) * 10 + (c + 1)) as f64;
-                assert_eq!(
-                    result[r].1[c],
-                    ((c + 1) as u32, CellValue::Number(expected))
-                );
+                assert_eq!(*cell, ((c + 1) as u32, CellValue::Number(expected)));
             }
         }
     }

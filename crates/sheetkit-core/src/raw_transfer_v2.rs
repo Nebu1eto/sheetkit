@@ -345,15 +345,17 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         SharedFormulaResolver::without_formulas()
     };
     let (mut entries, shared_strings) = collect_cell_entries_v2(
-        ws,
-        sst,
-        &shared_formulas,
+        EntrySource {
+            ws,
+            sst,
+            shared_formulas: &shared_formulas,
+            dates: DateCells {
+                style_is_date,
+                system: options.date_system(),
+            },
+        },
         &mut raw_value_budget,
         min_col,
-        DateCells {
-            style_is_date,
-            system: options.date_system(),
-        },
         limits,
         occupied_rows,
         total_cells,
@@ -534,18 +536,28 @@ fn apply_shared_string_refs(
     Ok(has_refs)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_cell_entries_v2<'a>(
+/// What the cell entries of a v2 buffer are read from.
+struct EntrySource<'a, 'd> {
     ws: &'a WorksheetXml,
     sst: &'a SharedStringTable,
     shared_formulas: &'a SharedFormulaResolver,
+    dates: DateCells<'d>,
+}
+
+fn collect_cell_entries_v2<'a>(
+    source: EntrySource<'a, '_>,
     raw_value_budget: &mut RawValueBudget,
     min_col: u32,
-    dates: DateCells<'_>,
     limits: TraversalLimits,
     occupied_rows: u64,
     total_cells: u64,
 ) -> Result<(SheetEntriesV2<'a>, SharedStringCells)> {
+    let EntrySource {
+        ws,
+        sst,
+        shared_formulas,
+        dates,
+    } = source;
     let mut rows = Vec::new();
     let occupied_rows = usize::try_from(occupied_rows)
         .map_err(|_| Error::Internal("raw transfer v2 row count is not addressable".to_string()))?;

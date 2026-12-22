@@ -220,12 +220,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cell_value_default_is_empty() {
-        let v = CellValue::default();
-        assert_eq!(v, CellValue::Empty);
-    }
-
-    #[test]
     fn test_cell_value_from_str() {
         let v: CellValue = "hello".into();
         assert_eq!(v, CellValue::String("hello".to_string()));

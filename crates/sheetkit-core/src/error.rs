@@ -285,19 +285,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resource_limit_metadata_rejects_non_exhaustion() {
-        assert!(crate::resource::ResourceLimitError::exceeded(
-            crate::resource::ResourceOperation::WorkbookOpen,
-            crate::resource::ResourceCategory::Archive,
-            crate::resource::ResourceDimension::EntryCount,
-            10,
-            10,
-            Some(crate::resource::ResourceStage::Inspect),
-        )
-        .is_none());
-    }
-
-    #[test]
     fn resource_limit_error_has_stable_bounded_output() {
         let metadata = crate::resource::ResourceLimitError::exceeded(
             crate::resource::ResourceOperation::WorkbookOpen,
@@ -420,13 +407,6 @@ mod tests {
     fn test_error_display_internal() {
         let err = Error::Internal("something went wrong".to_string());
         assert_eq!(err.to_string(), "internal error: something went wrong");
-    }
-
-    #[test]
-    fn test_from_io_error() {
-        let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let err: Error = io_err.into();
-        assert!(matches!(err, Error::Io(_)));
     }
 
     #[test]

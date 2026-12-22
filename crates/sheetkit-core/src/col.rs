@@ -17,42 +17,42 @@ use crate::utils::cell_ref::{
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_COLUMN_WIDTH, MAX_ROWS};
 
+/// Columns that have cells: the column name and the (row number, value) pairs.
+type SparseCols = Vec<(String, Vec<(u32, CellValue)>)>;
+
 /// Get all columns with their data from a worksheet.
 ///
 /// Returns a Vec of `(column_name, Vec<(row_number, CellValue)>)` tuples.
 /// Only columns that have data are included (sparse). The columns are sorted
 /// by column order (A, B, ..., Z, AA, AB, ...). `style_is_date` has the
 /// same meaning as in [`crate::row::get_rows`].
-#[allow(clippy::type_complexity)]
 pub fn get_cols(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
-) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseCols> {
     get_cols_with_limits(ws, sst, style_is_date, TraversalLimits::default())
 }
 
 /// Gets sparse columns with explicit finite materialization limits.
 ///
 /// Counts and retained cloned bytes are admitted before result allocation.
-#[allow(clippy::type_complexity)]
 pub fn get_cols_with_limits(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
     limits: TraversalLimits,
-) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseCols> {
     cols_with_dates(ws, sst, DateCells::in_1900(style_is_date), limits)
 }
 
 /// [`get_cols_with_limits`] with the date cells of a workbook.
-#[allow(clippy::type_complexity)]
 pub(crate) fn cols_with_dates(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     dates: DateCells<'_>,
     limits: TraversalLimits,
-) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseCols> {
     let mut column_counts = [0u64; MAX_COLUMNS as usize];
     let mut row_count = 0u64;
     let mut column_count = 0u64;
@@ -146,7 +146,7 @@ pub(crate) fn cols_with_dates(
         result.push((column_number_to_name(col_num)?, cells));
     }
 
-    let mut followers = SharedFollowers::new(ws, limits, retained_bytes, None)?;
+    let mut followers = SharedFollowers::new(ws, limits, retained_bytes)?;
     for row in &ws.sheet_data.rows {
         for cell in &row.cells {
             let col_num = if cell.col > 0 {
@@ -521,15 +521,13 @@ fn find_or_create_col(ws: &mut WorksheetXml, col_num: u32) -> &mut Col {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use sheetkit_xml::worksheet::{Cell, CellTypeTag, Row, SheetData};
 
     /// Helper: build a worksheet with some cells for column tests.
     fn sample_ws() -> WorksheetXml {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![
                 Row {
                     r: 1,
@@ -575,7 +573,10 @@ mod tests {
                 },
             ],
         };
-        ws
+        WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -825,8 +826,7 @@ mod tests {
 
     #[test]
     fn test_setters_split_loaded_column_spans_preserving_attributes_and_order() {
-        let mut ws = WorksheetXml::default();
-        ws.cols = Some(Cols {
+        let cols = Some(Cols {
             cols: vec![
                 Col {
                     min: 1,
@@ -847,6 +847,10 @@ mod tests {
                 },
             ],
         });
+        let mut ws = WorksheetXml {
+            cols,
+            ..Default::default()
+        };
 
         set_col_width(&mut ws, "C", 25.0).unwrap();
         let cols = &ws.cols.as_ref().unwrap().cols;
@@ -1073,8 +1077,7 @@ mod tests {
         sst.add("Age");
         sst.add("Alice");
 
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![
                 Row {
                     r: 1,
@@ -1117,6 +1120,10 @@ mod tests {
                 },
             ],
         };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        };
 
         let cols = get_cols(&ws, &sst, &[]).unwrap();
         assert_eq!(cols.len(), 2);
@@ -1136,8 +1143,7 @@ mod tests {
     fn test_get_cols_sorted_correctly() {
         // Verify that columns are sorted by length then alphabetically:
         // A, B, ..., Z, AA, AB, ...
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![
@@ -1162,6 +1168,10 @@ mod tests {
                 ],
                 ..Default::default()
             }],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
 
         let sst = SharedStringTable::new();

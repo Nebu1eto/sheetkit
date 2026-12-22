@@ -1418,7 +1418,6 @@ pub(crate) fn assert_unlimited_budget_does_not_overflow(max: u64) {
 }
 
 #[cfg(test)]
-#[allow(clippy::same_item_push)]
 mod tests {
     use super::*;
 
@@ -1990,9 +1989,7 @@ mod tests {
             result.extend_from_slice(&header.to_le_bytes());
             result.extend_from_slice(chunk_data);
             // Pad to 4096 if needed
-            for _ in chunk_len..4096 {
-                result.push(0x00);
-            }
+            result.resize(result.len() + 4096 - chunk_len, 0x00);
             pos += chunk_len;
         }
         result

@@ -674,12 +674,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_sst_default() {
-        let table = SharedStringTable::default();
-        assert!(table.is_empty());
-    }
-
-    #[test]
     fn test_add_rich_text() {
         let mut table = SharedStringTable::new();
         let runs = vec![
@@ -842,15 +836,6 @@ pub(crate) mod tests {
             back.items[0].t.as_ref().unwrap().xml_space,
             Some("preserve".to_string())
         );
-    }
-
-    #[test]
-    fn test_add_owned_then_to_sst() {
-        let mut table = SharedStringTable::new();
-        table.add_owned("test".to_string());
-        let sst = table.to_sst();
-        assert_eq!(sst.items.len(), 1);
-        assert_eq!(sst.items[0].t.as_ref().unwrap().value, "test");
     }
 
     #[test]

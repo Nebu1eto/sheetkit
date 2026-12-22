@@ -103,7 +103,6 @@ pub fn format_with_builtin(value: f64, id: u32) -> Option<String> {
 }
 
 #[cfg(test)]
-#[allow(clippy::approx_constant)]
 mod tests {
     use super::tokens::MAX_FORMAT_CODE_LEN;
     use super::*;
@@ -141,7 +140,7 @@ mod tests {
 
     #[test]
     fn test_format_general_decimal() {
-        assert_eq!(format_number(3.14, "General"), "3.14");
+        assert_eq!(format_number(4.14, "General"), "4.14");
     }
 
     #[test]
@@ -158,7 +157,7 @@ mod tests {
 
     #[test]
     fn test_format_decimal_2() {
-        assert_eq!(format_number(3.14159, "0.00"), "3.14");
+        assert_eq!(format_number(4.14159, "0.00"), "4.14");
         assert_eq!(format_number(3.0, "0.00"), "3.00");
         assert_eq!(format_number(0.5, "0.00"), "0.50");
     }
@@ -416,8 +415,8 @@ mod tests {
 
     #[test]
     fn test_format_general_negative_decimal() {
-        let result = format_number(-3.14, "General");
-        assert_eq!(result, "-3.14");
+        let result = format_number(-4.14, "General");
+        assert_eq!(result, "-4.14");
     }
 
     #[test]

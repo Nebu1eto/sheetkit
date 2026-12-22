@@ -17,6 +17,9 @@ use crate::traversal::{check_limit, TraversalLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, compact_cell_ref};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS, MAX_ROW_HEIGHT};
 
+/// Rows that have cells: the row number and the (column number, value) pairs.
+type SparseRows = Vec<(u32, Vec<(u32, CellValue)>)>;
+
 /// Get all rows with their data from a worksheet.
 ///
 /// Returns a Vec of `(row_number, Vec<(column_number, CellValue)>)` tuples.
@@ -30,23 +33,21 @@ use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS, MAX_ROW_HEIGHT};
 /// format returned as [`CellValue::Date`]. Stored serials are read in the
 /// 1900 date system; [`Workbook::get_rows`](crate::workbook::Workbook::get_rows)
 /// uses the system of the workbook.
-#[allow(clippy::type_complexity)]
 pub fn get_rows(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
-) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseRows> {
     get_rows_with_limits(ws, sst, style_is_date, TraversalLimits::default())
 }
 
 /// Gets sparse rows while bounding counts and retained cloned values.
-#[allow(clippy::type_complexity)]
 pub fn get_rows_with_limits(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
     limits: TraversalLimits,
-) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseRows> {
     rows_with_dates(ws, sst, DateCells::in_1900(style_is_date), limits)
 }
 
@@ -85,13 +86,12 @@ impl<'a> DateCells<'a> {
 }
 
 /// [`get_rows_with_limits`] with the date cells of a workbook.
-#[allow(clippy::type_complexity)]
 pub(crate) fn rows_with_dates(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     dates: DateCells<'_>,
     limits: TraversalLimits,
-) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+) -> Result<SparseRows> {
     let mut row_count = 0u64;
     let mut column_count = 0u64;
     let mut cell_count = 0u64;
@@ -159,7 +159,7 @@ pub(crate) fn rows_with_dates(
         )
         .map_err(|_| Error::Internal("row result allocation failed".to_string()))?;
 
-    let mut followers = SharedFollowers::new(ws, limits, retained_bytes, None)?;
+    let mut followers = SharedFollowers::new(ws, limits, retained_bytes)?;
     for row in &ws.sheet_data.rows {
         if row.cells.is_empty() {
             continue;
@@ -901,15 +901,13 @@ fn find_or_create_row(ws: &mut WorksheetXml, row: u32) -> &mut Row {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use sheetkit_xml::worksheet::{Cell, CellTypeTag, SheetData};
 
     /// Helper: build a minimal worksheet with some pre-populated rows.
     fn sample_ws() -> WorksheetXml {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![
                 Row {
                     r: 1,
@@ -951,7 +949,10 @@ mod tests {
                 },
             ],
         };
-        ws
+        WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1395,8 +1396,7 @@ mod tests {
         sst.add("hello");
         sst.add("world");
 
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![
@@ -1418,6 +1418,10 @@ mod tests {
                 ..Default::default()
             }],
         };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        };
 
         let rows = get_rows(&ws, &sst, &[]).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1430,8 +1434,7 @@ mod tests {
         let mut sst = SharedStringTable::new();
         sst.add("text");
 
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![
@@ -1466,6 +1469,10 @@ mod tests {
                 ..Default::default()
             }],
         };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        };
 
         let rows = get_rows(&ws, &sst, &[]).unwrap();
         assert_eq!(rows.len(), 1);
@@ -1477,8 +1484,7 @@ mod tests {
 
     #[test]
     fn test_get_rows_skips_rows_with_no_cells() {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![
                 Row {
                     r: 1,
@@ -1509,6 +1515,10 @@ mod tests {
                 },
             ],
         };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        };
 
         let sst = SharedStringTable::new();
         let rows = get_rows(&ws, &sst, &[]).unwrap();
@@ -1520,8 +1530,7 @@ mod tests {
 
     #[test]
     fn test_get_rows_with_formula() {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![Cell {
@@ -1536,6 +1545,10 @@ mod tests {
                 }],
                 ..Default::default()
             }],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
 
         let sst = SharedStringTable::new();
@@ -1632,8 +1645,7 @@ mod tests {
 
     #[test]
     fn test_get_rows_with_inline_string() {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![Cell {
@@ -1648,6 +1660,10 @@ mod tests {
                 }],
                 ..Default::default()
             }],
+        };
+        let ws = WorksheetXml {
+            sheet_data,
+            ..Default::default()
         };
 
         let sst = SharedStringTable::new();
@@ -1727,15 +1743,17 @@ mod tests {
     }
 
     fn single_cell_sheet(cell: Cell) -> WorksheetXml {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData {
+        let sheet_data = SheetData {
             rows: vec![Row {
                 r: 1,
                 cells: vec![cell],
                 ..Default::default()
             }],
         };
-        ws
+        WorksheetXml {
+            sheet_data,
+            ..Default::default()
+        }
     }
 
     fn value_cell(t: CellTypeTag, v: &str) -> Cell {

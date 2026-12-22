@@ -151,6 +151,7 @@ pub enum ResourceStage {
     Render,
     Serialize,
     Write,
+    /// Not used by SheetKit itself; planned for removal in 2.0.
     Replace,
 }
 
