@@ -42,6 +42,7 @@ impl Workbook {
                 last_edited: Some("7".to_string()),
                 lowest_edited: Some("7".to_string()),
                 rup_build: Some("27425".to_string()),
+                ..Default::default()
             }),
             // Excel-like workbookPr default.
             workbook_pr: Some(sheetkit_xml::workbook::WorkbookPr {

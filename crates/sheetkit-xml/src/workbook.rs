@@ -385,6 +385,10 @@ pub struct FileVersion {
 
     #[serde(rename = "@rupBuild", skip_serializing_if = "Option::is_none")]
     pub rup_build: Option<String>,
+
+    /// GUID that Excel writes for a workbook with a VBA project.
+    #[serde(rename = "@codeName", skip_serializing_if = "Option::is_none")]
+    pub code_name: Option<String>,
 }
 
 /// Workbook file-sharing settings.
@@ -1168,6 +1172,7 @@ mod tests {
                 last_edited: Some("7".to_string()),
                 lowest_edited: Some("7".to_string()),
                 rup_build: Some("27425".to_string()),
+                ..Default::default()
             }),
             workbook_pr: Some(WorkbookPr {
                 date1904: Some(false),
@@ -1506,7 +1511,7 @@ mod tests {
  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x15 xr"
  xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
  xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" conformance="transitional">
-<fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="22228"/>
+<fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="22228" codeName="{00000000-0000-0000-0000-0000000000C1}"/>
 <fileSharing readOnlyRecommended="1" userName="owner"/>
 <workbookPr codeName="ThisWorkbook" defaultThemeVersion="166925"/>
 <mc:AlternateContent><mc:Choice Requires="x15"><x15ac:absPath url="C:\Reports\" xmlns:x15ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac"/></mc:Choice></mc:AlternateContent>

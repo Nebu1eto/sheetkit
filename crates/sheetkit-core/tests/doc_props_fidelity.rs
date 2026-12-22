@@ -192,19 +192,106 @@ fn each_setter_links_and_types_only_the_part_it_writes() -> Result<()> {
     Ok(())
 }
 
+/// The package `bytes` with the part `from` stored, linked and typed as `to`.
+fn relocated(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let mut package = parts(bytes);
+    let content = package.remove(from).unwrap();
+    package.insert(to.to_string(), content);
+    for name in ["_rels/.rels", "[Content_Types].xml"] {
+        let text = String::from_utf8(package.remove(name).unwrap()).unwrap();
+        package.insert(name.to_string(), text.replace(from, to).into_bytes());
+    }
+    let relocated = rezip(&package);
+    assert_package_consistent(&relocated);
+    relocated
+}
+
+/// Asserts that a relocated custom properties part became the only one, at the
+/// standard path, and returns its text.
+fn moved_custom_part(saved: &[u8], old: &str) -> String {
+    assert_package_consistent(saved);
+    let package = parts(saved);
+    assert!(!package.contains_key(old));
+    assert_eq!(
+        content_type(&package, CUSTOM).as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.custom-properties+xml")
+    );
+    let links = support::package::relationships(&package, "")
+        .into_iter()
+        .filter(|link| {
+            link.rel_type.ends_with("/custom-properties")
+                || link.rel_type.ends_with("/customProperties")
+        })
+        .map(|link| link.target)
+        .collect::<Vec<_>>();
+    assert_eq!(links, [CUSTOM]);
+    part_text(saved, CUSTOM)
+}
+
+#[test]
+fn custom_properties_at_another_path_are_read_and_merged() -> Result<()> {
+    const RELOCATED: &str = "docProps/custom2.xml";
+    let kept = [
+        property(2, r#"name="Client"><vt:lpstr>A</vt:lpstr>"#),
+        property(4, r#"name="Count"><vt:i4>3</vt:i4>"#),
+    ];
+    let gone = property(5, r#"name="Gone"><vt:i4>1</vt:i4>"#);
+    // The rich fixture has losses of its own, so start from the plain package.
+    let mut plain = Workbook::open_from_buffer(&workbook_without_properties())?;
+    plain.set_custom_property("Any", CustomPropertyValue::Int(0));
+    let xml = part_text(
+        &workbook_with_properties(&[kept.concat(), gone.clone()]),
+        CUSTOM,
+    );
+    let source = support::package::with_part(&plain.save_to_buffer()?, CUSTOM, xml);
+    let input = relocated(&source, CUSTOM, RELOCATED);
+    let strict = part_text(&input, "_rels/.rels").replace(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties",
+    );
+    let strict = support::package::with_part(&input, "_rels/.rels", strict);
+    // A custom.xml that no relationship names must not hide the linked part.
+    let stale = property(2, r#"name="Count"><vt:i4>99</vt:i4>"#);
+    let stale = part_text(&workbook_with_properties(&[stale]), CUSTOM);
+    let shadowed = support::package::with_part(&input, CUSTOM, stale);
+
+    for input in [input, strict, shadowed] {
+        for options in options() {
+            let open = || Workbook::open_from_buffer_with_options(&input, &options);
+            let mut workbook = open()?;
+            let count = workbook.get_custom_property("Count");
+            assert_eq!(count, Some(CustomPropertyValue::Int(3)));
+            let untouched = parts(&workbook.save_to_buffer()?);
+            assert_eq!(untouched.get(RELOCATED), parts(&input).get(RELOCATED));
+
+            // A rejected value and an unknown name change nothing.
+            let rejected = CustomPropertyValue::Float(f64::NAN);
+            assert!(workbook.try_set_custom_property("Bad", rejected).is_err());
+            assert!(!workbook.delete_custom_property("Unknown"));
+            assert!(parts(&workbook.save_to_buffer()?).contains_key(RELOCATED));
+
+            workbook.set_custom_property("Added", CustomPropertyValue::Int(5));
+            workbook.set_custom_property("Again", CustomPropertyValue::Int(6));
+            let saved = moved_custom_part(&workbook.save_to_buffer()?, RELOCATED);
+            for property in kept.iter().chain([&gone]) {
+                assert!(saved.contains(property), "{property} is not in {saved}");
+            }
+            assert_eq!(saved.matches("<property ").count(), 5);
+
+            let mut workbook = open()?;
+            assert!(workbook.delete_custom_property("Gone"));
+            assert_eq!(workbook.get_custom_property("Gone"), None);
+            let saved = moved_custom_part(&workbook.save_to_buffer()?, RELOCATED);
+            assert!(saved.ends_with(&format!("{}</Properties>", kept.concat())));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn core_properties_at_another_path_are_read_and_replaced() -> Result<()> {
     const RELOCATED: &str = "package/services/metadata/core-properties/0a1b.psmdcp";
-    let mut package = parts(&rich_workbook());
-    let core = package.remove("docProps/core.xml").unwrap();
-    package.insert(RELOCATED.to_string(), core);
-    for name in ["_rels/.rels", "[Content_Types].xml"] {
-        let text = String::from_utf8(package.remove(name).unwrap()).unwrap();
-        let text = text.replace("docProps/core.xml", RELOCATED);
-        package.insert(name.to_string(), text.into_bytes());
-    }
-    let input = rezip(&package);
-    assert_package_consistent(&input);
+    let input = relocated(&rich_workbook(), "docProps/core.xml", RELOCATED);
     let expected = Workbook::open_from_buffer(&rich_workbook())?.get_doc_props();
     assert!(expected.creator.is_some());
 

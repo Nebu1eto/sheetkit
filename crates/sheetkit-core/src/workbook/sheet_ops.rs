@@ -304,11 +304,12 @@ impl Workbook {
         if let Some(book_views) = &mut self.workbook_xml.book_views {
             let last_sheet_idx = self.worksheets.len().saturating_sub(1) as u32;
             for view in &mut book_views.workbook_views {
-                if let Some(active_tab) = &mut view.active_tab {
-                    if *active_tab > idx as u32 {
-                        *active_tab -= 1;
+                let tabs = [&mut view.active_tab, &mut view.first_sheet];
+                for tab in tabs.into_iter().flatten() {
+                    if *tab > idx as u32 {
+                        *tab -= 1;
                     }
-                    *active_tab = (*active_tab).min(last_sheet_idx);
+                    *tab = (*tab).min(last_sheet_idx);
                 }
             }
         }
