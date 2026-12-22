@@ -1,0 +1,435 @@
+//! Notes, threaded comments and persons.
+
+use super::*;
+
+impl Workbook {
+    /// Hydrate deferred comment and VML data for a sheet.
+    ///
+    /// In Lazy mode, comment XML and VML bytes are stored as raw data in
+    /// `deferred_parts` instead of being parsed. This method parses them into
+    /// `sheet_comments` and `sheet_vml`, then removes the consumed entries from
+    /// `deferred_parts` so they are not written as duplicates on save.
+    ///
+    /// This is called automatically before any comment mutation or query to
+    /// ensure pre-existing comments are preserved. When the comments part
+    /// cannot be decoded or parsed, returns its typed error and leaves the
+    /// comment and VML parts deferred, so save writes the original bytes back.
+    pub(super) fn hydrate_comments(&mut self, sheet_idx: usize) -> Result<()> {
+        let _scope = self.aux_parse_scope();
+        use crate::workbook::aux::AuxCategory;
+
+        if !self.deferred_parts.has_category(AuxCategory::Comments)
+            && !self.deferred_parts.has_category(AuxCategory::Vml)
+        {
+            return Ok(());
+        }
+
+        let comment_path = self
+            .worksheet_rels
+            .get(&sheet_idx)
+            .and_then(|rels| {
+                rels.relationships
+                    .iter()
+                    .find(|r| r.rel_type == rel_types::COMMENTS)
+            })
+            .map(|rel| {
+                let sheet_path = self.sheet_part_path(sheet_idx);
+                resolve_relationship_target(&sheet_path, &rel.target)
+            });
+
+        if let Some(ref path) = comment_path {
+            if let Some(raw_bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
+                let parsed: sheetkit_xml::comments::Comments =
+                    crate::workbook::aux::parse_aux_xml(path, raw_bytes)?;
+                self.deferred_parts.remove_path(AuxCategory::Comments, path);
+                match &mut self.sheet_comments[sheet_idx] {
+                    Some(existing) => {
+                        let mut merged = parsed;
+                        for comment in std::mem::take(&mut existing.comment_list.comments) {
+                            let author_name = existing
+                                .authors
+                                .authors
+                                .get(comment.author_id as usize)
+                                .cloned()
+                                .unwrap_or_default();
+                            let new_author_id = match merged
+                                .authors
+                                .authors
+                                .iter()
+                                .position(|a| a == &author_name)
+                            {
+                                Some(idx) => idx as u32,
+                                None => {
+                                    merged.authors.authors.push(author_name);
+                                    (merged.authors.authors.len() - 1) as u32
+                                }
+                            };
+                            merged
+                                .comment_list
+                                .comments
+                                .retain(|c| c.r#ref != comment.r#ref);
+                            merged
+                                .comment_list
+                                .comments
+                                .push(sheetkit_xml::comments::Comment {
+                                    r#ref: comment.r#ref,
+                                    author_id: new_author_id,
+                                    text: comment.text,
+                                });
+                        }
+                        self.sheet_comments[sheet_idx] = Some(merged);
+                    }
+                    None => {
+                        self.sheet_comments[sheet_idx] = Some(parsed);
+                    }
+                }
+                self.deferred_parts.mark_dirty(AuxCategory::Comments);
+            }
+        }
+
+        let vml_path = self
+            .worksheet_rels
+            .get(&sheet_idx)
+            .and_then(|rels| {
+                rels.relationships
+                    .iter()
+                    .find(|r| r.rel_type == rel_types::VML_DRAWING)
+            })
+            .map(|rel| {
+                let sheet_path = self.sheet_part_path(sheet_idx);
+                resolve_relationship_target(&sheet_path, &rel.target)
+            });
+
+        if let Some(ref path) = vml_path {
+            if let Some(vml_bytes) = self.deferred_parts.remove_path(AuxCategory::Vml, path) {
+                if self.sheet_vml[sheet_idx].is_none() {
+                    self.sheet_vml[sheet_idx] = Some(vml_bytes);
+                }
+                self.deferred_parts.mark_dirty(AuxCategory::Vml);
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a comment to a cell on the given sheet.
+    ///
+    /// A VML drawing part is generated automatically when saving so that
+    /// the comment renders correctly in Excel.
+    pub fn add_comment(&mut self, sheet: &str, config: &CommentConfig) -> Result<()> {
+        let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
+        self.hydrate_form_controls(idx);
+        // One scan serves both the thread-twin check and the replacement.
+        let existing = crate::comment::find_comment_index(&self.sheet_comments[idx], &config.cell);
+        if let Some(index) = existing {
+            let current = crate::comment::comment_config_at(&self.sheet_comments[idx], index);
+            reject_threaded_twin(current.as_ref(), &config.cell)?;
+        }
+        crate::comment::add_comment_with_existing(
+            &mut self.sheet_comments[idx],
+            config,
+            existing.is_some(),
+        );
+        self.mark_sheet_dirty(idx);
+        if idx < self.sheet_vml.len() {
+            self.sheet_vml[idx] = self.sheet_vml[idx]
+                .as_deref()
+                .and_then(crate::vml::strip_vml_comment_shapes_from_vml);
+        }
+        Ok(())
+    }
+
+    /// Get all comments for a sheet.
+    ///
+    /// If the workbook was opened in Lazy mode, deferred comment data is
+    /// hydrated on demand before returning results.
+    ///
+    /// Legacy comments that only mirror a threaded comment (author `tc=...`
+    /// with the `[Threaded comment]` placeholder text) are excluded, matching
+    /// Excel, which lists them as threaded comments rather than notes.
+    pub fn get_comments(&mut self, sheet: &str) -> Result<Vec<CommentConfig>> {
+        let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
+        crate::comment::check_all_comments_output(
+            &self.sheet_comments[idx],
+            self.limits.repeated_getter_bytes,
+        )?;
+        Ok(crate::comment::get_all_comments(&self.sheet_comments[idx])
+            .into_iter()
+            .filter(|c| !crate::threaded_comment::is_legacy_twin(&c.author, &c.text))
+            .collect())
+    }
+
+    /// Remove a comment from a cell on the given sheet.
+    ///
+    /// When the last comment on a sheet is removed, the VML drawing part is
+    /// cleaned up automatically during save.
+    pub fn remove_comment(&mut self, sheet: &str, cell: &str) -> Result<()> {
+        let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
+        self.hydrate_form_controls(idx);
+        self.reject_note_change_on_threaded_cell(idx, cell)?;
+        if crate::comment::remove_comment(&mut self.sheet_comments[idx], cell) {
+            self.mark_sheet_dirty(idx);
+            if idx < self.sheet_vml.len() {
+                self.sheet_vml[idx] = self.sheet_vml[idx]
+                    .as_deref()
+                    .and_then(crate::vml::strip_vml_comment_shapes_from_vml);
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a threaded comment to a cell on the given sheet.
+    ///
+    /// Returns the generated comment ID. If the author does not exist in the
+    /// person list, they are added automatically. The legacy comment Excel
+    /// requires alongside each thread is created or updated on the same cell.
+    /// Fails when the cell already holds an ordinary note: Excel keeps either
+    /// a note or a thread on a cell, never both.
+    pub fn add_threaded_comment(
+        &mut self,
+        sheet: &str,
+        cell: &str,
+        input: &ThreadedCommentInput,
+    ) -> Result<String> {
+        self.hydrate_threaded_comments()?;
+        let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
+        if let Some(existing) = crate::comment::get_comment(&self.sheet_comments[idx], cell) {
+            if !crate::threaded_comment::is_legacy_twin(&existing.author, &existing.text) {
+                return Err(Error::InvalidArgument(format!(
+                    "cell {cell} already has a note; Excel keeps either a note or a threaded comment on a cell, remove the note first"
+                )));
+            }
+        }
+        let id = crate::threaded_comment::add_threaded_comment(
+            &mut self.sheet_threaded_comments[idx],
+            &mut self.person_list,
+            cell,
+            input,
+        )?;
+        self.sync_threaded_comment_legacy_twin(idx, cell)?;
+        Ok(id)
+    }
+
+    /// Rewrite the legacy comment that mirrors the thread on `cell`.
+    ///
+    /// Excel ignores threaded comments without a legacy twin carrying the
+    /// `[Threaded comment]` placeholder. When the cell has no thread left,
+    /// only a placeholder twin is removed; ordinary notes are kept.
+    /// Reject note edits on a cell whose legacy comment is a thread twin, so
+    /// the thread keeps the twin Excel needs; delete the thread instead.
+    fn reject_note_change_on_threaded_cell(&self, idx: usize, cell: &str) -> Result<()> {
+        let current = crate::comment::get_comment(&self.sheet_comments[idx], cell);
+        reject_threaded_twin(current.as_ref(), cell)
+    }
+
+    /// Rewrite the legacy comment that mirrors the thread on `cell`.
+    ///
+    /// Excel ignores threaded comments without a legacy twin carrying the
+    /// `[Threaded comment]` placeholder. When the cell has no thread left,
+    /// only a placeholder twin is removed; ordinary notes are kept.
+    fn sync_threaded_comment_legacy_twin(&mut self, idx: usize, cell: &str) -> Result<()> {
+        self.hydrate_comments(idx)?;
+        self.hydrate_form_controls(idx);
+        match crate::threaded_comment::legacy_comment_for_cell(
+            &self.sheet_threaded_comments[idx],
+            cell,
+        ) {
+            Some((author, text)) => crate::comment::add_comment(
+                &mut self.sheet_comments[idx],
+                &CommentConfig {
+                    cell: cell.to_string(),
+                    author,
+                    text,
+                },
+            ),
+            None => {
+                let is_twin = crate::comment::get_comment(&self.sheet_comments[idx], cell)
+                    .is_some_and(|c| crate::threaded_comment::is_legacy_twin(&c.author, &c.text));
+                if !is_twin {
+                    return Ok(());
+                }
+                crate::comment::remove_comment(&mut self.sheet_comments[idx], cell);
+            }
+        }
+        self.mark_sheet_dirty(idx);
+        if idx < self.sheet_vml.len() {
+            self.sheet_vml[idx] = self.sheet_vml[idx]
+                .as_deref()
+                .and_then(crate::vml::strip_vml_comment_shapes_from_vml);
+        }
+        Ok(())
+    }
+
+    /// Get all threaded comments for a sheet.
+    pub fn get_threaded_comments(&self, sheet: &str) -> Result<Vec<ThreadedCommentData>> {
+        let idx = self.sheet_index(sheet)?;
+        let (threaded_comments, person_list) = self.threaded_comment_view(idx)?;
+        crate::threaded_comment::check_threaded_comments_output(
+            &threaded_comments,
+            &person_list,
+            None,
+            self.limits.repeated_getter_bytes,
+        )?;
+        Ok(crate::threaded_comment::get_threaded_comments(
+            &threaded_comments,
+            &person_list,
+        ))
+    }
+
+    /// Get threaded comments for a specific cell on a sheet.
+    pub fn get_threaded_comments_by_cell(
+        &self,
+        sheet: &str,
+        cell: &str,
+    ) -> Result<Vec<ThreadedCommentData>> {
+        let idx = self.sheet_index(sheet)?;
+        let (threaded_comments, person_list) = self.threaded_comment_view(idx)?;
+        crate::threaded_comment::check_threaded_comments_output(
+            &threaded_comments,
+            &person_list,
+            Some(cell),
+            self.limits.repeated_getter_bytes,
+        )?;
+        Ok(crate::threaded_comment::get_threaded_comments_by_cell(
+            &threaded_comments,
+            &person_list,
+            cell,
+        ))
+    }
+
+    /// Delete a threaded comment by its ID.
+    ///
+    /// Returns an error if the comment was not found.
+    pub fn delete_threaded_comment(&mut self, sheet: &str, comment_id: &str) -> Result<()> {
+        self.hydrate_threaded_comments()?;
+        let idx = self.sheet_index(sheet)?;
+        self.hydrate_comments(idx)?;
+        let cell = self.sheet_threaded_comments[idx].as_ref().and_then(|tc| {
+            tc.comments
+                .iter()
+                .find(|c| c.id == comment_id)
+                .map(|c| c.cell_ref.clone())
+        });
+        crate::threaded_comment::delete_threaded_comment(
+            &mut self.sheet_threaded_comments[idx],
+            comment_id,
+        )?;
+        if let Some(cell) = cell {
+            self.sync_threaded_comment_legacy_twin(idx, &cell)?;
+        }
+        Ok(())
+    }
+
+    /// Set the resolved (done) state of a threaded comment.
+    ///
+    /// Returns an error if the comment was not found.
+    pub fn resolve_threaded_comment(
+        &mut self,
+        sheet: &str,
+        comment_id: &str,
+        done: bool,
+    ) -> Result<()> {
+        self.hydrate_threaded_comments()?;
+        let idx = self.sheet_index(sheet)?;
+        crate::threaded_comment::resolve_threaded_comment(
+            &mut self.sheet_threaded_comments[idx],
+            comment_id,
+            done,
+        )
+    }
+
+    /// Add a person to the person list. Returns the person ID.
+    /// If a person with the same display name already exists, returns their ID.
+    pub fn add_person(&mut self, input: &PersonInput) -> String {
+        crate::threaded_comment::add_person(&mut self.person_list, input)
+    }
+
+    /// Get all persons in the person list.
+    pub fn get_persons(&self) -> Vec<PersonData> {
+        let _scope = self.aux_parse_scope();
+        use crate::workbook::aux::AuxCategory;
+
+        if !self.person_list.persons.is_empty() {
+            return crate::threaded_comment::get_persons(&self.person_list);
+        }
+
+        let persons = self
+            .deferred_parts
+            .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
+            .and_then(|bytes| {
+                crate::workbook::aux::parse_aux_xml("xl/persons/person.xml", bytes).ok()
+            })
+            .unwrap_or_else(|| self.person_list.clone());
+        crate::threaded_comment::get_persons(&persons)
+    }
+
+    /// Build a read-only threaded-comment view for a sheet, including deferred
+    /// threaded comments and person list when present. Returns the typed
+    /// error of a deferred part that cannot be decoded or parsed.
+    fn threaded_comment_view(
+        &self,
+        sheet_idx: usize,
+    ) -> Result<(
+        Option<sheetkit_xml::threaded_comment::ThreadedComments>,
+        sheetkit_xml::threaded_comment::PersonList,
+    )> {
+        let _scope = self.aux_parse_scope();
+        use crate::workbook::aux::{parse_aux_xml, AuxCategory};
+
+        let mut threaded = self
+            .sheet_threaded_comments
+            .get(sheet_idx)
+            .cloned()
+            .flatten();
+        if threaded.is_none() {
+            let tc_path = self
+                .worksheet_rels
+                .get(&sheet_idx)
+                .and_then(|rels| {
+                    rels.relationships.iter().find(|r| {
+                        r.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT
+                    })
+                })
+                .map(|rel| {
+                    let sheet_path = self.sheet_part_path(sheet_idx);
+                    resolve_relationship_target(&sheet_path, &rel.target)
+                });
+            if let Some(tc_path) = tc_path {
+                if let Some(bytes) = self
+                    .deferred_parts
+                    .get_path(AuxCategory::ThreadedComments, &tc_path)
+                {
+                    threaded = Some(parse_aux_xml(&tc_path, bytes)?);
+                }
+            }
+        }
+
+        let persons = if self.person_list.persons.is_empty() {
+            match self
+                .deferred_parts
+                .get_path(AuxCategory::PersonList, "xl/persons/person.xml")
+            {
+                Some(bytes) => parse_aux_xml("xl/persons/person.xml", bytes)?,
+                None => self.person_list.clone(),
+            }
+        } else {
+            self.person_list.clone()
+        };
+
+        Ok((threaded, persons))
+    }
+}
+
+/// Reject a note edit when the cell's current legacy comment is the twin of
+/// a threaded comment.
+fn reject_threaded_twin(current: Option<&CommentConfig>, cell: &str) -> Result<()> {
+    if current.is_some_and(|c| crate::threaded_comment::is_legacy_twin(&c.author, &c.text)) {
+        return Err(Error::InvalidArgument(format!(
+            "cell {cell} holds a threaded comment; delete the thread instead of editing its note"
+        )));
+    }
+    Ok(())
+}
