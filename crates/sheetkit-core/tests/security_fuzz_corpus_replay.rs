@@ -115,6 +115,8 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
             1,
             "worksheet_xml",
             &[
+                "attribute-named-element-after-col-breaks.seed",
+                "attribute-named-element-after-sheet-data.seed",
                 "canonical-max.seed",
                 "canonical-min.seed",
                 "column-over.seed",
@@ -258,7 +260,10 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
             _ => {}
         },
         1 => match name.as_ref() {
-            "canonical-min.seed" | "canonical-max.seed" => {
+            "attribute-named-element-after-col-breaks.seed"
+            | "attribute-named-element-after-sheet-data.seed"
+            | "canonical-min.seed"
+            | "canonical-max.seed" => {
                 assert_eq!(outcomes[2], Outcome::Accepted, "{}", path.display());
             }
             "direct-canonical-min.seed" | "direct-canonical-max.seed" => assert_eq!(

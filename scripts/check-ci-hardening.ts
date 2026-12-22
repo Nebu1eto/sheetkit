@@ -98,10 +98,17 @@ const workflows = new Map(files.map((file) => [file, readWorkflow(file)]));
 /** Jobs, as `<file>:<job>`, that assert the lockfile with `cargo fetch --locked`. */
 const lockCheckedJobs = new Set<string>();
 
+/** The same for fuzz/Cargo.lock, which belongs to a separate Cargo workspace. */
+const fuzzLockCheckedJobs = new Set<string>();
+
 for (const lines of workflows.values()) {
   for (const entry of lines) {
-    if (/\bcargo fetch --locked\b/.test(entry.text)) {
-      lockCheckedJobs.add(`${entry.file}:${entry.job ?? '<workflow>'}`);
+    const key = `${entry.file}:${entry.job ?? '<workflow>'}`;
+
+    if (/\bcargo fetch --locked --manifest-path fuzz\/Cargo\.toml\b/.test(entry.text)) {
+      fuzzLockCheckedJobs.add(key);
+    } else if (/\bcargo fetch --locked\b/.test(entry.text)) {
+      lockCheckedJobs.add(key);
     }
   }
 }
@@ -143,7 +150,7 @@ for (const lines of workflows.values()) {
 
     // A single | also separates commands, as in `pnpm ... build | tee log`.
     for (const segment of entry.text.split(/&&|\|\|?|;/)) {
-      const resolves = /\bcargo (?:build|clippy|test|llvm-cov|doc)\b/.test(segment);
+      const resolves = /\bcargo (?:build|run|clippy|test|llvm-cov|doc)\b/.test(segment);
       const napi = /\bpnpm build:napi\b/.test(segment);
       const wasmScript = /\bbuild-wasm\.ts\b/.test(segment);
 
@@ -152,6 +159,7 @@ for (const lines of workflows.values()) {
       // --locked from its package script, which is checked below.
       const indirect =
         /\bcargo publish\b/.test(segment) ||
+        /\bpublish-crates\.sh\b/.test(segment) ||
         /\bpnpm (?:--filter \S+ |-r |--recursive )?build\s*$/.test(segment) ||
         /\bpnpm (?:--filter \S+ )?build:wasm\b/.test(segment) ||
         /\bpnpm docs:build\b/.test(segment);
@@ -163,6 +171,14 @@ for (const lines of workflows.values()) {
         report(entry, 'cargo build without --locked');
       } else if (indirect && !lockCheckedJobs.has(`${entry.file}:${entry.job ?? '<workflow>'}`)) {
         report(entry, 'cargo build in a job without "cargo fetch --locked"');
+      }
+
+      // cargo fuzz takes no --locked option.
+      if (
+        /\bcargo (?:\+\S+ )?fuzz (?:build|run)\b/.test(segment) &&
+        !fuzzLockCheckedJobs.has(`${entry.file}:${entry.job ?? '<workflow>'}`)
+      ) {
+        report(entry, 'cargo fuzz in a job that does not check fuzz/Cargo.lock');
       }
     }
   }
@@ -177,6 +193,32 @@ if (
   )
 ) {
   violations.push('release.yml: the publish job has no "environment: release"');
+}
+
+// Nothing is published before CI has passed for the tagged commit and every
+// built addon has been loaded on its own platform.
+const publishLines = release.filter((entry) => entry.job === 'publish');
+
+for (const job of ['smoke', 'verify']) {
+  if (!publishLines.some((entry) => entry.text.trim() === `- ${job}`)) {
+    violations.push(`release.yml: the publish job does not need the ${job} job`);
+  }
+}
+
+if (
+  !release.some(
+    (entry) => entry.job === 'verify' && /^\s+run: scripts\/wait-for-ci\.sh\b/.test(entry.text),
+  )
+) {
+  violations.push('release.yml: the verify job does not run scripts/wait-for-ci.sh');
+}
+
+// The platform packages go to npm before @sheetkit/node, which depends on them.
+const platformAt = publishLines.find((entry) => entry.text.includes("--filter '@sheetkit/node-*'"));
+const nodeAt = publishLines.find((entry) => entry.text.includes("--filter '@sheetkit/node'"));
+
+if (platformAt == null || nodeAt == null || platformAt.line > nodeAt.line) {
+  violations.push('release.yml: the platform packages are not published before @sheetkit/node');
 }
 
 // Release builds restore no mutable cache.
@@ -228,7 +270,6 @@ if (
 // `pnpm publish --recursive` publishes every public workspace package, and
 // dist/ is not tracked, so the publish job must download each built dist/
 // before it publishes.
-const publishLines = release.filter((entry) => entry.job === 'publish');
 const publishAt = publishLines.find((entry) => /\bpnpm publish\b/.test(entry.text))?.line;
 
 for (const dir of readdirSync('packages')) {

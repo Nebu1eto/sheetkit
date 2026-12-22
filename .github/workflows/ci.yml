@@ -32,6 +32,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --locked -- -D warnings && cargo clippy -p sheetkit --features cli --locked -- -D warnings
 
+      # The binding turns encryption on for every workspace build, so only a
+      # single-package build shows whether the tests compile without it.
+      - name: Clippy sheetkit-core tests without encryption
+        run: cargo clippy -p sheetkit-core --all-targets --locked -- -D warnings
+
       - name: Clippy vendored ZIP fork
         run: |
           cargo clippy --manifest-path vendor/zip/Cargo.toml --all-targets --locked -- -D warnings
@@ -45,12 +50,14 @@ jobs:
           tool: cargo-llvm-cov
 
       - name: Test with coverage
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+        run: cargo llvm-cov --workspace --features sheetkit-core/encryption --locked --lcov --output-path lcov.info
 
-      - name: Test encryption features
-        run: |
-          cargo test --workspace --features sheetkit-core/encryption --locked
-          cargo test -p sheetkit --features encryption --locked
+      # cargo llvm-cov does not run documentation tests.
+      - name: Documentation tests
+        run: cargo test --workspace --doc --features sheetkit-core/encryption --locked
+
+      - name: Test the facade with encryption
+        run: cargo test -p sheetkit --features encryption --locked
 
       - name: Test CLI
         run: cargo test -p sheetkit --features cli --locked
@@ -60,8 +67,12 @@ jobs:
           cargo test --manifest-path vendor/zip/Cargo.toml --locked
           cargo test --manifest-path vendor/zip/Cargo.toml --features aes-crypto --locked
 
-      - name: Replay security fuzz corpus
-        run: cargo test -p sheetkit-core --test security_fuzz_corpus_replay --locked
+      - name: Run the Rust example
+        run: cargo run -p sheetkit-example --locked
+
+      # The scheduled Fuzz workflow builds with this lockfile.
+      - name: Check fuzz/Cargo.lock
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
 
       - name: Upload coverage artifact
         if: always()
@@ -150,13 +161,9 @@ jobs:
       - name: Check Cargo.lock
         run: cargo fetch --locked
 
-      - name: Lint and format check (oxlint, oxfmt, hongdown)
+      - name: Lint, format, and typecheck (oxlint, oxfmt, hongdown, tsc)
         if: matrix.primary
         run: pnpm check
-
-      - name: Markdown lint (hongdown)
-        if: matrix.primary
-        run: pnpm lint:md
 
       - name: Check CI and release hardening
         if: matrix.primary
@@ -170,6 +177,9 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Run the Node.js example
+        run: pnpm --filter @sheetkit/example-node start
 
       - name: Build documentation
         if: matrix.primary

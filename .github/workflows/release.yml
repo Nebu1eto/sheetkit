@@ -145,6 +145,92 @@ jobs:
             packages/sheetkit/*.d.ts
           if-no-files-found: error
 
+  # Loads every published addon through the published wrapper on its own
+  # platform. The build job cross-compiles most targets and runs none of them.
+  smoke:
+    name: Smoke test - ${{ matrix.settings.target }}
+    needs:
+      - build
+      - wrapper
+    runs-on: ${{ matrix.settings.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          # The macOS runners are arm64; x64 Node.js runs there under Rosetta.
+          - target: x86_64-apple-darwin
+            host: macos-latest
+            addon: sheetkit.darwin-x64.node
+            node-arch: x64
+          - target: aarch64-apple-darwin
+            host: macos-latest
+            addon: sheetkit.darwin-arm64.node
+            node-arch: arm64
+          - target: x86_64-pc-windows-msvc
+            host: windows-latest
+            addon: sheetkit.win32-x64-msvc.node
+            node-arch: x64
+          - target: aarch64-pc-windows-msvc
+            host: windows-11-arm
+            addon: sheetkit.win32-arm64-msvc.node
+            node-arch: arm64
+          - target: x86_64-unknown-linux-gnu
+            host: ubuntu-latest
+            addon: sheetkit.linux-x64-gnu.node
+            node-arch: x64
+          - target: aarch64-unknown-linux-gnu
+            host: ubuntu-24.04-arm
+            addon: sheetkit.linux-arm64-gnu.node
+            node-arch: arm64
+          - target: x86_64-unknown-linux-musl
+            host: ubuntu-latest
+            addon: sheetkit.linux-x64-musl.node
+            alpine: true
+          - target: aarch64-unknown-linux-musl
+            host: ubuntu-24.04-arm
+            addon: sheetkit.linux-arm64-musl.node
+            alpine: true
+    timeout-minutes: 15
+    env:
+      ADDON: ${{ matrix.settings.addon }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the JS wrapper
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-wrapper
+          path: packages/sheetkit
+
+      - name: Download the addon
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: packages/sheetkit
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !matrix.settings.alpine }}
+        with:
+          node-version-file: .node-version
+          architecture: ${{ matrix.settings.node-arch }}
+          package-manager-cache: false
+
+      - name: Load the addon and round-trip a workbook
+        if: ${{ !matrix.settings.alpine }}
+        shell: bash
+        run: node scripts/smoke-addon.ts "$ADDON"
+
+      # A plain container run: GitHub does not support JavaScript actions
+      # inside Alpine job containers on arm64.
+      - name: Load the addon and round-trip a workbook (Alpine)
+        if: ${{ matrix.settings.alpine }}
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo
+          "node:$(cat .node-version)-alpine"
+          node scripts/smoke-addon.ts "$ADDON"
+
   # sheetkit.wasm is platform-independent, so one job builds it and the
   # browser package on top of it.
   wasm:
@@ -242,6 +328,11 @@ jobs:
   verify:
     name: Verify release
     runs-on: ubuntu-latest
+    # Longer than the time limit of scripts/wait-for-ci.sh.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,31 +381,22 @@ jobs:
       # Packages and compiles the same crate set that the publish job
       # uploads, so the publish job itself never runs a build script.
       - name: Verify crates (dry run)
-        run: |
-          packages=()
-          while read -r name version; do
-            status=$(curl -s -o /dev/null -w '%{http_code}' \
-              -A 'sheetkit-release (https://github.com/Nebu1eto/sheetkit)' \
-              "https://crates.io/api/v1/crates/$name/$version")
-            case "$status" in
-              200) echo "$name $version already exists; skipping" ;;
-              404) packages+=(--package "$name") ;;
-              *) echo "::error::crates.io lookup for $name returned HTTP $status"; exit 1 ;;
-            esac
-          done < <(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
-          if [ ${#packages[@]} -eq 0 ]; then
-            echo "All workspace crates are already published"
-          else
-            cargo publish "${packages[@]}" --dry-run --allow-dirty \
-              --config 'patch.crates-io.sheetkit-zip.path="vendor/zip"'
-          fi
+        run: scripts/publish-crates.sh --dry-run
+
+      # The tag is pushed together with its commit, so CI is usually still
+      # running. Runs last, so the checks above report first.
+      - name: Wait for CI to succeed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/wait-for-ci.sh "$GITHUB_SHA"
 
   publish:
     name: Publish
     needs:
       - build
       - wrapper
+      - smoke
       - wasm
       - verify
     runs-on: ubuntu-latest
@@ -382,11 +464,27 @@ jobs:
           --package-json-path packages/sheetkit/package.json
           --npm-dir packages --skip-optional-publish --no-gh-release --dry-run
 
-      # Publishes @sheetkit/node, @sheetkit/wasm, and @sheetkit/browser; pnpm
-      # replaces workspace:* with the exact version in each manifest.
-      - name: Publish packages to npm
-        working-directory: packages/sheetkit
-        run: pnpm publish --access public --provenance --no-git-checks --recursive
+      # @sheetkit/node lists the platform packages as optional dependencies
+      # with plain versions, which give pnpm no order. They go first, so no
+      # install finds @sheetkit/node without its native binary. Versions
+      # already on npm are skipped, so a rerun publishes the rest.
+      - name: Publish the platform packages to npm
+        run: >-
+          pnpm publish --recursive --filter '@sheetkit/node-*'
+          --access public --provenance --no-git-checks
+
+      - name: Publish @sheetkit/node to npm
+        run: >-
+          pnpm publish --recursive --filter '@sheetkit/node'
+          --access public --provenance --no-git-checks
+
+      # Publishes @sheetkit/wasm and then @sheetkit/browser; pnpm replaces
+      # workspace:* with the exact version in the manifest.
+      - name: Publish the remaining packages to npm
+        run: >-
+          pnpm publish --recursive
+          --filter '!@sheetkit/node' --filter '!@sheetkit/node-*'
+          --access public --provenance --no-git-checks
 
       - name: Authenticate with crates.io
         id: crates-io-auth
@@ -394,29 +492,9 @@ jobs:
 
       # One cargo publish packages every crate, sheetkit-zip included, against
       # the local copies, so it does not depend on the index catching up.
-      # Crates already on crates.io are skipped so a rerun uploads the rest;
-      # the patch keeps a skipped sheetkit-zip resolving to vendor/zip.
       # The verify job already compiled these packages, so --no-verify keeps
       # build scripts out of the job that holds the publish token.
       - name: Publish to crates.io
-        run: |
-          packages=()
-          while read -r name version; do
-            status=$(curl -s -o /dev/null -w '%{http_code}' \
-              -A 'sheetkit-release (https://github.com/Nebu1eto/sheetkit)' \
-              "https://crates.io/api/v1/crates/$name/$version")
-            case "$status" in
-              200) echo "$name $version already exists; skipping" ;;
-              404) packages+=(--package "$name") ;;
-              *) echo "::error::crates.io lookup for $name returned HTTP $status"; exit 1 ;;
-            esac
-          done < <(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
-          if [ ${#packages[@]} -eq 0 ]; then
-            echo "All workspace crates are already published"
-          else
-            cargo publish "${packages[@]}" --no-verify --allow-dirty \
-              --config 'patch.crates-io.sheetkit-zip.path="vendor/zip"'
-          fi
+        run: scripts/publish-crates.sh --no-verify
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}

@@ -1,0 +1,53 @@
+name: Advisories
+
+# New advisories appear without a commit, so CI alone reports them only on the
+# next push or pull request.
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: RustSec
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: Check the workspace
+        run: cargo deny --locked check advisories
+
+      # The same check as in ci.yml, which explains the audit crate.
+      - name: Check the vendored ZIP fork base
+        if: ${{ !cancelled() }}
+        run: cargo deny --config security/vendored-zip/deny.toml --manifest-path security/vendored-zip/Cargo.toml --locked check advisories
+
+  npm:
+    name: npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # Reads pnpm-lock.yaml, so nothing is installed.
+      - name: Check the production dependencies of the published packages
+        run: node scripts/audit-published.ts

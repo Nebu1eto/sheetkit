@@ -131,6 +131,7 @@ function sidebarTypescriptApi(): DefaultTheme.SidebarItem[] {
   try {
     const sidebarPath = resolve(import.meta.dirname, '../../typescript-api/typedoc-sidebar.json');
     const raw = JSON.parse(readFileSync(sidebarPath, 'utf-8'));
+
     return fixTypedocSidebarLinks(raw);
   } catch {
     return [{ text: 'TypeScript API', items: [{ text: 'Overview', link: '/typescript-api/' }] }];

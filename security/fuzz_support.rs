@@ -4,6 +4,7 @@
 
 use std::io::Cursor;
 
+use quick_xml::events::Event;
 use sheetkit_core::formula::{
     parse_formula, CellSnapshot, Evaluator, FormulaBudget, FormulaLimits,
 };
@@ -73,8 +74,22 @@ pub fn exercise_xml_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
         capture_into(&mut worksheet, data)?;
         Ok(worksheet)
     });
-    // The direct worksheet reader, and its serde path, must accept exactly
-    // what serde with the capture pass accepts and produce the same worksheet.
+    assert_readers_match(data, &worksheet);
+
+    (
+        outcome(parse_a1_reference(text)),
+        outcome(CompactCellRef::new(text)),
+        outcome(worksheet),
+    )
+}
+
+/// Asserts that the direct worksheet reader, and its serde path, accept exactly
+/// what serde with the capture pass accepts and produce the same worksheet.
+///
+/// An input with an element named like a serde key has no usable expectation,
+/// so the readers only run on it, to find panics.
+fn assert_readers_match(data: &[u8], expected: &Result<WorksheetXml, quick_xml::DeError>) {
+    let comparable = !has_serde_key_element(data);
     for mode in [ReaderMode::Auto, ReaderMode::Serde] {
         let options = WorksheetReadOptions {
             row_limit: None,
@@ -82,12 +97,15 @@ pub fn exercise_xml_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
             mode,
         };
         let direct = read_worksheet(data, &options, || Ok(Cursor::new(Vec::new())));
+        if !comparable {
+            continue;
+        }
         assert_eq!(
             direct.is_ok(),
-            worksheet.is_ok(),
-            "{mode:?} reader disagrees with serde: {direct:?} vs {worksheet:?}"
+            expected.is_ok(),
+            "{mode:?} reader disagrees with serde: {direct:?} vs {expected:?}"
         );
-        if let (Ok(direct), Ok(expected)) = (&direct, &worksheet) {
+        if let (Ok(direct), Ok(expected)) = (&direct, expected) {
             assert_eq!(
                 format!("{direct:?}"),
                 format!("{expected:?}"),
@@ -95,12 +113,29 @@ pub fn exercise_xml_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
             );
         }
     }
+}
 
-    (
-        outcome(parse_a1_reference(text)),
-        outcome(CompactCellRef::new(text)),
-        outcome(worksheet),
-    )
+/// Reports whether an element in `data` has a local name that starts with `@`
+/// or `$`.
+///
+/// Such input is not well-formed XML. quick-xml reads it anyway, and its serde
+/// layer names attributes `@name` and content `$text` or `$value`, so it
+/// cannot tell such an element from the attribute or content.
+fn has_serde_key_element(data: &[u8]) -> bool {
+    let mut reader = quick_xml::Reader::from_reader(data);
+    reader.config_mut().check_end_names = false;
+    reader.config_mut().allow_unmatched_ends = true;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                if tag.local_name().as_ref().starts_with(['@', '$']) {
+                    return true;
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Exercises formula parsing and the budgeted evaluator entry point.
@@ -420,10 +455,57 @@ pub fn exercise_worksheet_write_input(data: &[u8]) -> Outcome {
     reader.config_mut().check_end_names = true;
     loop {
         match reader.read_event() {
-            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(error) => panic!("the written worksheet is not well-formed: {error}"),
         }
     }
     Outcome::Accepted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compares `xml` with the worksheet that serde reads from `expected`.
+    fn compare(xml: &str, expected: &str) {
+        let expected = quick_xml::de::from_str::<WorksheetXml>(expected);
+        assert!(expected.is_ok());
+        assert_readers_match(xml.as_bytes(), &expected);
+    }
+
+    const ROW_1: &str = r#"<worksheet><sheetData><row r="1"/></sheetData></worksheet>"#;
+    const ROW_2: &str = r#"<worksheet><sheetData><row r="2"/></sheetData></worksheet>"#;
+
+    #[test]
+    #[should_panic(expected = "reader value")]
+    fn a_value_mismatch_in_ordinary_input_is_reported() {
+        compare(ROW_1, ROW_2);
+    }
+
+    #[test]
+    #[should_panic(expected = "reader disagrees with serde")]
+    fn an_acceptance_mismatch_in_ordinary_input_is_reported() {
+        compare("<worksheet><sheetData>", ROW_1);
+    }
+
+    #[test]
+    fn only_elements_named_like_serde_keys_are_not_compared() {
+        compare("<worksheet><@xmlns/><sheetData/></worksheet>", ROW_1);
+        for skipped in [
+            "<a><@b/></a>",
+            "<a><x:@b></a>",
+            "<a></b><$text>1</$text></a>",
+        ] {
+            assert!(has_serde_key_element(skipped.as_bytes()), "{skipped}");
+        }
+        for compared in [
+            ROW_1,
+            r#"<a b="<@c>">@d $e</a>"#,
+            "<a><!-- <@b/> --></a>",
+            "<a><![CDATA[<$text>]]></a>",
+        ] {
+            assert!(!has_serde_key_element(compared.as_bytes()), "{compared}");
+        }
+    }
 }

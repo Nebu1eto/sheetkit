@@ -32,6 +32,16 @@
     "node": true,
     "es2024": true
   },
+  "overrides": [
+    {
+      // VitePress loads theme CSS through a side-effect import, so the rule
+      // accepts stylesheets there and nowhere else.
+      "files": ["docs/.vitepress/theme/**"],
+      "rules": {
+        "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }]
+      }
+    }
+  ],
   "options": {
     "denyWarnings": true,
     "reportUnusedDisableDirectives": "error"
@@ -41,6 +51,8 @@
     "!/packages",
     "!/examples",
     "!/benchmarks",
+    "!/scripts",
+    "!/docs",
     "benchmarks/**/output",
     "benchmarks/node/fixtures",
     "benchmarks/node/results",

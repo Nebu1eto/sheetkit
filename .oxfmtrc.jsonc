@@ -8,6 +8,8 @@
     "!/packages",
     "!/examples",
     "!/benchmarks",
+    "!/scripts",
+    "!/docs",
     "!/package.json",
     "!/tsconfig.json",
     "!/typedoc.json",

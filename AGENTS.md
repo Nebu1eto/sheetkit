@@ -81,10 +81,13 @@ same set.
 ~~~~ bash
 cargo build --workspace
 cargo clippy --workspace -- -D warnings
+cargo clippy -p sheetkit --features cli -- -D warnings
+cargo clippy -p sheetkit-core --all-targets -- -D warnings   # without encryption
 cargo fmt --check
 cargo test --workspace --features sheetkit-core/encryption
+cargo test -p sheetkit --features cli
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
-pnpm check            # oxlint + oxfmt --check + hongdown --check + vendored rule typecheck
+pnpm check            # oxlint + oxfmt --check + hongdown --check + typecheck of lint rules, scripts, examples
 pnpm lint:md          # hongdown --check (Markdown lint and format gate)
 pnpm format:md        # hongdown --write (format Markdown files)
 pnpm -r build         # node (napi build -> tsc --noEmit -> tsdown), wasm, browser, examples/web
@@ -100,6 +103,10 @@ pnpm docs:build       # rustdoc (warnings are errors) + typedoc + VitePress
 
 Optional, not a gate (CI does not run it): `pnpm test:heavy` runs the
 large-input tests with `SHEETKIT_HEAVY_TESTS=1`; see docs/contributing.md.
+
+`SHEETKIT_DIFF_CASES` sets the number of generated cases of the differential
+tests in `sheetkit-core`. Set it to a small number such as 500 for a quick local
+run; the weekly Fuzz workflow runs the full counts in release mode.
 
 `pnpm check:write` applies lint autofixes and formatting. Update `docs/` when a
 public API changes.

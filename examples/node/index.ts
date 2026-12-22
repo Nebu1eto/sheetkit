@@ -223,7 +223,7 @@ wb.protectWorkbook({
 console.log('[Phase 10] Workbook protection set');
 
 // ── Save ──
-wb.save('output.xlsx');
+await wb.save('output.xlsx');
 
 console.log('\noutput.xlsx has been created!');
 
@@ -231,7 +231,7 @@ console.log('Sheet list:', wb.sheetNames);
 
 // ── Phase 11: Encryption ──
 // Save with password (Agile Encryption: AES-256-CBC + SHA-512)
-wb.saveWithPassword('output_encrypted.xlsx', 'secret123');
+await wb.saveWithPassword('output_encrypted.xlsx', 'secret123');
 
 console.log('\n[Phase 11] Encrypted file saved: output_encrypted.xlsx');
 

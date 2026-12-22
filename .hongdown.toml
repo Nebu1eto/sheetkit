@@ -6,8 +6,6 @@ exclude = [
   "docs/.vitepress/**",
   "docs/public/**",
   "docs/typescript-api/**",
-  "docs/plans/**",
-  "docs/security/**",
   "vendor/**",
   "tools/oxlint/anti-slop/**",
   "benchmarks/*/RESULTS.md",

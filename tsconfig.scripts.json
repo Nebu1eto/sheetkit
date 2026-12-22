@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node", "vite/client"],
+    "typeRoots": ["./benchmarks/node/node_modules/@types", "./node_modules"],
+    "paths": {
+      "@sheetkit/node": ["./packages/sheetkit/index.ts"]
+    }
+  },
+  "include": [
+    "scripts/**/*.ts",
+    "examples/node/*.ts",
+    "benchmarks/node/*.ts",
+    "docs/.vitepress/config.mts",
+    "docs/.vitepress/config/*.mts",
+    "docs/.vitepress/theme/*.ts"
+  ]
+}

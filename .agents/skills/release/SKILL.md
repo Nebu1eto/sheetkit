@@ -30,8 +30,10 @@ Before starting a release:
 
     ~~~~ bash
     cargo build --workspace
-    cargo test --workspace
-    cargo clippy --workspace
+    cargo test --workspace --features sheetkit-core/encryption
+    cargo test -p sheetkit --features cli
+    cargo clippy --workspace -- -D warnings
+    cargo clippy -p sheetkit --features cli -- -D warnings
     cargo fmt --check
     ~~~~
 
@@ -48,7 +50,8 @@ Before starting a release:
     pnpm -r test
     ~~~~
 
-    `pnpm check` runs oxlint and oxfmt (linter + formatter).
+    `pnpm check` runs oxlint, oxfmt, hongdown, and the type checks of the
+    lint rules and scripts.
     `pnpm -r test` runs the Vitest suites of `@sheetkit/node`,
     `@sheetkit/wasm`, and `@sheetkit/browser`. Also run the two
     WebAssembly lanes:
@@ -187,14 +190,19 @@ Run these commands in order to rebuild everything with the new version:
 pnpm install
 pnpm -r build
 cargo build --workspace
+cargo metadata --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
 ~~~~
+
+The builds write the new version into `Cargo.lock` and
+`packages/sheetkit/binding.js`. The last command does the same for
+`fuzz/Cargo.lock`, which belongs to a separate Cargo workspace.
 
 Then run lint/format checks:
 
 ~~~~ bash
 pnpm check:write
 cargo fmt --check
-cargo clippy --workspace
+cargo clippy --workspace -- -D warnings
 ~~~~
 
 If `pnpm check:write` modifies any files, those changes should be
@@ -203,7 +211,7 @@ included in the release commit.
 Finally, run the test suites:
 
 ~~~~ bash
-cargo test --workspace
+cargo test --workspace --features sheetkit-core/encryption
 pnpm -r test
 pnpm test:wasm
 pnpm test:browser
@@ -219,11 +227,12 @@ Do **not** use `git add -A` or `git add .`.
 Files to stage:
 
 ~~~~ bash
-git add Cargo.toml Cargo.lock \
+git add Cargo.toml Cargo.lock fuzz/Cargo.lock \
   vendor/zip/Cargo.toml \
   vendor/zip/Cargo.toml.orig \
   packages/sheetkit/Cargo.toml \
   packages/sheetkit/package.json \
+  packages/sheetkit/binding.js \
   packages/darwin-arm64/package.json \
   packages/darwin-x64/package.json \
   packages/linux-arm64-gnu/package.json \
@@ -252,10 +261,11 @@ git add README.md README.ko.md \
 
 Also stage any files modified by `pnpm check:write` or `cargo fmt`.
 
-Commit with the message:
+Commit with the `commit` skill, which adds the body and the trailers, and
+this subject:
 
-~~~~ bash
-git commit -m "release: vX.Y.Z"
+~~~~ text
+[*] release: vX.Y.Z
 ~~~~
 
 
@@ -278,6 +288,12 @@ Push the commit and tag together:
 ~~~~ bash
 git push origin main vX.Y.Z
 ~~~~
+
+The tagged commit must be the last commit of the push, because CI runs only
+for that one. The release workflow waits up to two hours for CI to succeed on
+the tagged commit and publishes nothing before that. If CI fails for a reason
+unrelated to the commit, rerun it, and then rerun the failed jobs of the
+release workflow.
 
 
 Step 6: Create GitHub draft release
@@ -343,7 +359,7 @@ Version format reference
  -  Tags use the `v` prefix: `v0.3.0`, `v1.0.0`
  -  Cargo.toml versions omit the prefix: `0.3.0`, `1.0.0`
  -  package.json versions omit the prefix: `0.3.0`, `1.0.0`
- -  Commit message format: `release: vX.Y.Z`
+ -  Commit subject format: `[*] release: vX.Y.Z`
  -  Tag message format: `vX.Y.Z`
 
 
@@ -397,11 +413,12 @@ Checklist summary
     `examples/web/package.json`
  -  [ ] Version bumped in READMEs and docs
  -  [ ] `pnpm install` and `pnpm -r build` succeed
- -  [ ] `cargo build --workspace` succeeds
+ -  [ ] `cargo build --workspace` succeeds, and `fuzz/Cargo.lock` has the
+    new version
  -  [ ] `pnpm check:write` and `cargo fmt --check` pass
- -  [ ] `cargo test --workspace` passes
+ -  [ ] `cargo test --workspace --features sheetkit-core/encryption` passes
  -  [ ] `pnpm -r test`, `pnpm test:wasm`, and `pnpm test:browser` pass
- -  [ ] Committed with message `release: vX.Y.Z`
+ -  [ ] Committed with subject `[*] release: vX.Y.Z`
  -  [ ] Tag `vX.Y.Z` created with `-m "vX.Y.Z"`
  -  [ ] Pushed commit and tag to `origin`
  -  [ ] GitHub draft release created with changelog

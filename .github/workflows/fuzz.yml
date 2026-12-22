@@ -17,8 +17,10 @@ on:
         required: false
         default: "1800"
 
+# actions: read lets a run download the corpus of an earlier run.
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: fuzz-${{ github.ref }}
@@ -56,15 +58,37 @@ jobs:
           rustup toolchain install nightly --profile minimal
           cargo +nightly install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
 
-      - name: Use the workspace dependency versions
-        run: |
-          if [ -f Cargo.lock ]; then cp Cargo.lock fuzz/Cargo.lock; fi
+      # cargo fuzz has no --locked option; this fails first if fuzz/Cargo.lock
+      # does not match the manifests.
+      - name: Check fuzz/Cargo.lock
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
 
       # A build failure fails the job: the fuzz crate must not rot.
       - name: Build the target
         env:
           TARGET: ${{ matrix.target }}
         run: cargo +nightly fuzz build "$TARGET"
+
+      # Continues from the corpus that the latest run on main uploaded.
+      # Artifacts are used because a cache entry expires after seven days
+      # without use, which is the interval of this workflow.
+      - name: Restore the corpus
+        env:
+          TARGET: ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p fuzz-work/corpus fuzz-work/artifacts
+          runs=$(gh run list --workflow fuzz.yml --branch main --status completed \
+            --limit 10 --json databaseId --jq '.[].databaseId')
+          for run in $runs; do
+            if gh run download "$run" --name "fuzz-corpus-$TARGET" --dir fuzz-work/corpus; then
+              echo "Restored the corpus of run $run"
+              break
+            fi
+          done
+          cp security/fuzz-corpus/"$TARGET"/* fuzz-work/corpus/
+          echo "Starting with $(find fuzz-work/corpus -type f | wc -l) inputs"
 
       # -timeout reports a slow input; -rss_limit_mb does the same for memory.
       # Fork mode with the ignore flags keeps fuzzing after a crash, timeout or
@@ -77,8 +101,6 @@ jobs:
           case "$MAX_TOTAL_TIME" in
             '' | *[!0-9]*) echo "max_total_time must be a number of seconds" >&2; exit 1 ;;
           esac
-          mkdir -p fuzz-work/corpus fuzz-work/artifacts
-          cp security/fuzz-corpus/"$TARGET"/* fuzz-work/corpus/
           status=0
           cargo +nightly fuzz run "$TARGET" fuzz-work/corpus -- \
             -max_total_time="$MAX_TOTAL_TIME" \
@@ -91,6 +113,14 @@ jobs:
             -ignore_ooms=1 \
             -artifact_prefix="$PWD/fuzz-work/artifacts/" || status=$?
           echo "libFuzzer exit status: $status"
+
+      - name: Upload the corpus
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: fuzz-work/corpus/
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload crashes, timeouts and out-of-memory inputs
         if: always()
@@ -145,6 +175,37 @@ jobs:
           path: fuzz-current
           if-no-files-found: ignore
           retention-days: 30
+
+  # The generated reader, writer and range comparisons that every pull request
+  # runs with fewer cases.
+  differential:
+    name: Differential tests with full case counts
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+
+      - uses: jdx/mr-boxington-action@88acf2bb50552c7c508cbac13e5f8c576b95b1de # v1.7.3
+        with:
+          cache-key-suffix: differential
+
+      - name: Worksheet and shared-string readers and writers
+        env:
+          SHEETKIT_DIFF_CASES: "20000"
+        run: >-
+          cargo test --locked --release -p sheetkit-core --features encryption
+          --lib -- workbook::io::reader_differential workbook::io::writer_differential
+
+      - name: Formula ranges
+        env:
+          SHEETKIT_DIFF_CASES: "2000"
+        run: >-
+          cargo test --locked --release -p sheetkit-core --features encryption
+          --lib formula::range_differential
 
   node-codec:
     name: Node.js row-buffer codec
