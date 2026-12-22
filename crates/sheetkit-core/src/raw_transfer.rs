@@ -1290,6 +1290,7 @@ mod tests {
             reference: Some("B2:C3".to_string()),
             si: Some(7),
             value: Some("A2+$A$1".to_string()),
+            ..Default::default()
         }));
         let mut across = make_cell("C2", 3, CellTypeTag::None, Some("2"));
         across.f = Some(Box::new(CellFormula {
@@ -1361,6 +1362,7 @@ mod tests {
             reference: Some("A1:A2".to_string()),
             si: Some(3),
             value: Some(formula.to_string()),
+            ..Default::default()
         }));
         let ws = make_worksheet(vec![make_row(1, vec![master])]);
 
@@ -1387,6 +1389,7 @@ mod tests {
             reference: Some("A1:B1".to_string()),
             si: Some(4),
             value: Some(formula.to_string()),
+            ..Default::default()
         }));
         let mut follower = make_cell("B1", 2, CellTypeTag::None, Some("2"));
         follower.f = Some(Box::new(CellFormula {
@@ -1519,6 +1522,7 @@ mod tests {
             reference: Some("A1:XFD1048576".to_string()),
             si: Some(8),
             value: Some("A1+XFD1048576".to_string()),
+            ..Default::default()
         }));
         let mut follower = make_cell("XFD1048576", 16_384, CellTypeTag::None, Some("2"));
         follower.f = Some(Box::new(CellFormula {

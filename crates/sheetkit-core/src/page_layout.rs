@@ -325,6 +325,7 @@ pub fn insert_page_break(ws: &mut WorksheetXml, row: u32) -> Result<()> {
         id,
         max: Some(MAX_COLUMNS - 1),
         man: Some(true),
+        ..Default::default()
     });
 
     // Sort breaks by row number.
@@ -386,6 +387,7 @@ pub fn insert_column_page_break(ws: &mut WorksheetXml, column: u32) -> Result<()
         id,
         max: Some(MAX_ROWS - 1),
         man: Some(true),
+        ..Default::default()
     });
     cb.brk.sort_by_key(|b| b.id);
 
@@ -793,6 +795,7 @@ mod tests {
             id,
             max: None,
             man: Some(true),
+            ..Default::default()
         };
         let ws = WorksheetXml {
             row_breaks: Some(RowBreaks {

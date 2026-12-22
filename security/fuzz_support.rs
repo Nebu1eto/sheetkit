@@ -12,6 +12,7 @@ use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
 use sheetkit_xml::cell_ref::{parse_a1_reference, CompactCellRef};
 use sheetkit_xml::sheet_reader::{read_worksheet, ReaderMode, WorksheetReadOptions};
 use sheetkit_xml::worksheet::WorksheetXml;
+use sheetkit_xml::worksheet_capture::capture_into;
 use zip::read::Config;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -68,9 +69,12 @@ pub fn exercise_xml_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
         return (Outcome::Rejected, Outcome::Rejected, Outcome::Rejected);
     };
 
-    let worksheet = quick_xml::de::from_str::<WorksheetXml>(text);
+    let worksheet = quick_xml::de::from_str::<WorksheetXml>(text).and_then(|mut worksheet| {
+        capture_into(&mut worksheet, data)?;
+        Ok(worksheet)
+    });
     // The direct worksheet reader, and its serde path, must accept exactly
-    // what serde accepts and produce the same worksheet.
+    // what serde with the capture pass accepts and produce the same worksheet.
     for mode in [ReaderMode::Auto, ReaderMode::Serde] {
         let options = WorksheetReadOptions {
             row_limit: None,

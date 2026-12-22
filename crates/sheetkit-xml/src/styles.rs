@@ -52,11 +52,15 @@ pub(crate) fn lenient_u32<'de, D: Deserializer<'de>>(
     lenient(deserializer, parse_u32)
 }
 
-fn lenient_i32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i32>, D::Error> {
+pub(crate) fn lenient_i32<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
     lenient(deserializer, |text| text.trim().parse().ok())
 }
 
-fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+pub(crate) fn lenient_bool<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
     lenient(deserializer, crate::boolean::parse)
 }
 
@@ -287,7 +291,7 @@ pub fn parse_stylesheet_xml(xml: &str) -> Result<StyleSheet, DeError> {
 /// Namespaces that the root's `mc:Ignorable` lets a reader skip. The rewritten
 /// root has no such attribute, so fragments that use one of them carry their own.
 #[derive(Default)]
-struct IgnorablePrefixes {
+pub(crate) struct IgnorablePrefixes {
     /// Markup compatibility prefix and its namespace.
     compatibility: (String, String),
     /// Ignorable prefixes and their namespaces.
@@ -296,7 +300,7 @@ struct IgnorablePrefixes {
 
 impl IgnorablePrefixes {
     /// Collect them from the root element of `xml`.
-    fn of_root(xml: &str) -> Result<Self, DeError> {
+    pub(crate) fn of_root(xml: &str) -> Result<Self, DeError> {
         let mut reader = quick_xml::Reader::from_str(xml);
         let attributes = loop {
             match reader.read_event()? {
@@ -327,7 +331,7 @@ impl IgnorablePrefixes {
     }
 
     /// Mark the ignorable namespaces that `fragment` declares on its root.
-    fn keep_on(&self, fragment: &mut XmlFragment) {
+    pub(crate) fn keep_on(&self, fragment: &mut XmlFragment) {
         let used: Vec<&str> = self
             .prefixes
             .iter()

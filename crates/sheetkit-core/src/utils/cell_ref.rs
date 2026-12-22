@@ -7,7 +7,7 @@
 use crate::error::{Error, Result};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use sheetkit_xml::cell_ref::parse_a1_reference;
-use sheetkit_xml::worksheet::CompactCellRef;
+use sheetkit_xml::worksheet::{Cell, CompactCellRef, Row};
 
 /// Create a validated compact A1 reference from 1-based coordinates.
 pub(crate) fn compact_cell_ref(col: u32, row: u32) -> Result<CompactCellRef> {
@@ -35,8 +35,10 @@ fn compact_coordinates(reference: &CompactCellRef) -> (u32, u32) {
     (column, row)
 }
 
-/// Validate worksheet cell structure, then sort rows and cells, cache cell
-/// columns for binary search, and release excess cell capacity.
+/// Assign the positions that rows and cells without `r` take from the row or
+/// cell before them, validate worksheet cell structure, then sort rows and
+/// cells, cache cell columns for binary search, and release excess cell
+/// capacity.
 pub(crate) fn validate_and_index_worksheet(
     worksheet: &mut sheetkit_xml::worksheet::WorksheetXml,
 ) -> Result<()> {
@@ -53,10 +55,15 @@ pub(crate) fn validate_and_index_worksheet(
         )
     };
 
+    let mut previous_row = 0u32;
     for row in &mut worksheet.sheet_data.rows {
+        if row.r == Row::IMPLICIT {
+            row.r = previous_row + 1;
+        }
         if !(1..=MAX_ROWS).contains(&row.r) {
             return Err(Error::InvalidRowNumber(row.r));
         }
+        previous_row = row.r;
 
         let row_index = (row.r - 1) as usize;
         let row_word = row_index / u64::BITS as usize;
@@ -72,6 +79,13 @@ pub(crate) fn validate_and_index_worksheet(
         let mut last_column = 0u32;
         let mut uses_bitset = false;
         for index in 0..row.cells.len() {
+            if row.cells[index].col == Cell::IMPLICIT {
+                let column = last_column + 1;
+                if column > MAX_COLUMNS {
+                    return Err(Error::InvalidColumnNumber(column));
+                }
+                row.cells[index].r = compact_cell_ref(column, row.r)?;
+            }
             let cell = &row.cells[index];
             let (column, cell_row) = compact_coordinates(&cell.r);
             if cell_row != row.r {

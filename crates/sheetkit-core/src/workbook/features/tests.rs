@@ -799,6 +799,7 @@ fn test_whole_column_conditional_format_round_trips_and_deletes() {
         .push(sheetkit_xml::worksheet::ConditionalFormatting {
             sqref: "C:C".to_string(),
             cf_rules: vec![],
+            ..Default::default()
         });
     let buffer = wb.save_to_buffer().unwrap();
 

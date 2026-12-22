@@ -5,7 +5,9 @@
 //! small documents that quick-xml's serde deserializer parses. The result
 //! is the [`WorksheetXml`] the serde deserializer produces for the whole
 //! document, with the same errors, and the skipped-event budget applied per
-//! scope as `docs/architecture.md` defines it.
+//! scope as `docs/architecture.md` defines it. Once serde has accepted the
+//! small documents, [`capture_into`] adds the content it ignores from them;
+//! an error found there is reported last.
 //!
 //! Multiple faults in one document are reported in document order with one
 //! exception: worksheet elements before `sheetData` are parsed when
@@ -31,9 +33,10 @@ use crate::serde_emulation::{
     push_reference, version_sensitive, visit_attributes, Ns, SkipBuffer, StopAt,
 };
 use crate::worksheet::{
-    trim_cell_value, Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, Row, SheetData,
-    WorksheetXml,
+    explicit_row_number, normalize_cell_value, Cell, CellFormula, CellTypeTag, CompactCellRef,
+    InlineString, Row, SheetData, WorksheetXml,
 };
+use crate::worksheet_capture::capture_into;
 
 /// Which reader parses `sheetData`; `Auto` chooses, `Serde` forces the
 /// serde path (verification).
@@ -280,6 +283,10 @@ enum RowField {
     Hidden,
     CustomHeight,
     OutlineLevel,
+    Collapsed,
+    ThickTop,
+    ThickBot,
+    Ph,
 }
 
 impl RowField {
@@ -292,6 +299,10 @@ impl RowField {
             "@hidden" => Self::Hidden,
             "@customHeight" => Self::CustomHeight,
             "@outlineLevel" => Self::OutlineLevel,
+            "@collapsed" => Self::Collapsed,
+            "@thickTop" => Self::ThickTop,
+            "@thickBot" => Self::ThickBot,
+            "@ph" => Self::Ph,
             _ => return None,
         })
     }
@@ -305,6 +316,10 @@ impl RowField {
             Self::Hidden => "@hidden",
             Self::CustomHeight => "@customHeight",
             Self::OutlineLevel => "@outlineLevel",
+            Self::Collapsed => "@collapsed",
+            Self::ThickTop => "@thickTop",
+            Self::ThickBot => "@thickBot",
+            Self::Ph => "@ph",
         }
     }
 }
@@ -319,6 +334,10 @@ struct RowAttributes {
     hidden: Option<Option<bool>>,
     custom_height: Option<Option<bool>>,
     outline_level: Option<Option<u8>>,
+    collapsed: Option<Option<bool>>,
+    thick_top: Option<Option<bool>>,
+    thick_bot: Option<Option<bool>>,
+    ph: Option<Option<bool>>,
 }
 
 impl RowAttributes {
@@ -331,6 +350,10 @@ impl RowAttributes {
             RowField::Hidden => self.hidden.is_some(),
             RowField::CustomHeight => self.custom_height.is_some(),
             RowField::OutlineLevel => self.outline_level.is_some(),
+            RowField::Collapsed => self.collapsed.is_some(),
+            RowField::ThickTop => self.thick_top.is_some(),
+            RowField::ThickBot => self.thick_bot.is_some(),
+            RowField::Ph => self.ph.is_some(),
         }
     }
 }
@@ -371,15 +394,22 @@ struct CellAttributes {
     r: Option<CompactCellRef>,
     s: Option<Option<u32>>,
     t: Option<CellTypeTag>,
+    cm: Option<Option<u32>>,
+    vm: Option<Option<u32>>,
+    ph: Option<Option<bool>>,
 }
 
-/// Formula attributes; the outer `Option` records presence for duplicates.
+/// The formula built from its attributes and a bit per attribute key of
+/// [`FORMULA_ATTRIBUTES`] that was present, for duplicates.
 #[derive(Default)]
 struct FormulaAttributes {
-    t: Option<String>,
-    reference: Option<String>,
-    si: Option<Option<u32>>,
+    formula: CellFormula,
+    seen: u16,
 }
+
+const FORMULA_ATTRIBUTES: [&str; 12] = [
+    "t", "ref", "si", "aca", "dt2D", "dtr", "del1", "del2", "r1", "r2", "ca", "bx",
+];
 
 struct CellBuild {
     attributes: CellAttributes,
@@ -486,6 +516,28 @@ struct ProbeCustomHeight {
 struct ProbeOutlineLevel {
     #[serde(rename = "@outlineLevel")]
     value: Option<u8>,
+}
+
+/// Probe documents for the row attributes that read leniently.
+macro_rules! lenient_bool_probes {
+    ($($probe:ident = $key:literal),* $(,)?) => {$(
+        #[derive(Deserialize)]
+        struct $probe {
+            #[serde(
+                rename = $key,
+                default,
+                deserialize_with = "crate::styles::lenient_bool"
+            )]
+            value: Option<bool>,
+        }
+    )*};
+}
+
+lenient_bool_probes! {
+    ProbeCollapsed = "@collapsed",
+    ProbeThickTop = "@thickTop",
+    ProbeThickBot = "@thickBot",
+    ProbePh = "@ph",
 }
 
 fn parse_with<B: BufRead, T: DeserializeOwned>(
@@ -636,7 +688,8 @@ impl<'de> serde::Deserializer<'de> for FieldCapture {
     }
 }
 
-/// Put the fields of `tail` into `head`; a field is in at most one of them.
+/// Put the fields of `tail` into `head`; a typed field is in at most one of
+/// them, and captured children keep their document order.
 fn merge(head: &mut WorksheetXml, tail: WorksheetXml) {
     let WorksheetXml {
         xmlns: _,
@@ -663,6 +716,8 @@ fn merge(head: &mut WorksheetXml, tail: WorksheetXml) {
         legacy_drawing,
         controls,
         table_parts,
+        opaque,
+        ext_lst,
     } = tail;
     fn take<T>(target: &mut Option<T>, value: Option<T>) {
         if target.is_none() {
@@ -692,6 +747,8 @@ fn merge(head: &mut WorksheetXml, tail: WorksheetXml) {
     take(&mut head.legacy_drawing, legacy_drawing);
     take(&mut head.controls, controls);
     take(&mut head.table_parts, table_parts);
+    head.opaque.extend(opaque);
+    head.ext_lst.extend(ext_lst);
 }
 
 struct SerdeSpool<S: Read + Write + Seek> {
@@ -716,6 +773,8 @@ struct Machine<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> {
     conditional_formatting_seen: bool,
     sheet_data_done: bool,
     head: Option<WorksheetXml>,
+    /// The document `head` was parsed from.
+    head_document: Vec<u8>,
     sheet_scope: Option<NamespaceResolver>,
     sheet_data_name: String,
     rows: Vec<Row>,
@@ -756,6 +815,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             conditional_formatting_seen: false,
             sheet_data_done: false,
             head: None,
+            head_document: Vec::new(),
             sheet_scope: None,
             sheet_data_name: String::new(),
             rows: Vec::new(),
@@ -899,6 +959,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
     fn finish_skeleton(&mut self) -> Result<WorksheetXml, Fail> {
         let mut worksheet: WorksheetXml =
             parse_with(&self.skeleton[..], self.limit(), None).map_err(Fail::Value)?;
+        capture_into(&mut worksheet, &self.skeleton).map_err(Fail::Value)?;
         worksheet.sheet_data.rows = std::mem::take(&mut self.rows);
         Ok(worksheet)
     }
@@ -924,6 +985,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         let worksheet: WorksheetXml =
             parse_with(&head[..], self.limit(), None).map_err(Fail::Value)?;
         self.head = Some(worksheet);
+        self.head_document = head;
         self.head_fields.push("sheetData");
         self.ns.push(start, may_bind(start)).map_err(Fail::Value)?;
         self.sheet_scope = Some(self.ns.snapshot());
@@ -1081,7 +1143,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             self.tail.push(b'>');
             field
         });
-        let tail: WorksheetXml =
+        let mut tail: WorksheetXml =
             parse_with(&self.tail[..], self.limit(), None).map_err(Fail::Value)?;
         if let Some(field) = duplicate_field {
             return Err(Fail::Value(duplicate(field)));
@@ -1093,6 +1155,8 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             .head
             .take()
             .ok_or_else(|| Fail::Value(missing("sheetData")))?;
+        capture_into(&mut worksheet, &self.head_document).map_err(Fail::Value)?;
+        capture_into(&mut tail, &self.tail).map_err(Fail::Value)?;
         merge(&mut worksheet, tail);
         worksheet.sheet_data.rows = std::mem::take(&mut self.rows);
         Ok(worksheet)
@@ -1369,6 +1433,10 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                 "hidden" => RowField::Hidden,
                 "customHeight" => RowField::CustomHeight,
                 "outlineLevel" => RowField::OutlineLevel,
+                "collapsed" => RowField::Collapsed,
+                "thickTop" => RowField::ThickTop,
+                "thickBot" => RowField::ThickBot,
+                "ph" => RowField::Ph,
                 _ => return Ok(()),
             };
             if row.is_set(field) {
@@ -1376,13 +1444,17 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             }
             let value = attr_value(key, &attribute.value, version)?;
             match field {
-                RowField::R => row.r = Some(parse_simple_str(&value)?),
+                RowField::R => row.r = Some(explicit_row_number(parse_simple_str(&value)?)),
                 RowField::S => row.s = Some(parse_simple_str(&value)?),
                 RowField::CustomFormat => row.custom_format = Some(parse_bool_option(&value)?),
                 RowField::Ht => row.ht = Some(parse_simple_str(&value)?),
                 RowField::Hidden => row.hidden = Some(parse_bool_option(&value)?),
                 RowField::CustomHeight => row.custom_height = Some(parse_bool_option(&value)?),
                 RowField::OutlineLevel => row.outline_level = Some(parse_simple_str(&value)?),
+                RowField::Collapsed => row.collapsed = Some(crate::boolean::parse(&value)),
+                RowField::ThickTop => row.thick_top = Some(crate::boolean::parse(&value)),
+                RowField::ThickBot => row.thick_bot = Some(crate::boolean::parse(&value)),
+                RowField::Ph => row.ph = Some(crate::boolean::parse(&value)),
             }
             Ok(())
         });
@@ -1407,15 +1479,18 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             }
         }
         let attributes = std::mem::take(&mut self.row.attributes);
-        let r = attributes.r.ok_or_else(|| Fail::Value(missing("@r")))?;
         self.rows.push(Row {
-            r,
+            r: attributes.r.unwrap_or(Row::IMPLICIT),
             s: attributes.s.flatten(),
             custom_format: attributes.custom_format.flatten(),
             ht: attributes.ht.flatten(),
             hidden: attributes.hidden.flatten(),
             custom_height: attributes.custom_height.flatten(),
             outline_level: attributes.outline_level.flatten(),
+            collapsed: attributes.collapsed.flatten(),
+            thick_top: attributes.thick_top.flatten(),
+            thick_bot: attributes.thick_bot.flatten(),
+            ph: attributes.ph.flatten(),
             cells: std::mem::take(&mut self.row.cells),
         });
         self.ns.pop();
@@ -1644,9 +1719,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
 
     fn begin_cell(&mut self, start: &BytesStart<'_>, empty: bool) -> Result<(), Fail> {
         let cell = &mut self.cell;
-        cell.attributes.r = None;
-        cell.attributes.s = None;
-        cell.attributes.t = None;
+        cell.attributes = CellAttributes::default();
         cell.f = None;
         cell.v = None;
         cell.is = None;
@@ -1712,6 +1785,27 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     }
                     let value = attr_value(key, &attribute.value, version)?;
                     cell.t = Some(parse_simple_str(&value)?);
+                }
+                "cm" => {
+                    if cell.cm.is_some() {
+                        return Err(duplicate("@cm"));
+                    }
+                    let value = attr_value(key, &attribute.value, version)?;
+                    cell.cm = Some(value.trim().parse().ok());
+                }
+                "vm" => {
+                    if cell.vm.is_some() {
+                        return Err(duplicate("@vm"));
+                    }
+                    let value = attr_value(key, &attribute.value, version)?;
+                    cell.vm = Some(value.trim().parse().ok());
+                }
+                "ph" => {
+                    if cell.ph.is_some() {
+                        return Err(duplicate("@ph"));
+                    }
+                    let value = attr_value(key, &attribute.value, version)?;
+                    cell.ph = Some(crate::boolean::parse(&value));
                 }
                 _ => {}
             }
@@ -1805,7 +1899,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     let text = std::mem::take(&mut self.cell.text);
                     match self.cell.part {
                         CellPart::V => {
-                            self.cell.v = Some(trim_cell_value(text));
+                            self.cell.v = Some(text);
                             self.cell.part = CellPart::Top;
                         }
                         CellPart::F => {
@@ -1912,41 +2006,38 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     return None;
                 }
                 let mut attributes = FormulaAttributes::default();
-                visit_attributes(start, &mut attributes, |formula, attribute| {
+                visit_attributes(start, &mut attributes, |state, attribute| {
                     let key = attribute.key.as_ref();
-                    match attribute_key(key) {
-                        "t" => {
-                            if formula.t.is_some() {
-                                return Err(duplicate("@t"));
-                            }
-                            formula.t =
-                                Some(attr_value(key, &attribute.value, version)?.into_owned());
-                        }
-                        "ref" => {
-                            if formula.reference.is_some() {
-                                return Err(duplicate("@ref"));
-                            }
-                            formula.reference =
-                                Some(attr_value(key, &attribute.value, version)?.into_owned());
-                        }
-                        "si" => {
-                            if formula.si.is_some() {
-                                return Err(duplicate("@si"));
-                            }
-                            let value = attr_value(key, &attribute.value, version)?;
-                            formula.si = Some(parse_simple_str(&value)?);
-                        }
-                        _ => {}
+                    let name = attribute_key(key);
+                    let Some(index) = FORMULA_ATTRIBUTES.iter().position(|known| *known == name)
+                    else {
+                        return Ok(());
+                    };
+                    if state.seen & (1 << index) != 0 {
+                        // The cell is left to serde, which words the error.
+                        return Err(duplicate(FORMULA_ATTRIBUTES[index]));
+                    }
+                    state.seen |= 1 << index;
+                    let value = attr_value(key, &attribute.value, version)?;
+                    let formula = &mut state.formula;
+                    match name {
+                        "t" => formula.t = Some(value.into_owned()),
+                        "ref" => formula.reference = Some(value.into_owned()),
+                        "si" => formula.si = parse_simple_str(&value)?,
+                        "r1" => formula.r1 = Some(value.into_owned()),
+                        "r2" => formula.r2 = Some(value.into_owned()),
+                        "aca" => formula.aca = crate::boolean::parse(&value),
+                        "dt2D" => formula.dt2d = crate::boolean::parse(&value),
+                        "dtr" => formula.dtr = crate::boolean::parse(&value),
+                        "del1" => formula.del1 = crate::boolean::parse(&value),
+                        "del2" => formula.del2 = crate::boolean::parse(&value),
+                        "ca" => formula.ca = crate::boolean::parse(&value),
+                        _ => formula.bx = crate::boolean::parse(&value),
                     }
                     Ok(())
                 })
                 .ok()?;
-                self.cell.f = Some(CellFormula {
-                    t: attributes.t,
-                    reference: attributes.reference,
-                    si: attributes.si.flatten(),
-                    ..Default::default()
-                });
+                self.cell.f = Some(attributes.formula);
                 self.cell.text.clear();
                 self.cell.part = CellPart::F;
             }
@@ -1982,18 +2073,26 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
     }
 
     fn finish_cell(&mut self) -> Result<(), Fail> {
-        let Some(r) = self.cell.attributes.r.take() else {
-            return self.trigger();
-        };
         self.ns.pop();
         self.cell.scopes = 0;
+        let attributes = std::mem::take(&mut self.cell.attributes);
+        let t = attributes.t.unwrap_or_default();
+        let mut v = self.cell.v.take();
+        normalize_cell_value(t, &mut v);
         let cell = Cell {
-            r,
-            col: 0,
-            s: self.cell.attributes.s.take().flatten(),
-            t: self.cell.attributes.t.take().unwrap_or_default(),
+            r: attributes.r.unwrap_or_default(),
+            col: if attributes.r.is_some() {
+                0
+            } else {
+                Cell::IMPLICIT
+            },
+            s: attributes.s.flatten(),
+            t,
+            cm: attributes.cm.flatten().unwrap_or(0),
+            vm: attributes.vm.flatten().unwrap_or(0),
+            ph: attributes.ph.flatten().unwrap_or(false),
             f: self.cell.f.take().map(Box::new),
-            v: self.cell.v.take(),
+            v,
             is: self.cell.is.take().map(Box::new),
         };
         self.row.cells.push(cell);
@@ -2075,7 +2174,10 @@ fn probe_into<B: BufRead>(
     attributes: &mut RowAttributes,
 ) -> Result<(), DeError> {
     match field {
-        RowField::R => attributes.r = Some(parse_with::<_, ProbeR>(reader, limit, scope)?.value),
+        RowField::R => {
+            let number = parse_with::<_, ProbeR>(reader, limit, scope)?.value;
+            attributes.r = Some(explicit_row_number(number));
+        }
         RowField::S => attributes.s = Some(parse_with::<_, ProbeS>(reader, limit, scope)?.value),
         RowField::CustomFormat => {
             attributes.custom_format =
@@ -2092,6 +2194,21 @@ fn probe_into<B: BufRead>(
         RowField::OutlineLevel => {
             attributes.outline_level =
                 Some(parse_with::<_, ProbeOutlineLevel>(reader, limit, scope)?.value);
+        }
+        RowField::Collapsed => {
+            attributes.collapsed =
+                Some(parse_with::<_, ProbeCollapsed>(reader, limit, scope)?.value);
+        }
+        RowField::ThickTop => {
+            attributes.thick_top =
+                Some(parse_with::<_, ProbeThickTop>(reader, limit, scope)?.value);
+        }
+        RowField::ThickBot => {
+            attributes.thick_bot =
+                Some(parse_with::<_, ProbeThickBot>(reader, limit, scope)?.value);
+        }
+        RowField::Ph => {
+            attributes.ph = Some(parse_with::<_, ProbePh>(reader, limit, scope)?.value);
         }
     }
     Ok(())

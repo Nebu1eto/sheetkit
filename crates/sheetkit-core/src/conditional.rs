@@ -531,6 +531,7 @@ fn rule_to_xml(
             let mut cfvos = vec![CfVo {
                 value_type: min_type.as_str().to_string(),
                 val: min_value.clone(),
+                ..Default::default()
             }];
             let mut colors = vec![CfColor {
                 rgb: Some(min_color.clone()),
@@ -541,6 +542,7 @@ fn rule_to_xml(
                 cfvos.push(CfVo {
                     value_type: mt.as_str().to_string(),
                     val: mid_value.clone(),
+                    ..Default::default()
                 });
                 colors.push(CfColor {
                     rgb: mid_color.clone(),
@@ -551,6 +553,7 @@ fn rule_to_xml(
             cfvos.push(CfVo {
                 value_type: max_type.as_str().to_string(),
                 val: max_value.clone(),
+                ..Default::default()
             });
             colors.push(CfColor {
                 rgb: Some(max_color.clone()),
@@ -578,10 +581,12 @@ fn rule_to_xml(
                 CfVo {
                     value_type: min_type.as_str().to_string(),
                     val: min_value.clone(),
+                    ..Default::default()
                 },
                 CfVo {
                     value_type: max_type.as_str().to_string(),
                     val: max_value.clone(),
+                    ..Default::default()
                 },
             ];
             CfRule {
@@ -595,6 +600,7 @@ fn rule_to_xml(
                         rgb: Some(color.clone()),
                         ..Default::default()
                     }),
+                    ..Default::default()
                 }),
                 // No dxf_id: data bars do not use DXF.
                 ..Default::default()
@@ -1101,6 +1107,7 @@ pub(crate) fn set_conditional_format_with_scan_limit(
     ws.conditional_formatting.push(ConditionalFormatting {
         sqref,
         cf_rules: xml_rules,
+        ..Default::default()
     });
 
     Ok(())
@@ -2707,10 +2714,12 @@ mod tests {
             ws.conditional_formatting.push(ConditionalFormatting {
                 sqref: stored.to_string(),
                 cf_rules: vec![],
+                ..Default::default()
             });
             ws.conditional_formatting.push(ConditionalFormatting {
                 sqref: "Z9".to_string(),
                 cf_rules: vec![],
+                ..Default::default()
             });
             delete_conditional_format(&mut ws, target).unwrap();
             assert_eq!(ws.conditional_formatting.len(), 1, "{stored} by {target}");

@@ -5,11 +5,22 @@
 use std::fmt;
 
 use serde::de::Deserializer;
-use serde::ser::Serializer;
+use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cell_ref::CompactCellRef;
 use crate::namespaces;
+use crate::raw::XmlFragment;
+use crate::worksheet_capture::OpaqueChild;
+
+/// Read an optional decimal attribute; an unparsable or non-finite value reads
+/// as absent, so that it cannot make a worksheet unreadable.
+fn lenient_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text
+        .and_then(|text| text.trim().parse().ok())
+        .filter(|value: &f64| value.is_finite()))
+}
 
 /// Worksheet root element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +102,18 @@ pub struct WorksheetXml {
 
     #[serde(rename = "tableParts", skip_serializing_if = "Option::is_none")]
     pub table_parts: Option<TableParts>,
+
+    /// Top-level children SheetKit does not model, in source order, each
+    /// tagged with its schema slot. Not handled by serde: filled by
+    /// [`capture_into`](crate::worksheet_capture::capture_into) and written by
+    /// [`write_worksheet`](crate::sheet_writer::write_worksheet).
+    #[serde(skip)]
+    pub opaque: Vec<OpaqueChild>,
+
+    /// The children of the worksheet's `extLst`, in source order. Handled like
+    /// [`Self::opaque`].
+    #[serde(skip)]
+    pub ext_lst: Vec<XmlFragment>,
 }
 
 /// Sheet dimension reference.
@@ -111,7 +134,7 @@ pub struct SheetViews {
 }
 
 /// Individual sheet view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct SheetView {
     #[serde(
         rename = "@tabSelected",
@@ -157,6 +180,105 @@ pub struct SheetView {
     #[serde(rename = "@workbookViewId")]
     pub workbook_view_id: u32,
 
+    /// Whether the window panes are locked by workbook protection.
+    #[serde(
+        rename = "@windowProtection",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub window_protection: Option<bool>,
+
+    /// Whether zero values are shown.
+    #[serde(
+        rename = "@showZeros",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_zeros: Option<bool>,
+
+    /// Whether the sheet is laid out from right to left.
+    #[serde(
+        rename = "@rightToLeft",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub right_to_left: Option<bool>,
+
+    /// Whether page layout view shows the ruler.
+    #[serde(
+        rename = "@showRuler",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_ruler: Option<bool>,
+
+    /// Whether outline symbols are shown.
+    #[serde(
+        rename = "@showOutlineSymbols",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_outline_symbols: Option<bool>,
+
+    /// Whether grid lines use the default colour instead of `color_id`.
+    #[serde(
+        rename = "@defaultGridColor",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub default_grid_color: Option<bool>,
+
+    /// Whether page layout view shows the margins.
+    #[serde(
+        rename = "@showWhiteSpace",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_white_space: Option<bool>,
+
+    /// Indexed colour of the grid lines.
+    #[serde(
+        rename = "@colorId",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub color_id: Option<u32>,
+
+    /// Zoom percentage of normal view.
+    #[serde(
+        rename = "@zoomScaleNormal",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub zoom_scale_normal: Option<u32>,
+
+    /// Zoom percentage of page break preview.
+    #[serde(
+        rename = "@zoomScaleSheetLayoutView",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub zoom_scale_sheet_layout_view: Option<u32>,
+
+    /// Zoom percentage of page layout view.
+    #[serde(
+        rename = "@zoomScalePageLayoutView",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub zoom_scale_page_layout_view: Option<u32>,
+
     #[serde(rename = "pane", skip_serializing_if = "Option::is_none")]
     pub pane: Option<Pane>,
 
@@ -166,25 +288,169 @@ pub struct SheetView {
         deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub selection: Vec<Selection>,
+
+    /// Children SheetKit does not model (`pivotSelection`, `extLst`), written
+    /// after `selection`.
+    #[serde(skip)]
+    pub extra: Vec<XmlFragment>,
+}
+
+impl Serialize for SheetView {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            tab_selected,
+            show_grid_lines,
+            show_formulas,
+            show_row_col_headers,
+            zoom_scale,
+            view,
+            top_left_cell,
+            workbook_view_id,
+            window_protection,
+            show_zeros,
+            right_to_left,
+            show_ruler,
+            show_outline_symbols,
+            default_grid_color,
+            show_white_space,
+            color_id,
+            zoom_scale_normal,
+            zoom_scale_sheet_layout_view,
+            zoom_scale_page_layout_view,
+            pane,
+            selection,
+            extra,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        macro_rules! optional {
+            ($($key:literal => $value:ident),* $(,)?) => {
+                $(if let Some(value) = $value {
+                    map.serialize_entry($key, value)?;
+                })*
+            };
+        }
+        optional! {
+            "@tabSelected" => tab_selected,
+            "@showGridLines" => show_grid_lines,
+            "@showFormulas" => show_formulas,
+            "@showRowColHeaders" => show_row_col_headers,
+            "@zoomScale" => zoom_scale,
+            "@view" => view,
+            "@topLeftCell" => top_left_cell,
+        }
+        map.serialize_entry("@workbookViewId", workbook_view_id)?;
+        optional! {
+            "@windowProtection" => window_protection,
+            "@showZeros" => show_zeros,
+            "@rightToLeft" => right_to_left,
+            "@showRuler" => show_ruler,
+            "@showOutlineSymbols" => show_outline_symbols,
+            "@defaultGridColor" => default_grid_color,
+            "@showWhiteSpace" => show_white_space,
+            "@colorId" => color_id,
+            "@zoomScaleNormal" => zoom_scale_normal,
+            "@zoomScaleSheetLayoutView" => zoom_scale_sheet_layout_view,
+            "@zoomScalePageLayoutView" => zoom_scale_page_layout_view,
+            "pane" => pane,
+        }
+        map.serialize_entry("selection", selection)?;
+        for child in extra {
+            map.serialize_entry(&child.name, child)?;
+        }
+        map.end()
+    }
 }
 
 /// Pane definition for split or frozen panes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(from = "PaneRepr", into = "PaneRepr")]
 pub struct Pane {
-    #[serde(rename = "@xSplit", skip_serializing_if = "Option::is_none")]
+    /// Horizontal split position: frozen columns, or twentieths of a point,
+    /// rounded to a whole number.
     pub x_split: Option<u32>,
 
-    #[serde(rename = "@ySplit", skip_serializing_if = "Option::is_none")]
+    /// Vertical split position: frozen rows, or twentieths of a point, rounded
+    /// to a whole number.
     pub y_split: Option<u32>,
 
-    #[serde(rename = "@topLeftCell", skip_serializing_if = "Option::is_none")]
     pub top_left_cell: Option<String>,
 
-    #[serde(rename = "@activePane", skip_serializing_if = "Option::is_none")]
     pub active_pane: Option<String>,
 
-    #[serde(rename = "@state", skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+
+    /// The `xSplit` of the file when `x_split` cannot hold it exactly. Written
+    /// as long as it still rounds to `x_split`.
+    pub x_split_exact: Option<f64>,
+
+    /// The `ySplit` of the file, like [`Self::x_split_exact`].
+    pub y_split_exact: Option<f64>,
+}
+
+/// The attributes of a `pane` element as the schema types them.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Pane", expecting = "struct Pane")]
+struct PaneRepr {
+    #[serde(rename = "@xSplit", skip_serializing_if = "Option::is_none")]
+    x_split: Option<f64>,
+
+    #[serde(rename = "@ySplit", skip_serializing_if = "Option::is_none")]
+    y_split: Option<f64>,
+
+    #[serde(rename = "@topLeftCell", skip_serializing_if = "Option::is_none")]
+    top_left_cell: Option<String>,
+
+    #[serde(rename = "@activePane", skip_serializing_if = "Option::is_none")]
+    active_pane: Option<String>,
+
+    #[serde(rename = "@state", skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+}
+
+/// Split a pane position into the nearest whole number and, when that differs,
+/// the exact value. Positions outside `u32` saturate; `NaN` reads as absent.
+fn whole_split(position: Option<f64>) -> (Option<u32>, Option<f64>) {
+    let Some(position) = position.filter(|position| !position.is_nan()) else {
+        return (None, None);
+    };
+    let whole = position.round() as u32;
+    let exact = (f64::from(whole) != position).then_some(position);
+    (Some(whole), exact)
+}
+
+/// The position to write for the two halves [`whole_split`] returns.
+fn exact_split(whole: Option<u32>, exact: Option<f64>) -> Option<f64> {
+    exact
+        .filter(|exact| whole_split(Some(*exact)).0 == whole)
+        .or(whole.map(f64::from))
+}
+
+impl From<PaneRepr> for Pane {
+    fn from(repr: PaneRepr) -> Self {
+        let (x_split, x_split_exact) = whole_split(repr.x_split);
+        let (y_split, y_split_exact) = whole_split(repr.y_split);
+        Self {
+            x_split,
+            y_split,
+            top_left_cell: repr.top_left_cell,
+            active_pane: repr.active_pane,
+            state: repr.state,
+            x_split_exact,
+            y_split_exact,
+        }
+    }
+}
+
+impl From<Pane> for PaneRepr {
+    fn from(pane: Pane) -> Self {
+        Self {
+            x_split: exact_split(pane.x_split, pane.x_split_exact),
+            y_split: exact_split(pane.y_split, pane.y_split_exact),
+            top_left_cell: pane.top_left_cell,
+            active_pane: pane.active_pane,
+            state: pane.state,
+        }
+    }
 }
 
 /// Cell selection.
@@ -198,6 +464,15 @@ pub struct Selection {
 
     #[serde(rename = "@sqref", skip_serializing_if = "Option::is_none")]
     pub sqref: Option<String>,
+
+    /// Index of the range in `sqref` that holds the active cell.
+    #[serde(
+        rename = "@activeCellId",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub active_cell_id: Option<u32>,
 }
 
 /// Sheet properties.
@@ -214,11 +489,95 @@ pub struct SheetPr {
     )]
     pub filter_mode: Option<bool>,
 
+    /// Whether scrolling is synchronized horizontally with `sync_ref`.
+    #[serde(
+        rename = "@syncHorizontal",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub sync_horizontal: Option<bool>,
+
+    /// Whether scrolling is synchronized vertically with `sync_ref`.
+    #[serde(
+        rename = "@syncVertical",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub sync_vertical: Option<bool>,
+
+    /// Anchor cell of synchronized scrolling.
+    #[serde(rename = "@syncRef", skip_serializing_if = "Option::is_none")]
+    pub sync_ref: Option<String>,
+
+    /// Whether formulas are evaluated by Lotus transition rules.
+    #[serde(
+        rename = "@transitionEvaluation",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub transition_evaluation: Option<bool>,
+
+    /// Whether formulas are entered by Lotus transition rules.
+    #[serde(
+        rename = "@transitionEntry",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub transition_entry: Option<bool>,
+
+    /// Whether the sheet is published with the workbook.
+    #[serde(
+        rename = "@published",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub published: Option<bool>,
+
+    /// Whether conditional formats are evaluated.
+    #[serde(
+        rename = "@enableFormatConditionsCalculation",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub enable_format_conditions_calculation: Option<bool>,
+
     #[serde(rename = "tabColor", skip_serializing_if = "Option::is_none")]
     pub tab_color: Option<TabColor>,
 
     #[serde(rename = "outlinePr", skip_serializing_if = "Option::is_none")]
     pub outline_pr: Option<OutlinePr>,
+
+    /// Page setup properties (`pageSetUpPr`).
+    #[serde(rename = "pageSetUpPr", skip_serializing_if = "Option::is_none")]
+    pub page_set_up_pr: Option<PageSetUpPr>,
+}
+
+/// Page setup properties of a sheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PageSetUpPr {
+    /// Whether automatic page breaks are shown.
+    #[serde(
+        rename = "@autoPageBreaks",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub auto_page_breaks: Option<bool>,
+
+    /// Whether printing scales to the page counts of `pageSetup`.
+    #[serde(
+        rename = "@fitToPage",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub fit_to_page: Option<bool>,
 }
 
 /// Tab color specification.
@@ -232,6 +591,24 @@ pub struct TabColor {
 
     #[serde(rename = "@indexed", skip_serializing_if = "Option::is_none")]
     pub indexed: Option<u32>,
+
+    /// Whether the colour is chosen by the application.
+    #[serde(
+        rename = "@auto",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub auto: Option<bool>,
+
+    /// Lightening (positive) or darkening (negative) of the colour, -1 to 1.
+    #[serde(
+        rename = "@tint",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_f64"
+    )]
+    pub tint: Option<f64>,
 }
 
 /// Outline properties for grouping.
@@ -252,6 +629,24 @@ pub struct OutlinePr {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub summary_right: Option<bool>,
+
+    /// Whether outline levels apply the outline cell styles.
+    #[serde(
+        rename = "@applyStyles",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub apply_styles: Option<bool>,
+
+    /// Whether outline symbols are shown.
+    #[serde(
+        rename = "@showOutlineSymbols",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_outline_symbols: Option<bool>,
 }
 
 /// Sheet format properties.
@@ -276,6 +671,42 @@ pub struct SheetFormatPr {
 
     #[serde(rename = "@outlineLevelCol", skip_serializing_if = "Option::is_none")]
     pub outline_level_col: Option<u8>,
+
+    /// Characters of the default font that fit the default column width.
+    #[serde(
+        rename = "@baseColWidth",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub base_col_width: Option<u32>,
+
+    /// Whether rows are hidden by default.
+    #[serde(
+        rename = "@zeroHeight",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub zero_height: Option<bool>,
+
+    /// Whether rows have a thick top border by default.
+    #[serde(
+        rename = "@thickTop",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub thick_top: Option<bool>,
+
+    /// Whether rows have a thick bottom border by default.
+    #[serde(
+        rename = "@thickBottom",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub thick_bottom: Option<bool>,
 }
 
 /// Sheet protection settings.
@@ -411,6 +842,27 @@ pub struct SheetProtection {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub pivot_tables: Option<bool>,
+
+    /// Hash algorithm of the password (Excel 2013 and later).
+    #[serde(rename = "@algorithmName", skip_serializing_if = "Option::is_none")]
+    pub algorithm_name: Option<String>,
+
+    /// Base64 hash of the password.
+    #[serde(rename = "@hashValue", skip_serializing_if = "Option::is_none")]
+    pub hash_value: Option<String>,
+
+    /// Base64 salt of the password hash.
+    #[serde(rename = "@saltValue", skip_serializing_if = "Option::is_none")]
+    pub salt_value: Option<String>,
+
+    /// Number of hash iterations.
+    #[serde(
+        rename = "@spinCount",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub spin_count: Option<u32>,
 }
 
 /// Columns container.
@@ -456,6 +908,33 @@ pub struct Col {
 
     #[serde(rename = "@outlineLevel", skip_serializing_if = "Option::is_none")]
     pub outline_level: Option<u8>,
+
+    /// Whether the width was fitted to the content.
+    #[serde(
+        rename = "@bestFit",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub best_fit: Option<bool>,
+
+    /// Whether phonetic text is shown.
+    #[serde(
+        rename = "@phonetic",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub phonetic: Option<bool>,
+
+    /// Whether the outline group that this column summarizes is collapsed.
+    #[serde(
+        rename = "@collapsed",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub collapsed: Option<bool>,
 }
 
 /// Sheet data container holding all rows.
@@ -468,8 +947,13 @@ pub struct SheetData {
 /// A single row of cells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Row {
-    /// 1-based row number.
-    #[serde(rename = "@r")]
+    /// 1-based row number, or [`Row::IMPLICIT`] for a row read without `r`
+    /// whose position has not been assigned yet.
+    #[serde(
+        rename = "@r",
+        default = "implicit_row",
+        deserialize_with = "explicit_row"
+    )]
     pub r: u32,
 
     #[serde(rename = "@s", skip_serializing_if = "Option::is_none")]
@@ -505,19 +989,77 @@ pub struct Row {
     #[serde(rename = "@outlineLevel", skip_serializing_if = "Option::is_none")]
     pub outline_level: Option<u8>,
 
+    /// Whether the outline group that this row summarizes is collapsed.
+    #[serde(
+        rename = "@collapsed",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub collapsed: Option<bool>,
+
+    /// Whether a cell of the row has a medium or thick top border.
+    #[serde(
+        rename = "@thickTop",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub thick_top: Option<bool>,
+
+    /// Whether a cell of the row has a medium or thick bottom border.
+    #[serde(
+        rename = "@thickBot",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub thick_bot: Option<bool>,
+
+    /// Whether phonetic text is shown in the row.
+    #[serde(
+        rename = "@ph",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub ph: Option<bool>,
+
     #[serde(rename = "c", default)]
     pub cells: Vec<Cell>,
 }
 
+impl Row {
+    /// Value of [`Row::r`] for a row read without `r`, which stands directly
+    /// below the row before it in the file.
+    pub const IMPLICIT: u32 = u32::MAX;
+}
+
+fn implicit_row() -> u32 {
+    Row::IMPLICIT
+}
+
+/// A row number given in the file. The one value reserved for
+/// [`Row::IMPLICIT`] stays out of range as its neighbour.
+pub(crate) fn explicit_row_number(number: u32) -> u32 {
+    number.min(Row::IMPLICIT - 1)
+}
+
+fn explicit_row<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    u32::deserialize(deserializer).map(explicit_row_number)
+}
+
 /// A single cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "CellRepr")]
 pub struct Cell {
     /// Cell reference (e.g., "A1").
     #[serde(rename = "@r")]
     pub r: CompactCellRef,
 
     /// Cached 1-based column number parsed from `r`. Populated at load time
-    /// or at creation time to avoid repeated string parsing.
+    /// or at creation time to avoid repeated string parsing. A cell read
+    /// without `r` holds [`Cell::IMPLICIT`] until its position is assigned.
     #[serde(skip)]
     pub col: u32,
 
@@ -529,23 +1071,97 @@ pub struct Cell {
     #[serde(rename = "@t", default, skip_serializing_if = "CellTypeTag::is_none")]
     pub t: CellTypeTag,
 
+    /// 1-based index of the cell metadata record (dynamic arrays); 0 is none.
+    #[serde(rename = "@cm", skip_serializing_if = "is_zero")]
+    pub cm: u32,
+
+    /// 1-based index of the value metadata record (rich values); 0 is none.
+    #[serde(rename = "@vm", skip_serializing_if = "is_zero")]
+    pub vm: u32,
+
+    /// Whether phonetic text is shown.
+    #[serde(rename = "@ph", skip_serializing_if = "is_false")]
+    pub ph: bool,
+
     /// Cell formula. Declared before the value because CT_Cell is the
     /// sequence (f, v, is) and serde serializes in field order.
     #[serde(rename = "f", skip_serializing_if = "Option::is_none")]
     pub f: Option<Box<CellFormula>>,
 
     /// Cached cell value.
-    #[serde(
-        rename = "v",
-        default,
-        deserialize_with = "deserialize_cell_value",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "v", skip_serializing_if = "Option::is_none")]
     pub v: Option<String>,
 
     /// Inline string.
     #[serde(rename = "is", skip_serializing_if = "Option::is_none")]
     pub is: Option<Box<InlineString>>,
+}
+
+impl Cell {
+    /// Value of [`Cell::col`] for a cell read without `r`, which stands
+    /// directly to the right of the cell before it in the file. Its `r` holds a
+    /// placeholder.
+    pub const IMPLICIT: u32 = u32::MAX;
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// A `c` element as serde reads it.
+#[derive(Deserialize)]
+#[serde(rename = "Cell", expecting = "struct Cell")]
+struct CellRepr {
+    #[serde(rename = "@r")]
+    r: Option<CompactCellRef>,
+    #[serde(rename = "@s")]
+    s: Option<u32>,
+    #[serde(rename = "@t", default)]
+    t: CellTypeTag,
+    #[serde(
+        rename = "@cm",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    cm: Option<u32>,
+    #[serde(
+        rename = "@vm",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    vm: Option<u32>,
+    #[serde(
+        rename = "@ph",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    ph: Option<bool>,
+    f: Option<Box<CellFormula>>,
+    v: Option<String>,
+    is: Option<Box<InlineString>>,
+}
+
+impl From<CellRepr> for Cell {
+    fn from(repr: CellRepr) -> Self {
+        let mut v = repr.v;
+        normalize_cell_value(repr.t, &mut v);
+        Self {
+            r: repr.r.unwrap_or_default(),
+            col: if repr.r.is_some() { 0 } else { Self::IMPLICIT },
+            s: repr.s,
+            t: repr.t,
+            cm: repr.cm.unwrap_or(0),
+            vm: repr.vm.unwrap_or(0),
+            ph: repr.ph.unwrap_or(false),
+            f: repr.f,
+            v,
+            is: repr.is,
+        }
+    }
 }
 
 /// Cell data type tag, replacing `Option<String>` for zero-allocation matching.
@@ -600,24 +1216,25 @@ impl Serialize for CellTypeTag {
     }
 }
 
-/// Deserialize a cell `<v>` value with surrounding XML whitespace (space,
-/// tab, CR, LF) removed, so a padded number such as `<v> 10 </v>` still
-/// parses. The value is reused without copying when there is nothing to trim.
-fn deserialize_cell_value<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    let value = Option::<String>::deserialize(deserializer)?;
-    Ok(value.map(trim_cell_value))
+/// Whether `ch` is XML white space (space, tab, CR, LF).
+fn is_xml_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\r' | '\n')
 }
 
-/// Remove surrounding XML whitespace (space, tab, CR, LF) from a cell value,
-/// reusing the allocation when there is nothing to trim.
-pub(crate) fn trim_cell_value(value: String) -> String {
-    let trimmed = value.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-    if trimmed.len() == value.len() {
-        value
-    } else {
-        trimmed.to_owned()
+/// Bring the text of a `<v>` element into the form [`Cell::v`] holds for a
+/// cell of type `t`: surrounding XML white space is removed, so that a padded
+/// number such as `<v> 10 </v>` parses, except from the text result of a
+/// formula (`t="str"`), where it belongs to the value. A value with nothing to
+/// remove is left as it is, without copying.
+pub fn normalize_cell_value(t: CellTypeTag, v: &mut Option<String>) {
+    if t == CellTypeTag::FormulaString {
+        return;
+    }
+    if let Some(value) = v {
+        let trimmed = value.trim_matches(is_xml_space);
+        if trimmed.len() != value.len() {
+            *value = trimmed.to_owned();
+        }
     }
 }
 
@@ -666,6 +1283,77 @@ pub struct CellFormula {
     #[serde(rename = "@si", skip_serializing_if = "Option::is_none")]
     pub si: Option<u32>,
 
+    /// Whether every cell of an array formula is always calculated.
+    #[serde(
+        rename = "@aca",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub aca: Option<bool>,
+
+    /// Whether a data table has two input cells.
+    #[serde(
+        rename = "@dt2D",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub dt2d: Option<bool>,
+
+    /// Whether the input cell of a one-dimensional data table is a row input.
+    #[serde(
+        rename = "@dtr",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub dtr: Option<bool>,
+
+    /// Whether the first input cell of a data table was deleted.
+    #[serde(
+        rename = "@del1",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub del1: Option<bool>,
+
+    /// Whether the second input cell of a data table was deleted.
+    #[serde(
+        rename = "@del2",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub del2: Option<bool>,
+
+    /// First input cell of a data table.
+    #[serde(rename = "@r1", skip_serializing_if = "Option::is_none")]
+    pub r1: Option<String>,
+
+    /// Second input cell of a data table.
+    #[serde(rename = "@r2", skip_serializing_if = "Option::is_none")]
+    pub r2: Option<String>,
+
+    /// Whether the cell is calculated on the next recalculation.
+    #[serde(
+        rename = "@ca",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub ca: Option<bool>,
+
+    /// Whether the formula assigns a value to a name.
+    #[serde(
+        rename = "@bx",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub bx: Option<bool>,
+
     #[serde(rename = "$value", skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
 }
@@ -674,11 +1362,13 @@ pub struct CellFormula {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InlineString {
     /// Decoded text; written and read as `ST_Xstring` (see [`crate::xstring`]).
+    /// Text with surrounding white space is written with
+    /// `xml:space="preserve"`, without which readers may drop that space.
     #[serde(
         rename = "t",
         default,
         skip_serializing_if = "Option::is_none",
-        serialize_with = "crate::xstring::serialize_option",
+        serialize_with = "serialize_optional_text",
         deserialize_with = "crate::xstring::deserialize_option"
     )]
     pub t: Option<String>,
@@ -710,15 +1400,67 @@ pub struct PhoneticRun {
     #[serde(rename = "@eb", skip_serializing_if = "Option::is_none")]
     pub eb: Option<u32>,
 
-    #[serde(rename = "$value", default)]
+    /// The phonetic text (child `t`), written like [`InlineString::t`].
+    #[serde(
+        rename = "t",
+        default,
+        serialize_with = "serialize_text",
+        deserialize_with = "crate::xstring::deserialize"
+    )]
     pub value: String,
 }
 
+/// Whether `text` has surrounding white space, which a `t` element keeps
+/// reliably only with `xml:space="preserve"`.
+pub(crate) fn needs_space_preserved(text: &str) -> bool {
+    text.starts_with(is_xml_space) || text.ends_with(is_xml_space)
+}
+
+/// Serialize the content of a `t` element of an inline string.
+fn serialize_text<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if needs_space_preserved(value) {
+        let text = crate::shared_strings::T {
+            xml_space: Some("preserve".to_string()),
+            value: value.to_string(),
+        };
+        text.serialize(serializer)
+    } else {
+        crate::xstring::serialize(value, serializer)
+    }
+}
+
+/// [`serialize_text`] for an optional element.
+fn serialize_optional_text<S: Serializer>(
+    value: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(text) if needs_space_preserved(text) => serialize_text(text, serializer),
+        _ => crate::xstring::serialize_option(value, serializer),
+    }
+}
+
 /// Auto filter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct AutoFilter {
     #[serde(rename = "@ref")]
     pub reference: String,
+
+    /// Filter criteria and sort state (`filterColumn`, `sortState`,
+    /// `extLst`), in source order.
+    #[serde(skip)]
+    pub children: Vec<XmlFragment>,
+}
+
+impl Serialize for AutoFilter {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("@ref", &self.reference)?;
+        for child in &self.children {
+            map.serialize_entry(&child.name, child)?;
+        }
+        map.end()
+    }
 }
 
 /// Data validations container.
@@ -944,16 +1686,129 @@ pub struct PageSetup {
         skip_serializing_if = "Option::is_none"
     )]
     pub r_id: Option<String>,
+
+    /// Height of a custom paper size with its unit, such as `297mm`.
+    #[serde(rename = "@paperHeight", skip_serializing_if = "Option::is_none")]
+    pub paper_height: Option<String>,
+
+    /// Width of a custom paper size with its unit, such as `210mm`.
+    #[serde(rename = "@paperWidth", skip_serializing_if = "Option::is_none")]
+    pub paper_width: Option<String>,
+
+    /// Order of the printed pages: `downThenOver` or `overThenDown`.
+    #[serde(rename = "@pageOrder", skip_serializing_if = "Option::is_none")]
+    pub page_order: Option<String>,
+
+    /// Whether the defaults of the printer apply to missing settings.
+    #[serde(
+        rename = "@usePrinterDefaults",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub use_printer_defaults: Option<bool>,
+
+    /// Whether the sheet is printed in black and white.
+    #[serde(
+        rename = "@blackAndWhite",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub black_and_white: Option<bool>,
+
+    /// Whether the sheet is printed without graphics.
+    #[serde(
+        rename = "@draft",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub draft: Option<bool>,
+
+    /// How comments are printed: `none`, `asDisplayed` or `atEnd`.
+    #[serde(rename = "@cellComments", skip_serializing_if = "Option::is_none")]
+    pub cell_comments: Option<String>,
+
+    /// Whether `first_page_number` applies.
+    #[serde(
+        rename = "@useFirstPageNumber",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub use_first_page_number: Option<bool>,
+
+    /// How error values are printed: `displayed`, `blank`, `dash` or `NA`.
+    #[serde(rename = "@errors", skip_serializing_if = "Option::is_none")]
+    pub errors: Option<String>,
+
+    /// Number of copies.
+    #[serde(
+        rename = "@copies",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub copies: Option<u32>,
 }
 
 /// Header and footer for printing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct HeaderFooter {
+    /// Whether even pages use `even_header` and `even_footer`.
+    #[serde(
+        rename = "@differentOddEven",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub different_odd_even: Option<bool>,
+
+    /// Whether the first page uses `first_header` and `first_footer`.
+    #[serde(
+        rename = "@differentFirst",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub different_first: Option<bool>,
+
+    /// Whether header and footer scale with the sheet.
+    #[serde(
+        rename = "@scaleWithDoc",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub scale_with_doc: Option<bool>,
+
+    /// Whether header and footer align with the page margins.
+    #[serde(
+        rename = "@alignWithMargins",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub align_with_margins: Option<bool>,
+
     #[serde(rename = "oddHeader", skip_serializing_if = "Option::is_none")]
     pub odd_header: Option<String>,
 
     #[serde(rename = "oddFooter", skip_serializing_if = "Option::is_none")]
     pub odd_footer: Option<String>,
+
+    #[serde(rename = "evenHeader", skip_serializing_if = "Option::is_none")]
+    pub even_header: Option<String>,
+
+    #[serde(rename = "evenFooter", skip_serializing_if = "Option::is_none")]
+    pub even_footer: Option<String>,
+
+    #[serde(rename = "firstHeader", skip_serializing_if = "Option::is_none")]
+    pub first_header: Option<String>,
+
+    #[serde(rename = "firstFooter", skip_serializing_if = "Option::is_none")]
+    pub first_footer: Option<String>,
 }
 
 /// Print options.
@@ -990,6 +1845,15 @@ pub struct PrintOptions {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub vertical_centered: Option<bool>,
+
+    /// Whether `grid_lines` was set by the user.
+    #[serde(
+        rename = "@gridLinesSet",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub grid_lines_set: Option<bool>,
 }
 
 /// Row page breaks container.
@@ -1010,7 +1874,7 @@ pub struct RowBreaks {
 }
 
 /// Individual page break entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Break {
     #[serde(rename = "@id")]
     pub id: u32,
@@ -1025,6 +1889,24 @@ pub struct Break {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub man: Option<bool>,
+
+    /// Zero-based first column (row break) or row (column break) it spans.
+    #[serde(
+        rename = "@min",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub min: Option<u32>,
+
+    /// Whether a pivot table created the break.
+    #[serde(
+        rename = "@pt",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub pt: Option<bool>,
 }
 
 /// Drawing reference.
@@ -1063,10 +1945,19 @@ pub struct TablePart {
 }
 
 /// Conditional formatting container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConditionalFormatting {
     #[serde(rename = "@sqref")]
     pub sqref: String,
+
+    /// Whether the block belongs to a pivot table.
+    #[serde(
+        rename = "@pivot",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub pivot: Option<bool>,
 
     #[serde(
         rename = "cfRule",
@@ -1137,6 +2028,19 @@ pub struct CfRule {
     )]
     pub bottom: Option<bool>,
 
+    /// Date range of a `timePeriod` rule, such as `lastWeek`.
+    #[serde(rename = "@timePeriod", skip_serializing_if = "Option::is_none")]
+    pub time_period: Option<String>,
+
+    /// Standard deviations from the mean of an `aboveAverage` rule.
+    #[serde(
+        rename = "@stdDev",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_i32"
+    )]
+    pub std_dev: Option<i32>,
+
     #[serde(
         rename = "formula",
         default,
@@ -1153,6 +2057,15 @@ pub struct CfRule {
 
     #[serde(rename = "iconSet", skip_serializing_if = "Option::is_none")]
     pub icon_set: Option<CfIconSet>,
+
+    /// Extensions, which link the rule to its `x14` counterpart.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
 }
 
 /// Color scale definition for conditional formatting.
@@ -1184,6 +2097,24 @@ pub struct CfDataBar {
     )]
     pub show_value: Option<bool>,
 
+    /// Shortest bar as a percentage of the cell width.
+    #[serde(
+        rename = "@minLength",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub min_length: Option<u32>,
+
+    /// Longest bar as a percentage of the cell width.
+    #[serde(
+        rename = "@maxLength",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub max_length: Option<u32>,
+
     #[serde(
         rename = "cfvo",
         default,
@@ -1201,6 +2132,33 @@ pub struct CfIconSet {
     #[serde(rename = "@iconSet", skip_serializing_if = "Option::is_none")]
     pub icon_set: Option<String>,
 
+    /// Whether the cell value is shown next to the icon.
+    #[serde(
+        rename = "@showValue",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub show_value: Option<bool>,
+
+    /// Whether the thresholds are percentages.
+    #[serde(
+        rename = "@percent",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub percent: Option<bool>,
+
+    /// Whether the icons are used in reverse order.
+    #[serde(
+        rename = "@reverse",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub reverse: Option<bool>,
+
     #[serde(
         rename = "cfvo",
         default,
@@ -1217,6 +2175,15 @@ pub struct CfVo {
 
     #[serde(rename = "@val", skip_serializing_if = "Option::is_none")]
     pub val: Option<String>,
+
+    /// Whether the threshold itself belongs to the interval (default true).
+    #[serde(
+        rename = "@gte",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub gte: Option<bool>,
 }
 
 /// Color reference for conditional formatting.
@@ -1230,6 +2197,24 @@ pub struct CfColor {
 
     #[serde(rename = "@tint", skip_serializing_if = "Option::is_none")]
     pub tint: Option<f64>,
+
+    /// Whether the colour is chosen by the application.
+    #[serde(
+        rename = "@auto",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_bool"
+    )]
+    pub auto: Option<bool>,
+
+    /// Index into the indexed colour palette.
+    #[serde(
+        rename = "@indexed",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
+    pub indexed: Option<u32>,
 }
 
 impl Default for Cell {
@@ -1240,6 +2225,9 @@ impl Default for Cell {
             col: 1,
             s: None,
             t: CellTypeTag::None,
+            cm: 0,
+            vm: 0,
+            ph: false,
             f: None,
             v: None,
             is: None,
@@ -1274,6 +2262,8 @@ impl Default for WorksheetXml {
             legacy_drawing: None,
             controls: None,
             table_parts: None,
+            opaque: vec![],
+            ext_lst: vec![],
         }
     }
 }
@@ -1409,15 +2399,16 @@ mod tests {
 
     #[test]
     fn test_inline_string_rich_runs_exclude_phonetic_annotations() {
-        let xml = r#"<c r="A1" t="inlineStr"><is><r><t>Bold</t></r><r><t xml:space="preserve"> Text</t></r><rPh sb="0" eb="4">phonetic</rPh></is></c>"#;
+        let xml = r#"<c r="A1" t="inlineStr"><is><r><t>Bold</t></r><r><t xml:space="preserve"> Text</t></r><rPh sb="0" eb="4"><t xml:space="preserve">phonetic </t></rPh></is></c>"#;
         let cell: Cell = quick_xml::de::from_str(xml).unwrap();
-        let inline = cell.is.unwrap();
+        let inline = cell.is.as_deref().unwrap();
 
         assert_eq!(inline.r.len(), 2);
         assert_eq!(inline.r[0].t.value, "Bold");
         assert_eq!(inline.r[1].t.value, " Text");
         assert_eq!(inline.r_ph.len(), 1);
-        assert_eq!(inline.r_ph[0].value, "phonetic");
+        assert_eq!(inline.r_ph[0].value, "phonetic ");
+        assert_eq!(quick_xml::se::to_string_with_root("c", &cell).unwrap(), xml);
     }
 
     #[test]
@@ -1626,6 +2617,7 @@ mod tests {
             custom_height: Some(true),
             outline_level_row: Some(2),
             outline_level_col: Some(1),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&fmt).unwrap();
         let parsed: SheetFormatPr = quick_xml::de::from_str(&xml).unwrap();
@@ -1634,6 +2626,25 @@ mod tests {
         assert_eq!(parsed.custom_height, Some(true));
         assert_eq!(parsed.outline_level_row, Some(2));
         assert_eq!(parsed.outline_level_col, Some(1));
+    }
+
+    #[test]
+    fn pane_splits_keep_fractions() {
+        let xml = r#"<pane xSplit="1995.5" ySplit="2" state="split"/>"#;
+        let mut pane: Pane = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!((pane.x_split, pane.y_split), (Some(1996), Some(2)));
+        assert_eq!(
+            quick_xml::se::to_string_with_root("pane", &pane).unwrap(),
+            xml
+        );
+
+        // A new whole position replaces the fraction.
+        pane.x_split = Some(3);
+        let written = quick_xml::se::to_string_with_root("pane", &pane).unwrap();
+        assert!(written.contains(r#"xSplit="3""#), "{written}");
+
+        let odd: Pane = quick_xml::de::from_str(r#"<pane xSplit="NaN" ySplit="-1"/>"#).unwrap();
+        assert_eq!((odd.x_split, odd.y_split), (None, Some(0)));
     }
 
     #[test]

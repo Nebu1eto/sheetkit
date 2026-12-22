@@ -6,7 +6,7 @@ use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
-use sheetkit_xml::raw::XmlFragment;
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 use sheetkit_xml::shared_strings::{
     BoolVal, Color, FontCharset, FontFamily, FontName, FontScheme, FontSize, PhoneticText, RPr, Si,
     Sst, Underline, VertAlign, R, T,
@@ -17,6 +17,7 @@ use sheetkit_xml::worksheet::{
     Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, PhoneticRun, Row, SheetData,
     WorksheetXml,
 };
+use sheetkit_xml::worksheet_capture::{OpaqueChild, WorksheetSlot};
 use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
 
@@ -1048,6 +1049,8 @@ fn worksheet_writer_matches_serde_for_fixtures() {
 /// Collects the sink calls: serialized pieces through the save filter.
 struct FilteredSink {
     output: String,
+    /// Whether serialized pieces go through the save filter.
+    filtered: bool,
     sanitizer: XmlOutputSanitizer,
     largest_direct: usize,
     direct_calls: usize,
@@ -1057,6 +1060,7 @@ impl FilteredSink {
     fn new() -> Self {
         Self {
             output: String::new(),
+            filtered: true,
             sanitizer: XmlOutputSanitizer::new(),
             largest_direct: 0,
             direct_calls: 0,
@@ -1066,8 +1070,12 @@ impl FilteredSink {
 
 impl WorksheetSink for FilteredSink {
     fn serialized(&mut self, xml: &str) -> fmt::Result {
-        let filtered = self.sanitizer.sanitize(xml);
-        self.output.push_str(&filtered);
+        if self.filtered {
+            let filtered = self.sanitizer.sanitize(xml);
+            self.output.push_str(&filtered);
+        } else {
+            self.output.push_str(xml);
+        }
         Ok(())
     }
 
@@ -1278,23 +1286,23 @@ fn keep_policy_equals_serde_to_string() {
 fn field_pool() -> WorksheetXml {
     let xml = format!(
         "<worksheet xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\">\
-         <sheetPr codeName=\"Sheet&amp;1\"><tabColor rgb=\"FFFF0000\"/><outlinePr summaryBelow=\"false\"/></sheetPr>\
+         <sheetPr codeName=\"Sheet&amp;1\" syncRef=\"A1\" published=\"0\"><tabColor rgb=\"FFFF0000\" tint=\"0.5\"/><outlinePr summaryBelow=\"false\" applyStyles=\"1\"/><pageSetUpPr fitToPage=\"1\"/></sheetPr>\
          <dimension ref=\"A1:C3\"/>\
-         <sheetViews><sheetView tabSelected=\"true\" workbookViewId=\"0\"><pane xSplit=\"1\" ySplit=\"1\" topLeftCell=\"B2\" activePane=\"bottomRight\" state=\"frozen\"/><selection pane=\"bottomRight\" activeCell=\"B2\" sqref=\"B2\"/></sheetView></sheetViews>\
-         <sheetFormatPr defaultRowHeight=\"15\" outlineLevelRow=\"1\"/>\
-         <cols><col min=\"1\" max=\"2\" width=\"12.5\" customWidth=\"true\"/></cols>\
+         <sheetViews><sheetView tabSelected=\"true\" workbookViewId=\"0\" rightToLeft=\"1\" zoomScaleNormal=\"90\"><pane xSplit=\"1.5\" ySplit=\"1\" topLeftCell=\"B2\" activePane=\"bottomRight\" state=\"frozen\"/><selection pane=\"bottomRight\" activeCell=\"B2\" sqref=\"B2\"/></sheetView></sheetViews>\
+         <sheetFormatPr defaultRowHeight=\"15\" outlineLevelRow=\"1\" zeroHeight=\"1\" baseColWidth=\"8\"/>\
+         <cols><col min=\"1\" max=\"2\" width=\"12.5\" customWidth=\"true\" bestFit=\"1\" collapsed=\"1\"/></cols>\
          <sheetData/>\
-         <sheetProtection sheet=\"true\"/>\
+         <sheetProtection sheet=\"true\" algorithmName=\"SHA-512\" hashValue=\"h\" saltValue=\"s\" spinCount=\"9\"/>\
          <autoFilter ref=\"A1:C3\"/>\
          <mergeCells count=\"1\"><mergeCell ref=\"A1:B1\"/></mergeCells>\
          <conditionalFormatting sqref=\"A1:A3\"><cfRule type=\"expression\" priority=\"1\"><formula>A1&gt;&quot;x&quot;</formula></cfRule></conditionalFormatting>\
-         <conditionalFormatting sqref=\"B1\"><cfRule type=\"cellIs\" priority=\"2\" operator=\"equal\"><formula>1</formula></cfRule></conditionalFormatting>\
+         <conditionalFormatting sqref=\"B1\" pivot=\"1\"><cfRule type=\"cellIs\" priority=\"2\" operator=\"equal\" stdDev=\"-1\"><formula>1</formula></cfRule></conditionalFormatting>\
          <dataValidations count=\"1\"><dataValidation type=\"list\" sqref=\"C1\"><formula1>\"a,b\"</formula1></dataValidation></dataValidations>\
          <hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\" tooltip=\"t&#9;ab\"/></hyperlinks>\
          <printOptions gridLines=\"true\"/>\
          <pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>\
-         <pageSetup orientation=\"landscape\"/>\
-         <headerFooter><oddHeader>&amp;C&lt;x&gt;</oddHeader></headerFooter>\
+         <pageSetup orientation=\"landscape\" pageOrder=\"overThenDown\" copies=\"2\"/>\
+         <headerFooter differentFirst=\"1\"><oddHeader>&amp;C&lt;x&gt;</oddHeader><firstFooter> f </firstFooter></headerFooter>\
          <rowBreaks count=\"1\"><brk id=\"5\" man=\"true\"/></rowBreaks>\
          <colBreaks count=\"1\"><brk id=\"3\"/></colBreaks>\
          <drawing r:id=\"rId2\"/>\
@@ -1356,6 +1364,11 @@ fn maybe<T>(rng: &mut XorShift, percent: u64, value: impl FnOnce(&mut XorShift) 
     }
 }
 
+/// An optional flag that is absent most of the time.
+fn generated_bool(rng: &mut XorShift) -> Option<bool> {
+    maybe(rng, 10, |rng| rng.chance(50))
+}
+
 const CELL_TYPES: [CellTypeTag; 8] = [
     CellTypeTag::None,
     CellTypeTag::SharedString,
@@ -1410,8 +1423,20 @@ fn generated_cell(rng: &mut XorShift, column: u32, row: u32) -> Cell {
             reference: maybe(rng, 30, generated_text),
             si: maybe(rng, 30, |rng| u32::try_from(rng.next() >> 32).unwrap_or(0)),
             value: maybe(rng, 70, generated_text),
+            aca: generated_bool(rng),
+            dt2d: generated_bool(rng),
+            dtr: generated_bool(rng),
+            del1: generated_bool(rng),
+            del2: generated_bool(rng),
+            r1: maybe(rng, 10, generated_text),
+            r2: maybe(rng, 10, generated_text),
+            ca: generated_bool(rng),
+            bx: generated_bool(rng),
         })
     });
+    cell.cm = maybe(rng, 10, |rng| u32::try_from(rng.below(3)).unwrap_or(0)).unwrap_or(0);
+    cell.vm = maybe(rng, 10, |rng| u32::try_from(rng.next() >> 32).unwrap_or(0)).unwrap_or(0);
+    cell.ph = rng.chance(10);
     cell.v = maybe(rng, 60, generated_text);
     cell.is = maybe(rng, 25, |rng| Box::new(generated_inline(rng)));
     cell
@@ -1505,6 +1530,10 @@ fn generated_worksheet(rng: &mut XorShift, pool: &WorksheetXml) -> WorksheetXml 
         row.hidden = maybe(rng, 20, |rng| rng.chance(50));
         row.custom_height = maybe(rng, 20, |rng| rng.chance(50));
         row.outline_level = maybe(rng, 20, |rng| u8::try_from(rng.below(8)).unwrap_or(0));
+        row.collapsed = generated_bool(rng);
+        row.thick_top = generated_bool(rng);
+        row.thick_bot = generated_bool(rng);
+        row.ph = generated_bool(rng);
         let mut column = 0u32;
         for _ in 0..rng.index(6) {
             column += 1 + u32::try_from(rng.below(3)).unwrap_or(0);
@@ -1567,6 +1596,145 @@ fn worksheet_writer_matches_serde_on_generated_worksheets() {
         );
     }
     println!("compared {cases} generated worksheets (seed {seed:#x})");
+}
+
+/// Slots of children that are never typed, and two typed ones that foreign
+/// children can follow.
+const EXTRA_SLOTS: [WorksheetSlot; 9] = [
+    WorksheetSlot::SheetPr,
+    WorksheetSlot::SheetData,
+    WorksheetSlot::SheetCalcPr,
+    WorksheetSlot::ProtectedRanges,
+    WorksheetSlot::SortState,
+    WorksheetSlot::PhoneticPr,
+    WorksheetSlot::IgnoredErrors,
+    WorksheetSlot::Picture,
+    WorksheetSlot::WebPublishItems,
+];
+
+fn generated_fragment(rng: &mut XorShift, depth: u32) -> XmlFragment {
+    let mut children = Vec::new();
+    for _ in 0..rng.index(3) {
+        children.push(if depth > 0 && rng.chance(50) {
+            XmlFragmentChild::Element(generated_fragment(rng, depth - 1))
+        } else {
+            XmlFragmentChild::Text(generated_text(rng))
+        });
+    }
+    XmlFragment {
+        name: "x:extra".to_string(),
+        attributes: vec![("a".to_string(), generated_text(rng))],
+        children,
+    }
+}
+
+/// The root start tag of quick-xml's output and each child with its slot.
+fn root_children(xml: &str) -> (&str, Vec<(WorksheetSlot, &str)>) {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut root_end = 0;
+    let mut start = 0;
+    let mut slot = None;
+    let mut depth = 0u32;
+    let mut children = Vec::new();
+    loop {
+        let before = usize::try_from(reader.buffer_position()).unwrap();
+        let event = reader.read_event().unwrap();
+        let after = usize::try_from(reader.buffer_position()).unwrap();
+        let (opens, closes) = match &event {
+            quick_xml::events::Event::Start(_) => (true, false),
+            quick_xml::events::Event::Empty(_) => (true, true),
+            quick_xml::events::Event::End(_) => (false, true),
+            quick_xml::events::Event::Eof => break,
+            _ => (false, false),
+        };
+        if opens {
+            depth += 1;
+            if depth == 1 {
+                root_end = after;
+            } else if depth == 2 {
+                start = before;
+                if let quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) =
+                    &event
+                {
+                    slot = WorksheetSlot::of_local_name(tag.name().as_ref());
+                }
+            }
+        }
+        if closes {
+            if depth == 2 {
+                children.push((slot.unwrap(), &xml[start..after]));
+            }
+            depth -= 1;
+        }
+    }
+    (&xml[..root_end], children)
+}
+
+/// The captured content goes behind the typed elements of its slot; the
+/// reference inserts it into quick-xml's output for the typed worksheet.
+#[test]
+fn worksheet_writer_inserts_captured_content_by_slot() {
+    let seed = 0x6E4E_5EED_0000_0005_u64;
+    let cases = std::env::var("SHEETKIT_DIFF_CASES")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(20_000);
+    let pool = field_pool();
+    let mut rng = XorShift::new(seed);
+    for case in 0..cases {
+        let mut worksheet = generated_worksheet(&mut rng, &pool);
+        for _ in 0..rng.index(5) {
+            worksheet.opaque.push(OpaqueChild {
+                slot: EXTRA_SLOTS[rng.index(EXTRA_SLOTS.len())],
+                fragment: generated_fragment(&mut rng, 3),
+            });
+        }
+        for _ in 0..rng.index(3) {
+            worksheet.ext_lst.push(generated_fragment(&mut rng, 3));
+        }
+
+        let serde = quick_xml::se::to_string(&worksheet).unwrap();
+        let (root, typed) = root_children(&serde);
+        let mut children: Vec<(WorksheetSlot, String)> = typed
+            .into_iter()
+            .map(|(slot, xml)| (slot, xml.to_string()))
+            .collect();
+        for child in &worksheet.opaque {
+            let at = children
+                .iter()
+                .position(|(slot, _)| *slot > child.slot)
+                .unwrap_or(children.len());
+            children.insert(at, (child.slot, child.fragment.to_xml_string()));
+        }
+        let mut expected = root.to_string();
+        for (_, xml) in &children {
+            expected.push_str(xml);
+        }
+        if !worksheet.ext_lst.is_empty() {
+            expected.push_str("<extLst>");
+            for extension in &worksheet.ext_lst {
+                extension.write_xml(&mut expected);
+            }
+            expected.push_str("</extLst>");
+        }
+        expected.push_str("</worksheet>");
+
+        for policy in [CharPolicy::Keep, CharPolicy::Drop] {
+            let mut sink = FilteredSink::new();
+            sink.filtered = policy == CharPolicy::Drop;
+            write_worksheet(&worksheet, policy, &mut sink).unwrap();
+            let expected = if policy == CharPolicy::Drop {
+                sanitize_xml_document(&expected).into_owned()
+            } else {
+                expected.clone()
+            };
+            assert!(
+                sink.output == expected,
+                "seed {seed:#x} case {case} {policy:?}: {}",
+                first_difference(sink.output.as_bytes(), expected.as_bytes())
+            );
+        }
+    }
 }
 
 fn limit_metadata(error: Error) -> crate::resource::ResourceLimitError {

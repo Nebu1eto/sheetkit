@@ -52,12 +52,18 @@ fn open_sheet_data(content: &str) -> String {
 
 fn read_sheet(xml: &str, row_limit: Option<u32>, reader: ForcedReader) -> Result<WorksheetXml> {
     let _force = force(reader);
-    deserialize_worksheet_xml_with_row_limit(
+    let mut worksheet = deserialize_worksheet_xml_with_row_limit(
         xml.as_bytes(),
         row_limit,
         &OpenLimits::default(),
         Some(XML_EVENT_BUFFER_LIMIT),
-    )
+    )?;
+    if reader == ForcedReader::Legacy {
+        // The production readers capture unmodelled content themselves.
+        sheetkit_xml::worksheet_capture::capture_into(&mut worksheet, xml.as_bytes())
+            .map_err(typed_xml_error)?;
+    }
+    Ok(worksheet)
 }
 
 fn error_text(error: &Error) -> String {
@@ -141,15 +147,15 @@ fn bindings(prefix: &str, count: usize) -> String {
 
 #[test]
 fn pin_p1_padded_value_is_trimmed() {
-    check_pins(&[pin(value_cell("<v> 1 </v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]")], rows_outcome);
+    check_pins(&[pin(value_cell("<v> 1 </v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]")], rows_outcome);
 }
 
 #[test]
 fn pin_p2_empty_values() {
     check_pins(
         &[
-            pin(value_cell("<v></v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"\"), is: None }] }]"),
-            pin(value_cell("<v/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"\"), is: None }] }]"),
+            pin(value_cell("<v></v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"\"), is: None }] }]"),
+            pin(value_cell("<v/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"\"), is: None }] }]"),
         ],
         rows_outcome,
     );
@@ -157,18 +163,18 @@ fn pin_p2_empty_values() {
 
 #[test]
 fn pin_p3_comment_inside_value() {
-    check_pins(&[pin(string_cell("<v>a<!--x-->b</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"ab\"), is: None }] }]")], rows_outcome);
+    check_pins(&[pin(string_cell("<v>a<!--x-->b</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"ab\"), is: None }] }]")], rows_outcome);
 }
 
 #[test]
 fn pin_p4_processing_instruction_inside_value() {
-    check_pins(&[pin(string_cell("<v>a<?pi?>b</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"ab\"), is: None }] }]")], rows_outcome);
+    check_pins(&[pin(string_cell("<v>a<?pi?>b</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"ab\"), is: None }] }]")], rows_outcome);
 }
 
 #[test]
 fn pin_p5_references_inside_value() {
     check_pins(
-        &[pin(string_cell("<v>&amp;&#65;&#x42;_x0041_</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"&AB_x0041_\"), is: None }] }]")],
+        &[pin(string_cell("<v>&amp;&#65;&#x42;_x0041_</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"&AB_x0041_\"), is: None }] }]")],
         rows_outcome,
     );
 }
@@ -187,7 +193,7 @@ fn pin_p6_unknown_entity_inside_value() {
 
 #[test]
 fn pin_p7_cdata_inside_value() {
-    check_pins(&[pin(value_cell("<v><![CDATA[ 1 ]]></v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]")], rows_outcome);
+    check_pins(&[pin(value_cell("<v><![CDATA[ 1 ]]></v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]")], rows_outcome);
 }
 
 #[test]
@@ -205,12 +211,12 @@ fn pin_p8_markup_inside_value() {
 fn pin_p9_formulas() {
     check_pins(
         &[
-            pin(value_cell("<f>SUM(A1)</f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: None, reference: None, si: None, value: Some(\"SUM(A1)\") }), v: None, is: None }] }]"),
-            pin(value_cell("<f> A1 </f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: None, reference: None, si: None, value: Some(\" A1 \") }), v: None, is: None }] }]"),
-            pin(value_cell("<f> </f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: None, reference: None, si: None, value: None }), v: None, is: None }] }]"),
-            pin(value_cell("<f/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: None, reference: None, si: None, value: None }), v: None, is: None }] }]"),
-            pin(value_cell(r#"<f t="shared" si="0"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: Some(\"shared\"), reference: None, si: Some(0), value: None }), v: None, is: None }] }]"),
-            pin(value_cell(r#"<f t="shared" ref="A1:A2" si="0">A1</f>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: Some(CellFormula { t: Some(\"shared\"), reference: Some(\"A1:A2\"), si: Some(0), value: Some(\"A1\") }), v: None, is: None }] }]"),
+            pin(value_cell("<f>SUM(A1)</f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: None, reference: None, si: None, aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: Some(\"SUM(A1)\") }), v: None, is: None }] }]"),
+            pin(value_cell("<f> A1 </f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: None, reference: None, si: None, aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: Some(\" A1 \") }), v: None, is: None }] }]"),
+            pin(value_cell("<f> </f>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: None, reference: None, si: None, aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: None }), v: None, is: None }] }]"),
+            pin(value_cell("<f/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: None, reference: None, si: None, aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: None }), v: None, is: None }] }]"),
+            pin(value_cell(r#"<f t="shared" si="0"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: Some(\"shared\"), reference: None, si: Some(0), aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: None }), v: None, is: None }] }]"),
+            pin(value_cell(r#"<f t="shared" ref="A1:A2" si="0">A1</f>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: Some(CellFormula { t: Some(\"shared\"), reference: Some(\"A1:A2\"), si: Some(0), aca: None, dt2d: None, dtr: None, del1: None, del2: None, r1: None, r2: None, ca: None, bx: None, value: Some(\"A1\") }), v: None, is: None }] }]"),
             pin(value_cell(r#"<f si="x">A1</f>"#), None, "Err XmlDeserialize(\"invalid type: string \\\"x\\\", expected u32\")"),
         ],
         rows_outcome,
@@ -221,16 +227,16 @@ fn pin_p9_formulas() {
 fn pin_p10_inline_strings() {
     check_pins(
         &[
-            pin(inline_cell("<is><t> a </t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: Some(\" a \"), r: [], r_ph: [] }) }] }]"),
-            pin(inline_cell("<is><t> </t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: Some(\" \"), r: [], r_ph: [] }) }] }]"),
-            pin(inline_cell("<is/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: None, r: [], r_ph: [] }) }] }]"),
-            pin(inline_cell("<is><t/></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: Some(\"\"), r: [], r_ph: [] }) }] }]"),
-            pin(inline_cell("<is><t>_x0041_</t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: Some(\"A\"), r: [], r_ph: [] }) }] }]"),
-            pin(inline_cell("<is><r><t>a</t></r></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: Some(InlineString { t: None, r: [R { r_pr: None, t: T { xml_space: None, value: \"a\" } }], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is><t> a </t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: Some(\" a \"), r: [], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is><t> </t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: Some(\" \"), r: [], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is/>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: None, r: [], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is><t/></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: Some(\"\"), r: [], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is><t>_x0041_</t></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: Some(\"A\"), r: [], r_ph: [] }) }] }]"),
+            pin(inline_cell("<is><r><t>a</t></r></is>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: None, r: [R { r_pr: None, t: T { xml_space: None, value: \"a\" } }], r_ph: [] }) }] }]"),
             pin(
                 inline_cell(r#"<is><t>a</t><rPh sb="0" eb="1"><t>b</t></rPh></is>"#),
                 None,
-                "Err XmlDeserialize(\"cannot deserialize primitive type from mixed content, found unexpected tag <t>\")",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: Some(InlineString { t: Some(\"a\"), r: [], r_ph: [PhoneticRun { sb: Some(0), eb: Some(1), value: \"b\" }] }) }] }]",
             ),
         ],
         rows_outcome,
@@ -242,18 +248,18 @@ fn pin_p11_cell_attributes() {
     check_pins(
         &[
             pin(cell(r#"r=" A1""#, "<v>1</v>"), None, "Err XmlDeserialize(\"cell reference has invalid A1 syntax\")"),
-            pin(cell(r#"r="A1" s=" 1""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: Some(1), t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(cell(r#"r="A1" s=" 1""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: Some(1), t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(
                 cell(r#"r="A1" s="1" xmlns:x="urn:x" x:s="2""#, "<v>1</v>"),
                 None,
                 "Err XmlDeserialize(\"duplicate field `@s`\")",
             ),
-            pin(cell(r#"r="A1" t="bogus""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
-            pin(cell(r#"r="A1" t="s ""#, "<v>0</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"0\"), is: None }] }]"),
-            pin(cell(r#"r="A&#49;""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(cell(r#"r="A1" t="bogus""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(cell(r#"r="A1" t="s ""#, "<v>0</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"0\"), is: None }] }]"),
+            pin(cell(r#"r="A&#49;""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(cell(r#"r="A1&#10;""#, "<v>1</v>"), None, "Err XmlDeserialize(\"cell reference has invalid A1 syntax\")"),
-            pin(cell(r#"r="A1" s="&#x31;""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: Some(1), t: None, f: None, v: Some(\"1\"), is: None }] }]"),
-            pin(cell(r#"s="1""#, "<v>1</v>"), None, "Err XmlDeserialize(\"missing field `@r`\")"),
+            pin(cell(r#"r="A1" s="&#x31;""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: Some(1), t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(cell(r#"s="1""#, "<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: Some(1), t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(cell(r#"r="a1""#, "<v>1</v>"), None, "Err XmlDeserialize(\"worksheet cell reference is not canonical\")"),
             pin(cell(r#"r="A1" t="s" t="n""#, "<v>1</v>"), None, "Err XmlDeserialize(\"error while parsing attribute: position 15: duplicated attribute, previous declaration at position 9\")"),
             pin(cell(r#"r="A1" r="B1""#, "<v>1</v>"), None, "Err XmlDeserialize(\"error while parsing attribute: position 9: duplicated attribute, previous declaration at position 2\")"),
@@ -271,12 +277,12 @@ fn pin_p12_row_attributes() {
             pin(
                 wrap(r#"<row r="1" spans="1:2" xmlns:x14ac="urn:x14ac" x14ac:dyDescent="0.25"><c r="A1"><v>1</v></c></row>"#),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]",
             ),
-            pin(wrap(r#"<row><c r="A1"><v>1</v></c></row>"#), None, "Err XmlDeserialize(\"missing field `@r`\")"),
+            pin(wrap(r#"<row><c r="A1"><v>1</v></c></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(wrap(r#"<row r="0"/>"#), None, "Err InvalidRowNumber(0)"),
-            pin(wrap(r#"<row r="1" hidden="TRUE"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: Some(true), custom_height: None, outline_level: None, cells: [] }]"),
-            pin(wrap(r#"<row r="1" ht="NaN"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: Some(NaN), hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1" hidden="TRUE"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: Some(true), custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1" ht="NaN"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: Some(NaN), hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
             pin(wrap(r#"<row r="1" outlineLevel="300"/>"#), None, "Err XmlDeserialize(\"invalid type: string \\\"300\\\", expected u8\")"),
             pin(wrap(r#"<row r="1" customHeight="2"/>"#), None, "Err XmlDeserialize(\"invalid boolean: \\\"2\\\"\")"),
             pin(wrap(r#"<row r="1" r="2"/>"#), None, "Err XmlDeserialize(\"error while parsing attribute: position 10: duplicated attribute, previous declaration at position 4\")"),
@@ -284,6 +290,83 @@ fn pin_p12_row_attributes() {
         ],
         rows_outcome,
     );
+}
+
+/// The position, type and value of every cell, read by every reader.
+fn cells_of(xml: &str) -> Vec<(u32, String, u32, Option<String>)> {
+    let read = |reader| -> Vec<(u32, String, u32, Option<String>)> {
+        read_sheet(xml, None, reader)
+            .unwrap()
+            .sheet_data
+            .rows
+            .iter()
+            .flat_map(|row| {
+                row.cells
+                    .iter()
+                    .map(|cell| (row.r, cell.r.to_string(), cell.col, cell.v.clone()))
+            })
+            .collect()
+    };
+    let cells = read(ForcedReader::Auto);
+    for reader in READERS {
+        assert_eq!(read(reader), cells, "{reader:?}");
+    }
+    cells
+}
+
+#[test]
+fn rows_and_cells_without_a_reference_take_the_next_position() {
+    let at = |row: u32, reference: &str, col: u32, value: &str| {
+        (row, reference.to_string(), col, Some(value.to_string()))
+    };
+    assert_eq!(
+        cells_of(&wrap("<row><c><v>1</v></c><c><v>2</v></c></row>")),
+        [at(1, "A1", 1, "1"), at(1, "B1", 2, "2")]
+    );
+    assert_eq!(
+        cells_of(&wrap(
+            r#"<row r="5"><c r="C5"><v>1</v></c><c><v>2</v></c></row><row><c><v>3</v></c><c r="F6"><v>4</v></c></row><row r="2"/><row><c><v>5</v></c></row>"#
+        )),
+        [
+            at(3, "A3", 1, "5"),
+            at(5, "C5", 3, "1"),
+            at(5, "D5", 4, "2"),
+            at(6, "A6", 1, "3"),
+            at(6, "F6", 6, "4"),
+        ]
+    );
+    for (xml, expected) in [
+        (
+            wrap(r#"<row r="1048576"/><row/>"#),
+            "Err InvalidRowNumber(1048577)",
+        ),
+        (
+            wrap(r#"<row r="1"><c r="XFD1"/><c/></row>"#),
+            "Err InvalidColumnNumber(16385)",
+        ),
+        (
+            wrap(r#"<row r="4294967295"/>"#),
+            "Err InvalidRowNumber(4294967294)",
+        ),
+    ] {
+        for reader in READERS {
+            assert_eq!(rows_outcome(&read_sheet(&xml, None, reader)), expected);
+        }
+    }
+}
+
+#[test]
+fn padded_formula_text_is_kept() {
+    let value = |xml: &str| cells_of(xml)[0].3.clone().unwrap();
+    assert_eq!(value(&string_cell("<v>  b </v>")), "  b ");
+    assert_eq!(value(&string_cell("<v> </v>")), " ");
+    // The value may come before the reader leaves the fast path.
+    assert_eq!(
+        value(&string_cell("<v> b</v><is><r><t>x</t></r></is>")),
+        " b"
+    );
+    assert_eq!(value(&value_cell("<v> 1 </v>")), "1");
+    assert_eq!(value(&cell(r#"r="A1" t="e""#, "<v> #N/A </v>")), "#N/A");
 }
 
 #[test]
@@ -295,24 +378,24 @@ fn pin_p13_nil() {
             pin(
                 doc(r#"<row r="1"><c r="A1" xsi:nil="true"><v>1</v></c></row>"#),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]",
             ),
             pin(
                 wrap(&format!(
                     r#"<row r="1"><c r="A1" xmlns:xsi="{XSI}" xsi:nil="true"><v>1</v></c></row>"#
                 )),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]",
             ),
             pin(
                 doc(r#"<row r="1"><c r="A1"><v xsi:nil="true">1</v></c></row>"#),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]",
             ),
             pin(
                 doc(r#"<row r="1"><c r="A1" t="inlineStr"><is xsi:nil="true"><t>a</t></is></c></row>"#),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, f: None, v: None, is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: InlineString, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]",
             ),
         ],
         rows_outcome,
@@ -351,12 +434,12 @@ fn pin_p14_truncation() {
 fn pin_p15_text_beside_children() {
     check_pins(
         &[
-            pin(wrap(r#"x<row r="1"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
-            pin(wrap(r#"<row r="1"/>x"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
-            pin(wrap(r#"<row r="1">x<c r="A1"/></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]"),
-            pin(wrap(r#"<row r="1"><c r="A1"/>x</row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]"),
-            pin(value_cell("x<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
-            pin(value_cell("<v>1</v>x"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(wrap(r#"x<row r="1"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1"/>x"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1">x<c r="A1"/></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]"),
+            pin(wrap(r#"<row r="1"><c r="A1"/>x</row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]"),
+            pin(value_cell("x<v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(value_cell("<v>1</v>x"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
         ],
         rows_outcome,
     );
@@ -366,11 +449,11 @@ fn pin_p15_text_beside_children() {
 fn pin_p16_unknown_elements_with_unknown_entities() {
     check_pins(
         &[
-            pin(wrap(r#"<u>&bogus;</u><row r="1"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
+            pin(wrap(r#"<u>&bogus;</u><row r="1"/>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
             pin(wrap(r#"<row r="1"/><u>&bogus;</u>"#), None, "Err XmlDeserialize(\"at 0..5: unrecognized entity `bogus`\")"),
-            pin(wrap(r#"<row r="1"><u>&bogus;</u><c r="A1"/></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]"),
+            pin(wrap(r#"<row r="1"><u>&bogus;</u><c r="A1"/></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]"),
             pin(wrap(r#"<row r="1"><c r="A1"/><u>&bogus;</u></row>"#), None, "Err XmlDeserialize(\"at 0..5: unrecognized entity `bogus`\")"),
-            pin(value_cell("<u>&bogus;</u><v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(value_cell("<u>&bogus;</u><v>1</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
         ],
         rows_outcome,
     );
@@ -403,7 +486,7 @@ fn pin_p18_namespace_bindings() {
             pin(
                 doc(r#"<u><w xmlns:z="urn:z"/></u><row r="1"/>"#),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]",
             ),
             pin(
                 wrap(&format!(r#"<u{}/><row r="1"/>"#, bindings("n", 129))),
@@ -456,7 +539,7 @@ fn pin_p20_prefixed_elements() {
                     r#"<x:worksheet xmlns:x="{MAIN}"><x:sheetData><x:row r="1"><x:c r="A1" t="str"><x:v>a</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
                 ),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"a\"), is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"a\"), is: None }] }]",
             ),
             pin(
                 format!(
@@ -485,7 +568,7 @@ fn pin_p21_xml_1_1_document() {
                 "<?xml version=\"1.1\"?><worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"str\"><v>a\u{85}b\r\u{85}c\u{2028}d</v></c></row></sheetData></worksheet>"
             ),
             None,
-            "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"a\\nb\\nc\\nd\"), is: None }] }]",
+            "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"a\\nb\\nc\\nd\"), is: None }] }]",
         )],
         rows_outcome,
     );
@@ -501,12 +584,12 @@ fn pin_p22_conditional_formatting_before_sheet_data() {
             pin(
                 format!(r#"<worksheet xmlns="{MAIN}">{CF}{data}</worksheet>"#),
                 None,
-                "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None }] }]",
+                "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", pivot: None, cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, time_period: None, std_dev: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None, ext_lst: None }] }]",
             ),
             pin(
                 format!(r#"<worksheet xmlns="{MAIN}">{CF}{data}{CF}</worksheet>"#),
                 None,
-                "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None }] }, ConditionalFormatting { sqref: \"A1\", cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None }] }]",
+                "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", pivot: None, cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, time_period: None, std_dev: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None, ext_lst: None }] }, ConditionalFormatting { sqref: \"A1\", pivot: None, cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, time_period: None, std_dev: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None, ext_lst: None }] }]",
             ),
         ],
         sheet_outcome,
@@ -519,7 +602,7 @@ fn pin_p23_row_limit_counts_nested_rows() {
         &[
             pin(wrap(r#"<u><row r="1"/></u><row r="2"/>"#), Some(1), "Ok []"),
             pin(open_sheet_data(r#"<row r="1"/><row r="2"><c r="A1">"#), Some(1), "Err XmlParse(\"unexpected EOF while skipping worksheet row\")"),
-            pin(wrap(r#"<row r="1"/><row r="2"/><row r="3"/>"#), Some(2), "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }, Row { r: 2, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1"/><row r="2"/><row r="3"/>"#), Some(2), "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }, Row { r: 2, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
             pin(wrap(r#"<row r="1"/><row r="2"/>"#), Some(0), "Ok []"),
         ],
         rows_outcome,
@@ -546,7 +629,7 @@ fn pin_p24_single_faults_on_each_side() {
             pin(sheet(&format!("{BAD_VIEWS}{ROW}{MARGINS}")), None, "Err XmlDeserialize(\"invalid type: string \\\"x\\\", expected u32\")"),
             pin(sheet(&format!("{VIEWS}{BAD_ROW}{MARGINS}")), None, "Err XmlDeserialize(\"invalid type: string \\\"x\\\", expected u32\")"),
             pin(sheet(&format!("{VIEWS}{ROW}{BAD_MARGINS}")), None, "Err XmlDeserialize(\"invalid type: string \\\"x\\\", expected f64\")"),
-            pin(sheet(&format!("{VIEWS}{ROW}{MARGINS}")), None, "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }] views=Some(SheetViews { sheet_views: [SheetView { tab_selected: None, show_grid_lines: None, show_formulas: None, show_row_col_headers: None, zoom_scale: None, view: None, top_left_cell: None, workbook_view_id: 0, pane: None, selection: [] }] }) margins=Some(PageMargins { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 }) cf=[]"),
+            pin(sheet(&format!("{VIEWS}{ROW}{MARGINS}")), None, "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }] views=Some(SheetViews { sheet_views: [SheetView { tab_selected: None, show_grid_lines: None, show_formulas: None, show_row_col_headers: None, zoom_scale: None, view: None, top_left_cell: None, workbook_view_id: 0, window_protection: None, show_zeros: None, right_to_left: None, show_ruler: None, show_outline_symbols: None, default_grid_color: None, show_white_space: None, color_id: None, zoom_scale_normal: None, zoom_scale_sheet_layout_view: None, zoom_scale_page_layout_view: None, pane: None, selection: [], extra: [] }] }) margins=Some(PageMargins { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 }) cf=[]"),
         ],
         sheet_outcome,
     );
@@ -595,7 +678,7 @@ fn pin_p25_duplicates_across_sheet_data() {
 fn pin_p26_conditional_formatting_first_with_row_limit() {
     let data = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData>"#;
     check_pins(
-        &[pin(sheet(&format!("{CF}{data}{CF}")), Some(1), "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None }] }, ConditionalFormatting { sqref: \"A1\", cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None }] }]")],
+        &[pin(sheet(&format!("{CF}{data}{CF}")), Some(1), "Ok rows=[Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }] views=None margins=None cf=[ConditionalFormatting { sqref: \"A1\", pivot: None, cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, time_period: None, std_dev: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None, ext_lst: None }] }, ConditionalFormatting { sqref: \"A1\", pivot: None, cf_rules: [CfRule { rule_type: \"expression\", dxf_id: None, priority: 1, operator: None, text: None, stop_if_true: None, above_average: None, equal_average: None, percent: None, rank: None, bottom: None, time_period: None, std_dev: None, formulas: [\"1\"], color_scale: None, data_bar: None, icon_set: None, ext_lst: None }] }]")],
         sheet_outcome,
     );
 }
@@ -605,13 +688,13 @@ fn pin_p27_content_after_the_root_element() {
     let base = wrap(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
     check_pins(
         &[
-            pin(format!("{base}<x"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(format!("{base}<x"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(format!("{base}<x"), Some(5), "Err XmlParse(\"syntax error: tag not closed: `>` not found before end of input\")"),
-            pin(format!("{base}</y>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(format!("{base}</y>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(format!("{base}</y>"), Some(5), "Err XmlParse(\"ill-formed document: close tag `</y>` does not match any open tag\")"),
             pin(format!("{base}<sheetData><row r=\"9\">"), Some(0), "Err XmlParse(\"unexpected EOF while skipping worksheet row\")"),
-            pin(format!("{base}<?xml version=\"2.0\"?>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
-            pin(format!("{base}<?xml version=\"2.0\"?>"), Some(5), "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(format!("{base}<?xml version=\"2.0\"?>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(format!("{base}<?xml version=\"2.0\"?>"), Some(5), "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
         ],
         rows_outcome,
     );
@@ -621,11 +704,11 @@ fn pin_p27_content_after_the_root_element() {
 fn pin_p28_attribute_named_elements_in_rows() {
     check_pins(
         &[
-            pin(wrap(r#"<row><@r>5</@r><c r="A5"><v>1</v></c></row>"#), None, "Ok [Row { r: 5, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A5\"), col: 1, s: None, t: None, f: None, v: Some(\"1\"), is: None }] }]"),
+            pin(wrap(r#"<row><@r>5</@r><c r="A5"><v>1</v></c></row>"#), None, "Ok [Row { r: 5, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A5\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: Some(\"1\"), is: None }] }]"),
             pin(wrap(r#"<row r="1"><@r>5</@r></row>"#), None, "Err XmlDeserialize(\"duplicate field `@r`\")"),
-            pin(wrap(r#"<row r="1"><@s>2</@s></row>"#), None, "Ok [Row { r: 1, s: Some(2), custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [] }]"),
-            pin(wrap(r#"<row r="1"><c r="A1"/><@s>2</@s></row>"#), None, "Ok [Row { r: 1, s: Some(2), custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, f: None, v: None, is: None }] }]"),
-            pin(wrap(r#"<row r="1"><@hidden>1</@hidden></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: Some(true), custom_height: None, outline_level: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1"><@s>2</@s></row>"#), None, "Ok [Row { r: 1, s: Some(2), custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
+            pin(wrap(r#"<row r="1"><c r="A1"/><@s>2</@s></row>"#), None, "Ok [Row { r: 1, s: Some(2), custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: None, cm: 0, vm: 0, ph: false, f: None, v: None, is: None }] }]"),
+            pin(wrap(r#"<row r="1"><@hidden>1</@hidden></row>"#), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: Some(true), custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [] }]"),
         ],
         rows_outcome,
     );
@@ -638,7 +721,7 @@ fn pin_p29_declarations_inside_sheet_data() {
             pin(
                 wrap("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>a\u{85}b</v></c></row><?xml version=\"1.1\"?><row r=\"2\"><c r=\"A2\" t=\"str\"><v>a\u{85}b</v></c></row>"),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"a\\u{85}b\"), is: None }] }, Row { r: 2, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A2\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"a\\nb\"), is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"a\\u{85}b\"), is: None }] }, Row { r: 2, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A2\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"a\\nb\"), is: None }] }]",
             ),
             pin(
                 wrap("<row r=\"1\"><?xml version=\"2.0\"?></row>"),
@@ -648,7 +731,7 @@ fn pin_p29_declarations_inside_sheet_data() {
             pin(
                 wrap("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>a\u{85}b</v><?xml version=\"1.1\"?></c></row>"),
                 None,
-                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, f: None, v: Some(\"a\\u{85}b\"), is: None }] }]",
+                "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, cm: 0, vm: 0, ph: false, f: None, v: Some(\"a\\u{85}b\"), is: None }] }]",
             ),
         ],
         rows_outcome,
@@ -1214,6 +1297,18 @@ fn ws_cell(rng: &mut Rng, row: usize, column: usize, prefix: &str) -> String {
             " a",
         ]));
     }
+    if rng.chance(15) {
+        attributes.push_str(rng.pick(&[
+            r#" cm="1""#,
+            r#" cm="0""#,
+            r#" vm="7" ph="1""#,
+            r#" ph="0""#,
+            r#" cm="x" vm="-1" ph="maybe""#,
+            r#" vm="" ph="""#,
+            r#" cm="1" x:cm="2""#,
+            r#" ph="&bogus;""#,
+        ]));
+    }
     if rng.chance(10) {
         return format!("<{prefix}c{attributes}/>");
     }
@@ -1223,13 +1318,13 @@ fn ws_cell(rng: &mut Rng, row: usize, column: usize, prefix: &str) -> String {
             0..=5 => format!("<{prefix}v>{}</{prefix}v>", ws_text(rng)),
             6 => format!("<{prefix}v/>"),
             7 => {
-                let attributes = rng.pick(&["", r#" t="shared" si="0""#, r#" t="array" ref="A1:A2""#, r#" si="x""#]);
+                let attributes = rng.pick(&["", r#" t="shared" si="0""#, r#" t="array" ref="A1:A2""#, r#" si="x""#, r#" t="array" ref="A1" aca="1" ca="true" bx="0""#, r#" t="dataTable" ref="A1:A2" dt2D="1" dtr="0" del1="0" del2="?" r1="B1" r2="C&amp;1""#, r#" ca="1" x:ca="1""#, r#" ca="" r1="""#]);
                 format!("<{prefix}f{attributes}>{}</{prefix}f>", ws_text(rng))
             }
             8 => format!("<{prefix}is><{prefix}t>{}</{prefix}t></{prefix}is>", ws_text(rng)),
             9 => format!(
                 "<{prefix}is><{prefix}r><{prefix}rPr><{prefix}b/></{prefix}rPr><{prefix}t>x</{prefix}t></{prefix}r>{}</{prefix}is>",
-                rng.pick(&["", "<u/>", "z", " ", r#"<rPh sb="0" eb="1"><t>p</t></rPh>"#])
+                rng.pick(&["", "<u/>", "z", " ", r#"<rPh sb="0" eb="1"><t>p</t></rPh>"#, r#"<rPh sb="0" eb="1"><t xml:space="preserve"> p </t></rPh>"#, r#"<rPh sb="0" eb="1">p</rPh>"#])
             ),
             10 => rng.pick(&["<u/>", "<u>&bogus;</u>", "<extLst><ext/></extLst>", "x", " "]).to_string(),
             11 => rng.pick(&["<!--c-->", "<?p?>", "&amp;"]).to_string(),
@@ -1242,7 +1337,7 @@ fn ws_cell(rng: &mut Rng, row: usize, column: usize, prefix: &str) -> String {
 
 fn ws_row(rng: &mut Rng, row: usize, prefix: &str) -> String {
     let mut attributes = String::new();
-    if !rng.chance(3) {
+    if !rng.chance(12) {
         attributes.push_str(&format!(r#" r="{row}""#));
     }
     for (chance, attribute) in [
@@ -1256,6 +1351,10 @@ fn ws_row(rng: &mut Rng, row: usize, prefix: &str) -> String {
         (2, r#" r="9""#),
         (2, r#" x:r="9""#),
         (2, r#" hidden="maybe""#),
+        (10, r#" collapsed="1" thickTop="0""#),
+        (5, r#" thickBot="true" ph="1""#),
+        (3, r#" ph="maybe" collapsed="""#),
+        (2, r#" x:ph="1""#),
     ] {
         if rng.chance(chance) {
             attributes.push_str(attribute);
@@ -1278,6 +1377,8 @@ fn ws_row(rng: &mut Rng, row: usize, prefix: &str) -> String {
                 "<u> </u>",
                 "&bogus;",
                 "<@s>3</@s>",
+                "<@ph>1</@ph>",
+                "<@thickBot>?</@thickBot>",
                 "<x:c r=\"Z1\"/>",
                 "<row r=\"99\"/>",
             ]));
@@ -1285,6 +1386,144 @@ fn ws_row(rng: &mut Rng, row: usize, prefix: &str) -> String {
         children.push_str(&ws_cell(rng, row, column, prefix));
     }
     format!("<{prefix}row{attributes}>{children}</{prefix}row>")
+}
+
+/// Worksheet children without a typed field, one per schema slot, and forms
+/// whose slot depends on their content or their neighbours.
+const OPAQUE_CHILDREN: [&str; 23] = [
+    r#"<sheetCalcPr fullCalcOnLoad="1"/>"#,
+    r#"<protectedRanges><protectedRange name="p" sqref="A1"/></protectedRanges>"#,
+    r#"<scenarios><scenario name="s"><inputCells r="A1" val="1"/></scenario></scenarios>"#,
+    r#"<sortState ref="A1:A3"><sortCondition ref="A1"/></sortState>"#,
+    "<dataConsolidate/>",
+    "<customSheetViews><customSheetView guid=\"g\"><headerFooter><oddHeader> a\r\nb </oddHeader></headerFooter></customSheetView></customSheetViews>",
+    r#"<phoneticPr fontId="1"/>"#,
+    "<customProperties/>",
+    r#"<cellWatches><cellWatch r="A1"/></cellWatches>"#,
+    r#"<ignoredErrors><ignoredError sqref="A1"/></ignoredErrors>"#,
+    "<smartTags/>",
+    r#"<legacyDrawingHF r:id="rId7"/>"#,
+    "<drawingHF/>",
+    r#"<picture r:id="rId8"/>"#,
+    "<oleObjects><!--c--><oleObject/> </oleObjects>",
+    "<webPublishItems/>",
+    r#"<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="x14ac"><controls><control/></controls></mc:Choice><mc:Fallback/></mc:AlternateContent>"#,
+    r#"<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="x"><u/></mc:Choice></mc:AlternateContent>"#,
+    "<x:sortState/>",
+    r#"<x14ac:other x14ac:a="&lt;&#65;"><![CDATA[ c ]]></x14ac:other>"#,
+    "<u xmlns=\"urn:u\"><v>&amp;</v></u>",
+    "<picture>&bogus;</picture>",
+    "<sheetData2/>",
+];
+
+/// Typed children that carry captured content or newly modelled attributes.
+/// The first three come before `sheetData`.
+const CAPTURING_CHILDREN: [&str; 10] = [
+    r#"<sheetPr syncRef="A1" published="x"><tabColor auto="1" tint="0.5"/><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+    r#"<sheetViews><sheetView workbookViewId="0"/><sheetView workbookViewId="1" showZeros="0" rightToLeft="?"><pivotSelection/><pane xSplit="1.5"/><selection activeCellId="1"/><extLst/></sheetView></sheetViews>"#,
+    r#"<cols><col min="1" max="2" bestFit="1" phonetic="x" collapsed="0"/></cols>"#,
+    r#"<extLst><ext uri="a"><x14ac:rule x14ac:id="1">t</x14ac:rule></ext> <x:ext uri="b"/></extLst>"#,
+    r#"<autoFilter ref="A1:B2"><filterColumn colId="0"><filters blank="1"/></filterColumn><sortState ref="A1"/></autoFilter>"#,
+    r#"<conditionalFormatting sqref="A1"><cfRule type="a" priority="1"/><cfRule type="b" priority="2" stdDev="1" timePeriod="today"><extLst><ext/></extLst></cfRule></conditionalFormatting>"#,
+    r#"<sheetProtection algorithmName="SHA-512" hashValue="h" saltValue="s" spinCount="5"/>"#,
+    r#"<pageSetup pageOrder="overThenDown" copies="x" errors="NA"/>"#,
+    r#"<headerFooter differentFirst="1"><firstHeader> f </firstHeader><evenFooter>e</evenFooter></headerFooter>"#,
+    r#"<rowBreaks><brk id="1" min="0" pt="1"/></rowBreaks>"#,
+];
+
+/// A cell without faults, half of the time without a reference.
+fn valid_cell(rng: &mut Rng, reference: Option<String>) -> String {
+    let mut attributes = String::new();
+    if let Some(reference) = reference {
+        attributes.push_str(&format!(r#" r="{reference}""#));
+    }
+    for (chance, attribute) in [
+        (20, r#" s="1""#),
+        (20, r#" cm="1""#),
+        (20, r#" vm="7""#),
+        (20, r#" ph="1""#),
+        (5, r#" xmlns:q="urn:q""#),
+    ] {
+        if rng.chance(chance) {
+            attributes.push_str(attribute);
+        }
+    }
+    attributes.push_str(rng.pick(&["", "", r#" t="str""#, r#" t="n""#, r#" t="s""#]));
+    let formula = rng.pick(&[
+        "",
+        "",
+        "<f>A1</f>",
+        r#"<f t="array" ref="A1" aca="1" ca="true" bx="0">A1</f>"#,
+        r#"<f t="dataTable" ref="A1:A2" dt2D="1" dtr="0" del1="0" del2="?" r1="B1" r2="C&amp;1"/>"#,
+    ]);
+    let value = rng.pick(&["", "<v> 1 </v>", "<v>  b\n</v>", "<v/>", "<v> </v>"]);
+    let inline = rng.pick(&[
+        "",
+        "",
+        "<is><t> a </t></is>",
+        r#"<is><r><t>x</t></r><rPh sb="0" eb="1"><t xml:space="preserve"> p </t></rPh></is>"#,
+    ]);
+    format!("<c{attributes}>{formula}{value}{inline}</c>")
+}
+
+/// A worksheet that every reader accepts, so that their values are compared.
+fn generate_valid_worksheet(rng: &mut Rng) -> String {
+    let mut xml = String::new();
+    if rng.chance(10) {
+        xml.push_str(r#"<?xml version="1.1"?>"#);
+    }
+    xml.push_str(&format!(
+        r#"<worksheet xmlns="{MAIN}" xmlns:x="{MAIN}" xmlns:xsi="{XSI}" xmlns:x14ac="urn:x14ac" xmlns:r="urn:r">"#
+    ));
+    let children = |rng: &mut Rng, xml: &mut String, typed: &[&str]| {
+        for child in typed {
+            if rng.chance(20) {
+                xml.push_str(rng.pick(&OPAQUE_CHILDREN).replace("&bogus;", "").as_str());
+            }
+            if rng.chance(30) {
+                xml.push_str(child);
+            }
+        }
+    };
+    let (head, tail) = CAPTURING_CHILDREN.split_at(3);
+    children(rng, &mut xml, head);
+    if rng.chance(5) {
+        xml.push_str(CF);
+    }
+    xml.push_str("<sheetData>");
+    let mut row = 0usize;
+    for _ in 0..rng.below(5) {
+        row += 1;
+        let mut attributes = String::new();
+        if rng.chance(60) {
+            row += rng.below(3);
+            attributes.push_str(&format!(r#" r="{row}""#));
+        }
+        for (chance, attribute) in [
+            (10, r#" ht="15.5""#),
+            (20, r#" collapsed="1" thickTop="0""#),
+            (20, r#" thickBot="true""#),
+            (20, r#" ph="1""#),
+        ] {
+            if rng.chance(chance) {
+                attributes.push_str(attribute);
+            }
+        }
+        xml.push_str(&format!("<row{attributes}>"));
+        let mut column = 0usize;
+        for _ in 0..rng.below(5) {
+            let gap = rng.chance(50).then(|| rng.below(3));
+            column += gap.unwrap_or(0);
+            let reference = gap.map(|_| format!("{}{row}", (b'A' + column as u8) as char));
+            column += 1;
+            xml.push_str(&valid_cell(rng, reference));
+        }
+        xml.push_str("</row>");
+    }
+    xml.push_str("</sheetData>");
+    children(rng, &mut xml, tail);
+    xml.push_str("</worksheet>");
+    xml
 }
 
 fn generate_worksheet(rng: &mut Rng) -> String {
@@ -1320,6 +1559,12 @@ fn generate_worksheet(rng: &mut Rng) -> String {
     if rng.chance(8) {
         xml.push_str(CF);
     }
+    if rng.chance(20) {
+        xml.push_str(rng.pick(&OPAQUE_CHILDREN));
+    }
+    if rng.chance(15) {
+        xml.push_str(rng.pick(&CAPTURING_CHILDREN));
+    }
     xml.push_str(&format!("<{prefix}sheetData>"));
     let rows = rng.below(6);
     for row in 1..=rows {
@@ -1346,8 +1591,12 @@ fn generate_worksheet(rng: &mut Rng) -> String {
         VIEWS,
         "<sheetData/>",
     ];
-    for _ in 0..rng.below(3) {
-        xml.push_str(rng.pick(&tail));
+    for _ in 0..rng.below(4) {
+        xml.push_str(match rng.below(4) {
+            0 => rng.pick(&OPAQUE_CHILDREN),
+            1 => rng.pick(&CAPTURING_CHILDREN),
+            _ => rng.pick(&tail),
+        });
     }
     xml.push_str(if prefixed {
         "</x:worksheet>"
@@ -1364,7 +1613,13 @@ fn is_limit_error(outcome: &str) -> bool {
 
 /// A depth-1 `conditionalFormatting` element comes before `sheetData`.
 fn conditional_formatting_first(xml: &str) -> bool {
-    match (xml.find("conditionalFormatting"), xml.find("sheetData")) {
+    // `sheetData2` is another element.
+    let sheet_data = xml
+        .match_indices("sheetData")
+        .map(|(at, name)| (at, xml[at + name.len()..].chars().next()))
+        .find(|(_, next)| !next.is_some_and(char::is_alphanumeric))
+        .map(|(at, _)| at);
+    match (xml.find("conditionalFormatting"), sheet_data) {
         (Some(cf), Some(data)) => cf < data,
         (Some(_), None) => true,
         _ => false,
@@ -1383,8 +1638,13 @@ fn worksheet_generated_documents_match_the_serde_and_legacy_readers() {
     let mut documented = 0usize;
     let mut documented_limit = 0usize;
     for case in 0..cases {
-        let mut xml = generate_worksheet(&mut rng);
-        if rng.chance(50) {
+        let valid = rng.chance(40);
+        let mut xml = if valid {
+            generate_valid_worksheet(&mut rng)
+        } else {
+            generate_worksheet(&mut rng)
+        };
+        if !valid && rng.chance(50) {
             xml = mutate(&mut rng, &xml);
         }
         let random_limit = Some(rng.below(6) as u32);
@@ -1403,6 +1663,9 @@ fn worksheet_generated_documents_match_the_serde_and_legacy_readers() {
                     serde.is_ok(),
                     "auto {auto:?} serde {serde:?} {context}"
                 );
+                if valid && events.is_none() {
+                    assert!(auto.is_ok(), "{auto:?} {context}");
+                }
                 if let (Ok(a), Ok(s)) = (&auto, &serde) {
                     assert_eq!(a, s, "{context}");
                     accepted += 1;

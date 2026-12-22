@@ -791,6 +791,7 @@ mod tests {
                     hidden: Some(true),
                     custom_width: Some(true),
                     outline_level: Some(2),
+                    ..Default::default()
                 },
                 Col {
                     min: 7,

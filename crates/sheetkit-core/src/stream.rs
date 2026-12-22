@@ -665,6 +665,7 @@ impl StreamWriter {
                     top_left_cell: Some(top_left_cell.clone()),
                     active_pane: Some(active_pane.to_string()),
                     state: Some("frozen".to_string()),
+                    ..Default::default()
                 }),
                 ..Default::default()
             }],
@@ -704,6 +705,7 @@ impl StreamWriter {
                     None
                 },
                 outline_level: opts.outline_level.filter(|&l| l > 0),
+                ..Default::default()
             });
         }
 

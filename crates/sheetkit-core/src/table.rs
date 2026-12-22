@@ -445,6 +445,7 @@ pub(crate) fn validate_table_config(config: &TableConfig) -> Result<()> {
 pub fn set_auto_filter(ws: &mut WorksheetXml, range: &str) -> Result<()> {
     ws.auto_filter = Some(AutoFilter {
         reference: range.to_string(),
+        ..Default::default()
     });
     Ok(())
 }

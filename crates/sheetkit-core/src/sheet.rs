@@ -435,6 +435,7 @@ pub fn protect_sheet(ws: &mut WorksheetXml, config: &SheetProtectionConfig) -> R
         sort: unlock(config.sort),
         auto_filter: unlock(config.auto_filter),
         pivot_tables: unlock(config.pivot_tables),
+        ..Default::default()
     });
 
     Ok(())
@@ -487,12 +488,14 @@ pub fn set_panes(ws: &mut WorksheetXml, cell: &str) -> Result<()> {
         top_left_cell: Some(cell.to_string()),
         active_pane: Some(active_pane.to_string()),
         state: Some("frozen".to_string()),
+        ..Default::default()
     };
 
     let selection = Selection {
         pane: Some(active_pane.to_string()),
         active_cell: Some(cell.to_string()),
         sqref: Some(cell.to_string()),
+        ..Default::default()
     };
 
     let sheet_views = ws.sheet_views.get_or_insert_with(|| SheetViews {

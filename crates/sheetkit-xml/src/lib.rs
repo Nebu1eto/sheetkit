@@ -10,6 +10,7 @@
 //! - [`relationships`] - Relationships (`.rels`) structures
 //! - [`workbook`] - `xl/workbook.xml` structures
 //! - [`worksheet`] - `xl/worksheets/sheet*.xml` structures
+//! - [`worksheet_capture`] - worksheet content without a typed structure
 //! - [`styles`] - `xl/styles.xml` structures
 //! - [`shared_strings`] - `xl/sharedStrings.xml` structures
 //! - [`raw`] - generic XML fragments and retained part text
@@ -43,6 +44,7 @@ pub mod theme;
 pub mod threaded_comment;
 pub mod workbook;
 pub mod worksheet;
+pub mod worksheet_capture;
 pub mod xstring;
 
 /// Canonical SpreadsheetML main namespace, used when a root omits `xmlns`.

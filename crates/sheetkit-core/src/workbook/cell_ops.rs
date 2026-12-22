@@ -813,6 +813,7 @@ impl Workbook {
             let xml_cell = &mut row.cells[cell_idx];
             if !removed.is_empty() && removed.remove(&(row_num, col)) {
                 xml_cell.s = None;
+                xml_cell.ph = false;
             }
             value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
         }
@@ -1055,8 +1056,11 @@ pub(crate) fn value_to_xml_cell(
     xml_cell: &mut Cell,
     value: CellValue,
 ) {
-    // Clear previous values.
+    // Clear previous values. The metadata records describe the old content (a
+    // dynamic array formula, a rich value), so they go with it.
     xml_cell.t = CellTypeTag::None;
+    xml_cell.cm = 0;
+    xml_cell.vm = 0;
     xml_cell.v = None;
     xml_cell.f = None;
     xml_cell.is = None;
@@ -1306,6 +1310,79 @@ mod tests {
             wb.get_cell_value("Sheet1", "C1").unwrap(),
             CellValue::String("third".to_string())
         );
+    }
+
+    /// Row 1 of the saved first worksheet part.
+    fn saved_row(wb: &Workbook) -> String {
+        use std::io::Read as _;
+        let buffer = wb.save_to_buffer().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buffer)).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let start = xml.find("<row").unwrap_or(xml.len());
+        let end = xml.find("</sheetData>").unwrap_or(xml.len());
+        xml[start..end.max(start)].to_string()
+    }
+
+    #[test]
+    fn replacing_cell_content_drops_its_metadata_and_styling_keeps_it() {
+        let rich_value = || {
+            let mut wb = Workbook::new();
+            wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+            let ws = wb.worksheet_mut("Sheet1").unwrap();
+            let cell = &mut ws.sheet_data.rows[0].cells[0];
+            cell.cm = 3;
+            cell.vm = 4;
+            wb
+        };
+        type Edit = fn(&mut Workbook) -> Result<()>;
+        let edits: [(&str, Edit); 7] = [
+            ("value", |wb| wb.set_cell_value("Sheet1", "A1", 2.0)),
+            ("empty", |wb| {
+                wb.set_cell_value("Sheet1", "A1", CellValue::Empty)
+            }),
+            ("batch", |wb| {
+                wb.set_cell_values("Sheet1", vec![("A1".to_string(), CellValue::Bool(true))])
+            }),
+            ("sheet data", |wb| {
+                wb.set_sheet_data("Sheet1", vec![vec![CellValue::from("x")]], 1, 1)
+            }),
+            ("formula", |wb| wb.set_cell_formula("Sheet1", "A1", "1+1")),
+            ("fill", |wb| wb.fill_formula("Sheet1", "A1:A2", "1+1")),
+            ("rich text", |wb| {
+                wb.set_cell_rich_text(
+                    "Sheet1",
+                    "A1",
+                    vec![crate::rich_text::RichTextRun {
+                        text: "x".to_string(),
+                        font: None,
+                        size: None,
+                        bold: true,
+                        italic: false,
+                        color: None,
+                    }],
+                )
+            }),
+        ];
+        for (name, edit) in edits {
+            let mut wb = rich_value();
+            edit(&mut wb).unwrap();
+            let row = saved_row(&wb);
+            assert!(
+                !row.contains(" cm=") && !row.contains(" vm="),
+                "{name}: {row}"
+            );
+        }
+
+        let mut wb = rich_value();
+        let style = wb.add_style(&crate::style::Style::default()).unwrap();
+        wb.set_cell_style("Sheet1", "A1", style).unwrap();
+        let row = saved_row(&wb);
+        assert!(row.contains(r#" cm="3" vm="4""#), "{row}");
     }
 
     #[test]
@@ -2772,6 +2849,7 @@ mod tests {
                 reference: master.map(|_| "B1:B2".to_string()),
                 si: Some(si),
                 value: master.map(str::to_string),
+                ..Default::default()
             })),
             ..Default::default()
         };

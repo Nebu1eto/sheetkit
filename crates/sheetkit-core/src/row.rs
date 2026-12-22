@@ -2138,6 +2138,7 @@ mod tests {
                                 v: value.map(String::from),
                                 f: formula.clone().map(Box::new),
                                 is: inline.clone().map(Box::new),
+                                ..Default::default()
                             };
                             let promote = style
                                 .and_then(|idx| style_is_date.get(idx as usize).copied())

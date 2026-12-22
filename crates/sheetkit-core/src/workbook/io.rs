@@ -1423,8 +1423,15 @@ fn write_worksheet_part_once<W: std::io::Write + std::io::Seek>(
         return Err(error);
     }
     declaration.map_err(|_| Error::Internal("XML declaration serialization failed".to_string()))?;
-    let result = sheetkit_xml::sheet_writer::write_worksheet(
+    // The extension list is merged with SheetKit's own entries by the caller; until
+    // it passes one, none is written.
+    let overlay = sheetkit_xml::sheet_writer::WorksheetOverlay {
+        ext_lst: Some(&[]),
+        ..Default::default()
+    };
+    let result = sheetkit_xml::sheet_writer::write_worksheet_with(
         worksheet,
+        &overlay,
         sheetkit_xml::sheet_writer::CharPolicy::Drop,
         &mut output,
     );
