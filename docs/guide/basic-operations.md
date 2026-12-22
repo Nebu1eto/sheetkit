@@ -297,12 +297,14 @@ save, and buffer options.
 Sheet management
 ----------------
 
-Create, delete, rename, copy, and switch sheets by name.
+Create, delete, rename, copy, and switch sheets by name. Renaming a sheet
+updates every reference to it, and deleting one turns references into `#REF!`.
 
 ### Rust
 
 Sheet indices are 0-based; methods return an error if a referenced sheet does
-not exist or a target name is invalid.
+not exist or a target name is invalid. A chart, dialog, or macro sheet is listed
+as well, but reading or editing its cells is an error.
 
 ~~~~ rust
 use sheetkit::Workbook;

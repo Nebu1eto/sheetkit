@@ -155,8 +155,8 @@ sparklines to worksheets.
 ### Shapes
 
 Insert preset geometry shapes anchored between a top-left cell and a
-bottom-right cell. Shapes accept optional display text, 6-character sRGB hex
-fill and line colors (without `#`), and line width in points.
+bottom-right cell. Shapes accept optional display text, hex
+fill and line colors (`"4472C4"` or `"#4472C4"`), and line width in points.
 
 See [Shapes](../api-reference/shape.md) for all supported preset shape types
 and `ShapeConfig` options.
@@ -204,7 +204,7 @@ wb.addShape('Sheet1', {
 
 Add interactive filter controls targeting a table column (Excel 2010 and
 later). Each slicer connects to an existing table by name and filters values in
-the specified column.
+the specified column. Delete the slicer before you delete its table.
 
 See [Slicers](../api-reference/slicer.md) for `SlicerConfig`, `SlicerInfo`, and
 built-in slicer style names.
@@ -362,20 +362,20 @@ wb.removeSparkline('Sheet1', 'B1');
 
 The `SparklineConfig` options map between Rust and TypeScript as shown below.
 
-| Field (Rust / TS)                    | Rust Type       | TS Type    | Description                                        |
-| ------------------------------------ | --------------- | ---------- | -------------------------------------------------- |
-| `data_range` / `dataRange`           | `String`        | `string`   | Source data range (for example, `"Sheet1!A1:A10"`) |
-| `location`                           | `String`        | `string`   | Target cell where the sparkline renders            |
-| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, or `"stacked"` (win/loss)    |
-| `markers`                            | `bool`          | `boolean?` | Show data markers on line sparklines               |
-| `high_point` / `highPoint`           | `bool`          | `boolean?` | Highlight the highest value                        |
-| `low_point` / `lowPoint`             | `bool`          | `boolean?` | Highlight the lowest value                         |
-| `first_point` / `firstPoint`         | `bool`          | `boolean?` | Highlight the first point                          |
-| `last_point` / `lastPoint`           | `bool`          | `boolean?` | Highlight the last point                           |
-| `negative_points` / `negativePoints` | `bool`          | `boolean?` | Highlight negative values                          |
-| `show_axis` / `showAxis`             | `bool`          | `boolean?` | Show the horizontal axis                           |
-| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | Line weight in points                              |
-| `style`                              | `Option<u32>`   | `number?`  | Built-in style preset index (`0` to `35`)          |
+| Field (Rust / TS)                    | Rust Type       | TS Type    | Description                                                                |
+| ------------------------------------ | --------------- | ---------- | -------------------------------------------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | Source data range (for example, `"Sheet1!A1:A10"` or `"'My Data'!A1:A10"`) |
+| `location`                           | `String`        | `string`   | Single target cell where the sparkline renders                             |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, or `"stacked"` (win/loss)                            |
+| `markers`                            | `bool`          | `boolean?` | Show data markers on line sparklines                                       |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | Highlight the highest value                                                |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | Highlight the lowest value                                                 |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | Highlight the first point                                                  |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | Highlight the last point                                                   |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | Highlight negative values                                                  |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | Show the horizontal axis                                                   |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | Line weight in points                                                      |
+| `style`                              | `Option<u32>`   | `number?`  | Built-in style preset (`0` to `35`), which sets the colors                 |
 
 See [Sparklines](../api-reference/advanced.md#sparklines) in the API reference
 for validation rules and additional examples.
@@ -404,7 +404,8 @@ The table below lists all eight validation types supported by SheetKit.
 
 ### Operators and error styles
 
-Set `sqref` to the target cell range reference (such as `"C2:C100"`). Rules
+Set `sqref` to the target cell range reference (such as `"C2:C100"` or the whole
+column `"C:C"`). Rules
 with any validation type other than `none` require `formula1`. Rules that use
 the `between` or `notBetween` operator also require `formula2`.
 
@@ -515,6 +516,7 @@ let cell_is_rules = vec![ConditionalFormatRule {
             pattern: PatternType::Solid,
             fg_color: Some(StyleColor::Rgb("#FFCCCC".into())),
             bg_color: None,
+            gradient: None,
         }),
         border: None,
         num_fmt: None,
@@ -862,8 +864,10 @@ untrusted-workbook limits.
 ### Threaded comments
 
 Threaded comments (Excel 2019+) support conversation threads, replies, author
-tracking through a shared `Person` list, and resolved state. Each
-`ThreadedCommentData` entry includes `id`, `cellRef` (`cell_ref` in Rust),
+tracking through a shared `Person` list, and resolved state. Persons stay in the
+file after their comments are deleted; see
+[Known Limitations](./known-limitations.md#persons-stay-in-the-file-after-their-comments-are-deleted).
+Each `ThreadedCommentData` entry includes `id`, `cellRef` (`cell_ref` in Rust),
 `text`, `author`, `personId` (`person_id`), `dateTime` (`date_time`),
 `parentId` (`parent_id`), and `done`. Threaded comments round-trip across save
 and open.
@@ -962,7 +966,8 @@ TypeScript/Node.js bindings.
 ### JSON conversion
 
 Read a sheet into an array of row objects with `toJSON`, or populate a sheet
-from objects with `fromJSON`.
+from objects with `fromJSON`. A blank header cell gives its column letter as
+key, and repeated headers get the suffix `_2`, `_3`, and so on.
 
 ~~~~ typescript
 import { Workbook } from '@sheetkit/node';

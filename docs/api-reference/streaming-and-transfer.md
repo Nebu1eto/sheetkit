@@ -175,7 +175,9 @@ Set the width of a single 1-based column. The width must be from `0` to `255`
 #### `set_col_width_range(min_col, max_col, width)` / `setColWidthRange(minCol, maxCol, width)`
 
 Set the width for an inclusive 1-based range of columns (`min_col..=max_col`).
-Width validation matches `set_col_width`.
+Width validation matches `set_col_width`. A range that ends before it starts
+returns `InvalidArgument`. Where ranges overlap, the last call wins. Width,
+style, visibility, and outline level of one column are combined.
 
 #### `set_col_style(col, style_id)` / `setColStyle(col, styleId)`
 
@@ -207,16 +209,22 @@ Write a row of values at a 1-based row number in strictly ascending order. In
 Node.js, `writeRow`, `writeRows`, and `writeRowWithStyle` accept
 `CellValueInput` (including `DateValueInput` with optional
 `iso?: string | null` and `FormulaValueInput`) and accept `iso: null` directly.
+As in `Workbook` writes, only own properties of value objects are read.
+
+Text is limited to 32,767 UTF-16 code units per cell (`CellValueTooLong`), rich
+text runs and cached formula text included. The writer stays usable after such
+an error. A writer made by a trusted workbook has no limit on the total length
+of formulas. The limits are taken when the writer is created.
 
 A `CellValue::Date` (or a formula's cached `CellValue::Date`) is emitted with
 `t="d"` (`YYYY-MM-DDTHH:MM:SS`, rounded to the nearest second) only when
-`floor(serial)` is in `1..=2958465` (years `1900..=9999`) and the rounded time
-is below `24:00:00`. Other finite date serials are written as numeric cells
-without a `t` attribute while keeping their style (`s`) and formula (`<f>`), so
-without a date number-format style (or under `DateInterpretation::CellType`)
-they read back as a number or numeric cached formula result. Non-finite date
-serials, including cached formula dates, are rejected before writing with
-`StreamNonFiniteValue`.
+`floor(serial)` is in `1..=2958465` (years `1900..=9999`) but not 60, and the
+rounded time is below `24:00:00`. Other finite date serials are written as
+numeric cells without a `t` attribute while keeping their style (`s`) and
+formula (`<f>`), so without a date number-format style (or under
+`DateInterpretation::CellType`) they read back as a number or numeric cached
+formula result. Non-finite date serials, including cached formula dates, are
+rejected before writing with `StreamNonFiniteValue`.
 
 #### `write_rows(start_row, rows)` / `writeRows(startRow, rows)`
 
@@ -399,6 +407,8 @@ Both reader types share the same methods:
     inherited from the workbook's `sheet_rows` limit when opened).
  -  `date_promotion(interpretation, style_is_date)` — Configure date promotion
     (populated automatically by `Workbook::open_sheet_reader*`).
+ -  `date_system(system)` — Convert the stored serials of a 1904 workbook (also
+    populated automatically; a reader that you build yourself uses 1900).
  -  `next_batch(batch_size)` — Return `Result<Vec<StreamRow>>`, where each
     `StreamRow` has `row_number: u32` and `cells: Vec<(u32, CellValue)>`
     (1-based column index and value). Returns an empty `Vec` when no rows
@@ -498,7 +508,8 @@ global string table).
 
  -  In Rust, call `sheetkit_core::raw_transfer::sheet_to_raw_buffer(ws, sst)`
     or `sheet_to_raw_buffer_with_options(ws, sst, options)` to produce a
-    `Vec<u8>`.
+    `Vec<u8>`. For a 1904 workbook, pass
+    `TraversalOptions::default().with_date_system(wb.date_system())`.
  -  In TypeScript, call `wb.getRowsBuffer(sheet, options?)` to receive a
     `Buffer`. Pass `options` (`mode: "sparse" | "dense"`, `limits`) to control
     layout and traversal limits.

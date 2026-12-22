@@ -102,10 +102,10 @@ wb.addShape("Sheet1", {
 ~~~~
 
 Returns `SheetNotFound` if `sheet` does not exist, `InvalidCellReference` if
-`from_cell` or `to_cell` is invalid, and `InvalidArgument` if `line_width` is
-non-finite or outside `0.0..=1584.0` points. Passing an unknown `shapeType`
-string in TypeScript (or to `ShapeType::parse` in Rust) returns an error
-(`Error::Internal` in Rust).
+`from_cell` or `to_cell` is invalid, and `InvalidArgument` if a color
+is not hex text or if `line_width` is non-finite or outside `0.0..=1584.0`
+points. Passing an unknown `shapeType` string in TypeScript (or to
+`ShapeType::parse` in Rust) returns an error (`Error::Internal` in Rust).
 
 
 Configuration types
@@ -116,15 +116,15 @@ Configuration types
 The `ShapeConfig` struct (`JsShapeConfig` in TypeScript) specifies the shape
 geometry, anchor bounds, and optional text and styling.
 
-| Field (Rust / TS)          | Rust Type        | TS Type   | Description                                                                       |
-| -------------------------- | ---------------- | --------- | --------------------------------------------------------------------------------- |
-| `shape_type` / `shapeType` | `ShapeType`      | `string`  | Preset shape type (required; see [Supported shape types](#supported-shape-types)) |
-| `from_cell` / `fromCell`   | `String`         | `string`  | Top-left anchor cell, such as `"B2"` (required)                                   |
-| `to_cell` / `toCell`       | `String`         | `string`  | Bottom-right anchor cell, such as `"F10"` (required)                              |
-| `text`                     | `Option<String>` | `string?` | Text displayed inside the shape (optional)                                        |
-| `fill_color` / `fillColor` | `Option<String>` | `string?` | 6-character sRGB hex fill color without `#`, such as `"4472C4"` (optional)        |
-| `line_color` / `lineColor` | `Option<String>` | `string?` | 6-character sRGB hex line color without `#`, such as `"2F528F"` (optional)        |
-| `line_width` / `lineWidth` | `Option<f64>`    | `number?` | Line width in points from `0` to `1584` (optional)                                |
+| Field (Rust / TS)          | Rust Type        | TS Type   | Description                                                                                  |
+| -------------------------- | ---------------- | --------- | -------------------------------------------------------------------------------------------- |
+| `shape_type` / `shapeType` | `ShapeType`      | `string`  | Preset shape type (required; see [Supported shape types](#supported-shape-types))            |
+| `from_cell` / `fromCell`   | `String`         | `string`  | Top-left anchor cell, such as `"B2"` (required)                                              |
+| `to_cell` / `toCell`       | `String`         | `string`  | Bottom-right anchor cell, such as `"F10"` (required)                                         |
+| `text`                     | `Option<String>` | `string?` | Text displayed inside the shape (optional)                                                   |
+| `fill_color` / `fillColor` | `Option<String>` | `string?` | Fill color as `RRGGBB` or `AARRGGBB` hex, with or without `#`, such as `"4472C4"` (optional) |
+| `line_color` / `lineColor` | `Option<String>` | `string?` | Line color in the same forms, such as `"2F528F"` (optional)                                  |
+| `line_width` / `lineWidth` | `Option<f64>`    | `number?` | Line width in points from `0` to `1584` (optional)                                           |
 
 
 Behavior notes
@@ -134,8 +134,8 @@ Shapes do not require external relationship entries (unlike charts and images)
 because they are embedded directly in the drawing XML.
 
  -  Each shape is written as an `<xdr:sp>` element inside `<xdr:twoCellAnchor>`.
- -  Fill and line colors are passed through as sRGB hex strings (6 characters,
-    no `#` prefix) without insertion-time format validation.
+ -  Fill and line colors are checked before anything changes. An alpha other
+    than `FF` becomes the transparency of the fill or line.
  -  Line width is converted from points to EMU internally (`1` point = `12,700`
     EMU).
  -  Multiple shapes can be added to the same worksheet and coexist with charts

@@ -69,6 +69,27 @@ Evaluate a single formula string in the context of `sheet` against the current
 workbook data without modifying any cell. In Rust, use
 `evaluate_formula_with_limits` to pass explicit `FormulaLimits`.
 
+A failure that Excel shows in a cell is the result, not an error:
+`Ok(CellValue::Error(code))` in Rust, and the code as a string in TypeScript.
+
+| Result    | Cause                                                                                                            |
+| --------- | ---------------------------------------------------------------------------------------------------------------- |
+| `#NAME?`  | Unknown function or name. Defined names are not resolved, and neither is text such as `Rate1` that names no cell |
+| `#VALUE!` | Wrong number of arguments, or text where a number is needed                                                      |
+| `#REF!`   | Reference to a sheet that does not exist, or to cells outside the grid                                           |
+| `#NUM!`   | Result that is not a finite number, or an argument outside the function's domain                                 |
+| Any code  | An error cell or error argument that the formula reads                                                           |
+
+Syntax errors, circular references, and exceeded limits return `Err` in Rust and
+throw in TypeScript. `IFERROR` and `IFNA` handle the results in the table but
+not these failures.
+
+Each formula that the evaluated one refers to is evaluated once, except for
+those that [`calculate_all`](#calculate-all-calculateall-limits) does not
+recalculate, which read as their stored result. In a 1904 workbook, a date
+result is a 1900 serial like every date value of the API, while a number
+computed from a date, such as `A1+0`, is the stored 1904 number.
+
 **Rust:**
 
 ~~~~ rust
@@ -101,6 +122,15 @@ back into the cells. SheetKit builds a dependency graph and evaluates formulas
 in topological order using Kahn's algorithm. In Rust, use
 `calculate_all_with_limits` to pass explicit `FormulaLimits`.
 
+A formula that SheetKit cannot calculate keeps the result stored in the file,
+and other formulas read that result. Examples are unknown functions, defined
+names, structured references, array constants, references to other workbooks,
+and formulas that need array evaluation. The result can be out of date, and
+SheetKit does not report which cells were kept. See
+[Known Limitations](../guide/known-limitations.md#some-formulas-keep-the-result-stored-in-the-file)
+for the full list. Cells that share a filled-down formula are calculated like
+any other formula.
+
 **Rust:**
 
 ~~~~ rust
@@ -114,10 +144,35 @@ wb.calculateAll();
 ~~~~
 
 Circular references return `Error::CircularReference`
-(`circular reference detected at ...`), and evaluation recursion is capped at
-1,024 levels. On WebAssembly, on-demand evaluation also enforces a weighted
-stack cap; see
+(`circular reference detected at ...`). A chain of formula cells can have any
+length; within one formula, evaluation recursion is capped at 1,024 levels. On
+WebAssembly, a weighted stack cap applies as well; see
 [Formula evaluation depth is capped on WebAssembly](../guide/known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
+
+
+Comparison and conversion rules
+-------------------------------
+
+ -  Numbers are compared at 15 significant digits, so `0.1+0.2=0.3` is `TRUE`.
+    Text is compared without regard to letter case in any script. Comparison
+    operators, lookups, `SWITCH`, and criteria use the same rules.
+ -  A number joined to text uses at most 15 significant digits: `1E20&""` is
+    `1E+20`.
+ -  Text such as `"nan"` or `"inf"` is not a number.
+ -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, and `CEILING` work on the value
+    at 15 significant digits, so `ROUND(1.005,2)` is `1.01`.
+ -  A function returns the first error among its arguments. Branches that `IF`,
+    `IFS`, `CHOOSE`, `SWITCH`, or `IFERROR` does not take are not evaluated.
+ -  `AND`, `OR`, and `XOR` ignore text and blank cells in references.
+ -  Exact `MATCH`, `VLOOKUP`, and `HLOOKUP` of a text value accept the wildcards
+    `*` and `?`. Write `~*`, `~?`, or `~~` for the characters themselves.
+ -  `SUMIF` and `AVERAGEIF` give the last range the shape of the first one,
+    starting from its top-left cell.
+ -  Criteria such as `">=2/1/2024"` compare dates. `YYYY-MM-DD` and `MM/DD/YYYY`
+    are recognized.
+ -  Sheet names match in any letter case. The function prefixes `_xlfn.` and
+    `_xlws.` are ignored.
+ -  Date functions and criteria use the date system of the workbook.
 
 
 Whole-column and whole-row references
@@ -272,10 +327,10 @@ Key accounting rules govern formula budgets:
     8 whole columns, one calculation can read about 256, and a whole-sheet
     range (`A1:XFD1048576`) is rejected before any cell is read. A whole row
     costs `16,384` cells.
- -  **Recursion depth**: evaluation recursion is capped at `1,024` levels on
-    native Rust and Node.js. On WebAssembly, active recursive frames also
-    accumulate stack-cost weights against a `2,600` cap to stop before trapping
-    the JS engine stack; see
+ -  **Recursion depth**: evaluation recursion within one formula is capped at
+    `1,024` levels on native Rust and Node.js. On WebAssembly, active recursive
+    frames also accumulate stack-cost weights against a `2,600` cap to stop
+    before trapping the JS engine stack; see
     [Formula evaluation depth is capped on WebAssembly](../guide/known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
  -  **Error dimensions**: exceeding a limit returns
     `Error::ResourceLimitExceeded` in Rust (or throws `ResourceLimitError` in
@@ -352,45 +407,51 @@ Some low-level public helpers (`Evaluator::expand_range`,
 `functions::collect_criteria_range_values`, `build_dependency_graph`, and
 `build_dependency_graph_from_parsed`) still scan every coordinate of a range.
 The built-in formula functions and `calculate_all` do not use those helpers.
+`flatten_args_to_values` and `collect_criteria_range_values` are deprecated
+since 1.3, and the two graph functions are planned for removal in 2.0.
+
+A custom provider evaluates in the 1900 date system. Call
+`Evaluator::with_date_system` to use the 1904 system. A range whose two ends
+name different sheets is `#REF!`.
 
 
 Supported functions (164)
 -------------------------
 
-Function names are case-insensitive, and unsupported function names return an
-error. Alongside function calls, the evaluator supports cell references (`A1`,
-`$B$2`), range references (`A1:C10`), whole-column and whole-row references
-(`A:A`, `1:1`), cross-sheet references (`Sheet2!A1`), and standard operators
-(`+`, `-`, `*`, `/`, `^`, `&`, and comparison operators).
+Function names are case-insensitive, and unsupported function names evaluate to
+`#NAME?`. Alongside function calls, the evaluator supports cell references
+(`A1`, `$B$2`), range references (`A1:C10`), whole-column and whole-row
+references (`A:A`, `1:1`), cross-sheet references (`Sheet2!A1`), and standard
+operators (`+`, `-`, `*`, `/`, `^`, `&`, and comparison operators).
 
 ### Math (24)
 
-| Function      | Description                           |
-| ------------- | ------------------------------------- |
-| `SUM`         | Sum of values                         |
-| `ABS`         | Absolute value                        |
-| `INT`         | Round down to nearest integer         |
-| `ROUND`       | Round to a specified number of digits |
-| `MOD`         | Remainder after division              |
-| `POWER`       | Number raised to a power              |
-| `SQRT`        | Positive square root                  |
-| `SUMIF`       | Conditional sum                       |
-| `SUMIFS`      | Multi-criteria conditional sum        |
-| `ROUNDUP`     | Round away from zero                  |
-| `ROUNDDOWN`   | Round toward zero                     |
-| `CEILING`     | Round up to nearest multiple          |
-| `FLOOR`       | Round down to nearest multiple        |
-| `SIGN`        | Sign of a number (`-1`, `0`, or `1`)  |
-| `RAND`        | Random number between `0` and `1`     |
-| `RANDBETWEEN` | Random integer between two bounds     |
-| `PI`          | Value of pi                           |
-| `LOG`         | Logarithm to a specified base         |
-| `LOG10`       | Base-10 logarithm                     |
-| `LN`          | Natural logarithm                     |
-| `EXP`         | `e` raised to a power                 |
-| `PRODUCT`     | Product of values                     |
-| `QUOTIENT`    | Integer portion of division           |
-| `FACT`        | Factorial of a number                 |
+| Function      | Description                              |
+| ------------- | ---------------------------------------- |
+| `SUM`         | Sum of values                            |
+| `ABS`         | Absolute value                           |
+| `INT`         | Round down to nearest integer            |
+| `ROUND`       | Round to a specified number of digits    |
+| `MOD`         | Remainder after division                 |
+| `POWER`       | Number raised to a power                 |
+| `SQRT`        | Positive square root                     |
+| `SUMIF`       | Conditional sum                          |
+| `SUMIFS`      | Multi-criteria conditional sum           |
+| `ROUNDUP`     | Round away from zero                     |
+| `ROUNDDOWN`   | Round toward zero                        |
+| `CEILING`     | Round up to nearest multiple             |
+| `FLOOR`       | Round down to nearest multiple           |
+| `SIGN`        | Sign of a number (`-1`, `0`, or `1`)     |
+| `RAND`        | Random number between `0` and `1`        |
+| `RANDBETWEEN` | Random integer between two bounds        |
+| `PI`          | Value of pi                              |
+| `LOG`         | Logarithm to a specified base            |
+| `LOG10`       | Base-10 logarithm                        |
+| `LN`          | Natural logarithm                        |
+| `EXP`         | `e` raised to a power                    |
+| `PRODUCT`     | Product of values                        |
+| `QUOTIENT`    | Integer portion of division              |
+| `FACT`        | Factorial of a number (`#NUM!` from 171) |
 
 ### Statistical (15)
 
@@ -430,27 +491,27 @@ error. Alongside function calls, the evaluator supports cell references (`A1`,
 
 ### Text and conversion (19)
 
-| Function      | Description                                 |
-| ------------- | ------------------------------------------- |
-| `LEN`         | Character length of text                    |
-| `LOWER`       | Convert text to lowercase                   |
-| `UPPER`       | Convert text to uppercase                   |
-| `TRIM`        | Remove extra whitespace                     |
-| `LEFT`        | Leftmost characters                         |
-| `RIGHT`       | Rightmost characters                        |
-| `MID`         | Substring from a starting position          |
-| `CONCATENATE` | Join text strings                           |
-| `CONCAT`      | Join text strings and ranges                |
-| `FIND`        | Case-sensitive substring search             |
-| `SEARCH`      | Case-insensitive substring search           |
-| `SUBSTITUTE`  | Replace matching text occurrences           |
-| `REPLACE`     | Replace characters by position              |
-| `REPT`        | Repeat text a given number of times         |
-| `EXACT`       | Case-sensitive exact comparison             |
-| `T`           | Return text value or empty string           |
-| `PROPER`      | Capitalize the first letter of each word    |
-| `VALUE`       | Convert numeric text to a number            |
-| `TEXT`        | Format a value using a number format string |
+| Function      | Description                                                              |
+| ------------- | ------------------------------------------------------------------------ |
+| `LEN`         | Character length of text                                                 |
+| `LOWER`       | Convert text to lowercase                                                |
+| `UPPER`       | Convert text to uppercase                                                |
+| `TRIM`        | Remove leading, trailing, and repeated spaces (only the space character) |
+| `LEFT`        | Leftmost characters                                                      |
+| `RIGHT`       | Rightmost characters                                                     |
+| `MID`         | Substring from a starting position                                       |
+| `CONCATENATE` | Join text strings                                                        |
+| `CONCAT`      | Join text strings and ranges                                             |
+| `FIND`        | Case-sensitive substring search                                          |
+| `SEARCH`      | Case-insensitive substring search                                        |
+| `SUBSTITUTE`  | Replace matching text occurrences                                        |
+| `REPLACE`     | Replace characters by position                                           |
+| `REPT`        | Repeat text a given number of times                                      |
+| `EXACT`       | Case-sensitive exact comparison                                          |
+| `T`           | Return text value or empty string                                        |
+| `PROPER`      | Capitalize the first letter of each word                                 |
+| `VALUE`       | Convert numeric text to a number                                         |
+| `TEXT`        | Format a number with a format string; other text is returned unchanged   |
 
 ### Information (13)
 
@@ -472,25 +533,25 @@ error. Alongside function calls, the evaluator supports cell references (`A1`,
 
 ### Date and time (17)
 
-| Function      | Description                              |
-| ------------- | ---------------------------------------- |
-| `DATE`        | Serial date from year, month, and day    |
-| `TODAY`       | Current local date                       |
-| `NOW`         | Current local date and time              |
-| `YEAR`        | Year component of a date                 |
-| `MONTH`       | Month component of a date                |
-| `DAY`         | Day of month component of a date         |
-| `HOUR`        | Hour component of a time                 |
-| `MINUTE`      | Minute component of a time               |
-| `SECOND`      | Second component of a time               |
-| `DATEDIF`     | Difference between two dates             |
-| `EDATE`       | Date offset by a number of months        |
-| `EOMONTH`     | Last day of the month after an offset    |
-| `DATEVALUE`   | Parse a date string into a serial number |
-| `WEEKDAY`     | Day of the week index                    |
-| `WEEKNUM`     | Week number in the year                  |
-| `NETWORKDAYS` | Working days between two dates           |
-| `WORKDAY`     | Date offset by working days              |
+| Function      | Description                                                   |
+| ------------- | ------------------------------------------------------------- |
+| `DATE`        | Serial date from year, month, and day                         |
+| `TODAY`       | Current local date                                            |
+| `NOW`         | Current local date and time                                   |
+| `YEAR`        | Year component of a date                                      |
+| `MONTH`       | Month component of a date                                     |
+| `DAY`         | Day of month component of a date                              |
+| `HOUR`        | Hour component of a time                                      |
+| `MINUTE`      | Minute component of a time                                    |
+| `SECOND`      | Second component of a time                                    |
+| `DATEDIF`     | Difference between two dates                                  |
+| `EDATE`       | Date offset by a number of months                             |
+| `EOMONTH`     | Last day of the month after an offset                         |
+| `DATEVALUE`   | Parse a date string into a serial number                      |
+| `WEEKDAY`     | Day of the week index (return types 1 to 3 and 11 to 17)      |
+| `WEEKNUM`     | Week number in the year (return types 1, 2, 11 to 17, and 21) |
+| `NETWORKDAYS` | Working days between two dates                                |
+| `WORKDAY`     | Date offset by working days                                   |
 
 `DATE` returns `#NUM!` when the resulting date is before `1899-12-31` (serial
 `0`) or after `9999-12-31`; `DATE(1900, 1, 0)` returns `0`.
@@ -515,19 +576,19 @@ error. Alongside function calls, the evaluator supports cell references (`A1`,
 
 ### Lookup (11)
 
-| Function  | Description                                     |
-| --------- | ----------------------------------------------- |
-| `VLOOKUP` | Vertical table lookup                           |
-| `HLOOKUP` | Horizontal table lookup                         |
-| `INDEX`   | Value at a row and column offset                |
-| `MATCH`   | Relative position of a matching item            |
-| `LOOKUP`  | Vector or array lookup                          |
-| `ROW`     | Row number of a reference                       |
-| `COLUMN`  | Column number of a reference                    |
-| `ROWS`    | Number of rows in a reference                   |
-| `COLUMNS` | Number of columns in a reference                |
-| `CHOOSE`  | Select a value from arguments by index          |
-| `ADDRESS` | Cell address string from row and column numbers |
+| Function  | Description                                                                      |
+| --------- | -------------------------------------------------------------------------------- |
+| `VLOOKUP` | Vertical table lookup                                                            |
+| `HLOOKUP` | Horizontal table lookup                                                          |
+| `INDEX`   | Value at a row and column offset; an offset of 0 selects the whole column or row |
+| `MATCH`   | Relative position of a matching item                                             |
+| `LOOKUP`  | Vector or array lookup                                                           |
+| `ROW`     | Row number of a reference                                                        |
+| `COLUMN`  | Column number of a reference                                                     |
+| `ROWS`    | Number of rows in a reference                                                    |
+| `COLUMNS` | Number of columns in a reference                                                 |
+| `CHOOSE`  | Select a value from arguments by index                                           |
+| `ADDRESS` | Cell address string from row and column numbers                                  |
 
 ### Financial (21)
 

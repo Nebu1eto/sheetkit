@@ -246,9 +246,8 @@ WebAssembly binary. Passing `[bytes]` as the transfer list in `postMessage`
 moves the `ArrayBuffer` without copying.
 
 WebKit and Safari give module workers smaller call stacks than main-thread
-pages, which bounds recursive formula evaluation. In a Safari module worker,
-the deepest allowed formula chain uses up to 78% of the stack, compared to at
-most about 6% on a page. See
+pages, which bounds how deeply one formula can nest operators and functions.
+See
 [Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
 
 
@@ -355,9 +354,10 @@ The browser build differs from `@sheetkit/node` in eight ways:
     that module instance throws an error with `code: 'GenericFailure'`. Discard
     held workbooks and reload the page or worker. On Node.js, a panic fails
     only that single call.
- -  **Shallower formula evaluation.** `evaluateFormula` on a long chain of
-    formula cells stops with a `nesting_depth` resource-limit error (limit
-    2,600) where Node.js succeeds; `calculateAll` is unaffected. See
+ -  **Shallower formula nesting.** A formula that nests operators and functions
+    deeply, such as `1+SUM(1+SUM(...))` beyond 55 levels, stops with a
+    `nesting_depth` resource-limit error (limit 2,600) where Node.js succeeds.
+    Chains of formula cells are not affected. See
     [Formula evaluation depth is capped on WebAssembly](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
  -  **Proxies are not rejected.** `fromJSON` on Node.js rejects a `Proxy`
     passed as a row; a browser cannot detect a `Proxy`, so the browser build

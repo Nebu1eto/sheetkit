@@ -290,7 +290,8 @@ example, `1899-12-30T12:00:00` is `-0.5`), though reverse date conversion
 rejects serials below `1`.
 
 Calling `set_cell_value` / `setCellValue` with a plain date value automatically
-applies a default date number format.
+applies a default date number format, unless the cell already has a date or time
+format.
 
 **Rust**
 
@@ -345,8 +346,8 @@ row number:
 
 ### Sheet names
 
-Sheet names are case-sensitive strings. A new workbook starts with a single
-sheet named `"Sheet1"`.
+Sheet names are case-sensitive strings in API calls, while formulas match them
+in any letter case. A new workbook starts with a single sheet named `"Sheet1"`.
 
 ### 1-based vs 0-based indexing
 
@@ -400,6 +401,7 @@ let style_id = wb.add_style(&Style {
         pattern: PatternType::Solid,
         fg_color: Some(StyleColor::Rgb("#4472C4".into())),
         bg_color: None,
+        gradient: None,
     }),
     ..Default::default()
 })?;

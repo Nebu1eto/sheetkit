@@ -16,11 +16,12 @@ browsers or Web Workers (`@sheetkit/browser` and `@sheetkit/wasm`).
 
 SheetKit follows semantic versioning. When upgrading from v0.5.1, read the
 [1.0 migration guide]. When upgrading
-from 1.0, read the [1.1 migration guide].
+from 1.0, read the [1.1 migration guide], and then the [1.3 migration guide].
 
 [README.ko.md]: https://github.com/Nebu1eto/sheetkit/blob/main/README.ko.md
 [1.0 migration guide]: https://sheetkit.dev/guide/migration-v1
 [1.1 migration guide]: https://sheetkit.dev/guide/migration-v1-1
+[1.3 migration guide]: https://sheetkit.dev/guide/migration-v1-3
 
 
 Features

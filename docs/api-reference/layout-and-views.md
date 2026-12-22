@@ -166,6 +166,11 @@ Configure paper size, orientation, print scale, and fit-to-page options. Only
 non-`None` (`undefined`) fields are updated; existing values for omitted fields
 are preserved.
 
+Setting a fit count turns on fit to page, and `scale` is then ignored in print,
+also when you pass both. A count of `0` means as many pages as needed, and an
+unset count means 1. Setting both counts to `0` turns fit to page off again. In
+TypeScript, an unknown orientation or paper size throws.
+
 **Rust:**
 
 ~~~~ rust
@@ -205,13 +210,13 @@ wb.setPageSetup("Sheet1", {
 
 The table below lists all fields accepted by `set_page_setup` and `JsPageSetup`:
 
-| Field (Rust / TS)               | Rust Type             | TS Type   | Description                                      |
-| ------------------------------- | --------------------- | --------- | ------------------------------------------------ |
-| `orientation` / `orientation`   | `Option<Orientation>` | `string?` | Page orientation (`"portrait"` or `"landscape"`) |
-| `paper_size` / `paperSize`      | `Option<PaperSize>`   | `string?` | Paper size identifier                            |
-| `scale` / `scale`               | `Option<u32>`         | `number?` | Print scale percentage (typically `10`–`400`)    |
-| `fit_to_width` / `fitToWidth`   | `Option<u32>`         | `number?` | Number of pages wide when fitting output         |
-| `fit_to_height` / `fitToHeight` | `Option<u32>`         | `number?` | Number of pages tall when fitting output         |
+| Field (Rust / TS)               | Rust Type             | TS Type   | Description                                                                      |
+| ------------------------------- | --------------------- | --------- | -------------------------------------------------------------------------------- |
+| `orientation` / `orientation`   | `Option<Orientation>` | `string?` | Page orientation (`"portrait"` or `"landscape"`)                                 |
+| `paper_size` / `paperSize`      | `Option<PaperSize>`   | `string?` | Paper size identifier                                                            |
+| `scale` / `scale`               | `Option<u32>`         | `number?` | Print scale percentage from `10` to `400`; other values return `InvalidArgument` |
+| `fit_to_width` / `fitToWidth`   | `Option<u32>`         | `number?` | Number of pages wide, or `0` for as many as needed                               |
+| `fit_to_height` / `fitToHeight` | `Option<u32>`         | `number?` | Number of pages tall, or `0` for as many as needed                               |
 
 #### `Orientation` and `PaperSize`
 
@@ -508,7 +513,8 @@ TypeScript):
 
 ### `ViewMode`
 
-The table below lists all view modes in Rust and TypeScript:
+The table below lists all view modes in Rust and TypeScript. An unknown string
+throws in TypeScript:
 
 | Rust                   | TypeScript     | Description                   |
 | ---------------------- | -------------- | ----------------------------- |
@@ -526,7 +532,8 @@ one sheet in the workbook must remain visible at all times.
 ### `wb.set_sheet_visibility(sheet, visibility)` / `wb.setSheetVisibility(sheet, visibility)`
 
 Set the visibility state of `sheet`. Returns an `InvalidArgument` error if
-hiding `sheet` would leave no visible sheets in the workbook.
+hiding `sheet` would leave no visible sheets in the workbook. Chart, dialog, and
+macro sheets can be hidden and count as visible sheets.
 
 **Rust:**
 

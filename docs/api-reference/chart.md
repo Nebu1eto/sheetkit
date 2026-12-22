@@ -96,13 +96,12 @@ wb.deleteChart("Sheet1", "D1");
 Returns `SheetNotFound` if `sheet` does not exist or `ChartNotFound` if no
 chart is anchored at `cell`.
 
-### Charts and row or column edits
+### Charts and edits of rows, columns, and sheets
 
-`insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`, and `remove_col`
-(`insertRows`, `removeRow`, `duplicateRow`, `insertCols`, and `removeCol` in
-Node.js) shift series references for every chart pointing to the edited sheet.
-Updated fields include series names, categories, values, X values, Y values,
-and bubble sizes.
+Inserting, removing, and duplicating rows or columns shifts series references
+for every chart pointing to the edited sheet, and renaming or deleting a sheet
+changes them as well. Updated fields include series names, categories, values,
+X values, Y values, and bubble sizes.
 
 This behavior applies to both charts added with `add_chart` and charts read
 from an existing file. For file-loaded charts, only those reference strings

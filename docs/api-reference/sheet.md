@@ -23,9 +23,16 @@ const index: number = wb.newSheet("Sales");
 
 ### `delete_sheet(name)` / `deleteSheet(name)`
 
-Delete a sheet by name. Returns an error if the sheet does not exist, if it is
-the last remaining sheet (a workbook must always have at least one sheet), or
-if the sheet has pivot table or slicer relationships.
+Delete a sheet by name. References to the sheet in formulas, defined names,
+validations, conditional formats, links, sparklines, tables, charts, and form
+controls become `#REF!`. A 3-D range that starts or ends with the sheet, such as
+`Jan:Mar!A1`, shrinks to the remaining sheets. Defined names that belong to the
+sheet are deleted with it.
+
+Returns an error and changes nothing if the sheet does not exist, is the last
+sheet or the last visible one, is a [chart, dialog, or macro
+sheet](#chart-dialog-and-macro-sheets), has pivot table or slicer relationships,
+or is named by rows written with a `StreamWriter`.
 
 **Rust:**
 
@@ -41,8 +48,20 @@ wb.deleteSheet("Sheet2");
 
 ### `set_sheet_name(old, new)` / `setSheetName(old, new)`
 
-Rename an existing sheet. Returns an error if `old` does not exist, or if `new`
-violates sheet-name rules or already exists.
+Rename an existing sheet and update everything that names it: formulas, defined
+names, validations, conditional formats, links, sparklines, tables, charts, form
+controls, and the sources of pivot tables. Names are quoted where the formula
+syntax needs it. Text in string literals and references to other workbooks stay
+as they are.
+[Known Limitations](../guide/known-limitations.md#a-renamed-sheet-keeps-its-old-name-in-a-few-places)
+lists the places that keep the old name.
+
+Returns an error and changes nothing if `old` does not exist, if `new` violates
+sheet-name rules or already exists, or if rows written with a `StreamWriter`
+name the sheet (`StreamedSheetMutation`).
+
+Renaming and deleting read every sheet of a lazily opened workbook once. Cached
+formula results stay until the next `calculate_all` / `calculateAll`.
 
 **Rust:**
 
@@ -59,8 +78,15 @@ wb.setSheetName("Sheet1", "Summary");
 ### `copy_sheet(src, dst)` / `copySheet(src, dst)`
 
 Copy `src` into a new sheet named `dst` and return the new sheet's 0-based
-index. Returns an error if `src` does not exist, or if `dst` violates
-sheet-name rules or already exists.
+index. The copy includes notes, threads, tables, charts, images, form controls,
+and names that belong to the sheet, such as its print area, with references to
+the source changed to the copy. Formulas that name the source sheet explicitly
+still refer to it.
+
+Returns an error if `src` does not exist, if `dst` violates sheet-name rules or
+already exists, or if `src` has content that cannot be copied: a pivot table, a
+slicer, an embedded object, a background picture, or an image in its header or
+footer.
 
 **Rust:**
 
@@ -108,7 +134,9 @@ const name: string = wb.getActiveSheet();
 
 ### `set_active_sheet(name)` / `setActiveSheet(name)`
 
-Set the active sheet by name. Returns an error if the sheet does not exist.
+Set the active sheet by name and make its tab the only selected one. Returns an
+error if the sheet does not exist. In a file with several workbook windows, only
+the first window changes.
 
 **Rust:**
 
@@ -121,6 +149,16 @@ wb.set_active_sheet("Sales")?;
 ~~~~ typescript
 wb.setActiveSheet("Sales");
 ~~~~
+
+### Chart, dialog, and macro sheets
+
+A workbook can contain sheets without cells: chart sheets, dialog sheets, and
+Excel 4 macro sheets. `sheet_names` / `sheetNames` lists them. You can rename,
+hide, and activate them, and a save copies their content unchanged. Every
+operation on their content, and deleting or copying them, returns
+`InvalidArgument` with
+`sheet '<name>' is a chart sheet and cannot be read or edited` (or
+`dialog sheet` or `macro sheet`).
 
 ### Sheet name rules
 

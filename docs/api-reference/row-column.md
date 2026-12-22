@@ -13,9 +13,11 @@ All row numbers are 1-based.
 ### `insert_rows(sheet, start_row, count)` / `insertRows(sheet, startRow, count)`
 
 Insert `count` empty rows starting at `start_row`, shifting existing rows at
-and below that position downward. Cell references in shifted rows update
-automatically. Returns an error without changing the workbook if a comment
-would move past the last row.
+and below that position downward. References to moved cells follow them on every
+sheet; see
+[What row and column edits update](#what-row-and-column-edits-update). Returns
+an error without changing the workbook if a cell, merge, or comment would move
+past the last row.
 
 **Rust:**
 
@@ -31,11 +33,9 @@ wb.insertRows("Sheet1", 3, 2);
 
 ### `remove_row(sheet, row)` / `removeRow(sheet, row)`
 
-Delete a single row and shift rows below it upward by one. Formula references
-to the deleted row become `#REF!`, and ranges that included it shrink. Merges,
-data validations, conditional formats, hyperlinks, comments, and page breaks
-shrink or drop the same way. Deleting a table's header row, totals row, or last
-data row returns an error without changing the workbook.
+Delete a single row and shift rows below it upward by one. This is
+[`remove_rows`](#remove-rows-sheet-start-row-count-removerows-sheet-startrow-count)
+with a count of 1.
 
 **Rust:**
 
@@ -49,11 +49,38 @@ wb.remove_row("Sheet1", 5)?;
 wb.removeRow("Sheet1", 5);
 ~~~~
 
+### `remove_rows(sheet, start_row, count)` / `removeRows(sheet, startRow, count)`
+
+Delete `count` rows starting at `start_row` and shift the rows below them
+upward. Formula references to deleted rows become `#REF!`, and ranges that
+included some of them shrink. Merges, data validations, conditional formats,
+hyperlinks, sparklines, comments, and page breaks shrink the same way, and
+those that lie only in the deleted rows are removed.
+
+ -  The part of the band past the last row is ignored, and a count of `0`
+    changes nothing. A `start_row` of `0` returns `InvalidRowNumber`.
+ -  Deleting a table's header row, totals row, or all of its data rows returns
+    an error without changing the workbook.
+ -  One call gives the same result as repeated `remove_row` calls and is much
+    faster.
+
+**Rust:**
+
+~~~~ rust
+wb.remove_rows("Sheet1", 5, 10)?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+wb.removeRows("Sheet1", 5, 10);
+~~~~
+
 ### `duplicate_row(sheet, row)` / `duplicateRow(sheet, row)`
 
 Copy a row and insert the duplicate directly below the source row. Existing
-rows below shift downward. Shared formulas in the copied row are written as
-ordinary formulas.
+rows below shift downward. Shared formulas on the sheet are written as ordinary
+formulas. A copied cell of a data table keeps only its value.
 
 **Rust:**
 
@@ -192,9 +219,9 @@ const visible: boolean = wb.getColVisible("Sheet1", "C");
 ### `insert_cols(sheet, col, count)` / `insertCols(sheet, col, count)`
 
 Insert `count` empty columns starting at `col`, shifting existing columns at
-and to the right of `col` rightward. Cell references update automatically.
-Returns an error without changing the workbook if a comment would move past the
-last column.
+and to the right of `col` rightward. References to moved cells follow them on
+every sheet. Returns an error without changing the workbook if a cell, merge, or
+comment would move past the last column.
 
 **Rust:**
 
@@ -210,11 +237,8 @@ wb.insertCols("Sheet1", "B", 3);
 
 ### `remove_col(sheet, col)` / `removeCol(sheet, col)`
 
-Delete a single column and shift columns to its right leftward by one. Formula
-references to the deleted column become `#REF!`, and ranges that included it
-shrink, as with `remove_row`. A column inside a table is removed from the
-table; deleting a table's last column returns an error without changing the
-workbook.
+Delete a single column and shift columns to its right leftward by one. This is
+`remove_cols` with a count of 1.
 
 **Rust:**
 
@@ -226,6 +250,26 @@ wb.remove_col("Sheet1", "D")?;
 
 ~~~~ typescript
 wb.removeCol("Sheet1", "D");
+~~~~
+
+### `remove_cols(sheet, col, count)` / `removeCols(sheet, col, count)`
+
+Delete `count` columns starting at `col` and shift the columns to their right
+leftward. References change as with `remove_rows`. The part of the band past the
+last column is ignored, and a count of `0` changes nothing. A deleted column of
+a table is removed from the table; deleting all of its columns returns an error
+without changing the workbook.
+
+**Rust:**
+
+~~~~ rust
+wb.remove_cols("Sheet1", "C", 2)?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+wb.removeCols("Sheet1", "C", 2);
 ~~~~
 
 ### `set_col_outline_level` / `get_col_outline_level` (`setColOutlineLevel` / `getColOutlineLevel`)
@@ -265,6 +309,32 @@ let current: u32 = wb.get_col_style("Sheet1", "A")?;
 wb.setColStyle("Sheet1", "A", styleId);
 const current: number = wb.getColStyle("Sheet1", "A");
 ~~~~
+
+
+What row and column edits update
+--------------------------------
+
+Inserting, removing, and duplicating rows or columns moves every place in the
+workbook that names cells: formulas, defined names, merges, data validations,
+conditional formats, hyperlinks, notes, threads, tables, filters, sort states,
+charts, sparklines, drawings, form controls with their linked cells, page
+breaks, protected ranges, scenarios, and views. The rules are:
+
+ -  A range that ends on the last row or column keeps that end, so
+    `SUM(A2:A1048576)` becomes `SUM(A3:A1048576)` after inserting a row above
+    it.
+ -  A formula reference to a single cell that leaves the grid becomes `#REF!`.
+    Selections, frozen panes, link targets, and drawings stay at the edge.
+ -  Drawings follow their stored setting: move and resize with cells (also the
+    default), move only, or neither.
+ -  Shared formulas on the edited sheet, and those on other sheets that refer to
+    it, are written as ordinary formulas.
+ -  Pivot tables and some chart references are not updated; see
+    [Known Limitations](../guide/known-limitations.md#structural-edits).
+ -  A workbook opened with `sheet_rows` / `sheetRows`, or one that holds a sheet
+    from a `StreamWriter`, refuses these edits with `InvalidArgument`.
+
+An edit that fails changes nothing.
 
 
 Row and column iterators

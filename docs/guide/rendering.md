@@ -187,6 +187,7 @@ The SVG renderer supports the following worksheet elements and styles:
  -  Column widths and row heights (explicit values and defaults)
  -  Font styles: bold, italic, underline, strikethrough, font color, font
     family, and font size
+ -  Theme colors with their tint in fonts, fills, and borders
  -  Solid pattern cell fills
  -  Cell borders (left, right, top, and bottom) with line style and color
  -  Text alignment (horizontal: left, center, right; vertical: top, center,
@@ -207,8 +208,9 @@ The renderer does not yet support the following worksheet features:
  -  Images and charts
  -  Rich text (per-run formatting inside a cell)
  -  Gradient fills
- -  Theme and indexed color resolution (falls back to black)
- -  Number format display (raw values are shown)
+ -  Indexed colors (rendered as black) and tints on RGB colors (ignored)
+ -  Number format display (raw values are shown, so a date appears as its serial
+    number)
  -  Text wrapping and overflow
  -  Diagonal borders
  -  Hidden rows and columns

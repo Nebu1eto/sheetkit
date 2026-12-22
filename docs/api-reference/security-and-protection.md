@@ -232,13 +232,14 @@ try {
 The table below lists the errors returned or thrown during encrypted open and
 save operations:
 
-| Condition                      | Rust                                   | TypeScript Error Message                                                                                               | Trigger                                                                     |
-| ------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| File is encrypted              | `Error::FileEncrypted`                 | `"file is encrypted, password required"`                                                                               | Opening an encrypted file with `open`                                       |
-| Wrong password                 | `Error::IncorrectPassword`             | `"incorrect password"`                                                                                                 | Opening with an incorrect password                                          |
-| Unsupported method             | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: ..."`                                                                                 | Encountering an unsupported encryption version                              |
-| Unauthenticated scheme refused | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | Opening Standard Encryption with `require_authenticated_encryption` enabled |
-| Malformed password (Node.js)   | —                                      | `"invalid argument: password contains an unpaired UTF-16 surrogate"`                                                   | Passing an unpaired UTF-16 surrogate in a password on open or save          |
+| Condition                      | Rust                                   | TypeScript Error Message                                                                                               | Trigger                                                                                                                       |
+| ------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| File is encrypted              | `Error::FileEncrypted`                 | `"file is encrypted, password required"`                                                                               | Opening an encrypted file with `open`                                                                                         |
+| Wrong password                 | `Error::IncorrectPassword`             | `"incorrect password"`                                                                                                 | Opening with an incorrect password                                                                                            |
+| Unsupported method             | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: ..."`                                                                                 | Encountering an unsupported encryption version, or opening an encrypted file in a Rust build without the `encryption` feature |
+| Not an OOXML file              | `Error::Zip(String)`                   | `"ZIP error: not an OOXML package: ..."`                                                                               | Opening a legacy `.xls` file or a damaged compound file                                                                       |
+| Unauthenticated scheme refused | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | Opening Standard Encryption with `require_authenticated_encryption` enabled                                                   |
+| Malformed password (Node.js)   | —                                      | `"invalid argument: password contains an unpaired UTF-16 surrogate"`                                                   | Passing an unpaired UTF-16 surrogate in a password on open or save                                                            |
 
 ### Encryption details
 
@@ -356,10 +357,15 @@ optionally set a password and allow specific editor actions.
 
 ### `wb.protect_sheet(sheet, config)` / `wb.protectSheet(sheet, config?)`
 
-Protect `sheet` with an optional password and per-action permissions. All
-boolean permission flags default to `false` (forbidden); set a flag to `true`
-to permit that action while the sheet is protected. In TypeScript, omit
-`config` to protect the sheet with all actions forbidden and no password.
+Protect `sheet` with an optional password and per-action permissions. A flag set
+to `true` permits that action while the sheet is protected, and `false` forbids
+it. Selecting locked and unlocked cells is permitted by default, as in Excel;
+every other action is forbidden by default. In TypeScript, omit `config` to
+protect the sheet with these defaults and no password.
+
+> **Note:** Before 1.3, SheetKit wrote the flags inverted. Call this method
+> again to correct files that an earlier version protected. See
+> [Migrating to 1.3](../guide/migration-v1-3.md#sheet-protection).
 
 **Rust:**
 
@@ -431,25 +437,25 @@ const isProtected: boolean = wb.isSheetProtected("Sheet1");
 
 ### `SheetProtectionConfig`
 
-All boolean fields default to `false` when omitted
-(`SheetProtectionConfig::default()` in Rust). The table below lists every field:
+The table below lists every field. The defaults apply to fields left out in
+TypeScript and to `SheetProtectionConfig::default()` in Rust:
 
 | Field (Rust / TS)                               | Rust Type        | TS Type    | Description                                                         |
 | ----------------------------------------------- | ---------------- | ---------- | ------------------------------------------------------------------- |
 | `password` / `password`                         | `Option<String>` | `string?`  | Optional protection password hashed with the legacy Excel algorithm |
-| `select_locked_cells` / `selectLockedCells`     | `bool`           | `boolean?` | Allow selecting locked cells                                        |
-| `select_unlocked_cells` / `selectUnlockedCells` | `bool`           | `boolean?` | Allow selecting unlocked cells                                      |
-| `format_cells` / `formatCells`                  | `bool`           | `boolean?` | Allow formatting cells                                              |
-| `format_columns` / `formatColumns`              | `bool`           | `boolean?` | Allow formatting columns                                            |
-| `format_rows` / `formatRows`                    | `bool`           | `boolean?` | Allow formatting rows                                               |
-| `insert_columns` / `insertColumns`              | `bool`           | `boolean?` | Allow inserting columns                                             |
-| `insert_rows` / `insertRows`                    | `bool`           | `boolean?` | Allow inserting rows                                                |
-| `insert_hyperlinks` / `insertHyperlinks`        | `bool`           | `boolean?` | Allow inserting hyperlinks                                          |
-| `delete_columns` / `deleteColumns`              | `bool`           | `boolean?` | Allow deleting columns                                              |
-| `delete_rows` / `deleteRows`                    | `bool`           | `boolean?` | Allow deleting rows                                                 |
-| `sort` / `sort`                                 | `bool`           | `boolean?` | Allow sorting                                                       |
-| `auto_filter` / `autoFilter`                    | `bool`           | `boolean?` | Allow using auto-filter                                             |
-| `pivot_tables` / `pivotTables`                  | `bool`           | `boolean?` | Allow using pivot tables                                            |
+| `select_locked_cells` / `selectLockedCells`     | `bool`           | `boolean?` | Allow selecting locked cells (default `true`)                       |
+| `select_unlocked_cells` / `selectUnlockedCells` | `bool`           | `boolean?` | Allow selecting unlocked cells (default `true`)                     |
+| `format_cells` / `formatCells`                  | `bool`           | `boolean?` | Allow formatting cells (default `false`)                            |
+| `format_columns` / `formatColumns`              | `bool`           | `boolean?` | Allow formatting columns (default `false`)                          |
+| `format_rows` / `formatRows`                    | `bool`           | `boolean?` | Allow formatting rows (default `false`)                             |
+| `insert_columns` / `insertColumns`              | `bool`           | `boolean?` | Allow inserting columns (default `false`)                           |
+| `insert_rows` / `insertRows`                    | `bool`           | `boolean?` | Allow inserting rows (default `false`)                              |
+| `insert_hyperlinks` / `insertHyperlinks`        | `bool`           | `boolean?` | Allow inserting hyperlinks (default `false`)                        |
+| `delete_columns` / `deleteColumns`              | `bool`           | `boolean?` | Allow deleting columns (default `false`)                            |
+| `delete_rows` / `deleteRows`                    | `bool`           | `boolean?` | Allow deleting rows (default `false`)                               |
+| `sort` / `sort`                                 | `bool`           | `boolean?` | Allow sorting (default `false`)                                     |
+| `auto_filter` / `autoFilter`                    | `bool`           | `boolean?` | Allow using auto-filter (default `false`)                           |
+| `pivot_tables` / `pivotTables`                  | `bool`           | `boolean?` | Allow using pivot tables (default `false`)                          |
 
 > **Note:** Sheet protection passwords use Excel's legacy 16-bit hash
 > algorithm, which is not cryptographically secure. Use

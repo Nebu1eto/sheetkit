@@ -87,7 +87,9 @@ error, and passing an unrecognized format string in TypeScript (or to
 Delete a picture anchored at `cell`. Searches both one-cell and two-cell
 anchors, removes the drawing anchor and relationship entry, and deletes the
 image media part and content type override if no other drawing references that
-image.
+image. A linked picture can be deleted too, although `get_pictures` does not
+list it because the file holds no data for it. Pictures inside a group belong
+to the group and are neither listed nor deleted.
 
 The following table lists the parameters for `delete_picture` and
 `deletePicture`.

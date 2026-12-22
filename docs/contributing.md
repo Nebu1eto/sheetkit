@@ -107,11 +107,11 @@ The `pnpm build` pipeline runs three steps in order:
     declarations.
 
 The TypeScript source files (`index.ts`, `buffer-codec.ts`, `sheet-data.ts`,
-`open-options.ts`, `platform.ts`) and the generated `binding.js`/`binding.d.ts`
-files are committed to Git, while the `.js` and `.d.ts` outputs produced by
-`tsdown` are gitignored. Commit the regenerated `binding.d.ts` with every
-binding change because CI rebuilds it and fails on diffs, and `@sheetkit/wasm`
-derives its declarations from it.
+`open-options.ts`, `platform.ts`, and the export and import modules) and the
+generated `binding.js`/`binding.d.ts` files are committed to Git, while the
+`.js` and `.d.ts` outputs produced by `tsdown` are gitignored. Commit the
+regenerated `binding.d.ts` with every binding change because CI rebuilds it and
+fails on diffs, and `@sheetkit/wasm` derives its declarations from it.
 
 ### WebAssembly and browser packages
 
@@ -203,7 +203,7 @@ pnpm test:heavy:rust heavy_reader_event_limit_matrix --exact
 SHEETKIT_HEAVY_TESTS=1 cargo test -p sheetkit-core --release --features encryption --test heavy_encryption_regression -- --ignored --exact heavy_trusted_encrypted_round_trip_above_4_gib
 ~~~~
 
-The heavy test inventory covers these eight targets:
+The heavy test inventory covers these targets:
 
 | Test                                                                  | Location                                                        | What it checks                                                                      |
 | --------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -214,7 +214,39 @@ The heavy test inventory covers these eight targets:
 | `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs`                | Streaming encryption and decryption above 4 GiB                                     |
 | `heavy_trusted_encrypted_round_trip_above_4_gib`                      | `crates/sheetkit-core/tests/heavy_encryption_regression.rs`     | Trusted encrypted save and open above 4 GiB, plus untrusted refusal with trust hint |
 | `heavy_trusted_whole_column_workloads`                                | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | Whole-column formulas over a full column of a trusted workbook                      |
+| `heavy_trusted_stream_exceeds_default_formula_text`                   | `crates/sheetkit-core/tests/stream_writer_semantics.rs`         | Trusted stream writer accepts more formula text than the untrusted default          |
 | `trust-large-output.heavy.spec.ts`                                    | `packages/sheetkit/__test__/`                                   | Node.js outputs above untrusted defaults (such as CSV above 64 MiB) and trust hints |
+
+
+Differential and fidelity tests
+-------------------------------
+
+Three test modules of `sheetkit-core` compare the fast code paths with a simple
+reference on generated input: `workbook/io/reader_differential.rs`,
+`workbook/io/writer_differential.rs`, and `formula/range_differential.rs`. They
+run 1,000, 1,000, and 200 cases by default. Set `SHEETKIT_DIFF_CASES` to change
+the number, for example to search longer after you change a reader:
+
+~~~~ bash
+SHEETKIT_DIFF_CASES=20000 cargo test --release -p sheetkit-core \
+  --features encryption --lib differential
+~~~~
+
+The weekly Fuzz workflow runs them with 20,000 documents and 2,000 range cases
+in release mode, next to the `cargo-fuzz` targets.
+
+`crates/sheetkit-core/tests/package_fidelity.rs` guards the content of opened
+files. It applies each edit scenario to a workbook in every read mode and
+compares the parts before and after. A failure lists the lost element or
+attribute with its scenario, mode, part, and location. To cover more content:
+
+1.  Add the content to `tests/support/rich_fixture.rs` as literal XML, following
+    the element order and types of the standard.
+2.  Run the test. Each loss it reports is a defect to fix.
+3.  If losing the content is correct, for example because it is recomputed, add
+    an entry with its reason to `ALLOWED` in `tests/support/xml_inventory.rs`.
+4.  For a new kind of edit, add an entry to `SCENARIOS` in the test, with a
+    check that the edit is visible after reopening.
 
 
 Development workflow
@@ -232,13 +264,21 @@ Run every gate affected by your change; CI runs all of them:
 
  -  [ ] `cargo build --workspace`: compiles without errors.
  -  [ ] `cargo clippy --workspace -- -D warnings`: passes with zero warnings.
+ -  [ ] `cargo clippy -p sheetkit --features cli -- -D warnings` and
+    `cargo clippy -p sheetkit-core --all-targets -- -D warnings`: check the CLI,
+    the tests, and the build without encryption.
  -  [ ] `cargo fmt --check`: passes formatting checks.
  -  [ ] `cargo test --workspace --features sheetkit-core/encryption`: passes
-    all Rust tests.
+    all Rust tests except those of the CLI.
+ -  [ ] `cargo test -p sheetkit --features cli`: passes the CLI tests.
  -  [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`: builds
     rustdoc with zero warnings.
  -  [ ] `pnpm check`: passes `oxlint`, `oxfmt --check`, `hongdown --check`, and
-    tool typechecking.
+    typechecking of the lint rules, `scripts`, `examples/node`,
+    `benchmarks/node`, and `docs/.vitepress`.
+ -  [ ] `pnpm check:snippets`: compiles the Rust snippets of `README.md` and the
+    English documentation. Run it when you change a snippet or a public Rust
+    API. Mark a block that must not be compiled as `rust,ignore`.
  -  [ ] `pnpm lint:md`: passes Markdown lint and formatting checks
     (`hongdown --check`).
  -  [ ] `pnpm -r build`: builds all packages in dependency order.

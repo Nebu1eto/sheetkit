@@ -242,6 +242,9 @@ with a VML fallback (`xl/drawings/vmlDrawingN.vml`) rather than DrawingML.
  -  The `cell_link` (`cellLink` in TypeScript) field binds a control's value to
     a worksheet cell: `TRUE`/`FALSE` for check boxes and option buttons, or the
     numeric value for spin buttons and scroll bars.
+ -  Row and column edits move a control together with its linked cell and list
+    range, and renaming a sheet updates them. When the linked cell is deleted,
+    the link becomes `#REF!`.
  -  Button controls use `macro_name` (`macroName` in TypeScript) to associate a
     VBA macro.
  -  When `width` or `height` is omitted, default dimensions for each control

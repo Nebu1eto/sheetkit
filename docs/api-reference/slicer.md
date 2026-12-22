@@ -184,3 +184,6 @@ saved and reopened.
     content type overrides and relationships.
  -  Multiple slicers can be added to the same worksheet, each targeting a
     different table column.
+ -  A table cannot be deleted while a slicer uses it. Delete the slicer first.
+ -  Slicers of pivot tables in opened files are listed with an empty table name
+    and are saved unchanged.

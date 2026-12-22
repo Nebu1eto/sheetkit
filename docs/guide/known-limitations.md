@@ -38,13 +38,11 @@ Blank cells match Excel (see
 comparing against Microsoft Excel 16.115 for Mac, the following differences
 remain for non-blank cells:
 
- -  Text and wildcard criteria also match numbers, booleans, and errors.
+ -  Text and wildcard criteria also match numbers and booleans.
 
  -  Numeric criteria compare text cells lexicographically.
 
  -  `"<>5"` does not count the text `"5"`.
-
- -  `AND` and `OR` do not ignore text inside cell references.
 
  -  Approximate lookups compare values across different types, whereas Excel
     compares only values matching the lookup value's type. SheetKit also scans
@@ -57,7 +55,12 @@ remain for non-blank cells:
  -  `SUMIFS` and `COUNTIFS` evaluate even when ranges have mismatched shapes;
     Excel returns `#VALUE!`.
 
- -  `HOUR`, `MINUTE`, and `SECOND` return `#VALUE!` when given a number.
+ -  `HOUR`, `MINUTE`, and `SECOND` return `#VALUE!` for a number below 1, that
+    is, for a time without a date.
+
+ -  Only `INDEX` over a range passes a range on to the function around it.
+    `IF`, `CHOOSE`, `SWITCH`, and `IFERROR` do not, so without a stored result
+    `SUM(IF(TRUE,B1:B9))` gives the value of one cell.
 
  -  `evaluate_formula` does not evaluate array expressions such as
     `SUM(A1:A3+1)`. A range passed where a scalar is expected resolves to its
@@ -88,26 +91,48 @@ an error.
     [Custom cell data providers](../api-reference/formula.md).
  -  **Status**: Behaves as designed.
 
-### Array constants are not evaluated
+### Some formulas keep the result stored in the file
 
-Formulas containing array constants, such as `SUM({1,2;3,4})`, return a formula
-parse error from `evaluate_formula`, and `calculate_all` cannot compute them.
+`calculate_all` / `calculateAll` does not recalculate a formula that it cannot
+evaluate. The formula keeps its stored result, and formulas that refer to it
+read that result, also in `evaluate_formula` / `evaluateFormula`. This applies
+to a formula that contains or is one of the following:
 
- -  **Impact**: evaluation fails as described above. The formula text itself is
-    stored and saved unchanged.
- -  **Workaround**: put the constants in cells and reference the range.
+ -  an unknown function (such as `SUMPRODUCT`) or a defined name;
+ -  a structured reference (`Sales[Qty]`) or an array constant (`{1,2;3,4}`);
+ -  a reference to another workbook (`[1]Sheet1!A1`), to several sheets
+    (`Jan:Feb!A1`), or outside the grid;
+ -  a data table;
+ -  an array formula, unless it fills one cell and every range is a direct
+    argument of a function that reads ranges, such as `SUM` or `VLOOKUP`;
+ -  an ordinary formula that Excel calculates as an array:
+     -  `LOOKUP(2,1/(A1:A9="x"),B1:B9)` and other expressions in place of the
+        table of `LOOKUP`, `MATCH`, `VLOOKUP`, `HLOOKUP`, or `INDEX`;
+     -  `IRR`, `MODE`, `ROWS`, and `COLUMNS` over an expression;
+     -  a range inside parentheses, `IF`, `IFS`, `CHOOSE`, or `SWITCH` that is
+        an argument of a function that reads ranges, as in
+        `SUM(IF(C1,B1:B9,C1:C9))`.
+
+Without a stored result, the formula gets the error it evaluates to, `#VALUE!`
+when it does not parse, or the implicit-intersection value described above.
+That result is stored and kept by later calculations. Calling
+`evaluate_formula` on formula text that does not parse, such as
+`SUM({1,2;3,4})`, returns an error.
+
+ -  **Impact**: a kept result does not follow changed inputs, and SheetKit does
+    not report which cells were kept.
+ -  **Workaround**: recalculate the workbook in Excel, or replace the formula.
+    Array constants can be moved to cells and defined names replaced by their
+    ranges.
  -  **Status**: Not scheduled.
 
-### Error arguments and date/text edge cases
+### Numeric text and early dates
 
-Text functions propagate an error given as their text argument, but an error in
-a numeric argument such as `LEFT("abc",1/0)` surfaces as an evaluation error
-rather than an error value. `COUNT` and `SUM` recognize numeric text only in
-SheetKit's plain number syntax, so `" 3 "`, `"50%"`, `"1,000"`, `"(5)"`, and
-`"12:00"` are not counted where Excel counts them. `EDATE(1/0,1)` and
-`YEAR(1/0)` return `#VALUE!` instead of `#DIV/0!`. `NETWORKDAYS`, `WEEKDAY`,
-and `WEEKNUM` use calendar arithmetic, so serial 0 is rejected and weekdays
-before March 1900 differ from Excel. The full list with Excel's results is in
+`COUNT` and `SUM` recognize numeric text only in SheetKit's plain number syntax,
+so `" 3 "`, `"50%"`, `"1,000"`, `"(5)"`, and `"12:00"` are not counted where
+Excel counts them. `NETWORKDAYS`, `WEEKDAY`, and `WEEKNUM` use calendar
+arithmetic, so serial 0 is rejected and weekdays before March 1900 differ from
+Excel. The full list with Excel's results is in
 [Excel Compatibility](./excel-compatibility.md).
 
  -  **Impact**: cached values differ from Excel for these inputs until Excel
@@ -144,8 +169,10 @@ Structural edits
 
 ### Pivot tables are not updated by row and column edits
 
-`insert_rows`, `remove_row`, `insert_cols`, and `remove_col` do not update
-pivot table locations or pivot cache source ranges.
+`insert_rows`, `remove_rows`, `insert_cols`, `remove_cols`, and the single-row
+and single-column forms do not update pivot table locations or pivot cache
+source ranges. Renaming a sheet does update the source of its pivot tables, but
+after deleting a source sheet the pivot cache keeps the old sheet name.
 
  -  **Impact**: after an edit above or to the left of a pivot table or its
     source data, the pivot table points at the old coordinates.
@@ -165,20 +192,6 @@ entries. Excel 16.114 reports content errors and repairs the file on open.
     `delete_table` and add it again with the updated column list.
  -  **Status**: Not scheduled.
 
-### Deleting a shared formula's master cell does not rewrite its dependents
-
-In files written by Excel, a formula filled down or across is often stored once
-in a master cell and shared by neighboring cells. When `remove_row` or
-`remove_col` deletes the master cell, the remaining cells still reference the
-shared formula index with no defining cell left.
-
- -  **Impact**: dependent cells lose their formula text when read by SheetKit,
-    and Excel may report the file as needing repair.
- -  **Workaround**: before the edit, set each dependent cell's formula
-    explicitly with `set_cell_formula` so SheetKit writes it as an independent
-    formula.
- -  **Status**: Not scheduled.
-
 ### The streaming reader does not resolve shared formulas
 
 `open_sheet_reader` (`openSheetReader` in Node.js) reads cells that share
@@ -193,16 +206,43 @@ another cell's formula as their cached value only. Full-sheet readers such as
 
 ### Positions inside a deleted band move instead of becoming `#REF!`
 
-Frozen panes, selections, drawing anchors (charts, images, shapes), sparkline
-locations, and internal hyperlink targets pointing into deleted rows or columns
-shift to the first row or column after the deleted band. Formulas, by contrast,
-become `#REF!`.
+Frozen panes, selections, drawing anchors (charts, images, shapes), and internal
+hyperlink targets pointing into deleted rows or columns shift to the first row
+or column after the deleted band. Formulas, by contrast, become `#REF!`, and
+entries that lie only in the band, such as merges, notes, and sparklines, are
+removed.
 
- -  **Impact**: an internal hyperlink or sparkline can end up pointing at a
-    different cell than before the edit.
- -  **Workaround**: inspect internal hyperlinks and sparklines pointing into
-    the deleted region and reset them after the edit.
+ -  **Impact**: an internal hyperlink can end up pointing at a different cell
+    than before the edit.
+ -  **Workaround**: inspect internal hyperlinks pointing into the deleted region
+    and reset them after the edit.
  -  **Status**: Not scheduled.
+
+### Drawings can change size at the edge of an edit
+
+Drawings follow their stored setting when rows or columns move. A drawing that
+moves without resizing keeps the number of rows and columns it covers, not its
+size in pixels, so it changes its visible size when the rows or columns at the
+new place are larger or smaller. A drawing pushed past the last row or column
+stays at the edge and loses the part that does not fit, and undoing the
+insertion does not restore it.
+
+ -  **Impact**: the position or size of a chart, image, or shape can differ from
+    what Excel would show after the same edit.
+ -  **Workaround**: set the position again in Excel.
+ -  **Status**: Not scheduled.
+
+### Workbooks opened with `sheet_rows` refuse row and column edits
+
+Inserting, removing, or duplicating rows or columns returns `InvalidArgument` in
+a workbook opened with `OpenOptions::sheet_rows` / `sheetRows`, and in a
+workbook that holds a sheet from a `StreamWriter`. Other changes load the
+complete sheet first and keep all of its rows.
+
+ -  **Impact**: the edit fails and changes nothing.
+ -  **Workaround**: open the file without `sheet_rows`, or save the streamed
+    sheet and reopen the workbook.
+ -  **Status**: Behaves as designed.
 
 ### Some chart references are not updated by row and column edits
 
@@ -210,8 +250,9 @@ become `#REF!`.
 shift chart series references (series names, categories, values, X values, Y
 values, and bubble sizes). They do not update chart title references,
 multi-level category references, data label ranges, error bar ranges, or Excel
-2013 extension references (the `c15` namespace). This applies to both charts
-created with `add_chart` and charts read from a file.
+2013 extension references (the `c15` namespace). Renaming or deleting a sheet
+leaves the same references unchanged. This applies to both charts created with
+`add_chart` and charts read from a file.
 
  -  **Impact**: after rows or columns are inserted or removed above or to the
     left of the referenced cells, these references continue pointing at the old
@@ -229,6 +270,18 @@ same column in Excel removes the categories from the series.
  -  **Impact**: the series retains an invalid category reference.
  -  **Workaround**: reset the categories in Excel, or delete the chart with
     `delete_chart` and recreate it without the deleted column.
+ -  **Status**: Not scheduled.
+
+### A renamed sheet keeps its old name in a few places
+
+`set_sheet_name` / `setSheetName` updates formulas, names, rules, links, charts,
+and form controls. It does not change sheet names in string literals such as
+`INDIRECT("Data!A1")`, in shape text linked to a cell, in links stored as
+external relationships to `#Sheet!A1`, or in the sheet titles of
+`docProps/app.xml`.
+
+ -  **Impact**: those places still name the old sheet.
+ -  **Workaround**: search for the old name after a rename.
  -  **Status**: Not scheduled.
 
 ### Deleting a table leaves its totals row content
@@ -258,17 +311,52 @@ this, the `custom` totals function is rejected.
     calculated columns.
  -  **Status**: Not scheduled.
 
-### Slicers connected to pivot tables lose their pivot data on save
+### Slicers connected to pivot tables are kept but not modeled
 
-SheetKit models slicer caches for table slicers only. When a workbook
-containing a pivot-table slicer is opened and saved, its slicer cache is
-written without the pivot table list or item data.
+SheetKit models slicer caches for table slicers only. The slicer of a pivot
+table keeps its original content through a save and through other edits.
+`get_slicers` / `getSlicers` lists it with an empty table name.
 
- -  **Impact**: the pivot slicer loses its connection and items after saving
-    through SheetKit.
- -  **Workaround**: none. Avoid saving workbooks with pivot slicers through
-    SheetKit, or recreate the slicer in Excel.
+ -  **Impact**: SheetKit cannot create such a slicer or read its pivot table and
+    items.
+ -  **Workaround**: create pivot table slicers in Excel.
  -  **Status**: Not scheduled.
+
+### A sparkline edit rewrites every sparkline group of the sheet
+
+Adding or removing a sparkline writes all groups of that sheet again from
+SheetKit's model. The model holds the fields of `SparklineConfig`, including
+style presets, but not custom colors, axis limits, or other settings. Other
+edits keep the groups unchanged.
+
+ -  **Impact**: custom colors and axis settings of existing sparklines on that
+    sheet are lost.
+ -  **Workaround**: edit such sparklines in Excel.
+ -  **Status**: Not scheduled.
+
+### Persons stay in the file after their comments are deleted
+
+The names, user IDs, and provider IDs of comment authors are stored in a person
+list of the workbook. Deleting threaded comments, or the sheet that holds them,
+does not remove anyone from that list, and SheetKit has no API to do so.
+
+ -  **Impact**: a saved file can contain names and account identifiers of people
+    whose comments are gone.
+ -  **Workaround**: copy the data you need into a new workbook before you share
+    it.
+ -  **Status**: Not scheduled.
+
+### Unreadable note drawings are replaced by default boxes
+
+Excel stores the box of a note in a VML drawing. SheetKit keeps the boxes of
+notes that you do not change. When the drawing cannot be parsed, or a box does
+not name its cell, an edit of the notes on that sheet gives every note a hidden
+box of default size.
+
+ -  **Impact**: size, position, and color of the note boxes on that sheet are
+    lost.
+ -  **Workaround**: none.
+ -  **Status**: Behaves as designed.
 
 ### Note and thread operations on the same cell are mutually exclusive
 
@@ -285,6 +373,52 @@ Deleting a thread root also deletes its replies.
  -  **Workaround**: remove the note before adding a thread, and use
     `delete_threaded_comment` to clear a threaded cell. `get_comments` omits
     placeholder notes, so find threaded cells with `get_threaded_comments`.
+ -  **Status**: Behaves as designed.
+
+
+Sheets
+------
+
+### Chart, dialog, and macro sheets are read-only
+
+A workbook with a chart sheet, a dialog sheet, or an Excel 4 macro sheet opens,
+and saving copies that sheet unchanged. `sheet_names` / `sheetNames` lists it,
+and it can be renamed, hidden, and activated. Every operation on its content,
+and deleting or copying it, returns `InvalidArgument` with
+`sheet '<name>' is a chart sheet and cannot be read or edited`. No API reports
+the kind of a sheet.
+
+ -  **Impact**: code that reads every listed sheet fails on such files.
+ -  **Workaround**: handle that error in the loop.
+ -  **Status**: Not scheduled.
+
+### Some sheets cannot be copied
+
+`copy_sheet` / `copySheet` returns `InvalidArgument` for a sheet with a pivot
+table, a slicer, an embedded object, a background picture, or an image in its
+header or footer. A copied sheet refers to the original wherever a formula,
+sparkline, or chart names the original.
+
+ -  **Impact**: the copy fails and changes nothing.
+ -  **Workaround**: copy the sheet in Excel.
+ -  **Status**: Not scheduled.
+
+
+Dates
+-----
+
+### Times and early dates in 1904 workbooks
+
+The API uses 1900 serials in every workbook. In a workbook with the 1904 date
+system, a time without a date, such as a stored `0.5`, reads as `1462.5`
+(1904-01-01 12:00). Converting back and forth can change the last digits of a
+time by less than a microsecond. A date before 1904-01-01 is stored as a
+negative number, which Excel cannot show as a date.
+
+ -  **Impact**: durations need a correction by 1,462 days; Excel does not show
+    dates before 1904.
+ -  **Workaround**: check `date_system` / `dateSystem`, and subtract 1,462 from
+    durations.
  -  **Status**: Behaves as designed.
 
 
@@ -328,6 +462,42 @@ entry with zero compressed bytes is always rejected, and setting the floor to
     in Node.js) or `OpenOptions::max_compression_ratio` (`maxCompressionRatio`
     in Node.js) to a larger finite value.
  -  **Status**: Behaves as designed.
+
+### Core parts must have their usual names
+
+SheetKit reads the workbook, stylesheet, shared strings, and theme only from
+`xl/workbook.xml`, `xl/styles.xml`, `xl/sharedStrings.xml`, and
+`xl/theme/theme1.xml`. A package whose relationships point to another existing
+part, such as `xl/styles2.xml`, is rejected with `InvalidArgument`, because two
+programs could otherwise see different content in one file. Tables must be
+stored in `xl/tables/`. Notes, threads, drawings, charts, pivot tables,
+slicers, and document properties can have any name.
+
+ -  **Impact**: valid files from some other programs do not open.
+ -  **Workaround**: save the file again in Excel.
+ -  **Status**: Behaves as designed.
+
+### A changed part loses details that no model holds
+
+An unchanged part keeps its bytes. When SheetKit has to write a part again, it
+drops the following:
+
+ -  comments, processing instructions, and unused namespace declarations;
+ -  revision identifiers (`xr:uid`) and other extension attributes on elements
+    that SheetKit models;
+ -  the layout hints `spans` and `x14ac:dyDescent` of rows, which Excel derives
+    from the content;
+ -  extension lists directly inside `sheetViews`, `conditionalFormatting`, or a
+    cell format of the stylesheet;
+ -  custom document properties without a value, name, or valid ID.
+
+An element that SheetKit does not model must be well-formed XML and nest at most
+128 levels deep, otherwise reading the sheet fails.
+
+ -  **Impact**: settings that Excel or another program stores in these places
+    are lost.
+ -  **Workaround**: none.
+ -  **Status**: Not scheduled.
 
 ### ZIP structure is checked before any part is read
 
@@ -445,8 +615,9 @@ writable system temporary directory to spool `sheetData`.
 
 A rich-text run containing only whitespace that was parsed without
 `xml:space="preserve"` (for example, from a CDATA section) loses that
-whitespace on save. After saving and reopening, runs `"a"`, `"  "`, and `"b"`
-read back as `"ab"` instead of `"a  b"`.
+whitespace when SheetKit writes the shared string table again, which happens
+once an edit adds a new string. After saving and reopening, runs `"a"`, `"  "`,
+and `"b"` read back as `"ab"` instead of `"a  b"`.
 
  -  **Impact**: spacing carried in such runs is lost after a save and reopen.
  -  **Workaround**: none.
@@ -520,6 +691,18 @@ as they are reported.
     the error.
  -  **Status**: Behaves as designed.
 
+### Some reads fail during an asynchronous save
+
+`getComments` and `getFormControls` throw
+`workbook has an async save operation in progress` while the promise of `save`,
+`writeBuffer`, or `saveWithPassword` is pending, because they can load parts
+into the workbook. Other getters work.
+
+ -  **Impact**: code that reads notes or form controls without awaiting the save
+    fails.
+ -  **Workaround**: await the save first.
+ -  **Status**: Behaves as designed.
+
 
 WebAssembly and browser build
 -----------------------------
@@ -556,11 +739,11 @@ Workers. Across all targets, formula parsing and flat operator chains
 (`1+1+...`) do not recurse, and `calculateAll` evaluates cells in dependency
 order without deep stack frames.
 
-Other on-demand evaluation paths—expressions, function bodies, operator nodes,
-binary right-hand operands, and reference or range reads—do recurse. On
-WebAssembly only, active frames accumulate stack-cost weights (8, 12, 10, 9, 9,
-and 20, respectively). An evaluation exceeding a weighted total of 2,600 stops
-before trapping with:
+Expressions, function bodies, operator nodes, binary right-hand operands, and
+reference or range reads inside one formula do recurse. On WebAssembly only,
+active frames accumulate stack-cost weights (8, 12, 10, 9, 9, and 20,
+respectively). An evaluation exceeding a weighted total of 2,600 stops before
+trapping with:
 
 ~~~~ text
 resource limit exceeded: operation=formula_calculate category=formula dimension=nesting_depth limit=2600 observed=<n> stage=calculate
@@ -571,40 +754,20 @@ This throws a `ResourceLimitError` (`code: 'resource_limit_exceeded'`,
 rather than a nesting count, and leaves the module instance usable. Node.js and
 native Rust keep their 1,024-level limit without this cap.
 
-Function nesting up to the trusted parser limit of 127 levels remains
-available. What the cap shortens is chains of formula cells referencing one
-another during `evaluateFormula` or on-demand evaluation. Measured maximum
-chain lengths by cell formula are shown below:
+The cap applies to one formula at a time. A chain of formula cells that refer to
+one another can have any length, also in `evaluateFormula`. Plain function
+nesting works up to the trusted parser limit of 127 levels. Nesting with an
+operator at every level is shorter: `1+SUM(` nested 55 times evaluates, and 56
+times returns the limit error, while Node.js accepts 127.
 
-| Formula in each cell   | Links evaluated |
-| ---------------------- | --------------- |
-| `A2`                   | 152             |
-| `A2:A2`                | 92              |
-| `A2+1`                 | 73              |
-| `IF(1,A2,0)`           | 70              |
-| `SUM(A2:A2)`           | 65              |
-| `COUNTIFS(A2:A2,">0")` | 64              |
-| `1+A2`                 | 58              |
-| `1+(A2)`               | 48              |
+The cap is a margin measured in Chromium, Firefox, and WebKit rather than a
+guarantee for every engine. Safari itself and mobile browsers were not measured.
+A formula that still exceeds the host engine's stack traps and disables the
+module instance.
 
-A function wrapped in a binary operator at every level (`F(0+F(...))`)
-evaluates up to 55 levels before returning the limit error in browsers, while
-`calculateAll` handles chains of thousands of cells without extra stack.
-
-These ceilings are calibrated margins based on WebKit module workers rather
-than hard guarantees across every browser engine. Most Excel functions have
-been verified up to 127 nested levels, though some functions (such as `IRR`,
-`XIRR`, `RATE`, and `IM*` or `BESSEL*` functions) and mobile environments have
-not been individually measured. Any formula that still exceeds the host
-engine's stack traps and disables the module instance.
-
- -  **Impact**: on WebAssembly, calling `evaluateFormula` on a long chain of
-    formula cells fails with `ResourceLimitError` where Node.js succeeds. An
-    unmeasured formula in a constrained stack environment can still trap the
-    module.
- -  **Workaround**: for long chains, call `calculateAll` and read cached
-    results with `getCellValue` instead of calling `evaluateFormula` on the
-    tail cell.
+ -  **Impact**: on WebAssembly, a formula with deeply nested operators and
+    functions fails with `ResourceLimitError` where Node.js succeeds.
+ -  **Workaround**: split the formula over several cells.
  -  **Status**: Behaves as designed.
 
 ### Asynchronous methods run on the calling thread

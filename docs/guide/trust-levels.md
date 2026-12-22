@@ -142,8 +142,9 @@ limits remain active in both modes:
  -  **Excel specification limits**: `1,048,576` rows by `16,384` columns
     (`StreamLimits` row count `1,048,576` and `TraversalLimits` row and column
     counts `1,048,576` × `16,384` stay at the grid size), `32,767` characters
-    per cell, `31` characters per sheet name, `2,084` characters for hyperlink
-    targets and display text (`255` for tooltips), and `65,430` cell styles.
+    (UTF-16 code units) per cell, `31` characters per sheet name, `2,084`
+    characters for hyperlink targets and display text (`255` for tooltips), and
+    `65,430` cell styles.
  -  **Number formats**: Values whose number-format code exceeds `4,096` bytes
     format as `General`.
  -  **Input validation**: Numbers, cell references, defined names, and style

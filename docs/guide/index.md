@@ -82,6 +82,9 @@ migration.
  -  [Migrating to 1.1](./migration-v1-1.md): Opening, reading, writing, and
     saving changes, Node.js, Rust, CSV, and CLI updates, new options and
     limits, opt-in features, and untrusted input handling.
+ -  [Migrating to 1.3](./migration-v1-3.md): Sheet protection, formula errors
+    and cached results, number formats, colors, sheet renames, and other changed
+    results, plus new and removed APIs.
 
 
 Examples

@@ -76,6 +76,16 @@ worksheet, including formatting, inserting or deleting rows and columns,
 sorting, auto-filtering, and using pivot tables. Like workbook protection, the
 optional password uses Excel's legacy hash rather than cryptographic security.
 
+A permission set to `true` allows the action. Selecting cells is allowed unless
+you set `select_locked_cells` or `select_unlocked_cells` (`selectLockedCells` or
+`selectUnlockedCells`) to `false`, and every other action is forbidden unless
+you allow it.
+
+> **Note:** SheetKit 1.2 and earlier wrote these flags the other way round.
+> Files protected by those versions keep the wrong permissions until you call
+> `protect_sheet` / `protectSheet` again. See
+> [Migrating to 1.3](./migration-v1-3.md#sheet-protection).
+
 The following Rust example protects `"Sheet1"` while allowing sorting and
 auto-filtering:
 
@@ -88,7 +98,7 @@ fn main() -> sheetkit::Result<()> {
 
     wb.protect_sheet(
         "Sheet1",
-        SheetProtectionConfig {
+        &SheetProtectionConfig {
             password: Some("secret".into()),
             sort: true,
             auto_filter: true,
@@ -125,7 +135,7 @@ wb.unprotectSheet('Sheet1');
 
 ### `SheetProtectionConfig` fields
 
-All boolean permission flags default to `false` when omitted:
+The two selection flags default to `true`, and all other flags to `false`:
 
 | Field (Rust / TS)                               | Rust Type        | TS Type    | Description                           |
 | ----------------------------------------------- | ---------------- | ---------- | ------------------------------------- |
@@ -249,24 +259,46 @@ the [Security and Protection API](../api-reference/security-and-protection.md).
 Round-trip fidelity
 -------------------
 
-SheetKit preserves both natively parsed SpreadsheetML structures and unparsed
-package entries across an open-and-save cycle:
+Opening a file and saving it without a change copies its content parts byte for
+byte; only the content type list and the relationship files are written again.
+After an edit, SheetKit writes again only the parts that the edit changes, and
+keeps in them what it does not model:
 
- -  Worksheet data, styles, shared strings, formulas, drawings, charts, images,
-    pivot tables, tables, and relationships handled natively.
- -  Theme XML (`xl/theme/theme1.xml`), stored as raw bytes and written back
-    unchanged.
- -  VML drawings for legacy comments and form controls, preserved as raw bytes
-    when present.
- -  Raw chart XML when typed parsing does not handle a chart variant.
- -  **Unknown ZIP entries**: Any ZIP entry SheetKit does not explicitly handle
+ -  **Worksheets**: attributes, extension lists (such as extended data
+    validation, conditional formats, and sparklines), and elements that
+    SheetKit has no API for, such as protected ranges, scenarios, ignored
+    errors, and embedded objects.
+ -  **Styles, shared strings, and the workbook part**: custom palettes, table
+    and slicer style definitions, phonetic guides, run formatting, custom
+    views, function groups, and modern password hashes.
+ -  **Drawings**: an edit changes only the text of the object concerned. Groups,
+    connectors, pictures, and charts that you did not touch stay as they are.
+ -  **Notes and threads**: formatting, box size and position, mentions, and part
+    names.
+ -  **Pivot tables, pivot caches, slicers, theme, and VBA**: written with their
+    original bytes unless you add or delete one. Renaming a sheet changes only
+    the sheet name in a pivot cache.
+ -  **Unknown ZIP entries**: any ZIP entry SheetKit does not explicitly handle
     (such as `customXml/`, `xl/printerSettings/`, add-in parts, or custom OPC
-    parts) is captured as raw bytes during open and written back on save.
+    parts) is copied unchanged.
 
-During `open()` / `open_from_buffer()`, SheetKit tracks every ZIP entry path it
-parses or defers, then stores any remaining entries as `(path, bytes)` pairs.
-During `save()` / `save_to_buffer()`, those preserved entries are written back
-into the output archive alongside known parts.
+The test `crates/sheetkit-core/tests/package_fidelity.rs` enforces this. It
+opens a workbook with content that Excel writes and SheetKit does not model,
+applies 11 kinds of edits (none, reading only, cells, a style, a new sheet,
+notes, threads, an image, a property, and all together) in three read modes,
+and compares every element, attribute, text, and relationship before and after.
+The test workbook is built from the file format standard and was not opened in
+Excel.
+
+Some details change or are lost:
+
+ -  `xl/calcChain.xml` is dropped when a sheet changes, because the calculation
+    order it stores is out of date. The part is optional.
+ -  Row layout hints, counts, and the used range are recomputed or left out.
+ -  Revision identifiers, XML comments, and a few extension lists are dropped
+    from a part that is written again. See
+    [A changed part loses details that no model holds](./known-limitations.md#a-changed-part-loses-details-that-no-model-holds).
+ -  Saving to `.xlsx` or `.xltx` removes the VBA project and its signature.
 
 The following Rust and TypeScript examples open a workbook with custom parts,
 modify a cell, and save while preserving unknown entries:
@@ -367,15 +399,19 @@ if (project) {
 
 ### Module types
 
-Each extracted module reports a `module_type` / `moduleType` classification:
+Each extracted module reports a `module_type` / `moduleType` classification. The
+type comes from the project's own module list, so it does not depend on the
+language of Excel or on the module name. If that list is missing, SheetKit
+reports standard modules as `Standard`, all others as `Class`, and adds a
+warning:
 
-| Rust Variant                  | TypeScript String | Description                                          |
-| ----------------------------- | ----------------- | ---------------------------------------------------- |
-| `VbaModuleType::Standard`     | `"standard"`      | Standard code module (`.bas`)                        |
-| `VbaModuleType::Class`        | `"class"`         | Class module (`.cls`)                                |
-| `VbaModuleType::Form`         | `"form"`          | UserForm module                                      |
-| `VbaModuleType::Document`     | `"document"`      | Document module (for example, worksheet code-behind) |
-| `VbaModuleType::ThisWorkbook` | `"thisWorkbook"`  | `ThisWorkbook` module                                |
+| Rust Variant                  | TypeScript String | Description                                        |
+| ----------------------------- | ----------------- | -------------------------------------------------- |
+| `VbaModuleType::Standard`     | `"standard"`      | Standard code module (`.bas`)                      |
+| `VbaModuleType::Class`        | `"class"`         | Class module (`.cls`)                              |
+| `VbaModuleType::Form`         | `"form"`          | UserForm module                                    |
+| `VbaModuleType::Document`     | `"document"`      | Document module of a sheet                         |
+| `VbaModuleType::ThisWorkbook` | `"thisWorkbook"`  | Document module of the workbook, whatever its name |
 
 ### Codepage decoding and warnings
 

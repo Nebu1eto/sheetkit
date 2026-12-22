@@ -19,6 +19,13 @@ For the full list of 164 supported functions, custom `CellDataProvider`
 integration, and `FormulaLimits` configuration, see the
 [Formula API reference](../api-reference/formula.md).
 
+A failure that Excel shows in a cell, such as `#DIV/0!` or `#NAME?`, is the
+result of the evaluation: `CellValue::Error` in Rust and the error text in
+TypeScript. Syntax errors, circular references, and exceeded limits are returned
+as errors or thrown. `calculate_all` / `calculateAll` keeps the stored result of
+formulas that SheetKit cannot calculate; see
+[Known Limitations](./known-limitations.md#some-formulas-keep-the-result-stored-in-the-file).
+
 ### Rust
 
 Set cell values, evaluate a standalone formula, and recalculate stored formula

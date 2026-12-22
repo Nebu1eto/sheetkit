@@ -22,42 +22,42 @@ and `"sheetkit_error"` for all other variants.
 These variants cover invalid A1 coordinates, range syntax, merge ranges, and
 cell text length limits.
 
-| Variant                              | Message                                                              | Description                              |
-| ------------------------------------ | -------------------------------------------------------------------- | ---------------------------------------- |
-| `InvalidCellReference(String)`       | `invalid cell reference: {0}`                                        | Invalid A1-style cell reference          |
-| `InvalidRowNumber(u32)`              | `invalid row number: {0}`                                            | Row number outside `1..=1,048,576`       |
-| `InvalidColumnNumber(u32)`           | `invalid column number: {0}`                                         | Column number outside `1..=16,384`       |
-| `InvalidReference { reference }`     | `invalid reference: {reference}`                                     | Invalid cell range (`sqref`)             |
-| `InvalidMergeCellReference(String)`  | `invalid merge cell reference: {0}`                                  | Malformed merge range string             |
-| `MergeCellOverlap { new, existing }` | `merge cell range '{new}' overlaps with existing range '{existing}'` | Overlapping merge cell ranges            |
-| `MergeCellNotFound(String)`          | `merge cell range '{0}' not found`                                   | Specified merge range does not exist     |
-| `CellValueTooLong { length, max }`   | `cell value too long: {length} characters (max {max})`               | Value exceeds the 32,767-character limit |
+| Variant                              | Message                                                              | Description                           |
+| ------------------------------------ | -------------------------------------------------------------------- | ------------------------------------- |
+| `InvalidCellReference(String)`       | `invalid cell reference: {0}`                                        | Invalid A1-style cell reference       |
+| `InvalidRowNumber(u32)`              | `invalid row number: {0}`                                            | Row number outside `1..=1,048,576`    |
+| `InvalidColumnNumber(u32)`           | `invalid column number: {0}`                                         | Column number outside `1..=16,384`    |
+| `InvalidReference { reference }`     | `invalid reference: {reference}`                                     | Invalid cell range (`sqref`)          |
+| `InvalidMergeCellReference(String)`  | `invalid merge cell reference: {0}`                                  | Malformed merge range string          |
+| `MergeCellOverlap { new, existing }` | `merge cell range '{new}' overlaps with existing range '{existing}'` | Overlapping merge cell ranges         |
+| `MergeCellNotFound(String)`          | `merge cell range '{0}' not found`                                   | Specified merge range does not exist  |
+| `CellValueTooLong { length, max }`   | `cell value too long: {length} characters (max {max})`               | Text exceeds 32,767 UTF-16 code units |
 
 ### Sheet and workbook errors
 
 These variants cover missing or duplicate sheets, invalid arguments, and
 unclassified internal failures.
 
-| Variant                       | Message                         | Description                             |
-| ----------------------------- | ------------------------------- | --------------------------------------- |
-| `SheetNotFound { name }`      | `sheet '{name}' does not exist` | Named sheet does not exist in workbook  |
-| `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | Duplicate sheet name                    |
-| `InvalidSheetName(String)`    | `invalid sheet name: {0}`       | Sheet name violates Excel naming rules  |
-| `InvalidArgument(String)`     | `invalid argument: {0}`         | Invalid argument or configuration value |
-| `Internal(String)`            | `internal error: {0}`           | Unclassified internal error             |
+| Variant                       | Message                         | Description                                                                         |
+| ----------------------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
+| `SheetNotFound { name }`      | `sheet '{name}' does not exist` | Named sheet does not exist in workbook                                              |
+| `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | Duplicate sheet name                                                                |
+| `InvalidSheetName(String)`    | `invalid sheet name: {0}`       | Sheet name violates Excel naming rules                                              |
+| `InvalidArgument(String)`     | `invalid argument: {0}`         | Invalid argument or configuration value, or an operation the sheet does not support |
+| `Internal(String)`            | `internal error: {0}`           | Unclassified internal error                                                         |
 
 ### I/O and XML errors
 
 These variants cover filesystem, ZIP container, XML parsing, and file extension
 errors.
 
-| Variant                            | Message                           | Description                                                     |
-| ---------------------------------- | --------------------------------- | --------------------------------------------------------------- |
-| `Io(std::io::Error)`               | `I/O error: {0}`                  | Underlying OS I/O failure                                       |
-| `Zip(String)`                      | `ZIP error: {0}`                  | ZIP archive read or write error                                 |
-| `XmlParse(String)`                 | `XML parse error: {0}`            | Malformed XML input                                             |
-| `XmlDeserialize(String)`           | `XML deserialization error: {0}`  | XML fails schema deserialization                                |
-| `UnsupportedFileExtension(String)` | `unsupported file extension: {0}` | Extension is not `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, or `.xlam` |
+| Variant                            | Message                           | Description                                                                                                       |
+| ---------------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Io(std::io::Error)`               | `I/O error: {0}`                  | Underlying OS I/O failure                                                                                         |
+| `Zip(String)`                      | `ZIP error: {0}`                  | ZIP archive read or write error, a missing required part, or a file that is not an OOXML package (such as `.xls`) |
+| `XmlParse(String)`                 | `XML parse error: {0}`            | Malformed XML input                                                                                               |
+| `XmlDeserialize(String)`           | `XML deserialization error: {0}`  | XML fails schema deserialization                                                                                  |
+| `UnsupportedFileExtension(String)` | `unsupported file extension: {0}` | Extension is not `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, or `.xlam`                                                   |
 
 ### Style and limit errors
 
@@ -88,7 +88,10 @@ numeric input.
 ### Formula errors
 
 These variants cover formula parsing, dependency cycles, and evaluation
-failures.
+failures. Failures that Excel shows in a cell, such as an unknown function or a
+wrong number of arguments, are not errors of `evaluate_formula`: it returns
+them as `CellValue::Error`. The last three variants mainly reach code that calls
+the formula engine directly.
 
 | Variant                                 | Message                                                   | Description                                      |
 | --------------------------------------- | --------------------------------------------------------- | ------------------------------------------------ |

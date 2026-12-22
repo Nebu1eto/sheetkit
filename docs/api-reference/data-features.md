@@ -186,11 +186,50 @@ wb.setCellHyperlink(
 );
 ~~~~
 
+### `set_cell_hyperlinks(sheet, links)` / `setCellHyperlinks(sheet, links, policy?)`
+
+Set several hyperlinks in one call. The result is the same as calling
+`set_cell_hyperlink` for each entry in order, but the links already on the sheet
+are read only once, so use it when you set many links. All entries are validated
+first; an invalid entry returns its error and leaves the sheet unchanged.
+
+In Rust, each entry is a tuple of cell, `HyperlinkType`, optional display text,
+and optional tooltip. In TypeScript, each entry is a `JsCellHyperlink` object
+with `cell` and the fields of
+[`JsHyperlinkOptions`](#jshyperlinkoptions-typescript), and `policy` applies to
+every entry.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{HyperlinkType, Workbook};
+
+let mut wb = Workbook::new();
+wb.set_cell_hyperlinks(
+    "Sheet1",
+    &[
+        ("A1", HyperlinkType::External("https://example.com".into()), Some("Example"), None),
+        ("A2", HyperlinkType::Internal("Sheet1!C5".into()), None, Some("Go to C5")),
+    ],
+)?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+wb.setCellHyperlinks("Sheet1", [
+  { cell: "A1", linkType: "external", target: "https://example.com", display: "Example" },
+  { cell: "A2", linkType: "internal", target: "Sheet1!C5", tooltip: "Go to C5" },
+]);
+~~~~
+
 ### `get_cell_hyperlink(sheet, cell)` / `getCellHyperlink(sheet, cell)`
 
 Get hyperlink information for a cell, or `None` / `null` if no hyperlink
 exists. `cell` accepts any A1 spelling, so `"b2"` and `"$B$2"` match a link
-stored as `"B2"`.
+stored as `"B2"`. An external link that has a separate location in the file is
+returned as `target#location`, and `mailto:` in any letter case is an email
+link.
 
 **Rust:**
 
@@ -345,15 +384,19 @@ wb.addDataValidation("Sheet1", {
 Validation rules follow these requirements:
 
  -  In TypeScript, `validationType` must be one of `none`, `list`, `whole`,
-    `decimal`, `date`, `time`, `textLength`, or `custom` (unknown values return
-    an error).
- -  `sqref` must be a valid cell range such as `"A1:B10"`.
+    `decimal`, `date`, `time`, `textLength`, or `custom`. Unknown values of
+    `validationType`, `operator`, and `errorStyle` throw.
+ -  `sqref` follows the rules of
+    [conditional format ranges](#set-conditional-format-sheet-sqref-rules-setconditionalformat-sheet-sqref-rules):
+    one or more cells or ranges, including whole columns and rows, which are
+    stored as `A1:A1048576` or `A2:XFD5`. Other text returns `InvalidReference`.
  -  For types other than `none`, `formula1` is required.
  -  For `between` and `notBetween` operators, `formula2` is also required.
 
 ### `get_data_validations(sheet)` / `getDataValidations(sheet)`
 
-Get all data validation rules configured on a sheet.
+Get all data validation rules configured on a sheet. A comparing rule that names
+no operator in the file is returned as `between`.
 
 **Rust:**
 
@@ -369,7 +412,8 @@ const validations = wb.getDataValidations("Sheet1");
 
 ### `remove_data_validation(sheet, sqref)` / `removeDataValidation(sheet, sqref)`
 
-Remove a data validation rule by its `sqref` range.
+Remove a data validation rule by its `sqref` range, in the form you set or in
+the stored form.
 
 **Rust:**
 
@@ -457,12 +501,15 @@ Excel 2019+ reply threads and author tracking, see
 When you add a comment, SheetKit generates a VML drawing part
 (`xl/drawings/vmlDrawingN.vml`) and a `<legacyDrawing>` reference in the
 worksheet XML so Excel renders note pop-up boxes correctly. Existing VML parts
-are preserved across save and reopen, and all VML parts and relationships are
-cleaned up when you remove every comment on a sheet.
+are preserved across save and reopen. Adding or removing a comment leaves the
+size, position, and look of the other note boxes unchanged. The note drawing is
+removed with the last comment and form control of a sheet.
 
 ### `add_comment(sheet, config)` / `addComment(sheet, config)`
 
-Add a legacy comment to a cell.
+Add a legacy comment to a cell. `cell` accepts any A1 spelling, such as `"b2"`
+or `"$B$2"`, and is stored as `"B2"`. Text that is not a single cell returns
+`InvalidCellReference`.
 
 **Rust:**
 
@@ -600,7 +647,10 @@ evaluated against cell values or formulas.
 
 ### `set_conditional_format(sheet, sqref, rules)` / `setConditionalFormat(sheet, sqref, rules)`
 
-Apply one or more conditional formatting rules to a target range (`sqref`).
+Apply one or more conditional formatting rules to a target range (`sqref`). An
+invalid color, or a color scale or data bar without its colors, returns
+`InvalidArgument`. A sheet attached with `apply_stream_writer` returns
+`StreamedSheetMutation`.
 
 `sqref` normalization follows these rules:
 
@@ -683,7 +733,8 @@ wb.setConditionalFormat("Sheet1", "A1:A100", [{
 ### `get_conditional_formats(sheet)` / `getConditionalFormats(sheet)`
 
 Get all conditional formatting rules on a sheet. Each `sqref` is returned in
-its stored form, so rules set on `"A:A"` return `"A1:A1048576"`.
+its stored form, so rules set on `"A:A"` return `"A1:A1048576"`. Colors are
+returned as eight upper-case hex digits.
 
 Each returned rule copies the differential format (`dxf`) it references. On
 `untrusted` workbooks, repeated copies of the same differential format after
@@ -741,12 +792,12 @@ Every conditional formatting rule accepts these common fields on
 `ConditionalStyle` / `JsConditionalStyle` defines the differential format
 (`dxf`) applied on match:
 
-| Field (Rust / TS)          | Rust Type             | TS Type          | Description                   |
-| -------------------------- | --------------------- | ---------------- | ----------------------------- |
-| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | Font overrides                |
-| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | Fill overrides                |
-| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | Border overrides              |
-| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | Custom number format override |
+| Field (Rust / TS)          | Rust Type             | TS Type          | Description                                                                                                 |
+| -------------------------- | --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | Font overrides                                                                                              |
+| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | Fill overrides. A solid fill with only `fg_color` / `fgColor` also reads back with that color as background |
+| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | Border overrides                                                                                            |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | Custom number format override                                                                               |
 
 ### Rule types (17 types)
 
@@ -874,6 +925,9 @@ Table creation enforces these rules:
     totals row cells. Supported functions are `sum`, `min`, `max`, `average`,
     `count`, `countNums`, `stdDev`, `var`, and `none` (other values return
     `InvalidArgument`).
+ -  **Columns:** Column names must not be empty or repeat without regard to
+    letter case. The range must not overlap another table on the sheet. Both
+    return `InvalidArgument`.
  -  **Preserved formulas:** Existing `calculatedColumnFormula` and
     `totalsRowFormula` entries are preserved when saving and reopening files,
     though `TableConfig` cannot set them yet.
@@ -943,7 +997,7 @@ for (const t of tables) {
 ### `delete_table(sheet, name)` / `deleteTable(sheet, name)`
 
 Remove a table from a sheet by name. Returns an error if the table is not found
-on that sheet.
+on that sheet, or if a slicer still uses it. Delete the slicer first.
 
 **Rust:**
 
@@ -1015,6 +1069,12 @@ serialization, see [Rust CSV serialization](#rust-csv-serialization).
 
 Convert a sheet to an array of objects mapping column headers (from the first
 row by default) to cell values.
+
+With the first row as header, a blank header cell gives its column letter as the
+key, and a header that an earlier column already uses gets the suffix `_2`,
+`_3`, and so on, skipping names in use. The headers `x`, `x`, and an empty cell
+in column C give the keys `x`, `x_2`, and `C`. Both traversal modes follow this
+rule.
 
 ~~~~ typescript
 import { Workbook } from "@sheetkit/node";

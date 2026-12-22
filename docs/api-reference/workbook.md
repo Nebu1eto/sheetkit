@@ -74,6 +74,11 @@ await wb.save("output.xlsx");
 > **Note (Node.js):** `wb.save(path)` is async and returns `Promise<void>`. Use
 > `wb.saveSync(path)` for synchronous execution.
 
+While an asynchronous save of a workbook is pending, methods that change it
+throw `workbook has an async save operation in progress`. `getComments` and
+`getFormControls` throw it too, because they can load parts into the workbook.
+Other getters and further saves work.
+
 ### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits?, options?)`
 
 Path saves write the workbook to a `.sheetkit-*` temporary file in the
@@ -216,7 +221,9 @@ const buf2: Buffer = wb.writeBufferSync();
 
 ### `wb.sheet_names()` / `wb.sheetNames`
 
-Return the names of all sheets in workbook order.
+Return the names of all sheets in workbook order. Chart, dialog, and macro
+sheets are included, although their content cannot be read or edited; see
+[Sheet management](./sheet.md#chart-dialog-and-macro-sheets).
 
 **Rust:**
 
@@ -238,6 +245,7 @@ const names: string[] = wb.sheetNames;
 Get the detected or assigned workbook format. The format determines which OOXML
 content type is used for `xl/workbook.xml` on save. When a workbook is opened
 from a file, the format is auto-detected from the content types in the package.
+In TypeScript, `wb.getFormat()` returns the same value.
 
 **Rust:**
 
@@ -253,13 +261,15 @@ assert_eq!(fmt, WorkbookFormat::Xlsm);
 
 ~~~~ typescript
 const wb = await Workbook.open("report.xlsm");
-const fmt: string = wb.format; // "xlsm"
+const fmt: WorkbookFormat = wb.format; // "xlsm"
 ~~~~
 
 ### `wb.set_format(format)` / `wb.format = ...`
 
 Set the workbook format explicitly. This overrides the auto-detected format and
-controls the content type emitted on save.
+controls the content type emitted on save. TypeScript accepts the names of the
+[`WorkbookFormat`](#workbookformat) table in any letter case and throws for
+others.
 
 **Rust:**
 
@@ -277,6 +287,30 @@ wb.save("macros.xlsm")?;
 const wb = new Workbook();
 wb.format = "xlsm";
 await wb.save("macros.xlsm");
+~~~~
+
+### `wb.date_system()` / `wb.dateSystem`
+
+Return the date system of the workbook: `DateSystem::V1904` / `"1904"` for files
+that count days from 1904-01-01, and `DateSystem::V1900` / `"1900"` for all
+others. Date values that the API returns and accepts are 1900 serials in both
+systems; see [1904 date system](./cell.md#_1904-date-system). The date system
+of a file cannot be changed.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{DateSystem, Workbook};
+
+let wb = Workbook::new();
+assert_eq!(wb.date_system(), DateSystem::V1900);
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+const wb = new Workbook();
+console.log(wb.dateSystem); // "1900"
 ~~~~
 
 ### `wb.trust()` / `wb.trust`
@@ -456,7 +490,7 @@ In Rust, each `limits.*` field also has a matching `OpenOptions` builder method
 | `trust`                                                               | `Trust`               | `'trusted' \| 'untrusted'?`      | `'untrusted'`   | Trust level of the opened workbook.                                                                                                                              |
 | `read_mode` / `readMode`                                              | `ReadMode`            | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'`        | Controls how much of the file is parsed during open.                                                                                                             |
 | `aux_parts` / `auxParts`                                              | `AuxParts`            | `'deferred' \| 'eager'?`         | `'deferred'`    | Controls when auxiliary parts (comments, charts, images) are parsed.                                                                                             |
-| `sheet_rows` / `sheetRows`                                            | `Option<u32>`         | `number?`                        | no row filter   | Maximum rows to read per sheet; finite open limits still apply when omitted.                                                                                     |
+| `sheet_rows` / `sheetRows`                                            | `Option<u32>`         | `number?`                        | no row filter   | Maximum rows to read per sheet; finite open limits still apply when omitted. The first operation that can change a sheet loads all of its rows (see below).      |
 | `sheets`                                                              | `Option<Vec<String>>` | `string[]?`                      | all             | Only parse sheets whose names are in this list; unselected sheets remain empty.                                                                                  |
 | `max_unzip_size` / `maxUnzipSize`                                     | `Option<u64>`         | `number?`                        | 512 MiB         | Compatibility override setting both aggregate declared and actual ZIP byte limits.                                                                               |
 | `max_zip_entries` / `maxZipEntries`                                   | `Option<usize>`       | `number?`                        | 4,096           | Compatibility override for archive entry count (caps central directory to 1 KiB per entry).                                                                      |
@@ -473,6 +507,13 @@ In Rust, each `limits.*` field also has a matching `OpenOptions` builder method
 | `limits.parsed_element_bytes` / `maxParsedElementBytes`               | `u64`                 | `number?`                        | 1 GiB           | Fixed size of retained XML list elements created during open or lazy sheet load.                                                                                 |
 | `date_interpretation` / `dateInterpretation`                          | `DateInterpretation`  | `'cellType' \| 'numFmt'?`        | `'numFmt'`      | Controls how date-formatted number cells are surfaced while reading.                                                                                             |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool`                | `boolean?`                       | `false`         | Reject Standard Encryption files without an integrity check (`encryption` feature in Rust). See [File Encryption](./security-and-protection.md#file-encryption). |
+
+`sheet_rows` / `sheetRows` limits reading only. An operation that can change a
+sheet loads the complete sheet first, so a save keeps every row, and later
+reads of that sheet return all rows. `calculate_all`, `copy_sheet`, and
+renaming or deleting a sheet that other sheets refer to also load complete
+sheets. Inserting, removing, or duplicating rows or columns returns
+`InvalidArgument` in such a workbook.
 
 Details for `limits.parsed_element_bytes` / `maxParsedElementBytes` and
 `compressionRatioFloorBytes`:

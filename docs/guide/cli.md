@@ -160,8 +160,17 @@ sheetkit set report.xlsx Sheet1 A1 "New Title" -o updated.xlsx
 `set` infers the cell type from the input string:
 
  -  `TRUE` and `FALSE` (case-insensitive) become booleans.
- -  Valid numbers become numeric values.
- -  Any other input becomes a string.
+ -  Finite numbers, including negative ones, become numeric values.
+ -  Any other input becomes a string, including `NaN`, `inf`, and numbers that
+    are too large, such as `1e999`.
+
+A value that starts with `-` and is not a plain negative number (such as `-.5`,
+`-1e-5`, or `-draft`) would be read as an option. Put it last, after `--`:
+
+~~~~ bash
+sheetkit set report.xlsx Sheet1 B2 -5 -o updated.xlsx
+sheetkit set report.xlsx Sheet1 B3 -o updated.xlsx -- -draft
+~~~~
 
 The `set` subcommand accepts the following option:
 
@@ -189,6 +198,13 @@ The `convert` subcommand accepts the following options:
 | `--output <path>`               | `-o`  | Output file path (required)                                                                                                 |
 | `--sheet <name>`                | `-s`  | Sheet to convert (default: active sheet)                                                                                    |
 | `--csv-formula-policy <policy>` | —     | CSV formula handling: `spreadsheet-safe` (default, neutralizes formula-capable text) or `raw-exchange` (preserves raw text) |
+
+`convert` writes its output the way `set` saves a workbook: through a temporary
+file that replaces the output at the end, so a failed run leaves an existing
+file intact. A new file gets the permissions of your umask, and an existing
+file keeps its own. If the output is a symbolic link, the file it points to is
+replaced, provided it has the same extension. An output path that names the
+input file is an error.
 
 
 Trusted input
@@ -235,12 +251,15 @@ Exit codes
 
 The CLI exits with one of the following status codes:
 
-| Code | Meaning                                                                           |
-| ---- | --------------------------------------------------------------------------------- |
-| `0`  | Success                                                                           |
-| `1`  | Error (invalid file, missing sheet, invalid cell reference, and similar failures) |
+| Code | Meaning                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------ |
+| `0`  | Success                                                                                                |
+| `1`  | Error (invalid file, missing sheet, invalid cell reference, refused output path, and similar failures) |
+| `2`  | Wrong usage: unknown command or option, missing argument, or no arguments at all                       |
 
-Error messages are written to stderr.
+Error messages are written to stderr. A command whose output pipe is closed
+early, as in `sheetkit read data.xlsx | head -5`, exits with `0` and prints no
+error.
 
 
 Examples

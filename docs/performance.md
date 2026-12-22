@@ -394,7 +394,8 @@ const wb = await Workbook.open("report.xlsx", { auxParts: "eager" });
 
 ### Read-heavy workloads
 
-Use `OpenOptions` to restrict which sheets and rows are parsed:
+Use `OpenOptions` to restrict which sheets and rows are parsed. The row limit
+helps only while you read: the first change to a sheet loads all of its rows.
 
 ~~~~ typescript
 import { Workbook } from "@sheetkit/node";
@@ -451,8 +452,9 @@ const compact = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
 ### Copy-on-write save
 
 When saving a workbook opened in `lazy` mode, unchanged sheets are copied
-directly from the original ZIP entry without a parse–serialize round-trip. This
-cuts save latency when modifying only a few sheets in a large workbook.
+directly from the original ZIP entry without a parse–serialize round-trip. The
+same applies to unchanged styles, shared strings, pivot tables, and slicers.
+This cuts save latency when modifying only a few sheets in a large workbook.
 
 ### Save durability
 

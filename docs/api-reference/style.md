@@ -15,7 +15,13 @@ numeric style ID. You then pass that ID to cell, row, or column style methods.
 
 Register a style definition and return its numeric style ID (`u32` in Rust,
 `number` in TypeScript). Identical styles are deduplicated: registering the
-same style twice returns the same ID.
+same style twice returns the same ID. A font or border of an opened file is
+reused only when it has no property that `Style` cannot express, such as
+superscript or a theme font.
+
+`InvalidArgument` is returned, and nothing changes, for text that is not a
+color, for a built-in number format ID that is neither known nor defined in the
+workbook, and for a text rotation or indent outside its range.
 
 To deduplicate a style, SheetKit scans the stylesheet tables that the style
 uses. On untrusted workbooks, if any of those tables (fonts, fills, borders,
@@ -109,8 +115,15 @@ Colors use `StyleColor` in Rust and formatted color strings in TypeScript:
 
  -  **Rust (`StyleColor`)**: `StyleColor::Rgb("FF0000FF".into())` (or
     `"#FF0000"`), `StyleColor::Theme(1)`, `StyleColor::Indexed(8)`.
- -  **TypeScript**: `"#FF0000"` or `"FF0000"` (RGB hex), `"FFFF0000"` (ARGB
-    hex), `"theme:1"` (theme index), `"indexed:8"` (indexed color).
+ -  **TypeScript**: `"#FF0000"` or `"FF0000"` (RGB hex), `"FFFF0000"` or
+    `"#FFFF0000"` (ARGB hex), `"theme:1"` (theme index), `"indexed:8"` (indexed
+    color).
+
+Hex colors are stored as eight upper-case digits, with alpha `FF` when none is
+given, and getters return that form. Any other text, such as `"red"` or
+`"#FFF"`, returns `invalid colour '...': expected RRGGBB or AARRGGBB hex`.
+Files with invalid colors open and keep them, but passing such a style back to
+`add_style` is an error.
 
 ### `FillStyle`
 
@@ -207,13 +220,13 @@ let style_id = wb.add_style(&Style {
 Configure borders on each cell edge using `BorderStyle` (`JsBorderStyle` in
 TypeScript).
 
-| Field (Rust / TS) | Rust Type                 | TS Type              | Description     |
-| ----------------- | ------------------------- | -------------------- | --------------- |
-| `left`            | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Left border     |
-| `right`           | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Right border    |
-| `top`             | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Top border      |
-| `bottom`          | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Bottom border   |
-| `diagonal`        | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Diagonal border |
+| Field (Rust / TS) | Rust Type                 | TS Type              | Description                               |
+| ----------------- | ------------------------- | -------------------- | ----------------------------------------- |
+| `left`            | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Left border                               |
+| `right`           | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Right border                              |
+| `top`             | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Top border                                |
+| `bottom`          | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Bottom border                             |
+| `diagonal`        | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | Diagonal border, drawn in both directions |
 
 #### `BorderSideStyle`
 
@@ -280,14 +293,14 @@ const styleId = wb.addStyle({
 Control horizontal and vertical alignment, wrapping, rotation, and indentation
 with `AlignmentStyle` (`JsAlignmentStyle` in TypeScript).
 
-| Field (Rust / TS)                | Rust Type                 | TS Type    | Description                     |
-| -------------------------------- | ------------------------- | ---------- | ------------------------------- |
-| `horizontal`                     | `Option<HorizontalAlign>` | `string?`  | Horizontal alignment            |
-| `vertical`                       | `Option<VerticalAlign>`   | `string?`  | Vertical alignment              |
-| `wrap_text` / `wrapText`         | `bool`                    | `boolean?` | Wrap text within the cell       |
-| `text_rotation` / `textRotation` | `Option<u32>`             | `number?`  | Rotation angle in degrees       |
-| `indent`                         | `Option<u32>`             | `number?`  | Indentation level               |
-| `shrink_to_fit` / `shrinkToFit`  | `bool`                    | `boolean?` | Shrink text to fit column width |
+| Field (Rust / TS)                | Rust Type                 | TS Type    | Description                                           |
+| -------------------------------- | ------------------------- | ---------- | ----------------------------------------------------- |
+| `horizontal`                     | `Option<HorizontalAlign>` | `string?`  | Horizontal alignment                                  |
+| `vertical`                       | `Option<VerticalAlign>`   | `string?`  | Vertical alignment                                    |
+| `wrap_text` / `wrapText`         | `bool`                    | `boolean?` | Wrap text within the cell                             |
+| `text_rotation` / `textRotation` | `Option<u32>`             | `number?`  | Rotation from `0` to `180`, or `255` for stacked text |
+| `indent`                         | `Option<u32>`             | `number?`  | Indentation level, up to `250`                        |
+| `shrink_to_fit` / `shrinkToFit`  | `bool`                    | `boolean?` | Shrink text to fit column width                       |
 
 The `HorizontalAlign` enum (`horizontal` in TypeScript) accepts these values:
 

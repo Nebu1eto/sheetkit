@@ -325,14 +325,26 @@ Add or overwrite a custom property. In Rust, `CustomPropertyValue` supports
 signed integer (`i32`) range are stored as `Int`, and all other numbers are
 stored as `Float`.
 
+Setting a property keeps every other property of the file, including types that
+`CustomPropertyValue` cannot represent. A property that was linked to a defined
+name loses the link, because its value would otherwise follow the workbook
+content.
+
+A number must be finite. `setCustomProperty` throws for `NaN` and infinities. In
+Rust, `try_set_custom_property` returns `InvalidArgument`, while
+`set_custom_property` ignores the error; both leave the old value in place.
+
 **Rust:**
 
 ~~~~ rust
 use sheetkit::doc_props::CustomPropertyValue;
 
-wb.set_custom_property("Department", CustomPropertyValue::String("Engineering".to_string()));
-wb.set_custom_property("Version", CustomPropertyValue::Int(3));
-wb.set_custom_property("Approved", CustomPropertyValue::Bool(true));
+wb.try_set_custom_property(
+    "Department",
+    CustomPropertyValue::String("Engineering".to_string()),
+)?;
+wb.try_set_custom_property("Version", CustomPropertyValue::Int(3))?;
+wb.try_set_custom_property("Approved", CustomPropertyValue::Bool(true))?;
 ~~~~
 
 **TypeScript:**
@@ -346,7 +358,8 @@ wb.setCustomProperty("Approved", true);
 #### `get_custom_property(name)` / `getCustomProperty(name)`
 
 Retrieve a custom property by name. Returns `None` in Rust or `null` in
-TypeScript when the property is absent.
+TypeScript when the property is absent or has a type that `CustomPropertyValue`
+cannot represent.
 
 **Rust:**
 
@@ -581,7 +594,10 @@ wb.addSparkline("Sheet1", {
 
 ### `get_sparklines(sheet)` / `getSparklines(sheet)`
 
-Retrieve all sparklines on a worksheet.
+Retrieve all sparklines on a worksheet. `style` is set when the colors of a
+sparkline group are exactly those of a preset. Other custom colors are not
+reported, and adding or removing a sparkline on the sheet drops them; see
+[Known Limitations](../guide/known-limitations.md#a-sparkline-edit-rewrites-every-sparkline-group-of-the-sheet).
 
 **Rust:**
 
@@ -624,20 +640,20 @@ Configuration fields for creating and reading sparklines
 `false`, `sparkline_type` to `SparklineType::Line`, and optional numbers to
 `None`):
 
-| Field (Rust / TS)                    | Rust Type       | TS Type    | Description                                        |
-| ------------------------------------ | --------------- | ---------- | -------------------------------------------------- |
-| `data_range` / `dataRange`           | `String`        | `string`   | Source data range (for example, `"Sheet1!A1:A10"`) |
-| `location`                           | `String`        | `string`   | Target cell reference (for example, `"B1"`)        |
-| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | Chart type (`Line` / `"line"` by default)          |
-| `markers`                            | `bool`          | `boolean?` | Show data markers (default `false`)                |
-| `high_point` / `highPoint`           | `bool`          | `boolean?` | Highlight the highest point (default `false`)      |
-| `low_point` / `lowPoint`             | `bool`          | `boolean?` | Highlight the lowest point (default `false`)       |
-| `first_point` / `firstPoint`         | `bool`          | `boolean?` | Highlight the first point (default `false`)        |
-| `last_point` / `lastPoint`           | `bool`          | `boolean?` | Highlight the last point (default `false`)         |
-| `negative_points` / `negativePoints` | `bool`          | `boolean?` | Highlight negative values (default `false`)        |
-| `show_axis` / `showAxis`             | `bool`          | `boolean?` | Show horizontal axis (default `false`)             |
-| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | Line thickness in points                           |
-| `style`                              | `Option<u32>`   | `number?`  | Built-in style preset index (`0`–`35`)             |
+| Field (Rust / TS)                    | Rust Type       | TS Type    | Description                                                                                                                              |
+| ------------------------------------ | --------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | Source range, or whole rows or columns; a sheet name is written as in a formula (for example, `"Sheet1!A1:A10"` or `"'My Data'!A1:A10"`) |
+| `location`                           | `String`        | `string`   | Target cell (for example, `"B1"`)                                                                                                        |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | Chart type (`Line` / `"line"` by default)                                                                                                |
+| `markers`                            | `bool`          | `boolean?` | Show data markers (default `false`)                                                                                                      |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | Highlight the highest point (default `false`)                                                                                            |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | Highlight the lowest point (default `false`)                                                                                             |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | Highlight the first point (default `false`)                                                                                              |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | Highlight the last point (default `false`)                                                                                               |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | Highlight negative values (default `false`)                                                                                              |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | Show horizontal axis (default `false`)                                                                                                   |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | Line thickness in points                                                                                                                 |
+| `style`                              | `Option<u32>`   | `number?`  | Style preset (`0`–`35`), which sets the seven sparkline colors; without it no colors are written                                         |
 
 ### `SparklineType`
 
@@ -651,16 +667,31 @@ Supported sparkline variants and their OOXML representations:
 
 ### Validation
 
-`add_sparkline` validates every `SparklineConfig` automatically. You can also
-invoke `validate_sparkline_config` directly in Rust to verify that `data_range`
-and `location` are non-empty, `line_weight` (when set) is finite and positive,
-and `style` (when set) is within `0..=35`.
+`add_sparkline` validates every `SparklineConfig` and returns `InvalidArgument`
+unless all of these hold:
+
+ -  `location` is a single cell.
+ -  `data_range` is a cell, a range, or whole rows or columns, with an optional
+    sheet name. Unions, defined names, other workbooks, and ranges over several
+    sheets are rejected.
+ -  `line_weight`, when set, is finite and positive.
+ -  `style`, when set, is within `0..=35`.
+
+Sparklines of an opened file are not validated.
+
+**Rust:**
 
 ~~~~ rust
-use sheetkit_core::sparkline::{validate_sparkline_config, SparklineConfig};
+use sheetkit::{SparklineConfig, Workbook};
 
-let config = SparklineConfig::new("Sheet1!A1:A10", "B1");
-validate_sparkline_config(&config)?;
+let mut wb = Workbook::new();
+let mut config = SparklineConfig::new("'My Data'!A1:A10", "B1");
+config.style = Some(5);
+wb.add_sparkline("Sheet1", &config)?;
+
+// Not a single cell: returns Error::InvalidArgument.
+let invalid = SparklineConfig::new("Sheet1!A1:A10", "B1:B2");
+assert!(wb.add_sparkline("Sheet1", &invalid).is_err());
 ~~~~
 
 
@@ -753,7 +784,11 @@ cell.
 ### `set_cell_rich_text(sheet, cell, runs)` / `setCellRichText(sheet, cell, runs)`
 
 Write a sequence of formatted runs to a cell. Any `size` value must be finite
-and greater than `0`.
+and greater than `0`, and any `color` must be a hex color, which is stored as
+eight upper-case digits (`FFFF0000`). Other color text returns
+`InvalidArgument` and changes nothing. This also applies to a run read from a
+file with an invalid color: replace or clear its `color` before you write it
+back.
 
 **Rust:**
 
@@ -824,14 +859,14 @@ if (runs) {
 
 Each run describes one text segment and its formatting:
 
-| Field (Rust / TS) | Rust Type        | TS Type    | Description                                     |
-| ----------------- | ---------------- | ---------- | ----------------------------------------------- |
-| `text`            | `String`         | `string`   | Plain text content of this run                  |
-| `font`            | `Option<String>` | `string?`  | Font family name (for example, `"Arial"`)       |
-| `size`            | `Option<f64>`    | `number?`  | Font size in points (must be finite and `> 0`)  |
-| `bold`            | `bool`           | `boolean?` | Bold text flag                                  |
-| `italic`          | `bool`           | `boolean?` | Italic text flag                                |
-| `color`           | `Option<String>` | `string?`  | RGB hex color string (for example, `"#FF0000"`) |
+| Field (Rust / TS) | Rust Type        | TS Type    | Description                                                                      |
+| ----------------- | ---------------- | ---------- | -------------------------------------------------------------------------------- |
+| `text`            | `String`         | `string`   | Plain text content of this run                                                   |
+| `font`            | `Option<String>` | `string?`  | Font family name (for example, `"Arial"`)                                        |
+| `size`            | `Option<f64>`    | `number?`  | Font size in points (must be finite and `> 0`)                                   |
+| `bold`            | `bool`           | `boolean?` | Bold text flag                                                                   |
+| `italic`          | `bool`           | `boolean?` | Italic text flag                                                                 |
+| `color`           | `Option<String>` | `string?`  | `RRGGBB` or `AARRGGBB` hex color, with or without `#` (for example, `"#FF0000"`) |
 
 ### `CellValue::RichString` (Rust only)
 
@@ -867,11 +902,22 @@ comment required by Excel. A single cell cannot hold both an ordinary legacy
 comment and a threaded comment; adding a threaded comment on a cell that
 already has a legacy comment returns an error.
 
+Each cell holds one thread, that is, one root comment and its replies. Cell
+arguments accept any A1 spelling, such as `"b2"` or `"$B$2"`.
+
+> **Privacy:** The names and account identifiers of commenters are stored in the
+> person list of the workbook. They stay in the file after the comments, or the
+> sheet that holds them, are deleted.
+
 ### `add_threaded_comment(sheet, cell, input)` / `addThreadedComment(sheet, cell, input)`
 
 Add a threaded comment or reply to a cell and return its generated comment ID.
 If `author` is not yet in the person list, SheetKit adds a person entry
 automatically.
+
+Returns `InvalidArgument` for a second root comment on a cell and for a reply
+whose parent is on another cell. A reply to a reply is attached to the root
+comment of the thread.
 
 **Rust:**
 
@@ -967,7 +1013,8 @@ const comments = wb.getThreadedCommentsByCell("Sheet1", "A1");
 
 ### `delete_threaded_comment(sheet, comment_id)` / `deleteThreadedComment(sheet, commentId)`
 
-Delete a threaded comment by ID. Returns an error if the ID does not exist.
+Delete a threaded comment by ID, together with all replies to it. Returns an
+error if the ID does not exist.
 
 **Rust:**
 
@@ -998,22 +1045,27 @@ wb.resolve_threaded_comment("Sheet1", &comment_id, true)?;
 wb.resolveThreadedComment("Sheet1", commentId, true);
 ~~~~
 
-### `add_person(input)` / `addPerson(input)`
+### `try_add_person(input)` / `addPerson(input)`
 
 Add a person to the shared person list and return their ID. If a person with
-the same `display_name` / `displayName` already exists, their existing ID is
-returned.
+the same `display_name` / `displayName` already exists, also in the opened
+file, their existing ID is returned. The list is saved even when the workbook
+has no thread.
+
+Fails when the person list of the opened file cannot be read. In Rust,
+`add_person` does the same without returning that error; the save then keeps the
+stored list, and the added person is not written.
 
 **Rust:**
 
 ~~~~ rust
 use sheetkit::PersonInput;
 
-let person_id = wb.add_person(&PersonInput {
+let person_id = wb.try_add_person(&PersonInput {
     display_name: "Alice".into(),
     user_id: Some("alice@example.com".into()),
     provider_id: Some("ADAL".into()),
-});
+})?;
 ~~~~
 
 **TypeScript:**
@@ -1128,7 +1180,8 @@ fallback: ASCII characters (and half-width katakana in CP932) are kept, while
 other double-byte characters become `U+FFFD` and `warnings` records the
 replacement count per affected module. Unrecognized codepages fall back to
 lossy UTF-8 decoding with a warning. Module names prefer the Unicode
-stream-name record when present.
+stream-name record when present. Module types come from the project's module
+list, not from the module names, so they are right for localized files.
 
 **Rust:**
 
@@ -1272,7 +1325,9 @@ assert_eq!(serial_to_date(serial), Some(date));
 Excel's 1900 date system treats 1900 as a leap year even though February 29,
 1900 did not exist. These helpers account for that offset (March 1, 1900 is
 serial `61`), and `serial_to_date` and `serial_to_datetime` map serial `60` to
-`1900-02-28`.
+`1900-02-28`. They always use the 1900 system. A `CellValue::Date` is a 1900
+serial in every workbook, also when the file uses the 1904 system; see
+[1904 date system](./cell.md#_1904-date-system).
 
 Boundary rules for date conversions:
 
@@ -1309,9 +1364,11 @@ assert!(!is_date_num_fmt(49));  // @
 
 #### `is_date_format_code(code)`
 
-Return `true` if a custom number format string contains date or time tokens
-(`y`, `m`, `d`, `h`, `s`), ignoring quoted literals and backslash-escaped
-characters.
+Return `true` if one of the first two sections of a custom number format string
+contains date or time tokens (`y`, `m`, `d`, `h`, `s`). Quoted literals,
+escaped and padding characters, and bracketed parts other than elapsed time
+(`[h]`, `[m]`, `[s]`) are ignored. A code longer than 4,096 bytes is never a
+date.
 
 ~~~~ rust
 use sheetkit::is_date_format_code;

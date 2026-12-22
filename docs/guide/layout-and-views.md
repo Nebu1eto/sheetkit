@@ -70,6 +70,10 @@ Page layout
 Control how a worksheet appears when printed by configuring margins, paper
 size, orientation, print options, headers and footers, and row page breaks.
 
+To fit a sheet on a number of pages, set `fit_to_width` or `fit_to_height`
+(`fitToWidth` or `fitToHeight`). A count of `0` means as many pages as needed.
+While a count is set, `scale` has no effect in print.
+
 ### Rust
 
 Configure print layout on a sheet using `sheetkit::page_layout` types and
@@ -410,7 +414,8 @@ let deleted = wb.delete_custom_property("Version");
 ### TypeScript
 
 Pass plain objects for core and application properties, and pass string,
-number, or boolean values directly to `setCustomProperty`.
+number, or boolean values directly to `setCustomProperty`. A number must be
+finite.
 
 ~~~~ typescript
 import { Workbook } from '@sheetkit/node';

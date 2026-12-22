@@ -34,7 +34,7 @@ flowchart TD
 ### sheetkit-xml
 
 `sheetkit-xml` holds low-level XML schema structs and direct streaming readers
-and writers across 29 modules. The primary OOXML parts and XML helpers are
+and writers across 31 modules. The primary OOXML parts and XML helpers are
 organized below:
 
 | Module(s)                                                                                                                      | Role                                                                                                            |
@@ -48,6 +48,7 @@ organized below:
 | `chart.rs`, `drawing.rs`, `theme.rs`                                                                                           | DrawingML charts, anchors, shapes, image references, and theme colors                                           |
 | `comments.rs`, `threaded_comment.rs`, `doc_props.rs`                                                                           | Legacy cell comments, threaded comments, and Core/App/Custom document properties                                |
 | `pivot_table.rs`, `pivot_cache.rs`, `table.rs`, `slicer.rs`, `sparkline.rs`, `control.rs`                                      | Pivot tables, pivot caches, tables, slicers, sparklines, and form controls                                      |
+| `raw.rs`, `worksheet_capture.rs`                                                                                               | Generic XML fragments, retained part text, and the capture of worksheet content that the model does not cover   |
 | `namespaces.rs`, `namespace_resolver.rs`, `element_budget.rs`, `serde_emulation.rs`, `boolean.rs`, `cell_ref.rs`, `xstring.rs` | OOXML namespace constants, skip-buffer budgeting, XML normalization, cell reference parsing, and string helpers |
 
 Most schema structs derive `serde::Deserialize` and `serde::Serialize` with
@@ -57,24 +58,24 @@ readers and writers.
 
 ### sheetkit-core
 
-All spreadsheet logic lives in `sheetkit-core`, organized into 5 module
-directories (`workbook/`, `formula/`, `crypt/`, `output/`, `utils/`) and 43
-top-level `.rs` modules. The central `Workbook` type is implemented in
+All spreadsheet logic lives in `sheetkit-core`, organized into 6 module
+directories (`workbook/`, `formula/`, `numfmt/`, `crypt/`, `output/`, `utils/`)
+and 46 top-level `.rs` modules. The central `Workbook` type is implemented in
 `workbook/`.
 
 The table below summarizes the module directories and key module groups:
 
-| Module / Directory                                                                                                                                           | Role                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workbook/`                                                                                                                                                  | `Workbook` state, package I/O (`io.rs`), `open_options.rs`, `budget.rs`, deferred auxiliary hydration (`aux_parts.rs`), package source tracking (`source.rs`, `package_reader.rs`), cell/sheet/drawing/feature ops, and differential reader/writer tests (`io/`) |
-| `cell.rs`, `date_serial.rs`, `cell_ref_shift.rs`, `sst.rs`                                                                                                   | `CellValue` enum, Excel date serial arithmetic with `jiff::civil::Date`/`DateTime` boundaries, reference shifting, and `HashMap`-backed O(1) SST deduplication                                                                                                   |
-| `sheet.rs`, `row.rs`, `col.rs`, `merge.rs`, `workbook_paths.rs`                                                                                              | Sheet management, row/column operations and iterators, merged cell ranges, and OOXML part path resolution                                                                                                                                                        |
-| `style.rs`, `numfmt.rs`, `rich_text.rs`, `theme.rs`, `conditional.rs`                                                                                        | Style system with automatic XF deduplication, number formats, rich text runs, theme colors, and 17 conditional formatting rule types using DXF records                                                                                                           |
-| `chart.rs`, `image.rs`, `shape.rs`, `sparkline.rs`, `slicer.rs`, `control.rs`                                                                                | 57 chart types, 11 image formats with DrawingML anchors, shapes, sparklines, slicers, and form controls                                                                                                                                                          |
-| `comment.rs`, `threaded_comment.rs`, `vml.rs`, `table.rs`, `validation.rs`, `hyperlink.rs`, `defined_names.rs`, `doc_props.rs`, `page_layout.rs`, `pivot.rs` | Legacy VML comments, threaded comments, tables and auto-filters, data validation, hyperlinks, defined names, document properties, page layout, and pivot tables                                                                                                  |
-| `stream.rs`, `stream_reader.rs`, `raw_transfer.rs`, `raw_transfer_v2.rs`, `raw_transfer_write.rs`, `traversal.rs`, `render.rs`                               | Forward-only `StreamWriter`, bounded-memory `SheetStreamReader`, binary FFI buffer codecs (SKRD v1 and SKR2 v2/v3), sheet traversal limits, and SVG rendering                                                                                                    |
-| `protection.rs`, `crypt/`, `vba.rs`, `trust.rs`, `resource.rs`, `save.rs`, `error.rs`                                                                        | Workbook/sheet protection, Agile/Standard encryption (`crypt/` behind `encryption`), VBA validation, trust profiles, `ResourceLimitError` enforcement, save options/limits, and the `Error` enum                                                                 |
-| `output/`, `utils/`                                                                                                                                          | CSV export (`output/csv.rs`), output budgets (`output/budget.rs`), cell reference helpers (`utils/cell_ref.rs`), shared constants, and XML character filtering (`utils/xml_output.rs`)                                                                           |
+| Module / Directory                                                                                                                                           | Role                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workbook/`                                                                                                                                                  | `Workbook` state, package I/O (`io.rs` with `io/open/` and `io/save/`), `open_options.rs`, `budget.rs`, deferred auxiliary hydration (`aux_parts.rs`), package source tracking (`source.rs`, `package_reader.rs`), sheet and structural edits (`sheet_ops/`), the walk over references (`ref_holders/`), drawing documents (`drawing_doc.rs`), chart references (`raw_chart.rs`), `data/` (calculation, properties, pivots, slicers, sparklines), and `features/` (comments, links, layout, names, protection, tables, rules, controls) |
+| `cell.rs`, `date_serial.rs`, `cell_ref_shift.rs`, `sst.rs`                                                                                                   | `CellValue` enum, Excel date serial arithmetic with `jiff::civil::Date`/`DateTime` boundaries, reference shifting, and `HashMap`-backed O(1) SST deduplication                                                                                                                                                                                                                                                                                                                                                                          |
+| `sheet.rs`, `row.rs`, `col.rs`, `merge.rs`, `workbook_paths.rs`                                                                                              | Sheet management, row/column operations and iterators, merged cell ranges, and OOXML part path resolution                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `style.rs`, `color.rs`, `numfmt.rs` (with `numfmt/`), `rich_text.rs`, `theme.rs`, `conditional.rs`                                                           | Style system with automatic XF deduplication, color parsing, the number-format tokenizer and renderer, rich text runs, theme colors, and 17 conditional formatting rule types using DXF records                                                                                                                                                                                                                                                                                                                                         |
+| `chart.rs`, `image.rs`, `shape.rs`, `sparkline.rs`, `slicer.rs`, `control.rs`                                                                                | 57 chart types, 11 image formats with DrawingML anchors, shapes, sparklines, slicers, and form controls                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `comment.rs`, `threaded_comment.rs`, `vml.rs`, `table.rs`, `validation.rs`, `hyperlink.rs`, `defined_names.rs`, `doc_props.rs`, `page_layout.rs`, `pivot.rs` | Legacy VML comments, threaded comments, tables and auto-filters, data validation, hyperlinks, defined names, document properties, page layout, and pivot tables                                                                                                                                                                                                                                                                                                                                                                         |
+| `stream.rs`, `stream_reader.rs`, `raw_transfer.rs`, `raw_transfer_v2.rs`, `raw_transfer_common.rs`, `raw_transfer_write.rs`, `traversal.rs`, `render.rs`     | Forward-only `StreamWriter`, bounded-memory `SheetStreamReader`, binary FFI buffer codecs (SKRD v1 and SKR2 v2/v3) with their shared sheet scan, sheet traversal limits, and SVG rendering                                                                                                                                                                                                                                                                                                                                              |
+| `protection.rs`, `crypt/`, `cfb_util.rs`, `vba.rs`, `trust.rs`, `resource.rs`, `save.rs`, `error.rs`                                                         | Workbook/sheet protection, Agile/Standard encryption (`crypt/` behind `encryption`), checks of compound files, VBA extraction, trust profiles, `ResourceLimitError` enforcement, save options/limits, and the `Error` enum                                                                                                                                                                                                                                                                                                              |
+| `output/`, `utils/`                                                                                                                                          | CSV export (`output/csv.rs`), output budgets (`output/budget.rs`), cell reference helpers (`utils/cell_ref.rs`), decimal rounding (`utils/decimal.rs`), text length limits (`utils/text_limits.rs`), shared constants, and XML character filtering (`utils/xml_output.rs`)                                                                                                                                                                                                                                                              |
 
 The `formula/` directory implements parsing, budgeting, and evaluation across
 these modules:
@@ -84,13 +85,15 @@ these modules:
 | `parser.rs`                          | `nom`-based formula parser producing an AST; keeps nested expressions on explicit heap stacks instead of native recursion                                                                                              |
 | `ast.rs`                             | AST node types (`BinaryOp`, `UnaryOp`, `FunctionCall`, `CellRef`, `RangeRef`, `Literal`, and related variants)                                                                                                         |
 | `eval.rs`                            | Formula evaluator using the `CellDataProvider` trait; `calculate_all()` builds a dependency graph and evaluates cells in topological order via Kahn's algorithm                                                        |
+| `shared.rs`                          | Shared formulas: index of the groups on a sheet, text of each member, and conversion to ordinary formulas                                                                                                              |
 | `budget.rs`, `range_differential.rs` | Formula range read limits and differential tests comparing sparse and dense evaluations                                                                                                                                |
 | `functions/`                         | Dispatch table (`mod.rs`), dense reference helpers, and 11 function modules implementing 164 functions across math, statistical, logical, text, conversion, information, date/time, lookup, financial, and engineering |
 
 ### sheetkit (facade)
 
-`sheetkit` is the public facade crate. Its `lib.rs` re-exports
-`sheetkit_core::*` so Rust callers depend on `sheetkit` for the full public API.
+`sheetkit` is the public facade crate. Its `lib.rs` re-exports the supported
+types and functions of `sheetkit-core` by name. Other items of `sheetkit-core`
+and `sheetkit-xml` are internal unless this documentation names them.
 
 ### sheetkit-node (packages/sheetkit)
 
@@ -113,6 +116,9 @@ exports with a TypeScript wrapper:
     over a binary cell buffer.
  -  **`open-options.ts`**: Normalizes public `OpenOptions` into the binding's
     internal representation.
+ -  **`export-json.ts`, `export-csv.ts`, `export-html.ts`, `export-common.ts`,
+    `import-json.ts`, `column-names.ts`**: The code behind `toJSON`, `toCSV`,
+    `toHTML`, and `fromJSON`. These modules are internal.
  -  **`platform.ts`**: Platform seam routing every runtime-specific call (UTF-8
     measurement and decoding, zero-copy byte views, `Proxy` detection,
     assertions) through `Buffer`, `node:buffer`, `node:util/types`, and
@@ -166,11 +172,11 @@ flowchart LR
         methods to invoke their synchronous variants.
      -  **Package entry**: Loads a default instance with top-level `await`;
         `configure` sets options beforehand and `files` exposes its file system.
- -  **`@sheetkit/browser`**: `scripts/copy-wrapper.ts` copies `index.ts`,
-    `buffer-codec.ts`, `sheet-data.ts`, and `open-options.ts` from
-    `packages/sheetkit` into `src/` and rewrites `./binding.js` imports to
-    `@sheetkit/wasm`. `src/platform.ts` implements the platform seam using Web
-    APIs (`TextDecoder`, `Uint8Array`), with `isProxy` always returning `false`
+ -  **`@sheetkit/browser`**: `scripts/copy-wrapper.ts` copies `index.ts` and
+    the other wrapper modules except `platform.ts` from `packages/sheetkit`
+    into `src/` and rewrites `./binding.js` imports to `@sheetkit/wasm`.
+    `src/platform.ts` implements the platform seam using Web APIs
+    (`TextDecoder`, `Uint8Array`), with `isProxy` always returning `false`
     because browsers cannot inspect proxies. TypeScript declaration parity is
     verified by compiling `packages/sheetkit/__test__/declarations/consumer.ts`
     against the browser declarations (`typecheck:declarations`).
@@ -219,12 +225,51 @@ On `open()`, SheetKit reads `[Content_Types].xml`, `.rels` files,
 access and auxiliary parts remain deferred in `DeferredAuxParts`; under
 `ReadMode::Eager`, selected worksheets are parsed immediately during open.
 
-On `save()`, SheetKit writes the archive to a same-directory temporary file and
-atomically renames it over the destination. Untouched deferred parts and clean
-sheets can pass through directly from the package source, modified sheets are
-written via `sheet_writer`, and streamed sheets stream row bytes from their
-temp file. The file and directory are flushed to storage only when
-`SaveOptions::durable` is set.
+On `save()`, SheetKit first builds a save plan (`io/save/plan.rs`). Each part
+family adds its parts to it: worksheets, styles, comments, drawings, pivot
+tables, and so on. The plan owns every part path, content type, and
+relationship, so two parts cannot claim one path, a relationship is written
+only for a part that exists, and two saves of the same content give the same
+bytes. SheetKit then writes the planned parts to a same-directory temporary
+file and atomically renames it over the destination. Unchanged parts are copied
+from the package source, modified sheets are written via `sheet_writer`, and
+streamed sheets stream row bytes from their temp file. The file and directory
+are flushed to storage only when `SaveOptions::durable` is set.
+
+### Keeping content that is not modeled
+
+Typed models cover only part of the OOXML schema. Four mechanisms keep the rest:
+
+ -  **XML fragments** (`sheetkit_xml::raw::XmlFragment`) store one element
+    subtree with its names, attributes, and text. Models hold fragments for
+    elements they do not interpret, such as extension lists. Namespace prefixes
+    that a fragment needs are declared on it, so it stays valid at its new
+    place. Fragments may nest 128 levels deep and count against the
+    parsed-element limit.
+ -  **Part sources** (`raw::PartSource`) keep the original text of a part next
+    to the model that was parsed from it. A save compares the model with that
+    state and writes the original text when nothing changed.
+ -  **Worksheet capture and overlay**: `worksheet_capture` collects the elements
+    that the worksheet model does not name, with their position in the schema
+    order. On save, `WorksheetOverlay` replaces only the parts of the sheet that
+    SheetKit manages elsewhere (note drawing, tables, controls, and extension
+    list).
+ -  **Drawing documents** (`workbook/drawing_doc.rs`) never rebuild a drawing
+    from a model. A `DrawingDoc` holds the text of the part and an index of its
+    anchors. An edit inserts, removes, or changes single spans and leaves every
+    other byte alone.
+
+### References and structural edits
+
+Inserting or removing rows and columns, and renaming or deleting a sheet, change
+every place that names cells or sheets. `workbook/ref_holders.rs` contains the
+one walk over these places: formulas, defined names, rules, links, notes,
+drawings, charts, form controls, and elements that are kept as fragments. An
+operation supplies a visitor that answers for each reference whether to keep,
+replace, or remove it. The walk runs twice, first as a check that changes
+nothing and then to apply the answers, so an edit that fails leaves the
+workbook unchanged. A new place that stores a cell address must be added to
+this walk. Pivot tables are not part of it.
 
 ### SharedStrings (SST)
 
@@ -236,7 +281,8 @@ an existing index if present, or inserts the string and returns its new index.
 ### Style deduplication
 
 When `add_style()` runs, each style component (font, fill, border, alignment,
-number format, protection) is checked against existing records. If every
+number format, protection) is checked against existing records, including the
+properties that `Style` cannot express. If every
 component matches an existing XF (cell format) record, SheetKit returns that
 record's index instead of creating a duplicate, keeping `styles.xml` compact.
 
@@ -249,7 +295,9 @@ On read, date-style promotion is enabled by default
 (`DateInterpretation::NumFmt` in Rust; `dateInterpretation: 'numFmt'` in
 TypeScript). Numeric cells (`t="n"` or untyped) whose style references a
 built-in date format ID (`14..=22` or `45..=47`) or a custom format containing
-date/time tokens are returned as `CellValue::Date(serial_number)`. With
+date/time tokens are returned as `CellValue::Date(serial_number)`. The serial
+counts from 1900 in every workbook; cells of a 1904 workbook are converted when
+they are read and written, while formulas work on the stored serials. With
 `DateInterpretation::CellType` (`dateInterpretation: 'cellType'`), numeric
 cells stay `CellValue::Number` and only `t="d"` cells return `CellValue::Date`.
 SheetKit's `date_serial.rs` handles Excel serial arithmetic, while `jiff` civil
@@ -273,7 +321,15 @@ The formula engine separates parsing and evaluation into two independent stages:
 
 `calculate_all()` builds a directed dependency graph across all formula cells,
 topologically sorts it using Kahn's algorithm, and evaluates from leaves to
-roots while detecting circular references as errors.
+roots while detecting circular references as errors. A formula with a construct
+that the evaluator does not support is not evaluated when it has a stored
+result. `evaluate_formula()` evaluates each referenced formula once, on demand
+and without deep recursion, so a long chain of cells does not exhaust the
+native stack.
+
+Failures that Excel shows in a cell travel as `CellValue::Error` values. `Err`
+is reserved for limits, circular references, and syntax errors, so `IFERROR`
+cannot hide them.
 
 ### Conditional formatting
 
@@ -349,9 +405,10 @@ Worksheet parts are read in one pass using `quick-xml`'s low-level event reader
 (`sheet_reader`). Rows and cells inside `sheetData` are built directly into the
 typed model, while elements before `sheetData` (head) and after `sheetData`
 (tail), plus occasional fallback cells, are parsed with `quick-xml`'s serde
-deserializer. The direct reader implements XML 1.0 text/attribute normalization
-and Excel's standard schema order where `conditionalFormatting` follows
-`sheetData`.
+deserializer. For parts with elements that the model does not name, a second
+pass captures those elements as fragments. The direct reader implements XML 1.0
+text/attribute normalization and Excel's standard schema order where
+`conditionalFormatting` follows `sheetData`.
 
 XML 1.1 worksheets and worksheets placing `conditionalFormatting` before
 `sheetData` take the serde fallback path: `sheetData` is spooled to a temporary
@@ -491,6 +548,9 @@ SheetKit verifies behavior across Rust, Node.js, WebAssembly, and real browsers:
     `workbook/io/writer_differential.rs`, and `formula/range_differential.rs`
     verify parity between direct and serde XML paths and between sparse and
     dense range evaluations.
+ -  **Package fidelity test**: `crates/sheetkit-core/tests/package_fidelity.rs`
+    edits a workbook full of content that SheetKit does not model and fails
+    when a save loses any of it.
  -  **Node.js Vitest suite**: Multi-spec test files under
     `packages/sheetkit/__test__/` covering core workbook APIs, styling, charts,
     streaming, buffer codecs, trust limits, encryption, and security invariants

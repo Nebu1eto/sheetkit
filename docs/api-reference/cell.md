@@ -157,9 +157,11 @@ representation across SheetKit read and write APIs.
 
 Text and XML serialization enforce the following limits and escaping rules:
 
- -  **Maximum text length**: Text whose UTF-8 byte length exceeds
-    `32,767 bytes` is rejected with `CellValueTooLong` (`cell value too long`
-    in TypeScript). For rich text, SheetKit sums the byte lengths of all runs.
+ -  **Maximum text length**: Text longer than 32,767 UTF-16 code units, the unit
+    of JavaScript's `string.length`, is rejected with `CellValueTooLong`
+    (`cell value too long` in TypeScript). The runs of rich text count together.
+    The limit applies to every write API, to `StreamWriter`, and to cached
+    formula text.
  -  **Allowed error tokens**: An error value (`CellValue::Error`, or a formula
     result with `valueType: "error"`) must be one of Excel's error tokens:
     `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`,
@@ -281,17 +283,31 @@ Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`,
     `numberValue` without `value`.
  -  **Writing dates**: `serial` determines the stored value and `iso` is
     optional and ignored (`JsStreamWriter` also accepts `iso: null`).
-    `set_cell_value` / `setCellValue` writes a plain date as a numeric cell
-    with a date style. For newly written values, `StreamWriter` date cells and
-    cached formula date results are written as `t="d"` (`YYYY-MM-DDTHH:MM:SS`)
-    only when `floor(serial)` is in `1..=2,958,465` (years `1900` through
-    `9999`) and the rounded time is below `24:00:00`. Other finite date serials
-    are written as numeric cells without a `t` attribute while retaining their
-    style (`s`) and formula (`<f>`).
+    `set_cell_value` / `setCellValue` writes a plain date as a numeric cell. A
+    cell that already has a date or time number format keeps its style; any
+    other cell keeps its font, fill, border, and alignment and gets number
+    format 14 (`m/d/yyyy`). Batch writes (`set_cell_values`, `set_row_values`,
+    `set_sheet_data`, and `set_sheet_data_buffer`) never change a style, so a
+    date written to a cell without a date format reads back as a number. For
+    newly written values, `StreamWriter` date cells and cached formula date
+    results are written as `t="d"` (`YYYY-MM-DDTHH:MM:SS`) only when
+    `floor(serial)` is in `1..=2,958,465` (years `1900` through `9999`), is not
+    serial 60 (Excel's nonexistent 1900-02-29), and the rounded time is below
+    `24:00:00`. Other finite date serials are written as numeric cells without
+    a `t` attribute while retaining their style (`s`) and formula (`<f>`).
  -  **Existing `t="d"` cells**: Unchanged `t="d"` cells in an opened workbook
     keep `t="d"` on save instead of being converted to numbers. Non-finite date
     serials are rejected before writing (`Error::StreamNonFiniteValue`, or
     `TypeError` in `fromJSON`).
+
+#### 1904 date system
+
+Some workbooks count days from 1904-01-01. `date_system` / `dateSystem` on the
+workbook reports which system a file uses. Date values of the API are 1900
+serials in every workbook: SheetKit adds or subtracts 1,462 days when it reads
+or writes a date cell of a 1904 workbook. Plain numbers are not converted, and
+formulas see the stored serials, as in Excel. A time without a date, stored as
+`0.5`, therefore reads as serial `1462.5`.
 
 #### `fromJSON` date handling
 
@@ -302,7 +318,7 @@ Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`,
     results: any payload field (`value`, `numberValue`, `boolValue`, or `date`)
     that does not match `valueType` is rejected, `numberValue` and
     `date.serial` must be finite, cached dates require `date.type === "date"`,
-    and strings must be at most `32,767 bytes` in UTF-8.
+    and strings must be at most 32,767 UTF-16 code units long.
  -  With `formulas: "text"`, `fromJSON` stores the formula expression as text
     without validating `result` (an own accessor property on `result` is still
     rejected).
@@ -317,8 +333,10 @@ Every `DateValue` returned on read (`getCellValue`, `evaluateFormula`,
 
 Cells with built-in date number formats (IDs 14–22 and 45–47) are read as
 `CellValue::Date` in Rust or `DateValue` in TypeScript. Custom number formats
-containing date or time tokens (`y`, `m`, `d`, `h`, `s`) are also detected as
-dates.
+containing date or time tokens (`y`, `m`, `d`, `h`, `s`) in one of the first two
+sections are also detected as dates. Quoted text, padding characters, and
+bracketed parts such as `[Red]` or `[$USD]` do not count, so amounts with the
+format `[Red]0.00` read as numbers.
 
 
 Formatting and occupancy
@@ -329,7 +347,8 @@ Formatting and occupancy
 Return the display text for a cell by applying its number format. Numeric cells
 with a format style (date, percentage, thousands separator, and so on) are
 rendered through that format code. String cells return their text as stored,
-and empty cells return an empty string.
+and empty cells return an empty string. Dates of a 1904 workbook are formatted
+in that system.
 
 **Rust:**
 
@@ -355,7 +374,7 @@ const text = wb.getCellFormattedValue("Sheet1", "A1");
 ### `format_number(value, format_code)` / `formatNumber(value, formatCode)`
 
 Format a numeric value using an Excel format code string without requiring a
-workbook instance.
+workbook instance. Dates are 1900 serials.
 
 **Rust:**
 
@@ -382,19 +401,28 @@ formatNumber(0.5, "h:mm AM/PM");    // "12:00 PM"
 The table below lists the Excel format features supported by `format_number` /
 `formatNumber`.
 
-| Feature           | Examples                             | Description                                          |
-| ----------------- | ------------------------------------ | ---------------------------------------------------- |
-| General           | `General`                            | Default display format                               |
-| Integer / Decimal | `0`, `0.00`, `#,##0.00`              | Digit placeholders with optional thousands separator |
-| Percentage        | `0%`, `0.00%`                        | Multiplies by 100 and appends `%`                    |
-| Scientific        | `0.00E+00`                           | Exponential notation                                 |
-| Date              | `m/d/yyyy`, `yyyy-mm-dd`, `d-mmm-yy` | Date from an Excel serial number                     |
-| Time              | `h:mm`, `h:mm:ss`, `h:mm AM/PM`      | Time from a fractional day                           |
-| Date + Time       | `m/d/yyyy h:mm`                      | Combined date and time                               |
-| Fractions         | `# ?/?`, `# ??/??`                   | Fractional representation                            |
-| Multi-section     | `pos;neg;zero;text`                  | Up to four sections separated by `;`                 |
-| Color codes       | `[Red]0.00`                          | Color tags are parsed and stripped                   |
-| Literal text      | `"text"`, `\x`                       | Quoted strings and escaped characters                |
+| Feature             | Examples                             | Description                                                                         |
+| ------------------- | ------------------------------------ | ----------------------------------------------------------------------------------- |
+| General             | `General`                            | Default display format                                                              |
+| Integer / Decimal   | `0`, `0.00`, `#,##0.00`              | Digit placeholders with optional thousands separator                                |
+| Percentage          | `0%`, `0.00%`                        | Multiplies by 100 and appends `%`                                                   |
+| Scientific          | `0.00E+00`                           | Exponential notation; exponents are multiples of the number of integer placeholders |
+| Date                | `m/d/yyyy`, `yyyy-mm-dd`, `d-mmm-yy` | Date from an Excel serial number                                                    |
+| Time                | `h:mm`, `h:mm:ss`, `h:mm AM/PM`      | Time from a fractional day                                                          |
+| Date + Time         | `m/d/yyyy h:mm`                      | Combined date and time                                                              |
+| Fractions           | `# ?/?`, `# ??/??`                   | Fractional representation, padded with spaces to the width of the placeholders      |
+| Multi-section       | `pos;neg;zero;text`                  | Up to four sections separated by `;`                                                |
+| Color codes         | `[Red]0.00`, `[Color11]0`            | Color tags are parsed and stripped                                                  |
+| Currency and locale | `[$$-409]#,##0.00`                   | The currency text is shown; the locale is ignored                                   |
+| Elapsed time        | `[h]:mm`, `[mm]:ss`                  | Hours, minutes, or seconds beyond one day or hour                                   |
+| Literal text        | `"text"`, `\x`                       | Quoted strings and escaped characters, kept at their position                       |
+
+Digits fill their placeholders from the right, `0` pads with zeros, `?` pads
+with spaces, and `#` drops insignificant zeros. The decimal point of the code
+is always shown, so 1 with `0.##` is `1.`. Values are rounded at 15 significant
+digits, and `General` uses at most 11 characters. East Asian digit shapes
+(`[DBNum1]`) and era years are not interpreted, and month and weekday names are
+English.
 
 A format code longer than `4,096 bytes` is not interpreted and falls back to
 `General`. Because Excel limits custom format codes to 255 characters, this cap

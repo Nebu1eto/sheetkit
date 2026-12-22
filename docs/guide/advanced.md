@@ -64,7 +64,8 @@ assert_eq!(col_name, "AA");
 Convert between `jiff::civil::Date` / `jiff::civil::DateTime` values and Excel
 date serial numbers, or inspect number format codes to detect date formats.
 These helpers account for Excel's 1900 leap-year offset, where March 1, 1900 is
-serial `61`.
+serial `61`. They always use 1900 serials, also for workbooks with the 1904 date
+system.
 
 ~~~~ rust
 use sheetkit::cell::{

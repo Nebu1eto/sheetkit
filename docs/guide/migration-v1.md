@@ -52,7 +52,7 @@ What to check first
  -  **Async saves.** `save`, `writeBuffer`, and `saveWithPassword` run in the
     background. The workbook cannot be modified until they settle.
  -  **Macros.** Saving to `.xlsx` or `.xltx` removes VBA content.
- -  **Strict validation.** Malformed references, buffers, tables, colors,
+ -  **Strict validation.** Malformed references, buffers, tables,
     package parts, and Node.js arguments now fail instead of loading or applying
     partially.
 
@@ -586,11 +586,15 @@ reopening, or in Excel.
 Styles and rendering
 --------------------
 
-Theme tints, inherited styles, and number formats now render as in Excel, so
-formatted text and SVG snapshots change. SVG rendering escapes font names
-itself; pass plain names such as `A&B Sans`, not escaped ones. Colors must be
-6-digit RGB or 8-digit ARGB hex, optionally prefixed with `#`; anything else is
-rejected.
+Inherited styles and number formats now follow Excel more closely, so formatted
+text and SVG snapshots change. SVG rendering escapes font names itself; pass
+plain names such as `A&B Sans`, not escaped ones. Pass colors as 6-digit RGB or
+8-digit ARGB hex, optionally prefixed with `#`.
+
+Two details arrived only in 1.3: SVG output applies theme color tints, and text
+that is not a color is rejected. Until 1.2, tints were ignored, and other color
+text was written to the file or dropped. See
+[Migrating to 1.3](./migration-v1-3.md#colors).
 
 
 Node.js argument checks

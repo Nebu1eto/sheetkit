@@ -124,7 +124,9 @@ Fonts
 Colors accept three forms across both languages:
 
  -  **RGB hex**: `StyleColor::Rgb("#FF0000".into())` in Rust, or `"#FF0000"` in
-    TypeScript.
+    TypeScript. Six or eight hex digits (`RRGGBB` or `AARRGGBB`) with or without
+    `#` are accepted, and getters return eight upper-case digits
+    (`"FFFF0000"`). Any other text is an error.
  -  **Theme index**: `StyleColor::Theme(1)` in Rust, or `"theme:1"` in
     TypeScript.
  -  **Indexed color**: `StyleColor::Indexed(8)` in Rust, or `"indexed:8"` in
@@ -221,7 +223,8 @@ Alignment
 
 `AlignmentStyle` (`JsAlignmentStyle` in TypeScript) controls text placement
 (`horizontal`, `vertical`), `wrap_text` (`wrapText`), `text_rotation`
-(`textRotation`) in degrees, `indent`, and `shrink_to_fit` (`shrinkToFit`).
+(`textRotation`) from 0 to 180 degrees or 255 for stacked text, `indent` (up to
+250), and `shrink_to_fit` (`shrinkToFit`).
 
  -  **Horizontal values**: `General`, `Left`, `Center`, `Right`, `Fill`,
     `Justify`, `CenterContinuous`, `Distributed` (camelCase strings in
