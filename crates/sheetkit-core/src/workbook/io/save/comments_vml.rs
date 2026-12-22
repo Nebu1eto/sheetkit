@@ -38,11 +38,29 @@ enum ControlEntry<'a> {
     },
 }
 
-/// Paths claimed for one sheet; `None` until one is found.
-#[derive(Default)]
-struct NotePaths {
-    comments: Option<ClaimedPath>,
-    vml: Option<ClaimedPath>,
+/// A part that keeps the path and the relationship it has in the source.
+struct StoredLink {
+    path: ClaimedPath,
+    /// ID of the relationship that names the path.
+    id: String,
+}
+
+/// The stored links of one sheet; `None` for a part that is not written or
+/// needs a new path.
+struct NoteLinks {
+    comments: Option<StoredLink>,
+    vml: Option<StoredLink>,
+}
+
+/// How a save links a sheet to its part of one type.
+#[derive(Clone, Copy)]
+enum WrittenLink<'a> {
+    /// The save writes no such part itself.
+    None,
+    /// Through the source relationship with this ID.
+    Stored(&'a str),
+    /// Through a new relationship.
+    New,
 }
 
 impl Workbook {
@@ -66,8 +84,13 @@ impl Workbook {
             }
 
             let mut vml = source_vml.map(Cow::Borrowed);
+            // On a clean sheet the drawing of the source is right, and so is
+            // one that no operation on the notes has loaded.
+            let is_dirty = self.sheet_dirty.get(index).copied().unwrap_or(true);
             if let Some(comments) = comments {
-                vml = Some(vml_with_notes(vml, comments));
+                if is_dirty && (vml.is_some() || !self.has_deferred_note_vml(index)) {
+                    vml = Some(vml_with_notes(vml, comments));
+                }
             }
             let controls = if controls_dirty {
                 let source_entries = self.source_control_entries(index)?;
@@ -93,39 +116,56 @@ impl Workbook {
     /// synchronize the worksheet relationships.
     ///
     /// Paths come from relationship targets of the file, so one is reused only
-    /// while no other part owns it. All sheets claim their stored paths before
-    /// any sheet gets a new one.
+    /// while no other part owns it. A part that keeps its path also keeps its
+    /// relationship, so that a clean worksheet can stay as it is. All sheets
+    /// claim their stored paths before any sheet gets a new one.
     pub(super) fn plan_comments_vml<'a>(
         &'a self,
         plan: &mut SavePlan<'a>,
         surveyed: Vec<SheetNotes<'a>>,
     ) -> Result<()> {
-        let mut paths = Vec::with_capacity(surveyed.len());
+        let preserved = self.preserved_part_paths();
+        let mut stored = Vec::with_capacity(surveyed.len());
         for sheet in &surveyed {
-            let mut claimed = NotePaths::default();
-            if sheet.comments.is_some() {
-                claimed.comments =
-                    self.claim_stored_path(plan, sheet.index, rel_types::COMMENTS)?;
-            }
-            if sheet.vml.is_some() {
-                claimed.vml = self.claim_stored_path(plan, sheet.index, rel_types::VML_DRAWING)?;
-            }
-            paths.push(claimed);
+            let mut claim = |is_written: bool, rel_type: &str| {
+                if !is_written {
+                    return Ok(None);
+                }
+                self.claim_stored_link(plan, sheet.index, rel_type, &preserved)
+            };
+            stored.push(NoteLinks {
+                comments: claim(sheet.comments.is_some(), rel_types::COMMENTS)?,
+                vml: claim(sheet.vml.is_some(), rel_types::VML_DRAWING)?,
+            });
         }
 
-        let mut written = vec![(false, false); self.worksheets.len()];
-        for sheet in &surveyed {
-            written[sheet.index] = (sheet.comments.is_some(), sheet.vml.is_some());
-        }
-        for (index, (comments, vml)) in written.into_iter().enumerate() {
-            self.drop_replaced_relationships(plan, index, rel_types::COMMENTS, comments);
-            if self.drop_replaced_relationships(plan, index, rel_types::VML_DRAWING, vml) {
+        let mut planned = surveyed.iter().zip(&stored).peekable();
+        for index in 0..self.worksheets.len() {
+            let sheet = planned.next_if(|(sheet, _)| sheet.index == index);
+            let link = |part: fn(&NoteLinks) -> &Option<StoredLink>, is_written: bool| {
+                let id = sheet.and_then(|(_, links)| part(links).as_ref());
+                match id {
+                    Some(link) => WrittenLink::Stored(&link.id),
+                    None if is_written => WrittenLink::New,
+                    None => WrittenLink::None,
+                }
+            };
+            let comments = link(
+                |links| &links.comments,
+                sheet.is_some_and(|(sheet, _)| sheet.comments.is_some()),
+            );
+            let vml = link(
+                |links| &links.vml,
+                sheet.is_some_and(|(sheet, _)| sheet.vml.is_some()),
+            );
+            self.drop_stale_links(plan, index, rel_types::COMMENTS, comments, &preserved);
+            if self.drop_stale_links(plan, index, rel_types::VML_DRAWING, vml, &preserved) {
                 plan.sheet_links[index].legacy_drawing = Some(None);
             }
         }
 
-        for (sheet, claimed) in surveyed.into_iter().zip(paths) {
-            self.plan_sheet_notes(plan, sheet, claimed)?;
+        for (sheet, links) in surveyed.into_iter().zip(stored) {
+            self.plan_sheet_notes(plan, sheet, links)?;
         }
         Ok(())
     }
@@ -134,23 +174,25 @@ impl Workbook {
         &'a self,
         plan: &mut SavePlan<'a>,
         sheet: SheetNotes<'a>,
-        claimed: NotePaths,
+        stored: NoteLinks,
     ) -> Result<()> {
         let index = sheet.index;
         let sheet_path = self.sheet_part_path(index);
         if let Some(comments) = sheet.comments {
-            let path = match claimed.comments {
-                Some(path) => path,
-                None => plan.claim_numbered("xl/comments", ".xml")?,
+            let path = match stored.comments {
+                Some(link) => link.path,
+                None => {
+                    let path = plan.claim_numbered("xl/comments", ".xml")?;
+                    let target = relative_relationship_target(&sheet_path, path.as_str());
+                    push_relationship(plan.sheet_rels_mut(index), rel_types::COMMENTS, target);
+                    path
+                }
             };
-            let target = relative_relationship_target(&sheet_path, path.as_str());
-            push_relationship(plan.sheet_rels_mut(index), rel_types::COMMENTS, target);
-            plan.add(
-                path,
-                PartOrder::Comments,
-                Some(mime_types::COMMENTS),
-                PartBody::Xml(XmlModel::Comments(comments)),
-            );
+            let body = match comments.unchanged_source() {
+                Some(source) => PartBody::XmlBytes(source.as_bytes().into()),
+                None => PartBody::Xml(XmlModel::Comments(comments)),
+            };
+            plan.add(path, PartOrder::Comments, Some(mime_types::COMMENTS), body);
         }
 
         if let Some(controls) = sheet.controls {
@@ -185,13 +227,23 @@ impl Workbook {
         }
 
         if let Some(vml) = sheet.vml {
-            let path = match claimed.vml {
-                Some(path) => path,
-                None => plan.claim_numbered("xl/drawings/vmlDrawing", ".vml")?,
+            let is_dirty = self.sheet_dirty.get(index).copied().unwrap_or(true);
+            let path = match stored.vml {
+                Some(link) => {
+                    if is_dirty {
+                        plan.sheet_links[index].legacy_drawing = Some(Some(link.id));
+                    }
+                    link.path
+                }
+                None => {
+                    let path = plan.claim_numbered("xl/drawings/vmlDrawing", ".vml")?;
+                    let target = relative_relationship_target(&sheet_path, path.as_str());
+                    let relationships = plan.sheet_rels_mut(index);
+                    let id = push_relationship(relationships, rel_types::VML_DRAWING, target);
+                    plan.sheet_links[index].legacy_drawing = Some(Some(id));
+                    path
+                }
             };
-            let target = relative_relationship_target(&sheet_path, path.as_str());
-            let id = push_relationship(plan.sheet_rels_mut(index), rel_types::VML_DRAWING, target);
-            plan.sheet_links[index].legacy_drawing = Some(Some(id));
             plan.add(
                 path,
                 PartOrder::Comments,
@@ -209,14 +261,17 @@ impl Workbook {
         Ok(())
     }
 
-    /// Claim the first path that the source relationships of `rel_type` name
-    /// and that no other part owns.
-    fn claim_stored_path(
+    /// Claim the first path that a source relationship of `rel_type` names and
+    /// that no other part owns, neither one of `plan` nor one of the
+    /// `preserved` source parts. This is the path a loaded part was read from,
+    /// because loading takes a part out of the preserved ones.
+    fn claim_stored_link(
         &self,
         plan: &mut SavePlan<'_>,
         index: usize,
         rel_type: &str,
-    ) -> Result<Option<ClaimedPath>> {
+        preserved: &HashSet<String>,
+    ) -> Result<Option<StoredLink>> {
         let sheet_path = self.sheet_part_path(index);
         let stored = self
             .worksheet_rels
@@ -224,22 +279,53 @@ impl Workbook {
             .into_iter()
             .flat_map(|relationships| &relationships.relationships)
             .filter(|relationship| relationship.rel_type == rel_type)
-            .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
-            .find(|path| plan.is_reusable(path));
-        stored.map(|path| plan.claim(path)).transpose()
+            .find_map(|relationship| {
+                let path = internal_target(&sheet_path, relationship)?;
+                let is_free =
+                    plan.is_reusable(&path) && !preserved.contains(&path.to_ascii_lowercase());
+                is_free.then(|| (path, relationship.id.clone()))
+            });
+        let Some((path, id)) = stored else {
+            return Ok(None);
+        };
+        let path = plan.claim(path)?;
+        Ok(Some(StoredLink { path, id }))
     }
 
-    /// Drop the `rel_type` relationships of a sheet: all of them when this save
-    /// writes the part itself (`replaced`), and otherwise, on an edited sheet,
-    /// those whose target it does not write. Relationships to parts that are
-    /// still copied from the source stay, and a clean sheet keeps all of them,
-    /// because its XML may refer to them. Returns whether any was dropped.
-    fn drop_replaced_relationships(
+    /// Paths, in ASCII lower case, of the source parts that this workbook keeps
+    /// without having loaded them. A save writes their original bytes.
+    pub(super) fn preserved_part_paths(&self) -> HashSet<String> {
+        let unknown = self.unknown_parts.iter().map(|(path, _)| path.as_str());
+        let deferred = self.deferred_parts.remaining_parts().map(|(path, _)| path);
+        unknown
+            .chain(deferred)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+
+    /// Whether the drawing of the sheet's notes is still deferred. Every edit
+    /// of the notes loads it first.
+    fn has_deferred_note_vml(&self, index: usize) -> bool {
+        self.note_vml_path(index).is_some_and(|path| {
+            self.deferred_parts
+                .get_path(crate::workbook::aux::AuxCategory::Vml, &path)
+                .is_some()
+        })
+    }
+
+    /// Drop the `rel_type` relationships of a sheet whose target this save does
+    /// not write. When it writes the sheet's part of this type, the
+    /// relationship in `link` stays, and of the others those to `preserved`
+    /// parts, such as the drawing of a header image. Without such a part, a
+    /// clean sheet keeps all relationships, because its XML may refer to them.
+    /// Returns whether any was dropped.
+    fn drop_stale_links(
         &self,
         plan: &mut SavePlan<'_>,
         index: usize,
         rel_type: &str,
-        replaced: bool,
+        link: WrittenLink<'_>,
+        preserved: &HashSet<String>,
     ) -> bool {
         let Some(mut relationships) = plan.worksheet_rels.remove(&index) else {
             return false;
@@ -248,11 +334,17 @@ impl Workbook {
         let sheet_path = self.sheet_part_path(index);
         let before = relationships.relationships.len();
         relationships.relationships.retain(|relationship| {
-            relationship.rel_type != rel_type
-                || (!replaced
-                    && (!is_dirty
-                        || internal_target(&sheet_path, relationship)
-                            .is_none_or(|target| !plan.lacks(&target))))
+            if relationship.rel_type != rel_type {
+                return true;
+            }
+            let Some(target) = internal_target(&sheet_path, relationship) else {
+                return true;
+            };
+            match link {
+                WrittenLink::None => !is_dirty || !plan.lacks(&target),
+                WrittenLink::Stored(id) if relationship.id == id => true,
+                WrittenLink::Stored(_) | WrittenLink::New => is_preserved(plan, preserved, &target),
+            }
         });
         let dropped = relationships.relationships.len() != before;
         plan.worksheet_rels.insert(index, relationships);
@@ -392,59 +484,107 @@ impl Workbook {
             .collect())
     }
 
-    /// Plan the loaded threaded comments and the person list. Their paths are
-    /// derived from the sheet index, so all relationships are rebuilt unless
-    /// the source parts are still deferred.
+    /// Plan the loaded threaded comments and the person list. A part that was
+    /// read from the source keeps its path and its relationship. Relationships
+    /// to parts that are neither written nor still preserved are dropped.
     pub(super) fn plan_threaded_comments<'a>(&'a self, plan: &mut SavePlan<'a>) -> Result<()> {
-        use crate::workbook::aux::AuxCategory;
         use sheetkit_xml::threaded_comment::{
             PERSON_LIST_CONTENT_TYPE, REL_TYPE_PERSON, REL_TYPE_THREADED_COMMENT,
             THREADED_COMMENTS_CONTENT_TYPE,
         };
 
-        let is_deferred = self
-            .deferred_parts
-            .has_category(AuxCategory::ThreadedComments)
-            || self.deferred_parts.has_category(AuxCategory::PersonList);
-        if !is_deferred {
-            for relationships in plan.worksheet_rels.values_mut() {
-                relationships
-                    .relationships
-                    .retain(|relationship| relationship.rel_type != REL_TYPE_THREADED_COMMENT);
-            }
-            plan.workbook_rels
-                .relationships
-                .retain(|relationship| relationship.rel_type != REL_TYPE_PERSON);
+        let preserved = self.preserved_part_paths();
+        let threads = |index: usize| self.sheet_threaded_comments.get(index)?.as_ref();
+        let mut stored = Vec::with_capacity(self.worksheets.len());
+        for index in 0..self.worksheets.len() {
+            stored.push(match threads(index) {
+                Some(_) => {
+                    self.claim_stored_link(plan, index, REL_TYPE_THREADED_COMMENT, &preserved)?
+                }
+                None => None,
+            });
         }
-
-        let mut has_threads = false;
-        for (index, threads) in self.sheet_threaded_comments.iter().enumerate() {
-            let Some(threads) = threads else {
+        for (index, stored) in stored.into_iter().enumerate() {
+            let sheet_path = self.sheet_part_path(index);
+            if let Some(mut relationships) = plan.worksheet_rels.remove(&index) {
+                relationships.relationships.retain(|relationship| {
+                    relationship.rel_type != REL_TYPE_THREADED_COMMENT
+                        || stored
+                            .as_ref()
+                            .is_some_and(|link| link.id == relationship.id)
+                        || internal_target(&sheet_path, relationship)
+                            .is_none_or(|target| is_preserved(plan, &preserved, &target))
+                });
+                plan.worksheet_rels.insert(index, relationships);
+            }
+            let Some(threads) = threads(index) else {
                 continue;
             };
-            has_threads = true;
-            let path = format!("xl/threadedComments/threadedComment{}.xml", index + 1);
-            let target = relative_relationship_target(&self.sheet_part_path(index), &path);
-            push_relationship(
-                plan.sheet_rels_mut(index),
-                REL_TYPE_THREADED_COMMENT,
-                target,
-            );
-            plan.add_new(
+            let path = match stored {
+                Some(link) => link.path,
+                None => {
+                    let path = (index + 1..)
+                        .map(|number| format!("xl/threadedComments/threadedComment{number}.xml"))
+                        .find(|path| {
+                            !plan.claims(path) && !preserved.contains(&path.to_ascii_lowercase())
+                        })
+                        .ok_or_else(|| {
+                            Error::Internal("no free threaded comment path".to_string())
+                        })?;
+                    let target = relative_relationship_target(&sheet_path, &path);
+                    let relationships = plan.sheet_rels_mut(index);
+                    push_relationship(relationships, REL_TYPE_THREADED_COMMENT, target);
+                    plan.claim(path)?
+                }
+            };
+            plan.add(
                 path,
                 PartOrder::Comments,
                 Some(THREADED_COMMENTS_CONTENT_TYPE),
                 PartBody::Xml(XmlModel::ThreadedComments(threads)),
-            )?;
-        }
-        if has_threads {
-            push_relationship(
-                &mut plan.workbook_rels,
-                REL_TYPE_PERSON,
-                "persons/person.xml".to_string(),
             );
+        }
+        let has_threads = self.sheet_threaded_comments.iter().any(Option::is_some);
+
+        const WORKBOOK_PATH: &str = "xl/workbook.xml";
+        const DEFAULT_PATH: &str = "xl/persons/person.xml";
+        let stored = plan
+            .workbook_rels
+            .relationships
+            .iter()
+            .find_map(|relationship| {
+                if !has_threads || relationship.rel_type != REL_TYPE_PERSON {
+                    return None;
+                }
+                let path = internal_target(WORKBOOK_PATH, relationship)?;
+                let is_free = path == DEFAULT_PATH || plan.is_reusable(&path);
+                let is_loaded = is_free && !preserved.contains(&path.to_ascii_lowercase());
+                is_loaded.then(|| (path, relationship.id.clone()))
+            });
+        let mut relationships = std::mem::take(&mut plan.workbook_rels.relationships);
+        relationships.retain(|relationship| {
+            relationship.rel_type != REL_TYPE_PERSON
+                || stored
+                    .as_ref()
+                    .is_some_and(|(_, id)| *id == relationship.id)
+                || internal_target(WORKBOOK_PATH, relationship)
+                    .is_none_or(|target| is_preserved(plan, &preserved, &target))
+        });
+        plan.workbook_rels.relationships = relationships;
+        if has_threads {
+            let path = match stored {
+                Some((path, _)) => path,
+                None => {
+                    push_relationship(
+                        &mut plan.workbook_rels,
+                        REL_TYPE_PERSON,
+                        relative_relationship_target(WORKBOOK_PATH, DEFAULT_PATH),
+                    );
+                    DEFAULT_PATH.to_string()
+                }
+            };
             plan.add_new(
-                "xl/persons/person.xml",
+                path,
                 PartOrder::Comments,
                 Some(PERSON_LIST_CONTENT_TYPE),
                 PartBody::Xml(XmlModel::Persons(&self.person_list)),
@@ -452,6 +592,13 @@ impl Workbook {
         }
         Ok(())
     }
+}
+
+/// Whether `target` is one of the `preserved` source parts. A name that may be
+/// stored in another form counts as one, because nothing proves it absent.
+fn is_preserved(plan: &SavePlan<'_>, preserved: &HashSet<String>, target: &str) -> bool {
+    preserved.contains(&target.to_ascii_lowercase())
+        || (!plan.claims(target) && !plan.lacks(target))
 }
 
 /// VML that shows `comments`. Existing note shapes are kept; otherwise a

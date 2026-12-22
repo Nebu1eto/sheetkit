@@ -67,16 +67,4 @@ pub const KNOWN_LOSSES: &[KnownLoss] = &[
         "xl/drawings/drawing1.xml",
         "xdr:wsDr/xdr:twoCellAnchor[3]/**",
     ),
-    (
-        "noop|read|cells|style|sheet|note|thread|image|property",
-        "eager-aux",
-        "xl/media/image1.png",
-        "(package) unreachable from the package root",
-    ),
-    (
-        "note-on-data|all",
-        "*",
-        "xl/media/image1.png",
-        "(package) unreachable from the package root",
-    ),
 ];

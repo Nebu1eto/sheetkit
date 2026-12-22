@@ -5,8 +5,11 @@ use std::borrow::Cow;
 use super::plan::{
     ClaimedPath, PartBody, PartOrder, SavePlan, SheetLinks, WorksheetEntry, XmlModel,
 };
-use super::worksheet_emit::{serialize_worksheet_with_slicer_extras, TableSlicerIndex};
+use super::worksheet_emit::{
+    controls_xml, lists_slicers, merged_extensions, parse_extension_list, TableSlicerIndex,
+};
 use super::*;
+use sheetkit_xml::worksheet::{TablePart, TableParts};
 
 /// A worksheet that is serialized from its model when it is written.
 pub(super) struct WorksheetModel {
@@ -27,9 +30,9 @@ impl Workbook {
     /// Plan the worksheets and their relationship parts. Runs after the
     /// families that link parts to a worksheet.
     ///
-    /// A clean sheet is copied from its original bytes, unless comments,
-    /// tables, slicers or sparklines have to be written into its XML. A dirty
-    /// sheet is always serialized, even when original bytes are present.
+    /// A clean sheet is copied from its original bytes, unless a relationship
+    /// that its XML names was replaced. A dirty sheet is always serialized,
+    /// even when original bytes are present.
     pub(super) fn plan_worksheets<'a>(
         &'a self,
         plan: &mut SavePlan<'a>,
@@ -53,7 +56,7 @@ impl Workbook {
                 .collect();
             let order = PartOrder::Worksheet(index, WorksheetEntry::Part);
             let body = self
-                .source_worksheet_body(index, &links, &slicers)
+                .source_worksheet_body(index, &links, &slicers)?
                 .unwrap_or_else(|| {
                     PartBody::Worksheet(Box::new(WorksheetModel {
                         index,
@@ -77,38 +80,52 @@ impl Workbook {
     }
 
     /// The body of a worksheet that needs no serialization: streamed rows, or
-    /// the original bytes of a clean sheet that gets no new links.
+    /// the original bytes of a clean sheet whose links stay as they are.
     fn source_worksheet_body(
         &self,
         index: usize,
         links: &SheetLinks,
         slicers: &[(String, Option<bool>)],
-    ) -> Option<PartBody<'_>> {
+    ) -> Result<Option<PartBody<'_>>> {
         if let Some(streamed) = self.streamed_sheets.get(&index) {
-            return Some(PartBody::StreamedWorksheet(streamed));
+            return Ok(Some(PartBody::StreamedWorksheet(streamed)));
         }
-        let gets_links = matches!(links.legacy_drawing, Some(Some(_)))
-            || links
-                .table_parts
-                .as_ref()
-                .is_some_and(|ids| !ids.is_empty())
-            || !slicers.is_empty()
-            || self
-                .sheet_sparklines
-                .get(index)
-                .is_some_and(|sparklines| !sparklines.is_empty());
-        let is_included = self.sheet_included.get(index).copied().unwrap_or(true);
-        if self.sheet_dirty.get(index).copied().unwrap_or(true) || (is_included && gets_links) {
-            return None;
+        if self.sheet_dirty.get(index).copied().unwrap_or(true) {
+            return Ok(None);
+        }
+        let is_worksheet = self.sheet_kind(index) == SheetKind::Worksheet;
+        if is_worksheet && (links.is_changed() || !self.source_lists_slicers(index, slicers)?) {
+            return Ok(None);
         }
         if let Some(Some(bytes)) = self.raw_sheet_xml.get(index) {
-            return Some(PartBody::XmlBytes(bytes.into()));
+            return Ok(Some(PartBody::XmlBytes(bytes.into())));
         }
-        self.sheet_package_backed
+        Ok(self
+            .sheet_package_backed
             .get(index)
             .copied()
             .unwrap_or(false)
-            .then_some(PartBody::SourceEntry)
+            .then_some(PartBody::SourceEntry))
+    }
+
+    /// Whether the original XML of a clean sheet lists exactly `slicers`. A
+    /// slicer can be added without a change to the worksheet model.
+    fn source_lists_slicers(
+        &self,
+        index: usize,
+        slicers: &[(String, Option<bool>)],
+    ) -> Result<bool> {
+        if slicers.is_empty() {
+            return Ok(true);
+        }
+        if let Some(worksheet) = self.loaded_worksheet(index) {
+            return Ok(lists_slicers(&worksheet.ext_lst, slicers));
+        }
+        let Some(list) = self.source_extension_list(index)? else {
+            return Ok(false);
+        };
+        let list = std::str::from_utf8(&list).map_err(|e| Error::XmlParse(e.to_string()))?;
+        Ok(lists_slicers(&parse_extension_list(list)?, slicers))
     }
 
     /// The complete worksheet to serialize at `index`.
@@ -128,12 +145,12 @@ impl Workbook {
             .get(index)
             .and_then(|(_, worksheet)| worksheet.get());
 
+        if is_placeholder && has_source {
+            return self
+                .deserialize_package_sheet_for_save(index)
+                .map(Cow::Owned);
+        }
         if is_dirty {
-            if is_placeholder && has_source {
-                return self
-                    .deserialize_package_sheet_for_save(index)
-                    .map(Cow::Owned);
-            }
             if let Some(worksheet) = typed {
                 return Ok(Cow::Borrowed(worksheet));
             }
@@ -161,77 +178,59 @@ impl Workbook {
         options: SimpleFileOptions,
         limit: u64,
     ) -> Result<()> {
-        use sheetkit_xml::worksheet::{TablePart, TableParts};
+        use sheetkit_xml::worksheet::LegacyDrawingRef;
 
         let WorksheetModel {
             index,
             links,
             slicers,
         } = model;
-        let index = *index;
-        let mut worksheet = self.worksheet_for_save(index)?;
-        let mut is_patched = false;
-        if let Some(ids) = &links.table_parts {
-            if !ids.is_empty() || worksheet.table_parts.is_some() {
-                worksheet.to_mut().table_parts = (!ids.is_empty()).then(|| TableParts {
-                    count: u32::try_from(ids.len()).ok(),
-                    table_parts: ids
-                        .iter()
-                        .map(|id| TablePart { r_id: id.clone() })
-                        .collect(),
-                });
-                is_patched = true;
-            }
-        }
-        if matches!(links.legacy_drawing, Some(None)) && worksheet.legacy_drawing.is_some() {
-            worksheet.to_mut().legacy_drawing = None;
-            is_patched = true;
-        }
-
-        let legacy_drawing = links.legacy_drawing.as_ref().and_then(Option::as_deref);
-        let sparklines = self
-            .sheet_sparklines
-            .get(index)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if !is_patched
-            && legacy_drawing.is_none()
-            && sparklines.is_empty()
-            && slicers.is_empty()
-            && links.controls.is_none()
-        {
-            return write_worksheet_part(zip, path, &worksheet, options, limit);
-        }
-
-        let mut source_xml = [&self.raw_sheet_xml, &self.raw_sheet_extensions]
-            .into_iter()
-            .find_map(|sources| sources.get(index)?.as_deref())
-            .map(Cow::Borrowed);
-        let is_package_backed = self
-            .sheet_package_backed
-            .get(index)
-            .copied()
-            .unwrap_or(false);
-        if source_xml.is_none() && is_package_backed {
-            if let Some(source) = &self.package_source {
-                source_xml = source
-                    .worksheet_extension_fragment(path, &self.limits.open)?
-                    .map(Cow::Owned);
-            }
-        }
-        let slicer_ids: Vec<(&str, Option<bool>)> = slicers
-            .iter()
-            .map(|(id, is_table)| (id.as_str(), *is_table))
-            .collect();
-        let xml = serialize_worksheet_with_slicer_extras(
-            &worksheet,
-            sparklines,
-            legacy_drawing,
-            source_xml.as_deref(),
-            &slicer_ids,
-            links.controls.as_deref().unwrap_or_default(),
-            links.controls.is_some(),
-        )?;
-        write_generated_xml_part(zip, path, &xml, options, limit)
+        let worksheet = self.worksheet_for_save(*index)?;
+        let legacy_drawing = links
+            .legacy_drawing
+            .clone()
+            .map(|id| id.map(|r_id| LegacyDrawingRef { r_id }));
+        let table_parts = links
+            .table_parts
+            .as_ref()
+            .map(|ids| listed_table_parts(worksheet.table_parts.as_ref(), ids));
+        let controls = links
+            .controls
+            .as_ref()
+            .map(|controls| controls_xml(controls));
+        let extensions = merged_extensions(&worksheet, self.loaded_sparklines(*index), slicers);
+        let overlay = WorksheetOverlay {
+            legacy_drawing: legacy_drawing.as_ref().map(Option::as_ref),
+            table_parts: table_parts.as_ref().map(Option::as_ref),
+            controls: controls.as_ref().map(Option::as_deref),
+            ext_lst: extensions.as_deref(),
+        };
+        write_worksheet_part(zip, path, &worksheet, &overlay, options, limit)
     }
+}
+
+impl SheetLinks {
+    /// Whether the worksheet has to be written with another link than the one
+    /// it has.
+    fn is_changed(&self) -> bool {
+        self.legacy_drawing.is_some() || self.table_parts.is_some() || self.controls.is_some()
+    }
+}
+
+/// The `tableParts` element for the relationships `ids`: those that `current`
+/// lists in their order, then the others. `None` when there are none.
+fn listed_table_parts(current: Option<&TableParts>, ids: &[String]) -> Option<TableParts> {
+    let mut unlisted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut listed: Vec<TablePart> = current
+        .into_iter()
+        .flat_map(|current| &current.table_parts)
+        .filter(|part| unlisted.remove(part.r_id.as_str()))
+        .cloned()
+        .collect();
+    let new_ids = ids.iter().filter(|id| unlisted.contains(id.as_str()));
+    listed.extend(new_ids.map(|id| TablePart { r_id: id.clone() }));
+    (!listed.is_empty()).then(|| TableParts {
+        count: u32::try_from(listed.len()).ok(),
+        table_parts: listed,
+    })
 }

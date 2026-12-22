@@ -1,13 +1,15 @@
 //! Table parts and their worksheet links.
 
-use super::plan::{push_relationship, PartBody, PartOrder, SavePlan, XmlModel};
+use super::plan::{internal_target, push_relationship, PartBody, PartOrder, SavePlan, XmlModel};
 use super::*;
 
 impl Workbook {
-    /// Plan the table parts and rebuild their relationships.
+    /// Plan the table parts and synchronize their relationships.
     ///
-    /// While every table is still deferred, the source relationships and
-    /// `tableParts` elements stay as they are and nothing is planned here.
+    /// A relationship to a table that is written, or that is copied from the
+    /// source because it could not be parsed, keeps its ID, so that the
+    /// worksheet can stay as it is. While every table is still deferred,
+    /// nothing is planned here.
     pub(super) fn plan_tables<'a>(&'a self, plan: &mut SavePlan<'a>) -> Result<()> {
         let deferred_unchanged = self.deferred_parts.has_any()
             && !self
@@ -18,12 +20,7 @@ impl Workbook {
             return Ok(());
         }
 
-        for relationships in plan.worksheet_rels.values_mut() {
-            relationships
-                .relationships
-                .retain(|relationship| relationship.rel_type != rel_types::TABLE);
-        }
-        let mut table_parts = vec![Vec::new(); self.worksheets.len()];
+        let mut written = vec![HashSet::new(); self.worksheets.len()];
         for (path, table, sheet_index) in &self.tables {
             let body = match table.unchanged_source() {
                 Some(source) => PartBody::XmlBytes(source.as_bytes().into()),
@@ -35,14 +32,61 @@ impl Workbook {
                 Some(mime_types::TABLE),
                 body,
             )?;
-            let target = relative_relationship_target(&self.sheet_part_path(*sheet_index), path);
-            let id = push_relationship(plan.sheet_rels_mut(*sheet_index), rel_types::TABLE, target);
-            if let Some(ids) = table_parts.get_mut(*sheet_index) {
-                ids.push(id);
+            if let Some(paths) = written.get_mut(*sheet_index) {
+                paths.insert(path.as_str());
             }
         }
-        for (links, ids) in plan.sheet_links.iter_mut().zip(table_parts) {
-            links.table_parts = Some(ids);
+
+        let preserved = self.preserved_part_paths();
+        let mut is_changed = vec![false; self.worksheets.len()];
+        let mut linked: HashSet<String> = HashSet::new();
+        for (index, relationships) in &mut plan.worksheet_rels {
+            let sheet_path = self.sheet_part_path(*index);
+            let before = relationships.relationships.len();
+            relationships.relationships.retain(|relationship| {
+                if relationship.rel_type != rel_types::TABLE {
+                    return true;
+                }
+                let Some(target) = internal_target(&sheet_path, relationship) else {
+                    return false;
+                };
+                let is_written = written
+                    .get(*index)
+                    .is_some_and(|paths| paths.contains(target.as_str()));
+                let is_kept = is_written || preserved.contains(&target.to_ascii_lowercase());
+                if is_kept {
+                    linked.insert(target);
+                }
+                is_kept
+            });
+            if let Some(is_changed) = is_changed.get_mut(*index) {
+                *is_changed = relationships.relationships.len() != before;
+            }
+        }
+        for (path, _, sheet_index) in &self.tables {
+            if linked.contains(path) {
+                continue;
+            }
+            let target = relative_relationship_target(&self.sheet_part_path(*sheet_index), path);
+            push_relationship(plan.sheet_rels_mut(*sheet_index), rel_types::TABLE, target);
+            if let Some(is_changed) = is_changed.get_mut(*sheet_index) {
+                *is_changed = true;
+            }
+        }
+
+        for (index, is_changed) in is_changed.into_iter().enumerate() {
+            if !is_changed && !self.sheet_dirty.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let ids = plan
+                .worksheet_rels
+                .get(&index)
+                .into_iter()
+                .flat_map(|relationships| &relationships.relationships)
+                .filter(|relationship| relationship.rel_type == rel_types::TABLE)
+                .map(|relationship| relationship.id.clone())
+                .collect();
+            plan.sheet_links[index].table_parts = Some(ids);
         }
         Ok(())
     }

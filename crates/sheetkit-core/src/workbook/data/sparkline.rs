@@ -48,95 +48,43 @@ impl Workbook {
         Ok(())
     }
 
-    /// Return sparklines from typed data or a read-only parse of lazy sheet XML.
+    /// The sparklines of a sheet, read from its extension list while no
+    /// operation has loaded them.
     fn sparklines_for_sheet(&self, sheet_idx: usize) -> Vec<crate::sparkline::SparklineConfig> {
-        if self
-            .sheet_sparklines_hydrated
-            .get(sheet_idx)
-            .copied()
-            .unwrap_or(false)
-        {
-            return self
-                .sheet_sparklines
-                .get(sheet_idx)
-                .cloned()
-                .unwrap_or_default();
+        if let Some(sparklines) = self.loaded_sparklines(sheet_idx) {
+            return sparklines.to_vec();
+        }
+        if let Some(worksheet) = self.loaded_worksheet(sheet_idx) {
+            return crate::workbook::io::captured_sparklines(&worksheet.ext_lst);
         }
         if let Some(bytes) = self.raw_sheet_xml.get(sheet_idx).and_then(Option::as_deref) {
             return crate::workbook::io::parse_sparklines_from_xml(&String::from_utf8_lossy(bytes));
         }
-        if let Some(bytes) = self
-            .raw_sheet_extensions
-            .get(sheet_idx)
-            .and_then(Option::as_deref)
-        {
-            return crate::workbook::io::parse_sparklines_from_xml(&String::from_utf8_lossy(bytes));
+        let fragment = self.source_extension_list(sheet_idx).ok().flatten();
+        fragment
+            .map(|bytes| {
+                crate::workbook::io::parse_sparklines_from_xml(&String::from_utf8_lossy(&bytes))
+            })
+            .unwrap_or_default()
+    }
+
+    /// The sparklines that an operation has loaded or changed; `None` while
+    /// only the sheet's extension list holds them.
+    pub(in crate::workbook) fn loaded_sparklines(
+        &self,
+        sheet_idx: usize,
+    ) -> Option<&[crate::sparkline::SparklineConfig]> {
+        let is_loaded = self.sheet_sparklines_hydrated.get(sheet_idx).copied();
+        if !is_loaded.unwrap_or(false) {
+            return None;
         }
-        if self
-            .sheet_package_backed
-            .get(sheet_idx)
-            .copied()
-            .unwrap_or(false)
-        {
-            self.package_source
-                .as_ref()
-                .and_then(|source| {
-                    source
-                        .worksheet_extension_fragment(
-                            &self.sheet_part_path(sheet_idx),
-                            &self.limits().open,
-                        )
-                        .ok()
-                        .flatten()
-                })
-                .map(|bytes| {
-                    crate::workbook::io::parse_sparklines_from_xml(&String::from_utf8_lossy(&bytes))
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        }
+        self.sheet_sparklines.get(sheet_idx).map(Vec::as_slice)
     }
 
     /// Materialize lazy sparkline data before mutating it.
     pub(in crate::workbook) fn hydrate_sparklines_for_sheet(&mut self, sheet_idx: usize) {
-        if self
-            .sheet_sparklines_hydrated
-            .get(sheet_idx)
-            .copied()
-            .unwrap_or(false)
-        {
+        if self.loaded_sparklines(sheet_idx).is_some() {
             return;
-        }
-        while self.raw_sheet_extensions.len() <= sheet_idx {
-            self.raw_sheet_extensions.push(None);
-        }
-        if self
-            .raw_sheet_xml
-            .get(sheet_idx)
-            .and_then(Option::as_ref)
-            .is_none()
-            && self.raw_sheet_extensions[sheet_idx].is_none()
-        {
-            let extension = if self
-                .sheet_package_backed
-                .get(sheet_idx)
-                .copied()
-                .unwrap_or(false)
-            {
-                self.package_source.as_ref().and_then(|source| {
-                    source
-                        .worksheet_extension_fragment(
-                            &self.sheet_part_path(sheet_idx),
-                            &self.limits().open,
-                        )
-                        .ok()
-                        .flatten()
-                })
-            } else {
-                None
-            };
-            self.raw_sheet_extensions[sheet_idx] = extension;
         }
         let sparklines = self.sparklines_for_sheet(sheet_idx);
         while self.sheet_sparklines.len() <= sheet_idx {

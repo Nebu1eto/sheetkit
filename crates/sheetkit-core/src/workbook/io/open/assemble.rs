@@ -7,7 +7,7 @@ use super::graph::GraphParts;
 use super::package::PackageParts;
 use super::sheets::SheetParts;
 use super::*;
-use crate::workbook::aux::{classify_deferred_path, DeferredAuxParts};
+use crate::workbook::aux::{classify_deferred_path, AuxCategory, DeferredAuxParts};
 
 /// ZIP paths with the original bytes.
 type RawParts = Vec<(String, Vec<u8>)>;
@@ -29,7 +29,8 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
     context: OpenContext<'_>,
     parts: OpenedParts,
 ) -> Result<Workbook> {
-    let (unknown_parts, deferred_parts) = read_unclaimed_entries(archive, &context, &parts)?;
+    let (mut unknown_parts, mut deferred_parts) =
+        read_unclaimed_entries(archive, &context, &parts)?;
     if let Some(error) = archive.pending_error() {
         return Err(error);
     }
@@ -43,10 +44,17 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
         package,
         sheets,
         core,
-        aux,
+        mut aux,
         graph,
         vba_blob,
     } = parts;
+    for (path, bytes) in take_ambiguous_vml(&sheets, &mut aux, &mut unknown_parts) {
+        if classify_deferred_path(&path) == Some(AuxCategory::Vml) {
+            deferred_parts.insert(path, bytes);
+        } else {
+            unknown_parts.push((path, bytes));
+        }
+    }
     let sheet_count = sheets.worksheets.len();
     let sheet_name_index = sheets
         .worksheets
@@ -55,11 +63,13 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
         .map(|(index, (name, _))| (name.clone(), index))
         .collect();
     let skip_aux = options.skip_aux_parts();
-    // An opaque sheet has no sparklines to read later.
+    // Only a worksheet that was parsed now had its sparklines read. An opaque
+    // sheet has none to read later.
     let sheet_sparklines_hydrated = sheets
         .kinds
         .iter()
-        .map(|kind| !skip_aux || *kind != SheetKind::Worksheet)
+        .zip(&sheets.materialized)
+        .map(|(kind, is_parsed)| (!skip_aux && *is_parsed) || *kind != SheetKind::Worksheet)
         .collect();
 
     Ok(Workbook {
@@ -110,7 +120,6 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
         sheet_materialized: sheets.materialized,
         sheet_package_backed: vec![true; sheet_count],
         raw_sheet_xml: vec![None; sheet_count],
-        raw_sheet_extensions: vec![None; sheet_count],
         slicer_defs: aux.slicer_defs,
         slicer_caches: aux.slicer_caches,
         sheet_threaded_comments: aux.threaded_comments,
@@ -164,4 +173,37 @@ fn read_unclaimed_entries<A: ArchiveAccess>(
         }
     }
     Ok((unknown_parts, deferred_parts))
+}
+
+/// Take back every VML part of the sheets where one may draw a header or
+/// footer image instead of notes: the part that was loaded for the sheet and
+/// those left in `unknown_parts`. Which of them the notes use is decided from
+/// the sheet itself when they are needed, by `Workbook::note_vml_path`.
+fn take_ambiguous_vml(
+    sheets: &SheetParts,
+    aux: &mut AuxParts,
+    unknown_parts: &mut RawParts,
+) -> RawParts {
+    let mut parts = RawParts::new();
+    for (index, vml) in aux.vml.iter_mut().enumerate() {
+        let (Some(rels), Some(sheet_path)) = (sheets.rels.get(&index), sheets.paths.get(index))
+        else {
+            continue;
+        };
+        let relationships = &rels.relationships;
+        let paths: Vec<String> = relationships
+            .iter()
+            .filter(|relationship| relationship.rel_type == rel_types::VML_DRAWING)
+            .map(|relationship| resolve_relationship_target(sheet_path, &relationship.target))
+            .collect();
+        let [loaded, others @ ..] = paths.as_slice() else {
+            continue;
+        };
+        if others.is_empty() && crate::workbook::has_note_relationship(relationships) {
+            continue;
+        }
+        parts.extend(vml.take().map(|bytes| (loaded.clone(), bytes)));
+        parts.extend(unknown_parts.extract_if(.., |(path, _)| others.contains(path)));
+    }
+    parts
 }

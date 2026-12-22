@@ -11,11 +11,13 @@ use sheetkit_xml::shared_strings::{
     BoolVal, Color, FontCharset, FontFamily, FontName, FontScheme, FontSize, PhoneticText, RPr, Si,
     Sst, Underline, VertAlign, R, T,
 };
-use sheetkit_xml::sheet_writer::{worksheet_to_string, write_worksheet, CharPolicy, WorksheetSink};
+use sheetkit_xml::sheet_writer::{
+    worksheet_to_string, write_worksheet, CharPolicy, WorksheetOverlay, WorksheetSink,
+};
 use sheetkit_xml::sst_writer::{shared_strings_len_bound, write_shared_strings};
 use sheetkit_xml::worksheet::{
-    Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, PhoneticRun, Row, SheetData,
-    WorksheetXml,
+    Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, LegacyDrawingRef, PhoneticRun,
+    Row, SheetData, WorksheetXml,
 };
 use sheetkit_xml::worksheet_capture::{OpaqueChild, WorksheetSlot};
 use zip::write::SimpleFileOptions;
@@ -1271,13 +1273,21 @@ fn keep_policy_equals_serde_to_string() {
         {
             let worksheet = workbook.worksheet_ref(&name).unwrap();
             assert_keep_equals_serde(worksheet, &format_args!("{label} {name}"));
-            let extras =
-                super::serialize_worksheet_with_extras(worksheet, &[], Some("rId9")).unwrap();
-            let oracle = with_oracle(|| {
-                super::serialize_worksheet_with_extras(worksheet, &[], Some("rId9"))
-            })
-            .unwrap();
-            assert_eq!(extras, oracle, "{label} {name}: extras path");
+            let reference = LegacyDrawingRef {
+                r_id: "rId9".to_string(),
+            };
+            let overlay = WorksheetOverlay {
+                legacy_drawing: Some(Some(&reference)),
+                ..Default::default()
+            };
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let write = || overlaid_archive(worksheet, &overlay, options).unwrap();
+            assert_same_archive(
+                &format!("{label} {name}: overlay"),
+                &write(),
+                &with_oracle(write),
+            );
         }
     }
 }
@@ -1547,6 +1557,57 @@ fn generated_worksheet(rng: &mut XorShift, pool: &WorksheetXml) -> WorksheetXml 
     worksheet
 }
 
+/// Writes a worksheet with `overlay` through quick-xml's serializer: the typed
+/// replacements in the model, the others inserted into its text. Without
+/// replacements this is [`write_xml_part`].
+pub(super) fn write_serde_worksheet<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    worksheet: &WorksheetXml,
+    overlay: &WorksheetOverlay<'_>,
+    options: SimpleFileOptions,
+    limit: u64,
+) -> Result<(), Error> {
+    let mut worksheet = worksheet.clone();
+    if let Some(legacy_drawing) = overlay.legacy_drawing {
+        worksheet.legacy_drawing = legacy_drawing.cloned();
+    }
+    if let Some(table_parts) = overlay.table_parts {
+        worksheet.table_parts = table_parts.cloned();
+    }
+    if overlay.controls.is_some() {
+        worksheet.controls = None;
+    }
+    let mut inserted = overlay.controls.flatten().unwrap_or_default().to_string();
+    let extensions = overlay.ext_lst.unwrap_or(&worksheet.ext_lst);
+    if inserted.is_empty() && extensions.is_empty() {
+        return write_xml_part(zip, name, &worksheet, options, limit);
+    }
+    if let Some(table_parts) = worksheet.table_parts.take() {
+        inserted.push_str(&quick_xml::se::to_string_with_root("tableParts", &table_parts).unwrap());
+    }
+    if !extensions.is_empty() {
+        let list: String = extensions.iter().map(XmlFragment::to_xml_string).collect();
+        inserted.push_str(&format!("<extLst>{list}</extLst>"));
+    }
+    let xml = super::serialize_xml(&worksheet)?;
+    let body = xml.strip_suffix("</worksheet>").unwrap();
+    let xml = format!("{body}{inserted}</worksheet>");
+    super::write_generated_xml_part(zip, name, &xml, options, limit)
+}
+
+fn overlaid_archive(
+    worksheet: &WorksheetXml,
+    overlay: &WorksheetOverlay<'_>,
+    options: SimpleFileOptions,
+) -> Result<Vec<u8>, Error> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let limit = SaveLimits::default().xml_part_bytes;
+    let name = "xl/worksheets/sheet1.xml";
+    write_worksheet_part(&mut zip, name, worksheet, overlay, options, limit)?;
+    Ok(zip.finish().unwrap().into_inner())
+}
+
 fn part_archive(
     worksheet: &WorksheetXml,
     direct: bool,
@@ -1559,6 +1620,7 @@ fn part_archive(
             &mut zip,
             "xl/worksheets/sheet1.xml",
             worksheet,
+            &WorksheetOverlay::default(),
             options,
             limit,
         )?;

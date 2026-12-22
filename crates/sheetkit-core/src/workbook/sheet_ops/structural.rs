@@ -301,41 +301,6 @@ fn replace_raw_text_once(raw: &[u8], old: &str, new: &str, path: &str) -> Result
     Ok(raw.replacen(old, new, 1).into_bytes())
 }
 
-fn replace_raw_element_texts(
-    raw: &[u8],
-    replacements: impl IntoIterator<Item = (String, String, String)>,
-    path: &str,
-) -> Result<Vec<u8>> {
-    let raw =
-        std::str::from_utf8(raw).map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-    let replacements: std::collections::BTreeSet<_> = replacements.into_iter().collect();
-    let mut patched = raw.to_string();
-    let mut tokens = Vec::new();
-    for (index, (tag, old, new)) in replacements.into_iter().enumerate() {
-        if old == new {
-            continue;
-        }
-        let old = quick_xml::escape::escape(&old);
-        let needle = format!("<{tag}>{old}</{tag}>");
-        let token = format!("__sheetkit_element_{index}__");
-        if !patched.contains(&needle) || patched.contains(&token) {
-            return Err(Error::InvalidArgument(format!(
-                "cannot safely patch retained raw XML for '{path}'"
-            )));
-        }
-        patched = patched.replace(&needle, &format!("<{tag}>{token}</{tag}>"));
-        tokens.push((tag, token, new));
-    }
-    for (tag, token, new) in tokens {
-        let new = quick_xml::escape::escape(&new);
-        patched = patched.replace(
-            &format!("<{tag}>{token}</{tag}>"),
-            &format!("<{tag}>{new}</{tag}>"),
-        );
-    }
-    Ok(patched.into_bytes())
-}
-
 fn patch_raw_drawing_coordinates<F>(
     raw: &[u8],
     drawing: &WsDr,
@@ -709,12 +674,8 @@ impl Workbook {
         Ok(patches)
     }
 
-    /// Resolve the deferred comment, VML, and threaded-comment part paths
-    /// owned by a sheet.
-    fn owned_comment_part_paths(
-        &self,
-        sheet_idx: usize,
-    ) -> (Vec<String>, Vec<String>, Vec<String>) {
+    /// Resolve the comment and threaded-comment part paths owned by a sheet.
+    fn owned_comment_part_paths(&self, sheet_idx: usize) -> (Vec<String>, Vec<String>) {
         let sheet_path = self.sheet_part_path(sheet_idx);
         let targets = |kind: &str| -> Vec<String> {
             self.worksheet_rels
@@ -727,7 +688,6 @@ impl Workbook {
         };
         (
             targets(rel_types::COMMENTS),
-            targets(rel_types::VML_DRAWING),
             targets(sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT),
         )
     }
@@ -738,10 +698,10 @@ impl Workbook {
         let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
-        let (comments, _, threaded) = self.owned_comment_part_paths(sheet_idx);
+        let (comments, threaded) = self.owned_comment_part_paths(sheet_idx);
         for path in &comments {
             if let Some(bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
-                crate::workbook::aux::parse_aux_xml::<Comments>(path, bytes)?;
+                io::parse_comments_part(path, bytes)?;
             }
         }
         for path in &threaded {
@@ -763,21 +723,21 @@ impl Workbook {
         let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
-        let (comments, vml, _) = self.owned_comment_part_paths(sheet_idx);
+        let (comments, _) = self.owned_comment_part_paths(sheet_idx);
         let mut hydrated = false;
         for path in comments {
             if let Some(bytes) = self
                 .deferred_parts
                 .remove_path(AuxCategory::Comments, &path)
             {
-                let parsed: Comments = crate::workbook::aux::parse_aux_xml(&path, &bytes)?;
+                let parsed = io::parse_comments_part(&path, &bytes)?;
                 if self.sheet_comments[sheet_idx].is_none() {
                     self.sheet_comments[sheet_idx] = Some(parsed);
                 }
                 hydrated = true;
             }
         }
-        for path in vml {
+        if let Some(path) = self.note_vml_path(sheet_idx) {
             if let Some(bytes) = self.deferred_parts.remove_path(AuxCategory::Vml, &path) {
                 if self.sheet_vml[sheet_idx].is_none() {
                     self.sheet_vml[sheet_idx] = Some(bytes);
@@ -813,7 +773,7 @@ impl Workbook {
         {
             anchors.extend(threaded.comments.iter().map(|c| c.cell_ref.clone()));
         }
-        let (comments, _, threaded) = self.owned_comment_part_paths(sheet_idx);
+        let (comments, threaded) = self.owned_comment_part_paths(sheet_idx);
         for path in &comments {
             if let Some(bytes) = self.deferred_parts.get_path(AuxCategory::Comments, path) {
                 if let Ok(parsed) =
@@ -886,54 +846,6 @@ impl Workbook {
                     )?;
                 }
             }
-        }
-        for (owner_sheet_idx, sparklines) in self.sheet_sparklines.iter().enumerate() {
-            let Some(raw) = self
-                .raw_sheet_xml
-                .get(owner_sheet_idx)
-                .and_then(Option::as_deref)
-                .or_else(|| {
-                    self.raw_sheet_extensions
-                        .get(owner_sheet_idx)
-                        .and_then(Option::as_deref)
-                })
-            else {
-                continue;
-            };
-            let mut replacements = Vec::new();
-            for sparkline in sparklines {
-                let data_range = shift_references_for_owner(
-                    &sparkline.data_range,
-                    owner_sheet_idx,
-                    target_sheet_idx,
-                    &target_sheet_name_lowercase,
-                    edit,
-                )?;
-                if data_range != sparkline.data_range {
-                    replacements.push((
-                        "xm:f".to_string(),
-                        sparkline.data_range.clone(),
-                        data_range,
-                    ));
-                }
-                if owner_sheet_idx == target_sheet_idx {
-                    let location = shift_point_references_for_owner(
-                        &sparkline.location,
-                        owner_sheet_idx,
-                        target_sheet_idx,
-                        &target_sheet_name_lowercase,
-                        edit,
-                    )?;
-                    if location != sparkline.location {
-                        replacements.push((
-                            "xm:sqref".to_string(),
-                            sparkline.location.clone(),
-                            location,
-                        ));
-                    }
-                }
-            }
-            replace_raw_element_texts(raw, replacements, &self.sheet_part_path(owner_sheet_idx))?;
         }
         Ok(())
     }
@@ -1548,8 +1460,13 @@ impl Workbook {
                             else {
                                 continue;
                             };
-                            if edit.is_removal()
-                                && crate::cell_ref_shift::is_single_cell_reference(&reference)
+                            // A removal, or an insertion that cuts the merge at
+                            // the grid edge, can leave a single cell.
+                            if crate::cell_ref_shift::is_single_cell_reference(&reference)
+                                && (edit.is_removal()
+                                    || !crate::cell_ref_shift::is_single_cell_reference(
+                                        &merge.reference,
+                                    ))
                             {
                                 continue;
                             }
@@ -1732,9 +1649,10 @@ impl Workbook {
             }
         }
 
-        let mut sparkline_raw_replacements: Vec<(usize, &'static str, String, String)> = Vec::new();
-        for (owner_sheet_idx, sparklines) in self.sheet_sparklines.iter_mut().enumerate() {
-            for sparkline in sparklines {
+        for owner_sheet_idx in 0..self.sheet_sparklines.len() {
+            let mut data_ranges = HashMap::new();
+            let mut locations = HashMap::new();
+            for sparkline in &mut self.sheet_sparklines[owner_sheet_idx] {
                 let data_range = shift_references_for_owner(
                     &sparkline.data_range,
                     owner_sheet_idx,
@@ -1743,13 +1661,8 @@ impl Workbook {
                     edit,
                 )?;
                 if data_range != sparkline.data_range {
-                    sparkline_raw_replacements.push((
-                        owner_sheet_idx,
-                        "xm:f",
-                        sparkline.data_range.clone(),
-                        data_range.clone(),
-                    ));
-                    sparkline.data_range = data_range;
+                    let old = std::mem::replace(&mut sparkline.data_range, data_range.clone());
+                    data_ranges.insert(old, data_range);
                 }
                 if owner_sheet_idx == sheet_idx {
                     let location = shift_point_references_for_owner(
@@ -1760,54 +1673,18 @@ impl Workbook {
                         edit,
                     )?;
                     if location != sparkline.location {
-                        sparkline_raw_replacements.push((
-                            owner_sheet_idx,
-                            "xm:sqref",
-                            sparkline.location.clone(),
-                            location.clone(),
-                        ));
-                        sparkline.location = location;
+                        let old = std::mem::replace(&mut sparkline.location, location.clone());
+                        locations.insert(old, location);
                     }
                 }
             }
-        }
-        let mut replacements_by_owner: std::collections::BTreeMap<
-            usize,
-            Vec<(String, String, String)>,
-        > = std::collections::BTreeMap::new();
-        for (owner_sheet_idx, tag, old, new) in sparkline_raw_replacements {
-            replacements_by_owner
-                .entry(owner_sheet_idx)
-                .or_default()
-                .push((tag.to_string(), old, new));
-        }
-        for (owner_sheet_idx, replacements) in replacements_by_owner {
-            let raw_is_full = self
-                .raw_sheet_xml
-                .get(owner_sheet_idx)
-                .is_some_and(Option::is_some);
-            let Some(raw) = self
-                .raw_sheet_xml
-                .get(owner_sheet_idx)
-                .and_then(Option::as_deref)
-                .or_else(|| {
-                    self.raw_sheet_extensions
-                        .get(owner_sheet_idx)
-                        .and_then(Option::as_deref)
-                })
-            else {
+            if data_ranges.is_empty() && locations.is_empty() {
                 continue;
-            };
-            let patched = replace_raw_element_texts(
-                raw,
-                replacements,
-                &self.sheet_part_path(owner_sheet_idx),
-            )?;
-            if raw_is_full {
-                self.raw_sheet_xml[owner_sheet_idx] = Some(patched);
-            } else {
-                self.raw_sheet_extensions[owner_sheet_idx] = Some(patched);
             }
+            if let Some(worksheet) = self.worksheets[owner_sheet_idx].1.get_mut() {
+                io::move_captured_sparklines(&mut worksheet.ext_lst, &data_ranges, &locations);
+            }
+            self.mark_sheet_dirty(owner_sheet_idx);
         }
 
         let mut shifted_table = false;

@@ -410,19 +410,6 @@ impl PackageSource {
             .insert(path.to_string(), (metrics, fingerprint));
         Ok(metrics)
     }
-
-    /// Read only the worksheet-level extension list from a package-backed
-    /// sheet. This preserves opaque extensions during typed mutations without
-    /// allocating a second copy of the complete worksheet. The part is read
-    /// under `limits`, as [`Self::spool_xml_part`] reads it.
-    pub(crate) fn worksheet_extension_fragment(
-        &self,
-        path: &str,
-        limits: &OpenLimits,
-    ) -> Result<Option<Vec<u8>>> {
-        let spool = self.spool_xml_part(path, limits)?;
-        extract_worksheet_extension_fragment(std::io::BufReader::new(spool))
-    }
 }
 
 /// Read buffer for streaming XML parts; larger than the 8 KiB default to
@@ -695,6 +682,43 @@ fn check_declared_size(path: &str, declared: u64, observed: u64) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Find the relationship ID in the `legacyDrawing` element of a worksheet.
+pub(crate) fn find_legacy_drawing_id<R: BufRead>(source: R) -> Result<Option<String>> {
+    use quick_xml::events::Event;
+
+    let xml_error = |error: &dyn std::fmt::Display| Error::XmlParse(error.to_string());
+    let mut reader = quick_xml::Reader::from_reader(source);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    let mut buffer = Vec::with_capacity(4096);
+    let mut depth = 0usize;
+    loop {
+        buffer.clear();
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| xml_error(&error))?;
+        match &event {
+            Event::Start(element) | Event::Empty(element)
+                if depth == 1 && element.local_name().as_ref() == "legacyDrawing" =>
+            {
+                for attribute in element.attributes() {
+                    let attribute = attribute.map_err(|error| xml_error(&error))?;
+                    if attribute.key.local_name().as_ref() == "id" {
+                        let id = quick_xml::escape::unescape(&attribute.value)
+                            .map_err(|error| xml_error(&error))?;
+                        return Ok(Some(id.into_owned()));
+                    }
+                }
+                return Ok(None);
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
 }
 
 /// Extract the first `extLst` that is a direct child of the worksheet root.

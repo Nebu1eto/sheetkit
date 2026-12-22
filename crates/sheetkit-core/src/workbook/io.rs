@@ -3,6 +3,7 @@ use crate::workbook::budget::{typed_element_limit_error, OpenBudget};
 use crate::workbook::open_options::OpenOptions;
 use crate::workbook::package_reader::{ArchiveAccess, PackageReader};
 use crate::workbook::source::{open_package_archive, PackageInput};
+use sheetkit_xml::sheet_writer::WorksheetOverlay;
 
 mod atomic;
 mod open;
@@ -16,9 +17,9 @@ use open::reject_compound_file;
 pub(crate) use open::validate_materialized_worksheet_table_parts;
 #[cfg(test)]
 use open::{deserialize_shared_strings_from_bytes, shared_strings_need_raw_scan};
-pub(crate) use worksheet_emit::parse_sparklines_from_xml;
-#[cfg(test)]
-use worksheet_emit::serialize_worksheet_with_extras;
+pub(crate) use worksheet_emit::{
+    captured_sparklines, move_captured_sparklines, parse_sparklines_from_xml,
+};
 
 /// VBA project relationship type URI.
 const VBA_PROJECT_REL_TYPE: &str =
@@ -107,7 +108,6 @@ impl Workbook {
             vba_blob: None,
             tables: vec![],
             raw_sheet_xml: vec![None],
-            raw_sheet_extensions: vec![None],
             sheet_dirty: vec![true],
             sheet_included: vec![true],
             sheet_materialized: vec![true],
@@ -922,7 +922,7 @@ pub(super) fn deserialize_worksheet_xml_with_row_limit<R: std::io::BufRead>(
 /// compatibility oracle of the reader tests.
 #[cfg(test)]
 fn deserialize_worksheet_xml_legacy<R: std::io::BufRead>(
-    source: R,
+    mut source: R,
     row_limit: Option<u32>,
 ) -> Result<WorksheetXml> {
     // Hydration outside an open still bounds typed list elements; the
@@ -930,6 +930,9 @@ fn deserialize_worksheet_xml_legacy<R: std::io::BufRead>(
     let _element_budget = sheetkit_xml::element_budget::ElementBudgetScope::enter_if_absent(
         OpenLimits::default().parsed_element_bytes,
     );
+    let mut document = Vec::new();
+    source.read_to_end(&mut document)?;
+    let source = document.as_slice();
     let mut ws: WorksheetXml = if let Some(row_limit) = row_limit {
         use std::io::{Seek as _, Write as _};
 
@@ -1013,6 +1016,7 @@ fn deserialize_worksheet_xml_legacy<R: std::io::BufRead>(
     } else {
         xml_from_reader(source).map_err(typed_xml_error)?
     };
+    sheetkit_xml::worksheet_capture::capture_into(&mut ws, &document).map_err(typed_xml_error)?;
     // Also shrinks each row's cells while it walks them.
     crate::utils::cell_ref::validate_and_index_worksheet(&mut ws)?;
     ws.sheet_data.rows.shrink_to_fit();
@@ -1236,6 +1240,14 @@ pub(crate) fn budget_error_or(error: Error) -> Error {
     }
 }
 
+/// Parse the notes part `path` and keep its text, so that a save can write
+/// unchanged notes back as they were.
+pub(crate) fn parse_comments_part(path: &str, bytes: &[u8]) -> Result<Comments> {
+    let xml = crate::workbook::aux::decode_aux_xml(path, bytes)?;
+    sheetkit_xml::comments::parse_comments_xml(xml)
+        .map_err(|error| budget_error_or(crate::workbook::aux::aux_part_error(path, error)))
+}
+
 /// Read a required ZIP entry as raw bytes, charging them as retained.
 pub(crate) fn read_bytes_part<A: ArchiveAccess>(archive: &mut A, name: &str) -> Result<Vec<u8>> {
     read_part(
@@ -1386,24 +1398,30 @@ fn write_xml_part_once<T: Serialize, W: std::io::Write + std::io::Seek>(
         .map_err(|error| Error::XmlParse(error.to_string()))
 }
 
-/// Write a worksheet as a ZIP entry: the rows and cells directly, every other
-/// element through quick-xml's serializer and the save filter. The bytes
-/// equal those [`write_xml_part`] writes for the same worksheet, and an
-/// entry that outgrows the ZIP32 range is written again the same way.
+/// Write a worksheet with the replacements in `overlay` as a ZIP entry: the
+/// rows and cells directly, every other element through quick-xml's serializer
+/// or as captured, and the save filter. Without captured content and
+/// replacements, the bytes equal those [`write_xml_part`] writes for the same
+/// worksheet. An entry that outgrows the ZIP32 range is written again the same
+/// way.
 fn write_worksheet_part<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     name: &str,
     worksheet: &WorksheetXml,
+    overlay: &WorksheetOverlay<'_>,
     options: SimpleFileOptions,
     limit: u64,
 ) -> Result<()> {
     #[cfg(test)]
     if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
-        return write_xml_part(zip, name, worksheet, options, limit);
+        return writer_differential::write_serde_worksheet(
+            zip, name, worksheet, overlay, options, limit,
+        );
     }
-    match write_worksheet_part_once(zip, name, worksheet, options, limit) {
+    match write_worksheet_part_once(zip, name, worksheet, overlay, options, limit) {
         Err(error) if needs_zip64(limit) && is_large_file_required(&error) => {
-            write_worksheet_part_once(zip, name, worksheet, options.large_file(true), limit)
+            let options = options.large_file(true);
+            write_worksheet_part_once(zip, name, worksheet, overlay, options, limit)
         }
         result => result,
     }
@@ -1413,6 +1431,7 @@ fn write_worksheet_part_once<W: std::io::Write + std::io::Seek>(
     zip: &mut zip::ZipWriter<W>,
     name: &str,
     worksheet: &WorksheetXml,
+    overlay: &WorksheetOverlay<'_>,
     options: SimpleFileOptions,
     limit: u64,
 ) -> Result<()> {
@@ -1424,15 +1443,9 @@ fn write_worksheet_part_once<W: std::io::Write + std::io::Seek>(
         return Err(error);
     }
     declaration.map_err(|_| Error::Internal("XML declaration serialization failed".to_string()))?;
-    // The extension list is merged with SheetKit's own entries by the caller; until
-    // it passes one, none is written.
-    let overlay = sheetkit_xml::sheet_writer::WorksheetOverlay {
-        ext_lst: Some(&[]),
-        ..Default::default()
-    };
     let result = sheetkit_xml::sheet_writer::write_worksheet_with(
         worksheet,
-        &overlay,
+        overlay,
         sheetkit_xml::sheet_writer::CharPolicy::Drop,
         &mut output,
     );
@@ -1552,16 +1565,6 @@ thread_local! {
 
 #[cfg(test)]
 mod writer_differential;
-
-/// The worksheet XML without the declaration, as quick-xml's serializer
-/// writes it.
-fn worksheet_body(ws: &WorksheetXml) -> Result<String> {
-    #[cfg(test)]
-    if FORCE_SERDE_WRITER.with(std::cell::Cell::get) {
-        return quick_xml::se::to_string(ws).map_err(|e| Error::XmlParse(e.to_string()));
-    }
-    sheetkit_xml::sheet_writer::worksheet_to_string(ws).map_err(|e| Error::XmlParse(e.to_string()))
-}
 
 /// Writes the XML of one ZIP entry: counts every byte against the part limit,
 /// records the first error, and passes serialized markup through the save

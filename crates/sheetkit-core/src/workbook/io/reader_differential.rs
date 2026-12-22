@@ -52,18 +52,12 @@ fn open_sheet_data(content: &str) -> String {
 
 fn read_sheet(xml: &str, row_limit: Option<u32>, reader: ForcedReader) -> Result<WorksheetXml> {
     let _force = force(reader);
-    let mut worksheet = deserialize_worksheet_xml_with_row_limit(
+    deserialize_worksheet_xml_with_row_limit(
         xml.as_bytes(),
         row_limit,
         &OpenLimits::default(),
         Some(XML_EVENT_BUFFER_LIMIT),
-    )?;
-    if reader == ForcedReader::Legacy {
-        // The production readers capture unmodelled content themselves.
-        sheetkit_xml::worksheet_capture::capture_into(&mut worksheet, xml.as_bytes())
-            .map_err(typed_xml_error)?;
-    }
-    Ok(worksheet)
+    )
 }
 
 fn error_text(error: &Error) -> String {

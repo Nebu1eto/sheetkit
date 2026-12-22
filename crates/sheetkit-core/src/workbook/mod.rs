@@ -182,6 +182,14 @@ fn spool_worksheet_xml(worksheet: &WorksheetXml, limit: u64) -> Result<std::fs::
     Ok(file)
 }
 
+/// Whether a sheet has notes or form controls, which are drawn by VML.
+fn has_note_relationship(relationships: &[Relationship]) -> bool {
+    relationships.iter().any(|relationship| {
+        relationship.rel_type == rel_types::COMMENTS
+            || relationship.rel_type == rel_types::CONTROL_PROPERTIES
+    })
+}
+
 /// Helper to initialize an `OnceLock<WorksheetXml>` with a value at
 /// construction time. Avoids repeating the `set`+`unwrap` pattern.
 pub(crate) fn initialized_lock(ws: WorksheetXml) -> OnceLock<WorksheetXml> {
@@ -263,7 +271,8 @@ pub struct Workbook {
     theme_colors: sheetkit_xml::theme::ThemeColors,
     /// Per-sheet sparkline configurations, parallel to the `worksheets` vector.
     sheet_sparklines: Vec<Vec<crate::sparkline::SparklineConfig>>,
-    /// Whether each sheet's sparkline configuration has been materialized.
+    /// Whether `sheet_sparklines` holds the sparklines of each sheet. While it
+    /// does not, only the sheet's extension list holds them.
     sheet_sparklines_hydrated: Vec<bool>,
     /// Per-sheet VML drawing bytes (for legacy comment rendering), parallel to `worksheets`.
     /// `None` means no VML part exists for that sheet.
@@ -284,9 +293,6 @@ pub struct Workbook {
     /// they take the place of the part in `package_source`. Opened sheets
     /// start with `None`, because a clean save copies their package entry.
     raw_sheet_xml: Vec<Option<Vec<u8>>>,
-    /// Worksheet-level extension fragments retained independently from the
-    /// full XML source for opaque sparkline/slicer metadata preservation.
-    raw_sheet_extensions: Vec<Option<Vec<u8>>>,
     /// Per-sheet dirty flag, parallel to `worksheets`. A sheet is marked
     /// dirty when it is mutated (via `worksheet_mut`, `set_cell_value`, etc.).
     /// Clean sheets with available raw bytes are written via passthrough on
@@ -816,6 +822,76 @@ impl Workbook {
             .get(sheet_idx)
             .cloned()
             .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", sheet_idx + 1))
+    }
+
+    /// The typed worksheet at `idx` when it holds the sheet's content. `None`
+    /// for a sheet that was not parsed yet and for the empty placeholder of a
+    /// sheet that `OpenOptions::sheets` left out.
+    fn loaded_worksheet(&self, idx: usize) -> Option<&WorksheetXml> {
+        let flag = |flags: &[bool]| flags.get(idx).copied().unwrap_or(true);
+        let worksheet = self.worksheets.get(idx)?.1.get()?;
+        (flag(&self.sheet_included) || flag(&self.sheet_materialized)).then_some(worksheet)
+    }
+
+    /// The `extLst` element of a package-backed worksheet as written in its
+    /// part, without parsing the sheet.
+    fn source_extension_list(&self, idx: usize) -> Result<Option<Vec<u8>>> {
+        let Some(spool) = self.spool_source_sheet(idx)? else {
+            return Ok(None);
+        };
+        source::extract_worksheet_extension_fragment(std::io::BufReader::new(spool))
+    }
+
+    /// The decompressed part of a package-backed sheet; `None` for a sheet
+    /// that was created after open.
+    fn spool_source_sheet(&self, idx: usize) -> Result<Option<std::fs::File>> {
+        let is_package_backed = self.sheet_package_backed.get(idx).copied();
+        match &self.package_source {
+            Some(source) if is_package_backed.unwrap_or(false) => source
+                .spool_xml_part(&self.sheet_part_path(idx), &self.limits.open)
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// Path of the VML part that draws the notes and form controls of a sheet:
+    /// the one its `legacyDrawing` element names. A header or footer image has
+    /// a VML part of its own, which must not be mistaken for it.
+    pub(crate) fn note_vml_path(&self, sheet_idx: usize) -> Option<String> {
+        let relationships = &self.worksheet_rels.get(&sheet_idx)?.relationships;
+        let sheet_path = self.sheet_part_path(sheet_idx);
+        let resolve = |relationship: &Relationship| {
+            resolve_relationship_target(&sheet_path, &relationship.target)
+        };
+        let drawings: Vec<&Relationship> = relationships
+            .iter()
+            .filter(|relationship| relationship.rel_type == rel_types::VML_DRAWING)
+            .collect();
+        let [first, others @ ..] = drawings.as_slice() else {
+            return None;
+        };
+        if others.is_empty() && has_note_relationship(relationships) {
+            return Some(resolve(first));
+        }
+        let id = match self.loaded_worksheet(sheet_idx) {
+            Some(worksheet) => worksheet
+                .legacy_drawing
+                .as_ref()
+                .map(|drawing| drawing.r_id.clone()),
+            // An unreadable sheet names nothing; opening it reports the error.
+            None => self
+                .spool_source_sheet(sheet_idx)
+                .ok()
+                .flatten()
+                .and_then(|spool| {
+                    source::find_legacy_drawing_id(std::io::BufReader::new(spool)).ok()
+                })
+                .flatten(),
+        }?;
+        drawings
+            .into_iter()
+            .find(|relationship| relationship.id == id)
+            .map(resolve)
     }
 
     fn owned_drawing_path(&self, sheet_idx: usize) -> Option<String> {

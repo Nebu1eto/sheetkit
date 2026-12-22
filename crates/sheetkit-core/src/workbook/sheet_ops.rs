@@ -1,4 +1,5 @@
 use super::*;
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
 mod rows_cols;
 mod structural;
@@ -116,6 +117,59 @@ fn validate_worksheet_relationship_ids(
     Ok(())
 }
 
+/// Remove from the copy of a worksheet what names a relationship that
+/// `relationships`, those of the copy, do not have. A save writes the note
+/// drawing, tables and controls of the copy with relationships of their own.
+fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Relationships) {
+    let known: HashSet<&str> = relationships
+        .relationships
+        .iter()
+        .map(|relationship| relationship.id.as_str())
+        .collect();
+    let is_resolved = |fragment: &XmlFragment| {
+        let mut prefixes = Vec::new();
+        collect_relationship_prefixes(fragment, &mut prefixes);
+        references_resolve(fragment, &prefixes, &known)
+    };
+    worksheet.legacy_drawing = None;
+    worksheet
+        .opaque
+        .retain(|child| is_resolved(&child.fragment));
+    worksheet.ext_lst.retain(is_resolved);
+}
+
+/// Collect the prefixes that `fragment` binds to the relationships namespace.
+/// A captured fragment declares every prefix it uses.
+fn collect_relationship_prefixes<'a>(fragment: &'a XmlFragment, prefixes: &mut Vec<&'a str>) {
+    prefixes.extend(
+        fragment
+            .attributes
+            .iter()
+            .filter(|(_, value)| value == sheetkit_xml::namespaces::RELATIONSHIPS)
+            .filter_map(|(name, _)| name.strip_prefix("xmlns:")),
+    );
+    for child in &fragment.children {
+        if let XmlFragmentChild::Element(element) = child {
+            collect_relationship_prefixes(element, prefixes);
+        }
+    }
+}
+
+/// Whether every attribute with one of `prefixes` names a `known` relationship.
+fn references_resolve(fragment: &XmlFragment, prefixes: &[&str], known: &HashSet<&str>) -> bool {
+    let attributes_resolve = fragment.attributes.iter().all(|(name, value)| {
+        let is_reference = name
+            .split_once(':')
+            .is_some_and(|(prefix, _)| prefixes.contains(&prefix));
+        !is_reference || known.contains(value.as_str())
+    });
+    attributes_resolve
+        && fragment.children.iter().all(|child| match child {
+            XmlFragmentChild::Element(element) => references_resolve(element, prefixes, known),
+            XmlFragmentChild::Text(_) => true,
+        })
+}
+
 fn clone_threaded_comments_with_new_ids(
     source: &sheetkit_xml::threaded_comment::ThreadedComments,
     occupied_ids: &mut std::collections::HashSet<String>,
@@ -159,9 +213,6 @@ impl Workbook {
         }
         if self.raw_sheet_xml.len() < self.worksheets.len() {
             self.raw_sheet_xml.push(None);
-        }
-        if self.raw_sheet_extensions.len() < self.worksheets.len() {
-            self.raw_sheet_extensions.push(None);
         }
         if self.sheet_dirty.len() < self.worksheets.len() {
             self.sheet_dirty.push(true);
@@ -322,7 +373,6 @@ impl Workbook {
         self.sheet_sparklines_hydrated.remove(idx);
         self.sheet_vml.remove(idx);
         self.raw_sheet_xml.remove(idx);
-        self.raw_sheet_extensions.remove(idx);
         self.sheet_dirty.remove(idx);
         self.sheet_included.remove(idx);
         self.sheet_materialized.remove(idx);
@@ -419,7 +469,7 @@ impl Workbook {
             Ok(())
         };
         parse_entries(AuxCategory::Comments, &|xml| {
-            super::io::xml_from_str::<Comments>(xml).is_ok()
+            sheetkit_xml::comments::parse_comments_xml(xml).is_ok()
         })?;
         parse_entries(AuxCategory::Tables, &|xml| {
             sheetkit_xml::table::parse_table_xml(xml).is_ok()
@@ -474,10 +524,7 @@ impl Workbook {
                 self.deferred_parts.insert(path, bytes);
                 continue;
             }
-            let xml = std::str::from_utf8(&bytes)
-                .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-            let comments: Comments = super::io::xml_from_str(xml)
-                .map_err(|error| Error::XmlDeserialize(format!("{path}: {error}")))?;
+            let comments = super::io::parse_comments_part(&path, &bytes)?;
             if let Some(sheet_idx) = owner {
                 self.sheet_comments[sheet_idx] = Some(comments);
             }
@@ -487,9 +534,15 @@ impl Workbook {
             if let Some(sheet_idx) =
                 self.find_sheet_for_owned_rel_path(rel_types::VML_DRAWING, &path)
             {
-                if self.sheet_kind(sheet_idx) == SheetKind::Worksheet {
+                if sheet_idx == deleted_sheet_idx {
+                    continue;
+                }
+                if self.sheet_kind(sheet_idx) == SheetKind::Worksheet
+                    && self.note_vml_path(sheet_idx).as_deref() == Some(path.as_str())
+                {
                     self.sheet_vml[sheet_idx] = Some(bytes);
                 } else {
+                    // The drawing of a header image, which no operation edits.
                     self.deferred_parts.insert(path, bytes);
                 }
             }
@@ -554,7 +607,7 @@ impl Workbook {
 
         // Validate every fallible parse before changing any workbook state.
         let comments = target(rel_types::COMMENTS);
-        let vml = target(rel_types::VML_DRAWING);
+        let vml = self.note_vml_path(sheet_idx);
         let tables = target(rel_types::TABLE);
         let threaded = target(sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT);
         let drawings = target(rel_types::DRAWING);
@@ -572,7 +625,7 @@ impl Workbook {
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
                 let valid =
                     match parse {
-                        0 => super::io::xml_from_str::<Comments>(xml).is_ok(),
+                        0 => sheetkit_xml::comments::parse_comments_xml(xml).is_ok(),
                         1 => sheetkit_xml::table::parse_table_xml(xml).is_ok(),
                         2 => super::io::xml_from_str::<
                             sheetkit_xml::threaded_comment::ThreadedComments,
@@ -608,12 +661,8 @@ impl Workbook {
                 .deferred_parts
                 .remove_path(AuxCategory::Comments, &path)
             {
-                let xml = std::str::from_utf8(&bytes)
-                    .map_err(|error| Error::XmlParse(error.to_string()))?;
-                self.sheet_comments[sheet_idx] = Some(
-                    super::io::xml_from_str(xml)
-                        .map_err(|error| Error::XmlDeserialize(error.to_string()))?,
-                );
+                self.sheet_comments[sheet_idx] =
+                    Some(super::io::parse_comments_part(&path, &bytes)?);
             }
         }
         for path in tables {
@@ -641,7 +690,7 @@ impl Workbook {
                 );
             }
         }
-        for path in vml {
+        if let Some(path) = vml {
             if let Some(bytes) = self.deferred_parts.remove_path(AuxCategory::Vml, &path) {
                 let controls =
                     crate::control::parse_form_control_configs(&String::from_utf8_lossy(&bytes));
@@ -826,11 +875,6 @@ impl Workbook {
         );
         debug_assert_eq!(self.sheet_vml.len(), n, "sheet_vml desync");
         debug_assert_eq!(self.raw_sheet_xml.len(), n, "raw_sheet_xml desync");
-        debug_assert_eq!(
-            self.raw_sheet_extensions.len(),
-            n,
-            "raw_sheet_extensions desync"
-        );
         debug_assert_eq!(self.sheet_dirty.len(), n, "sheet_dirty desync");
         debug_assert_eq!(self.sheet_included.len(), n, "sheet_included desync");
         debug_assert_eq!(
@@ -896,7 +940,7 @@ impl Workbook {
             .get(&src_idx)
             .map(crate::stream::StreamedSheetData::try_clone)
             .transpose()?;
-        let cloned_worksheet = if let Some(worksheet) = self.worksheets[src_idx].1.get() {
+        let mut cloned_worksheet = if let Some(worksheet) = self.worksheets[src_idx].1.get() {
             worksheet.clone()
         } else if let Some(raw) = self.raw_sheet_xml[src_idx].as_ref() {
             let xml =
@@ -1253,6 +1297,13 @@ impl Workbook {
             cloned_tables.push((new_path, table));
         }
 
+        let mut copied_rels = source_rels;
+        copied_rels.relationships.retain(|relationship| {
+            relationship.rel_type == rel_types::HYPERLINK
+                || relationship.rel_type == rel_types::DRAWING
+        });
+        drop_unresolved_references(&mut cloned_worksheet, &copied_rels);
+
         let idx = crate::sheet::add_sheet_with_occupied_paths(
             &mut self.workbook_xml,
             &mut self.workbook_rels,
@@ -1274,8 +1325,6 @@ impl Workbook {
                 .and_then(crate::control::strip_form_control_shapes_from_vml),
         );
         self.raw_sheet_xml.push(None);
-        self.raw_sheet_extensions
-            .push(self.raw_sheet_extensions[src_idx].clone());
         self.sheet_dirty.push(true);
         self.sheet_included.push(true);
         self.sheet_materialized.push(true);
@@ -1301,11 +1350,6 @@ impl Workbook {
             self.streamed_sheets.insert(idx, cloned);
         }
 
-        let mut copied_rels = source_rels;
-        copied_rels.relationships.retain(|relationship| {
-            relationship.rel_type == rel_types::HYPERLINK
-                || relationship.rel_type == rel_types::DRAWING
-        });
         if let Some((drawing_path, drawing, drawing_rels, cloned_charts, cloned_images)) =
             cloned_drawing
         {
@@ -1403,7 +1447,8 @@ impl Workbook {
                 name: sheet_name.to_string(),
             });
         }
-        crate::stream::StreamWriter::try_new_validated(sheet_name, limits)
+        let writer = crate::stream::StreamWriter::try_new_validated(sheet_name, limits)?;
+        Ok(writer.with_formula_limits(self.default_formula_limits()))
     }
 
     /// Apply a completed [`StreamWriter`](crate::stream::StreamWriter) to the

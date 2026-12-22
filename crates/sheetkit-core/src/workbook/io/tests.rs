@@ -1,9 +1,8 @@
 use super::atomic::{atomic_write_file_with_sync, SYNC_CALLS};
 use super::open::{read_shared_strings_part, scan_shared_string_text};
 use super::worksheet_emit::{
-    extract_xml_attr, extract_xml_bool_attr, find_extension_list, markup_only,
-    parse_worksheet_control_entries, replace_worksheet_controls, retained_extensions,
-    PIVOT_SLICER_CACHES_EXT_URI,
+    controls_xml, extract_xml_attr, extract_xml_bool_attr, markup_only,
+    parse_worksheet_control_entries,
 };
 use super::*;
 use tempfile::TempDir;
@@ -67,25 +66,6 @@ fn saved_entries_use_a_fixed_modification_time() {
         );
     }
     assert_eq!(saved, workbook.save_to_buffer().unwrap());
-}
-
-#[test]
-fn known_slicer_extensions_are_removed_case_insensitively() {
-    let contents = concat!(
-        "<extLst>",
-        "<ext uri=\"{bbe1a952-aa13-448e-aadc-164f8a28a991}\">",
-        "<x14:slicerCaches/>",
-        "</ext>",
-        "<ext uri=\"{opaque}\"><opaque:payload/></ext>",
-        "</extLst>"
-    );
-
-    let layout = find_extension_list(contents).unwrap();
-    let remaining =
-        retained_extensions(contents, &layout, &["BBE1A952-AA13-448E-AADC-164F8A28A991"]);
-
-    assert!(!remaining.contains("slicerCaches"));
-    assert!(remaining.contains("{opaque}"));
 }
 
 /// Parse `xml` to the end with the strict event reader, panicking on any
@@ -244,46 +224,6 @@ fn many_known_slicer_extensions_are_filtered_in_one_pass() {
 }
 
 #[test]
-fn extension_list_layout_ignores_comments_cdata_and_nested_lists() {
-    let xml = concat!(
-        "<worksheet><conditionalFormatting><cfRule><extLst>",
-        "<ext uri=\"{nested}\"/></extLst></cfRule></conditionalFormatting>",
-        "<extLst><!-- </extLst><ext uri=\"{BBE1A952-AA13-448E-AADC-164F8A28A991}\"> -->",
-        "<![CDATA[</extLst>]]>",
-        "<ext uri=\"{bbe1a952-aa13-448e-aadc-164f8a28a991}\"><a>&lt;/ext&gt;</a></ext>",
-        "<ext uri=\"{opaque}\" note=\"&lt;/extLst&gt;\"/>",
-        "</extLst></worksheet>"
-    );
-
-    let layout = find_extension_list(xml).unwrap();
-    let uris: Vec<&str> = layout
-        .children
-        .iter()
-        .map(|(_, uri)| uri.as_str())
-        .collect();
-    assert_eq!(
-        uris,
-        vec!["{bbe1a952-aa13-448e-aadc-164f8a28a991}", "{opaque}"]
-    );
-    let retained = retained_extensions(xml, &layout, &[PIVOT_SLICER_CACHES_EXT_URI]);
-    assert_eq!(
-        retained,
-        concat!(
-            "<!-- </extLst><ext uri=\"{BBE1A952-AA13-448E-AADC-164F8A28A991}\"> -->",
-            "<![CDATA[</extLst>]]>",
-            "<ext uri=\"{opaque}\" note=\"&lt;/extLst&gt;\"/>"
-        )
-    );
-
-    let fragment = "<extLst><ext uri=\"{opaque}\"><x/></ext></extLst>";
-    let layout = find_extension_list(fragment).unwrap();
-    assert_eq!(
-        &fragment[layout.contents],
-        "<ext uri=\"{opaque}\"><x/></ext>"
-    );
-}
-
-#[test]
 fn worksheet_extension_comment_does_not_cut_saved_extension_list() {
     // A comment containing </extLst> in the retained worksheet
     // extension list must not truncate the list written on save.
@@ -427,7 +367,7 @@ fn retained_control_entries_are_unescaped_once() {
     let entries = parse_worksheet_control_entries(sheet).unwrap();
     assert_eq!(entries, vec![(1025, "rId3".to_string(), "A&B".to_string())]);
 
-    let rewritten = replace_worksheet_controls(sheet.to_string(), &entries).unwrap();
+    let rewritten = controls_xml(&entries).unwrap();
     assert!(rewritten.contains("name=\"A&amp;B\""), "{rewritten}");
     assert_eq!(
         parse_worksheet_control_entries(&rewritten).unwrap(),

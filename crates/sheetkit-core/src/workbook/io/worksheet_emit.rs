@@ -1,205 +1,212 @@
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
+
 use super::*;
+use crate::sparkline::SparklineConfig;
 
-/// Serialize a worksheet with optional sparklines and legacy drawing injected
-/// via string manipulation, avoiding a full WorksheetXml clone.
-pub(crate) fn serialize_worksheet_with_extras(
-    ws: &WorksheetXml,
-    sparklines: &[crate::sparkline::SparklineConfig],
-    legacy_drawing_rid: Option<&str>,
-) -> Result<String> {
-    let body = worksheet_body(ws)?;
+/// GUID of the worksheet extension that holds the sparkline groups.
+const SPARKLINE_EXT_URI: &str = "05C60535-1F16-4fd2-B633-F4F36F0B64E0";
 
-    let closing = "</worksheet>";
-    let ext_xml = if sparklines.is_empty() {
-        String::new()
-    } else {
-        build_sparkline_ext_xml(sparklines)
-    };
-    let legacy_xml = if let Some(rid) = legacy_drawing_rid {
-        format!("<legacyDrawing r:id=\"{rid}\"/>")
-    } else {
-        String::new()
-    };
+/// The worksheet extensions that SheetKit has a model for. A save replaces
+/// these when the model changed; every other extension is written back as it
+/// was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnedExtension {
+    Sparklines,
+    PivotSlicers,
+    TableSlicers,
+}
 
-    if let Some(pos) = body.rfind(closing) {
-        // If injecting a legacy drawing, strip any existing one from the serde output
-        // to avoid duplicates (the original ws.legacy_drawing may already be set).
-        let body_prefix = &body[..pos];
-        let stripped;
-        let prefix = if !legacy_xml.is_empty() {
-            if let Some(ld_start) = body_prefix.find("<legacyDrawing ") {
-                // Find the end of the self-closing element.
-                let ld_end = body_prefix[ld_start..]
-                    .find("/>")
-                    .map(|e| ld_start + e + 2)
-                    .unwrap_or(ld_start);
-                stripped = format!("{}{}", &body_prefix[..ld_start], &body_prefix[ld_end..]);
-                stripped.as_str()
-            } else {
-                body_prefix
-            }
-        } else {
-            body_prefix
+impl OwnedExtension {
+    /// Whether `ext` is this extension; GUIDs compare ASCII case-insensitively.
+    fn holds(self, ext: &XmlFragment) -> bool {
+        let guid = match self {
+            Self::Sparklines => SPARKLINE_EXT_URI,
+            Self::PivotSlicers => PIVOT_SLICER_LIST_EXT_URI,
+            Self::TableSlicers => TABLE_SLICER_LIST_EXT_URI,
         };
-
-        let extra_len = ext_xml.len() + legacy_xml.len();
-        let mut result = String::with_capacity(XML_DECLARATION.len() + 1 + body.len() + extra_len);
-        result.push_str(XML_DECLARATION);
-        result.push('\n');
-        // Clean owners bypass this helper through raw passthrough. Dirty
-        // owners are rebuilt in worksheet schema order without raw merging.
-        if !legacy_xml.is_empty() {
-            if let Some(table_parts_start) = prefix.find("<tableParts") {
-                result.push_str(&prefix[..table_parts_start]);
-                result.push_str(&legacy_xml);
-                result.push_str(&prefix[table_parts_start..]);
-            } else {
-                result.push_str(prefix);
-                result.push_str(&legacy_xml);
-            }
-        } else {
-            result.push_str(prefix);
-        }
-        result.push_str(&ext_xml);
-        result.push_str(closing);
-        Ok(result)
-    } else {
-        Ok(format!("{XML_DECLARATION}\n{body}"))
-    }
-}
-
-pub(super) fn serialize_worksheet_with_slicer_extras(
-    ws: &WorksheetXml,
-    sparklines: &[crate::sparkline::SparklineConfig],
-    legacy_drawing_rid: Option<&str>,
-    raw_sheet: Option<&[u8]>,
-    slicer_rids: &[(&str, Option<bool>)],
-    controls: &[(usize, String, String)],
-    controls_dirty: bool,
-) -> Result<String> {
-    let mut xml = serialize_worksheet_with_extras(ws, sparklines, legacy_drawing_rid)?;
-    if controls_dirty {
-        xml = replace_worksheet_controls(xml, controls)?;
-    }
-    if slicer_rids.is_empty() {
-        // Sparkline groups carry a broad set of optional style, color, and
-        // axis children which the public configuration does not model. When
-        // a structural edit has patched the retained worksheet XML, prefer
-        // that original extension list over rebuilding a reduced group.
-        if let Some(raw_xml) = raw_sheet.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
-            let raw_sparklines = parse_sparklines_from_xml(raw_xml);
-            if raw_sparklines.as_slice() == sparklines {
-                if let Some(raw_ext) = find_extension_list(raw_xml)
-                    .and_then(|layout| raw_xml.get(layout.contents))
-                    .filter(|contents| contents.contains("sparklineGroups"))
-                {
-                    xml = remove_extension_list(xml);
-                    let closing = "</worksheet>";
-                    let position = xml.rfind(closing).ok_or_else(|| {
-                        Error::XmlParse("worksheet closing tag missing".to_string())
-                    })?;
-                    xml.insert_str(position, &format!("<extLst>{raw_ext}</extLst>"));
-                }
-            }
-        }
-        return Ok(xml);
-    }
-    let generated_entries = ext_list_contents(&xml).unwrap_or_default();
-    xml = remove_extension_list(xml);
-    let raw_layout = raw_sheet
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|raw| find_extension_list(raw).map(|layout| (raw, layout)));
-    let table_listed = raw_layout
-        .as_ref()
-        .map(|(raw, layout)| extension_relationship_ids(raw, layout, TABLE_SLICER_LIST_EXT_URI))
-        .unwrap_or_default();
-    let (table_rids, pivot_rids) = partition_slicer_rids(slicer_rids, &table_listed);
-    let raw_entries = raw_layout
-        .map(|(raw, layout)| {
-            retained_extensions(
-                raw,
-                &layout,
-                &[
-                    PIVOT_SLICER_LIST_EXT_URI,
-                    TABLE_SLICER_LIST_EXT_URI,
-                    "05C60535-1F16-4fd2-B633-F4F36F0B64E0",
-                ],
-            )
+        ext.attr("uri").is_some_and(|uri| {
+            uri.to_ascii_lowercase()
+                .contains(&guid.to_ascii_lowercase())
         })
-        .unwrap_or_default();
-    let entries = format!("{raw_entries}{generated_entries}");
-    let slicer_list = |rids: &[&str]| {
-        let slicers = rids
-            .iter()
-            .map(|rid| {
-                format!(
-                    "<x14:slicer r:id=\"{}\" xmlns:r=\"{}\"/>",
-                    quick_xml::escape::escape(*rid),
-                    sheetkit_xml::namespaces::RELATIONSHIPS,
-                )
-            })
-            .collect::<String>();
-        format!(
-            "<x14:slicerList xmlns:x14=\"{}\">{slicers}</x14:slicerList>",
-            sheetkit_xml::namespaces::SLICER_2009
-        )
-    };
-    let mut slicer_entries = String::new();
-    if !pivot_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{PIVOT_SLICER_LIST_EXT_URI}}}\">{}</ext>",
-            slicer_list(&pivot_rids)
-        ));
     }
-    if !table_rids.is_empty() {
-        slicer_entries.push_str(&format!(
-            "<ext uri=\"{{{TABLE_SLICER_LIST_EXT_URI}}}\" xmlns:x15=\"{}\">{}</ext>",
-            sheetkit_xml::namespaces::SLICER_2010,
-            slicer_list(&table_rids)
-        ));
+
+    /// The relationship IDs that this extension names in `list`.
+    fn relationship_ids(self, list: &[XmlFragment]) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        for ext in list.iter().filter(|ext| self.holds(ext)) {
+            collect_ids(ext, &mut ids);
+        }
+        ids
     }
-    let extension = format!("<extLst>{entries}{slicer_entries}</extLst>");
-    let closing = "</worksheet>";
-    let position = xml
-        .rfind(closing)
-        .ok_or_else(|| Error::XmlParse("worksheet closing tag missing".to_string()))?;
-    xml.insert_str(position, &extension);
-    Ok(xml)
 }
 
-pub(super) fn replace_worksheet_controls(
-    mut xml: String,
-    controls: &[(usize, String, String)],
-) -> Result<String> {
-    if let Some(start) = xml.find("<controls") {
-        let end = xml[start..]
-            .find("</controls>")
-            .map(|offset| start + offset + "</controls>".len())
-            .ok_or_else(|| Error::XmlParse("worksheet controls closing tag missing".to_string()))?;
-        xml.replace_range(start..end, "");
+/// Collect every `id` attribute, such as `r:id`, below `fragment`.
+fn collect_ids(fragment: &XmlFragment, ids: &mut HashSet<String>) {
+    for child in &fragment.children {
+        let XmlFragmentChild::Element(element) = child else {
+            continue;
+        };
+        let attributes = element.attributes.iter();
+        ids.extend(
+            attributes
+                .filter(|(name, _)| name.rsplit(':').next() == Some("id"))
+                .map(|(_, value)| value.clone()),
+        );
+        collect_ids(element, ids);
     }
-    if controls.is_empty() {
-        return Ok(xml);
+}
+
+/// The extension list to write for `worksheet`, or `None` when the list it was
+/// read with is still right.
+///
+/// `sparklines` are the sheet's current sparklines, `None` while nothing has
+/// loaded them. `slicers` holds the relationship ID of each slicer part of the
+/// sheet and whether it filters a table. An extension that SheetKit owns is
+/// replaced only when it says something else than these, because the captured
+/// one can hold settings that the model lacks. A replacement takes the position
+/// of the original; a new one is appended.
+pub(super) fn merged_extensions(
+    worksheet: &WorksheetXml,
+    sparklines: Option<&[SparklineConfig]>,
+    slicers: &[(String, Option<bool>)],
+) -> Option<Vec<XmlFragment>> {
+    let captured = worksheet.ext_lst.as_slice();
+    let mut replacements: Vec<(OwnedExtension, Option<XmlFragment>)> = Vec::new();
+    if let Some(sparklines) = sparklines {
+        if captured_sparklines(captured) != sparklines {
+            let extension = (!sparklines.is_empty()).then(|| sparkline_extension(sparklines));
+            replacements.push((OwnedExtension::Sparklines, extension));
+        }
     }
 
+    let table_listed = OwnedExtension::TableSlicers.relationship_ids(captured);
+    let pivot_listed = OwnedExtension::PivotSlicers.relationship_ids(captured);
+    let planned: Vec<(&str, Option<bool>)> = slicers
+        .iter()
+        .map(|(id, is_table)| (id.as_str(), *is_table))
+        .collect();
+    let (table_ids, pivot_ids) = partition_slicer_rids(&planned, &table_listed);
+    for (kind, ids, listed) in [
+        (OwnedExtension::PivotSlicers, pivot_ids, pivot_listed),
+        (OwnedExtension::TableSlicers, table_ids, table_listed),
+    ] {
+        let is_current = if ids.is_empty() {
+            // An extension without slicers has no use.
+            !captured.iter().any(|ext| kind.holds(ext))
+        } else {
+            ids.len() == listed.len() && ids.iter().all(|id| listed.contains(*id))
+        };
+        if !is_current {
+            let extension = (!ids.is_empty()).then(|| slicer_extension(kind, &ids));
+            replacements.push((kind, extension));
+        }
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+
+    let mut merged = Vec::with_capacity(captured.len() + replacements.len());
+    for ext in captured {
+        match replacements.iter_mut().find(|(kind, _)| kind.holds(ext)) {
+            Some((_, replacement)) => merged.extend(replacement.take()),
+            None => merged.push(ext.clone()),
+        }
+    }
+    merged.extend(
+        replacements
+            .into_iter()
+            .filter_map(|(_, replacement)| replacement),
+    );
+    Some(merged)
+}
+
+/// Whether the slicer extensions in `list` name exactly the slicer parts with
+/// the relationship IDs in `slicers`.
+pub(super) fn lists_slicers(list: &[XmlFragment], slicers: &[(String, Option<bool>)]) -> bool {
+    let mut listed = OwnedExtension::PivotSlicers.relationship_ids(list);
+    listed.extend(OwnedExtension::TableSlicers.relationship_ids(list));
+    listed.len() == slicers.len() && slicers.iter().all(|(id, _)| listed.contains(id))
+}
+
+/// The `ext` children of an `extLst` element given as text.
+pub(super) fn parse_extension_list(xml: &str) -> Result<Vec<XmlFragment>> {
+    use sheetkit_xml::raw::{capture_by_rules, CaptureOptions, CaptureRule, NameMatch};
+
+    const RULES: [CaptureRule; 1] = [CaptureRule {
+        id: 0,
+        parents: &["extLst"],
+        name: NameMatch::AnyExcept(&[]),
+    }];
+    let options = CaptureOptions {
+        max_depth: sheetkit_xml::raw::MAX_FRAGMENT_DEPTH,
+        keep_whitespace_text: true,
+    };
+    let captured = capture_by_rules(xml.as_bytes(), &RULES, &[], options, "")
+        .map_err(|error| budget_error_or(Error::XmlParse(error.to_string())))?;
+    Ok(captured.into_iter().map(|item| item.fragment).collect())
+}
+
+/// An element with the given attributes and child elements.
+fn element(name: &str, attributes: &[(&str, &str)], children: Vec<XmlFragment>) -> XmlFragment {
+    XmlFragment {
+        name: name.to_string(),
+        attributes: attributes
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        children: children
+            .into_iter()
+            .map(XmlFragmentChild::Element)
+            .collect(),
+    }
+}
+
+/// The extension that lists the slicer parts with the relationship IDs `ids`.
+fn slicer_extension(kind: OwnedExtension, ids: &[&str]) -> XmlFragment {
+    let slicers = ids
+        .iter()
+        .map(|id| {
+            let attributes = [
+                ("r:id", *id),
+                ("xmlns:r", sheetkit_xml::namespaces::RELATIONSHIPS),
+            ];
+            element("x14:slicer", &attributes, Vec::new())
+        })
+        .collect();
+    let namespace = [("xmlns:x14", sheetkit_xml::namespaces::SLICER_2009)];
+    let list = element("x14:slicerList", &namespace, slicers);
+    if kind == OwnedExtension::TableSlicers {
+        let uri = format!("{{{TABLE_SLICER_LIST_EXT_URI}}}");
+        let attributes = [
+            ("uri", uri.as_str()),
+            ("xmlns:x15", sheetkit_xml::namespaces::SLICER_2010),
+        ];
+        element("ext", &attributes, vec![list])
+    } else {
+        let uri = format!("{{{PIVOT_SLICER_LIST_EXT_URI}}}");
+        element("ext", &[("uri", uri.as_str())], vec![list])
+    }
+}
+
+/// The `controls` element that lists `controls` as `(shapeId, r:id, name)`;
+/// `None` for an empty list.
+pub(super) fn controls_xml(controls: &[(usize, String, String)]) -> Option<String> {
+    if controls.is_empty() {
+        return None;
+    }
     let entries = controls
         .iter()
-        .map(|(shape_id, rid, name)| {
-            format!(
-                "<control shapeId=\"{shape_id}\" r:id=\"{}\" name=\"{}\"/>",
-                quick_xml::escape::escape(rid),
-                quick_xml::escape::escape(name),
-            )
+        .map(|(shape_id, id, name)| {
+            let shape_id = shape_id.to_string();
+            let attributes = [
+                ("shapeId", shape_id.as_str()),
+                ("r:id", id.as_str()),
+                ("name", name.as_str()),
+            ];
+            element("control", &attributes, Vec::new())
         })
-        .collect::<String>();
-    let controls_xml = format!("<controls>{entries}</controls>");
-    let position = xml
-        .find("<tableParts")
-        .or_else(|| xml.find("<extLst"))
-        .or_else(|| xml.rfind("</worksheet>"))
-        .ok_or_else(|| Error::XmlParse("worksheet closing tag missing".to_string()))?;
-    xml.insert_str(position, &controls_xml);
-    Ok(xml)
+        .collect();
+    Some(element("controls", &[], entries).to_xml_string())
 }
 
 /// Parse the `(shapeId, r:id, name)` control entries of retained worksheet
@@ -380,262 +387,101 @@ impl Workbook {
     }
 }
 
-/// Byte range of the `extLst` that ends SheetKit-serialized worksheet markup,
-/// tags included. Lists nested in other elements (conditional formatting
-/// rules, filters, sheet views) are never matched. Limited to generated XML,
-/// where the list is written as the last child without attributes.
-fn generated_extension_list(xml: &str) -> Option<std::ops::Range<usize>> {
-    let end = xml.strip_suffix("</worksheet>")?.len();
-    let body = xml[..end].strip_suffix("</extLst>")?;
-    Some(body.rfind("<extLst>")?..end)
+/// The extension that holds `sparklines`, one group for each.
+fn sparkline_extension(sparklines: &[SparklineConfig]) -> XmlFragment {
+    let groups = sparklines.iter().map(sparkline_group).collect();
+    let namespace = [(
+        "xmlns:xm",
+        "http://schemas.microsoft.com/office/excel/2006/main",
+    )];
+    let groups = element("x14:sparklineGroups", &namespace, groups);
+    let uri = format!("{{{SPARKLINE_EXT_URI}}}");
+    let attributes = [
+        ("xmlns:x14", sheetkit_xml::namespaces::SLICER_2009),
+        ("uri", uri.as_str()),
+    ];
+    element("ext", &attributes, vec![groups])
 }
 
-/// The contents of the list [`generated_extension_list`] finds.
-fn ext_list_contents(xml: &str) -> Option<String> {
-    let list = &xml[generated_extension_list(xml)?];
-    let contents = list.strip_prefix("<extLst>")?.strip_suffix("</extLst>")?;
-    Some(contents.to_string())
-}
-
-/// Remove the list [`generated_extension_list`] finds.
-fn remove_extension_list(mut xml: String) -> String {
-    if let Some(range) = generated_extension_list(&xml) {
-        xml.replace_range(range, "");
-    }
-    xml
-}
-
-/// Byte layout of an `extLst` element located by [`find_extension_list`].
-pub(super) struct ExtensionListLayout {
-    /// Range of the text between the `extLst` start and end tags.
-    pub(super) contents: std::ops::Range<usize>,
-    /// Range and ASCII-lowercased `uri` attribute of each direct `ext` child.
-    pub(super) children: Vec<(std::ops::Range<usize>, String)>,
-}
-
-/// Locate the first `extLst` that is the root element or a direct child of
-/// the root element of `xml` (a whole worksheet or workbook part, or a
-/// retained extension fragment).
-///
-/// Offsets come from the quick-xml reader in a single pass, so markup that
-/// appears inside comments, CDATA, or attribute values is never mistaken
-/// for an element, and nested extension lists (for example inside
-/// conditional-formatting rules) are skipped. Elements are matched by the
-/// unprefixed names `extLst` and `ext` that the regenerated part uses.
-/// Returns `None` when no such element exists or the markup cannot be
-/// parsed.
-pub(super) fn find_extension_list(xml: &str) -> Option<ExtensionListLayout> {
-    use quick_xml::events::Event;
-
-    struct OpenList {
-        contents_start: usize,
-        depth: usize,
-        children: Vec<(std::ops::Range<usize>, String)>,
-        open_child: Option<(usize, String)>,
-    }
-
-    let uri_of = |element: &quick_xml::events::BytesStart<'_>| {
-        element
-            .try_get_attribute("uri")
-            .ok()
-            .flatten()
-            .and_then(|attribute| {
-                quick_xml::escape::unescape(&attribute.value)
-                    .ok()
-                    .map(|value| value.to_ascii_lowercase())
-            })
-            .unwrap_or_default()
-    };
-
-    let mut reader = quick_xml::Reader::from_str(xml);
-    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    let mut depth = 0usize;
-    let mut list: Option<OpenList> = None;
-    loop {
-        let event_start = usize::try_from(reader.buffer_position()).ok()?;
-        let event = reader.read_event().ok()?;
-        let event_end = usize::try_from(reader.buffer_position()).ok()?;
-        match event {
-            Event::Start(element) => {
-                if let Some(open) = list.as_mut() {
-                    if open.depth == 0 && element.name().as_ref() == "ext" {
-                        open.open_child = Some((event_start, uri_of(&element)));
-                    }
-                    open.depth += 1;
-                } else if depth <= 1 && element.name().as_ref() == "extLst" {
-                    list = Some(OpenList {
-                        contents_start: event_end,
-                        depth: 0,
-                        children: Vec::new(),
-                        open_child: None,
-                    });
-                } else {
-                    depth += 1;
-                }
-            }
-            Event::Empty(element) => {
-                if let Some(open) = list.as_mut() {
-                    if open.depth == 0 && element.name().as_ref() == "ext" {
-                        open.children
-                            .push((event_start..event_end, uri_of(&element)));
-                    }
-                } else if depth <= 1 && element.name().as_ref() == "extLst" {
-                    return Some(ExtensionListLayout {
-                        contents: event_end..event_end,
-                        children: Vec::new(),
-                    });
-                }
-            }
-            Event::End(_) => {
-                if let Some(open) = list.as_mut() {
-                    if open.depth == 0 {
-                        let open = list.take()?;
-                        return Some(ExtensionListLayout {
-                            contents: open.contents_start..event_start,
-                            children: open.children,
-                        });
-                    }
-                    open.depth -= 1;
-                    if open.depth == 0 {
-                        if let Some((start, uri)) = open.open_child.take() {
-                            open.children.push((start..event_end, uri));
-                        }
-                    }
-                } else {
-                    depth = depth.saturating_sub(1);
-                }
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
-    }
-}
-
-/// Copy the contents of the extension list in `layout`, dropping every
-/// direct `ext` child whose `uri` contains one of `drop_uris` (ASCII
-/// case-insensitive). Everything else, including comments and whitespace,
-/// is kept byte-for-byte. Runs in one pass over the contents.
-pub(super) fn retained_extensions(
-    xml: &str,
-    layout: &ExtensionListLayout,
-    drop_uris: &[&str],
-) -> String {
-    let drop_uris: Vec<String> = drop_uris
-        .iter()
-        .map(|uri| uri.to_ascii_lowercase())
-        .collect();
-    let mut retained = String::with_capacity(layout.contents.len());
-    let mut cursor = layout.contents.start;
-    for (range, uri) in &layout.children {
-        if drop_uris.iter().any(|drop| uri.contains(drop.as_str())) {
-            retained.push_str(xml.get(cursor..range.start).unwrap_or_default());
-            cursor = range.end;
-        }
-    }
-    retained.push_str(xml.get(cursor..layout.contents.end).unwrap_or_default());
-    retained
-}
-
-/// Collect the unescaped values of every `id` attribute (any prefix, such
-/// as `r:id`) inside the first direct `ext` child of `layout` whose `uri`
-/// contains `uri` (ASCII case-insensitive).
-pub(super) fn extension_relationship_ids(
-    xml: &str,
-    layout: &ExtensionListLayout,
-    uri: &str,
-) -> HashSet<String> {
-    let uri = uri.to_ascii_lowercase();
-    let mut ids = HashSet::new();
-    let Some(block) = layout
-        .children
-        .iter()
-        .find(|(_, child_uri)| child_uri.contains(uri.as_str()))
-        .and_then(|(range, _)| xml.get(range.clone()))
-    else {
-        return ids;
-    };
-    let mut reader = quick_xml::Reader::from_str(block);
-    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    while let Ok(event) = reader.read_event() {
-        match event {
-            quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
-                for attribute in element.attributes().flatten() {
-                    if attribute.key.local_name().as_ref() == "id" {
-                        if let Ok(value) = quick_xml::escape::unescape(&attribute.value) {
-                            ids.insert(value.into_owned());
-                        }
-                    }
-                }
-            }
-            quick_xml::events::Event::Eof => break,
-            _ => {}
-        }
-    }
-    ids
-}
-
-/// Build the extLst XML block for sparklines using manual string construction.
-pub(crate) fn build_sparkline_ext_xml(sparklines: &[crate::sparkline::SparklineConfig]) -> String {
-    use std::fmt::Write;
-    let mut xml = String::new();
-    let _ = write!(
-        xml,
-        "<extLst>\
-         <ext xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" \
-         uri=\"{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}\">\
-         <x14:sparklineGroups \
-         xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\">"
+fn sparkline_group(config: &SparklineConfig) -> XmlFragment {
+    let group = crate::sparkline::config_to_xml_group(config);
+    let line_weight = group.line_weight.map(|weight| weight.to_string());
+    let flags = [
+        ("markers", group.markers),
+        ("high", group.high),
+        ("low", group.low),
+        ("first", group.first),
+        ("last", group.last),
+        ("negative", group.negative),
+        ("displayXAxis", group.display_x_axis),
+    ];
+    let mut attributes = Vec::new();
+    attributes.extend(group.sparkline_type.as_deref().map(|kind| ("type", kind)));
+    attributes.extend(
+        flags
+            .into_iter()
+            .filter(|(_, flag)| *flag == Some(true))
+            .map(|(name, _)| (name, "1")),
     );
-    for config in sparklines {
-        let group = crate::sparkline::config_to_xml_group(config);
-        let _ = write!(xml, "<x14:sparklineGroup");
-        if let Some(ref t) = group.sparkline_type {
-            let _ = write!(xml, " type=\"{t}\"");
-        }
-        if group.markers == Some(true) {
-            let _ = write!(xml, " markers=\"1\"");
-        }
-        if group.high == Some(true) {
-            let _ = write!(xml, " high=\"1\"");
-        }
-        if group.low == Some(true) {
-            let _ = write!(xml, " low=\"1\"");
-        }
-        if group.first == Some(true) {
-            let _ = write!(xml, " first=\"1\"");
-        }
-        if group.last == Some(true) {
-            let _ = write!(xml, " last=\"1\"");
-        }
-        if group.negative == Some(true) {
-            let _ = write!(xml, " negative=\"1\"");
-        }
-        if group.display_x_axis == Some(true) {
-            let _ = write!(xml, " displayXAxis=\"1\"");
-        }
-        if let Some(w) = group.line_weight {
-            let _ = write!(xml, " lineWeight=\"{w}\"");
-        }
-        let _ = write!(xml, "><x14:sparklines>");
-        for sp in &group.sparklines.items {
-            let _ = write!(
-                xml,
-                "<x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline>",
-                quick_xml::escape::escape(&sp.formula),
-                quick_xml::escape::escape(&sp.sqref)
-            );
-        }
-        let _ = write!(xml, "</x14:sparklines></x14:sparklineGroup>");
+    attributes.extend(line_weight.as_deref().map(|weight| ("lineWeight", weight)));
+    let text = |name: &str, value: &str| {
+        let mut element = element(name, &[], Vec::new());
+        element
+            .children
+            .push(XmlFragmentChild::Text(value.to_string()));
+        element
+    };
+    let sparklines = group
+        .sparklines
+        .items
+        .iter()
+        .map(|item| {
+            let children = vec![text("xm:f", &item.formula), text("xm:sqref", &item.sqref)];
+            element("x14:sparkline", &[], children)
+        })
+        .collect();
+    let sparklines = element("x14:sparklines", &[], sparklines);
+    element("x14:sparklineGroup", &attributes, vec![sparklines])
+}
+
+/// The sparklines in the captured extension list of a worksheet.
+pub(crate) fn captured_sparklines(ext_lst: &[XmlFragment]) -> Vec<SparklineConfig> {
+    ext_lst
+        .iter()
+        .flat_map(|ext| parse_sparklines_from_xml(&ext.to_xml_string()))
+        .collect()
+}
+
+/// Move the sparklines in the captured extension list `ext_lst` along with a
+/// structural edit, which keeps the settings that [`SparklineConfig`] lacks.
+/// `data_ranges` and `locations` map each changed reference to its new text.
+pub(crate) fn move_captured_sparklines(
+    ext_lst: &mut [XmlFragment],
+    data_ranges: &HashMap<String, String>,
+    locations: &HashMap<String, String>,
+) {
+    for ext in ext_lst
+        .iter_mut()
+        .filter(|ext| OwnedExtension::Sparklines.holds(ext))
+    {
+        ext.for_each_mut(&mut |element| {
+            let moved = match element.name.as_str() {
+                "xm:f" => data_ranges,
+                "xm:sqref" => locations,
+                _ => return,
+            };
+            if let [XmlFragmentChild::Text(text)] = element.children.as_mut_slice() {
+                if let Some(reference) = moved.get(text.as_str()) {
+                    text.clone_from(reference);
+                }
+            }
+        });
     }
-    let _ = write!(xml, "</x14:sparklineGroups></ext></extLst>");
-    xml
 }
 
 /// Parse sparkline configurations from raw worksheet XML content.
-pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<crate::sparkline::SparklineConfig> {
-    use crate::sparkline::{SparklineConfig, SparklineType};
+pub(crate) fn parse_sparklines_from_xml(xml: &str) -> Vec<SparklineConfig> {
+    use crate::sparkline::SparklineType;
 
     let markup = markup_only(xml);
     let xml = markup.as_ref();
