@@ -300,6 +300,7 @@ fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
         num_fmt,
         fill,
         border,
+        ..Default::default()
     }
 }
 

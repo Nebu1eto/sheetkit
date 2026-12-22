@@ -703,41 +703,41 @@ fn sst(items: &str) -> String {
 
 #[test]
 fn pin_sst_s1_padded_text_without_space_attribute() {
-    check_sst_pins(&[(sst("<si><t> a </t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" a \" }), r: [] }] }")]);
+    check_sst_pins(&[(sst("<si><t> a </t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" a \" }), r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
 fn pin_sst_s2_blank_text() {
     check_sst_pins(&[
-        (sst("<si><t> </t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"\" }), r: [] }] }"),
+        (sst("<si><t> </t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
         (
             sst(r#"<si><t> </t></si><si><t xml:space="preserve">b</t></si>"#),
-            "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" \" }), r: [] }, Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"b\" }), r: [] }] }",
+            "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" \" }), r: [], r_ph: [], phonetic_pr: None }, Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"b\" }), r: [], r_ph: [], phonetic_pr: None }] }",
         ),
     ]);
 }
 
 #[test]
 fn pin_sst_s3_character_reference_space() {
-    check_sst_pins(&[(sst("<si><t>&#32;</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"\" }), r: [] }] }")]);
+    check_sst_pins(&[(sst("<si><t>&#32;</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"\" }), r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
 fn pin_sst_s4_cdata() {
-    check_sst_pins(&[(sst("<si><t><![CDATA[ a<b ]]></t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" a<b \" }), r: [] }] }")]);
+    check_sst_pins(&[(sst("<si><t><![CDATA[ a<b ]]></t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \" a<b \" }), r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
 fn pin_sst_s5_rich_run_properties() {
     check_sst_pins(&[(
         sst(r#"<si><r><rPr><b/><sz val="11"/><color rgb="FF0000FF"/><rFont val="Calibri"/></rPr><t>x</t></r><r><t>y</t></r></si>"#),
-        "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [R { r_pr: Some(RPr { r_font: Some(FontName { val: \"Calibri\" }), family: None, b: Some(BoolVal { val: None }), i: None, strike: None, color: Some(Color { rgb: Some(\"FF0000FF\"), theme: None, tint: None }), sz: Some(FontSize { val: 11.0 }), u: None, vert_align: None, scheme: None }), t: T { xml_space: None, value: \"x\" } }, R { r_pr: None, t: T { xml_space: None, value: \"y\" } }] }] }",
+        "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [R { r_pr: Some(RPr { r_font: Some(FontName { val: \"Calibri\" }), charset: None, family: None, b: Some(BoolVal { val: None }), i: None, strike: None, outline: None, shadow: None, condense: None, extend: None, color: Some(Color { auto: None, indexed: None, rgb: Some(\"FF0000FF\"), theme: None, tint: None }), sz: Some(FontSize { val: 11.0 }), u: None, vert_align: None, scheme: None }), t: T { xml_space: None, value: \"x\" } }, R { r_pr: None, t: T { xml_space: None, value: \"y\" } }], r_ph: [], phonetic_pr: None }] }",
     )]);
 }
 
 #[test]
 fn pin_sst_s6_text_after_runs() {
-    check_sst_pins(&[(sst("<si><r><t>x</t></r><t>y</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"y\" }), r: [R { r_pr: None, t: T { xml_space: None, value: \"x\" } }] }] }")]);
+    check_sst_pins(&[(sst("<si><r><t>x</t></r><t>y</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"y\" }), r: [R { r_pr: None, t: T { xml_space: None, value: \"x\" } }], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
@@ -752,28 +752,28 @@ fn pin_sst_s7_two_texts() {
 fn pin_sst_s8_phonetic_run_after_runs() {
     check_sst_pins(&[(
         sst(r#"<si><r><t>x</t></r><rPh sb="0" eb="1"><t>p</t></rPh></si>"#),
-        "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [R { r_pr: None, t: T { xml_space: None, value: \"x\" } }] }] }",
+        "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [R { r_pr: None, t: T { xml_space: None, value: \"x\" } }], r_ph: [PhoneticText { sb: Some(0), eb: Some(1), t: T { xml_space: None, value: \"p\" } }], phonetic_pr: None }] }",
     )]);
 }
 
 #[test]
 fn pin_sst_s9_phonetic_properties() {
-    check_sst_pins(&[(sst(r#"<si><t>x</t><phoneticPr fontId="1"/></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"x\" }), r: [] }] }")]);
+    check_sst_pins(&[(sst(r#"<si><t>x</t><phoneticPr fontId="1"/></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"x\" }), r: [], r_ph: [], phonetic_pr: Some(XmlFragment { name: \"phoneticPr\", attributes: [(\"fontId\", \"1\")], children: [] }) }] }")]);
 }
 
 #[test]
 fn pin_sst_s10_extension_before_items() {
-    check_sst_pins(&[(sst("<extLst/><si/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [] }] }")]);
+    check_sst_pins(&[(sst("<extLst/><si/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
 fn pin_sst_s11_extension_after_items() {
-    check_sst_pins(&[(sst("<si/><extLst/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [] }] }")]);
+    check_sst_pins(&[(sst("<si/><extLst/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
 fn pin_sst_s12_empty_item() {
-    check_sst_pins(&[(sst("<si/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [] }] }")]);
+    check_sst_pins(&[(sst("<si/>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: None, r: [], r_ph: [], phonetic_pr: None }] }")]);
 }
 
 #[test]
@@ -787,13 +787,13 @@ fn pin_sst_s13_nested_item_in_raw_mode() {
 #[test]
 fn pin_sst_s14_space_attributes() {
     check_sst_pins(&[
-        (sst(r#"<si><t xml:space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [] }] }"),
-        (sst(r#"<si><t xmlns:x="urn:x" x:space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [] }] }"),
+        (sst(r#"<si><t xml:space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [], r_ph: [], phonetic_pr: None }] }"),
+        (sst(r#"<si><t xmlns:x="urn:x" x:space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [], r_ph: [], phonetic_pr: None }] }"),
         (
             sst(r#"<si><t xml:space="preserve" xmlns:x="urn:x" x:space="preserve">a</t></si>"#),
             "Err XmlDeserialize(\"duplicate field `@xml:space`\")",
         ),
-        (sst(r#"<si><t space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [] }] }"),
+        (sst(r#"<si><t space="preserve"> a </t></si>"#), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \" a \" }), r: [], r_ph: [], phonetic_pr: None }] }"),
     ]);
 }
 
@@ -810,22 +810,22 @@ fn pin_sst_s16_content_after_the_root_in_raw_mode() {
     let base = sst(r#"<si><t xml:space="preserve">a</t></si>"#);
     check_sst_pins(&[
         (format!("{base}<bad"), "Err XmlParse(\"syntax error: tag not closed: `>` not found before end of input\")"),
-        (format!("{base}junk"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"a\" }), r: [] }] }"),
-        (format!("{base}<!-- note -->"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"a\" }), r: [] }] }"),
+        (format!("{base}junk"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"a\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
+        (format!("{base}<!-- note -->"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: Some(\"preserve\"), value: \"a\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
         (format!("{base}<si><t>b</t></si>"), "Err XmlDeserialize(\"shared string item count mismatch: parsed 1, scanned 2\")"),
-        (format!("{}<bad", sst("<si><t>a</t></si>")), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\" }), r: [] }] }"),
+        (format!("{}<bad", sst("<si><t>a</t></si>")), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
     ]);
 }
 
 #[test]
 fn pin_sst_s18_shapes_outside_the_fast_path() {
     check_sst_pins(&[
-        (sst("<si>x<t>a</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\" }), r: [] }] }"),
+        (sst("<si>x<t>a</t></si>"), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
         (sst("<si><r><t>a</t></r><x:r xmlns:x=\"urn:x\"><t>b</t></x:r></si>"), "Err XmlDeserialize(\"duplicate field `r`\")"),
         (sst("<si><r><rPr/></r></si>"), "Err XmlDeserialize(\"missing field `t`\")"),
         (sst("<si><t>a<b/></t></si>"), "Err XmlDeserialize(\"duplicate field `$value`\")"),
         (sst("<si><t>&bogus;</t></si>"), "Err XmlDeserialize(\"at 0..5: unrecognized entity `bogus`\")"),
-        (format!("<?xml version=\"1.1\"?>{}", sst("<si><t>a\u{85}b</t></si>")), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\\nb\" }), r: [] }] }"),
+        (format!("<?xml version=\"1.1\"?>{}", sst("<si><t>a\u{85}b</t></si>")), "Ok Sst { xmlns: \"http://schemas.openxmlformats.org/spreadsheetml/2006/main\", count: Some(1), unique_count: Some(1), items: [Si { t: Some(T { xml_space: None, value: \"a\\nb\" }), r: [], r_ph: [], phonetic_pr: None }] }"),
         (sst("<si><r><t>a</t><t>b</t></r></si>"), "Err XmlDeserialize(\"duplicate field `t`\")"),
         (sst(r#"<si><r><rPr><b val="x"/></rPr><t>a</t></r></si>"#), "Err XmlDeserialize(\"invalid boolean: \\\"x\\\"\")"),
         (sst("<si><t>a</t></si><si><t>b</t>"), "Err XmlDeserialize(\"ill-formed document: expected `</si>`, but `</sst>` was found\")"),
@@ -979,8 +979,23 @@ fn sst_child(rng: &mut Rng) -> String {
             ];
             format!("<r>{}{}</r>", rng.pick(&properties), sst_t(rng))
         }
-        7 => r#"<rPh sb="0" eb="1"><t>p</t></rPh>"#.to_string(),
-        8 => r#"<phoneticPr fontId="1"/>"#.to_string(),
+        7 => rng
+            .pick(&[
+                r#"<rPh sb="0" eb="1"><t>p</t></rPh>"#,
+                r#"<rPh sb="0" eb="1"><t xml:space="preserve"> p&amp;_x0041_ </t></rPh>"#,
+                r#"<rPh sb="-1"><u><v/></u>x</rPh>"#,
+                r#"<rPh sb="x" eb="1.5"><t>p<b/>q</t><t>r</t></rPh>"#,
+                r#"<rPh><t> </t><r><t>s</t></r></rPh>"#,
+                "<rPh/>",
+            ])
+            .to_string(),
+        8 => rng
+            .pick(&[
+                r#"<phoneticPr fontId="1"/>"#,
+                r#"<phoneticPr fontId="1" type="Hiragana" alignment="center" a="b"><u/></phoneticPr>"#,
+                "<phoneticPr/>",
+            ])
+            .to_string(),
         _ => rng
             .pick(&["<u/>", " ", "<!--c-->", "<u><v/></u>"])
             .to_string(),
@@ -1042,6 +1057,9 @@ fn sst_direct_reader_takes_the_fast_path_for_common_shapes() {
         sst("<si><r><t>x</t></r><t>y</t></si>"),
         sst(r#"<si><r><t>x</t></r><rPh sb="0" eb="1"><t>p</t></rPh></si>"#),
         sst(r#"<si><t>x</t><phoneticPr fontId="1"/></si>"#),
+        sst(
+            r#"<si><t>x</t><rPh sb="0" eb="1"><t>p</t></rPh><rPh sb="1" eb="2"><t>q</t></rPh></si>"#,
+        ),
         sst("<extLst/><si/>"),
         sst("<si/><extLst/>"),
         format!(r#"<x:sst xmlns:x="{MAIN}"><x:si><x:t>a</x:t></x:si></x:sst>"#),

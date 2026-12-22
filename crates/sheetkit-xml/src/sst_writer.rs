@@ -1,7 +1,7 @@
 //! Direct writer for the shared string table.
 //!
-//! [`write_shared_strings`] writes the table root and every item without
-//! rich-text runs itself, and hands each item with runs to quick-xml's
+//! [`write_shared_strings`] writes the table root and every plain item itself, and
+//! hands each item with rich-text runs or phonetic content to quick-xml's
 //! serializer, so under [`CharPolicy::Keep`] its output equals
 //! `quick_xml::se::to_string` of the equivalent [`Sst`](crate::shared_strings::Sst)
 //! byte for byte. Each text value is encoded as `ST_Xstring` and escaped
@@ -9,8 +9,10 @@
 //! are cleared of characters XML 1.0 cannot carry, so no separate save
 //! filter pass runs over the written markup.
 
+use crate::raw::{XmlFragment, XmlFragmentChild};
 use crate::shared_strings::{
-    BoolVal, Color, FontFamily, FontName, FontScheme, FontSize, RPr, Si, Underline, VertAlign, R, T,
+    BoolVal, Color, FontCharset, FontFamily, FontName, FontScheme, FontSize, PhoneticText, RPr, Si,
+    Underline, VertAlign, R, T,
 };
 use crate::sheet_writer::{CharPolicy, SheetWriteError, WorksheetSink, Writer};
 
@@ -42,8 +44,8 @@ pub enum SharedStringItem<'a> {
 
 /// Writes the shared string table, without the XML declaration, to the sink.
 ///
-/// The root and items without runs go to [`WorksheetSink::direct`] in
-/// pieces of about 64 KiB; an item with runs goes to
+/// The root and plain items go to [`WorksheetSink::direct`] in
+/// pieces of about 64 KiB; an item with runs or phonetic content goes to
 /// [`WorksheetSink::serialized`] as quick-xml writes it. The first sink
 /// error stops the writer and returns [`SheetWriteError::Sink`].
 pub fn write_shared_strings<'a, S: WorksheetSink>(
@@ -74,15 +76,17 @@ pub fn write_shared_strings<'a, S: WorksheetSink>(
                 push_t(&mut writer, xml_space, value);
                 writer.buffer.push_str("</si>");
             }
-            SharedStringItem::Item(Si { t: None, r }) if r.is_empty() => {
+            SharedStringItem::Item(si) if !si.r.is_empty() || si.has_phonetics() => {
+                writer.serialize_element("si", si)?;
+            }
+            SharedStringItem::Item(Si { t: None, .. }) => {
                 writer.buffer.push_str("<si/>");
             }
-            SharedStringItem::Item(Si { t: Some(t), r }) if r.is_empty() => {
+            SharedStringItem::Item(Si { t: Some(t), .. }) => {
                 writer.buffer.push_str("<si>");
                 push_t(&mut writer, t.xml_space.as_deref(), &t.value);
                 writer.buffer.push_str("</si>");
             }
-            SharedStringItem::Item(si) => writer.serialize_element("si", si)?,
         }
         writer.flush_when_full()?;
     }
@@ -169,10 +173,49 @@ fn t_bound(t: &T) -> u64 {
 }
 
 fn si_bound(si: &Si) -> u64 {
-    let Si { t, r } = si;
-    r.iter().fold(
-        MARKUP_BOUND.saturating_add(t.as_ref().map_or(0, t_bound)),
-        |total, run| total.saturating_add(run_bound(run)),
+    let Si {
+        t,
+        r,
+        r_ph,
+        phonetic_pr,
+    } = si;
+    r.iter()
+        .map(run_bound)
+        .chain(r_ph.iter().map(phonetic_text_bound))
+        .chain(phonetic_pr.as_deref().map(fragment_bound))
+        .fold(
+            MARKUP_BOUND.saturating_add(t.as_ref().map_or(0, t_bound)),
+            u64::saturating_add,
+        )
+}
+
+fn phonetic_text_bound(run: &PhoneticText) -> u64 {
+    let PhoneticText { sb: _, eb: _, t } = run;
+    MARKUP_BOUND
+        .saturating_add(U32_TEXT_BOUND.saturating_mul(2))
+        .saturating_add(t_bound(t))
+}
+
+/// The element name is written twice, or once in longer form as the field
+/// name; every byte of it is counted as an escaped one.
+fn fragment_bound(fragment: &XmlFragment) -> u64 {
+    let XmlFragment {
+        name,
+        attributes,
+        children,
+    } = fragment;
+    let attributes = attributes.iter().map(|(name, value)| {
+        MARKUP_BOUND
+            .saturating_add(text_bound(name))
+            .saturating_add(text_bound(value))
+    });
+    let children = children.iter().map(|child| match child {
+        XmlFragmentChild::Element(element) => fragment_bound(element),
+        XmlFragmentChild::Text(text) => text_bound(text),
+    });
+    attributes.chain(children).fold(
+        MARKUP_BOUND.saturating_add(text_bound(name)),
+        u64::saturating_add,
     )
 }
 
@@ -186,10 +229,15 @@ fn run_bound(run: &R) -> u64 {
 fn run_properties_bound(r_pr: &RPr) -> u64 {
     let RPr {
         r_font,
+        charset,
         family,
         b,
         i,
         strike,
+        outline,
+        shadow,
+        condense,
+        extend,
         color,
         sz,
         u,
@@ -199,24 +247,29 @@ fn run_properties_bound(r_pr: &RPr) -> u64 {
     let r_font = r_font.as_ref().map_or(0, |FontName { val }| {
         MARKUP_BOUND.saturating_add(text_bound(val))
     });
+    let charset = charset
+        .as_ref()
+        .map_or(0, |FontCharset { val: _ }| MARKUP_BOUND + U32_TEXT_BOUND);
     let family = family
         .as_ref()
         .map_or(0, |FontFamily { val: _ }| MARKUP_BOUND + U32_TEXT_BOUND);
-    let flags = [b, i, strike]
+    let flags = [b, i, strike, outline, shadow, condense, extend]
         .into_iter()
         .map(|flag| flag.as_ref().map_or(0, |BoolVal { val: _ }| MARKUP_BOUND))
         .fold(0u64, u64::saturating_add);
     let color = color.as_ref().map_or(
         0,
         |Color {
+             auto: _,
+             indexed: _,
              rgb,
              theme: _,
              tint: _,
          }| {
             MARKUP_BOUND
-                .saturating_mul(4)
+                .saturating_mul(6)
                 .saturating_add(optional_text_bound(rgb.as_deref()))
-                .saturating_add(U32_TEXT_BOUND)
+                .saturating_add(U32_TEXT_BOUND.saturating_mul(2))
                 .saturating_add(F64_TEXT_BOUND)
         },
     );
@@ -232,7 +285,9 @@ fn run_properties_bound(r_pr: &RPr) -> u64 {
     let scheme = scheme.as_ref().map_or(0, |FontScheme { val }| {
         MARKUP_BOUND.saturating_add(text_bound(val))
     });
-    [r_font, family, flags, color, sz, u, vert_align, scheme]
-        .into_iter()
-        .fold(MARKUP_BOUND, u64::saturating_add)
+    [
+        r_font, charset, family, flags, color, sz, u, vert_align, scheme,
+    ]
+    .into_iter()
+    .fold(MARKUP_BOUND, u64::saturating_add)
 }

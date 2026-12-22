@@ -28,11 +28,12 @@ pub struct SharedStringTable {
 /// Reverse lookup used to deduplicate insertions.
 #[derive(Debug, Default)]
 struct DedupIndex {
-    /// Plain-text entries (no rich-text runs).
+    /// Entries without rich-text runs or phonetic guides.
     plain: HashMap<Arc<str>, usize>,
-    /// Rich-text entries, keyed on a serialization of the full `Si` (text
-    /// and run formatting) so that a rich entry never collides with a plain
-    /// entry or with differently formatted runs.
+    /// Entries with runs or phonetic guides, keyed on a serialization of the
+    /// full `Si` (text, run formatting, and phonetic content) so that such an
+    /// entry never collides with a plain entry or with one that differs in
+    /// any of these.
     rich: HashMap<String, usize>,
 }
 
@@ -45,7 +46,7 @@ impl DedupIndex {
         };
         for (idx, (text, si)) in data.strings.iter().zip(&data.si_items).enumerate() {
             match si {
-                Some(si) if !si.r.is_empty() => {
+                Some(si) if !si.r.is_empty() || !si.r_ph.is_empty() => {
                     index.rich.entry(rich_key(si)).or_insert(idx);
                 }
                 _ => {
@@ -61,8 +62,8 @@ impl DedupIndex {
 struct SharedStringReadData {
     strings: Vec<Arc<str>>,
     /// Original or constructed Si items, parallel to `strings`.
-    /// `None` for plain-text items added via `add()` / `add_owned()`.
-    si_items: Vec<Option<Si>>,
+    /// `None` for plain-text items; boxed because most items are plain.
+    si_items: Vec<Option<Box<Si>>>,
 }
 
 impl SharedStringTable {
@@ -80,22 +81,23 @@ impl SharedStringTable {
     /// Build from an XML [`Sst`], taking ownership to avoid cloning items.
     ///
     /// Plain-text items consume the `t.value` String directly (zero-copy into
-    /// `Arc<str>`). Rich-text items concatenate direct text and all run texts.
+    /// `Arc<str>`). Rich-text items concatenate direct text and all run texts;
+    /// phonetic text is kept on the item but is not part of its string.
     /// Pre-sizes internal containers. The dedup index is built on the first
     /// insertion.
     pub fn from_sst(sst: Sst) -> Self {
         let cap = sst.items.len();
         let mut strings = Vec::with_capacity(cap);
-        let mut si_items: Vec<Option<Si>> = Vec::with_capacity(cap);
+        let mut si_items: Vec<Option<Box<Si>>> = Vec::with_capacity(cap);
 
         for mut si in sst.items {
             let is_rich = !si.r.is_empty();
             let has_space_attr = si.t.as_ref().is_some_and(|t| t.xml_space.is_some());
-            let preserve_si = is_rich || has_space_attr;
+            let preserve_si = is_rich || has_space_attr || si.has_phonetics();
 
             let text: Arc<str> = if preserve_si {
-                // Rich text or space-preserved: extract text without consuming
-                // the Si, since we need to store it.
+                // Rich, space-preserved, or phonetic: extract text without
+                // consuming the Si, since we need to store it.
                 si_to_string(&si).into()
             } else if let Some(ref mut t) = si.t {
                 // Plain text: take ownership of the string to avoid cloning.
@@ -106,7 +108,7 @@ impl SharedStringTable {
             };
 
             if preserve_si {
-                si_items.push(Some(si));
+                si_items.push(Some(Box::new(si)));
             } else {
                 si_items.push(None);
             }
@@ -131,7 +133,7 @@ impl SharedStringTable {
             .enumerate()
             .map(|(idx, s)| {
                 if let Some(ref si) = self.read_data.si_items[idx] {
-                    si.clone()
+                    Si::clone(si)
                 } else {
                     Si {
                         t: Some(T {
@@ -241,7 +243,7 @@ impl SharedStringTable {
         self.index_mut().rich.insert(key, idx);
         let data = Arc::make_mut(&mut self.read_data);
         data.strings.push(rc);
-        data.si_items.push(Some(si));
+        data.si_items.push(Some(Box::new(si)));
         idx
     }
 
@@ -298,7 +300,8 @@ impl Default for SharedStringTable {
     }
 }
 
-/// Build the dedup key for a rich-text item from its full structure.
+/// Build the dedup key of an item with runs or phonetic guides from its full
+/// structure.
 fn rich_key(si: &Si) -> String {
     format!("{si:?}")
 }
@@ -340,7 +343,7 @@ fn si_to_string(si: &Si) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sheetkit_xml::shared_strings::{Si, Sst, R, T};
 
@@ -946,6 +949,7 @@ mod tests {
                     },
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
         };
 
@@ -954,5 +958,112 @@ mod tests {
         let roundtripped = table.to_sst();
         assert_eq!(roundtripped.items[0].t.as_ref().unwrap().value, " direct ");
         assert_eq!(roundtripped.items[0].r[0].t.value, " rich ");
+    }
+
+    /// A saved workbook whose shared string part is replaced by one holding
+    /// `items`, with A1, A2, ... of Sheet1 showing them in order.
+    pub(crate) fn package_with_shared_strings(items: &str, count: u32) -> Vec<u8> {
+        use std::io::{Read as _, Write as _};
+
+        let mut workbook = crate::workbook::Workbook::new();
+        for row in 1..=count {
+            let value = crate::cell::CellValue::String(format!("text {row}"));
+            workbook
+                .set_cell_value("Sheet1", &format!("A{row}"), value)
+                .unwrap();
+        }
+        let saved = workbook.save_to_buffer().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+        let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().to_string();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            if name == "xl/sharedStrings.xml" {
+                data = format!(
+                    "<sst xmlns=\"{}\">{items}</sst>",
+                    sheetkit_xml::namespaces::SPREADSHEET_ML
+                )
+                .into_bytes();
+            }
+            output
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            output.write_all(&data).unwrap();
+        }
+        output.finish().unwrap().into_inner()
+    }
+
+    /// The shared string part of a saved workbook.
+    pub(crate) fn shared_strings_part(package: &[u8]) -> String {
+        use std::io::Read as _;
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package)).unwrap();
+        let mut part = archive.by_name("xl/sharedStrings.xml").unwrap();
+        let mut xml = String::new();
+        part.read_to_string(&mut xml).unwrap();
+        xml
+    }
+
+    #[test]
+    fn phonetic_guides_stay_out_of_the_value_and_survive_an_edit() {
+        const TOKYO: &str = "\u{6771}\u{4eac}";
+        let furigana = format!(
+            r#"<si><t>{TOKYO}</t><rPh sb="0" eb="2"><t xml:space="preserve"> toukyou</t></rPh><phoneticPr fontId="1" type="Hiragana"/></si>"#
+        );
+        let package = package_with_shared_strings(&furigana, 1);
+        let mut workbook = crate::workbook::Workbook::open_from_buffer(&package).unwrap();
+        let text = crate::cell::CellValue::String(TOKYO.to_string());
+        assert_eq!(workbook.get_cell_value("Sheet1", "A1").unwrap(), text);
+
+        // The same text without a guide is a separate item.
+        workbook
+            .set_cell_value("Sheet1", "B1", text.clone())
+            .unwrap();
+        let saved = workbook.save_to_buffer().unwrap();
+        let xml = shared_strings_part(&saved);
+        assert!(xml.contains(&furigana), "{xml}");
+        assert!(xml.contains(&format!("<si><t>{TOKYO}</t></si>")), "{xml}");
+
+        let reopened = crate::workbook::Workbook::open_from_buffer(&saved).unwrap();
+        for cell in ["A1", "B1"] {
+            assert_eq!(reopened.get_cell_value("Sheet1", cell).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn malformed_phonetic_guides_do_not_prevent_opening() {
+        for guide in [
+            r#"<rPh sb="0" eb="1"/>"#,
+            r#"<rPh sb="-1" eb="x"><t>p</t></rPh>"#,
+            r#"<rPh><u/><t>p<b/>q</t><t>r</t>s</rPh>"#,
+            r#"<phoneticPr/><phoneticPr fontId="x"/>"#,
+        ] {
+            let items = format!("<si><t>a</t>{guide}</si><si><r><t>b</t></r>{guide}</si>");
+            let package = package_with_shared_strings(&items, 2);
+            let workbook = crate::workbook::Workbook::open_from_buffer(&package)
+                .unwrap_or_else(|error| panic!("{guide}: {error}"));
+            for (cell, text) in [("A1", "a"), ("A2", "b")] {
+                let value = workbook.get_cell_value("Sheet1", cell).unwrap();
+                assert_eq!(value.to_string(), text, "{guide}");
+            }
+            let saved = workbook.save_to_buffer().unwrap();
+            crate::workbook::Workbook::open_from_buffer(&saved)
+                .unwrap_or_else(|error| panic!("{guide}: {error}"));
+        }
+    }
+
+    #[test]
+    fn dedup_separates_guides_but_reuses_items_with_settings_only() {
+        let part = concat!(
+            r#"<sst><si><t>a</t><rPh sb="0" eb="1"><t>x</t></rPh></si>"#,
+            r#"<si><t>b</t><phoneticPr fontId="1"/></si></sst>"#
+        );
+        let mut table = SharedStringTable::from_sst(quick_xml::de::from_str(part).unwrap());
+        assert_eq!(table.add("b"), 1);
+        assert_eq!(table.add("a"), 2);
+        assert_eq!(table.get(0), Some("a"));
+        assert_eq!(table.to_sst().items[0].r_ph[0].t.value, "x");
     }
 }

@@ -897,6 +897,7 @@ fn alignment_style_to_xml(align: &AlignmentStyle) -> Alignment {
         } else {
             None
         },
+        ..Default::default()
     }
 }
 

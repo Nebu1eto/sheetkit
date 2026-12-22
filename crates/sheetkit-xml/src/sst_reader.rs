@@ -11,6 +11,7 @@ use std::num::NonZeroUsize;
 
 use quick_xml::de::Deserializer;
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::NamespaceResolver;
 use quick_xml::{DeError, Reader, XmlVersion};
 use serde::Deserialize;
 
@@ -19,7 +20,7 @@ use crate::serde_emulation::{
     attr_value, attribute_key, contains, declared_version, is_xml_space, local_name,
     parse_simple_str, visit_attributes, Ns, SkipBuffer, TextRun,
 };
-use crate::shared_strings::{RPr, Si, Sst, R, T};
+use crate::shared_strings::{PhoneticProperties, PhoneticText, RPr, Si, Sst, R, T};
 
 /// Options of [`read_shared_strings`].
 pub struct SstReadOptions {
@@ -231,9 +232,11 @@ impl<'a> Parser<'a> {
         visit_attributes(start, &mut (), |(), _| Ok(())).ok()?;
         let mut t: Option<T> = None;
         let mut runs = Vec::new();
+        let mut item = Si::default();
         let mut list: Option<(usize, usize)> = None;
         if !empty {
             loop {
+                let before = position(&self.reader)?;
                 let event = self.next()?;
                 match event {
                     Event::Start(ref child) | Event::Empty(ref child) => {
@@ -267,6 +270,20 @@ impl<'a> Parser<'a> {
                                 }
                                 runs.push(run);
                             }
+                            "rPh" => {
+                                let run: PhoneticText =
+                                    self.phonetic(child, child_empty, list.is_some(), before)?;
+                                if !item.push_phonetic_text(run) {
+                                    return None;
+                                }
+                            }
+                            "phoneticPr" if item.phonetic_pr.is_none() => {
+                                let PhoneticProperties(properties) =
+                                    self.phonetic(child, child_empty, list.is_some(), before)?;
+                                if !item.set_phonetic_properties(properties) {
+                                    return None;
+                                }
+                            }
                             _ if list.is_some() => self.set_aside(child, child_empty, Level::Si)?,
                             _ => self.ignore(child, child_empty)?,
                         }
@@ -280,7 +297,30 @@ impl<'a> Parser<'a> {
         }
         self.skip.release_inner();
         self.ns.pop();
-        Some(Si { t, r: runs })
+        item.t = t;
+        item.r = runs;
+        Some(item)
+    }
+
+    /// Read phonetic content of an item: pass over it as over any element
+    /// next to the text and runs, then parse its exact bytes with serde.
+    fn phonetic<P: Deserialize<'a>>(
+        &mut self,
+        start: &BytesStart<'a>,
+        empty: bool,
+        in_list: bool,
+        from: usize,
+    ) -> Option<P> {
+        if may_nil(start) {
+            return None;
+        }
+        let snapshot = self.ns.snapshot();
+        if in_list {
+            self.set_aside(start, empty, Level::Si)?;
+        } else {
+            self.ignore(start, empty)?;
+        }
+        self.parse_from(from, snapshot)
     }
 
     fn run(&mut self, start: &BytesStart<'a>, empty: bool) -> Option<R> {
@@ -338,12 +378,22 @@ impl<'a> Parser<'a> {
                 self.reader.read_to_end(start.name()).ok()?;
             }
         }
+        self.parse_from(from, snapshot)
+    }
+
+    /// Parse the element between `from` and the current position with serde, in
+    /// the namespace scope `snapshot`.
+    fn parse_from<P: Deserialize<'a>>(
+        &self,
+        from: usize,
+        snapshot: NamespaceResolver,
+    ) -> Option<P> {
         let to = position(&self.reader)?;
         let xml = std::str::from_utf8(self.bytes.get(from..to)?).ok()?;
         let mut deserializer = Deserializer::from_str(xml);
         deserializer.event_buffer_size(self.skip.limit());
         *deserializer.resolver_mut() = snapshot;
-        RPr::deserialize(&mut deserializer).ok()
+        P::deserialize(&mut deserializer).ok()
     }
 
     /// A `t` element: its value and the number of text runs inside it.

@@ -93,14 +93,20 @@ pub fn run_to_xml(run: &RichTextRun) -> R {
     }
 }
 
+/// Whether an on/off run property is set: the element is present and its
+/// `val`, `true` when omitted, is not false.
+fn is_on(property: Option<&BoolVal>) -> bool {
+    property.is_some_and(|flag| flag.val.unwrap_or(true))
+}
+
 /// Convert an XML `<r>` element into a high-level [`RichTextRun`].
 pub fn xml_to_run(r: &R) -> RichTextRun {
     let (font, size, bold, italic, color) = if let Some(ref rpr) = r.r_pr {
         (
             rpr.r_font.as_ref().map(|f| f.val.clone()),
             rpr.sz.as_ref().map(|s| s.val),
-            rpr.b.is_some(),
-            rpr.i.is_some(),
+            is_on(rpr.b.as_ref()),
+            is_on(rpr.i.as_ref()),
             rpr.color.as_ref().and_then(|c| c.rgb.clone()),
         )
     } else {
@@ -257,5 +263,29 @@ mod tests {
         };
         let xml_r = run_to_xml(&run);
         assert_eq!(xml_r.t.xml_space, Some("preserve".to_string()));
+    }
+
+    #[test]
+    fn explicit_false_run_properties_are_read_by_value_and_kept() {
+        use crate::sst::tests::{package_with_shared_strings, shared_strings_part};
+
+        let items = r#"<si><r><rPr><b val="0"/><i val="false"/></rPr><t>off</t></r><r><rPr><b/><i val="1"/></rPr><t>on</t></r></si>"#;
+        let package = package_with_shared_strings(items, 1);
+        let workbook = crate::workbook::Workbook::open_from_buffer(&package).unwrap();
+        let saved = workbook.save_to_buffer().unwrap();
+        let part = shared_strings_part(&saved);
+        assert!(
+            part.contains(r#"<b val="false"/><i val="false"/>"#),
+            "{part}"
+        );
+        for bytes in [package, saved] {
+            let workbook = crate::workbook::Workbook::open_from_buffer(&bytes).unwrap();
+            let runs = workbook
+                .get_cell_rich_text("Sheet1", "A1")
+                .unwrap()
+                .unwrap();
+            let flags: Vec<_> = runs.iter().map(|run| (run.bold, run.italic)).collect();
+            assert_eq!(flags, [(false, false), (true, true)]);
+        }
     }
 }

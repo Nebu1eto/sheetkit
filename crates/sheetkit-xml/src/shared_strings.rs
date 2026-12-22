@@ -2,9 +2,17 @@
 //!
 //! Represents `xl/sharedStrings.xml` in the OOXML package.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
 
+use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::element_budget;
 use crate::namespaces;
+use crate::raw::XmlFragment;
+pub use crate::styles::{
+    BoolVal, Color, FontCharset, FontFamily, FontName, FontScheme, FontSize, Underline, VertAlign,
+};
 
 /// Shared String Table root element (`xl/sharedStrings.xml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,19 +39,245 @@ pub struct Sst {
 }
 
 /// Shared String Item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+///
+/// Phonetic content is not part of the item's text. It is read leniently: a
+/// malformed `rPh` or `phoneticPr` keeps what it can instead of failing the part.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct Si {
     /// Plain text content.
     #[serde(rename = "t", skip_serializing_if = "Option::is_none")]
     pub t: Option<T>,
 
     /// Rich text runs (formatted text).
-    #[serde(
-        rename = "r",
-        default,
-        deserialize_with = "crate::element_budget::deserialize_vec"
-    )]
+    #[serde(rename = "r")]
     pub r: Vec<R>,
+
+    /// Phonetic guides (furigana) over parts of the text.
+    #[serde(rename = "rPh")]
+    pub r_ph: Vec<PhoneticText>,
+
+    /// Display settings of the phonetic guides, kept as raw XML; boxed
+    /// because most tables have none.
+    #[serde(rename = "phoneticPr", skip_serializing_if = "Option::is_none")]
+    pub phonetic_pr: Option<Box<XmlFragment>>,
+}
+
+/// Element name of [`Si::phonetic_pr`].
+const PHONETIC_PR: &str = "phoneticPr";
+
+/// The runs of an item, charged to the element budget.
+struct Runs(Vec<R>);
+
+impl<'de> Deserialize<'de> for Runs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        element_budget::deserialize_vec(deserializer).map(Self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Si {
+    /// Like the derived implementation for `t` and `r`. Every `rPh` is read on
+    /// its own rather than as a list, so no sibling is buffered for it.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SiVisitor;
+
+        impl<'de> Visitor<'de> for SiVisitor {
+            type Value = Si;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct Si")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Si, A::Error> {
+                let mut t: Option<Option<T>> = None;
+                let mut r: Option<Runs> = None;
+                let mut item = Si::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "t" if t.is_some() => return Err(A::Error::duplicate_field("t")),
+                        "t" => t = Some(map.next_value()?),
+                        "r" if r.is_some() => return Err(A::Error::duplicate_field("r")),
+                        "r" => r = Some(map.next_value()?),
+                        "rPh" => {
+                            let run = map.next_value()?;
+                            if !item.push_phonetic_text(run) {
+                                return Err(element_budget::exhausted());
+                            }
+                        }
+                        PHONETIC_PR if item.phonetic_pr.is_none() => {
+                            let PhoneticProperties(properties) = map.next_value()?;
+                            if !item.set_phonetic_properties(properties) {
+                                return Err(element_budget::exhausted());
+                            }
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                item.t = t.flatten();
+                item.r = r.map_or_else(Vec::new, |Runs(runs)| runs);
+                Ok(item)
+            }
+        }
+
+        deserializer.deserialize_struct("Si", &["t", "r", "rPh", PHONETIC_PR], SiVisitor)
+    }
+}
+
+impl Si {
+    /// Whether the item holds phonetic guides or their display settings.
+    pub fn has_phonetics(&self) -> bool {
+        !self.r_ph.is_empty() || self.phonetic_pr.is_some()
+    }
+
+    /// Keep `run`; `false` when the element budget is exhausted.
+    pub(crate) fn push_phonetic_text(&mut self, run: PhoneticText) -> bool {
+        self.r_ph.push(run);
+        element_budget::charge(std::mem::size_of::<PhoneticText>() as u64)
+    }
+
+    /// Keep `properties`; `false` when the element budget is exhausted.
+    pub(crate) fn set_phonetic_properties(&mut self, properties: XmlFragment) -> bool {
+        let bytes = properties.retained_bytes() as u64;
+        self.phonetic_pr = Some(Box::new(properties));
+        element_budget::charge(bytes)
+    }
+}
+
+/// A phonetic guide (`rPh`) of a shared string item.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct PhoneticText {
+    /// First character of the base text the guide applies to.
+    #[serde(rename = "@sb", skip_serializing_if = "Option::is_none")]
+    pub sb: Option<u32>,
+
+    /// End (exclusive) of the base text the guide applies to.
+    #[serde(rename = "@eb", skip_serializing_if = "Option::is_none")]
+    pub eb: Option<u32>,
+
+    /// The phonetic text.
+    #[serde(rename = "t")]
+    pub t: T,
+}
+
+impl<'de> Deserialize<'de> for PhoneticText {
+    /// Unparsable positions read as absent, a missing `t` as empty text; only
+    /// the first `t` counts and other content is ignored.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PhoneticTextVisitor;
+
+        impl<'de> Visitor<'de> for PhoneticTextVisitor {
+            type Value = PhoneticText;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a phonetic run")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let (mut sb, mut eb, mut t) = (None, None, None);
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "@sb" => sb = map.next_value::<String>()?.trim().parse().ok(),
+                        "@eb" => eb = map.next_value::<String>()?.trim().parse().ok(),
+                        "t" if t.is_none() => {
+                            let LenientText(text) = map.next_value()?;
+                            t = Some(text);
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(PhoneticText {
+                    sb,
+                    eb,
+                    t: t.unwrap_or_default(),
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("PhoneticText", &["@sb", "@eb", "t"], PhoneticTextVisitor)
+    }
+}
+
+/// A `t` element whose child elements, invalid there, are ignored.
+struct LenientText(T);
+
+impl<'de> Deserialize<'de> for LenientText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+
+        impl<'de> Visitor<'de> for TextVisitor {
+            type Value = LenientText;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a text element")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut xml_space = None;
+                let mut value = String::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "@xml:space" | "@space" => xml_space = Some(map.next_value()?),
+                        "$text" => value.push_str(&map.next_value::<String>()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                let value = crate::xstring::decode_owned(value);
+                Ok(LenientText(T { xml_space, value }))
+            }
+        }
+
+        deserializer.deserialize_struct("T", &["@xml:space", "@space", "$text"], TextVisitor)
+    }
+}
+
+/// The attributes of `phoneticPr` that the schema defines, as a fragment.
+pub(crate) struct PhoneticProperties(pub(crate) XmlFragment);
+
+impl<'de> Deserialize<'de> for PhoneticProperties {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PropertiesVisitor;
+
+        impl<'de> Visitor<'de> for PropertiesVisitor {
+            type Value = PhoneticProperties;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("phonetic properties")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut properties = XmlFragment {
+                    name: PHONETIC_PR.to_string(),
+                    ..Default::default()
+                };
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.strip_prefix('@') {
+                        Some(name @ ("fontId" | "type" | "alignment"))
+                            if properties.attr(name).is_none() =>
+                        {
+                            properties
+                                .attributes
+                                .push((name.to_string(), map.next_value()?));
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(PhoneticProperties(properties))
+            }
+        }
+
+        deserializer.deserialize_struct(
+            PHONETIC_PR,
+            &["@fontId", "@type", "@alignment"],
+            PropertiesVisitor,
+        )
+    }
 }
 
 /// Text element with optional space preservation.
@@ -84,6 +318,15 @@ pub struct RPr {
     #[serde(rename = "rFont", skip_serializing_if = "Option::is_none")]
     pub r_font: Option<FontName>,
 
+    /// Character set of the font.
+    #[serde(
+        rename = "charset",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_charset"
+    )]
+    pub charset: Option<FontCharset>,
+
     #[serde(rename = "family", skip_serializing_if = "Option::is_none")]
     pub family: Option<FontFamily>,
 
@@ -95,6 +338,42 @@ pub struct RPr {
 
     #[serde(rename = "strike", skip_serializing_if = "Option::is_none")]
     pub strike: Option<BoolVal>,
+
+    /// Outlined characters.
+    #[serde(
+        rename = "outline",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_flag"
+    )]
+    pub outline: Option<BoolVal>,
+
+    /// Shadowed characters.
+    #[serde(
+        rename = "shadow",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_flag"
+    )]
+    pub shadow: Option<BoolVal>,
+
+    /// Condensed text (Macintosh only).
+    #[serde(
+        rename = "condense",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_flag"
+    )]
+    pub condense: Option<BoolVal>,
+
+    /// Extended text (Macintosh only).
+    #[serde(
+        rename = "extend",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_flag"
+    )]
+    pub extend: Option<BoolVal>,
 
     #[serde(rename = "color", skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
@@ -110,73 +389,6 @@ pub struct RPr {
 
     #[serde(rename = "scheme", skip_serializing_if = "Option::is_none")]
     pub scheme: Option<FontScheme>,
-}
-
-/// Boolean value wrapper.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BoolVal {
-    #[serde(
-        rename = "@val",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
-    pub val: Option<bool>,
-}
-
-/// Underline style.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Underline {
-    #[serde(rename = "@val", skip_serializing_if = "Option::is_none")]
-    pub val: Option<String>,
-}
-
-/// Vertical text alignment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VertAlign {
-    #[serde(rename = "@val")]
-    pub val: String,
-}
-
-/// Font size.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FontSize {
-    #[serde(rename = "@val")]
-    pub val: f64,
-}
-
-/// Color.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Color {
-    #[serde(rename = "@rgb", skip_serializing_if = "Option::is_none")]
-    pub rgb: Option<String>,
-
-    #[serde(rename = "@theme", skip_serializing_if = "Option::is_none")]
-    pub theme: Option<u32>,
-
-    #[serde(rename = "@tint", skip_serializing_if = "Option::is_none")]
-    pub tint: Option<f64>,
-}
-
-/// Font name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FontName {
-    #[serde(rename = "@val")]
-    pub val: String,
-}
-
-/// Font family.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FontFamily {
-    #[serde(rename = "@val")]
-    pub val: u32,
-}
-
-/// Font scheme.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FontScheme {
-    #[serde(rename = "@val")]
-    pub val: String,
 }
 
 impl Default for Sst {
@@ -424,5 +636,95 @@ mod tests {
         assert!(xml.contains("<si>"));
         assert!(xml.contains("<t>"));
         assert!(xml.contains("test"));
+    }
+
+    /// Parse with serde and with the direct reader, which must agree.
+    fn parse_both(xml: &str) -> Sst {
+        let serde: Sst = quick_xml::de::from_str(xml).unwrap();
+        let options = crate::sst_reader::SstReadOptions {
+            raw_text: xml.contains(":space"),
+            event_buffer_limit: None,
+        };
+        let direct = crate::sst_reader::read_shared_strings(xml.as_bytes(), &options)
+            .unwrap()
+            .unwrap_or_else(|| panic!("left to serde: {xml}"));
+        assert_eq!(direct, serde, "{xml}");
+        serde
+    }
+
+    #[test]
+    fn rich_shared_strings_reserialize_without_loss() {
+        let xml = concat!(
+            r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">"#,
+            r#"<si><t>&#26481;</t><rPh sb="0" eb="1"><t xml:space="preserve"> x_x0041_</t></rPh><rPh sb="1" eb="2"><t>y</t></rPh><phoneticPr fontId="1" type="Hiragana" alignment="center"/></si>"#,
+            r#"<si><r><rPr><rFont val="MS Gothic"/><charset val="128"/><outline/><shadow/><condense val="0"/><extend/><color indexed="10"/><sz val="11"/></rPr><t>r</t></r><rPh sb="0" eb="1"><t>z</t></rPh><phoneticPr fontId="2"/></si>"#,
+            "</sst>"
+        );
+        let sst = parse_both(xml);
+        assert_eq!(sst.items[0].r_ph[0].t.value, " xA");
+        assert_eq!(sst.items[0].t.as_ref().unwrap().value, "\u{6771}");
+        let written = quick_xml::se::to_string(&sst).unwrap();
+        assert_eq!(
+            crate::styles::xml_inventory(&written),
+            crate::styles::xml_inventory(
+                &xml.replace("x_x0041_", "xA")
+                    .replace("&#26481;", "\u{6771}")
+            )
+        );
+        assert!(written.contains(r#"<rFont val="MS Gothic"/><charset val="128"/><outline/>"#));
+        assert_eq!(parse_both(&written), sst);
+    }
+
+    #[test]
+    fn malformed_phonetic_content_keeps_what_it_can() {
+        let run = |sb, eb, value: &str| PhoneticText {
+            sb,
+            eb,
+            t: T {
+                xml_space: None,
+                value: value.to_string(),
+            },
+        };
+        for (guide, expected) in [
+            (r#"<rPh sb="0" eb="1"/>"#, run(Some(0), Some(1), "")),
+            (
+                r#"<rPh sb="-1" eb="1.5"><t>p</t></rPh>"#,
+                run(None, None, "p"),
+            ),
+            (
+                "<rPh><u><v/></u>x<t>p<b/>q</t><t>r</t></rPh>",
+                run(None, None, "pq"),
+            ),
+        ] {
+            for text in ["<t>a</t>", "<r><t>a</t></r>"] {
+                let sst = parse_both(&format!("<sst><si>{text}{guide}</si></sst>"));
+                assert_eq!(
+                    sst.items[0].r_ph,
+                    std::slice::from_ref(&expected),
+                    "{guide}"
+                );
+            }
+        }
+        let sst = parse_both(
+            r#"<sst><si><t>a</t><phoneticPr fontId="1" a="b"><u/></phoneticPr><phoneticPr fontId="2"/></si></sst>"#,
+        );
+        let properties = sst.items[0].phonetic_pr.as_ref().unwrap();
+        assert_eq!(properties.to_xml_string(), r#"<phoneticPr fontId="1"/>"#);
+    }
+
+    #[test]
+    fn phonetic_content_is_charged_to_the_element_budget() {
+        let guides = "<rPh><t>p</t></rPh>".repeat(100);
+        for xml in [
+            format!("<sst><si><t>a</t>{guides}</si></sst>"),
+            format!(
+                r#"<sst><si><t>a</t><phoneticPr fontId="{}"/></si></sst>"#,
+                "1".repeat(4096)
+            ),
+        ] {
+            let _scope = element_budget::ElementBudgetScope::enter(4096);
+            assert!(quick_xml::de::from_str::<Sst>(&xml).is_err());
+            assert!(element_budget::violation().is_some());
+        }
     }
 }

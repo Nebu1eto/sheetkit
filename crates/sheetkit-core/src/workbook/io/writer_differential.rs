@@ -6,9 +6,10 @@ use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
+use sheetkit_xml::raw::XmlFragment;
 use sheetkit_xml::shared_strings::{
-    BoolVal, Color, FontFamily, FontName, FontScheme, FontSize, RPr, Si, Sst, Underline, VertAlign,
-    R, T,
+    BoolVal, Color, FontCharset, FontFamily, FontName, FontScheme, FontSize, PhoneticText, RPr, Si,
+    Sst, Underline, VertAlign, R, T,
 };
 use sheetkit_xml::sheet_writer::{worksheet_to_string, write_worksheet, CharPolicy, WorksheetSink};
 use sheetkit_xml::sst_writer::{shared_strings_len_bound, write_shared_strings};
@@ -1791,24 +1792,33 @@ fn generated_t(rng: &mut XorShift) -> T {
     }
 }
 
+fn generated_flag(rng: &mut XorShift) -> BoolVal {
+    BoolVal {
+        val: maybe(rng, 50, |rng| rng.chance(50)),
+    }
+}
+
 fn generated_run_properties(rng: &mut XorShift) -> RPr {
     RPr {
+        charset: maybe(rng, 20, |rng| FontCharset {
+            val: generated_u32(rng),
+        }),
+        outline: maybe(rng, 20, generated_flag),
+        shadow: maybe(rng, 20, generated_flag),
+        condense: maybe(rng, 20, generated_flag),
+        extend: maybe(rng, 20, generated_flag),
         r_font: maybe(rng, 40, |rng| FontName {
             val: generated_text(rng),
         }),
         family: maybe(rng, 30, |rng| FontFamily {
             val: generated_u32(rng),
         }),
-        b: maybe(rng, 30, |rng| BoolVal {
-            val: maybe(rng, 50, |rng| rng.chance(50)),
-        }),
-        i: maybe(rng, 30, |rng| BoolVal {
-            val: maybe(rng, 50, |rng| rng.chance(50)),
-        }),
-        strike: maybe(rng, 30, |rng| BoolVal {
-            val: maybe(rng, 50, |rng| rng.chance(50)),
-        }),
+        b: maybe(rng, 30, generated_flag),
+        i: maybe(rng, 30, generated_flag),
+        strike: maybe(rng, 30, generated_flag),
         color: maybe(rng, 30, |rng| Color {
+            auto: maybe(rng, 20, |rng| rng.chance(50)),
+            indexed: maybe(rng, 20, generated_u32),
             rgb: maybe(rng, 50, generated_text),
             theme: maybe(rng, 50, generated_u32),
             tint: maybe(rng, 50, generated_f64),
@@ -1828,8 +1838,22 @@ fn generated_run_properties(rng: &mut XorShift) -> RPr {
     }
 }
 
+fn generated_phonetic_properties(rng: &mut XorShift) -> Box<XmlFragment> {
+    let names = ["fontId", "type", "alignment"];
+    let count = rng.index(names.len() + 1);
+    Box::new(XmlFragment {
+        name: "phoneticPr".to_string(),
+        attributes: names[..count]
+            .iter()
+            .map(|name| (name.to_string(), generated_text(rng)))
+            .collect(),
+        ..Default::default()
+    })
+}
+
 fn generated_si(rng: &mut XorShift) -> Si {
     let runs = if rng.chance(30) { 1 + rng.index(3) } else { 0 };
+    let guides = if rng.chance(20) { 1 + rng.index(3) } else { 0 };
     Si {
         t: maybe(rng, 80, generated_t),
         r: (0..runs)
@@ -1838,6 +1862,14 @@ fn generated_si(rng: &mut XorShift) -> Si {
                 t: generated_t(rng),
             })
             .collect(),
+        r_ph: (0..guides)
+            .map(|_| PhoneticText {
+                sb: maybe(rng, 80, generated_u32),
+                eb: maybe(rng, 80, generated_u32),
+                t: generated_t(rng),
+            })
+            .collect(),
+        phonetic_pr: maybe(rng, 15, generated_phonetic_properties),
     }
 }
 
@@ -1934,13 +1966,21 @@ fn shared_strings_writer_matches_save_filter_exhaustively() {
 #[test]
 fn shared_strings_bound_covers_widest_values() {
     let wide = "\u{1}_x0041_\"".repeat(40);
+    let flag = || Some(BoolVal { val: Some(false) });
     let full = RPr {
+        charset: Some(FontCharset { val: u32::MAX }),
+        outline: flag(),
+        shadow: flag(),
+        condense: flag(),
+        extend: flag(),
         r_font: Some(FontName { val: wide.clone() }),
         family: Some(FontFamily { val: u32::MAX }),
-        b: Some(BoolVal { val: Some(false) }),
-        i: Some(BoolVal { val: Some(false) }),
-        strike: Some(BoolVal { val: Some(false) }),
+        b: flag(),
+        i: flag(),
+        strike: flag(),
         color: Some(Color {
+            auto: Some(false),
+            indexed: Some(u32::MAX),
             rgb: Some(wide.clone()),
             theme: Some(u32::MAX),
             tint: Some(-5e-324),
@@ -1964,6 +2004,19 @@ fn shared_strings_bound_covers_widest_values() {
                 value: wide.clone(),
             },
         }],
+        r_ph: vec![PhoneticText {
+            sb: Some(u32::MAX),
+            eb: Some(u32::MAX),
+            t: T {
+                xml_space: Some(wide.clone()),
+                value: wide.clone(),
+            },
+        }],
+        phonetic_pr: Some(Box::new(XmlFragment {
+            name: "phoneticPr".to_string(),
+            attributes: vec![("fontId".to_string(), wide.clone())],
+            ..Default::default()
+        })),
     }]);
     table.add(&wide);
     table.add(&format!(" {wide} "));

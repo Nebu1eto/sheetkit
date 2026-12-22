@@ -1,11 +1,138 @@
 //! Styles XML schema structures.
 //!
-//! Represents `xl/styles.xml` in the OOXML package.
-//! Minimal implementation for Phase 1 with Excel-compatible default styles.
+//! Represents `xl/styles.xml` in the OOXML package. Read a part with
+//! [`parse_stylesheet_xml`]: plain serde ignores the content that the model keeps
+//! as raw fragments (colors, table style definitions, extension lists).
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
+
+use quick_xml::events::Event;
+use quick_xml::DeError;
+use serde::de::Visitor;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::namespaces;
+use crate::raw::{
+    capture_by_rules, local_name, name_prefix, read_attributes, CaptureOptions, CaptureRule,
+    NameMatch, PartSource, XmlFragment, MAX_FRAGMENT_DEPTH,
+};
+
+/// Deserialize an optional attribute whose unparsable values read as absent,
+/// so that one bad value does not make the whole part unreadable.
+fn lenient<'de, D: Deserializer<'de>, V>(
+    deserializer: D,
+    parse: fn(&str) -> Option<V>,
+) -> Result<Option<V>, D::Error> {
+    struct Lenient<V>(fn(&str) -> Option<V>, PhantomData<V>);
+
+    impl<V> Visitor<'_> for Lenient<V> {
+        type Value = Option<V>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an attribute value")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok((self.0)(value))
+        }
+    }
+
+    deserializer.deserialize_str(Lenient(parse, PhantomData))
+}
+
+fn parse_u32(text: &str) -> Option<u32> {
+    text.trim().parse().ok()
+}
+
+pub(crate) fn lenient_u32<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    lenient(deserializer, parse_u32)
+}
+
+fn lenient_i32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i32>, D::Error> {
+    lenient(deserializer, |text| text.trim().parse().ok())
+}
+
+fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    lenient(deserializer, crate::boolean::parse)
+}
+
+/// The `val` attribute of a font property element, as written.
+#[derive(Deserialize)]
+struct RawVal {
+    #[serde(rename = "@val", default)]
+    val: Option<String>,
+}
+
+/// Read an on/off font property; an unknown spelling reads as absent.
+pub(crate) fn lenient_flag<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BoolVal>, D::Error> {
+    Ok(match RawVal::deserialize(deserializer)?.val {
+        Some(text) if !text.trim().is_empty() => {
+            crate::boolean::parse(&text).map(|val| BoolVal { val: Some(val) })
+        }
+        _ => Some(BoolVal { val: None }),
+    })
+}
+
+/// Read a character set; a missing or unparsable value reads as absent.
+pub(crate) fn lenient_charset<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FontCharset>, D::Error> {
+    let raw = RawVal::deserialize(deserializer)?;
+    Ok(raw
+        .val
+        .and_then(|text| parse_u32(&text))
+        .map(|val| FontCharset { val }))
+}
+
+/// Read a vertical alignment; a missing value reads as absent.
+fn lenient_vert_align<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<VertAlign>, D::Error> {
+    let raw = RawVal::deserialize(deserializer)?;
+    Ok(raw.val.map(|val| VertAlign { val }))
+}
+
+/// Write a list container whose `count` is the number of items it holds.
+fn serialize_list<S: Serializer, T: Serialize>(
+    serializer: S,
+    name: &'static str,
+    item: &'static str,
+    items: &[T],
+) -> Result<S::Ok, S::Error> {
+    let mut list = serializer.serialize_struct(name, 2)?;
+    list.serialize_field("@count", &items.len())?;
+    list.serialize_field(item, items)?;
+    list.end()
+}
+
+/// Implement `Serialize` for list containers through [`serialize_list`].
+macro_rules! serialize_counted {
+    ($($container:ident . $field:ident as $item:literal),+ $(,)?) => {$(
+        impl Serialize for $container {
+            /// Writes the actual number of items, whatever `count` holds.
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serialize_list(serializer, stringify!($container), $item, &self.$field)
+            }
+        }
+    )+};
+}
+
+serialize_counted! {
+    NumFmts.num_fmts as "numFmt",
+    Fonts.fonts as "font",
+    Fills.fills as "fill",
+    Borders.borders as "border",
+    CellStyleXfs.xfs as "xf",
+    CellXfs.xfs as "xf",
+    CellStyles.cell_styles as "cellStyle",
+    Dxfs.dxfs as "dxf",
+}
 
 /// Stylesheet root element (`xl/styles.xml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,10 +167,185 @@ pub struct StyleSheet {
 
     #[serde(rename = "tableStyles", skip_serializing_if = "Option::is_none")]
     pub table_styles: Option<TableStyles>,
+
+    /// Custom color palette and recently used colors, kept as raw XML.
+    #[serde(
+        rename = "colors",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub colors: Option<XmlFragment>,
+
+    /// Extension list, kept as raw XML.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
+
+    /// Original part text, set by [`parse_stylesheet_xml`].
+    #[serde(skip)]
+    pub source: PartSource<Self>,
+}
+
+impl StyleSheet {
+    /// The text this stylesheet was parsed from while it is unchanged since.
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
+}
+
+const RULE_COLORS: u16 = 0;
+const RULE_EXT_LST: u16 = 1;
+const RULE_TABLE_STYLE: u16 = 2;
+const RULE_DXF_EXT_LST: u16 = 3;
+
+const STYLESHEET_RULES: [CaptureRule; 4] = [
+    CaptureRule {
+        id: RULE_COLORS,
+        parents: &["styleSheet"],
+        name: NameMatch::Exact("colors"),
+    },
+    CaptureRule {
+        id: RULE_EXT_LST,
+        parents: &["styleSheet"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_TABLE_STYLE,
+        parents: &["styleSheet", "tableStyles"],
+        name: NameMatch::Exact("tableStyle"),
+    },
+    CaptureRule {
+        id: RULE_DXF_EXT_LST,
+        parents: &["styleSheet", "dxfs", "dxf"],
+        name: NameMatch::Exact("extLst"),
+    },
+];
+
+/// Parse `xl/styles.xml`, including the content kept as raw fragments, and
+/// remember the text for [`StyleSheet::unchanged_source`].
+///
+/// Fails when serde rejects the part, when a kept fragment nests deeper than
+/// [`MAX_FRAGMENT_DEPTH`], or when the active
+/// [element budget](crate::element_budget) is exhausted.
+pub fn parse_stylesheet_xml(xml: &str) -> Result<StyleSheet, DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut sheet = StyleSheet::deserialize(&mut deserializer)?;
+
+    let options = CaptureOptions {
+        max_depth: MAX_FRAGMENT_DEPTH,
+        keep_whitespace_text: false,
+    };
+    let captured = capture_by_rules(
+        xml.as_bytes(),
+        &STYLESHEET_RULES,
+        &[],
+        options,
+        namespaces::SPREADSHEET_ML,
+    )?;
+    if !captured.is_empty() {
+        let ignorable = IgnorablePrefixes::of_root(xml)?;
+        for item in captured {
+            let mut fragment = item.fragment;
+            ignorable.keep_on(&mut fragment);
+            match item.rule {
+                RULE_COLORS => {
+                    sheet.colors.get_or_insert(fragment);
+                }
+                RULE_EXT_LST => {
+                    sheet.ext_lst.get_or_insert(fragment);
+                }
+                RULE_TABLE_STYLE => {
+                    if let Some(table_styles) = sheet.table_styles.as_mut() {
+                        table_styles.table_styles.push(fragment);
+                    }
+                }
+                _ => {
+                    let dxf = item
+                        .ordinals
+                        .last()
+                        .and_then(|&index| usize::try_from(index).ok())
+                        .and_then(|index| sheet.dxfs.as_mut()?.dxfs.get_mut(index));
+                    if let Some(dxf) = dxf {
+                        dxf.ext_lst.get_or_insert(fragment);
+                    }
+                }
+            }
+        }
+    }
+
+    let snapshot = sheet.clone();
+    sheet.source = PartSource::new(xml.to_string(), snapshot);
+    Ok(sheet)
+}
+
+/// Namespaces that the root's `mc:Ignorable` lets a reader skip. The rewritten
+/// root has no such attribute, so fragments that use one of them carry their own.
+#[derive(Default)]
+struct IgnorablePrefixes {
+    /// Markup compatibility prefix and its namespace.
+    compatibility: (String, String),
+    /// Ignorable prefixes and their namespaces.
+    prefixes: Vec<(String, String)>,
+}
+
+impl IgnorablePrefixes {
+    /// Collect them from the root element of `xml`.
+    fn of_root(xml: &str) -> Result<Self, DeError> {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let attributes = loop {
+            match reader.read_event()? {
+                Event::Start(root) | Event::Empty(root) => break read_attributes(&root, true)?,
+                Event::Eof => return Ok(Self::default()),
+                _ => {}
+            }
+        };
+        let bound = |prefix: &str| {
+            attributes
+                .iter()
+                .find(|(name, _)| name.strip_prefix("xmlns:") == Some(prefix))
+                .map(|(_, uri)| (prefix.to_string(), uri.clone()))
+        };
+        let Some((name, list)) = attributes
+            .iter()
+            .find(|(name, _)| local_name(name) == "Ignorable")
+        else {
+            return Ok(Self::default());
+        };
+        let Some(compatibility) = name_prefix(name).and_then(bound) else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            compatibility,
+            prefixes: list.split_whitespace().filter_map(bound).collect(),
+        })
+    }
+
+    /// Mark the ignorable namespaces that `fragment` declares on its root.
+    fn keep_on(&self, fragment: &mut XmlFragment) {
+        let used: Vec<&str> = self
+            .prefixes
+            .iter()
+            .filter(|(prefix, uri)| fragment.attr(&format!("xmlns:{prefix}")) == Some(uri.as_str()))
+            .map(|(prefix, _)| prefix.as_str())
+            .collect();
+        let (prefix, uri) = &self.compatibility;
+        let name = format!("{prefix}:Ignorable");
+        if used.is_empty() || fragment.attr(&name).is_some() {
+            return;
+        }
+        fragment.set_attr(&format!("xmlns:{prefix}"), uri.clone());
+        fragment.set_attr(&name, used.join(" "));
+    }
 }
 
 /// Number formats container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NumFmts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -67,7 +369,7 @@ pub struct NumFmt {
 }
 
 /// Fonts container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Fonts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -92,8 +394,53 @@ pub struct Font {
     #[serde(rename = "strike", skip_serializing_if = "Option::is_none")]
     pub strike: Option<BoolVal>,
 
+    /// Condensed text (Macintosh only).
+    #[serde(
+        rename = "condense",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_flag"
+    )]
+    pub condense: Option<BoolVal>,
+
+    /// Extended text (Macintosh only).
+    #[serde(
+        rename = "extend",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_flag"
+    )]
+    pub extend: Option<BoolVal>,
+
+    /// Outlined characters.
+    #[serde(
+        rename = "outline",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_flag"
+    )]
+    pub outline: Option<BoolVal>,
+
+    /// Shadowed characters.
+    #[serde(
+        rename = "shadow",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_flag"
+    )]
+    pub shadow: Option<BoolVal>,
+
     #[serde(rename = "u", skip_serializing_if = "Option::is_none")]
     pub u: Option<Underline>,
+
+    /// Superscript or subscript.
+    #[serde(
+        rename = "vertAlign",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_vert_align"
+    )]
+    pub vert_align: Option<VertAlign>,
 
     #[serde(rename = "sz", skip_serializing_if = "Option::is_none")]
     pub sz: Option<FontSize>,
@@ -107,12 +454,21 @@ pub struct Font {
     #[serde(rename = "family", skip_serializing_if = "Option::is_none")]
     pub family: Option<FontFamily>,
 
+    /// Character set of the font.
+    #[serde(
+        rename = "charset",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_charset"
+    )]
+    pub charset: Option<FontCharset>,
+
     #[serde(rename = "scheme", skip_serializing_if = "Option::is_none")]
     pub scheme: Option<FontScheme>,
 }
 
 /// Fills container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Fills {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -196,7 +552,7 @@ pub struct GradientStop {
 }
 
 /// Borders container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Borders {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -228,6 +584,23 @@ pub struct Border {
     )]
     pub diagonal_down: Option<bool>,
 
+    /// Whether an outline border applies to the outer edges only.
+    #[serde(
+        rename = "@outline",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub outline: Option<bool>,
+
+    /// Leading edge border.
+    #[serde(rename = "start", skip_serializing_if = "Option::is_none")]
+    pub start: Option<BorderSide>,
+
+    /// Trailing edge border.
+    #[serde(rename = "end", skip_serializing_if = "Option::is_none")]
+    pub end: Option<BorderSide>,
+
     #[serde(rename = "left", skip_serializing_if = "Option::is_none")]
     pub left: Option<BorderSide>,
 
@@ -242,6 +615,14 @@ pub struct Border {
 
     #[serde(rename = "diagonal", skip_serializing_if = "Option::is_none")]
     pub diagonal: Option<BorderSide>,
+
+    /// Inner vertical border (differential formats).
+    #[serde(rename = "vertical", skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<BorderSide>,
+
+    /// Inner horizontal border (differential formats).
+    #[serde(rename = "horizontal", skip_serializing_if = "Option::is_none")]
+    pub horizontal: Option<BorderSide>,
 }
 
 /// Border side definition.
@@ -255,7 +636,7 @@ pub struct BorderSide {
 }
 
 /// Cell style XFs container (base style formats).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CellStyleXfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -269,7 +650,7 @@ pub struct CellStyleXfs {
 }
 
 /// Cell XFs container (applied cell formats).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CellXfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -356,6 +737,15 @@ pub struct Xf {
     )]
     pub quote_prefix: Option<bool>,
 
+    /// Whether a pivot table drop-down button is shown.
+    #[serde(
+        rename = "@pivotButton",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub pivot_button: Option<bool>,
+
     #[serde(rename = "alignment", skip_serializing_if = "Option::is_none")]
     pub alignment: Option<Alignment>,
 
@@ -380,10 +770,20 @@ pub struct Alignment {
     )]
     pub wrap_text: Option<bool>,
 
-    #[serde(rename = "@textRotation", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@textRotation",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
     pub text_rotation: Option<u32>,
 
-    #[serde(rename = "@indent", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@indent",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
     pub indent: Option<u32>,
 
     #[serde(
@@ -393,6 +793,33 @@ pub struct Alignment {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub shrink_to_fit: Option<bool>,
+
+    /// Indent change relative to the cell format (differential formats).
+    #[serde(
+        rename = "@relativeIndent",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_i32"
+    )]
+    pub relative_indent: Option<i32>,
+
+    /// Whether the last line of justified text is justified as well.
+    #[serde(
+        rename = "@justifyLastLine",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub justify_last_line: Option<bool>,
+
+    /// Reading order: 0 context, 1 left to right, 2 right to left.
+    #[serde(
+        rename = "@readingOrder",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub reading_order: Option<u32>,
 }
 
 /// Cell protection.
@@ -416,7 +843,7 @@ pub struct Protection {
 }
 
 /// Cell styles container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CellStyles {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -440,10 +867,37 @@ pub struct CellStyle {
 
     #[serde(rename = "@builtinId", skip_serializing_if = "Option::is_none")]
     pub builtin_id: Option<u32>,
+
+    /// Outline level of a built-in outline style.
+    #[serde(
+        rename = "@iLevel",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub i_level: Option<u32>,
+
+    /// Whether the style is hidden in the user interface.
+    #[serde(
+        rename = "@hidden",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub hidden: Option<bool>,
+
+    /// Whether a built-in style was modified.
+    #[serde(
+        rename = "@customBuiltin",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub custom_builtin: Option<bool>,
 }
 
 /// Differential formats container (for conditional formatting).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Dxfs {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -468,12 +922,29 @@ pub struct Dxf {
     #[serde(rename = "fill", skip_serializing_if = "Option::is_none")]
     pub fill: Option<Fill>,
 
+    /// Cell alignment.
+    #[serde(rename = "alignment", skip_serializing_if = "Option::is_none")]
+    pub alignment: Option<Alignment>,
+
     #[serde(rename = "border", skip_serializing_if = "Option::is_none")]
     pub border: Option<Border>,
+
+    /// Cell protection.
+    #[serde(rename = "protection", skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Protection>,
+
+    /// Extension list, kept as raw XML.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
 }
 
 /// Table styles container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct TableStyles {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -483,6 +954,26 @@ pub struct TableStyles {
 
     #[serde(rename = "@defaultPivotStyle", skip_serializing_if = "Option::is_none")]
     pub default_pivot_style: Option<String>,
+
+    /// Custom `tableStyle` definitions, kept as raw XML.
+    #[serde(rename = "tableStyle", skip_deserializing, default)]
+    pub table_styles: Vec<XmlFragment>,
+}
+
+impl Serialize for TableStyles {
+    /// Writes the actual number of definitions, whatever `count` holds.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut element = serializer.serialize_struct("TableStyles", 4)?;
+        element.serialize_field("@count", &self.table_styles.len())?;
+        if let Some(name) = &self.default_table_style {
+            element.serialize_field("@defaultTableStyle", name)?;
+        }
+        if let Some(name) = &self.default_pivot_style {
+            element.serialize_field("@defaultPivotStyle", name)?;
+        }
+        element.serialize_field("tableStyle", &self.table_styles)?;
+        element.end()
+    }
 }
 
 /// Color definition (used across fonts, fills, borders).
@@ -492,17 +983,27 @@ pub struct Color {
         rename = "@auto",
         skip_serializing_if = "Option::is_none",
         default,
-        deserialize_with = "crate::boolean::deserialize_option"
+        deserialize_with = "lenient_bool"
     )]
     pub auto: Option<bool>,
 
-    #[serde(rename = "@indexed", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@indexed",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
     pub indexed: Option<u32>,
 
     #[serde(rename = "@rgb", skip_serializing_if = "Option::is_none")]
     pub rgb: Option<String>,
 
-    #[serde(rename = "@theme", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "@theme",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
     pub theme: Option<u32>,
 
     #[serde(rename = "@tint", skip_serializing_if = "Option::is_none")]
@@ -526,6 +1027,20 @@ pub struct BoolVal {
 pub struct Underline {
     #[serde(rename = "@val", skip_serializing_if = "Option::is_none")]
     pub val: Option<String>,
+}
+
+/// Vertical text alignment: `superscript`, `subscript`, or `baseline`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VertAlign {
+    #[serde(rename = "@val")]
+    pub val: String,
+}
+
+/// Font character set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FontCharset {
+    #[serde(rename = "@val")]
+    pub val: u32,
 }
 
 /// Font size.
@@ -661,13 +1176,167 @@ impl Default for StyleSheet {
             }),
             dxfs: None,
             table_styles: None,
+            colors: None,
+            ext_lst: None,
+            source: PartSource::default(),
         }
     }
+}
+
+/// Every element, attribute, and text of a document as sorted paths, with
+/// boolean spellings unified: what a rewrite must not lose.
+#[cfg(test)]
+pub(crate) fn xml_inventory(xml: &str) -> Vec<String> {
+    fn enter(
+        start: &quick_xml::events::BytesStart<'_>,
+        parent: &str,
+        items: &mut Vec<String>,
+    ) -> String {
+        let path = format!("{parent}/{}", local_name(start.name().as_ref()));
+        for (name, value) in read_attributes(start, false).unwrap() {
+            let value = match value.as_str() {
+                "true" => "1",
+                "false" => "0",
+                other => other,
+            };
+            items.push(format!("{path}@{name}={value}"));
+        }
+        items.push(path.clone());
+        path
+    }
+
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut open = vec![String::new()];
+    let mut items = Vec::new();
+    loop {
+        let parent = open.last().cloned().unwrap();
+        match reader.read_event().unwrap() {
+            Event::Start(start) => open.push(enter(&start, &parent, &mut items)),
+            Event::Empty(start) => {
+                enter(&start, &parent, &mut items);
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            Event::Text(text) if !text.trim().is_empty() => {
+                items.push(format!("{parent}#{}", &*text));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    items.sort();
+    items
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RICH_STYLES: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+        r#"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>"#,
+        r#"<font><b/><condense val="0"/><extend/><outline/><shadow/><vertAlign val="superscript"/><sz val="11"/><color indexed="8"/><name val="MS Gothic"/><charset val="128"/></font></fonts>"#,
+        r#"<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>"#,
+        r#"<borders count="2"><border outline="0"><left/><right/><top/><bottom/><diagonal/></border>"#,
+        r#"<border><start style="thin"/><end style="thick"/></border></borders>"#,
+        r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
+        r#"<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+        r#"<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" pivotButton="1" quotePrefix="1" applyAlignment="1">"#,
+        r#"<alignment horizontal="distributed" justifyLastLine="1" readingOrder="2" relativeIndent="-1"/></xf></cellXfs>"#,
+        r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0" customBuiltin="1" hidden="1" iLevel="1"/></cellStyles>"#,
+        r#"<dxfs count="2"><dxf><font><b/></font></dxf><dxf><font><b/></font><alignment horizontal="center"/>"#,
+        r#"<border><left/><vertical style="thin"/><horizontal style="thin"/></border><protection locked="0"/>"#,
+        r#"<extLst><ext uri="{D}"><note>x</note></ext></extLst></dxf></dxfs>"#,
+        r#"<tableStyles count="2" defaultTableStyle="Mine"><tableStyle name="Mine" pivot="0" count="1"><tableStyleElement type="wholeTable" dxfId="0"/></tableStyle><tableStyle name="Other" count="0"/></tableStyles>"#,
+        r#"<colors><indexedColors><rgbColor rgb="00112233"/></indexedColors><mruColors><color rgb="FF010203"/></mruColors></colors>"#,
+        r#"<extLst><ext uri="{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}" xmlns:x14="urn:x14"><x14:slicerStyles defaultSlicerStyle="SlicerStyleLight1"/></ext></extLst>"#,
+        "</styleSheet>"
+    );
+
+    #[test]
+    fn rich_stylesheet_reserializes_without_loss() {
+        let sheet = parse_stylesheet_xml(RICH_STYLES).unwrap();
+        let written = quick_xml::se::to_string(&sheet).unwrap();
+        assert_eq!(xml_inventory(&written), xml_inventory(RICH_STYLES));
+        // The fixture is in schema order, so the output must keep that order.
+        let elements = |xml: &str| -> Vec<String> {
+            xml.split('<')
+                .skip(1)
+                .filter(|tag| !tag.starts_with(['/', '?']))
+                .map(|tag| tag.split([' ', '/', '>']).next().unwrap_or("").to_string())
+                .collect()
+        };
+        assert_eq!(elements(&written), elements(RICH_STYLES));
+        assert!(sheet.dxfs.as_ref().unwrap().dxfs[0].ext_lst.is_none());
+        assert_eq!(parse_stylesheet_xml(&written).unwrap(), sheet);
+    }
+
+    #[test]
+    fn unchanged_source_holds_until_the_model_changes() {
+        let mut sheet = parse_stylesheet_xml(RICH_STYLES).unwrap();
+        assert_eq!(sheet.unchanged_source(), Some(RICH_STYLES));
+        assert_eq!(sheet, parse_stylesheet_xml(RICH_STYLES).unwrap());
+        assert_eq!(sheet.clone().unchanged_source(), Some(RICH_STYLES));
+
+        sheet.fonts.fonts.push(Font::default());
+        assert_eq!(sheet.unchanged_source(), None);
+        let written = quick_xml::se::to_string(&sheet).unwrap();
+        assert!(written.contains(r#"<fonts count="3">"#), "{written}");
+        sheet.fonts.fonts.pop();
+        assert_eq!(sheet.unchanged_source(), Some(RICH_STYLES));
+
+        sheet.colors = None;
+        assert_eq!(sheet.unchanged_source(), None);
+        assert_eq!(StyleSheet::default().unchanged_source(), None);
+    }
+
+    #[test]
+    fn unparsable_style_values_read_as_absent() {
+        let alignment =
+            r#"horizontal="distributed" justifyLastLine="1" readingOrder="2" relativeIndent="-1""#;
+        let xml = RICH_STYLES
+            .replace(
+                alignment,
+                r#"horizontal="left" textRotation="-45" indent="1.5" readingOrder="x" justifyLastLine="maybe""#,
+            )
+            .replace(r#"<charset val="128"/>"#, r#"<charset val="-1"/>"#)
+            .replace(r#"<shadow/>"#, r#"<shadow val="maybe"/>"#)
+            .replace(r#"<vertAlign val="superscript"/>"#, "<vertAlign/>")
+            .replace(r#"<color indexed="8"/>"#, r#"<color indexed="-8"/>"#);
+        let sheet = parse_stylesheet_xml(&xml).unwrap();
+        assert_eq!(
+            sheet.cell_xfs.xfs[1].alignment,
+            Some(Alignment {
+                horizontal: Some("left".to_string()),
+                ..Default::default()
+            })
+        );
+        let font = &sheet.fonts.fonts[1];
+        assert_eq!((&font.charset, &font.vert_align), (&None, &None));
+        assert_eq!(
+            (&font.shadow, &font.color),
+            (&None, &Some(Color::default()))
+        );
+    }
+
+    #[test]
+    fn fragments_carry_the_root_declarations_they_rely_on() {
+        let xml = RICH_STYLES
+            .replace(
+                "<styleSheet ",
+                r#"<styleSheet xmlns:mc="urn:mc" mc:Ignorable="x14ac xr9" xmlns:x14ac="urn:x14ac" xmlns:xr9="urn:xr9" "#,
+            )
+            .replace(r#"name="Mine" pivot"#, r#"name="Mine" xr9:uid="{1}" pivot"#);
+        let sheet = parse_stylesheet_xml(&xml).unwrap();
+        let styles = &sheet.table_styles.as_ref().unwrap().table_styles;
+        assert_eq!(styles[0].attr("xr9:uid"), Some("{1}"));
+        assert_eq!(styles[0].attr("xmlns:xr9"), Some("urn:xr9"));
+        assert_eq!(styles[0].attr("xmlns:mc"), Some("urn:mc"));
+        assert_eq!(styles[0].attr("mc:Ignorable"), Some("xr9"));
+        assert_eq!(styles[1].attr("mc:Ignorable"), None);
+    }
 
     #[test]
     fn test_xf_apply_protection_and_quote_prefix_roundtrip() {
@@ -755,21 +1424,6 @@ mod tests {
         assert_eq!(ss.fills.fills.len(), parsed.fills.fills.len());
         assert_eq!(ss.borders.borders.len(), parsed.borders.borders.len());
         assert_eq!(ss.cell_xfs.xfs.len(), parsed.cell_xfs.xfs.len());
-    }
-
-    #[test]
-    fn test_stylesheet_serialize_structure() {
-        let ss = StyleSheet::default();
-        let xml = quick_xml::se::to_string(&ss).unwrap();
-        assert!(xml.contains("<styleSheet"));
-        assert!(xml.contains("<fonts"));
-        assert!(xml.contains("<font>"));
-        assert!(xml.contains("<fills"));
-        assert!(xml.contains("<fill>"));
-        assert!(xml.contains("<borders"));
-        assert!(xml.contains("<border>"));
-        assert!(xml.contains("<cellXfs"));
-        assert!(xml.contains("<xf "));
     }
 
     #[test]
@@ -966,6 +1620,7 @@ mod tests {
             name: "Heading 1".to_string(),
             xf_id: 1,
             builtin_id: Some(16),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&style).unwrap();
         let parsed: CellStyle = quick_xml::de::from_str(&xml).unwrap();
