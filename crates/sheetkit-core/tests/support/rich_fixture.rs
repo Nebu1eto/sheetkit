@@ -167,6 +167,11 @@ pub fn rich_workbook() -> Vec<u8> {
                 "http://schemas.microsoft.com/office/2017/10/relationships/person",
                 "persons/person.xml",
             ),
+            (
+                "rId13",
+                "http://schemas.microsoft.com/office/2022/11/relationships/FeaturePropertyBag",
+                "featurePropertyBag/featurePropertyBag.xml",
+            ),
         ],
     );
     package.xml("xl/theme/theme1.xml", THEME_TYPE, THEME);
@@ -178,6 +183,11 @@ pub fn rich_workbook() -> Vec<u8> {
         "xl/persons/person.xml",
         "application/vnd.ms-excel.person+xml",
         PERSONS,
+    );
+    package.xml(
+        "xl/featurePropertyBag/featurePropertyBag.xml",
+        "application/vnd.ms-excel.featurepropertybag+xml",
+        FEATURE_PROPERTIES,
     );
     package.xml(
         "xl/slicerCaches/slicerCache1.xml",
@@ -439,6 +449,9 @@ const CORE_PROPERTIES: &str = r#"
 <dcterms:created xsi:type="dcterms:W3CDTF">2024-01-02T03:04:05Z</dcterms:created>
 <dcterms:modified xsi:type="dcterms:W3CDTF">2024-02-03T04:05:06Z</dcterms:modified>
 <cp:category>Finance</cp:category>
+<cp:lastPrinted>2024-02-01T08:00:00Z</cp:lastPrinted>
+<dc:language>en-US</dc:language>
+<cp:version>2</cp:version>
 </cp:coreProperties>"#;
 
 const APP_PROPERTIES: &str = r#"
@@ -505,8 +518,8 @@ const THEME: &str = r#"
 </a:fmtScheme></a:themeElements></a:theme>"#;
 
 const STYLES: &str = r#"
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/></numFmts>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x16r2" xmlns:x16r2="http://schemas.microsoft.com/office/spreadsheetml/2015/02/main">
+<numFmts count="3"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="166" formatCode="[$-409]d\-mmm;@" x16r2:formatCode16="[$-en-US]d\-mmm;@"/><mc:AlternateContent><mc:Choice Requires="x16r2"><numFmt numFmtId="167" formatCode="[$-409]mmm\-yy;@" x16r2:formatCode16="[$-en-US]mmm\-yy;@"/></mc:Choice><mc:Fallback><numFmt numFmtId="167" formatCode="[$-409]mmm\-yy;@"/></mc:Fallback></mc:AlternateContent></numFmts>
 <fonts count="3">
 <font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>
 <font><b/><outline/><shadow/><vertAlign val="superscript"/><sz val="11"/><color indexed="8"/><name val="MS Gothic"/><family val="3"/><charset val="128"/></font>
@@ -521,20 +534,22 @@ const STYLES: &str = r#"
 <border><left/><right/><top/><bottom/><diagonal/></border>
 <border diagonalUp="1" diagonalDown="1"><left style="thin"><color auto="1"/></left><right/><top/><bottom style="double"><color indexed="10"/></bottom><diagonal style="hair"><color theme="1"/></diagonal></border>
 </borders>
-<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellStyleXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0"><extLst><ext uri="{C7286773-470A-42A8-94C5-96B5CB345126}" xmlns:xfpb="http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag"><xfpb:xfComplement i="0"/></ext></extLst></xf></cellStyleXfs>
 <cellXfs count="4">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" pivotButton="1" applyFont="1" applyAlignment="1"><alignment horizontal="distributed" vertical="top" justifyLastLine="1" readingOrder="2" relativeIndent="1"/></xf>
 <xf numFmtId="164" fontId="2" fillId="2" borderId="1" xfId="0" quotePrefix="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyProtection="1"><protection locked="0" hidden="1"/></xf>
-<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"><extLst><ext uri="{C7286773-470A-42A8-94C5-96B5CB345126}" xmlns:xfpb="http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag"><xfpb:xfComplement i="0"/></ext></extLst></xf>
 </cellXfs>
-<cellStyles count="2">
+<cellStyles count="3">
 <cellStyle name="Normal" xfId="0" builtinId="0" customBuiltin="1"/>
 <cellStyle name="RowLevel_1" xfId="0" builtinId="1" iLevel="0" hidden="1"/>
+<cellStyle name="Checkbox" xfId="1"><extLst><ext uri="{00000000-0000-0000-0000-0000000000C5}"/></extLst></cellStyle>
 </cellStyles>
-<dxfs count="2">
+<dxfs count="3">
 <dxf><font><b/><color rgb="FF9C0006"/></font><numFmt numFmtId="165" formatCode="0.000"/><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill><alignment horizontal="center" readingOrder="1"/><border><left style="thin"><color auto="1"/></left><vertical style="thin"><color auto="1"/></vertical><horizontal style="thin"><color auto="1"/></horizontal></border><protection locked="0"/></dxf>
 <dxf><fill><patternFill patternType="solid"><fgColor theme="4" tint="0.8"/></patternFill></fill></dxf>
+<dxf><numFmt numFmtId="166" formatCode="[$-409]d\-mmm;@" x16r2:formatCode16="[$-en-US]d\-mmm;@"/><extLst><ext uri="{0417FA29-78FA-4A13-93AC-8FF0FAFDF519}" xmlns:xfpb="http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag"><xfpb:DXFComplement i="0"/></ext></extLst></dxf>
 </dxfs>
 <tableStyles count="1" defaultTableStyle="Report" defaultPivotStyle="PivotStyleLight16">
 <tableStyle name="Report" pivot="0" count="2"><tableStyleElement type="wholeTable" dxfId="0"/><tableStyleElement type="firstRowStripe" size="2" dxfId="1"/></tableStyle>
@@ -572,6 +587,13 @@ const PERSONS: &str = r#"
 <person displayName="Bob" id="{00000000-0000-0000-0000-000000000002}" userId="bob" providerId="None"/>
 </personList>"#;
 
+/// Describes the check box that the last cell format shows.
+const FEATURE_PROPERTIES: &str = r#"
+<FeaturePropertyBags xmlns="http://schemas.microsoft.com/office/spreadsheetml/2022/featurepropertybag">
+<bag type="Checkbox"/><bag type="XFControls"><bagId k="CellControl">0</bagId></bag><bag type="XFComplement"><bagId k="XFControls">1</bagId></bag>
+<bag type="XFComplements" extRef="XFComplementsMapperExtRef"><a k="MappedFeaturePropertyBags"><bagId>2</bagId></a></bag>
+</FeaturePropertyBags>"#;
+
 const SLICER_CACHE: &str = r#"
 <slicerCacheDefinition xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Slicer_Region" sourceName="Region">
 <extLst><x:ext uri="{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:tableSlicerCache tableId="1" column="1" sortOrder="descending"/></x:ext></extLst>
@@ -586,16 +608,16 @@ const DATA: &str = r#"
  xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac">
 <sheetPr syncVertical="1" syncRef="A1" transitionEvaluation="1" codeName="SheetData" filterMode="1" enableFormatConditionsCalculation="0"><tabColor theme="4" tint="-0.25"/><outlinePr applyStyles="1" summaryBelow="0" showOutlineSymbols="0"/><pageSetUpPr autoPageBreaks="0" fitToPage="1"/></sheetPr>
 <dimension ref="A1:J7"/>
-<sheetViews><sheetView showFormulas="1" showZeros="0" rightToLeft="1" showOutlineSymbols="0" zoomScale="80" zoomScaleNormal="90" zoomScalePageLayoutView="60" workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/></sheetView></sheetViews>
+<sheetViews><sheetView showFormulas="1" showZeros="0" rightToLeft="1" showOutlineSymbols="0" zoomScale="80" zoomScaleNormal="90" zoomScalePageLayoutView="60" workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/><selection pane="bottomRight" activeCell="B2" sqref="B2"/></sheetView><extLst><ext uri="{00000000-0000-0000-0000-0000000000C1}"/></extLst></sheetViews>
 <sheetFormatPr baseColWidth="12" defaultRowHeight="15" zeroHeight="1" thickBottom="1" outlineLevelRow="1" outlineLevelCol="1"/>
 <cols><col min="1" max="1" width="12" bestFit="1" customWidth="1"/><col min="2" max="3" width="9.5" hidden="1" outlineLevel="1"/><col min="4" max="4" width="9.5" collapsed="1" phonetic="1"/></cols>
 <sheetData>
 <row r="1" spans="1:10" ht="18" customHeight="1" thickBot="1" x14ac:dyDescent="0.25"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" cm="1"><f t="array" aca="1" ref="D1:D3" ca="1">_xlfn._xlws.SORT(B2:B4)</f><v>10</v></c><c r="E1" t="e" vm="1"><v>#VALUE!</v></c><c r="H1" t="s"><v>0</v></c><c r="I1" t="s"><v>6</v></c><c r="J1" t="s"><v>1</v></c></row>
 <row r="2" spans="1:10" ph="1" x14ac:dyDescent="0.25"><c r="A2" s="1" t="s" ph="1"><v>2</v></c><c r="B2"><v>10</v></c><c r="D2"><v>20</v></c><c r="H2" t="s"><v>4</v></c><c r="I2" s="2"><v>45292</v></c><c r="J2"><v>10</v></c></row>
 <row r="3" spans="1:10" hidden="1" outlineLevel="1" x14ac:dyDescent="0.25"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>20</v></c><c r="D3"><v>30</v></c><c r="H3" t="s"><v>5</v></c><c r="I3" s="2"><v>45323</v></c><c r="J3"><v>20</v></c></row>
-<row r="4" spans="1:10" collapsed="1" x14ac:dyDescent="0.25"><c r="A4" t="s"><v>7</v></c><c r="B4"><v>30</v></c><c r="D4" t="inlineStr"><is><t xml:space="preserve">  inline  </t></is></c><c r="H4" t="s"><v>4</v></c><c r="I4" s="2"/><c r="J4"><v>30</v></c></row>
+<row r="4" spans="1:10" collapsed="1" x14ac:dyDescent="0.25"><c r="A4" t="s"><v>7</v></c><c r="B4"><v>30</v></c><c r="D4" t="inlineStr"><is><t xml:space="preserve">  inline  </t></is></c><c r="G4" t="inlineStr"><is><t>&#26481;&#20140;</t><rPh sb="0" eb="1"><t>&#12488;&#12454;</t></rPh><phoneticPr fontId="1" type="Hiragana" alignment="center"/></is></c><c r="H4" t="s"><v>4</v></c><c r="I4" s="2"/><c r="J4"><v>30</v></c></row>
 <row r="5" spans="1:10" thickTop="1" x14ac:dyDescent="0.25"><c r="B5"><f t="dataTable" ref="B5:C6" dt2D="1" dtr="1" r1="F5" r2="F6" ca="1"/><v>7</v></c><c r="C5"><v>8</v></c><c r="F5"><v>1</v></c></row>
-<row r="6" spans="1:10" x14ac:dyDescent="0.25"><c r="B6"><v>9</v></c><c r="C6"><v>10</v></c><c r="F6"><v>2</v></c></row>
+<row r="6" spans="1:10" x14ac:dyDescent="0.25"><c r="B6"><v>9</v></c><c r="C6"><v>10</v></c><c r="F6"><v>2</v><extLst><ext uri="{00000000-0000-0000-0000-0000000000C2}"/></extLst></c><extLst><ext uri="{00000000-0000-0000-0000-0000000000C3}"/></extLst></row>
 <row r="7" spans="1:10" s="3" customFormat="1" x14ac:dyDescent="0.25"><c r="B7" s="3"><f ca="1">RAND()</f><v>0.5</v></c></row>
 </sheetData>
 <sheetCalcPr fullCalcOnLoad="1"/>
@@ -608,7 +630,8 @@ const DATA: &str = r#"
 <phoneticPr fontId="1" type="noConversion"/>
 <conditionalFormatting sqref="A1:A4" pivot="1"><cfRule type="timePeriod" dxfId="0" priority="1" timePeriod="lastWeek"><formula>TODAY()-A1&lt;7</formula></cfRule><cfRule type="aboveAverage" dxfId="0" priority="2" stdDev="2" equalAverage="1"/></conditionalFormatting>
 <conditionalFormatting sqref="B2:B4"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="0" percent="0" reverse="1"><cfvo type="num" val="0"/><cfvo type="num" val="15" gte="0"/><cfvo type="num" val="25"/></iconSet></cfRule><cfRule type="dataBar" priority="4"><dataBar minLength="5" maxLength="80" showValue="0"><cfvo type="min"/><cfvo type="max"/><color indexed="10"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{AAAAAAAA-0000-0000-0000-000000000001}</x14:id></ext></extLst></cfRule><cfRule type="colorScale" priority="5"><colorScale><cfvo type="min"/><cfvo type="max"/><color theme="4" tint="0.5"/><color rgb="FFFF0000"/></colorScale></cfRule></conditionalFormatting>
-<dataValidations count="1" disablePrompts="1"><dataValidation type="whole" errorStyle="warning" imeMode="off" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorTitle="Range" error="Use 1 to 9" promptTitle="Input" prompt="1 to 9" sqref="F5:F6"><formula1>1</formula1><formula2>9</formula2></dataValidation></dataValidations>
+<conditionalFormatting sqref="D2:D3"><cfRule type="expression" dxfId="2" priority="-1"><formula>D2&gt;20</formula></cfRule><cfRule type="colorScale" priority="-2"><colorScale><cfvo type="min"><extLst><ext uri="{00000000-0000-0000-0000-0000000000C6}"/></extLst></cfvo><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FF00FF00"/></colorScale></cfRule><extLst><ext uri="{00000000-0000-0000-0000-0000000000C4}"/></extLst></conditionalFormatting>
+<dataValidations count="2" disablePrompts="1"><dataValidation type="whole" errorStyle="warning" imeMode="off" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" errorTitle="Range" error="Use 1 to 9" promptTitle="Input" prompt="1 to 9" sqref="F5:F6"><formula1>1</formula1><formula2>9</formula2></dataValidation><dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" sqref="D5"><mc:AlternateContent><mc:Choice Requires="x12ac" xmlns:x12ac="http://schemas.microsoft.com/office/spreadsheetml/2011/1/ac"><x12ac:list>"North, upper",South,"6"" pipe"</x12ac:list></mc:Choice><mc:Fallback><formula1>"North, upper,South,6"" pipe"</formula1></mc:Fallback></mc:AlternateContent></dataValidation></dataValidations>
 <hyperlinks><hyperlink ref="A2" r:id="rId9" tooltip="Open the report"/><hyperlink ref="A3" location="Notes!A1" display="Notes"/></hyperlinks>
 <printOptions horizontalCentered="1" headings="1" gridLines="1" gridLinesSet="0"/>
 <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
@@ -750,7 +773,7 @@ const PIVOT_WORKSHEET: &str = r#"
 <sheetFormatPr defaultRowHeight="15"/>
 <sheetData><row r="3"><c r="A3" s="1" t="s"><v>0</v></c><c r="B3" t="str"><v>Total</v></c></row><row r="4"><c r="A4" t="s"><v>5</v></c><c r="B4"><v>20</v></c></row><row r="5"><c r="A5" t="s"><v>4</v></c><c r="B5"><v>40</v></c></row><row r="6"><c r="A6" t="str"><v>Grand Total</v></c><c r="B6"><v>60</v></c></row></sheetData>
 <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
-<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"><x14:sparklineGroups><x14:sparklineGroup displayEmptyCellsAs="gap" high="1"><x14:colorSeries rgb="FF376092"/><x14:colorHigh rgb="FFD00000"/><x14:sparklines><x14:sparkline><xm:f>Pivot!B4:B5</xm:f><xm:sqref>D4</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>
+<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"><x14:sparklineGroups><x14:sparklineGroup displayEmptyCellsAs="gap" high="1"><x14:colorSeries rgb="FF376092"/><x14:colorHigh rgb="FFD00000"/><x14:sparklines><x14:sparkline><xm:f>Pivot!B4:B5</xm:f><xm:sqref>D4</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup><x14:sparklineGroup manualMax="50" manualMin="0" dateAxis="1" displayEmptyCellsAs="span" markers="1" minAxisType="custom" maxAxisType="custom" rightToLeft="1" displayHidden="1"><x14:colorSeries rgb="FF112233"/><x14:colorAxis rgb="FF445566"/><x14:colorMarkers theme="6"/><xm:f>Pivot!A4:A5</xm:f><x14:sparklines><x14:sparkline><xm:f>Pivot!B4:B6</xm:f><xm:sqref>F3</xm:sqref></x14:sparkline><x14:sparkline><xm:f>Pivot!B5:B6</xm:f><xm:sqref>F4</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>
 </worksheet>"#;
 
 const PIVOT_TABLE: &str = r#"

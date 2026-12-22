@@ -6,8 +6,9 @@
 //! is the [`WorksheetXml`] the serde deserializer produces for the whole
 //! document, with the same errors, and the skipped-event budget applied per
 //! scope as `docs/architecture.md` defines it. Once serde has accepted the
-//! small documents, [`capture_into`] adds the content it ignores from them;
-//! an error found there is reported last.
+//! small documents, [`capture_into`] adds the content it ignores from them, and
+//! from the few rows and cells that have such content; an error found there is
+//! reported last.
 //!
 //! Multiple faults in one document are reported in document order with one
 //! exception: worksheet elements before `sheetData` are parsed when
@@ -27,6 +28,7 @@ use quick_xml::{DeError, Reader, Writer, XmlVersion};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use crate::raw::XmlFragment;
 use crate::serde_emulation::{
     attr_value, attribute_hints, attribute_key, contains, declared_version, duplicate,
     is_push_point, is_xml_space, local_name, missing, parse_bool_option, parse_simple_str,
@@ -376,6 +378,13 @@ struct RowBuild {
     tag: Vec<u8>,
     name_len: usize,
     attributes_pending: bool,
+    /// The `extLst` of the row as text, and how many of its elements are open.
+    extension: Vec<u8>,
+    extension_depth: usize,
+    /// The text of the cells with content that only [`capture_into`] keeps, and
+    /// their positions in `cells`.
+    extra_text: Vec<u8>,
+    extra_cells: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -425,6 +434,8 @@ struct CellBuild {
     scopes: usize,
     text: String,
     version: XmlVersion,
+    /// Whether an element that only [`capture_into`] keeps was seen.
+    has_extra: bool,
 }
 
 impl Default for CellBuild {
@@ -441,6 +452,7 @@ impl Default for CellBuild {
             scopes: 0,
             text: String::new(),
             version: XmlVersion::Implicit1_0,
+            has_extra: false,
         }
     }
 }
@@ -593,6 +605,11 @@ fn may_bind(start: &BytesStart<'_>) -> bool {
     contains(start.attributes_raw().as_bytes(), b"xmlns")
 }
 
+/// Whether [`capture_into`] keeps an element of a row or cell with this name.
+fn is_captured(local: &str) -> bool {
+    matches!(local, "extLst" | "phoneticPr")
+}
+
 fn may_nil(start: &BytesStart<'_>) -> bool {
     contains(start.attributes_raw().as_bytes(), b"nil")
 }
@@ -717,6 +734,8 @@ fn merge(head: &mut WorksheetXml, tail: WorksheetXml) {
         controls,
         table_parts,
         opaque,
+        nested,
+        row_extensions,
         ext_lst,
     } = tail;
     fn take<T>(target: &mut Option<T>, value: Option<T>) {
@@ -748,6 +767,9 @@ fn merge(head: &mut WorksheetXml, tail: WorksheetXml) {
     take(&mut head.controls, controls);
     take(&mut head.table_parts, table_parts);
     head.opaque.extend(opaque);
+    head.nested.extend(nested);
+    // Only the part with `sheetData` has any, so the references stay valid.
+    head.row_extensions.extend(row_extensions);
     head.ext_lst.extend(ext_lst);
 }
 
@@ -777,7 +799,16 @@ struct Machine<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> {
     head_document: Vec<u8>,
     sheet_scope: Option<NamespaceResolver>,
     sheet_data_name: String,
+    /// The start tag of `sheetData`, `<` and `>` included (direct mode).
+    sheet_data_tag: Vec<u8>,
+    /// The document `rows` was parsed from, kept only when [`capture_into`] has
+    /// content to take from it (serde mode).
+    sheet_data_document: Option<Vec<u8>>,
     rows: Vec<Row>,
+    /// The text of the rows and cells with content that only [`capture_into`]
+    /// keeps, without the others, and their positions (direct mode).
+    extra_rows: Vec<u8>,
+    extra_positions: Vec<(usize, Vec<usize>)>,
     row_list: Option<String>,
     duplicate_row: bool,
     /// Blank-so-far flag of the text run at list level, if one is open.
@@ -818,7 +849,11 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             head_document: Vec::new(),
             sheet_scope: None,
             sheet_data_name: String::new(),
+            sheet_data_tag: Vec::new(),
+            sheet_data_document: None,
             rows: Vec::new(),
+            extra_rows: Vec::new(),
+            extra_positions: Vec::new(),
             row_list: None,
             duplicate_row: false,
             run: None,
@@ -960,8 +995,56 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         let mut worksheet: WorksheetXml =
             parse_with(&self.skeleton[..], self.limit(), None).map_err(Fail::Value)?;
         capture_into(&mut worksheet, &self.skeleton).map_err(Fail::Value)?;
-        worksheet.sheet_data.rows = std::mem::take(&mut self.rows);
+        let rows = std::mem::take(&mut self.rows);
+        (worksheet.sheet_data.rows, worksheet.row_extensions) =
+            match self.sheet_data_document.take() {
+                Some(document) => {
+                    capture_rows(rows, &worksheet.xmlns, &document).map_err(Fail::Value)?
+                }
+                None => (rows, Vec::new()),
+            };
         Ok(worksheet)
+    }
+
+    /// Add to the rows and cells listed in `extra_positions` the content that
+    /// serde ignores in them, and return the extensions of the rows. All are read
+    /// from one document, so that the cost of the root element does not grow with
+    /// their number.
+    fn capture_extra_rows(&mut self, namespace: &str) -> Result<Vec<XmlFragment>, DeError> {
+        let positions = std::mem::take(&mut self.extra_positions);
+        if positions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut document = self.root_tag.clone();
+        document.extend_from_slice(&self.sheet_data_tag);
+        document.append(&mut self.extra_rows);
+        for name in [&self.sheet_data_name, &self.root_name] {
+            document.extend_from_slice(b"</");
+            document.extend_from_slice(name.as_bytes());
+            document.push(b'>');
+        }
+        // The document holds only the listed rows and cells: move those out,
+        // and back in after the capture.
+        let mut picked = Vec::with_capacity(positions.len());
+        for (row, cells) in &positions {
+            let row = &mut self.rows[*row];
+            let cells = cells
+                .iter()
+                .map(|cell| std::mem::take(&mut row.cells[*cell]));
+            picked.push(Row {
+                cells: cells.collect(),
+                ..Default::default()
+            });
+        }
+        let (picked, extensions) = capture_rows(picked, namespace, &document)?;
+        for ((row, cells), picked) in positions.into_iter().zip(picked) {
+            let row = &mut self.rows[row];
+            row.ext_lst = picked.ext_lst;
+            for (cell, picked) in cells.into_iter().zip(picked.cells) {
+                row.cells[cell] = picked;
+            }
+        }
+        Ok(extensions)
     }
 
     fn begin_sheet_data(&mut self, start: &BytesStart<'_>, empty: bool) -> Result<(), Fail> {
@@ -987,6 +1070,9 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         self.head = Some(worksheet);
         self.head_document = head;
         self.head_fields.push("sheetData");
+        self.sheet_data_tag.push(b'<');
+        self.sheet_data_tag.extend_from_slice(start.as_bytes());
+        self.sheet_data_tag.push(b'>');
         self.ns.push(start, may_bind(start)).map_err(Fail::Value)?;
         self.sheet_scope = Some(self.ns.snapshot());
         if empty {
@@ -1038,7 +1124,13 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         }
         let mut done = false;
         match &event {
-            Event::Start(_) => *depth += 1,
+            Event::Start(start) => {
+                *depth += 1;
+                self.cell.has_extra |= is_captured(local_name(start.name().into_inner()));
+            }
+            Event::Empty(start) => {
+                self.cell.has_extra |= is_captured(local_name(start.name().into_inner()));
+            }
             Event::End(_) => {
                 if *depth == 0 {
                     done = true;
@@ -1079,8 +1171,14 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         spool.flush().map_err(Fail::Io)?;
         spool.seek(SeekFrom::Start(0)).map_err(Fail::Io)?;
         let document: SheetDataDocument =
-            parse_with(BufReader::new(spool), self.limit(), None).map_err(Fail::Value)?;
+            parse_with(BufReader::new(&mut spool), self.limit(), None).map_err(Fail::Value)?;
         self.rows = document.sheet_data.rows;
+        if self.cell.has_extra {
+            let mut text = Vec::new();
+            spool.seek(SeekFrom::Start(0)).map_err(Fail::Io)?;
+            spool.read_to_end(&mut text).map_err(Fail::Io)?;
+            self.sheet_data_document = Some(text);
+        }
         if self.version != version_at_start {
             let decl = if self.version == XmlVersion::Explicit1_1 {
                 XML11_DECL
@@ -1156,6 +1254,9 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             .take()
             .ok_or_else(|| Fail::Value(missing("sheetData")))?;
         capture_into(&mut worksheet, &self.head_document).map_err(Fail::Value)?;
+        worksheet.row_extensions = self
+            .capture_extra_rows(&worksheet.xmlns)
+            .map_err(Fail::Value)?;
         capture_into(&mut tail, &self.tail).map_err(Fail::Value)?;
         merge(&mut worksheet, tail);
         worksheet.sheet_data.rows = std::mem::take(&mut self.rows);
@@ -1250,6 +1351,14 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
     /// An event at list level (`sheetData` or a row) or inside a subtree
     /// set aside or ignored there.
     fn list_scope_event(&mut self, event: Event<'_>) -> Result<(), Fail> {
+        if self.row.extension_depth > 0 {
+            copy_event(&mut self.row.extension, &event)?;
+            match &event {
+                Event::Start(_) => self.row.extension_depth += 1,
+                Event::End(_) => self.row.extension_depth -= 1,
+                _ => {}
+            }
+        }
         match &event {
             Event::Decl(decl) => {
                 if matches!(self.state, State::Ignore { leading: false, .. }) {
@@ -1383,6 +1492,15 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             self.state = State::Field { depth: 0, field };
             return Ok(());
         }
+        if local == "extLst" && self.row.extension.is_empty() {
+            let event = if empty {
+                Event::Empty(start.borrow())
+            } else {
+                Event::Start(start.borrow())
+            };
+            copy_event(&mut self.row.extension, &event)?;
+            self.row.extension_depth = usize::from(!empty);
+        }
         if self.row.cell_list.is_some() {
             self.begin_set_aside(start, empty, Holder::Row, None)
         } else {
@@ -1404,6 +1522,10 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         row.tag.extend_from_slice(start.as_bytes());
         row.tag.push(b'>');
         row.attributes_pending = false;
+        row.extension.clear();
+        row.extension_depth = 0;
+        row.extra_text.clear();
+        row.extra_cells.clear();
         self.ns.push(start, may_bind(start)).map_err(Fail::Value)?;
         if !empty && version_sensitive(start.as_bytes()) {
             // Serde normalizes these values in the version declared before
@@ -1496,7 +1618,18 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             thick_bot: attributes.thick_bot.flatten(),
             ph: attributes.ph.flatten(),
             cells,
+            ext_lst: Default::default(),
         });
+        if !self.row.extension.is_empty() || !self.row.extra_cells.is_empty() {
+            self.extra_rows.extend_from_slice(&self.row.tag);
+            self.extra_rows.append(&mut self.row.extra_text);
+            self.extra_rows.append(&mut self.row.extension);
+            self.extra_rows.extend_from_slice(b"</");
+            self.extra_rows.extend_from_slice(self.row.name.as_bytes());
+            self.extra_rows.push(b'>');
+            let cells = std::mem::take(&mut self.row.extra_cells);
+            self.extra_positions.push((self.rows.len() - 1, cells));
+        }
         self.ns.pop();
         self.state = State::SheetData;
         Ok(())
@@ -1734,6 +1867,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         cell.scopes = 0;
         cell.text.clear();
         cell.version = self.version;
+        cell.has_extra = false;
         self.scratch.clear();
         let event = if empty {
             Event::Empty(start.borrow())
@@ -1838,7 +1972,13 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         }
         copy_event(&mut self.scratch, &event)?;
         match &event {
-            Event::Start(_) => self.cell.level += 1,
+            Event::Start(start) => {
+                self.cell.level += 1;
+                self.cell.has_extra |= is_captured(local_name(start.name().into_inner()));
+            }
+            Event::Empty(start) => {
+                self.cell.has_extra |= is_captured(local_name(start.name().into_inner()));
+            }
             Event::End(_) => {
                 self.cell.level -= 1;
                 if self.cell.level == 0 {
@@ -1935,10 +2075,9 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                 }
                 Event::GeneralRef(_) => return None,
                 Event::Start(start) | Event::Empty(start) => {
-                    if self.cell.is_t_seen
-                        || local_name(start.name().into_inner()) != "t"
-                        || may_nil(start)
-                    {
+                    let local = local_name(start.name().into_inner());
+                    self.cell.has_extra |= is_captured(local);
+                    if self.cell.is_t_seen || local != "t" || may_nil(start) {
                         return None;
                     }
                     self.cell.is_t_seen = true;
@@ -1991,6 +2130,9 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
             return None;
         }
         let known = matches!(local, "v" | "f" | "is");
+        if !known {
+            self.cell.has_extra |= is_captured(local);
+        }
         let (bind, nil) = hints(start);
         if known && nil {
             return None;
@@ -2076,6 +2218,15 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
         Some(())
     }
 
+    /// Remember the text of the cell that is about to be stored when it has
+    /// content for [`Self::capture_extra_rows`].
+    fn keep_extra_cell(&mut self) {
+        if self.cell.has_extra {
+            self.row.extra_text.extend_from_slice(&self.scratch);
+            self.row.extra_cells.push(self.row.cells.len());
+        }
+    }
+
     fn finish_cell(&mut self) -> Result<(), Fail> {
         self.ns.pop();
         self.cell.scopes = 0;
@@ -2096,12 +2247,14 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                 cm: attributes.cm.flatten().unwrap_or(0),
                 vm: attributes.vm.flatten().unwrap_or(0),
                 ph: attributes.ph.flatten().unwrap_or(false),
+                ext_lst: None,
             }
             .boxed(),
             f: self.cell.f.take().map(Box::new),
             v,
             is: self.cell.is.take().map(Box::new),
         };
+        self.keep_extra_cell();
         self.row.cells.push(cell);
         self.state = State::Row;
         Ok(())
@@ -2155,6 +2308,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                     .cells
                     .pop()
                     .ok_or_else(|| Fail::Value(missed_end(&self.row.name)))?;
+                self.keep_extra_cell();
                 self.row.cells.push(cell);
                 self.state = State::Row;
                 Ok(())
@@ -2170,6 +2324,23 @@ fn holder_state(holder: Holder) -> State {
         Holder::SheetData => State::SheetData,
         Holder::Row => State::Row,
     }
+}
+
+/// `rows` with the content that serde ignores in `document`, the worksheet
+/// document they were read from, and the list their extensions refer to.
+/// `namespace` is the default namespace of the worksheet.
+fn capture_rows(
+    rows: Vec<Row>,
+    namespace: &str,
+    document: &[u8],
+) -> Result<(Vec<Row>, Vec<XmlFragment>), DeError> {
+    let mut worksheet = WorksheetXml {
+        xmlns: namespace.to_string(),
+        sheet_data: SheetData { rows },
+        ..Default::default()
+    };
+    capture_into(&mut worksheet, document)?;
+    Ok((worksheet.sheet_data.rows, worksheet.row_extensions))
 }
 
 /// Parse `field` from a probe document and store it in `attributes`.

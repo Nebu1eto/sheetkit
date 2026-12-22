@@ -1416,6 +1416,7 @@ fn generated_inline(rng: &mut XorShift) -> InlineString {
         } else {
             vec![]
         },
+        phonetic_pr: maybe(rng, 5, generated_phonetic_properties),
     }
 }
 
@@ -1448,6 +1449,7 @@ fn generated_cell(rng: &mut XorShift, column: u32, row: u32) -> Cell {
         meta.cm = maybe(rng, 10, |rng| u32::try_from(rng.below(3)).unwrap_or(0)).unwrap_or(0);
         meta.vm = maybe(rng, 10, |rng| u32::try_from(rng.next() >> 32).unwrap_or(0)).unwrap_or(0);
         meta.ph = rng.chance(10);
+        meta.ext_lst = maybe(rng, 5, generated_extension_list);
     });
     cell.v = maybe(rng, 60, generated_text);
     cell.is = maybe(rng, 25, |rng| Box::new(generated_inline(rng)));
@@ -1681,6 +1683,21 @@ const EXTRA_SLOTS: [WorksheetSlot; 9] = [
     WorksheetSlot::Picture,
     WorksheetSlot::WebPublishItems,
 ];
+
+/// An `extLst` element, which serde and the writer both write under that name.
+fn generated_extension_list(rng: &mut XorShift) -> XmlFragment {
+    let mut list = XmlFragment {
+        name: "extLst".to_string(),
+        ..generated_fragment(rng, 2)
+    };
+    // Only the serde serializer writes an element with empty text as empty.
+    list.for_each_mut(&mut |element| {
+        element
+            .children
+            .retain(|child| !matches!(child, XmlFragmentChild::Text(text) if text.is_empty()));
+    });
+    list
+}
 
 fn generated_fragment(rng: &mut XorShift, depth: u32) -> XmlFragment {
     let mut children = Vec::new();
@@ -2036,7 +2053,7 @@ fn generated_flag(rng: &mut XorShift) -> BoolVal {
 fn generated_run_properties(rng: &mut XorShift) -> RPr {
     RPr {
         charset: maybe(rng, 20, |rng| FontCharset {
-            val: generated_u32(rng),
+            val: generated_u32(rng) as i32,
         }),
         outline: maybe(rng, 20, generated_flag),
         shadow: maybe(rng, 20, generated_flag),
@@ -2200,7 +2217,7 @@ fn shared_strings_bound_covers_widest_values() {
     let wide = "\u{1}_x0041_\"".repeat(40);
     let flag = || Some(BoolVal { val: Some(false) });
     let full = RPr {
-        charset: Some(FontCharset { val: u32::MAX }),
+        charset: Some(FontCharset { val: i32::MIN }),
         outline: flag(),
         shadow: flag(),
         condense: flag(),

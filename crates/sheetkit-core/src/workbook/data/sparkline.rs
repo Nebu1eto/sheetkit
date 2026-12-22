@@ -3,7 +3,8 @@
 use super::*;
 
 impl Workbook {
-    /// Add a sparkline to a worksheet.
+    /// Add a sparkline to a worksheet, in a group of its own. The sparkline
+    /// groups that the sheet has already are not changed.
     pub fn add_sparkline(
         &mut self,
         sheet: &str,
@@ -11,13 +12,13 @@ impl Workbook {
     ) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
         crate::sparkline::validate_sparkline_config(config)?;
+        self.worksheet_mut_by_index(idx)?;
         self.hydrate_sparklines_for_sheet(idx);
         while self.sheet_sparklines.len() <= idx {
             self.sheet_sparklines.push(vec![]);
             self.sheet_sparklines_hydrated.push(true);
         }
         self.sheet_sparklines[idx].push(config.clone());
-        self.mark_sheet_dirty(idx);
         Ok(())
     }
 
@@ -27,7 +28,8 @@ impl Workbook {
         Ok(self.sparklines_for_sheet(idx))
     }
 
-    /// Remove a sparkline by its location cell reference.
+    /// Remove a sparkline by its location cell reference. The other sparklines
+    /// of its group keep their settings, and other groups are not changed.
     pub fn remove_sparkline(&mut self, sheet: &str, location: &str) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
         self.hydrate_sparklines_for_sheet(idx);
@@ -43,9 +45,12 @@ impl Workbook {
                     "sparkline at location '{location}' not found on sheet '{sheet}'"
                 ))
             })?;
-        sparklines.remove(pos);
-        self.mark_sheet_dirty(idx);
-        Ok(())
+        let removed = sparklines.remove(pos);
+        let equal_before = sparklines[..pos].iter().filter(|s| **s == removed);
+        let position = equal_before.count();
+        // Taken out of the original text now, so that an equal sparkline added
+        // later is a new one instead of this one with its settings.
+        self.remove_captured_sparkline(idx, &removed, position)
     }
 
     /// The sparklines of a sheet, read from its extension list while no

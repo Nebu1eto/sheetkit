@@ -4,14 +4,14 @@
 
 use std::fmt;
 
-use serde::de::Deserializer;
+use serde::de::{Deserializer, Error as _, Unexpected};
 use serde::ser::{SerializeMap, SerializeStruct, Serializer};
 use serde::{Deserialize, Serialize};
 
 pub use crate::cell_ref::CompactCellRef;
 use crate::namespaces;
-use crate::raw::XmlFragment;
-use crate::worksheet_capture::OpaqueChild;
+use crate::raw::{XmlFragment, XmlFragmentChild};
+use crate::worksheet_capture::{OpaqueChild, ALTERNATE_CONTENT};
 
 /// Read an optional decimal attribute; an unparsable or non-finite value reads
 /// as absent, so that it cannot make a worksheet unreadable.
@@ -20,6 +20,58 @@ fn lenient_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>
     Ok(text
         .and_then(|text| text.trim().parse().ok())
         .filter(|value: &f64| value.is_finite()))
+}
+
+/// Serializes an element of the model that also holds elements of any name.
+///
+/// Those need a map, which quick-xml cannot write as a document root because it
+/// has no name. An element without them is therefore written as a struct.
+pub(crate) enum ElementWriter<S: Serializer> {
+    Struct(S::SerializeStruct),
+    Map(S::SerializeMap),
+}
+
+impl<S: Serializer> ElementWriter<S> {
+    /// Start the element, whose type is called `name` and which holds `extra`.
+    pub(crate) fn begin(
+        serializer: S,
+        name: &'static str,
+        extra: &[XmlFragment],
+    ) -> Result<Self, S::Error> {
+        if extra.is_empty() {
+            serializer.serialize_struct(name, 0).map(Self::Struct)
+        } else {
+            serializer.serialize_map(None).map(Self::Map)
+        }
+    }
+
+    /// Write the attribute or child element `key`.
+    pub(crate) fn field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), S::Error> {
+        match self {
+            Self::Struct(element) => element.serialize_field(key, value),
+            Self::Map(element) => element.serialize_entry(key, value),
+        }
+    }
+
+    /// Write one of the `extra` elements given to [`Self::begin`].
+    pub(crate) fn extra(&mut self, child: &XmlFragment) -> Result<(), S::Error> {
+        match self {
+            Self::Struct(_) => Ok(()),
+            Self::Map(element) => element.serialize_entry(&child.name, child),
+        }
+    }
+
+    /// Finish the element.
+    pub(crate) fn end(self) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Struct(element) => element.end(),
+            Self::Map(element) => element.end(),
+        }
+    }
 }
 
 /// Worksheet root element.
@@ -109,6 +161,18 @@ pub struct WorksheetXml {
     /// [`write_worksheet`](crate::sheet_writer::write_worksheet).
     #[serde(skip)]
     pub opaque: Vec<OpaqueChild>,
+
+    /// Children SheetKit does not model of the typed elements above that hold
+    /// lists or settings (such as `extLst` in `sheetViews`), in source order. The
+    /// slot is that of the enclosing element; without it they are not written.
+    /// Handled like [`Self::opaque`].
+    #[serde(skip)]
+    pub nested: Vec<OpaqueChild>,
+
+    /// The `extLst` elements of rows, which [`Row::ext_lst`] refers to. Handled
+    /// like [`Self::opaque`].
+    #[serde(skip)]
+    pub row_extensions: Vec<XmlFragment>,
 
     /// The children of the worksheet's `extLst`, in source order. Handled like
     /// [`Self::opaque`].
@@ -321,11 +385,11 @@ impl Serialize for SheetView {
             selection,
             extra,
         } = self;
-        let mut map = serializer.serialize_map(None)?;
+        let mut element = ElementWriter::begin(serializer, "SheetView", extra)?;
         macro_rules! optional {
             ($($key:literal => $value:ident),* $(,)?) => {
                 $(if let Some(value) = $value {
-                    map.serialize_entry($key, value)?;
+                    element.field($key, value)?;
                 })*
             };
         }
@@ -338,7 +402,7 @@ impl Serialize for SheetView {
             "@view" => view,
             "@topLeftCell" => top_left_cell,
         }
-        map.serialize_entry("@workbookViewId", workbook_view_id)?;
+        element.field("@workbookViewId", workbook_view_id)?;
         optional! {
             "@windowProtection" => window_protection,
             "@showZeros" => show_zeros,
@@ -353,11 +417,11 @@ impl Serialize for SheetView {
             "@zoomScalePageLayoutView" => zoom_scale_page_layout_view,
             "pane" => pane,
         }
-        map.serialize_entry("selection", selection)?;
+        element.field("selection", selection)?;
         for child in extra {
-            map.serialize_entry(&child.name, child)?;
+            element.extra(child)?;
         }
-        map.end()
+        element.end()
     }
 }
 
@@ -1027,6 +1091,51 @@ pub struct Row {
 
     #[serde(rename = "c", default)]
     pub cells: Vec<Cell>,
+
+    /// The extension list of the row. Not handled by serde: filled by
+    /// [`capture_into`](crate::worksheet_capture::capture_into) and written by
+    /// [`write_worksheet`](crate::sheet_writer::write_worksheet).
+    #[serde(skip)]
+    pub ext_lst: RowExtension,
+}
+
+// A sheet can have a million rows, so what few of them have stands elsewhere.
+const _: () = assert!(size_of::<Row>() <= 64);
+
+/// A reference to an entry of [`WorksheetXml::row_extensions`], or none. Only
+/// valid in the worksheet that holds the entry and in its clones.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowExtension([u8; 3]);
+
+impl RowExtension {
+    /// Add `extension` to `list` and return the reference to it, or no
+    /// reference when the list has 16,777,215 entries.
+    pub fn add(list: &mut Vec<XmlFragment>, extension: XmlFragment) -> Self {
+        let position = u32::try_from(list.len() + 1).unwrap_or(u32::MAX);
+        let [a, b, c, 0] = position.to_le_bytes() else {
+            return Self::default();
+        };
+        list.push(extension);
+        Self([a, b, c])
+    }
+
+    /// The position in the list, or `None` for no reference.
+    fn position(self) -> Option<usize> {
+        let Self([a, b, c]) = self;
+        let position = usize::try_from(u32::from_le_bytes([a, b, c, 0])).ok()?;
+        position.checked_sub(1)
+    }
+
+    /// The entry of `list` that this refers to, if any.
+    pub fn of(self, list: &[XmlFragment]) -> Option<&XmlFragment> {
+        list.get(self.position()?)
+    }
+}
+
+impl std::fmt::Debug for RowExtension {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.position().fmt(formatter)
+    }
 }
 
 impl Row {
@@ -1070,8 +1179,8 @@ pub struct Cell {
     /// Cell data type.
     pub t: CellTypeTag,
 
-    /// The attributes `cm`, `vm` and `ph`, `None` when the cell has none of
-    /// them. Read and change them through [`Cell::meta`] and
+    /// The attributes `cm`, `vm` and `ph` and the extension list, `None` when
+    /// the cell has none of them. Read and change them through [`Cell::meta`] and
     /// [`Cell::update_meta`], which keep it that way.
     pub rare: Option<Box<CellMeta>>,
 
@@ -1092,8 +1201,8 @@ pub struct Cell {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Cell>() <= 72);
 
-/// Cell attributes that almost no cell has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Cell content that almost no cell has.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CellMeta {
     /// 1-based index of the cell metadata record (dynamic arrays); 0 is none.
     pub cm: u32,
@@ -1101,6 +1210,9 @@ pub struct CellMeta {
     pub vm: u32,
     /// Whether phonetic text is shown.
     pub ph: bool,
+    /// Extension list, kept as raw XML and filled by
+    /// [`capture_into`](crate::worksheet_capture::capture_into).
+    pub ext_lst: Option<XmlFragment>,
 }
 
 impl CellMeta {
@@ -1116,22 +1228,26 @@ impl Cell {
     /// placeholder.
     pub const IMPLICIT: u32 = u32::MAX;
 
-    /// The attributes `cm`, `vm` and `ph`; all unset for an ordinary cell.
+    /// The attributes `cm`, `vm` and `ph` and the extension list; all unset for
+    /// an ordinary cell.
     pub fn meta(&self) -> CellMeta {
-        self.rare.as_deref().copied().unwrap_or_default()
+        self.rare.as_deref().cloned().unwrap_or_default()
     }
 
-    /// Change the attributes `cm`, `vm` and `ph`. Storage exists afterwards
-    /// only if one of them is set.
+    /// Change what [`Self::meta`] returns. Storage exists afterwards only if
+    /// something is set.
     pub fn update_meta(&mut self, change: impl FnOnce(&mut CellMeta)) {
-        let mut meta = self.meta();
+        let mut meta = self
+            .rare
+            .take()
+            .map_or_else(CellMeta::default, |meta| *meta);
         change(&mut meta);
         self.rare = meta.boxed();
     }
 }
 
 // Written by hand because `rare` stands for three attributes between `t` and
-// `f`. The order is that of the schema, CT_Cell.
+// `f` and for the last child. The order is that of the schema, CT_Cell.
 impl Serialize for Cell {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self {
@@ -1139,13 +1255,19 @@ impl Serialize for Cell {
             col: _,
             s,
             t,
-            rare: _,
+            rare,
             f,
             v,
             is,
         } = self;
-        let CellMeta { cm, vm, ph } = self.meta();
-        let mut cell = serializer.serialize_struct("Cell", 9)?;
+        let ordinary = CellMeta::default();
+        let CellMeta {
+            cm,
+            vm,
+            ph,
+            ext_lst,
+        } = rare.as_deref().unwrap_or(&ordinary);
+        let mut cell = serializer.serialize_struct("Cell", 10)?;
         cell.serialize_field("@r", r)?;
         if s.is_some() {
             cell.serialize_field("@s", s)?;
@@ -1153,14 +1275,14 @@ impl Serialize for Cell {
         if !t.is_none() {
             cell.serialize_field("@t", t)?;
         }
-        if cm != 0 {
-            cell.serialize_field("@cm", &cm)?;
+        if *cm != 0 {
+            cell.serialize_field("@cm", cm)?;
         }
-        if vm != 0 {
-            cell.serialize_field("@vm", &vm)?;
+        if *vm != 0 {
+            cell.serialize_field("@vm", vm)?;
         }
-        if ph {
-            cell.serialize_field("@ph", &ph)?;
+        if *ph {
+            cell.serialize_field("@ph", ph)?;
         }
         if f.is_some() {
             cell.serialize_field("f", f)?;
@@ -1170,6 +1292,9 @@ impl Serialize for Cell {
         }
         if is.is_some() {
             cell.serialize_field("is", is)?;
+        }
+        if let Some(ext_lst) = ext_lst {
+            cell.serialize_field("extLst", ext_lst)?;
         }
         cell.end()
     }
@@ -1221,6 +1346,7 @@ impl From<CellRepr> for Cell {
                 cm: repr.cm.unwrap_or(0),
                 vm: repr.vm.unwrap_or(0),
                 ph: repr.ph.unwrap_or(false),
+                ext_lst: None,
             }
             .boxed(),
             f: repr.f,
@@ -1460,6 +1586,16 @@ pub struct InlineString {
         deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub r_ph: Vec<PhoneticRun>,
+
+    /// Display settings of the phonetic annotations, kept as raw XML and filled
+    /// by [`capture_into`](crate::worksheet_capture::capture_into).
+    #[serde(
+        rename = "phoneticPr",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub phonetic_pr: Option<Box<XmlFragment>>,
 }
 
 /// A phonetic annotation (`rPh`) attached to inline rich text.
@@ -1525,12 +1661,12 @@ pub struct AutoFilter {
 
 impl Serialize for AutoFilter {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("@ref", &self.reference)?;
+        let mut element = ElementWriter::begin(serializer, "AutoFilter", &self.children)?;
+        element.field("@ref", &self.reference)?;
         for child in &self.children {
-            map.serialize_entry(&child.name, child)?;
+            element.extra(child)?;
         }
-        map.end()
+        element.end()
     }
 }
 
@@ -1563,7 +1699,7 @@ pub struct DataValidations {
 }
 
 /// Individual data validation rule.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct DataValidation {
     #[serde(rename = "@type", skip_serializing_if = "Option::is_none")]
     pub validation_type: Option<String>,
@@ -1624,11 +1760,127 @@ pub struct DataValidation {
     #[serde(rename = "@sqref")]
     pub sqref: String,
 
+    /// First formula of the rule, or its list source. A rule that states it in
+    /// `extra` holds the text of the `mc:Fallback` here.
     #[serde(rename = "formula1", skip_serializing_if = "Option::is_none")]
     pub formula1: Option<String>,
 
+    /// Second formula of the rule, read like `formula1`.
     #[serde(rename = "formula2", skip_serializing_if = "Option::is_none")]
     pub formula2: Option<String>,
+
+    /// Children SheetKit does not model, in source order: the
+    /// `mc:AlternateContent` in which Excel stores a list whose items contain
+    /// commas or quotes. One that states a formula is written instead of it, and
+    /// is left out once `formula1` or `formula2` has another text.
+    #[serde(skip)]
+    pub extra: Vec<XmlFragment>,
+}
+
+impl DataValidation {
+    /// Keep `child`, an element that is not modelled. A formula that only its
+    /// `mc:Fallback` states becomes that of the rule.
+    pub(crate) fn keep_extra(&mut self, child: XmlFragment) {
+        if self.formula1.is_none() {
+            self.formula1 = fallback_text(&child, "formula1");
+        }
+        if self.formula2.is_none() {
+            self.formula2 = fallback_text(&child, "formula2");
+        }
+        self.extra.push(child);
+    }
+}
+
+/// The text of the element `name` that the `mc:Fallback` of `alternate` holds.
+fn fallback_text(alternate: &XmlFragment, name: &str) -> Option<String> {
+    let fallback = alternate
+        .children_named("Fallback")
+        .next()
+        .filter(|_| alternate.local_name() == ALTERNATE_CONTENT)?;
+    let element = fallback.children_named(name).next()?;
+    let text = element.children.iter().filter_map(|child| match child {
+        XmlFragmentChild::Text(text) => Some(text.as_str()),
+        XmlFragmentChild::Element(_) => None,
+    });
+    Some(text.collect())
+}
+
+// Written by hand because an element in `extra` can stand for the formulas.
+impl Serialize for DataValidation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            validation_type,
+            operator,
+            allow_blank,
+            show_drop_down,
+            show_input_message,
+            show_error_message,
+            error_style,
+            ime_mode,
+            error_title,
+            error,
+            prompt_title,
+            prompt,
+            sqref,
+            formula1,
+            formula2,
+            extra,
+        } = self;
+        let mut element = ElementWriter::begin(serializer, "DataValidation", extra)?;
+        macro_rules! optional {
+            ($($key:literal => $value:ident),* $(,)?) => {
+                $(if let Some(value) = $value {
+                    element.field($key, value)?;
+                })*
+            };
+        }
+        optional! {
+            "@type" => validation_type,
+            "@operator" => operator,
+            "@allowBlank" => allow_blank,
+            "@showDropDown" => show_drop_down,
+            "@showInputMessage" => show_input_message,
+            "@showErrorMessage" => show_error_message,
+            "@errorStyle" => error_style,
+            "@imeMode" => ime_mode,
+            "@errorTitle" => error_title,
+            "@error" => error,
+            "@promptTitle" => prompt_title,
+            "@prompt" => prompt,
+        }
+        element.field("@sqref", sqref)?;
+
+        // What each child states, `None` for a formula it does not mention.
+        let stated: Vec<_> = extra
+            .iter()
+            .map(|child| {
+                let first = fallback_text(child, "formula1");
+                (child, first, fallback_text(child, "formula2"))
+            })
+            .filter(|(_, first, second)| {
+                (first.is_none() || first == formula1) && (second.is_none() || second == formula2)
+            })
+            .collect();
+        let states_first = stated.iter().any(|(_, first, _)| first.is_some());
+        let states_second = stated.iter().any(|(_, _, second)| second.is_some());
+        for (child, first, _) in &stated {
+            if first.is_some() {
+                element.extra(child)?;
+            }
+        }
+        if let Some(formula) = formula1.as_ref().filter(|_| !states_first) {
+            element.field("formula1", formula)?;
+        }
+        if let Some(formula) = formula2.as_ref().filter(|_| !states_second) {
+            element.field("formula2", formula)?;
+        }
+        for (child, first, _) in &stated {
+            if first.is_none() {
+                element.extra(child)?;
+            }
+        }
+        element.end()
+    }
 }
 
 /// Merge cells container.
@@ -2016,7 +2268,7 @@ pub struct TablePart {
 }
 
 /// Conditional formatting container.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct ConditionalFormatting {
     #[serde(rename = "@sqref")]
     pub sqref: String,
@@ -2036,107 +2288,266 @@ pub struct ConditionalFormatting {
         deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub cf_rules: Vec<CfRule>,
+
+    /// Children SheetKit does not model (`extLst`), written after the rules.
+    #[serde(skip)]
+    pub extra: Vec<XmlFragment>,
+}
+
+impl Serialize for ConditionalFormatting {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            sqref,
+            pivot,
+            cf_rules,
+            extra,
+        } = self;
+        let mut element = ElementWriter::begin(serializer, "ConditionalFormatting", extra)?;
+        element.field("@sqref", sqref)?;
+        if let Some(pivot) = pivot {
+            element.field("@pivot", pivot)?;
+        }
+        element.field("cfRule", cf_rules)?;
+        for child in extra {
+            element.extra(child)?;
+        }
+        element.end()
+    }
 }
 
 /// Conditional formatting rule.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(from = "CfRuleRepr")]
 pub struct CfRule {
-    #[serde(rename = "@type")]
     pub rule_type: String,
 
-    #[serde(rename = "@dxfId", skip_serializing_if = "Option::is_none")]
     pub dxf_id: Option<u32>,
 
-    #[serde(rename = "@priority")]
+    /// Evaluation order, lowest first. The schema allows negative numbers; they
+    /// read as 0.
     pub priority: u32,
 
-    #[serde(rename = "@operator", skip_serializing_if = "Option::is_none")]
     pub operator: Option<String>,
 
-    #[serde(rename = "@text", skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 
-    #[serde(
-        rename = "@stopIfTrue",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
     pub stop_if_true: Option<bool>,
 
-    #[serde(
-        rename = "@aboveAverage",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
     pub above_average: Option<bool>,
 
-    #[serde(
-        rename = "@equalAverage",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
     pub equal_average: Option<bool>,
 
-    #[serde(
-        rename = "@percent",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
     pub percent: Option<bool>,
 
-    #[serde(rename = "@rank", skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
 
-    #[serde(
-        rename = "@bottom",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::boolean::deserialize_option"
-    )]
     pub bottom: Option<bool>,
 
     /// Date range of a `timePeriod` rule, such as `lastWeek`.
-    #[serde(rename = "@timePeriod", skip_serializing_if = "Option::is_none")]
     pub time_period: Option<String>,
 
     /// Standard deviations from the mean of an `aboveAverage` rule.
-    #[serde(
-        rename = "@stdDev",
-        skip_serializing_if = "Option::is_none",
-        default,
-        deserialize_with = "crate::styles::lenient_i32"
-    )]
     pub std_dev: Option<i32>,
 
-    #[serde(
-        rename = "formula",
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::element_budget::deserialize_vec"
-    )]
     pub formulas: Vec<String>,
 
-    #[serde(rename = "colorScale", skip_serializing_if = "Option::is_none")]
     pub color_scale: Option<CfColorScale>,
 
-    #[serde(rename = "dataBar", skip_serializing_if = "Option::is_none")]
     pub data_bar: Option<CfDataBar>,
 
-    #[serde(rename = "iconSet", skip_serializing_if = "Option::is_none")]
     pub icon_set: Option<CfIconSet>,
 
     /// Extensions, which link the rule to its `x14` counterpart.
-    #[serde(
-        rename = "extLst",
-        skip_deserializing,
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
     pub ext_lst: Option<XmlFragment>,
+
+    /// The priority of the file when `priority` cannot hold it. Written as long
+    /// as `priority` is still 0.
+    pub negative_priority: Option<i32>,
+
+    /// Children SheetKit does not model, other than `extLst`; written before it.
+    pub extra: Vec<XmlFragment>,
+}
+
+/// A `cfRule` element as serde reads it.
+#[derive(Deserialize)]
+#[serde(rename = "CfRule", expecting = "struct CfRule")]
+struct CfRuleRepr {
+    #[serde(rename = "@type")]
+    rule_type: String,
+    #[serde(rename = "@dxfId")]
+    dxf_id: Option<u32>,
+    #[serde(rename = "@priority")]
+    priority: Priority,
+    #[serde(rename = "@operator")]
+    operator: Option<String>,
+    #[serde(rename = "@text")]
+    text: Option<String>,
+    #[serde(
+        rename = "@stopIfTrue",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    stop_if_true: Option<bool>,
+    #[serde(
+        rename = "@aboveAverage",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    above_average: Option<bool>,
+    #[serde(
+        rename = "@equalAverage",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    equal_average: Option<bool>,
+    #[serde(
+        rename = "@percent",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    percent: Option<bool>,
+    #[serde(rename = "@rank")]
+    rank: Option<u32>,
+    #[serde(
+        rename = "@bottom",
+        default,
+        deserialize_with = "crate::boolean::deserialize_option"
+    )]
+    bottom: Option<bool>,
+    #[serde(rename = "@timePeriod")]
+    time_period: Option<String>,
+    #[serde(
+        rename = "@stdDev",
+        default,
+        deserialize_with = "crate::styles::lenient_i32"
+    )]
+    std_dev: Option<i32>,
+    #[serde(
+        rename = "formula",
+        default,
+        deserialize_with = "crate::element_budget::deserialize_vec"
+    )]
+    formulas: Vec<String>,
+    #[serde(rename = "colorScale")]
+    color_scale: Option<CfColorScale>,
+    #[serde(rename = "dataBar")]
+    data_bar: Option<CfDataBar>,
+    #[serde(rename = "iconSet")]
+    icon_set: Option<CfIconSet>,
+}
+
+impl From<CfRuleRepr> for CfRule {
+    fn from(repr: CfRuleRepr) -> Self {
+        let Priority { shown, negative } = repr.priority;
+        Self {
+            rule_type: repr.rule_type,
+            dxf_id: repr.dxf_id,
+            priority: shown,
+            operator: repr.operator,
+            text: repr.text,
+            stop_if_true: repr.stop_if_true,
+            above_average: repr.above_average,
+            equal_average: repr.equal_average,
+            percent: repr.percent,
+            rank: repr.rank,
+            bottom: repr.bottom,
+            time_period: repr.time_period,
+            std_dev: repr.std_dev,
+            formulas: repr.formulas,
+            color_scale: repr.color_scale,
+            data_bar: repr.data_bar,
+            icon_set: repr.icon_set,
+            ext_lst: None,
+            negative_priority: negative,
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// The `priority` attribute (`xsd:int`) split into [`CfRule::priority`] and
+/// [`CfRule::negative_priority`].
+struct Priority {
+    shown: u32,
+    negative: Option<i32>,
+}
+
+impl<'de> Deserialize<'de> for Priority {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let number: Option<i64> = text.trim_matches(is_xml_space).parse().ok();
+        let shown = number.map(|number| u32::try_from(number.max(0)));
+        let negative = number.filter(|number| *number < 0).map(i32::try_from);
+        match (shown, negative.transpose()) {
+            (Some(Ok(shown)), Ok(negative)) => Ok(Self { shown, negative }),
+            _ => Err(D::Error::invalid_type(Unexpected::Str(&text), &"u32")),
+        }
+    }
+}
+
+// Written by hand because `priority` and `negative_priority` are one attribute
+// and `extra` holds elements of any name.
+impl Serialize for CfRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            rule_type,
+            dxf_id,
+            priority,
+            operator,
+            text,
+            stop_if_true,
+            above_average,
+            equal_average,
+            percent,
+            rank,
+            bottom,
+            time_period,
+            std_dev,
+            formulas,
+            color_scale,
+            data_bar,
+            icon_set,
+            ext_lst,
+            negative_priority,
+            extra,
+        } = self;
+        let mut element = ElementWriter::begin(serializer, "CfRule", extra)?;
+        macro_rules! optional {
+            ($($key:literal => $value:ident),* $(,)?) => {
+                $(if let Some(value) = $value {
+                    element.field($key, value)?;
+                })*
+            };
+        }
+        element.field("@type", rule_type)?;
+        optional!("@dxfId" => dxf_id);
+        match negative_priority.filter(|_| *priority == 0) {
+            Some(negative) => element.field("@priority", &negative)?,
+            None => element.field("@priority", priority)?,
+        }
+        optional! {
+            "@operator" => operator,
+            "@text" => text,
+            "@stopIfTrue" => stop_if_true,
+            "@aboveAverage" => above_average,
+            "@equalAverage" => equal_average,
+            "@percent" => percent,
+            "@rank" => rank,
+            "@bottom" => bottom,
+            "@timePeriod" => time_period,
+            "@stdDev" => std_dev,
+        }
+        element.field("formula", formulas)?;
+        optional! {
+            "colorScale" => color_scale,
+            "dataBar" => data_bar,
+            "iconSet" => icon_set,
+        }
+        for child in extra {
+            element.extra(child)?;
+        }
+        optional!("extLst" => ext_lst);
+        element.end()
+    }
 }
 
 /// Color scale definition for conditional formatting.
@@ -2255,6 +2666,15 @@ pub struct CfVo {
         deserialize_with = "crate::styles::lenient_bool"
     )]
     pub gte: Option<bool>,
+
+    /// Extension list, kept as raw XML.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
 }
 
 /// Color reference for conditional formatting.
@@ -2332,6 +2752,8 @@ impl Default for WorksheetXml {
             controls: None,
             table_parts: None,
             opaque: vec![],
+            nested: vec![],
+            row_extensions: vec![],
             ext_lst: vec![],
         }
     }
@@ -2712,6 +3134,7 @@ mod tests {
                 cm: 3,
                 vm: 4,
                 ph: true,
+                ..Default::default()
             }
         );
         cell.update_meta(|meta| meta.vm = 0);

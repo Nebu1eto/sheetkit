@@ -1012,7 +1012,9 @@ fn deserialize_worksheet_xml_legacy<R: std::io::BufRead>(
             .map_err(|error| Error::Io(error.into_error()))?;
         spool.flush()?;
         spool.seek(std::io::SeekFrom::Start(0))?;
-        xml_from_reader(std::io::BufReader::new(spool)).map_err(typed_xml_error)?
+        document.clear();
+        spool.read_to_end(&mut document)?;
+        xml_from_reader(document.as_slice()).map_err(typed_xml_error)?
     } else {
         xml_from_reader(source).map_err(typed_xml_error)?
     };

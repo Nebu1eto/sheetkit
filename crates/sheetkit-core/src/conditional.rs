@@ -9,8 +9,8 @@ use crate::color::parse_argb;
 use crate::error::{Error, Result};
 use crate::style::{
     border_style_to_xml, defined_num_fmt_code, fill_style_to_xml, font_style_to_xml,
-    xml_border_to_style, xml_fill_to_style, xml_font_to_style, BorderStyle, FillStyle, FontStyle,
-    NumFmtStyle, PatternType,
+    has_other_code, xml_border_to_style, xml_fill_to_style, xml_font_to_style, BorderStyle,
+    FillStyle, FontStyle, NumFmtStyle, PatternType,
 };
 use sheetkit_xml::styles::{Dxf, Dxfs, Fill, NumFmt, StyleSheet};
 use sheetkit_xml::worksheet::{
@@ -222,7 +222,7 @@ fn custom_num_fmt_id(stylesheet: &StyleSheet, format_code: &str) -> u32 {
 
     let mut next_id = 164;
     for num_fmt in cell_num_fmts.chain(dxf_num_fmts) {
-        if num_fmt.format_code == format_code {
+        if num_fmt.format_code == format_code && !has_other_code(num_fmt) {
             return num_fmt.num_fmt_id;
         }
         next_id = next_id.max(num_fmt.num_fmt_id.saturating_add(1));
@@ -249,11 +249,13 @@ fn conditional_style_to_dxf(stylesheet: &StyleSheet, style: &ConditionalStyle) -
             Some(NumFmt {
                 num_fmt_id: *id,
                 format_code: code.to_string(),
+                ..Default::default()
             })
         }
         Some(NumFmtStyle::Custom(code)) => Some(NumFmt {
             num_fmt_id: 164,
             format_code: code.clone(),
+            ..Default::default()
         }),
         None => None,
     };
@@ -2029,7 +2031,9 @@ mod tests {
             num_fmts: vec![NumFmt {
                 num_fmt_id: 164,
                 format_code: "0.00".to_string(),
+                ..Default::default()
             }],
+            ..Default::default()
         });
         let rules = ["0.0%", "#,##0"].map(|code| ConditionalFormatRule {
             rule_type: ConditionalFormatType::DuplicateValues,

@@ -10,12 +10,16 @@
 
 use std::collections::BTreeMap;
 
+use sheetkit_core::cell::CellValue;
 use sheetkit_core::comment::CommentConfig;
-use sheetkit_core::doc_props::CustomPropertyValue;
+use sheetkit_core::conditional::{ConditionalFormatRule, ConditionalFormatType, ConditionalStyle};
+use sheetkit_core::doc_props::{AppProperties, CustomPropertyValue, DocProperties};
 use sheetkit_core::error::Result;
 use sheetkit_core::image::{ImageConfig, ImageFormat};
-use sheetkit_core::style::{FontStyle, Style};
+use sheetkit_core::sparkline::SparklineConfig;
+use sheetkit_core::style::{FontStyle, NumFmtStyle, Style};
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
+use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 
 mod support;
@@ -52,7 +56,7 @@ struct Scenario {
     applied: fn(&mut Workbook) -> Result<bool>,
 }
 
-const SCENARIOS: [Scenario; 11] = [
+const SCENARIOS: [Scenario; 15] = [
     Scenario {
         name: "noop",
         changes_sheet: false,
@@ -114,6 +118,52 @@ const SCENARIOS: [Scenario; 11] = [
         applied: has_property,
     },
     Scenario {
+        name: "document-properties",
+        changes_sheet: false,
+        edit: set_document_properties,
+        applied: |workbook| {
+            Ok(
+                workbook.get_doc_props().subject.as_deref() == Some("new subject")
+                    && workbook.get_app_props().template.as_deref() == Some("new.xltx"),
+            )
+        },
+    },
+    Scenario {
+        name: "sparkline",
+        changes_sheet: true,
+        edit: |workbook| {
+            let sparkline = SparklineConfig::new("Data!B2:B4", NEW_CELL);
+            workbook.add_sparkline(DATA_SHEET, &sparkline)?;
+            workbook.add_sparkline(PIVOT_SHEET, &sparkline)
+        },
+        applied: |workbook| {
+            Ok(workbook.get_sparklines(DATA_SHEET)?.len() == 2
+                && workbook.get_sparklines(PIVOT_SHEET)?.len() == 4)
+        },
+    },
+    Scenario {
+        name: "rules",
+        changes_sheet: true,
+        edit: add_rules,
+        applied: |workbook| {
+            Ok(workbook.get_data_validations(DATA_SHEET)?.len() == 3
+                && workbook.get_conditional_formats(DATA_SHEET)?.len() == 4)
+        },
+    },
+    Scenario {
+        // The check box of the cell format stays when a date format is added.
+        name: "date",
+        changes_sheet: true,
+        edit: |workbook| {
+            workbook.set_cell_style(DATA_SHEET, NEW_CELL, 3)?;
+            workbook.set_cell_value(DATA_SHEET, NEW_CELL, CellValue::Date(45_292.0))
+        },
+        applied: |workbook| {
+            let value = workbook.get_cell_value(DATA_SHEET, NEW_CELL)?;
+            Ok(matches!(value, CellValue::Date(45_292.0)))
+        },
+    },
+    Scenario {
         name: "all",
         changes_sheet: true,
         edit: |workbook| {
@@ -124,6 +174,8 @@ const SCENARIOS: [Scenario; 11] = [
             add_note(workbook, DATA_SHEET)?;
             add_thread(workbook)?;
             add_image(workbook)?;
+            add_rules(workbook)?;
+            set_document_properties(workbook)?;
             set_property(workbook)
         },
         applied: |workbook| {
@@ -144,12 +196,15 @@ fn read_everything(workbook: &mut Workbook) -> Result<()> {
         workbook.get_rows(sheet)?;
         workbook.get_sparklines(sheet)?;
         workbook.get_picture_cells(sheet)?;
+        workbook.get_data_validations(sheet)?;
+        workbook.get_conditional_formats(sheet)?;
     }
     // One sheet only: its note part has the name that a guess from the sheet
     // index would give to the part of the next sheet.
     workbook.get_comments(NOTES_SHEET)?;
     workbook.get_pivot_tables();
     workbook.get_doc_props();
+    workbook.get_app_props();
     workbook.get_custom_property("Total");
     Ok(())
 }
@@ -237,6 +292,38 @@ fn has_image(workbook: &mut Workbook) -> Result<bool> {
 fn set_property(workbook: &mut Workbook) -> Result<()> {
     workbook.set_custom_property("Added", CustomPropertyValue::Int(5));
     Ok(())
+}
+
+/// Sets one new value of each kind and the others as they are.
+fn set_document_properties(workbook: &mut Workbook) -> Result<()> {
+    workbook.set_doc_props(DocProperties {
+        subject: Some("new subject".to_string()),
+        ..workbook.get_doc_props()
+    });
+    workbook.set_app_props(AppProperties {
+        template: Some("new.xltx".to_string()),
+        ..workbook.get_app_props()
+    });
+    Ok(())
+}
+
+/// Adds a data validation and a conditional format with a number format.
+fn add_rules(workbook: &mut Workbook) -> Result<()> {
+    let validation = DataValidationConfig::whole_number(NEW_CELL, 1, 9);
+    workbook.add_data_validation(DATA_SHEET, &validation)?;
+    let format = ConditionalStyle {
+        font: None,
+        fill: None,
+        border: None,
+        num_fmt: Some(NumFmtStyle::Custom("[$-409]d\\-mmm;@".to_string())),
+    };
+    let rule = ConditionalFormatRule {
+        rule_type: ConditionalFormatType::DuplicateValues,
+        format: Some(format),
+        priority: None,
+        stop_if_true: false,
+    };
+    workbook.set_conditional_format(DATA_SHEET, NEW_CELL, &[rule])
 }
 
 fn has_property(workbook: &mut Workbook) -> Result<bool> {

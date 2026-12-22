@@ -8,6 +8,12 @@ const CUSTOM_PART: &str = "docProps/custom.xml";
 
 /// Relationship types that name a core properties part.
 const CORE_LINKS: &[&str] = &[rel_types::CORE_PROPERTIES];
+/// Relationship types that name an application properties part, Transitional
+/// and Strict.
+const APP_LINKS: &[&str] = &[
+    rel_types::EXTENDED_PROPERTIES,
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties",
+];
 /// Relationship types that name a custom properties part, Transitional and
 /// Strict.
 const CUSTOM_LINKS: &[&str] = &[
@@ -18,11 +24,20 @@ const CUSTOM_LINKS: &[&str] = &[
 impl Workbook {
     /// Set the core document properties (title, author, etc.).
     ///
-    /// Replaces all core properties. They are saved in `docProps/core.xml`; a
-    /// core properties part that the opened package keeps elsewhere is removed.
+    /// Replaces every property that [`DocProperties`](crate::doc_props::DocProperties)
+    /// has; the others of an opened file, such as the time of the last print,
+    /// stay. They are saved in `docProps/core.xml`; a core properties part that
+    /// the opened package keeps elsewhere is removed.
     pub fn set_doc_props(&mut self, props: crate::doc_props::DocProperties) {
         self.hydrate_doc_props();
-        self.core_properties = Some(props.to_core_properties());
+        let previous = match self.core_properties.take() {
+            Some(previous) => Some(previous),
+            None => self.relocated_core_properties(),
+        };
+        self.core_properties = Some(sheetkit_xml::doc_props::CoreProperties {
+            other: previous.map_or_else(Vec::new, |previous| previous.other),
+            ..props.to_core_properties()
+        });
         self.mark_doc_prop_dirty(CORE_PART);
         self.remove_relocated_part(CORE_LINKS, CORE_PART);
         self.register_doc_prop_part(
@@ -42,27 +57,70 @@ impl Workbook {
 
         self.deferred_parts
             .get_path(AuxCategory::DocProperties, CORE_PART)
-            .or_else(|| {
-                self.relocated_part(CORE_LINKS, CORE_PART)
-                    .map(|(_, bytes)| bytes)
-            })
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .and_then(|xml| sheetkit_xml::doc_props::deserialize_core_properties(xml).ok())
+            .and_then(read_core_properties)
+            .or_else(|| self.relocated_core_properties())
             .as_ref()
             .map(crate::doc_props::DocProperties::from)
             .unwrap_or_default()
     }
 
+    /// The core properties that the opened package keeps at another path than
+    /// `docProps/core.xml`, or `None` when there are none or they are unreadable.
+    fn relocated_core_properties(&self) -> Option<sheetkit_xml::doc_props::CoreProperties> {
+        let (_, bytes) = self.relocated_part(CORE_LINKS, CORE_PART)?;
+        read_core_properties(bytes)
+    }
+
     /// Set the application properties (company, app version, etc.).
+    ///
+    /// Replaces every property that [`AppProperties`](crate::doc_props::AppProperties)
+    /// has; the others of an opened file, such as the hyperlink base, stay as
+    /// they were read. That includes the lists of sheet and range names
+    /// (`HeadingPairs`, `TitlesOfParts`), which SheetKit never updates. They are
+    /// saved in `docProps/app.xml`; an application properties part that the
+    /// opened package keeps elsewhere is removed.
     pub fn set_app_props(&mut self, props: crate::doc_props::AppProperties) {
         self.hydrate_doc_props();
-        self.app_properties = Some(props.to_extended_properties());
+        let previous = self.kept_app_properties();
+        self.app_properties = Some(sheetkit_xml::doc_props::ExtendedProperties {
+            scale_crop: previous.scale_crop,
+            links_up_to_date: previous.links_up_to_date,
+            shared_doc: previous.shared_doc,
+            hyperlinks_changed: previous.hyperlinks_changed,
+            other: previous.other,
+            ..props.to_extended_properties()
+        });
         self.mark_doc_prop_dirty(APP_PART);
+        self.remove_relocated_part(APP_LINKS, APP_PART);
         self.register_doc_prop_part(
             APP_PART,
             mime_types::EXTENDED_PROPERTIES,
             rel_types::EXTENDED_PROPERTIES,
         );
+    }
+
+    /// The current application properties with the elements that have no type;
+    /// empty when there are none or they are unreadable.
+    fn kept_app_properties(&mut self) -> sheetkit_xml::doc_props::ExtendedProperties {
+        let _scope = self.aux_parse_scope();
+        // The loaded model of an unchanged part lacks the untyped elements.
+        let source = self
+            .clean_raw_doc_prop(APP_PART)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|xml| sheetkit_xml::doc_props::parse_extended_properties(xml).ok());
+        source
+            .or_else(|| self.app_properties.take())
+            .or_else(|| self.relocated_app_properties())
+            .unwrap_or_default()
+    }
+
+    /// The application properties that the opened package keeps at another path
+    /// than `docProps/app.xml`, or `None` when there are none or they are
+    /// unreadable.
+    fn relocated_app_properties(&self) -> Option<sheetkit_xml::doc_props::ExtendedProperties> {
+        let (_, bytes) = self.relocated_part(APP_LINKS, APP_PART)?;
+        let xml = std::str::from_utf8(bytes).ok()?;
+        sheetkit_xml::doc_props::parse_extended_properties(xml).ok()
     }
 
     /// Get the application properties.
@@ -82,6 +140,7 @@ impl Workbook {
                 )
                 .ok()
             })
+            .or_else(|| self.relocated_app_properties())
             .as_ref()
             .map(crate::doc_props::AppProperties::from)
             .unwrap_or_default()
@@ -261,6 +320,12 @@ impl Workbook {
             .overrides
             .retain(|entry| entry.part_name.strip_prefix('/') != Some(relocated.as_str()));
     }
+}
+
+/// The core properties in `bytes`, or `None` when they are unreadable.
+fn read_core_properties(bytes: &[u8]) -> Option<sheetkit_xml::doc_props::CoreProperties> {
+    let xml = std::str::from_utf8(bytes).ok()?;
+    sheetkit_xml::doc_props::deserialize_core_properties(xml).ok()
 }
 
 /// The part that the package relationship `rel` names, or `None` for an

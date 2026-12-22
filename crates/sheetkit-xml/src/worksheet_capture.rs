@@ -13,7 +13,7 @@ use crate::raw::{
     XmlFragmentChild, MAX_FRAGMENT_DEPTH,
 };
 use crate::styles::IgnorablePrefixes;
-use crate::worksheet::WorksheetXml;
+use crate::worksheet::{CfRule, RowExtension, WorksheetXml};
 
 /// A top-level worksheet child that SheetKit does not model.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,12 +106,74 @@ const RULE_OPAQUE: u16 = 0;
 const RULE_EXT: u16 = 1;
 const RULE_AUTO_FILTER_CHILD: u16 = 2;
 const RULE_SHEET_VIEW_CHILD: u16 = 3;
-const RULE_CF_RULE_EXT_LST: u16 = 4;
+const RULE_CF_RULE_CHILD: u16 = 4;
+const RULE_CF_CHILD: u16 = 5;
+const RULE_COLOR_SCALE_VALUE: u16 = 6;
+const RULE_DATA_BAR_VALUE: u16 = 7;
+const RULE_ICON_SET_VALUE: u16 = 8;
+const RULE_VALIDATION_CHILD: u16 = 9;
+const RULE_ROW: u16 = 10;
+const RULE_CELL: u16 = 11;
+const RULE_PHONETIC: u16 = 12;
+const RULE_CONTROLS: u16 = 13;
+/// The rules from here on collect the untyped children of [`CONTAINERS`], in
+/// that order.
+const RULE_CONTAINERS: u16 = 14;
+
+/// The typed worksheet children whose untyped children go to
+/// [`WorksheetXml::nested`], each with its typed children in schema order.
+/// `hyperlinks` and `tableParts` are left out: what they hold is tied to
+/// relationships that SheetKit manages.
+const CONTAINERS: [(WorksheetSlot, &[&str], &[&str]); 8] = [
+    (
+        WorksheetSlot::SheetPr,
+        &["worksheet", "sheetPr"],
+        &["tabColor", "outlinePr", "pageSetUpPr"],
+    ),
+    (
+        WorksheetSlot::SheetViews,
+        &["worksheet", "sheetViews"],
+        &["sheetView"],
+    ),
+    (WorksheetSlot::Cols, &["worksheet", "cols"], &["col"]),
+    (
+        WorksheetSlot::MergeCells,
+        &["worksheet", "mergeCells"],
+        &["mergeCell"],
+    ),
+    (
+        WorksheetSlot::DataValidations,
+        &["worksheet", "dataValidations"],
+        &["dataValidation"],
+    ),
+    (
+        WorksheetSlot::HeaderFooter,
+        &["worksheet", "headerFooter"],
+        &[
+            "oddHeader",
+            "oddFooter",
+            "evenHeader",
+            "evenFooter",
+            "firstHeader",
+            "firstFooter",
+        ],
+    ),
+    (
+        WorksheetSlot::RowBreaks,
+        &["worksheet", "rowBreaks"],
+        &["brk"],
+    ),
+    (
+        WorksheetSlot::ColBreaks,
+        &["worksheet", "colBreaks"],
+        &["brk"],
+    ),
+];
 
 /// What [`capture_into`] collects: every worksheet child without a typed field,
 /// the content of `extLst`, and the untyped children of elements that are
 /// typed otherwise.
-pub const WORKSHEET_RULES: [CaptureRule; 5] = [
+pub const WORKSHEET_RULES: [CaptureRule; 22] = [
     CaptureRule {
         id: RULE_OPAQUE,
         parents: &["worksheet"],
@@ -157,17 +219,107 @@ pub const WORKSHEET_RULES: [CaptureRule; 5] = [
         name: NameMatch::AnyExcept(&["pane", "selection"]),
     },
     CaptureRule {
-        id: RULE_CF_RULE_EXT_LST,
+        id: RULE_CF_RULE_CHILD,
         parents: &["worksheet", "conditionalFormatting", "cfRule"],
+        name: NameMatch::AnyExcept(&["formula", "colorScale", "dataBar", "iconSet"]),
+    },
+    CaptureRule {
+        id: RULE_CF_CHILD,
+        parents: &["worksheet", "conditionalFormatting"],
+        name: NameMatch::AnyExcept(&["cfRule"]),
+    },
+    CaptureRule {
+        id: RULE_COLOR_SCALE_VALUE,
+        parents: &[
+            "worksheet",
+            "conditionalFormatting",
+            "cfRule",
+            "colorScale",
+            "cfvo",
+        ],
         name: NameMatch::Exact("extLst"),
     },
+    CaptureRule {
+        id: RULE_DATA_BAR_VALUE,
+        parents: &[
+            "worksheet",
+            "conditionalFormatting",
+            "cfRule",
+            "dataBar",
+            "cfvo",
+        ],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_ICON_SET_VALUE,
+        parents: &[
+            "worksheet",
+            "conditionalFormatting",
+            "cfRule",
+            "iconSet",
+            "cfvo",
+        ],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_VALIDATION_CHILD,
+        parents: &["worksheet", "dataValidations", "dataValidation"],
+        name: NameMatch::AnyExcept(&["formula1", "formula2"]),
+    },
+    CaptureRule {
+        id: RULE_ROW,
+        parents: &["worksheet", "sheetData", "row"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_CELL,
+        parents: &["worksheet", "sheetData", "row", "c"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_PHONETIC,
+        parents: &["worksheet", "sheetData", "row", "c", "is"],
+        name: NameMatch::Exact("phoneticPr"),
+    },
+    CaptureRule {
+        id: RULE_CONTROLS,
+        parents: &["worksheet"],
+        name: NameMatch::Exact("controls"),
+    },
+    container_rule(0),
+    container_rule(1),
+    container_rule(2),
+    container_rule(3),
+    container_rule(4),
+    container_rule(5),
+    container_rule(6),
+    container_rule(7),
 ];
+
+/// The rule for the entry `index` of [`CONTAINERS`].
+const fn container_rule(index: u16) -> CaptureRule {
+    let (_, parents, typed) = CONTAINERS[index as usize];
+    CaptureRule {
+        id: RULE_CONTAINERS + index,
+        parents,
+        name: NameMatch::AnyExcept(typed),
+    }
+}
+
+/// The children of the typed element in `slot` that have a typed field, in
+/// schema order.
+pub(crate) fn typed_children(slot: WorksheetSlot) -> &'static [&'static str] {
+    CONTAINERS
+        .iter()
+        .find(|(container, _, _)| *container == slot)
+        .map_or(&[], |(_, _, typed)| typed)
+}
 
 /// Store the content of `document` that `worksheet` does not model in
 /// `worksheet`, replacing what an earlier call stored.
 ///
 /// `document` must be the worksheet part, or the piece of it, that serde has
-/// read into `worksheet`. `sheetData` is passed over. Fragments declare every
+/// read into `worksheet`. Fragments declare every
 /// namespace they need beyond the worksheet's own default. Fails when a kept
 /// element nests deeper than [`MAX_FRAGMENT_DEPTH`] or is not well-formed, and
 /// when the active [element budget](crate::element_budget) is exhausted.
@@ -186,13 +338,7 @@ fn try_capture(worksheet: &mut WorksheetXml, document: &[u8]) -> Result<(), DeEr
         max_depth: MAX_FRAGMENT_DEPTH,
         keep_whitespace_text: true,
     };
-    let captured = capture_by_rules(
-        document,
-        &WORKSHEET_RULES,
-        &["sheetData"],
-        options,
-        &worksheet.xmlns,
-    )?;
+    let captured = capture_by_rules(document, &WORKSHEET_RULES, &[], options, &worksheet.xmlns)?;
     if captured.is_empty() {
         return Ok(());
     }
@@ -208,6 +354,8 @@ fn try_capture(worksheet: &mut WorksheetXml, document: &[u8]) -> Result<(), DeEr
 /// Remove everything [`capture_into`] stores.
 fn clear(worksheet: &mut WorksheetXml) {
     worksheet.opaque.clear();
+    worksheet.nested.clear();
+    worksheet.row_extensions.clear();
     worksheet.ext_lst.clear();
     if let Some(auto_filter) = &mut worksheet.auto_filter {
         auto_filter.children.clear();
@@ -219,12 +367,30 @@ fn clear(worksheet: &mut WorksheetXml) {
     {
         view.extra.clear();
     }
-    for rule in worksheet
-        .conditional_formatting
+    for formatting in &mut worksheet.conditional_formatting {
+        formatting.extra.clear();
+        for rule in &mut formatting.cf_rules {
+            rule.ext_lst = None;
+            rule.extra.clear();
+        }
+    }
+    for validation in worksheet
+        .data_validations
         .iter_mut()
-        .flat_map(|formatting| &mut formatting.cf_rules)
+        .flat_map(|validations| &mut validations.data_validations)
     {
-        rule.ext_lst = None;
+        validation.extra.clear();
+    }
+    for row in &mut worksheet.sheet_data.rows {
+        row.ext_lst = RowExtension::default();
+        for cell in &mut row.cells {
+            if cell.rare.is_some() {
+                cell.update_meta(|meta| meta.ext_lst = None);
+            }
+            if let Some(inline) = &mut cell.is {
+                inline.phonetic_pr = None;
+            }
+        }
     }
 }
 
@@ -244,6 +410,16 @@ fn attach(worksheet: &mut WorksheetXml, item: Captured) {
             });
         }
         RULE_EXT => worksheet.ext_lst.push(item.fragment),
+        // The typed list holds neither `controlPr` nor alternatives.
+        RULE_CONTROLS => {
+            if has_untyped_controls(&item.fragment) {
+                worksheet.controls = None;
+                worksheet.opaque.push(OpaqueChild {
+                    slot: WorksheetSlot::Controls,
+                    fragment: item.fragment,
+                });
+            }
+        }
         RULE_AUTO_FILTER_CHILD => {
             if let Some(auto_filter) = &mut worksheet.auto_filter {
                 auto_filter.children.push(item.fragment);
@@ -260,14 +436,96 @@ fn attach(worksheet: &mut WorksheetXml, item: Captured) {
                 view.extra.push(item.fragment);
             }
         }
-        _ => {
+        RULE_CF_CHILD => {
+            let formatting =
+                ordinal(0).and_then(|index| worksheet.conditional_formatting.get_mut(index));
+            if let Some(formatting) = formatting {
+                formatting.extra.push(item.fragment);
+            }
+        }
+        RULE_CF_RULE_CHILD | RULE_COLOR_SCALE_VALUE | RULE_DATA_BAR_VALUE | RULE_ICON_SET_VALUE => {
             let rule = ordinal(0)
                 .and_then(|index| worksheet.conditional_formatting.get_mut(index))
                 .and_then(|formatting| formatting.cf_rules.get_mut(ordinal(1)?));
             if let Some(rule) = rule {
-                rule.ext_lst.get_or_insert(item.fragment);
+                attach_to_rule(rule, item.rule, ordinal(3), item.fragment);
             }
         }
+        RULE_VALIDATION_CHILD => {
+            let validation = ordinal(1).and_then(|index| {
+                let validations = worksheet.data_validations.as_mut()?;
+                validations.data_validations.get_mut(index)
+            });
+            if let Some(validation) = validation {
+                validation.keep_extra(item.fragment);
+            }
+        }
+        RULE_ROW | RULE_CELL | RULE_PHONETIC => {
+            let row = ordinal(1).and_then(|index| worksheet.sheet_data.rows.get_mut(index));
+            let Some(row) = row else { return };
+            if item.rule == RULE_ROW {
+                if row.ext_lst == RowExtension::default() {
+                    row.ext_lst = RowExtension::add(&mut worksheet.row_extensions, item.fragment);
+                }
+                return;
+            }
+            let cell = ordinal(2).and_then(|index| row.cells.get_mut(index));
+            let Some(cell) = cell else { return };
+            if item.rule == RULE_CELL {
+                cell.update_meta(|meta| {
+                    meta.ext_lst.get_or_insert(item.fragment);
+                });
+            } else if let Some(inline) = &mut cell.is {
+                let properties = &mut inline.phonetic_pr;
+                properties.get_or_insert_with(|| Box::new(item.fragment));
+            }
+        }
+        rule => {
+            let container = CONTAINERS.get(usize::from(rule - RULE_CONTAINERS));
+            if let Some((slot, _, _)) = container {
+                worksheet.nested.push(OpaqueChild {
+                    slot: *slot,
+                    fragment: item.fragment,
+                });
+            }
+        }
+    }
+}
+
+/// Whether a `controls` element holds more than `control` elements without
+/// content.
+fn has_untyped_controls(controls: &XmlFragment) -> bool {
+    controls.children.iter().any(|child| match child {
+        XmlFragmentChild::Element(element) => {
+            let mut children = element.children.iter();
+            element.local_name() != "control"
+                || children.any(|child| matches!(child, XmlFragmentChild::Element(_)))
+        }
+        XmlFragmentChild::Text(_) => false,
+    })
+}
+
+/// Attach a child of `rule`, or of the threshold `value` in the list that the
+/// capture rule `source` names.
+fn attach_to_rule(rule: &mut CfRule, source: u16, value: Option<usize>, fragment: XmlFragment) {
+    let values = match source {
+        RULE_COLOR_SCALE_VALUE => rule.color_scale.as_mut().map(|scale| &mut scale.cfvos),
+        RULE_DATA_BAR_VALUE => rule.data_bar.as_mut().map(|bar| &mut bar.cfvos),
+        RULE_ICON_SET_VALUE => rule.icon_set.as_mut().map(|icons| &mut icons.cfvos),
+        _ => {
+            if fragment.local_name() == "extLst" {
+                rule.ext_lst.get_or_insert(fragment);
+            } else {
+                rule.extra.push(fragment);
+            }
+            return;
+        }
+    };
+    let value = values
+        .zip(value)
+        .and_then(|(values, index)| values.get_mut(index));
+    if let Some(value) = value {
+        value.ext_lst.get_or_insert(fragment);
     }
 }
 
@@ -293,7 +551,7 @@ fn opaque_slot(
 }
 
 /// Local name of the first element in the first `Choice` of `fragment`.
-fn alternative_name(fragment: &XmlFragment) -> Option<&str> {
+pub(crate) fn alternative_name(fragment: &XmlFragment) -> Option<&str> {
     let choice = fragment.children_named("Choice").next()?;
     choice.children.iter().find_map(|child| match child {
         XmlFragmentChild::Element(element) => Some(element.local_name()),
@@ -358,6 +616,9 @@ mod tests {
         format!("<worksheet xmlns=\"{SPREADSHEET_ML}\" xmlns:r=\"{RELATIONSHIPS}\">{content}</worksheet>")
     }
 
+    /// The form in which Excel stores a list whose items contain commas.
+    const LIST: &str = r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="x12ac" xmlns:x12ac="urn:x12ac"><x12ac:list>"a,b",c</x12ac:list></mc:Choice><mc:Fallback><formula1>"a,b,c"</formula1></mc:Fallback></mc:AlternateContent>"#;
+
     /// One element per slot, in schema order and in the form the writer uses,
     /// with every attribute the worksheet types name.
     fn full_children() -> Vec<String> {
@@ -365,10 +626,10 @@ mod tests {
         vec![
             r#"<sheetPr codeName="S" filterMode="true" syncHorizontal="true" syncVertical="false" syncRef="A1" transitionEvaluation="true" transitionEntry="true" published="false" enableFormatConditionsCalculation="false"><tabColor rgb="FF00FF00" theme="1" indexed="3" auto="false" tint="-0.25"/><outlinePr summaryBelow="false" summaryRight="false" applyStyles="true" showOutlineSymbols="false"/><pageSetUpPr autoPageBreaks="false" fitToPage="true"/></sheetPr>"#.to_string(),
             r#"<dimension ref="A1:C9"/>"#.to_string(),
-            r#"<sheetViews><sheetView tabSelected="true" showGridLines="false" showFormulas="true" showRowColHeaders="false" zoomScale="90" view="pageLayout" topLeftCell="B2" workbookViewId="0" windowProtection="true" showZeros="false" rightToLeft="true" showRuler="false" showOutlineSymbols="false" defaultGridColor="false" showWhiteSpace="false" colorId="10" zoomScaleNormal="110" zoomScaleSheetLayoutView="60" zoomScalePageLayoutView="70"><pane xSplit="1995.5" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="split"/><selection pane="bottomRight" activeCell="B3" sqref="A1 B3" activeCellId="1"/><pivotSelection pane="bottomRight"><pivotArea/></pivotSelection><extLst><ext uri="v"/></extLst></sheetView></sheetViews>"#.to_string(),
+            r#"<sheetViews><sheetView tabSelected="true" showGridLines="false" showFormulas="true" showRowColHeaders="false" zoomScale="90" view="pageLayout" topLeftCell="B2" workbookViewId="0" windowProtection="true" showZeros="false" rightToLeft="true" showRuler="false" showOutlineSymbols="false" defaultGridColor="false" showWhiteSpace="false" colorId="10" zoomScaleNormal="110" zoomScaleSheetLayoutView="60" zoomScalePageLayoutView="70"><pane xSplit="1995.5" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="split"/><selection pane="bottomRight" activeCell="B3" sqref="A1 B3" activeCellId="1"/><pivotSelection pane="bottomRight"><pivotArea/></pivotSelection><extLst><ext uri="v"/></extLst></sheetView><extLst><ext uri="vs"/></extLst></sheetViews>"#.to_string(),
             r#"<sheetFormatPr defaultRowHeight="15" defaultColWidth="9.5" customHeight="true" outlineLevelRow="1" outlineLevelCol="1" baseColWidth="8" zeroHeight="true" thickTop="true" thickBottom="true"/>"#.to_string(),
             r#"<cols><col min="1" max="2" width="12.5" style="1" hidden="false" customWidth="true" outlineLevel="1" bestFit="true" phonetic="true" collapsed="true"/></cols>"#.to_string(),
-            r#"<sheetData><row r="1" s="1" customFormat="true" ht="20" hidden="false" customHeight="true" outlineLevel="1" collapsed="true" thickTop="true" thickBot="false" ph="true"><c r="A1" s="1" t="str" cm="1" vm="2" ph="true"><f t="dataTable" ref="A1:A2" si="0" aca="true" dt2D="true" dtr="false" del1="false" del2="true" r1="B1" r2="B2" ca="true" bx="false">A1</f><v>  b </v></c><c r="B1" t="inlineStr"><is><t xml:space="preserve"> x </t></is></c><c r="C1" t="inlineStr"><is><r><t>x</t></r><rPh sb="0" eb="1"><t xml:space="preserve"> y</t></rPh></is></c></row></sheetData>"#.to_string(),
+            r#"<sheetData><row r="1" s="1" customFormat="true" ht="20" hidden="false" customHeight="true" outlineLevel="1" collapsed="true" thickTop="true" thickBot="false" ph="true"><c r="A1" s="1" t="str" cm="1" vm="2" ph="true"><f t="dataTable" ref="A1:A2" si="0" aca="true" dt2D="true" dtr="false" del1="false" del2="true" r1="B1" r2="B2" ca="true" bx="false">A1</f><v>  b </v><extLst><ext uri="c"/></extLst></c><c r="B1" t="inlineStr"><is><t xml:space="preserve"> x </t></is></c><c r="C1" t="inlineStr"><is><r><t>x</t></r><rPh sb="0" eb="1"><t xml:space="preserve"> y</t></rPh><phoneticPr fontId="1" type="Hiragana"/></is></c><extLst><ext uri="row">a &amp; b</ext></extLst></row></sheetData>"#.to_string(),
             r#"<sheetCalcPr fullCalcOnLoad="1"/>"#.to_string(),
             r#"<sheetProtection password="ABCD" sheet="true" objects="true" scenarios="true" selectLockedCells="false" selectUnlockedCells="false" formatCells="false" formatColumns="false" formatRows="false" insertColumns="false" insertRows="false" insertHyperlinks="false" deleteColumns="false" deleteRows="false" sort="false" autoFilter="false" pivotTables="false" algorithmName="SHA-512" hashValue="aGFzaA==" saltValue="c2FsdA==" spinCount="100000"/>"#.to_string(),
             r#"<protectedRanges><protectedRange name="p" sqref="A1"/></protectedRanges>"#.to_string(),
@@ -379,8 +640,8 @@ mod tests {
             r#"<customSheetViews><customSheetView guid="g"><headerFooter><oddHeader> h </oddHeader></headerFooter></customSheetView></customSheetViews>"#.to_string(),
             r#"<mergeCells count="1"><mergeCell ref="A5:B5"/></mergeCells>"#.to_string(),
             r#"<phoneticPr fontId="1"/>"#.to_string(),
-            r#"<conditionalFormatting sqref="A1" pivot="true"><cfRule type="timePeriod" dxfId="0" priority="1" operator="equal" text="t" stopIfTrue="true" aboveAverage="false" equalAverage="true" percent="true" rank="3" bottom="true" timePeriod="lastWeek" stdDev="2"><formula>1</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="B1"><cfRule type="dataBar" priority="2"><dataBar showValue="false" minLength="5" maxLength="95"><cfvo type="min" val="0" gte="false"/><color rgb="FF00FF00" theme="1" tint="0.5" auto="false" indexed="2"/></dataBar></cfRule><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="false" percent="false" reverse="true"/><extLst><ext uri="r"><x14:id xmlns:x14="urn:x14">{1}</x14:id></ext></extLst></cfRule></conditionalFormatting>"#.to_string(),
-            r#"<dataValidations count="1" disablePrompts="true" xWindow="1" yWindow="2"><dataValidation type="list" operator="between" allowBlank="true" showDropDown="true" showInputMessage="true" showErrorMessage="true" errorStyle="stop" imeMode="off" errorTitle="a" error="b" promptTitle="c" prompt="d" sqref="A1"><formula1>1</formula1><formula2>2</formula2></dataValidation></dataValidations>"#.to_string(),
+            r#"<conditionalFormatting sqref="A1" pivot="true"><cfRule type="timePeriod" dxfId="0" priority="1" operator="equal" text="t" stopIfTrue="true" aboveAverage="false" equalAverage="true" percent="true" rank="3" bottom="true" timePeriod="lastWeek" stdDev="2"><formula>1</formula></cfRule><extLst><ext uri="cf"/></extLst></conditionalFormatting><conditionalFormatting sqref="B1"><cfRule type="dataBar" priority="-2147483648"><dataBar showValue="false" minLength="5" maxLength="95"><cfvo type="min" val="0" gte="false"><extLst><ext uri="vo"/></extLst></cfvo><color rgb="FF00FF00" theme="1" tint="0.5" auto="false" indexed="2"/></dataBar></cfRule><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="false" percent="false" reverse="true"/><extLst><ext uri="r"><x14:id xmlns:x14="urn:x14">{1}</x14:id></ext></extLst></cfRule></conditionalFormatting>"#.to_string(),
+            r#"<dataValidations count="2" disablePrompts="true" xWindow="1" yWindow="2"><dataValidation type="list" operator="between" allowBlank="true" showDropDown="true" showInputMessage="true" showErrorMessage="true" errorStyle="stop" imeMode="off" errorTitle="a" error="b" promptTitle="c" prompt="d" sqref="A1"><formula1>1</formula1><formula2>2</formula2></dataValidation><dataValidation type="list" sqref="B1">{list}</dataValidation></dataValidations>"#.replace("{list}", &LIST.replace("{MC}", MC)),
             r#"<hyperlinks><hyperlink ref="A1" r:id="rId1" location="l" display="d" tooltip="t"/></hyperlinks>"#.to_string(),
             r#"<printOptions gridLines="true" headings="true" horizontalCentered="true" verticalCentered="true" gridLinesSet="false"/>"#.to_string(),
             r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#.to_string(),
@@ -424,12 +685,14 @@ mod tests {
 
     #[test]
     fn typed_fields_follow_the_slot_order() {
-        let worksheet = read(&sheet(&full_children().concat()));
+        let mut worksheet = read(&sheet(&full_children().concat()));
+        // Serde cannot follow the references to them.
+        worksheet.row_extensions.clear();
         let text = worksheet_to_string(&worksheet).unwrap();
         assert_eq!(text, quick_xml::se::to_string(&worksheet).unwrap());
         for name in [
             "sortState ref=\"A2:C9\"/",
-            "phoneticPr",
+            "phoneticPr fontId=\"1\"/",
             "sheetCalcPr",
             "picture",
         ] {
@@ -561,6 +824,122 @@ mod tests {
     }
 
     #[test]
+    fn alternate_list_source_is_read_and_goes_with_the_formula() {
+        let list = LIST.replace("{MC}", MC);
+        let xml = sheet(&format!(
+            r#"<sheetData/><dataValidations count="1"><dataValidation type="list" sqref="A1">{list}</dataValidation></dataValidations>"#
+        ));
+        let mut worksheet = read(&xml);
+        let validations = worksheet.data_validations.as_mut().unwrap();
+        let rule = &mut validations.data_validations[0];
+        assert_eq!(rule.formula1.as_deref(), Some(r#""a,b,c""#));
+        rule.formula1 = Some("$A$1:$A$3".to_string());
+        let written = write(&worksheet, &WorksheetOverlay::default());
+        assert!(
+            written.contains(r#"sqref="A1"><formula1>$A$1:$A$3</formula1></dataValidation>"#),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn alternatives_inside_typed_elements_keep_their_schema_position() {
+        let alternate = |content: &str| {
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="q">{content}</mc:Choice></mc:AlternateContent>"#
+            )
+        };
+        let outline = alternate("<outlinePr/>");
+        let view = alternate("<sheetView/>");
+        let odd = alternate("<oddFooter>x</oddFooter>");
+        let children = format!(
+            r#"<sheetPr><tabColor rgb="FF00FF00"/>{outline}<pageSetUpPr fitToPage="true"/></sheetPr><sheetViews><sheetView workbookViewId="0"/>{view}<extLst/></sheetViews><cols><col min="1" max="1"/>{outline}</cols><sheetData/><mergeCells><mergeCell ref="A1:B1"/>{outline}</mergeCells><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1">{outline}<extLst/></cfRule></conditionalFormatting><dataValidations>{outline}</dataValidations><headerFooter><oddHeader>a &amp;b</oddHeader>{odd}<firstFooter> c</firstFooter></headerFooter><rowBreaks><brk id="1"/>{outline}</rowBreaks><colBreaks><brk id="1"/>{outline}</colBreaks>"#
+        );
+        let xml = sheet(&children);
+        let mut worksheet = read(&xml);
+        assert_eq!(write(&worksheet, &WorksheetOverlay::default()), xml);
+        worksheet.sheet_pr = None;
+        let written = write(&worksheet, &WorksheetOverlay::default());
+        assert!(!written.contains("<sheetPr"), "{written}");
+        assert_eq!(written.matches("outlinePr").count(), 6, "{written}");
+    }
+
+    #[test]
+    fn content_of_rows_and_cells_is_kept_in_any_position() {
+        // Before and after the cells, on empty rows and cells, and repeated.
+        let xml = format!(
+            r#"<x:worksheet xmlns:x="{SPREADSHEET_ML}" xmlns:y="urn:y"><x:sheetData><x:row r="1"><x:extLst><y:a><b/></y:a></x:extLst><x:c r="A1"><x:extLst/></x:c><x:c r="B1"/><x:c r="C1" t="inlineStr"><x:is><x:phoneticPr fontId="2"/><x:t>a</x:t></x:is><x:extLst><y:a>1</y:a></x:extLst><x:extLst><y:b/></x:extLst></x:c></x:row><x:row r="2"><x:extLst/></x:row><x:row r="3"><x:c r="A3"><x:v>1</x:v></x:c><u/><x:extLst><y:c/></x:extLst></x:row></x:sheetData></x:worksheet>"#
+        );
+        let worksheet = read(&xml);
+        let rows = &worksheet.sheet_data.rows;
+        let children = |list: Option<&XmlFragment>| list.map(|list| list.children.len());
+        assert_eq!(
+            children(rows[0].ext_lst.of(&worksheet.row_extensions)),
+            Some(1)
+        );
+        assert_eq!(
+            children(rows[1].ext_lst.of(&worksheet.row_extensions)),
+            Some(0)
+        );
+        assert_eq!(
+            children(rows[2].ext_lst.of(&worksheet.row_extensions)),
+            Some(1)
+        );
+        let cells = &rows[0].cells;
+        assert_eq!(children(cells[0].meta().ext_lst.as_ref()), Some(0));
+        assert_eq!(cells[1].rare, None);
+        assert_eq!(children(cells[2].meta().ext_lst.as_ref()), Some(1));
+        let inline = cells[2].is.as_ref().unwrap();
+        assert_eq!(
+            inline.phonetic_pr.as_ref().unwrap().attr("fontId"),
+            Some("2")
+        );
+        let written = write(&worksheet, &WorksheetOverlay::default());
+        assert_eq!(read(&written).sheet_data.rows.len(), 3);
+        for text in ["<y:a><b/></y:a>", "<y:a>1</y:a>", "<y:c/>", r#"fontId="2""#] {
+            assert!(written.contains(text), "{text}: {written}");
+        }
+    }
+
+    #[test]
+    fn the_root_element_is_read_once_for_all_cells() {
+        // 4,000 cells below a start tag of 4 MB: reading that tag again for each
+        // cell would mean 16 GB.
+        let attribute = "x".repeat(4 << 20);
+        let row = format!("<row>{}</row>", "<c><extLst/></c>".repeat(100));
+        let xml = format!(
+            "<worksheet xmlns=\"{SPREADSHEET_ML}\" a=\"{attribute}\"><sheetData>{}</sheetData></worksheet>",
+            row.repeat(40)
+        );
+        let started = std::time::Instant::now();
+        let worksheet = read_mode(&xml, ReaderMode::Auto).unwrap();
+        let mut cells = worksheet.sheet_data.rows.iter().flat_map(|row| &row.cells);
+        assert!(cells.all(|cell| cell.meta().ext_lst.is_some()));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn negative_priorities_are_read_as_zero_and_kept() {
+        let rule = |priority: &str| {
+            sheet(&format!(
+                r#"<sheetData/><conditionalFormatting sqref="A1"><cfRule type="expression" priority="{priority}"/></conditionalFormatting>"#
+            ))
+        };
+        let mut worksheet = read(&rule("-1"));
+        assert_eq!(worksheet.conditional_formatting[0].cf_rules[0].priority, 0);
+        assert_eq!(write(&worksheet, &WorksheetOverlay::default()), rule("-1"));
+        worksheet.conditional_formatting[0].cf_rules[0].priority = 7;
+        assert_eq!(write(&worksheet, &WorksheetOverlay::default()), rule("7"));
+        for (text, number) in [(" 3 ", 3), ("4294967295", u32::MAX), ("-0", 0)] {
+            let rules = read(&rule(text)).conditional_formatting;
+            assert_eq!(rules[0].cf_rules[0].priority, number);
+        }
+        for text in ["x", "", "4294967296", "-2147483649", "1.5"] {
+            let error = read_mode(&rule(text), ReaderMode::Auto).unwrap_err();
+            assert!(error.contains("expected u32"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_second_capture_replaces_the_first() {
         let xml = sheet(&full_children().concat());
         let mut worksheet = read(&xml);
@@ -578,6 +957,12 @@ mod tests {
             let margins = "<pageMargins left=\"x\"/>";
             let error =
                 read_mode(&sheet(&format!("{deep}<sheetData/>{margins}")), mode).unwrap_err();
+            assert!(error.contains("expected f64"), "{error}");
+
+            let row = format!("<sheetData><row><extLst>{deep}</extLst></row></sheetData>");
+            let error = read_mode(&sheet(&row), mode).unwrap_err();
+            assert!(error.contains("deeper than"), "{error}");
+            let error = read_mode(&sheet(&format!("{row}{margins}")), mode).unwrap_err();
             assert!(error.contains("expected f64"), "{error}");
 
             let _scope = crate::element_budget::ElementBudgetScope::enter(4_096);

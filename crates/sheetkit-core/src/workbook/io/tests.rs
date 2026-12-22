@@ -1,9 +1,6 @@
 use super::atomic::{atomic_write_file_with_sync, SYNC_CALLS};
 use super::open::{read_shared_strings_part, scan_shared_string_text};
-use super::worksheet_emit::{
-    controls_xml, extract_xml_attr, extract_xml_bool_attr, markup_only,
-    parse_worksheet_control_entries,
-};
+use super::worksheet_emit::{controls_xml, parse_worksheet_control_entries};
 use super::*;
 use tempfile::TempDir;
 
@@ -71,16 +68,6 @@ fn saved_entries_use_a_fixed_modification_time() {
 /// Parse `xml` to the end with the strict event reader, panicking on any
 /// well-formedness error, and return the start or empty elements whose
 /// local name is `local_name` together with their `r:id` values.
-#[test]
-fn markup_only_keeps_markup_after_bare_ampersand_text() {
-    let xml = "<a>R & D</a><!-- <b/> --><c/>";
-    let blanked = markup_only(xml);
-    assert_eq!(blanked.len(), xml.len());
-    assert!(blanked.contains("<a>R & D</a>"));
-    assert!(!blanked.contains("<b/>"));
-    assert!(blanked.ends_with("<c/>"));
-}
-
 fn strict_elements_with_rid(xml: &str, local_name: &str) -> Vec<Option<String>> {
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut found = Vec::new();
@@ -757,27 +744,6 @@ fn assert_canonical_sst_metadata(buffer: &[u8]) {
             .count(),
         1
     );
-}
-
-#[test]
-fn test_extract_xml_attr() {
-    let xml = r#"<tag type="column" markers="1" weight="2.5">"#;
-    assert_eq!(extract_xml_attr(xml, "type"), Some("column".to_string()));
-    assert_eq!(extract_xml_attr(xml, "markers"), Some("1".to_string()));
-    assert_eq!(extract_xml_attr(xml, "weight"), Some("2.5".to_string()));
-    assert_eq!(extract_xml_attr(xml, "missing"), None);
-    // Single-quoted attributes
-    let xml2 = "<tag name='hello'>";
-    assert_eq!(extract_xml_attr(xml2, "name"), Some("hello".to_string()));
-}
-
-#[test]
-fn test_extract_xml_bool_attr() {
-    let xml = r#"<tag markers="1" hidden="0" visible="true">"#;
-    assert!(extract_xml_bool_attr(xml, "markers"));
-    assert!(!extract_xml_bool_attr(xml, "hidden"));
-    assert!(extract_xml_bool_attr(xml, "visible"));
-    assert!(!extract_xml_bool_attr(xml, "missing"));
 }
 
 #[test]

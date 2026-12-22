@@ -740,7 +740,10 @@ impl Workbook {
             let xml_cell = &mut row.cells[cell_idx];
             if !removed.is_empty() && removed.remove(&(row_num, col)) {
                 xml_cell.s = None;
-                xml_cell.update_meta(|meta| meta.ph = false);
+                xml_cell.update_meta(|meta| {
+                    meta.ph = false;
+                    meta.ext_lst = None;
+                });
             }
             value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, date_system);
         }
@@ -1377,6 +1380,24 @@ mod tests {
         let start = xml.find("<row").unwrap_or(xml.len());
         let end = xml.find("</sheetData>").unwrap_or(xml.len());
         xml[start..end.max(start)].to_string()
+    }
+
+    #[test]
+    fn a_cell_cleared_and_set_in_one_batch_has_no_old_extension() {
+        let mut wb = Workbook::new();
+        wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+        let ws = wb.worksheet_mut("Sheet1").unwrap();
+        ws.sheet_data.rows[0].cells[0].update_meta(|meta| {
+            meta.ext_lst = Some(sheetkit_xml::raw::XmlFragment {
+                name: "extLst".to_string(),
+                attributes: Vec::new(),
+                children: Vec::new(),
+            });
+        });
+        let entries = [CellValue::Empty, CellValue::Number(2.0)];
+        let entries = entries.map(|value| ("A1".to_string(), value));
+        wb.set_cell_values("Sheet1", entries.to_vec()).unwrap();
+        assert!(!saved_row(&wb).contains("extLst"));
     }
 
     #[test]

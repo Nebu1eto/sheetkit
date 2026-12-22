@@ -745,7 +745,9 @@ fn borders_equal(a: &Border, b: &Border) -> bool {
         && horizontal == &b.horizontal
 }
 
-/// Check if two XML `Xf` values are equivalent for deduplication purposes.
+/// Check if two XML `Xf` values are equivalent for deduplication purposes. A
+/// format with an extension list, such as that of a cell check box, only equals
+/// one with the same list.
 fn xfs_equal(a: &Xf, b: &Xf) -> bool {
     a.num_fmt_id == b.num_fmt_id
         && a.font_id == b.font_id
@@ -756,6 +758,7 @@ fn xfs_equal(a: &Xf, b: &Xf) -> bool {
         && a.pivot_button.unwrap_or(false) == b.pivot_button.unwrap_or(false)
         && a.alignment == b.alignment
         && a.protection == b.protection
+        && a.ext_lst == b.ext_lst
 }
 
 /// Find `xml_font` in the fonts list or add it. Returns its 0-based index.
@@ -919,6 +922,12 @@ fn validate_alignment(align: &AlignmentStyle) -> Result<()> {
     Ok(())
 }
 
+/// Whether current Excel versions show `format` by another code than its
+/// `formatCode`. Such a format is not reused for a requested code.
+pub(crate) fn has_other_code(format: &NumFmt) -> bool {
+    format.in_alternate || format.format_code16.is_some()
+}
+
 /// Register a custom number format, return its ID (164 or greater).
 /// If an identical format code already exists, returns the existing ID.
 /// A new format gets the lowest ID >= 164 not defined in `numFmts` and not
@@ -929,7 +938,7 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
         .num_fmts
         .iter()
         .flat_map(|nfs| nfs.num_fmts.iter())
-        .find(|nf| nf.format_code == fmt)
+        .find(|nf| nf.format_code == fmt && !has_other_code(nf))
     {
         return Ok(existing.num_fmt_id);
     }
@@ -938,11 +947,12 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
 
     let num_fmts = stylesheet.num_fmts.get_or_insert_with(|| NumFmts {
         count: Some(0),
-        num_fmts: Vec::new(),
+        ..Default::default()
     });
     num_fmts.num_fmts.push(NumFmt {
         num_fmt_id: next_id,
         format_code: fmt.to_string(),
+        ..Default::default()
     });
     num_fmts.count = Some(num_fmts.num_fmts.len() as u32);
 
@@ -1052,8 +1062,14 @@ pub(crate) fn add_style_with_scan_limit(
 
     // No cell format can already use a part that was added just now.
     if table_sizes(stylesheet) == sizes_before {
+        let named = stylesheet.cell_style_xfs.as_ref().map(|styles| &styles.xfs);
+        let named_style_is_extended = |existing: &Xf| {
+            let index = existing.xf_id.and_then(|id| usize::try_from(id).ok());
+            let style = named.zip(index).and_then(|(xfs, index)| xfs.get(index));
+            style.is_some_and(|style| style.ext_lst.is_some())
+        };
         for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
-            if xfs_equal(existing, &xf) {
+            if xfs_equal(existing, &xf) && !named_style_is_extended(existing) {
                 return Ok(i as u32);
             }
         }
@@ -1304,12 +1320,15 @@ mod tests {
                 NumFmt {
                     num_fmt_id: 164,
                     format_code: "yyyy-mm-dd hh:mm".to_string(),
+                    ..Default::default()
                 },
                 NumFmt {
                     num_fmt_id: 165,
                     format_code: "#,##0.00".to_string(),
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         });
         ss.cell_xfs.xfs = vec![xf_with_num_fmt(164), xf_with_num_fmt(165)];
         ss.cell_xfs.count = Some(2);
@@ -1344,27 +1363,33 @@ mod tests {
             .map(|i| NumFmt {
                 num_fmt_id: 1_000 + i,
                 format_code: "0.00".to_string(),
+                ..Default::default()
             })
             .collect();
         num_fmts.push(NumFmt {
             num_fmt_id: 164,
             format_code: "yyyy-mm-dd".to_string(),
+            ..Default::default()
         });
         num_fmts.push(NumFmt {
             num_fmt_id: 164,
             format_code: "0.00".to_string(),
+            ..Default::default()
         });
         num_fmts.push(NumFmt {
             num_fmt_id: 165,
             format_code: "0.00".to_string(),
+            ..Default::default()
         });
         num_fmts.push(NumFmt {
             num_fmt_id: 165,
             format_code: "hh:mm".to_string(),
+            ..Default::default()
         });
         ss.num_fmts = Some(NumFmts {
             count: Some(num_fmts.len() as u32),
             num_fmts,
+            ..Default::default()
         });
         ss.cell_xfs.xfs = vec![
             xf_with_num_fmt(164),
@@ -2228,8 +2253,10 @@ mod tests {
                 .map(|id| NumFmt {
                     num_fmt_id: *id,
                     format_code: format!("\"fmt{id}\" 0"),
+                    ..Default::default()
                 })
                 .collect(),
+            ..Default::default()
         });
         ss
     }

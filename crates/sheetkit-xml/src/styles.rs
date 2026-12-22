@@ -2,7 +2,8 @@
 //!
 //! Represents `xl/styles.xml` in the OOXML package. Read a part with
 //! [`parse_stylesheet_xml`]: plain serde ignores the content that the model keeps
-//! as raw fragments (colors, table style definitions, extension lists).
+//! as raw fragments (colors, table style definitions, extension lists, number
+//! formats in `mc:AlternateContent`).
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -18,6 +19,8 @@ use crate::raw::{
     capture_by_rules, local_name, name_prefix, read_attributes, CaptureOptions, CaptureRule,
     NameMatch, PartSource, XmlFragment, MAX_FRAGMENT_DEPTH,
 };
+use crate::worksheet::ElementWriter;
+use crate::worksheet_capture::ALTERNATE_CONTENT;
 
 /// Deserialize an optional attribute whose unparsable values read as absent,
 /// so that one bad value does not make the whole part unreadable.
@@ -83,15 +86,28 @@ pub(crate) fn lenient_flag<'de, D: Deserializer<'de>>(
     })
 }
 
-/// Read a character set; a missing or unparsable value reads as absent.
+/// Read a character set; a missing value and one outside `xsd:int` read as
+/// absent.
 pub(crate) fn lenient_charset<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<FontCharset>, D::Error> {
     let raw = RawVal::deserialize(deserializer)?;
     Ok(raw
         .val
-        .and_then(|text| parse_u32(&text))
+        .and_then(|text| text.trim().parse().ok())
         .map(|val| FontCharset { val }))
+}
+
+/// Read a font family; a value outside `u32` reads as absent. The schema allows
+/// 0 to 14, but earlier editions allowed every integer.
+fn lenient_family<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FontFamily>, D::Error> {
+    let raw = RawVal::deserialize(deserializer)?;
+    Ok(raw
+        .val
+        .and_then(|text| parse_u32(&text))
+        .map(|val| FontFamily { val }))
 }
 
 /// Read a vertical alignment; a missing value reads as absent.
@@ -128,7 +144,6 @@ macro_rules! serialize_counted {
 }
 
 serialize_counted! {
-    NumFmts.num_fmts as "numFmt",
     Fonts.fonts as "font",
     Fills.fills as "fill",
     Borders.borders as "border",
@@ -139,7 +154,7 @@ serialize_counted! {
 }
 
 /// Stylesheet root element (`xl/styles.xml`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename = "styleSheet")]
 pub struct StyleSheet {
     #[serde(rename = "@xmlns", default = "crate::default_spreadsheet_ml_ns")]
@@ -195,6 +210,66 @@ pub struct StyleSheet {
     pub source: PartSource<Self>,
 }
 
+/// Namespace of `formatCode16`; the prefix is the one Excel uses.
+const X16R2: &str = "http://schemas.microsoft.com/office/spreadsheetml/2015/02/main";
+
+// Written by hand because the root declares the namespace of `formatCode16`
+// only when a number format has one.
+impl Serialize for StyleSheet {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            xmlns,
+            num_fmts,
+            fonts,
+            fills,
+            borders,
+            cell_style_xfs,
+            cell_xfs,
+            cell_styles,
+            dxfs,
+            table_styles,
+            colors,
+            ext_lst,
+            source: _,
+        } = self;
+        let cell_formats = num_fmts.iter().flat_map(|formats| &formats.num_fmts);
+        let dxf_formats = dxfs.iter().flat_map(|dxfs| &dxfs.dxfs);
+        let has_format_code16 = cell_formats
+            .filter(|format| !format.in_alternate)
+            .chain(dxf_formats.filter_map(|dxf| dxf.num_fmt.as_ref()))
+            .any(|format| format.format_code16.is_some());
+
+        let mut root = serializer.serialize_struct("styleSheet", 15)?;
+        root.serialize_field("@xmlns", xmlns)?;
+        if has_format_code16 {
+            root.serialize_field("@xmlns:mc", namespaces::MC)?;
+            root.serialize_field("@mc:Ignorable", "x16r2")?;
+            root.serialize_field("@xmlns:x16r2", X16R2)?;
+        }
+        macro_rules! optional {
+            ($($key:literal => $value:ident),* $(,)?) => {
+                $(if let Some(value) = $value {
+                    root.serialize_field($key, value)?;
+                })*
+            };
+        }
+        optional!("numFmts" => num_fmts);
+        root.serialize_field("fonts", fonts)?;
+        root.serialize_field("fills", fills)?;
+        root.serialize_field("borders", borders)?;
+        optional!("cellStyleXfs" => cell_style_xfs);
+        root.serialize_field("cellXfs", cell_xfs)?;
+        optional! {
+            "cellStyles" => cell_styles,
+            "dxfs" => dxfs,
+            "tableStyles" => table_styles,
+            "colors" => colors,
+            "extLst" => ext_lst,
+        }
+        root.end()
+    }
+}
+
 impl StyleSheet {
     /// The text this stylesheet was parsed from while it is unchanged since.
     pub fn unchanged_source(&self) -> Option<&str> {
@@ -206,8 +281,12 @@ const RULE_COLORS: u16 = 0;
 const RULE_EXT_LST: u16 = 1;
 const RULE_TABLE_STYLE: u16 = 2;
 const RULE_DXF_EXT_LST: u16 = 3;
+const RULE_NUM_FMT_ALTERNATE: u16 = 4;
+const RULE_CELL_XF_EXT_LST: u16 = 5;
+const RULE_STYLE_XF_EXT_LST: u16 = 6;
+const RULE_CELL_STYLE_EXT_LST: u16 = 7;
 
-const STYLESHEET_RULES: [CaptureRule; 4] = [
+const STYLESHEET_RULES: [CaptureRule; 8] = [
     CaptureRule {
         id: RULE_COLORS,
         parents: &["styleSheet"],
@@ -226,6 +305,26 @@ const STYLESHEET_RULES: [CaptureRule; 4] = [
     CaptureRule {
         id: RULE_DXF_EXT_LST,
         parents: &["styleSheet", "dxfs", "dxf"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_NUM_FMT_ALTERNATE,
+        parents: &["styleSheet", "numFmts"],
+        name: NameMatch::Exact(ALTERNATE_CONTENT),
+    },
+    CaptureRule {
+        id: RULE_CELL_XF_EXT_LST,
+        parents: &["styleSheet", "cellXfs", "xf"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_STYLE_XF_EXT_LST,
+        parents: &["styleSheet", "cellStyleXfs", "xf"],
+        name: NameMatch::Exact("extLst"),
+    },
+    CaptureRule {
+        id: RULE_CELL_STYLE_EXT_LST,
+        parents: &["styleSheet", "cellStyles", "cellStyle"],
         name: NameMatch::Exact("extLst"),
     },
 ];
@@ -257,6 +356,10 @@ pub fn parse_stylesheet_xml(xml: &str) -> Result<StyleSheet, DeError> {
         for item in captured {
             let mut fragment = item.fragment;
             ignorable.keep_on(&mut fragment);
+            let index = item
+                .ordinals
+                .last()
+                .and_then(|&index| usize::try_from(index).ok());
             match item.rule {
                 RULE_COLORS => {
                     sheet.colors.get_or_insert(fragment);
@@ -269,12 +372,33 @@ pub fn parse_stylesheet_xml(xml: &str) -> Result<StyleSheet, DeError> {
                         table_styles.table_styles.push(fragment);
                     }
                 }
+                RULE_NUM_FMT_ALTERNATE => {
+                    if let Some(num_fmts) = sheet.num_fmts.as_mut() {
+                        num_fmts.keep_alternate(fragment);
+                    }
+                }
+                RULE_CELL_XF_EXT_LST => {
+                    let xf = index.and_then(|index| sheet.cell_xfs.xfs.get_mut(index));
+                    if let Some(xf) = xf {
+                        xf.ext_lst.get_or_insert_with(|| Box::new(fragment));
+                    }
+                }
+                RULE_STYLE_XF_EXT_LST => {
+                    let xf =
+                        index.and_then(|index| sheet.cell_style_xfs.as_mut()?.xfs.get_mut(index));
+                    if let Some(xf) = xf {
+                        xf.ext_lst.get_or_insert_with(|| Box::new(fragment));
+                    }
+                }
+                RULE_CELL_STYLE_EXT_LST => {
+                    let style = index
+                        .and_then(|index| sheet.cell_styles.as_mut()?.cell_styles.get_mut(index));
+                    if let Some(style) = style {
+                        style.ext_lst.get_or_insert(fragment);
+                    }
+                }
                 _ => {
-                    let dxf = item
-                        .ordinals
-                        .last()
-                        .and_then(|&index| usize::try_from(index).ok())
-                        .and_then(|index| sheet.dxfs.as_mut()?.dxfs.get_mut(index));
+                    let dxf = index.and_then(|index| sheet.dxfs.as_mut()?.dxfs.get_mut(index));
                     if let Some(dxf) = dxf {
                         dxf.ext_lst.get_or_insert(fragment);
                     }
@@ -349,7 +473,7 @@ impl IgnorablePrefixes {
 }
 
 /// Number formats container.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct NumFmts {
     #[serde(rename = "@count", skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -360,16 +484,73 @@ pub struct NumFmts {
         deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub num_fmts: Vec<NumFmt>,
+
+    /// Number formats offered in several forms (`mc:AlternateContent`), kept as
+    /// raw XML and written after the plain ones. `num_fmts` lists what they
+    /// define, marked with [`NumFmt::in_alternate`].
+    #[serde(skip)]
+    pub alternates: Vec<XmlFragment>,
+}
+
+impl NumFmts {
+    /// Keep `alternate` and list the formats of its `mc:Fallback`, or of its
+    /// first `mc:Choice` when it has none.
+    fn keep_alternate(&mut self, alternate: XmlFragment) {
+        let fallback = alternate.children_named("Fallback").next();
+        let branch = fallback.or_else(|| alternate.children_named("Choice").next());
+        let formats = branch.into_iter().flat_map(|b| b.children_named("numFmt"));
+        self.num_fmts.extend(formats.filter_map(|format| {
+            let code16 = format
+                .attributes
+                .iter()
+                .find(|(name, _)| local_name(name) == "formatCode16");
+            Some(NumFmt {
+                num_fmt_id: format.attr("numFmtId").and_then(parse_u32)?,
+                format_code: format.attr("formatCode")?.to_string(),
+                format_code16: code16.map(|(_, code)| code.clone()),
+                in_alternate: true,
+            })
+        }));
+        self.alternates.push(alternate);
+    }
+}
+
+impl Serialize for NumFmts {
+    /// Writes the actual number of formats, whatever `count` holds.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut list = ElementWriter::begin(serializer, "NumFmts", &self.alternates)?;
+        list.field("@count", &self.num_fmts.len())?;
+        for format in self.num_fmts.iter().filter(|format| !format.in_alternate) {
+            list.field("numFmt", format)?;
+        }
+        for alternate in &self.alternates {
+            list.extra(alternate)?;
+        }
+        list.end()
+    }
 }
 
 /// Individual number format.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct NumFmt {
     #[serde(rename = "@numFmtId")]
     pub num_fmt_id: u32,
 
     #[serde(rename = "@formatCode")]
     pub format_code: String,
+
+    /// Form of the code for current Excel versions (`x16r2:formatCode16`), which
+    /// then ignore `format_code`. The prefix is declared by [`StyleSheet`].
+    #[serde(
+        rename(serialize = "@x16r2:formatCode16", deserialize = "@formatCode16"),
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub format_code16: Option<String>,
+
+    /// Whether one of [`NumFmts::alternates`] defines the format.
+    #[serde(skip)]
+    pub in_alternate: bool,
 }
 
 /// Fonts container.
@@ -455,7 +636,12 @@ pub struct Font {
     #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
     pub name: Option<FontName>,
 
-    #[serde(rename = "family", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "family",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_family"
+    )]
     pub family: Option<FontFamily>,
 
     /// Character set of the font.
@@ -755,6 +941,16 @@ pub struct Xf {
 
     #[serde(rename = "protection", skip_serializing_if = "Option::is_none")]
     pub protection: Option<Protection>,
+
+    /// Extension list, for example of a cell check box, kept as raw XML; boxed
+    /// because most formats have none.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<Box<XmlFragment>>,
 }
 
 /// Cell alignment.
@@ -863,7 +1059,8 @@ pub struct CellStyles {
 /// Individual named cell style.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CellStyle {
-    #[serde(rename = "@name")]
+    /// Name of the style, empty when the file has none.
+    #[serde(rename = "@name", default, skip_serializing_if = "String::is_empty")]
     pub name: String,
 
     #[serde(rename = "@xfId")]
@@ -898,6 +1095,15 @@ pub struct CellStyle {
         deserialize_with = "lenient_bool"
     )]
     pub custom_builtin: Option<bool>,
+
+    /// Extension list, kept as raw XML.
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
 }
 
 /// Differential formats container (for conditional formatting).
@@ -1044,7 +1250,7 @@ pub struct VertAlign {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FontCharset {
     #[serde(rename = "@val")]
-    pub val: u32,
+    pub val: i32,
 }
 
 /// Font size.
@@ -1297,6 +1503,64 @@ mod tests {
     }
 
     #[test]
+    fn extended_number_formats_and_cell_formats_survive_a_rewrite() {
+        let xml = format!(
+            r#"<styleSheet xmlns="{main}" xmlns:mc="{mc}" mc:Ignorable="n" xmlns:n="{X16R2}" xmlns:x14="urn:x14"><numFmts count="3"><mc:AlternateContent><mc:Choice Requires="n"><numFmt numFmtId="166" formatCode="0.0" n:formatCode16="0.00"/></mc:Choice><mc:Fallback><numFmt numFmtId="166" formatCode="0.0"/></mc:Fallback></mc:AlternateContent><numFmt numFmtId="164" formatCode="d/m" n:formatCode16="[$-x]d&quot;/&quot;m"/><numFmt numFmtId="165" formatCode="0"/></numFmts><fonts count="1"><font><family val="-1"/><charset val="-1"/></font></fonts><fills count="0"/><borders count="0"/><cellStyleXfs count="2"><xf/><xf><extLst><ext uri="s"/></extLst></xf></cellStyleXfs><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="0"><extLst><ext uri="x"><x14:a b="1"/></ext></extLst></xf><xf/></cellXfs><cellStyles count="2"><cellStyle name="Normal" xfId="0"><extLst/></cellStyle><cellStyle xfId="0"/></cellStyles></styleSheet>"#,
+            main = namespaces::SPREADSHEET_ML,
+            mc = namespaces::MC,
+        );
+        let sheet = parse_stylesheet_xml(&xml).unwrap();
+        let formats = sheet.num_fmts.as_ref().unwrap();
+        let listed: Vec<_> = formats
+            .num_fmts
+            .iter()
+            .map(|format| {
+                (
+                    format.num_fmt_id,
+                    format.format_code.as_str(),
+                    format.in_alternate,
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [(164, "d/m", false), (165, "0", false), (166, "0.0", true)]
+        );
+        assert!(sheet.cell_xfs.xfs[0].ext_lst.is_none());
+        assert_eq!(sheet.fonts.fonts[0].family, None);
+
+        let written = quick_xml::se::to_string(&sheet).unwrap();
+        let root = format!(
+            r#"<styleSheet xmlns="{}" xmlns:mc="{}" mc:Ignorable="x16r2" xmlns:x16r2="{X16R2}"><numFmts count="3">"#,
+            namespaces::SPREADSHEET_ML,
+            namespaces::MC,
+        );
+        assert!(written.starts_with(&root), "{written}");
+        for text in [
+            r#"<numFmt numFmtId="164" formatCode="d/m" x16r2:formatCode16="[$-x]d&quot;/&quot;m"/>"#,
+            r#"n:formatCode16="0.00"/></mc:Choice><mc:Fallback><numFmt numFmtId="166" formatCode="0.0"/>"#,
+            r#"<charset val="-1"/>"#,
+            r#"<cellStyleXfs count="2"><xf/><xf><extLst><ext uri="s"/></extLst></xf></cellStyleXfs>"#,
+            r#"<ext uri="x"><x14:a b="1"/></ext></extLst></xf><xf/></cellXfs>"#,
+            r#"<cellStyle name="Normal" xfId="0"><extLst/></cellStyle><cellStyle xfId="0"/>"#,
+        ] {
+            assert!(written.contains(text), "{text}: {written}");
+        }
+        let mut reread = parse_stylesheet_xml(&written).unwrap();
+        assert_eq!(quick_xml::se::to_string(&reread).unwrap(), written);
+
+        // The root names the namespace only while a format uses it.
+        for format in &mut reread.num_fmts.as_mut().unwrap().num_fmts {
+            format.format_code16 = None;
+        }
+        let plain = quick_xml::se::to_string(&reread).unwrap();
+        assert!(
+            !plain.starts_with(&root) && !plain.contains("x16r2"),
+            "{plain}"
+        );
+    }
+
+    #[test]
     fn unparsable_style_values_read_as_absent() {
         let alignment =
             r#"horizontal="distributed" justifyLastLine="1" readingOrder="2" relativeIndent="-1""#;
@@ -1305,7 +1569,7 @@ mod tests {
                 alignment,
                 r#"horizontal="left" textRotation="-45" indent="1.5" readingOrder="x" justifyLastLine="maybe""#,
             )
-            .replace(r#"<charset val="128"/>"#, r#"<charset val="-1"/>"#)
+            .replace(r#"<charset val="128"/>"#, r#"<charset val="wide"/>"#)
             .replace(r#"<shadow/>"#, r#"<shadow val="maybe"/>"#)
             .replace(r#"<vertAlign val="superscript"/>"#, "<vertAlign/>")
             .replace(r#"<color indexed="8"/>"#, r#"<color indexed="-8"/>"#);
@@ -1599,6 +1863,7 @@ mod tests {
         let nf = NumFmt {
             num_fmt_id: 164,
             format_code: "#,##0.00_ ".to_string(),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&nf).unwrap();
         let parsed: NumFmt = quick_xml::de::from_str(&xml).unwrap();

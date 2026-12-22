@@ -10,14 +10,19 @@
 
 use std::fmt::{self, Write as _};
 
+use quick_xml::events::Event;
 use serde::ser::{self, Impossible, Serialize, SerializeStruct};
 
-use crate::raw::XmlFragment;
+use crate::raw::{
+    capture_fragment, CaptureOptions, XmlFragment, XmlFragmentChild, MAX_FRAGMENT_DEPTH,
+};
 use crate::worksheet::{
     needs_space_preserved, Cell, CellFormula, CellMeta, InlineString, LegacyDrawingRef, Row,
     SheetData, TableParts, WorksheetXml,
 };
-use crate::worksheet_capture::{OpaqueChild, WorksheetSlot, ALTERNATE_CONTENT};
+use crate::worksheet_capture::{
+    alternative_name, typed_children, OpaqueChild, WorksheetSlot, ALTERNATE_CONTENT,
+};
 
 /// Direct output is handed to the sink once it reaches this many bytes,
 /// checked after each row and after each cell.
@@ -70,7 +75,7 @@ pub struct WorksheetOverlay<'a> {
     /// The `tableParts` element; `Some(None)` omits it.
     pub table_parts: Option<Option<&'a TableParts>>,
     /// A serialized `controls` element, which replaces the typed controls and
-    /// the `mc:AlternateContent` that stands for them; `Some(None)` omits both.
+    /// the opaque child that stands for them; `Some(None)` omits both.
     pub controls: Option<Option<&'a str>>,
     /// The full list of `extLst` children, instead of
     /// [`WorksheetXml::ext_lst`].
@@ -106,18 +111,21 @@ pub fn write_worksheet_with<S: WorksheetSink>(
         .filter(|child| overlay.controls.is_none() || !stands_for_controls(child))
         .collect();
     opaque.sort_by_key(|child| child.slot);
-    write_parts(worksheet, &opaque, overlay, policy, sink)
+    write_parts(worksheet, &opaque, &worksheet.nested, overlay, policy, sink)
 }
 
-/// Whether `child` is the markup compatibility form of the controls.
+/// Whether `child` is the retained form of the controls.
 fn stands_for_controls(child: &OpaqueChild) -> bool {
-    child.slot == WorksheetSlot::Controls && child.fragment.local_name() == ALTERNATE_CONTENT
+    child.slot == WorksheetSlot::Controls
+        && matches!(child.fragment.local_name(), ALTERNATE_CONTENT | "controls")
 }
 
-/// Writes the typed worksheet with `opaque`, sorted by slot, in between.
+/// Writes the typed worksheet with `opaque`, sorted by slot, in between and
+/// `nested` inside the elements they belong to.
 fn write_parts<S: WorksheetSink>(
     worksheet: &WorksheetXml,
     opaque: &[&OpaqueChild],
+    nested: &[OpaqueChild],
     overlay: &WorksheetOverlay<'_>,
     policy: CharPolicy,
     sink: &mut S,
@@ -127,14 +135,15 @@ fn write_parts<S: WorksheetSink>(
         writer: &mut writer,
         worksheet,
         opaque,
+        nested,
         overlay,
     })
 }
 
 /// The typed worksheet as one string under [`CharPolicy::Keep`]; equal to
 /// `quick_xml::se::to_string(worksheet)`. Like serde, it leaves out
-/// [`WorksheetXml::opaque`] and [`WorksheetXml::ext_lst`]; use
-/// [`write_worksheet`] to write everything.
+/// [`WorksheetXml::opaque`], [`WorksheetXml::nested`] and
+/// [`WorksheetXml::ext_lst`]; use [`write_worksheet`] to write everything.
 pub fn worksheet_to_string(worksheet: &WorksheetXml) -> Result<String, SheetWriteError> {
     struct StringSink(String);
 
@@ -155,7 +164,7 @@ pub fn worksheet_to_string(worksheet: &WorksheetXml) -> Result<String, SheetWrit
         ext_lst: Some(&[]),
         ..WorksheetOverlay::default()
     };
-    write_parts(worksheet, &[], &overlay, CharPolicy::Keep, &mut sink)?;
+    write_parts(worksheet, &[], &[], &overlay, CharPolicy::Keep, &mut sink)?;
     Ok(sink.0)
 }
 
@@ -381,22 +390,22 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
         self.buffer.push('>');
     }
 
-    fn write_sheet_data(&mut self, sheet_data: &SheetData) -> Result<(), SheetWriteError> {
-        let SheetData { rows } = sheet_data;
+    fn write_sheet_data(&mut self, worksheet: &WorksheetXml) -> Result<(), SheetWriteError> {
+        let SheetData { rows } = &worksheet.sheet_data;
         if rows.is_empty() {
             self.buffer.push_str("<sheetData/>");
             return Ok(());
         }
         self.buffer.push_str("<sheetData>");
         for row in rows {
-            self.write_row(row)?;
+            self.write_row(row, &worksheet.row_extensions)?;
             self.flush_when_full()?;
         }
         self.buffer.push_str("</sheetData>");
         Ok(())
     }
 
-    fn write_row(&mut self, row: &Row) -> Result<(), SheetWriteError> {
+    fn write_row(&mut self, row: &Row, extensions: &[XmlFragment]) -> Result<(), SheetWriteError> {
         let Row {
             r,
             s,
@@ -410,7 +419,9 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             thick_bot,
             ph,
             cells,
+            ext_lst,
         } = row;
+        let ext_lst = ext_lst.of(extensions);
         self.buffer.push_str("<row");
         self.push_u32_attribute("r", *r);
         if let Some(s) = s {
@@ -430,7 +441,7 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
         self.push_optional_bool("thickTop", *thick_top);
         self.push_optional_bool("thickBot", *thick_bot);
         self.push_optional_bool("ph", *ph);
-        if cells.is_empty() {
+        if cells.is_empty() && ext_lst.is_none() {
             self.buffer.push_str("/>");
             return Ok(());
         }
@@ -438,6 +449,9 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
         for cell in cells {
             self.write_cell(cell)?;
             self.flush_when_full()?;
+        }
+        if let Some(ext_lst) = ext_lst {
+            self.write_fragment(ext_lst)?;
         }
         self.buffer.push_str("</row>");
         Ok(())
@@ -454,10 +468,9 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             v,
             is,
         } = cell;
-        if is
-            .as_deref()
-            .is_some_and(|inline| !inline.r.is_empty() || !inline.r_ph.is_empty())
-        {
+        if is.as_deref().is_some_and(|inline| {
+            !inline.r.is_empty() || !inline.r_ph.is_empty() || inline.phonetic_pr.is_some()
+        }) {
             // Rich or phonetic inline text: quick-xml writes the whole cell.
             return self.serialize_element("c", cell);
         }
@@ -473,7 +486,15 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             self.buffer.push_str(tag);
             self.buffer.push('"');
         }
-        if let Some(CellMeta { cm, vm, ph }) = rare.as_deref() {
+        let mut extension = None;
+        if let Some(CellMeta {
+            cm,
+            vm,
+            ph,
+            ext_lst,
+        }) = rare.as_deref()
+        {
+            extension = ext_lst.as_ref();
             if *cm != 0 {
                 self.push_u32_attribute("cm", *cm);
             }
@@ -484,7 +505,7 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
                 self.push_bool_attribute("ph", true);
             }
         }
-        if f.is_none() && v.is_none() && is.is_none() {
+        if f.is_none() && v.is_none() && is.is_none() && extension.is_none() {
             self.buffer.push_str("/>");
             return Ok(());
         }
@@ -497,6 +518,9 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
         }
         if let Some(inline) = is {
             self.write_inline_string(inline);
+        }
+        if let Some(extension) = extension {
+            self.write_fragment(extension)?;
         }
         self.buffer.push_str("</c>");
         Ok(())
@@ -553,7 +577,12 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
 
     /// Plain inline text only; rich and phonetic runs take the serde path.
     fn write_inline_string(&mut self, inline: &InlineString) {
-        let InlineString { t, r: _, r_ph: _ } = inline;
+        let InlineString {
+            t,
+            r: _,
+            r_ph: _,
+            phonetic_pr: _,
+        } = inline;
         match t {
             None => self.buffer.push_str("<is/>"),
             Some(t) => {
@@ -617,6 +646,7 @@ struct Splitter<'w, 's, S: WorksheetSink> {
     writer: &'w mut Writer<'s, S>,
     worksheet: &'w WorksheetXml,
     opaque: &'w [&'w OpaqueChild],
+    nested: &'w [OpaqueChild],
     overlay: &'w WorksheetOverlay<'w>,
 }
 
@@ -715,6 +745,7 @@ impl<'w, 's, S: WorksheetSink> ser::Serializer for Splitter<'w, 's, S> {
             writer: self.writer,
             worksheet: self.worksheet,
             opaque: self.opaque,
+            nested: self.nested,
             overlay: self.overlay,
             name,
             has_elements: false,
@@ -740,6 +771,8 @@ struct SplitStruct<'w, 's, S: WorksheetSink> {
     worksheet: &'w WorksheetXml,
     /// Opaque children not written yet, sorted by slot.
     opaque: &'w [&'w OpaqueChild],
+    /// Untyped children of typed elements, by the slot of those.
+    nested: &'w [OpaqueChild],
     overlay: &'w WorksheetOverlay<'w>,
     name: &'static str,
     has_elements: bool,
@@ -823,6 +856,48 @@ impl<S: WorksheetSink> SplitStruct<'_, '_, S> {
     }
 }
 
+/// The serialized element `xml` with `children` added, each before the first
+/// child that follows it in `order`, the schema order of the typed children.
+/// An `mc:AlternateContent` counts as the element it stands for, and what
+/// `order` does not list comes last.
+fn with_children(
+    xml: &str,
+    children: &[&XmlFragment],
+    order: &[&str],
+) -> Result<XmlFragment, quick_xml::DeError> {
+    let options = CaptureOptions {
+        max_depth: MAX_FRAGMENT_DEPTH,
+        keep_whitespace_text: true,
+    };
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut element = match reader.read_event()? {
+        Event::Start(start) => capture_fragment(&mut reader, &start, false, 1, options)?,
+        Event::Empty(start) => capture_fragment(&mut reader, &start, true, 1, options)?,
+        _ => return Err(quick_xml::DeError::UnexpectedEof),
+    };
+    let rank = |child: &XmlFragment| {
+        let name = if child.local_name() == ALTERNATE_CONTENT {
+            alternative_name(child)
+        } else {
+            Some(child.local_name())
+        };
+        name.and_then(|name| order.iter().position(|typed| *typed == name))
+            .unwrap_or(order.len())
+    };
+    for child in children {
+        let follows = |other: &XmlFragmentChild| match other {
+            XmlFragmentChild::Element(other) => rank(other) > rank(child),
+            XmlFragmentChild::Text(_) => false,
+        };
+        let position = element.children.iter().position(follows);
+        let position = position.unwrap_or(element.children.len());
+        element
+            .children
+            .insert(position, XmlFragmentChild::Element((*child).clone()));
+    }
+    Ok(element)
+}
+
 impl<S: WorksheetSink> SerializeStruct for SplitStruct<'_, '_, S> {
     type Ok = ();
     type Error = SheetWriteError;
@@ -854,10 +929,24 @@ impl<S: WorksheetSink> SerializeStruct for SplitStruct<'_, '_, S> {
         }
         self.begin_element();
         if key == "sheetData" {
-            self.writer.write_sheet_data(&self.worksheet.sheet_data)
-        } else {
-            self.writer.serialize_element(key, value)
+            return self.writer.write_sheet_data(self.worksheet);
         }
+        if !self.nested.is_empty() {
+            let slot = WorksheetSlot::of_field(key);
+            let children = self.nested.iter();
+            let children: Vec<&XmlFragment> = children
+                .filter(|child| Some(child.slot) == slot)
+                .map(|child| &child.fragment)
+                .collect();
+            if let Some(slot) = slot.filter(|_| !children.is_empty()) {
+                let xml = quick_xml::se::to_string_with_root(key, value)
+                    .map_err(SheetWriteError::Serialize)?;
+                let element = with_children(&xml, &children, typed_children(slot))
+                    .map_err(|error| SheetWriteError::Custom(error.to_string()))?;
+                return self.writer.write_fragment(&element);
+            }
+        }
+        self.writer.serialize_element(key, value)
     }
 
     fn skip_field(&mut self, key: &'static str) -> Result<(), SheetWriteError> {
@@ -1410,6 +1499,8 @@ mod tests {
             controls,
             table_parts,
             opaque: _,
+            nested: _,
+            row_extensions: _,
             ext_lst: _,
         } = &worksheet;
         assert!(sheet_pr.is_some() && dimension.is_some() && sheet_views.is_some());

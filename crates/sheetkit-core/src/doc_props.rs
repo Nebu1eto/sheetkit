@@ -46,7 +46,8 @@ impl From<&CoreProperties> for DocProperties {
 }
 
 impl DocProperties {
-    /// Convert to the XML-level `CoreProperties` struct.
+    /// Convert to the XML-level `CoreProperties` struct. What these properties
+    /// cannot express is unset in it.
     pub fn to_core_properties(&self) -> CoreProperties {
         CoreProperties {
             title: self.title.clone(),
@@ -60,6 +61,7 @@ impl DocProperties {
             modified: self.modified.clone(),
             category: self.category.clone(),
             content_status: self.content_status.clone(),
+            other: Vec::new(),
         }
     }
 }
@@ -89,7 +91,8 @@ impl From<&ExtendedProperties> for AppProperties {
 }
 
 impl AppProperties {
-    /// Convert to the XML-level `ExtendedProperties` struct.
+    /// Convert to the XML-level `ExtendedProperties` struct. What these
+    /// properties cannot express is unset in it.
     pub fn to_extended_properties(&self) -> ExtendedProperties {
         ExtendedProperties {
             xmlns: namespaces::EXTENDED_PROPERTIES.to_string(),
@@ -104,6 +107,7 @@ impl AppProperties {
             app_version: self.app_version.clone(),
             template: self.template.clone(),
             manager: self.manager.clone(),
+            other: Vec::new(),
         }
     }
 }

@@ -8,12 +8,13 @@
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::Reader;
 use quick_xml::Writer;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::namespaces;
 use crate::raw::{
-    capture_fragment, localize_fragment, CaptureOptions, NamespaceScope, XmlFragment,
-    MAX_FRAGMENT_DEPTH,
+    capture_by_rules, capture_fragment, localize_fragment, CaptureOptions, CaptureRule, NameMatch,
+    NamespaceScope, XmlFragment, MAX_FRAGMENT_DEPTH,
 };
 
 /// Core document properties (docProps/core.xml).
@@ -34,6 +35,8 @@ pub struct CoreProperties {
     pub modified: Option<String>,
     pub category: Option<String>,
     pub content_status: Option<String>,
+    /// Elements without a field of their own, such as `cp:lastPrinted`.
+    pub other: Vec<XmlFragment>,
 }
 
 /// Serialize `CoreProperties` to its XML string representation.
@@ -113,6 +116,10 @@ pub fn serialize_core_properties(props: &CoreProperties) -> String {
     if let Some(ref v) = props.content_status {
         write_element(&mut writer, "cp:contentStatus", v);
     }
+    for fragment in &props.other {
+        let xml = fragment.to_xml_string();
+        writer.get_mut().extend_from_slice(xml.as_bytes());
+    }
 
     writer
         .write_event(Event::End(BytesEnd::new("cp:coreProperties")))
@@ -162,7 +169,9 @@ fn set_core_field(props: &mut CoreProperties, tag: &[u8], text: String) {
 ///
 /// Fields are read from direct children of the root element, matched by local
 /// name regardless of namespace prefix. Values keep their exact text,
-/// including empty and whitespace-only strings and CDATA sections.
+/// including empty and whitespace-only strings and CDATA sections. Every other
+/// child goes to [`CoreProperties::other`], unless one of them nests deeper than
+/// [`MAX_FRAGMENT_DEPTH`] or exceeds the active element budget.
 pub fn deserialize_core_properties(xml: &str) -> Result<CoreProperties, String> {
     let mut reader = Reader::from_str(xml);
 
@@ -209,11 +218,38 @@ pub fn deserialize_core_properties(xml: &str) -> Result<CoreProperties, String> 
         }
     }
 
+    const RULES: [CaptureRule; 1] = [CaptureRule {
+        id: 0,
+        parents: &["coreProperties"],
+        name: NameMatch::AnyExcept(&[
+            "title",
+            "subject",
+            "creator",
+            "keywords",
+            "description",
+            "lastModifiedBy",
+            "revision",
+            "created",
+            "modified",
+            "category",
+            "contentStatus",
+        ]),
+    }];
+    let captured = capture_by_rules(xml.as_bytes(), &RULES, &[], RAW_CONTENT, "");
+    let captured = captured.unwrap_or_default();
+    props.other = captured.into_iter().map(|item| item.fragment).collect();
     Ok(props)
 }
 
-/// Extended (application) properties (`docProps/app.xml`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// How property elements without a type are kept.
+const RAW_CONTENT: CaptureOptions = CaptureOptions {
+    max_depth: MAX_FRAGMENT_DEPTH,
+    keep_whitespace_text: true,
+};
+
+/// Extended (application) properties (`docProps/app.xml`). Read a part with
+/// [`parse_extended_properties`]: plain serde ignores what `other` holds.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename = "Properties")]
 pub struct ExtendedProperties {
     #[serde(rename = "@xmlns", default = "default_extended_properties_ns")]
@@ -223,7 +259,13 @@ pub struct ExtendedProperties {
 
     #[serde(rename = "Application", skip_serializing_if = "Option::is_none")]
     pub application: Option<String>,
-    #[serde(rename = "DocSecurity", skip_serializing_if = "Option::is_none")]
+    /// Protection level; a value outside `u32` reads as absent.
+    #[serde(
+        rename = "DocSecurity",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "crate::styles::lenient_u32"
+    )]
     pub doc_security: Option<u32>,
     #[serde(
         rename = "ScaleCrop",
@@ -261,6 +303,121 @@ pub struct ExtendedProperties {
     pub template: Option<String>,
     #[serde(rename = "Manager", skip_serializing_if = "Option::is_none")]
     pub manager: Option<String>,
+    /// Elements without a field of their own, such as `HyperlinkBase` and
+    /// `TitlesOfParts`. Only the names that the schema defines are written.
+    #[serde(skip)]
+    pub other: Vec<XmlFragment>,
+}
+
+// Written by hand because `other` holds elements of several names.
+impl Serialize for ExtendedProperties {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            xmlns,
+            xmlns_vt,
+            application,
+            doc_security,
+            scale_crop,
+            company,
+            links_up_to_date,
+            shared_doc,
+            hyperlinks_changed,
+            app_version,
+            template,
+            manager,
+            other,
+        } = self;
+        let mut root = serializer.serialize_struct("Properties", 12 + other.len())?;
+        root.serialize_field("@xmlns", xmlns)?;
+        macro_rules! optional {
+            ($($key:literal => $value:ident),* $(,)?) => {
+                $(if let Some(value) = $value {
+                    root.serialize_field($key, value)?;
+                })*
+            };
+        }
+        // The elements of `other` with these names, which serde needs as constants.
+        macro_rules! others {
+            ($($name:literal),* $(,)?) => {
+                $(for fragment in other.iter().filter(|child| child.local_name() == $name) {
+                    root.serialize_field($name, fragment)?;
+                })*
+            };
+        }
+        // The schema leaves the order open; this is the one Excel uses.
+        optional! {
+            "@xmlns:vt" => xmlns_vt,
+            "Template" => template,
+        }
+        others!("TotalTime", "Pages", "Words", "Characters");
+        optional! {
+            "Application" => application,
+            "DocSecurity" => doc_security,
+        }
+        if doc_security.is_none() {
+            others!("DocSecurity");
+        }
+        others!(
+            "PresentationFormat",
+            "Lines",
+            "Paragraphs",
+            "Slides",
+            "Notes"
+        );
+        others!("HiddenSlides", "MMClips");
+        optional!("ScaleCrop" => scale_crop);
+        others!("HeadingPairs", "TitlesOfParts");
+        optional! {
+            "Manager" => manager,
+            "Company" => company,
+            "LinksUpToDate" => links_up_to_date,
+        }
+        others!("CharactersWithSpaces");
+        optional!("SharedDoc" => shared_doc);
+        others!("HyperlinkBase", "HLinks");
+        optional! {
+            "HyperlinksChanged" => hyperlinks_changed,
+            "AppVersion" => app_version,
+        }
+        others!("DigSig");
+        root.end()
+    }
+}
+
+/// Parse `docProps/app.xml`, including the elements kept in
+/// [`ExtendedProperties::other`].
+///
+/// Fails when serde rejects the part, when a kept element nests deeper than
+/// [`MAX_FRAGMENT_DEPTH`], or when the active
+/// [element budget](crate::element_budget) is exhausted.
+pub fn parse_extended_properties(xml: &str) -> Result<ExtendedProperties, quick_xml::DeError> {
+    const RULES: [CaptureRule; 1] = [CaptureRule {
+        id: 0,
+        parents: &["Properties"],
+        name: NameMatch::AnyExcept(&[
+            "Application",
+            "ScaleCrop",
+            "Company",
+            "LinksUpToDate",
+            "SharedDoc",
+            "HyperlinksChanged",
+            "AppVersion",
+            "Template",
+            "Manager",
+        ]),
+    }];
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut props = ExtendedProperties::deserialize(&mut deserializer)?;
+    let namespace = namespaces::EXTENDED_PROPERTIES;
+    let captured = capture_by_rules(xml.as_bytes(), &RULES, &[], RAW_CONTENT, namespace)?;
+    // A security level that the typed field cannot hold stays as text.
+    let is_typed = |fragment: &XmlFragment| {
+        props.doc_security.is_some() && fragment.local_name() == "DocSecurity"
+    };
+    let captured = captured.into_iter().map(|item| item.fragment);
+    props.other = captured.filter(|fragment| !is_typed(fragment)).collect();
+    Ok(props)
 }
 
 /// Custom properties collection (`docProps/custom.xml`).
@@ -646,6 +803,7 @@ mod tests {
             modified: Some("2024-06-15T12:30:00Z".to_string()),
             category: Some("Reports".to_string()),
             content_status: Some("Draft".to_string()),
+            ..Default::default()
         };
 
         let xml = serialize_core_properties(&props);
@@ -741,6 +899,7 @@ mod tests {
             app_version: Some("1.0.0".to_string()),
             template: None,
             manager: Some("Boss".to_string()),
+            ..Default::default()
         };
 
         let xml = quick_xml::se::to_string(&props).unwrap();
@@ -763,12 +922,38 @@ mod tests {
             app_version: None,
             template: None,
             manager: None,
+            ..Default::default()
         };
 
         let xml = quick_xml::se::to_string(&props).unwrap();
         assert!(xml.contains("<Application>Test</Application>"));
         assert!(!xml.contains("DocSecurity"));
         assert!(!xml.contains("Company"));
+    }
+
+    #[test]
+    fn untyped_properties_survive_a_rewrite() {
+        let app = r#"<p:Properties xmlns:p="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:t="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><p:DocSecurity>-1</p:DocSecurity><p:TitlesOfParts><t:vector size="1" baseType="lpstr"><t:lpstr> A &amp; B </t:lpstr></t:vector></p:TitlesOfParts><p:Company>C</p:Company><p:HyperlinkBase>x/</p:HyperlinkBase><p:Unknown/></p:Properties>"#;
+        let props = parse_extended_properties(app).unwrap();
+        assert_eq!(props.doc_security, None);
+        assert_eq!(props.company.as_deref(), Some("C"));
+        assert_eq!(props.other.len(), 4);
+        let written = quick_xml::se::to_string(&props).unwrap();
+        let reread = parse_extended_properties(&written).unwrap();
+        let names: Vec<_> = reread.other.iter().map(XmlFragment::local_name).collect();
+        assert_eq!(names, ["DocSecurity", "TitlesOfParts", "HyperlinkBase"]);
+        assert!(written.contains(">-1</"), "{written}");
+        assert!(
+            written.contains("<t:lpstr> A &amp; B </t:lpstr>"),
+            "{written}"
+        );
+        assert_eq!(quick_xml::se::to_string(&reread).unwrap(), written);
+
+        let core = r#"<c:coreProperties xmlns:c="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title><c:lastPrinted>2024-01-01T00:00:00Z</c:lastPrinted><dc:language>en</dc:language></c:coreProperties>"#;
+        let props = deserialize_core_properties(core).unwrap();
+        assert_eq!(props.other.len(), 2);
+        let written = serialize_core_properties(&props);
+        assert_eq!(deserialize_core_properties(&written).unwrap(), props);
     }
 
     #[test]
