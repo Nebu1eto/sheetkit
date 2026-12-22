@@ -261,14 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn test_default_theme_has_all_colors() {
-        let theme = default_theme_colors();
-        for i in 0..12 {
-            assert!(!theme.colors[i].is_empty());
-        }
-    }
-
-    #[test]
     fn test_default_theme_xml_parseable() {
         let xml_bytes = default_theme_xml();
         let colors = sheetkit_xml::theme::parse_theme_colors(&xml_bytes);

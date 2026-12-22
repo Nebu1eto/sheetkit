@@ -16,7 +16,6 @@ version = "1.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Nebu1eto/sheetkit"
-homepage = "https://github.com/Nebu1eto/sheetkit"
 keywords = ["excel", "xlsx", "spreadsheet", "ooxml"]
 categories = ["parser-implementations", "encoding"]
 
@@ -28,17 +27,12 @@ serde = { version = "1.0", features = ["derive"] }
 zip = { package = "sheetkit-zip", version = "=1.2.0", path = "vendor/zip", default-features = false, features = ["deflate"] }
 thiserror = "2.0"
 jiff = { version = "1.0", features = ["serde"] }
-regex = "1.10"
-dashmap = "6"
-rayon = "1.10"
 nom = "7.1"
 tempfile = "3.10"
-pretty_assertions = "1.4"
 
 # Encryption
 aes = "0.8"
 cbc = "0.1"
-ecb = "0.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"

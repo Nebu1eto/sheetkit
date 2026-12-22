@@ -12,8 +12,6 @@ crate-type = ["cdylib"]
 napi = { version = "3.15", features = ["napi8", "async"] }
 napi-derive = "3.6"
 sheetkit-core = { workspace = true, features = ["encryption"] }
-sheetkit-xml = { workspace = true }
-tokio = { version = "1", features = ["rt"] }
 zeroize = { workspace = true }
 
 [target.'cfg(target_os = "wasi")'.dependencies]

@@ -6,7 +6,6 @@ edition.workspace = true
 license.workspace = true
 description = "A Rust library for reading and writing Excel (.xlsx) files"
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
@@ -18,7 +17,6 @@ required-features = ["cli"]
 
 [dependencies]
 sheetkit-core = { workspace = true }
-sheetkit-xml = { workspace = true }
 clap = { version = "4", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 serde = { workspace = true, optional = true }
@@ -30,5 +28,4 @@ cli = ["dep:clap", "dep:serde", "dep:serde_json", "dep:tempfile"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
-pretty_assertions = { workspace = true }
 zip = { workspace = true }

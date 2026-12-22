@@ -658,8 +658,12 @@ fn repository_fixtures_read_identically_on_every_path() {
     let plain = std::fs::read(root.join("agile-plain.xlsx")).unwrap();
     assert!(check_package("agile-plain.xlsx", &plain));
 
-    let encrypted = std::fs::read(root.join("agile-password.xlsx")).unwrap();
-    let workbook = Workbook::open_from_buffer_with_password(&encrypted, "Password1234_").unwrap();
-    let decrypted = workbook.save_to_buffer().unwrap();
-    assert!(check_package("agile-password.xlsx (decrypted)", &decrypted));
+    #[cfg(feature = "encryption")]
+    {
+        let encrypted = std::fs::read(root.join("agile-password.xlsx")).unwrap();
+        let workbook =
+            Workbook::open_from_buffer_with_password(&encrypted, "Password1234_").unwrap();
+        let decrypted = workbook.save_to_buffer().unwrap();
+        assert!(check_package("agile-password.xlsx (decrypted)", &decrypted));
+    }
 }

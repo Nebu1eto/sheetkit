@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "Core library for reading and writing Excel (.xlsx) files"
 repository.workspace = true
-homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
@@ -14,7 +13,6 @@ readme = "../../README.md"
 sheetkit-xml = { workspace = true }
 zip = { workspace = true }
 thiserror = { workspace = true }
-dashmap = { workspace = true }
 jiff = { workspace = true }
 quick-xml = { workspace = true }
 serde = { workspace = true }
@@ -26,7 +24,6 @@ tempfile = { workspace = true }
 # Encryption (optional, behind "encryption" feature)
 aes = { workspace = true, optional = true, features = ["zeroize"] }
 cbc = { workspace = true, optional = true }
-ecb = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
@@ -36,10 +33,9 @@ subtle = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [features]
-encryption = ["aes", "cbc", "ecb", "sha1", "sha2", "hmac", "rand", "base64", "subtle", "zeroize"]
+encryption = ["aes", "cbc", "sha1", "sha2", "hmac", "rand", "base64", "subtle", "zeroize"]
 
 [dev-dependencies]
-pretty_assertions = { workspace = true }
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [[bench]]

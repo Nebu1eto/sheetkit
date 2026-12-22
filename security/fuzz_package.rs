@@ -1808,6 +1808,7 @@ fn read_workbook(wb: &mut Workbook, trace: &mut Trace) {
     let _ = touch!(trace, "format", wb.format());
     let _ = touch!(trace, "get_pivot_tables", wb.get_pivot_tables());
     let _ = touch!(trace, "get_doc_props", wb.get_doc_props());
+    #[cfg(feature = "encryption")]
     let _ = touch!(trace, "encryption_type", wb.encryption_type());
     let _ = touch!(trace, "get_app_props", wb.get_app_props());
     let _ = touch!(
