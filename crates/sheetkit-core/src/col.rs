@@ -465,7 +465,8 @@ pub fn get_col_style(ws: &WorksheetXml, col: &str) -> Result<u32> {
 }
 
 /// Find an existing Col entry that covers `col_num`, splitting a range into
-/// left, target, and right entries when necessary, or create a new entry.
+/// left, target, and right entries when necessary, or insert a new entry in
+/// column order.
 fn find_or_create_col(ws: &mut WorksheetXml, col_num: u32) -> &mut Col {
     // Ensure the Cols container exists.
     if ws.cols.is_none() {
@@ -505,14 +506,18 @@ fn find_or_create_col(ws: &mut WorksheetXml, col_num: u32) -> &mut Col {
         return &mut cols.cols[idx + has_left as usize];
     }
 
-    // Create a new single-column entry.
-    cols.cols.push(Col {
-        min: col_num,
-        max: col_num,
-        ..Default::default()
-    });
-    let last = cols.cols.len() - 1;
-    &mut cols.cols[last]
+    let entries = &mut cols.cols;
+    let position = entries.iter().position(|c| c.min > col_num);
+    let idx = position.unwrap_or(entries.len());
+    entries.insert(
+        idx,
+        Col {
+            min: col_num,
+            max: col_num,
+            ..Default::default()
+        },
+    );
+    &mut entries[idx]
 }
 
 #[cfg(test)]

@@ -885,12 +885,7 @@ pub(crate) fn raw_buffer_to_validated_cell_transfer_with_budget(
             previous = Some(coordinate);
 
             if let CellValue::String(value) = value {
-                if value.len() > crate::utils::constants::MAX_CELL_CHARS {
-                    return Err(Error::CellValueTooLong {
-                        length: value.len(),
-                        max: crate::utils::constants::MAX_CELL_CHARS,
-                    });
-                }
+                crate::utils::text_limits::check_cell_text(value)?;
             }
             if let CellValue::Error(value) = value {
                 crate::utils::validate_error_cell_value(value)?;

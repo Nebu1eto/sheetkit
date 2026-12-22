@@ -217,50 +217,6 @@ pub(crate) fn cell_cloned_payload_bytes(
     bytes.saturating_add(value_bytes)
 }
 
-/// Look up a shared string by index string. Returns `CellValue::Empty` if the
-/// index is not a valid integer or the SST does not contain the entry.
-///
-/// Lenient form kept for API compatibility; the read paths use
-/// [`try_resolve_cell_value`], which reports a malformed index as an error.
-pub fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
-    match shared_string_trimmed(sst, trim_xml_whitespace(index), index) {
-        Ok((_, text)) => CellValue::String(text.to_string()),
-        Err(_) => CellValue::Empty,
-    }
-}
-
-/// Resolve a cell's typed value from its raw XML components.
-///
-/// Lenient form of [`try_parse_cell_type_value`]: a value that the shared
-/// classification rejects (an invalid or non-finite number, a malformed or
-/// out-of-range shared string index, an invalid date) yields
-/// [`CellValue::Empty`] instead of an error.
-///
-/// When `promote_number_to_date` is `true`, numeric cells (and numeric cached
-/// formula results) are returned as [`CellValue::Date`] rather than
-/// [`CellValue::Number`]. The caller decides whether promotion applies by
-/// consulting the cell's style index against its precomputed date-style
-/// lookup; this function stays style-agnostic. Date serials are read in the
-/// 1900 system.
-pub fn parse_cell_type_value(
-    cell_type: CellTypeTag,
-    value: Option<&str>,
-    formula: Option<&sheetkit_xml::worksheet::CellFormula>,
-    inline_str: Option<&sheetkit_xml::worksheet::InlineString>,
-    sst: &SharedStringTable,
-    promote_number_to_date: bool,
-) -> CellValue {
-    try_parse_cell_type_value(
-        cell_type,
-        value,
-        formula,
-        inline_str,
-        sst,
-        promote_number_to_date,
-    )
-    .unwrap_or(CellValue::Empty)
-}
-
 /// Resolve a cell's typed value from its raw XML components.
 ///
 /// This is the single classification shared by `get_cell_value`, `get_rows`,
@@ -596,9 +552,8 @@ pub(crate) fn inline_string_text_len(inline: &sheetkit_xml::worksheet::InlineStr
 }
 
 /// Resolve the value of an XML cell to a [`CellValue`], using the SST for
-/// shared string lookups. Thin wrapper over [`parse_cell_type_value`] that
-/// also consults `style_is_date` (indexed by `cell.s`) to decide whether a
-/// numeric cell should be surfaced as a date.
+/// shared string lookups and `style_is_date` (indexed by `cell.s`) to decide
+/// whether a numeric cell should be surfaced as a date.
 ///
 /// Lenient form of [`try_resolve_cell_value`]: a malformed value yields
 /// [`CellValue::Empty`].
@@ -771,22 +726,12 @@ pub(crate) fn check_remove_rows(ws: &WorksheetXml, start_row: u32, count: u32) -
     check_cell_references(ws, start_row.saturating_add(count))
 }
 
-/// Duplicate a row, inserting the copy directly below the source row.
+/// Duplicate a row, inserting the copy directly below the source row. Rows
+/// below the source are shifted down to make room.
 pub fn duplicate_row(ws: &mut WorksheetXml, row: u32) -> Result<()> {
-    duplicate_row_to(ws, row, row + 1)
-}
-
-/// Duplicate a row to a specific target row number. Existing rows at and
-/// below `target` are shifted down to make room.
-pub fn duplicate_row_to(ws: &mut WorksheetXml, row: u32, target: u32) -> Result<()> {
-    if row == 0 {
-        return Err(Error::InvalidRowNumber(0));
-    }
-    if target == 0 {
-        return Err(Error::InvalidRowNumber(0));
-    }
-    if target > MAX_ROWS {
-        return Err(Error::InvalidRowNumber(target));
+    let target = row.saturating_add(1);
+    if row == 0 || target > MAX_ROWS {
+        return Err(Error::InvalidRowNumber(if row == 0 { 0 } else { target }));
     }
 
     // Find and clone the source row via binary search.
@@ -1209,24 +1154,6 @@ mod tests {
         // Original row 2 shifted to 3.
         assert_eq!(ws.sheet_data.rows[2].r, 3);
         assert_eq!(ws.sheet_data.rows[2].cells[0].r, "A3");
-    }
-
-    #[test]
-    fn test_duplicate_row_to_specific_target() {
-        let mut ws = sample_ws();
-        duplicate_row_to(&mut ws, 1, 5).unwrap();
-
-        // Row 1 unchanged.
-        assert_eq!(ws.sheet_data.rows[0].r, 1);
-
-        // Target row 5 is the copy.
-        let row5 = ws.sheet_data.rows.iter().find(|r| r.r == 5).unwrap();
-        assert_eq!(row5.cells[0].r, "A5");
-        assert_eq!(row5.cells[0].v, Some("10".to_string()));
-
-        // Original row 5 shifted to 6.
-        let row6 = ws.sheet_data.rows.iter().find(|r| r.r == 6).unwrap();
-        assert_eq!(row6.cells[0].r, "C6");
     }
 
     #[test]
@@ -1654,14 +1581,15 @@ mod tests {
         ];
 
         for (cell_type, value, promote_number_to_date, expected) in cases {
-            let resolved = parse_cell_type_value(
+            let resolved = try_parse_cell_type_value(
                 cell_type,
                 Some(value),
                 Some(&formula),
                 None,
                 &sst,
                 promote_number_to_date,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 resolved,
                 CellValue::Formula {
@@ -1681,18 +1609,20 @@ mod tests {
         let sst = SharedStringTable::new();
 
         assert_eq!(
-            parse_cell_type_value(CellTypeTag::Error, Some("=direct"), None, None, &sst, false,),
+            try_parse_cell_type_value(CellTypeTag::Error, Some("=direct"), None, None, &sst, false)
+                .unwrap(),
             CellValue::String("=direct".to_string())
         );
         assert_eq!(
-            parse_cell_type_value(
+            try_parse_cell_type_value(
                 CellTypeTag::Error,
                 Some("+cached"),
                 Some(&formula),
                 None,
                 &sst,
                 false,
-            ),
+            )
+            .unwrap(),
             CellValue::Formula {
                 expr: "A1".to_string(),
                 result: Some(Box::new(CellValue::String("+cached".to_string()))),
@@ -1832,10 +1762,7 @@ mod tests {
         ] {
             let ws = single_cell_sheet(value_cell(t, v));
             assert!(get_rows(&ws, &sst, &[]).is_err(), "{t:?} {v}");
-            assert_eq!(
-                parse_cell_type_value(t, Some(v), None, None, &sst, false),
-                CellValue::Empty
-            );
+            assert!(try_parse_cell_type_value(t, Some(v), None, None, &sst, false).is_err());
         }
     }
 
@@ -1879,13 +1806,6 @@ mod tests {
         use crate::cell::CellValue;
         use crate::error::{Error, Result};
         use crate::sst::SharedStringTable;
-
-        pub(super) fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
-            match shared_string_index(sst, index) {
-                Ok(idx) => CellValue::String(sst.get(idx).unwrap_or("").to_string()),
-                Err(_) => CellValue::Empty,
-            }
-        }
 
         pub(super) fn classify_cell_value(
             cell_type: CellTypeTag,
@@ -2144,13 +2064,6 @@ mod tests {
             .chain([None]);
         let mut compared = 0usize;
         for value in values {
-            if let Some(index) = value {
-                assert_eq!(
-                    resolve_sst_value(&sst, index),
-                    reference::resolve_sst_value(&sst, index),
-                    "{index:?}"
-                );
-            }
             for cell_type in types {
                 for promote in [false, true] {
                     for inline in [None, Some("inline text")] {

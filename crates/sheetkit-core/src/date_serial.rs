@@ -644,7 +644,13 @@ fn datetime_on(date: CivilDate, serial: f64) -> Option<CivilDateTime> {
 /// when [`serial_to_datetime`] converts it to a year in 1..=9999, otherwise
 /// `None`. Writers store a serial without this text as a plain number cell,
 /// because ISO 8601 text in a date cell has no sign or expanded year.
+///
+/// Serial 60 has no text either: it is Excel's 1900-02-29, a day that does not
+/// exist, and the text of the day before would read back as serial 59.
 pub(crate) fn serial_to_date_cell_text(serial: f64) -> Option<String> {
+    if serial.floor() == 60.0 {
+        return None;
+    }
     let datetime = serial_to_datetime(serial)?;
     (1..=9999)
         .contains(&datetime.date().year())

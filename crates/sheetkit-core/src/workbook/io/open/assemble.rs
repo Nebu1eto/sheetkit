@@ -118,7 +118,11 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
         // its sheet dirty.
         sheet_dirty: vec![false; sheet_count],
         sheet_included: sheets.included,
-        sheet_materialized: sheets.materialized,
+        // Rows beyond the limit are read when the sheet is changed.
+        sheet_materialized: match options.sheet_rows {
+            Some(_) => vec![false; sheet_count],
+            None => sheets.materialized,
+        },
         sheet_package_backed: vec![true; sheet_count],
         raw_sheet_xml: vec![None; sheet_count],
         slicer_defs: aux.slicer_defs,

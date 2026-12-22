@@ -6,7 +6,10 @@ use sheetkit_core::error::Error;
 use sheetkit_core::render::{render_to_svg, render_to_svg_with_limits, RenderOptions};
 use sheetkit_core::resource::{ResourceDimension, ResourceOperation};
 use sheetkit_core::sst::SharedStringTable;
-use sheetkit_core::style::{add_style, BorderLineStyle, StyleBuilder, StyleColor};
+use sheetkit_core::style::{
+    add_style, BorderLineStyle, BorderSideStyle, BorderStyle, FillStyle, FontStyle, PatternType,
+    Style, StyleColor,
+};
 use sheetkit_core::traversal::TraversalLimits;
 use sheetkit_xml::shared_strings::{R, T};
 use sheetkit_xml::styles::StyleSheet;
@@ -45,12 +48,31 @@ fn worksheet_with_text(value: &str) -> (WorksheetXml, SharedStringTable) {
     (worksheet, sst)
 }
 
+/// A style that sets only `font`.
+fn font_style(font: FontStyle) -> Style {
+    Style {
+        font: Some(font),
+        ..Style::default()
+    }
+}
+
+/// A style that sets only the font name.
+fn font_named(name: &str) -> Style {
+    font_style(FontStyle {
+        name: Some(name.to_string()),
+        ..FontStyle::default()
+    })
+}
+
 /// Stylesheet and style ID whose font color is `color` as a file may store it.
 /// It is written into the model directly, because `add_style` may reject or
 /// normalize it.
 fn stylesheet_with_font_color(color: &str) -> (StyleSheet, u32) {
     let mut stylesheet = StyleSheet::default();
-    let style = StyleBuilder::new().font_color_rgb("FF123456").build();
+    let style = font_style(FontStyle {
+        color: Some(StyleColor::Rgb("FF123456".to_string())),
+        ..FontStyle::default()
+    });
     let style_id = add_style(&mut stylesheet, &style).unwrap();
     let font = stylesheet.fonts.fonts.last_mut().unwrap();
     font.color.as_mut().unwrap().rgb = Some(color.to_string());
@@ -93,9 +115,7 @@ fn default_font_family_cannot_escape_its_css_string_or_xml_attribute() {
 fn workbook_font_name_cannot_create_an_svg_attribute() {
     let (mut worksheet, sst) = worksheet_with_text("safe");
     let mut stylesheet = StyleSheet::default();
-    let style = StyleBuilder::new()
-        .font_name("Noto Sans\" onload=\"alert(1)")
-        .build();
+    let style = font_named("Noto Sans\" onload=\"alert(1)");
     let style_id = add_style(&mut stylesheet, &style).unwrap();
     worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
 
@@ -109,7 +129,7 @@ fn workbook_font_name_cannot_create_an_svg_attribute() {
 fn workbook_font_name_preserves_unicode() {
     let (mut worksheet, sst) = worksheet_with_text("safe");
     let mut stylesheet = StyleSheet::default();
-    let style = StyleBuilder::new().font_name("Noto Sans 한글").build();
+    let style = font_named("Noto Sans 한글");
     let style_id = add_style(&mut stylesheet, &style).unwrap();
     worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
 
@@ -135,11 +155,7 @@ fn xml_forbidden_controls_are_rejected_without_echoing_input() {
 
     let (mut worksheet, sst) = worksheet_with_text("safe");
     let mut stylesheet = StyleSheet::default();
-    let style_id = add_style(
-        &mut stylesheet,
-        &StyleBuilder::new().font_name("private\0font").build(),
-    )
-    .unwrap();
+    let style_id = add_style(&mut stylesheet, &font_named("private\0font")).unwrap();
     worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
     let error = render_to_svg(&worksheet, &sst, &stylesheet, &options()).unwrap_err();
     assert!(!error.to_string().contains("private"));
@@ -164,7 +180,10 @@ fn scale_and_font_sizes_must_be_positive_and_finite() {
     let mut stylesheet = StyleSheet::default();
     let style_id = add_style(
         &mut stylesheet,
-        &StyleBuilder::new().font_size(f64::NAN).build(),
+        &font_style(FontStyle {
+            size: Some(f64::NAN),
+            ..FontStyle::default()
+        }),
     )
     .unwrap();
     worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
@@ -215,10 +234,22 @@ fn rgb_and_argb_colors_render_as_rgb_attributes() {
 
 #[test]
 fn malformed_fill_and_border_colors_are_rejected() {
-    let style = StyleBuilder::new()
-        .solid_fill("FF123456")
-        .border_left(BorderLineStyle::Thin, StyleColor::Rgb("FF123456".into()))
-        .build();
+    let style = Style {
+        fill: Some(FillStyle {
+            pattern: PatternType::Solid,
+            fg_color: Some(StyleColor::Rgb("FF123456".into())),
+            bg_color: None,
+            gradient: None,
+        }),
+        border: Some(BorderStyle {
+            left: Some(BorderSideStyle {
+                style: BorderLineStyle::Thin,
+                color: Some(StyleColor::Rgb("FF123456".into())),
+            }),
+            ..BorderStyle::default()
+        }),
+        ..Style::default()
+    };
     let mut valid = StyleSheet::default();
     let style_id = add_style(&mut valid, &style).unwrap();
 
@@ -339,11 +370,7 @@ fn formula_sst_and_inline_rich_text_are_escaped_without_flattening_clones() {
 fn late_font_overflow_reports_root_limit_and_cumulative_observed_bytes() {
     let (mut baseline_worksheet, baseline_sst) = worksheet_with_text("safe");
     let mut baseline_stylesheet = StyleSheet::default();
-    let baseline_style = add_style(
-        &mut baseline_stylesheet,
-        &StyleBuilder::new().font_name("Arial").build(),
-    )
-    .unwrap();
+    let baseline_style = add_style(&mut baseline_stylesheet, &font_named("Arial")).unwrap();
     baseline_worksheet.sheet_data.rows[0].cells[0].s = Some(baseline_style);
     let baseline = render_to_svg(
         &baseline_worksheet,
@@ -357,11 +384,7 @@ fn late_font_overflow_reports_root_limit_and_cumulative_observed_bytes() {
     let (mut worksheet, sst) = worksheet_with_text("safe");
     let mut stylesheet = StyleSheet::default();
     let long_font_name = "A".repeat(configured_limit as usize + 32);
-    let style_id = add_style(
-        &mut stylesheet,
-        &StyleBuilder::new().font_name(&long_font_name).build(),
-    )
-    .unwrap();
+    let style_id = add_style(&mut stylesheet, &font_named(&long_font_name)).unwrap();
     worksheet.sheet_data.rows[0].cells[0].s = Some(style_id);
     let limits = TraversalLimits::new(1, 1, 1, configured_limit).unwrap();
 

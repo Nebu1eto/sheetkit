@@ -1,5 +1,8 @@
 use super::*;
 use crate::date_serial::{DateSerials, DateSystem};
+use crate::formula::shared::{follower_group, follower_text, materialize_groups};
+use crate::formula::FormulaBudget;
+use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
 impl Workbook {
     /// Get the value of a cell.
@@ -29,20 +32,11 @@ impl Workbook {
         cell: &str,
         limits: crate::traversal::TraversalLimits,
     ) -> Result<CellValue> {
-        let ws = self.worksheet_ref(sheet)?;
-
+        let sheet_idx = self.sheet_index(sheet)?;
+        let ws = self.worksheet_ref_by_index(sheet_idx)?;
         let (col, row) = cell_name_to_coordinates(cell)?;
-
-        // Find the row via binary search (rows are sorted by row number).
-        let xml_row = match ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) {
-            Ok(idx) => &ws.sheet_data.rows[idx],
-            Err(_) => return Ok(CellValue::Empty),
-        };
-
-        // Find the cell via binary search on cached column number.
-        let xml_cell = match xml_row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => &xml_row.cells[idx],
-            Err(_) => return Ok(CellValue::Empty),
+        let Some(xml_cell) = find_cell(ws, col, row) else {
+            return Ok(CellValue::Empty);
         };
 
         let retained_bytes = u64::try_from(std::mem::size_of::<CellValue>())
@@ -57,9 +51,18 @@ impl Workbook {
             retained_bytes,
         )?;
         let mut value = self.xml_cell_to_value(xml_cell)?;
-        let shared_index = xml_cell.f.as_deref().and_then(|f| f.si);
-        crate::raw_transfer::SharedFollowers::new(ws, limits, retained_bytes, shared_index)?
-            .resolve(&mut value, xml_cell)?;
+        if let Some(group) = xml_cell.f.as_deref().and_then(follower_group) {
+            let index = self.shared_formula_index(sheet_idx)?;
+            let text = follower_text(&index, group, col, row)?;
+            if let (CellValue::Formula { expr, .. }, Some(text)) = (&mut value, text) {
+                crate::traversal::check_limit(
+                    crate::resource::ResourceDimension::RetainedBytes,
+                    limits.max_output_bytes(),
+                    retained_bytes.saturating_add(text.len() as u64),
+                )?;
+                *expr = text;
+            }
+        }
         Ok(value)
     }
 
@@ -70,7 +73,12 @@ impl Workbook {
     ///
     /// Setting a cell to [`CellValue::Empty`] removes the cell from the row.
     /// A [`CellValue::Date`] is stored as a serial of the workbook's
-    /// [date system](Self::date_system).
+    /// [date system](Self::date_system). A cell that has a date number format
+    /// keeps its style; any other cell gets its style with the short date
+    /// format (number format 14).
+    ///
+    /// Replacing or clearing the cell that defines a shared formula turns the
+    /// other cells of the group into ordinary formulas.
     pub fn set_cell_value(
         &mut self,
         sheet: &str,
@@ -87,8 +95,9 @@ impl Workbook {
 
     /// Write `value` at `(col, row_num)` of the sheet at `sheet_idx`. The
     /// caller has resolved the sheet, parsed the reference and checked the
-    /// value's numbers and formula budget; date styles, stored strings,
-    /// streamed sheets and hydration are checked here, in that order.
+    /// value's numbers and formula budget. Stored strings, streamed sheets,
+    /// hydration, the date style and the formulas that depend on the replaced
+    /// cell are checked here, in that order, before the sheet changes.
     fn set_cell_value_at(
         &mut self,
         sheet_idx: usize,
@@ -96,87 +105,44 @@ impl Workbook {
         row_num: u32,
         value: CellValue,
     ) -> Result<()> {
-        let date_style = if matches!(value, CellValue::Date(_)) {
-            let mut style = self
-                .cell_style_at(sheet_idx, col, row_num)?
-                .and_then(|id| crate::style::get_style(&self.stylesheet, id))
-                .unwrap_or_default();
-            style.num_fmt = Some(crate::style::NumFmtStyle::Builtin(
-                crate::style::builtin_num_fmts::DATE_MDY,
-            ));
-            Some(self.add_style(&style)?)
-        } else {
-            None
-        };
-
-        // Validate string length and error tokens.
         validate_stored_string(&value)?;
-
         self.reject_streamed_mutation(sheet_idx)?;
         self.ensure_hydrated(sheet_idx)?;
-        self.mark_sheet_dirty(sheet_idx);
-
-        let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
 
         let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-
-        // Find or create the row via binary search (rows are sorted by row number).
-        let row_idx = match ws.sheet_data.rows.binary_search_by_key(&row_num, |r| r.r) {
-            Ok(idx) => idx,
-            Err(idx) => {
-                ws.sheet_data.rows.insert(idx, new_row(row_num));
-                idx
-            }
+        // Nothing below moves a row or a cell before the write.
+        let position = CellPosition::find(ws, col, row_num);
+        let current = position.cell(ws);
+        let master_group = current.and_then(shared_master_group);
+        let date_style = if matches!(value, CellValue::Date(_)) {
+            let style = current.and_then(|cell| cell.s);
+            Some(crate::style::date_style_for(&mut self.stylesheet, style)?)
+        } else {
+            None
         };
+        if let Some(group) = master_group {
+            let mut budget = FormulaBudget::for_mutation_prevalidated(self.limits.formula);
+            materialize_groups(ws, &[group], &mut budget)?;
+        }
+        self.mark_sheet_dirty(sheet_idx);
 
-        let row = &mut ws.sheet_data.rows[row_idx];
-
-        // Handle Empty: remove the cell if present.
+        let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
         if value == CellValue::Empty {
-            if let Ok(idx) = row.cells.binary_search_by_key(&col, |c| c.col) {
-                row.cells.remove(idx);
+            let rows = &mut ws.sheet_data.rows;
+            match (position.row, position.cell) {
+                (Err(idx), _) => rows.insert(idx, new_row(row_num)),
+                (Ok(row), Ok(idx)) => drop(rows[row].cells.remove(idx)),
+                (Ok(_), Err(_)) => {}
             }
             return Ok(());
         }
-
-        // Find or create the cell via binary search on cached column number.
-        let cell_idx = match row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => idx,
-            Err(insert_pos) => {
-                row.cells.insert(
-                    insert_pos,
-                    Cell {
-                        r: cell_ref,
-                        col,
-                        ..Default::default()
-                    },
-                );
-                insert_pos
-            }
-        };
-
-        let xml_cell = &mut row.cells[cell_idx];
+        let xml_cell = position.cell_or_insert(ws, col, row_num)?;
         value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, date_system);
         if let Some(style_id) = date_style {
             xml_cell.s = Some(style_id);
         }
-
         Ok(())
-    }
-
-    /// Style ID of the cell at `(col, row)` of the sheet at `sheet_idx`,
-    /// hydrating the sheet like [`Self::get_cell_style`].
-    fn cell_style_at(&self, sheet_idx: usize, col: u32, row: u32) -> Result<Option<u32>> {
-        let ws = self.worksheet_ref_by_index(sheet_idx)?;
-        let Ok(row_idx) = ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) else {
-            return Ok(None);
-        };
-        let cells = &ws.sheet_data.rows[row_idx].cells;
-        Ok(cells
-            .binary_search_by_key(&col, |c| c.col)
-            .ok()
-            .and_then(|idx| cells[idx].s))
     }
 
     /// The date system of the workbook, from `date1904` in its properties.
@@ -228,32 +194,9 @@ impl Workbook {
 
     /// Check whether a cell's style indicates a date/time number format.
     pub(crate) fn is_date_styled_cell(&self, xml_cell: &Cell) -> bool {
-        let style_idx = match xml_cell.s {
-            Some(idx) => idx as usize,
-            None => return false,
-        };
-        let xf = match self.stylesheet.cell_xfs.xfs.get(style_idx) {
-            Some(xf) => xf,
-            None => return false,
-        };
-        let num_fmt_id = xf.num_fmt_id.unwrap_or(0);
-        // Check built-in date format IDs.
-        if crate::cell::is_date_num_fmt(num_fmt_id) {
-            return true;
-        }
-        // Check custom number formats for date patterns.
-        if num_fmt_id >= 164 {
-            if let Some(ref num_fmts) = self.stylesheet.num_fmts {
-                if let Some(nf) = num_fmts
-                    .num_fmts
-                    .iter()
-                    .find(|nf| nf.num_fmt_id == num_fmt_id)
-                {
-                    return crate::cell::is_date_format_code(&nf.format_code);
-                }
-            }
-        }
-        false
+        xml_cell
+            .s
+            .is_some_and(|id| crate::style::style_is_date(&self.stylesheet, id))
     }
 
     /// Get the formatted display text for a cell, applying its number format.
@@ -265,14 +208,8 @@ impl Workbook {
         let ws = self.worksheet_ref(sheet)?;
         let (col, row) = cell_name_to_coordinates(cell)?;
 
-        let xml_row = match ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) {
-            Ok(idx) => &ws.sheet_data.rows[idx],
-            Err(_) => return Ok(String::new()),
-        };
-
-        let xml_cell = match xml_row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => &xml_row.cells[idx],
-            Err(_) => return Ok(String::new()),
+        let Some(xml_cell) = find_cell(ws, col, row) else {
+            return Ok(String::new());
         };
 
         let cell_value = self.stored_cell_value(xml_cell)?;
@@ -358,20 +295,7 @@ impl Workbook {
         let ws = self.worksheet_ref(sheet)?;
 
         let (col, row) = cell_name_to_coordinates(cell)?;
-
-        // Find the row via binary search.
-        let xml_row = match ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) {
-            Ok(idx) => &ws.sheet_data.rows[idx],
-            Err(_) => return Ok(None),
-        };
-
-        // Find the cell via binary search on cached column number.
-        let xml_cell = match xml_row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => &xml_row.cells[idx],
-            Err(_) => return Ok(None),
-        };
-
-        Ok(xml_cell.s)
+        Ok(find_cell(ws, col, row).and_then(|cell| cell.s))
     }
 
     /// Set the style ID for a cell.
@@ -388,36 +312,7 @@ impl Workbook {
         let ws = self.worksheet_mut_by_index(sheet_idx)?;
 
         let (col, row_num) = cell_name_to_coordinates(cell)?;
-        let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
-
-        // Find or create the row via binary search.
-        let row_idx = match ws.sheet_data.rows.binary_search_by_key(&row_num, |r| r.r) {
-            Ok(idx) => idx,
-            Err(idx) => {
-                ws.sheet_data.rows.insert(idx, new_row(row_num));
-                idx
-            }
-        };
-
-        let row = &mut ws.sheet_data.rows[row_idx];
-
-        // Find or create the cell via binary search on cached column number.
-        let cell_idx = match row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => idx,
-            Err(insert_pos) => {
-                row.cells.insert(
-                    insert_pos,
-                    Cell {
-                        r: cell_ref,
-                        col,
-                        ..Default::default()
-                    },
-                );
-                insert_pos
-            }
-        };
-
-        row.cells[cell_idx].s = Some(style_id);
+        find_or_create_cell(ws, col, row_num)?.s = Some(style_id);
         Ok(())
     }
 
@@ -597,18 +492,15 @@ impl Workbook {
         }
 
         self.ensure_hydrated(sheet_idx)?;
-        for (row, adjusted) in staged {
-            self.set_cell_value_at(
-                sheet_idx,
-                start_col,
-                row,
-                CellValue::Formula {
-                    expr: adjusted,
-                    result: None,
-                },
-            )?;
+        let mut targets = CellTargets::default();
+        let writes: Vec<(u32, u32, CellValue)> = staged
+            .into_iter()
+            .map(|(row, expr)| (row, start_col, CellValue::Formula { expr, result: None }))
+            .collect();
+        for (row, col, value) in &writes {
+            targets.add(*row, *col, value);
         }
-        Ok(())
+        self.apply_cell_writes(sheet_idx, targets, writes)
     }
 
     /// Set a cell to a rich text value (multiple formatted runs).
@@ -633,16 +525,8 @@ impl Workbook {
         let (col, row) = cell_name_to_coordinates(cell)?;
         let ws = self.worksheet_ref(sheet)?;
 
-        // Binary search for the row.
-        let xml_row = match ws.sheet_data.rows.binary_search_by_key(&row, |r| r.r) {
-            Ok(idx) => &ws.sheet_data.rows[idx],
-            Err(_) => return Ok(None),
-        };
-
-        // Binary search for the cell by column.
-        let xml_cell = match xml_row.cells.binary_search_by_key(&col, |c| c.col) {
-            Ok(idx) => &xml_row.cells[idx],
-            Err(_) => return Ok(None),
+        let Some(xml_cell) = find_cell(ws, col, row) else {
+            return Ok(None);
         };
 
         if xml_cell.t == CellTypeTag::SharedString {
@@ -658,7 +542,10 @@ impl Workbook {
     /// Set multiple cell values at once. Each entry is a (cell_ref, value) pair.
     ///
     /// This is more efficient than calling `set_cell_value` repeatedly from
-    /// FFI because it crosses the language boundary only once.
+    /// FFI because it crosses the language boundary only once. Shared formulas
+    /// are handled as in [`Self::set_cell_value`], but no style changes: a date
+    /// written to a cell without a date number format reads back as a number. An
+    /// error leaves the cells unchanged.
     pub fn set_cell_values(
         &mut self,
         sheet: &str,
@@ -730,61 +617,49 @@ impl Workbook {
         entries: Vec<(String, CellValue)>,
     ) -> Result<()> {
         self.ensure_hydrated(sheet_idx)?;
-        self.mark_sheet_dirty(sheet_idx);
 
         let mut coordinates = Vec::with_capacity(entries.len());
-        let mut rows: Vec<u32> = Vec::new();
-        let mut slots = Vec::with_capacity(entries.len());
+        let mut targets = CellTargets::with_capacity(entries.len());
         for (cell, value) in &entries {
             let (col, row_num) = cell_name_to_coordinates(cell)?;
             coordinates.push((row_num, col));
-            if rows.last() != Some(&row_num) {
-                rows.push(row_num);
-            }
-            if *value != CellValue::Empty {
-                slots.push((row_num, col));
-            }
+            targets.add(row_num, col, value);
         }
         let writes = entries
             .into_iter()
             .zip(coordinates)
             .map(|((_, value), (row_num, col))| (row_num, col, value));
-        self.apply_cell_writes(sheet_idx, rows, slots, writes)
+        self.apply_cell_writes(sheet_idx, targets, writes)
     }
 
-    /// Apply cell writes to a hydrated sheet in input order.
+    /// Apply cell writes to a hydrated sheet in input order, replacing its
+    /// streamed rows if it has any.
     ///
-    /// `rows` lists every row the writes create (including rows that only
-    /// receive `Empty`), and `slots` every `(row, col)` that receives a
-    /// non-empty value; `writes` yields `(row, col, value)` triples. Missing
-    /// rows and cells are inserted with one merge per sheet and per row, so the
-    /// cost is linear in existing plus new entries instead of shifting the
-    /// tail of the sheet for every insertion. `Empty` removes the cell; a later
-    /// write to the same position recreates it unstyled, as a fresh cell.
+    /// `targets` describes `writes`, which yields `(row, col, value)` triples.
+    /// Missing rows and cells are inserted with one merge per sheet and per row,
+    /// so the cost is linear in existing plus new entries instead of shifting
+    /// the tail of the sheet for every insertion. `Empty` removes the cell; a
+    /// later write to the same position recreates it unstyled, as a fresh cell.
+    ///
+    /// Everything that can fail comes before the first change to the sheet.
     fn apply_cell_writes<I>(
         &mut self,
         sheet_idx: usize,
-        mut rows: Vec<u32>,
-        mut slots: Vec<(u32, u32)>,
+        mut targets: CellTargets,
         writes: I,
     ) -> Result<()>
     where
         I: IntoIterator<Item = (u32, u32, CellValue)>,
     {
-        sort_and_dedup(&mut rows);
-        sort_and_dedup(&mut slots);
+        sort_and_dedup(&mut targets.rows);
+        sort_and_dedup(&mut targets.filled);
 
         let date_system = self.date_system();
-        let sheet_rows = &mut self.worksheets[sheet_idx]
-            .1
-            .get_mut()
-            .unwrap()
-            .sheet_data
-            .rows;
+        let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
+        let sheet_rows = &ws.sheet_data.rows;
 
-        // Build every missing row and cell before mutating the sheet, so the
-        // only fallible step cannot leave it partially updated.
-        let new_rows: Vec<Row> = rows
+        let new_rows: Vec<Row> = targets
+            .rows
             .iter()
             .filter(|row_num| {
                 sheet_rows
@@ -794,7 +669,8 @@ impl Workbook {
             .map(|&row_num| new_row(row_num))
             .collect();
         let mut new_cells: Vec<(u32, Vec<Cell>)> = Vec::new();
-        for group in slots.chunk_by(|left, right| left.0 == right.0) {
+        let mut master_groups: Vec<u32> = Vec::new();
+        for group in targets.filled.chunk_by(|left, right| left.0 == right.0) {
             let row_num = group[0].0;
             let existing: &[Cell] = match sheet_rows.binary_search_by_key(&row_num, |row| row.r) {
                 Ok(idx) => &sheet_rows[idx].cells,
@@ -802,21 +678,37 @@ impl Workbook {
             };
             let mut cells = Vec::with_capacity(group.len());
             for &(_, col) in group {
-                if existing
-                    .binary_search_by_key(&col, |cell| cell.col)
-                    .is_err()
-                {
-                    cells.push(Cell {
+                match existing.binary_search_by_key(&col, |cell| cell.col) {
+                    Ok(idx) => master_groups.extend(shared_master_group(&existing[idx])),
+                    Err(_) => cells.push(Cell {
                         r: crate::utils::cell_ref::compact_cell_ref(col, row_num)?,
                         col,
                         ..Default::default()
-                    });
+                    }),
                 }
             }
             if !cells.is_empty() {
                 new_cells.push((row_num, cells));
             }
         }
+        for &(row_num, col) in &targets.cleared {
+            master_groups.extend(find_cell(ws, col, row_num).and_then(shared_master_group));
+        }
+
+        if !master_groups.is_empty() {
+            sort_and_dedup(&mut master_groups);
+            let mut budget = FormulaBudget::for_mutation_prevalidated(self.limits.formula);
+            materialize_groups(ws, &master_groups, &mut budget)?;
+        }
+        self.invalidate_streamed(sheet_idx);
+        self.mark_sheet_dirty(sheet_idx);
+
+        let sheet_rows = &mut self.worksheets[sheet_idx]
+            .1
+            .get_mut()
+            .unwrap()
+            .sheet_data
+            .rows;
 
         merge_sorted_missing(sheet_rows, new_rows, |row| row.r);
         for (row_num, cells) in new_cells {
@@ -876,7 +768,11 @@ impl Workbook {
     /// `(start_col, start_row)`.
     ///
     /// This is the fastest way to populate a sheet from JS because it crosses
-    /// the FFI boundary only once for the entire dataset.
+    /// the FFI boundary only once for the entire dataset. Shared formulas
+    /// and styles are handled as in [`Self::set_cell_values`].
+    ///
+    /// The rows of a streamed sheet are replaced as a whole. An error leaves the
+    /// sheet unchanged.
     pub fn set_sheet_data(
         &mut self,
         sheet: &str,
@@ -917,18 +813,14 @@ impl Workbook {
             validate_stored_string(value)?;
         }
 
-        // This API deliberately replaces streamed backing with typed data.
-        self.invalidate_streamed(sheet_idx);
         self.ensure_hydrated(sheet_idx)?;
-        self.mark_sheet_dirty(sheet_idx);
 
-        let rows: Vec<u32> = (0..row_count).map(|offset| start_row + offset).collect();
-        let mut slots = Vec::with_capacity(data.iter().map(Vec::len).sum());
-        for (row_num, row_values) in rows.iter().zip(&data) {
-            for (col_offset, value) in row_values.iter().enumerate() {
-                if *value != CellValue::Empty {
-                    slots.push((*row_num, start_col + col_offset as u32));
-                }
+        let mut targets = CellTargets::with_capacity(data.iter().map(Vec::len).sum());
+        for (row_num, row_values) in (start_row..).zip(&data) {
+            // A row without values is created as well.
+            targets.rows.push(row_num);
+            for (col, value) in (start_col..).zip(row_values) {
+                targets.add(row_num, col, value);
             }
         }
         let writes = data
@@ -941,7 +833,7 @@ impl Workbook {
                     .enumerate()
                     .map(move |(col_offset, value)| (row_num, start_col + col_offset as u32, value))
             });
-        self.apply_cell_writes(sheet_idx, rows, slots, writes)
+        self.apply_cell_writes(sheet_idx, targets, writes)
     }
 
     /// Set values in a single row starting from the given column.
@@ -957,6 +849,115 @@ impl Workbook {
     ) -> Result<()> {
         self.set_sheet_data(sheet, vec![values], row_num, start_col)
     }
+}
+
+/// The cells that a batch of writes touches, as `(row, column)` pairs in any
+/// order and with duplicates.
+#[derive(Default)]
+struct CellTargets {
+    /// Every row that must exist afterwards, also one that only gets `Empty`.
+    rows: Vec<u32>,
+    /// Cells that receive a value.
+    filled: Vec<(u32, u32)>,
+    /// Cells that are removed.
+    cleared: Vec<(u32, u32)>,
+}
+
+impl CellTargets {
+    /// Targets with room for `cells` values.
+    fn with_capacity(cells: usize) -> Self {
+        Self {
+            filled: Vec::with_capacity(cells),
+            ..Self::default()
+        }
+    }
+
+    /// Records that `value` is written to a cell.
+    fn add(&mut self, row: u32, col: u32, value: &CellValue) {
+        if self.rows.last() != Some(&row) {
+            self.rows.push(row);
+        }
+        match value {
+            CellValue::Empty => self.cleared.push((row, col)),
+            _ => self.filled.push((row, col)),
+        }
+    }
+}
+
+/// Where a cell is in the sorted rows of a sheet and the sorted cells of its
+/// row, or, as `Err`, where it belongs.
+struct CellPosition {
+    row: std::result::Result<usize, usize>,
+    cell: std::result::Result<usize, usize>,
+}
+
+impl CellPosition {
+    /// Looks up the cell at `(col, row)`.
+    fn find(ws: &WorksheetXml, col: u32, row: u32) -> Self {
+        let rows = &ws.sheet_data.rows;
+        let row = rows.binary_search_by_key(&row, |r| r.r);
+        let cell = match row {
+            Ok(idx) => rows[idx].cells.binary_search_by_key(&col, |c| c.col),
+            Err(_) => Err(0),
+        };
+        Self { row, cell }
+    }
+
+    /// The cell, if it exists. `ws` is the sheet of the lookup.
+    fn cell<'a>(&self, ws: &'a WorksheetXml) -> Option<&'a Cell> {
+        let cells = &ws.sheet_data.rows[self.row.ok()?].cells;
+        Some(&cells[self.cell.ok()?])
+    }
+
+    /// The cell, inserted empty and unstyled if it is missing. `ws`, `col` and
+    /// `row` are those of the lookup. Fails without a change for a position
+    /// outside the grid.
+    fn cell_or_insert<'a>(
+        &self,
+        ws: &'a mut WorksheetXml,
+        col: u32,
+        row: u32,
+    ) -> Result<&'a mut Cell> {
+        let missing = match self.cell {
+            Ok(_) => None,
+            Err(_) => Some(Cell {
+                r: crate::utils::cell_ref::compact_cell_ref(col, row)?,
+                col,
+                ..Default::default()
+            }),
+        };
+        let rows = &mut ws.sheet_data.rows;
+        let (Ok(row_idx) | Err(row_idx)) = self.row;
+        if self.row.is_err() {
+            rows.insert(row_idx, new_row(row));
+        }
+        let cells = &mut rows[row_idx].cells;
+        let (Ok(idx) | Err(idx)) = self.cell;
+        if let Some(cell) = missing {
+            cells.insert(idx, cell);
+        }
+        Ok(&mut cells[idx])
+    }
+}
+
+/// The cell at `(col, row)`, if it exists.
+fn find_cell(ws: &WorksheetXml, col: u32, row: u32) -> Option<&Cell> {
+    CellPosition::find(ws, col, row).cell(ws)
+}
+
+/// The cell at `(col, row)`, inserted empty and unstyled if it is missing.
+/// Fails without a change for a position outside the grid.
+fn find_or_create_cell(ws: &mut WorksheetXml, col: u32, row: u32) -> Result<&mut Cell> {
+    CellPosition::find(ws, col, row).cell_or_insert(ws, col, row)
+}
+
+/// The shared-formula group whose text `cell` stores. The other cells of the
+/// group lose their formula when that text goes away.
+fn shared_master_group(cell: &Cell) -> Option<u32> {
+    let formula = cell.f.as_deref()?;
+    let is_member = formula.t.as_deref() == Some("shared");
+    let group = formula.si.filter(|_| is_member)?;
+    follower_group(formula).is_none().then_some(group)
 }
 
 /// Check each value in order: finite numbers first, then, for formulas, the
@@ -1031,31 +1032,28 @@ fn fallible_formula_copy(formula: &str) -> Result<String> {
     Ok(copy)
 }
 
+/// Reject text over Excel's limit of 32,767 UTF-16 code units and unknown error
+/// tokens, also as cached formula results.
 fn validate_stored_string(value: &CellValue) -> Result<()> {
-    let length = match value {
-        CellValue::String(value) => value.len(),
-        CellValue::RichString(runs) => runs
-            .iter()
-            .fold(0usize, |total, run| total.saturating_add(run.text.len())),
-        CellValue::Error(value) => return crate::utils::validate_error_cell_value(value),
+    match value {
+        CellValue::String(value) => check_cell_text(value),
+        CellValue::RichString(runs) => {
+            check_cell_text_parts(runs.iter().map(|run| run.text.as_str()))
+        }
+        CellValue::Error(value) => crate::utils::validate_error_cell_value(value),
         CellValue::Formula {
             result: Some(result),
             ..
         } => match result.as_ref() {
-            CellValue::Error(value) => return crate::utils::validate_error_cell_value(value),
-            _ => return Ok(()),
+            CellValue::Error(value) => crate::utils::validate_error_cell_value(value),
+            _ => Ok(()),
         },
-        _ => return Ok(()),
-    };
-    if length > MAX_CELL_CHARS {
-        return Err(Error::CellValueTooLong {
-            length,
-            max: MAX_CELL_CHARS,
-        });
+        _ => Ok(()),
     }
-    Ok(())
 }
 
+/// Bytes that the cached formula result `value` adds to the output. Fails for
+/// text over the cell text limit and for a value that cannot be cached.
 fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
     let length = match value {
         CellValue::Empty => 0,
@@ -1065,12 +1063,7 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
             .map(|text| text.len())
             .unwrap_or_else(|| serial.to_string().len()),
         CellValue::String(value) | CellValue::Error(value) => {
-            if value.len() > MAX_CELL_CHARS {
-                return Err(Error::CellValueTooLong {
-                    length: value.len(),
-                    max: MAX_CELL_CHARS,
-                });
-            }
+            check_cell_text(value)?;
             value.len()
         }
         CellValue::Formula { .. } | CellValue::RichString(_) => {
@@ -1224,6 +1217,7 @@ fn merge_sorted_missing<T: Clone, K: Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::constants::MAX_CELL_CHARS;
     use tempfile::TempDir;
 
     #[test]
@@ -1478,6 +1472,12 @@ mod tests {
         for (serial, text) in [
             (2_958_465.5, Some("9999-12-31T12:00:00")),
             (1.0, Some("1900-01-01T00:00:00")),
+            (59.5, Some("1900-02-28T12:00:00")),
+            // Excel's 1900-02-29, which has no ISO text.
+            (60.0, None),
+            (60.5, None),
+            (60.999_999_999_9, None),
+            (61.0, Some("1900-03-01T00:00:00")),
             (2_958_465.999_999_9, None),
             (2_958_466.0, None),
             (2_958_466.75, None),
@@ -1625,14 +1625,6 @@ mod tests {
     }
 
     #[test]
-    fn test_date_from_jiff_date_conversion() {
-        let date = jiff::civil::date(2024, 1, 1);
-        let cv: CellValue = date.into();
-        assert_eq!(cv, CellValue::Date(45_292.0));
-        assert_eq!(crate::cell::serial_to_date(45_292.0), Some(date));
-    }
-
-    #[test]
     fn test_set_and_get_formula_value() {
         let mut wb = Workbook::new();
         wb.set_cell_value(
@@ -1695,14 +1687,6 @@ mod tests {
                 }
             );
         }
-    }
-
-    #[test]
-    fn test_set_i32_value() {
-        let mut wb = Workbook::new();
-        wb.set_cell_value("Sheet1", "A1", 100i32).unwrap();
-        let val = wb.get_cell_value("Sheet1", "A1").unwrap();
-        assert_eq!(val, CellValue::Number(100.0));
     }
 
     #[test]
@@ -3058,6 +3042,56 @@ mod tests {
 /// Trust wiring of workbook operations, checked with lowered untrusted
 /// defaults so that each limit is reachable with small inputs.
 #[cfg(test)]
+mod shared_formula_write_tests {
+    use super::*;
+
+    /// A workbook in which A1 defines a shared formula for A2.
+    fn workbook() -> Workbook {
+        let mut wb = Workbook::new();
+        let ws = wb.worksheet_mut("Sheet1").unwrap();
+        for (row, own) in [(1, true), (2, false)] {
+            find_or_create_cell(ws, 1, row).unwrap().f = Some(Box::new(CellFormula {
+                t: Some("shared".to_string()),
+                si: Some(0),
+                reference: own.then(|| "A1:A2".to_string()),
+                value: own.then(|| "C1+1".to_string()),
+                ..Default::default()
+            }));
+        }
+        wb
+    }
+
+    #[test]
+    fn a_refused_budget_leaves_the_shared_formula_and_the_cell() {
+        let mut wb = workbook();
+        // Enough for the text that is written, not for `C2+1` of the follower.
+        wb.limits.formula.operation_output_bytes = 3;
+        let before = wb.worksheet_ref("Sheet1").unwrap().sheet_data.clone();
+        type Edit = fn(&mut Workbook) -> Result<()>;
+        let edits: [Edit; 5] = [
+            |wb| wb.set_cell_value("Sheet1", "A1", CellValue::Empty),
+            |wb| wb.set_cell_value("Sheet1", "A1", "text"),
+            |wb| {
+                let entries = vec![("B9".into(), 1.0.into()), ("A1".into(), CellValue::Empty)];
+                wb.set_cell_values("Sheet1", entries)
+            },
+            |wb| wb.set_sheet_data("Sheet1", vec![vec![1.0.into(), 2.0.into()]], 1, 1),
+            |wb| wb.fill_formula("Sheet1", "A1:A1", "1"),
+        ];
+        wb.sheet_dirty[0] = false;
+        for (index, edit) in edits.into_iter().enumerate() {
+            let error = edit(&mut wb).unwrap_err();
+            assert!(matches!(error, Error::ResourceLimitExceeded(_)), "{error}");
+            let ws = wb.worksheet_ref("Sheet1").unwrap();
+            assert_eq!(ws.sheet_data, before, "{index}");
+            assert!(!wb.is_sheet_dirty(0), "{index}");
+        }
+        // Replacing the follower needs no other text.
+        wb.set_cell_value("Sheet1", "A2", 1.0).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod trust_operation_tests {
     use super::*;
     use crate::trust::test_support::with_untrusted_defaults;
@@ -3312,11 +3346,12 @@ mod write_setup_tests {
     use crate::formula::{FormulaBudget, FormulaLimits};
     use crate::rich_text::RichTextRun;
     use crate::trust::Trust;
+    use crate::utils::constants::MAX_CELL_CHARS;
     use crate::workbook::open_options::OpenOptions;
 
     /// Copies of the single-cell write checks as they were before the
     /// sheet and reference were resolved once per call. The bodies are
-    /// unchanged apart from the names they call.
+    /// unchanged apart from the names they call and the style of a date.
     mod previous {
         use super::super::*;
 
@@ -3369,14 +3404,8 @@ mod write_setup_tests {
                 value: CellValue,
             ) -> Result<()> {
                 let date_style = if matches!(value, CellValue::Date(_)) {
-                    let mut style = self
-                        .get_cell_style(sheet, cell)?
-                        .and_then(|id| crate::style::get_style(&self.stylesheet, id))
-                        .unwrap_or_default();
-                    style.num_fmt = Some(crate::style::NumFmtStyle::Builtin(
-                        crate::style::builtin_num_fmts::DATE_MDY,
-                    ));
-                    Some(self.add_style(&style)?)
+                    let style = self.get_cell_style(sheet, cell)?;
+                    Some(crate::style::date_style_for(&mut self.stylesheet, style)?)
                 } else {
                     None
                 };

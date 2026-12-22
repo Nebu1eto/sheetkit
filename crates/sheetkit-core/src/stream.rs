@@ -1475,7 +1475,7 @@ fn write_row_xml<W: RowXmlSink>(
                 xml.push_str("</v></c>");
             }
             // A serial without ISO text is written as a plain number cell.
-            CellValue::Date(serial) => match date_cell_text(*serial, date_system) {
+            CellValue::Date(serial) => match date_system.date_cell_text(*serial) {
                 Some(text) => {
                     xml.push_str(" t=\"d\"><v>");
                     xml.push_str(&text);
@@ -1494,7 +1494,7 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::Formula { expr, result } => {
                 let date_text = match result.as_deref() {
-                    Some(CellValue::Date(serial)) => date_cell_text(*serial, date_system),
+                    Some(CellValue::Date(serial)) => date_system.date_cell_text(*serial),
                     _ => None,
                 };
                 // Set the cell type attribute based on the cached result type.
@@ -1578,18 +1578,6 @@ fn push_inline_string<W: RowXmlSink>(xml: &mut W, text: &str) {
     xml.push('>');
     xml_escape_into(xml, &sheetkit_xml::xstring::encode(text));
     xml.push_str("</t></is></c>");
-}
-
-/// ISO text of a date cell for the 1900 serial `serial`, or `None` for one
-/// that must be written as a number of `date_system`: one outside years 1 to
-/// 9999, one before a 1904 system, or one within serial 60, Excel's
-/// 1900-02-29. That day does not exist, so its ISO text would read back as
-/// the day before.
-fn date_cell_text(serial: f64, date_system: DateSystem) -> Option<String> {
-    if serial.floor() == 60.0 {
-        return None;
-    }
-    date_system.date_cell_text(serial)
 }
 
 /// Escape XML special characters into an existing string buffer, dropping

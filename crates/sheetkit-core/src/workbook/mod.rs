@@ -94,7 +94,6 @@ use crate::protection::WorkbookProtectionConfig;
 use crate::sst::SharedStringTable;
 use crate::threaded_comment::{PersonData, PersonInput, ThreadedCommentData, ThreadedCommentInput};
 use crate::utils::cell_ref::{cell_name_to_coordinates, column_name_to_number};
-use crate::utils::constants::MAX_CELL_CHARS;
 use crate::validation::DataValidationConfig;
 use crate::workbook_paths::{
     default_relationships, relationship_part_path, relative_relationship_target,
@@ -311,8 +310,9 @@ pub struct Workbook {
     /// Excluded sheets keep an empty typed placeholder while their original
     /// compressed package entry remains available for clean passthrough.
     sheet_included: Vec<bool>,
-    /// Whether the `OnceLock` contains the real typed worksheet rather than
-    /// an empty placeholder used for an excluded sheet.
+    /// Whether the `OnceLock` is known to contain the complete typed worksheet
+    /// rather than an empty placeholder used for an excluded sheet or the first
+    /// rows read under `sheet_rows_limit`.
     sheet_materialized: Vec<bool>,
     /// Whether the sheet still maps to an entry in `package_source`.
     /// Newly created or copied sheets must never fall back to that archive.
@@ -343,8 +343,9 @@ pub struct Workbook {
     package_source: Option<PackageSource>,
     /// Read mode used when this workbook was opened.
     read_mode: ReadMode,
-    /// Optional row limit from `OpenOptions::sheet_rows`, applied during
-    /// on-demand hydration of deferred sheets.
+    /// Optional row limit from `OpenOptions::sheet_rows`. It applies to a sheet
+    /// until an operation that can change the sheet loads all of its rows; see
+    /// [`Self::read_row_limit`].
     sheet_rows_limit: Option<u32>,
     /// Controls whether number cells carrying a date-like number format
     /// should be surfaced as [`CellValue::Date`](crate::cell::CellValue::Date).
@@ -543,9 +544,28 @@ impl Workbook {
             "an opaque sheet has no typed content to save"
         );
         self.forget_shared_formulas(idx);
+        if self.holds_limited_rows(idx) {
+            // The edit is kept outside the worksheet model. Without the model,
+            // reads and the save parse the complete sheet.
+            self.worksheets[idx].1.take();
+        }
         if idx < self.sheet_dirty.len() {
             self.sheet_dirty[idx] = true;
         }
+    }
+
+    /// Row limit for reading the sheet at `idx`: `OpenOptions::sheet_rows`
+    /// until an operation that can change the sheet has loaded all of it.
+    fn read_row_limit(&self, idx: usize) -> Option<u32> {
+        let is_set = |flags: &[bool]| flags.get(idx).copied().unwrap_or(false);
+        let is_complete = is_set(&self.sheet_dirty) || is_set(&self.sheet_materialized);
+        self.sheet_rows_limit.filter(|_| !is_complete)
+    }
+
+    /// Whether the loaded worksheet at `idx` may lack rows because of the
+    /// `sheet_rows` limit. Such a worksheet is always unchanged.
+    fn holds_limited_rows(&self, idx: usize) -> bool {
+        self.read_row_limit(idx).is_some() && self.worksheets[idx].1.get().is_some()
     }
 
     /// The shared formulas of the sheet at `idx`, collected once and kept until
@@ -655,26 +675,33 @@ impl Workbook {
         if !self.sheet_included.get(idx).copied().unwrap_or(true) {
             return Ok(self.worksheets[idx].1.get_or_init(WorksheetXml::default));
         }
-        // Hydrate from raw_sheet_xml on first access.
+        let ws = self.parse_sheet_source(idx, self.read_row_limit(idx))?;
+        Ok(self.worksheets[idx].1.get_or_init(|| ws))
+    }
+
+    /// Parse the sheet at `idx` from its retained bytes or its package part,
+    /// at most `row_limit` rows of it.
+    fn parse_sheet_source(&self, idx: usize, row_limit: Option<u32>) -> Result<WorksheetXml> {
         if let Some(Some(bytes)) = self.raw_sheet_xml.get(idx) {
-            let ws = io::deserialize_worksheet_xml_with_row_limit(
+            return io::deserialize_worksheet_xml_with_row_limit(
                 std::io::Cursor::new(bytes.as_slice()),
-                self.sheet_rows_limit,
+                row_limit,
                 &self.limits.open,
                 self.limits.event_buffer,
-            )?;
-            Ok(self.worksheets[idx].1.get_or_init(|| ws))
-        } else if self.sheet_package_backed.get(idx).copied().unwrap_or(false)
-            && self.package_source.is_some()
-        {
-            let ws = self.deserialize_package_sheet(idx)?;
-            Ok(self.worksheets[idx].1.get_or_init(|| ws))
-        } else {
-            Err(Error::Internal(format!(
-                "sheet at index {} has no materialized or deferred data",
-                idx
-            )))
+            );
         }
+        if self.has_package_source(idx) {
+            return self.deserialize_package_sheet(idx, row_limit);
+        }
+        Err(Error::Internal(format!(
+            "sheet at index {idx} has no materialized or deferred data"
+        )))
+    }
+
+    /// Whether the package holds the original part of the sheet at `idx`.
+    fn has_package_source(&self, idx: usize) -> bool {
+        self.package_source.is_some()
+            && self.sheet_package_backed.get(idx).copied().unwrap_or(false)
     }
 
     /// Public immutable reference to a worksheet's XML by sheet name.
@@ -720,66 +747,36 @@ impl Workbook {
             })
     }
 
-    /// Ensure the sheet at the given index is hydrated (parsed from raw XML).
-    /// This is used by `&mut self` methods that need a mutable `OnceLock`
-    /// reference via `get_mut()`, which requires the lock to be initialized.
-    /// The empty placeholder of an opaque sheet stays as it is.
+    /// Load the complete sheet at the given index for an operation that may
+    /// change it. This is used by `&mut self` methods that need a mutable
+    /// `OnceLock` reference via `get_mut()`, which requires the lock to be
+    /// initialized. The empty placeholder of an opaque sheet stays as it is.
+    ///
+    /// A worksheet that was read with the `sheet_rows` limit is replaced by all
+    /// of its rows, because a save would otherwise drop the rest. So is the
+    /// placeholder of a sheet that `OpenOptions::sheets` left out.
     fn ensure_hydrated(&mut self, idx: usize) -> Result<()> {
         if self.sheet_kind(idx) != SheetKind::Worksheet {
             return Ok(());
         }
+        let flag = |flags: &[bool]| flags.get(idx).copied().unwrap_or(true);
         if self.worksheets[idx].1.get().is_some() {
-            // OnceLock is set. If raw bytes are still present, this is a
-            // placeholder (filtered-out sheet with WorksheetXml::default()).
-            // Replace the placeholder with properly parsed data.
-            if !self.sheet_materialized.get(idx).copied().unwrap_or(true) {
-                self.forget_shared_formulas(idx);
-                if let Some(Some(bytes)) = self.raw_sheet_xml.get(idx) {
-                    let ws = io::deserialize_worksheet_xml_with_row_limit(
-                        std::io::Cursor::new(bytes.as_slice()),
-                        self.sheet_rows_limit,
-                        &self.limits.open,
-                        self.limits.event_buffer,
-                    )?;
-                    *self.worksheets[idx].1.get_mut().unwrap() = ws;
-                    self.sheet_materialized[idx] = true;
-                } else if !self.sheet_included.get(idx).copied().unwrap_or(true)
-                    && self.sheet_package_backed.get(idx).copied().unwrap_or(false)
-                    && self.package_source.is_some()
-                {
-                    let ws = self.deserialize_package_sheet(idx)?;
-                    *self.worksheets[idx].1.get_mut().unwrap() = ws;
-                    self.sheet_materialized[idx] = true;
-                }
+            if flag(&self.sheet_materialized) {
+                return Ok(());
             }
-            if self.sheet_included.get(idx).copied().unwrap_or(true) {
+            let has_source = matches!(self.raw_sheet_xml.get(idx), Some(Some(_)))
+                || self.has_package_source(idx);
+            let is_placeholder = !flag(&self.sheet_included);
+            if !has_source || !(is_placeholder || self.holds_limited_rows(idx)) {
                 self.sheet_materialized[idx] = true;
+                return Ok(());
             }
-            return Ok(());
         }
-        if let Some(Some(bytes)) = self.raw_sheet_xml.get(idx) {
-            let ws = io::deserialize_worksheet_xml_with_row_limit(
-                std::io::Cursor::new(bytes.as_slice()),
-                self.sheet_rows_limit,
-                &self.limits.open,
-                self.limits.event_buffer,
-            )?;
-            let _ = self.worksheets[idx].1.set(ws);
-            self.sheet_materialized[idx] = true;
-            Ok(())
-        } else if self.sheet_package_backed.get(idx).copied().unwrap_or(false)
-            && self.package_source.is_some()
-        {
-            let ws = self.deserialize_package_sheet(idx)?;
-            let _ = self.worksheets[idx].1.set(ws);
-            self.sheet_materialized[idx] = true;
-            Ok(())
-        } else {
-            Err(Error::Internal(format!(
-                "sheet at index {} has no materialized or deferred data",
-                idx
-            )))
-        }
+        let ws = self.parse_sheet_source(idx, None)?;
+        self.forget_shared_formulas(idx);
+        self.worksheets[idx].1 = initialized_lock(ws);
+        self.sheet_materialized[idx] = true;
+        Ok(())
     }
 
     /// Hydrate if needed and return a mutable reference to the worksheet
@@ -792,16 +789,19 @@ impl Workbook {
         Ok(self.worksheets[idx].1.get_mut().unwrap())
     }
 
-    /// Parse a worksheet from the package under the `sheet_rows` limit. An
+    /// Parse at most `row_limit` rows of a worksheet from the package. An
     /// opaque sheet yields an empty worksheet without reading its part.
-    fn deserialize_package_sheet(&self, idx: usize) -> Result<WorksheetXml> {
+    fn deserialize_package_sheet(
+        &self,
+        idx: usize,
+        row_limit: Option<u32>,
+    ) -> Result<WorksheetXml> {
         if self.sheet_kind(idx) != SheetKind::Worksheet {
             return Ok(WorksheetXml::default());
         }
         let source = self.package_source.as_ref().ok_or_else(|| {
             Error::Internal(format!("sheet at index {idx} has no package source"))
         })?;
-        let row_limit = self.sheet_rows_limit;
         let limits = &self.limits;
         let worksheet = source.parse_xml_part(
             &self.sheet_part_path(idx),
@@ -828,29 +828,7 @@ impl Workbook {
     /// again. Fails for an opaque sheet, which must be copied instead.
     fn deserialize_package_sheet_for_save(&self, idx: usize) -> Result<WorksheetXml> {
         self.reject_opaque_sheet(idx)?;
-        let source = self.package_source.as_ref().ok_or_else(|| {
-            Error::Internal(format!("sheet at index {idx} has no package source"))
-        })?;
-        let limits = &self.limits;
-        let worksheet = source.parse_xml_part(
-            &self.sheet_part_path(idx),
-            &limits.open,
-            limits.event_buffer,
-            |reader| {
-                io::deserialize_worksheet_xml_with_row_limit(
-                    reader,
-                    None,
-                    &limits.open,
-                    limits.event_buffer,
-                )
-            },
-        )?;
-        io::validate_materialized_worksheet_table_parts(
-            &worksheet,
-            self.worksheet_rels.get(&idx),
-            &self.sheet_part_path(idx),
-        )?;
-        Ok(worksheet)
+        self.deserialize_package_sheet(idx, None)
     }
 
     /// Package path of the sheet part at `sheet_idx`. Falls back to the
@@ -1053,8 +1031,8 @@ impl Workbook {
     ///
     /// The reader processes worksheet XML row-by-row without materializing the
     /// full DOM, enabling bounded-memory processing of large worksheets. The
-    /// workbook's shared string table and optional `sheet_rows` limit are
-    /// passed through to the reader.
+    /// workbook's shared string table is passed through to the reader, and so is
+    /// the `sheet_rows` limit until the sheet is changed.
     ///
     /// Clean package-backed sheets are decompressed into an anonymous spool;
     /// dirty sheets are serialized directly into one. Neither path allocates a
@@ -1069,7 +1047,7 @@ impl Workbook {
         let input = self.sheet_reader_input(idx)?;
         Ok(
             crate::stream_reader::SheetStreamReader::new(input, &self.sst_runtime)
-                .row_limit(self.sheet_rows_limit)
+                .row_limit(self.read_row_limit(idx))
                 .date_promotion(self.date_interpretation, self.computed_style_is_date())
                 .date_system(self.date_system()),
         )
@@ -1089,7 +1067,7 @@ impl Workbook {
         let sst_snapshot = self.sst_runtime.clone_for_read();
         Ok(
             crate::stream_reader::OwnedSheetStreamReader::from_spool(spool, sst_snapshot)
-                .row_limit(self.sheet_rows_limit)
+                .row_limit(self.read_row_limit(idx))
                 .date_promotion(self.date_interpretation, self.computed_style_is_date())
                 .date_system(self.date_system()),
         )

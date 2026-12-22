@@ -59,8 +59,11 @@ pub enum DateInterpretation {
 /// Use the builder-style setter methods for convenience.
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
-    /// Maximum number of rows to read per sheet. Rows beyond this limit
-    /// are silently discarded during parsing.
+    /// Maximum number of rows to read per sheet. Reads do not see the rows
+    /// beyond this limit.
+    ///
+    /// The first operation that can change a sheet loads all of it, so that a
+    /// save keeps every row; later reads of that sheet see every row too.
     pub sheet_rows: Option<u32>,
 
     /// Only parse sheets whose names are in this list. Sheets not listed
