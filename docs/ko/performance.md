@@ -379,7 +379,9 @@ const wb = await Workbook.open("report.xlsx", { auxParts: "eager" });
 
 ### 읽기 중심 워크로드
 
-`OpenOptions`를 지정해 필요한 시트와 행만 파싱하세요.
+`OpenOptions`를 지정해 필요한 시트와 행만 파싱하세요. 행 제한은 읽기만 할 때
+효과가 있습니다. 시트를 처음 변경하는 순간 그 시트의 모든 행을 로드하기
+때문입니다.
 
 ~~~~ typescript
 import { Workbook } from "@sheetkit/node";
@@ -434,8 +436,9 @@ const compact = wb.getRowsBufferV2("Sheet1", { stringReferences: true });
 ### Copy-on-Write 저장
 
 `lazy` 모드로 연 워크북을 저장할 때 변경되지 않은 시트는 파싱·직렬화 과정 없이
-원본 ZIP 엔트리에서 바로 복사합니다. 대용량 워크북에서 일부 시트만 수정할 때
-저장 지연 시간이 크게 줄어듭니다.
+원본 ZIP 엔트리에서 바로 복사합니다. 변경되지 않은 스타일, 공유 문자열, 피벗
+테이블, 슬라이서도 마찬가지입니다. 대용량 워크북에서 일부 시트만 수정할 때 저장
+지연 시간이 줄어듭니다.
 
 ### 저장 내구성
 

@@ -22,42 +22,42 @@ Rust `Error` 열거형
 유효하지 않은 A1 좌표, 범위 구문, 병합 범위, 셀 텍스트 길이 제한 관련
 배리언트입니다.
 
-| 배리언트                             | 메시지                                                               | 설명                                  |
-| ------------------------------------ | -------------------------------------------------------------------- | ------------------------------------- |
-| `InvalidCellReference(String)`       | `invalid cell reference: {0}`                                        | 유효하지 않은 A1 형식 셀 참조         |
-| `InvalidRowNumber(u32)`              | `invalid row number: {0}`                                            | `1..=1,048,576` 범위를 벗어난 행 번호 |
-| `InvalidColumnNumber(u32)`           | `invalid column number: {0}`                                         | `1..=16,384` 범위를 벗어난 열 번호    |
-| `InvalidReference { reference }`     | `invalid reference: {reference}`                                     | 유효하지 않은 셀 범위(`sqref`)        |
-| `InvalidMergeCellReference(String)`  | `invalid merge cell reference: {0}`                                  | 잘못된 형식의 병합 범위 문자열        |
-| `MergeCellOverlap { new, existing }` | `merge cell range '{new}' overlaps with existing range '{existing}'` | 기존 병합 범위와 겹치는 병합 범위     |
-| `MergeCellNotFound(String)`          | `merge cell range '{0}' not found`                                   | 존재하지 않는 병합 범위               |
-| `CellValueTooLong { length, max }`   | `cell value too long: {length} characters (max {max})`               | 32,767자 제한을 초과한 셀 값          |
+| 배리언트                             | 메시지                                                               | 설명                                    |
+| ------------------------------------ | -------------------------------------------------------------------- | --------------------------------------- |
+| `InvalidCellReference(String)`       | `invalid cell reference: {0}`                                        | 유효하지 않은 A1 형식 셀 참조           |
+| `InvalidRowNumber(u32)`              | `invalid row number: {0}`                                            | `1..=1,048,576` 범위를 벗어난 행 번호   |
+| `InvalidColumnNumber(u32)`           | `invalid column number: {0}`                                         | `1..=16,384` 범위를 벗어난 열 번호      |
+| `InvalidReference { reference }`     | `invalid reference: {reference}`                                     | 유효하지 않은 셀 범위(`sqref`)          |
+| `InvalidMergeCellReference(String)`  | `invalid merge cell reference: {0}`                                  | 잘못된 형식의 병합 범위 문자열          |
+| `MergeCellOverlap { new, existing }` | `merge cell range '{new}' overlaps with existing range '{existing}'` | 기존 병합 범위와 겹치는 병합 범위       |
+| `MergeCellNotFound(String)`          | `merge cell range '{0}' not found`                                   | 존재하지 않는 병합 범위                 |
+| `CellValueTooLong { length, max }`   | `cell value too long: {length} characters (max {max})`               | 32,767 UTF-16 코드 유닛을 초과한 텍스트 |
 
 ### 시트 및 워크북 오류
 
 시트 누락 또는 중복, 잘못된 시트 이름, 일반 인수 오류, 내부 오류 관련
 배리언트입니다.
 
-| 배리언트                      | 메시지                          | 설명                                 |
-| ----------------------------- | ------------------------------- | ------------------------------------ |
-| `SheetNotFound { name }`      | `sheet '{name}' does not exist` | 워크북에 해당 이름의 시트가 없음     |
-| `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | 이미 존재하는 시트 이름              |
-| `InvalidSheetName(String)`    | `invalid sheet name: {0}`       | Excel 이름 규칙을 위반한 시트 이름   |
-| `InvalidArgument(String)`     | `invalid argument: {0}`         | 유효하지 않은 함수 인수 또는 설정 값 |
-| `Internal(String)`            | `internal error: {0}`           | 분류되지 않은 내부 오류              |
+| 배리언트                      | 메시지                          | 설명                                                              |
+| ----------------------------- | ------------------------------- | ----------------------------------------------------------------- |
+| `SheetNotFound { name }`      | `sheet '{name}' does not exist` | 워크북에 해당 이름의 시트가 없음                                  |
+| `SheetAlreadyExists { name }` | `sheet '{name}' already exists` | 이미 존재하는 시트 이름                                           |
+| `InvalidSheetName(String)`    | `invalid sheet name: {0}`       | Excel 이름 규칙을 위반한 시트 이름                                |
+| `InvalidArgument(String)`     | `invalid argument: {0}`         | 유효하지 않은 인수 또는 설정 값, 또는 시트에서 지원하지 않는 작업 |
+| `Internal(String)`            | `internal error: {0}`           | 분류되지 않은 내부 오류                                           |
 
 ### I/O 및 XML 오류
 
 파일 시스템, ZIP 컨테이너, XML 파싱 및 역직렬화, 파일 확장자 관련
 배리언트입니다.
 
-| 배리언트                           | 메시지                            | 설명                                                           |
-| ---------------------------------- | --------------------------------- | -------------------------------------------------------------- |
-| `Io(std::io::Error)`               | `I/O error: {0}`                  | OS 수준 I/O 실패                                               |
-| `Zip(String)`                      | `ZIP error: {0}`                  | ZIP 아카이브 읽기 또는 쓰기 오류                               |
-| `XmlParse(String)`                 | `XML parse error: {0}`            | 잘못된 형식의 XML 입력                                         |
-| `XmlDeserialize(String)`           | `XML deserialization error: {0}`  | 스키마와 일치하지 않는 XML 역직렬화 오류                       |
-| `UnsupportedFileExtension(String)` | `unsupported file extension: {0}` | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam` 이외의 파일 확장자 |
+| 배리언트                           | 메시지                            | 설명                                                                                   |
+| ---------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------- |
+| `Io(std::io::Error)`               | `I/O error: {0}`                  | OS 수준 I/O 실패                                                                       |
+| `Zip(String)`                      | `ZIP error: {0}`                  | ZIP 아카이브 읽기 또는 쓰기 오류, 필수 파트 누락, OOXML 패키지가 아닌 파일(예: `.xls`) |
+| `XmlParse(String)`                 | `XML parse error: {0}`            | 잘못된 형식의 XML 입력                                                                 |
+| `XmlDeserialize(String)`           | `XML deserialization error: {0}`  | 스키마와 일치하지 않는 XML 역직렬화 오류                                               |
+| `UnsupportedFileExtension(String)` | `unsupported file extension: {0}` | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam` 이외의 파일 확장자                         |
 
 ### 스타일 및 제한 오류
 
@@ -87,7 +87,10 @@ Rust `Error` 열거형
 
 ### 수식 오류
 
-수식 파싱, 순환 참조, 함수 호출 및 평가 실패 관련 배리언트입니다.
+수식 파싱, 순환 참조, 평가 실패 관련 배리언트입니다. 알 수 없는 함수나 잘못된
+인수 개수처럼 Excel이 셀에 표시하는 실패는 `evaluate_formula`의 오류가 아니라
+`CellValue::Error` 결과로 반환됩니다. 마지막 세 배리언트는 주로 수식 엔진을
+직접 호출하는 코드에서 발생합니다.
 
 | 배리언트                                | 메시지                                                    | 설명                              |
 | --------------------------------------- | --------------------------------------------------------- | --------------------------------- |
@@ -150,7 +153,6 @@ use sheetkit::{Error, Workbook};
 match Workbook::open("upload.xlsx") {
     Ok(wb) => {
         // 워크북 처리
-        let _ = wb;
     }
     Err(Error::ResourceLimitExceeded(details)) => {
         eprintln!(

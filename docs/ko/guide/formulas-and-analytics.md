@@ -18,6 +18,13 @@
 `FormulaLimits` 설정 방법은 [수식 API 레퍼런스](../api-reference/formula.md)를
 참고하세요.
 
+`#DIV/0!`나 `#NAME?`처럼 Excel이 셀에 표시하는 실패는 평가 결과입니다.
+Rust에서는 `CellValue::Error`, TypeScript에서는 오류 텍스트로 반환됩니다. 구문
+오류, 순환 참조, 제한 초과는 오류로 반환하거나 던집니다. `calculate_all` /
+`calculateAll`은 SheetKit이 계산할 수 없는 수식의 저장된 결과를 유지합니다.
+[알려진 제한 사항](./known-limitations.md#일부-수식은-파일에-저장된-결과를-그대로-유지합니다)을
+참고하세요.
+
 ### Rust
 
 셀 값을 입력한 뒤 단일 수식을 평가하고, 셀에 저장된 수식을 일괄 재계산합니다.

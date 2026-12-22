@@ -15,7 +15,12 @@
 
 스타일 정의를 등록하고 숫자 스타일 ID(Rust에서는 `u32`, TypeScript에서는
 `number`)를 반환합니다. 동일한 스타일을 다시 등록하면 중복을 제거해 기존 ID를
-반환합니다.
+반환합니다. 연 파일의 글꼴이나 테두리는 위 첨자나 테마 글꼴처럼 `Style`로
+표현할 수 없는 속성이 없을 때만 재사용합니다.
+
+색상이 아닌 텍스트, SheetKit이 알지 못하고 워크북에도 정의되지 않은 내장 숫자
+서식 ID, 범위를 벗어난 텍스트 회전이나 들여쓰기를 지정하면 아무것도 변경하지
+않고 `InvalidArgument`를 반환합니다.
 
 SheetKit은 중복 여부를 확인하기 위해 해당 스타일이 사용하는 스타일시트 테이블을
 검사합니다. 신뢰할 수 없는(untrusted) 워크북에서 글꼴, 채우기, 테두리
@@ -109,8 +114,15 @@ const current: number | null = wb.getCellStyle("Sheet1", "A1");
 
  -  **Rust (`StyleColor`)**: `StyleColor::Rgb("FF0000FF".into())`(또는
     `"#FF0000"`), `StyleColor::Theme(1)`, `StyleColor::Indexed(8)`
- -  **TypeScript**: `"#FF0000"` 또는 `"FF0000"`(RGB 16진수), `"FFFF0000"`(ARGB
-    16진수), `"theme:1"`(테마 인덱스), `"indexed:8"`(인덱스 색상)
+ -  **TypeScript**: `"#FF0000"` 또는 `"FF0000"`(RGB 16진수), `"FFFF0000"` 또는
+    `"#FFFF0000"`(ARGB 16진수), `"theme:1"`(테마 인덱스), `"indexed:8"`(인덱스
+    색상)
+
+16진수 색상은 대문자 8자리로 저장되고, 알파 값을 지정하지 않으면 `FF`를
+사용하며, getter도 이 형태로 반환합니다. `"red"`나 `"#FFF"` 같은 그 밖의
+텍스트는 `invalid colour '...': expected RRGGBB or AARRGGBB hex` 오류를
+반환합니다. 잘못된 색상이 있는 파일도 열 수 있고 그 색상도 유지되지만, 이런
+스타일을 `add_style`에 다시 전달하면 오류가 발생합니다.
 
 ### `FillStyle`
 
@@ -205,13 +217,13 @@ let style_id = wb.add_style(&Style {
 `BorderStyle`(TypeScript에서는 `JsBorderStyle`)로 셀의 각 변에 테두리를
 설정합니다.
 
-| 필드 (Rust / TS) | Rust 타입                 | TS 타입              | 설명          |
-| ---------------- | ------------------------- | -------------------- | ------------- |
-| `left`           | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 왼쪽 테두리   |
-| `right`          | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 오른쪽 테두리 |
-| `top`            | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 위쪽 테두리   |
-| `bottom`         | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 아래쪽 테두리 |
-| `diagonal`       | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 대각선 테두리 |
+| 필드 (Rust / TS) | Rust 타입                 | TS 타입              | 설명                            |
+| ---------------- | ------------------------- | -------------------- | ------------------------------- |
+| `left`           | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 왼쪽 테두리                     |
+| `right`          | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 오른쪽 테두리                   |
+| `top`            | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 위쪽 테두리                     |
+| `bottom`         | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 아래쪽 테두리                   |
+| `diagonal`       | `Option<BorderSideStyle>` | `JsBorderSideStyle?` | 양방향으로 그리는 대각선 테두리 |
 
 #### `BorderSideStyle`
 
@@ -278,14 +290,14 @@ const styleId = wb.addStyle({
 `AlignmentStyle`(TypeScript에서는 `JsAlignmentStyle`)로 가로/세로 정렬, 줄바꿈,
 회전, 들여쓰기를 제어합니다.
 
-| 필드 (Rust / TS)                 | Rust 타입                 | TS 타입    | 설명                          |
-| -------------------------------- | ------------------------- | ---------- | ----------------------------- |
-| `horizontal`                     | `Option<HorizontalAlign>` | `string?`  | 가로 정렬                     |
-| `vertical`                       | `Option<VerticalAlign>`   | `string?`  | 세로 정렬                     |
-| `wrap_text` / `wrapText`         | `bool`                    | `boolean?` | 셀 안에서 텍스트 줄바꿈       |
-| `text_rotation` / `textRotation` | `Option<u32>`             | `number?`  | 회전 각도(도)                 |
-| `indent`                         | `Option<u32>`             | `number?`  | 들여쓰기 수준                 |
-| `shrink_to_fit` / `shrinkToFit`  | `bool`                    | `boolean?` | 열 너비에 맞춰 글자 크기 축소 |
+| 필드 (Rust / TS)                 | Rust 타입                 | TS 타입    | 설명                                                   |
+| -------------------------------- | ------------------------- | ---------- | ------------------------------------------------------ |
+| `horizontal`                     | `Option<HorizontalAlign>` | `string?`  | 가로 정렬                                              |
+| `vertical`                       | `Option<VerticalAlign>`   | `string?`  | 세로 정렬                                              |
+| `wrap_text` / `wrapText`         | `bool`                    | `boolean?` | 셀 안에서 텍스트 줄바꿈                                |
+| `text_rotation` / `textRotation` | `Option<u32>`             | `number?`  | `0`~`180` 범위의 회전 각도, 세로로 쌓은 텍스트는 `255` |
+| `indent`                         | `Option<u32>`             | `number?`  | 들여쓰기 수준(최대 `250`)                              |
+| `shrink_to_fit` / `shrinkToFit`  | `bool`                    | `boolean?` | 열 너비에 맞춰 글자 크기 축소                          |
 
 `HorizontalAlign` 열거형(TypeScript에서는 `horizontal`)은 다음 값을 받습니다.
 

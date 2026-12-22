@@ -77,6 +77,9 @@ Rust용 `sheetkit`, Node.js용 `@sheetkit/node`, WebAssembly용
  -  [1.1 마이그레이션](./migration-v1-1.md): 열기/읽기/쓰기/저장 변경 사항,
     Node.js/Rust/CSV/CLI 변경 내역, 새 옵션과 제한, 선택 기능 활성화, 신뢰할 수
     없는 입력 처리를 다룹니다.
+ -  [1.3 마이그레이션](./migration-v1-3.md): 시트 보호, 수식 오류와 캐시된
+    결과, 숫자 서식, 색상, 시트 이름 변경 등 달라진 결과와 추가되거나 제거된
+    API를 다룹니다.
 
 
 예제

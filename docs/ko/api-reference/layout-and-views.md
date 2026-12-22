@@ -162,6 +162,12 @@ const margins = wb.getPageMargins("Sheet1");
 용지 크기, 방향, 인쇄 배율, 페이지 맞춤 옵션을 설정합니다.
 `None`(`undefined`)이 아닌 필드만 반영되며 생략한 필드의 기존 설정은 유지됩니다.
 
+맞춤 페이지 수를 설정하면 페이지에 맞춤이 켜지고, 이때 `scale`은 함께
+전달하더라도 인쇄할 때 무시됩니다. 페이지 수 `0`은 필요한 만큼의 페이지를,
+설정하지 않은 페이지 수는 1을 뜻합니다. 두 값을 모두 `0`으로 설정하면 페이지에
+맞춤이 다시 꺼집니다. TypeScript에서는 알 수 없는 용지 방향이나 용지 크기를
+지정하면 오류를 던집니다.
+
 **Rust:**
 
 ~~~~ rust
@@ -201,13 +207,13 @@ wb.setPageSetup("Sheet1", {
 
 아래 표는 `set_page_setup`과 `JsPageSetup`이 받는 모든 필드를 정리한 목록입니다.
 
-| 필드 (Rust / TS)                | Rust 타입             | TS 타입   | 설명                                       |
-| ------------------------------- | --------------------- | --------- | ------------------------------------------ |
-| `orientation` / `orientation`   | `Option<Orientation>` | `string?` | 용지 방향(`"portrait"` 또는 `"landscape"`) |
-| `paper_size` / `paperSize`      | `Option<PaperSize>`   | `string?` | 용지 크기 식별자                           |
-| `scale` / `scale`               | `Option<u32>`         | `number?` | 인쇄 배율 백분율(일반적으로 `10`–`400`)    |
-| `fit_to_width` / `fitToWidth`   | `Option<u32>`         | `number?` | 용지 너비에 맞출 페이지 수                 |
-| `fit_to_height` / `fitToHeight` | `Option<u32>`         | `number?` | 용지 높이에 맞출 페이지 수                 |
+| 필드 (Rust / TS)                | Rust 타입             | TS 타입   | 설명                                                                    |
+| ------------------------------- | --------------------- | --------- | ----------------------------------------------------------------------- |
+| `orientation` / `orientation`   | `Option<Orientation>` | `string?` | 용지 방향(`"portrait"` 또는 `"landscape"`)                              |
+| `paper_size` / `paperSize`      | `Option<PaperSize>`   | `string?` | 용지 크기 식별자                                                        |
+| `scale` / `scale`               | `Option<u32>`         | `number?` | `10`~`400` 범위의 인쇄 배율 백분율. 그 밖의 값은 `InvalidArgument` 반환 |
+| `fit_to_width` / `fitToWidth`   | `Option<u32>`         | `number?` | 너비 방향 페이지 수. `0`이면 필요한 만큼 사용                           |
+| `fit_to_height` / `fitToHeight` | `Option<u32>`         | `number?` | 높이 방향 페이지 수. `0`이면 필요한 만큼 사용                           |
 
 #### `Orientation`과 `PaperSize`
 
@@ -505,7 +511,8 @@ console.log("Zoom:", opts.zoomScale);
 
 ### `ViewMode`
 
-아래 표는 Rust와 TypeScript의 보기 모드 값을 정리한 목록입니다.
+아래 표는 Rust와 TypeScript의 보기 모드 값을 정리한 목록입니다. TypeScript에서
+알 수 없는 문자열을 지정하면 오류를 던집니다.
 
 | Rust                   | TypeScript     | 설명                    |
 | ---------------------- | -------------- | ----------------------- |
@@ -523,7 +530,8 @@ console.log("Zoom:", opts.zoomScale);
 ### `wb.set_sheet_visibility(sheet, visibility)` / `wb.setSheetVisibility(sheet, visibility)`
 
 `sheet`의 표시 상태를 설정합니다. `sheet`를 숨길 때 워크북에 표시 가능한 시트가
-하나도 남지 않으면 `InvalidArgument` 오류를 반환합니다.
+하나도 남지 않으면 `InvalidArgument` 오류를 반환합니다. 차트, 대화 상자, 매크로
+시트도 숨길 수 있으며 표시된 시트로 셉니다.
 
 **Rust:**
 

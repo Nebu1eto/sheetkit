@@ -154,8 +154,8 @@ wb.deletePicture('Sheet1', 'B2');
 
 ### 도형
 
-좌상단 셀과 우하단 셀 사이에 기본 도형을 배치합니다. 도형에는 텍스트, 6자리
-sRGB 16진수 채우기/선 색상(`#` 제외), 포인트 단위의 선 두께를 설정할 수
+좌상단 셀과 우하단 셀 사이에 기본 도형을 배치합니다. 도형에는 텍스트, 16진수
+채우기/선 색상(`"4472C4"` 또는 `"#4472C4"`), 포인트 단위의 선 두께를 설정할 수
 있습니다.
 
 지원하는 도형 유형 전체 목록과 `ShapeConfig` 옵션은
@@ -204,6 +204,7 @@ wb.addShape('Sheet1', {
 
 테이블 열을 대상으로 대화형 필터 컨트롤을 추가합니다(Excel 2010 이상). 각
 슬라이서는 이름으로 기존 테이블과 연결되며 지정한 열의 값을 필터링합니다.
+테이블을 삭제하려면 슬라이서를 먼저 삭제하세요.
 
 `SlicerConfig`, `SlicerInfo`, 기본 제공 슬라이서 스타일 이름은
 [슬라이서 API 레퍼런스](../api-reference/slicer.md)를 참고하세요.
@@ -360,20 +361,20 @@ wb.removeSparkline('Sheet1', 'B1');
 
 `SparklineConfig` 옵션의 Rust와 TypeScript 필드 대응은 아래 표와 같습니다.
 
-| 필드 (Rust / TS)                     | Rust 타입       | TS 타입    | 설명                                     |
-| ------------------------------------ | --------------- | ---------- | ---------------------------------------- |
-| `data_range` / `dataRange`           | `String`        | `string`   | 데이터 소스 범위(예: `"Sheet1!A1:A10"`)  |
-| `location`                           | `String`        | `string`   | 스파크라인을 렌더링할 대상 셀            |
-| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, `"stacked"`(승패)  |
-| `markers`                            | `bool`          | `boolean?` | 꺾은선 스파크라인의 데이터 표식 표시     |
-| `high_point` / `highPoint`           | `bool`          | `boolean?` | 최댓값 강조                              |
-| `low_point` / `lowPoint`             | `bool`          | `boolean?` | 최솟값 강조                              |
-| `first_point` / `firstPoint`         | `bool`          | `boolean?` | 첫 번째 포인트 강조                      |
-| `last_point` / `lastPoint`           | `bool`          | `boolean?` | 마지막 포인트 강조                       |
-| `negative_points` / `negativePoints` | `bool`          | `boolean?` | 음수 값 강조                             |
-| `show_axis` / `showAxis`             | `bool`          | `boolean?` | 가로축 표시                              |
-| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | 포인트 단위 선 두께                      |
-| `style`                              | `Option<u32>`   | `number?`  | 기본 제공 스타일 프리셋 인덱스(`0`~`35`) |
+| 필드 (Rust / TS)                     | Rust 타입       | TS 타입    | 설명                                                          |
+| ------------------------------------ | --------------- | ---------- | ------------------------------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | 데이터 소스 범위(예: `"Sheet1!A1:A10"`, `"'My Data'!A1:A10"`) |
+| `location`                           | `String`        | `string`   | 스파크라인을 렌더링할 단일 대상 셀                            |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | `"line"`, `"column"`, `"stacked"`(승패)                       |
+| `markers`                            | `bool`          | `boolean?` | 꺾은선 스파크라인의 데이터 표식 표시                          |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | 최댓값 강조                                                   |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | 최솟값 강조                                                   |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | 첫 번째 포인트 강조                                           |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | 마지막 포인트 강조                                            |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | 음수 값 강조                                                  |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | 가로축 표시                                                   |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | 포인트 단위 선 두께                                           |
+| `style`                              | `Option<u32>`   | `number?`  | 색상을 지정하는 기본 제공 스타일 프리셋(`0`~`35`)             |
 
 유효성 검사 규칙과 추가 예제는 API 레퍼런스의
 [스파크라인](../api-reference/advanced.md#스파크라인)을 참고하세요.
@@ -402,9 +403,9 @@ wb.removeSparkline('Sheet1', 'B1');
 
 ### 연산자와 오류 스타일
 
-`sqref`에는 대상 셀 범위 참조(예: `"C2:C100"`)를 지정합니다. `none` 이외의
-유효성 검사 유형에서는 `formula1`이 필수이며, `between`이나 `notBetween`
-연산자를 사용할 때는 `formula2`도 필수입니다.
+`sqref`에는 대상 셀 범위 참조(예: `"C2:C100"` 또는 열 전체 `"C:C"`)를
+지정합니다. `none` 이외의 유효성 검사 유형에서는 `formula1`이 필수이며,
+`between`이나 `notBetween` 연산자를 사용할 때는 `formula2`도 필수입니다.
 
  -  **비교 연산자**: `Between`, `NotBetween`, `Equal`, `NotEqual`, `LessThan`,
     `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`을 지원합니다.
@@ -515,6 +516,7 @@ let cell_is_rules = vec![ConditionalFormatRule {
             pattern: PatternType::Solid,
             fg_color: Some(StyleColor::Rgb("#FFCCCC".into())),
             bg_color: None,
+            gradient: None,
         }),
         border: None,
         num_fmt: None,
@@ -861,10 +863,13 @@ VML 처리 세부 사항과 신뢰할 수 없는 워크북에서의 제한은
 ### 스레드 댓글
 
 스레드 댓글(Excel 2019+)은 대화형 스레드, 답글, 공유 작성자(`Person`) 목록을
-통한 작성자 추적, 해결 상태를 지원합니다. 각 `ThreadedCommentData` 항목에는
-`id`, `cellRef`(Rust에서는 `cell_ref`), `text`, `author`,
-`personId`(`person_id`), `dateTime`(`date_time`), `parentId`(`parent_id`),
-`done` 필드가 포함됩니다. 스레드 댓글은 저장 후 다시 열 때도 그대로 유지됩니다.
+통한 작성자 추적, 해결 상태를 지원합니다. 작성자 정보는 댓글을 삭제한 뒤에도
+파일에 남습니다.
+[알려진 제한 사항](./known-limitations.md#댓글을-삭제해도-작성자-정보는-파일에-남습니다)을
+참고하세요. 각 `ThreadedCommentData` 항목에는 `id`, `cellRef`(Rust에서는
+`cell_ref`), `text`, `author`, `personId`(`person_id`),
+`dateTime`(`date_time`), `parentId`(`parent_id`), `done` 필드가 포함됩니다.
+스레드 댓글은 저장 후 다시 열 때도 그대로 유지됩니다.
 
 #### Rust
 
@@ -961,7 +966,8 @@ TypeScript/Node.js 바인딩에서는 워크시트 데이터를 JSON, CSV, HTML 
 ### JSON 변환
 
 `toJSON`으로 시트를 행 객체 배열로 읽거나, `fromJSON`으로 객체 배열을 시트에
-씁니다.
+씁니다. 빈 헤더 셀의 키는 해당 열 문자가 되고, 반복된 헤더에는 `_2`, `_3` 같은
+접미사가 붙습니다.
 
 ~~~~ typescript
 import { Workbook } from '@sheetkit/node';

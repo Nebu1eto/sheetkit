@@ -62,7 +62,8 @@ assert_eq!(col_name, "AA");
 `jiff::civil::Date` / `jiff::civil::DateTime` 값과 Excel 날짜 시리얼 번호를
 서로 변환하거나, 숫자 서식 ID 및 서식 코드 문자열이 날짜 형식인지 판별합니다.
 이 함수들은 1900년 3월 1일이 시리얼 번호 `61`이 되는 Excel의 1900년 윤년 보정을
-반영합니다.
+반영합니다. 1904 날짜 체계를 사용하는 워크북에서도 항상 1900 시리얼을
+사용합니다.
 
 ~~~~ rust
 use sheetkit::cell::{

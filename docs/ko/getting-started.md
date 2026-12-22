@@ -292,7 +292,7 @@ TypeScript에서는 호출하는 읽기 API에 따라 수식 셀의 반환 형�
 시리얼을 거부합니다.
 
 `set_cell_value` / `setCellValue`로 일반 날짜 값을 쓰면 기본 날짜 숫자 서식이
-자동으로 적용됩니다.
+자동으로 적용됩니다. 셀에 이미 날짜나 시각 서식이 있으면 그 서식을 유지합니다.
 
 **Rust**
 
@@ -346,8 +346,9 @@ TypeScript에서 읽기 API(`getCellValue`, `evaluateFormula`, `SheetData`,
 
 ### 시트 이름
 
-시트 이름은 대소문자를 구분하는 문자열입니다. 새 워크북은 `"Sheet1"`이라는 단일
-시트로 시작합니다.
+시트 이름은 API 호출에서는 대소문자를 구분하는 문자열이지만, 수식에서는
+대소문자와 관계없이 일치합니다. 새 워크북은 `"Sheet1"`이라는 단일 시트로
+시작합니다.
 
 ### 1 기반과 0 기반 인덱싱
 
@@ -402,6 +403,7 @@ let style_id = wb.add_style(&Style {
         pattern: PatternType::Solid,
         fg_color: Some(StyleColor::Rgb("#4472C4".into())),
         bg_color: None,
+        gradient: None,
     }),
     ..Default::default()
 })?;

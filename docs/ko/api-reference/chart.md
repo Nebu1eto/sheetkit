@@ -94,13 +94,11 @@ wb.deleteChart("Sheet1", "D1");
 `sheet`가 없으면 `SheetNotFound`를, `cell`에 차트가 없으면 `ChartNotFound`를
 반환합니다.
 
-### 행과 열 편집 시 차트 동작
+### 행, 열, 시트 편집 시 차트 동작
 
-`insert_rows`, `remove_row`, `duplicate_row`, `insert_cols`,
-`remove_col`(Node.js에서는 `insertRows`, `removeRow`, `duplicateRow`,
-`insertCols`, `removeCol`)을 호출하면 편집한 시트를 가리키는 모든 차트의 계열
-참조가 이동합니다. 갱신 대상에는 계열 이름, 항목, 값, X 값, Y 값, 거품 크기가
-포함됩니다.
+행이나 열을 삽입, 삭제, 복제하면 편집한 시트를 가리키는 모든 차트의 계열 참조가
+이동하며, 시트 이름을 바꾸거나 시트를 삭제할 때도 참조가 함께 바뀝니다. 갱신
+대상에는 계열 이름, 항목, 값, X 값, Y 값, 거품 크기가 포함됩니다.
 
 이 동작은 `add_chart`로 추가한 차트와 파일에서 불러온 차트 모두에 적용됩니다.
 파일에서 불러온 차트는 해당 참조 문자열만 수정되며, 차트 파트의 나머지 XML은

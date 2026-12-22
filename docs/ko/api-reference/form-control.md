@@ -238,6 +238,9 @@ wb.deleteFormControl("Sheet1", 0);
  -  `cell_link`(TypeScript에서는 `cellLink`) 필드는 컨트롤의 값을 시트 셀에
     바인딩하며, 체크 박스와 옵션 버튼은 `TRUE`/`FALSE`를, 스핀 버튼과 스크롤
     바는 숫자 값을 기록합니다.
+ -  행이나 열을 편집하면 컨트롤이 연결된 셀, 목록 범위와 함께 이동하고, 시트
+    이름을 바꾸면 이 참조들도 갱신됩니다. 연결된 셀이 삭제되면 링크는 `#REF!`가
+    됩니다.
  -  버튼 컨트롤은 `macro_name`(TypeScript에서는 `macroName`) 필드로 VBA
     매크로를 연결합니다.
  -  `width`나 `height`를 지정하지 않으면 컨트롤 타입별 기본 크기가 자동으로

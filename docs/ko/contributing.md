@@ -106,11 +106,11 @@ pnpm test
     파일을 생성합니다.
 
 TypeScript 소스 파일(`index.ts`, `buffer-codec.ts`, `sheet-data.ts`,
-`open-options.ts`, `platform.ts`)과 생성된 `binding.js`/`binding.d.ts`는 Git에
-커밋하며, `tsdown`이 출력하는 `.js`와 `.d.ts` 파일은 gitignore 처리됩니다. CI가
-`binding.d.ts`를 다시 생성해 차이가 나면 실패하고 `@sheetkit/wasm`의 선언
-파일도 여기서 파생되므로, 바인딩을 바꿀 때는 다시 생성된 `binding.d.ts`를
-반드시 함께 커밋하세요.
+`open-options.ts`, `platform.ts`, 내보내기와 가져오기 모듈)과 생성된
+`binding.js`/`binding.d.ts`는 Git에 커밋하며, `tsdown`이 출력하는 `.js`와
+`.d.ts` 파일은 gitignore 처리됩니다. CI가 `binding.d.ts`를 다시 생성해 차이가
+나면 실패하고 `@sheetkit/wasm`의 선언 파일도 여기서 파생되므로, 바인딩을 바꿀
+때는 다시 생성된 `binding.d.ts`를 반드시 함께 커밋하세요.
 
 ### WebAssembly와 브라우저 패키지
 
@@ -204,7 +204,7 @@ pnpm test:heavy:rust heavy_reader_event_limit_matrix --exact
 SHEETKIT_HEAVY_TESTS=1 cargo test -p sheetkit-core --release --features encryption --test heavy_encryption_regression -- --ignored --exact heavy_trusted_encrypted_round_trip_above_4_gib
 ~~~~
 
-대용량 테스트 목록은 아래 여덟 가지입니다.
+대용량 테스트 목록은 다음과 같습니다.
 
 | 테스트                                                                | 위치                                                            | 검증 내용                                                                 |
 | --------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -215,7 +215,40 @@ SHEETKIT_HEAVY_TESTS=1 cargo test -p sheetkit-core --release --features encrypti
 | `heavy_agile_stream_above_4_gib`, `heavy_standard_stream_above_4_gib` | `crates/sheetkit-core/src/crypt/stream_tests.rs`                | 4 GiB를 넘는 스트리밍 암호화와 복호화                                     |
 | `heavy_trusted_encrypted_round_trip_above_4_gib`                      | `crates/sheetkit-core/tests/heavy_encryption_regression.rs`     | 4 GiB를 넘는 `trusted` 암호화 저장·열기 및 `untrusted` 거부와 안내 문구   |
 | `heavy_trusted_whole_column_workloads`                                | `crates/sheetkit-core/tests/heavy_formula_ranges_regression.rs` | `trusted` 워크북에서 가득 찬 열 전체를 대상으로 하는 열 전체 수식         |
+| `heavy_trusted_stream_exceeds_default_formula_text`                   | `crates/sheetkit-core/tests/stream_writer_semantics.rs`         | `trusted` stream writer가 `untrusted` 기본값보다 긴 수식 텍스트 허용      |
 | `trust-large-output.heavy.spec.ts`                                    | `packages/sheetkit/__test__/`                                   | `untrusted` 기본 한도를 넘는 Node.js 출력(64 MiB 초과 CSV 등)과 안내 문구 |
+
+
+차분 테스트와 보존 테스트
+-------------------------
+
+`sheetkit-core`의 테스트 모듈 세 개는 생성된 입력으로 빠른 코드 경로를 단순한
+기준 구현과 비교합니다. `workbook/io/reader_differential.rs`,
+`workbook/io/writer_differential.rs`, `formula/range_differential.rs`이며,
+기본적으로 각각 1,000개, 1,000개, 200개의 케이스를 실행합니다. 개수를 바꾸려면
+`SHEETKIT_DIFF_CASES`를 설정하세요. 예를 들어 리더를 수정한 뒤 더 오래 탐색할
+때 사용합니다.
+
+~~~~ bash
+SHEETKIT_DIFF_CASES=20000 cargo test --release -p sheetkit-core \
+  --features encryption --lib differential
+~~~~
+
+매주 실행되는 Fuzz 워크플로는 `cargo-fuzz` 타깃과 함께 이 테스트들을 release
+모드에서 문서 20,000개와 범위 케이스 2,000개로 실행합니다.
+
+`crates/sheetkit-core/tests/package_fidelity.rs`는 연 파일의 내용이 유지되는지
+검증합니다. 모든 읽기 모드에서 워크북에 각 편집 시나리오를 적용하고 전후의
+파트를 비교합니다. 실패하면 사라진 요소나 속성을 시나리오, 모드, 파트, 위치와
+함께 출력합니다. 검증하는 내용을 늘리려면 다음과 같이 하세요.
+
+1.  표준의 요소 순서와 타입에 맞는 리터럴 XML로
+    `tests/support/rich_fixture.rs`에 내용을 추가합니다.
+2.  테스트를 실행합니다. 보고된 손실은 모두 수정해야 할 결함입니다.
+3.  다시 계산되는 값처럼 내용이 사라지는 것이 올바른 경우에는 이유와 함께
+    `tests/support/xml_inventory.rs`의 `ALLOWED`에 항목을 추가합니다.
+4.  새로운 종류의 편집은 테스트의 `SCENARIOS`에 항목을 추가하고, 다시 열었을 때
+    편집이 반영되었는지 확인하는 검사를 함께 작성합니다.
 
 
 개발 워크플로우
@@ -234,13 +267,21 @@ SheetKit은 테스트 주도 개발(TDD) 방식을 따릅니다.
 
  -  [ ] `cargo build --workspace`: 오류 없이 컴파일됩니다.
  -  [ ] `cargo clippy --workspace -- -D warnings`: 경고 없이 통과합니다.
+ -  [ ] `cargo clippy -p sheetkit --features cli -- -D warnings`와
+    `cargo clippy -p sheetkit-core --all-targets -- -D warnings`: CLI, 테스트,
+    암호화를 제외한 빌드를 검사합니다.
  -  [ ] `cargo fmt --check`: 포매팅 검사를 통과합니다.
- -  [ ] `cargo test --workspace --features sheetkit-core/encryption`: 모든 Rust
-    테스트를 통과합니다.
+ -  [ ] `cargo test --workspace --features sheetkit-core/encryption`: CLI
+    테스트를 제외한 모든 Rust 테스트를 통과합니다.
+ -  [ ] `cargo test -p sheetkit --features cli`: CLI 테스트를 통과합니다.
  -  [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace`: rustdoc이
     경고 없이 빌드됩니다.
- -  [ ] `pnpm check`: `oxlint`, `oxfmt --check`, `hongdown --check`, 도구 타입
-    검사를 통과합니다.
+ -  [ ] `pnpm check`: `oxlint`, `oxfmt --check`, `hongdown --check`와 린트
+    규칙, `scripts`, `examples/node`, `benchmarks/node`, `docs/.vitepress`의
+    타입 검사를 통과합니다.
+ -  [ ] `pnpm check:snippets`: `README.md`와 영어 문서의 Rust 코드 조각을
+    컴파일합니다. 코드 조각이나 공개 Rust API를 바꿨을 때 실행하세요.
+    컴파일하지 않아야 하는 블록은 `rust,ignore`로 표시합니다.
  -  [ ] `pnpm lint:md`: Markdown 린트 및 포매팅 검사(`hongdown --check`)를
     통과합니다.
  -  [ ] `pnpm -r build`: 모든 패키지가 의존성 순서대로 빌드됩니다.

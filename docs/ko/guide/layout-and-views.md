@@ -70,6 +70,11 @@ wb.unsetPanes('Sheet1');
 여백, 용지 크기, 용지 방향, 인쇄 옵션, 머리글과 바닥글, 행 페이지 나누기를
 설정해 인쇄 시 시트가 배치되는 방식을 제어합니다.
 
+시트를 지정한 페이지 수에 맞추려면 `fit_to_width`나
+`fit_to_height`(`fitToWidth`, `fitToHeight`)를 설정하세요. 페이지 수 `0`은
+필요한 만큼의 페이지를 뜻합니다. 페이지 수가 설정된 동안에는 `scale`이 인쇄에
+적용되지 않습니다.
+
 ### Rust
 
 `sheetkit::page_layout`의 설정 타입과 워크북의 레이아웃 메서드를 사용해 인쇄
@@ -414,7 +419,7 @@ let deleted = wb.delete_custom_property("Version");
 ### TypeScript
 
 핵심 속성과 애플리케이션 속성은 일반 객체로 전달하고, `setCustomProperty`에는
-문자열, 숫자, 불리언 값을 직접 전달합니다.
+문자열, 숫자, 불리언 값을 직접 전달합니다. 숫자는 유한해야 합니다.
 
 ~~~~ typescript
 import { Workbook } from '@sheetkit/node';

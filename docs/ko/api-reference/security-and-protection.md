@@ -228,13 +228,14 @@ try {
 
 아래 표는 암호화 열기와 저장 과정에서 반환되거나 던져지는 오류 목록입니다.
 
-| 상황                            | Rust                                   | TypeScript 오류 메시지                                                                                                 | 발생 조건                                                                           |
-| ------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| 파일 암호화됨                   | `Error::FileEncrypted`                 | `"file is encrypted, password required"`                                                                               | 암호화된 파일을 `open`으로 열 때                                                    |
-| 잘못된 비밀번호                 | `Error::IncorrectPassword`             | `"incorrect password"`                                                                                                 | 비밀번호가 일치하지 않을 때                                                         |
-| 미지원 암호화 방식              | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: ..."`                                                                                 | 지원하지 않는 암호화 버전일 때                                                      |
-| 비인증 방식 거부                | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | `require_authenticated_encryption` 활성화 상태에서 Standard Encryption 파일을 열 때 |
-| 잘못된 비밀번호 문자열(Node.js) | —                                      | `"invalid argument: password contains an unpaired UTF-16 surrogate"`                                                   | 열기 또는 저장 시 짝이 없는 UTF-16 서로게이트가 포함된 비밀번호를 전달할 때         |
+| 상황                            | Rust                                   | TypeScript 오류 메시지                                                                                                 | 발생 조건                                                                                        |
+| ------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 파일 암호화됨                   | `Error::FileEncrypted`                 | `"file is encrypted, password required"`                                                                               | 암호화된 파일을 `open`으로 열 때                                                                 |
+| 잘못된 비밀번호                 | `Error::IncorrectPassword`             | `"incorrect password"`                                                                                                 | 비밀번호가 일치하지 않을 때                                                                      |
+| 미지원 암호화 방식              | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: ..."`                                                                                 | 지원하지 않는 암호화 버전이거나, `encryption` feature 없이 빌드한 Rust에서 암호화된 파일을 열 때 |
+| OOXML 파일이 아님               | `Error::Zip(String)`                   | `"ZIP error: not an OOXML package: ..."`                                                                               | 레거시 `.xls` 파일이나 손상된 복합 파일을 열 때                                                  |
+| 비인증 방식 거부                | `Error::UnsupportedEncryption(String)` | `"unsupported encryption method: Standard Encryption has no integrity check and authenticated encryption is required"` | `require_authenticated_encryption` 활성화 상태에서 Standard Encryption 파일을 열 때              |
+| 잘못된 비밀번호 문자열(Node.js) | —                                      | `"invalid argument: password contains an unpaired UTF-16 surrogate"`                                                   | 열기 또는 저장 시 짝이 없는 UTF-16 서로게이트가 포함된 비밀번호를 전달할 때                      |
 
 ### 암호화 상세 사양
 
@@ -349,10 +350,15 @@ const isProtected: boolean = wb.isWorkbookProtected();
 
 ### `wb.protect_sheet(sheet, config)` / `wb.protectSheet(sheet, config?)`
 
-선택적 비밀번호와 세부 작업 권한으로 `sheet`를 보호합니다. 모든 불리언 권한
-플래그의 기본값은 `false`(금지)이며, 보호 상태에서도 허용하려는 작업만 `true`로
-설정하세요. TypeScript에서 `config`를 생략하면 비밀번호 없이 모든 작업이 금지된
-상태로 시트를 보호합니다.
+선택적 비밀번호와 세부 작업 권한으로 `sheet`를 보호합니다. 플래그를 `true`로
+설정하면 보호 상태에서 해당 작업을 허용하고, `false`로 설정하면 금지합니다.
+잠긴 셀과 잠기지 않은 셀의 선택은 Excel과 마찬가지로 기본적으로 허용되며, 그
+밖의 모든 작업은 기본적으로 금지됩니다. TypeScript에서 `config`를 생략하면
+비밀번호 없이 이 기본값으로 시트를 보호합니다.
+
+> **참고:** 1.3 이전의 SheetKit은 플래그를 반대로 기록했습니다. 이전 버전으로
+> 보호한 파일을 바로잡으려면 이 메서드를 다시 호출하세요.
+> [1.3 마이그레이션](../guide/migration-v1-3.md#시트-보호)을 참고하세요.
 
 **Rust:**
 
@@ -386,7 +392,7 @@ wb.protectSheet("Sheet1", {
     sort: true,
 });
 
-// 기본값으로 보호(비밀번호 없이 모든 작업 금지)
+// 기본값으로 보호(비밀번호 없음)
 wb.protectSheet("Sheet1");
 ~~~~
 
@@ -424,26 +430,25 @@ const isProtected: boolean = wb.isSheetProtected("Sheet1");
 
 ### `SheetProtectionConfig`
 
-모든 불리언 필드는 생략 시 기본값 `false`(Rust에서는
-`SheetProtectionConfig::default()`)입니다. 아래 표는 모든 필드를 정리한
-목록입니다.
+아래 표는 모든 필드를 정리한 목록입니다. 기본값은 TypeScript에서 생략한 필드와
+Rust의 `SheetProtectionConfig::default()`에 적용됩니다.
 
 | 필드 (Rust / TS)                                | Rust 타입        | TS 타입    | 설명                                                         |
 | ----------------------------------------------- | ---------------- | ---------- | ------------------------------------------------------------ |
 | `password` / `password`                         | `Option<String>` | `string?`  | 레거시 Excel 해시 알고리즘으로 해싱되는 선택적 보호 비밀번호 |
-| `select_locked_cells` / `selectLockedCells`     | `bool`           | `boolean?` | 잠긴 셀 선택 허용                                            |
-| `select_unlocked_cells` / `selectUnlockedCells` | `bool`           | `boolean?` | 잠기지 않은 셀 선택 허용                                     |
-| `format_cells` / `formatCells`                  | `bool`           | `boolean?` | 셀 서식 변경 허용                                            |
-| `format_columns` / `formatColumns`              | `bool`           | `boolean?` | 열 서식 변경 허용                                            |
-| `format_rows` / `formatRows`                    | `bool`           | `boolean?` | 행 서식 변경 허용                                            |
-| `insert_columns` / `insertColumns`              | `bool`           | `boolean?` | 열 삽입 허용                                                 |
-| `insert_rows` / `insertRows`                    | `bool`           | `boolean?` | 행 삽입 허용                                                 |
-| `insert_hyperlinks` / `insertHyperlinks`        | `bool`           | `boolean?` | 하이퍼링크 삽입 허용                                         |
-| `delete_columns` / `deleteColumns`              | `bool`           | `boolean?` | 열 삭제 허용                                                 |
-| `delete_rows` / `deleteRows`                    | `bool`           | `boolean?` | 행 삭제 허용                                                 |
-| `sort` / `sort`                                 | `bool`           | `boolean?` | 정렬 허용                                                    |
-| `auto_filter` / `autoFilter`                    | `bool`           | `boolean?` | 자동 필터 사용 허용                                          |
-| `pivot_tables` / `pivotTables`                  | `bool`           | `boolean?` | 피벗 테이블 사용 허용                                        |
+| `select_locked_cells` / `selectLockedCells`     | `bool`           | `boolean?` | 잠긴 셀 선택 허용(기본값 `true`)                             |
+| `select_unlocked_cells` / `selectUnlockedCells` | `bool`           | `boolean?` | 잠기지 않은 셀 선택 허용(기본값 `true`)                      |
+| `format_cells` / `formatCells`                  | `bool`           | `boolean?` | 셀 서식 변경 허용(기본값 `false`)                            |
+| `format_columns` / `formatColumns`              | `bool`           | `boolean?` | 열 서식 변경 허용(기본값 `false`)                            |
+| `format_rows` / `formatRows`                    | `bool`           | `boolean?` | 행 서식 변경 허용(기본값 `false`)                            |
+| `insert_columns` / `insertColumns`              | `bool`           | `boolean?` | 열 삽입 허용(기본값 `false`)                                 |
+| `insert_rows` / `insertRows`                    | `bool`           | `boolean?` | 행 삽입 허용(기본값 `false`)                                 |
+| `insert_hyperlinks` / `insertHyperlinks`        | `bool`           | `boolean?` | 하이퍼링크 삽입 허용(기본값 `false`)                         |
+| `delete_columns` / `deleteColumns`              | `bool`           | `boolean?` | 열 삭제 허용(기본값 `false`)                                 |
+| `delete_rows` / `deleteRows`                    | `bool`           | `boolean?` | 행 삭제 허용(기본값 `false`)                                 |
+| `sort` / `sort`                                 | `bool`           | `boolean?` | 정렬 허용(기본값 `false`)                                    |
+| `auto_filter` / `autoFilter`                    | `bool`           | `boolean?` | 자동 필터 사용 허용(기본값 `false`)                          |
+| `pivot_tables` / `pivotTables`                  | `bool`           | `boolean?` | 피벗 테이블 사용 허용(기본값 `false`)                        |
 
 > **참고:** 시트 보호 비밀번호는 Excel의 레거시 16비트 해시 알고리즘을
 > 사용하므로 암호학적으로 안전하지 않습니다. 기밀 보호가 필요하면

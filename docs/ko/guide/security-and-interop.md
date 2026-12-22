@@ -75,6 +75,16 @@ await wb.save('protected_workbook.xlsx');
 마찬가지로 선택적 비밀번호는 암호학적 보안이 아닌 레거시 Excel 해시를
 사용합니다.
 
+권한을 `true`로 설정하면 해당 작업이 허용됩니다. 셀 선택은
+`select_locked_cells`나 `select_unlocked_cells`(`selectLockedCells`,
+`selectUnlockedCells`)를 `false`로 설정하지 않는 한 허용되고, 그 밖의 모든
+작업은 허용하지 않는 한 금지됩니다.
+
+> **참고:** SheetKit 1.2 이하 버전은 이 플래그를 반대로 기록했습니다. 해당
+> 버전으로 보호한 파일은 `protect_sheet` / `protectSheet`를 다시 호출하기
+> 전까지 잘못된 권한을 유지합니다.
+> [1.3 마이그레이션](./migration-v1-3.md#시트-보호)을 참고하세요.
+
 다음 Rust 예제는 정렬과 자동 필터만 허용한 채 `"Sheet1"`을 보호합니다.
 
 ~~~~ rust
@@ -86,7 +96,7 @@ fn main() -> sheetkit::Result<()> {
 
     wb.protect_sheet(
         "Sheet1",
-        SheetProtectionConfig {
+        &SheetProtectionConfig {
             password: Some("secret".into()),
             sort: true,
             auto_filter: true,
@@ -123,7 +133,7 @@ wb.unprotectSheet('Sheet1');
 
 ### `SheetProtectionConfig` 필드
 
-생략한 불리언 권한 플래그는 모두 `false`가 기본값입니다.
+셀 선택 플래그 두 개의 기본값은 `true`이고, 그 밖의 플래그는 모두 `false`입니다.
 
 | 필드 (Rust / TS)                                | Rust 타입        | TS 타입    | 설명                               |
 | ----------------------------------------------- | ---------------- | ---------- | ---------------------------------- |
@@ -246,24 +256,45 @@ console.log('Encryption type:', wb3.encryptionType); // 'agile'
 라운드트립 보존
 ---------------
 
-SheetKit은 파일을 열었다가 다시 저장할 때 직접 파싱한 SpreadsheetML 구조와
-파싱하지 않은 패키지 항목을 함께 보존합니다.
+변경 없이 파일을 열었다가 저장하면 콘텐츠 파트는 바이트 단위로 그대로 복사되고,
+콘텐츠 타입 목록과 관계 파일만 다시 기록됩니다. 편집한 뒤에는 편집으로 바뀐
+파트만 다시 기록하며, 그 파트 안에서 SheetKit이 모델링하지 않는 내용도
+유지합니다.
 
- -  SheetKit이 기본 지원하는 워크시트 데이터, 스타일, 공유 문자열, 수식,
-    드로잉, 차트, 이미지, 피벗 테이블, 테이블, 관계 정보
- -  변경되지 않은 경우 원시 바이트 그대로 유지되는 테마
-    XML(`xl/theme/theme1.xml`)
- -  기존 파일에 포함된 경우 원시 바이트로 유지되는 레거시 메모 및 양식 컨트롤용
-    VML 드로잉
- -  타입 파싱이 다루지 않는 변형 차트의 원시 차트 XML
+ -  **워크시트**: 속성, 확장 목록(확장 데이터 유효성 검사, 조건부 서식,
+    스파크라인 등), 그리고 보호된 범위, 시나리오, 무시된 오류, 포함된 개체처럼
+    SheetKit에 API가 없는 요소를 유지합니다.
+ -  **스타일, 공유 문자열, 워크북 파트**: 사용자 지정 팔레트, 테이블과 슬라이서
+    스타일 정의, 윗주, run 서식, 사용자 지정 보기, 함수 그룹, 최신 비밀번호
+    해시를 유지합니다.
+ -  **드로잉**: 편집은 대상 개체의 텍스트만 바꿉니다. 건드리지 않은 그룹,
+    연결선, 그림, 차트는 그대로 유지됩니다.
+ -  **메모와 스레드 댓글**: 서식, 상자 크기와 위치, 멘션, 파트 이름을
+    유지합니다.
+ -  **피벗 테이블, 피벗 캐시, 슬라이서, 테마, VBA**: 추가하거나 삭제하지 않는
+    한 원본 바이트 그대로 기록합니다. 시트 이름을 바꾸면 피벗 캐시에서는 시트
+    이름만 바뀝니다.
  -  **알 수 없는 ZIP 항목**: `customXml/`, `xl/printerSettings/`, 애드인 파트,
-    커스텀 OPC 파트처럼 SheetKit이 명시적으로 처리하지 않는 모든 ZIP 항목은 열
-    때 원시 바이트로 보관했다가 저장 시 다시 기록합니다.
+    커스텀 OPC 파트처럼 SheetKit이 명시적으로 처리하지 않는 모든 ZIP 항목은
+    변경 없이 복사합니다.
 
-`open()` / `open_from_buffer()`를 실행하면 SheetKit은 파싱했거나 지연 로드
-대상으로 등록한 모든 ZIP 항목 경로를 기록한 뒤, 나머지 항목을 `(경로, 바이트)`
-쌍으로 저장합니다. 이후 `save()` / `save_to_buffer()` 시 이 항목들을 알려진
-파트와 함께 출력 아카이브에 다시 기록합니다.
+이 동작은 `crates/sheetkit-core/tests/package_fidelity.rs` 테스트로 검증합니다.
+이 테스트는 Excel이 기록하지만 SheetKit은 모델링하지 않는 내용이 담긴 워크북을
+열고, 세 가지 읽기 모드에서 11가지 편집(편집 없음, 읽기만, 셀, 스타일, 새 시트,
+메모, 스레드 댓글, 이미지, 속성, 그리고 전체 조합 등)을 적용한 뒤 모든 요소,
+속성, 텍스트, 관계를 전후로 비교합니다. 테스트 워크북은 파일 형식 표준에 따라
+만들었으며 Excel에서 열어 보지는 않았습니다.
+
+다음 세부 정보는 바뀌거나 사라집니다.
+
+ -  시트가 바뀌면 `xl/calcChain.xml`을 제거합니다. 이 파트에 저장된 계산 순서가
+    더 이상 맞지 않기 때문이며, 이 파트는 선택 사항입니다.
+ -  행 레이아웃 힌트, 개수, 사용 범위는 다시 계산하거나 생략합니다.
+ -  다시 기록하는 파트에서는 리비전 식별자, XML 주석, 일부 확장 목록이
+    제거됩니다.
+    [변경된 파트에서는 모델에 없는 세부 정보가 사라집니다](./known-limitations.md#변경된-파트에서는-모델에-없는-세부-정보가-사라집니다)를
+    참고하세요.
+ -  `.xlsx`나 `.xltx`로 저장하면 VBA 프로젝트와 서명이 제거됩니다.
 
 다음 Rust와 TypeScript 예제는 커스텀 파트가 들어 있는 워크북을 열어 셀 하나를
 수정한 뒤 알 수 없는 항목을 유지한 채 저장합니다.
@@ -365,15 +396,18 @@ if (project) {
 
 ### 모듈 유형
 
-추출된 각 모듈에는 `module_type` / `moduleType` 분류가 포함됩니다.
+추출된 각 모듈에는 `module_type` / `moduleType` 분류가 포함됩니다. 유형은
+프로젝트 자체의 모듈 목록에서 가져오므로 Excel의 언어나 모듈 이름에 영향을 받지
+않습니다. 이 목록이 없으면 표준 모듈은 `Standard`, 그 밖의 모듈은 모두
+`Class`로 반환하고 경고를 추가합니다.
 
-| Rust 배리언트                 | TypeScript 문자열 | 설명                              |
-| ----------------------------- | ----------------- | --------------------------------- |
-| `VbaModuleType::Standard`     | `"standard"`      | 표준 코드 모듈(`.bas`)            |
-| `VbaModuleType::Class`        | `"class"`         | 클래스 모듈(`.cls`)               |
-| `VbaModuleType::Form`         | `"form"`          | UserForm 모듈                     |
-| `VbaModuleType::Document`     | `"document"`      | 문서 모듈(예: 워크시트 코드 모듈) |
-| `VbaModuleType::ThisWorkbook` | `"thisWorkbook"`  | `ThisWorkbook` 모듈               |
+| Rust 배리언트                 | TypeScript 문자열 | 설명                               |
+| ----------------------------- | ----------------- | ---------------------------------- |
+| `VbaModuleType::Standard`     | `"standard"`      | 표준 코드 모듈(`.bas`)             |
+| `VbaModuleType::Class`        | `"class"`         | 클래스 모듈(`.cls`)                |
+| `VbaModuleType::Form`         | `"form"`          | UserForm 모듈                      |
+| `VbaModuleType::Document`     | `"document"`      | 시트의 문서 모듈                   |
+| `VbaModuleType::ThisWorkbook` | `"thisWorkbook"`  | 이름과 관계없이 워크북의 문서 모듈 |
 
 ### 코드 페이지 디코딩과 경고
 

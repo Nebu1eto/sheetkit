@@ -321,14 +321,25 @@ console.log(appProps.company);
 지원합니다. TypeScript에서는 32비트 부호 있는 정수(`i32`) 범위 안의 유한한
 정수를 `Int`로, 그 외의 숫자를 `Float`로 저장합니다.
 
+속성을 설정해도 `CustomPropertyValue`로 표현할 수 없는 타입을 포함해 파일의
+다른 속성은 모두 유지됩니다. 정의된 이름에 연결되어 있던 속성을 설정하면 연결이
+해제됩니다. 연결이 남아 있으면 값이 워크북 내용을 따라 다시 바뀌기 때문입니다.
+
+숫자는 유한해야 합니다. `setCustomProperty`는 `NaN`과 무한대에 대해 오류를
+던집니다. Rust에서 `try_set_custom_property`는 `InvalidArgument`를 반환하고
+`set_custom_property`는 오류를 무시하며, 두 경우 모두 이전 값이 그대로 남습니다.
+
 **Rust:**
 
 ~~~~ rust
 use sheetkit::doc_props::CustomPropertyValue;
 
-wb.set_custom_property("Department", CustomPropertyValue::String("Engineering".to_string()));
-wb.set_custom_property("Version", CustomPropertyValue::Int(3));
-wb.set_custom_property("Approved", CustomPropertyValue::Bool(true));
+wb.try_set_custom_property(
+    "Department",
+    CustomPropertyValue::String("Engineering".to_string()),
+)?;
+wb.try_set_custom_property("Version", CustomPropertyValue::Int(3))?;
+wb.try_set_custom_property("Approved", CustomPropertyValue::Bool(true))?;
 ~~~~
 
 **TypeScript:**
@@ -341,7 +352,8 @@ wb.setCustomProperty("Approved", true);
 
 #### `get_custom_property(name)` / `getCustomProperty(name)`
 
-이름으로 사용자 정의 속성을 조회합니다. 해당 속성이 없으면 Rust에서는 `None`,
+이름으로 사용자 정의 속성을 조회합니다. 해당 속성이 없거나
+`CustomPropertyValue`로 표현할 수 없는 타입이면 Rust에서는 `None`,
 TypeScript에서는 `null`을 반환합니다.
 
 **Rust:**
@@ -577,7 +589,12 @@ wb.addSparkline("Sheet1", {
 
 ### `get_sparklines(sheet)` / `getSparklines(sheet)`
 
-워크시트에 등록된 모든 스파크라인을 가져옵니다.
+워크시트에 등록된 모든 스파크라인을 가져옵니다. `style`은 스파크라인 그룹의
+색상이 프리셋과 정확히 일치할 때만 설정됩니다. 그 밖의 사용자 지정 색상은
+반환되지 않으며, 시트에서 스파크라인을 추가하거나 제거하면 사라집니다. 자세한
+내용은
+[알려진 제한 사항](../guide/known-limitations.md#스파크라인을-편집하면-시트의-모든-스파크라인-그룹이-다시-기록됩니다)을
+참고하세요.
 
 **Rust:**
 
@@ -620,20 +637,20 @@ wb.removeSparkline("Sheet1", "B1");
 `false`, `sparkline_type`을 `SparklineType::Line`, 선택적 숫자를 `None`으로
 초기화합니다).
 
-| 필드 (Rust / TS)                     | Rust 타입       | TS 타입    | 설명                                    |
-| ------------------------------------ | --------------- | ---------- | --------------------------------------- |
-| `data_range` / `dataRange`           | `String`        | `string`   | 원본 데이터 범위(예: `"Sheet1!A1:A10"`) |
-| `location`                           | `String`        | `string`   | 대상 셀 참조(예: `"B1"`)                |
-| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | 차트 유형(기본값 `Line` / `"line"`)     |
-| `markers`                            | `bool`          | `boolean?` | 데이터 마커 표시 여부(기본값 `false`)   |
-| `high_point` / `highPoint`           | `bool`          | `boolean?` | 최댓값 지점 강조 여부(기본값 `false`)   |
-| `low_point` / `lowPoint`             | `bool`          | `boolean?` | 최솟값 지점 강조 여부(기본값 `false`)   |
-| `first_point` / `firstPoint`         | `bool`          | `boolean?` | 첫 번째 지점 강조 여부(기본값 `false`)  |
-| `last_point` / `lastPoint`           | `bool`          | `boolean?` | 마지막 지점 강조 여부(기본값 `false`)   |
-| `negative_points` / `negativePoints` | `bool`          | `boolean?` | 음수 값 강조 여부(기본값 `false`)       |
-| `show_axis` / `showAxis`             | `bool`          | `boolean?` | 가로축 표시 여부(기본값 `false`)        |
-| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | 선 두께(포인트 단위)                    |
-| `style`                              | `Option<u32>`   | `number?`  | 내장 스타일 프리셋 인덱스(`0`~`35`)     |
+| 필드 (Rust / TS)                     | Rust 타입       | TS 타입    | 설명                                                                                                                  |
+| ------------------------------------ | --------------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `data_range` / `dataRange`           | `String`        | `string`   | 원본 범위, 또는 행 전체나 열 전체. 시트 이름은 수식과 같은 방식으로 표기(예: `"Sheet1!A1:A10"`, `"'My Data'!A1:A10"`) |
+| `location`                           | `String`        | `string`   | 대상 셀(예: `"B1"`)                                                                                                   |
+| `sparkline_type` / `sparklineType`   | `SparklineType` | `string?`  | 차트 유형(기본값 `Line` / `"line"`)                                                                                   |
+| `markers`                            | `bool`          | `boolean?` | 데이터 마커 표시 여부(기본값 `false`)                                                                                 |
+| `high_point` / `highPoint`           | `bool`          | `boolean?` | 최댓값 지점 강조 여부(기본값 `false`)                                                                                 |
+| `low_point` / `lowPoint`             | `bool`          | `boolean?` | 최솟값 지점 강조 여부(기본값 `false`)                                                                                 |
+| `first_point` / `firstPoint`         | `bool`          | `boolean?` | 첫 번째 지점 강조 여부(기본값 `false`)                                                                                |
+| `last_point` / `lastPoint`           | `bool`          | `boolean?` | 마지막 지점 강조 여부(기본값 `false`)                                                                                 |
+| `negative_points` / `negativePoints` | `bool`          | `boolean?` | 음수 값 강조 여부(기본값 `false`)                                                                                     |
+| `show_axis` / `showAxis`             | `bool`          | `boolean?` | 가로축 표시 여부(기본값 `false`)                                                                                      |
+| `line_weight` / `lineWeight`         | `Option<f64>`   | `number?`  | 선 두께(포인트 단위)                                                                                                  |
+| `style`                              | `Option<u32>`   | `number?`  | 스파크라인 색상 7개를 지정하는 스타일 프리셋(`0`~`35`). 지정하지 않으면 색상을 기록하지 않음                          |
 
 ### `SparklineType`
 
@@ -647,16 +664,31 @@ wb.removeSparkline("Sheet1", "B1");
 
 ### 유효성 검사
 
-`add_sparkline`은 전달된 `SparklineConfig`를 자동으로 검사합니다. Rust에서는
-`validate_sparkline_config`를 직접 호출해 `data_range`와 `location`이 비어 있지
-않은지, `line_weight`가 유한한 양수인지, `style`이 `0..=35` 범위인지 확인할 수
-있습니다.
+`add_sparkline`은 전달된 `SparklineConfig`를 검사하며, 다음 조건을 모두
+만족하지 않으면 `InvalidArgument`를 반환합니다.
+
+ -  `location`은 단일 셀이어야 합니다.
+ -  `data_range`는 셀, 범위, 행 전체, 열 전체 중 하나여야 하며 시트 이름은 선택
+    사항입니다. 여러 범위의 합집합, 정의된 이름, 다른 워크북, 여러 시트에 걸친
+    범위는 거부됩니다.
+ -  `line_weight`를 지정할 때는 유한한 양수여야 합니다.
+ -  `style`을 지정할 때는 `0..=35` 범위여야 합니다.
+
+연 파일에 이미 있는 스파크라인은 검사하지 않습니다.
+
+**Rust:**
 
 ~~~~ rust
-use sheetkit_core::sparkline::{validate_sparkline_config, SparklineConfig};
+use sheetkit::{SparklineConfig, Workbook};
 
-let config = SparklineConfig::new("Sheet1!A1:A10", "B1");
-validate_sparkline_config(&config)?;
+let mut wb = Workbook::new();
+let mut config = SparklineConfig::new("'My Data'!A1:A10", "B1");
+config.style = Some(5);
+wb.add_sparkline("Sheet1", &config)?;
+
+// 단일 셀이 아니므로 Error::InvalidArgument를 반환합니다.
+let invalid = SparklineConfig::new("Sheet1!A1:A10", "B1:B2");
+assert!(wb.add_sparkline("Sheet1", &invalid).is_err());
 ~~~~
 
 
@@ -749,7 +781,10 @@ SpreadsheetML 스타일 인덱스는 `lt1`(`0`), `dk1`(`1`), `lt2`(`2`), `dk2`(`
 ### `set_cell_rich_text(sheet, cell, runs)` / `setCellRichText(sheet, cell, runs)`
 
 서식이 적용된 텍스트 조각 배열을 셀에 기록합니다. `size`를 지정할 때는 `0`보다
-큰 유한한 수여야 합니다.
+큰 유한한 수여야 하며, `color`는 16진수 색상이어야 하고 대문자
+8자리(`FFFF0000`)로 저장됩니다. 그 밖의 색상 텍스트는 `InvalidArgument`를
+반환하고 아무것도 변경하지 않습니다. 파일에서 읽은 run에 잘못된 색상이 있을
+때도 마찬가지이므로, 다시 쓰기 전에 `color`를 바꾸거나 지우세요.
 
 **Rust:**
 
@@ -820,14 +855,14 @@ if (runs) {
 
 각 요소는 텍스트 한 구간과 서식 속성을 나타냅니다.
 
-| 필드 (Rust / TS) | Rust 타입        | TS 타입    | 설명                                    |
-| ---------------- | ---------------- | ---------- | --------------------------------------- |
-| `text`           | `String`         | `string`   | 이 구간의 일반 텍스트 내용              |
-| `font`           | `Option<String>` | `string?`  | 글꼴 이름(예: `"Arial"`)                |
-| `size`           | `Option<f64>`    | `number?`  | 글꼴 크기(포인트, 유한한 양수)          |
-| `bold`           | `bool`           | `boolean?` | 굵게 표시 여부                          |
-| `italic`         | `bool`           | `boolean?` | 기울임꼴 표시 여부                      |
-| `color`          | `Option<String>` | `string?`  | RGB 16진수 색상 문자열(예: `"#FF0000"`) |
+| 필드 (Rust / TS) | Rust 타입        | TS 타입    | 설명                                                                   |
+| ---------------- | ---------------- | ---------- | ---------------------------------------------------------------------- |
+| `text`           | `String`         | `string`   | 이 구간의 일반 텍스트 내용                                             |
+| `font`           | `Option<String>` | `string?`  | 글꼴 이름(예: `"Arial"`)                                               |
+| `size`           | `Option<f64>`    | `number?`  | 글꼴 크기(포인트, 유한한 양수)                                         |
+| `bold`           | `bool`           | `boolean?` | 굵게 표시 여부                                                         |
+| `italic`         | `bool`           | `boolean?` | 기울임꼴 표시 여부                                                     |
+| `color`          | `Option<String>` | `string?`  | `RRGGBB` 또는 `AARRGGBB` 16진수 색상. `#`은 생략 가능(예: `"#FF0000"`) |
 
 ### `CellValue::RichString` (Rust 전용)
 
@@ -864,10 +899,20 @@ let plain = rich_text_to_plain(&runs);
 수 있으므로, 이미 일반 메모가 있는 셀에 스레드 댓글을 추가하면 오류를
 반환합니다.
 
+각 셀에는 스레드를 하나만, 즉 루트 댓글 하나와 그 답글만 둘 수 있습니다. 셀
+인수로는 `"b2"`나 `"$B$2"`처럼 모든 A1 표기를 사용할 수 있습니다.
+
+> **개인정보:** 댓글 작성자의 이름과 계정 식별자는 워크북의 작성자 목록에
+> 저장됩니다. 댓글이나 댓글이 있는 시트를 삭제해도 이 정보는 파일에 남습니다.
+
 ### `add_threaded_comment(sheet, cell, input)` / `addThreadedComment(sheet, cell, input)`
 
 셀에 스레드 댓글이나 답글을 추가하고 생성된 댓글 ID를 반환합니다. `author`가
 작성자 목록에 없으면 자동으로 등록됩니다.
+
+셀에 두 번째 루트 댓글을 추가하거나 다른 셀에 있는 댓글을 부모로 답글을
+추가하면 `InvalidArgument`를 반환합니다. 답글에 대한 답글은 스레드의 루트
+댓글에 연결됩니다.
 
 **Rust:**
 
@@ -963,7 +1008,8 @@ const comments = wb.getThreadedCommentsByCell("Sheet1", "A1");
 
 ### `delete_threaded_comment(sheet, comment_id)` / `deleteThreadedComment(sheet, commentId)`
 
-댓글 ID로 스레드 댓글을 삭제합니다. 해당 ID가 없으면 오류를 반환합니다.
+댓글 ID로 스레드 댓글과 그에 달린 모든 답글을 삭제합니다. 해당 ID가 없으면
+오류를 반환합니다.
 
 **Rust:**
 
@@ -994,21 +1040,26 @@ wb.resolve_threaded_comment("Sheet1", &comment_id, true)?;
 wb.resolveThreadedComment("Sheet1", commentId, true);
 ~~~~
 
-### `add_person(input)` / `addPerson(input)`
+### `try_add_person(input)` / `addPerson(input)`
 
 공유 작성자 목록에 작성자(`Person`)를 추가하고 ID를 반환합니다. 동일한
-`display_name` / `displayName`을 가진 작성자가 이미 있으면 기존 ID를 반환합니다.
+`display_name` / `displayName`을 가진 작성자가 연 파일에 있던 작성자를 포함해
+이미 있으면 기존 ID를 반환합니다. 워크북에 스레드가 없어도 목록은 저장됩니다.
+
+연 파일의 작성자 목록을 읽을 수 없으면 실패합니다. Rust의 `add_person`은 같은
+작업을 하지만 이 오류를 반환하지 않습니다. 이 경우 저장할 때 기존 목록이
+유지되고 추가한 작성자는 기록되지 않습니다.
 
 **Rust:**
 
 ~~~~ rust
 use sheetkit::PersonInput;
 
-let person_id = wb.add_person(&PersonInput {
+let person_id = wb.try_add_person(&PersonInput {
     display_name: "Alice".into(),
     user_id: Some("alice@example.com".into()),
     provider_id: Some("ADAL".into()),
-});
+})?;
 ~~~~
 
 **TypeScript:**
@@ -1122,7 +1173,9 @@ const raw = wb.getVbaProject();
 문자(CP932에서는 반각 가타카나 포함)는 그대로 유지되고, 그 밖의 더블바이트
 문자는 `U+FFFD`로 대체되며 영향받은 모듈별 치환 횟수가 `warnings`에 기록됩니다.
 지원되지 않는 코드 페이지는 경고를 남긴 뒤 손실 UTF-8 방식으로 디코딩됩니다.
-모듈 이름은 유니코드 스트림 이름 레코드가 있으면 그 값을 우선 사용합니다.
+모듈 이름은 유니코드 스트림 이름 레코드가 있으면 그 값을 우선 사용합니다. 모듈
+유형은 모듈 이름이 아니라 프로젝트의 모듈 목록에서 가져오므로 현지화된
+파일에서도 올바르게 판별됩니다.
 
 **Rust:**
 
@@ -1266,7 +1319,9 @@ assert_eq!(serial_to_date(serial), Some(date));
 Excel의 1900 날짜 체계는 실제로 존재하지 않는 1900년 2월 29일을 윤일로
 취급합니다. 이 함수들은 그 오차를 반영해 1900년 3월 1일을 시리얼 번호 `61`로
 계산하며, `serial_to_date`와 `serial_to_datetime`은 시리얼 번호 `60`을
-`1900-02-28`로 매핑합니다.
+`1900-02-28`로 매핑합니다. 이 함수들은 항상 1900 체계를 사용합니다. 파일이 1904
+체계를 사용하더라도 `CellValue::Date`는 모든 워크북에서 1900 시리얼입니다.
+[1904 날짜 체계](./cell.md#_1904-날짜-체계)를 참고하세요.
 
 날짜 변환 경계 규칙은 다음과 같습니다.
 
@@ -1303,9 +1358,10 @@ assert!(!is_date_num_fmt(49));  // @
 
 #### `is_date_format_code(code)`
 
-사용자 지정 숫자 서식 문자열에서 따옴표로 묶인 문자열과 백슬래시 이스케이프
-문자를 제외한 부분에 날짜/시간 토큰(`y`, `m`, `d`, `h`, `s`)이 포함되어 있으면
-`true`를 반환합니다.
+사용자 지정 숫자 서식 문자열의 첫 두 섹션 중 하나에 날짜/시간 토큰(`y`, `m`,
+`d`, `h`, `s`)이 포함되어 있으면 `true`를 반환합니다. 따옴표로 묶인 리터럴,
+이스케이프 문자와 채움 문자, 경과 시간(`[h]`, `[m]`, `[s]`)을 제외한 대괄호
+부분은 무시합니다. 4,096바이트보다 긴 서식 코드는 날짜로 취급하지 않습니다.
 
 ~~~~ rust
 use sheetkit::is_date_format_code;

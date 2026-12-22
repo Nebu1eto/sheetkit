@@ -16,11 +16,12 @@ English documentation is available in [README.md].
 
 SheetKit은 유의적 버전 규칙(SemVer)을 따릅니다. v0.5.1에서 업그레이드하려면
 [1.0 마이그레이션 가이드]를, 1.0에서 업그레이드하려면
-[1.1 마이그레이션 가이드]를 확인하세요.
+[1.1 마이그레이션 가이드]와 [1.3 마이그레이션 가이드]를 차례로 확인하세요.
 
 [README.md]: https://github.com/Nebu1eto/sheetkit/blob/main/README.md
 [1.0 마이그레이션 가이드]: https://sheetkit.dev/ko/guide/migration-v1
 [1.1 마이그레이션 가이드]: https://sheetkit.dev/ko/guide/migration-v1-1
+[1.3 마이그레이션 가이드]: https://sheetkit.dev/ko/guide/migration-v1-3
 
 
 주요 기능

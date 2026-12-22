@@ -101,10 +101,11 @@ wb.addShape("Sheet1", {
 ~~~~
 
 `sheet`가 없으면 `SheetNotFound`를, `from_cell`이나 `to_cell`이 잘못되었으면
-`InvalidCellReference`를, `line_width`가 유한하지 않거나 `0.0..=1584.0` 포인트
-범위를 벗어나면 `InvalidArgument`를 반환합니다. TypeScript의 `addShape`(또는
-Rust의 `ShapeType::parse`)에 알 수 없는 도형 타입 문자열을 전달하면
-오류(Rust에서는 `Error::Internal`)를 반환합니다.
+`InvalidCellReference`를, 색상이 16진수 텍스트가 아니거나 `line_width`가
+유한하지 않거나 `0.0..=1584.0` 포인트 범위를 벗어나면 `InvalidArgument`를
+반환합니다. TypeScript의 `addShape`(또는 Rust의 `ShapeType::parse`)에 알 수
+없는 도형 타입 문자열을 전달하면 오류(Rust에서는 `Error::Internal`)를
+반환합니다.
 
 
 설정 타입
@@ -115,15 +116,15 @@ Rust의 `ShapeType::parse`)에 알 수 없는 도형 타입 문자열을 전달�
 `ShapeConfig` 구조체(TypeScript에서는 `JsShapeConfig`)는 도형의 종류, 배치
 범위, 선택적 텍스트와 스타일을 정의합니다.
 
-| 필드 (Rust / TS)           | Rust 타입        | TS 타입   | 설명                                                           |
-| -------------------------- | ---------------- | --------- | -------------------------------------------------------------- |
-| `shape_type` / `shapeType` | `ShapeType`      | `string`  | 프리셋 도형 타입(필수, [지원 도형 타입](#지원-도형-타입) 참고) |
-| `from_cell` / `fromCell`   | `String`         | `string`  | 왼쪽 위 배치 셀(예: `"B2"`, 필수)                              |
-| `to_cell` / `toCell`       | `String`         | `string`  | 오른쪽 아래 배치 셀(예: `"F10"`, 필수)                         |
-| `text`                     | `Option<String>` | `string?` | 도형 내부에 표시할 텍스트(선택)                                |
-| `fill_color` / `fillColor` | `Option<String>` | `string?` | `#` 없는 6자리 sRGB 16진수 채우기 색상(예: `"4472C4"`, 선택)   |
-| `line_color` / `lineColor` | `Option<String>` | `string?` | `#` 없는 6자리 sRGB 16진수 선 색상(예: `"2F528F"`, 선택)       |
-| `line_width` / `lineWidth` | `Option<f64>`    | `number?` | 선 너비(포인트 단위, `0`~`1584`, 선택)                         |
+| 필드 (Rust / TS)           | Rust 타입        | TS 타입   | 설명                                                                               |
+| -------------------------- | ---------------- | --------- | ---------------------------------------------------------------------------------- |
+| `shape_type` / `shapeType` | `ShapeType`      | `string`  | 프리셋 도형 타입(필수, [지원 도형 타입](#지원-도형-타입) 참고)                     |
+| `from_cell` / `fromCell`   | `String`         | `string`  | 왼쪽 위 배치 셀(예: `"B2"`, 필수)                                                  |
+| `to_cell` / `toCell`       | `String`         | `string`  | 오른쪽 아래 배치 셀(예: `"F10"`, 필수)                                             |
+| `text`                     | `Option<String>` | `string?` | 도형 내부에 표시할 텍스트(선택)                                                    |
+| `fill_color` / `fillColor` | `Option<String>` | `string?` | `RRGGBB` 또는 `AARRGGBB` 16진수 채우기 색상. `#`은 생략 가능(예: `"4472C4"`, 선택) |
+| `line_color` / `lineColor` | `Option<String>` | `string?` | 같은 형식의 선 색상(예: `"2F528F"`, 선택)                                          |
+| `line_width` / `lineWidth` | `Option<f64>`    | `number?` | 선 너비(포인트 단위, `0`~`1584`, 선택)                                             |
 
 
 동작 참고 사항
@@ -133,8 +134,8 @@ Rust의 `ShapeType::parse`)에 알 수 없는 도형 타입 문자열을 전달�
 필요하지 않습니다.
 
  -  각 도형은 `<xdr:twoCellAnchor>` 내부의 `<xdr:sp>` 요소로 기록됩니다.
- -  채우기 색상과 선 색상은 삽입 시 별도 형식 검증 없이 `#` 접두사가 없는 6자리
-    sRGB 16진수 문자열로 기록됩니다.
+ -  채우기 색상과 선 색상은 아무것도 변경하기 전에 검사합니다. `FF`가 아닌 알파
+    값은 채우기나 선의 투명도로 기록됩니다.
  -  선 너비는 내부적으로 포인트에서 EMU로 변환됩니다(`1`포인트 = `12,700` EMU).
  -  같은 워크시트에 여러 도형을 추가할 수 있으며 차트나 이미지와 함께 사용할 수
     있습니다.

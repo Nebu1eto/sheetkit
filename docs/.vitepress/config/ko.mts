@@ -78,6 +78,7 @@ function sidebarGuide(): DefaultTheme.SidebarItem[] {
         { text: 'Async-First 마이그레이션 (v0.5+)', link: '/ko/guide/migration-async-first' },
         { text: '1.0 마이그레이션', link: '/ko/guide/migration-v1' },
         { text: '1.1 마이그레이션', link: '/ko/guide/migration-v1-1' },
+        { text: '1.3 마이그레이션', link: '/ko/guide/migration-v1-3' },
       ],
     },
     {

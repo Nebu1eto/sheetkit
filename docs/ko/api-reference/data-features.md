@@ -184,11 +184,49 @@ wb.setCellHyperlink(
 );
 ~~~~
 
+### `set_cell_hyperlinks(sheet, links)` / `setCellHyperlinks(sheet, links, policy?)`
+
+한 번의 호출로 하이퍼링크 여러 개를 설정합니다. 결과는 각 항목에 대해
+`set_cell_hyperlink`를 순서대로 호출한 것과 같지만, 시트에 이미 있는 링크를 한
+번만 읽으므로 링크를 많이 설정할 때 사용하세요. 모든 항목을 먼저 검사하며,
+잘못된 항목이 있으면 해당 오류를 반환하고 시트를 변경하지 않습니다.
+
+Rust에서 각 항목은 셀, `HyperlinkType`, 선택적 표시 텍스트, 선택적 툴팁으로
+이루어진 튜플입니다. TypeScript에서 각 항목은 `cell`과
+[`JsHyperlinkOptions`](#jshyperlinkoptions-typescript)의 필드를 가진
+`JsCellHyperlink` 객체이며, `policy`는 모든 항목에 적용됩니다.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{HyperlinkType, Workbook};
+
+let mut wb = Workbook::new();
+wb.set_cell_hyperlinks(
+    "Sheet1",
+    &[
+        ("A1", HyperlinkType::External("https://example.com".into()), Some("Example"), None),
+        ("A2", HyperlinkType::Internal("Sheet1!C5".into()), None, Some("Go to C5")),
+    ],
+)?;
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+wb.setCellHyperlinks("Sheet1", [
+  { cell: "A1", linkType: "external", target: "https://example.com", display: "Example" },
+  { cell: "A2", linkType: "internal", target: "Sheet1!C5", tooltip: "Go to C5" },
+]);
+~~~~
+
 ### `get_cell_hyperlink(sheet, cell)` / `getCellHyperlink(sheet, cell)`
 
 셀의 하이퍼링크 정보를 가져옵니다. 하이퍼링크가 없으면 `None` / `null`을
 반환합니다. `cell`은 어떤 A1 표기로 지정해도 되므로 `"b2"`나 `"$B$2"`로도
-`"B2"`에 저장된 링크를 조회할 수 있습니다.
+`"B2"`에 저장된 링크를 조회할 수 있습니다. 파일에 위치가 따로 저장된 외부
+링크는 `target#location` 형태로 반환되며, `mailto:`는 대소문자와 관계없이
+이메일 링크로 인식합니다.
 
 **Rust:**
 
@@ -343,15 +381,21 @@ wb.addDataValidation("Sheet1", {
 유효성 검사 규칙은 다음 조건을 만족해야 합니다.
 
  -  TypeScript에서 `validationType`은 `none`, `list`, `whole`, `decimal`,
-    `date`, `time`, `textLength`, `custom` 중 하나여야 하며, 지원하지 않는 값은
-    오류를 반환합니다.
- -  `sqref`는 `"A1:B10"`처럼 유효한 셀 범위여야 합니다.
+    `date`, `time`, `textLength`, `custom` 중 하나여야 합니다.
+    `validationType`, `operator`, `errorStyle`에 알 수 없는 값을 지정하면
+    오류를 던집니다.
+ -  `sqref`는
+    [조건부 서식 범위](#set-conditional-format-sheet-sqref-rules-setconditionalformat-sheet-sqref-rules)의
+    규칙을 따릅니다. 하나 이상의 셀이나 범위를 지정할 수 있고, 열 전체와 행
+    전체는 `A1:A1048576`이나 `A2:XFD5` 형태로 저장됩니다. 그 밖의 텍스트는
+    `InvalidReference`를 반환합니다.
  -  `none` 이외의 유형에는 `formula1`이 필수입니다.
  -  `between`과 `notBetween` 연산자에는 `formula2`도 필수입니다.
 
 ### `get_data_validations(sheet)` / `getDataValidations(sheet)`
 
-시트에 설정된 모든 데이터 유효성 검사 규칙을 가져옵니다.
+시트에 설정된 모든 데이터 유효성 검사 규칙을 가져옵니다. 비교 규칙인데 파일에
+연산자가 없으면 `between`으로 반환합니다.
 
 **Rust:**
 
@@ -367,7 +411,8 @@ const validations = wb.getDataValidations("Sheet1");
 
 ### `remove_data_validation(sheet, sqref)` / `removeDataValidation(sheet, sqref)`
 
-`sqref` 범위로 지정한 데이터 유효성 검사 규칙을 삭제합니다.
+`sqref` 범위로 지정한 데이터 유효성 검사 규칙을 삭제합니다. 설정할 때 쓴 형태와
+저장된 형태를 모두 사용할 수 있습니다.
 
 **Rust:**
 
@@ -454,12 +499,15 @@ camelCase 문자열을 반환합니다.
 메모를 추가하면 SheetKit이 자동으로 VML 드로잉
 파트(`xl/drawings/vmlDrawingN.vml`)와 워크시트 XML의 `<legacyDrawing>` 참조를
 생성해 Excel에서 메모 팝업 상자가 올바르게 표시됩니다. 기존 VML 파트는 저장 후
-다시 열 때도 보존되며, 시트의 모든 메모를 삭제하면 관련 VML 파트와 관계도
-자동으로 정리됩니다.
+다시 열 때도 보존됩니다. 메모를 추가하거나 제거해도 다른 메모 상자의 크기,
+위치, 모양은 바뀌지 않습니다. 메모 드로잉은 시트의 마지막 메모와 양식 컨트롤이
+제거될 때 함께 제거됩니다.
 
 ### `add_comment(sheet, config)` / `addComment(sheet, config)`
 
-셀에 레거시 메모를 추가합니다.
+셀에 레거시 메모를 추가합니다. `cell`에는 `"b2"`나 `"$B$2"`처럼 모든 A1 표기를
+사용할 수 있으며 `"B2"`로 저장됩니다. 단일 셀이 아닌 텍스트는
+`InvalidCellReference`를 반환합니다.
 
 **Rust:**
 
@@ -596,7 +644,10 @@ wb.removeAutoFilter("Sheet1");
 
 ### `set_conditional_format(sheet, sqref, rules)` / `setConditionalFormat(sheet, sqref, rules)`
 
-대상 범위(`sqref`)에 하나 이상의 조건부 서식 규칙을 적용합니다.
+대상 범위(`sqref`)에 하나 이상의 조건부 서식 규칙을 적용합니다. 색상이
+잘못되었거나 색조 또는 데이터 막대에 색상이 빠져 있으면 `InvalidArgument`를
+반환합니다. `apply_stream_writer`로 연결한 시트는 `StreamedSheetMutation`을
+반환합니다.
 
 `sqref` 정규화는 다음 규칙을 따릅니다.
 
@@ -678,7 +729,8 @@ wb.setConditionalFormat("Sheet1", "A1:A100", [{
 ### `get_conditional_formats(sheet)` / `getConditionalFormats(sheet)`
 
 시트의 모든 조건부 서식 규칙을 가져옵니다. 각 `sqref`는 저장된 형태로
-반환되므로 `"A:A"`로 설정한 규칙은 `"A1:A1048576"`을 반환합니다.
+반환되므로 `"A:A"`로 설정한 규칙은 `"A1:A1048576"`을 반환합니다. 색상은 대문자
+16진수 8자리로 반환됩니다.
 
 반환되는 규칙마다 참조하는 차등 서식(`dxf`)이 복사됩니다. `untrusted`
 워크북에서는 같은 차등 서식을 처음 참조한 뒤 반복 복사하는 분량이 호출당 256
@@ -737,12 +789,12 @@ wb.deleteConditionalFormat("Sheet1", "A1:A100");
 `ConditionalStyle` / `JsConditionalStyle`은 조건 일치 시 적용할 차등
 서식(`dxf`)을 정의합니다.
 
-| 필드 (Rust / TS)           | Rust 타입             | TS 타입          | 설명                         |
-| -------------------------- | --------------------- | ---------------- | ---------------------------- |
-| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | 글꼴 재정의                  |
-| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | 채우기 재정의                |
-| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | 테두리 재정의                |
-| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | 사용자 지정 숫자 서식 재정의 |
+| 필드 (Rust / TS)           | Rust 타입             | TS 타입          | 설명                                                                                                      |
+| -------------------------- | --------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `font` / `font`            | `Option<FontStyle>`   | `JsFontStyle?`   | 글꼴 재정의                                                                                               |
+| `fill` / `fill`            | `Option<FillStyle>`   | `JsFillStyle?`   | 채우기 재정의. `fg_color` / `fgColor`만 지정한 단색 채우기는 다시 읽을 때 같은 색상이 배경색으로도 반환됨 |
+| `border` / `border`        | `Option<BorderStyle>` | `JsBorderStyle?` | 테두리 재정의                                                                                             |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?`        | 사용자 지정 숫자 서식 재정의                                                                              |
 
 ### 규칙 유형 (17종)
 
@@ -870,6 +922,9 @@ wb.setConditionalFormat("Sheet1", "D2:D100", [{
     기록합니다. 지원하는 함수는 `sum`, `min`, `max`, `average`, `count`,
     `countNums`, `stdDev`, `var`, `none`이며, 그 밖의 값은 `InvalidArgument`
     오류를 반환합니다.
+ -  **열:** 열 이름은 비어 있거나 대소문자 구분 없이 중복되어서는 안 됩니다.
+    범위는 시트의 다른 테이블과 겹칠 수 없습니다. 두 경우 모두
+    `InvalidArgument`를 반환합니다.
  -  **기존 수식 보존:** 기존 파일의 `calculatedColumnFormula`와
     `totalsRowFormula`는 저장 후 다시 열 때도 보존되지만, 아직 `TableConfig`로
     직접 설정할 수는 없습니다.
@@ -938,8 +993,8 @@ for (const t of tables) {
 
 ### `delete_table(sheet, name)` / `deleteTable(sheet, name)`
 
-시트에서 이름으로 테이블을 삭제합니다. 해당 시트에 테이블이 없으면 오류를
-반환합니다.
+시트에서 이름으로 테이블을 삭제합니다. 해당 시트에 테이블이 없거나 슬라이서가
+아직 사용 중이면 오류를 반환합니다. 이 경우 슬라이서를 먼저 삭제하세요.
 
 **Rust:**
 
@@ -1010,6 +1065,11 @@ TypeScript 바인딩은 워크시트 데이터를 일반 형식으로 변환하�
 
 시트를 객체 배열로 변환합니다. 기본적으로 첫 번째 행의 열 헤더를 객체 키로, 각
 행의 셀 값을 속성 값으로 매핑합니다.
+
+첫 번째 행을 헤더로 사용할 때 빈 헤더 셀의 키는 해당 열 문자가 되고, 앞선
+열에서 이미 사용한 헤더에는 `_2`, `_3` 같은 접미사가 붙으며 이미 사용 중인
+이름은 건너뜁니다. 예를 들어 헤더가 `x`, `x`이고 C열이 빈 셀이면 키는 `x`,
+`x_2`, `C`가 됩니다. 두 순회 모드 모두 이 규칙을 따릅니다.
 
 ~~~~ typescript
 import { Workbook } from "@sheetkit/node";

@@ -32,7 +32,7 @@ flowchart TD
 
 ### sheetkit-xml
 
-`sheetkit-xml`은 29개 모듈에 걸쳐 저수준 XML 스키마 구조체와 직접 스트리밍
+`sheetkit-xml`은 31개 모듈에 걸쳐 저수준 XML 스키마 구조체와 직접 스트리밍
 리더/라이터를 제공합니다. 주요 OOXML 파트와 XML 보조 모듈은 다음과 같습니다.
 
 | 모듈                                                                                                                           | 역할                                                                                    |
@@ -46,6 +46,7 @@ flowchart TD
 | `chart.rs`, `drawing.rs`, `theme.rs`                                                                                           | DrawingML 차트, 고정 위치(앵커), 도형, 이미지 참조, 테마 색상                           |
 | `comments.rs`, `threaded_comment.rs`, `doc_props.rs`                                                                           | 기존 셀 메모, 스레드 댓글, Core/App/Custom 문서 속성                                    |
 | `pivot_table.rs`, `pivot_cache.rs`, `table.rs`, `slicer.rs`, `sparkline.rs`, `control.rs`                                      | 피벗 테이블, 피벗 캐시, 테이블, 슬라이서, 스파크라인, 양식 컨트롤                       |
+| `raw.rs`, `worksheet_capture.rs`                                                                                               | 범용 XML 조각, 보관된 파트 텍스트, 모델에 없는 워크시트 내용 수집                       |
 | `namespaces.rs`, `namespace_resolver.rs`, `element_budget.rs`, `serde_emulation.rs`, `boolean.rs`, `cell_ref.rs`, `xstring.rs` | OOXML 네임스페이스 상수, 건너뛴 이벤트 한도, XML 정규화, 셀 참조 파싱, 문자열 보조 함수 |
 
 대부분의 스키마 구조체는 XML 요소와 속성 매핑을 위해 `quick-xml` 속성과 함께
@@ -55,24 +56,24 @@ flowchart TD
 
 ### sheetkit-core
 
-모든 스프레드시트 로직은 `sheetkit-core`에 있으며, 5개의 모듈
-디렉터리(`workbook/`, `formula/`, `crypt/`, `output/`, `utils/`)와 43개의
-최상위 `.rs` 모듈로 구성됩니다. 중심이 되는 `Workbook` 타입은 `workbook/`
-디렉터리에 구현되어 있습니다.
+모든 스프레드시트 로직은 `sheetkit-core`에 있으며, 6개의 모듈
+디렉터리(`workbook/`, `formula/`, `numfmt/`, `crypt/`, `output/`, `utils/`)와
+46개의 최상위 `.rs` 모듈로 구성됩니다. 중심이 되는 `Workbook` 타입은
+`workbook/` 디렉터리에 구현되어 있습니다.
 
 다음 표는 모듈 디렉터리와 주요 모듈 그룹을 요약한 것입니다.
 
-| 모듈 / 디렉터리                                                                                                                                              | 역할                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workbook/`                                                                                                                                                  | `Workbook` 상태, 패키지 I/O(`io.rs`), `open_options.rs`, 리소스 한도(`budget.rs`), 지연 보조 파트 로드(`aux_parts.rs`), 패키지 소스 추적(`source.rs`, `package_reader.rs`), 셀/시트/드로잉/기능 연산, 리더/라이터 차분 테스트(`io/`) |
-| `cell.rs`, `date_serial.rs`, `cell_ref_shift.rs`, `sst.rs`                                                                                                   | `CellValue` 열거형, `jiff::civil::Date`/`DateTime` 경계를 포함한 Excel 날짜 시리얼 번호 연산, 셀 참조 이동, `HashMap` 기반 O(1) SST 중복 제거                                                                                        |
-| `sheet.rs`, `row.rs`, `col.rs`, `merge.rs`, `workbook_paths.rs`                                                                                              | 시트 관리, 행/열 연산 및 반복자, 병합 셀 범위, OOXML 파트 경로 해석                                                                                                                                                                  |
-| `style.rs`, `numfmt.rs`, `rich_text.rs`, `theme.rs`, `conditional.rs`                                                                                        | 자동 XF 중복 제거를 포함한 스타일 시스템, 숫자 서식, 서식 있는 텍스트 런, 테마 색상, DXF 레코드를 사용하는 17가지 조건부 서식 규칙                                                                                                   |
-| `chart.rs`, `image.rs`, `shape.rs`, `sparkline.rs`, `slicer.rs`, `control.rs`                                                                                | 57가지 차트 유형, DrawingML 고정 위치를 사용하는 11가지 이미지 형식, 도형, 스파크라인, 슬라이서, 양식 컨트롤                                                                                                                         |
-| `comment.rs`, `threaded_comment.rs`, `vml.rs`, `table.rs`, `validation.rs`, `hyperlink.rs`, `defined_names.rs`, `doc_props.rs`, `page_layout.rs`, `pivot.rs` | VML 기반 기존 메모, 스레드 댓글, 테이블 및 자동 필터, 데이터 유효성 검사, 하이퍼링크, 정의된 이름, 문서 속성, 페이지 레이아웃, 피벗 테이블                                                                                           |
-| `stream.rs`, `stream_reader.rs`, `raw_transfer.rs`, `raw_transfer_v2.rs`, `raw_transfer_write.rs`, `traversal.rs`, `render.rs`                               | 순방향 `StreamWriter`, 제한된 메모리로 동작하는 `SheetStreamReader`, 바이너리 FFI 버퍼 코덱(SKRD v1 및 SKR2 v2/v3), 시트 순회 제한, SVG 렌더링                                                                                       |
-| `protection.rs`, `crypt/`, `vba.rs`, `trust.rs`, `resource.rs`, `save.rs`, `error.rs`                                                                        | 워크북/시트 보호, Agile/Standard 암호화(`encryption` 기능 활성화 시 `crypt/`), VBA 검증, 신뢰 수준 프로필, `ResourceLimitError` 검사, 저장 옵션/제한, `Error` 열거형                                                                 |
-| `output/`, `utils/`                                                                                                                                          | CSV 내보내기(`output/csv.rs`), 출력 한도(`output/budget.rs`), 셀 참조 보조 함수(`utils/cell_ref.rs`), 공유 상수, XML 문자 필터링(`utils/xml_output.rs`)                                                                              |
+| 모듈 / 디렉터리                                                                                                                                              | 역할                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workbook/`                                                                                                                                                  | `Workbook` 상태, 패키지 I/O(`io.rs`와 `io/open/`, `io/save/`), `open_options.rs`, 리소스 한도(`budget.rs`), 지연 보조 파트 로드(`aux_parts.rs`), 패키지 소스 추적(`source.rs`, `package_reader.rs`), 시트 및 구조 편집(`sheet_ops/`), 참조 순회(`ref_holders/`), 드로잉 문서(`drawing_doc.rs`), 차트 참조(`raw_chart.rs`), `data/`(계산, 속성, 피벗, 슬라이서, 스파크라인), `features/`(메모, 링크, 레이아웃, 이름, 보호, 테이블, 규칙, 컨트롤) |
+| `cell.rs`, `date_serial.rs`, `cell_ref_shift.rs`, `sst.rs`                                                                                                   | `CellValue` 열거형, `jiff::civil::Date`/`DateTime` 경계를 포함한 Excel 날짜 시리얼 번호 연산, 셀 참조 이동, `HashMap` 기반 O(1) SST 중복 제거                                                                                                                                                                                                                                                                                                   |
+| `sheet.rs`, `row.rs`, `col.rs`, `merge.rs`, `workbook_paths.rs`                                                                                              | 시트 관리, 행/열 연산 및 반복자, 병합 셀 범위, OOXML 파트 경로 해석                                                                                                                                                                                                                                                                                                                                                                             |
+| `style.rs`, `color.rs`, `numfmt.rs`(`numfmt/` 포함), `rich_text.rs`, `theme.rs`, `conditional.rs`                                                            | 자동 XF 중복 제거를 포함한 스타일 시스템, 색상 파싱, 숫자 서식 토크나이저와 렌더러, 서식 있는 텍스트 런, 테마 색상, DXF 레코드를 사용하는 17가지 조건부 서식 규칙                                                                                                                                                                                                                                                                               |
+| `chart.rs`, `image.rs`, `shape.rs`, `sparkline.rs`, `slicer.rs`, `control.rs`                                                                                | 57가지 차트 유형, DrawingML 고정 위치를 사용하는 11가지 이미지 형식, 도형, 스파크라인, 슬라이서, 양식 컨트롤                                                                                                                                                                                                                                                                                                                                    |
+| `comment.rs`, `threaded_comment.rs`, `vml.rs`, `table.rs`, `validation.rs`, `hyperlink.rs`, `defined_names.rs`, `doc_props.rs`, `page_layout.rs`, `pivot.rs` | VML 기반 기존 메모, 스레드 댓글, 테이블 및 자동 필터, 데이터 유효성 검사, 하이퍼링크, 정의된 이름, 문서 속성, 페이지 레이아웃, 피벗 테이블                                                                                                                                                                                                                                                                                                      |
+| `stream.rs`, `stream_reader.rs`, `raw_transfer.rs`, `raw_transfer_v2.rs`, `raw_transfer_common.rs`, `raw_transfer_write.rs`, `traversal.rs`, `render.rs`     | 순방향 `StreamWriter`, 제한된 메모리로 동작하는 `SheetStreamReader`, 시트 스캔 코드를 공유하는 바이너리 FFI 버퍼 코덱(SKRD v1 및 SKR2 v2/v3), 시트 순회 제한, SVG 렌더링                                                                                                                                                                                                                                                                        |
+| `protection.rs`, `crypt/`, `cfb_util.rs`, `vba.rs`, `trust.rs`, `resource.rs`, `save.rs`, `error.rs`                                                         | 워크북/시트 보호, Agile/Standard 암호화(`encryption` 기능 활성화 시 `crypt/`), 복합 파일 검사, VBA 추출, 신뢰 수준 프로필, `ResourceLimitError` 검사, 저장 옵션/제한, `Error` 열거형                                                                                                                                                                                                                                                            |
+| `output/`, `utils/`                                                                                                                                          | CSV 내보내기(`output/csv.rs`), 출력 한도(`output/budget.rs`), 셀 참조 보조 함수(`utils/cell_ref.rs`), 십진수 반올림(`utils/decimal.rs`), 텍스트 길이 제한(`utils/text_limits.rs`), 공유 상수, XML 문자 필터링(`utils/xml_output.rs`)                                                                                                                                                                                                            |
 
 `formula/` 디렉터리는 다음 모듈들에 걸쳐 수식 파싱, 사용량 제한, 계산을
 구현합니다.
@@ -82,14 +83,15 @@ flowchart TD
 | `parser.rs`                          | AST를 생성하는 `nom` 기반 수식 파서(네이티브 재귀 대신 명시적인 힙 스택으로 중첩 식 처리)                                                           |
 | `ast.rs`                             | AST 노드 타입(`BinaryOp`, `UnaryOp`, `FunctionCall`, `CellRef`, `RangeRef`, `Literal` 등)                                                           |
 | `eval.rs`                            | `CellDataProvider` 트레이트를 사용하는 수식 계산기(`calculate_all()`은 의존성 그래프를 구축해 Kahn 알고리즘으로 위상 정렬 순서대로 계산)            |
+| `shared.rs`                          | 공유 수식: 시트에 있는 그룹의 인덱스, 각 멤버의 텍스트, 일반 수식으로의 변환                                                                        |
 | `budget.rs`, `range_differential.rs` | 수식 범위 읽기 한도 및 희소/밀집 계산 결과를 비교하는 차분 테스트                                                                                   |
 | `functions/`                         | 함수 디스패치 테이블(`mod.rs`), 밀집 참조 보조 모듈, 수학/통계/논리/텍스트/변환/정보/날짜 및 시간/조회/재무/공학 164개 함수를 구현한 11개 함수 모듈 |
 
 ### sheetkit(파사드)
 
-`sheetkit`은 공개 API를 재내보내는 파사드 크레이트입니다. `lib.rs`에서
-`sheetkit_core::*`를 재내보내므로 Rust 사용자는 `sheetkit` 크레이트 하나에만
-의존해 전체 공개 API를 사용할 수 있습니다.
+`sheetkit`은 공개 파사드 크레이트입니다. `lib.rs`는 `sheetkit-core`에서
+지원하는 타입과 함수를 이름으로 지정해 재내보냅니다. `sheetkit-core`와
+`sheetkit-xml`의 그 밖의 항목은 이 문서에서 언급하지 않는 한 내부용입니다.
 
 ### sheetkit-node (packages/sheetkit)
 
@@ -111,6 +113,9 @@ Node.js 바인딩은 `compat-mode` 없는 napi-rs v3을 사용하며, Rust 네�
     제공하는 `SheetData` 클래스입니다.
  -  **`open-options.ts`**: 공개 `OpenOptions`를 바인딩 내부 표현으로
     정규화합니다.
+ -  **`export-json.ts`, `export-csv.ts`, `export-html.ts`, `export-common.ts`,
+    `import-json.ts`, `column-names.ts`**: `toJSON`, `toCSV`, `toHTML`,
+    `fromJSON`의 구현 코드입니다. 이 모듈들은 내부용입니다.
  -  **`platform.ts`**: 런타임별 호출(UTF-8 길이 계산과 디코딩, 복사 없는 바이트
     뷰, `Proxy` 감지, 어설션)을 `Buffer`, `node:buffer`, `node:util/types`,
     `node:assert`로 연결하는 플랫폼 경계 모듈입니다.
@@ -164,11 +169,11 @@ flowchart LR
         `configure`로 옵션을 설정하고 `files`로 파일 시스템에 접근할 수
         있습니다.
  -  **`@sheetkit/browser`**: `scripts/copy-wrapper.ts`가 `packages/sheetkit`의
-    `index.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`를
-    `src/`로 복사하고 `./binding.js` 임포트를 `@sheetkit/wasm`으로 바꿉니다.
-    `src/platform.ts`는 웹 API(`TextDecoder`, `Uint8Array`)로 플랫폼 경계
-    모듈을 구현하며, 브라우저는 프록시를 검사할 수 없으므로 `isProxy`는 항상
-    `false`를 반환합니다. TypeScript 선언 일치 여부는
+    `index.ts`와 `platform.ts`를 제외한 나머지 래퍼 모듈을 `src/`로 복사하고
+    `./binding.js` 임포트를 `@sheetkit/wasm`으로 바꿉니다. `src/platform.ts`는
+    웹 API(`TextDecoder`, `Uint8Array`)로 플랫폼 경계 모듈을 구현하며,
+    브라우저는 프록시를 검사할 수 없으므로 `isProxy`는 항상 `false`를
+    반환합니다. TypeScript 선언 일치 여부는
     `packages/sheetkit/__test__/declarations/consumer.ts`를 브라우저 선언
     파일에 대해 컴파일하여(`typecheck:declarations`) 검증합니다.
 
@@ -216,11 +221,47 @@ WebAssembly에서 네이티브 재귀는 모듈이 크기를 조절할 수 없�
 `DeferredAuxParts`에 지연 보관합니다. `ReadMode::Eager`에서는 여는 시점에
 선택된 워크시트를 즉시 파싱합니다.
 
-`save()` 시에는 대상과 같은 디렉터리에 임시 ZIP 아카이브를 작성한 뒤 대상 파일
-위로 원자적으로 이름을 바꿔 덮어씁니다. 수정되지 않은 지연 파트와 변경되지 않은
-시트는 원본 패키지에서 바로 복사하며, 수정된 시트는 `sheet_writer`로,
+`save()` 시에는 먼저 저장 계획(`io/save/plan.rs`)을 만듭니다. 워크시트, 스타일,
+메모, 드로잉, 피벗 테이블 등 각 파트 계열이 자신의 파트를 계획에 추가합니다.
+모든 파트 경로, 콘텐츠 타입, 관계를 저장 계획이 관리하므로 두 파트가 같은
+경로를 차지할 수 없고, 존재하는 파트에 대해서만 관계를 기록하며, 같은 내용을 두
+번 저장하면 같은 바이트가 나옵니다. 그런 다음 계획된 파트를 대상과 같은
+디렉터리의 임시 파일에 쓰고 대상 파일 위로 원자적으로 이름을 바꿔 덮어씁니다.
+변경되지 않은 파트는 원본 패키지에서 복사하고, 수정된 시트는 `sheet_writer`로,
 스트리밍된 시트는 임시 파일의 행 바이트를 복사해 기록합니다. 파일과 디렉터리의
 저장소 플러시는 `SaveOptions::durable`을 설정한 경우에만 수행합니다.
+
+### 모델에 없는 내용 유지
+
+타입 모델은 OOXML 스키마의 일부만 다룹니다. 나머지는 다음 네 가지 방식으로
+유지합니다.
+
+ -  **XML 조각**(`sheetkit_xml::raw::XmlFragment`)은 요소 하나의 하위 트리를
+    이름, 속성, 텍스트와 함께 저장합니다. 모델은 확장 목록처럼 해석하지 않는
+    요소를 조각으로 보관합니다. 조각에 필요한 네임스페이스 접두사는 조각 자체에
+    선언하므로 새 위치에서도 유효합니다. 조각은 최대 128단계까지 중첩할 수
+    있으며 파싱 요소 제한에 포함됩니다.
+ -  **파트 소스**(`raw::PartSource`)는 파싱한 모델과 함께 파트의 원본 텍스트를
+    보관합니다. 저장할 때 모델을 원래 상태와 비교해 바뀐 것이 없으면 원본
+    텍스트를 기록합니다.
+ -  **워크시트 수집과 오버레이**: `worksheet_capture`는 워크시트 모델에 없는
+    요소를 스키마 순서상의 위치와 함께 수집합니다. 저장할 때
+    `WorksheetOverlay`는 시트에서 SheetKit이 다른 곳에서 관리하는 부분(메모
+    드로잉, 테이블, 컨트롤, 확장 목록)만 교체합니다.
+ -  **드로잉 문서**(`workbook/drawing_doc.rs`)는 모델에서 드로잉을 다시 만들지
+    않습니다. `DrawingDoc`은 파트의 텍스트와 앵커 인덱스를 보관합니다. 편집은
+    개별 구간을 삽입, 제거, 변경할 뿐 다른 바이트는 건드리지 않습니다.
+
+### 참조와 구조 편집
+
+행과 열을 삽입하거나 제거하고 시트 이름을 바꾸거나 시트를 삭제하면, 셀이나
+시트를 가리키는 모든 곳이 바뀝니다. 이 위치들을 순회하는 코드는
+`workbook/ref_holders.rs` 한 곳에 있으며 수식, 정의된 이름, 규칙, 링크, 메모,
+드로잉, 차트, 양식 컨트롤, 조각으로 보관된 요소를 다룹니다. 각 작업은 참조마다
+유지, 교체, 제거 중 무엇을 할지 답하는 visitor를 제공합니다. 순회는 두 번
+실행됩니다. 처음에는 아무것도 바꾸지 않고 검사만 하고, 그다음에 결과를
+적용하므로 편집이 실패해도 워크북은 바뀌지 않습니다. 셀 주소를 저장하는 위치를
+새로 만들면 이 순회에 추가해야 합니다. 피벗 테이블은 포함되지 않습니다.
 
 ### SharedStrings(SST)
 
@@ -233,9 +274,9 @@ WebAssembly에서 네이티브 재귀는 모듈이 크기를 조절할 수 없�
 ### 스타일 중복 제거
 
 `add_style()`이 호출되면 스타일 구성 요소(글꼴, 채우기, 테두리, 정렬, 숫자
-서식, 보호)를 각각 기존 레코드와 대조합니다. 모든 구성 요소가 기존 XF(셀 서식)
-레코드와 일치하면 중복 레코드를 만들지 않고 기존 인덱스를 반환하여
-`styles.xml`을 간결하게 유지합니다.
+서식, 보호)를 각각 기존 레코드와 대조하며, `Style`로 표현할 수 없는 속성도
+비교합니다. 모든 구성 요소가 기존 XF(셀 서식) 레코드와 일치하면 중복 레코드를
+만들지 않고 기존 인덱스를 반환하여 `styles.xml`을 간결하게 유지합니다.
 
 ### CellValue와 날짜 감지
 
@@ -246,7 +287,9 @@ WebAssembly에서 네이티브 재귀는 모듈이 크기를 조절할 수 없�
 TypeScript에서는 `dateInterpretation: 'numFmt'`)이 활성화됩니다. 숫자
 셀(`t="n"` 또는 타입 미지정)의 스타일이 내장 날짜 서식 ID(`14..=22`,
 `45..=47`)나 날짜/시간 토큰이 포함된 사용자 지정 서식을 참조하면
-`CellValue::Date(serial_number)`로 반환합니다.
+`CellValue::Date(serial_number)`로 반환합니다. 시리얼은 모든 워크북에서
+1900년부터 셉니다. 1904 워크북의 셀은 읽고 쓸 때 변환하며, 수식은 저장된
+시리얼을 그대로 사용합니다.
 `DateInterpretation::CellType`(`dateInterpretation: 'cellType'`)을 지정하면
 숫자 셀은 서식과 무관하게 `CellValue::Number`로 유지되고 `t="d"` 셀만
 `CellValue::Date`로 반환됩니다. Excel 날짜 시리얼 번호 연산은
@@ -269,7 +312,12 @@ TypeScript에서는 `dateInterpretation: 'numFmt'`)이 활성화됩니다. 숫�
 
 `calculate_all()`은 모든 수식 셀의 방향 의존성 그래프를 구축하고 Kahn
 알고리즘으로 위상 정렬한 뒤 리프에서 루트 순서로 계산하며, 순환 참조를 감지하면
-오류로 보고합니다.
+오류로 보고합니다. 계산기가 지원하지 않는 구문이 있는 수식은 저장된 결과가
+있으면 평가하지 않습니다. `evaluate_formula()`는 참조된 각 수식을 필요할 때 한
+번씩, 깊은 재귀 없이 평가하므로 긴 셀 체인도 네이티브 스택을 소진하지 않습니다.
+
+Excel이 셀에 표시하는 실패는 `CellValue::Error` 값으로 전달됩니다. `Err`는
+제한, 순환 참조, 구문 오류에만 사용하므로 `IFERROR`가 이를 숨길 수 없습니다.
 
 ### 조건부 서식
 
@@ -338,7 +386,8 @@ TypeScript 양쪽에서 정적 타입 안전성을 유지합니다.
 워크시트 파트는 `quick-xml`의 저수준 이벤트 리더(`sheet_reader`)로 한 번의
 패스로 읽습니다. `sheetData` 내부의 행과 셀은 타입이 지정된 모델로 직접
 변환하고, `sheetData` 앞(head)과 뒤(tail) 요소 및 예외적인 폴백 셀은
-`quick-xml`의 `serde` 역직렬화기로 파싱합니다. 직접 리더는 XML 1.0의
+`quick-xml`의 `serde` 역직렬화기로 파싱합니다. 모델에 없는 요소가 있는 파트는
+두 번째 패스에서 그 요소들을 조각으로 수집합니다. 직접 리더는 XML 1.0의
 텍스트/속성 정규화와 `conditionalFormatting`이 `sheetData` 뒤에 오는 Excel 표준
 스키마 순서를 구현합니다.
 
@@ -474,6 +523,9 @@ SheetKit은 Rust, Node.js, WebAssembly, 실제 브라우저 환경에 걸쳐 동
     `workbook/io/writer_differential.rs`, `formula/range_differential.rs`가
     직접 경로와 `serde` XML 경로 간 일치 여부 및 희소/밀집 범위 계산 일치
     여부를 검증합니다.
+ -  **패키지 보존 테스트**: `crates/sheetkit-core/tests/package_fidelity.rs`는
+    SheetKit이 모델링하지 않는 내용으로 채운 워크북을 편집하고, 저장 과정에서
+    하나라도 사라지면 실패합니다.
  -  **Node.js Vitest 스위트**: `packages/sheetkit/__test__/` 아래 여러 스펙
     파일이 핵심 워크북 API, 스타일, 차트, 스트리밍, 버퍼 코덱, 신뢰 수준 제한,
     암호화, 보안 불변식을 검증합니다(`pnpm test`).

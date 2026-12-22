@@ -123,7 +123,9 @@ console.log('Style ID:', currentStyle);
 색상은 두 언어 모두에서 세 가지 형식을 지원합니다.
 
  -  **RGB 16진수**: Rust에서는 `StyleColor::Rgb("#FF0000".into())`,
-    TypeScript에서는 `"#FF0000"`을 사용합니다.
+    TypeScript에서는 `"#FF0000"`을 사용합니다. `#`이 있거나 없는 16진수 6자리
+    또는 8자리(`RRGGBB`, `AARRGGBB`)를 받으며, getter는 대문자
+    8자리(`"FFFF0000"`)를 반환합니다. 그 밖의 텍스트는 오류가 됩니다.
  -  **테마 인덱스**: Rust에서는 `StyleColor::Theme(1)`, TypeScript에서는
     `"theme:1"`을 사용합니다.
  -  **인덱스 색상**: Rust에서는 `StyleColor::Indexed(8)`, TypeScript에서는
@@ -219,9 +221,10 @@ fn main() -> sheetkit::Result<()> {
 ----
 
 `AlignmentStyle`(TypeScript에서는 `JsAlignmentStyle`)로 텍스트
-맞춤(`horizontal`, `vertical`), 줄 바꿈(`wrap_text` / `wrapText`), 회전
-각도(`text_rotation` / `textRotation`), 들여쓰기(`indent`), 셀 맞춤
-축소(`shrink_to_fit` / `shrinkToFit`)를 제어합니다.
+맞춤(`horizontal`, `vertical`), 줄 바꿈(`wrap_text` / `wrapText`),
+회전(`text_rotation` / `textRotation`, 0~180도 또는 세로로 쌓은 텍스트는 255),
+들여쓰기(`indent`, 최대 250), 셀 맞춤 축소(`shrink_to_fit` / `shrinkToFit`)를
+제어합니다.
 
  -  **가로 정렬 값**: `General`, `Left`, `Center`, `Right`, `Fill`, `Justify`,
     `CenterContinuous`, `Distributed`를 지원하며, TypeScript에서는

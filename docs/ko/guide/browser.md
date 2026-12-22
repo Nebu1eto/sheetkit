@@ -166,7 +166,7 @@ import { configure } from '@sheetkit/browser/configure';
 
 configure({
   wasm: new URL('/static/sheetkit.wasm', location.href),
-  timeZone: 'Asia/Seoul',
+  timeZone: 'Europe/Berlin',
 });
 
 const { Workbook } = await import('@sheetkit/browser');
@@ -244,10 +244,8 @@ worker.onmessage = async (event) => {
 로드하지 않습니다. `postMessage`의 두 번째 인자로 `[bytes]`를 넘기면 복사 없이
 `ArrayBuffer`가 워커로 전달됩니다.
 
-WebKit과 Safari에서는 모듈 워커의 호출 스택이 일반 페이지보다 작아 재귀 수식
-평가 깊이가 제한됩니다. Safari 모듈 워커에서는 허용된 가장 깊은 수식 체인이 이
-스택의 최대 78%를 사용했지만, 일반 페이지에서는 같은 입력이 최대 약 6%만
-사용했습니다. 자세한 내용은
+WebKit과 Safari에서는 모듈 워커의 호출 스택이 일반 페이지보다 작아, 수식
+하나에서 연산자와 함수를 중첩할 수 있는 깊이가 제한됩니다. 자세한 내용은
 [WebAssembly에서는 수식 평가 깊이에 상한이 있습니다](./known-limitations.md#webassembly에서는-수식-평가-깊이에-상한이-있습니다)를
 참고하세요.
 
@@ -356,9 +354,10 @@ JavaScript 힙에 할당됩니다.
     모든 호출이 `code: 'GenericFailure'` 오류를 던집니다. 보유한 워크북을
     버리고 페이지나 워커를 다시 로드하세요. Node.js에서는 해당 호출 하나만
     오류로 끝납니다.
- -  **얕은 수식 평가 깊이:** 긴 수식 셀 체인에 `evaluateFormula`를 호출하면
-    Node.js에서는 성공하는 경우에도 `nesting_depth` 리소스 제한 오류(한도
-    2,600)로 멈춥니다. `calculateAll`은 영향을 받지 않습니다.
+ -  **얕은 수식 중첩:** `1+SUM(1+SUM(...))`를 55단계 넘게 중첩하는 것처럼
+    연산자와 함수를 깊이 중첩한 수식은 Node.js에서는 성공하더라도
+    `nesting_depth` 리소스 제한 오류(한도 2,600)로 멈춥니다. 수식 셀이 이어지는
+    체인은 영향을 받지 않습니다.
     [WebAssembly에서는 수식 평가 깊이에 상한이 있습니다](./known-limitations.md#webassembly에서는-수식-평가-깊이에-상한이-있습니다)를
     참고하세요.
  -  **`Proxy` 미거부:** Node.js의 `fromJSON`은 행으로 전달된 `Proxy`를

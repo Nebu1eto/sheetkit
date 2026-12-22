@@ -73,6 +73,11 @@ await wb.save("output.xlsx");
 > **참고(Node.js):** `wb.save(path)`는 비동기이며 `Promise<void>`를 반환합니다.
 > 동기 실행이 필요하면 `wb.saveSync(path)`를 사용하세요.
 
+워크북의 비동기 저장이 진행 중일 때 워크북을 변경하는 메서드를 호출하면
+`workbook has an async save operation in progress` 오류를 던집니다.
+`getComments`와 `getFormControls`도 워크북에 파트를 로드할 수 있으므로 같은
+오류를 던집니다. 그 밖의 getter와 추가 저장은 정상적으로 동작합니다.
+
 ### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits?, options?)`
 
 경로 기반 저장은 대상 디렉터리에 `.sheetkit-*` 임시 파일을 먼저 쓴 뒤 대상
@@ -211,7 +216,9 @@ const buf2: Buffer = wb.writeBufferSync();
 
 ### `wb.sheet_names()` / `wb.sheetNames`
 
-워크북에 포함된 모든 시트의 이름을 워크북 순서대로 반환합니다.
+워크북에 포함된 모든 시트의 이름을 워크북 순서대로 반환합니다. 차트, 대화 상자,
+매크로 시트도 포함되지만 내용을 읽거나 편집할 수는 없습니다.
+[시트 관리](./sheet.md#차트-대화-상자-매크로-시트)를 참고하세요.
 
 **Rust:**
 
@@ -232,7 +239,8 @@ const names: string[] = wb.sheetNames;
 
 감지되거나 지정된 워크북 형식을 반환합니다. 이 형식은 저장 시
 `xl/workbook.xml`에 기록되는 OOXML 콘텐츠 타입을 결정하며, 파일에서 연 경우에는
-패키지의 콘텐츠 타입에서 자동으로 감지됩니다.
+패키지의 콘텐츠 타입에서 자동으로 감지됩니다. TypeScript의 `wb.getFormat()`도
+같은 값을 반환합니다.
 
 **Rust:**
 
@@ -248,13 +256,15 @@ assert_eq!(fmt, WorkbookFormat::Xlsm);
 
 ~~~~ typescript
 const wb = await Workbook.open("report.xlsm");
-const fmt: string = wb.format; // "xlsm"
+const fmt: WorkbookFormat = wb.format; // "xlsm"
 ~~~~
 
 ### `wb.set_format(format)` / `wb.format = ...`
 
 워크북 형식을 명시적으로 지정합니다. 자동 감지된 형식을 덮어쓰고 저장 시
-출력되는 콘텐츠 타입을 제어합니다.
+출력되는 콘텐츠 타입을 제어합니다. TypeScript에서는
+[`WorkbookFormat`](#workbookformat) 표의 이름을 대소문자 구분 없이 받으며, 그
+밖의 값에는 오류를 던집니다.
 
 **Rust:**
 
@@ -272,6 +282,30 @@ wb.save("macros.xlsm")?;
 const wb = new Workbook();
 wb.format = "xlsm";
 await wb.save("macros.xlsm");
+~~~~
+
+### `wb.date_system()` / `wb.dateSystem`
+
+워크북의 날짜 체계를 반환합니다. 1904-01-01부터 날짜를 세는 파일은
+`DateSystem::V1904` / `"1904"`, 그 밖의 모든 파일은 `DateSystem::V1900` /
+`"1900"`입니다. API가 반환하고 받는 날짜 값은 두 체계 모두에서 1900
+시리얼입니다. [1904 날짜 체계](./cell.md#_1904-날짜-체계)를 참고하세요. 파일의
+날짜 체계는 변경할 수 없습니다.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{DateSystem, Workbook};
+
+let wb = Workbook::new();
+assert_eq!(wb.date_system(), DateSystem::V1900);
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+const wb = new Workbook();
+console.log(wb.dateSystem); // "1900"
 ~~~~
 
 ### `wb.trust()` / `wb.trust`
@@ -446,7 +480,7 @@ Rust에서는 각 `limits.*` 필드에 대응하는 `OpenOptions` 빌더
 | `trust`                                                               | `Trust`               | `'trusted' \| 'untrusted'?`      | `'untrusted'` | 연 워크북의 신뢰 수준                                                                                                                     |
 | `read_mode` / `readMode`                                              | `ReadMode`            | `'lazy' \| 'eager' \| 'stream'?` | `'lazy'`      | 열기 시 파일 파싱 범위 제어                                                                                                               |
 | `aux_parts` / `auxParts`                                              | `AuxParts`            | `'deferred' \| 'eager'?`         | `'deferred'`  | 보조 파트(메모, 차트, 이미지)의 파싱 시점 제어                                                                                            |
-| `sheet_rows` / `sheetRows`                                            | `Option<u32>`         | `number?`                        | 행 제한 없음  | 시트당 읽을 최대 행 수(생략해도 유한한 열기 제한은 적용됨)                                                                                |
+| `sheet_rows` / `sheetRows`                                            | `Option<u32>`         | `number?`                        | 행 제한 없음  | 시트당 읽을 최대 행 수(생략해도 유한한 열기 제한은 적용됨). 시트를 변경할 수 있는 첫 작업에서 모든 행을 로드함(아래 참고)                 |
 | `sheets`                                                              | `Option<Vec<String>>` | `string[]?`                      | 전체          | 이 목록에 있는 시트만 파싱(나머지 시트는 빈 상태로 유지됨)                                                                                |
 | `max_unzip_size` / `maxUnzipSize`                                     | `Option<u64>`         | `number?`                        | 512 MiB       | 선언된 전체 ZIP 크기와 실제 크기 합계 제한의 호환성 재정의                                                                                |
 | `max_zip_entries` / `maxZipEntries`                                   | `Option<usize>`       | `number?`                        | 4,096         | ZIP 아카이브 최대 엔트리 수(엔트리당 중앙 디렉터리 1 KiB 상한)                                                                            |
@@ -463,6 +497,12 @@ Rust에서는 각 `limits.*` 필드에 대응하는 `OpenOptions` 빌더
 | `limits.parsed_element_bytes` / `maxParsedElementBytes`               | `u64`                 | `number?`                        | 1 GiB         | 열기 또는 지연 시트 로드 중 XML에서 파싱해 보관하는 목록 요소의 고정 크기                                                                 |
 | `date_interpretation` / `dateInterpretation`                          | `DateInterpretation`  | `'cellType' \| 'numFmt'?`        | `'numFmt'`    | 날짜 서식이 적용된 숫자 셀의 해석 방식                                                                                                    |
 | `require_authenticated_encryption` / `requireAuthenticatedEncryption` | `bool`                | `boolean?`                       | `false`       | 무결성 검사가 없는 Standard Encryption 파일 거부(Rust `encryption` feature). [파일 암호화](./security-and-protection.md#파일-암호화) 참고 |
+
+`sheet_rows` / `sheetRows`는 읽기만 제한합니다. 시트를 변경할 수 있는 작업은
+먼저 시트 전체를 로드하므로, 저장할 때 모든 행이 유지되고 이후 그 시트를 읽으면
+모든 행이 반환됩니다. `calculate_all`, `copy_sheet`, 다른 시트에서 참조하는
+시트의 이름 변경이나 삭제도 시트 전체를 로드합니다. 이런 워크북에서 행이나 열을
+삽입, 삭제, 복제하면 `InvalidArgument`를 반환합니다.
 
 `limits.parsed_element_bytes` / `maxParsedElementBytes`와
 `compressionRatioFloorBytes`의 세부 동작은 다음과 같습니다.

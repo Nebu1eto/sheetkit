@@ -173,7 +173,9 @@ Rust에서 `Workbook` 외부에서 독립적으로 `StreamWriter`를 생성합�
 #### `set_col_width_range(min_col, max_col, width)` / `setColWidthRange(minCol, maxCol, width)`
 
 1부터 시작하는 열 범위(`min_col..=max_col`)의 너비를 설정합니다. 너비 검증
-규칙은 `set_col_width`와 같습니다.
+규칙은 `set_col_width`와 같습니다. 끝 열이 시작 열보다 앞서는 범위는
+`InvalidArgument`를 반환합니다. 범위가 겹치면 마지막 호출이 우선합니다. 한 열의
+너비, 스타일, 표시 여부, 아웃라인 수준은 하나로 합쳐 기록됩니다.
 
 #### `set_col_style(col, style_id)` / `setColStyle(col, styleId)`
 
@@ -202,15 +204,22 @@ Rust에서 `Workbook` 외부에서 독립적으로 `StreamWriter`를 생성합�
 1부터 시작하는 행 번호에 셀 값 목록을 오름차순으로 씁니다. Node.js에서
 `writeRow`, `writeRows`, `writeRowWithStyle`은
 `CellValueInput`(`iso?: string | null`이 선택 사항인 `DateValueInput`과
-`FormulaValueInput` 포함)을 받으며 `iso: null`도 직접 허용합니다.
+`FormulaValueInput` 포함)을 받으며 `iso: null`도 직접 허용합니다. `Workbook`에
+쓸 때와 마찬가지로 값 객체의 자체 속성만 읽습니다.
+
+텍스트는 서식 있는 텍스트의 run과 캐시된 수식 텍스트를 포함해 셀당 32,767
+UTF-16 코드 유닛으로 제한됩니다(`CellValueTooLong`). 이 오류가 발생한 뒤에도
+writer를 계속 사용할 수 있습니다. `trusted` 워크북에서 만든 writer에는 수식
+전체 길이의 제한이 없습니다. 제한은 writer를 만들 때 정해집니다.
 
 `CellValue::Date`(또는 수식의 캐시된 `CellValue::Date`)는 `floor(serial)`이
-`1..=2958465`(`1900..=9999`년)이고 가장 가까운 초로 반올림한 시각이 `24:00:00`
-미만일 때만 `t="d"`(`YYYY-MM-DDTHH:MM:SS`)로 기록됩니다. 그 밖의 유한한 날짜
-시리얼 번호는 `t` 속성 없이 숫자 셀로 기록되며 기존 스타일(`s`)과 수식(`<f>`)을
-유지하므로, 날짜 숫자 서식 스타일이 없거나 `DateInterpretation::CellType`으로
-열면 숫자 또는 숫자 캐시 수식 결과로 읽힙니다. 유한하지 않은 날짜 시리얼(수식의
-캐시된 날짜 결과 포함)은 쓰기 전에 `StreamNonFiniteValue` 오류로 거부됩니다.
+`1..=2958465`(`1900..=9999`년)이면서 60이 아니고, 가장 가까운 초로 반올림한
+시각이 `24:00:00` 미만일 때만 `t="d"`(`YYYY-MM-DDTHH:MM:SS`)로 기록됩니다. 그
+밖의 유한한 날짜 시리얼 번호는 `t` 속성 없이 숫자 셀로 기록되며 기존
+스타일(`s`)과 수식(`<f>`)을 유지하므로, 날짜 숫자 서식 스타일이 없거나
+`DateInterpretation::CellType`으로 열면 숫자 또는 숫자 캐시 수식 결과로
+읽힙니다. 유한하지 않은 날짜 시리얼(수식의 캐시된 날짜 결과 포함)은 쓰기 전에
+`StreamNonFiniteValue` 오류로 거부됩니다.
 
 #### `write_rows(start_row, rows)` / `writeRows(startRow, rows)`
 
@@ -392,6 +401,8 @@ SheetStreamReader
     워크북에서 열 때는 워크북의 `sheet_rows` 제한을 상속합니다).
  -  `date_promotion(interpretation, style_is_date)` — 날짜 형식 승격 방식을
     설정합니다(`Workbook::open_sheet_reader*` 호출 시 자동으로 설정됩니다).
+ -  `date_system(system)` — 1904 워크북에 저장된 시리얼을 변환합니다(마찬가지로
+    자동으로 설정되며, 직접 만든 리더는 1900을 사용합니다).
  -  `next_batch(batch_size)` — `Result<Vec<StreamRow>>`를 반환합니다. 각
     `StreamRow`는 `row_number: u32`와 `cells: Vec<(u32, CellValue)>`(1 기반 열
     인덱스와 값)를 포함하며, 더 이상 행이 없으면 빈 `Vec`을 반환합니다.
@@ -488,7 +499,9 @@ for (const row of rows) {
 
  -  Rust에서는 `sheetkit_core::raw_transfer::sheet_to_raw_buffer(ws, sst)` 또는
     `sheet_to_raw_buffer_with_options(ws, sst, options)`를 호출해 `Vec<u8>`을
-    생성합니다.
+    생성합니다. 1904 워크북에는
+    `TraversalOptions::default().with_date_system(wb.date_system())`을
+    전달하세요.
  -  TypeScript에서는 `wb.getRowsBuffer(sheet, options?)`를 호출해 `Buffer`를
     받습니다. `options`(`mode: "sparse" | "dense"`, `limits`)로 레이아웃과 순회
     제한을 지정할 수 있습니다.

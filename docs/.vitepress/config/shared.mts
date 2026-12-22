@@ -7,6 +7,29 @@ export const shared = defineConfig({
   lastUpdated: true,
   cleanUrls: true,
 
+  markdown: {
+    // The default slugify returns decomposed (NFD) Hangul, but Markdown links are
+    // composed (NFC), and the client compares both as plain strings. A core rule is
+    // used because markdown.anchor.slugify would replace the default slugify, which
+    // VitePress does not export for wrapping. The outline and the search index are
+    // derived from the ids and permalinks changed here.
+    config(md) {
+      md.core.ruler.push('nfc_heading_anchors', (state) => {
+        for (const token of state.tokens) {
+          if (token.type === 'heading_open') {
+            normalizeAttr(token, 'id');
+          }
+
+          for (const child of token.children ?? []) {
+            if (child.attrGet('class') === 'header-anchor') {
+              normalizeAttr(child, 'href');
+            }
+          }
+        }
+      });
+    },
+  },
+
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/sheetkit/logo.svg' }],
     [
@@ -33,6 +56,20 @@ export const shared = defineConfig({
     },
   },
 });
+
+interface AttributeToken {
+  attrGet(name: string): string | null;
+  attrSet(name: string, value: string): void;
+}
+
+/** Rewrites one attribute of a Markdown token in composed Unicode form (NFC). */
+function normalizeAttr(token: AttributeToken, name: string): void {
+  const value = token.attrGet(name);
+
+  if (value !== null) {
+    token.attrSet(name, value.normalize('NFC'));
+  }
+}
 
 export function fixTypedocSidebarLinks(
   items: DefaultTheme.SidebarItem[],
