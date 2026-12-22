@@ -2,7 +2,6 @@
 //! that every later question (is it a date, which section applies, where do the
 //! digits go) reads tokens instead of rescanning the text.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::error::{Error, Result};
@@ -16,6 +15,10 @@ pub(crate) const MAX_FORMAT_CODE_LEN: usize = 4096;
 
 /// Most sections a format code can hold: positive, negative, zero, and text.
 const MAX_SECTIONS: usize = 4;
+
+/// Tokens kept without a heap allocation. The longest built-in code, an
+/// accounting format with four sections, has 35.
+const INLINE_TOKENS: usize = 40;
 
 /// Largest denominator that a fraction format may spell out, such as `?/16`.
 /// Excel accepts at most five digits.
@@ -67,11 +70,11 @@ pub(crate) enum DatePart {
 }
 
 /// One element of a format section.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Token<'a> {
     /// Text shown as is: quoted text, `\x`, a character without a meaning of
     /// its own, or the currency text of `[$text-lcid]`.
-    Literal(Cow<'a, str>),
+    Literal(&'a str),
     Digit(DigitKind),
     DecimalPoint,
     /// `,` between digits: group the integer digits by thousands.
@@ -94,10 +97,10 @@ pub(crate) enum Token<'a> {
     Pad(char),
 }
 
-impl Token<'_> {
+impl<'a> Token<'a> {
     /// Text of the token in a section where it is not a placeholder, such as
     /// the `/` of a date or the `%` of a number.
-    pub(crate) fn literal_text(&self) -> &str {
+    pub(crate) fn literal_text(&self) -> &'a str {
         match self {
             Token::Literal(text) => text,
             Token::Digit(DigitKind::Zero) => "0",
@@ -153,62 +156,80 @@ pub(crate) enum SectionKind {
     Text,
 }
 
+/// Tokens of a format code. The heap is used only past [`INLINE_TOKENS`].
+#[derive(Debug, Clone)]
+struct TokenBuffer<'a> {
+    inline: [Token<'a>; INLINE_TOKENS],
+    /// Tokens in use in `inline`, while `spilled` is empty.
+    len: usize,
+    /// All tokens, once they no longer fit in `inline`.
+    spilled: Vec<Token<'a>>,
+}
+
+impl<'a> TokenBuffer<'a> {
+    fn new() -> Self {
+        TokenBuffer {
+            inline: [Token::DecimalPoint; INLINE_TOKENS],
+            len: 0,
+            spilled: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, token: Token<'a>) {
+        if self.spilled.is_empty() {
+            if let Some(slot) = self.inline.get_mut(self.len) {
+                *slot = token;
+                self.len += 1;
+                return;
+            }
+            self.spilled.extend_from_slice(&self.inline);
+        }
+        self.spilled.push(token);
+    }
+
+    fn as_slice(&self) -> &[Token<'a>] {
+        if self.spilled.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.spilled
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Token<'a>] {
+        if self.spilled.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.spilled
+        }
+    }
+}
+
+/// What a section says about itself besides its tokens.
+#[derive(Debug, Clone, Copy)]
+struct SectionHeader<'a> {
+    color: Option<&'a str>,
+    condition: Option<(Comparison, f64)>,
+    kind: SectionKind,
+    /// End of the tokens of the section, which follow those of the section
+    /// before it.
+    end: usize,
+}
+
 /// One `;`-separated section of a format code.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Section<'a> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Section<'f, 'a> {
     /// Colour name without brackets, such as `Red` or `Color 3`.
     pub(crate) color: Option<&'a str>,
     pub(crate) condition: Option<(Comparison, f64)>,
     pub(crate) kind: SectionKind,
-    pub(crate) tokens: Vec<Token<'a>>,
+    pub(crate) tokens: &'f [Token<'a>],
 }
 
-impl<'a> Section<'a> {
-    /// Builds a section from scanned tokens: settles minutes against months,
-    /// grouping commas against scaling ones, and the kind.
-    fn new(
-        color: Option<&'a str>,
-        condition: Option<(Comparison, f64)>,
-        mut tokens: Vec<Token<'a>>,
-    ) -> Self {
-        let has = |token: &Token<'_>| tokens.contains(token);
-        let kind = if tokens.iter().any(|token| matches!(token, Token::Date(_))) {
-            resolve_minutes(&mut tokens);
-            SectionKind::Date
-        } else if has(&Token::TextPlaceholder) {
-            SectionKind::Text
-        } else if has(&Token::General) {
-            SectionKind::General
-        } else if let Some(exponent) = tokens
-            .iter()
-            .position(|token| matches!(token, Token::Exponent { .. }))
-        {
-            resolve_commas(&mut tokens[..exponent], false);
-            resolve_commas(&mut tokens[exponent..], false);
-            resolve_points(&mut tokens, exponent);
-            SectionKind::Scientific
-        } else if let Some(layout) = FractionLayout::find(&tokens) {
-            resolve_commas(&mut tokens[..layout.numerator.start], false);
-            resolve_commas(&mut tokens[layout.numerator.start..], false);
-            SectionKind::Fraction
-        } else {
-            resolve_commas(&mut tokens, true);
-            let end = tokens.len();
-            resolve_points(&mut tokens, end);
-            SectionKind::Number
-        };
-        Section {
-            color,
-            condition,
-            kind,
-            tokens,
-        }
-    }
-
+impl Section<'_, '_> {
     /// Whether a conditional section supplies its own negative sign, or shows
     /// no number that would need one.
     fn presents_negative(&self) -> bool {
-        for token in &self.tokens {
+        for token in self.tokens {
             match token {
                 Token::Literal(text) if text.ends_with(['-', '(']) => return true,
                 Token::Digit(_) | Token::General | Token::TextPlaceholder | Token::Date(_) => {
@@ -221,20 +242,102 @@ impl<'a> Section<'a> {
     }
 }
 
+/// Settles the scanned tokens of one section, minutes against months and
+/// grouping commas against scaling ones, and returns the kind of the section.
+fn settle(tokens: &mut [Token<'_>]) -> SectionKind {
+    let (mut date, mut month, mut text, mut general) = (false, false, false, false);
+    let (mut bar, mut comma) = (false, false);
+    let mut points = 0;
+    let mut exponent = None;
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Date(part) => {
+                date = true;
+                month |= matches!(part, DatePart::Month(_));
+            }
+            Token::TextPlaceholder => text = true,
+            Token::General => general = true,
+            Token::FractionBar => bar = true,
+            Token::GroupSeparator => comma = true,
+            Token::DecimalPoint => points += 1,
+            Token::Exponent { .. } => exponent = exponent.or(Some(i)),
+            _ => {}
+        }
+    }
+    if date {
+        if month {
+            resolve_minutes(tokens);
+        }
+        return SectionKind::Date;
+    }
+    if text {
+        return SectionKind::Text;
+    }
+    if general {
+        return SectionKind::General;
+    }
+    if let Some(exponent) = exponent {
+        if comma {
+            resolve_commas(&mut tokens[..exponent], false);
+            resolve_commas(&mut tokens[exponent..], false);
+        }
+        resolve_points(tokens, exponent);
+        return SectionKind::Scientific;
+    }
+    if bar {
+        if let Some(layout) = FractionLayout::find(tokens) {
+            if comma {
+                resolve_commas(&mut tokens[..layout.numerator.start], false);
+                resolve_commas(&mut tokens[layout.numerator.start..], false);
+            }
+            return SectionKind::Fraction;
+        }
+    }
+    if comma {
+        resolve_commas(tokens, true);
+    }
+    if points > 1 {
+        resolve_points(tokens, tokens.len());
+    }
+    SectionKind::Number
+}
+
 /// A tokenized format code with one to four sections.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct ParsedFormat<'a> {
-    pub(crate) sections: Vec<Section<'a>>,
+    /// Tokens of all sections, one after the other.
+    tokens: TokenBuffer<'a>,
+    headers: [SectionHeader<'a>; MAX_SECTIONS],
+    count: usize,
 }
 
 impl<'a> ParsedFormat<'a> {
+    fn headers(&self) -> &[SectionHeader<'a>] {
+        &self.headers[..self.count]
+    }
+
+    /// The section at `index`, which must be below the number of sections.
+    fn section(&self, index: usize) -> Section<'_, 'a> {
+        let header = self.headers()[index];
+        let start = match index {
+            0 => 0,
+            _ => self.headers[index - 1].end,
+        };
+        Section {
+            color: header.color,
+            condition: header.condition,
+            kind: header.kind,
+            tokens: &self.tokens.as_slice()[start..header.end],
+        }
+    }
+
     /// Whether the code formats numbers as dates or times: one of the first
     /// two sections has a date token.
     pub(crate) fn is_date(&self) -> bool {
-        self.sections
+        self.headers()
             .iter()
             .take(2)
-            .any(|section| section.kind == SectionKind::Date)
+            .any(|header| header.kind == SectionKind::Date)
     }
 
     /// Section that applies to `value`, and whether it formats the absolute
@@ -243,41 +346,37 @@ impl<'a> ParsedFormat<'a> {
     /// Conditions such as `[>100]` win over the sign-based choice. When none
     /// matches, the first section without a condition applies, or else the
     /// last section.
-    pub(crate) fn section_for(&self, value: f64) -> (&Section<'a>, bool) {
-        let sections = &self.sections;
-        let last = sections.len() - 1;
+    pub(crate) fn section_for(&self, value: f64) -> (Section<'_, 'a>, bool) {
+        let headers = self.headers();
+        let last = headers.len() - 1;
         let negative = value < 0.0;
-        if sections.iter().any(|section| section.condition.is_some()) {
-            let index = sections
+        if headers.iter().any(|header| header.condition.is_some()) {
+            let index = headers
                 .iter()
-                .position(|section| {
-                    section
+                .position(|header| {
+                    header
                         .condition
                         .is_some_and(|(comparison, threshold)| comparison.matches(value, threshold))
                 })
-                .or_else(|| {
-                    sections
-                        .iter()
-                        .position(|section| section.condition.is_none())
-                })
+                .or_else(|| headers.iter().position(|header| header.condition.is_none()))
                 .unwrap_or(last);
-            let section = &sections[index];
+            let section = self.section(index);
             return (section, negative && section.presents_negative());
         }
         // A closing `@` section, as in `0.00;@`, applies to text only.
-        let numeric = if last > 0 && sections[last].kind == SectionKind::Text {
+        let numeric = if last > 0 && headers[last].kind == SectionKind::Text {
             last
         } else {
-            sections.len()
+            headers.len()
         };
         let index = match numeric {
-            1 => return (&sections[0], false),
+            1 => return (self.section(0), false),
             _ if negative => 1,
             2 => 0,
             _ if value > 0.0 => 0,
             _ => 2,
         };
-        (&sections[index], negative)
+        (self.section(index), negative)
     }
 }
 
@@ -306,8 +405,8 @@ impl FractionLayout {
     pub(crate) fn find(tokens: &[Token<'_>]) -> Option<Self> {
         let bar = tokens
             .iter()
-            .position(|token| *token == Token::FractionBar)?;
-        let is_space = |token: &&Token<'_>| matches!(token, Token::Literal(text) if text == " ");
+            .position(|token| matches!(token, Token::FractionBar))?;
+        let is_space = |token: &&Token<'_>| matches!(token, Token::Literal(" "));
         let is_digit = |token: &&Token<'_>| matches!(token, Token::Digit(_));
 
         let before = &tokens[..bar];
@@ -324,13 +423,18 @@ impl FractionLayout {
             let digits = u32::try_from(slots.min(4)).unwrap_or(4);
             (slots, Denominator::UpTo(10u64.pow(digits) - 1))
         } else {
-            let spelled: String = tokens[first..].iter().map_while(spelled_digit).collect();
-            let denominator = match spelled.parse() {
-                Ok(fixed @ 1..=MAX_FIXED_DENOMINATOR) => Denominator::Fixed(fixed),
+            let mut length = 0;
+            let mut spelled = 0u64;
+            for digit in tokens[first..].iter().map_while(spelled_digit) {
+                length += 1;
+                spelled = spelled.saturating_mul(10).saturating_add(digit);
+            }
+            let denominator = match spelled {
+                1..=MAX_FIXED_DENOMINATOR => Denominator::Fixed(spelled),
                 // Unusable as written: search as `?` does.
                 _ => Denominator::UpTo(9),
             };
-            (spelled.len(), denominator)
+            (length, denominator)
         };
         (length > 0).then_some(FractionLayout {
             numerator: start..end,
@@ -342,11 +446,11 @@ impl FractionLayout {
 }
 
 /// The digit that a token of a spelled-out denominator stands for.
-fn spelled_digit(token: &Token<'_>) -> Option<char> {
+fn spelled_digit(token: &Token<'_>) -> Option<u64> {
     match token {
-        Token::Digit(DigitKind::Zero) => Some('0'),
+        Token::Digit(DigitKind::Zero) => Some(0),
         Token::Literal(text) => match text.as_bytes() {
-            [digit @ b'1'..=b'9'] => Some(char::from(*digit)),
+            [digit @ b'1'..=b'9'] => Some(u64::from(digit - b'0')),
             _ => None,
         },
         _ => None,
@@ -363,116 +467,129 @@ pub(crate) fn parse_format(code: &str) -> Result<ParsedFormat<'_>> {
             code.len()
         )));
     }
-    let mut sections = Vec::new();
+    let unused = SectionHeader {
+        color: None,
+        condition: None,
+        kind: SectionKind::Number,
+        end: 0,
+    };
+    let mut format = ParsedFormat {
+        tokens: TokenBuffer::new(),
+        headers: [unused; MAX_SECTIONS],
+        count: 0,
+    };
     let mut rest = Some(code);
-    while let Some(text) = rest {
-        if sections.len() == MAX_SECTIONS {
+    for header in &mut format.headers {
+        let Some(text) = rest else {
             break;
-        }
-        let (section, remaining) = scan_section(text);
-        sections.push(section);
-        rest = remaining;
+        };
+        (*header, rest) = scan_section(text, &mut format.tokens);
+        format.count += 1;
     }
-    Ok(ParsedFormat { sections })
+    Ok(format)
 }
 
-/// Scans one section and returns it with the text after its `;`, if any.
-fn scan_section(code: &str) -> (Section<'_>, Option<&str>) {
+/// Scans one section, appends its tokens to `tokens`, and returns its header
+/// with the text after its `;`, if any.
+fn scan_section<'a>(
+    code: &'a str,
+    tokens: &mut TokenBuffer<'a>,
+) -> (SectionHeader<'a>, Option<&'a str>) {
+    let start = tokens.as_slice().len();
     let mut color = None;
     let mut condition = None;
-    let mut tokens = Vec::new();
     let mut rest = code;
     let mut remaining = None;
-    while let Some((symbol, after)) = split_first_char(rest) {
+    // Whether the last token is a second or an elapsed second.
+    let mut after_seconds = false;
+    while let Some((ch, symbol, after)) = split_first_char(rest) {
         rest = after;
-        let token = match symbol {
-            ";" => {
+        let token = match ch {
+            ';' => {
                 remaining = Some(after);
                 break;
             }
-            "\"" => {
+            '"' => {
                 let (text, after_quote) = after.split_once('"').unwrap_or((after, ""));
                 rest = after_quote;
                 if text.is_empty() {
                     continue;
                 }
-                Token::Literal(Cow::Borrowed(text))
+                Token::Literal(text)
             }
-            "\\" | "_" | "*" => {
-                let Some((target, after_target)) = split_first_char(after) else {
-                    tokens.push(Token::Literal(Cow::Borrowed(symbol)));
+            '\\' | '_' | '*' => {
+                let Some((target, target_text, after_target)) = split_first_char(after) else {
+                    tokens.push(Token::Literal(symbol));
                     break;
                 };
                 rest = after_target;
-                match (symbol, target.chars().next()) {
-                    ("_", Some(ch)) => Token::Pad(ch),
-                    ("*", Some(ch)) => Token::Fill(ch),
-                    _ => Token::Literal(Cow::Borrowed(target)),
+                match ch {
+                    '_' => Token::Pad(target),
+                    '*' => Token::Fill(target),
+                    _ => Token::Literal(target_text),
                 }
             }
-            "[" => {
-                let Some((group, after_group)) = after.split_once(']') else {
-                    tokens.push(Token::Literal(Cow::Borrowed(symbol)));
-                    continue;
-                };
-                rest = after_group;
-                match BracketGroup::parse(group) {
-                    BracketGroup::Elapsed(unit, width) => {
-                        Token::Date(DatePart::Elapsed(unit, width))
+            '[' => match after.split_once(']') {
+                None => Token::Literal(symbol),
+                Some((group, after_group)) => {
+                    rest = after_group;
+                    match BracketGroup::parse(group) {
+                        BracketGroup::Elapsed(unit, width) => {
+                            Token::Date(DatePart::Elapsed(unit, width))
+                        }
+                        BracketGroup::Currency(text) if !text.is_empty() => Token::Literal(text),
+                        BracketGroup::Color => {
+                            color = color.or(Some(group));
+                            continue;
+                        }
+                        BracketGroup::Condition(comparison, threshold) => {
+                            condition = condition.or(Some((comparison, threshold)));
+                            continue;
+                        }
+                        BracketGroup::Currency(_) | BracketGroup::Other => continue,
                     }
-                    BracketGroup::Currency(text) if !text.is_empty() => {
-                        Token::Literal(Cow::Borrowed(text))
-                    }
-                    BracketGroup::Color => {
-                        color = color.or(Some(group));
-                        continue;
-                    }
-                    BracketGroup::Condition(comparison, threshold) => {
-                        condition = condition.or(Some((comparison, threshold)));
-                        continue;
-                    }
-                    BracketGroup::Currency(_) | BracketGroup::Other => continue,
                 }
+            },
+            '0' => Token::Digit(DigitKind::Zero),
+            '#' => Token::Digit(DigitKind::Hash),
+            '?' => Token::Digit(DigitKind::Space),
+            '.' if after_seconds && after.starts_with('0') => {
+                // Zeros beyond the first 255 stay literal zeros.
+                let width = u8::try_from(leading_run(after, b'0')).unwrap_or(u8::MAX);
+                rest = &after[usize::from(width)..];
+                Token::Date(DatePart::FractionalSecond(width))
             }
-            "0" => Token::Digit(DigitKind::Zero),
-            "#" => Token::Digit(DigitKind::Hash),
-            "?" => Token::Digit(DigitKind::Space),
-            "." => {
-                let zeros = leading_run(after, '0');
-                let follows_seconds = matches!(
-                    tokens.last(),
-                    Some(Token::Date(
-                        DatePart::Second(_) | DatePart::Elapsed(ElapsedUnit::Seconds, _)
-                    ))
-                );
-                if follows_seconds && zeros > 0 {
-                    // Zeros beyond the first 255 stay literal zeros.
-                    let width = u8::try_from(zeros).unwrap_or(u8::MAX);
-                    rest = &after[usize::from(width)..];
-                    Token::Date(DatePart::FractionalSecond(width))
-                } else {
-                    Token::DecimalPoint
-                }
-            }
-            "," => Token::GroupSeparator,
-            "%" => Token::Percent,
-            "/" => Token::FractionBar,
-            "@" => Token::TextPlaceholder,
+            '.' => Token::DecimalPoint,
+            ',' => Token::GroupSeparator,
+            '%' => Token::Percent,
+            '/' => Token::FractionBar,
+            '@' => Token::TextPlaceholder,
             _ => {
                 let (token, after_token) = scan_letter(symbol, after);
                 rest = after_token;
                 token
             }
         };
+        after_seconds = matches!(
+            token,
+            Token::Date(DatePart::Second(_) | DatePart::Elapsed(ElapsedUnit::Seconds, _))
+        );
         tokens.push(token);
     }
-    (Section::new(color, condition, tokens), remaining)
+    let tokens = tokens.as_mut_slice();
+    let header = SectionHeader {
+        color,
+        condition,
+        kind: settle(&mut tokens[start..]),
+        end: tokens.len(),
+    };
+    (header, remaining)
 }
 
 /// Token that starts with `symbol`, a character without special syntax, and
 /// the text after it.
 fn scan_letter<'a>(symbol: &'a str, after: &'a str) -> (Token<'a>, &'a str) {
-    let literal = (Token::Literal(Cow::Borrowed(symbol)), after);
+    let literal = (Token::Literal(symbol), after);
     let letter = symbol.as_bytes()[0].to_ascii_lowercase();
     let part: fn(u8) -> DatePart = match letter {
         b'y' => DatePart::Year,
@@ -511,7 +628,7 @@ fn scan_letter<'a>(symbol: &'a str, after: &'a str) -> (Token<'a>, &'a str) {
         }
         _ => return literal,
     };
-    let more = leading_run(after, char::from(letter));
+    let more = leading_run(after, letter);
     let width = u8::try_from(more + 1).unwrap_or(u8::MAX);
     (Token::Date(part(width)), &after[more..])
 }
@@ -539,13 +656,13 @@ impl<'a> BracketGroup<'a> {
         if let Some((comparison, threshold)) = parse_condition(group) {
             return BracketGroup::Condition(comparison, threshold);
         }
-        let Some(first) = group.chars().next() else {
+        let Some(first) = group.bytes().next() else {
             return BracketGroup::Other;
         };
         let unit = match first.to_ascii_lowercase() {
-            'h' => ElapsedUnit::Hours,
-            'm' => ElapsedUnit::Minutes,
-            's' => ElapsedUnit::Seconds,
+            b'h' => ElapsedUnit::Hours,
+            b'm' => ElapsedUnit::Minutes,
+            b's' => ElapsedUnit::Seconds,
             _ => return BracketGroup::Other,
         };
         if leading_run(group, first) == group.len() {
@@ -589,29 +706,32 @@ fn parse_condition(group: &str) -> Option<(Comparison, f64)> {
 /// Turns `m` and `mm` into minutes when the previous date token is an hour or
 /// the next one is a second. Literals in between do not matter.
 fn resolve_minutes(tokens: &mut [Token<'_>]) {
-    let mut parts: Vec<&mut DatePart> = tokens
-        .iter_mut()
-        .filter_map(|token| match token {
-            Token::Date(part) => Some(part),
-            _ => None,
-        })
-        .collect();
-    for i in 0..parts.len() {
-        let DatePart::Month(width @ 1..=2) = *parts[i] else {
+    let mut after_hour = false;
+    // The previous date token, when it is a month that a second would change.
+    let mut month = None;
+    for i in 0..tokens.len() {
+        let Token::Date(part) = tokens[i] else {
             continue;
         };
-        let after_hour = i > 0
-            && matches!(
-                parts[i - 1],
-                DatePart::Hour(_) | DatePart::Elapsed(ElapsedUnit::Hours, _)
-            );
-        let before_second = matches!(
-            parts.get(i + 1),
-            Some(DatePart::Second(_) | DatePart::Elapsed(ElapsedUnit::Seconds, _))
-        );
-        if after_hour || before_second {
-            *parts[i] = DatePart::Minute(width);
+        if let Some((index, width)) = month.take() {
+            if matches!(
+                part,
+                DatePart::Second(_) | DatePart::Elapsed(ElapsedUnit::Seconds, _)
+            ) {
+                tokens[index] = Token::Date(DatePart::Minute(width));
+            }
         }
+        if let DatePart::Month(width @ 1..=2) = part {
+            if after_hour {
+                tokens[i] = Token::Date(DatePart::Minute(width));
+            } else {
+                month = Some((i, width));
+            }
+        }
+        after_hour = matches!(
+            part,
+            DatePart::Hour(_) | DatePart::Elapsed(ElapsedUnit::Hours, _)
+        );
     }
 }
 
@@ -631,7 +751,7 @@ fn resolve_commas(tokens: &mut [Token<'_>], scales: bool) {
             *token = if after_digit && trailing {
                 Token::Scale
             } else {
-                Token::Literal(Cow::Borrowed(","))
+                Token::Literal(",")
             };
         } else if after_digit && last != Some(i) && *token != Token::DecimalPoint {
             trailing = false;
@@ -650,22 +770,23 @@ fn resolve_points(tokens: &mut [Token<'_>], end: usize) {
             _ => false,
         };
         if extra {
-            *token = Token::Literal(Cow::Owned(token.literal_text().to_string()));
+            *token = Token::Literal(token.literal_text());
         }
     }
 }
 
-/// Splits off the first character as a string slice.
-fn split_first_char(text: &str) -> Option<(&str, &str)> {
+/// Splits off the first character: the character, its text, and the rest.
+fn split_first_char(text: &str) -> Option<(char, &str, &str)> {
     let first = text.chars().next()?;
-    Some(text.split_at(first.len_utf8()))
+    let (symbol, rest) = text.split_at(first.len_utf8());
+    Some((first, symbol, rest))
 }
 
 /// Length of the run of the ASCII character `letter`, in either case, that
 /// `text` starts with.
-fn leading_run(text: &str, letter: char) -> usize {
-    text.chars()
-        .take_while(|ch| ch.eq_ignore_ascii_case(&letter))
+fn leading_run(text: &str, letter: u8) -> usize {
+    text.bytes()
+        .take_while(|byte| byte.eq_ignore_ascii_case(&letter))
         .count()
 }
 
@@ -680,17 +801,14 @@ fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> 
 mod tests {
     use super::*;
 
-    fn section(code: &str) -> Section<'_> {
-        parse_format(code).unwrap().sections.remove(0)
-    }
-
-    fn literal(text: &str) -> Token<'_> {
-        Token::Literal(Cow::Borrowed(text))
+    /// Calls `check` with the first section of `code`.
+    fn with_section<T>(code: &str, check: impl FnOnce(Section<'_, '_>) -> T) -> T {
+        check(parse_format(code).unwrap().section(0))
     }
 
     #[test]
     fn sections_split_only_at_bare_semicolons() {
-        let count = |code| parse_format(code).unwrap().sections.len();
+        let count = |code| parse_format(code).unwrap().headers().len();
         assert_eq!(count("0.00"), 1);
         assert_eq!(count("0.00;-0.00;\"zero\""), 3);
         assert_eq!(count("\"a;b\""), 1);
@@ -711,13 +829,16 @@ mod tests {
             ("[DBNum1]0", None),
             ("[$-409]0", None),
         ] {
-            let section = section(code);
-            assert_eq!(section.color, color, "{code}");
-            assert_eq!(section.tokens, vec![zero()], "{code}");
+            with_section(code, |section| {
+                assert_eq!(section.color, color, "{code}");
+                assert_eq!(section.tokens, [zero()], "{code}");
+            });
         }
-        assert_eq!(section("[$USD]0").tokens, vec![literal("USD"), zero()]);
-        assert_eq!(section("[$$-409]0").tokens, vec![literal("$"), zero()]);
-        assert_eq!(section("[0").tokens, vec![literal("["), zero()]);
+        for (code, text) in [("[$USD]0", "USD"), ("[$$-409]0", "$"), ("[0", "[")] {
+            with_section(code, |section| {
+                assert_eq!(section.tokens, [Token::Literal(text), zero()], "{code}");
+            });
+        }
     }
 
     #[test]
@@ -736,8 +857,10 @@ mod tests {
         }
         assert_eq!(parse_condition("Red"), None);
         assert_eq!(parse_condition(""), None);
-        let section = section("[Red][>100]0.00");
-        assert_eq!(section.condition, Some((Comparison::Greater, 100.0)));
+        assert_eq!(
+            with_section("[Red][>100]0.00", |section| section.condition),
+            Some((Comparison::Greater, 100.0))
+        );
         assert!(Comparison::Greater.matches(150.0, 100.0));
         assert!(!Comparison::Greater.matches(100.0, 100.0));
     }
@@ -745,13 +868,15 @@ mod tests {
     #[test]
     fn commas_group_scale_or_stay_literal() {
         let commas = |code| {
-            let tokens = section(code).tokens;
-            let count = |wanted: &Token<'_>| tokens.iter().filter(|t| *t == wanted).count();
-            (
-                count(&Token::GroupSeparator),
-                count(&Token::Scale),
-                count(&literal(",")),
-            )
+            with_section(code, |section| {
+                let count =
+                    |wanted: Token<'_>| section.tokens.iter().filter(|t| **t == wanted).count();
+                (
+                    count(Token::GroupSeparator),
+                    count(Token::Scale),
+                    count(Token::Literal(",")),
+                )
+            })
         };
         assert_eq!(commas("#,##0"), (1, 0, 0));
         assert_eq!(commas("\u{e9}#,##0.00"), (1, 0, 0));
@@ -782,7 +907,22 @@ mod tests {
             ("h 0 ?/?", SectionKind::Date),
             ("\"x: \"@", SectionKind::Text),
         ] {
-            assert_eq!(section(code).kind, kind, "{code}");
+            assert_eq!(with_section(code, |section| section.kind), kind, "{code}");
+        }
+    }
+
+    #[test]
+    fn long_codes_spill_to_the_heap_in_order() {
+        for length in [INLINE_TOKENS - 1, INLINE_TOKENS, INLINE_TOKENS + 1, 200] {
+            let code = format!("{};#", "0".repeat(length));
+            let format = parse_format(&code).unwrap();
+            let zeros = vec![Token::Digit(DigitKind::Zero); length];
+            assert_eq!(format.section(0).tokens, zeros);
+            assert_eq!(format.section(1).tokens, [Token::Digit(DigitKind::Hash)]);
+        }
+        for id in 0..50 {
+            let code = crate::numfmt::builtin_format_code(id).unwrap_or_default();
+            assert!(parse_format(code).unwrap().tokens.spilled.is_empty());
         }
     }
 

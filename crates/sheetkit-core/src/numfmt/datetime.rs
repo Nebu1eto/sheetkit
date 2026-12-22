@@ -1,6 +1,7 @@
 //! Rendering of date and time sections.
 
-use super::digits::fixed_digits;
+use super::digits::Digits;
+use super::number::push_padded;
 use super::tokens::{AmPmStyle, DatePart, ElapsedUnit, Section, Token};
 use crate::date_serial::{serial_to_date, CivilDate};
 
@@ -38,8 +39,11 @@ struct Moment {
     date: Option<CivilDate>,
     /// Whole seconds since midnight.
     seconds: u64,
-    /// Decimal digits of the second, as many as the section shows.
-    fraction: String,
+    /// Seconds since midnight before the carry to the next day, in units of
+    /// the last fraction digit.
+    digits: Digits,
+    /// Number of fraction digits in `digits`.
+    precision: usize,
     /// Whole seconds of the absolute value of the serial.
     elapsed: u64,
     negative: bool,
@@ -51,8 +55,12 @@ impl Moment {
     fn new(serial: f64, precision: usize) -> Self {
         let magnitude = serial.abs();
         let day_seconds = magnitude.fract() * SECONDS_PER_DAY as f64;
-        let (seconds, fraction) = fixed_digits(day_seconds, precision);
-        let seconds: u64 = seconds.parse().unwrap_or(0);
+        let digits = Digits::scaled(day_seconds, precision as i64);
+        let seconds = (precision..digits.len())
+            .rev()
+            .fold(0, |seconds, position| {
+                seconds * 10 + u64::from(digits.digit(position) - b'0')
+            });
         let carry = seconds / SECONDS_PER_DAY;
         let seconds = seconds % SECONDS_PER_DAY;
         // The cutoff is 10000-01-01. Only the carry reaches that date, so
@@ -69,17 +77,18 @@ impl Moment {
         Moment {
             date,
             seconds,
-            fraction,
+            digits,
+            precision,
             elapsed,
             negative: serial < 0.0,
         }
     }
 }
 
-/// Renders `serial` through a date section. A serial without a calendar date,
+/// Appends `serial` as rendered through a date section. A serial without a calendar date,
 /// such as one below 1 or from 2958466 on, shows 1900-01-01 and no weekday;
 /// the time still comes from its fraction.
-pub(super) fn format_section(serial: f64, section: &Section<'_>) -> String {
+pub(super) fn push_section(out: &mut String, serial: f64, section: &Section<'_, '_>) {
     let parts = || {
         section.tokens.iter().filter_map(|token| match token {
             Token::Date(part) => Some(*part),
@@ -97,19 +106,17 @@ pub(super) fn format_section(serial: f64, section: &Section<'_>) -> String {
 
     let moment = Moment::new(serial, precision);
     let mut sign_pending = moment.negative && moment.elapsed > 0;
-    let mut out = String::new();
-    for token in &section.tokens {
+    for token in section.tokens {
         match token {
             Token::Date(part) => {
                 if matches!(part, DatePart::Elapsed(..)) && std::mem::take(&mut sign_pending) {
                     out.push('-');
                 }
-                push_part(&mut out, *part, &moment, twelve_hour);
+                push_part(out, *part, &moment, twelve_hour);
             }
             other => out.push_str(other.literal_text()),
         }
     }
-    out
 }
 
 /// Writes one date or time component.
@@ -142,7 +149,9 @@ fn push_part(out: &mut String, part: DatePart, moment: &Moment, twelve_hour: boo
         DatePart::Second(width) => push_padded(out, moment.seconds % 60, width.min(2)),
         DatePart::FractionalSecond(digits) => {
             out.push('.');
-            out.push_str(&moment.fraction[..usize::from(digits)]);
+            for position in (0..moment.precision).rev().take(usize::from(digits)) {
+                out.push(char::from(moment.digits.digit(position)));
+            }
         }
         DatePart::AmPm(style) => {
             let (morning, afternoon) = match style {
@@ -161,11 +170,6 @@ fn push_part(out: &mut String, part: DatePart, moment: &Moment, twelve_hour: boo
             push_padded(out, moment.elapsed / unit_seconds, width);
         }
     }
-}
-
-/// Writes `value` with zeros up to `width` digits.
-fn push_padded(out: &mut String, value: u64, width: u8) {
-    out.push_str(&format!("{value:0width$}", width = usize::from(width)));
 }
 
 /// Writes an English month or weekday name for a run of `width` letters:

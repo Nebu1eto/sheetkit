@@ -73,10 +73,13 @@ pub fn format_number(value: f64, format_code: &str) -> String {
     };
     let (section, absolute) = format.section_for(value);
     let value = if absolute { value.abs() } else { value };
+    // Most tokens show one character, and grouping adds a few.
+    let mut text = String::with_capacity(section.tokens.len() + 8);
     match section.kind {
-        SectionKind::Date => datetime::format_section(value, section),
-        _ => number::format_section(value, section),
+        SectionKind::Date => datetime::push_section(&mut text, value, &section),
+        _ => number::push_section(&mut text, value, &section),
     }
+    text
 }
 
 /// Format a numeric value using a built-in format ID.

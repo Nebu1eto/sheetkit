@@ -1,119 +1,108 @@
 //! Rendering of numeric, scientific, fraction, General, and text sections.
 
-use super::digits::{decimal_exponent, fixed_digits};
+use super::digits::{decimal_exponent, Digits};
 use super::tokens::{Denominator, DigitKind, FractionLayout, Section, SectionKind, Token};
 
 /// Most characters, sign excluded, that General uses for a number.
 const GENERAL_WIDTH: i32 = 11;
 
-/// Text of `value` in the General format: at most 11 characters besides the
-/// sign, in scientific notation for 12 or more integer digits and for
-/// magnitudes below 0.0001.
+/// Text of a finite `value` in the General format: at most 11 characters
+/// besides the sign, in scientific notation for 12 or more integer digits and
+/// for magnitudes below 0.0001. Other values give Rust's text.
 pub(super) fn format_general(value: f64) -> String {
     if !value.is_finite() {
         return value.to_string();
     }
-    let exponent = decimal_exponent(value);
-    let mut text = String::new();
-    if value < 0.0 {
-        text.push('-');
-    }
-    if (-4..GENERAL_WIDTH).contains(&exponent) {
-        // One integer digit at least, and one character for the point.
-        let decimals = (GENERAL_WIDTH - 2 - exponent.max(0)).max(0);
-        let (integer, fraction) = fixed_digits(value, decimals as usize);
-        if integer.len() <= GENERAL_WIDTH as usize {
-            push_trimmed(&mut text, &integer, &fraction);
-            return text;
-        }
-    }
-    let mut exponent = exponent;
-    let mut decimals = if exponent.abs() < 100 { 5 } else { 4 };
-    let (mut integer, mut fraction) = scaled_digits(value, i64::from(-exponent), decimals);
-    if integer.len() > 1 {
-        exponent += 1;
-        if exponent.abs() >= 100 {
-            decimals = 4;
-        }
-        (integer, fraction) = scaled_digits(value, i64::from(-exponent), decimals);
-    }
-    push_trimmed(&mut text, &integer, &fraction);
-    let sign = if exponent < 0 { '-' } else { '+' };
-    text.push_str(&format!("E{sign}{:02}", exponent.unsigned_abs()));
+    let mut text = String::with_capacity(GENERAL_WIDTH as usize + 1);
+    push_general_number(&mut text, value);
     text
 }
 
-/// Appends a decimal number without trailing fraction zeros.
-fn push_trimmed(out: &mut String, integer: &str, fraction: &str) {
-    out.push_str(integer);
-    let fraction = fraction.trim_end_matches('0');
-    if !fraction.is_empty() {
+/// Appends the General text of a finite `value`.
+fn push_general_number(out: &mut String, value: f64) {
+    let mut exponent = decimal_exponent(value);
+    if value < 0.0 {
+        out.push('-');
+    }
+    if (-4..GENERAL_WIDTH).contains(&exponent) {
+        // One integer digit at least, and one character for the point.
+        let decimals = (GENERAL_WIDTH - 2 - exponent.max(0)).max(0) as usize;
+        let digits = Digits::scaled(value, decimals as i64);
+        if digits.len() <= decimals + GENERAL_WIDTH as usize {
+            push_trimmed(out, &digits, decimals);
+            return;
+        }
+    }
+    let scaled = |exponent: i32| {
+        let decimals = if exponent.abs() < 100 { 5 } else { 4 };
+        let digits = Digits::scaled(value, decimals as i64 - i64::from(exponent));
+        (digits, decimals)
+    };
+    let (mut digits, mut decimals) = scaled(exponent);
+    if digits.len() > decimals + 1 {
+        exponent += 1;
+        (digits, decimals) = scaled(exponent);
+    }
+    push_trimmed(out, &digits, decimals);
+    out.push('E');
+    out.push(if exponent < 0 { '-' } else { '+' });
+    push_padded(out, u64::from(exponent.unsigned_abs()), 2);
+}
+
+/// Appends `digits`, whose last `decimals` ones are the fraction, without
+/// trailing fraction zeros.
+fn push_trimmed(out: &mut String, digits: &Digits, decimals: usize) {
+    for position in (decimals..digits.len().max(decimals + 1)).rev() {
+        out.push(char::from(digits.digit(position)));
+    }
+    let zeros = digits.trailing_zeros().unwrap_or(decimals);
+    if zeros < decimals {
         out.push('.');
-        out.push_str(fraction);
+        for position in (zeros..decimals).rev() {
+            out.push(char::from(digits.digit(position)));
+        }
     }
 }
 
-/// Renders `value` through a section that is not a date. A negative value
-/// puts `-` before the first token.
-pub(super) fn format_section(value: f64, section: &Section<'_>) -> String {
-    let mut out = String::new();
-    if section.kind == SectionKind::Text {
-        push_general(&mut out, value, section);
-        return out;
+/// Appends `value` with zeros up to `width` digits.
+pub(super) fn push_padded(out: &mut String, value: u64, width: u8) {
+    let digits = Digits::integer(u128::from(value));
+    push_repeated(out, '0', usize::from(width).saturating_sub(digits.len()));
+    digits.push_to(out);
+}
+
+/// Appends `ch` `count` times.
+fn push_repeated(out: &mut String, ch: char, count: usize) {
+    out.extend(std::iter::repeat_n(ch, count));
+}
+
+/// Appends `value` as rendered through a section that is not a date. A negative
+/// value puts `-` before the first token.
+pub(super) fn push_section(out: &mut String, value: f64, section: &Section<'_, '_>) {
+    let tokens = section.tokens;
+    match section.kind {
+        SectionKind::Text => return push_general(out, value, tokens),
+        SectionKind::Fraction => return push_fraction(out, value, tokens),
+        _ => {}
     }
-    if value < 0.0 && !section.tokens.is_empty() {
+    if value < 0.0 && !tokens.is_empty() {
         out.push('-');
     }
     match section.kind {
-        SectionKind::Scientific => push_scientific(&mut out, value, &section.tokens),
-        SectionKind::Fraction => {
-            if !push_fraction(&mut out, value.abs(), &section.tokens) {
-                return format_general(value);
-            }
-        }
-        SectionKind::Number => push_number(&mut out, value, &section.tokens),
-        SectionKind::General | SectionKind::Text | SectionKind::Date => {
-            push_general(&mut out, value.abs(), section);
-        }
+        SectionKind::Scientific => push_scientific(out, value, tokens),
+        SectionKind::Number => push_number(out, value, tokens),
+        _ => push_general(out, value.abs(), tokens),
     }
-    out
 }
 
 /// Writes the General text of `value` at each `General` or `@` token.
-fn push_general(out: &mut String, value: f64, section: &Section<'_>) {
-    for token in &section.tokens {
+fn push_general(out: &mut String, value: f64, tokens: &[Token<'_>]) {
+    for token in tokens {
         match token {
-            Token::General | Token::TextPlaceholder => out.push_str(&format_general(value)),
+            Token::General | Token::TextPlaceholder => push_general_number(out, value),
             other => out.push_str(other.literal_text()),
         }
     }
-}
-
-/// Digits of `|value| * 10^power` rounded to `decimals` places, without
-/// leading integer zeros. The scaling moves the decimal point instead of
-/// multiplying, so it neither overflows nor adds rounding noise.
-fn scaled_digits(value: f64, power: i64, decimals: usize) -> (String, String) {
-    let places = decimals as i64 + power;
-    let mut digits = match usize::try_from(places) {
-        Ok(places) => {
-            let (integer, fraction) = fixed_digits(value, places);
-            integer + &fraction
-        }
-        Err(_) => {
-            let divisor = 10f64.powi(i32::try_from(-places).unwrap_or(i32::MAX));
-            fixed_digits(value / divisor, 0).0
-        }
-    };
-    if digits.len() < decimals {
-        digits.insert_str(0, &"0".repeat(decimals - digits.len()));
-    }
-    let fraction = digits.split_off(digits.len() - decimals);
-    (digits.trim_start_matches('0').to_string(), fraction)
-}
-
-/// Number of tokens in `tokens` that equal `wanted`.
-fn count(tokens: &[Token<'_>], wanted: &Token<'_>) -> usize {
-    tokens.iter().filter(|token| *token == wanted).count()
 }
 
 /// Number of digit placeholders in `tokens`.
@@ -124,23 +113,79 @@ fn count_digits(tokens: &[Token<'_>]) -> usize {
         .count()
 }
 
-/// Index of the decimal point, or the end of `tokens` without one.
-fn point_index(tokens: &[Token<'_>]) -> usize {
+/// Whether `tokens` group the integer digits by thousands.
+fn is_grouped(tokens: &[Token<'_>]) -> bool {
     tokens
         .iter()
-        .position(|token| *token == Token::DecimalPoint)
-        .unwrap_or(tokens.len())
+        .any(|token| matches!(token, Token::GroupSeparator))
 }
 
 /// Power of ten that the `%` and scaling `,` tokens multiply the value by.
 fn display_power(tokens: &[Token<'_>]) -> i64 {
-    2 * count(tokens, &Token::Percent) as i64 - 3 * count(tokens, &Token::Scale) as i64
+    tokens
+        .iter()
+        .map(|token| match token {
+            Token::Percent => 2,
+            Token::Scale => -3,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// What tokens without an exponent say about a decimal number.
+struct DecimalLayout {
+    /// Index of the decimal point, or the number of tokens without one.
+    point: usize,
+    /// Placeholders left of the point.
+    integers: usize,
+    /// Placeholders right of the point.
+    decimals: usize,
+    /// Placeholders right of the point up to the last `0`.
+    required_decimals: usize,
+    grouped: bool,
+    /// See [`display_power`].
+    power: i64,
+}
+
+impl DecimalLayout {
+    /// Reads all of it in one pass.
+    fn new(tokens: &[Token<'_>]) -> Self {
+        let mut layout = DecimalLayout {
+            point: tokens.len(),
+            integers: 0,
+            decimals: 0,
+            required_decimals: 0,
+            grouped: false,
+            power: 0,
+        };
+        for (i, token) in tokens.iter().enumerate() {
+            match token {
+                Token::Digit(_) if layout.point == tokens.len() => layout.integers += 1,
+                Token::Digit(kind) => {
+                    layout.decimals += 1;
+                    if *kind == DigitKind::Zero {
+                        layout.required_decimals = layout.decimals;
+                    }
+                }
+                Token::DecimalPoint => layout.point = layout.point.min(i),
+                Token::GroupSeparator => layout.grouped = true,
+                Token::Percent => layout.power += 2,
+                Token::Scale => layout.power -= 3,
+                _ => {}
+            }
+        }
+        layout
+    }
 }
 
 /// Places integer digits on a known number of placeholders, aligned to the
 /// right. The first placeholder also takes the digits that do not fit.
 struct IntegerPlacer<'d> {
-    digits: &'d [u8],
+    digits: &'d Digits,
+    /// Digits at the right that belong to the fraction.
+    decimals: usize,
+    /// Number of integer digits.
+    len: usize,
     /// Placeholders not reached yet.
     remaining: usize,
     grouped: bool,
@@ -150,10 +195,13 @@ struct IntegerPlacer<'d> {
 }
 
 impl<'d> IntegerPlacer<'d> {
-    /// `digits` has no leading zeros; the empty string stands for zero.
-    fn new(digits: &'d str, placeholders: usize, grouped: bool) -> Self {
+    /// Places `digits` without the last `decimals` ones. No digits stand for
+    /// zero.
+    fn new(digits: &'d Digits, decimals: usize, placeholders: usize, grouped: bool) -> Self {
         IntegerPlacer {
-            digits: digits.as_bytes(),
+            digits,
+            decimals,
+            len: digits.len().saturating_sub(decimals),
             remaining: placeholders,
             grouped,
             started: false,
@@ -167,7 +215,7 @@ impl<'d> IntegerPlacer<'d> {
         self.remaining = self.remaining.saturating_sub(1);
         self.zero_seen |= kind == DigitKind::Zero;
         let position = self.remaining;
-        if position < self.digits.len() || self.zero_seen {
+        if position < self.len || self.zero_seen {
             self.push_digit(position, out);
         } else if kind == DigitKind::Space {
             out.push(' ');
@@ -181,7 +229,7 @@ impl<'d> IntegerPlacer<'d> {
     /// where a number has no integer placeholder.
     fn push_surplus(&mut self, out: &mut String) {
         if !std::mem::replace(&mut self.started, true) {
-            for position in (self.remaining..self.digits.len()).rev() {
+            for position in (self.remaining..self.len).rev() {
                 self.push_digit(position, out);
             }
         }
@@ -190,9 +238,7 @@ impl<'d> IntegerPlacer<'d> {
     /// Writes the digit at `position`, counted from the right, and the
     /// thousands separator after it.
     fn push_digit(&self, position: usize, out: &mut String) {
-        let index = self.digits.len().checked_sub(position + 1);
-        let digit = index.map_or(b'0', |index| self.digits[index]);
-        out.push(char::from(digit));
+        out.push(char::from(self.digits.digit(position + self.decimals)));
         if self.is_group_end(position) {
             out.push(',');
         }
@@ -205,45 +251,48 @@ impl<'d> IntegerPlacer<'d> {
 
 /// Places fraction digits on their placeholders from left to right.
 struct FractionPlacer<'d> {
-    digits: &'d [u8],
-    /// Digits that show whatever their placeholder: up to the last nonzero
-    /// digit or the last `0` placeholder.
-    significant: usize,
-    next: usize,
+    digits: &'d Digits,
+    /// Placeholders not reached yet, which is also how many digits are left.
+    remaining: usize,
+    /// Digits at the right that only a `?` placeholder shows, as a space: the
+    /// zeros after both the last nonzero digit and the last `0` placeholder.
+    insignificant: usize,
 }
 
 impl<'d> FractionPlacer<'d> {
-    /// `digits` holds one digit per placeholder in `tokens`.
-    fn new(digits: &'d str, tokens: &[Token<'_>]) -> Self {
-        let zeros = tokens
-            .iter()
-            .rposition(|token| *token == Token::Digit(DigitKind::Zero))
-            .map_or(0, |last| count_digits(&tokens[..=last]));
+    fn new(digits: &'d Digits, layout: &DecimalLayout) -> Self {
+        let zeros = digits.trailing_zeros().unwrap_or(layout.decimals);
         FractionPlacer {
-            digits: digits.as_bytes(),
-            significant: zeros.max(digits.trim_end_matches('0').len()),
-            next: 0,
+            digits,
+            remaining: layout.decimals,
+            insignificant: zeros.min(layout.decimals - layout.required_decimals),
         }
     }
 
     /// Writes what the next placeholder shows.
     fn place(&mut self, kind: DigitKind, out: &mut String) {
-        if self.next < self.significant {
-            out.push(char::from(self.digits[self.next]));
+        self.remaining = self.remaining.saturating_sub(1);
+        if self.remaining >= self.insignificant {
+            out.push(char::from(self.digits.digit(self.remaining)));
         } else if kind == DigitKind::Space {
             out.push(' ');
         }
-        self.next += 1;
     }
 }
 
-/// Writes a decimal number over the placeholders of `tokens`, which holds no
-/// exponent. `digits` are its integer and fraction digits; `leads` is whether
-/// the integer digits show even without a placeholder or decimal point.
-fn push_decimal(out: &mut String, digits: &(String, String), tokens: &[Token<'_>], leads: bool) {
-    let (whole, fraction) = tokens.split_at(point_index(tokens));
-    let grouped = tokens.contains(&Token::GroupSeparator);
-    let mut integer = IntegerPlacer::new(&digits.0, count_digits(whole), grouped);
+/// Writes a decimal number over the placeholders of `tokens`, which `layout`
+/// describes. The last `layout.decimals` of `digits` are the fraction; `leads`
+/// is whether the integer digits show even without a placeholder or decimal
+/// point.
+fn push_decimal(
+    out: &mut String,
+    digits: &Digits,
+    tokens: &[Token<'_>],
+    layout: &DecimalLayout,
+    leads: bool,
+) {
+    let (whole, fraction) = tokens.split_at(layout.point);
+    let mut integer = IntegerPlacer::new(digits, layout.decimals, layout.integers, layout.grouped);
     for token in whole {
         match token {
             Token::Digit(kind) => integer.place(*kind, out),
@@ -254,7 +303,7 @@ fn push_decimal(out: &mut String, digits: &(String, String), tokens: &[Token<'_>
     if leads || !fraction.is_empty() {
         integer.push_surplus(out);
     }
-    let mut decimals = FractionPlacer::new(&digits.1, fraction);
+    let mut decimals = FractionPlacer::new(digits, layout);
     for token in fraction {
         match token {
             Token::Digit(kind) => decimals.place(*kind, out),
@@ -265,9 +314,9 @@ fn push_decimal(out: &mut String, digits: &(String, String), tokens: &[Token<'_>
 }
 
 fn push_number(out: &mut String, value: f64, tokens: &[Token<'_>]) {
-    let decimals = count_digits(&tokens[point_index(tokens)..]);
-    let digits = scaled_digits(value, display_power(tokens), decimals);
-    push_decimal(out, &digits, tokens, false);
+    let layout = DecimalLayout::new(tokens);
+    let digits = Digits::scaled(value, layout.decimals as i64 + layout.power);
+    push_decimal(out, &digits, tokens, &layout, false);
 }
 
 /// Writes the mantissa and the exponent. The exponent is a multiple of the
@@ -278,24 +327,24 @@ fn push_scientific(out: &mut String, value: f64, tokens: &[Token<'_>]) {
         .position(|token| matches!(token, Token::Exponent { .. }))
         .unwrap_or(tokens.len());
     let (mantissa, rest) = tokens.split_at(marker);
-    let point = point_index(mantissa);
-    let decimals = count_digits(&mantissa[point..]);
-    let step = count_digits(&mantissa[..point]).max(1);
+    let layout = DecimalLayout::new(mantissa);
+    let step = layout.integers.max(1);
     let step_power = i64::try_from(step).unwrap_or(1);
-    let power = display_power(tokens);
+    let power = layout.power + display_power(rest);
 
     let mut exponent = 0;
     if value != 0.0 {
         let first = i64::from(decimal_exponent(value)) + power;
         exponent = first.div_euclid(step_power) * step_power;
     }
-    let mut digits = scaled_digits(value, power - exponent, decimals);
-    if digits.0.len() > step {
+    let places = layout.decimals as i64 + power;
+    let mut digits = Digits::scaled(value, places - exponent);
+    if digits.len() > layout.decimals + step {
         // Rounding carried into a new digit, as in 9.99 to 10.0.
         exponent += step_power;
-        digits = scaled_digits(value, power - exponent, decimals);
+        digits = Digits::scaled(value, places - exponent);
     }
-    push_decimal(out, &digits, mantissa, true);
+    push_decimal(out, &digits, mantissa, &layout, true);
 
     let Some((Token::Exponent { always_sign }, rest)) = rest.split_first() else {
         return;
@@ -306,9 +355,10 @@ fn push_scientific(out: &mut String, value: f64, tokens: &[Token<'_>]) {
     } else if *always_sign {
         out.push('+');
     }
-    let exponent = exponent.unsigned_abs().to_string();
-    let mut placer = IntegerPlacer::new(&exponent, count_digits(rest), false);
-    if count_digits(rest) == 0 {
+    let exponent = Digits::integer(u128::from(exponent.unsigned_abs()));
+    let placeholders = count_digits(rest);
+    let mut placer = IntegerPlacer::new(&exponent, 0, placeholders, false);
+    if placeholders == 0 {
         placer.push_surplus(out);
     }
     for token in rest {
@@ -319,16 +369,20 @@ fn push_scientific(out: &mut String, value: f64, tokens: &[Token<'_>]) {
     }
 }
 
-/// Writes `value`, which is not negative, as a fraction. Returns `false` and
-/// writes nothing when the value is too large to have a fraction.
-fn push_fraction(out: &mut String, value: f64, tokens: &[Token<'_>]) -> bool {
+/// Writes `signed` as a fraction, or as General when it is too large to have
+/// one.
+fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     let Some(layout) = FractionLayout::find(tokens) else {
-        return false;
+        return push_general_number(out, signed);
     };
-    let value = value * 10f64.powi(i32::try_from(display_power(tokens)).unwrap_or(i32::MAX));
+    let power = i32::try_from(display_power(tokens)).unwrap_or(i32::MAX);
+    let value = signed.abs() * 10f64.powi(power);
     // From 10^15 on, 15 significant digits leave no fraction.
     if value >= 1e15 {
-        return false;
+        return push_general_number(out, signed);
+    }
+    if signed < 0.0 {
+        out.push('-');
     }
     let mut whole = value.trunc() as u64;
     let (mut numerator, denominator) = match layout.denominator {
@@ -348,12 +402,11 @@ fn push_fraction(out: &mut String, value: f64, tokens: &[Token<'_>]) -> bool {
     if !mixed {
         numerator += u128::from(whole) * u128::from(denominator);
     }
-    let whole_text = match whole {
-        0 if numerator > 0 => String::new(),
-        _ => whole.to_string(),
-    };
-    let grouped = whole_tokens.contains(&Token::GroupSeparator);
-    let mut placer = IntegerPlacer::new(&whole_text, whole_digits, grouped);
+    // A proper fraction has no whole part to show, not even a zero.
+    let whole_text = Digits::integer(u128::from(whole));
+    let hidden = usize::from(whole == 0 && numerator > 0);
+    let grouped = is_grouped(whole_tokens);
+    let mut placer = IntegerPlacer::new(&whole_text, hidden, whole_digits, grouped);
     // A whole number leaves the width of the fraction blank.
     let blank = if mixed && numerator == 0 {
         let last = whole_tokens
@@ -373,8 +426,7 @@ fn push_fraction(out: &mut String, value: f64, tokens: &[Token<'_>]) -> bool {
     }
     let fraction = layout.numerator.start..layout.denominator_tokens.end;
     if blank.is_empty() {
-        let numerator = numerator.to_string();
-        push_ratio(out, &numerator, denominator, tokens, &layout);
+        push_ratio(out, numerator, denominator, tokens, &layout);
     } else {
         for token in &tokens[fraction.clone()] {
             push_blank(out, token);
@@ -383,40 +435,49 @@ fn push_fraction(out: &mut String, value: f64, tokens: &[Token<'_>]) -> bool {
     for token in &tokens[fraction.end..] {
         out.push_str(token.literal_text());
     }
-    true
 }
 
 /// Writes the numerator, the bar, and the denominator. The numerator is
 /// aligned to the right of its placeholders and the denominator to the left.
 fn push_ratio(
     out: &mut String,
-    numerator: &str,
+    numerator: u128,
     denominator: u64,
     tokens: &[Token<'_>],
     layout: &FractionLayout,
 ) {
-    let mut placer = IntegerPlacer::new(numerator, layout.numerator.len(), false);
+    let numerator = Digits::integer(numerator);
+    let mut placer = IntegerPlacer::new(&numerator, 0, layout.numerator.len(), false);
     for token in &tokens[layout.numerator.start..layout.denominator_tokens.start] {
         match token {
             Token::Digit(kind) => placer.place(*kind, out),
             other => out.push_str(other.literal_text()),
         }
     }
-    let text = denominator.to_string();
+    let digits = Digits::integer(u128::from(denominator));
     let placeholders = &tokens[layout.denominator_tokens.clone()];
     // A spelled-out denominator starts with a literal digit and has no width
     // to fill.
     if !matches!(placeholders.first(), Some(Token::Digit(_))) {
-        out.push_str(&text);
+        digits.push_to(out);
         return;
     }
-    let zeros = count(placeholders, &Token::Digit(DigitKind::Zero));
-    let spaces = count(placeholders, &Token::Digit(DigitKind::Space));
-    let padding = zeros.saturating_sub(text.len());
-    out.push_str(&"0".repeat(padding));
-    out.push_str(&text);
-    let blanks = (zeros + spaces).saturating_sub(padding + text.len());
-    out.push_str(&" ".repeat(blanks));
+    let count = |wanted: DigitKind| {
+        placeholders
+            .iter()
+            .filter(|token| matches!(token, Token::Digit(kind) if *kind == wanted))
+            .count()
+    };
+    let zeros = count(DigitKind::Zero);
+    let spaces = count(DigitKind::Space);
+    let padding = zeros.saturating_sub(digits.len());
+    push_repeated(out, '0', padding);
+    digits.push_to(out);
+    push_repeated(
+        out,
+        ' ',
+        (zeros + spaces).saturating_sub(padding + digits.len()),
+    );
 }
 
 /// Writes as many spaces as `token` takes up.
