@@ -63,8 +63,11 @@ pub(crate) fn strip_function_prefix(name: &str) -> &str {
 /// evaluator, which every nested function call repeats.
 #[inline(never)]
 pub(crate) fn resolve_function(name: &str) -> Option<Builtin> {
-    let name = name.to_ascii_uppercase();
-    builtin(strip_function_prefix(&name))
+    // The parser stores names in uppercase.
+    if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        return builtin(strip_function_prefix(&name.to_ascii_uppercase()));
+    }
+    builtin(strip_function_prefix(name))
 }
 
 /// The built-in function `name`, given in uppercase and without a prefix.

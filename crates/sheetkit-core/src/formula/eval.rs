@@ -1469,11 +1469,12 @@ impl<'a> Evaluator<'a> {
     /// [`eval_expr`](Self::eval_expr) stays small.
     #[inline(never)]
     fn eval_cell_ref(&mut self, cell_ref: &CellReference) -> Result<CellValue> {
-        let sheet = cell_ref
-            .sheet
-            .as_deref()
-            .unwrap_or_else(|| self.current_sheet())
-            .to_string();
+        let provider = self.provider;
+        let sheet = match (&cell_ref.sheet, &self.sheet_override) {
+            (Some(sheet), _) => Cow::Borrowed(sheet.as_str()),
+            (None, Some(sheet)) => Cow::Owned(sheet.clone()),
+            (None, None) => Cow::Borrowed(provider.current_sheet()),
+        };
         let col = match column_name_to_number(&cell_ref.col) {
             Ok(col) => col,
             Err(error) => return error_into_value(error),
@@ -2413,14 +2414,22 @@ impl SheetFormulaIndex {
 /// unit per single-cell reference and per range, plus one per formula column
 /// a range covers and one per formula cell inside it. Ranges over cells
 /// without formulas therefore cost the same as a single reference.
-fn visit_formula_dependencies(
-    expr: &Expr,
-    current_sheet: &str,
+///
+/// `current_index` is the entry of `index` for the sheet of the formula.
+/// `stack` is scratch space, empty on entry and after success.
+fn visit_formula_dependencies<'e>(
+    expr: &'e Expr,
+    stack: &mut Vec<&'e Expr>,
+    current_index: Option<&SheetFormulaIndex>,
     index: &HashMap<&str, SheetFormulaIndex>,
     budget: Option<&FormulaBudget>,
     mut visit: impl FnMut(u32),
 ) -> Result<()> {
-    let mut stack = vec![expr];
+    let sheet_index = |sheet: Option<&str>| match sheet {
+        Some(sheet) => index.get(sheet),
+        None => current_index,
+    };
+    stack.push(expr);
     while let Some(expr) = stack.pop() {
         match expr {
             Expr::CellRef(cell_ref) => {
@@ -2430,9 +2439,7 @@ fn visit_formula_dependencies(
                 if let Some(budget) = budget {
                     budget.charge_dependency_edges(1)?;
                 }
-                let sheet = cell_ref.sheet.as_deref().unwrap_or(current_sheet);
-                if let Some(found) = index
-                    .get(sheet)
+                if let Some(found) = sheet_index(cell_ref.sheet.as_deref())
                     .and_then(|sheet_index| sheet_index.find(col, cell_ref.row))
                 {
                     visit(found);
@@ -2448,8 +2455,7 @@ fn visit_formula_dependencies(
                 if let Some(budget) = budget {
                     budget.charge_dependency_edges(1)?;
                 }
-                let sheet = start.sheet.as_deref().unwrap_or(current_sheet);
-                let Some(sheet_index) = index.get(sheet) else {
+                let Some(sheet_index) = sheet_index(start.sheet.as_deref()) else {
                     continue;
                 };
                 let (min_col, max_col) = (start_col.min(end_col), start_col.max(end_col));
@@ -2555,12 +2561,22 @@ pub(crate) fn order_formula_cells(
         .try_reserve_exact(count + 1)
         .map_err(|_| ordering_allocation_error())?;
     offsets.resize(count + 1, 0);
+    let mut stack: Vec<&Expr> = Vec::new();
+    // The formulas of a sheet are listed together, so its index is looked up
+    // once.
+    let mut sheet = "";
+    let mut sheet_index = None;
     for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
         let mut found = 0usize;
-        visit_formula_dependencies(expr, &coord.sheet, &index, Some(budget), |dependency| {
+        if idx == 0 || coord.sheet != sheet {
+            sheet = &coord.sheet;
+            sheet_index = index.get(sheet);
+        }
+        let visit = |dependency| {
             offsets[dependency as usize + 1] += 1;
             found += 1;
-        })?;
+        };
+        visit_formula_dependencies(expr, &mut stack, sheet_index, &index, Some(budget), visit)?;
         in_degree[idx] = found;
     }
     for idx in 0..count {
@@ -2576,12 +2592,21 @@ pub(crate) fn order_formula_cells(
     dependents.resize(edge_count, 0);
     let mut cursor = offsets.clone();
     for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+        // The first pass found no reference to a formula cell.
+        if in_degree[idx] == 0 {
+            continue;
+        }
+        if coord.sheet != sheet {
+            sheet = &coord.sheet;
+            sheet_index = index.get(sheet);
+        }
         let dependent = idx as u32;
-        visit_formula_dependencies(expr, &coord.sheet, &index, None, |dependency| {
+        let visit = |dependency| {
             let slot = &mut cursor[dependency as usize];
             dependents[*slot] = dependent;
             *slot += 1;
-        })?;
+        };
+        visit_formula_dependencies(expr, &mut stack, sheet_index, &index, None, visit)?;
     }
     drop(cursor);
     drop(index);
@@ -3050,6 +3075,22 @@ mod tests {
         let expected = reference_order(&coords, &graph);
         let actual: Vec<CellCoord> = order.iter().map(|&idx| coords[idx].clone()).collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn formula_order_resolves_references_on_the_sheet_of_each_formula() {
+        // The sheets alternate, so the lookup has to follow every formula.
+        let mut cells = parsed_formula_cells(&[
+            (1, 1, "B1+1"),
+            (1, 1, "B1+1"),
+            (2, 1, "Sheet2!A1"),
+            (2, 1, "7"),
+        ]);
+        for idx in [1, 3] {
+            cells[idx].0.sheet = "Sheet2".to_string();
+        }
+        let order = order_formula_cells(&cells, &FormulaBudget::secure_calculation()).unwrap();
+        assert_eq!(order, [3, 1, 2, 0]);
     }
 
     #[test]
