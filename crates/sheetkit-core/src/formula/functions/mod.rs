@@ -326,6 +326,16 @@ pub(crate) fn range_parameter(name: &str, index: usize) -> Option<RangeParameter
     reads_range.then_some(kind)
 }
 
+/// Whether the function `name` (uppercase) uses only the position and size of a
+/// reference in its arguments. It never reads the cells, so they need not be
+/// calculated first and may include the cell of the formula.
+pub(crate) fn uses_only_position(name: &str) -> bool {
+    matches!(
+        strip_function_prefix(name),
+        "COLUMN" | "COLUMNS" | "ROW" | "ROWS"
+    )
+}
+
 /// Whether the function `name` (uppercase) may return its argument `index` as
 /// it is, so that Excel passes a range on to the function around it.
 pub(crate) fn may_return_argument(name: &str, index: usize) -> bool {

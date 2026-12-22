@@ -139,7 +139,10 @@ impl Rng {
     /// A reference; with `calculates`, one that SheetKit can evaluate.
     fn reference(&mut self, single_cell: bool, calculates: bool) -> Piece {
         const SHEETS: [&str; 5] = ["", "Oth!", "oth!", "'My Sheet'!", "'my sheet'!"];
-        const OTHERS: [&str; 5] = [
+        const OTHERS: [&str; 8] = [
+            "'Sales Q1'!",
+            "'it''s A5'!",
+            "'[Book A1.xlsx]My Sheet'!",
             "[1]Oth!",
             "'[1]My Sheet'!",
             "Oth:'My Sheet'!",
@@ -195,6 +198,10 @@ impl Rng {
                     "Tax_Rate",
                     "Tab[[#This Row],[C:C]]",
                     "Tab['[3:3']]",
+                    "'Sales Q1'!Rate",
+                    "'My Sheet'!Q1_total",
+                    "'it''s A5'!#REF!",
+                    "'[Book A1.xlsx]My Sheet'!Rate.A1",
                 ]))),
                 _ => {
                     formula.push(text(self.pick(&["SUM(", "COUNT(", "sum(", "MAX("])));

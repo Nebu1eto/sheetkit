@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::ops::Range;
+
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::{
     column_number_to_name, is_unquoted_sheet_name_char, reference_column, reference_row,
@@ -190,28 +193,27 @@ impl StructuralShift {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ParsedReference {
-    ref_start: usize,
-    end: usize,
-    area: RefArea,
-    scope: RefScope,
+/// A reference in a formula.
+#[derive(Debug)]
+struct ParsedReference<'t> {
+    parsed: ParsedArea,
+    scope: RefScope<'t>,
 }
 
 /// The sheets that a reference points into.
-#[derive(Debug, Clone)]
-enum RefScope {
+#[derive(Debug)]
+enum RefScope<'t> {
     /// The sheet of the formula: the reference names none.
     Local,
     /// The sheet of this name, without quotes and escapes. The name of a sheet
     /// of another workbook includes the workbook.
-    Sheet(String),
-    /// Several sheets, as in `Jan:Dec!A1`. A quoted workbook path with a drive
-    /// letter counts as this too.
+    Sheet(Cow<'t, str>),
+    /// Several sheets, as in `Jan:Dec!A1`, or an unknown one, as in `#REF!A1`.
+    /// A quoted workbook path with a drive letter counts as this too.
     Sheets,
 }
 
-impl RefScope {
+impl RefScope<'_> {
     /// Whether this is the sheet of the formula and `local` is true, or a
     /// single sheet whose name `is_selected` accepts.
     fn selects(&self, local: bool, is_selected: impl Fn(&str) -> bool) -> bool {
@@ -223,127 +225,79 @@ impl RefScope {
     }
 }
 
-/// An area behind a sheet name.
-#[derive(Debug, Clone, Copy)]
-struct QualifiedArea {
-    /// Start of the area, after the `!`.
-    ref_start: usize,
-    end: usize,
+/// An area and its place in a text.
+#[derive(Debug)]
+struct ParsedArea {
     area: RefArea,
+    range: Range<usize>,
+    /// The colon between the two ends with the space around it; empty for a
+    /// cell.
+    joint: Range<usize>,
 }
 
-impl QualifiedArea {
-    fn in_scope(self, scope: RefScope) -> ParsedReference {
-        ParsedReference {
-            ref_start: self.ref_start,
-            end: self.end,
-            area: self.area,
-            scope,
-        }
+/// Whether `ch` continues a word: a name of a function, sheet, table or
+/// defined name, a number, or the letters and digits of a reference. What
+/// looks like a reference inside a word is a part of the word. Defined names
+/// may contain `\\` and `?`, and of the characters outside ASCII only spaces
+/// have a meaning of their own in a formula.
+fn is_word_char(ch: char) -> bool {
+    if ch.is_ascii() {
+        is_unquoted_sheet_name_char(ch) || matches!(ch, '\\' | '?')
+    } else {
+        !ch.is_whitespace()
     }
 }
 
-fn is_ref_start_boundary(s: &str, index: usize) -> bool {
-    s[..index]
-        .chars()
-        .next_back()
-        .is_none_or(|ch| !is_unquoted_sheet_name_char(ch))
+/// The end of the run of word characters at `at`.
+fn word_end(text: &str, at: usize) -> usize {
+    text.len() - text[at..].trim_start_matches(is_word_char).len()
 }
 
-fn is_ref_end_boundary(s: &str, index: usize) -> bool {
-    s[index..]
-        .chars()
-        .next()
-        .is_none_or(|ch| !is_unquoted_sheet_name_char(ch))
+/// The end of the run of word characters and dollar signs at `at`.
+fn operand_end(text: &str, at: usize) -> usize {
+    let rest = text[at..].trim_start_matches(|ch| ch == '$' || is_word_char(ch));
+    text.len() - rest.len()
 }
 
-fn unquoted_sheet_name_end(s: &str, start: usize) -> usize {
-    let mut end = start;
-    for ch in s[start..].chars() {
-        if !is_unquoted_sheet_name_char(ch) {
-            break;
-        }
-        end += ch.len_utf8();
-    }
-    end
+/// The first position at or after `at` that holds no space or line break.
+fn skip_space(text: &str, at: usize) -> usize {
+    let bytes = &text.as_bytes()[at..];
+    at + bytes.iter().take_while(|b| b.is_ascii_whitespace()).count()
 }
 
-fn is_function_call_at(s: &str, index: usize) -> bool {
-    let bytes = s.as_bytes();
-    let mut next = index;
-    while next < bytes.len() && bytes[next].is_ascii_whitespace() {
-        next += 1;
-    }
-    next < bytes.len() && bytes[next] == b'('
+/// Whether a reference may end at `end`: no word, table column, call or sheet
+/// name goes on there. `LOG10(` and `LOG10 (` are calls, and in `A1:B2!C3` the
+/// word `B2` is a sheet.
+fn is_ref_end(text: &str, end: usize) -> bool {
+    let next = text[end..].chars().next();
+    !next.is_some_and(|ch| matches!(ch, '$' | '[') || is_word_char(ch))
+        && !matches!(
+            text.as_bytes().get(skip_space(text, end)),
+            Some(b'(' | b'!')
+        )
 }
 
+/// Parse a cell at `start`, which no word character precedes.
 fn parse_cell_ref_at(s: &str, start: usize) -> Option<ParsedCellRef> {
     let bytes = s.as_bytes();
-    let len = bytes.len();
-    if start >= len {
-        return None;
-    }
-
-    if !is_ref_start_boundary(s, start) {
-        return None;
-    }
-
-    let mut i = start;
-    let abs_col = if bytes[i] == b'$' {
-        i += 1;
-        true
-    } else {
-        false
+    let run = |from: usize, is_part: fn(&u8) -> bool| {
+        from + bytes[from..].iter().take_while(|b| is_part(b)).count()
     };
-
-    let col_start = i;
-    while i < len && bytes[i].is_ascii_alphabetic() {
-        i += 1;
-    }
-    let col_len = i.saturating_sub(col_start);
-    if !(1..=3).contains(&col_len) {
+    let abs_col = bytes.get(start) == Some(&b'$');
+    let col_start = start + usize::from(abs_col);
+    let col_end = run(col_start, u8::is_ascii_alphabetic);
+    let abs_row = bytes.get(col_end) == Some(&b'$');
+    let row_start = col_end + usize::from(abs_row);
+    let end = run(row_start, u8::is_ascii_digit);
+    if col_end == col_start || end == row_start || !is_ref_end(s, end) {
         return None;
     }
-
-    let abs_row = if i < len && bytes[i] == b'$' {
-        i += 1;
-        true
-    } else {
-        false
-    };
-
-    let row_start = i;
-    while i < len && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if row_start == i {
-        return None;
-    }
-
-    // Ignore sheet names like "Sheet1!A1" when scanning at "Sheet1".
-    if i < len && bytes[i] == b'!' {
-        return None;
-    }
-
-    if !is_ref_end_boundary(s, i) {
-        return None;
-    }
-
-    // A token such as LOG10 is a function name when it is immediately called,
-    // not a cell reference.
-    if is_function_call_at(s, i) {
-        return None;
-    }
-
-    let col = reference_column(&s[col_start..col_start + col_len])?;
-    let row = reference_row(&s[row_start..i])?;
-
     Some(ParsedCellRef {
-        end: i,
+        end,
         abs_col,
         abs_row,
-        col,
-        row,
+        col: reference_column(&s[col_start..col_end])?,
+        row: reference_row(&s[row_start..end])?,
     })
 }
 
@@ -406,364 +360,269 @@ fn parse_row_endpoint_at(s: &str, start: usize) -> Option<(usize, RefEndpoint)> 
 
 type EndpointParser = fn(&str, usize) -> Option<(usize, RefEndpoint)>;
 
+/// The colon that joins the end of a range before `at` to the next one, with the
+/// space around it.
+fn joint_at(s: &str, at: usize) -> Option<Range<usize>> {
+    let colon = skip_space(s, at);
+    (s.as_bytes().get(colon) == Some(&b':')).then(|| at..skip_space(s, colon + 1))
+}
+
 /// Parse a whole-row (`1:3`) or whole-column (`A:C`) range at `start`.
-fn parse_line_range_at(s: &str, start: usize) -> Option<(RefArea, usize)> {
-    // A `$` directly before `start` belongs to a token that failed to parse.
-    if s[..start].ends_with('$') {
-        return None;
-    }
+fn parse_line_range_at(s: &str, start: usize) -> Option<ParsedArea> {
     let parsers: [EndpointParser; 2] = [parse_col_endpoint_at, parse_row_endpoint_at];
-    for parse in parsers {
-        let Some((first_end, first)) = parse(s, start) else {
-            continue;
-        };
-        if s.as_bytes().get(first_end) != Some(&b':') {
-            continue;
-        }
-        let Some((end, second)) = parse(s, first_end + 1) else {
-            continue;
-        };
-        if !is_ref_end_boundary(s, end)
-            || s.as_bytes().get(end) == Some(&b'!')
-            || is_function_call_at(s, end)
-        {
-            continue;
-        }
-        return Some((
-            RefArea {
+    parsers.into_iter().find_map(|parse| {
+        let (first_end, first) = parse(s, start)?;
+        let joint = joint_at(s, first_end)?;
+        let (end, second) = parse(s, joint.end)?;
+        is_ref_end(s, end).then_some(ParsedArea {
+            area: RefArea {
                 start: first,
                 end: Some(second),
             },
+            range: start..end,
+            joint,
+        })
+    })
+}
+
+/// Parse a cell, cell range, or whole-row/column range at `start`, which no word
+/// character precedes.
+fn parse_area_at(s: &str, start: usize) -> Option<ParsedArea> {
+    let Some(first) = parse_cell_ref_at(s, start) else {
+        return parse_line_range_at(s, start);
+    };
+    let second =
+        joint_at(s, first.end).and_then(|joint| Some((parse_cell_ref_at(s, joint.end)?, joint)));
+    let (end, second, joint) = match second {
+        Some((second, joint)) => (second.end, Some(cell_endpoint(&second)), joint),
+        None => (first.end, None, first.end..first.end),
+    };
+    Some(ParsedArea {
+        area: RefArea {
+            start: cell_endpoint(&first),
+            end: second,
+        },
+        range: start..end,
+        joint,
+    })
+}
+
+/// A sheet name, or a word that may be one.
+struct Name<'t> {
+    text: Cow<'t, str>,
+    end: usize,
+    is_quoted: bool,
+}
+
+/// The quoted name or the word at `at`, which may be empty; `None` for a quoted
+/// name without an end.
+fn name_at(text: &str, at: usize) -> Option<Name<'_>> {
+    if !text[at..].starts_with('\'') {
+        let end = word_end(text, at);
+        return Some(Name {
+            text: Cow::Borrowed(&text[at..end]),
             end,
-        ));
+            is_quoted: false,
+        });
+    }
+    let start = at + 1;
+    let mut close = start;
+    let mut is_escaped = false;
+    loop {
+        close += text[close..].find('\'')?;
+        // A doubled apostrophe stands for one in the name.
+        if text.as_bytes().get(close + 1) != Some(&b'\'') {
+            break;
+        }
+        is_escaped = true;
+        close += 2;
+    }
+    let content = &text[start..close];
+    Some(Name {
+        text: match is_escaped {
+            true => Cow::Owned(content.replace("''", "'")),
+            false => Cow::Borrowed(content),
+        },
+        end: close + 1,
+        is_quoted: true,
+    })
+}
+
+/// The start of what the sheet name before `name_end` qualifies: the text behind
+/// the exclamation mark. `None` when none follows the name.
+fn qualified_at(text: &str, name_end: usize) -> Option<usize> {
+    let mark = skip_space(text, name_end);
+    (text.as_bytes().get(mark) == Some(&b'!')).then(|| skip_space(text, mark + 1))
+}
+
+/// Whether an unquoted word reads as a cell or starts with a digit. Excel quotes
+/// such sheet names, so `A1:Data!B2` is a range and not a 3-D reference.
+fn reads_as_cell(word: &str) -> bool {
+    word.starts_with(|ch: char| ch.is_ascii_digit())
+        || parse_cell_ref_at(word, 0).is_some_and(|cell| cell.end == word.len())
+}
+
+/// The end of the bracket at `at` of a structured reference or a workbook name.
+/// Brackets nest, and an apostrophe escapes the next character.
+fn nested_bracket_end(text: &str, at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut bytes = text.as_bytes()[at..].iter().enumerate();
+    while let Some((offset, byte)) = bytes.next() {
+        match byte {
+            b'\'' => {
+                bytes.next();
+            }
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + offset + 1);
+                }
+            }
+            _ => {}
+        }
     }
     None
 }
 
-/// Parse a cell, cell range, or whole-row/column range at `start`.
-fn parse_area_at(s: &str, start: usize) -> Option<(RefArea, usize)> {
-    if start >= s.len() || !is_ref_start_boundary(s, start) {
-        return None;
-    }
-    if let Some(first) = parse_cell_ref_at(s, start) {
-        if s.as_bytes().get(first.end) == Some(&b':') {
-            if let Some(second) = parse_cell_ref_at(s, first.end + 1) {
-                return Some((
-                    RefArea {
-                        start: cell_endpoint(&first),
-                        end: Some(cell_endpoint(&second)),
-                    },
-                    second.end,
-                ));
-            }
+/// The end of the error literal at `at`, or of the `#` alone, which refers to a
+/// spilled range.
+fn error_literal_end(text: &str, at: usize) -> usize {
+    for literal in ["#DIV/0!", "#N/A"] {
+        let end = at + literal.len();
+        let found = text.get(at..end);
+        if found.is_some_and(|found| found.eq_ignore_ascii_case(literal)) {
+            return end;
         }
-        return Some((
-            RefArea {
-                start: cell_endpoint(&first),
-                end: None,
-            },
-            first.end,
-        ));
     }
-    parse_line_range_at(s, start)
+    let end = word_end(text, at + 1);
+    let has_mark = end > at + 1 && text[end..].starts_with('!');
+    end + usize::from(has_mark)
 }
 
-/// Returns the index of the first byte at or after `start` that is not an
-/// apostrophe.
-fn quote_run_end(bytes: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while bytes.get(end) == Some(&b'\'') {
-        end += 1;
-    }
-    end
+/// One step of a scan over a formula.
+enum Token<'t> {
+    /// Text without a reference up to this position.
+    Other(usize),
+    Reference(ParsedReference<'t>),
 }
 
-/// Remembers where a closing-quote scan ended so that repeated scans over the
-/// same text segment cost O(1).
+/// Splits a formula into references and other text from left to right.
 ///
-/// Inside a quoted name, `''` is an escaped apostrophe and a lone `'` closes
-/// the name. A scan that starts outside an apostrophe run therefore skips
-/// every even-length run and closes at the end of the first odd-length run.
-/// The memo records the segment `lo..=hi` that one scan crossed, up to the
-/// closing run or the end of the text: every later scan that starts inside
-/// it closes at the same place.
-#[derive(Default)]
-struct QuoteCloseMemo {
-    span: Option<(usize, usize, Option<usize>)>,
+/// Each token is whole: a string, a quoted name, a bracket or a word is passed
+/// over with all that it holds, whatever follows it, so nothing inside is taken
+/// for a reference. A string or a quoted name without an end reaches to the end
+/// of the text. The scan is linear in the length of the text.
+struct Scanner<'t> {
+    text: &'t str,
+    /// The last closing bracket (0 for none), once an opening one was found
+    /// that has no counterpart. From then on a bracket ends at the next closing
+    /// one.
+    unbalanced: Option<usize>,
 }
 
-impl QuoteCloseMemo {
-    /// Returns the index just past the apostrophe that closes a quoted name
-    /// whose scan continues at `from`, or `None` when the name never closes.
-    /// `from` must not lie inside an apostrophe run.
-    fn close_from(&mut self, bytes: &[u8], from: usize) -> Option<usize> {
-        if let Some((lo, hi, close)) = self.span {
-            if (lo..=hi).contains(&from) {
-                return close;
-            }
+impl<'t> Scanner<'t> {
+    fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            unbalanced: None,
         }
-        let mut i = from;
-        let (hi, close) = loop {
-            let Some(offset) = bytes[i..].iter().position(|&b| b == b'\'') else {
-                break (bytes.len(), None);
-            };
-            let run_start = i + offset;
-            if let Some((lo, hi, close)) = self.span {
-                if (lo..=hi).contains(&run_start) {
-                    break (hi, close);
+    }
+
+    /// The token at `at`, which must be the start of the text or the end of the
+    /// token before it.
+    fn token_at(&mut self, at: usize) -> Token<'t> {
+        let text = self.text;
+        let ch = text[at..].chars().next().unwrap_or(' ');
+        match ch {
+            '"' => Token::Other(end_of_string_literal(text, at)),
+            '#' => {
+                let end = error_literal_end(text, at);
+                match text[at..end].ends_with('!') {
+                    // The sheet of `#REF!A1` is gone.
+                    true => self.qualified(end, || RefScope::Sheets),
+                    false => Token::Other(end),
                 }
             }
-            let run_end = quote_run_end(bytes, run_start);
-            if !(run_end - run_start).is_multiple_of(2) {
-                break (run_start, Some(run_end));
-            }
-            i = run_end;
-        };
-        self.span = Some((from, hi, close));
-        close
-    }
-}
-
-/// Returns the index just past the closing apostrophe of the quoted name
-/// opened at `start`, or `None` when the name never closes.
-fn quoted_sheet_end(bytes: &[u8], start: usize, memo: &mut QuoteCloseMemo) -> Option<usize> {
-    let run_end = quote_run_end(bytes, start);
-    // After the opening quote, the rest of the run pairs up as escapes; an
-    // odd remainder leaves the last apostrophe of the run to close the name.
-    if (run_end - start).is_multiple_of(2) {
-        Some(run_end)
-    } else {
-        memo.close_from(bytes, run_end)
-    }
-}
-
-/// Parse the area behind the `!` that a sheet name ending at `name_end` needs.
-fn parse_area_after_name(text: &str, name_end: usize) -> Option<QualifiedArea> {
-    if text.as_bytes().get(name_end) != Some(&b'!') {
-        return None;
-    }
-    let ref_start = name_end + 1;
-    let (area, end) = parse_area_at(text, ref_start)?;
-    Some(QualifiedArea {
-        ref_start,
-        end,
-        area,
-    })
-}
-
-/// Parse the second sheet and the area of a 3-D reference whose second sheet
-/// name starts at `start`.
-fn parse_second_sheet_at(
-    text: &str,
-    start: usize,
-    memo: &mut QuoteCloseMemo,
-) -> Option<QualifiedArea> {
-    let bytes = text.as_bytes();
-    let sheet_end = if bytes.get(start) == Some(&b'\'') {
-        quoted_sheet_end(bytes, start, memo)?
-    } else {
-        let end = unquoted_sheet_name_end(text, start);
-        (end > start).then_some(end)?
-    };
-    parse_area_after_name(text, sheet_end)
-}
-
-/// What follows the closing quote of a quoted sheet name. It depends only on
-/// the closing position, so it is computed once per position.
-#[derive(Debug, Clone, Copy, Default)]
-struct AfterQuotedName {
-    /// `!` and an area follow.
-    area: Option<QualifiedArea>,
-    /// `:`, a second sheet, `!`, and an area follow.
-    three_dimensional: Option<QualifiedArea>,
-}
-
-fn after_quoted_name(text: &str, close: usize, memo: &mut QuoteCloseMemo) -> AfterQuotedName {
-    match text.as_bytes().get(close) {
-        Some(b'!') => AfterQuotedName {
-            area: parse_area_after_name(text, close),
-            three_dimensional: None,
-        },
-        Some(b':') => AfterQuotedName {
-            area: None,
-            three_dimensional: parse_second_sheet_at(text, close + 1, memo),
-        },
-        _ => AfterQuotedName::default(),
-    }
-}
-
-/// How a reference that starts with an apostrophe resolves.
-enum QuotedToken {
-    /// A reference qualified by a quoted sheet name.
-    Reference(ParsedReference),
-    /// No reference starts here; `run_end` ends the apostrophe run.
-    NotReference { run_end: usize },
-}
-
-/// Per-formula state that keeps the resolution of quoted sheet names linear in
-/// the formula length.
-///
-/// Every lookup is memoized against the positions the scanner visits in
-/// increasing order, so text that never forms a reference, such as a long run
-/// of apostrophes, is examined a bounded number of times.
-#[derive(Default)]
-struct QuoteScanner {
-    /// Closing-quote scans that continue from the run being scanned.
-    near: QuoteCloseMemo,
-    /// Closing-quote scans behind a quoted name that closed in a later run.
-    far: QuoteCloseMemo,
-    /// `(from, index)`: the first `:` at or after `from` is at `index`
-    /// (the text length when there is none).
-    next_colon: Option<(usize, usize)>,
-    /// Suffix of the last name that closed inside its own apostrophe run.
-    run_close: Option<(usize, AfterQuotedName)>,
-    /// Suffix of the last name that closed after its own apostrophe run.
-    later_close: Option<(usize, AfterQuotedName)>,
-    /// The last apostrophe at a reference start that formed no reference.
-    failed_quote: Option<usize>,
-}
-
-impl QuoteScanner {
-    fn has_colon(&mut self, bytes: &[u8], from: usize, limit: usize) -> bool {
-        let index = match self.next_colon {
-            Some((lo, index)) if (lo..=index).contains(&from) => index,
-            _ => {
-                let index = bytes[from..]
-                    .iter()
-                    .position(|&b| b == b':')
-                    .map_or(bytes.len(), |offset| from + offset);
-                self.next_colon = Some((from, index));
-                index
-            }
-        };
-        index < limit
-    }
-
-    /// Resolve the reference that starts with the apostrophe at `start`,
-    /// which must be a reference start boundary.
-    fn resolve(&mut self, text: &str, start: usize) -> QuotedToken {
-        let bytes = text.as_bytes();
-        let run_end = quote_run_end(bytes, start);
-        let closes_in_run = (run_end - start).is_multiple_of(2);
-        let close = if closes_in_run {
-            Some(run_end)
-        } else {
-            self.near.close_from(bytes, run_end)
-        };
-        let Some(close) = close else {
-            return QuotedToken::NotReference { run_end };
-        };
-        let (slot, memo) = if closes_in_run {
-            (&mut self.run_close, &mut self.near)
-        } else {
-            (&mut self.later_close, &mut self.far)
-        };
-        let after = match *slot {
-            Some((at, after)) if at == close => after,
-            _ => {
-                let after = after_quoted_name(text, close, memo);
-                *slot = Some((close, after));
-                after
-            }
-        };
-        let reference = match (after.area, after.three_dimensional) {
-            // A quoted name such as 'Sheet1:Sheet3' spans several sheets.
-            (Some(area), _) if self.has_colon(bytes, start + 1, close - 1) => {
-                Some(area.in_scope(RefScope::Sheets))
-            }
-            (Some(area), _) => {
-                let sheet = text[start + 1..close - 1].replace("''", "'");
-                Some(area.in_scope(RefScope::Sheet(sheet)))
-            }
-            (None, Some(area)) => Some(area.in_scope(RefScope::Sheets)),
-            (None, None) => None,
-        };
-        match reference {
-            Some(reference) => QuotedToken::Reference(reference),
-            None => QuotedToken::NotReference { run_end },
+            '[' => match self.bracket_end(at) {
+                Some(end) => self.word_at(at, end),
+                None => Token::Other(at + 1),
+            },
+            _ if ch == '\'' || ch == '$' || is_word_char(ch) => self.word_at(at, at),
+            _ => Token::Other(at + ch.len_utf8()),
         }
     }
-}
 
-fn parse_qualified_ref_at(s: &str, start: usize) -> Option<ParsedReference> {
-    let bytes = s.as_bytes();
-    if start >= bytes.len() || !is_ref_start_boundary(s, start) {
-        return None;
-    }
-
-    // Quoted sheet names are resolved by `QuoteScanner`.
-    let sheet_end = unquoted_sheet_name_end(s, start);
-    if sheet_end == start {
-        return None;
-    }
-    let area = parse_area_after_name(s, sheet_end)?;
-    Some(area.in_scope(RefScope::Sheet(s[start..sheet_end].to_string())))
-}
-
-fn parse_external_qualified_ref_at(s: &str, start: usize) -> Option<ParsedReference> {
-    let bytes = s.as_bytes();
-    if bytes.get(start) != Some(&b'[') || !is_ref_start_boundary(s, start) {
-        return None;
-    }
-
-    let book_end = start + 1 + s[start + 1..].find(']')?;
-    let sheet_start = book_end + 1;
-    let sheet_end = unquoted_sheet_name_end(s, sheet_start);
-    if sheet_end == sheet_start {
-        return None;
-    }
-    let area = parse_area_after_name(s, sheet_end)?;
-    Some(area.in_scope(RefScope::Sheet(s[start..sheet_end].to_string())))
-}
-
-fn parse_reference_at(s: &str, start: usize) -> Option<ParsedReference> {
-    parse_external_qualified_ref_at(s, start)
-        .or_else(|| parse_qualified_ref_at(s, start))
-        .or_else(|| {
-            parse_area_at(s, start).map(|(area, end)| ParsedReference {
-                ref_start: start,
-                end,
-                area,
+    /// The token that starts at `start` with the quoted name or the word at
+    /// `name_start`. A bracket stands between the two: the workbook of a sheet,
+    /// or the end of a structured reference.
+    fn word_at(&self, start: usize, name_start: usize) -> Token<'t> {
+        let text = self.text;
+        let Some(name) = name_at(text, name_start) else {
+            return Token::Other(text.len());
+        };
+        let has_bracket = name_start > start;
+        if has_bracket || name.end > name_start {
+            if let Some(at) = qualified_at(text, name.end) {
+                return self.qualified(at, || {
+                    if name.is_quoted && name.text.contains(':') {
+                        RefScope::Sheets
+                    } else if has_bracket {
+                        RefScope::Sheet(Cow::Borrowed(&text[start..name.end]))
+                    } else {
+                        RefScope::Sheet(name.text)
+                    }
+                });
+            }
+            let may_be_first = has_bracket || name.is_quoted || !reads_as_cell(&name.text);
+            if may_be_first && text[name.end..].starts_with(':') {
+                let second = name_at(text, name.end + 1).filter(|last| last.end > name.end + 1);
+                if let Some(at) = second.and_then(|last| qualified_at(text, last.end)) {
+                    return self.qualified(at, || RefScope::Sheets);
+                }
+            }
+        }
+        if has_bracket || name.is_quoted {
+            return Token::Other(operand_end(text, name.end));
+        }
+        match parse_area_at(text, start) {
+            Some(parsed) => Token::Reference(ParsedReference {
+                parsed,
                 scope: RefScope::Local,
-            })
-        })
-}
-
-/// Parse a 3-D reference whose first sheet name is unquoted and starts at
-/// `start`. Quoted first sheets are resolved by `QuoteScanner`.
-fn parse_three_dimensional_ref_at(
-    text: &str,
-    start: usize,
-    memo: &mut QuoteCloseMemo,
-) -> Option<ParsedReference> {
-    if !is_ref_start_boundary(text, start) {
-        return None;
+            }),
+            None => Token::Other(operand_end(text, start)),
+        }
     }
-    let first_sheet_end = unquoted_sheet_name_end(text, start);
-    if first_sheet_end == start || text.as_bytes().get(first_sheet_end) != Some(&b':') {
-        return None;
-    }
-    let area = parse_second_sheet_at(text, first_sheet_end + 1, memo)?;
-    Some(area.in_scope(RefScope::Sheets))
-}
 
-/// Whether the bracket at `index` belongs to a column name of a structured
-/// reference: an odd run of apostrophes before it escapes it.
-fn is_escaped_bracket(text: &str, index: usize) -> bool {
-    let before = text[..index].bytes().rev();
-    let apostrophes = before.take_while(|&byte| byte == b'\'').count();
-    !apostrophes.is_multiple_of(2)
-}
-
-fn end_of_bracketed_reference(text: &str, start: usize) -> Option<usize> {
-    if text.as_bytes().get(start) != Some(&b'[') {
-        return None;
+    /// The token whose sheet name ends before `at`: a reference to `scope`, or
+    /// the sheet name with the name or function that it qualifies.
+    fn qualified(&self, at: usize, scope: impl FnOnce() -> RefScope<'t>) -> Token<'t> {
+        match parse_area_at(self.text, at) {
+            Some(parsed) => Token::Reference(ParsedReference {
+                parsed,
+                scope: scope(),
+            }),
+            None => Token::Other(operand_end(self.text, at)),
+        }
     }
-    let brackets = text[start + 1..].match_indices(']');
-    brackets
-        .map(|(offset, _)| start + 1 + offset)
-        .find(|&index| !is_escaped_bracket(text, index))
-        .map(|index| index + 1)
+
+    /// The end of the bracket at `at`.
+    fn bracket_end(&mut self, at: usize) -> Option<usize> {
+        let text = self.text;
+        if self.unbalanced.is_none() {
+            let end = nested_bracket_end(text, at);
+            if end.is_some() {
+                return end;
+            }
+        }
+        let last = *self
+            .unbalanced
+            .get_or_insert_with(|| text.rfind(']').unwrap_or(0));
+        if last < at {
+            return None;
+        }
+        text[at..].find(']').map(|offset| at + offset + 1)
+    }
 }
 
 fn end_of_string_literal(text: &str, start: usize) -> usize {
@@ -836,11 +695,12 @@ fn format_endpoint(endpoint: &RefEndpoint, out: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn format_area(area: &RefArea) -> Result<String> {
+/// The text of `area` with `joint` between the ends of a range.
+fn format_area(area: &RefArea, joint: &str) -> Result<String> {
     let mut out = String::new();
     format_endpoint(&area.start, &mut out)?;
     if let Some(end) = &area.end {
-        out.push(':');
+        out.push_str(joint);
         format_endpoint(end, &mut out)?;
     }
     Ok(out)
@@ -872,93 +732,36 @@ impl RefSink for LenSink {
     }
 }
 
-/// Scan formula text and rewrite every reference token through `edit`.
-///
-/// String literals, structured references, and names are copied verbatim.
-/// `edit` receives every reference with the sheets it points into.
-///
-/// The scan is linear in the length of `text`: quoted sheet names are
-/// resolved through a [`QuoteScanner`] instead of being rescanned from every
-/// apostrophe.
+/// Scan formula text with a [`Scanner`] and rewrite every reference through
+/// `edit`, which receives it with the sheets it points into. All other text is
+/// copied verbatim.
 fn rewrite_references<S, C>(text: &str, sink: &mut S, mut edit: C) -> Result<()>
 where
     S: RefSink,
-    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
+    C: FnMut(&RefScope<'_>, &RefArea) -> Result<RefEdit>,
 {
-    let mut i = 0usize;
-    let bytes = text.as_bytes();
-    let last_closing_bracket = text
-        .rmatch_indices(']')
-        .map(|(index, _)| index)
-        .find(|&index| !is_escaped_bracket(text, index));
-    let mut quotes = QuoteScanner::default();
-
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let end = end_of_string_literal(text, i);
-            sink.emit(&text[i..end])?;
-            i = end;
-        } else if bytes[i] == b'\'' && is_ref_start_boundary(text, i) {
-            match quotes.resolve(text, i) {
-                QuotedToken::Reference(parsed) => {
-                    i = emit_reference(text, i, &parsed, sink, &mut edit)?;
-                }
-                QuotedToken::NotReference { run_end } => {
-                    // Within one apostrophe run, a quote resolves like the
-                    // quote two positions before it. Once two neighbours
-                    // form no reference, the rest of the run forms none.
-                    let end = if i > 0 && quotes.failed_quote == Some(i - 1) {
-                        run_end
-                    } else {
-                        i + 1
-                    };
-                    quotes.failed_quote = Some(i);
-                    sink.emit(&text[i..end])?;
-                    i = end;
-                }
+    let mut scanner = Scanner::new(text);
+    let mut at = 0usize;
+    let mut copied = 0usize;
+    while at < text.len() {
+        let ParsedReference { parsed, scope } = match scanner.token_at(at) {
+            Token::Other(end) => {
+                at = end;
+                continue;
             }
-        } else if let Some(parsed) = parse_three_dimensional_ref_at(text, i, &mut quotes.near) {
-            i = emit_reference(text, i, &parsed, sink, &mut edit)?;
-        } else if bytes[i] == b'[' && last_closing_bracket.is_none_or(|end| end < i) {
-            sink.emit("[")?;
-            i += 1;
-        } else if let Some(parsed) = parse_reference_at(text, i) {
-            i = emit_reference(text, i, &parsed, sink, &mut edit)?;
-        } else if let Some(end) = end_of_bracketed_reference(text, i) {
-            sink.emit(&text[i..end])?;
-            i = end;
-        } else {
-            let ch = text[i..]
-                .chars()
-                .next()
-                .expect("index must remain on a UTF-8 boundary");
-            sink.emit(&text[i..i + ch.len_utf8()])?;
-            i += ch.len_utf8();
-        }
+            Token::Reference(reference) => reference,
+        };
+        at = parsed.range.end;
+        let new = match edit(&scope, &parsed.area)? {
+            RefEdit::Keep => continue,
+            RefEdit::Replace(area) => Cow::Owned(format_area(&area, &text[parsed.joint])?),
+            RefEdit::Delete => Cow::Borrowed("#REF!"),
+        };
+        sink.emit(&text[copied..parsed.range.start])?;
+        sink.emit(&new)?;
+        copied = at;
     }
-
-    Ok(())
-}
-
-/// Emit the reference parsed at `start` through `edit` and return its end.
-fn emit_reference<S, C>(
-    text: &str,
-    start: usize,
-    parsed: &ParsedReference,
-    sink: &mut S,
-    edit: &mut C,
-) -> Result<usize>
-where
-    S: RefSink,
-    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
-{
-    sink.emit(&text[start..parsed.ref_start])?;
-    match edit(&parsed.scope, &parsed.area)? {
-        RefEdit::Keep => sink.emit(&text[parsed.ref_start..parsed.end])?,
-        RefEdit::Replace(area) => sink.emit(&format_area(&area)?)?,
-        RefEdit::Delete => sink.emit("#REF!")?,
-    }
-    Ok(parsed.end)
+    sink.emit(&text[copied..])
 }
 
 /// Pin the end of a range to the last row and column when a shift moves it
@@ -1013,10 +816,10 @@ fn cell_callback_edit<F, P>(
     is_wanted: P,
     shift_cell: F,
     clamp_ranges: bool,
-) -> impl FnMut(&RefScope, &RefArea) -> Result<RefEdit>
+) -> impl FnMut(&RefScope<'_>, &RefArea) -> Result<RefEdit>
 where
     F: Fn(u32, u32, bool, bool) -> (u32, u32),
-    P: Fn(&RefScope) -> bool,
+    P: Fn(&RefScope<'_>) -> bool,
 {
     move |scope, area| {
         if !is_wanted(scope) {
@@ -1135,7 +938,7 @@ where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
     P: Fn(&str) -> bool + Copy,
 {
-    let is_wanted = |scope: &RefScope| scope.selects(shift_local, shift_qualified_sheet);
+    let is_wanted = |scope: &RefScope<'_>| scope.selects(shift_local, shift_qualified_sheet);
     shift_with_capacity(
         text,
         text.len(),
@@ -1147,7 +950,7 @@ where
 /// with room for `capacity` bytes.
 fn shift_with_capacity<C>(text: &str, capacity: usize, edit: C) -> Result<String>
 where
-    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
+    C: FnMut(&RefScope<'_>, &RefArea) -> Result<RefEdit>,
 {
     let mut out = String::new();
     out.try_reserve_exact(capacity)
@@ -1196,14 +999,16 @@ pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Resu
     for piece in sqref.split_whitespace() {
         saw_entry = true;
         match parse_area_at(piece, 0) {
-            Some((area, end)) if end == piece.len() => match edit.apply(&area) {
-                RefEdit::Delete if !edit.is_removal() => {
-                    return Err(edit.off_grid_error(&area));
+            Some(ParsedArea { area, range, .. }) if range.end == piece.len() => {
+                match edit.apply(&area) {
+                    RefEdit::Delete if !edit.is_removal() => {
+                        return Err(edit.off_grid_error(&area));
+                    }
+                    RefEdit::Delete => {}
+                    RefEdit::Keep => kept.push(piece.to_string()),
+                    RefEdit::Replace(area) => kept.push(format_area(&area, ":")?),
                 }
-                RefEdit::Delete => {}
-                RefEdit::Keep => kept.push(piece.to_string()),
-                RefEdit::Replace(area) => kept.push(format_area(&area)?),
-            },
+            }
             _ => kept.push(piece.to_string()),
         }
     }
@@ -1220,7 +1025,7 @@ pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Resu
 /// endpoints address the same cell.
 pub(crate) fn is_single_cell_reference(reference: &str) -> bool {
     match parse_area_at(reference, 0) {
-        Some((area, end)) if end == reference.len() => match area.end {
+        Some(ParsedArea { area, range, .. }) if range.end == reference.len() => match area.end {
             None => area.start.col.is_some() && area.start.row.is_some(),
             Some(last) => {
                 area.start.col.is_some()
@@ -1277,6 +1082,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formula::ast::{CellReference, Expr};
+    use crate::formula::parser::parse_formula;
 
     #[test]
     fn test_shift_cell_refs_basic() {
@@ -1691,8 +1498,9 @@ mod tests {
         let cases = [
             ("''''!A1", "''''!A2"),
             ("'''a'''!A1", "'''a'''!A2"),
-            ("''Sheet'!A1", "''Sheet'!A2"),
-            ("'unterminated!A1", "'unterminated!A2"),
+            // Without its end, a name reaches to the end of the text.
+            ("''Sheet'!A1", "''Sheet'!A1"),
+            ("A1+'unterminated!A1", "A2+'unterminated!A1"),
             ("'a:b'!A1+B1", "'a:b'!A1+B2"),
             ("'a':'b''c'!A1+B1", "'a':'b''c'!A1+B2"),
             ("a:''''!A1+B1", "a:''''!A1+B2"),
@@ -1713,6 +1521,282 @@ mod tests {
         assert_eq!(scoped, "'O''Brien''s'!A2+'Other'!A1+''''!A2");
     }
 
+    /// Text that holds no reference, whatever it looks like.
+    const NO_REFERENCE: [&str; 38] = [
+        "'Sales Q1'!Rate",
+        "'Sales Q1'! Rate",
+        "'Sales Q1'!Rate.A1",
+        "'Sales Q1'!#REF!",
+        "'Sales Q1'!Tab[A1]",
+        "'Sales Q1'!Fn(1)",
+        "'Q1 it''s A5'!Q1_total",
+        "'''Q1 A5'''!Rate",
+        "'A1+B2:C3'!Rate",
+        "'[Book A1.xlsx]Sales Q1'!Rate",
+        "'C:\\A1\\[B1.xlsx]Sales Q1'!Rate",
+        "'Sales Q1':'Sales Q2'!Rate",
+        "[Book A1.xlsx]Data!Rate",
+        "[1]!Rate",
+        "Q1!Rate",
+        "Data.A1!Rate",
+        "\u{d55c}\u{ae00}Q1!Rate",
+        "Q1_total",
+        "Rate.A1",
+        "A1.Rate",
+        "_A1",
+        "\\A1",
+        "Rate\\A1",
+        "A1?",
+        "\u{e9}A1",
+        "e\u{301}A1",
+        "XFE1",
+        "A0",
+        "R1C1",
+        "R[1]C[1]",
+        "Tab1[A1]",
+        "T1[[#This Row],[A1]:[B2]]",
+        "Tab[a'] A1]",
+        "[@[A1 B2]]",
+        "\"A1 'Q1\"\"B2\"",
+        "#N/A",
+        "#DIV/0!",
+        "LOG10(100)",
+    ];
+
+    /// Which sheets a prefix of a generated reference names.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Named {
+        /// The sheet of the formula.
+        Own,
+        /// `Sales Q1`, the sheet that an edit changes.
+        Edited,
+        Other,
+        Several,
+    }
+
+    const PREFIXES: [(&str, Named); 26] = [
+        ("", Named::Own),
+        ("", Named::Own),
+        ("", Named::Own),
+        ("'Sales Q1'!", Named::Edited),
+        ("'sales q1'!", Named::Edited),
+        ("'Sales Q1' ! ", Named::Edited),
+        ("'Sales Q1'!\n", Named::Edited),
+        ("'Sales Q2'!", Named::Other),
+        ("'Q1 it''s A5'!", Named::Other),
+        ("'''A5'''!", Named::Other),
+        ("'A1'!", Named::Other),
+        ("'A1 \"B2'!", Named::Other),
+        ("Q1!", Named::Other),
+        ("Q1 !", Named::Other),
+        ("Data.A1!", Named::Other),
+        ("\u{d55c}\u{ae00}Q1!", Named::Other),
+        ("e\u{301}!", Named::Other),
+        ("[1]Oth!", Named::Other),
+        ("[Book A1.xlsx]Data!", Named::Other),
+        ("'[Book A1.xlsx]Sales Q1'!", Named::Other),
+        ("Jan:Dec!", Named::Several),
+        ("'Sales Q1:Sales Q2'!", Named::Several),
+        ("'Sales Q1':'Sales Q2'!", Named::Several),
+        ("[1]Jan:Dec!", Named::Several),
+        ("'C:\\A1\\[B1.xlsx]Sales Q1'!", Named::Several),
+        ("#REF!", Named::Several),
+    ];
+
+    /// A generated formula: text, and references with the sheets they name.
+    enum Piece {
+        Text(&'static str),
+        Reference(&'static str, Named, RefArea, &'static str),
+    }
+
+    /// Random numbers with a fixed seed (SplitMix64).
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % bound as u64) as usize
+        }
+
+        fn area(&mut self) -> RefArea {
+            let kind = self.below(4);
+            let mut endpoint = || RefEndpoint {
+                col: (kind != 2).then(|| 1 + self.below(9) as u32),
+                row: (kind != 3).then(|| 1 + self.below(9) as u32),
+                abs_col: kind != 2 && self.below(3) == 0,
+                abs_row: kind != 3 && self.below(3) == 0,
+            };
+            RefArea {
+                start: endpoint(),
+                end: (kind > 0).then(endpoint),
+            }
+        }
+
+        fn formula(&mut self) -> Vec<Piece> {
+            const JOINTS: [&str; 6] = [":", ":", ":", ":", " : ", ":\n"];
+            const BETWEEN: [&str; 7] = ["+", "*", "&", " - ", "\n=", "+-", "<>"];
+            let mut pieces = Vec::new();
+            for index in 0..2 + self.below(4) {
+                if index > 0 {
+                    pieces.push(Piece::Text(BETWEEN[self.below(BETWEEN.len())]));
+                }
+                if self.below(2) == 0 {
+                    pieces.push(Piece::Text(NO_REFERENCE[self.below(NO_REFERENCE.len())]));
+                    continue;
+                }
+                let is_argument = self.below(3) == 0;
+                pieces.extend(is_argument.then_some(Piece::Text("ATAN2(1,")));
+                let (prefix, named) = PREFIXES[self.below(PREFIXES.len())];
+                let joint = JOINTS[self.below(JOINTS.len())];
+                pieces.push(Piece::Reference(prefix, named, self.area(), joint));
+                pieces.extend(is_argument.then_some(Piece::Text(")")));
+            }
+            pieces
+        }
+    }
+
+    /// The text of `formula` after `edit` of its references.
+    fn text_of(formula: &[Piece], edit: impl Fn(Named, &RefArea) -> RefEdit) -> String {
+        let mut text = String::new();
+        for piece in formula {
+            match piece {
+                Piece::Text(part) => text.push_str(part),
+                Piece::Reference(prefix, named, area, joint) => {
+                    text.push_str(prefix);
+                    text.push_str(&match edit(*named, area) {
+                        RefEdit::Keep => format_area(area, joint).unwrap(),
+                        RefEdit::Replace(area) => format_area(&area, joint).unwrap(),
+                        RefEdit::Delete => "#REF!".to_string(),
+                    });
+                }
+            }
+        }
+        text
+    }
+
+    /// Moves every reference of a parsed formula through `shift`. The parser
+    /// stores whole rows and columns as ranges that span the grid.
+    fn shift_parsed(expr: &mut Expr, shift: &impl Fn(u32, u32, bool, bool) -> (u32, u32)) {
+        let moved = |cell: &mut CellReference, is_column: bool, is_row: bool| {
+            let col = reference_column(&cell.col).unwrap();
+            let (new_col, new_row) = shift(col, cell.row, cell.abs_col, cell.abs_row);
+            if !is_row {
+                cell.col = column_number_to_name(new_col).unwrap();
+            }
+            if !is_column {
+                cell.row = new_row;
+            }
+        };
+        match expr {
+            Expr::CellRef(cell) => moved(cell, false, false),
+            Expr::Range { start, end } => {
+                let is_column = (start.row, end.row) == (1, MAX_ROWS);
+                let is_row = start.col == "A" && end.col == "XFD";
+                moved(start, is_column, is_row);
+                moved(end, is_column, is_row);
+            }
+            Expr::Function { args, .. } => {
+                for arg in args {
+                    shift_parsed(arg, shift);
+                }
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                shift_parsed(left, shift);
+                shift_parsed(right, shift);
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => shift_parsed(operand, shift),
+            _ => {}
+        }
+    }
+
+    /// Edits change the references of a formula and nothing else, whatever the
+    /// names around them look like.
+    #[test]
+    fn edits_of_generated_formulas_change_only_references() {
+        let cases = std::env::var("SHEETKIT_DIFF_CASES");
+        let cases = cases.ok().and_then(|value| value.parse().ok());
+        let edits = [
+            StructuralShift::InsertRows { start: 3, count: 2 },
+            StructuralShift::RemoveRows { start: 2, count: 3 },
+            StructuralShift::InsertCols { start: 3, count: 2 },
+            StructuralShift::RemoveCols { start: 2, count: 3 },
+        ];
+        let is_edited = |name: &str| name.eq_ignore_ascii_case("sales q1");
+        let mut parsed = 0;
+        for seed in 0..cases.unwrap_or(200u64) * 10 {
+            let formula = Rng(seed << 32).formula();
+            let text = text_of(&formula, |_, _| RefEdit::Keep);
+
+            for edit in edits {
+                for local in [true, false] {
+                    let expected = text_of(&formula, |named, area| match named {
+                        Named::Edited => edit.apply(area),
+                        Named::Own if local => edit.apply(area),
+                        _ => RefEdit::Keep,
+                    });
+                    let actual = shift_references_structural(&text, local, is_edited, edit);
+                    assert_eq!(actual.unwrap(), expected, "{text} after {edit:?}");
+                }
+            }
+
+            let copied = text_of(&formula, |named, area| {
+                let insert = StructuralShift::InsertRows { start: 5, count: 1 };
+                let is_target = matches!(named, Named::Own | Named::Edited);
+                RefEdit::Replace(shift_area(area, |col, row, _, abs_row| {
+                    let row = match (abs_row, is_target) {
+                        (false, _) => row + 1,
+                        (true, true) => insert.shift_index(row).unwrap(),
+                        (true, false) => row,
+                    };
+                    (col, row)
+                }))
+            });
+            let actual = shift_duplicated_row_references(&text, is_edited, 5);
+            assert_eq!(actual.unwrap(), copied, "copy of {text}");
+
+            let shift = move_within_grid((4, 4), (6, 1 + (seed % 9) as u32));
+            let moved = text_of(&formula, |_, area| {
+                RefEdit::Replace(shift_area(area, shift))
+            });
+            assert_eq!(shift_all_references(&text, shift).unwrap(), moved, "{text}");
+            let len = shifted_cell_references_len_with_abs(&text, shift).unwrap();
+            assert_eq!(len, moved.len(), "{text}");
+            if let Ok(mut before) = parse_formula(&text) {
+                shift_parsed(&mut before, &shift);
+                assert_eq!(parse_formula(&moved).unwrap(), before, "{text}");
+                parsed += 1;
+            }
+        }
+        assert!(parsed > 100, "only {parsed} formulas were parsed");
+    }
+
+    #[test]
+    fn unfinished_names_and_brackets_end_the_references() {
+        let insert_row_1 = StructuralShift::InsertRows { start: 1, count: 1 };
+        for (text, expected) in [
+            // Nothing says where a string or a quoted name ends.
+            ("A1+'Sales Q1!A1+B1", "A2+'Sales Q1!A1+B1"),
+            ("A1&\"A1+B1", "A2&\"A1+B1"),
+            ("A1+Rate'Q1!A1", "A2+Rate'Q1!A1"),
+            // A bracket without its end is an ordinary character.
+            ("A1+[A1", "A2+[A2"),
+            ("Tab[Bob']+A1", "Tab[Bob']+A2"),
+            ("[[A1]+A1", "[[A1]+A2"),
+            // Excel quotes a sheet name that reads like a cell.
+            ("A1:Data!B2", "A2:Data!B2"),
+            ("$A1:'Q1 A5'!B2", "$A2:'Q1 A5'!B2"),
+            ("A1:B2!C3", "A2:B2!C3"),
+            ("A1:Rate", "A2:Rate"),
+            ("A1#+@A1", "A2#+@A2"),
+        ] {
+            let edited = shift_references_structural(text, true, |_| false, insert_row_1);
+            assert_eq!(edited.unwrap(), expected);
+        }
+    }
+
     #[test]
     fn apostrophe_heavy_formulas_are_rewritten_in_linear_time() {
         // The pre-fix scanner rescanned every apostrophe run to its end, so
@@ -1728,6 +1812,12 @@ mod tests {
             format!("{}!{}", "'".repeat(n / 2), "A".repeat(n / 2)),
             format!("{}!A1{}(", "'".repeat(n / 2), " ".repeat(n / 2)),
             ("''a".repeat(50) + "':''b").repeat(n / 160),
+            "'a':".repeat(n / 4),
+            "a:'b'".repeat(n / 5),
+            "['".repeat(n / 2),
+            "[x']".repeat(n / 4),
+            "[[x]".repeat(n / 4),
+            "a \n!".repeat(n / 4),
         ];
         let insert_row_1 = StructuralShift::InsertRows { start: 1, count: 1 };
         let started = std::time::Instant::now();

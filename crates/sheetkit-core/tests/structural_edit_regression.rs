@@ -6,6 +6,7 @@ mod support;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use sheetkit_core::cell::CellValue;
+use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::conditional::{ConditionalFormatRule, ConditionalFormatType};
 use sheetkit_core::error::Error;
@@ -381,6 +382,97 @@ fn whole_row_and_column_references_shift_on_both_axes() {
         formula(&wb, "Sheet1", "Z100"),
         "SUM(#REF!)+SUM(#REF!)+SUM(B2:B3)+SUM($B:$C)+SUM(Sheet1!B:B)+SUM('Sheet1'!$2:3)+LEN(\"A:A\")+LOG10(2)"
     );
+}
+
+/// A name that a quoted sheet qualifies is no reference, and the sheet name is
+/// none either, in every place that an edit goes through.
+#[test]
+fn words_in_quoted_sheet_names_are_not_references() {
+    const TEXT: &str = "'Sales Q1'!Rate*Sheet1!$A$5+'Q1 it''s A5'!Tab[A5]";
+    let build = || {
+        let mut wb = Workbook::new();
+        wb.new_sheet("Sales Q1").unwrap();
+        let sheet = "Sheet1";
+        wb.set_cell_value(sheet, "A3", 1.0).unwrap();
+        wb.set_cell_formula(sheet, "B5", TEXT).unwrap();
+        wb.set_cell_formula("Sales Q1", "C1", TEXT).unwrap();
+        wb.set_defined_name("Total", TEXT, None, None).unwrap();
+        wb.set_defined_name("_xlnm.Print_Area", TEXT, Some(sheet), None)
+            .unwrap();
+        let mut rule = DataValidationConfig::whole_number("D9", 1, 2);
+        rule.formula1 = Some(TEXT.to_string());
+        wb.add_data_validation(sheet, &rule).unwrap();
+        let rule = ConditionalFormatRule {
+            rule_type: ConditionalFormatType::Expression {
+                formula: TEXT.to_string(),
+            },
+            format: None,
+            priority: None,
+            stop_if_true: false,
+        };
+        wb.set_conditional_format(sheet, "D9", &[rule]).unwrap();
+        let link = HyperlinkType::Internal("'Sales Q1'!Rate".to_string());
+        wb.set_cell_hyperlink(sheet, "A9", link, None, None)
+            .unwrap();
+        let chart = ChartConfig {
+            chart_type: ChartType::Col,
+            title: None,
+            series: vec![ChartSeries {
+                name: "Series".to_string(),
+                categories: "'Sales Q1'!Rate".to_string(),
+                values: TEXT.to_string(),
+                x_values: None,
+                bubble_sizes: None,
+            }],
+            show_legend: false,
+            view_3d: None,
+        };
+        wb.add_chart(sheet, "F9", "K20", &chart).unwrap();
+        wb
+    };
+    type Step = fn(&mut Workbook);
+    let edits: [(Step, &str, &str); 4] = [
+        (|wb| wb.insert_rows("Sheet1", 1, 1).unwrap(), "B6", "$A$6"),
+        (|wb| wb.remove_row("Sheet1", 1).unwrap(), "B4", "$A$4"),
+        (|wb| wb.insert_cols("Sheet1", "A", 1).unwrap(), "C5", "$B$5"),
+        (|wb| wb.duplicate_row("Sheet1", 3).unwrap(), "B6", "$A$6"),
+    ];
+    for (edit, cell, moved) in edits {
+        let mut wb = build();
+        edit(&mut wb);
+        let expected = TEXT.replace("$A$5", moved);
+        assert_eq!(formula(&wb, "Sheet1", cell), expected);
+        assert_eq!(formula(&wb, "Sales Q1", "C1"), expected);
+        for (name, scope) in [("Total", None), ("_xlnm.Print_Area", Some("Sheet1"))] {
+            let name = wb.get_defined_name(name, scope).unwrap().unwrap();
+            assert_eq!(name.value, expected);
+        }
+        let rules = wb.get_data_validations("Sheet1").unwrap();
+        assert_eq!(rules[0].formula1.as_ref(), Some(&expected));
+        let formats = wb.get_conditional_formats("Sheet1").unwrap();
+        assert!(
+            matches!(&formats[0].1[0].rule_type,
+                ConditionalFormatType::Expression { formula } if *formula == expected),
+            "{formats:?}"
+        );
+        let package = wb.save_to_buffer().unwrap();
+        let unescaped = |path| part_text(&package, path).replace("&apos;", "'");
+        let sheet = unescaped("xl/worksheets/sheet1.xml");
+        assert!(sheet.contains("location=\"'Sales Q1'!Rate\""), "{sheet}");
+        let chart = unescaped("xl/charts/chart1.xml");
+        assert!(chart.contains("<c:f>'Sales Q1'!Rate</c:f>"), "{chart}");
+        assert!(chart.contains(&format!("<c:f>{expected}</c:f>")), "{chart}");
+    }
+
+    // The copy and a filled formula move their own relative references.
+    let mut wb = Workbook::new();
+    let text = "'Sales Q1'!Rate*A5";
+    wb.fill_formula("Sheet1", "B5:B6", text).unwrap();
+    wb.duplicate_row("Sheet1", 6).unwrap();
+    assert_eq!(formula(&wb, "Sheet1", "B6"), "'Sales Q1'!Rate*A6");
+    assert_eq!(formula(&wb, "Sheet1", "B7"), "'Sales Q1'!Rate*A7");
+    wb.remove_row("Sheet1", 5).unwrap();
+    assert_eq!(formula(&wb, "Sheet1", "B5"), "'Sales Q1'!Rate*A5");
 }
 
 #[test]

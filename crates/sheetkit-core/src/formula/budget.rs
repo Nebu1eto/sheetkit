@@ -78,7 +78,8 @@ pub struct FormulaLimits {
     pub operation_range_cells: u64,
     /// Dependency-graph work during calculation: one unit per single-cell
     /// reference, per range reference, per formula column a range covers,
-    /// and per formula cell inside a range. Default 67,108,864; ceiling
+    /// and per formula cell inside a range. References in `ROW`, `ROWS`,
+    /// `COLUMN`, and `COLUMNS` cost nothing. Default 67,108,864; ceiling
     /// 1,073,741,824.
     pub operation_dependency_edges: u64,
     /// Ready-queue pushes and pops while ordering formulas, two per formula.

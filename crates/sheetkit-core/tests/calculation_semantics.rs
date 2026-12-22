@@ -186,6 +186,64 @@ fn cycles_through_followers_are_reported_when_they_are_reached() {
     assert_eq!(cached(&wb, "B2"), Some(number(1.0)));
 }
 
+/// ROW, ROWS, COLUMN and COLUMNS look at the position of a reference and not at
+/// its cells, so the reference may include the cell of the formula.
+#[test]
+fn position_functions_do_not_depend_on_the_cells_of_their_reference() {
+    let cell = |name: &str, formula: &str| format!("<c r=\"{name}\"><f>{formula}</f><v>0</v></c>");
+    let mut wb = workbook(&format!(
+        "<row r=\"3\">{}</row><row r=\"4\">{}{}{}</row><row r=\"5\">{}{}{}{}{}</row>\
+         <row r=\"6\">{}</row>",
+        cell("A3", "ROWS($1:3)"),
+        cell("A4", "ROW(A5)*10+A3"),
+        cell("B4", "SUM(COLUMN(B4),COLUMNS($A4:B4))"),
+        cell("C4", "COLUMNS(A:C)"),
+        cell("A5", "ROWS(A$1:A5)"),
+        cell("B5", "row(B5)+A4"),
+        cell("C5", "IF(ROW(Sheet1!C5)=5,ADDRESS(ROW(C5),COLUMN(C5)),C4)"),
+        cell("D5", "ROW(E5)"),
+        cell("E5", "COLUMN(D5)+D5"),
+        cell("A6", "SUM(A3:A5)"),
+    ));
+    check(
+        &mut wb,
+        &[
+            ("A3", number(3.0)),
+            ("A4", number(53.0)),
+            ("B4", number(4.0)),
+            ("C4", number(3.0)),
+            ("A5", number(5.0)),
+            ("B5", number(58.0)),
+            ("C5", text("$C$5")),
+            ("D5", number(5.0)),
+            ("E5", number(9.0)),
+            ("A6", number(61.0)),
+        ],
+    );
+}
+
+#[test]
+fn a_cycle_beside_a_position_function_is_reported() {
+    for formula in [
+        "ROW(A5)+A5",
+        "ROWS(A1:A5)+SUM(A1:A5)",
+        "ROW(INDEX(A1:A5,A5))",
+        "ROW(INDEX(A1:A5,2))",
+        "ADDRESS(A5,1)",
+        "ROW(A1)+B5",
+    ] {
+        let mut wb = workbook(&format!(
+            "<row r=\"5\"><c r=\"A5\"><f>{formula}</f><v>7</v></c>\
+             <c r=\"B5\"><f>ROW(A5)*A5</f><v>7</v></c></row>"
+        ));
+        assert!(
+            matches!(wb.calculate_all(), Err(Error::CircularReference { .. })),
+            "{formula}"
+        );
+        assert_eq!(cached(&wb, "A5"), Some(number(7.0)), "{formula}");
+    }
+}
+
 #[test]
 fn formulas_that_cannot_be_calculated_keep_their_cached_values() {
     let mut wb = workbook(

@@ -2408,7 +2408,21 @@ impl SheetFormulaIndex {
     }
 }
 
-/// Call `visit` with the index of every formula cell that `expr` references.
+/// The arguments of a call of the function `name` (uppercase) that may read
+/// cells, last first: all but the references whose position alone counts. An
+/// argument that is computed, as in `ROW(INDEX(A1:A5,2))`, may read cells.
+fn reading_arguments<'e>(name: &str, args: &'e [Expr]) -> impl Iterator<Item = &'e Expr> {
+    let only_position = functions::uses_only_position(name);
+    args.iter().rev().filter(move |&arg| {
+        let mut arg = arg;
+        while let Expr::Paren(inner) = arg {
+            arg = inner;
+        }
+        !(only_position && matches!(arg, Expr::CellRef(_) | Expr::Range { .. }))
+    })
+}
+
+/// Call `visit` with the index of every formula cell whose value `expr` needs.
 ///
 /// When `budget` is set, dependency work is charged before it is done: one
 /// unit per single-cell reference and per range, plus one per formula column
@@ -2479,10 +2493,8 @@ fn visit_formula_dependencies<'e>(
                     }
                 }
             }
-            Expr::Function { args, .. } => {
-                for arg in args.iter().rev() {
-                    stack.push(arg);
-                }
+            Expr::Function { name, args } => {
+                stack.extend(reading_arguments(name, args));
             }
             Expr::BinaryOp { left, right, .. } => {
                 stack.push(right);
@@ -2768,10 +2780,8 @@ fn extract_cell_refs(
                     }
                 }
             }
-            Expr::Function { args, .. } => {
-                for arg in args.iter().rev() {
-                    stack.push(arg);
-                }
+            Expr::Function { name, args } => {
+                stack.extend(reading_arguments(name, args));
             }
             Expr::BinaryOp { left, right, .. } => {
                 stack.push(right);
