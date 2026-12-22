@@ -4,12 +4,88 @@
 //! helpers here first take the 15-digit decimal that Excel shows for a value
 //! and then round that decimal, so binary noise never decides a result.
 
+use std::fmt::{self, Write};
+
 /// Significant decimal digits kept by Excel.
 const SIGNIFICANT_DIGITS: i32 = 15;
 /// Every `f64` at or above this magnitude is an integer.
 const INTEGRAL_MAGNITUDE: f64 = 4_503_599_627_370_496.0;
 /// Fraction digits in scientific notation that write any `f64` exactly.
 const EXACT_FRACTION_DIGITS: usize = 766;
+/// Bytes of the longest text in scientific notation: sign, leading digit,
+/// point, exact fraction, and an exponent such as `e-324`.
+const EXACT_TEXT_LEN: usize = EXACT_FRACTION_DIGITS + 8;
+/// Bytes that hold a `u64` followed by `e` and a negated `i32`.
+const SCALED_TEXT_LEN: usize = 32;
+/// Bits of an `f64` mantissa after the leading one.
+const FRACTION_BITS: i32 = 52;
+/// Smallest integer with 16 decimal digits.
+const MANTISSA_LIMIT: u64 = 10_u64.pow(SIGNIFICANT_DIGITS as u32);
+/// Largest `n` for which a 53-bit integer times `5^n` fits in a `u128`.
+const MAX_SCALE_UP: i32 = 32;
+/// Largest `n` for which every `f64` with `15 + n` integer digits fits in a
+/// `u128`.
+const MAX_SCALE_DOWN: i32 = 23;
+
+/// Powers of five up to [`MAX_SCALE_UP`].
+const POW5: [u128; MAX_SCALE_UP as usize + 1] = {
+    let mut powers = [1; MAX_SCALE_UP as usize + 1];
+    let mut n = 1;
+    while n < powers.len() {
+        powers[n] = powers[n - 1] * 5;
+        n += 1;
+    }
+    powers
+};
+/// Powers of ten up to `10^15`.
+const POW10: [u64; SIGNIFICANT_DIGITS as usize + 1] = {
+    let mut powers = [1; SIGNIFICANT_DIGITS as usize + 1];
+    let mut n = 1;
+    while n < powers.len() {
+        powers[n] = powers[n - 1] * 10;
+        n += 1;
+    }
+    powers
+};
+/// Every power of ten that an `f64` holds exactly.
+const EXACT_POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// Text formatted into a fixed buffer instead of the heap. Writing more than
+/// `N` bytes is a formatting error.
+struct StackText<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackText<N> {
+    /// Format `args`. Returns `None` when the text does not fit.
+    fn new(args: fmt::Arguments<'_>) -> Option<Self> {
+        let mut text = Self {
+            bytes: [0; N],
+            len: 0,
+        };
+        text.write_fmt(args).ok()?;
+        Some(text)
+    }
+
+    /// The formatted text.
+    fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(self.bytes.get(..self.len)?).ok()
+    }
+}
+
+impl<const N: usize> Write for StackText<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        let target = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
 
 /// How the digits beyond the rounding position affect the result.
 #[derive(Clone, Copy)]
@@ -49,32 +125,74 @@ impl Decimal15 {
         if !value.is_finite() {
             return None;
         }
+        if value == 0.0 {
+            return Some(Self {
+                mantissa: 0,
+                exponent: 0,
+            });
+        }
+        Self::from_integers(value).or_else(|| Self::from_text(value))
+    }
+
+    /// Decompose a finite nonzero value in exact integer arithmetic. Returns
+    /// `None` when an intermediate could exceed 128 bits, which leaves about
+    /// 1e-18 to 1e38 to this path.
+    fn from_integers(value: f64) -> Option<Self> {
+        let bits = value.to_bits();
+        let log2 = ((bits >> FRACTION_BITS) & 0x7FF) as i32 - 1023;
+        // |value| = significand * 2^shift. Subnormals, which have no implied
+        // leading one, are far below the supported range.
+        let significand = (bits & ((1 << FRACTION_BITS) - 1)) | (1 << FRACTION_BITS);
+        let shift = log2 - FRACTION_BITS;
+        // floor(log2 * log10(2)): the decimal exponent, or one less.
+        let estimate = (log2 * 78_913) >> 18;
+        let (mut mantissa, mut round_up) = scaled_floor(significand, shift, 14 - estimate)?;
+        let mut exponent = estimate;
+        if mantissa >= MANTISSA_LIMIT {
+            exponent += 1;
+            (mantissa, round_up) = scaled_floor(significand, shift, 14 - exponent)?;
+        }
+        Some(Self::rounded(mantissa, exponent, round_up))
+    }
+
+    /// Decompose a finite value of any magnitude through its decimal text.
+    fn from_text(value: f64) -> Option<Self> {
         // 17 digits decide the rounding unless the two extra ones are "50";
         // only then can the value be on either side of an exact half.
-        let text = format!("{:.16e}", value.abs());
-        let (digits, exponent) = text.split_once('e')?;
-        let mut exponent: i32 = exponent.parse().ok()?;
+        let text = StackText::<SCALED_TEXT_LEN>::new(format_args!("{:.16e}", value.abs()))?;
+        let (digits, exponent) = text.as_str()?.split_once('e')?;
+        let exponent: i32 = exponent.parse().ok()?;
         let digits = digits
             .bytes()
             .filter(u8::is_ascii_digit)
             .fold(0_u64, |acc, digit| acc * 10 + u64::from(digit - b'0'));
-        let mut mantissa = digits / 100;
         let round_up = match digits % 100 {
-            50 => format!("{:.EXACT_FRACTION_DIGITS$e}", value.abs())
-                .bytes()
-                .filter(u8::is_ascii_digit)
-                .nth(SIGNIFICANT_DIGITS as usize)
-                .is_some_and(|digit| digit >= b'5'),
+            50 => StackText::<EXACT_TEXT_LEN>::new(format_args!(
+                "{:.EXACT_FRACTION_DIGITS$e}",
+                value.abs()
+            ))?
+            .as_str()?
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .nth(SIGNIFICANT_DIGITS as usize)
+            .is_some_and(|digit| digit >= b'5'),
             extra => extra > 50,
         };
-        if round_up {
-            mantissa += 1;
-            if mantissa == 10_u64.pow(SIGNIFICANT_DIGITS as u32) {
-                mantissa /= 10;
-                exponent += 1;
+        Some(Self::rounded(digits / 100, exponent, round_up))
+    }
+
+    /// Apply the rounding decision to a 15-digit `mantissa`, renormalizing
+    /// when it carries into a 16th digit.
+    fn rounded(mantissa: u64, exponent: i32, round_up: bool) -> Self {
+        let mantissa = mantissa + u64::from(round_up);
+        if mantissa == MANTISSA_LIMIT {
+            Self {
+                mantissa: mantissa / 10,
+                exponent: exponent + 1,
             }
+        } else {
+            Self { mantissa, exponent }
         }
-        Some(Self { mantissa, exponent })
     }
 
     /// Number of mantissa digits to the right of the `digits`-th decimal
@@ -93,7 +211,7 @@ impl Decimal15 {
         let (kept, half_or_more, inexact) = if dropped > i64::from(SIGNIFICANT_DIGITS) {
             (0, false, self.mantissa != 0)
         } else {
-            let unit = 10_u64.pow(dropped as u32);
+            let unit = POW10[dropped as usize];
             let rest = self.mantissa % unit;
             (self.mantissa / unit, rest * 2 >= unit, rest != 0)
         };
@@ -106,6 +224,53 @@ impl Decimal15 {
     }
 }
 
+/// Integer part of `significand * 2^shift * 10^scale`, and whether the rest is
+/// at least one half. Both are exact.
+///
+/// `significand` has 53 bits, and `scale` must bring the product to at least
+/// 1e14 and below 1e16. Returns `None` when `scale` is outside
+/// `-MAX_SCALE_DOWN..=MAX_SCALE_UP`.
+fn scaled_floor(significand: u64, shift: i32, scale: i32) -> Option<(u64, bool)> {
+    let significand = u128::from(significand);
+    if (0..=MAX_SCALE_UP).contains(&scale) {
+        // 10^scale = 5^scale * 2^scale.
+        let product = significand * POW5[scale as usize];
+        let shift = shift + scale;
+        if shift >= 0 {
+            return Some(((product << shift) as u64, false));
+        }
+        let half_and_rest = product >> (-shift - 1);
+        return Some(((half_and_rest >> 1) as u64, half_and_rest & 1 == 1));
+    }
+    if !(-MAX_SCALE_DOWN..0).contains(&scale) {
+        return None;
+    }
+    let divisor = POW5[-scale as usize] << -scale;
+    let (dividend, divisor) = if shift >= 0 {
+        (significand << shift, divisor)
+    } else {
+        (significand, divisor << -shift)
+    };
+    let quotient = dividend / divisor;
+    let rest = dividend - quotient * divisor;
+    Some((quotient as u64, rest * 2 >= divisor))
+}
+
+/// The `f64` nearest to `units * 10^exponent` when one operation on exact
+/// operands gives it; `units` is at most `10^15`.
+///
+/// Both operands are exact, so the single IEEE operation is correctly rounded
+/// and gives the same bits as parsing the decimal text.
+fn exact_scale(units: u64, exponent: i64) -> Option<f64> {
+    let power = *EXACT_POW10.get(usize::try_from(exponent.unsigned_abs()).ok()?)?;
+    let units = units as f64;
+    Some(if exponent < 0 {
+        units / power
+    } else {
+        units * power
+    })
+}
+
 /// `value` snapped to 15 significant decimal digits (what Excel stores for
 /// display). NaN and infinities are returned unchanged, and so is a value
 /// whose snapped form would exceed the `f64` range.
@@ -113,6 +278,13 @@ pub(crate) fn snap15(value: f64) -> f64 {
     let already_exact = value.fract() == 0.0 && value.abs() < 1e15;
     if already_exact || !value.is_finite() {
         return value;
+    }
+    let exact = Decimal15::new(value).and_then(|decimal| {
+        let exponent = decimal.exponent - (SIGNIFICANT_DIGITS - 1);
+        exact_scale(decimal.mantissa, i64::from(exponent))
+    });
+    if let Some(magnitude) = exact {
+        return magnitude.copysign(value);
     }
     match general_text(value).parse::<f64>() {
         Ok(snapped) if snapped.is_finite() => snapped,
@@ -127,9 +299,17 @@ fn round_at(value: f64, digits: i32, direction: Direction) -> f64 {
     };
     match decimal.round_to(i64::from(digits), direction) {
         Some(0) => 0.0,
-        Some(units) => format!("{units}e{}", -i64::from(digits))
-            .parse::<f64>()
-            .map_or(value, |magnitude| magnitude.copysign(value)),
+        Some(units) => {
+            let exponent = -i64::from(digits);
+            exact_scale(units, exponent)
+                .or_else(|| {
+                    StackText::<SCALED_TEXT_LEN>::new(format_args!("{units}e{exponent}"))?
+                        .as_str()?
+                        .parse()
+                        .ok()
+                })
+                .map_or(value, |magnitude| magnitude.copysign(value))
+        }
         None => round_beyond_15_digits(value, digits, direction),
     }
 }
@@ -271,6 +451,31 @@ mod tests {
         assert_eq!(snap15(-1_234_567_890_123.625), -1_234_567_890_123.63);
         let next_below = 1_234_567_890_123.625 - 2_f64.powi(-12);
         assert_eq!(snap15(next_below), 1_234_567_890_123.62);
+        // At or above 1e15 the half comes from a division, not a shift.
+        assert_eq!(snap15(1_234_567_890_123_465.0), 1_234_567_890_123_470.0);
+        assert_eq!(snap15(1_234_567_890_123_464.0), 1_234_567_890_123_460.0);
+    }
+
+    #[test]
+    fn integer_and_text_decomposition_agree() {
+        let parts = |decimal: Decimal15| (decimal.mantissa, decimal.exponent);
+        let mut compared = 0;
+        for exponent in -330..=308 {
+            for digits in ["1", "9.99999999999999", "9.999999999999995", "1.005", "3.7"] {
+                let value: f64 = format!("{digits}e{exponent}").parse().unwrap();
+                for value in [value.next_down(), value, value.next_up()] {
+                    if value <= 0.0 {
+                        continue;
+                    }
+                    if let Some(decimal) = Decimal15::from_integers(value) {
+                        let text = Decimal15::from_text(value).unwrap();
+                        assert_eq!(parts(decimal), parts(text), "{value:e}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 800, "{compared}");
     }
 
     #[test]
