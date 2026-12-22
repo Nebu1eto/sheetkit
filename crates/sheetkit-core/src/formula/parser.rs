@@ -24,6 +24,8 @@ use nom::{
 use super::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 use super::budget::{FormulaBudget, FormulaLimits};
 use crate::error::{Error, Result};
+use crate::utils::cell_ref::{is_unquoted_sheet_name_char, reference_column, reference_row};
+use crate::utils::constants::MAX_ROWS;
 
 /// Parse an Excel formula string into an AST expression.
 ///
@@ -760,6 +762,7 @@ fn parse_primary(input: &str) -> Primary<'_> {
             parse_bool_literal,
             parse_cell_ref_or_range,
             parse_line_range,
+            parse_name,
             parse_number_literal,
         ))(input));
     }
@@ -836,10 +839,11 @@ fn parse_primary_after_nested(input: &str) -> IResult<&str, Expr> {
     if matches!(first, '\'' | '$') {
         attempt!(parse_cell_ref_or_range);
         attempt!(parse_line_range);
-    } else if first.is_alphanumeric() || first == '_' {
+        attempt!(parse_name);
+    } else if is_unquoted_sheet_name_char(first) {
         // An unquoted sheet name, a whole-row reference and every reference
         // that starts with a digit or `_` continue this word with `!` or `:`.
-        let after_word = input.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+        let after_word = input.trim_start_matches(is_unquoted_sheet_name_char);
         let sheet_or_range = after_word.starts_with([':', '!']);
         if first.is_ascii_alphabetic() || after_word.starts_with('!') {
             attempt!(parse_cell_ref_or_range);
@@ -847,22 +851,23 @@ fn parse_primary_after_nested(input: &str) -> IResult<&str, Expr> {
         if sheet_or_range {
             attempt!(parse_line_range);
         }
+        if first.is_alphabetic() || first == '_' || after_word.starts_with('!') {
+            attempt!(parse_name);
+        }
     }
     parse_number_literal(input)
 }
 
 /// Parse a numeric literal (integer, decimal, or scientific notation).
+/// The integer part may be left out, as in `.5`.
 fn parse_number_literal(input: &str) -> IResult<&str, Expr> {
+    let digits = |input| take_while1::<_, &str, _>(|c: char| c.is_ascii_digit())(input);
     let (input, num_str) = recognize(pair(
-        take_while1(|c: char| c.is_ascii_digit()),
-        pair(
-            opt(pair(tag("."), take_while1(|c: char| c.is_ascii_digit()))),
-            opt(tuple((
-                one_of("eE"),
-                opt(one_of("+-")),
-                take_while1(|c: char| c.is_ascii_digit()),
-            ))),
-        ),
+        alt((
+            recognize(pair(tag("."), digits)),
+            recognize(pair(digits, opt(pair(tag("."), digits)))),
+        )),
+        opt(tuple((one_of("eE"), opt(one_of("+-")), digits))),
     ))(input)?;
     let n: f64 = num_str.parse().map_err(|_| {
         nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Float))
@@ -962,32 +967,20 @@ fn parse_cell_ref_or_range(input: &str) -> IResult<&str, Expr> {
 }
 
 /// Parse a single cell reference, optionally prefixed with a sheet name.
+/// A token that names no cell of the grid, such as `Rate1`, `A0` or
+/// `A1048577`, or that goes on as a name, such as `Q1_total`, is not a
+/// reference.
 fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
-    // Try to parse sheet prefix first
     let (input, sheet) = opt(parse_sheet_prefix)(input)?;
-    // Parse optional $ for abs col
-    let (input, abs_col) = map(opt(tag("$")), |o| o.is_some())(input)?;
-    // Parse column letters
-    let (input, col) = alpha1(input)?;
-    // Make sure column letters are A-Z only
-    let col_upper = col.to_uppercase();
-    if !col_upper.chars().all(|c| c.is_ascii_uppercase()) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Alpha,
-        )));
+    let (input, (abs_col, col)) = parse_column_part(input)?;
+    let (input, (abs_row, row)) = parse_row_part(input)?;
+    if input.starts_with(is_unquoted_sheet_name_char) {
+        return Err(reference_error(input));
     }
-    // Parse optional $ for abs row
-    let (input, abs_row) = map(opt(tag("$")), |o| o.is_some())(input)?;
-    // Parse row digits
-    let (input, row_str) = take_while1(|c: char| c.is_ascii_digit())(input)?;
-    let row: u32 = row_str.parse().map_err(|_| {
-        nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Digit))
-    })?;
     Ok((
         input,
         CellReference {
-            col: col_upper,
+            col,
             row,
             abs_col,
             abs_row,
@@ -996,21 +989,31 @@ fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
     ))
 }
 
-/// Last column of a worksheet, XFD.
-const MAX_SHEET_COLUMN: u32 = 16_384;
-/// Last row of a worksheet.
-const MAX_SHEET_ROW: u32 = 1_048_576;
+/// Parse a defined name, optionally prefixed with a sheet name, as the
+/// `#NAME?` error: the evaluator cannot resolve names. A word that starts a
+/// call, a range, a sheet prefix or a structured reference is not a name.
+fn parse_name(input: &str) -> IResult<&str, Expr> {
+    let (input, _) = opt(parse_sheet_prefix)(input)?;
+    if !input.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return Err(reference_error(input));
+    }
+    let rest = input.trim_start_matches(is_unquoted_sheet_name_char);
+    if rest.starts_with([':', '!', '[']) || trim_multispace(rest).starts_with('(') {
+        return Err(reference_error(input));
+    }
+    Ok((rest, Expr::Error("#NAME?".to_string())))
+}
 
 fn reference_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
     nom::Err::Error(nom::error::Error::new(input, ErrorKind::Verify))
 }
 
-/// Succeeds when no letter, digit, `_`, `$`, `!` or `(` follows, so that
+/// Succeeds when no letter, digit, `_`, `.`, `$`, `!` or `(` follows, so that
 /// `A:B1`, `A:B(` and `1:2A` are not read as whole-column or whole-row
 /// references.
 fn reference_end(input: &str) -> IResult<&str, ()> {
     match input.chars().next() {
-        Some(c) if c.is_alphanumeric() || matches!(c, '_' | '$' | '!' | '(') => {
+        Some(c) if is_unquoted_sheet_name_char(c) || matches!(c, '$' | '!' | '(') => {
             Err(reference_error(input))
         }
         _ => Ok((input, ())),
@@ -1023,13 +1026,7 @@ fn reference_end(input: &str) -> IResult<&str, ()> {
 fn parse_column_part(input: &str) -> IResult<&str, (bool, String)> {
     let (input, absolute) = map(opt(tag("$")), |o| o.is_some())(input)?;
     let (rest, letters) = take_while1(|c: char| c.is_ascii_alphabetic())(input)?;
-    if letters.len() > 3 {
-        return Err(reference_error(input));
-    }
-    let column = letters.bytes().fold(0_u32, |number, byte| {
-        number * 26 + u32::from(byte.to_ascii_uppercase() - b'A' + 1)
-    });
-    if column > MAX_SHEET_COLUMN {
+    if reference_column(letters).is_none() {
         return Err(reference_error(input));
     }
     Ok((rest, (absolute, letters.to_ascii_uppercase())))
@@ -1040,9 +1037,9 @@ fn parse_column_part(input: &str) -> IResult<&str, (bool, String)> {
 fn parse_row_part(input: &str) -> IResult<&str, (bool, u32)> {
     let (input, absolute) = map(opt(tag("$")), |o| o.is_some())(input)?;
     let (rest, digits) = take_while1(|c: char| c.is_ascii_digit())(input)?;
-    match digits.parse::<u32>() {
-        Ok(row) if (1..=MAX_SHEET_ROW).contains(&row) => Ok((rest, (absolute, row))),
-        _ => Err(reference_error(input)),
+    match reference_row(digits) {
+        Some(row) => Ok((rest, (absolute, row))),
+        None => Err(reference_error(input)),
     }
 }
 
@@ -1052,9 +1049,9 @@ fn parse_line_range(input: &str) -> IResult<&str, Expr> {
     let mut chars = input.chars();
     let candidate = match chars.next() {
         Some('\'' | '$') => true,
-        Some(first) if first.is_alphanumeric() || first == '_' => {
+        Some(first) if is_unquoted_sheet_name_char(first) => {
             let rest = chars.as_str();
-            let rest = rest.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+            let rest = rest.trim_start_matches(is_unquoted_sheet_name_char);
             rest.starts_with([':', '!'])
         }
         _ => false,
@@ -1086,7 +1083,7 @@ fn parse_column_range(input: &str) -> IResult<&str, Expr> {
             },
             end: CellReference {
                 col: second,
-                row: MAX_SHEET_ROW,
+                row: MAX_ROWS,
                 abs_col: second_absolute,
                 abs_row: false,
                 sheet: None,
@@ -1131,13 +1128,7 @@ fn parse_sheet_prefix(input: &str) -> IResult<&str, String> {
 
 /// Parse an unquoted sheet prefix: `SheetName!`
 fn parse_unquoted_sheet_prefix(input: &str) -> IResult<&str, String> {
-    let (input, name) = terminated(
-        recognize(pair(
-            take_while1(|c: char| c.is_alphanumeric() || c == '_'),
-            many0(take_while1(|c: char| c.is_alphanumeric() || c == '_')),
-        )),
-        tag("!"),
-    )(input)?;
+    let (input, name) = terminated(take_while1(is_unquoted_sheet_name_char), tag("!"))(input)?;
     Ok((input, name.to_string()))
 }
 
@@ -1309,7 +1300,7 @@ mod tests {
         }
         assert_eq!(checked, 69_905);
 
-        const TOKENS: [&str; 40] = [
+        const TOKENS: [&str; 44] = [
             "SUM(",
             "TRUE",
             "false",
@@ -1350,6 +1341,10 @@ mod tests {
             "x1!",
             "\u{3000}",
             "#",
+            ".",
+            ".5",
+            "Rate1",
+            "Data.1!",
         ];
         let mut generator = FormulaGenerator(0xd15b_a7c4_u64);
         for _ in 0..50_000 {

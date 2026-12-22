@@ -1,5 +1,7 @@
 use crate::error::{Error, Result};
-use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
+use crate::utils::cell_ref::{
+    column_number_to_name, is_unquoted_sheet_name_char, reference_column, reference_row,
+};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 #[derive(Debug, Clone, Copy)]
@@ -35,7 +37,7 @@ pub(crate) enum RefEdit {
     Keep,
     /// Emit the given area.
     Replace(RefArea),
-    /// The referenced cells were deleted; emit `#REF!`.
+    /// The referenced cells were deleted or pushed off the grid; emit `#REF!`.
     Delete,
 }
 
@@ -122,9 +124,36 @@ impl StructuralShift {
         }
     }
 
-    /// Apply the edit to a parsed reference area.
+    /// Last row or column of the grid on the edited axis.
+    fn axis_max(self) -> u32 {
+        if self.is_row_axis() {
+            MAX_ROWS
+        } else {
+            MAX_COLUMNS
+        }
+    }
+
+    /// The error for a stored `area` that an insertion pushes off the grid. It
+    /// names the row or column where the area would have started.
+    fn off_grid_error(self, area: &RefArea) -> Error {
+        let start = |of: fn(&RefEndpoint) -> Option<u32>| {
+            let first = area.end.iter().chain([&area.start]).filter_map(of).min();
+            first.and_then(|first| self.shift_index(first)).unwrap_or(0)
+        };
+        if self.is_row_axis() {
+            Error::InvalidRowNumber(start(|endpoint| endpoint.row))
+        } else {
+            Error::InvalidColumnNumber(start(|endpoint| endpoint.col))
+        }
+    }
+
+    /// Apply the edit to a parsed reference area. The end of a range that
+    /// would pass the last row or column stays pinned to it, so `A2:A1048576`
+    /// and `A:XFD` keep reaching the edge. A cell, or a range whose first row
+    /// or column leaves the grid, is deleted.
     pub(crate) fn apply(self, area: &RefArea) -> RefEdit {
         let rows = self.is_row_axis();
+        let max = self.axis_max();
         let get = |endpoint: &RefEndpoint| if rows { endpoint.row } else { endpoint.col };
         let set = |endpoint: &mut RefEndpoint, value: u32| {
             if rows {
@@ -137,32 +166,21 @@ impl StructuralShift {
             return match get(&area.start) {
                 None => RefEdit::Replace(*area),
                 Some(value) => match self.shift_index(value) {
-                    None => RefEdit::Delete,
-                    Some(shifted) => {
+                    Some(shifted) if shifted <= max => {
                         let mut shifted_area = *area;
                         set(&mut shifted_area.start, shifted);
                         RefEdit::Replace(shifted_area)
                     }
+                    _ => RefEdit::Delete,
                 },
             };
         };
         match (get(&area.start), get(&end)) {
             (Some(first), Some(second)) => {
-                let Some((lo, mut hi)) = self.shift_span(first.min(second), first.max(second))
-                else {
-                    return RefEdit::Delete;
+                let (lo, hi) = match self.shift_span(first.min(second), first.max(second)) {
+                    Some((lo, hi)) if lo <= max => (lo, hi.min(max)),
+                    _ => return RefEdit::Delete,
                 };
-                // Whole-row/column spans stay pinned to the grid edge, as in
-                // `1:1048576` or `A:XFD`.
-                let whole_line = if rows {
-                    area.start.col.is_none() && end.col.is_none()
-                } else {
-                    area.start.row.is_none() && end.row.is_none()
-                };
-                let max = if rows { MAX_ROWS } else { MAX_COLUMNS };
-                if whole_line && lo <= max {
-                    hi = hi.min(max);
-                }
                 let mut shifted_area = *area;
                 let mut shifted_end = end;
                 if first <= second {
@@ -189,26 +207,18 @@ struct ParsedReference {
     qualified_sheet: Option<String>,
 }
 
-fn is_ref_identifier_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '.')
-}
-
 fn is_ref_start_boundary(s: &str, index: usize) -> bool {
     s[..index]
         .chars()
         .next_back()
-        .is_none_or(|ch| !is_ref_identifier_char(ch))
+        .is_none_or(|ch| !is_unquoted_sheet_name_char(ch))
 }
 
 fn is_ref_end_boundary(s: &str, index: usize) -> bool {
     s[index..]
         .chars()
         .next()
-        .is_none_or(|ch| !is_ref_identifier_char(ch))
-}
-
-fn is_unquoted_sheet_name_char(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '.')
+        .is_none_or(|ch| !is_unquoted_sheet_name_char(ch))
 }
 
 fn unquoted_sheet_name_end(s: &str, start: usize) -> usize {
@@ -289,11 +299,8 @@ fn parse_cell_ref_at(s: &str, start: usize) -> Option<ParsedCellRef> {
         return None;
     }
 
-    let col = column_name_to_number(&s[col_start..col_start + col_len]).ok()?;
-    let row = s[row_start..i].parse::<u32>().ok()?;
-    if !(1..=MAX_ROWS).contains(&row) {
-        return None;
-    }
+    let col = reference_column(&s[col_start..col_start + col_len])?;
+    let row = reference_row(&s[row_start..i])?;
 
     Some(ParsedCellRef {
         end: i,
@@ -325,10 +332,7 @@ fn parse_col_endpoint_at(s: &str, start: usize) -> Option<(usize, RefEndpoint)> 
     while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
         i += 1;
     }
-    if !(1..=3).contains(&(i - col_start)) {
-        return None;
-    }
-    let col = column_name_to_number(&s[col_start..i]).ok()?;
+    let col = reference_column(&s[col_start..i])?;
     Some((
         i,
         RefEndpoint {
@@ -352,13 +356,7 @@ fn parse_row_endpoint_at(s: &str, start: usize) -> Option<(usize, RefEndpoint)> 
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    if row_start == i {
-        return None;
-    }
-    let row = s[row_start..i].parse::<u32>().ok()?;
-    if !(1..=MAX_ROWS).contains(&row) {
-        return None;
-    }
+    let row = reference_row(&s[row_start..i])?;
     Some((
         i,
         RefEndpoint {
@@ -920,12 +918,30 @@ where
     Ok(parsed.end)
 }
 
+/// Pin the end of a range to the last row and column when a shift moves it
+/// past them while the start stays on the grid.
+fn clamp_range_to_grid(start: &mut RefEndpoint, end: &mut RefEndpoint) {
+    fn clamp(first: &mut Option<u32>, second: &mut Option<u32>, max: u32) {
+        if let (Some(first), Some(second)) = (first, second) {
+            if (*first).min(*second) <= max {
+                *first = (*first).min(max);
+                *second = (*second).min(max);
+            }
+        }
+    }
+    clamp(&mut start.col, &mut end.col, MAX_COLUMNS);
+    clamp(&mut start.row, &mut end.row, MAX_ROWS);
+}
+
 /// Adapt a per-cell callback to [`rewrite_references`]. Whole-row and
 /// whole-column references have no cell coordinates and are kept verbatim.
+/// With `clamp_ranges`, a range that the callback extends past the grid is
+/// pinned to its edge; without it, that is an error, as it is for a cell.
 fn cell_callback_edit<F, P>(
     shift_local: bool,
     shift_qualified_sheet: P,
     shift_cell: F,
+    clamp_ranges: bool,
 ) -> impl FnMut(Option<&str>, &RefArea) -> Result<RefEdit>
 where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
@@ -944,12 +960,17 @@ where
                 ..endpoint
             })
         };
-        let Some(start) = shift(area.start) else {
+        let Some(mut start) = shift(area.start) else {
             return Ok(RefEdit::Keep);
         };
         let end = match area.end {
             Some(end) => match shift(end) {
-                Some(end) => Some(end),
+                Some(mut end) => {
+                    if clamp_ranges {
+                        clamp_range_to_grid(&mut start, &mut end);
+                    }
+                    Some(end)
+                }
                 None => return Ok(RefEdit::Keep),
             },
             None => None,
@@ -986,6 +1007,7 @@ where
         |_| true,
         output_len,
         shift_cell,
+        false,
     )?;
     debug_assert_eq!(shifted.len(), output_len);
     Ok(shifted)
@@ -1001,7 +1023,7 @@ where
     rewrite_references(
         text,
         &mut sink,
-        cell_callback_edit(true, |_| true, shift_cell),
+        cell_callback_edit(true, |_| true, shift_cell, false),
     )?;
     Ok(sink.0)
 }
@@ -1010,6 +1032,9 @@ where
 ///
 /// Qualified sheet names are unquoted before they are passed to the predicate;
 /// escaped apostrophes are restored to a single apostrophe.
+///
+/// A range whose end the callback moves past the last row or column ends there
+/// instead. A cell, or a whole range, outside the grid is an error.
 pub(crate) fn shift_cell_references_with_abs_and_scope<F, P>(
     text: &str,
     shift_local: bool,
@@ -1026,6 +1051,7 @@ where
         shift_qualified_sheet,
         text.len(),
         shift_cell,
+        true,
     )
 }
 
@@ -1035,6 +1061,7 @@ fn shift_cell_references_with_abs_and_scope_capacity<F, P>(
     shift_qualified_sheet: P,
     output_len: usize,
     shift_cell: F,
+    clamp_ranges: bool,
 ) -> Result<String>
 where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
@@ -1046,15 +1073,16 @@ where
     rewrite_references(
         text,
         &mut out,
-        cell_callback_edit(shift_local, shift_qualified_sheet, shift_cell),
+        cell_callback_edit(shift_local, shift_qualified_sheet, shift_cell, clamp_ranges),
     )?;
     Ok(out)
 }
 
 /// Apply a structural row/column edit to every in-scope reference in a
-/// formula. References to removed cells become `#REF!`; ranges that partially
-/// overlap a removed band shrink. Whole-row and whole-column references shift
-/// on their own axis only.
+/// formula. References to cells that are removed or pushed off the grid become
+/// `#REF!`; ranges that partially overlap a removed band shrink, and ranges
+/// that an insertion extends past the grid end at its edge. Whole-row and
+/// whole-column references shift on their own axis only.
 pub(crate) fn shift_references_structural<P>(
     text: &str,
     shift_local: bool,
@@ -1082,6 +1110,12 @@ where
 /// Entries fully inside a removed band are dropped and partially covered
 /// entries shrink. Returns `None` when every entry was removed. Tokens that
 /// are not plain references are preserved verbatim.
+///
+/// # Errors
+///
+/// The entries address stored data, so an insertion that pushes a whole entry
+/// off the grid is an error. An entry that only ends past the grid is cut at
+/// its edge.
 pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Result<Option<String>> {
     let mut kept = Vec::new();
     let mut saw_entry = false;
@@ -1089,6 +1123,9 @@ pub(crate) fn shift_sqref_structural(sqref: &str, edit: StructuralShift) -> Resu
         saw_entry = true;
         match parse_area_at(piece, 0) {
             Some((area, end)) if end == piece.len() => match edit.apply(&area) {
+                RefEdit::Delete if !edit.is_removal() => {
+                    return Err(edit.off_grid_error(&area));
+                }
                 RefEdit::Delete => {}
                 RefEdit::Keep => kept.push(piece.to_string()),
                 RefEdit::Replace(area) => kept.push(format_area(&area)?),
@@ -1126,7 +1163,8 @@ pub(crate) fn is_single_cell_reference(reference: &str) -> bool {
 ///
 /// Relative rows move with the copy (`+1`). Absolute rows on the edited sheet
 /// follow the structural row insertion at `target_row`; absolute rows on other
-/// sheets stay unchanged.
+/// sheets stay unchanged. As in [`StructuralShift::apply`], a range ends at the
+/// last row at the latest, and a reference that leaves the grid is deleted.
 pub(crate) fn shift_duplicated_row_references<P>(
     text: &str,
     is_target_sheet: P,
@@ -1160,10 +1198,16 @@ where
                 ..endpoint
             }
         };
-        Ok(RefEdit::Replace(RefArea {
-            start: shift(area.start),
-            end: area.end.map(shift),
-        }))
+        let mut start = shift(area.start);
+        let mut end = area.end.map(shift);
+        if let Some(end) = &mut end {
+            clamp_range_to_grid(&mut start, end);
+        }
+        // Clamping leaves a row past the grid only when the whole area is.
+        if start.row.is_some_and(|row| row > MAX_ROWS) {
+            return Ok(RefEdit::Delete);
+        }
+        Ok(RefEdit::Replace(RefArea { start, end }))
     })?;
     Ok(out)
 }
@@ -1440,6 +1484,41 @@ mod tests {
             structural("'My Sheet'!$A:$A+[1]Data!B:B", insert_col_a),
             "'My Sheet'!$B:$B+[1]Data!C:C"
         );
+    }
+
+    #[test]
+    fn insertions_pin_range_ends_and_delete_what_leaves_the_grid() {
+        let rows = StructuralShift::InsertRows { start: 2, count: 2 };
+        let cols = StructuralShift::InsertCols { start: 2, count: 2 };
+        assert_eq!(structural("A2:$A$1048576", rows), "A4:$A$1048576");
+        assert_eq!(structural("$A$1048576:A2", rows), "$A$1048576:A4");
+        assert_eq!(structural("$B1:XFD$1", cols), "$D1:XFD$1");
+        assert_eq!(structural("A1048574+A1048575", rows), "A1048576+#REF!");
+        assert_eq!(structural("A1048575:B1048576", rows), "#REF!");
+        assert_eq!(structural("XFC:XFD+XFB:XFB", cols), "#REF!+XFD:XFD");
+
+        assert_eq!(
+            shift_sqref_structural("B2:B1048576 C2", rows).unwrap(),
+            Some("B4:B1048576 C4".to_string())
+        );
+        assert!(matches!(
+            shift_sqref_structural("C2 B1048575:B1048576", rows),
+            Err(Error::InvalidRowNumber(1_048_577))
+        ));
+        assert!(matches!(
+            shift_sqref_structural("XFD1", cols),
+            Err(Error::InvalidColumnNumber(16_386))
+        ));
+    }
+
+    #[test]
+    fn only_the_scoped_callback_api_clamps_ranges() {
+        let shift = |col, row, _, _| (col, row + 1);
+        let scoped = |text| shift_cell_references_with_abs_and_scope(text, true, |_| true, shift);
+        assert_eq!(scoped("B1:B1048576").unwrap(), "B2:B1048576");
+        assert!(scoped("B1048576").is_err());
+        assert!(scoped("A1048576:B1048576").is_err());
+        assert!(shifted_cell_references_len_with_abs("B1:B1048576", shift).is_err());
     }
 
     #[test]

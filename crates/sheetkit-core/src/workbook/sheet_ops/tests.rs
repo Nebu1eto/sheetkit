@@ -1403,7 +1403,8 @@ fn structural_edit_shifts_sparklines_that_share_a_data_range() {
 }
 
 #[test]
-fn structural_edit_rejects_unpatchable_sparkline_xml_atomically() {
+fn structural_edit_moves_sparklines_added_after_the_sheet_was_read() {
+    // The extension list of the source does not hold the second sparkline.
     let mut source = Workbook::new();
     source.set_cell_value("Sheet1", "B2", 42).unwrap();
     source
@@ -1414,24 +1415,27 @@ fn structural_edit_rejects_unpatchable_sparkline_xml_atomically() {
         .unwrap();
     let bytes = source.save_to_buffer().unwrap();
     let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
-    workbook.hydrate_sparklines_for_sheet(0);
-    assert_eq!(workbook.sheet_sparklines[0][0].location, "B2");
-    let raw = String::from_utf8(workbook.raw_sheet_extensions[0].clone().unwrap()).unwrap();
-    workbook.raw_sheet_extensions[0] = Some(
-        raw.replace("<xm:sqref>B2</xm:sqref>", "<xm:sqref>B2:B2</xm:sqref>")
-            .into_bytes(),
-    );
-    let before = workbook.save_to_buffer().unwrap();
+    workbook
+        .add_sparkline(
+            "Sheet1",
+            &crate::sparkline::SparklineConfig::new("Sheet1!A4:A5", "C4"),
+        )
+        .unwrap();
 
-    let error = workbook.insert_rows("Sheet1", 2, 1).unwrap_err();
+    workbook.insert_rows("Sheet1", 2, 1).unwrap();
 
-    assert!(matches!(error, Error::InvalidArgument(_)));
-    assert_eq!(workbook.save_to_buffer().unwrap(), before);
+    let saved = workbook.save_to_buffer().unwrap();
+    let reopened = Workbook::open_from_buffer(&saved).unwrap();
+    let sparklines = reopened.get_sparklines("Sheet1").unwrap();
+    let moved: Vec<_> = sparklines
+        .iter()
+        .map(|sparkline| (sparkline.data_range.as_str(), sparkline.location.as_str()))
+        .collect();
+    assert_eq!(moved, [("Sheet1!A3:A4", "B3"), ("Sheet1!A5:A6", "C5")]);
     assert_eq!(
-        workbook.get_cell_value("Sheet1", "B2").unwrap(),
+        reopened.get_cell_value("Sheet1", "B3").unwrap(),
         CellValue::Number(42.0)
     );
-    assert!(!workbook.is_sheet_dirty(0));
 }
 
 #[test]
@@ -1445,15 +1449,26 @@ fn structural_edit_preserves_raw_sparkline_group_metadata() {
         .unwrap();
     let bytes = source.save_to_buffer().unwrap();
     let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
-    workbook.hydrate_sparklines_for_sheet(0);
-    let raw = String::from_utf8(workbook.raw_sheet_extensions[0].clone().unwrap()).unwrap();
-    workbook.raw_sheet_extensions[0] = Some(
-        raw.replace(
-            "</x14:sparklineGroup>",
-            "<x14:colorSeries rgb=\"FF112233\"/><x14:colorAxis rgb=\"FF445566\"/><x14:displayEmptyCellsAs val=\"span\"/></x14:sparklineGroup>",
-        )
-        .into_bytes(),
-    );
+    // Settings that the sparkline configuration does not model.
+    let extension = &mut workbook.worksheet_mut("Sheet1").unwrap().ext_lst[0];
+    extension.for_each_mut(&mut |element| {
+        if element.name != "x14:sparklineGroup" {
+            return;
+        }
+        for (name, attribute, value) in [
+            ("x14:colorSeries", "rgb", "FF112233"),
+            ("x14:colorAxis", "rgb", "FF445566"),
+            ("x14:displayEmptyCellsAs", "val", "span"),
+        ] {
+            element
+                .children
+                .push(XmlFragmentChild::Element(XmlFragment {
+                    name: name.to_string(),
+                    attributes: vec![(attribute.to_string(), value.to_string())],
+                    children: vec![],
+                }));
+        }
+    });
 
     workbook.insert_rows("Sheet1", 2, 1).unwrap();
     let saved = workbook.save_to_buffer().unwrap();
@@ -1948,7 +1963,13 @@ fn test_structural_edit_rejects_filtered_sheet_reference_overflow_atomically() {
     let mut workbook = Workbook::new();
     workbook.new_sheet("Filtered").unwrap();
     workbook
-        .set_cell_formula("Filtered", "A1", "Sheet1!XFD1")
+        .set_cell_hyperlink(
+            "Filtered",
+            "A1",
+            crate::hyperlink::HyperlinkType::Internal("Sheet1!XFD1".into()),
+            None,
+            None,
+        )
         .unwrap();
     let original = workbook.save_to_buffer().unwrap();
     let options = OpenOptions::new()
@@ -2097,9 +2118,9 @@ fn test_delete_graph_free_sheet_preserves_opaque_survivor_graph_closure() {
 fn test_structural_edit_reference_overflow_leaves_workbook_unchanged() {
     let mut wb = Workbook::new();
     wb.set_cell_formula("Sheet1", "A1", "XFD1").unwrap();
-    wb.set_auto_filter("Sheet1", "A1:XFD1").unwrap();
+    wb.set_auto_filter("Sheet1", "XFC1:XFD1").unwrap();
 
-    let error = wb.insert_cols("Sheet1", "A", 1).unwrap_err();
+    let error = wb.insert_cols("Sheet1", "A", 2).unwrap_err();
     assert!(matches!(error, Error::InvalidColumnNumber(_)));
     match wb.get_cell_value("Sheet1", "A1").unwrap() {
         CellValue::Formula { expr, .. } => assert_eq!(expr, "XFD1"),
@@ -2112,7 +2133,7 @@ fn test_structural_edit_reference_overflow_leaves_workbook_unchanged() {
             .as_ref()
             .unwrap()
             .reference,
-        "A1:XFD1"
+        "XFC1:XFD1"
     );
 }
 
@@ -2207,19 +2228,19 @@ fn test_duplicate_row_shifts_existing_merge_and_hyperlink_once() {
 }
 
 #[test]
-fn test_duplicate_row_formula_overflow_leaves_workbook_unchanged() {
+fn test_duplicate_row_formula_overflow_becomes_ref_error() {
     let mut wb = Workbook::new();
     wb.new_sheet("Other").unwrap();
     wb.set_cell_formula("Sheet1", "A1", "Other!A1048576")
         .unwrap();
 
-    let error = wb.duplicate_row("Sheet1", 1).unwrap_err();
-    assert!(matches!(error, Error::InvalidRowNumber(1_048_577)));
-    match wb.get_cell_value("Sheet1", "A1").unwrap() {
-        CellValue::Formula { expr, .. } => assert_eq!(expr, "Other!A1048576"),
-        value => panic!("expected formula, got {value:?}"),
+    wb.duplicate_row("Sheet1", 1).unwrap();
+    for (cell, expected) in [("A1", "Other!A1048576"), ("A2", "Other!#REF!")] {
+        match wb.get_cell_value("Sheet1", cell).unwrap() {
+            CellValue::Formula { expr, .. } => assert_eq!(expr, expected),
+            value => panic!("expected formula, got {value:?}"),
+        }
     }
-    assert_eq!(wb.get_cell_value("Sheet1", "A2").unwrap(), CellValue::Empty);
 }
 
 #[test]
@@ -3177,4 +3198,12 @@ fn test_stream_copy_sheet_preserves_data() {
         wb2.get_cell_value("Dst", "A2").unwrap(),
         CellValue::String("y".to_string())
     );
+}
+
+#[test]
+fn merge_cut_to_one_cell_at_the_last_row_is_dropped() {
+    let mut wb = Workbook::new();
+    wb.merge_cells("Sheet1", "A1048575", "A1048576").unwrap();
+    wb.insert_rows("Sheet1", 1, 1).unwrap();
+    assert!(wb.get_merge_cells("Sheet1").unwrap().is_empty());
 }

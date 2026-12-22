@@ -134,6 +134,30 @@ pub(crate) fn validate_and_index_worksheet(
     Ok(())
 }
 
+/// Whether `ch` may appear in a sheet name written without quotes in a formula.
+/// The same characters continue a defined name or a reference token, so a
+/// reference ends only before a character outside this set.
+pub(crate) fn is_unquoted_sheet_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.')
+}
+
+/// Convert the column letters of a formula reference to a 1-based column
+/// number. Returns `None` unless `letters` is one to three ASCII letters that
+/// name a column of the grid.
+pub(crate) fn reference_column(letters: &str) -> Option<u32> {
+    if letters.len() > 3 {
+        return None;
+    }
+    column_name_to_number(letters).ok()
+}
+
+/// Convert the row digits of a formula reference to a 1-based row number.
+/// Returns `None` unless `digits` names a row of the grid.
+pub(crate) fn reference_row(digits: &str) -> Option<u32> {
+    let row = digits.parse::<u32>().ok()?;
+    (1..=MAX_ROWS).contains(&row).then_some(row)
+}
+
 /// Convert a column name (e.g. `"A"`, `"Z"`, `"AA"`, `"XFD"`) to a 1-based
 /// column number.
 ///
