@@ -185,15 +185,6 @@ function openOutcome(fileSystem: OpeningFileSystem, flags: number, existing: boo
   return `${outcome}, ${fileSystem.readFileSync('/file').length} bytes`;
 }
 
-/** Return what `call` returns, or the text of what it throws. */
-function attempt(call: () => string): string {
-  try {
-    return call();
-  } catch (error) {
-    return String(error);
-  }
-}
-
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
   return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
 }
@@ -353,40 +344,142 @@ describe('instantiate', () => {
   });
 });
 
+/** A path of the view of `fileSystem` on Windows, which shows that its methods still work. */
+function rootOf(fileSystem: OpeningFileSystem): string {
+  const view = withOpenFlags(fileSystem, 'windows');
+
+  assert(isOpening(view));
+
+  return view.realpathSync('/');
+}
+
+/** Create a file through the view of a file system whose `constants` are `constants(base)`. */
+function createWith(constants: (base: OpenConstants) => OpenConstants): string {
+  const fileSystem = openingMemfs();
+
+  Object.defineProperty(fileSystem, 'constants', { value: constants(fileSystem.constants) });
+
+  const view = withOpenFlags(fileSystem, 'linux');
+
+  assert(isOpening(view));
+
+  return openOutcome(view, 0x241, false);
+}
+
+/** How the proxy file system of `receivedFlags` behaves. */
+interface Probe {
+  /** Answer `in` checks; without this the proxy has only a `get` trap. */
+  readonly answersIn?: boolean;
+  /** The flags to open with; a create by default. */
+  readonly flags?: number | string;
+  /** Give `openSync` own `call` and `bind` properties that are not functions. */
+  readonly poisoned?: boolean;
+  /** Make reading `openSync` throw until `mkdirSync` has run. */
+  readonly openAfterMkdir?: boolean;
+}
+
+/**
+ * Return what `openSync` receives through the view of a proxy file system
+ * whose `constants` reads `constants()` each time.
+ */
+function receivedFlags(
+  constants: () => OpenConstants | (() => void),
+  probe: Probe = {},
+): number | string {
+  let received: number | string = -1;
+  let ready = probe.openAfterMkdir !== true;
+
+  const record = (_path: string, flags: number | string): number => {
+    received = flags;
+
+    return 3;
+  };
+
+  const openSync = probe.poisoned === true ? Object.assign(record, { call: 0, bind: 0 }) : record;
+
+  const mkdirSync = (): undefined => {
+    ready = true;
+
+    return undefined;
+  };
+
+  const member = (key: string | symbol) => {
+    if (key === 'constants') return constants();
+
+    if (key === 'mkdirSync') return mkdirSync;
+
+    if (key !== 'openSync') return undefined;
+
+    if (!ready) throw new Error('not initialized');
+
+    return openSync;
+  };
+
+  const traps: ProxyHandler<OpeningFileSystem> = { get: (_target, key) => member(key) };
+
+  if (probe.answersIn !== false) {
+    traps.has = (_target, key) => ['constants', 'mkdirSync', 'openSync'].includes(String(key));
+  }
+
+  const view = withOpenFlags(new Proxy<OpeningFileSystem>(Object.create(null), traps), 'linux');
+
+  view.mkdirSync('/tmp', { recursive: true });
+  assert(readsOpenSync(view));
+  // SAFETY: the recorder accepts string flags, as `node:fs` does; the
+  // cast only widens the declared parameter to say so.
+  (view.openSync as (path: string, flags: number | string) => number)('/new', probe.flags ?? 0x241);
+
+  return received;
+}
+
+/** Constants in which only the create flag differs from Linux, so 0x241 becomes 0x8201. */
+const CREATED: OpenConstants = { O_CREAT: 0x8000 };
+
 describe('withOpenFlags', () => {
-  it('lets the in-memory file system read the flags of Windows WASI, keeping its methods', () => {
-    const toWindows = windowsOpenFlags();
-    const linux = openingMemfs();
-    const windowsTarget = new PrivateFileSystem();
-    const windows = withOpenFlags(windowsTarget, 'windows');
+  it.each([
+    ['read-only', 0, false],
+    ['read-only', 0, true],
+    ['write-only', 0x1, false],
+    ['write-only', 0x1, true],
+    ['read-write', 0x2, false],
+    ['read-write', 0x2, true],
+  ] as const)(
+    'reads the flags of Windows WASI: %s access (%i) with every modifier, file exists: %s',
+    (_name, mode, existing) => {
+      const toWindows = windowsOpenFlags();
+      const linux = openingMemfs();
+      const windows = withOpenFlags(new PrivateFileSystem(), 'windows');
 
-    assert(isOpening(windows));
-    expect(windows.realpathSync('/')).toBe('/');
+      assert(isOpening(windows));
 
-    const access = [0, 0x1, 0x2];
-    // O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_NONBLOCK, O_DIRECTORY, O_SYNC.
-    const modifiers = [0x40, 0x80, 0x200, 0x400, 0x800, 0x1_0000, 0x10_1000];
-    // wasm-util drops these on Windows, so the reference leaves them out too.
-    const droppedOnWindows = 0x800 | 0x1_0000 | 0x10_1000;
+      // O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_NONBLOCK, O_DIRECTORY, O_SYNC.
+      const modifiers = [0x40, 0x80, 0x200, 0x400, 0x800, 0x1_0000, 0x10_1000];
+      // wasm-util drops these on Windows, so the reference leaves them out too.
+      const droppedOnWindows = 0x800 | 0x1_0000 | 0x10_1000;
 
-    for (const mode of access) {
       for (let subset = 0; subset < 1 << modifiers.length; subset++) {
-        const flags = modifiers.reduce(
+        const flags = modifiers.reduce<number>(
           (result, flag, bit) => ((subset >> bit) & 1 ? result | flag : result),
           mode,
         );
 
-        for (const existing of [false, true]) {
-          expect([flags, existing, openOutcome(windows, toWindows(flags), existing)]).toEqual([
-            flags,
-            existing,
-            openOutcome(linux, flags & ~droppedOnWindows, existing),
-          ]);
-        }
+        expect([flags, openOutcome(windows, toWindows(flags), existing)]).toEqual([
+          flags,
+          openOutcome(linux, flags & ~droppedOnWindows, existing),
+        ]);
       }
-    }
+    },
+  );
 
-    // The adapter reads the file system and its constants as ordinary code does.
+  it('keeps the methods of a file system with private fields', () => {
+    expect(rootOf(new PrivateFileSystem())).toBe('/');
+  });
+
+  it('keeps the methods of a frozen file system', () => {
+    expect(rootOf(Object.freeze(openingMemfs()))).toBe('/');
+  });
+
+  it('keeps the methods of a proxy that forwards to another object', () => {
     const source = openingMemfs();
 
     const forwarding = new Proxy<OpeningFileSystem>(Object.create(null), {
@@ -396,89 +489,20 @@ describe('withOpenFlags', () => {
       get: (_target, key) => source[key as keyof OpeningFileSystem],
     });
 
-    const rootOf = (fileSystem: OpeningFileSystem): string => {
-      return attempt(() => {
-        const view = withOpenFlags(fileSystem, 'windows');
+    expect(rootOf(forwarding)).toBe('/');
+  });
 
-        assert(isOpening(view));
+  it('does not need the prototype of the file system', () => {
+    const throwingPrototype = new Proxy(openingMemfs(), {
+      getPrototypeOf: () => {
+        throw new Error('no prototype');
+      },
+    });
 
-        return view.realpathSync('/');
-      });
-    };
+    expect(rootOf(throwingPrototype)).toBe('/');
+  });
 
-    /** How the proxy file system of `receivedFlags` behaves. */
-    interface Probe {
-      /** Answer `in` checks; without this the proxy has only a `get` trap. */
-      readonly answersIn?: boolean;
-      /** The flags to open with; a create by default. */
-      readonly flags?: number | string;
-      /** Give `openSync` own `call` and `bind` properties that are not functions. */
-      readonly poisoned?: boolean;
-      /** Make reading `openSync` throw until `mkdirSync` has run. */
-      readonly openAfterMkdir?: boolean;
-    }
-
-    // What `openSync` receives through the view of a proxy file system whose
-    // `constants` reads `constants()` each time.
-    const receivedFlags = (
-      constants: () => OpenConstants | (() => void),
-      probe: Probe = {},
-    ): string => {
-      let received: number | string = -1;
-      let ready = probe.openAfterMkdir !== true;
-
-      const record = (_path: string, flags: number | string): number => {
-        received = flags;
-
-        return 3;
-      };
-
-      const openSync =
-        probe.poisoned === true ? Object.assign(record, { call: 0, bind: 0 }) : record;
-
-      const mkdirSync = (): undefined => {
-        ready = true;
-
-        return undefined;
-      };
-
-      const member = (key: string | symbol) => {
-        if (key === 'constants') return constants();
-
-        if (key === 'mkdirSync') return mkdirSync;
-
-        if (key !== 'openSync') return undefined;
-
-        if (!ready) throw new Error('not initialized');
-
-        return openSync;
-      };
-
-      const traps: ProxyHandler<OpeningFileSystem> = { get: (_target, key) => member(key) };
-
-      if (probe.answersIn !== false) {
-        traps.has = (_target, key) => ['constants', 'mkdirSync', 'openSync'].includes(String(key));
-      }
-
-      const fileSystem = new Proxy<OpeningFileSystem>(Object.create(null), traps);
-
-      return attempt(() => {
-        const view = withOpenFlags(fileSystem, 'linux');
-
-        view.mkdirSync('/tmp', { recursive: true });
-        assert(readsOpenSync(view));
-        // SAFETY: the recorder accepts string flags, as `node:fs` does; the
-        // cast only widens the declared parameter to say so.
-        (view.openSync as (path: string, flags: number | string) => number)(
-          '/new',
-          probe.flags ?? 0x241,
-        );
-
-        return String(received);
-      });
-    };
-
-    // A method whose own `call` and `bind` are not functions.
+  it('calls a method whose own call and bind are not functions', () => {
     const poisonedMethod = openingMemfs();
     const realpath = poisonedMethod.realpathSync.bind(poisonedMethod);
 
@@ -486,20 +510,15 @@ describe('withOpenFlags', () => {
       value: Object.assign((path: string) => realpath(path), { call: 0, bind: 0 }),
     });
 
-    const created = { O_CREAT: 0x8000 };
+    expect(rootOf(poisonedMethod)).toBe('/');
+  });
 
-    const createWith = (constants: (base: OpenConstants) => OpenConstants): string => {
-      const fileSystem = openingMemfs();
+  it('reads constants that are inherited', () => {
+    expect(createWith((base) => Object.create(base))).toBe('opened, 0 bytes');
+    expect(receivedFlags(() => Object.create(CREATED))).toBe(0x8201);
+  });
 
-      Object.defineProperty(fileSystem, 'constants', { value: constants(fileSystem.constants) });
-
-      const view = withOpenFlags(fileSystem, 'linux');
-
-      assert(isOpening(view));
-
-      return attempt(() => openOutcome(view, 0x241, false));
-    };
-
+  it('reads constants that are accessors', () => {
     const accessors = (base: OpenConstants): OpenConstants =>
       Object.defineProperties(
         {},
@@ -508,63 +527,58 @@ describe('withOpenFlags', () => {
         ),
       );
 
-    const throwingPrototype = new Proxy(openingMemfs(), {
-      getPrototypeOf: () => {
-        throw new Error('no prototype');
-      },
-    });
+    expect(createWith(accessors)).toBe('opened, 0 bytes');
+    expect(receivedFlags(() => accessors(CREATED))).toBe(0x8201);
+  });
 
-    // A flag that `constants` lacks is not looked up on `Object.prototype`.
-    const ignoresPrototypeFlags = (): string =>
-      attempt(() => {
-        const fileSystem = openingMemfs();
-        // The case needs a polluted prototype, which it removes again below.
-        const objectPrototype: object = Object.getPrototypeOf({});
+  it('keeps the value of a flag that the constants lack', () => {
+    expect(createWith(() => ({ O_RDWR: 2 }))).toBe('opened, 0 bytes');
+  });
 
-        Object.defineProperty(fileSystem, 'constants', { value: Object.create(null) });
-        Object.defineProperty(objectPrototype, 'O_CREAT', { value: 0x8000, configurable: true });
+  it('does not look a flag up on Object.prototype', () => {
+    const fileSystem = openingMemfs();
+    // The case needs a polluted prototype, which it removes again below.
+    const objectPrototype: object = Object.getPrototypeOf({});
 
-        try {
-          return String(withOpenFlags(fileSystem, 'linux') === fileSystem);
-        } finally {
-          Reflect.deleteProperty(objectPrototype, 'O_CREAT');
-        }
-      });
+    Object.defineProperty(fileSystem, 'constants', { value: Object.create(null) });
+    Object.defineProperty(objectPrototype, 'O_CREAT', { value: 0x8000, configurable: true });
 
-    expect([
-      rootOf(Object.freeze(openingMemfs())),
-      rootOf(forwarding),
-      rootOf(throwingPrototype),
-      rootOf(poisonedMethod),
-      createWith((base) => Object.create(base)),
-      createWith(accessors),
-      createWith(() => ({ O_RDWR: 2 })),
-      receivedFlags(() => created, { answersIn: false }),
-      receivedFlags(() => Object.assign(() => {}, created)),
-      receivedFlags(() => ({ O_CREAT: 0x8000_0000 }), { flags: 0x40 }),
-      receivedFlags(() => created, { poisoned: true }),
-      receivedFlags(() => created, { openAfterMkdir: true }),
-      receivedFlags(() => created, { flags: 'r' }),
+    try {
+      expect(withOpenFlags(fileSystem, 'linux')).toBe(fileSystem);
+    } finally {
+      Reflect.deleteProperty(objectPrototype, 'O_CREAT');
+    }
+  });
+
+  it('translates the flags of a proxy that does not answer `in`', () => {
+    expect(receivedFlags(() => CREATED, { answersIn: false })).toBe(0x8201);
+  });
+
+  it('accepts constants that are a function with properties', () => {
+    expect(receivedFlags(() => Object.assign(() => {}, CREATED))).toBe(0x8201);
+  });
+
+  it('keeps a flag in the sign bit positive', () => {
+    expect(receivedFlags(() => ({ O_CREAT: 0x8000_0000 }), { flags: 0x40 })).toBe(0x8000_0000);
+  });
+
+  it('calls an openSync whose own call and bind are not functions', () => {
+    expect(receivedFlags(() => CREATED, { poisoned: true })).toBe(0x8201);
+  });
+
+  it('does not read openSync before it is used', () => {
+    expect(receivedFlags(() => CREATED, { openAfterMkdir: true })).toBe(0x8201);
+  });
+
+  it('passes string flags through', () => {
+    expect(receivedFlags(() => CREATED, { flags: 'r' })).toBe('r');
+  });
+
+  it('reports the error of a file system whose constants cannot be read', () => {
+    expect(() =>
       receivedFlags(() => {
         throw new Error('no constants');
       }),
-      ignoresPrototypeFlags(),
-    ]).toEqual([
-      '/',
-      '/',
-      '/',
-      '/',
-      'opened, 0 bytes',
-      'opened, 0 bytes',
-      'opened, 0 bytes',
-      '33281',
-      '33281',
-      '2147483648',
-      '33281',
-      '33281',
-      'r',
-      'Error: no constants',
-      'true',
-    ]);
+    ).toThrow(/^no constants$/);
   });
 });

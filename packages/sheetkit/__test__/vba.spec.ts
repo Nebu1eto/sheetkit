@@ -16,18 +16,4 @@ describe('VBA extraction', () => {
     expect(wb2.getVbaProject()).toBeNull();
     expect(wb2.getVbaModules()).toBeNull();
   });
-
-  it('returns Buffer for workbook with VBA project binary', () => {
-    // We cannot easily create a VBA project from JS side, but we can
-    // verify the API shape and null behavior work correctly.
-    const wb = new Workbook();
-    const project = wb.getVbaProject();
-    expect(project).toBeNull();
-  });
-
-  it('getVbaModules returns null type for standard xlsx', () => {
-    const wb = new Workbook();
-    const modules = wb.getVbaModules();
-    expect(modules).toBeNull();
-  });
 });
