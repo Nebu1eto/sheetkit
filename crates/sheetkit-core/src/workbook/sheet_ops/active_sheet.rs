@@ -301,6 +301,25 @@ impl Workbook {
         }
     }
 
+    /// Point the saved user views (`customWorkbookViews`) that show the deleted
+    /// sheet with the ID `sheet_id` to the sheet that is active now. The ID would
+    /// name nothing, or a sheet added later.
+    pub(super) fn leave_deleted_sheet_in_custom_views(&mut self, sheet_id: u32) {
+        let active = crate::sheet::active_sheet_index(&self.workbook_xml);
+        let Some(active) = self.workbook_xml.sheets.sheets.get(active) else {
+            return;
+        };
+        let active = active.sheet_id.to_string();
+        if let Some(views) = &mut self.workbook_xml.custom_workbook_views {
+            views.for_each_mut(&mut |view| {
+                let shown = view.attr("activeSheetId").map(|id| id.trim().parse());
+                if shown == Some(Ok(sheet_id)) {
+                    view.set_attr("activeSheetId", active.clone());
+                }
+            });
+        }
+    }
+
     /// Select the tab of the sheet at `idx` in the workbook window `window` or not.
     /// Returns `None` when its part cannot be read.
     ///

@@ -833,3 +833,451 @@ fn an_unreadable_pivot_table_keeps_its_cache_and_content_type() {
         assert_eq!(descendants(&saved, "pivotCache").len(), 2, "{mode}");
     }
 }
+
+// Sheets with controls and pivot tables
+
+/// A copyable sheet with a note and two controls as Excel writes them: a check
+/// box with a macro and a drop-down list, which no configuration describes.
+fn copyable_controls() -> Vec<u8> {
+    let mut workbook = Workbook::new();
+    workbook.add_comment("Sheet1", &note("A1")).unwrap();
+    let check_box = FormControlConfig::checkbox("D9", "Include tax");
+    workbook.add_form_control("Sheet1", check_box).unwrap();
+    let list = FormControlConfig::button("F9", "List");
+    workbook.add_form_control("Sheet1", list).unwrap();
+    let bytes = workbook.save_to_buffer().unwrap();
+    let entry = |id: u32, rel: &str, name: &str, properties: &str| {
+        format!("<mc:AlternateContent><mc:Choice Requires=\"x14\"><control shapeId=\"{id}\" r:id=\"{rel}\" name=\"{name}\"><controlPr {properties}><anchor moveWithCells=\"1\"><from/><to/></anchor></controlPr></control></mc:Choice></mc:AlternateContent>")
+    };
+    let sheet = tree(&bytes, SHEET);
+    let listed = descendants(&sheet, "control");
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|control| control.attribute(RELATIONSHIPS_NS, "id").unwrap())
+        .collect();
+    let controls = format!(
+        "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" Requires=\"x14\"><controls>{}{}</controls></mc:Choice></mc:AlternateContent>",
+        entry(1026, ids[0], "Check Box 1", "print=\"0\" macro=\"[0]!Run\""),
+        entry(1027, ids[1], "Drop Down 2", "locked=\"0\" autoLine=\"0\""),
+    );
+    let bytes = edit_part(&bytes, SHEET, |xml| {
+        let start = xml.find("<controls>").unwrap();
+        let end = xml.find("</controls>").unwrap() + "</controls>".len();
+        format!("{}{controls}{}", &xml[..start], &xml[end..])
+    });
+    let drop_down = "<v:shape id=\"_x0000_s1027\" type=\"#_x0000_t201\" style=\"position:absolute\"><x:ClientData ObjectType=\"Drop\"><x:Anchor>5, 0, 8, 0, 7, 0, 9, 0</x:Anchor><x:FmlaRange>$A$1:$A$3</x:FmlaRange></x:ClientData></v:shape></xml>";
+    let bytes = with_part(&bytes, VML, EXCEL_DRAWING.replace("</xml>", drop_down));
+    let list = "<formControlPr xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" objectType=\"Drop\" dropStyle=\"combo\" fmlaRange=\"$A$1:$A$3\" sel=\"2\"/>";
+    let bytes = with_part(&bytes, "xl/ctrlProps/ctrlProp2.xml", list);
+    assert_sound(&bytes, "input");
+    bytes
+}
+
+/// The numbers in the shape IDs of the VML drawing of `sheet`, and its text with
+/// a placeholder for each and for the blocks they are in.
+fn shapes_of(bytes: &[u8], sheet: &str) -> (Vec<u32>, String) {
+    let rels = relationships(&parts(bytes), sheet);
+    let drawing = rels
+        .iter()
+        .find(|rel| rel.rel_type.ends_with("/vmlDrawing"));
+    let text = part_text(bytes, &drawing.expect("a VML drawing").target);
+    let mut pieces = text.split("_x0000_s");
+    let mut neutral = pieces.next().unwrap().to_string();
+    let mut numbers = Vec::new();
+    for piece in pieces {
+        let digits = piece.find(|c: char| !c.is_ascii_digit()).unwrap();
+        numbers.push(piece[..digits].parse().unwrap());
+        neutral.push('#');
+        neutral.push_str(&piece[digits..]);
+    }
+    let block = numbers[0] / 1024;
+    let blocks = format!("data=\"{block}\"");
+    assert!(neutral.contains(&blocks), "{blocks} in {neutral}");
+    (numbers, neutral.replace(&blocks, "data=\"#\""))
+}
+
+/// Each control of `sheet` without its IDs, with its shape number and the text of
+/// its properties part.
+fn controls_of(bytes: &[u8], sheet: &str) -> Vec<(Element, u32, String)> {
+    let rels = relationships(&parts(bytes), sheet);
+    let entries = listed_controls(&tree(bytes, sheet)).into_values();
+    entries
+        .map(|mut entry| {
+            let control = &mut entry.children[0].children[0];
+            let id = control.attribute(RELATIONSHIPS_NS, "id").unwrap();
+            let part = &rels.iter().find(|rel| rel.id == id).unwrap().target;
+            let part = part_text(bytes, part);
+            let number = control.attribute("", "shapeId").unwrap().parse().unwrap();
+            control
+                .attributes
+                .retain(|attribute| attribute.local == "name");
+            (entry, number, part)
+        })
+        .collect()
+}
+
+#[test]
+fn a_copied_sheet_has_the_same_controls_with_parts_and_ids_of_its_own() {
+    let input = copyable_controls();
+    let (_, drawing) = shapes_of(&input, SHEET);
+    let describe = |controls: &[(Element, u32, String)]| -> Vec<(Element, String)> {
+        let controls = controls.iter();
+        controls
+            .map(|(entry, _, part)| (entry.clone(), part.clone()))
+            .collect()
+    };
+    let expected = controls_of(&input, SHEET);
+    assert_eq!(expected.len(), 2);
+    for (mode, options) in options() {
+        let mut workbook = open(&input, &options);
+        workbook.copy_sheet("Sheet1", "Copy").unwrap();
+        workbook.copy_sheet("Copy", "Copy of the copy").unwrap();
+        let saved = save(&workbook, mode);
+        let mut used = Vec::new();
+        for sheet in 1..=3 {
+            let path = format!("xl/worksheets/sheet{sheet}.xml");
+            let controls = controls_of(&saved, &path);
+            assert_eq!(describe(&controls), describe(&expected), "{mode}, {path}");
+            let (numbers, text) = shapes_of(&saved, &path);
+            assert_eq!(text, drawing, "{mode}, {path}");
+            for (_, number, _) in controls {
+                assert!(numbers.contains(&number), "{mode}, {path}");
+            }
+            used.extend(numbers);
+        }
+        assert_eq!(
+            used,
+            [1025, 1026, 1027, 2049, 2050, 2051, 3073, 3074, 3075],
+            "{mode}"
+        );
+        let properties = parts(&saved);
+        let properties = properties
+            .keys()
+            .filter(|path| path.starts_with("xl/ctrlProps/"));
+        assert_eq!(properties.count(), 6, "{mode}");
+
+        // The copy is independent, and controls can be added to it.
+        workbook.delete_form_control("Copy", 0).unwrap();
+        workbook
+            .add_form_control("Copy", FormControlConfig::button("B2", "Go"))
+            .unwrap();
+        let saved = save(&workbook, mode);
+        let copy = listed_controls(&tree(&saved, "xl/worksheets/sheet2.xml"));
+        let names: Vec<&str> = copy.keys().map(String::as_str).collect();
+        assert_eq!(names, ["Button 1", "Drop Down 2"], "{mode}");
+        assert_eq!(describe(&controls_of(&saved, SHEET)), describe(&expected));
+    }
+}
+
+#[test]
+fn a_copy_takes_unsaved_controls_along() {
+    let input = copyable_controls();
+    for (mode, options) in options() {
+        let mut workbook = open(&input, &options);
+        workbook
+            .add_form_control("Sheet1", FormControlConfig::button("B2", "Go"))
+            .unwrap();
+        workbook.copy_sheet("Sheet1", "Copy").unwrap();
+        let saved = save(&workbook, mode);
+        for sheet in [SHEET, "xl/worksheets/sheet2.xml"] {
+            let names = listed_controls(&tree(&saved, sheet));
+            let names: Vec<&str> = names.keys().map(String::as_str).collect();
+            assert_eq!(
+                names,
+                ["Button 2", "Check Box 1", "Drop Down 2"],
+                "{mode}, {sheet}"
+            );
+        }
+    }
+}
+
+/// Checks that `edit` fails with a message that holds `reason` and changes
+/// nothing, in every mode.
+fn assert_refused(input: &[u8], reason: &str, edit: Edit) {
+    for (mode, options) in options() {
+        let mut workbook = open(input, &options);
+        let before = workbook.save_to_buffer().unwrap();
+        let Err(Error::InvalidArgument(message)) = edit(&mut workbook) else {
+            panic!("{mode}: the edit was not refused");
+        };
+        assert!(message.contains(reason), "{mode}: {message}");
+        let after = workbook.save_to_buffer().unwrap();
+        assert!(parts(&after) == parts(&before), "{mode}");
+    }
+}
+
+fn copy_first(workbook: &mut Workbook) -> Result<()> {
+    workbook.copy_sheet("Sheet1", "Copy").map(|_| ())
+}
+
+#[test]
+fn a_sheet_with_a_control_that_cannot_be_copied_is_not_copied() {
+    let input = copyable_controls();
+    let relationship = format!("<Relationship Id=\"rId50\" Type=\"{RELATIONSHIPS_NS}/control\" Target=\"../activeX/activeX1.xml\"/></Relationships>");
+    let active_x = replaced_once(&input, SHEET_RELS, "</Relationships>", &relationship);
+    let declared = "<Override PartName=\"/xl/activeX/activeX1.xml\" ContentType=\"application/vnd.ms-office.activeX+xml\"/></Types>";
+    let active_x = replaced_once(&active_x, TYPES, "</Types>", declared);
+    let active_x = with_part(&active_x, "xl/activeX/activeX1.xml", "<ocx/>");
+    assert_refused(&active_x, "/control", copy_first);
+
+    let too_high = replaced(&input, VML, "_x0000_s1027", "_x0000_s67098600");
+    let too_high = replaced_once(&too_high, SHEET, "\"1027\"", "\"67098600\"");
+    assert_refused(&too_high, "shape IDs", copy_first);
+}
+
+fn delete_second(workbook: &mut Workbook) -> Result<()> {
+    let name = workbook.sheet_names()[1].to_string();
+    workbook.delete_sheet(&name)
+}
+
+#[test]
+fn a_sheet_with_a_pivot_table_slicer_or_timeline_is_not_deleted() {
+    let reason = "pivot, slicer or timeline";
+    assert_refused(&pivot_workbook(), reason, delete_second);
+
+    let mut workbook = Workbook::new();
+    workbook.new_sheet("Second").unwrap();
+    let plain = workbook.save_to_buffer().unwrap();
+    for (rel_type, part, content_type, content) in [
+        (
+            "http://schemas.microsoft.com/office/2007/relationships/slicer",
+            "slicers/slicer1.xml",
+            "application/vnd.ms-excel.slicer+xml",
+            "<slicers xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><slicer name=\"Region\" cache=\"Slicer_Region\" rowHeight=\"241300\"/></slicers>",
+        ),
+        (
+            "http://schemas.microsoft.com/office/2011/relationships/timeline",
+            "timelines/timeline1.xml",
+            "application/vnd.ms-excel.timeline+xml",
+            "<timelines xmlns=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"/>",
+        ),
+    ] {
+        let rels = format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel_type}\" Target=\"../{part}\"/></Relationships>");
+        let declared = format!("<Override PartName=\"/xl/{part}\" ContentType=\"{content_type}\"/></Types>");
+        let bytes = replaced_once(&plain, TYPES, "</Types>", &declared);
+        let bytes = with_part(&bytes, &format!("xl/{part}"), content);
+        let bytes = with_part(&bytes, "xl/worksheets/_rels/sheet2.xml.rels", rels);
+        assert_sound(&bytes, part);
+        assert_refused(&bytes, reason, delete_second);
+    }
+}
+
+const CHART: &str = "xl/charts/chart1.xml";
+
+/// The pivot workbook with a chart on the first sheet and one on a third sheet,
+/// Extra, which show the pivot table First under the name `source`.
+fn pivot_charts(source: &str) -> Vec<u8> {
+    use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
+
+    let mut workbook = Workbook::open_from_buffer(&pivot_workbook()).unwrap();
+    workbook.new_sheet("Extra").unwrap();
+    let chart = ChartConfig {
+        chart_type: ChartType::Col,
+        title: None,
+        series: vec![ChartSeries {
+            name: "Sales".to_string(),
+            categories: "Sheet1!$A$2:$A$3".to_string(),
+            values: "Sheet1!$B$2:$B$3".to_string(),
+            x_values: None,
+            bubble_sizes: None,
+        }],
+        show_legend: false,
+        view_3d: None,
+    };
+    for sheet in ["Sheet1", "Extra"] {
+        workbook.add_chart(sheet, "D1", "H9", &chart).unwrap();
+    }
+    let mut bytes = workbook.save_to_buffer().unwrap();
+    let link = format!(
+        "<c:pivotSource><c:name>{source}</c:name><c:fmtId val=\"0\"/></c:pivotSource><c:chart>"
+    );
+    for chart in [CHART, "xl/charts/chart2.xml"] {
+        bytes = replaced_once(&bytes, chart, "<c:chart>", &link);
+    }
+    assert_sound(&bytes, "input");
+    bytes
+}
+
+#[test]
+fn a_renamed_sheet_keeps_its_pivot_charts() {
+    for (old, new) in [
+        (
+            "[Book1.xlsx]Ann's Report!First",
+            "[Book1.xlsx]Bob's &amp; Co!First",
+        ),
+        (
+            "'[Book1.xlsx]Ann''s Report'!First",
+            "'[Book1.xlsx]Bob''s &amp; Co'!First",
+        ),
+        (
+            "[Book1.xlsx]'ann''s report'!First",
+            "[Book1.xlsx]'Bob''s &amp; Co'!First",
+        ),
+        ("[]Ann&apos;s Report!First", "[]Bob's &amp; Co!First"),
+        // Other pivot tables, one of them in the workbook the chart came from.
+        ("[Book1.xlsx]Sheet1!First", "[Book1.xlsx]Sheet1!First"),
+        (
+            "[Other.xlsx]Ann's Report!Third",
+            "[Other.xlsx]Ann's Report!Third",
+        ),
+    ] {
+        let input = pivot_charts(old);
+        for (mode, options) in options() {
+            let mut workbook = open(&input, &options);
+            workbook
+                .set_sheet_name("Ann's Report", "Bob's & Co")
+                .unwrap();
+            let saved = save(&workbook, mode);
+            let expected = part_text(&input, CHART).replace(old, new);
+            assert_eq!(part_text(&saved, CHART), expected, "{mode}, {old}");
+
+            // The new name still leads to the chart.
+            let is_ours = old != new;
+            workbook.delete_pivot_table("First").unwrap();
+            let saved = part_text(&save(&workbook, mode), CHART);
+            assert_eq!(saved.contains("pivotSource"), !is_ours, "{mode}, {old}");
+        }
+    }
+}
+
+#[test]
+fn pivot_charts_can_be_copied_and_deleted_with_their_sheet() {
+    let source = "[Book1.xlsx]Ann's Report!First";
+    let input = pivot_charts(source);
+    for (mode, options) in options() {
+        let mut workbook = open(&input, &options);
+        workbook.copy_sheet("Extra", "Copy").unwrap();
+        workbook.delete_sheet("Extra").unwrap();
+        let saved = save(&workbook, mode);
+        let charts = parts(&saved);
+        let charts = charts
+            .keys()
+            .filter(|path| path.starts_with("xl/charts/chart"));
+        let charts: Vec<String> = charts.map(|path| part_text(&saved, path)).collect();
+        assert_eq!(charts.len(), 2, "{mode}");
+        assert!(charts.iter().all(|chart| chart.contains(source)), "{mode}");
+
+        // The sheet with the source data; the cache keeps its records.
+        workbook.delete_sheet("Sheet1").unwrap();
+        let saved = save(&workbook, mode);
+        assert_eq!(descendants(&tree(&saved, WORKBOOK), "pivotCache").len(), 2);
+        assert_eq!(workbook.get_pivot_tables().len(), 2, "{mode}");
+    }
+}
+
+#[test]
+fn conditional_formats_of_a_deleted_pivot_table_become_ordinary_ones() {
+    let formats = |priorities: &[u32]| {
+        let entries: String = priorities
+            .iter()
+            .map(|priority| format!("<conditionalFormat priority=\"{priority}\"><pivotAreas count=\"1\"><pivotArea type=\"data\"/></pivotAreas></conditionalFormat>"))
+            .collect();
+        format!(
+            "<conditionalFormats count=\"{}\">{entries}</conditionalFormats>",
+            priorities.len()
+        )
+    };
+    let block = |marked: &str, range: &str, priority: u32| {
+        format!("<conditionalFormatting{marked} sqref=\"{range}\"><cfRule type=\"expression\" priority=\"{priority}\"><formula>TRUE</formula></cfRule></conditionalFormatting>")
+    };
+    let extension = |marked: &str, priority: u32| {
+        format!("<x14:conditionalFormatting xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"{marked}><x14:cfRule type=\"expression\" priority=\"{priority}\" id=\"{{00000000-0000-0000-0000-00000000000{priority}}}\"><xm:f>TRUE</xm:f></x14:cfRule><xm:sqref>A1</xm:sqref></x14:conditionalFormatting>")
+    };
+    let marked = " pivot=\"1\"";
+    // First uses 1, 3 and 5, Second uses 2 and 3, and none uses 4.
+    let blocks: String = [("B4", 1), ("G4", 2), ("B5", 3), ("B6", 4)]
+        .into_iter()
+        .map(|(range, priority)| block(marked, range, priority))
+        .collect();
+    let extensions = format!(
+        "<extLst><ext uri=\"{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:conditionalFormattings>{}{}</x14:conditionalFormattings></ext></extLst></worksheet>",
+        extension(marked, 5),
+        extension(marked, 6),
+    );
+    let bytes = pivot_workbook();
+    let bytes = replaced_once(
+        &bytes,
+        PIVOT_SHEET,
+        "<sheetData/>",
+        &format!("<sheetData/>{blocks}"),
+    );
+    let mut bytes = replaced_once(&bytes, PIVOT_SHEET, "</worksheet>", &extensions);
+    for (part, priorities) in [
+        ("pivotTable1.xml", &[1, 3, 5][..]),
+        ("pivotTable2.xml", &[2, 3]),
+    ] {
+        let path = format!("xl/pivotTables/{part}");
+        bytes = edit_part(&bytes, &path, |xml| {
+            let place = xml
+                .find("<pivotTableStyleInfo")
+                .or_else(|| xml.rfind("</pivotTableDefinition>"));
+            let (before, after) = xml.split_at(place.unwrap());
+            format!("{before}{}{after}", formats(priorities))
+        });
+    }
+    assert_sound(&bytes, "input");
+    for (mode, options) in options() {
+        let mut workbook = open(&bytes, &options);
+        workbook.delete_pivot_table("First").unwrap();
+        let sheet = tree(&save(&workbook, mode), PIVOT_SHEET);
+        let mut left = Vec::new();
+        for block in descendants(&sheet, "conditionalFormatting") {
+            let rule = descendants(block, "cfRule")[0];
+            left.push((
+                rule.attribute("", "priority").unwrap(),
+                block.attribute("", "pivot").is_some(),
+            ));
+        }
+        assert_eq!(
+            left,
+            [
+                ("1", false),
+                ("2", true),
+                ("3", true),
+                ("4", true),
+                ("5", false),
+                ("6", true)
+            ],
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn custom_views_leave_a_deleted_sheet() {
+    let mut workbook = Workbook::new();
+    for name in ["Second", "Third"] {
+        workbook.new_sheet(name).unwrap();
+    }
+    let view = |name: &str, sheet: u32| {
+        format!("<customWorkbookView name=\"{name}\" guid=\"{{00000000-0000-0000-0000-0000000000A{sheet}}}\" windowWidth=\"9\" windowHeight=\"9\" activeSheetId=\"{sheet}\"/>")
+    };
+    let views = format!(
+        "<customWorkbookViews>{}{}</customWorkbookViews></workbook>",
+        view("A", 1),
+        view("B", 2)
+    );
+    let bytes = replaced_once(
+        &workbook.save_to_buffer().unwrap(),
+        WORKBOOK,
+        "</workbook>",
+        &views,
+    );
+    for (mode, options) in options() {
+        // The first sheet is active; its deletion makes the second one active.
+        for (deleted, expected) in [
+            ("Sheet1", ["2", "2"]),
+            ("Second", ["1", "1"]),
+            ("Third", ["1", "2"]),
+        ] {
+            let mut workbook = open(&bytes, &options);
+            workbook.delete_sheet(deleted).unwrap();
+            let saved = tree(&save(&workbook, mode), WORKBOOK);
+            let shown: Vec<&str> = descendants(&saved, "customWorkbookView")
+                .into_iter()
+                .map(|view| view.attribute("", "activeSheetId").unwrap())
+                .collect();
+            assert_eq!(shown, expected, "{mode}, {deleted}");
+        }
+    }
+}

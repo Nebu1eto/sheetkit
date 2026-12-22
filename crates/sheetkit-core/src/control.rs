@@ -343,6 +343,9 @@ fn default_dimensions(ct: &FormControlType) -> (f64, f64) {
     }
 }
 
+/// Highest VML shape ID that Excel accepts for a form control.
+pub(crate) const MAX_CONTROL_SHAPE_ID: usize = 67_098_623;
+
 /// VML shapetype id for form controls (differs from comments which use t202).
 const FORM_CONTROL_SHAPETYPE_ID: &str = "_x0000_t201";
 
@@ -891,18 +894,6 @@ pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) 
         return Some(vml_bytes.to_vec());
     };
     scan.without_shapes(&vml, |shape| std::ptr::eq(shape, removed))
-}
-
-/// Strip form control shapes from VML bytes, keeping non-control shapes.
-///
-/// Each form-control shape (plus one line break that follows it) is cut
-/// from the original text; everything else, including comments, is kept
-/// byte-for-byte. Shapes are located by an event-reader pass, so markup
-/// inside comments or CDATA is never treated as a shape. Returns `None`
-/// if nothing drawn remains after stripping.
-pub fn strip_form_control_shapes_from_vml(vml_bytes: &[u8]) -> Option<Vec<u8>> {
-    let vml = String::from_utf8_lossy(vml_bytes);
-    VmlScan::of(&vml).without_shapes(&vml, |shape| control_config(&vml, shape).is_some())
 }
 
 #[cfg(test)]
@@ -1875,45 +1866,6 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_form_control_shapes_controls_only() {
-        let vml = build_form_control_vml(
-            &[
-                FormControlConfig::button("A1", "Btn"),
-                FormControlConfig::checkbox("A3", "Chk"),
-            ],
-            1025,
-        );
-        let result = strip_form_control_shapes_from_vml(vml.as_bytes());
-        assert!(
-            result.is_none(),
-            "should return None when no comment shapes remain"
-        );
-    }
-
-    #[test]
-    fn test_strip_form_control_shapes_mixed() {
-        // Build VML with both a comment shape and a form control shape.
-        let comment_vml = crate::vml::build_vml_drawing(&["A1"]);
-        let controls = vec![FormControlConfig::button("C1", "Click")];
-        let mixed = merge_vml_controls(comment_vml.as_bytes(), &controls, 1026);
-
-        let mixed_str = String::from_utf8_lossy(&mixed);
-        assert!(mixed_str.contains("ObjectType=\"Note\""));
-        assert!(mixed_str.contains("ObjectType=\"Button\""));
-
-        let stripped = strip_form_control_shapes_from_vml(&mixed).unwrap();
-        let stripped_str = String::from_utf8(stripped).unwrap();
-        assert!(
-            stripped_str.contains("ObjectType=\"Note\""),
-            "comment shapes should be preserved"
-        );
-        assert!(
-            !stripped_str.contains("ObjectType=\"Button\""),
-            "form control shapes should be removed"
-        );
-    }
-
-    #[test]
     fn test_hydration_does_not_duplicate_on_save() {
         use crate::workbook::Workbook;
         use crate::workbook::{AuxParts, OpenOptions, ReadMode};
@@ -2144,20 +2096,6 @@ mod tests {
             }
         }
         names
-    }
-
-    #[test]
-    fn strip_form_controls_keeps_commented_shapes_inert() {
-        // copy_sheet must not turn a shape inside an
-        // XML comment into a live shape.
-        let stripped = strip_form_control_shapes_from_vml(COMMENTED_SHAPE_VML.as_bytes()).unwrap();
-        let stripped = String::from_utf8(stripped).unwrap();
-
-        let names = strict_element_names(&stripped);
-        assert!(!names.iter().any(|name| name == "INJ"), "{stripped}");
-        assert_eq!(names.iter().filter(|name| *name == "shape").count(), 1);
-        assert!(stripped.contains("<!-- archived: <v:shape id=\"_x0000_s1026\""));
-        assert!(!stripped.contains("_x0000_s1027"), "{stripped}");
     }
 
     #[test]

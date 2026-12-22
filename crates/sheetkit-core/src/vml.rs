@@ -204,6 +204,78 @@ fn missing_namespace_declarations(root: &BytesStart<'_>) -> String {
     declarations
 }
 
+/// The numbers in the shape IDs of `text`, such as `_x0000_s1025`, with their
+/// places.
+fn shape_numbers(text: &str) -> impl Iterator<Item = (Range<usize>, u32)> + '_ {
+    const PREFIX: &str = "_x0000_s";
+    text.match_indices(PREFIX).filter_map(|(at, _)| {
+        let start = at + PREFIX.len();
+        let digits = text[start..].bytes().take_while(u8::is_ascii_digit);
+        let range = start..start + digits.count();
+        Some((range.clone(), text[range].parse().ok()?))
+    })
+}
+
+/// How many shape numbers belong to one entry of `o:idmap`.
+pub(crate) const SHAPES_PER_BLOCK: u32 = 1024;
+
+/// The lowest block of shape numbers that `vml` uses, or `None` without any.
+pub(crate) fn first_shape_block(vml: &str) -> Option<u32> {
+    let blocks = shape_numbers(vml).map(|(_, number)| number / SHAPES_PER_BLOCK);
+    blocks.min()
+}
+
+/// `vml` with the numbers of its shapes moved up by `blocks` blocks, in every
+/// attribute that names a shape and in the list of blocks. Text and all other
+/// markup keep their bytes. `None` when the markup cannot be read or a number
+/// gets too large.
+pub(crate) fn with_moved_shape_ids(vml: &str, blocks: u32) -> Option<String> {
+    let bom = byte_order_mark_len(vml);
+    let mut reader = lenient_reader(vml.get(bom..)?);
+    let mut edits: Vec<TextEdit> = Vec::new();
+    loop {
+        let start = bom + usize::try_from(reader.buffer_position()).ok()?;
+        let event = reader.read_event().ok()?;
+        let end = bom + usize::try_from(reader.buffer_position()).ok()?;
+        let element = match event {
+            Event::Start(element) | Event::Empty(element) => element,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let tag = vml.get(start..end)?;
+        let distance = blocks.checked_mul(SHAPES_PER_BLOCK)?;
+        for (range, number) in shape_numbers(tag) {
+            let moved = number.checked_add(distance)?.to_string();
+            edits.push((start + range.start..start + range.end, moved));
+        }
+        if element.local_name().as_ref() != "idmap" {
+            continue;
+        }
+        let list = element
+            .attributes()
+            .flatten()
+            .find(|attribute| attribute.key.as_ref() == "data");
+        if let Some(list) = list {
+            let moved: Option<Vec<String>> = list
+                .value
+                .split(',')
+                .map(|block| {
+                    Some((block.trim().parse::<u32>().ok()?.checked_add(blocks)?).to_string())
+                })
+                .collect();
+            let name = tag.match_indices("data").find(|(at, name)| {
+                tag[..*at].ends_with(char::is_whitespace)
+                    && tag[at + name.len()..].trim_start().starts_with('=')
+            });
+            let (name, _) = name?;
+            let value = name + tag[name..].find(list.value.as_ref())?;
+            let range = start + value..start + value + list.value.len();
+            edits.push((range, moved?.join(",")));
+        }
+    }
+    splice(vml, edits)
+}
+
 /// VML namespace URI for `v:` elements.
 const VML_NS: &[u8] = b"urn:schemas-microsoft-com:vml";
 /// Excel namespace URI for `x:` elements such as `x:ClientData`.

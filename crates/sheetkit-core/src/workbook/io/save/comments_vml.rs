@@ -10,11 +10,8 @@ use super::worksheet_emit::{
     parse_worksheet_control_entries, parse_worksheet_control_entries_reader,
 };
 use super::*;
-use crate::control::{is_control_relationship, relationship_id};
+use crate::control::{is_control_relationship, relationship_id, MAX_CONTROL_SHAPE_ID};
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
-
-/// Highest VML shape ID that Excel accepts for a form control.
-const MAX_CONTROL_SHAPE_ID: usize = 67_098_623;
 
 /// Notes, VML and form controls of a sheet whose parts SheetKit holds in
 /// memory and therefore writes itself.

@@ -157,14 +157,17 @@ fn validate_worksheet_relationship_ids(
 
 /// Remove from the copy of a worksheet what names a relationship that
 /// `relationships`, those of the copy, do not have. A save writes the note
-/// drawing, tables and controls of the copy with relationships of their own,
-/// except a note drawing that the copy has a relationship to already.
+/// drawing and tables of the copy with relationships of their own, except a note
+/// drawing that the copy has a relationship to already.
 fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Relationships) {
     let known: HashSet<&str> = relationships
         .relationships
         .iter()
+        // Only controls use these, and a save checks each control on its own.
+        .filter(|relationship| relationship.rel_type != rel_types::CONTROL_PROPERTIES)
         .map(|relationship| relationship.id.as_str())
         .collect();
+    let is_controls = |slot| slot == sheetkit_xml::worksheet_capture::WorksheetSlot::Controls;
     let is_resolved = |fragment: &XmlFragment| {
         let mut prefixes = Vec::new();
         collect_relationship_prefixes(fragment, &mut prefixes);
@@ -174,8 +177,36 @@ fn drop_unresolved_references(worksheet: &mut WorksheetXml, relationships: &Rela
     legacy_drawing.take_if(|drawing| !known.contains(drawing.r_id.as_str()));
     worksheet
         .opaque
-        .retain(|child| is_resolved(&child.fragment));
+        .retain(|child| is_controls(child.slot) || is_resolved(&child.fragment));
     worksheet.ext_lst.retain(is_resolved);
+}
+
+/// Raise the shape number of every control in `worksheet` by `distance`. Returns
+/// whether all numbers could be read.
+fn move_shape_ids(worksheet: &mut WorksheetXml, distance: u32) -> bool {
+    let mut is_complete = true;
+    let typed = worksheet.controls.iter_mut();
+    for control in typed.flat_map(|controls| &mut controls.controls) {
+        match control.shape_id.checked_add(distance) {
+            Some(moved) => control.shape_id = moved,
+            None => is_complete = false,
+        }
+    }
+    for child in &mut worksheet.opaque {
+        child.fragment.for_each_mut(&mut |element| {
+            if element.local_name() != "control" {
+                return;
+            }
+            let number = element
+                .attr("shapeId")
+                .and_then(|id| id.trim().parse::<u32>().ok());
+            match number.and_then(|number| number.checked_add(distance)) {
+                Some(moved) => element.set_attr("shapeId", moved.to_string()),
+                None => is_complete = false,
+            }
+        });
+    }
+    is_complete
 }
 
 /// Collect the prefixes that `fragment` binds to the relationships namespace.
@@ -241,11 +272,13 @@ fn clone_threaded_comments_with_new_ids(
     (cloned, remapped)
 }
 
-/// What [`Workbook::copy_sheet`] adds to the workbook, apart from the notes,
-/// threads and controls.
+/// What [`Workbook::copy_sheet`] adds to the workbook, apart from the notes and
+/// threads.
 struct SheetCopy {
     worksheet: WorksheetXml,
     streamed: Option<crate::stream::StreamedSheetData>,
+    /// The drawing of the notes and the controls.
+    vml: Option<Vec<u8>>,
     /// The relationships that keep their IDs. Their targets are those of the
     /// source until the copy has a path.
     relationships: Relationships,
@@ -396,10 +429,11 @@ impl Workbook {
                 relationship.rel_type == rel_types::PIVOT_TABLE
                     || relationship.rel_type == rel_types::SLICER
                     || relationship.rel_type == rel_types::SLICER_CACHE
+                    || relationship.rel_type.ends_with("/timeline")
             })
         }) {
             return Err(Error::InvalidArgument(
-                "cannot delete a sheet with pivot or slicer relationships safely".into(),
+                "cannot delete a sheet with pivot, slicer or timeline relationships safely".into(),
             ));
         }
         self.ensure_drawing_relationships_hydratable(idx)?;
@@ -425,6 +459,7 @@ impl Workbook {
             })
             .collect();
         self.apply_sheet_names(&mut edit, Some(idx))?;
+        let deleted_sheet_id = self.workbook_xml.sheets.sheets[idx].sheet_id;
 
         crate::sheet::delete_sheet(
             &mut self.workbook_xml,
@@ -489,6 +524,7 @@ impl Workbook {
         self.remove_unreferenced_parts(deleted_direct_targets);
         self.rebuild_sheet_index();
         self.replace_deleted_active_sheet(idx);
+        self.leave_deleted_sheet_in_custom_views(deleted_sheet_id);
         Ok(())
     }
 
@@ -1013,6 +1049,7 @@ impl Workbook {
         self.check_sheet_names(&mut edit, None)?;
         self.apply_sheet_names(&mut edit, None)?;
         self.rename_pivot_sources(&mut edit);
+        self.rename_pivot_charts(idx, new_name);
         crate::sheet::rename_sheet(
             &mut self.workbook_xml,
             &mut self.worksheets,
@@ -1130,12 +1167,9 @@ impl Workbook {
             _ => false,
         };
         let control_parts = targets(rel_types::CONTROL_PROPERTIES);
-        let controls_are_resolved = control_parts.is_empty()
-            || (control_parts.len() == controls.len()
-                && control_parts.iter().all(|path| {
-                    is_unknown_part(path)
-                        && self.has_content_type(path, mime_types::CONTROL_PROPERTIES)
-                }));
+        let controls_are_resolved = control_parts.iter().all(|path| {
+            is_unknown_part(path) && self.has_content_type(path, mime_types::CONTROL_PROPERTIES)
+        });
         let table_parts = targets(rel_types::TABLE);
         let source_tables: Vec<&String> = self
             .tables
@@ -1208,7 +1242,7 @@ impl Workbook {
     }
 
     /// Clone what belongs to the sheet at `src_idx` under free part names for a
-    /// copy named `target`. Notes, threads and controls are cloned by
+    /// copy named `target`. Notes and threads are cloned by
     /// [`Self::commit_sheet_copy`], which cannot fail on them.
     fn clone_sheet_parts(
         &self,
@@ -1234,8 +1268,10 @@ impl Workbook {
             .get(&src_idx)
             .cloned()
             .unwrap_or_else(default_relationships);
+        let mut worksheet = self.worksheet_ref_by_index(src_idx)?.clone();
+        let vml = self.copied_vml(src_idx, &mut worksheet)?;
         let mut part_paths = HashMap::new();
-        if let Some((id, path)) = self.copy_note_vml(src_idx, &mut parts)? {
+        if let Some((id, path)) = self.copy_note_vml(src_idx, vml.as_deref(), &mut parts)? {
             part_paths.insert(id, path);
         }
         relationships.relationships.retain(|relationship| {
@@ -1244,6 +1280,7 @@ impl Workbook {
                     rel_types::HYPERLINK,
                     rel_types::DRAWING,
                     rel_types::PRINTER_SETTINGS,
+                    rel_types::CONTROL_PROPERTIES,
                 ]
                 .contains(&relationship.rel_type.as_str())
         });
@@ -1251,16 +1288,15 @@ impl Workbook {
         for relationship in &relationships.relationships {
             let path = match relationship.rel_type.as_str() {
                 rel_types::DRAWING => drawing.as_ref().map(|drawing| drawing.path.clone()),
-                rel_types::PRINTER_SETTINGS => {
+                kind @ (rel_types::PRINTER_SETTINGS | rel_types::CONTROL_PROPERTIES) => {
                     let source = resolve_relationship_target(&sheet_path, &relationship.target);
-                    self.copy_part(&mut parts, &source, rel_types::PRINTER_SETTINGS)?
+                    self.copy_part(&mut parts, &source, kind)?
                 }
                 _ => None,
             };
             part_paths.extend(path.map(|path| (relationship.id.clone(), path)));
         }
 
-        let mut worksheet = self.worksheet_ref_by_index(src_idx)?.clone();
         drop_unresolved_references(&mut worksheet, &relationships);
         let views = worksheet.sheet_views.iter_mut();
         for view in views.flat_map(|views| &mut views.sheet_views) {
@@ -1286,6 +1322,7 @@ impl Workbook {
         Ok(SheetCopy {
             worksheet,
             streamed,
+            vml,
             relationships,
             part_paths,
             drawing,
@@ -1295,18 +1332,20 @@ impl Workbook {
         })
     }
 
-    /// Copy the relationships that the note shapes of the sheet at `src_idx` use,
-    /// such as the one to the picture in the background of a note. Returns the ID
-    /// of the relationship to the drawing and the new path of the drawing.
+    /// Copy the relationships that `vml`, the drawing for a copy of the sheet at
+    /// `src_idx`, uses, such as the one to the picture in the background of a note.
+    /// Returns the ID of the relationship to the drawing and the new path of the
+    /// drawing.
     ///
-    /// Without such shapes this returns `None`, and a save gives the drawing of
+    /// Without such relationships this returns `None`, and a save gives the drawing of
     /// the copy a name.
     fn copy_note_vml(
         &self,
         src_idx: usize,
+        vml: Option<&[u8]>,
         parts: &mut PartCopies,
     ) -> Result<Option<(String, String)>> {
-        let Some(vml) = self.copied_vml(src_idx) else {
+        let Some(vml) = vml else {
             return Ok(None);
         };
         let Some(source) = self.note_vml_path(src_idx) else {
@@ -1322,15 +1361,59 @@ impl Workbook {
             })
             .map(|relationship| relationship.id.clone());
         let path = parts.allocate(&source, "xl/drawings/vmlDrawing", ".vml");
-        let is_copied = self.copy_relationships_of(parts, &source, &path, Some(&vml))?;
+        let is_copied = self.copy_relationships_of(parts, &source, &path, Some(vml))?;
         Ok(id.filter(|_| is_copied).map(|id| (id, path)))
     }
 
-    /// The note shapes for a copy of the sheet at `src_idx`. A save draws the
-    /// controls of the copy.
-    fn copied_vml(&self, src_idx: usize) -> Option<Vec<u8>> {
-        let vml = self.sheet_vml[src_idx].as_deref()?;
-        crate::control::strip_form_control_shapes_from_vml(vml)
+    /// The drawing of the notes and controls for a copy of the sheet at `src_idx`,
+    /// whose worksheet is `copy`.
+    ///
+    /// The shapes keep everything but their numbers. A sheet with controls gets
+    /// numbers that no drawing of the workbook uses, in `copy` too. Returns
+    /// [`Error::InvalidArgument`] when this is impossible, because the drawing
+    /// cannot be read or the numbers run out.
+    fn copied_vml(&self, src_idx: usize, copy: &mut WorksheetXml) -> Result<Option<Vec<u8>>> {
+        use crate::vml::{first_shape_block, with_moved_shape_ids, SHAPES_PER_BLOCK};
+
+        let Some(vml) = self.sheet_vml[src_idx].as_deref() else {
+            return Ok(None);
+        };
+        let relationships = self.worksheet_rels.get(&src_idx).into_iter();
+        let has_controls = relationships
+            .flat_map(|relationships| &relationships.relationships)
+            .any(|relationship| relationship.rel_type == rel_types::CONTROL_PROPERTIES)
+            || !crate::control::form_control_shape_ids(vml).is_empty();
+        if !has_controls {
+            return Ok(Some(vml.to_vec()));
+        }
+
+        let unread = self
+            .unknown_parts
+            .iter()
+            .map(|(path, part)| (path.as_str(), part.as_slice()));
+        let unread = unread
+            .chain(self.deferred_parts.remaining_parts())
+            .filter(|(path, _)| path.to_ascii_lowercase().ends_with(".vml"))
+            .map(|(_, part)| part);
+        let loaded = self.sheet_vml.iter().filter_map(Option::as_deref);
+        let next = loaded
+            .chain(unread)
+            .map(crate::control::next_vml_shape_id)
+            .max();
+        let text = String::from_utf8_lossy(vml);
+        let moved = next.and_then(|next| {
+            let block = u32::try_from(next).ok()?.div_ceil(SHAPES_PER_BLOCK);
+            let blocks = block - first_shape_block(&text).unwrap_or(block).min(block);
+            let moved = with_moved_shape_ids(&text, blocks)?;
+            let last = crate::control::next_vml_shape_id(moved.as_bytes());
+            let distance = blocks * SHAPES_PER_BLOCK;
+            (last <= crate::control::MAX_CONTROL_SHAPE_ID && move_shape_ids(copy, distance))
+                .then_some(moved)
+        });
+        let moved = moved.ok_or_else(|| {
+            Error::InvalidArgument("worksheet form controls cannot get new shape IDs".into())
+        })?;
+        Ok(Some(moved.into_bytes()))
     }
 
     /// Clone the drawing of the sheet at `src_idx` and copy what it shows to
@@ -1433,7 +1516,7 @@ impl Workbook {
         self.sheet_sparklines
             .push(self.sheet_sparklines[src_idx].clone());
         self.sheet_sparklines_hydrated.push(true);
-        self.sheet_vml.push(self.copied_vml(src_idx));
+        self.sheet_vml.push(copy.vml);
         self.raw_sheet_xml.push(None);
         self.sheet_dirty.push(true);
         self.sheet_included.push(true);

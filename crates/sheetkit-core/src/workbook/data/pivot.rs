@@ -414,11 +414,25 @@ impl Workbook {
                 selections.push((*sheet_idx, id.as_str()));
             }
         }
+        let formats = self.formats_of_pivot(pt_idx, &sheets);
+        let mut formatted = Vec::new();
+        for &sheet_idx in &sheets {
+            if !formats.is_empty() && !self.streamed_sheets.contains_key(&sheet_idx) {
+                self.ensure_hydrated(sheet_idx)?;
+                let worksheet = self.loaded_worksheet(sheet_idx);
+                if worksheet.is_some_and(|worksheet| has_pivot_formats(worksheet, &formats)) {
+                    formatted.push(sheet_idx);
+                }
+            }
+        }
         for (sheet_idx, id) in selections {
             let views = &mut self.worksheet_mut_by_index(sheet_idx)?.sheet_views;
             for view in views.iter_mut().flat_map(|views| &mut views.sheet_views) {
                 view.extra.retain(|child| !is_pivot_selection(child, id));
             }
+        }
+        for sheet_idx in formatted {
+            release_pivot_formats(self.worksheet_mut_by_index(sheet_idx)?, &formats);
         }
         self.replace_filters(filters);
         self.unlink_pivot_charts(name, &sheets);
@@ -729,45 +743,147 @@ impl Workbook {
     /// ordinary charts, which keep their cell references. A sheet that was
     /// renamed since the chart was written counts as one of `sheets`.
     fn unlink_pivot_charts(&mut self, name: &str, sheets: &[usize]) {
-        let is_deleted = |source: &str| {
-            let sheet = source
-                .strip_suffix(name)
-                .and_then(|rest| rest.strip_suffix('!'));
-            let Some(sheet) = sheet else {
-                return false;
-            };
-            let sheet = sheet.rsplit_once(']').map_or(sheet, |(_, sheet)| sheet);
-            let sheet = sheet.trim_matches('\'').replace("''", "'");
+        let is_deleted = |sheet: &str| {
             let mut worksheets = self.worksheets.iter();
             worksheets
-                .position(|(title, _)| title.to_lowercase() == sheet.to_lowercase())
+                .position(|(title, _)| crate::sheet::sheet_names_equal(title, sheet))
                 .is_none_or(|position| sheets.contains(&position))
         };
-        let unlinked = |bytes: &[u8]| {
-            let xml = std::str::from_utf8(bytes).ok()?;
-            without_pivot_source(xml, is_deleted).map(String::into_bytes)
-        };
+        let edits = self.edited_charts(|xml| {
+            let link = PivotChartLink::of(xml)?;
+            let sources = link.sources();
+            let mut sources = sources.iter();
+            sources
+                .any(|source| source.pivot == name && is_deleted(&source.sheet))
+                .then(|| crate::vml::splice(xml, vec![(link.element.clone(), String::new())]))
+                .flatten()
+        });
+        self.replace_charts(edits);
+    }
 
+    /// Change the name of the sheet at `sheet_idx` to `new` in the charts that show
+    /// a pivot table of the sheet. Call this while the sheet has its old name.
+    pub(in crate::workbook) fn rename_pivot_charts(&mut self, sheet_idx: usize, new: &str) {
+        let old = &self.worksheets[sheet_idx].0;
+        let edits = self.edited_charts(|xml| {
+            let link = PivotChartLink::of(xml)?;
+            // A pasted chart can show a pivot table of another workbook.
+            let source = link.sources().into_iter().find(|source| {
+                crate::sheet::sheet_names_equal(&source.sheet, old)
+                    && self.may_hold_pivot(sheet_idx, source.pivot)
+            })?;
+            let new = if source.is_quoted {
+                new.replace('\'', "''")
+            } else {
+                new.to_string()
+            };
+            let mut name = link.name.clone();
+            name.replace_range(source.range, &new);
+            let name = quick_xml::escape::partial_escape(&name).into_owned();
+            crate::vml::splice(xml, vec![(link.text.clone(), name)])
+        });
+        self.replace_charts(edits);
+    }
+
+    /// Whether the sheet has a pivot table called `name`, or one that cannot be
+    /// read.
+    fn may_hold_pivot(&self, sheet_idx: usize, name: &str) -> bool {
+        let sheet_path = self.sheet_part_path(sheet_idx);
+        let relationships = self.worksheet_rels.get(&sheet_idx).into_iter();
+        relationships
+            .flat_map(|relationships| &relationships.relationships)
+            .filter(|relationship| relationship.rel_type == rel_types::PIVOT_TABLE)
+            .any(|relationship| {
+                let path = resolve_relationship_target(&sheet_path, &relationship.target);
+                let mut loaded = self.pivot_tables.iter();
+                if let Some((_, table)) = loaded.find(|(stored, _)| *stored == path) {
+                    return table.name == name;
+                }
+                let deferred = self
+                    .deferred_parts
+                    .get_path(AuxCategory::PivotTables, &path);
+                let mut stored = None;
+                let _ = deferred
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .and_then(|xml| {
+                        walk_elements(xml, |path, element, _| {
+                            if path.len() == 1 {
+                                stored = attribute(element, "name");
+                            }
+                        })
+                    });
+                stored.is_none_or(|stored| stored == name)
+            })
+    }
+
+    /// The chart parts read from the package that `edit` changes, with their new
+    /// text.
+    fn edited_charts(&self, edit: impl Fn(&str) -> Option<String>) -> Vec<(String, Vec<u8>)> {
         let deferred = self.deferred_parts.entries(AuxCategory::Charts);
-        let deferred: Vec<(String, Vec<u8>)> = deferred
-            .unwrap_or_default()
+        self.raw_charts
             .iter()
-            .filter_map(|(path, bytes)| Some((path.clone(), unlinked(bytes)?)))
-            .collect();
-        let raw: Vec<Option<Vec<u8>>> = self
-            .raw_charts
-            .iter()
-            .map(|(_, bytes)| unlinked(bytes))
-            .collect();
-        for (path, xml) in deferred {
-            self.deferred_parts.remove_path(AuxCategory::Charts, &path);
-            self.deferred_parts.insert(path, xml);
-        }
-        for ((_, bytes), xml) in self.raw_charts.iter_mut().zip(raw) {
-            if let Some(xml) = xml {
+            .chain(deferred.unwrap_or_default())
+            .filter_map(|(path, bytes)| {
+                let xml = edit(std::str::from_utf8(bytes).ok()?)?;
+                Some((path.clone(), xml.into_bytes()))
+            })
+            .collect()
+    }
+
+    fn replace_charts(&mut self, charts: Vec<(String, Vec<u8>)>) {
+        for (path, xml) in charts {
+            let mut raw = self.raw_charts.iter_mut();
+            if let Some((_, bytes)) = raw.find(|(stored, _)| *stored == path) {
                 *bytes = xml;
+            } else {
+                self.deferred_parts.remove_path(AuxCategory::Charts, &path);
+                self.deferred_parts.insert(path, xml);
             }
         }
+    }
+
+    /// The priorities of the conditional formats that only the pivot table at
+    /// `index` uses, among the pivot tables on `sheets`. A priority identifies a
+    /// rule of a sheet. Empty when another pivot table there cannot be read.
+    fn formats_of_pivot(&self, index: usize, sheets: &[usize]) -> HashSet<i64> {
+        let formats = |table: &sheetkit_xml::pivot_table::PivotTableDefinition| {
+            let mut priorities = HashSet::new();
+            let source = table.unchanged_source().unwrap_or_default();
+            if source.contains("conditionalFormat") {
+                let _ = walk_elements(source, |path, element, _| {
+                    if path.last().is_some_and(|name| name == "conditionalFormat") {
+                        let priority = attribute(element, "priority");
+                        priorities
+                            .extend(priority.and_then(|value| value.trim().parse::<i64>().ok()));
+                    }
+                });
+            }
+            priorities
+        };
+        let mut owned = formats(&self.pivot_tables[index].1);
+        if owned.is_empty() {
+            return owned;
+        }
+        for &sheet_idx in sheets {
+            let sheet_path = self.sheet_part_path(sheet_idx);
+            let relationships = self.worksheet_rels.get(&sheet_idx).into_iter();
+            for relationship in relationships
+                .flat_map(|relationships| &relationships.relationships)
+                .filter(|relationship| relationship.rel_type == rel_types::PIVOT_TABLE)
+            {
+                let path = resolve_relationship_target(&sheet_path, &relationship.target);
+                let mut tables = self.pivot_tables.iter();
+                match tables.position(|(stored, _)| *stored == path) {
+                    Some(other) if other == index => {}
+                    Some(other) => {
+                        let used = formats(&self.pivot_tables[other].1);
+                        owned.retain(|priority| !used.contains(priority));
+                    }
+                    None => return HashSet::new(),
+                }
+            }
+        }
+        owned
     }
 
     fn charge_pivot_config(
@@ -1133,24 +1249,16 @@ impl PivotFilter {
     fn of(xml: &str) -> Option<Self> {
         let mut cache_name = None;
         let mut pivots = Vec::new();
-        walk_elements(xml, |path, element, range| {
-            let attribute = |name: &str| {
-                let mut attributes = element.attributes().flatten();
-                let attribute = attributes.find(|attribute| attribute.key.as_ref() == name)?;
-                let value = quick_xml::escape::unescape(&attribute.value).ok()?;
-                Some(value.into_owned())
-            };
-            match path {
-                [_] => cache_name = attribute("name"),
-                [_, list, pivot] if list == "pivotTables" && pivot == "pivotTable" => {
-                    pivots.push(FilteredPivot {
-                        name: attribute("name").unwrap_or_default(),
-                        tab_id: attribute("tabId").and_then(|id| id.trim().parse().ok()),
-                        range,
-                    });
-                }
-                _ => {}
+        walk_elements(xml, |path, element, range| match path {
+            [_] => cache_name = attribute(element, "name"),
+            [_, list, pivot] if list == "pivotTables" && pivot == "pivotTable" => {
+                pivots.push(FilteredPivot {
+                    name: attribute(element, "name").unwrap_or_default(),
+                    tab_id: attribute(element, "tabId").and_then(|id| id.trim().parse().ok()),
+                    range,
+                });
             }
+            _ => {}
         })?;
         Some(Self {
             name: cache_name?,
@@ -1159,26 +1267,161 @@ impl PivotFilter {
     }
 }
 
-/// The chart part `xml` without its link to a pivot table when `is_deleted` says
-/// so for the name in that link. `None` when nothing changes.
-fn without_pivot_source(xml: &str, is_deleted: impl Fn(&str) -> bool) -> Option<String> {
-    if !xml.contains("pivotSource") {
-        return None;
-    }
-    let mut link = None;
-    walk_elements(xml, |path, _, range| {
-        if matches!(path, [_, element] if element == "pivotSource") {
-            link = Some(range);
+/// The link of a chart to the pivot table that it shows.
+struct PivotChartLink {
+    /// The `pivotSource` element in the chart part.
+    element: std::ops::Range<usize>,
+    /// The raw text of its name.
+    text: std::ops::Range<usize>,
+    /// The name, in the form `[Book]Sheet!Pivot`.
+    name: String,
+}
+
+/// A way to read the name in a [`PivotChartLink`].
+#[derive(Debug, PartialEq)]
+struct PivotChartSource<'a> {
+    /// The place of the sheet name in the text, without quotes.
+    range: std::ops::Range<usize>,
+    /// Whether the sheet name is in quotes, where an apostrophe is doubled.
+    is_quoted: bool,
+    sheet: String,
+    pivot: &'a str,
+}
+
+impl PivotChartLink {
+    /// Read a chart part. `None` when it shows no pivot table.
+    fn of(xml: &str) -> Option<Self> {
+        if !xml.contains("pivotSource") {
+            return None;
         }
-    })?;
-    let link = link?;
-    let element = xml.get(link.clone())?;
-    let start = element.find("name")?;
-    let text = element.get(start..)?.split_once('>')?.1;
-    let name = quick_xml::escape::unescape(text.split_once('<')?.0).ok()?;
-    is_deleted(name.trim())
-        .then(|| crate::vml::splice(xml, vec![(link, String::new())]))
-        .flatten()
+        let mut link = None;
+        let mut text = None;
+        walk_elements(xml, |path, _, range| match path {
+            [_, element] if element == "pivotSource" => link = Some(range),
+            [_, element, name] if element == "pivotSource" && name == "name" => text = Some(range),
+            _ => {}
+        })?;
+        let text = text?;
+        let name = xml.get(text.clone())?;
+        let text = text.start + name.find('>')? + 1..text.start + name.rfind("</")?;
+        let name = quick_xml::escape::unescape(xml.get(text.clone())?).ok()?;
+        Some(Self {
+            element: link?,
+            name: name.into_owned(),
+            text,
+        })
+    }
+
+    fn sources(&self) -> Vec<PivotChartSource<'_>> {
+        pivot_chart_sources(&self.name)
+    }
+}
+
+/// The ways to split `[Book]Sheet!Pivot`. A sheet name in quotes has one; without
+/// quotes, every exclamation mark can be the separator. The quotes can also
+/// enclose the book.
+fn pivot_chart_sources(name: &str) -> Vec<PivotChartSource<'_>> {
+    let after_book = |from: usize| match name[from..].starts_with('[') {
+        true => name[from..].find(']').map_or(from, |end| from + end + 1),
+        false => from,
+    };
+    let sheet_start = after_book(0);
+    if !name[sheet_start..].starts_with('\'') {
+        let separators = name[sheet_start..].match_indices('!');
+        return separators
+            .map(|(at, _)| PivotChartSource {
+                range: sheet_start..sheet_start + at,
+                is_quoted: false,
+                sheet: name[sheet_start..sheet_start + at].to_string(),
+                pivot: &name[sheet_start + at + 1..],
+            })
+            .collect();
+    }
+    let open = sheet_start + 1;
+    let mut close = open;
+    loop {
+        let Some(at) = name[close..].find('\'') else {
+            return Vec::new();
+        };
+        close += at;
+        if !name[close + 1..].starts_with('\'') {
+            break;
+        }
+        close += 2;
+    }
+    let Some(pivot) = name[close + 1..].strip_prefix('!') else {
+        return Vec::new();
+    };
+    // A path can stand before the book.
+    let start = name[open..close]
+        .rfind(']')
+        .map_or(open, |end| open + end + 1);
+    vec![PivotChartSource {
+        range: start..close,
+        is_quoted: true,
+        sheet: name[start..close].replace("''", "'"),
+        pivot,
+    }]
+}
+
+/// The value of the attribute `name` of `element`.
+fn attribute(element: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
+    let mut attributes = element.attributes().flatten();
+    let attribute = attributes.find(|attribute| attribute.key.as_ref() == name)?;
+    let value = quick_xml::escape::unescape(&attribute.value).ok()?;
+    Some(value.into_owned())
+}
+
+/// Whether the rules with `priorities`, those of a block of conditional formats
+/// marked as belonging to a pivot table, include one of `formats`.
+fn uses_format(mut priorities: impl Iterator<Item = i64>, formats: &HashSet<i64>) -> bool {
+    priorities.any(|priority| formats.contains(&priority))
+}
+
+/// The priorities of an `x14:conditionalFormatting` element that is marked as
+/// belonging to a pivot table.
+fn marked_extension_priorities(element: &XmlFragment) -> Vec<i64> {
+    let is_marked = element.local_name() == "conditionalFormatting"
+        && matches!(element.attr("pivot"), Some("1" | "true"));
+    let rules = element.children_named("cfRule").filter(|_| is_marked);
+    rules
+        .filter_map(|rule| rule.attr("priority")?.trim().parse().ok())
+        .collect()
+}
+
+/// Whether `worksheet` marks a rule with a priority in `formats` as belonging to
+/// a pivot table.
+fn has_pivot_formats(worksheet: &WorksheetXml, formats: &HashSet<i64>) -> bool {
+    fn is_in(element: &XmlFragment, formats: &HashSet<i64>) -> bool {
+        uses_format(marked_extension_priorities(element).into_iter(), formats)
+            || element.children.iter().any(|child| match child {
+                XmlFragmentChild::Element(child) => is_in(child, formats),
+                XmlFragmentChild::Text(_) => false,
+            })
+    }
+    let mut blocks = worksheet.conditional_formatting.iter();
+    blocks.any(|block| {
+        let priorities = block.cf_rules.iter().map(|rule| i64::from(rule.priority));
+        block.pivot == Some(true) && uses_format(priorities, formats)
+    }) || worksheet.ext_lst.iter().any(|ext| is_in(ext, formats))
+}
+
+/// Make the conditional formats with a priority in `formats` ordinary ones of the
+/// sheet.
+fn release_pivot_formats(worksheet: &mut WorksheetXml, formats: &HashSet<i64>) {
+    for block in &mut worksheet.conditional_formatting {
+        let priorities = block.cf_rules.iter().map(|rule| i64::from(rule.priority));
+        if uses_format(priorities, formats) {
+            block.pivot = None;
+        }
+    }
+    for ext in &mut worksheet.ext_lst {
+        ext.for_each_mut(&mut |element| {
+            if uses_format(marked_extension_priorities(element).into_iter(), formats) {
+                element.attributes.retain(|(name, _)| name != "pivot");
+            }
+        });
+    }
 }
 
 /// Call `visit` for every element of `xml` at its end, with the local names from
