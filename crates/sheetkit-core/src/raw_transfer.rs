@@ -51,6 +51,12 @@ use crate::utils::cell_ref::cell_name_to_coordinates;
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use sheetkit_xml::worksheet::{CellTypeTag, WorksheetXml};
 
+use raw_transfer_common::{resolve_col, scan_dimensions, SheetScan};
+
+// Declared here because both encoder versions use it and nothing else does.
+#[path = "raw_transfer_common.rs"]
+pub(crate) mod raw_transfer_common;
+
 pub const MAGIC: u32 = 0x534B5244;
 pub const VERSION: u16 = 1;
 pub const HEADER_SIZE: usize = 16;
@@ -562,80 +568,6 @@ impl<'a> SharedFollowers<'a> {
     }
 }
 
-/// Occupied bounds and cell count of a sheet, as the row transfer encoders
-/// scan it. All bounds are 1 and `total_cells` is 0 for a sheet without
-/// cells.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SheetScan {
-    pub(crate) min_row: u32,
-    pub(crate) max_row: u32,
-    pub(crate) min_col: u32,
-    pub(crate) max_col: u32,
-    pub(crate) total_cells: u64,
-    /// Whether any cell has a formula element; without one, no shared
-    /// formula master exists and the master scan can be skipped.
-    pub(crate) has_formula: bool,
-}
-
-fn scan_dimensions(ws: &WorksheetXml, limits: TraversalLimits) -> Result<SheetScan> {
-    let mut min_row = u32::MAX;
-    let mut max_row = 0u32;
-    let mut min_col = u32::MAX;
-    let mut max_col = 0u32;
-    let mut total_cells = 0u64;
-    let mut has_formula = false;
-
-    for row in &ws.sheet_data.rows {
-        if row.cells.is_empty() {
-            continue;
-        }
-        min_row = min_row.min(row.r);
-        max_row = max_row.max(row.r);
-        total_cells = total_cells
-            .checked_add(row.cells.len() as u64)
-            .ok_or_else(|| Error::Internal("raw transfer cell count overflow".to_string()))?;
-        check_limit(
-            ResourceDimension::CellCount,
-            limits.max_cells(),
-            total_cells,
-        )?;
-        for cell in &row.cells {
-            let col = resolve_col(cell)?;
-            min_col = min_col.min(col);
-            max_col = max_col.max(col);
-            has_formula |= cell.f.is_some();
-        }
-    }
-
-    if total_cells == 0 {
-        return Ok(SheetScan {
-            min_row: 1,
-            max_row: 1,
-            min_col: 1,
-            max_col: 1,
-            total_cells: 0,
-            has_formula: false,
-        });
-    }
-
-    Ok(SheetScan {
-        min_row,
-        max_row,
-        min_col,
-        max_col,
-        total_cells,
-        has_formula,
-    })
-}
-
-fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
-    if cell.col > 0 {
-        return Ok(cell.col);
-    }
-    let (col, _row) = cell_name_to_coordinates(cell.r.as_str())?;
-    Ok(col)
-}
-
 fn collect_cell_entries(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -996,57 +928,15 @@ fn build_row_index(
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::field_reassign_with_default,
-    clippy::needless_lifetimes,
-    clippy::approx_constant
-)]
 mod tests {
     use super::*;
-    use sheetkit_xml::shared_strings::{R, T};
-    use sheetkit_xml::worksheet::{
-        Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, Row, SheetData, WorksheetXml,
+    use crate::raw_transfer::raw_transfer_common::fixtures::{
+        make_cell, make_row, make_sst, make_worksheet, read_u16_le, read_u32_le,
+        shared_encoder_tests, EncodedRow, EncoderCase,
     };
-
-    fn make_cell(col_ref: &str, col_num: u32, t: CellTypeTag, v: Option<&str>) -> Cell {
-        Cell {
-            r: CompactCellRef::new(col_ref).unwrap(),
-            col: col_num,
-            t,
-            v: v.map(|s| s.to_string()),
-            ..Default::default()
-        }
-    }
-
-    fn make_row(row_num: u32, cells: Vec<Cell>) -> Row {
-        Row {
-            r: row_num,
-            cells,
-            ..Default::default()
-        }
-    }
-
-    fn make_worksheet(rows: Vec<Row>) -> WorksheetXml {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData { rows };
-        ws
-    }
-
-    fn make_sst(strings: &[&str]) -> SharedStringTable {
-        let mut sst = SharedStringTable::new();
-        for s in strings {
-            sst.add(s);
-        }
-        sst
-    }
-
-    fn read_u32_le(buf: &[u8], offset: usize) -> u32 {
-        u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap())
-    }
-
-    fn read_u16_le(buf: &[u8], offset: usize) -> u16 {
-        u16::from_le_bytes(buf[offset..offset + 2].try_into().unwrap())
-    }
+    use sheetkit_xml::shared_strings::{R, T};
+    use sheetkit_xml::worksheet::{Cell, CellFormula, CellTypeTag, InlineString, WorksheetXml};
+    use std::collections::HashSet;
 
     /// Parse a buffer and return (row_index_end, string_section_end, cell_data_start, flags).
     fn parse_sections(buf: &[u8]) -> (usize, usize, usize, u32) {
@@ -1079,22 +969,42 @@ mod tests {
         String::from_utf8(buf[blob_start + start..blob_start + end].to_vec()).unwrap()
     }
 
-    /// Read the cell type tag and payload from cell data at a given position.
-    fn read_cell_at(
-        buf: &[u8],
-        cell_data_start: usize,
-        is_sparse: bool,
-        cell_index: usize,
-    ) -> (u8, &[u8]) {
-        if is_sparse {
-            panic!("use read_sparse_row for sparse format");
-        }
+    /// Read the type tag and payload of a cell in dense cell data.
+    fn read_dense_cell(buf: &[u8], cell_data_start: usize, cell_index: usize) -> (u8, &[u8]) {
         let pos = cell_data_start + cell_index * CELL_STRIDE;
         (buf[pos], &buf[pos + 1..pos + 9])
     }
 
+    /// Read a row index entry: row number and offset into the cell data.
+    fn read_row_index_entry(buf: &[u8], index: usize) -> (u32, usize) {
+        let entry = HEADER_SIZE + index * 8;
+        let offset = read_u32_le(buf, entry + 4);
+        assert_ne!(offset, EMPTY_ROW_OFFSET);
+        (read_u32_le(buf, entry), offset as usize)
+    }
+
+    fn is_string_type(type_tag: u8) -> bool {
+        matches!(
+            type_tag,
+            TYPE_STRING | TYPE_ERROR | TYPE_FORMULA | TYPE_RICH_STRING
+        )
+    }
+
+    /// The value of a cell as text, in the form the shared cases expect.
+    fn cell_text(buf: &[u8], st_start: usize, type_tag: u8, payload: &[u8]) -> String {
+        match type_tag {
+            TYPE_EMPTY => String::new(),
+            TYPE_NUMBER | TYPE_DATE => f64::from_le_bytes(payload.try_into().unwrap()).to_string(),
+            TYPE_BOOL => payload[0].to_string(),
+            tag if is_string_type(tag) => {
+                read_string(buf, st_start, read_u32_le(payload, 0) as usize)
+            }
+            tag => panic!("unknown type tag: {tag}"),
+        }
+    }
+
     /// Read sparse row: returns vec of (col, type_tag, payload_slice).
-    fn read_sparse_row<'a>(buf: &'a [u8], row_offset: usize) -> Vec<(u16, u8, &'a [u8])> {
+    fn read_sparse_row(buf: &[u8], row_offset: usize) -> Vec<(u16, u8, &[u8])> {
         let cell_count = read_u16_le(buf, row_offset) as usize;
         let mut result = Vec::with_capacity(cell_count);
         let mut pos = row_offset + 2;
@@ -1108,250 +1018,74 @@ mod tests {
         result
     }
 
-    #[test]
-    fn test_empty_sheet() {
-        let ws = make_worksheet(vec![]);
-        let sst = SharedStringTable::new();
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        assert_eq!(buf.len(), HEADER_SIZE);
-        assert_eq!(read_u32_le(&buf, 0), MAGIC);
-        assert_eq!(read_u16_le(&buf, 4), VERSION);
-        assert_eq!(read_u32_le(&buf, 6), 0);
-        assert_eq!(read_u16_le(&buf, 10), 0);
-        assert_eq!(read_u32_le(&buf, 12), 0);
-    }
-
-    #[test]
-    fn test_single_number_cell() {
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::None, Some("42.5"))],
-        )]);
-        let sst = SharedStringTable::new();
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        assert_eq!(read_u32_le(&buf, 0), MAGIC);
-        let row_count = read_u32_le(&buf, 6);
-        let col_count = read_u16_le(&buf, 10) as usize;
-        assert_eq!(row_count, 1);
-        assert_eq!(col_count, 1);
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells.len(), 1);
-            assert_eq!(cells[0].1, TYPE_NUMBER);
-            let val = f64::from_le_bytes(cells[0].2.try_into().unwrap());
-            assert!((val - 42.5).abs() < f64::EPSILON);
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(tag, TYPE_NUMBER);
-            let val = f64::from_le_bytes(payload.try_into().unwrap());
-            assert!((val - 42.5).abs() < f64::EPSILON);
+    /// Encodes a shared case in both layouts and compares every cell.
+    fn assert_encodes(case: EncoderCase) {
+        let sparse = sheet_to_raw_buffer(&case.ws, &case.sst).unwrap();
+        case.assert_header(&sparse, MAGIC, VERSION);
+        if case.rows.is_empty() {
+            assert_eq!(sparse.len(), HEADER_SIZE);
+            assert_eq!(read_u32_le(&sparse, 12), 0);
+            return;
         }
 
-        let _ = st_start;
-    }
-
-    #[test]
-    fn test_string_cell_sst() {
-        let sst = make_sst(&["Hello", "World"]);
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("1"))],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        let string_count = read_u32_le(&buf, st_start);
-        assert_eq!(string_count, 1);
-
-        let s0 = read_string(&buf, st_start, 0);
-        assert_eq!(s0, "World");
-
-        let str_idx = if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells[0].1, TYPE_STRING);
-            u32::from_le_bytes(cells[0].2[..4].try_into().unwrap()) as usize
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(tag, TYPE_STRING);
-            u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize
-        };
+        let (st_start, _, cd_start, flags) = parse_sections(&sparse);
+        assert_ne!(flags & FLAG_SPARSE, 0, "the default layout is sparse");
+        let strings: HashSet<&str> = case
+            .rows
+            .iter()
+            .flat_map(|(_, cells)| cells)
+            .filter(|(_, tag, _)| is_string_type(*tag))
+            .map(|(_, _, value)| value.as_str())
+            .collect();
         assert_eq!(
-            str_idx, 0,
-            "should reference local string index 0 = 'World'"
+            read_u32_le(&sparse, st_start) as usize,
+            strings.len(),
+            "only strings used by this sheet are stored, each once"
         );
-    }
+        let rows: Vec<EncodedRow> = (0..case.rows.len())
+            .map(|i| {
+                let (row, offset) = read_row_index_entry(&sparse, i);
+                let cells = read_sparse_row(&sparse, cd_start + offset)
+                    .into_iter()
+                    .map(|(col, tag, payload)| {
+                        (col, tag, cell_text(&sparse, st_start, tag, payload))
+                    })
+                    .collect();
+                (row, cells)
+            })
+            .collect();
+        assert_eq!(rows, case.rows);
 
-    #[test]
-    fn test_bool_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![
-                make_cell("A1", 1, CellTypeTag::Boolean, Some("1")),
-                make_cell("B1", 2, CellTypeTag::Boolean, Some("0")),
-            ],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let col_count = read_u16_le(&buf, 10) as usize;
-        assert_eq!(col_count, 2);
-
-        let (_, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells.len(), 2);
-            assert_eq!(cells[0].1, TYPE_BOOL);
-            assert_eq!(cells[0].2[0], 1);
-            assert_eq!(cells[1].1, TYPE_BOOL);
-            assert_eq!(cells[1].2[0], 0);
-        } else {
-            let (tag0, payload0) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(tag0, TYPE_BOOL);
-            assert_eq!(payload0[0], 1);
-            let (tag1, payload1) = read_cell_at(&buf, cd_start, false, 1);
-            assert_eq!(tag1, TYPE_BOOL);
-            assert_eq!(payload1[0], 0);
+        let dense = sheet_to_raw_buffer_with_options(
+            &case.ws,
+            &case.sst,
+            TraversalOptions::new(TraversalMode::Dense),
+        )
+        .unwrap();
+        let (st_start, _, cd_start, flags) = parse_sections(&dense);
+        assert_eq!(flags & FLAG_SPARSE, 0);
+        let first_row = case.rows[0].0;
+        let row_count = case.rows[case.rows.len() - 1].0 - first_row + 1;
+        assert_eq!(read_u32_le(&dense, 6), row_count);
+        for i in 0..row_count as usize {
+            let (row, offset) = read_row_index_entry(&dense, i);
+            assert_eq!(row, first_row + i as u32);
+            for col in 0..case.col_count {
+                let (tag, payload) = read_dense_cell(&dense, cd_start + offset, col as usize);
+                let expected = case
+                    .rows
+                    .iter()
+                    .filter(|(expected_row, _)| *expected_row == row)
+                    .flat_map(|(_, cells)| cells)
+                    .find(|(expected_col, _, _)| *expected_col == col)
+                    .map_or((TYPE_EMPTY, ""), |(_, tag, value)| (*tag, value.as_str()));
+                let value = cell_text(&dense, st_start, tag, payload);
+                assert_eq!((tag, value.as_str()), expected, "row {row}, column {col}");
+            }
         }
     }
 
-    #[test]
-    fn test_error_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::Error, Some("#DIV/0!"))],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        let string_count = read_u32_le(&buf, st_start);
-        assert!(string_count >= 1);
-
-        let type_tag = if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            cells[0].1
-        } else {
-            let (tag, _) = read_cell_at(&buf, cd_start, false, 0);
-            tag
-        };
-        assert_eq!(type_tag, TYPE_ERROR);
-
-        let error_str = read_string(&buf, st_start, 0);
-        assert_eq!(error_str, "#DIV/0!");
-    }
-
-    #[test]
-    fn test_formula_cell() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::None, Some("84"));
-        cell.f = Some(Box::new(CellFormula {
-            value: Some("A2+B2".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        let (type_tag, str_idx) = if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            let idx = u32::from_le_bytes(cells[0].2[..4].try_into().unwrap()) as usize;
-            (cells[0].1, idx)
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            let idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            (tag, idx)
-        };
-
-        assert_eq!(type_tag, TYPE_FORMULA);
-        let formula = read_string(&buf, st_start, str_idx);
-        assert_eq!(formula, "A2+B2");
-    }
-
-    #[test]
-    fn test_shared_formula_followers_shift_relative_references() {
-        let sst = SharedStringTable::new();
-        let mut master = make_cell("B2", 2, CellTypeTag::None, Some("1"));
-        master.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            reference: Some("B2:C3".to_string()),
-            si: Some(7),
-            value: Some("A2+$A$1".to_string()),
-            ..Default::default()
-        }));
-        let mut across = make_cell("C2", 3, CellTypeTag::None, Some("2"));
-        across.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(7),
-            ..Default::default()
-        }));
-        let mut down = make_cell("B3", 2, CellTypeTag::None, Some("3"));
-        down.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(7),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![
-            make_row(2, vec![master, across]),
-            make_row(3, vec![down]),
-        ]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        assert_ne!(flags & FLAG_SPARSE, 0);
-        let row2 = read_sparse_row(&buf, cd_start);
-        let row3_offset = read_u32_le(&buf, HEADER_SIZE + 12) as usize;
-        let row3 = read_sparse_row(&buf, cd_start + row3_offset);
-
-        for ((_, tag, payload), expected) in row2
-            .into_iter()
-            .chain(row3)
-            .zip(["A2+$A$1", "B2+$A$1", "A3+$A$1"])
-        {
-            assert_eq!(tag, TYPE_FORMULA);
-            let string_idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            assert_eq!(read_string(&buf, st_start, string_idx), expected);
-        }
-    }
-
-    #[test]
-    fn test_shared_formula_without_master_uses_cached_value_or_empty() {
-        let sst = SharedStringTable::new();
-        let mut cached = make_cell("A1", 1, CellTypeTag::None, Some("17"));
-        cached.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(99),
-            ..Default::default()
-        }));
-        let mut missing = make_cell("B1", 2, CellTypeTag::None, None);
-        missing.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(99),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cached, missing])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-        let (_, _, cd_start, flags) = parse_sections(&buf);
-        assert_ne!(flags & FLAG_SPARSE, 0);
-        let cells = read_sparse_row(&buf, cd_start);
-        let (_, cached_tag, cached_payload) = cells[0];
-        assert_eq!(cached_tag, TYPE_NUMBER);
-        assert_eq!(f64::from_le_bytes(cached_payload.try_into().unwrap()), 17.0);
-        let (_, missing_tag, _) = cells[1];
-        assert_eq!(missing_tag, TYPE_EMPTY);
-    }
+    shared_encoder_tests!(assert_encodes);
 
     #[test]
     fn shared_formula_master_clone_obeys_exact_preallocation_budget() {
@@ -1547,161 +1281,6 @@ mod tests {
     }
 
     #[test]
-    fn test_inline_string_cell() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            t: Some("Inline Text".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        let (type_tag, str_idx) = if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            let idx = u32::from_le_bytes(cells[0].2[..4].try_into().unwrap()) as usize;
-            (cells[0].1, idx)
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            let idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            (tag, idx)
-        };
-
-        assert_eq!(type_tag, TYPE_STRING);
-        let text = read_string(&buf, st_start, str_idx);
-        assert_eq!(text, "Inline Text");
-    }
-
-    #[test]
-    fn test_inline_string_preserves_escaped_visible_text() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            t: Some("A < B & C".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-        let (st_start, _, cd_start, _) = parse_sections(&buf);
-        let cells = read_sparse_row(&buf, cd_start);
-        let (_, tag, payload) = cells[0];
-        assert_eq!(tag, TYPE_STRING);
-        let string_idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-        assert_eq!(read_string(&buf, st_start, string_idx), "A < B & C");
-    }
-
-    #[test]
-    fn test_inline_rich_text_concatenates_runs_without_phonetics() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            r: vec![
-                R {
-                    t: T {
-                        xml_space: None,
-                        value: "Bold".to_string(),
-                    },
-                    ..Default::default()
-                },
-                R {
-                    t: T {
-                        xml_space: Some("preserve".to_string()),
-                        value: " Text & More".to_string(),
-                    },
-                    ..Default::default()
-                },
-            ],
-            r_ph: vec![sheetkit_xml::worksheet::PhoneticRun {
-                sb: Some(0),
-                eb: Some(4),
-                value: "phonetic".to_string(),
-            }],
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-        let (st_start, _, cd_start, _) = parse_sections(&buf);
-        let cells = read_sparse_row(&buf, cd_start);
-        let (_, tag, payload) = cells[0];
-        assert_eq!(tag, TYPE_STRING);
-        let string_idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-        assert_eq!(read_string(&buf, st_start, string_idx), "Bold Text & More");
-    }
-
-    #[test]
-    fn test_date_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::Date, Some("44927.0"))],
-        )]);
-        let buf = sheet_to_raw_buffer_with_options(
-            &ws,
-            &sst,
-            TraversalOptions::new(TraversalMode::Dense),
-        )
-        .unwrap();
-
-        let (_, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells[0].1, TYPE_DATE);
-            let val = f64::from_le_bytes(cells[0].2.try_into().unwrap());
-            assert!((val - 44927.0).abs() < f64::EPSILON);
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(tag, TYPE_DATE);
-            let val = f64::from_le_bytes(payload.try_into().unwrap());
-            assert!((val - 44927.0).abs() < f64::EPSILON);
-        }
-    }
-
-    #[test]
-    fn test_mixed_types_row() {
-        let sst = make_sst(&["Hello"]);
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![
-                make_cell("A1", 1, CellTypeTag::None, Some("3.14")),
-                make_cell("B1", 2, CellTypeTag::SharedString, Some("0")),
-                make_cell("C1", 3, CellTypeTag::Boolean, Some("1")),
-            ],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let col_count = read_u16_le(&buf, 10) as usize;
-        assert_eq!(col_count, 3);
-
-        let (_, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells.len(), 3);
-            assert_eq!(cells[0].1, TYPE_NUMBER);
-            assert_eq!(cells[1].1, TYPE_STRING);
-            assert_eq!(cells[2].1, TYPE_BOOL);
-        } else {
-            let (t0, p0) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(t0, TYPE_NUMBER);
-            let val = f64::from_le_bytes(p0.try_into().unwrap());
-            assert!((val - 3.14).abs() < f64::EPSILON);
-
-            let (t1, _) = read_cell_at(&buf, cd_start, false, 1);
-            assert_eq!(t1, TYPE_STRING);
-
-            let (t2, p2) = read_cell_at(&buf, cd_start, false, 2);
-            assert_eq!(t2, TYPE_BOOL);
-            assert_eq!(p2[0], 1);
-        }
-    }
-
-    #[test]
     fn test_dense_format() {
         let sst = SharedStringTable::new();
         let mut rows = Vec::new();
@@ -1757,7 +1336,7 @@ mod tests {
         for r in 0..5usize {
             for c in 0..5usize {
                 let idx = r * col_count + c;
-                let (tag, payload) = read_cell_at(&buf, cd_start, false, idx);
+                let (tag, payload) = read_dense_cell(&buf, cd_start, idx);
                 assert_eq!(tag, TYPE_NUMBER);
                 let val = f64::from_le_bytes(payload.try_into().unwrap());
                 let expected = ((r + 1) * 10 + (c + 1)) as f64;
@@ -1793,29 +1372,6 @@ mod tests {
         assert_eq!(row_count, 2);
         let col_count = read_u16_le(&buf, 10) as usize;
         assert_eq!(col_count, 20);
-    }
-
-    #[test]
-    fn test_header_format() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![
-            make_row(
-                2,
-                vec![
-                    make_cell("B2", 2, CellTypeTag::None, Some("10")),
-                    make_cell("D2", 4, CellTypeTag::None, Some("20")),
-                ],
-            ),
-            make_row(5, vec![make_cell("C5", 3, CellTypeTag::None, Some("30"))]),
-        ]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        assert_eq!(read_u32_le(&buf, 0), MAGIC);
-        assert_eq!(read_u16_le(&buf, 4), VERSION);
-        let row_count = read_u32_le(&buf, 6);
-        assert_eq!(row_count, 2, "only occupied rows are indexed");
-        let col_count = read_u16_le(&buf, 10);
-        assert_eq!(col_count, 3, "cols B-D = 3 columns");
     }
 
     #[test]
@@ -2020,30 +1576,6 @@ mod tests {
     }
 
     #[test]
-    fn test_row_index_entries() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![
-            make_row(1, vec![make_cell("A1", 1, CellTypeTag::None, Some("1"))]),
-            make_row(3, vec![make_cell("A3", 1, CellTypeTag::None, Some("3"))]),
-        ]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let row_count = read_u32_le(&buf, 6) as usize;
-        assert_eq!(row_count, 2);
-
-        let row_index_start = HEADER_SIZE;
-        let row1_num = read_u32_le(&buf, row_index_start);
-        let row1_offset = read_u32_le(&buf, row_index_start + 4);
-        assert_eq!(row1_num, 1);
-        assert_ne!(row1_offset, EMPTY_ROW_OFFSET);
-
-        let row3_num = read_u32_le(&buf, row_index_start + 8);
-        let row3_offset = read_u32_le(&buf, row_index_start + 12);
-        assert_eq!(row3_num, 3);
-        assert_ne!(row3_offset, EMPTY_ROW_OFFSET);
-    }
-
-    #[test]
     fn test_string_deduplication() {
         let sst = SharedStringTable::new();
         let ws = make_worksheet(vec![make_row(
@@ -2066,32 +1598,6 @@ mod tests {
     }
 
     #[test]
-    fn test_formula_string_type() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell(
-                "A1",
-                1,
-                CellTypeTag::FormulaString,
-                Some("computed"),
-            )],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (_, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            assert_eq!(cells[0].1, TYPE_STRING);
-        } else {
-            let (tag, _) = read_cell_at(&buf, cd_start, false, 0);
-            assert_eq!(tag, TYPE_STRING);
-        }
-    }
-
-    #[test]
     fn test_number_with_explicit_type() {
         let sst = SharedStringTable::new();
         let ws = make_worksheet(vec![make_row(
@@ -2109,74 +1615,11 @@ mod tests {
             let val = f64::from_le_bytes(cells[0].2.try_into().unwrap());
             assert!((val - 99.9).abs() < f64::EPSILON);
         } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
+            let (tag, payload) = read_dense_cell(&buf, cd_start, 0);
             assert_eq!(tag, TYPE_NUMBER);
             let val = f64::from_le_bytes(payload.try_into().unwrap());
             assert!((val - 99.9).abs() < f64::EPSILON);
         }
-    }
-
-    #[test]
-    fn test_cell_without_col_uses_ref_parsing() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("C5", 0, CellTypeTag::None, Some("42"));
-        cell.col = 0;
-        let ws = make_worksheet(vec![make_row(5, vec![cell])]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let row_count = read_u32_le(&buf, 6);
-        assert_eq!(row_count, 1);
-        let col_count = read_u16_le(&buf, 10);
-        assert_eq!(col_count, 1);
-    }
-
-    #[test]
-    fn test_rich_string_from_sst() {
-        use crate::rich_text::RichTextRun;
-
-        let mut sst = SharedStringTable::new();
-        sst.add("plain");
-        sst.add_rich_text(&[
-            RichTextRun {
-                text: "Bold".to_string(),
-                font: None,
-                size: None,
-                bold: true,
-                italic: false,
-                color: None,
-            },
-            RichTextRun {
-                text: " Normal".to_string(),
-                font: None,
-                size: None,
-                bold: false,
-                italic: false,
-                color: None,
-            },
-        ]);
-
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("1"))],
-        )]);
-        let buf = sheet_to_raw_buffer(&ws, &sst).unwrap();
-
-        let (st_start, _, cd_start, flags) = parse_sections(&buf);
-        let is_sparse = flags & FLAG_SPARSE != 0;
-
-        let (type_tag, str_idx) = if is_sparse {
-            let cells = read_sparse_row(&buf, cd_start);
-            let idx = u32::from_le_bytes(cells[0].2[..4].try_into().unwrap()) as usize;
-            (cells[0].1, idx)
-        } else {
-            let (tag, payload) = read_cell_at(&buf, cd_start, false, 0);
-            let idx = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            (tag, idx)
-        };
-
-        assert_eq!(type_tag, TYPE_RICH_STRING);
-        let text = read_string(&buf, st_start, str_idx);
-        assert_eq!(text, "Bold Normal");
     }
 
     fn with_formula(mut cell: Cell, t: Option<&str>, si: Option<u32>, value: Option<&str>) -> Cell {

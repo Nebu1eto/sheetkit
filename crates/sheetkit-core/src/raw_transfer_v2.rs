@@ -48,8 +48,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::error::{Error, Result};
+use crate::raw_transfer::raw_transfer_common::{resolve_col, scan_dimensions, SheetScan};
 use crate::raw_transfer::{
-    format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver, SheetScan,
+    format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver,
 };
 use crate::resource::ResourceDimension;
 use crate::row::CellScalar;
@@ -58,7 +59,6 @@ use crate::traversal::{
     check_limit, checked_output_add, checked_output_mul, CheckedRect, TraversalLimits,
     TraversalMode, TraversalOptions,
 };
-use crate::utils::cell_ref::cell_name_to_coordinates;
 use sheetkit_xml::worksheet::{CellTypeTag, WorksheetXml};
 
 pub const MAGIC_V2: u32 = 0x534B5232;
@@ -418,65 +418,6 @@ fn write_empty_buffer(limits: TraversalLimits) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn scan_dimensions(ws: &WorksheetXml, limits: TraversalLimits) -> Result<SheetScan> {
-    let mut min_row = u32::MAX;
-    let mut max_row = 0u32;
-    let mut min_col = u32::MAX;
-    let mut max_col = 0u32;
-    let mut total_cells = 0u64;
-    let mut has_formula = false;
-
-    for row in &ws.sheet_data.rows {
-        if row.cells.is_empty() {
-            continue;
-        }
-        min_row = min_row.min(row.r);
-        max_row = max_row.max(row.r);
-        total_cells = total_cells
-            .checked_add(row.cells.len() as u64)
-            .ok_or_else(|| Error::Internal("raw transfer v2 cell count overflow".to_string()))?;
-        check_limit(
-            ResourceDimension::CellCount,
-            limits.max_cells(),
-            total_cells,
-        )?;
-        for cell in &row.cells {
-            let col = resolve_col(cell)?;
-            min_col = min_col.min(col);
-            max_col = max_col.max(col);
-            has_formula |= cell.f.is_some();
-        }
-    }
-
-    if total_cells == 0 {
-        return Ok(SheetScan {
-            min_row: 1,
-            max_row: 1,
-            min_col: 1,
-            max_col: 1,
-            total_cells: 0,
-            has_formula: false,
-        });
-    }
-
-    Ok(SheetScan {
-        min_row,
-        max_row,
-        min_col,
-        max_col,
-        total_cells,
-        has_formula,
-    })
-}
-
-fn resolve_col(cell: &sheetkit_xml::worksheet::Cell) -> Result<u32> {
-    if cell.col > 0 {
-        return Ok(cell.col);
-    }
-    let (col, _row) = cell_name_to_coordinates(cell.r.as_str())?;
-    Ok(col)
-}
-
 /// Shared-string cells seen while collecting: their count and the largest
 /// index, which size the first-occurrence table.
 #[derive(Default)]
@@ -801,53 +742,14 @@ fn write_cell_data_v2(buf: &mut Vec<u8>, entries: &SheetEntriesV2<'_>) -> Result
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
-    use sheetkit_xml::shared_strings::{R, T};
-    use sheetkit_xml::worksheet::{
-        Cell, CellFormula, CellTypeTag, CompactCellRef, InlineString, Row, SheetData, WorksheetXml,
+    use crate::raw_transfer::raw_transfer_common::fixtures::{
+        make_cell, make_row, make_sst, make_worksheet, read_u16_le, read_u32_le,
+        shared_encoder_tests, EncodedRow, EncoderCase,
     };
-
-    fn make_cell(col_ref: &str, col_num: u32, t: CellTypeTag, v: Option<&str>) -> Cell {
-        Cell {
-            r: CompactCellRef::new(col_ref).unwrap(),
-            col: col_num,
-            t,
-            v: v.map(|s| s.to_string()),
-            ..Default::default()
-        }
-    }
-
-    fn make_row(row_num: u32, cells: Vec<Cell>) -> Row {
-        Row {
-            r: row_num,
-            cells,
-            ..Default::default()
-        }
-    }
-
-    fn make_worksheet(rows: Vec<Row>) -> WorksheetXml {
-        let mut ws = WorksheetXml::default();
-        ws.sheet_data = SheetData { rows };
-        ws
-    }
-
-    fn make_sst(strings: &[&str]) -> SharedStringTable {
-        let mut sst = SharedStringTable::new();
-        for s in strings {
-            sst.add(s);
-        }
-        sst
-    }
-
-    fn read_u32_le(buf: &[u8], offset: usize) -> u32 {
-        u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap())
-    }
-
-    fn read_u16_le(buf: &[u8], offset: usize) -> u16 {
-        u16::from_le_bytes(buf[offset..offset + 2].try_into().unwrap())
-    }
+    use sheetkit_xml::shared_strings::{R, T};
+    use sheetkit_xml::worksheet::{CellFormula, CellTypeTag, InlineString, Row, WorksheetXml};
 
     fn read_f64_le(buf: &[u8], offset: usize) -> f64 {
         f64::from_le_bytes(buf[offset..offset + 8].try_into().unwrap())
@@ -907,169 +809,30 @@ mod tests {
         result
     }
 
-    #[test]
-    fn test_empty_sheet() {
-        let ws = make_worksheet(vec![]);
-        let sst = SharedStringTable::new();
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
+    /// Encodes a shared case and compares every cell.
+    fn assert_encodes(case: EncoderCase) {
+        let buf = sheet_to_raw_buffer_v2(&case.ws, &case.sst).unwrap();
+        case.assert_header(&buf, MAGIC_V2, VERSION_V2);
+        assert_eq!(read_u16_le(&buf, 12), 0, "the low flag bits are unused");
+        if case.rows.is_empty() {
+            assert_eq!(buf.len(), HEADER_SIZE);
+            return;
+        }
 
-        assert_eq!(buf.len(), HEADER_SIZE);
-        assert_eq!(read_u32_le(&buf, 0), MAGIC_V2);
-        assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
-        assert_eq!(read_u32_le(&buf, 6), 0);
-        assert_eq!(read_u16_le(&buf, 10), 0);
-        assert_eq!(read_u32_le(&buf, 12), 0);
+        let cell_data_start = HEADER_SIZE + case.rows.len() * 8;
+        let rows: Vec<EncodedRow> = (0..case.rows.len())
+            .map(|i| {
+                let entry = HEADER_SIZE + i * 8;
+                let offset = read_u32_le(&buf, entry + 4);
+                assert_ne!(offset, EMPTY_ROW_OFFSET);
+                let cells = read_v2_row_cells(&buf, cell_data_start + offset as usize);
+                (read_u32_le(&buf, entry), cells)
+            })
+            .collect();
+        assert_eq!(rows, case.rows);
     }
 
-    #[test]
-    fn test_single_number_cell() {
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::None, Some("42.5"))],
-        )]);
-        let sst = SharedStringTable::new();
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        assert_eq!(read_u32_le(&buf, 0), MAGIC_V2);
-        assert_eq!(read_u32_le(&buf, 6), 1); // row_count
-        assert_eq!(read_u16_le(&buf, 10), 1); // col_count
-
-        let row_index_start = HEADER_SIZE;
-        let row1_num = read_u32_le(&buf, row_index_start);
-        let row1_offset = read_u32_le(&buf, row_index_start + 4);
-        assert_eq!(row1_num, 1);
-        assert_ne!(row1_offset, EMPTY_ROW_OFFSET);
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].0, 0); // col 0 (relative)
-        assert_eq!(cells[0].1, TYPE_NUMBER);
-        assert_eq!(cells[0].2, "42.5");
-    }
-
-    #[test]
-    fn test_string_cell_sst() {
-        let sst = make_sst(&["Hello", "World"]);
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("1"))],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].1, TYPE_STRING);
-        assert_eq!(cells[0].2, "World"); // SST index 1 = "World"
-    }
-
-    #[test]
-    fn test_bool_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![
-                make_cell("A1", 1, CellTypeTag::Boolean, Some("1")),
-                make_cell("B1", 2, CellTypeTag::Boolean, Some("0")),
-            ],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0].1, TYPE_BOOL);
-        assert_eq!(cells[0].2, "1");
-        assert_eq!(cells[1].1, TYPE_BOOL);
-        assert_eq!(cells[1].2, "0");
-    }
-
-    #[test]
-    fn test_error_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::Error, Some("#DIV/0!"))],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].1, TYPE_ERROR);
-        assert_eq!(cells[0].2, "#DIV/0!");
-    }
-
-    #[test]
-    fn test_formula_cell() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::None, Some("84"));
-        cell.f = Some(Box::new(CellFormula {
-            value: Some("A2+B2".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].1, TYPE_FORMULA);
-        assert_eq!(cells[0].2, "A2+B2");
-    }
-
-    #[test]
-    fn test_shared_formula_followers_shift_relative_references() {
-        let sst = SharedStringTable::new();
-        let mut master = make_cell("B2", 2, CellTypeTag::None, Some("1"));
-        master.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            reference: Some("B2:C3".to_string()),
-            si: Some(7),
-            value: Some("A2+$A$1".to_string()),
-            ..Default::default()
-        }));
-        let mut across = make_cell("C2", 3, CellTypeTag::None, Some("2"));
-        across.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(7),
-            ..Default::default()
-        }));
-        let mut down = make_cell("B3", 2, CellTypeTag::None, Some("3"));
-        down.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(7),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![
-            make_row(2, vec![master, across]),
-            make_row(3, vec![down]),
-        ]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-        let cell_data_start = HEADER_SIZE + 16;
-        let row2_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let row3_offset = read_u32_le(&buf, HEADER_SIZE + 12);
-        let row2 = read_v2_row_cells(&buf, cell_data_start + row2_offset as usize);
-        let row3 = read_v2_row_cells(&buf, cell_data_start + row3_offset as usize);
-
-        assert_eq!(
-            row2,
-            vec![
-                (0, TYPE_FORMULA, "A2+$A$1".to_string()),
-                (1, TYPE_FORMULA, "B2+$A$1".to_string())
-            ]
-        );
-        assert_eq!(row3, vec![(0, TYPE_FORMULA, "A3+$A$1".to_string())]);
-    }
+    shared_encoder_tests!(assert_encodes);
 
     #[test]
     fn v1_and_v2_match_for_budgeted_shared_formulas_and_inline_rich_text() {
@@ -1117,145 +880,6 @@ mod tests {
             crate::raw_transfer_write::raw_buffer_to_cells(&v1).unwrap(),
             crate::raw_transfer_write::raw_buffer_to_cells(&v2).unwrap()
         );
-    }
-
-    #[test]
-    fn test_shared_formula_without_master_uses_cached_value_or_empty() {
-        let sst = SharedStringTable::new();
-        let mut cached = make_cell("A1", 1, CellTypeTag::None, Some("17"));
-        cached.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(99),
-            ..Default::default()
-        }));
-        let mut missing = make_cell("B1", 2, CellTypeTag::None, None);
-        missing.f = Some(Box::new(CellFormula {
-            t: Some("shared".to_string()),
-            si: Some(99),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cached, missing])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-        let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
-
-        assert_eq!(cells[0], (0, TYPE_NUMBER, "17".to_string()));
-        assert_eq!(cells[1], (1, TYPE_EMPTY, String::new()));
-    }
-
-    #[test]
-    fn test_inline_string_cell() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            t: Some("Inline Text".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].1, TYPE_STRING);
-        assert_eq!(cells[0].2, "Inline Text");
-    }
-
-    #[test]
-    fn test_inline_string_preserves_escaped_visible_text() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            t: Some("A < B & C".to_string()),
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-        let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
-
-        assert_eq!(cells, vec![(0, TYPE_STRING, "A < B & C".to_string())]);
-    }
-
-    #[test]
-    fn test_inline_rich_text_concatenates_runs_without_phonetics() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("A1", 1, CellTypeTag::InlineString, None);
-        cell.is = Some(Box::new(InlineString {
-            r: vec![
-                R {
-                    t: T {
-                        xml_space: None,
-                        value: "Bold".to_string(),
-                    },
-                    ..Default::default()
-                },
-                R {
-                    t: T {
-                        xml_space: Some("preserve".to_string()),
-                        value: " Text & More".to_string(),
-                    },
-                    ..Default::default()
-                },
-            ],
-            r_ph: vec![sheetkit_xml::worksheet::PhoneticRun {
-                sb: Some(0),
-                eb: Some(4),
-                value: "phonetic".to_string(),
-            }],
-            ..Default::default()
-        }));
-        let ws = make_worksheet(vec![make_row(1, vec![cell])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-        let cells = read_v2_row_cells(&buf, HEADER_SIZE + 8);
-
-        assert_eq!(
-            cells,
-            vec![(0, TYPE_STRING, "Bold Text & More".to_string())]
-        );
-    }
-
-    #[test]
-    fn test_date_cell() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::Date, Some("44927.0"))],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].1, TYPE_DATE);
-        let val: f64 = cells[0].2.parse().unwrap();
-        assert!((val - 44927.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn test_mixed_types_row() {
-        let sst = make_sst(&["Hello"]);
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![
-                make_cell("A1", 1, CellTypeTag::None, Some("3.14")),
-                make_cell("B1", 2, CellTypeTag::SharedString, Some("0")),
-                make_cell("C1", 3, CellTypeTag::Boolean, Some("1")),
-            ],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells.len(), 3);
-        assert_eq!(cells[0].1, TYPE_NUMBER);
-        assert_eq!(cells[1].1, TYPE_STRING);
-        assert_eq!(cells[1].2, "Hello");
-        assert_eq!(cells[2].1, TYPE_BOOL);
     }
 
     #[test]
@@ -1349,52 +973,6 @@ mod tests {
     }
 
     #[test]
-    fn test_row_index_entries() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![
-            make_row(1, vec![make_cell("A1", 1, CellTypeTag::None, Some("1"))]),
-            make_row(3, vec![make_cell("A3", 1, CellTypeTag::None, Some("3"))]),
-        ]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let row_count = read_u32_le(&buf, 6) as usize;
-        assert_eq!(row_count, 2);
-
-        let row1_num = read_u32_le(&buf, HEADER_SIZE);
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        assert_eq!(row1_num, 1);
-        assert_ne!(row1_offset, EMPTY_ROW_OFFSET);
-
-        let row3_num = read_u32_le(&buf, HEADER_SIZE + 8);
-        let row3_offset = read_u32_le(&buf, HEADER_SIZE + 12);
-        assert_eq!(row3_num, 3);
-        assert_ne!(row3_offset, EMPTY_ROW_OFFSET);
-    }
-
-    #[test]
-    fn test_header_format() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![
-            make_row(
-                2,
-                vec![
-                    make_cell("B2", 2, CellTypeTag::None, Some("10")),
-                    make_cell("D2", 4, CellTypeTag::None, Some("20")),
-                ],
-            ),
-            make_row(5, vec![make_cell("C5", 3, CellTypeTag::None, Some("30"))]),
-        ]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        assert_eq!(read_u32_le(&buf, 0), MAGIC_V2);
-        assert_eq!(read_u16_le(&buf, 4), VERSION_V2);
-        let row_count = read_u32_le(&buf, 6);
-        assert_eq!(row_count, 2, "only occupied rows are indexed");
-        let col_count = read_u16_le(&buf, 10);
-        assert_eq!(col_count, 3, "cols B-D = 3 columns");
-    }
-
-    #[test]
     fn test_no_string_table_section() {
         let sst = make_sst(&["Alpha", "Beta"]);
         let ws = make_worksheet(vec![make_row(
@@ -1445,67 +1023,6 @@ mod tests {
     }
 
     #[test]
-    fn test_formula_string_type() {
-        let sst = SharedStringTable::new();
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell(
-                "A1",
-                1,
-                CellTypeTag::FormulaString,
-                Some("computed"),
-            )],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells[0].1, TYPE_STRING);
-        assert_eq!(cells[0].2, "computed");
-    }
-
-    #[test]
-    fn test_rich_string_from_sst() {
-        use crate::rich_text::RichTextRun;
-
-        let mut sst = SharedStringTable::new();
-        sst.add("plain");
-        sst.add_rich_text(&[
-            RichTextRun {
-                text: "Bold".to_string(),
-                font: None,
-                size: None,
-                bold: true,
-                italic: false,
-                color: None,
-            },
-            RichTextRun {
-                text: " Normal".to_string(),
-                font: None,
-                size: None,
-                bold: false,
-                italic: false,
-                color: None,
-            },
-        ]);
-
-        let ws = make_worksheet(vec![make_row(
-            1,
-            vec![make_cell("A1", 1, CellTypeTag::SharedString, Some("1"))],
-        )]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let cell_data_start = HEADER_SIZE + 8;
-        let row1_offset = read_u32_le(&buf, HEADER_SIZE + 4);
-        let cells = read_v2_row_cells(&buf, cell_data_start + row1_offset as usize);
-
-        assert_eq!(cells[0].1, TYPE_RICH_STRING);
-        assert_eq!(cells[0].2, "Bold Normal");
-    }
-
-    #[test]
     fn test_multiple_rows_multiple_types() {
         let sst = make_sst(&["Hello", "World"]);
         let ws = make_worksheet(vec![
@@ -1544,20 +1061,6 @@ mod tests {
         assert_eq!(cells2[0].1, TYPE_BOOL);
         assert_eq!(cells2[1].1, TYPE_ERROR);
         assert_eq!(cells2[1].2, "#N/A");
-    }
-
-    #[test]
-    fn test_cell_without_col_uses_ref_parsing() {
-        let sst = SharedStringTable::new();
-        let mut cell = make_cell("C5", 0, CellTypeTag::None, Some("42"));
-        cell.col = 0;
-        let ws = make_worksheet(vec![make_row(5, vec![cell])]);
-        let buf = sheet_to_raw_buffer_v2(&ws, &sst).unwrap();
-
-        let row_count = read_u32_le(&buf, 6);
-        assert_eq!(row_count, 1);
-        let col_count = read_u16_le(&buf, 10);
-        assert_eq!(col_count, 1);
     }
 
     fn repeated_shared_string_sheet(

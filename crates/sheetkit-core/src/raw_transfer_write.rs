@@ -251,7 +251,28 @@ fn read_row_index(
     Ok(entries)
 }
 
-fn validate_string_table_layout(buf: &[u8], offset: usize) -> Result<usize> {
+/// A string table whose layout and text [`validate_string_table_layout`] has
+/// checked.
+struct StringTableLayout<'a> {
+    /// Little-endian `u32` start of each string within `blob`: the first is
+    /// zero, they never decrease, and all are character boundaries.
+    offsets: &'a [u8],
+    blob: &'a str,
+    /// Buffer position after the string table.
+    end: usize,
+}
+
+impl StringTableLayout<'_> {
+    /// Number of strings in the table.
+    fn count(&self) -> usize {
+        self.offsets.len() / 4
+    }
+}
+
+/// Checks the string table at `offset` without allocating: that it fits the
+/// buffer, that the offsets split the whole blob in order, and that every
+/// string is UTF-8.
+fn validate_string_table_layout(buf: &[u8], offset: usize) -> Result<StringTableLayout<'_>> {
     let header_end = offset.checked_add(8).ok_or_else(|| {
         Error::Internal("string table header offset overflows buffer bounds".to_string())
     })?;
@@ -293,118 +314,69 @@ fn validate_string_table_layout(buf: &[u8], offset: usize) -> Result<usize> {
         )));
     }
 
-    let mut previous_offset = 0;
+    let offsets = &buf[offsets_start..offsets_end];
+    let blob = &buf[blob_start..blob_end];
+    // The strings cover the whole blob, so they are all UTF-8 exactly when
+    // the blob is and no offset splits a character. Only a table that breaks
+    // this is checked string by string, to report the first bad one.
+    let text = std::str::from_utf8(blob);
     for i in 0..count {
-        let pos = checked_end(
-            offsets_start,
-            i.checked_mul(4).ok_or_else(|| {
-                Error::Internal("string table offsets exceed addressable buffer size".to_string())
-            })?,
-            "string table offsets",
-        )?;
-        let current = read_u32(buf, pos, "string table offset")? as usize;
+        let current = read_u32(offsets, i * 4, "string table offset")? as usize;
         if i == 0 && current != 0 {
             return Err(Error::Internal(
                 "first string table offset must be zero".to_string(),
             ));
         }
         let next = if i + 1 < count {
-            read_u32(
-                buf,
-                checked_end(pos, 4, "string table offsets")?,
-                "string table offset",
-            )? as usize
+            read_u32(offsets, (i + 1) * 4, "string table offset")? as usize
         } else {
             blob_size
         };
-        if current > blob_size || current < previous_offset || next > blob_size || next < current {
+        if next > blob_size || next < current {
             return Err(Error::Internal(
                 "string table offsets must be monotonic and within the blob".to_string(),
             ));
         }
-        let start = checked_end(blob_start, current, "string table blob")?;
-        let end = checked_end(blob_start, next, "string table blob")?;
-        std::str::from_utf8(&buf[start..end])
-            .map_err(|e| Error::Internal(format!("invalid UTF-8 in string table: {e}")))?;
-        previous_offset = current;
+        if !text.is_ok_and(|text| text.is_char_boundary(next)) {
+            std::str::from_utf8(&blob[current..next]).map_err(invalid_string_table_text)?;
+        }
     }
-    Ok(blob_end)
+    Ok(StringTableLayout {
+        offsets,
+        blob: text.map_err(invalid_string_table_text)?,
+        end: blob_end,
+    })
 }
 
-/// Read the string table. Returns (strings, byte position after string table).
+fn invalid_string_table_text(error: std::str::Utf8Error) -> Error {
+    Error::Internal(format!("invalid UTF-8 in string table: {error}"))
+}
+
+/// Collects the strings of a validated string table.
 fn read_string_table<'a>(
-    buf: &'a [u8],
-    offset: usize,
+    table: &StringTableLayout<'a>,
     budget: &mut DecodeBudget,
-) -> Result<(Vec<&'a str>, usize)> {
-    let blob_end = validate_string_table_layout(buf, offset)?;
-    let header_end = checked_end(offset, 8, "string table header")?;
-    let count = read_u32(buf, offset, "string table header")? as usize;
-    let blob_size = read_u32(
-        buf,
-        checked_end(offset, 4, "string table header")?,
-        "string table header",
-    )? as usize;
-    let offsets_start = header_end;
-    let offsets_end = checked_end(
-        offsets_start,
-        count.checked_mul(4).ok_or_else(|| {
-            Error::Internal("string table offsets exceed addressable buffer size".to_string())
-        })?,
-        "string table offsets",
-    )?;
-    let blob_start = offsets_end;
-
-    let mut string_offsets = Vec::new();
+) -> Result<Vec<&'a str>> {
+    let count = table.count();
+    // The limit counts an offset and a slice for each string. Charging only
+    // the slices would change which buffers are refused.
     budget.charge_array::<usize>(count)?;
-    string_offsets
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Internal("string table offset allocation failed".to_string()))?;
-    for i in 0..count {
-        let pos = checked_end(
-            offsets_start,
-            i.checked_mul(4).ok_or_else(|| {
-                Error::Internal("string table offsets exceed addressable buffer size".to_string())
-            })?,
-            "string table offsets",
-        )?;
-        let off = read_u32(buf, pos, "string table offset")? as usize;
-        if i == 0 && off != 0 {
-            return Err(Error::Internal(
-                "first string table offset must be zero".to_string(),
-            ));
-        }
-        string_offsets.push(off);
-    }
-
-    let mut strings = Vec::new();
     budget.charge_array::<&str>(count)?;
+    let mut strings = Vec::new();
     strings
         .try_reserve_exact(count)
         .map_err(|_| Error::Internal("string table allocation failed".to_string()))?;
-    let mut previous_offset = 0;
+    let mut start = 0;
     for i in 0..count {
-        let offset = string_offsets[i];
-        if offset > blob_size || offset < previous_offset {
-            return Err(Error::Internal(
-                "string table offsets must be monotonic and within the blob".to_string(),
-            ));
-        }
-        let next_offset = string_offsets.get(i + 1).copied().unwrap_or(blob_size);
-        if next_offset > blob_size || next_offset < offset {
-            return Err(Error::Internal(
-                "string table offsets must be monotonic and within the blob".to_string(),
-            ));
-        }
-        let start = checked_end(blob_start, offset, "string table blob")?;
-        let end = checked_end(blob_start, next_offset, "string table blob")?;
-        let s = std::str::from_utf8(&buf[start..end])
-            .map_err(|e| Error::Internal(format!("invalid UTF-8 in string table: {e}")))?;
-        strings.push(s);
-        previous_offset = offset;
+        let end = if i + 1 < count {
+            read_u32(table.offsets, (i + 1) * 4, "string table offset")? as usize
+        } else {
+            table.blob.len()
+        };
+        strings.push(&table.blob[start..end]);
+        start = end;
     }
-
-    Ok((strings, blob_end))
+    Ok(strings)
 }
 
 fn preflight_sparse_cell_count(
@@ -1017,13 +989,12 @@ fn raw_buffer_to_cells_with_budget(buf: &[u8], budget: &mut DecodeBudget) -> Res
         .checked_mul(ROW_INDEX_ENTRY_SIZE)
         .ok_or_else(|| Error::Internal("row index exceeds addressable buffer size".to_string()))?;
     let string_table_offset = checked_end(HEADER_SIZE, row_index_size, "row index")?;
-    let cell_data_start = validate_string_table_layout(buf, string_table_offset)?;
+    let string_table = validate_string_table_layout(buf, string_table_offset)?;
+    let cell_data_start = string_table.end;
     if is_sparse {
         preflight_sparse_cell_count(buf, cell_data_start, &row_index, limits)?;
     }
-    let (strings, materialized_cell_data_start) =
-        read_string_table(buf, string_table_offset, budget)?;
-    debug_assert_eq!(cell_data_start, materialized_cell_data_start);
+    let strings = read_string_table(&string_table, budget)?;
     if !is_sparse {
         let dense_cells = (header.row_count as usize)
             .checked_mul(header.col_count as usize)
