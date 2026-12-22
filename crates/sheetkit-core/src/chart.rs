@@ -257,57 +257,6 @@ pub fn build_drawing_with_chart_id(
     }
 }
 
-fn is_no_axis_chart(ct: &ChartType) -> bool {
-    matches!(
-        ct,
-        ChartType::Pie
-            | ChartType::Pie3D
-            | ChartType::Doughnut
-            | ChartType::PieOfPie
-            | ChartType::BarOfPie
-    )
-}
-
-fn is_3d_chart(ct: &ChartType) -> bool {
-    matches!(
-        ct,
-        ChartType::Area3D
-            | ChartType::Area3DStacked
-            | ChartType::Area3DPercentStacked
-            | ChartType::Col3D
-            | ChartType::Col3DStacked
-            | ChartType::Col3DPercentStacked
-            | ChartType::Bar3D
-            | ChartType::Bar3DStacked
-            | ChartType::Bar3DPercentStacked
-            | ChartType::Line3D
-            | ChartType::Pie3D
-            | ChartType::Surface3D
-            | ChartType::SurfaceWireframe3D
-            | ChartType::Col3DCone
-            | ChartType::Col3DConeStacked
-            | ChartType::Col3DConePercentStacked
-            | ChartType::Col3DPyramid
-            | ChartType::Col3DPyramidStacked
-            | ChartType::Col3DPyramidPercentStacked
-            | ChartType::Col3DCylinder
-            | ChartType::Col3DCylinderStacked
-            | ChartType::Col3DCylinderPercentStacked
-    )
-}
-
-fn needs_ser_ax(ct: &ChartType) -> bool {
-    matches!(
-        ct,
-        ChartType::Surface
-            | ChartType::Surface3D
-            | ChartType::SurfaceWireframe
-            | ChartType::SurfaceWireframe3D
-            | ChartType::Contour
-            | ChartType::WireframeContour
-    )
-}
-
 fn build_view_3d(config: &ChartConfig) -> Option<View3D> {
     if let Some(v) = &config.view_3d {
         return Some(View3D {
@@ -318,7 +267,7 @@ fn build_view_3d(config: &ChartConfig) -> Option<View3D> {
             perspective: v.perspective.map(|val| UintVal { val }),
         });
     }
-    if is_3d_chart(&config.chart_type) {
+    if PlotKind::of(&config.chart_type).is_3d() {
         Some(View3D {
             rot_x: Some(IntVal { val: 15 }),
             rot_y: Some(IntVal { val: 20 }),
@@ -538,606 +487,373 @@ fn build_volume_val_ax() -> ValAx {
     }
 }
 
-fn surface_ax_ids() -> Vec<UintVal> {
-    vec![UintVal { val: 1 }, UintVal { val: 2 }, UintVal { val: 3 }]
+/// Direction of the bars of a bar chart.
+#[derive(Clone, Copy)]
+enum BarDirection {
+    Column,
+    Bar,
 }
 
+impl BarDirection {
+    /// The `ST_BarDir` value.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Column => "col",
+            Self::Bar => "bar",
+        }
+    }
+}
+
+/// How the series of a bar, line or area chart combine.
+#[derive(Clone, Copy)]
+enum Grouping {
+    Standard,
+    Clustered,
+    Stacked,
+    PercentStacked,
+}
+
+impl Grouping {
+    /// The `ST_Grouping` or `ST_BarGrouping` value.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Clustered => "clustered",
+            Self::Stacked => "stacked",
+            Self::PercentStacked => "percentStacked",
+        }
+    }
+
+    /// Whether the series are drawn on top of each other.
+    fn is_stacked(self) -> bool {
+        matches!(self, Self::Stacked | Self::PercentStacked)
+    }
+}
+
+/// The chart family of a `ChartType` with the settings that distinguish its members.
+#[derive(Clone, Copy)]
+enum PlotKind {
+    Bar(BarDirection, Grouping),
+    /// The last field is the `ST_Shape` value, or `None` for the default box.
+    Bar3D(BarDirection, Grouping, Option<&'static str>),
+    /// Columns for the first half of the series and lines for the rest.
+    ColumnLine(Grouping),
+    Line(Grouping),
+    Line3D(Grouping),
+    Area(Grouping),
+    Area3D(Grouping),
+    Pie,
+    Pie3D,
+    Doughnut,
+    /// The field is the `ST_OfPieType` value.
+    OfPie(&'static str),
+    /// The field is the `ST_ScatterStyle` value.
+    Scatter(&'static str),
+    Bubble {
+        bubble_3d: bool,
+    },
+    /// The field is the `ST_RadarStyle` value.
+    Radar(&'static str),
+    /// With `volume`, the first series becomes a column chart on its own value axis.
+    Stock {
+        volume: bool,
+        up_down_bars: bool,
+    },
+    Surface {
+        wireframe: Option<bool>,
+    },
+    Surface3D {
+        wireframe: Option<bool>,
+    },
+}
+
+impl PlotKind {
+    /// Look up the family and settings of `chart_type`.
+    fn of(chart_type: &ChartType) -> Self {
+        use BarDirection::{Bar, Column};
+        use Grouping::{Clustered, PercentStacked, Stacked, Standard};
+
+        match chart_type {
+            ChartType::Col => Self::Bar(Column, Clustered),
+            ChartType::ColStacked => Self::Bar(Column, Stacked),
+            ChartType::ColPercentStacked => Self::Bar(Column, PercentStacked),
+            ChartType::Bar => Self::Bar(Bar, Clustered),
+            ChartType::BarStacked => Self::Bar(Bar, Stacked),
+            ChartType::BarPercentStacked => Self::Bar(Bar, PercentStacked),
+            ChartType::Col3D => Self::Bar3D(Column, Clustered, None),
+            ChartType::Col3DStacked => Self::Bar3D(Column, Stacked, None),
+            ChartType::Col3DPercentStacked => Self::Bar3D(Column, PercentStacked, None),
+            ChartType::Bar3D => Self::Bar3D(Bar, Clustered, None),
+            ChartType::Bar3DStacked => Self::Bar3D(Bar, Stacked, None),
+            ChartType::Bar3DPercentStacked => Self::Bar3D(Bar, PercentStacked, None),
+            ChartType::Col3DCone => Self::Bar3D(Column, Clustered, Some("cone")),
+            ChartType::Col3DConeStacked => Self::Bar3D(Column, Stacked, Some("cone")),
+            ChartType::Col3DConePercentStacked => Self::Bar3D(Column, PercentStacked, Some("cone")),
+            ChartType::Col3DPyramid => Self::Bar3D(Column, Clustered, Some("pyramid")),
+            ChartType::Col3DPyramidStacked => Self::Bar3D(Column, Stacked, Some("pyramid")),
+            ChartType::Col3DPyramidPercentStacked => {
+                Self::Bar3D(Column, PercentStacked, Some("pyramid"))
+            }
+            ChartType::Col3DCylinder => Self::Bar3D(Column, Clustered, Some("cylinder")),
+            ChartType::Col3DCylinderStacked => Self::Bar3D(Column, Stacked, Some("cylinder")),
+            ChartType::Col3DCylinderPercentStacked => {
+                Self::Bar3D(Column, PercentStacked, Some("cylinder"))
+            }
+            ChartType::ColLine => Self::ColumnLine(Clustered),
+            ChartType::ColLineStacked => Self::ColumnLine(Stacked),
+            ChartType::ColLinePercentStacked => Self::ColumnLine(PercentStacked),
+            ChartType::Line => Self::Line(Standard),
+            ChartType::LineStacked => Self::Line(Stacked),
+            ChartType::LinePercentStacked => Self::Line(PercentStacked),
+            ChartType::Line3D => Self::Line3D(Standard),
+            ChartType::Area => Self::Area(Standard),
+            ChartType::AreaStacked => Self::Area(Stacked),
+            ChartType::AreaPercentStacked => Self::Area(PercentStacked),
+            ChartType::Area3D => Self::Area3D(Standard),
+            ChartType::Area3DStacked => Self::Area3D(Stacked),
+            ChartType::Area3DPercentStacked => Self::Area3D(PercentStacked),
+            ChartType::Pie => Self::Pie,
+            ChartType::Pie3D => Self::Pie3D,
+            ChartType::Doughnut => Self::Doughnut,
+            ChartType::PieOfPie => Self::OfPie("pie"),
+            ChartType::BarOfPie => Self::OfPie("bar"),
+            ChartType::Scatter => Self::Scatter("lineMarker"),
+            ChartType::ScatterLine => Self::Scatter("line"),
+            ChartType::ScatterSmooth => Self::Scatter("smoothMarker"),
+            ChartType::Bubble => Self::Bubble { bubble_3d: false },
+            ChartType::Bubble3D => Self::Bubble { bubble_3d: true },
+            ChartType::Radar => Self::Radar("standard"),
+            ChartType::RadarFilled => Self::Radar("filled"),
+            ChartType::RadarMarker => Self::Radar("marker"),
+            ChartType::StockHLC => Self::Stock {
+                volume: false,
+                up_down_bars: false,
+            },
+            ChartType::StockOHLC => Self::Stock {
+                volume: false,
+                up_down_bars: true,
+            },
+            ChartType::StockVHLC => Self::Stock {
+                volume: true,
+                up_down_bars: false,
+            },
+            ChartType::StockVOHLC => Self::Stock {
+                volume: true,
+                up_down_bars: true,
+            },
+            ChartType::Surface => Self::Surface { wireframe: None },
+            ChartType::SurfaceWireframe | ChartType::WireframeContour => Self::Surface {
+                wireframe: Some(true),
+            },
+            ChartType::Contour => Self::Surface {
+                wireframe: Some(false),
+            },
+            ChartType::Surface3D => Self::Surface3D { wireframe: None },
+            ChartType::SurfaceWireframe3D => Self::Surface3D {
+                wireframe: Some(true),
+            },
+        }
+    }
+
+    /// Whether the chart is drawn in a 3D view. 3D bubbles are shaded but plotted flat.
+    fn is_3d(self) -> bool {
+        matches!(
+            self,
+            Self::Bar3D(..)
+                | Self::Line3D(_)
+                | Self::Area3D(_)
+                | Self::Pie3D
+                | Self::Surface3D { .. }
+        )
+    }
+
+    /// Whether the chart has a category and a value axis.
+    fn has_axes(self) -> bool {
+        !matches!(
+            self,
+            Self::Pie | Self::Pie3D | Self::Doughnut | Self::OfPie(_)
+        )
+    }
+
+    /// Whether the chart also has a series axis.
+    fn has_series_axis(self) -> bool {
+        matches!(self, Self::Surface { .. } | Self::Surface3D { .. })
+    }
+}
+
+fn string_val(val: &str) -> StringVal {
+    StringVal {
+        val: val.to_string(),
+    }
+}
+
+/// Build the `c:barChart` element of a 2D bar or column chart. Stacked bars overlap fully;
+/// without `c:overlap` the segments of a stack are drawn side by side.
+fn bar_chart(
+    direction: BarDirection,
+    grouping: Grouping,
+    series: Vec<Series>,
+    ax_ids: Vec<UintVal>,
+) -> BarChart {
+    BarChart {
+        bar_dir: string_val(direction.as_str()),
+        grouping: string_val(grouping.as_str()),
+        series,
+        overlap: grouping.is_stacked().then_some(IntVal { val: 100 }),
+        ax_ids,
+        ..BarChart::default()
+    }
+}
+
+/// Convert the configured series with `build`, which receives the series position.
+fn map_series<T>(config: &ChartConfig, build: impl Fn(u32, &ChartSeries) -> T) -> Vec<T> {
+    (0..)
+        .zip(&config.series)
+        .map(|(i, s)| build(i, s))
+        .collect()
+}
+
+/// Build the plot area: the chart elements of the configured type and their axes.
 fn build_plot_area(config: &ChartConfig) -> PlotArea {
-    let ct = &config.chart_type;
-    let no_axes = is_no_axis_chart(ct);
-    let (cat_ax, val_ax) = if no_axes {
-        (None, None)
-    } else {
-        build_standard_axes()
-    };
-    let ser_ax = if needs_ser_ax(ct) {
-        Some(build_ser_ax())
-    } else {
-        None
-    };
-    let ax_ids = if no_axes {
-        vec![]
-    } else if needs_ser_ax(ct) {
-        surface_ax_ids()
-    } else {
-        standard_ax_ids()
-    };
-
-    let xml_series: Vec<Series> = config
-        .series
-        .iter()
-        .enumerate()
-        .map(|(i, s)| build_series(i as u32, s))
-        .collect();
-
+    let kind = PlotKind::of(&config.chart_type);
     let mut plot_area = PlotArea {
         layout: Some(Layout {}),
-        bar_chart: None,
-        bar_3d_chart: None,
-        line_chart: None,
-        line_3d_chart: None,
-        pie_chart: None,
-        pie_3d_chart: None,
-        doughnut_chart: None,
-        area_chart: None,
-        area_3d_chart: None,
-        scatter_chart: None,
-        bubble_chart: None,
-        radar_chart: None,
-        stock_chart: None,
-        surface_chart: None,
-        surface_3d_chart: None,
-        of_pie_chart: None,
-        cat_ax,
-        val_ax,
-        additional_val_axes: vec![],
-        ser_ax,
+        ..PlotArea::default()
     };
+    let mut ax_ids = vec![];
+    if kind.has_axes() {
+        (plot_area.cat_ax, plot_area.val_ax) = build_standard_axes();
+        ax_ids = standard_ax_ids();
+    }
+    if kind.has_series_axis() {
+        plot_area.ser_ax = Some(build_ser_ax());
+        ax_ids.push(UintVal { val: 3 });
+    }
+    let mut series = map_series(config, build_series);
 
-    match ct {
-        ChartType::Col => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
+    match kind {
+        PlotKind::Bar(direction, grouping) => {
+            plot_area.bar_chart = Some(bar_chart(direction, grouping, series, ax_ids));
+        }
+        PlotKind::Bar3D(direction, grouping, shape) => {
+            plot_area.bar_3d_chart = Some(Bar3DChart {
+                bar_dir: string_val(direction.as_str()),
+                grouping: string_val(grouping.as_str()),
+                series,
+                shape: shape.map(string_val),
                 ax_ids,
             });
         }
-        ChartType::ColStacked => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::ColPercentStacked => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Bar => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::BarStacked => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::BarPercentStacked => {
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Line => {
+        PlotKind::ColumnLine(grouping) => {
+            let line_series = series.split_off(series.len().div_ceil(2));
+            plot_area.bar_chart = Some(bar_chart(
+                BarDirection::Column,
+                grouping,
+                series,
+                ax_ids.clone(),
+            ));
             plot_area.line_chart = Some(LineChart {
-                grouping: StringVal {
-                    val: "standard".into(),
-                },
-                series: xml_series,
+                grouping: string_val(Grouping::Standard.as_str()),
+                series: line_series,
                 ax_ids,
             });
         }
-        ChartType::LineStacked => {
+        PlotKind::Line(grouping) => {
             plot_area.line_chart = Some(LineChart {
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
+                grouping: string_val(grouping.as_str()),
+                series,
                 ax_ids,
             });
         }
-        ChartType::LinePercentStacked => {
-            plot_area.line_chart = Some(LineChart {
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Line3D => {
+        PlotKind::Line3D(grouping) => {
             plot_area.line_3d_chart = Some(Line3DChart {
-                grouping: StringVal {
-                    val: "standard".into(),
-                },
-                series: xml_series,
+                grouping: string_val(grouping.as_str()),
+                series,
                 ax_ids,
             });
         }
-        ChartType::Pie => {
-            plot_area.pie_chart = Some(PieChart { series: xml_series });
+        PlotKind::Area(grouping) => {
+            plot_area.area_chart = Some(AreaChart {
+                grouping: string_val(grouping.as_str()),
+                series,
+                ax_ids,
+            });
         }
-        ChartType::Pie3D => {
-            plot_area.pie_3d_chart = Some(Pie3DChart { series: xml_series });
+        PlotKind::Area3D(grouping) => {
+            plot_area.area_3d_chart = Some(Area3DChart {
+                grouping: string_val(grouping.as_str()),
+                series,
+                ax_ids,
+            });
         }
-        ChartType::Doughnut => {
+        PlotKind::Pie => plot_area.pie_chart = Some(PieChart { series }),
+        PlotKind::Pie3D => plot_area.pie_3d_chart = Some(Pie3DChart { series }),
+        PlotKind::Doughnut => {
             plot_area.doughnut_chart = Some(DoughnutChart {
-                series: xml_series,
+                series,
                 hole_size: Some(UintVal { val: 50 }),
             });
         }
-        ChartType::Area => {
-            plot_area.area_chart = Some(AreaChart {
-                grouping: StringVal {
-                    val: "standard".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::AreaStacked => {
-            plot_area.area_chart = Some(AreaChart {
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::AreaPercentStacked => {
-            plot_area.area_chart = Some(AreaChart {
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Area3D => {
-            plot_area.area_3d_chart = Some(Area3DChart {
-                grouping: StringVal {
-                    val: "standard".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Area3DStacked => {
-            plot_area.area_3d_chart = Some(Area3DChart {
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Area3DPercentStacked => {
-            plot_area.area_3d_chart = Some(Area3DChart {
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Col3D => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Col3DStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Col3DPercentStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Bar3D => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Bar3DStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Bar3DPercentStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "bar".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                shape: None,
-                ax_ids,
-            });
-        }
-        ChartType::Scatter => {
-            let ss: Vec<ScatterSeries> = config
-                .series
-                .iter()
-                .enumerate()
-                .map(|(i, s)| build_scatter_series(i as u32, s))
-                .collect();
-            plot_area.scatter_chart = Some(ScatterChart {
-                scatter_style: StringVal {
-                    val: "lineMarker".into(),
-                },
-                series: ss,
-                ax_ids,
-            });
-        }
-        ChartType::ScatterLine => {
-            let ss: Vec<ScatterSeries> = config
-                .series
-                .iter()
-                .enumerate()
-                .map(|(i, s)| build_scatter_series(i as u32, s))
-                .collect();
-            plot_area.scatter_chart = Some(ScatterChart {
-                scatter_style: StringVal { val: "line".into() },
-                series: ss,
-                ax_ids,
-            });
-        }
-        ChartType::ScatterSmooth => {
-            let ss: Vec<ScatterSeries> = config
-                .series
-                .iter()
-                .enumerate()
-                .map(|(i, s)| build_scatter_series(i as u32, s))
-                .collect();
-            plot_area.scatter_chart = Some(ScatterChart {
-                scatter_style: StringVal {
-                    val: "smoothMarker".into(),
-                },
-                series: ss,
-                ax_ids,
-            });
-        }
-        ChartType::Bubble => {
-            let bs: Vec<BubbleSeries> = config
-                .series
-                .iter()
-                .enumerate()
-                .map(|(i, s)| build_bubble_series(i as u32, s, false))
-                .collect();
-            plot_area.bubble_chart = Some(BubbleChart { series: bs, ax_ids });
-        }
-        ChartType::Bubble3D => {
-            let bs: Vec<BubbleSeries> = config
-                .series
-                .iter()
-                .enumerate()
-                .map(|(i, s)| build_bubble_series(i as u32, s, true))
-                .collect();
-            plot_area.bubble_chart = Some(BubbleChart { series: bs, ax_ids });
-        }
-        ChartType::Radar => {
-            plot_area.radar_chart = Some(RadarChart {
-                radar_style: StringVal {
-                    val: "standard".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::RadarFilled => {
-            plot_area.radar_chart = Some(RadarChart {
-                radar_style: StringVal {
-                    val: "filled".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::RadarMarker => {
-            plot_area.radar_chart = Some(RadarChart {
-                radar_style: StringVal {
-                    val: "marker".into(),
-                },
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::StockHLC => {
-            plot_area.stock_chart = Some(StockChart {
-                series: xml_series,
-                hi_low_lines: Some(HighLowLines {}),
-                up_down_bars: None,
-                ax_ids,
-            });
-        }
-        ChartType::StockOHLC => {
-            plot_area.stock_chart = Some(StockChart {
-                series: xml_series,
-                hi_low_lines: Some(HighLowLines {}),
-                up_down_bars: Some(UpDownBars {}),
-                ax_ids,
-            });
-        }
-        ChartType::StockVHLC | ChartType::StockVOHLC => {
-            let (volume_series, stock_series) = match xml_series.split_first() {
-                Some((volume, stock)) => (vec![volume.clone()], stock.to_vec()),
-                None => (vec![], vec![]),
-            };
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: volume_series,
-                ax_ids: volume_ax_ids(),
-            });
-            plot_area.additional_val_axes.push(build_volume_val_ax());
-            plot_area.stock_chart = Some(StockChart {
-                series: stock_series,
-                hi_low_lines: Some(HighLowLines {}),
-                up_down_bars: matches!(ct, ChartType::StockVOHLC).then_some(UpDownBars {}),
-                ax_ids,
-            });
-        }
-        ChartType::Surface => {
-            plot_area.surface_chart = Some(SurfaceChart {
-                wireframe: None,
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::SurfaceWireframe => {
-            plot_area.surface_chart = Some(SurfaceChart {
-                wireframe: Some(BoolVal { val: true }),
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::Surface3D => {
-            plot_area.surface_3d_chart = Some(Surface3DChart {
-                wireframe: None,
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::SurfaceWireframe3D => {
-            plot_area.surface_3d_chart = Some(Surface3DChart {
-                wireframe: Some(BoolVal { val: true }),
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::PieOfPie => {
+        PlotKind::OfPie(of_pie_type) => {
             plot_area.of_pie_chart = Some(OfPieChart {
-                of_pie_type: StringVal { val: "pie".into() },
-                series: xml_series,
+                of_pie_type: string_val(of_pie_type),
+                series,
                 ser_lines: Some(SerLines {}),
             });
         }
-        ChartType::BarOfPie => {
-            plot_area.of_pie_chart = Some(OfPieChart {
-                of_pie_type: StringVal { val: "bar".into() },
-                series: xml_series,
-                ser_lines: Some(SerLines {}),
-            });
-        }
-        ChartType::Col3DCone => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal { val: "cone".into() }),
+        PlotKind::Scatter(style) => {
+            plot_area.scatter_chart = Some(ScatterChart {
+                scatter_style: string_val(style),
+                series: map_series(config, build_scatter_series),
                 ax_ids,
             });
         }
-        ChartType::Col3DConeStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal { val: "cone".into() }),
+        PlotKind::Bubble { bubble_3d } => {
+            plot_area.bubble_chart = Some(BubbleChart {
+                series: map_series(config, |i, s| build_bubble_series(i, s, bubble_3d)),
                 ax_ids,
             });
         }
-        ChartType::Col3DConePercentStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal { val: "cone".into() }),
+        PlotKind::Radar(style) => {
+            plot_area.radar_chart = Some(RadarChart {
+                radar_style: string_val(style),
+                series,
                 ax_ids,
             });
         }
-        ChartType::Col3DPyramid => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "pyramid".into(),
-                }),
+        PlotKind::Stock {
+            volume,
+            up_down_bars,
+        } => {
+            if volume {
+                let price_series = series.split_off(series.len().min(1));
+                let volume_series = std::mem::replace(&mut series, price_series);
+                plot_area.bar_chart = Some(bar_chart(
+                    BarDirection::Column,
+                    Grouping::Clustered,
+                    volume_series,
+                    volume_ax_ids(),
+                ));
+                plot_area.additional_val_axes.push(build_volume_val_ax());
+            }
+            plot_area.stock_chart = Some(StockChart {
+                series,
+                hi_low_lines: Some(HighLowLines {}),
+                up_down_bars: up_down_bars.then_some(UpDownBars {}),
                 ax_ids,
             });
         }
-        ChartType::Col3DPyramidStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "pyramid".into(),
-                }),
-                ax_ids,
-            });
-        }
-        ChartType::Col3DPyramidPercentStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "pyramid".into(),
-                }),
-                ax_ids,
-            });
-        }
-        ChartType::Col3DCylinder => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "clustered".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "cylinder".into(),
-                }),
-                ax_ids,
-            });
-        }
-        ChartType::Col3DCylinderStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "stacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "cylinder".into(),
-                }),
-                ax_ids,
-            });
-        }
-        ChartType::Col3DCylinderPercentStacked => {
-            plot_area.bar_3d_chart = Some(Bar3DChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: "percentStacked".into(),
-                },
-                series: xml_series,
-                shape: Some(StringVal {
-                    val: "cylinder".into(),
-                }),
-                ax_ids,
-            });
-        }
-        ChartType::Contour => {
+        PlotKind::Surface { wireframe } => {
             plot_area.surface_chart = Some(SurfaceChart {
-                wireframe: Some(BoolVal { val: false }),
-                series: xml_series,
+                wireframe: wireframe.map(|val| BoolVal { val }),
+                series,
                 ax_ids,
             });
         }
-        ChartType::WireframeContour => {
-            plot_area.surface_chart = Some(SurfaceChart {
-                wireframe: Some(BoolVal { val: true }),
-                series: xml_series,
-                ax_ids,
-            });
-        }
-        ChartType::ColLine | ChartType::ColLineStacked | ChartType::ColLinePercentStacked => {
-            let grouping = match ct {
-                ChartType::ColLineStacked => "stacked",
-                ChartType::ColLinePercentStacked => "percentStacked",
-                _ => "clustered",
-            };
-            let total = xml_series.len();
-            let bar_count = total.div_ceil(2);
-            let bar_series: Vec<Series> = xml_series.iter().take(bar_count).cloned().collect();
-            let line_series: Vec<Series> = xml_series.iter().skip(bar_count).cloned().collect();
-            plot_area.bar_chart = Some(BarChart {
-                bar_dir: StringVal { val: "col".into() },
-                grouping: StringVal {
-                    val: grouping.into(),
-                },
-                series: bar_series,
-                ax_ids: ax_ids.clone(),
-            });
-            plot_area.line_chart = Some(LineChart {
-                grouping: StringVal {
-                    val: "standard".into(),
-                },
-                series: line_series,
+        PlotKind::Surface3D { wireframe } => {
+            plot_area.surface_3d_chart = Some(Surface3DChart {
+                wireframe: wireframe.map(|val| BoolVal { val }),
+                series,
                 ax_ids,
             });
         }
@@ -1209,35 +925,139 @@ mod tests {
         assert_eq!(bar.grouping.val, "clustered");
     }
 
-    #[test]
-    fn test_bar_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::BarStacked));
-        let bar = cs.chart.plot_area.bar_chart.unwrap();
-        assert_eq!(bar.bar_dir.val, "bar");
-        assert_eq!(bar.grouping.val, "stacked");
+    /// Names the chart elements of a plot area with the settings that tell chart types apart.
+    fn describe(plot: &PlotArea) -> String {
+        let mut charts = vec![];
+        if let Some(bar) = &plot.bar_chart {
+            let overlap = match &bar.overlap {
+                Some(overlap) => format!(" overlap={}", overlap.val),
+                None => String::new(),
+            };
+            charts.push(format!(
+                "bar {} {}{overlap}",
+                bar.bar_dir.val, bar.grouping.val
+            ));
+        }
+        if let Some(bar) = &plot.bar_3d_chart {
+            let shape = bar.shape.as_ref().map_or("box", |shape| &shape.val);
+            charts.push(format!(
+                "bar3D {} {} {shape}",
+                bar.bar_dir.val, bar.grouping.val
+            ));
+        }
+        if let Some(line) = &plot.line_chart {
+            charts.push(format!("line {}", line.grouping.val));
+        }
+        if let Some(area) = &plot.area_chart {
+            charts.push(format!("area {}", area.grouping.val));
+        }
+        if let Some(area) = &plot.area_3d_chart {
+            charts.push(format!("area3D {}", area.grouping.val));
+        }
+        if let Some(stock) = &plot.stock_chart {
+            let mut text = "stock".to_string();
+            if stock.hi_low_lines.is_some() {
+                text.push_str(" hiLow");
+            }
+            if stock.up_down_bars.is_some() {
+                text.push_str(" upDown");
+            }
+            charts.push(text);
+        }
+        charts.join(" + ")
     }
 
     #[test]
-    fn test_col_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::ColStacked));
-        let bar = cs.chart.plot_area.bar_chart.unwrap();
-        assert_eq!(bar.bar_dir.val, "col");
-        assert_eq!(bar.grouping.val, "stacked");
-    }
-
-    #[test]
-    fn test_col_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::ColPercentStacked));
-        let bar = cs.chart.plot_area.bar_chart.unwrap();
-        assert_eq!(bar.grouping.val, "percentStacked");
-    }
-
-    #[test]
-    fn test_bar_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::BarPercentStacked));
-        let bar = cs.chart.plot_area.bar_chart.unwrap();
-        assert_eq!(bar.bar_dir.val, "bar");
-        assert_eq!(bar.grouping.val, "percentStacked");
+    fn test_stacked_3d_and_stock_variants() {
+        // Chart type, its plot area, and whether a 3D view is added.
+        let cases = [
+            (ChartType::ColStacked, "bar col stacked overlap=100", false),
+            (
+                ChartType::ColPercentStacked,
+                "bar col percentStacked overlap=100",
+                false,
+            ),
+            (ChartType::BarStacked, "bar bar stacked overlap=100", false),
+            (
+                ChartType::BarPercentStacked,
+                "bar bar percentStacked overlap=100",
+                false,
+            ),
+            (ChartType::Col3DStacked, "bar3D col stacked box", true),
+            (
+                ChartType::Col3DPercentStacked,
+                "bar3D col percentStacked box",
+                true,
+            ),
+            (ChartType::Bar3D, "bar3D bar clustered box", true),
+            (ChartType::Bar3DStacked, "bar3D bar stacked box", true),
+            (
+                ChartType::Bar3DPercentStacked,
+                "bar3D bar percentStacked box",
+                true,
+            ),
+            (ChartType::Col3DCone, "bar3D col clustered cone", true),
+            (ChartType::Col3DConeStacked, "bar3D col stacked cone", true),
+            (
+                ChartType::Col3DConePercentStacked,
+                "bar3D col percentStacked cone",
+                true,
+            ),
+            (ChartType::Col3DPyramid, "bar3D col clustered pyramid", true),
+            (
+                ChartType::Col3DPyramidStacked,
+                "bar3D col stacked pyramid",
+                true,
+            ),
+            (
+                ChartType::Col3DPyramidPercentStacked,
+                "bar3D col percentStacked pyramid",
+                true,
+            ),
+            (
+                ChartType::Col3DCylinder,
+                "bar3D col clustered cylinder",
+                true,
+            ),
+            (
+                ChartType::Col3DCylinderStacked,
+                "bar3D col stacked cylinder",
+                true,
+            ),
+            (
+                ChartType::Col3DCylinderPercentStacked,
+                "bar3D col percentStacked cylinder",
+                true,
+            ),
+            (ChartType::LineStacked, "line stacked", false),
+            (ChartType::LinePercentStacked, "line percentStacked", false),
+            (ChartType::AreaStacked, "area stacked", false),
+            (ChartType::AreaPercentStacked, "area percentStacked", false),
+            (ChartType::Area3D, "area3D standard", true),
+            (ChartType::Area3DStacked, "area3D stacked", true),
+            (
+                ChartType::Area3DPercentStacked,
+                "area3D percentStacked",
+                true,
+            ),
+            (ChartType::StockHLC, "stock hiLow", false),
+            (ChartType::StockOHLC, "stock hiLow upDown", false),
+            (
+                ChartType::StockVHLC,
+                "bar col clustered + stock hiLow",
+                false,
+            ),
+            (
+                ChartType::StockVOHLC,
+                "bar col clustered + stock hiLow upDown",
+                false,
+            ),
+        ];
+        for (chart_type, plot, has_view_3d) in cases {
+            let cs = build_chart_xml(&mc(chart_type.clone()));
+            assert_eq!(describe(&cs.chart.plot_area), plot, "{chart_type:?}");
+            assert_eq!(cs.chart.view_3d.is_some(), has_view_3d, "{chart_type:?}");
+        }
     }
 
     #[test]
@@ -1410,123 +1230,13 @@ mod tests {
     }
 
     #[test]
-    fn test_area_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::AreaStacked));
-        assert_eq!(
-            cs.chart.plot_area.area_chart.unwrap().grouping.val,
-            "stacked"
-        );
-    }
-
-    #[test]
-    fn test_area_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::AreaPercentStacked));
-        assert_eq!(
-            cs.chart.plot_area.area_chart.unwrap().grouping.val,
-            "percentStacked"
-        );
-    }
-
-    #[test]
-    fn test_area_3d() {
-        let cs = build_chart_xml(&mc(ChartType::Area3D));
-        assert!(cs.chart.view_3d.is_some());
-        assert_eq!(
-            cs.chart.plot_area.area_3d_chart.unwrap().grouping.val,
-            "standard"
-        );
-    }
-
-    #[test]
-    fn test_area_3d_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Area3DStacked));
-        assert!(cs.chart.view_3d.is_some());
-        assert_eq!(
-            cs.chart.plot_area.area_3d_chart.unwrap().grouping.val,
-            "stacked"
-        );
-    }
-
-    #[test]
-    fn test_area_3d_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Area3DPercentStacked));
-        assert!(cs.chart.view_3d.is_some());
-        assert_eq!(
-            cs.chart.plot_area.area_3d_chart.unwrap().grouping.val,
-            "percentStacked"
-        );
-    }
-
-    #[test]
     fn test_col_3d() {
         let cs = build_chart_xml(&mc(ChartType::Col3D));
         assert!(cs.chart.view_3d.is_some());
         let b = cs.chart.plot_area.bar_3d_chart.unwrap();
         assert_eq!(b.bar_dir.val, "col");
         assert_eq!(b.grouping.val, "clustered");
-    }
-
-    #[test]
-    fn test_col_3d_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DStacked));
-        assert_eq!(
-            cs.chart.plot_area.bar_3d_chart.unwrap().grouping.val,
-            "stacked"
-        );
-    }
-
-    #[test]
-    fn test_col_3d_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DPercentStacked));
-        assert_eq!(
-            cs.chart.plot_area.bar_3d_chart.unwrap().grouping.val,
-            "percentStacked"
-        );
-    }
-
-    #[test]
-    fn test_bar_3d() {
-        let cs = build_chart_xml(&mc(ChartType::Bar3D));
-        assert!(cs.chart.view_3d.is_some());
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.bar_dir.val, "bar");
-        assert_eq!(b.grouping.val, "clustered");
-    }
-
-    #[test]
-    fn test_bar_3d_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Bar3DStacked));
-        assert_eq!(
-            cs.chart.plot_area.bar_3d_chart.unwrap().grouping.val,
-            "stacked"
-        );
-    }
-
-    #[test]
-    fn test_bar_3d_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Bar3DPercentStacked));
-        assert_eq!(
-            cs.chart.plot_area.bar_3d_chart.unwrap().grouping.val,
-            "percentStacked"
-        );
-    }
-
-    #[test]
-    fn test_line_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::LineStacked));
-        assert_eq!(
-            cs.chart.plot_area.line_chart.unwrap().grouping.val,
-            "stacked"
-        );
-    }
-
-    #[test]
-    fn test_line_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::LinePercentStacked));
-        assert_eq!(
-            cs.chart.plot_area.line_chart.unwrap().grouping.val,
-            "percentStacked"
-        );
+        assert!(b.shape.is_none());
     }
 
     #[test]
@@ -1677,30 +1387,6 @@ mod tests {
             cs.chart.plot_area.radar_chart.unwrap().radar_style.val,
             "marker"
         );
-    }
-
-    #[test]
-    fn test_stock_hlc() {
-        let cs = build_chart_xml(&mc(ChartType::StockHLC));
-        assert!(cs.chart.plot_area.stock_chart.is_some());
-    }
-
-    #[test]
-    fn test_stock_ohlc() {
-        let cs = build_chart_xml(&mc(ChartType::StockOHLC));
-        assert!(cs.chart.plot_area.stock_chart.is_some());
-    }
-
-    #[test]
-    fn test_stock_vhlc() {
-        let cs = build_chart_xml(&mc(ChartType::StockVHLC));
-        assert!(cs.chart.plot_area.stock_chart.is_some());
-    }
-
-    #[test]
-    fn test_stock_vohlc() {
-        let cs = build_chart_xml(&mc(ChartType::StockVOHLC));
-        assert!(cs.chart.plot_area.stock_chart.is_some());
     }
 
     #[test]
@@ -1867,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn test_chart_type_enum_coverage() {
+    fn test_every_chart_type_builds_without_series() {
         let types = [
             ChartType::Col,
             ChartType::ColStacked,
@@ -2001,84 +1687,6 @@ mod tests {
     }
 
     #[test]
-    fn test_col_3d_cone() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DCone));
-        assert!(cs.chart.view_3d.is_some());
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.bar_dir.val, "col");
-        assert_eq!(b.grouping.val, "clustered");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cone");
-    }
-
-    #[test]
-    fn test_col_3d_cone_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DConeStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "stacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cone");
-    }
-
-    #[test]
-    fn test_col_3d_cone_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DConePercentStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "percentStacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cone");
-    }
-
-    #[test]
-    fn test_col_3d_pyramid() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DPyramid));
-        assert!(cs.chart.view_3d.is_some());
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.bar_dir.val, "col");
-        assert_eq!(b.grouping.val, "clustered");
-        assert_eq!(b.shape.as_ref().unwrap().val, "pyramid");
-    }
-
-    #[test]
-    fn test_col_3d_pyramid_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DPyramidStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "stacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "pyramid");
-    }
-
-    #[test]
-    fn test_col_3d_pyramid_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DPyramidPercentStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "percentStacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "pyramid");
-    }
-
-    #[test]
-    fn test_col_3d_cylinder() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DCylinder));
-        assert!(cs.chart.view_3d.is_some());
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.bar_dir.val, "col");
-        assert_eq!(b.grouping.val, "clustered");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cylinder");
-    }
-
-    #[test]
-    fn test_col_3d_cylinder_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DCylinderStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "stacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cylinder");
-    }
-
-    #[test]
-    fn test_col_3d_cylinder_percent_stacked() {
-        let cs = build_chart_xml(&mc(ChartType::Col3DCylinderPercentStacked));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert_eq!(b.grouping.val, "percentStacked");
-        assert_eq!(b.shape.as_ref().unwrap().val, "cylinder");
-    }
-
-    #[test]
     fn test_contour() {
         let cs = build_chart_xml(&mc(ChartType::Contour));
         assert!(cs.chart.plot_area.surface_chart.is_some());
@@ -2123,12 +1731,5 @@ mod tests {
         let cs = build_chart_xml(&mc(ChartType::Bubble));
         let b = cs.chart.plot_area.bubble_chart.unwrap();
         assert!(b.series[0].bubble_3d.is_none());
-    }
-
-    #[test]
-    fn test_col_3d_no_shape() {
-        let cs = build_chart_xml(&mc(ChartType::Col3D));
-        let b = cs.chart.plot_area.bar_3d_chart.unwrap();
-        assert!(b.shape.is_none());
     }
 }

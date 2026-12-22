@@ -253,6 +253,15 @@ pub struct BarChart {
     #[serde(rename = "c:ser", default)]
     pub series: Vec<Series>,
 
+    /// Gap between bar clusters, as a percentage of the bar width (0 to 500).
+    #[serde(rename = "c:gapWidth", skip_serializing_if = "Option::is_none")]
+    pub gap_width: Option<UintVal>,
+
+    /// Overlap of the bars in a cluster, as a percentage of the bar width (-100 to 100).
+    /// Stacked bars need 100 to share one column.
+    #[serde(rename = "c:overlap", skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<IntVal>,
+
     #[serde(rename = "c:axId", default)]
     pub ax_ids: Vec<UintVal>,
 }
@@ -268,6 +277,8 @@ impl Default for BarChart {
                 val: "clustered".to_string(),
             },
             series: Vec::new(),
+            gap_width: None,
+            overlap: None,
             ax_ids: Vec::new(),
         }
     }
@@ -791,6 +802,30 @@ mod tests {
         let xml = quick_xml::se::to_string(&bar).unwrap();
         assert!(xml.contains("col"));
         assert!(xml.contains("clustered"));
+    }
+
+    #[test]
+    fn test_bar_chart_writes_gap_width_and_overlap_between_series_and_axes() {
+        let bar = BarChart {
+            series: vec![Series {
+                idx: UintVal { val: 0 },
+                order: UintVal { val: 0 },
+                tx: None,
+                cat: None,
+                val: None,
+            }],
+            gap_width: Some(UintVal { val: 75 }),
+            overlap: Some(IntVal { val: -10 }),
+            ax_ids: vec![UintVal { val: 1 }],
+            ..Default::default()
+        };
+        let xml = quick_xml::se::to_string(&bar).unwrap();
+        assert!(
+            xml.ends_with(
+                "</c:ser><c:gapWidth val=\"75\"/><c:overlap val=\"-10\"/><c:axId val=\"1\"/></BarChart>"
+            ),
+            "{xml}"
+        );
     }
 
     #[test]
