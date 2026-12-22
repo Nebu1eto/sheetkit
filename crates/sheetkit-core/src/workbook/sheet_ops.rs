@@ -1,8 +1,12 @@
 use super::aux::{internal_target, is_external, rels_path_to_owner};
 use super::drawing_doc::{DrawingDoc, DrawingIndex};
+use super::ref_holders::SheetNameEdit;
 use super::*;
+use active_sheet::select_streamed_tab;
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
+use sheetkit_xml::workbook::DefinedName;
 
+mod active_sheet;
 mod rows_cols;
 mod structural;
 #[cfg(test)]
@@ -214,6 +218,39 @@ fn clone_threaded_comments_with_new_ids(
     cloned
 }
 
+/// What [`Workbook::copy_sheet`] adds to the workbook, apart from the notes,
+/// threads and controls.
+struct SheetCopy {
+    worksheet: WorksheetXml,
+    streamed: Option<crate::stream::StreamedSheetData>,
+    /// The relationships that keep their IDs. Their targets are those of the
+    /// source until the copy has a path.
+    relationships: Relationships,
+    /// The new part of each relationship to one, by relationship ID.
+    part_paths: HashMap<String, String>,
+    drawing: Option<DrawingCopy>,
+    tables: Vec<(String, sheetkit_xml::table::TableXml)>,
+    /// Source path, new path and content of printer settings.
+    printer_settings: Vec<(String, String, Vec<u8>)>,
+    /// The names of the source sheet, still under its index.
+    local_names: Vec<DefinedName>,
+}
+
+/// A cloned drawing with the parts that it shows, under new paths.
+struct DrawingCopy {
+    path: String,
+    drawing: DrawingDoc,
+    relationships: Relationships,
+    charts: Vec<(String, ChartCopy)>,
+    images: Vec<(String, Vec<u8>)>,
+}
+
+/// A cloned chart in the form in which the workbook holds its original.
+enum ChartCopy {
+    Typed(Box<ChartSpace>),
+    Raw(Vec<u8>),
+}
+
 impl Workbook {
     /// Extend the per-sheet vectors for the empty worksheet that was just
     /// appended to `worksheets`, the workbook part and its relationships.
@@ -312,13 +349,31 @@ impl Workbook {
 
     /// Delete a worksheet by name.
     ///
-    /// Returns [`Error::InvalidArgument`] for a chart, dialog or macro sheet.
+    /// References to the sheet become `#REF!` in formulas, defined names,
+    /// validations, conditional formats, links, sparklines, tables, charts and
+    /// form controls. A reference to a range of sheets that starts or ends with
+    /// the deleted one shrinks. The names whose scope is the sheet go with it.
+    ///
+    /// An error changes nothing. Returns [`Error::InvalidArgument`] for a chart,
+    /// dialog or macro sheet, for the last visible sheet, and in the cases of
+    /// [`Workbook::set_sheet_name`].
     pub fn delete_sheet(&mut self, name: &str) -> Result<()> {
         let idx = self.sheet_index(name)?;
         self.assert_parallel_vecs_in_sync();
         if self.worksheets.len() <= 1 {
             return Err(Error::InvalidSheetName(
                 "cannot delete the last sheet in a workbook".into(),
+            ));
+        }
+        let is_visible = |entry: &sheetkit_xml::workbook::SheetEntry| {
+            use crate::sheet::SheetVisibility;
+            SheetVisibility::from_xml_str(entry.state.as_deref()) == SheetVisibility::Visible
+        };
+        let sheets = &self.workbook_xml.sheets.sheets;
+        let mut others = sheets.iter().enumerate().filter(|(other, _)| *other != idx);
+        if is_visible(&sheets[idx]) && !others.any(|(_, entry)| is_visible(entry)) {
+            return Err(Error::InvalidArgument(
+                "cannot delete the last visible sheet".into(),
             ));
         }
         if self.worksheet_rels.get(&idx).is_some_and(|rels| {
@@ -333,6 +388,11 @@ impl Workbook {
             ));
         }
         self.ensure_drawing_relationships_hydratable(idx)?;
+        let mut edit = SheetNameEdit::Delete {
+            name: name.to_string(),
+            sheets: self.sheet_names().into_iter().map(String::from).collect(),
+        };
+        self.check_sheet_names(&mut edit, Some(idx))?;
         self.hydrate_lifecycle_parts_for_delete(idx)?;
         let deleted_drawing_idx = self.ensure_owned_drawing_parsed(idx)?;
         let deleted_sheet_path = self.sheet_part_path(idx);
@@ -349,6 +409,7 @@ impl Workbook {
                 )
             })
             .collect();
+        self.apply_sheet_names(&mut edit, Some(idx))?;
 
         crate::sheet::delete_sheet(
             &mut self.workbook_xml,
@@ -368,6 +429,9 @@ impl Workbook {
                         *local_sheet_id -= 1;
                     }
                 }
+            }
+            if defined_names.defined_names.is_empty() {
+                self.workbook_xml.defined_names = None;
             }
         }
         if let Some(book_views) = &mut self.workbook_xml.book_views {
@@ -493,10 +557,10 @@ impl Workbook {
             sheetkit_xml::table::parse_table_xml(xml).is_ok()
         })?;
         parse_entries(AuxCategory::ThreadedComments, &|xml| {
-            super::io::xml_from_str::<sheetkit_xml::threaded_comment::ThreadedComments>(xml).is_ok()
+            sheetkit_xml::threaded_comment::parse_threaded_comments_xml(xml).is_ok()
         })?;
         parse_entries(AuxCategory::PersonList, &|xml| {
-            super::io::xml_from_str::<sheetkit_xml::threaded_comment::PersonList>(xml).is_ok()
+            sheetkit_xml::threaded_comment::parse_person_list_xml(xml).is_ok()
         })?;
         let owned_drawing = self.owned_drawing_path(deleted_sheet_idx);
         if let Some(drawing_path) = owned_drawing.as_deref() {
@@ -619,7 +683,6 @@ impl Workbook {
 
         // Validate every fallible parse before changing any workbook state.
         let comments = target(rel_types::COMMENTS);
-        let vml = self.note_vml_path(sheet_idx);
         let tables = target(rel_types::TABLE);
         let threaded = target(sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT);
         let drawings = target(rel_types::DRAWING);
@@ -635,16 +698,12 @@ impl Workbook {
                 };
                 let xml = std::str::from_utf8(bytes)
                     .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-                let valid =
-                    match parse {
-                        0 => sheetkit_xml::comments::parse_comments_xml(xml).is_ok(),
-                        1 => sheetkit_xml::table::parse_table_xml(xml).is_ok(),
-                        2 => super::io::xml_from_str::<
-                            sheetkit_xml::threaded_comment::ThreadedComments,
-                        >(xml)
-                        .is_ok(),
-                        _ => DrawingIndex::scan(path, bytes).is_ok(),
-                    };
+                let valid = match parse {
+                    0 => sheetkit_xml::comments::parse_comments_xml(xml).is_ok(),
+                    1 => sheetkit_xml::table::parse_table_xml(xml).is_ok(),
+                    2 => sheetkit_xml::threaded_comment::parse_threaded_comments_xml(xml).is_ok(),
+                    _ => DrawingIndex::scan(path, bytes).is_ok(),
+                };
                 if !valid {
                     super::io::check_element_budget()?;
                     return Err(Error::XmlDeserialize(format!(
@@ -697,20 +756,19 @@ impl Workbook {
                 let xml = std::str::from_utf8(&bytes)
                     .map_err(|error| Error::XmlParse(error.to_string()))?;
                 self.sheet_threaded_comments[sheet_idx] = Some(
-                    super::io::xml_from_str(xml)
+                    sheetkit_xml::threaded_comment::parse_threaded_comments_xml(xml)
                         .map_err(|error| Error::XmlDeserialize(error.to_string()))?,
                 );
             }
         }
-        if let Some(path) = vml {
-            if let Some(bytes) = self.deferred_parts.remove_path(AuxCategory::Vml, &path) {
-                let controls =
-                    crate::control::parse_form_control_configs(&String::from_utf8_lossy(&bytes));
-                self.sheet_vml[sheet_idx] = Some(bytes);
-                if self.sheet_form_controls[sheet_idx].is_empty() && !controls.is_empty() {
-                    self.sheet_form_controls[sheet_idx] = controls;
-                }
-            }
+        // Eager loading reads the drawing but not the controls in it.
+        self.load_note_vml(sheet_idx);
+        if let (Some(vml), true) = (
+            &self.sheet_vml[sheet_idx],
+            self.sheet_form_controls[sheet_idx].is_empty(),
+        ) {
+            self.sheet_form_controls[sheet_idx] =
+                crate::control::parse_form_control_configs(&String::from_utf8_lossy(vml));
         }
         for drawing_path in drawings {
             if let Some(bytes) = self
@@ -953,7 +1011,28 @@ impl Workbook {
     }
 
     /// Rename a sheet.
+    ///
+    /// Everything that names the sheet gets the new name: formulas, defined
+    /// names, validations, conditional formats, links, sparklines, tables,
+    /// charts, form controls and the sources of pivot tables. Text in string
+    /// literals and references to other workbooks stay as they are.
+    ///
+    /// An error changes nothing. A workbook opened with `sheet_rows` returns
+    /// [`Error::InvalidArgument`] when a sheet of the file refers to the renamed
+    /// one, and a workbook with streamed rows [`Error::StreamedSheetMutation`]
+    /// when these do, because such rows cannot be changed.
     pub fn set_sheet_name(&mut self, old_name: &str, new_name: &str) -> Result<()> {
+        let idx = crate::sheet::check_rename(&self.worksheets, old_name, new_name)?;
+        if old_name == new_name {
+            return Ok(());
+        }
+        let mut edit = SheetNameEdit::Rename {
+            old: self.worksheets[idx].0.clone(),
+            new: new_name.to_string(),
+        };
+        self.check_sheet_names(&mut edit, None)?;
+        self.apply_sheet_names(&mut edit, None)?;
+        self.rename_pivot_sources(&mut edit);
         crate::sheet::rename_sheet(
             &mut self.workbook_xml,
             &mut self.worksheets,
@@ -966,12 +1045,17 @@ impl Workbook {
 
     /// Copy a worksheet, returning the 0-based index of the new copy.
     ///
+    /// The copy gets the names whose scope is the source sheet, such as its print
+    /// area, with their references to the source changed to the copy, and its tab
+    /// is not selected.
+    ///
     /// Returns [`Error::InvalidArgument`] for a chart, dialog or macro sheet.
     pub fn copy_sheet(&mut self, source: &str, target: &str) -> Result<usize> {
         let _scope = self.aux_parse_scope();
         let src_idx = self.sheet_index(source)?;
         crate::sheet::validate_sheet_name(target)?;
-        if self.worksheets.iter().any(|(name, _)| name == target) {
+        let mut names = self.worksheets.iter().map(|(name, _)| name);
+        if names.any(|name| crate::sheet::sheet_names_equal(name, target)) {
             return Err(Error::SheetAlreadyExists {
                 name: target.to_string(),
             });
@@ -983,52 +1067,32 @@ impl Workbook {
         self.hydrate_sparklines_for_sheet(src_idx);
         self.ensure_hydrated(src_idx)?;
 
-        let cloned_streamed = self
-            .streamed_sheets
-            .get(&src_idx)
-            .map(crate::stream::StreamedSheetData::try_clone)
-            .transpose()?;
-        let mut cloned_worksheet = if let Some(worksheet) = self.worksheets[src_idx].1.get() {
-            worksheet.clone()
-        } else if let Some(raw) = self.raw_sheet_xml[src_idx].as_ref() {
-            let xml =
-                std::str::from_utf8(raw).map_err(|error| Error::XmlParse(error.to_string()))?;
-            super::io::xml_from_str(xml)
-                .map_err(|error| Error::XmlDeserialize(error.to_string()))?
-        } else {
-            WorksheetXml::default()
-        };
+        let occupied_paths = self.occupied_part_paths();
+        self.validate_sheet_copy(src_idx, &occupied_paths)?;
+        let copy = self.clone_sheet_parts(src_idx, target, &occupied_paths)?;
+        self.commit_sheet_copy(src_idx, target, copy, occupied_paths)
+    }
 
-        let source_rels = self
-            .worksheet_rels
-            .get(&src_idx)
-            .cloned()
-            .unwrap_or_else(crate::workbook_paths::default_relationships);
-        validate_worksheet_relationship_ids(&cloned_worksheet, &source_rels)?;
-        let has_rel_type = |rel_type: &str| {
-            source_rels
-                .relationships
-                .iter()
-                .any(|relationship| relationship.rel_type == rel_type)
-        };
-        let source_has_drawing = has_rel_type(rel_types::DRAWING);
-        let source_has_comments = has_rel_type(rel_types::COMMENTS);
-        let source_has_vml = has_rel_type(rel_types::VML_DRAWING);
-        let source_has_controls = has_rel_type(rel_types::CONTROL_PROPERTIES);
-        let source_has_tables = has_rel_type(rel_types::TABLE);
-        let source_has_threaded =
-            has_rel_type(sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT);
-        let occupied_aux_paths = self.occupied_part_paths();
-        for relationship in &source_rels.relationships {
-            let supported = relationship.rel_type == rel_types::HYPERLINK
-                || relationship.rel_type == rel_types::DRAWING
-                || relationship.rel_type == rel_types::COMMENTS
-                || relationship.rel_type == rel_types::VML_DRAWING
-                || relationship.rel_type == rel_types::CONTROL_PROPERTIES
-                || relationship.rel_type == rel_types::TABLE
-                || relationship.rel_type
-                    == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT;
-            if !supported {
+    /// Check that every relationship of the sheet at `src_idx` can be copied and
+    /// names a loaded part of the right type.
+    fn validate_sheet_copy(&self, src_idx: usize, occupied_paths: &HashSet<String>) -> Result<()> {
+        let no_relationships = default_relationships();
+        let relationships = self.worksheet_rels.get(&src_idx);
+        let relationships = relationships.unwrap_or(&no_relationships);
+        validate_worksheet_relationship_ids(self.worksheet_ref_by_index(src_idx)?, relationships)?;
+
+        for relationship in &relationships.relationships {
+            let supported = [
+                rel_types::HYPERLINK,
+                rel_types::DRAWING,
+                rel_types::COMMENTS,
+                rel_types::VML_DRAWING,
+                rel_types::CONTROL_PROPERTIES,
+                rel_types::TABLE,
+                rel_types::PRINTER_SETTINGS,
+                sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+            ];
+            if !supported.contains(&relationship.rel_type.as_str()) {
                 return Err(Error::InvalidArgument(format!(
                     "cannot copy unsupported worksheet relationship type '{}'",
                     relationship.rel_type
@@ -1043,326 +1107,346 @@ impl Workbook {
             }
         }
 
-        let source_sheet_path = self.sheet_part_path(src_idx);
-        let managed_rel_count = |rel_type: &str| {
-            source_rels
-                .relationships
-                .iter()
+        let sheet_path = self.sheet_part_path(src_idx);
+        let targets = |rel_type: &str| -> Vec<String> {
+            let relationships = relationships.relationships.iter();
+            relationships
                 .filter(|relationship| relationship.rel_type == rel_type)
-                .count()
+                .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
+                .collect()
         };
-        let content_type_matches = |path: &str, content_type: &str| {
-            self.content_types.overrides.iter().any(|entry| {
-                entry.part_name.trim_start_matches('/') == path
-                    && entry.content_type == content_type
-            })
+        let is_only_part = |rel_type: &str, content_type: &str, is_loaded: bool| match targets(
+            rel_type,
+        )
+        .as_slice()
+        {
+            [] => true,
+            [path] => is_loaded && self.has_content_type(path, content_type),
+            _ => false,
         };
-        if source_has_comments {
-            let relationship = source_rels
-                .relationships
-                .iter()
-                .find(|relationship| relationship.rel_type == rel_types::COMMENTS)
-                .unwrap();
-            let path = crate::workbook_paths::resolve_relationship_target(
-                &source_sheet_path,
-                &relationship.target,
-            );
-            if managed_rel_count(rel_types::COMMENTS) != 1
-                || self.sheet_comments[src_idx].is_none()
-                || !content_type_matches(&path, mime_types::COMMENTS)
-            {
-                return Err(Error::InvalidArgument(
-                    "worksheet comments relationship is unresolved".into(),
-                ));
-            }
-        }
-        if source_has_vml {
-            let relationship = source_rels
-                .relationships
-                .iter()
-                .find(|relationship| relationship.rel_type == rel_types::VML_DRAWING)
-                .unwrap();
-            let path = crate::workbook_paths::resolve_relationship_target(
-                &source_sheet_path,
-                &relationship.target,
-            );
-            let has_managed_vml = self.sheet_vml[src_idx].is_some()
-                || !self.sheet_form_controls[src_idx].is_empty()
-                || self.sheet_comments[src_idx].is_some();
-            if managed_rel_count(rel_types::VML_DRAWING) != 1
-                || !has_managed_vml
-                || !occupied_aux_paths.contains(&path)
-            {
-                return Err(Error::InvalidArgument(
-                    "worksheet VML relationship is unresolved".into(),
-                ));
-            }
-        }
-        if source_has_controls {
-            let control_relationships: Vec<&Relationship> = source_rels
-                .relationships
-                .iter()
-                .filter(|relationship| relationship.rel_type == rel_types::CONTROL_PROPERTIES)
-                .collect();
-            let all_resolved = control_relationships.iter().all(|relationship| {
-                let path = crate::workbook_paths::resolve_relationship_target(
-                    &source_sheet_path,
-                    &relationship.target,
-                );
-                self.unknown_parts
-                    .iter()
-                    .any(|(unknown_path, _)| unknown_path == &path)
-                    && content_type_matches(&path, mime_types::CONTROL_PROPERTIES)
-            });
-            if !all_resolved
-                || control_relationships.len() != self.sheet_form_controls[src_idx].len()
-            {
-                return Err(Error::InvalidArgument(
-                    "worksheet form-control relationships are unresolved".into(),
-                ));
-            }
-        }
-        if source_has_tables {
-            let table_relationships: Vec<&Relationship> = source_rels
-                .relationships
-                .iter()
-                .filter(|relationship| relationship.rel_type == rel_types::TABLE)
-                .collect();
-            let source_tables: Vec<&str> = self
-                .tables
-                .iter()
-                .filter(|(_, _, sheet_idx)| *sheet_idx == src_idx)
-                .map(|(path, _, _)| path.as_str())
-                .collect();
-            let all_resolved = table_relationships.iter().all(|relationship| {
-                let path = crate::workbook_paths::resolve_relationship_target(
-                    &source_sheet_path,
-                    &relationship.target,
-                );
-                source_tables.contains(&path.as_str())
-                    && content_type_matches(&path, mime_types::TABLE)
-            });
-            if !all_resolved || table_relationships.len() != source_tables.len() {
-                return Err(Error::InvalidArgument(
-                    "worksheet table relationship is unresolved".into(),
-                ));
-            }
-        }
-        if source_has_threaded {
-            let relationship = source_rels
-                .relationships
-                .iter()
-                .find(|relationship| {
-                    relationship.rel_type
-                        == sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT
-                })
-                .unwrap();
-            let path = crate::workbook_paths::resolve_relationship_target(
-                &source_sheet_path,
-                &relationship.target,
-            );
-            if managed_rel_count(sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT) != 1
-                || self.sheet_threaded_comments[src_idx].is_none()
-                || !content_type_matches(
-                    &path,
-                    sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE,
-                )
-            {
-                return Err(Error::InvalidArgument(
-                    "worksheet threaded-comment relationship is unresolved".into(),
-                ));
-            }
-        }
-        if source_has_drawing {
-            let drawing_relationships: Vec<&Relationship> = source_rels
-                .relationships
-                .iter()
-                .filter(|relationship| relationship.rel_type == rel_types::DRAWING)
-                .collect();
-            let mapped_drawing_path = self
-                .worksheet_drawings
-                .get(&src_idx)
-                .and_then(|drawing_idx| self.drawings.get(*drawing_idx))
-                .map(|(path, _)| path.as_str());
-            let resolved_path = drawing_relationships.first().map(|relationship| {
-                crate::workbook_paths::resolve_relationship_target(
-                    &source_sheet_path,
-                    &relationship.target,
-                )
-            });
-            if drawing_relationships.len() != 1
-                || resolved_path.as_deref() != mapped_drawing_path
-                || !resolved_path
-                    .as_deref()
-                    .is_some_and(|path| content_type_matches(path, mime_types::DRAWING))
-            {
-                return Err(Error::InvalidArgument(
-                    "worksheet drawing relationship is unresolved".into(),
-                ));
-            }
-        }
+        let is_unknown_part =
+            |path: &String| self.unknown_parts.iter().any(|(name, _)| name == path);
 
-        let mut cloned_drawing = None;
-        if source_has_drawing {
-            let drawing_idx = *self.worksheet_drawings.get(&src_idx).ok_or_else(|| {
-                Error::InvalidArgument("worksheet drawing relationship is unresolved".into())
-            })?;
-            let (source_drawing_path, source_drawing) =
-                self.drawings.get(drawing_idx).ok_or_else(|| {
-                    Error::InvalidArgument("worksheet drawing part is missing".into())
-                })?;
-            let new_drawing_path =
-                next_numbered_part_path("xl/drawings/drawing", ".xml", &occupied_aux_paths);
-            // A drawing that only holds shapes has no relationships.
-            let mut new_drawing_rels = self
-                .drawing_rels
-                .get(&drawing_idx)
-                .cloned()
-                .unwrap_or_else(default_relationships);
-            validate_drawing_relationship_ids(source_drawing, &new_drawing_rels)?;
-            let mut cloned_charts = Vec::new();
-            let mut cloned_images = Vec::new();
-            let mut reserved_chart_paths = occupied_aux_paths.clone();
-            let mut reserved_image_paths = occupied_aux_paths.clone();
-            for relationship in &mut new_drawing_rels.relationships {
-                // Linked files and hyperlinks name nothing in the package.
-                if is_external(relationship) || relationship.rel_type == rel_types::HYPERLINK {
-                    continue;
-                }
-                if relationship.rel_type == rel_types::IMAGE {
-                    let source_image_path = crate::workbook_paths::resolve_relationship_target(
-                        source_drawing_path,
-                        &relationship.target,
-                    );
-                    let (_, image_bytes) = self
-                        .images
-                        .iter()
-                        .find(|(path, _)| *path == source_image_path)
-                        .ok_or_else(|| {
-                            Error::InvalidArgument(format!(
-                                "drawing image target '{source_image_path}' is missing"
-                            ))
-                        })?;
-                    let extension = source_image_path
-                        .rsplit_once('.')
-                        .map(|(_, extension)| extension)
-                        .ok_or_else(|| {
-                            Error::InvalidArgument(format!(
-                                "drawing image target '{source_image_path}' has no extension"
-                            ))
-                        })?;
-                    let new_image_path = next_numbered_part_path(
-                        "xl/media/image",
-                        &format!(".{extension}"),
-                        &reserved_image_paths,
-                    );
-                    reserved_image_paths.insert(new_image_path.clone());
-                    cloned_images.push((new_image_path.clone(), image_bytes.clone()));
-                    relationship.target = crate::workbook_paths::relative_relationship_target(
-                        &new_drawing_path,
-                        &new_image_path,
-                    );
-                    continue;
-                }
-                if relationship.rel_type != rel_types::CHART {
-                    return Err(Error::InvalidArgument(format!(
-                        "cannot copy unsupported drawing relationship type '{}'",
-                        relationship.rel_type
-                    )));
-                }
-                let source_chart_path = crate::workbook_paths::resolve_relationship_target(
-                    source_drawing_path,
-                    &relationship.target,
-                );
-                let new_chart_path =
-                    next_numbered_part_path("xl/charts/chart", ".xml", &reserved_chart_paths);
-                if let Some((_, chart)) = self
-                    .charts
-                    .iter()
-                    .find(|(path, _)| *path == source_chart_path)
-                {
-                    cloned_charts.push((new_chart_path.clone(), Some(chart.clone()), None));
-                } else if let Some((_, raw)) = self
-                    .raw_charts
-                    .iter()
-                    .find(|(path, _)| *path == source_chart_path)
-                {
-                    cloned_charts.push((new_chart_path.clone(), None, Some(raw.clone())));
-                } else {
-                    return Err(Error::InvalidArgument(format!(
-                        "drawing chart target '{source_chart_path}' is missing"
-                    )));
-                }
-                reserved_chart_paths.insert(new_chart_path.clone());
-                relationship.target = crate::workbook_paths::relative_relationship_target(
-                    &new_drawing_path,
-                    &new_chart_path,
-                );
+        let has_notes = self.sheet_comments[src_idx].is_some();
+        let has_threads = self.sheet_threaded_comments[src_idx].is_some();
+        let controls = &self.sheet_form_controls[src_idx];
+        let has_vml = has_notes || self.sheet_vml[src_idx].is_some() || !controls.is_empty();
+        let vml = targets(rel_types::VML_DRAWING);
+        let vml_is_resolved = match vml.as_slice() {
+            [] => true,
+            [path] => {
+                has_vml
+                    && (occupied_paths.contains(path)
+                        || self.has_content_type(path, mime_types::VML_DRAWING))
             }
-            cloned_drawing = Some((
-                new_drawing_path,
-                source_drawing.clone(),
-                new_drawing_rels,
-                cloned_charts,
-                cloned_images,
-            ));
-        }
-
-        let max_table_id = self
-            .tables
-            .iter()
-            .map(|(_, table, _)| table.id)
-            .max()
-            .unwrap_or(0);
-        let mut reserved_table_paths = occupied_aux_paths.clone();
-        let mut cloned_tables = Vec::new();
-        let mut taken_table_names = self.taken_table_names();
-        for (offset, (_, source_table, _)) in self
+            _ => false,
+        };
+        let control_parts = targets(rel_types::CONTROL_PROPERTIES);
+        let controls_are_resolved = control_parts.is_empty()
+            || (control_parts.len() == controls.len()
+                && control_parts.iter().all(|path| {
+                    is_unknown_part(path)
+                        && self.has_content_type(path, mime_types::CONTROL_PROPERTIES)
+                }));
+        let table_parts = targets(rel_types::TABLE);
+        let source_tables: Vec<&String> = self
             .tables
             .iter()
             .filter(|(_, _, sheet_idx)| *sheet_idx == src_idx)
-            .enumerate()
-        {
-            let new_path =
-                next_numbered_part_path("xl/tables/table", ".xml", &reserved_table_paths);
-            reserved_table_paths.insert(new_path.clone());
-            let mut table = source_table.clone();
-            let id_increment = u32::try_from(offset)
-                .ok()
-                .and_then(|offset| offset.checked_add(1))
+            .map(|(path, _, _)| path)
+            .collect();
+        let tables_are_resolved = table_parts.is_empty()
+            || (table_parts.len() == source_tables.len()
+                && table_parts.iter().all(|path| {
+                    source_tables.contains(&path) && self.has_content_type(path, mime_types::TABLE)
+                }));
+        let drawing = self
+            .worksheet_drawings
+            .get(&src_idx)
+            .and_then(|drawing_idx| self.drawings.get(*drawing_idx));
+        let drawing_is_loaded =
+            targets(rel_types::DRAWING).first() == drawing.map(|(path, _)| path);
+
+        for (is_resolved, relationship) in [
+            (
+                is_only_part(rel_types::COMMENTS, mime_types::COMMENTS, has_notes),
+                "comments relationship is",
+            ),
+            (vml_is_resolved, "VML relationship is"),
+            (controls_are_resolved, "form-control relationships are"),
+            (tables_are_resolved, "table relationship is"),
+            (
+                is_only_part(
+                    sheetkit_xml::threaded_comment::REL_TYPE_THREADED_COMMENT,
+                    sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE,
+                    has_threads,
+                ),
+                "threaded-comment relationship is",
+            ),
+            (
+                is_only_part(rel_types::DRAWING, mime_types::DRAWING, drawing_is_loaded),
+                "drawing relationship is",
+            ),
+            (
+                targets(rel_types::PRINTER_SETTINGS)
+                    .iter()
+                    .all(is_unknown_part),
+                "printer settings relationship is",
+            ),
+        ] {
+            if !is_resolved {
+                return Err(Error::InvalidArgument(format!(
+                    "worksheet {relationship} unresolved"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the package declares `content_type` for the part at `path`, by its
+    /// name or, as Excel does for VML, by its extension.
+    fn has_content_type(&self, path: &str, content_type: &str) -> bool {
+        let overrides = self.content_types.overrides.iter();
+        let mut declared = overrides
+            .filter(|entry| entry.part_name.trim_start_matches('/') == path)
+            .peekable();
+        if declared.peek().is_some() {
+            return declared.any(|entry| entry.content_type == content_type);
+        }
+        let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+        self.content_types.defaults.iter().any(|entry| {
+            entry.extension.eq_ignore_ascii_case(extension) && entry.content_type == content_type
+        })
+    }
+
+    /// Clone what belongs to the sheet at `src_idx` under free part names for a
+    /// copy named `target`. Notes, threads and controls are cloned by
+    /// [`Self::commit_sheet_copy`], which cannot fail on them.
+    fn clone_sheet_parts(
+        &self,
+        src_idx: usize,
+        target: &str,
+        occupied_paths: &HashSet<String>,
+    ) -> Result<SheetCopy> {
+        let mut streamed = self
+            .streamed_sheets
+            .get(&src_idx)
+            .map(crate::stream::StreamedSheetData::try_clone)
+            .transpose()?;
+        if let Some(streamed) = &mut streamed {
+            select_streamed_tab(&mut streamed.sheet_views_xml, false);
+        }
+
+        let sheet_path = self.sheet_part_path(src_idx);
+        let mut relationships = self
+            .worksheet_rels
+            .get(&src_idx)
+            .cloned()
+            .unwrap_or_else(default_relationships);
+        relationships.relationships.retain(|relationship| {
+            [
+                rel_types::HYPERLINK,
+                rel_types::DRAWING,
+                rel_types::PRINTER_SETTINGS,
+            ]
+            .contains(&relationship.rel_type.as_str())
+        });
+        let drawing = self.clone_sheet_drawing(src_idx, occupied_paths)?;
+        let mut part_paths = HashMap::new();
+        let mut printer_settings = Vec::new();
+        let mut reserved_paths = occupied_paths.clone();
+        for relationship in &relationships.relationships {
+            if relationship.rel_type == rel_types::DRAWING {
+                let path = drawing.as_ref().map(|drawing| drawing.path.clone());
+                part_paths.extend(path.map(|path| (relationship.id.clone(), path)));
+            } else if relationship.rel_type == rel_types::PRINTER_SETTINGS {
+                let source_path = resolve_relationship_target(&sheet_path, &relationship.target);
+                let mut parts = self.unknown_parts.iter();
+                let Some((_, bytes)) = parts.find(|(path, _)| *path == source_path) else {
+                    continue;
+                };
+                let path = next_numbered_part_path(
+                    "xl/printerSettings/printerSettings",
+                    ".bin",
+                    &reserved_paths,
+                );
+                reserved_paths.insert(path.clone());
+                part_paths.insert(relationship.id.clone(), path.clone());
+                printer_settings.push((source_path, path, bytes.clone()));
+            }
+        }
+
+        let mut worksheet = self.worksheet_ref_by_index(src_idx)?.clone();
+        drop_unresolved_references(&mut worksheet, &relationships);
+        let views = worksheet.sheet_views.iter_mut();
+        for view in views.flat_map(|views| &mut views.sheet_views) {
+            view.tab_selected = None;
+        }
+
+        let edit = SheetNameEdit::Copy {
+            old: self.worksheets[src_idx].0.clone(),
+            new: target.to_string(),
+        };
+        let names = self.workbook_xml.defined_names.iter();
+        let local_names = names
+            .flat_map(|names| &names.defined_names)
+            .filter(|name| name.local_sheet_id == Some(src_idx as u32))
+            .map(|name| DefinedName {
+                value: edit
+                    .apply(&name.value)
+                    .unwrap_or_else(|| name.value.clone()),
+                ..name.clone()
+            })
+            .collect();
+
+        Ok(SheetCopy {
+            worksheet,
+            streamed,
+            relationships,
+            part_paths,
+            drawing,
+            tables: self.clone_sheet_tables(src_idx, occupied_paths)?,
+            printer_settings,
+            local_names,
+        })
+    }
+
+    /// Clone the drawing of the sheet at `src_idx` with its charts and images.
+    /// `None` for a sheet without a drawing.
+    fn clone_sheet_drawing(
+        &self,
+        src_idx: usize,
+        occupied_paths: &HashSet<String>,
+    ) -> Result<Option<DrawingCopy>> {
+        let Some(drawing_idx) = self.worksheet_drawings.get(&src_idx) else {
+            return Ok(None);
+        };
+        let (source_path, source_drawing) = self
+            .drawings
+            .get(*drawing_idx)
+            .ok_or_else(|| Error::InvalidArgument("worksheet drawing part is missing".into()))?;
+        let path = next_numbered_part_path("xl/drawings/drawing", ".xml", occupied_paths);
+        // A drawing that only holds shapes has no relationships.
+        let mut relationships = self
+            .drawing_rels
+            .get(drawing_idx)
+            .cloned()
+            .unwrap_or_else(default_relationships);
+        validate_drawing_relationship_ids(source_drawing, &relationships)?;
+        let mut charts = Vec::new();
+        let mut images = Vec::new();
+        let mut reserved_paths = occupied_paths.clone();
+        for relationship in &mut relationships.relationships {
+            // Linked files and hyperlinks name nothing in the package.
+            if is_external(relationship) || relationship.rel_type == rel_types::HYPERLINK {
+                continue;
+            }
+            let source_part = resolve_relationship_target(source_path, &relationship.target);
+            let new_part = if relationship.rel_type == rel_types::IMAGE {
+                let (_, bytes) = self
+                    .images
+                    .iter()
+                    .find(|(path, _)| *path == source_part)
+                    .ok_or_else(|| {
+                        Error::InvalidArgument(format!(
+                            "drawing image target '{source_part}' is missing"
+                        ))
+                    })?;
+                let (_, extension) = source_part.rsplit_once('.').ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "drawing image target '{source_part}' has no extension"
+                    ))
+                })?;
+                let suffix = format!(".{extension}");
+                let new_part = next_numbered_part_path("xl/media/image", &suffix, &reserved_paths);
+                images.push((new_part.clone(), bytes.clone()));
+                new_part
+            } else if relationship.rel_type == rel_types::CHART {
+                let new_part = next_numbered_part_path("xl/charts/chart", ".xml", &reserved_paths);
+                let mut typed = self.charts.iter();
+                let mut raw = self.raw_charts.iter();
+                let chart = if let Some((_, chart)) = typed.find(|(path, _)| *path == source_part) {
+                    ChartCopy::Typed(Box::new(chart.clone()))
+                } else if let Some((_, xml)) = raw.find(|(path, _)| *path == source_part) {
+                    ChartCopy::Raw(xml.clone())
+                } else {
+                    return Err(Error::InvalidArgument(format!(
+                        "drawing chart target '{source_part}' is missing"
+                    )));
+                };
+                charts.push((new_part.clone(), chart));
+                new_part
+            } else {
+                return Err(Error::InvalidArgument(format!(
+                    "cannot copy unsupported drawing relationship type '{}'",
+                    relationship.rel_type
+                )));
+            };
+            relationship.target = relative_relationship_target(&path, &new_part);
+            reserved_paths.insert(new_part);
+        }
+        Ok(Some(DrawingCopy {
+            path,
+            drawing: source_drawing.clone(),
+            relationships,
+            charts,
+            images,
+        }))
+    }
+
+    /// Clone the tables of the sheet at `src_idx` under free IDs and names.
+    fn clone_sheet_tables(
+        &self,
+        src_idx: usize,
+        occupied_paths: &HashSet<String>,
+    ) -> Result<Vec<(String, sheetkit_xml::table::TableXml)>> {
+        let mut table_ids = self.tables.iter().map(|(_, table, _)| table.id);
+        let mut last_id = table_ids.by_ref().max().unwrap_or(0);
+        let mut reserved_paths = occupied_paths.clone();
+        let mut cloned = Vec::new();
+        let mut taken_names = self.taken_table_names();
+        let tables = self.tables.iter();
+        for (_, source, _) in tables.filter(|(_, _, sheet_idx)| *sheet_idx == src_idx) {
+            let path = next_numbered_part_path("xl/tables/table", ".xml", &reserved_paths);
+            reserved_paths.insert(path.clone());
+            let mut table = source.clone();
+            last_id = last_id
+                .checked_add(1)
                 .ok_or_else(|| Error::InvalidArgument("table ID allocation overflow".into()))?;
-            table.id = max_table_id
-                .checked_add(id_increment)
-                .ok_or_else(|| Error::InvalidArgument("table ID allocation overflow".into()))?;
+            table.id = last_id;
             let base_name = format!("{}_Copy", table.name);
             let mut name = base_name.clone();
             let mut suffix = 2usize;
-            while taken_table_names.contains(&name.to_lowercase()) {
+            while taken_names.contains(&name.to_lowercase()) {
                 name = format!("{base_name}{suffix}");
                 suffix += 1;
             }
             crate::table::validate_table_name("table name", &name)?;
-            taken_table_names.insert(name.to_lowercase());
+            taken_names.insert(name.to_lowercase());
             table.name = name.clone();
             table.display_name = name;
-            cloned_tables.push((new_path, table));
+            cloned.push((path, table));
         }
+        Ok(cloned)
+    }
 
-        let mut copied_rels = source_rels;
-        copied_rels.relationships.retain(|relationship| {
-            relationship.rel_type == rel_types::HYPERLINK
-                || relationship.rel_type == rel_types::DRAWING
-        });
-        drop_unresolved_references(&mut cloned_worksheet, &copied_rels);
-
+    /// Add `copy`, made from the sheet at `src_idx`, as the sheet `target`. Only
+    /// the new entry in the sheet list can fail, and it comes first.
+    fn commit_sheet_copy(
+        &mut self,
+        src_idx: usize,
+        target: &str,
+        copy: SheetCopy,
+        occupied_paths: HashSet<String>,
+    ) -> Result<usize> {
         let idx = crate::sheet::add_sheet_with_occupied_paths(
             &mut self.workbook_xml,
             &mut self.workbook_rels,
             &mut self.content_types,
             &mut self.worksheets,
             target,
-            cloned_worksheet,
-            occupied_aux_paths,
+            copy.worksheet,
+            occupied_paths,
         )?;
         self.append_sheet_path();
         self.sheet_comments
@@ -1380,99 +1464,99 @@ impl Workbook {
         self.sheet_included.push(true);
         self.sheet_materialized.push(true);
         self.sheet_package_backed.push(false);
-        let mut occupied_thread_ids: std::collections::HashSet<String> = self
+        let mut occupied_thread_ids: HashSet<String> = self
             .sheet_threaded_comments
             .iter()
             .flatten()
             .flat_map(|threaded| threaded.comments.iter().map(|comment| comment.id.clone()))
             .collect();
-        self.sheet_threaded_comments
-            .push(
-                self.sheet_threaded_comments[src_idx]
-                    .as_ref()
-                    .map(|threaded| {
-                        clone_threaded_comments_with_new_ids(threaded, &mut occupied_thread_ids)
-                    }),
-            );
+        let threads = self.sheet_threaded_comments[src_idx]
+            .as_ref()
+            .map(|threads| clone_threaded_comments_with_new_ids(threads, &mut occupied_thread_ids));
+        self.sheet_threaded_comments.push(threads);
         self.sheet_form_controls
             .push(self.sheet_form_controls[src_idx].clone());
         self.sheet_controls_dirty.push(true);
-        if let Some(cloned) = cloned_streamed {
-            self.streamed_sheets.insert(idx, cloned);
+        if let Some(streamed) = copy.streamed {
+            self.streamed_sheets.insert(idx, streamed);
         }
 
-        if let Some((drawing_path, drawing, drawing_rels, cloned_charts, cloned_images)) =
-            cloned_drawing
-        {
-            let drawing_idx = self.drawings.len();
-            for relationship in &mut copied_rels.relationships {
-                if relationship.rel_type == rel_types::DRAWING {
-                    relationship.target = crate::workbook_paths::relative_relationship_target(
-                        &self.sheet_part_path(idx),
-                        &drawing_path,
-                    );
-                }
+        let mut relationships = copy.relationships;
+        let sheet_path = self.sheet_part_path(idx);
+        for relationship in &mut relationships.relationships {
+            if let Some(path) = copy.part_paths.get(&relationship.id) {
+                relationship.target = relative_relationship_target(&sheet_path, path);
             }
-            self.part_numbers.clear();
-            self.drawings.push((drawing_path.clone(), drawing));
-            self.worksheet_drawings.insert(idx, drawing_idx);
-            if !drawing_rels.relationships.is_empty() {
-                self.drawing_rels.insert(drawing_idx, drawing_rels);
-                self.mark_drawing_relationships_dirty(drawing_idx);
-            }
-            self.content_types.overrides.push(ContentTypeOverride {
-                part_name: format!("/{drawing_path}"),
-                content_type: mime_types::DRAWING.to_string(),
-            });
-            for (path, typed, raw) in cloned_charts {
+        }
+        if !relationships.relationships.is_empty() {
+            self.worksheet_rels.insert(idx, relationships);
+        }
+        if let Some(drawing) = copy.drawing {
+            self.commit_drawing_copy(idx, drawing);
+        }
+        for (source_path, path, bytes) in copy.printer_settings {
+            let source_name = format!("/{source_path}");
+            let mut overrides = self.content_types.overrides.iter();
+            let declared = overrides.find(|entry| entry.part_name == source_name);
+            // Without an entry of its own, the part is typed by its extension.
+            if let Some(content_type) = declared.map(|entry| entry.content_type.clone()) {
                 self.content_types.overrides.push(ContentTypeOverride {
                     part_name: format!("/{path}"),
-                    content_type: mime_types::CHART.to_string(),
+                    content_type,
                 });
-                if let Some(chart) = typed {
-                    self.mark_graph_part_dirty(&path);
-                    self.charts.push((path, chart));
-                } else if let Some(bytes) = raw {
-                    self.mark_graph_part_dirty(&path);
-                    self.raw_charts.push((path, bytes));
-                }
             }
-            self.images.extend(cloned_images);
+            self.unknown_parts.push((path, bytes));
         }
-        if !copied_rels.relationships.is_empty() {
-            self.worksheet_rels.insert(idx, copied_rels);
-        }
-        for (path, table) in cloned_tables {
+        for (path, table) in copy.tables {
             self.tables.push((path, table, idx));
+        }
+        if !copy.local_names.is_empty() {
+            let names = self.workbook_xml.defined_names.get_or_insert_with(|| {
+                sheetkit_xml::workbook::DefinedNames {
+                    defined_names: Vec::new(),
+                }
+            });
+            let copied = copy.local_names.into_iter();
+            names.defined_names.extend(copied.map(|name| DefinedName {
+                local_sheet_id: Some(idx as u32),
+                ..name
+            }));
         }
         self.rebuild_sheet_index();
         Ok(idx)
     }
 
+    /// Add the cloned drawing of the new sheet at `idx` with its parts.
+    fn commit_drawing_copy(&mut self, idx: usize, copy: DrawingCopy) {
+        let drawing_idx = self.drawings.len();
+        self.part_numbers.clear();
+        self.content_types.overrides.push(ContentTypeOverride {
+            part_name: format!("/{}", copy.path),
+            content_type: mime_types::DRAWING.to_string(),
+        });
+        self.drawings.push((copy.path, copy.drawing));
+        self.worksheet_drawings.insert(idx, drawing_idx);
+        if !copy.relationships.relationships.is_empty() {
+            self.drawing_rels.insert(drawing_idx, copy.relationships);
+            self.mark_drawing_relationships_dirty(drawing_idx);
+        }
+        for (path, chart) in copy.charts {
+            self.content_types.overrides.push(ContentTypeOverride {
+                part_name: format!("/{path}"),
+                content_type: mime_types::CHART.to_string(),
+            });
+            self.mark_graph_part_dirty(&path);
+            match chart {
+                ChartCopy::Typed(chart) => self.charts.push((path, *chart)),
+                ChartCopy::Raw(xml) => self.raw_charts.push((path, xml)),
+            }
+        }
+        self.images.extend(copy.images);
+    }
+
     /// Get a sheet's 0-based index by name. Returns `None` if not found.
     pub fn get_sheet_index(&self, name: &str) -> Option<usize> {
         crate::sheet::find_sheet_index(&self.worksheets, name)
-    }
-
-    /// Get the name of the active sheet.
-    pub fn get_active_sheet(&self) -> &str {
-        let idx = crate::sheet::active_sheet_index(&self.workbook_xml);
-        self.worksheets
-            .get(idx)
-            .map(|(n, _)| n.as_str())
-            .or_else(|| self.worksheets.first().map(|(n, _)| n.as_str()))
-            .unwrap_or("")
-    }
-
-    /// Set the active sheet by name.
-    pub fn set_active_sheet(&mut self, name: &str) -> Result<()> {
-        let idx = crate::sheet::find_sheet_index(&self.worksheets, name).ok_or_else(|| {
-            Error::SheetNotFound {
-                name: name.to_string(),
-            }
-        })?;
-        crate::sheet::set_active_sheet_index(&mut self.workbook_xml, idx as u32);
-        Ok(())
     }
 
     /// Create a [`StreamWriter`](crate::stream::StreamWriter) for a new sheet.

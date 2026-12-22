@@ -15,7 +15,7 @@ use sheetkit_xml::worksheet::{
 
 use crate::error::{Echo, Error, Result};
 use crate::protection::legacy_password_hash;
-use crate::utils::cell_ref::cell_name_to_coordinates;
+use crate::utils::cell_ref::{cell_name_to_coordinates, is_unquoted_sheet_name_char};
 use crate::utils::constants::{MAX_SHEET_NAME_LENGTH, SHEET_NAME_INVALID_CHARS};
 use crate::workbook::initialized_lock;
 
@@ -142,26 +142,8 @@ pub fn find_sheet_index(
 /// Add a new sheet. Returns the 0-based index of the new sheet.
 ///
 /// This function performs all bookkeeping: adds entries to the sheet list,
-/// workbook relationships, and content type overrides.
-pub fn add_sheet(
-    workbook_xml: &mut WorkbookXml,
-    workbook_rels: &mut Relationships,
-    content_types: &mut ContentTypes,
-    worksheets: &mut Vec<(String, OnceLock<WorksheetXml>)>,
-    name: &str,
-    worksheet_data: WorksheetXml,
-) -> Result<usize> {
-    add_sheet_with_occupied_paths(
-        workbook_xml,
-        workbook_rels,
-        content_types,
-        worksheets,
-        name,
-        worksheet_data,
-        std::iter::empty(),
-    )
-}
-
+/// workbook relationships, and content type overrides. The part gets a path that
+/// is not in `occupied_paths`.
 pub(crate) fn add_sheet_with_occupied_paths(
     workbook_xml: &mut WorkbookXml,
     workbook_rels: &mut Relationships,
@@ -254,13 +236,13 @@ pub fn delete_sheet(
     Ok(())
 }
 
-/// Rename a sheet.
-pub fn rename_sheet(
-    workbook_xml: &mut WorkbookXml,
-    worksheets: &mut [(String, OnceLock<WorksheetXml>)],
+/// Check that the sheet `old_name` can be renamed to `new_name`, and return its
+/// 0-based index.
+pub(crate) fn check_rename(
+    worksheets: &[(String, OnceLock<WorksheetXml>)],
     old_name: &str,
     new_name: &str,
-) -> Result<()> {
+) -> Result<usize> {
     validate_sheet_name(new_name)?;
 
     let idx = find_sheet_index(worksheets, old_name).ok_or_else(|| Error::SheetNotFound {
@@ -278,7 +260,21 @@ pub fn rename_sheet(
             name: new_name.to_string(),
         });
     }
+    Ok(idx)
+}
 
+/// Rename a sheet.
+///
+/// Changes only the name in the sheet list. References to the sheet keep the old
+/// name; [`Workbook::set_sheet_name`](crate::workbook::Workbook::set_sheet_name)
+/// updates them too.
+pub fn rename_sheet(
+    workbook_xml: &mut WorkbookXml,
+    worksheets: &mut [(String, OnceLock<WorksheetXml>)],
+    old_name: &str,
+    new_name: &str,
+) -> Result<()> {
+    let idx = check_rename(worksheets, old_name, new_name)?;
     worksheets[idx].0 = new_name.to_string();
     workbook_xml.sheets.sheets[idx].name = new_name.to_string();
 
@@ -289,30 +285,44 @@ pub(crate) fn sheet_names_equal(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 
-/// Copy a sheet, returning the 0-based index of the new copy.
-pub fn copy_sheet(
-    workbook_xml: &mut WorkbookXml,
-    workbook_rels: &mut Relationships,
-    content_types: &mut ContentTypes,
-    worksheets: &mut Vec<(String, OnceLock<WorksheetXml>)>,
-    source_name: &str,
-    target_name: &str,
-) -> Result<usize> {
-    let source_idx =
-        find_sheet_index(worksheets, source_name).ok_or_else(|| Error::SheetNotFound {
-            name: source_name.to_string(),
-        })?;
+/// Whether a formula must put the sheet name `name` in quotes: it holds a
+/// character that ends a name, or reads like a number, a cell in either
+/// reference style, or a logical value.
+pub(crate) fn needs_quotes_in_formula(name: &str) -> bool {
+    !name.chars().all(is_unquoted_sheet_name_char)
+        || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        || cell_name_to_coordinates(name).is_ok()
+        || crate::defined_names::is_r1c1_reference(name)
+        || ["R", "C", "TRUE", "FALSE"]
+            .iter()
+            .any(|word| name.eq_ignore_ascii_case(word))
+}
 
-    let cloned_data = worksheets[source_idx].1.get().cloned().unwrap_or_default();
+/// The views of a worksheet in the first workbook window, the one whose active
+/// sheet [`set_active_sheet_index`] sets.
+fn first_window_views(ws: &WorksheetXml) -> impl Iterator<Item = &SheetView> {
+    let views = ws.sheet_views.iter().flat_map(|views| &views.sheet_views);
+    views.filter(|view| view.workbook_view_id == 0)
+}
 
-    add_sheet(
-        workbook_xml,
-        workbook_rels,
-        content_types,
-        worksheets,
-        target_name,
-        cloned_data,
-    )
+/// Whether the tab of a worksheet is selected.
+pub(crate) fn is_tab_selected(ws: &WorksheetXml) -> bool {
+    first_window_views(ws).any(|view| view.tab_selected == Some(true))
+}
+
+/// Select the tab of a worksheet or not.
+pub(crate) fn set_tab_selected(ws: &mut WorksheetXml, is_selected: bool) {
+    if is_selected && ws.sheet_views.is_none() {
+        ws.sheet_views = Some(SheetViews {
+            sheet_views: vec![SheetView::default()],
+        });
+    }
+    let views = ws.sheet_views.iter_mut();
+    for view in views.flat_map(|views| &mut views.sheet_views) {
+        if view.workbook_view_id == 0 {
+            view.tab_selected = is_selected.then_some(true);
+        }
+    }
 }
 
 /// Get the active sheet index (0-based) from bookViews, defaulting to 0.
@@ -955,6 +965,26 @@ mod tests {
         assert!(ids.contains(new_entry.r_id.as_str()));
     }
 
+    /// Add a sheet to a package without other parts.
+    fn add_sheet(
+        workbook_xml: &mut WorkbookXml,
+        workbook_rels: &mut Relationships,
+        content_types: &mut ContentTypes,
+        worksheets: &mut Vec<(String, OnceLock<WorksheetXml>)>,
+        name: &str,
+        worksheet_data: WorksheetXml,
+    ) -> Result<usize> {
+        add_sheet_with_occupied_paths(
+            workbook_xml,
+            workbook_rels,
+            content_types,
+            worksheets,
+            name,
+            worksheet_data,
+            std::iter::empty(),
+        )
+    }
+
     /// Helper to create default test workbook internals.
     fn test_workbook_parts() -> (
         WorkbookXml,
@@ -1285,57 +1315,6 @@ mod tests {
         let result = rename_sheet(&mut wb_xml, &mut ws, "Nope", "NewName");
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), Error::SheetNotFound { name } if name == "Nope"));
-    }
-
-    #[test]
-    fn test_copy_sheet_basic() {
-        let (mut wb_xml, mut wb_rels, mut ct, mut ws) = test_workbook_parts();
-
-        let idx = copy_sheet(
-            &mut wb_xml,
-            &mut wb_rels,
-            &mut ct,
-            &mut ws,
-            "Sheet1",
-            "Sheet1 Copy",
-        )
-        .unwrap();
-
-        assert_eq!(idx, 1);
-        assert_eq!(ws.len(), 2);
-        assert_eq!(ws[1].0, "Sheet1 Copy");
-        // The copied worksheet data should be a clone of the source
-        assert_eq!(ws[1].1.get().unwrap(), ws[0].1.get().unwrap());
-    }
-
-    #[test]
-    fn test_copy_nonexistent_sheet_returns_error() {
-        let (mut wb_xml, mut wb_rels, mut ct, mut ws) = test_workbook_parts();
-
-        let result = copy_sheet(
-            &mut wb_xml,
-            &mut wb_rels,
-            &mut ct,
-            &mut ws,
-            "Nonexistent",
-            "Copy",
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_copy_sheet_to_existing_name_returns_error() {
-        let (mut wb_xml, mut wb_rels, mut ct, mut ws) = test_workbook_parts();
-
-        let result = copy_sheet(
-            &mut wb_xml,
-            &mut wb_rels,
-            &mut ct,
-            &mut ws,
-            "Sheet1",
-            "Sheet1",
-        );
-        assert!(result.is_err());
     }
 
     #[test]

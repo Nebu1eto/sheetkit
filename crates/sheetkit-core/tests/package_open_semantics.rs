@@ -209,13 +209,14 @@ fn chart_sheet_can_be_renamed_hidden_activated_and_used_as_a_scope() {
         assert_same_parts(
             &input,
             &output,
-            &[
-                CHART_SHEET_CHART,
-                "xl/worksheets/sheet1.xml",
-                "xl/worksheets/sheet2.xml",
-            ],
+            &[CHART_SHEET_CHART, "xl/worksheets/sheet1.xml"],
             mode,
         );
+        // The active sheet is the only one with a selected tab.
+        let view = "<sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"/></sheetViews>";
+        let mut tail = parts(&output);
+        replace(&mut tail, "xl/worksheets/sheet2.xml", view, "");
+        assert_same_parts(&input, &rezip(&tail), &["xl/worksheets/sheet2.xml"], mode);
 
         let reopened = open(&output, &options);
         assert_eq!(reopened.sheet_names(), ["Data", "Sales", "Tail"], "{mode}");

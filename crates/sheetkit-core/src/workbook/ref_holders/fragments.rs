@@ -44,6 +44,13 @@ fn text_content(element: &XmlFragment) -> Option<String> {
     Some(content)
 }
 
+/// Whether a consolidation source has a relationship, which names another
+/// workbook.
+fn names_external_book(source: &XmlFragment) -> bool {
+    let mut names = source.attributes.iter().map(|(name, _)| name.as_str());
+    names.any(|name| name.ends_with(":id") && prefix(name) != "xmlns")
+}
+
 impl Walk<'_> {
     /// Visit the references in `element`, a worksheet child that SheetKit does
     /// not model, and in its descendants. Returns `false` when the cells it
@@ -82,9 +89,11 @@ impl Walk<'_> {
                 true
             }
             "dataRef" => {
-                let owner = self.consolidation_sheet(element, own);
                 let holder = Holder::ConsolidationSource;
+                let owner = self.consolidation_sheet(element, own);
                 self.attribute(element, "ref", holder, RefKind::Range, owner)?
+                    && (names_external_book(element)
+                        || self.attribute(element, "sheet", holder, RefKind::SheetName, None)?)
             }
             "pane" => {
                 let holder = Holder::PaneTopLeft;
@@ -146,8 +155,7 @@ impl Walk<'_> {
     /// The sheet that a data consolidation reads: the one it names or its own;
     /// `None` for another workbook.
     fn consolidation_sheet(&self, source: &XmlFragment, own: Option<usize>) -> Option<usize> {
-        let mut names = source.attributes.iter().map(|(name, _)| name.as_str());
-        if names.any(|name| name.ends_with(":id") && prefix(name) != "xmlns") {
+        if names_external_book(source) {
             return None;
         }
         let Some(sheet) = source.attr("sheet") else {

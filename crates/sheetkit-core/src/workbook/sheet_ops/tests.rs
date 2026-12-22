@@ -550,8 +550,8 @@ fn test_copy_sheet_rejects_unsupported_relationship_atomically() {
             xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
             relationships: vec![Relationship {
                 id: "rId1".to_string(),
-                rel_type: rel_types::PRINTER_SETTINGS.to_string(),
-                target: "../printerSettings/printerSettings1.bin".to_string(),
+                rel_type: rel_types::PIVOT_TABLE.to_string(),
+                target: "../pivotTables/pivotTable1.xml".to_string(),
                 target_mode: None,
             }],
         },
@@ -652,6 +652,18 @@ fn test_copy_sheet_rejects_unresolved_supported_relationships() {
             "../threadedComments/threadedComment99.xml",
         ));
     assert_copy_rejected_without_mutation(threaded);
+
+    let mut printer = Workbook::new();
+    printer
+        .worksheet_rels
+        .entry(0)
+        .or_insert_with(crate::workbook_paths::default_relationships)
+        .relationships
+        .push(relationship(
+            rel_types::PRINTER_SETTINGS,
+            "../printerSettings/printerSettings99.bin",
+        ));
+    assert_copy_rejected_without_mutation(printer);
 }
 
 /// Change the text of the first drawing.
@@ -1149,6 +1161,48 @@ fn test_sheet_management_roundtrip_save_open() {
 
     let wb2 = Workbook::open(&path).unwrap();
     assert_eq!(wb2.sheet_names(), vec!["Overview", "Data", "Summary"]);
+}
+
+#[test]
+fn row_and_column_operations_name_a_missing_sheet() {
+    type Operation = fn(&mut Workbook, &str) -> Result<()>;
+    let operations: [(&str, Operation); 14] = [
+        ("insert_rows", |wb, sheet| wb.insert_rows(sheet, 1, 1)),
+        ("remove_row", |wb, sheet| wb.remove_row(sheet, 1)),
+        ("duplicate_row", |wb, sheet| wb.duplicate_row(sheet, 1)),
+        ("insert_cols", |wb, sheet| wb.insert_cols(sheet, "A", 1)),
+        ("remove_col", |wb, sheet| wb.remove_col(sheet, "A")),
+        ("set_row_height", |wb, sheet| {
+            wb.set_row_height(sheet, 1, 9.0)
+        }),
+        ("get_row_height", |wb, sheet| {
+            wb.get_row_height(sheet, 1).map(drop)
+        }),
+        ("set_row_visible", |wb, sheet| {
+            wb.set_row_visible(sheet, 1, false)
+        }),
+        ("get_row_visible", |wb, sheet| {
+            wb.get_row_visible(sheet, 1).map(drop)
+        }),
+        ("get_col_width", |wb, sheet| {
+            wb.get_col_width(sheet, "A").map(drop)
+        }),
+        ("set_col_visible", |wb, sheet| {
+            wb.set_col_visible(sheet, "A", false)
+        }),
+        ("get_col_visible", |wb, sheet| {
+            wb.get_col_visible(sheet, "A").map(drop)
+        }),
+        ("get_rows", |wb, sheet| wb.get_rows(sheet).map(drop)),
+        ("get_cols", |wb, sheet| wb.get_cols(sheet).map(drop)),
+    ];
+    for (name, operation) in operations {
+        let result = operation(&mut Workbook::new(), "NoSheet");
+        assert!(
+            matches!(&result, Err(Error::SheetNotFound { name }) if name == "NoSheet"),
+            "{name}: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -2142,13 +2196,6 @@ fn test_structural_edit_reference_overflow_leaves_workbook_unchanged() {
 }
 
 #[test]
-fn test_workbook_insert_rows_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.insert_rows("NoSheet", 1, 1);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
-}
-
-#[test]
 fn test_workbook_remove_row() {
     let mut wb = Workbook::new();
     wb.set_cell_value("Sheet1", "A1", "first").unwrap();
@@ -2164,13 +2211,6 @@ fn test_workbook_remove_row() {
         wb.get_cell_value("Sheet1", "A2").unwrap(),
         CellValue::String("third".to_string())
     );
-}
-
-#[test]
-fn test_workbook_remove_row_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.remove_row("NoSheet", 1);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
 }
 
 #[test]
@@ -2453,23 +2493,13 @@ fn test_workbook_set_and_get_row_height() {
 }
 
 #[test]
-fn test_workbook_get_row_height_sheet_not_found() {
-    let wb = Workbook::new();
-    let result = wb.get_row_height("NoSheet", 1);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
-}
-
-#[test]
 fn test_workbook_set_row_visible() {
     let mut wb = Workbook::new();
     wb.set_row_visible("Sheet1", 1, false).unwrap();
-}
-
-#[test]
-fn test_workbook_set_row_visible_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.set_row_visible("NoSheet", 1, false);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
+    assert!(!wb.get_row_visible("Sheet1", 1).unwrap());
+    assert!(wb.get_row_visible("Sheet1", 2).unwrap());
+    wb.set_row_visible("Sheet1", 1, true).unwrap();
+    assert!(wb.get_row_visible("Sheet1", 1).unwrap());
 }
 
 #[test]
@@ -2480,23 +2510,13 @@ fn test_workbook_set_and_get_col_width() {
 }
 
 #[test]
-fn test_workbook_get_col_width_sheet_not_found() {
-    let wb = Workbook::new();
-    let result = wb.get_col_width("NoSheet", "A");
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
-}
-
-#[test]
 fn test_workbook_set_col_visible() {
     let mut wb = Workbook::new();
     wb.set_col_visible("Sheet1", "B", false).unwrap();
-}
-
-#[test]
-fn test_workbook_set_col_visible_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.set_col_visible("NoSheet", "A", false);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
+    assert!(!wb.get_col_visible("Sheet1", "B").unwrap());
+    assert!(wb.get_col_visible("Sheet1", "C").unwrap());
+    wb.set_col_visible("Sheet1", "B", true).unwrap();
+    assert!(wb.get_col_visible("Sheet1", "B").unwrap());
 }
 
 #[test]
@@ -2556,13 +2576,6 @@ fn test_workbook_insert_cols_updates_formula_and_ranges() {
 }
 
 #[test]
-fn test_workbook_insert_cols_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.insert_cols("NoSheet", "A", 1);
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
-}
-
-#[test]
 fn test_workbook_remove_col() {
     let mut wb = Workbook::new();
     wb.set_cell_value("Sheet1", "A1", "a").unwrap();
@@ -2578,13 +2591,6 @@ fn test_workbook_remove_col() {
         wb.get_cell_value("Sheet1", "B1").unwrap(),
         CellValue::String("c".to_string())
     );
-}
-
-#[test]
-fn test_workbook_remove_col_sheet_not_found() {
-    let mut wb = Workbook::new();
-    let result = wb.remove_col("NoSheet", "A");
-    assert!(matches!(result.unwrap_err(), Error::SheetNotFound { .. }));
 }
 
 #[test]
@@ -2708,12 +2714,6 @@ fn test_workbook_get_rows_with_data() {
 }
 
 #[test]
-fn test_workbook_get_rows_sheet_not_found() {
-    let wb = Workbook::new();
-    assert!(wb.get_rows("NoSheet").is_err());
-}
-
-#[test]
 fn test_workbook_get_cols_empty_sheet() {
     let wb = Workbook::new();
     let cols = wb.get_cols("Sheet1").unwrap();
@@ -2753,12 +2753,6 @@ fn test_workbook_get_cols_with_limits() {
         wb.get_cols_with_limits("Sheet1", rejected),
         Err(Error::ResourceLimitExceeded(_))
     ));
-}
-
-#[test]
-fn test_workbook_get_cols_sheet_not_found() {
-    let wb = Workbook::new();
-    assert!(wb.get_cols("NoSheet").is_err());
 }
 
 #[test]

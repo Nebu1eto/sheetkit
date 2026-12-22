@@ -7,11 +7,16 @@
 //! then with [`Pass::Apply`]. Both passes run the same code, so an error can only
 //! come from the first one, which changes nothing.
 //!
+//! A walk over sheet names, see [`Workbook::check_sheet_names`], asks about every
+//! place that can name a sheet instead of the places that name cells of one.
+//!
 //! Pivot tables and their caches are not visited. The chart references that
 //! [`raw_chart`](super::raw_chart) does not read are not visited either.
 
 mod controls;
 mod fragments;
+mod names;
+mod qualifiers;
 
 use sheetkit_xml::chart::{CategoryRef, SeriesText, ValueRef};
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
@@ -20,6 +25,9 @@ use sheetkit_xml::worksheet::{CfVo, RowBreaks};
 
 use super::drawing_doc::DrawingIndex;
 use super::*;
+pub(super) use controls::attribute_values;
+pub(super) use qualifiers::SheetNameEdit;
+
 use crate::utils::cell_ref::{column_number_to_name, coordinates_to_cell_name};
 use crate::utils::constants::MAX_ROWS;
 
@@ -34,6 +42,8 @@ pub(crate) enum RefKind {
     Sqref,
     /// Formula text, whose references can name a sheet.
     Formula,
+    /// The bare name of a sheet. Only a walk over sheet names asks about it.
+    SheetName,
 }
 
 /// Where the text of a [`RefSite`] comes from.
@@ -92,6 +102,8 @@ pub(crate) enum Holder {
     /// A corner of a drawing object.
     DrawingAnchor,
     ChartFormula,
+    /// The source sheet of a pivot cache.
+    PivotSource,
 }
 
 /// One text that names cells.
@@ -184,7 +196,9 @@ fn band_number(band: &str) -> Option<u32> {
 struct Walk<'v> {
     visitor: &'v mut dyn RefVisitor,
     pass: Pass,
-    target: usize,
+    /// The sheet whose cells the walk is about; `None` in a walk over sheet
+    /// names.
+    target: Option<usize>,
     sheet_names: Vec<String>,
     /// Whether the visitor wanted a change since the flag was last cleared.
     changed: bool,
@@ -200,7 +214,13 @@ impl Walk<'_> {
         std::mem::take(&mut self.changed) && self.applies()
     }
 
-    /// Ask the visitor about `text`, unless it cannot refer to the target sheet.
+    /// Whether `owner` is the target sheet.
+    fn is_target(&self, owner: Option<usize>) -> bool {
+        owner.is_some() && owner == self.target
+    }
+
+    /// Ask the visitor about `text`, unless it cannot refer to the target sheet,
+    /// or name a sheet in a walk over sheet names.
     fn ask(
         &mut self,
         holder: Holder,
@@ -208,8 +228,12 @@ impl Walk<'_> {
         owner_sheet: Option<usize>,
         text: &str,
     ) -> Result<SiteOutcome> {
-        let can_name_a_sheet = kind == RefKind::Formula && text.contains('!');
-        if owner_sheet != Some(self.target) && !can_name_a_sheet {
+        let can_name_a_sheet = match kind {
+            RefKind::Formula => text.contains('!'),
+            RefKind::SheetName => self.target.is_none(),
+            RefKind::Cell | RefKind::Range | RefKind::Sqref => false,
+        };
+        if !self.is_target(owner_sheet) && !can_name_a_sheet {
             return Ok(SiteOutcome::Keep);
         }
         let outcome = self.visitor.site(RefSite {
@@ -303,7 +327,7 @@ impl Walk<'_> {
                 }
             }
         }
-        if owner == self.target {
+        if self.is_target(own) {
             self.sheet_ranges(ws, own)?;
         }
 
@@ -381,7 +405,7 @@ impl Walk<'_> {
         if let Some(text) = &mut formula.value {
             self.visit(Holder::CellFormula, RefKind::Formula, own, text)?;
         }
-        if own != Some(self.target) {
+        if !self.is_target(own) {
             return Ok(());
         }
         if let Some(range) = &mut formula.reference {
@@ -548,7 +572,7 @@ impl Walk<'_> {
     /// table must have is an error.
     fn table(&mut self, table: &mut TableXml, owner: usize) -> Result<()> {
         let own = Some(owner);
-        if owner == self.target {
+        if self.is_target(own) {
             self.table_range(table, own)?;
         }
         for column in &mut table.table_columns.columns {
@@ -649,9 +673,33 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Visit the series formulas in the XML of a chart. Returns the new XML when
+    /// one changes. A chart that cannot be read is an error for an edit of cells;
+    /// a walk over sheet names leaves it as it is.
+    fn raw_chart(
+        &mut self,
+        path: &str,
+        raw: &[u8],
+        owner: Option<usize>,
+    ) -> Result<Option<Vec<u8>>> {
+        let had_change = self.changed;
+        let patched = super::raw_chart::rewrite_raw_chart_formulas(path, raw, |formula| {
+            self.chart_formula(owner, formula)
+        });
+        match patched {
+            // The other error, `InvalidArgument`, tells of a formula that has to
+            // change but cannot.
+            Err(Error::XmlDeserialize(_)) if self.target.is_none() => {
+                self.changed = had_change;
+                Ok(None)
+            }
+            patched => patched,
+        }
+    }
+
     /// Visit a chart formula. Returns its new text.
-    fn chart_formula(&mut self, owner: usize, formula: &str) -> Result<String> {
-        let outcome = self.ask(Holder::ChartFormula, RefKind::Formula, Some(owner), formula)?;
+    fn chart_formula(&mut self, owner: Option<usize>, formula: &str) -> Result<String> {
+        let outcome = self.ask(Holder::ChartFormula, RefKind::Formula, owner, formula)?;
         Ok(match outcome {
             SiteOutcome::Replace(new) => new,
             SiteOutcome::Keep | SiteOutcome::RemoveHolder => formula.to_string(),
@@ -768,7 +816,7 @@ impl Workbook {
         self.hydrate_tables()?;
         self.hydrate_comments(target)?;
         self.hydrate_threaded_comments()?;
-        self.load_linked_controls(target);
+        self.load_linked_controls(Some(target));
         Ok(())
     }
 
@@ -784,6 +832,19 @@ impl Workbook {
         pass: Pass,
         visitor: &mut dyn RefVisitor,
     ) -> Result<()> {
+        self.walk_holders(Some(target), None, pass, visitor)
+    }
+
+    /// Visit what belongs to the sheet at `target` or can name it, or, without a
+    /// target, everything that can name a sheet. Leaves out the worksheet and the
+    /// tables of the sheet at `except`.
+    fn walk_holders(
+        &mut self,
+        target: Option<usize>,
+        except: Option<usize>,
+        pass: Pass,
+        visitor: &mut dyn RefVisitor,
+    ) -> Result<()> {
         let names = self.worksheets.iter().map(|(name, _)| name.clone());
         let mut walk = Walk {
             visitor,
@@ -792,7 +853,7 @@ impl Workbook {
             sheet_names: names.collect(),
             changed: false,
         };
-        for owner in 0..self.worksheets.len() {
+        for owner in (0..self.worksheets.len()).filter(|&owner| Some(owner) != except) {
             self.visit_sheet(&mut walk, owner)?;
         }
 
@@ -809,7 +870,9 @@ impl Workbook {
 
         walk.changed = false;
         for (_, table, owner) in &mut self.tables {
-            walk.table(table, *owner)?;
+            if Some(*owner) != except {
+                walk.table(table, *owner)?;
+            }
         }
         if walk.take_change() {
             self.deferred_parts.mark_dirty(aux::AuxCategory::Tables);
@@ -823,12 +886,15 @@ impl Workbook {
     /// Visit the worksheet part, the loaded sparklines and the form controls of
     /// one sheet.
     fn visit_sheet(&mut self, walk: &mut Walk<'_>, owner: usize) -> Result<()> {
-        let is_target = owner == walk.target;
+        let is_target = walk.is_target(Some(owner));
+        // A walk over sheet names has not loaded the sheets that name none.
+        let is_visited = walk.target.is_some() || self.loaded_worksheet(owner).is_some();
         // The kept index tells without a scan that no formula names a sheet.
-        let scan_cells = is_target || self.shared_formula_index(owner)?.names_a_sheet();
+        let scan_cells =
+            is_target || (is_visited && self.shared_formula_index(owner)?.names_a_sheet());
         let mut removed_links = Vec::new();
         walk.changed = false;
-        if let Some(worksheet) = self.worksheets[owner].1.get_mut() {
+        if let Some(worksheet) = self.worksheets[owner].1.get_mut().filter(|_| is_visited) {
             walk.worksheet(worksheet, owner, scan_cells, &mut removed_links)?;
         }
         if self.loaded_sparklines(owner).is_some() {
@@ -856,24 +922,30 @@ impl Workbook {
 
     /// Visit the series formulas of every chart.
     fn visit_charts(&mut self, walk: &mut Walk<'_>) -> Result<()> {
+        if walk.target.is_none() {
+            self.visit_deferred_charts(walk)?;
+        }
         if self.charts.is_empty() && self.raw_charts.is_empty() {
             return Ok(());
         }
-        let owners = self.chart_owners();
+        // The owner decides what a reference without a sheet name means.
+        let owners = walk.target.map(|_| self.chart_owners());
+        let owner_of = |path: &str| {
+            let owners = owners.as_ref();
+            owners.map(|owners| chart_owner(owners, path)).transpose()
+        };
         for (path, chart) in &mut self.charts {
-            let owner = chart_owner(&owners, path)?;
+            let owner = owner_of(path)?;
             walk.changed = false;
             for formula in chart_formulas(chart) {
-                walk.visit(Holder::ChartFormula, RefKind::Formula, Some(owner), formula)?;
+                walk.visit(Holder::ChartFormula, RefKind::Formula, owner, formula)?;
             }
             let is_clean = !self.dirty_graph_parts.contains(path);
             let clean = is_clean
                 .then_some(&mut self.raw_graph_parts)
                 .and_then(|parts| parts.get_mut(path));
             let patched = match &clean {
-                Some(raw) => super::raw_chart::rewrite_raw_chart_formulas(path, raw, |formula| {
-                    walk.chart_formula(owner, formula)
-                })?,
+                Some(raw) => walk.raw_chart(path, raw, owner)?,
                 None => None,
             };
             if walk.take_change() {
@@ -892,15 +964,13 @@ impl Workbook {
             if typed.contains(path.as_str()) {
                 continue;
             }
-            let owner = chart_owner(&owners, path)?;
+            let owner = owner_of(path)?;
             let mut retained = self.raw_graph_parts.get_mut(path);
             let raw: &[u8] = match &retained {
                 Some(retained) if !self.dirty_graph_parts.contains(path) => retained,
                 _ => data,
             };
-            let patched = super::raw_chart::rewrite_raw_chart_formulas(path, raw, |formula| {
-                walk.chart_formula(owner, formula)
-            })?;
+            let patched = walk.raw_chart(path, raw, owner)?;
             if let Some(patched) = patched.filter(|_| walk.applies()) {
                 // A retained clean copy is what save writes; keep both equal.
                 if let Some(retained) = &mut retained {
@@ -912,9 +982,30 @@ impl Workbook {
         Ok(())
     }
 
+    /// Visit the series formulas of the charts that were not loaded yet. They stay
+    /// deferred.
+    fn visit_deferred_charts(&mut self, walk: &mut Walk<'_>) -> Result<()> {
+        let category = aux::AuxCategory::Charts;
+        let mut patched = Vec::new();
+        for (path, xml) in self.deferred_parts.entries(category).unwrap_or(&[]) {
+            if let Some(xml) = walk.raw_chart(path, xml, None)? {
+                patched.push((path.clone(), xml));
+            }
+        }
+        if walk.applies() {
+            for (path, xml) in patched {
+                self.deferred_parts.remove_path(category, &path);
+                self.deferred_parts.insert(path, xml);
+            }
+        }
+        Ok(())
+    }
+
     /// Visit the anchors in the drawing of the target sheet.
     fn visit_drawing(&mut self, walk: &mut Walk<'_>) -> Result<()> {
-        let target = walk.target;
+        let Some(target) = walk.target else {
+            return Ok(());
+        };
         let Some(&drawing_idx) = self.worksheet_drawings.get(&target) else {
             return Ok(());
         };
@@ -936,7 +1027,9 @@ impl Workbook {
     /// Visit the notes and threaded comments of the target sheet. The box of a
     /// note moves with it.
     fn visit_comments(&mut self, walk: &mut Walk<'_>) -> Result<()> {
-        let target = walk.target;
+        let Some(target) = walk.target else {
+            return Ok(());
+        };
         let own = Some(target);
         walk.changed = false;
         let mut moved = HashMap::new();

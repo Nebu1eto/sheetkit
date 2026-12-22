@@ -191,7 +191,10 @@ fn property_links(xml: &str) -> Option<Vec<(Range<usize>, String)>> {
 
 /// The attribute names in a well-formed start tag and the places of their raw
 /// values.
-fn attribute_values(xml: &str, tag: Range<usize>) -> Vec<(&str, Range<usize>)> {
+pub(in crate::workbook) fn attribute_values(
+    xml: &str,
+    tag: Range<usize>,
+) -> Vec<(&str, Range<usize>)> {
     let mut values = Vec::new();
     // The part before the first quote ends with the first attribute name.
     let mut at = tag.start;
@@ -291,12 +294,12 @@ fn place_on_grid(control: &mut FormControlConfig, cell: &str) -> Result<()> {
 }
 
 impl Workbook {
-    /// Load the VML drawings of the other sheets whose controls can name cells
-    /// of the sheet at `target`. Sheets without controls cost a look at their
-    /// relationships.
-    pub(super) fn load_linked_controls(&mut self, target: usize) {
+    /// Load the VML drawings of the sheets, except the one at `loaded`, whose
+    /// controls can name cells of another sheet. Sheets without controls cost a
+    /// look at their relationships.
+    pub(super) fn load_linked_controls(&mut self, loaded: Option<usize>) {
         for idx in 0..self.worksheets.len() {
-            if idx != target && self.has_unloaded_links(idx) {
+            if Some(idx) != loaded && self.has_unloaded_links(idx) {
                 self.load_note_vml(idx);
             }
         }
@@ -369,7 +372,8 @@ impl Workbook {
         owner: usize,
         vml: &[u8],
     ) -> Result<Option<Vec<u8>>> {
-        if owner != walk.target && !self.has_control_properties(owner) && !may_hold_links(vml) {
+        if Some(owner) != walk.target && !self.has_control_properties(owner) && !may_hold_links(vml)
+        {
             return Ok(None);
         }
         let Ok(vml) = std::str::from_utf8(vml) else {

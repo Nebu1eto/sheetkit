@@ -93,7 +93,7 @@ fn is_a1_reference(name: &str) -> bool {
 
 /// Returns true when `name` is an R1C1 reference with optional parts, such
 /// as `RC`, `R1C`, `RC2`, or `R1C1`; Excel reads all of them as references.
-fn is_r1c1_reference(name: &str) -> bool {
+pub(crate) fn is_r1c1_reference(name: &str) -> bool {
     if !name.is_ascii() {
         return false;
     }

@@ -234,6 +234,41 @@ impl PackageSource {
         Ok(spool)
     }
 
+    /// The start of the worksheet part at `path`, up to its `sheetData` element.
+    /// A part without one, such as a chart sheet, is read to its end.
+    ///
+    /// Costs a few kilobytes of decompression whatever the size of the sheet.
+    /// The byte limit is that of [`Self::spool_xml_part`] and holds for the whole
+    /// part, by its declared size.
+    pub(crate) fn xml_part_head(&self, path: &str, limits: &OpenLimits) -> Result<Vec<u8>> {
+        let mut archive = self.archive.clone();
+        let mut entry = archive.by_name(path).map_err(map_zip_error)?;
+        let declared = entry.size();
+        let limit = limits.xml_bytes.min(limits.entry_actual_bytes);
+        check_xml_part_bytes(limit, declared)?;
+        let mut source = entry.by_ref().take(limit.saturating_add(1));
+        let mut head = Vec::new();
+        let mut wanted = HEAD_CHUNK_BYTES;
+        loop {
+            let read = source
+                .by_ref()
+                .take(wanted)
+                .read_to_end(&mut head)
+                .map_err(|error| Error::Zip(error.to_string()))?;
+            check_xml_part_bytes(limit, head.len() as u64)?;
+            if let Some(end) = sheet_data_start(&head) {
+                head.truncate(end);
+                return Ok(head);
+            }
+            if (read as u64) < wanted {
+                check_declared_size(path, declared, head.len() as u64)?;
+                return Ok(head);
+            }
+            // Doubling keeps the repeated scans linear in the part size.
+            wanted = head.len() as u64;
+        }
+    }
+
     /// Parse one XML part straight from the decompressing entry.
     ///
     /// Results match parsing the [`Self::spool_xml_part`] output: the entry
@@ -684,6 +719,36 @@ fn check_declared_size(path: &str, declared: u64, observed: u64) -> Result<()> {
     Ok(())
 }
 
+/// First read of [`PackageSource::xml_part_head`]. The content before
+/// `sheetData` usually fits.
+const HEAD_CHUNK_BYTES: u64 = 4096;
+
+/// Where the `sheetData` element starts in `xml`, which may end anywhere. `None`
+/// when its start tag is not complete, or not there.
+fn sheet_data_start(xml: &[u8]) -> Option<usize> {
+    use quick_xml::events::Event;
+
+    let text = match std::str::from_utf8(xml) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&xml[..error.valid_up_to()]).ok()?,
+    };
+    let content = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mark = text.len() - content.len();
+    let mut reader = quick_xml::Reader::from_str(content);
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event().ok()? {
+            Event::Start(element) | Event::Empty(element)
+                if element.local_name().as_ref() == "sheetData" =>
+            {
+                return Some(mark + start);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
 /// Find the relationship ID in the `legacyDrawing` element of a worksheet.
 pub(crate) fn find_legacy_drawing_id<R: BufRead>(source: R) -> Result<Option<String>> {
     use quick_xml::events::Event;
@@ -898,6 +963,36 @@ mod tests {
         assert!(both_paths(&source, true)
             .0
             .starts_with("err:ResourceLimitExceeded"));
+    }
+
+    #[test]
+    fn a_part_head_ends_at_the_sheet_data_element() {
+        let head = |data: &str, limit: u64| {
+            let (source, limits) = source_for(package_with_part(data.as_bytes(), false), limit);
+            let head = source.xml_part_head("part.xml", &limits);
+            head.map(|head| String::from_utf8(head).unwrap())
+        };
+        let views = "<x:sheetViews a=\"<sheetData/>\"/>";
+        for before in [
+            format!("<x:w>{views}<!-- <sheetData> --><![CDATA[<sheetData>]]>"),
+            format!("\u{feff}<x:w>{views}"),
+            // The element starts before, at and behind the ends of the reads.
+            format!("<x:w>{}", " ".repeat(4081)),
+            format!("<x:w>{}", " ".repeat(4091)),
+            format!("<x:w>\u{e9}{}", "\u{e9}".repeat(20_000)),
+        ] {
+            for data in ["<x:sheetData/></x:w>", "<x:sheetData r='1'><x:row/><broken"] {
+                let part = format!("{before}{data}");
+                assert_eq!(head(&part, 1 << 20).unwrap(), before);
+            }
+        }
+
+        let chart_sheet = format!("<chartsheet>{}</chartsheet>", " ".repeat(9_000));
+        assert_eq!(head(&chart_sheet, 1 << 20).unwrap(), chart_sheet);
+        for part in [chart_sheet, format!("<w><sheetData/>{}", " ".repeat(9_000))] {
+            let error = head(&part, 6_000).unwrap_err();
+            assert!(matches!(error, Error::ResourceLimitExceeded { .. }));
+        }
     }
 
     /// Returns at most `sizes[i % len]` bytes per read to split markup.
