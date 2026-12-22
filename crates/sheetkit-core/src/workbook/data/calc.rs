@@ -13,6 +13,10 @@ impl Workbook {
     /// [`calculate_all`](Self::calculate_all) does not recalculate, which
     /// read as their cached value. No cell is changed. A reference to a sheet
     /// that does not exist is `#REF!`; sheet names match in any case.
+    ///
+    /// Numbers are those that the cells store: in a 1904 workbook `A1+0` is
+    /// the 1904 serial of a date in A1. A result that is a date, such as that
+    /// of `DATE`, is a 1900 serial like every [`CellValue::Date`].
     pub fn evaluate_formula(&self, sheet: &str, formula: &str) -> Result<CellValue> {
         self.evaluate_formula_with_limits(sheet, formula, self.default_formula_limits())
     }
@@ -37,10 +41,12 @@ impl Workbook {
         );
         WorkbookCellProvider::hydrate_sheets(self)?;
         let provider = WorkbookCellProvider::for_hydrated(self, sheet, &budget);
-        let mut evaluator = crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
+        let date_system = self.date_system();
+        let mut evaluator = crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget)
+            .with_date_system(date_system);
         let result = evaluator.eval_expr(&parsed);
         provider.take_error()?;
-        result
+        result.map(|value| date_system.api_value(value))
     }
 
     /// Recalculate every formula cell across all sheets and store the
@@ -166,6 +172,7 @@ impl Workbook {
         }
 
         let eval_order = order_formula_cells(&parsed_cells, &budget)?;
+        let date_system = self.date_system();
 
         // Evaluate in dependency order, recording results progressively
         // so later formulas see already-computed results. The provider
@@ -177,7 +184,8 @@ impl Workbook {
                 provider.set_current_sheet(&sheet_names[slot.sheet_idx]);
                 budget.begin_formula();
                 let mut evaluator =
-                    crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget);
+                    crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget)
+                        .with_date_system(date_system);
                 evaluator.set_position(coord.col, coord.row);
                 // A formula cell never holds a blank: a blank result is 0.
                 let evaluated = evaluator
@@ -228,6 +236,7 @@ impl Workbook {
                     CellTypeTag::Boolean,
                 ),
                 CellValue::Error(e) => (Some(e), CellTypeTag::Error),
+                // Evaluation works on stored serials, so none is converted.
                 CellValue::Date(n) => (Some(n.to_string()), CellTypeTag::None),
                 _ => continue,
             };
@@ -443,6 +452,7 @@ impl DecodedCells {
 /// binary search on their sorted row numbers and cached columns. A formula cell reads as its formula, with the text of its master
 /// for a shared-formula follower, or as its cached value when SheetKit cannot
 /// calculate it. Every cell of a sheet that does not exist reads as `#REF!`.
+/// Dates are the serials that the workbook stores, not 1900 serials.
 /// Results recorded with [`WorkbookCellProvider::push_result`]
 /// shadow the stored cell values; the provider holds the only copy of each
 /// until [`WorkbookCellProvider::into_results`] hands them back for
@@ -760,7 +770,7 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
 
     /// The cached value of the formula cell `cell`, if it has a valid one.
     fn cached_value(&self, cell: &Cell) -> Result<Option<CellValue>> {
-        Ok(match self.workbook.xml_cell_to_value(cell)? {
+        Ok(match self.workbook.stored_cell_value(cell)? {
             CellValue::Formula { result, .. } => result.map(|value| *value),
             _ => None,
         })
@@ -791,7 +801,7 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
                 &self.workbook.sst_runtime,
             ))?;
         let Some(formula) = cell.f.as_deref() else {
-            return self.workbook.xml_cell_to_value(cell);
+            return self.workbook.stored_cell_value(cell);
         };
         let Some(text) = self.formula_text(sheet_idx, formula, col, row)? else {
             return Ok(self.cached_value(cell)?.unwrap_or(CellValue::Empty));

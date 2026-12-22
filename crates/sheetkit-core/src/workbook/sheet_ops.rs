@@ -1501,7 +1501,9 @@ impl Workbook {
             });
         }
         let writer = crate::stream::StreamWriter::try_new_validated(sheet_name, limits)?;
-        Ok(writer.with_formula_limits(self.default_formula_limits()))
+        Ok(writer
+            .with_formula_limits(self.default_formula_limits())
+            .with_date_system(self.date_system()))
     }
 
     /// Apply a completed [`StreamWriter`](crate::stream::StreamWriter) to the

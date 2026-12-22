@@ -1070,7 +1070,8 @@ impl Workbook {
         Ok(
             crate::stream_reader::SheetStreamReader::new(input, &self.sst_runtime)
                 .row_limit(self.sheet_rows_limit)
-                .date_promotion(self.date_interpretation, self.computed_style_is_date()),
+                .date_promotion(self.date_interpretation, self.computed_style_is_date())
+                .date_system(self.date_system()),
         )
     }
 
@@ -1089,7 +1090,8 @@ impl Workbook {
         Ok(
             crate::stream_reader::OwnedSheetStreamReader::from_spool(spool, sst_snapshot)
                 .row_limit(self.sheet_rows_limit)
-                .date_promotion(self.date_interpretation, self.computed_style_is_date()),
+                .date_promotion(self.date_interpretation, self.computed_style_is_date())
+                .date_system(self.date_system()),
         )
     }
 

@@ -28,7 +28,7 @@ pub use sheetkit_core::workbook::{
 
 pub use sheetkit_core::cell::{
     date_to_serial, datetime_to_serial, is_date_format_code, is_date_num_fmt, serial_to_date,
-    serial_to_datetime, CellValue,
+    serial_to_datetime, CellValue, DateSystem,
 };
 pub use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType, View3DConfig};
 pub use sheetkit_core::comment::CommentConfig;
@@ -94,7 +94,7 @@ pub mod table {
 pub mod cell {
     pub use sheetkit_core::cell::{
         date_to_serial, datetime_to_serial, is_date_format_code, is_date_num_fmt, serial_to_date,
-        serial_to_datetime, CellValue,
+        serial_to_datetime, CellValue, DateSystem,
     };
 }
 

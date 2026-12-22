@@ -75,7 +75,11 @@ impl Workbook {
         let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();
-        crate::row::get_rows_with_limits(ws, &self.sst_runtime, &style_is_date, limits)
+        let dates = crate::row::DateCells {
+            style_is_date: &style_is_date,
+            system: self.date_system(),
+        };
+        crate::row::rows_with_dates(ws, &self.sst_runtime, dates, limits)
     }
 
     /// Get all columns with their data from a sheet.
@@ -98,7 +102,11 @@ impl Workbook {
         let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();
-        crate::col::get_cols_with_limits(ws, &self.sst_runtime, &style_is_date, limits)
+        let dates = crate::row::DateCells {
+            style_is_date: &style_is_date,
+            system: self.date_system(),
+        };
+        crate::col::cols_with_dates(ws, &self.sst_runtime, dates, limits)
     }
 
     /// Set the width of a column.

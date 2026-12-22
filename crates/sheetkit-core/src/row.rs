@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use sheetkit_xml::worksheet::{CellTypeTag, Row, WorksheetXml};
 
 use crate::cell::CellValue;
+use crate::date_serial::{DateSerials, DateSystem};
 use crate::error::{Error, Result};
 use crate::raw_transfer::SharedFollowers;
 use crate::sst::SharedStringTable;
@@ -26,7 +27,9 @@ use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS, MAX_ROW_HEIGHT};
 /// [`crate::style::compute_style_is_date`]) that marks which styles carry
 /// a date number format. Pass an empty slice to skip date promotion, or
 /// the workbook's precomputed lookup to have `t="n"` cells with a date
-/// format returned as [`CellValue::Date`].
+/// format returned as [`CellValue::Date`]. Stored serials are read in the
+/// 1900 date system; [`Workbook::get_rows`](crate::workbook::Workbook::get_rows)
+/// uses the system of the workbook.
 #[allow(clippy::type_complexity)]
 pub fn get_rows(
     ws: &WorksheetXml,
@@ -42,6 +45,51 @@ pub fn get_rows_with_limits(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
+    limits: TraversalLimits,
+) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+    rows_with_dates(ws, sst, DateCells::in_1900(style_is_date), limits)
+}
+
+/// How a read finds the date cells of a workbook and reports their serials.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DateCells<'a> {
+    /// Whether each style has a date number format, by style index. Styles
+    /// past the end have none.
+    pub(crate) style_is_date: &'a [bool],
+    /// The system of the serials that the cells store.
+    pub(crate) system: DateSystem,
+}
+
+impl<'a> DateCells<'a> {
+    /// The dates of a worksheet read on its own, in the 1900 system.
+    pub(crate) fn in_1900(style_is_date: &'a [bool]) -> Self {
+        Self {
+            style_is_date,
+            system: DateSystem::V1900,
+        }
+    }
+
+    /// Whether the style with the index `style` has a date number format.
+    #[inline]
+    pub(crate) fn is_date_style(&self, style: Option<u32>) -> bool {
+        style
+            .and_then(|idx| self.style_is_date.get(idx as usize).copied())
+            .unwrap_or(false)
+    }
+
+    /// The serials that public reads return.
+    #[inline]
+    pub(crate) fn serials(&self) -> DateSerials {
+        DateSerials::Api(self.system)
+    }
+}
+
+/// [`get_rows_with_limits`] with the date cells of a workbook.
+#[allow(clippy::type_complexity)]
+pub(crate) fn rows_with_dates(
+    ws: &WorksheetXml,
+    sst: &SharedStringTable,
+    dates: DateCells<'_>,
     limits: TraversalLimits,
 ) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
     let mut row_count = 0u64;
@@ -127,7 +175,7 @@ pub fn get_rows_with_limits(
             } else {
                 cell_name_to_coordinates(cell.r.as_str())?.0
             };
-            let mut value = try_resolve_cell_value(cell, sst, style_is_date)?;
+            let mut value = resolve_with_dates(cell, sst, dates)?;
             followers.resolve(&mut value, cell)?;
             cells.push((col_num, value));
         }
@@ -192,7 +240,8 @@ pub fn resolve_sst_value(sst: &SharedStringTable, index: &str) -> CellValue {
 /// formula results) are returned as [`CellValue::Date`] rather than
 /// [`CellValue::Number`]. The caller decides whether promotion applies by
 /// consulting the cell's style index against its precomputed date-style
-/// lookup; this function stays style-agnostic.
+/// lookup; this function stays style-agnostic. Date serials are read in the
+/// 1900 system.
 pub fn parse_cell_type_value(
     cell_type: CellTypeTag,
     value: Option<&str>,
@@ -235,7 +284,7 @@ pub fn parse_cell_type_value(
 /// An empty numeric, date, or index value reads as [`CellValue::Empty`].
 /// A formula cell returns [`CellValue::Formula`]; its cached result follows
 /// the same rules, and a cached value they reject is reported as no cached
-/// result.
+/// result. Date serials are read in the 1900 system.
 pub fn try_parse_cell_type_value(
     cell_type: CellTypeTag,
     value: Option<&str>,
@@ -243,6 +292,28 @@ pub fn try_parse_cell_type_value(
     inline_str: Option<&sheetkit_xml::worksheet::InlineString>,
     sst: &SharedStringTable,
     promote_number_to_date: bool,
+) -> Result<CellValue> {
+    parse_with_serials(
+        cell_type,
+        value,
+        formula,
+        inline_str,
+        sst,
+        promote_number_to_date,
+        DateSerials::Api(DateSystem::V1900),
+    )
+}
+
+/// [`try_parse_cell_type_value`] with the serials that `serials` selects for
+/// date values.
+pub(crate) fn parse_with_serials(
+    cell_type: CellTypeTag,
+    value: Option<&str>,
+    formula: Option<&sheetkit_xml::worksheet::CellFormula>,
+    inline_str: Option<&sheetkit_xml::worksheet::InlineString>,
+    sst: &SharedStringTable,
+    promote_number_to_date: bool,
+    serials: DateSerials,
 ) -> Result<CellValue> {
     let inline_text = if cell_type == CellTypeTag::InlineString {
         inline_str.map(inline_string_text)
@@ -256,6 +327,7 @@ pub fn try_parse_cell_type_value(
         inline_text,
         sst,
         promote_number_to_date,
+        serials,
     )
 }
 
@@ -269,8 +341,16 @@ pub(crate) fn classify_cell_value(
     inline_text: Option<Cow<'_, str>>,
     sst: &SharedStringTable,
     promote_number_to_date: bool,
+    serials: DateSerials,
 ) -> Result<CellValue> {
-    let scalar = classify_cell_scalar(cell_type, value, inline_text, sst, promote_number_to_date);
+    let scalar = classify_cell_scalar(
+        cell_type,
+        value,
+        inline_text,
+        sst,
+        promote_number_to_date,
+        serials,
+    );
     if let Some(expr) = formula {
         let result = match scalar {
             Ok(CellScalar::Empty) | Err(_) => None,
@@ -309,7 +389,7 @@ impl CellScalar<'_> {
 }
 
 /// Classify a cell's non-formula value. See [`try_parse_cell_type_value`]
-/// for the rules.
+/// for the rules; dates get the serials that `serials` selects.
 ///
 /// Inlined so the per-cell encoders match the returned variant without a
 /// call and an intermediate value; the cold paths stay out of line.
@@ -320,6 +400,7 @@ pub(crate) fn classify_cell_scalar<'a>(
     inline_text: Option<Cow<'a, str>>,
     sst: &'a SharedStringTable,
     promote_number_to_date: bool,
+    serials: DateSerials,
 ) -> Result<CellScalar<'a>> {
     if cell_type == CellTypeTag::InlineString {
         return Ok(CellScalar::Text(
@@ -354,11 +435,13 @@ pub(crate) fn classify_cell_scalar<'a>(
             let (index, text) = shared_string_trimmed(sst, trimmed, value)?;
             Ok(CellScalar::SharedString { index, text })
         }
-        CellTypeTag::Date => Ok(CellScalar::Date(parse_date_trimmed(trimmed, value)?)),
+        CellTypeTag::Date => Ok(CellScalar::Date(parse_date_trimmed(
+            trimmed, value, serials,
+        )?)),
         _ => {
             let number = parse_number_trimmed(trimmed, value)?;
             Ok(if promote_number_to_date {
-                CellScalar::Date(number)
+                CellScalar::Date(serials.of_number(number))
             } else {
                 CellScalar::Number(number)
             })
@@ -464,20 +547,22 @@ fn sst_index_out_of_bounds(index: usize) -> Error {
 
 /// Parse an already trimmed `t="d"` cell value: a numeric serial, an ISO 8601
 /// date-time, or an ISO 8601 date. The error quotes `original`, the untrimmed
-/// value.
+/// value. Only the numeric serial depends on the date system of the workbook.
 #[inline(never)]
-fn parse_date_trimmed(trimmed: &str, original: &str) -> Result<f64> {
+fn parse_date_trimmed(trimmed: &str, original: &str, serials: DateSerials) -> Result<f64> {
     trimmed
         .parse::<f64>()
         .ok()
         .filter(|serial| serial.is_finite())
+        .map(|serial| serials.of_number(serial))
         .or_else(|| {
             crate::date_serial::CivilDateTime::parse_iso(trimmed)
                 .map(crate::date_serial::datetime_to_serial)
-        })
-        .or_else(|| {
-            crate::date_serial::CivilDate::parse_ymd(trimmed)
-                .map(crate::date_serial::date_to_serial)
+                .or_else(|| {
+                    crate::date_serial::CivilDate::parse_ymd(trimmed)
+                        .map(crate::date_serial::date_to_serial)
+                })
+                .map(|serial| serials.of_text(serial))
         })
         .ok_or_else(|| Error::Internal(format!("invalid ISO date cell value: {original}")))
 }
@@ -520,7 +605,7 @@ pub(crate) fn inline_string_text_len(inline: &sheetkit_xml::worksheet::InlineStr
 ///
 /// Pass an empty slice to disable date promotion; the returned values will
 /// then be spec-literal (`CellValue::Number` for `t="n"` cells regardless
-/// of number format).
+/// of number format). Date serials are read in the 1900 system.
 pub fn resolve_cell_value(
     cell: &sheetkit_xml::worksheet::Cell,
     sst: &SharedStringTable,
@@ -536,10 +621,16 @@ pub fn try_resolve_cell_value(
     sst: &SharedStringTable,
     style_is_date: &[bool],
 ) -> Result<CellValue> {
-    let promote_number_to_date = cell
-        .s
-        .and_then(|idx| style_is_date.get(idx as usize).copied())
-        .unwrap_or(false);
+    resolve_with_dates(cell, sst, DateCells::in_1900(style_is_date))
+}
+
+/// [`try_resolve_cell_value`] with the date cells of a workbook.
+pub(crate) fn resolve_with_dates(
+    cell: &sheetkit_xml::worksheet::Cell,
+    sst: &SharedStringTable,
+    dates: DateCells<'_>,
+) -> Result<CellValue> {
+    let promote_number_to_date = dates.is_date_style(cell.s);
     // Plain shared-string, numeric, and boolean cells make up most sheets.
     // They take the rules of `classify_cell_scalar` here, through the same
     // helpers, so the hot read loops skip the general dispatch.
@@ -565,7 +656,7 @@ pub fn try_resolve_cell_value(
                 }
                 return parse_number_trimmed(trimmed, value).map(|number| {
                     if promote_number_to_date {
-                        CellValue::Date(number)
+                        CellValue::Date(dates.serials().of_number(number))
                     } else {
                         CellValue::Number(number)
                     }
@@ -574,25 +665,27 @@ pub fn try_resolve_cell_value(
             _ => {}
         }
     }
-    try_resolve_cell_value_slow(cell, sst, promote_number_to_date)
+    try_resolve_cell_value_slow(cell, sst, promote_number_to_date, dates.serials())
 }
 
-/// Resolve any cell [`try_resolve_cell_value`] does not handle inline, through
-/// [`try_parse_cell_type_value`]. Kept out of line so the plain-cell path
+/// Resolve any cell [`resolve_with_dates`] does not handle inline, through
+/// [`parse_with_serials`]. Kept out of line so the plain-cell path
 /// stays small.
 #[inline(never)]
 fn try_resolve_cell_value_slow(
     cell: &sheetkit_xml::worksheet::Cell,
     sst: &SharedStringTable,
     promote_number_to_date: bool,
+    serials: DateSerials,
 ) -> Result<CellValue> {
-    try_parse_cell_type_value(
+    parse_with_serials(
         cell.t,
         cell.v.as_deref(),
         cell.f.as_deref(),
         cell.is.as_deref(),
         sst,
         promote_number_to_date,
+        serials,
     )
 }
 
@@ -2067,6 +2160,7 @@ mod tests {
                             inline.map(Cow::Borrowed),
                             &sst,
                             promote,
+                            DateSerials::Api(DateSystem::V1900),
                         )
                         .map_err(|error| error.to_string());
                         let expected = reference::classify_cell_scalar(
@@ -2087,6 +2181,7 @@ mod tests {
                                 inline.map(Cow::Borrowed),
                                 &sst,
                                 promote,
+                                DateSerials::Api(DateSystem::V1900),
                             )
                             .map_err(|error| error.to_string());
                             let expected = reference::classify_cell_value(

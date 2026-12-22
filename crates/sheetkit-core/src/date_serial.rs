@@ -12,6 +12,8 @@
 use std::fmt;
 use std::ops::Sub;
 
+use crate::cell::CellValue;
+
 /// Earliest year of chrono's `NaiveDate`.
 const MIN_YEAR: i32 = -262_143;
 /// Latest year of chrono's `NaiveDate`.
@@ -28,6 +30,128 @@ const SERIAL_EPOCH: CivilDate = CivilDate {
 };
 /// Number of seconds in a day.
 const SECONDS_PER_DAY: f64 = 86_400.0;
+
+/// The day that the date serials stored in a workbook count from.
+///
+/// The system applies to stored numbers only. [`CellValue::Date`] always
+/// holds a serial of the 1900 system: SheetKit adds [`OFFSET_DAYS`] when it
+/// reads a date from a 1904 workbook and subtracts it when it writes one.
+/// Plain numbers are never changed, and formulas calculate with the stored
+/// serials, as in Excel.
+///
+/// [`OFFSET_DAYS`]: Self::OFFSET_DAYS
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DateSystem {
+    /// Serial 1 is 1900-01-01, and serial 60 is 1900-02-29, a day that does
+    /// not exist.
+    #[default]
+    V1900,
+    /// Serial 0 is 1904-01-01, and every serial from there on is a real day.
+    /// Workbooks declare it with `date1904`.
+    V1904,
+}
+
+impl DateSystem {
+    /// Days between the 1900 serial and the 1904 serial of the same date.
+    pub const OFFSET_DAYS: f64 = 1_462.0;
+
+    /// The 1900 serial of the serial `stored` in this system.
+    #[inline]
+    pub(crate) fn api_serial(self, stored: f64) -> f64 {
+        match self {
+            Self::V1900 => stored,
+            Self::V1904 => stored + Self::OFFSET_DAYS,
+        }
+    }
+
+    /// The serial in this system of the 1900 serial `api`.
+    #[inline]
+    pub(crate) fn stored_serial(self, api: f64) -> f64 {
+        match self {
+            Self::V1900 => api,
+            Self::V1904 => api - Self::OFFSET_DAYS,
+        }
+    }
+
+    /// `value`, whose dates hold stored serials, with 1900 serials instead.
+    pub(crate) fn api_value(self, value: CellValue) -> CellValue {
+        match (self, value) {
+            (Self::V1904, CellValue::Date(stored)) => CellValue::Date(self.api_serial(stored)),
+            (
+                Self::V1904,
+                CellValue::Formula {
+                    expr,
+                    result: Some(result),
+                },
+            ) => CellValue::Formula {
+                expr,
+                result: Some(Box::new(self.api_value(*result))),
+            },
+            (_, value) => value,
+        }
+    }
+
+    /// The stored serial of `date`; negative for a date before the system.
+    pub(crate) fn serial_of(self, date: CivilDate) -> f64 {
+        self.stored_serial(date_to_serial(date))
+    }
+
+    /// The date of the serial `stored`: [`serial_to_date`] in the 1900
+    /// system, and in the 1904 system `None` for a negative serial.
+    pub(crate) fn date(self, stored: f64) -> Option<CivilDate> {
+        match self {
+            Self::V1900 => serial_to_date(stored),
+            Self::V1904 if stored >= 0.0 => serial_to_date(self.api_serial(stored.floor())),
+            Self::V1904 => None,
+        }
+    }
+
+    /// The date-time of the serial `stored`, like [`serial_to_datetime`] with
+    /// the dates of [`date`](Self::date).
+    pub(crate) fn datetime(self, stored: f64) -> Option<CivilDateTime> {
+        datetime_on(self.date(stored)?, stored)
+    }
+
+    /// The ISO text of a `t="d"` cell for the 1900 serial `api`, or `None`
+    /// when a workbook of this system stores the date as a number: see
+    /// [`serial_to_date_cell_text`]. A 1904 workbook has no dates before
+    /// 1904-01-01, so it does not get their text either.
+    pub(crate) fn date_cell_text(self, api: f64) -> Option<String> {
+        match self {
+            Self::V1904 if api < Self::OFFSET_DAYS => None,
+            _ => serial_to_date_cell_text(api),
+        }
+    }
+}
+
+/// The serials that a read returns for the dates of a workbook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DateSerials {
+    /// Serials of the 1900 system, as the public API reports dates.
+    Api(DateSystem),
+    /// Serials as the workbook stores them, for formulas and number formats.
+    Stored(DateSystem),
+}
+
+impl DateSerials {
+    /// The serial to return for the number `stored` in a date cell.
+    #[inline]
+    pub(crate) fn of_number(self, stored: f64) -> f64 {
+        match self {
+            Self::Api(system) => system.api_serial(stored),
+            Self::Stored(_) => stored,
+        }
+    }
+
+    /// The serial to return for a date spelled as text, given its 1900
+    /// serial `api`.
+    pub(crate) fn of_text(self, api: f64) -> f64 {
+        match self {
+            Self::Api(_) => api,
+            Self::Stored(system) => system.stored_serial(api),
+        }
+    }
+}
 
 /// Days from 1970-01-01 to `year-month-day` on the proleptic Gregorian
 /// calendar. `month` must be 1..=12 and `day` 1..=31; exact for every
@@ -502,7 +626,12 @@ pub(crate) fn serial_to_date(serial: f64) -> Option<CivilDate> {
 /// Returns `None` for any serial rejected by [`serial_to_date`] and when the
 /// fraction rounds to 24:00:00.
 pub(crate) fn serial_to_datetime(serial: f64) -> Option<CivilDateTime> {
-    let date = serial_to_date(serial)?;
+    datetime_on(serial_to_date(serial)?, serial)
+}
+
+/// `date` at the time that the fraction of `serial` gives, rounded to the
+/// nearest second, or `None` when that is 24:00:00.
+fn datetime_on(date: CivilDate, serial: f64) -> Option<CivilDateTime> {
     let frac = serial.fract().abs();
     let total_seconds = (frac * SECONDS_PER_DAY).round() as u32;
     let hours = total_seconds / 3600;

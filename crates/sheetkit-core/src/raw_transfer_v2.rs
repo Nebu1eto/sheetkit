@@ -53,7 +53,7 @@ use crate::raw_transfer::{
     format_u32, inline_string_visible_text, RawValueBudget, SharedFormulaResolver,
 };
 use crate::resource::ResourceDimension;
-use crate::row::CellScalar;
+use crate::row::{CellScalar, DateCells};
 use crate::sst::SharedStringTable;
 use crate::traversal::{
     check_limit, checked_output_add, checked_output_mul, CheckedRect, TraversalLimits,
@@ -289,7 +289,9 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles(
 /// Serializes a worksheet in canonical v2 sparse format with date styles.
 ///
 /// Repeated shared strings become 0x08 references (version 3) only when
-/// [`TraversalOptions::string_references`] is enabled.
+/// [`TraversalOptions::string_references`] is enabled. The buffer holds dates
+/// as 1900 serials, read in the
+/// [date system](TraversalOptions::with_date_system) of `options`.
 pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -348,7 +350,10 @@ pub fn sheet_to_raw_buffer_v2_with_date_styles_and_options(
         &shared_formulas,
         &mut raw_value_budget,
         min_col,
-        style_is_date,
+        DateCells {
+            style_is_date,
+            system: options.date_system(),
+        },
         limits,
         occupied_rows,
         total_cells,
@@ -536,7 +541,7 @@ fn collect_cell_entries_v2<'a>(
     shared_formulas: &'a SharedFormulaResolver,
     raw_value_budget: &mut RawValueBudget,
     min_col: u32,
-    style_is_date: &[bool],
+    dates: DateCells<'_>,
     limits: TraversalLimits,
     occupied_rows: u64,
     total_cells: u64,
@@ -574,7 +579,7 @@ fn collect_cell_entries_v2<'a>(
                 cell,
                 sst,
                 shared_formulas,
-                style_is_date,
+                dates,
                 limits,
                 &mut payload_bytes,
                 raw_value_budget,
@@ -607,7 +612,7 @@ fn encode_cell_value_v2<'a>(
     cell: &'a sheetkit_xml::worksheet::Cell,
     sst: &'a SharedStringTable,
     shared_formulas: &'a SharedFormulaResolver,
-    style_is_date: &[bool],
+    dates: DateCells<'_>,
     limits: TraversalLimits,
     payload_bytes: &mut u64,
     raw_value_budget: &mut RawValueBudget,
@@ -619,11 +624,8 @@ fn encode_cell_value_v2<'a>(
         }
     }
 
-    let promote_number_to_date = matches!(cell.t, CellTypeTag::None | CellTypeTag::Number)
-        && cell
-            .s
-            .and_then(|idx| style_is_date.get(idx as usize).copied())
-            .unwrap_or(false);
+    let promote_number_to_date =
+        matches!(cell.t, CellTypeTag::None | CellTypeTag::Number) && dates.is_date_style(cell.s);
     let inline_text = match (cell.t, cell.is.as_deref()) {
         (CellTypeTag::InlineString, Some(inline)) => {
             Some(inline_string_visible_text(inline, raw_value_budget)?)
@@ -636,6 +638,7 @@ fn encode_cell_value_v2<'a>(
         inline_text,
         sst,
         promote_number_to_date,
+        dates.serials(),
     )?;
     let (type_tag, text) = match scalar {
         CellScalar::Empty => return Ok((TYPE_EMPTY, CellPayload::Empty, NO_SST_INDEX)),

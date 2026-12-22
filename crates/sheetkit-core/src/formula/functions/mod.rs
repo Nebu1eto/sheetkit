@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::cell::CellValue;
+use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{
@@ -339,7 +340,7 @@ pub(crate) struct PreparedCriteria<'a> {
 }
 
 impl<'a> PreparedCriteria<'a> {
-    fn new(text: Cow<'a, str>, prepaid_match_bytes: u64) -> Self {
+    fn new(text: Cow<'a, str>, prepaid_match_bytes: u64, date_system: DateSystem) -> Self {
         let (op, operand_start) = if text.starts_with("<=") {
             (CriteriaOp::Le, 2)
         } else if text.starts_with(">=") {
@@ -361,7 +362,7 @@ impl<'a> PreparedCriteria<'a> {
             .parse()
             .ok()
             .filter(|number: &f64| number.is_finite())
-            .or_else(|| date_time::date_text_serial(operand));
+            .or_else(|| date_time::date_text_serial(operand, date_system));
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
         let ascii = operand.is_ascii();
@@ -386,7 +387,11 @@ pub(crate) fn prepare_criteria(
     ctx: &Evaluator,
 ) -> Result<PreparedCriteria<'static>> {
     let (text, prepaid_match_bytes) = cell_value_into_criteria_text(criteria_value, ctx)?;
-    Ok(PreparedCriteria::new(Cow::Owned(text), prepaid_match_bytes))
+    Ok(PreparedCriteria::new(
+        Cow::Owned(text),
+        prepaid_match_bytes,
+        ctx.date_system(),
+    ))
 }
 
 /// Match one cell against prepared criteria.
@@ -1578,7 +1583,8 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Ok(number) = crate::formula::eval::coerce_to_number(&value) else {
         return finished_text(ctx, coerce_to_string(&value));
     };
-    finished_text(ctx, crate::numfmt::format_number(number, &format_code))
+    let text = crate::numfmt::format_number_in(number, &format_code, ctx.date_system());
+    finished_text(ctx, text)
 }
 
 #[cfg(test)]
@@ -1588,6 +1594,7 @@ mod tests {
         PreparedCriteria,
     };
     use crate::cell::CellValue;
+    use crate::date_serial::DateSystem;
     use crate::formula::ast::Expr;
     use crate::formula::budget::{FormulaBudget, FormulaLimits};
     use crate::formula::eval::{evaluate, CellSnapshot, Evaluator};
@@ -1605,7 +1612,7 @@ mod tests {
         criteria: &str,
         ctx: &Evaluator,
     ) -> crate::error::Result<bool> {
-        let criteria = PreparedCriteria::new(criteria.into(), 0);
+        let criteria = PreparedCriteria::new(criteria.into(), 0, DateSystem::V1900);
         matches_prepared_criteria(cell_value, &criteria, ctx)
     }
 

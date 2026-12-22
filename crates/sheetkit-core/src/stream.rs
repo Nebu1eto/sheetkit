@@ -28,6 +28,7 @@ use std::fmt::Write as _;
 use std::io::{BufWriter, Write as _};
 
 use crate::cell::CellValue;
+use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::{FormulaBudget, FormulaLimits};
 use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, ResourceStage};
@@ -137,6 +138,9 @@ pub struct StreamWriter {
     /// Formula limits of the workbook that created the writer, or the finite
     /// defaults for a writer created on its own.
     formula_limits: FormulaLimits,
+    /// Date system of the workbook that created the writer, or the 1900
+    /// system for a writer created on its own.
+    date_system: DateSystem,
     formula_usage: StreamFormulaUsage,
     last_row: u32,
     started: bool,
@@ -218,6 +222,7 @@ impl StreamWriter {
             cell_count: 0,
             limits,
             formula_limits: FormulaLimits::secure_default(),
+            date_system: DateSystem::V1900,
             formula_usage: StreamFormulaUsage::default(),
             last_row: 0,
             started: false,
@@ -241,6 +246,12 @@ impl StreamWriter {
     /// for the workbook's trust level.
     pub(crate) fn with_formula_limits(mut self, limits: FormulaLimits) -> Self {
         self.formula_limits = limits;
+        self
+    }
+
+    /// Write dates for a workbook of the date system `system`.
+    pub(crate) fn with_date_system(mut self, system: DateSystem) -> Self {
+        self.date_system = system;
         self
     }
 
@@ -437,7 +448,15 @@ impl StreamWriter {
                 .ok_or(Error::InvalidRowNumber(u32::MAX))?;
             // Every row was admitted above, so rendering needs no limit here.
             row_xml.clear();
-            render_row_xml(&mut row_xml, row_num, values, None, None, u64::MAX)?;
+            render_row_xml(
+                &mut row_xml,
+                row_num,
+                values,
+                None,
+                None,
+                self.date_system,
+                u64::MAX,
+            )?;
             result = self.commit_row_xml(row_num, values.len(), &row_xml);
             if result.is_err() {
                 break;
@@ -786,6 +805,7 @@ impl StreamWriter {
             values,
             cell_style_id,
             options,
+            self.date_system,
             self.limits.row_xml_bytes,
         )
         .and_then(|row_xml_bytes| {
@@ -881,6 +901,7 @@ impl StreamWriter {
             values,
             cell_style_id,
             options,
+            self.date_system,
             self.limits.row_xml_bytes,
         )?;
         self.charge_row_totals(values, row_xml_bytes, row_count, cell_count, output_bytes)
@@ -1263,10 +1284,18 @@ fn measure_row_xml(
     values: &[CellValue],
     cell_style_id: Option<u32>,
     options: Option<&StreamRowOptions>,
+    date_system: DateSystem,
     limit: u64,
 ) -> Result<u64> {
     let mut counter = RowXmlCounter::new(limit);
-    write_row_xml(&mut counter, row, values, cell_style_id, options);
+    write_row_xml(
+        &mut counter,
+        row,
+        values,
+        cell_style_id,
+        options,
+        date_system,
+    );
     counter.finish()
 }
 
@@ -1278,13 +1307,14 @@ fn render_row_xml(
     values: &[CellValue],
     cell_style_id: Option<u32>,
     options: Option<&StreamRowOptions>,
+    date_system: DateSystem,
     limit: u64,
 ) -> Result<u64> {
     let mut sink = RowXmlBuffer {
         counter: RowXmlCounter::new(limit),
         out,
     };
-    write_row_xml(&mut sink, row, values, cell_style_id, options);
+    write_row_xml(&mut sink, row, values, cell_style_id, options, date_system);
     sink.counter.finish()
 }
 
@@ -1377,6 +1407,7 @@ fn write_row_xml<W: RowXmlSink>(
     values: &[CellValue],
     cell_style_id: Option<u32>,
     options: Option<&StreamRowOptions>,
+    date_system: DateSystem,
 ) {
     // Row number and style are formatted once per row; numbers and cell
     // references reuse one scratch buffer instead of allocating per cell.
@@ -1444,7 +1475,7 @@ fn write_row_xml<W: RowXmlSink>(
                 xml.push_str("</v></c>");
             }
             // A serial without ISO text is written as a plain number cell.
-            CellValue::Date(serial) => match date_cell_text(*serial) {
+            CellValue::Date(serial) => match date_cell_text(*serial, date_system) {
                 Some(text) => {
                     xml.push_str(" t=\"d\"><v>");
                     xml.push_str(&text);
@@ -1452,7 +1483,7 @@ fn write_row_xml<W: RowXmlSink>(
                 }
                 None => {
                     xml.push_str("><v>");
-                    push_display(xml, &mut scratch, serial);
+                    push_display(xml, &mut scratch, date_system.stored_serial(*serial));
                     xml.push_str("</v></c>");
                 }
             },
@@ -1463,7 +1494,7 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::Formula { expr, result } => {
                 let date_text = match result.as_deref() {
-                    Some(CellValue::Date(serial)) => date_cell_text(*serial),
+                    Some(CellValue::Date(serial)) => date_cell_text(*serial, date_system),
                     _ => None,
                 };
                 // Set the cell type attribute based on the cached result type.
@@ -1503,7 +1534,9 @@ fn write_row_xml<W: RowXmlSink>(
                             xml.push_str("<v>");
                             match &date_text {
                                 Some(text) => xml.push_str(text),
-                                None => push_display(xml, &mut scratch, d),
+                                None => {
+                                    push_display(xml, &mut scratch, date_system.stored_serial(*d))
+                                }
                             }
                             xml.push_str("</v>");
                         }
@@ -1547,15 +1580,16 @@ fn push_inline_string<W: RowXmlSink>(xml: &mut W, text: &str) {
     xml.push_str("</t></is></c>");
 }
 
-/// ISO text of a date cell, or `None` for a serial that must be written as a
-/// number: one outside years 1 to 9999, or one within serial 60, Excel's
+/// ISO text of a date cell for the 1900 serial `serial`, or `None` for one
+/// that must be written as a number of `date_system`: one outside years 1 to
+/// 9999, one before a 1904 system, or one within serial 60, Excel's
 /// 1900-02-29. That day does not exist, so its ISO text would read back as
 /// the day before.
-fn date_cell_text(serial: f64) -> Option<String> {
+fn date_cell_text(serial: f64, date_system: DateSystem) -> Option<String> {
     if serial.floor() == 60.0 {
         return None;
     }
-    crate::date_serial::serial_to_date_cell_text(serial)
+    date_system.date_cell_text(serial)
 }
 
 /// Escape XML special characters into an existing string buffer, dropping
@@ -3410,15 +3444,23 @@ mod tests {
                 result: Some(Box::new(CellValue::String("x\u{ae00}y".to_string()))),
             },
         ];
-        let full = measure_row_xml(7, &values, Some(3), None, u64::MAX).unwrap();
+        let full = measure_row_xml(7, &values, Some(3), None, DateSystem::V1900, u64::MAX).unwrap();
         for limit in 1..=full + 2 {
             let mut reference = PerCharCounter(RowXmlCounter::new(limit));
-            write_row_xml(&mut reference, 7, &values, Some(3), None);
+            write_row_xml(&mut reference, 7, &values, Some(3), None, DateSystem::V1900);
             let expected = reference.0.finish();
 
             let mut rendered = String::new();
-            let actual = render_row_xml(&mut rendered, 7, &values, Some(3), None, limit);
-            let measured = measure_row_xml(7, &values, Some(3), None, limit);
+            let actual = render_row_xml(
+                &mut rendered,
+                7,
+                &values,
+                Some(3),
+                None,
+                DateSystem::V1900,
+                limit,
+            );
+            let measured = measure_row_xml(7, &values, Some(3), None, DateSystem::V1900, limit);
             for result in [&actual, &measured] {
                 match (&expected, result) {
                     (Ok(e), Ok(a)) => assert_eq!(e, a),
@@ -3443,7 +3485,16 @@ mod tests {
     fn write_row_reuses_one_render_for_limit_and_output() {
         let values = vec![CellValue::String("a&b".to_string()), CellValue::Number(1.5)];
         let mut expected = String::new();
-        let size = render_row_xml(&mut expected, 1, &values, None, None, u64::MAX).unwrap();
+        let size = render_row_xml(
+            &mut expected,
+            1,
+            &values,
+            None,
+            None,
+            DateSystem::V1900,
+            u64::MAX,
+        )
+        .unwrap();
 
         let limits = crate::save::StreamLimits {
             row_xml_bytes: size,

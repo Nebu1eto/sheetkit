@@ -41,7 +41,7 @@ use crate::cell_ref_shift::{
 };
 use crate::error::{Error, Result};
 use crate::resource::ResourceDimension;
-use crate::row::CellScalar;
+use crate::row::{CellScalar, DateCells};
 use crate::sst::SharedStringTable;
 use crate::traversal::{
     check_limit, checked_output_add, checked_output_mul, CheckedRect, TraversalLimits,
@@ -120,6 +120,9 @@ pub fn sheet_to_raw_buffer_with_date_styles(
 }
 
 /// Serializes a worksheet with date styles and an explicit traversal policy.
+///
+/// The buffer holds dates as 1900 serials, read in the
+/// [date system](TraversalOptions::with_date_system) of `options`.
 pub fn sheet_to_raw_buffer_with_date_styles_and_options(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
@@ -178,7 +181,10 @@ pub fn sheet_to_raw_buffer_with_date_styles_and_options(
         sst,
         scan,
         &mut string_table,
-        style_is_date,
+        DateCells {
+            style_is_date,
+            system: options.date_system(),
+        },
         limits,
         occupied_rows,
     )?;
@@ -266,7 +272,8 @@ pub struct FormulaCell {
 /// Applies the traversal checks of the row transfer encoders and returns one
 /// entry for every cell those encoders write as a formula record, with the
 /// same expression (shared-formula followers are resolved). Cached results
-/// follow [`crate::row::resolve_cell_value`] with `style_is_date`.
+/// follow [`crate::row::resolve_cell_value`] with `style_is_date` and the
+/// [date system](TraversalOptions::with_date_system) of `options`.
 /// `consumed_output_bytes` is the size of a buffer already produced for the
 /// same traversal; it counts against `max_output_bytes` before this list.
 pub fn sheet_formula_cells(
@@ -304,6 +311,10 @@ pub fn sheet_formula_cells(
     let mut budget = RawValueBudget::new(limits);
     budget.charge_u64(consumed_output_bytes)?;
     let shared_formulas = SharedFormulaResolver::new(ws, &mut budget)?;
+    let dates = DateCells {
+        style_is_date,
+        system: options.date_system(),
+    };
     let mut cells = Vec::new();
     for row in rows {
         check_limit(
@@ -316,7 +327,8 @@ pub fn sheet_formula_cells(
                 continue;
             };
             budget.charge_u64(crate::row::cell_cloned_payload_bytes(cell, sst))?;
-            let mut value = crate::row::resolve_cell_value(cell, sst, style_is_date);
+            let mut value =
+                crate::row::resolve_with_dates(cell, sst, dates).unwrap_or(CellValue::Empty);
             if let (CellValue::Formula { expr: target, .. }, Cow::Owned(resolved)) =
                 (&mut value, expr)
             {
@@ -573,7 +585,7 @@ fn collect_cell_entries(
     sst: &SharedStringTable,
     scan: SheetScan,
     string_table: &mut StringTableBuilder,
-    style_is_date: &[bool],
+    dates: DateCells<'_>,
     limits: TraversalLimits,
     occupied_rows: u64,
 ) -> Result<Vec<RowEntries>> {
@@ -613,7 +625,7 @@ fn collect_cell_entries(
                 sst,
                 string_table,
                 &shared_formulas,
-                style_is_date,
+                dates,
                 limits,
                 &mut raw_value_budget,
             )?;
@@ -638,7 +650,7 @@ fn encode_cell_value(
     sst: &SharedStringTable,
     string_table: &mut StringTableBuilder,
     shared_formulas: &SharedFormulaResolver,
-    style_is_date: &[bool],
+    dates: DateCells<'_>,
     limits: TraversalLimits,
     raw_value_budget: &mut RawValueBudget,
 ) -> Result<(u8, [u8; 8])> {
@@ -652,11 +664,8 @@ fn encode_cell_value(
         }
     }
 
-    let promote_number_to_date = matches!(cell.t, CellTypeTag::None | CellTypeTag::Number)
-        && cell
-            .s
-            .and_then(|idx| style_is_date.get(idx as usize).copied())
-            .unwrap_or(false);
+    let promote_number_to_date =
+        matches!(cell.t, CellTypeTag::None | CellTypeTag::Number) && dates.is_date_style(cell.s);
     let inline_text = match (cell.t, cell.is.as_deref()) {
         (CellTypeTag::InlineString, Some(inline)) => {
             Some(inline_string_visible_text(inline, raw_value_budget)?)
@@ -669,6 +678,7 @@ fn encode_cell_value(
         inline_text,
         sst,
         promote_number_to_date,
+        dates.serials(),
     )?;
     let (type_tag, text) = match scalar {
         CellScalar::Empty => return Ok((TYPE_EMPTY, payload)),

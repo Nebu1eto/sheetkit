@@ -3,7 +3,7 @@
 use super::digits::Digits;
 use super::number::push_padded;
 use super::tokens::{AmPmStyle, DatePart, ElapsedUnit, Section, Token};
-use crate::date_serial::{serial_to_date, CivilDate};
+use crate::date_serial::{CivilDate, DateSystem};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -50,9 +50,9 @@ struct Moment {
 }
 
 impl Moment {
-    /// Splits a finite 1900-based `serial`. The time is rounded once, to
+    /// Splits a finite `serial` of `date_system`. The time is rounded once, to
     /// `precision` digits after the second, and carries up to the next day.
-    fn new(serial: f64, precision: usize) -> Self {
+    fn new(serial: f64, precision: usize, date_system: DateSystem) -> Self {
         let magnitude = serial.abs();
         let day_seconds = magnitude.fract() * SECONDS_PER_DAY as f64;
         let digits = Digits::scaled(day_seconds, precision as i64);
@@ -65,8 +65,8 @@ impl Moment {
         let seconds = seconds % SECONDS_PER_DAY;
         // The cutoff is 10000-01-01. Only the carry reaches that date, so
         // 2958465.9999999 shows it and 2958466 has no date.
-        let date = if serial < 2_958_466.0 {
-            serial_to_date(serial.floor() + carry as f64)
+        let date = if serial < date_system.stored_serial(2_958_466.0) {
+            date_system.date(serial.floor() + carry as f64)
         } else {
             None
         };
@@ -86,9 +86,15 @@ impl Moment {
 }
 
 /// Appends `serial` as rendered through a date section. A serial without a calendar date,
-/// such as one below 1 or from 2958466 on, shows 1900-01-01 and no weekday;
-/// the time still comes from its fraction.
-pub(super) fn push_section(out: &mut String, serial: f64, section: &Section<'_, '_>) {
+/// such as one below 1 or from 2958466 on in the 1900 system, shows 1900-01-01
+/// and no weekday; the time still comes from its fraction. The 1904 system
+/// shows a negative serial as its absolute value after a minus sign.
+pub(super) fn push_section(
+    out: &mut String,
+    serial: f64,
+    section: &Section<'_, '_>,
+    date_system: DateSystem,
+) {
     let parts = || {
         section.tokens.iter().filter_map(|token| match token {
             Token::Date(part) => Some(*part),
@@ -104,7 +110,15 @@ pub(super) fn push_section(out: &mut String, serial: f64, section: &Section<'_, 
         .unwrap_or(0);
     let twelve_hour = parts().any(|part| matches!(part, DatePart::AmPm(_)));
 
-    let moment = Moment::new(serial, precision);
+    let signed = date_system == DateSystem::V1904 && serial < 0.0;
+    let moment = Moment::new(
+        if signed { -serial } else { serial },
+        precision,
+        date_system,
+    );
+    if signed && moment.elapsed > 0 {
+        out.push('-');
+    }
     let mut sign_pending = moment.negative && moment.elapsed > 0;
     for token in section.tokens {
         match token {

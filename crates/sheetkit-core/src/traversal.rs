@@ -1,5 +1,6 @@
 //! Shared finite limits for traversing worksheet-shaped data.
 
+use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
@@ -156,18 +157,19 @@ impl TraversalLimits {
 
 /// Options controlling one worksheet traversal.
 ///
-/// The default is sparse traversal with the default finite limits and no
-/// string references in v2 row buffers.
+/// The default is sparse traversal with the default finite limits, no
+/// string references in v2 row buffers, and the 1900 date system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TraversalOptions {
     mode: TraversalMode,
     limits: TraversalLimits,
     string_references: bool,
+    date_system: DateSystem,
 }
 
 impl TraversalOptions {
     /// Creates options for a traversal mode using default finite limits.
-    /// String references start disabled.
+    /// String references start disabled, and dates in the 1900 system.
     pub const fn new(mode: TraversalMode) -> Self {
         Self {
             mode,
@@ -178,6 +180,7 @@ impl TraversalOptions {
                 max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             },
             string_references: false,
+            date_system: DateSystem::V1900,
         }
     }
 
@@ -206,6 +209,24 @@ impl TraversalOptions {
     /// to `false`.
     pub const fn string_references(self) -> bool {
         self.string_references
+    }
+
+    /// Sets the date system of the worksheet's workbook, as
+    /// [`Workbook::date_system`](crate::workbook::Workbook::date_system)
+    /// returns it.
+    ///
+    /// The row buffer encoders and
+    /// [`sheet_formula_cells`](crate::raw_transfer::sheet_formula_cells)
+    /// read the stored date serials in this system and return 1900 serials.
+    pub const fn with_date_system(mut self, system: DateSystem) -> Self {
+        self.date_system = system;
+        self
+    }
+
+    /// Returns the date system of the stored serials. Defaults to
+    /// [`DateSystem::V1900`].
+    pub const fn date_system(self) -> DateSystem {
+        self.date_system
     }
 
     /// Returns the selected traversal mode.

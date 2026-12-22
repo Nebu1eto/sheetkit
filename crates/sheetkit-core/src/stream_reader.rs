@@ -19,6 +19,7 @@ use sheetkit_xml::cell_ref::{parse_a1_reference, CellRefError};
 use sheetkit_xml::worksheet::CellTypeTag;
 
 use crate::cell::CellValue;
+use crate::date_serial::{DateSerials, DateSystem};
 use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
@@ -89,7 +90,7 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
     ///
     /// `sst` is a reference to the shared string table for resolving
     /// shared string cell values. Optional configuration (row limit, date
-    /// interpretation) is applied via the builder methods.
+    /// interpretation, date system) is applied via the builder methods.
     pub fn new(source: R, sst: &'a SharedStringTable) -> Self {
         Self {
             parser: RowParser::new(source, sst),
@@ -116,6 +117,17 @@ impl<'a, R: BufRead> SheetStreamReader<'a, R> {
     ) -> Self {
         self.parser.date_interpretation = interpretation;
         self.parser.style_is_date = style_is_date;
+        self
+    }
+
+    /// Set the date system of the workbook that the worksheet belongs to.
+    ///
+    /// The reader returns dates as 1900 serials. It cannot see the workbook,
+    /// so without this call it takes the stored serials for 1900 serials.
+    /// [`Workbook::open_sheet_reader`](crate::workbook::Workbook::open_sheet_reader)
+    /// sets the system of the workbook.
+    pub fn date_system(mut self, system: DateSystem) -> Self {
+        self.parser.date_system = system;
         self
     }
 
@@ -175,6 +187,13 @@ impl OwnedSheetStreamReader {
         self
     }
 
+    /// Set the date system of the workbook that the worksheet belongs to.
+    /// See [`SheetStreamReader::date_system`] for details.
+    pub fn date_system(mut self, system: DateSystem) -> Self {
+        self.parser.date_system = system;
+        self
+    }
+
     /// Read the next batch of rows. Returns an empty `Vec` when there are no
     /// more rows to read.
     ///
@@ -208,6 +227,7 @@ struct RowParser<R, S> {
     rows_emitted: u32,
     date_interpretation: DateInterpretation,
     style_is_date: Vec<bool>,
+    date_system: DateSystem,
     last_row_number: u32,
     depth: u32,
     in_sheet_data: bool,
@@ -229,6 +249,7 @@ impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
             rows_emitted: 0,
             date_interpretation: DateInterpretation::default(),
             style_is_date: Vec::new(),
+            date_system: DateSystem::V1900,
             last_row_number: 0,
             depth: 0,
             in_sheet_data: false,
@@ -368,6 +389,7 @@ impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
                         None,
                         None,
                         promote,
+                        self.date_system,
                     )?;
                     last_col = col;
                     cells.push((col, cv));
@@ -480,6 +502,7 @@ impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
             formula_text,
             inline_string,
             promote_to_date,
+            self.date_system,
         );
         if let Some(text) = value_text {
             if text.capacity() <= RETAINED_EVENT_BUFFER_BYTES {
@@ -762,6 +785,7 @@ fn reject_duplicate_child(seen: bool, name: &str) -> Result<()> {
 /// `promote_to_date` turns numeric values (and numeric cached formula
 /// results) into [`CellValue::Date`], used by the
 /// [`DateInterpretation::NumFmt`] path of the streaming reader.
+/// `date_system` is the system of the stored serials.
 fn resolve_cell_value(
     sst: &SharedStringTable,
     cell_type: CellTypeTag,
@@ -769,6 +793,7 @@ fn resolve_cell_value(
     formula_text: Option<String>,
     inline_string: Option<String>,
     promote_to_date: bool,
+    date_system: DateSystem,
 ) -> Result<CellValue> {
     crate::row::classify_cell_value(
         cell_type,
@@ -777,6 +802,7 @@ fn resolve_cell_value(
         inline_string.map(Cow::Owned),
         sst,
         promote_to_date,
+        DateSerials::Api(date_system),
     )
 }
 

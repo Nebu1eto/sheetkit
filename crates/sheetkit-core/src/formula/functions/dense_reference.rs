@@ -907,7 +907,7 @@ pub(crate) fn holiday_dates(
         if value == CellValue::Empty {
             continue;
         }
-        let date = match workday_date(&value) {
+        let date = match workday_date(&value, ctx.date_system()) {
             Ok(date) => date,
             Err(error) => return Ok(Err(error)),
         };
@@ -934,7 +934,7 @@ pub(crate) fn holiday_serials(
         if value == CellValue::Empty {
             continue;
         }
-        match workday_serial(&value) {
+        match workday_serial(&value, ctx.date_system()) {
             Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
             Ok(_) => {}
             Err(error) => return Ok(Err(error)),

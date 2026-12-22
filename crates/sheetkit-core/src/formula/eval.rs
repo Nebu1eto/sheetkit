@@ -9,6 +9,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::cell::CellValue;
+use crate::date_serial::DateSystem;
 use crate::error::{Echo, Error, Result};
 use crate::formula::ast::{
     BinaryOperator, CellReference, Expr, InlineStack, ReleaseOnDrop, UnaryOperator,
@@ -702,6 +703,8 @@ pub struct Evaluator<'a> {
     native_depth: u64,
     /// The ceiling of `native_depth`.
     native_limit: u64,
+    /// The system of the date serials that the provider returns.
+    date_system: DateSystem,
     /// The evaluator's own budget, or the calculation's, borrowed so that no
     /// counter has to be cloned. Never cloned into an owned copy.
     budget: std::borrow::Cow<'a, FormulaBudget>,
@@ -749,8 +752,24 @@ impl<'a> Evaluator<'a> {
             cell_contexts: Vec::new(),
             native_depth: 0,
             native_limit: NATIVE_RECURSION_LIMIT,
+            date_system: DateSystem::V1900,
             budget,
         }
+    }
+
+    /// Evaluates date functions and date number formats in the date system
+    /// `system` instead of the 1900 system.
+    ///
+    /// The provider's numbers and dates, and the dates that the evaluation
+    /// returns, are then serials of that system.
+    pub fn with_date_system(mut self, system: DateSystem) -> Self {
+        self.date_system = system;
+        self
+    }
+
+    /// The system of the date serials in this evaluation.
+    pub(crate) fn date_system(&self) -> DateSystem {
+        self.date_system
     }
 
     /// Returns the evaluator with `limit` as the ceiling of its weighted

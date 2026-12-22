@@ -9,7 +9,7 @@ use sheetkit_xml::worksheet::{Col, Cols, WorksheetXml};
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::raw_transfer::SharedFollowers;
-use crate::row::{cell_cloned_payload_bytes, try_resolve_cell_value};
+use crate::row::{cell_cloned_payload_bytes, resolve_with_dates, DateCells};
 use crate::sst::SharedStringTable;
 use crate::traversal::{check_limit, TraversalLimits};
 use crate::utils::cell_ref::{
@@ -40,6 +40,17 @@ pub fn get_cols_with_limits(
     ws: &WorksheetXml,
     sst: &SharedStringTable,
     style_is_date: &[bool],
+    limits: TraversalLimits,
+) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+    cols_with_dates(ws, sst, DateCells::in_1900(style_is_date), limits)
+}
+
+/// [`get_cols_with_limits`] with the date cells of a workbook.
+#[allow(clippy::type_complexity)]
+pub(crate) fn cols_with_dates(
+    ws: &WorksheetXml,
+    sst: &SharedStringTable,
+    dates: DateCells<'_>,
     limits: TraversalLimits,
 ) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
     let mut column_counts = [0u64; MAX_COLUMNS as usize];
@@ -148,7 +159,7 @@ pub fn get_cols_with_limits(
             let result_index = usize::try_from(column_counts[column_slot]).map_err(|_| {
                 Error::Internal("column result index is not addressable".to_string())
             })?;
-            let mut value = try_resolve_cell_value(cell, sst, style_is_date)?;
+            let mut value = resolve_with_dates(cell, sst, dates)?;
             followers.resolve(&mut value, cell)?;
             result[result_index].1.push((row.r, value));
         }

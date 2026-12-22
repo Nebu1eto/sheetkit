@@ -16,6 +16,8 @@ pub(crate) mod tokens;
 use number::format_general;
 use tokens::{parse_format, SectionKind};
 
+use crate::date_serial::DateSystem;
+
 /// Map a built-in number format ID (0-49) to its format code string.
 pub fn builtin_format_code(id: u32) -> Option<&'static str> {
     match id {
@@ -62,9 +64,18 @@ pub fn builtin_format_code(id: u32) -> Option<&'static str> {
 /// Format a numeric value using the given format code string.
 ///
 /// Returns the formatted display text. For format codes that contain date/time
-/// tokens, the value is interpreted as an Excel serial number. A code longer
-/// than 4,096 bytes is not interpreted; the value is formatted as General.
+/// tokens, the value is interpreted as an Excel serial number of the 1900
+/// date system. A code longer than 4,096 bytes is not interpreted; the value
+/// is formatted as General.
 pub fn format_number(value: f64, format_code: &str) -> String {
+    format_number_in(value, format_code, DateSystem::V1900)
+}
+
+/// [`format_number`] for a number of a workbook that uses `date_system`.
+///
+/// In the 1904 system a date or time section shows a negative number as the
+/// date and time of its absolute value after a minus sign.
+pub(crate) fn format_number_in(value: f64, format_code: &str, date_system: DateSystem) -> String {
     if format_code.is_empty() || !value.is_finite() {
         return format_general(value);
     }
@@ -76,7 +87,7 @@ pub fn format_number(value: f64, format_code: &str) -> String {
     // Most tokens show one character, and grouping adds a few.
     let mut text = String::with_capacity(section.tokens.len() + 8);
     match section.kind {
-        SectionKind::Date => datetime::push_section(&mut text, value, &section),
+        SectionKind::Date => datetime::push_section(&mut text, value, &section, date_system),
         _ => number::push_section(&mut text, value, &section),
     }
     text

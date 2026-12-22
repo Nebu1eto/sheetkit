@@ -1,4 +1,5 @@
 use super::*;
+use crate::date_serial::{DateSerials, DateSystem};
 
 impl Workbook {
     /// Get the value of a cell.
@@ -68,6 +69,8 @@ impl Workbook {
     /// `&str`, `String`, `f64`, `i32`, `i64`, and `bool`.
     ///
     /// Setting a cell to [`CellValue::Empty`] removes the cell from the row.
+    /// A [`CellValue::Date`] is stored as a serial of the workbook's
+    /// [date system](Self::date_system).
     pub fn set_cell_value(
         &mut self,
         sheet: &str,
@@ -115,6 +118,7 @@ impl Workbook {
 
         let cell_ref = crate::utils::cell_ref::compact_cell_ref(col, row_num)?;
 
+        let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
 
         // Find or create the row via binary search (rows are sorted by row number).
@@ -153,7 +157,7 @@ impl Workbook {
         };
 
         let xml_cell = &mut row.cells[cell_idx];
-        value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
+        value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, date_system);
         if let Some(style_id) = date_style {
             xml_cell.s = Some(style_id);
         }
@@ -175,27 +179,50 @@ impl Workbook {
             .and_then(|idx| cells[idx].s))
     }
 
+    /// The date system of the workbook, from `date1904` in its properties.
+    ///
+    /// It describes the serials stored in cells. Dates that the API returns
+    /// and accepts are 1900 serials in both systems; see
+    /// [`DateSystem`].
+    pub fn date_system(&self) -> DateSystem {
+        match &self.workbook_xml.workbook_pr {
+            Some(properties) if properties.date1904 == Some(true) => DateSystem::V1904,
+            _ => DateSystem::V1900,
+        }
+    }
+
     /// Convert an XML Cell to a CellValue through the shared read
     /// classification ([`crate::row::try_parse_cell_type_value`]), so every
     /// read API returns the same value. Numbers, including cached formula
     /// numbers, become dates when [`DateInterpretation::NumFmt`] is active and
-    /// the cell's style is a date format.
+    /// the cell's style is a date format. Dates are 1900 serials.
     ///
     /// [`DateInterpretation::NumFmt`]: super::open_options::DateInterpretation::NumFmt
     pub(crate) fn xml_cell_to_value(&self, xml_cell: &Cell) -> Result<CellValue> {
+        self.cell_value_with_serials(xml_cell, DateSerials::Api(self.date_system()))
+    }
+
+    /// Like [`Self::xml_cell_to_value`], with dates as the serials that the
+    /// workbook stores, which formulas and number formats work on.
+    pub(crate) fn stored_cell_value(&self, xml_cell: &Cell) -> Result<CellValue> {
+        self.cell_value_with_serials(xml_cell, DateSerials::Stored(self.date_system()))
+    }
+
+    fn cell_value_with_serials(&self, xml_cell: &Cell, serials: DateSerials) -> Result<CellValue> {
         let promote_number_to_date = matches!(xml_cell.t, CellTypeTag::None | CellTypeTag::Number)
             && matches!(
                 self.date_interpretation,
                 super::open_options::DateInterpretation::NumFmt
             )
             && self.is_date_styled_cell(xml_cell);
-        crate::row::try_parse_cell_type_value(
+        crate::row::parse_with_serials(
             xml_cell.t,
             xml_cell.v.as_deref(),
             xml_cell.f.as_deref(),
             xml_cell.is.as_deref(),
             &self.sst_runtime,
             promote_number_to_date,
+            serials,
         )
     }
 
@@ -248,7 +275,8 @@ impl Workbook {
             Err(_) => return Ok(String::new()),
         };
 
-        let cell_value = self.xml_cell_to_value(xml_cell)?;
+        let cell_value = self.stored_cell_value(xml_cell)?;
+        let date_system = self.date_system();
 
         let numeric_val = match &cell_value {
             CellValue::Number(n) => Some(*n),
@@ -266,11 +294,15 @@ impl Workbook {
 
         if let Some(val) = numeric_val {
             if let Some(format_code) = self.cell_format_code(xml_cell) {
-                return Ok(crate::numfmt::format_number(val, &format_code));
+                return Ok(crate::numfmt::format_number_in(
+                    val,
+                    &format_code,
+                    date_system,
+                ));
             }
         }
 
-        Ok(cell_value.to_string())
+        Ok(date_system.api_value(cell_value).to_string())
     }
 
     /// Get the number format code string for a cell from its style.
@@ -742,6 +774,7 @@ impl Workbook {
         sort_and_dedup(&mut rows);
         sort_and_dedup(&mut slots);
 
+        let date_system = self.date_system();
         let sheet_rows = &mut self.worksheets[sheet_idx]
             .1
             .get_mut()
@@ -815,7 +848,7 @@ impl Workbook {
                 xml_cell.s = None;
                 xml_cell.update_meta(|meta| meta.ph = false);
             }
-            value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
+            value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, date_system);
         }
 
         if !removed.is_empty() {
@@ -1050,11 +1083,13 @@ fn formula_cached_result_output_len(value: &CellValue) -> Result<u64> {
         .map_err(|_| Error::Internal("formula cached result is not addressable".to_string()))
 }
 
-/// Write a CellValue into an XML Cell (mutating it in place).
+/// Write a CellValue into an XML Cell (mutating it in place). Dates become
+/// serials of `date_system`.
 pub(crate) fn value_to_xml_cell(
     sst: &mut SharedStringTable,
     xml_cell: &mut Cell,
     value: CellValue,
+    date_system: DateSystem,
 ) {
     // Clear previous values. The metadata records describe the old content (a
     // dynamic array formula, a rich value), so they go with it.
@@ -1079,7 +1114,7 @@ pub(crate) fn value_to_xml_cell(
         CellValue::Date(serial) => {
             // Dates are stored as numbers in Excel. The style must apply a
             // date number format for correct display.
-            xml_cell.v = Some(serial.to_string());
+            xml_cell.v = Some(date_system.stored_serial(serial).to_string());
         }
         CellValue::Bool(b) => {
             xml_cell.t = CellTypeTag::Boolean;
@@ -1091,7 +1126,7 @@ pub(crate) fn value_to_xml_cell(
                 ..Default::default()
             }));
             if let Some(result) = result {
-                write_formula_cached_result(xml_cell, *result);
+                write_formula_cached_result(xml_cell, *result, date_system);
             }
         }
         CellValue::Error(e) => {
@@ -1109,7 +1144,7 @@ pub(crate) fn value_to_xml_cell(
     }
 }
 
-fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
+fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue, date_system: DateSystem) {
     match result {
         CellValue::Empty | CellValue::Formula { .. } | CellValue::RichString(_) => {}
         CellValue::Bool(value) => {
@@ -1118,12 +1153,12 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue) {
         }
         CellValue::Number(value) => xml_cell.v = Some(value.to_string()),
         // A serial without ISO text is cached as a plain number.
-        CellValue::Date(serial) => match crate::date_serial::serial_to_date_cell_text(serial) {
+        CellValue::Date(serial) => match date_system.date_cell_text(serial) {
             Some(text) => {
                 xml_cell.t = CellTypeTag::Date;
                 xml_cell.v = Some(text);
             }
-            None => xml_cell.v = Some(serial.to_string()),
+            None => xml_cell.v = Some(date_system.stored_serial(serial).to_string()),
         },
         CellValue::String(value) => {
             xml_cell.t = CellTypeTag::FormulaString;
@@ -3395,7 +3430,7 @@ mod write_setup_tests {
                 };
 
                 let xml_cell = &mut row.cells[cell_idx];
-                value_to_xml_cell(&mut self.sst_runtime, xml_cell, value);
+                value_to_xml_cell(&mut self.sst_runtime, xml_cell, value, DateSystem::V1900);
                 if let Some(style_id) = date_style {
                     xml_cell.s = Some(style_id);
                 }

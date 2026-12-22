@@ -7,14 +7,15 @@ use std::time::SystemTime;
 use jiff::tz::TimeZone;
 
 use crate::cell::CellValue;
-use crate::date_serial::{date_to_serial, datetime_to_serial, CivilDate, CivilDateTime};
+use crate::date_serial::{datetime_to_serial, CivilDate, CivilDateTime, DateSystem};
 use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32, checked_trunc_i64};
 use crate::formula::functions::{check_arg_count, range_arg};
 
-/// One past the largest Excel date serial (9999-12-31 23:59:59).
+/// One past the largest Excel date serial (9999-12-31 23:59:59) in the 1900
+/// system.
 const MAX_DATE_SERIAL_EXCLUSIVE: f64 = 2_958_466.0;
 /// Largest year representable in an Excel date.
 const MAX_EXCEL_YEAR: i32 = 9999;
@@ -23,32 +24,37 @@ fn num_error() -> CellValue {
     CellValue::Error("#NUM!".to_string())
 }
 
-/// Convert a serial to a date, rejecting non-finite or post-9999 serials
-/// before they reach date arithmetic.
-fn serial_to_date(serial: f64) -> Option<CivilDate> {
-    if !serial.is_finite() || serial >= MAX_DATE_SERIAL_EXCLUSIVE {
+/// Whether `serial` is finite and not after 9999-12-31 in `system`.
+fn is_date_serial(serial: f64, system: DateSystem) -> bool {
+    serial.is_finite() && serial < system.stored_serial(MAX_DATE_SERIAL_EXCLUSIVE)
+}
+
+/// Convert a serial of `system` to a date, rejecting non-finite or post-9999
+/// serials before they reach date arithmetic.
+fn serial_to_date(serial: f64, system: DateSystem) -> Option<CivilDate> {
+    if !is_date_serial(serial, system) {
         return None;
     }
-    crate::date_serial::serial_to_date(serial)
+    system.date(serial)
 }
 
 /// Convert a serial to a date-time with the same domain check as
 /// [`serial_to_date`].
-fn serial_to_datetime(serial: f64) -> Option<CivilDateTime> {
-    if !serial.is_finite() || serial >= MAX_DATE_SERIAL_EXCLUSIVE {
+fn serial_to_datetime(serial: f64, system: DateSystem) -> Option<CivilDateTime> {
+    if !is_date_serial(serial, system) {
         return None;
     }
-    crate::date_serial::serial_to_datetime(serial)
+    system.datetime(serial)
 }
 
-/// Convert a CellValue to an Excel serial number.
-fn to_serial(v: &CellValue) -> std::result::Result<f64, CellValue> {
+/// Convert a CellValue to an Excel serial number of `system`.
+fn to_serial(v: &CellValue, system: DateSystem) -> std::result::Result<f64, CellValue> {
     match v {
         CellValue::Number(n) => Ok(*n),
         CellValue::Date(n) => Ok(*n),
         CellValue::String(s) => coerce_to_number(v)
             .ok()
-            .or_else(|| date_text_serial(s))
+            .or_else(|| date_text_serial(s, system))
             .ok_or_else(|| CellValue::Error("#VALUE!".to_string())),
         CellValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         CellValue::Empty => Ok(0.0),
@@ -56,10 +62,11 @@ fn to_serial(v: &CellValue) -> std::result::Result<f64, CellValue> {
     }
 }
 
-/// The serial of the date that `text` spells, as DATEVALUE reads it, or
-/// `None` when it is not a date.
-pub(super) fn date_text_serial(text: &str) -> Option<f64> {
-    parse_date_string(text).map(date_to_serial)
+/// The serial in `system` of the date that `text` spells, as DATEVALUE reads
+/// it, or `None` when it is not a date or one before a 1904 system.
+pub(super) fn date_text_serial(text: &str, system: DateSystem) -> Option<f64> {
+    let serial = system.serial_of(parse_date_string(text)?);
+    (system == DateSystem::V1900 || serial >= 0.0).then_some(serial)
 }
 
 /// The first day, counted from Monday = 0, of the week that the return types
@@ -101,31 +108,35 @@ fn excel_date(date: CivilDate) -> Option<CivilDate> {
 }
 
 /// Year, month, and day of a serial on Excel's calendar, where serial 0 is
-/// 1900-01-00 and serial 60 is 1900-02-29.
+/// 1900-01-00 and serial 60 is 1900-02-29 in the 1900 system.
 ///
 /// Negative, non-finite, and post-9999 serials return `#NUM!`.
-fn excel_ymd(serial: f64) -> std::result::Result<(i32, u32, u32), CellValue> {
-    if !(0.0..MAX_DATE_SERIAL_EXCLUSIVE).contains(&serial) {
+fn excel_ymd(serial: f64, system: DateSystem) -> std::result::Result<(i32, u32, u32), CellValue> {
+    if !(0.0..system.stored_serial(MAX_DATE_SERIAL_EXCLUSIVE)).contains(&serial) {
         return Err(num_error());
     }
-    match serial.floor() {
-        0.0 => Ok((1900, 1, 0)),
-        60.0 => Ok((1900, 2, 29)),
-        _ => serial_to_date(serial)
+    match (system, serial.floor()) {
+        (DateSystem::V1900, 0.0) => Ok((1900, 1, 0)),
+        (DateSystem::V1900, 60.0) => Ok((1900, 2, 29)),
+        _ => serial_to_date(serial, system)
             .map(|date| (date.year(), date.month(), date.day()))
             .ok_or_else(num_error),
     }
 }
 
-/// Shift a year and month by `months`, rejecting results outside the Excel
-/// years 1900..=9999.
-fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
+/// Shift a year and month by `months`, rejecting results outside the years
+/// of `system`, which end with 9999.
+fn shift_month(year: i32, month: u32, months: i64, system: DateSystem) -> Option<(i32, u32)> {
+    let first_year = match system {
+        DateSystem::V1900 => 1900,
+        DateSystem::V1904 => 1904,
+    };
     let total = i64::from(year)
         .checked_mul(12)?
         .checked_add(i64::from(month) - 1)?
         .checked_add(months)?;
     let new_year = i32::try_from(total.div_euclid(12)).ok()?;
-    if !(1900..=MAX_EXCEL_YEAR).contains(&new_year) {
+    if !(first_year..=MAX_EXCEL_YEAR).contains(&new_year) {
         return None;
     }
     let new_month = u32::try_from(total.rem_euclid(12) + 1).ok()?;
@@ -133,12 +144,12 @@ fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
 }
 
 /// Serial of `day` in the given month; day 0 is the day before the first.
-fn month_day_serial(year: i32, month: u32, day: u32) -> Option<f64> {
+fn month_day_serial(year: i32, month: u32, day: u32, system: DateSystem) -> Option<f64> {
     let first = CivilDate::from_ymd_opt(year, month, 1)?;
     if day == 0 {
-        return Some(date_to_serial(first) - 1.0);
+        return Some(system.serial_of(first) - 1.0);
     }
-    CivilDate::from_ymd_opt(year, month, day).map(date_to_serial)
+    CivilDate::from_ymd_opt(year, month, day).map(|date| system.serial_of(date))
 }
 
 /// Return the last day of the given month.
@@ -157,12 +168,15 @@ fn last_day_of_month(year: i32, month: u32) -> u32 {
     }
 }
 
-pub(super) fn workday_date(value: &CellValue) -> std::result::Result<CivilDate, CellValue> {
+pub(super) fn workday_date(
+    value: &CellValue,
+    system: DateSystem,
+) -> std::result::Result<CivilDate, CellValue> {
     if let CellValue::Error(error) = value {
         return Err(CellValue::Error(error.clone()));
     }
-    let serial = to_serial(value)?;
-    serial_to_date(serial).ok_or_else(|| CellValue::Error("#VALUE!".to_string()))
+    let serial = to_serial(value, system)?;
+    serial_to_date(serial, system).ok_or_else(|| CellValue::Error("#VALUE!".to_string()))
 }
 
 /// Collect weekday holidays as a sorted, deduplicated list.
@@ -185,7 +199,7 @@ fn holiday_dates(
     ctx.charge_evaluation_work(values.len())?;
     let mut holidays = Vec::new();
     for (_, value) in values.non_empty() {
-        let date = match workday_date(value) {
+        let date = match workday_date(value, ctx.date_system()) {
             Ok(date) => date,
             Err(error) => return Ok(Err(error)),
         };
@@ -216,19 +230,24 @@ fn checked_add_days(date: CivilDate, days: i64) -> Option<CivilDate> {
     date.checked_add_days(days)
 }
 
-/// Integer serial day for WORKDAY on Excel's serial calendar.
+/// Integer serial day for WORKDAY on Excel's serial calendar. It is a serial
+/// of the 1900 system, whose weekdays [`is_serial_weekday`] knows, also for a
+/// `value` of the 1904 system.
 ///
 /// Error values propagate, unconvertible text returns `#VALUE!`, and
 /// negative, non-finite, or post-9999 serials return `#NUM!`.
-pub(super) fn workday_serial(value: &CellValue) -> std::result::Result<i64, CellValue> {
+pub(super) fn workday_serial(
+    value: &CellValue,
+    system: DateSystem,
+) -> std::result::Result<i64, CellValue> {
     if let CellValue::Error(error) = value {
         return Err(CellValue::Error(error.clone()));
     }
-    let serial = to_serial(value)?;
-    if !(0.0..MAX_DATE_SERIAL_EXCLUSIVE).contains(&serial) {
+    let serial = to_serial(value, system)?;
+    if !(0.0..system.stored_serial(MAX_DATE_SERIAL_EXCLUSIVE)).contains(&serial) {
         return Err(num_error());
     }
-    Ok(serial.floor() as i64)
+    Ok(system.api_serial(serial.floor()) as i64)
 }
 
 /// Whether a serial day is Monday..Friday. Excel's serial calendar is
@@ -282,7 +301,7 @@ fn holiday_serials(
     ctx.charge_evaluation_work(values.len())?;
     let mut holidays = Vec::new();
     for (_, value) in values.non_empty() {
-        match workday_serial(value) {
+        match workday_serial(value, ctx.date_system()) {
             Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
             Ok(_) => {}
             Err(error) => return Ok(Err(error)),
@@ -299,7 +318,8 @@ fn holiday_serials(
 /// month and day overflow roll into later or earlier periods. Returns
 /// `#NUM!` for a non-finite argument, an argument outside the `i32` range
 /// after truncation, a year outside 0..=9999 after truncation, and a
-/// resulting date before 1899-12-31 (serial 0) or after 9999-12-31.
+/// resulting date before serial 0 (1899-12-31, or 1904-01-01 in the 1904
+/// system) or after 9999-12-31.
 pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATE", args, 3, 3)?;
     let year = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -321,7 +341,7 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .and_then(|base| add_months_to_date(base, i64::from(month) - 1))
         .and_then(|with_months| checked_add_days(with_months, i64::from(day) - 1))
         .and_then(excel_date)
-        .map(date_to_serial)
+        .map(|date| ctx.date_system().serial_of(date))
         .filter(|serial| *serial >= 0.0);
     match result {
         Some(serial) => Ok(CellValue::Date(serial)),
@@ -358,31 +378,32 @@ fn local_now() -> Option<CivilDateTime> {
 
 /// TODAY() - returns today's date serial number in the local time zone, or
 /// `#NUM!` when the system clock is outside the supported range.
-pub fn fn_today(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
+pub fn fn_today(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TODAY", args, 0, 0)?;
     let Some(now) = local_now() else {
         return Ok(num_error());
     };
     let today = now.date();
-    Ok(CellValue::Date(date_to_serial(today)))
+    Ok(CellValue::Date(ctx.date_system().serial_of(today)))
 }
 
 /// NOW() - returns the current local date and time serial number, or
 /// `#NUM!` when the system clock is outside the supported range.
-pub fn fn_now(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
+pub fn fn_now(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NOW", args, 0, 0)?;
     let Some(now) = local_now() else {
         return Ok(num_error());
     };
-    Ok(CellValue::Date(datetime_to_serial(now)))
+    let serial = ctx.date_system().stored_serial(datetime_to_serial(now));
+    Ok(CellValue::Date(serial))
 }
 
 /// YEAR(serial_number) - extracts the year from a date serial.
 pub fn fn_year(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("YEAR", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_date(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_date(serial, ctx.date_system()) {
             Some(d) => Ok(CellValue::Number(d.year() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -394,8 +415,8 @@ pub fn fn_year(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_month(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MONTH", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_date(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_date(serial, ctx.date_system()) {
             Some(d) => Ok(CellValue::Number(d.month() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -407,8 +428,8 @@ pub fn fn_month(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_day(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DAY", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_date(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_date(serial, ctx.date_system()) {
             Some(d) => Ok(CellValue::Number(d.day() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -420,8 +441,8 @@ pub fn fn_day(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_hour(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("HOUR", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_datetime(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_datetime(serial, ctx.date_system()) {
             Some(dt) => Ok(CellValue::Number(dt.hour() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -433,8 +454,8 @@ pub fn fn_hour(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_minute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MINUTE", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_datetime(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_datetime(serial, ctx.date_system()) {
             Some(dt) => Ok(CellValue::Number(dt.minute() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -446,8 +467,8 @@ pub fn fn_minute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_second(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SECOND", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    match to_serial(&v) {
-        Ok(serial) => match serial_to_datetime(serial) {
+    match to_serial(&v, ctx.date_system()) {
+        Ok(serial) => match serial_to_datetime(serial, ctx.date_system()) {
             Some(dt) => Ok(CellValue::Number(dt.second() as f64)),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         },
@@ -462,11 +483,11 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let v2 = ctx.eval_expr(&args[1])?;
     let unit = coerce_to_string(&ctx.eval_expr(&args[2])?).to_ascii_uppercase();
 
-    let s1 = match to_serial(&v1) {
+    let s1 = match to_serial(&v1, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let s2 = match to_serial(&v2) {
+    let s2 = match to_serial(&v2, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
@@ -474,11 +495,11 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
 
-    let d1 = match serial_to_date(s1) {
+    let d1 = match serial_to_date(s1, ctx.date_system()) {
         Some(d) => d,
         None => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
-    let d2 = match serial_to_date(s2) {
+    let d2 = match serial_to_date(s2, ctx.date_system()) {
         Some(d) => d,
         None => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
@@ -552,9 +573,11 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// EDATE(start_date, months) - date that is N months before/after start_date.
 ///
-/// `months` is truncated toward zero. Serial 0 is 1900-01-00, as in Excel.
+/// `months` is truncated toward zero. Serial 0 is 1900-01-00, as in Excel,
+/// or 1904-01-01 in the 1904 system.
 /// A negative or post-9999 start, a non-finite month count, one outside the
-/// `i32` range, or a result month outside 1900-01..9999-12 returns `#NUM!`.
+/// `i32` range, or a result month before the first or after 9999-12 returns
+/// `#NUM!`.
 pub fn fn_edate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EDATE", args, 2, 2)?;
     let v = ctx.eval_expr(&args[0])?;
@@ -562,17 +585,23 @@ pub fn fn_edate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Some(months) = checked_trunc_i32(months) else {
         return Ok(num_error());
     };
-    let serial = match to_serial(&v) {
+    let serial = match to_serial(&v, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let (year, month, day) = match excel_ymd(serial) {
+    let (year, month, day) = match excel_ymd(serial, ctx.date_system()) {
         Ok(ymd) => ymd,
         Err(e) => return Ok(e),
     };
-    let result = shift_month(year, month, i64::from(months)).and_then(|(year, month)| {
-        month_day_serial(year, month, day.min(last_day_of_month(year, month)))
-    });
+    let result =
+        shift_month(year, month, i64::from(months), ctx.date_system()).and_then(|(year, month)| {
+            month_day_serial(
+                year,
+                month,
+                day.min(last_day_of_month(year, month)),
+                ctx.date_system(),
+            )
+        });
     match result {
         Some(serial) => Ok(CellValue::Date(serial)),
         None => Ok(num_error()),
@@ -590,16 +619,23 @@ pub fn fn_eomonth(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Some(months) = checked_trunc_i32(months) else {
         return Ok(num_error());
     };
-    let serial = match to_serial(&v) {
+    let serial = match to_serial(&v, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let (year, month, _) = match excel_ymd(serial) {
+    let (year, month, _) = match excel_ymd(serial, ctx.date_system()) {
         Ok(ymd) => ymd,
         Err(e) => return Ok(e),
     };
-    let result = shift_month(year, month, i64::from(months))
-        .and_then(|(year, month)| month_day_serial(year, month, last_day_of_month(year, month)));
+    let result =
+        shift_month(year, month, i64::from(months), ctx.date_system()).and_then(|(year, month)| {
+            month_day_serial(
+                year,
+                month,
+                last_day_of_month(year, month),
+                ctx.date_system(),
+            )
+        });
     match result {
         Some(serial) => Ok(CellValue::Date(serial)),
         None => Ok(num_error()),
@@ -610,7 +646,7 @@ pub fn fn_eomonth(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_datevalue(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATEVALUE", args, 1, 1)?;
     let text = coerce_to_string(&ctx.eval_expr(&args[0])?);
-    match date_text_serial(&text) {
+    match date_text_serial(&text, ctx.date_system()) {
         Some(serial) => Ok(CellValue::Date(serial)),
         None => Ok(CellValue::Error("#VALUE!".to_string())),
     }
@@ -632,11 +668,11 @@ pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         1
     };
-    let serial = match to_serial(&v) {
+    let serial = match to_serial(&v, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let date = match serial_to_date(serial) {
+    let date = match serial_to_date(serial, ctx.date_system()) {
         Some(d) => d,
         None => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
@@ -671,11 +707,11 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         1
     };
-    let serial = match to_serial(&v) {
+    let serial = match to_serial(&v, ctx.date_system()) {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let date = match serial_to_date(serial) {
+    let date = match serial_to_date(serial, ctx.date_system()) {
         Some(d) => d,
         None => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
@@ -708,11 +744,11 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NETWORKDAYS(start_date, end_date, \[holidays\]) - working days between two dates.
 pub fn fn_networkdays(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NETWORKDAYS", args, 2, 3)?;
-    let d1 = match workday_date(&ctx.eval_expr(&args[0])?) {
+    let d1 = match workday_date(&ctx.eval_expr(&args[0])?, ctx.date_system()) {
         Ok(date) => date,
         Err(error) => return Ok(error),
     };
-    let d2 = match workday_date(&ctx.eval_expr(&args[1])?) {
+    let d2 = match workday_date(&ctx.eval_expr(&args[1])?, ctx.date_system()) {
         Ok(date) => date,
         Err(error) => return Ok(error),
     };
@@ -736,15 +772,17 @@ pub fn fn_networkdays(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// WORKDAY(start_date, days, \[holidays\]) - date after N working days.
 ///
-/// Weekdays follow Excel's serial calendar, where serial 0 is a Saturday and
-/// serial 60 (1900-02-29) is a Wednesday. `days` is truncated toward zero;
+/// Weekdays follow Excel's serial calendar, where serial 0 of the 1900 system
+/// is a Saturday and serial 60 (1900-02-29) is a Wednesday. `days` is
+/// truncated toward zero;
 /// a negative or post-9999 start or holiday, a non-finite day count, or a
 /// result outside the Excel date range returns `#NUM!`. Holidays are sorted
 /// once and walked with a monotone cursor, and the walk is charged as
 /// evaluation work before it runs.
 pub fn fn_workday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WORKDAY", args, 2, 3)?;
-    let start = match workday_serial(&ctx.eval_expr(&args[0])?) {
+    let system = ctx.date_system();
+    let start = match workday_serial(&ctx.eval_expr(&args[0])?, system) {
         Ok(serial) => serial,
         Err(error) => return Ok(error),
     };
@@ -757,7 +795,7 @@ pub fn fn_workday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Err(error) => return Ok(error),
     };
     if days == 0 {
-        return Ok(CellValue::Date(start as f64));
+        return Ok(CellValue::Date(system.stored_serial(start as f64)));
     }
     let direction = if days >= 0 { 1 } else { -1 };
     let Some(mut current) = add_serial_weekdays(start, days.unsigned_abs(), direction) else {
@@ -789,8 +827,12 @@ pub fn fn_workday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         };
         current = next;
     }
-    if (1..MAX_DATE_SERIAL_EXCLUSIVE as i64).contains(&current) {
-        Ok(CellValue::Date(current as f64))
+    let first = match system {
+        DateSystem::V1900 => 1,
+        DateSystem::V1904 => DateSystem::OFFSET_DAYS as i64,
+    };
+    if (first..MAX_DATE_SERIAL_EXCLUSIVE as i64).contains(&current) {
+        Ok(CellValue::Date(system.stored_serial(current as f64)))
     } else {
         Ok(num_error())
     }

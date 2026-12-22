@@ -8,6 +8,8 @@ use std::fmt;
 
 use jiff::civil::{Date, DateTime};
 
+pub use crate::date_serial::DateSystem;
+
 /// Represents the value of a cell.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CellValue {
@@ -28,6 +30,8 @@ pub enum CellValue {
     /// A date/time value stored as an Excel serial number.
     /// Integer part = days since 1899-12-30 (Excel epoch).
     /// Fractional part = time of day (0.5 = noon).
+    /// Also in a 1904 workbook, whose cells store other serials; see
+    /// [`DateSystem`].
     Date(f64),
     /// Error value (e.g. #DIV/0!, #N/A, #VALUE!).
     Error(String),

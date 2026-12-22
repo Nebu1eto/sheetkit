@@ -722,7 +722,8 @@ impl Workbook {
             let value = match xml_cell {
                 Some(cell) => {
                     output_budget.charge_usize(self.pivot_cell_retained_bytes(cell)?)?;
-                    self.xml_cell_to_value(cell)?
+                    // A pivot cache holds the serials that the cells store.
+                    self.stored_cell_value(cell)?
                 }
                 None => CellValue::Empty,
             };

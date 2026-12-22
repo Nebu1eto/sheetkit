@@ -2020,7 +2020,7 @@ impl Workbook {
             ws,
             sst,
             &style_is_date,
-            options,
+            options.with_date_system(self.inner.date_system()),
         )
         .map_err(|error| map_core_error(&env, error))?;
         // A JS-owned copy is reclaimed by V8 garbage collection; an external
@@ -2060,7 +2060,7 @@ impl Workbook {
                 ws,
                 sst,
                 &style_is_date,
-                options,
+                options.with_date_system(self.inner.date_system()),
             )
             .map_err(|error| map_core_error(&env, error))?;
         // See get_rows_buffer: return JS-owned memory so GC can reclaim it.
@@ -2103,7 +2103,7 @@ impl Workbook {
             ws,
             self.inner.sst_ref(),
             &style_is_date,
-            options,
+            options.with_date_system(self.inner.date_system()),
             consumed_output_bytes,
         )
         .map_err(|error| map_core_error(&env, error))?;

@@ -1806,6 +1806,7 @@ fn read_workbook(wb: &mut Workbook, trace: &mut Trace) {
     let _ = touch!(trace, "sheet_names", wb.sheet_names().len());
     let _ = touch!(trace, "get_active_sheet", wb.get_active_sheet().len());
     let _ = touch!(trace, "format", wb.format());
+    let _ = touch!(trace, "date_system", wb.date_system());
     let _ = touch!(trace, "get_pivot_tables", wb.get_pivot_tables());
     let _ = touch!(trace, "get_doc_props", wb.get_doc_props());
     #[cfg(feature = "encryption")]
@@ -2118,9 +2119,11 @@ fn mutate_step(
         }
         2 => {
             let _ = call!(trace, "remove_row", wb.remove_row(sheet, row));
+            let _ = call!(trace, "remove_rows", wb.remove_rows(sheet, row, count));
         }
         3 => {
             let _ = call!(trace, "remove_col", wb.remove_col(sheet, column));
+            let _ = call!(trace, "remove_cols", wb.remove_cols(sheet, column, count));
         }
         4 => {
             let _ = call!(trace, "duplicate_row", wb.duplicate_row(sheet, row));
