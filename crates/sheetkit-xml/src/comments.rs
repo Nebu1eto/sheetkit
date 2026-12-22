@@ -5,6 +5,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::namespaces;
+use crate::raw::PartSource;
 
 /// Comments root element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +19,19 @@ pub struct Comments {
 
     #[serde(rename = "commentList")]
     pub comment_list: CommentList,
+
+    /// Source text and the state it was parsed into.
+    #[serde(skip)]
+    pub source: PartSource<Self>,
+}
+
+impl Comments {
+    /// The original part text when the model is unchanged since it was parsed.
+    ///
+    /// Always `None` for a model that was not read with [`parse_comments_xml`].
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
 }
 
 /// Authors container.
@@ -146,8 +160,24 @@ impl Default for Comments {
             comment_list: CommentList {
                 ..Default::default()
             },
+            source: PartSource::default(),
         }
     }
+}
+
+/// Parse a comments part and remember the text for
+/// [`Comments::unchanged_source`].
+///
+/// Fails when serde rejects the part or the active
+/// [element budget](crate::element_budget) is exhausted. The caller enters the
+/// budget scope.
+pub fn parse_comments_xml(xml: &str) -> Result<Comments, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut comments = Comments::deserialize(&mut deserializer)?;
+    let snapshot = comments.clone();
+    comments.source = PartSource::new(xml.to_string(), snapshot);
+    Ok(comments)
 }
 
 #[cfg(test)]
@@ -181,6 +211,7 @@ mod tests {
                     ..Default::default()
                 }],
             },
+            ..Default::default()
         };
 
         let xml = quick_xml::se::to_string(&comments).unwrap();
@@ -243,5 +274,23 @@ mod tests {
         assert_eq!(serialized.matches("first part").count(), 1);
         let reparsed: Comments = quick_xml::de::from_str(&serialized).unwrap();
         assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn test_comments_source_is_kept_until_the_model_changes() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Ann</author></authors><commentList><comment ref="A1" authorId="0"><text><r><rPr><i/><color rgb="FFFF0000"/><rFont val="Arial"/></rPr><t>note</t></r></text></comment></commentList></comments>"#;
+        let parsed = parse_comments_xml(xml).unwrap();
+        assert_eq!(parsed.unchanged_source(), Some(xml));
+        assert_eq!(parsed.clone().unchanged_source(), Some(xml));
+
+        let without_source: Comments = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(without_source.unchanged_source(), None);
+        assert_eq!(parsed, without_source);
+
+        let mut edited = parsed.clone();
+        edited.comment_list.comments[0].text.runs[0].t.push('!');
+        assert_eq!(edited.unchanged_source(), None);
+        assert_eq!(parsed.unchanged_source(), Some(xml));
     }
 }

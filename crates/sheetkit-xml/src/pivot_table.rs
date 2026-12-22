@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::raw::PartSource;
+
 /// Root element for a pivot table definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename = "pivotTableDefinition")]
@@ -95,6 +97,34 @@ pub struct PivotTableDefinition {
 
     #[serde(rename = "dataFields", skip_serializing_if = "Option::is_none")]
     pub data_fields: Option<DataFields>,
+
+    /// Source text and the state it was parsed into.
+    #[serde(skip)]
+    pub source: PartSource<Self>,
+}
+
+impl PivotTableDefinition {
+    /// The original part text when the model is unchanged since it was parsed.
+    ///
+    /// Always `None` for a model that was not read with [`parse_pivot_table_xml`].
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
+}
+
+/// Parse a pivot table part and remember the text for
+/// [`PivotTableDefinition::unchanged_source`].
+///
+/// Fails when serde rejects the part or the active
+/// [element budget](crate::element_budget) is exhausted. The caller enters the
+/// budget scope.
+pub fn parse_pivot_table_xml(xml: &str) -> Result<PivotTableDefinition, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut table = PivotTableDefinition::deserialize(&mut deserializer)?;
+    let snapshot = table.clone();
+    table.source = PartSource::new(xml.to_string(), snapshot);
+    Ok(table)
 }
 
 /// Location of the pivot table within the worksheet.
@@ -457,6 +487,7 @@ mod tests {
                     base_item: Some(0),
                 }],
             }),
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&def).unwrap();
         let parsed: PivotTableDefinition = quick_xml::de::from_str(&xml).unwrap();
@@ -536,6 +567,7 @@ mod tests {
                     base_item: Some(0),
                 }],
             }),
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&def).unwrap();
         let parsed: PivotTableDefinition = quick_xml::de::from_str(&xml).unwrap();
@@ -569,6 +601,7 @@ mod tests {
             row_fields: None,
             col_fields: None,
             data_fields: None,
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&def).unwrap();
         assert!(xml.contains("<pivotTableDefinition"));
@@ -633,5 +666,22 @@ mod tests {
         assert_eq!(parsed.data_caption.as_deref(), Some("Values"));
         let written = quick_xml::se::to_string(&parsed).unwrap();
         assert!(written.contains(r#"dataCaption="Values""#));
+    }
+
+    #[test]
+    fn test_pivot_table_source_is_kept_until_the_model_changes() {
+        let xml = r#"<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PT1" cacheId="3" compact="0"><location ref="A3:B6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="1"><pivotField axis="axisRow" sortType="descending"/></pivotFields><pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1"/></pivotTableDefinition>"#;
+        let parsed = parse_pivot_table_xml(xml).unwrap();
+        assert_eq!(parsed.unchanged_source(), Some(xml));
+        assert_eq!(parsed.clone().unchanged_source(), Some(xml));
+
+        let without_source: PivotTableDefinition = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(without_source.unchanged_source(), None);
+        assert_eq!(parsed, without_source);
+
+        let mut edited = parsed.clone();
+        edited.cache_id = 4;
+        assert_eq!(edited.unchanged_source(), None);
+        assert_eq!(parsed.unchanged_source(), Some(xml));
     }
 }

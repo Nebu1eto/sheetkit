@@ -39,6 +39,7 @@ pub(crate) fn add_comment_with_existing(
         comment_list: CommentList {
             ..Default::default()
         },
+        ..Default::default()
     });
 
     // Find or add the author.

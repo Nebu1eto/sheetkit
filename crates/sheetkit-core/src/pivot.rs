@@ -270,6 +270,7 @@ pub(crate) fn build_pivot_table_xml_with_items(
         row_fields,
         col_fields,
         data_fields,
+        source: Default::default(),
     })
 }
 
@@ -319,6 +320,7 @@ pub fn build_pivot_cache_definition(
             }),
         },
         cache_fields,
+        source: Default::default(),
     }
 }
 
@@ -490,12 +492,14 @@ pub(crate) fn build_pivot_cache_parts(
             count: Some(fields.len() as u32),
             fields,
         },
+        source: Default::default(),
     };
     let cache_records = PivotCacheRecords {
         xmlns: sheetkit_xml::namespaces::SPREADSHEET_ML.to_string(),
         xmlns_r: sheetkit_xml::namespaces::RELATIONSHIPS.to_string(),
         count: Some(record_count),
         records,
+        source: Default::default(),
     };
 
     (definition, cache_records, item_counts)

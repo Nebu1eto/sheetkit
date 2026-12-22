@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::raw::PartSource;
+
 /// Root element for pivot cache definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename = "pivotCacheDefinition")]
@@ -38,6 +40,36 @@ pub struct PivotCacheDefinition {
 
     #[serde(rename = "cacheFields")]
     pub cache_fields: CacheFields,
+
+    /// Source text and the state it was parsed into.
+    #[serde(skip)]
+    pub source: PartSource<Self>,
+}
+
+impl PivotCacheDefinition {
+    /// The original part text when the model is unchanged since it was parsed.
+    ///
+    /// Always `None` for a model that was not read with [`parse_pivot_cache_definition_xml`].
+    pub fn unchanged_source(&self) -> Option<&str> {
+        self.source.unchanged(self)
+    }
+}
+
+/// Parse a pivot cache definition part and remember the text for
+/// [`PivotCacheDefinition::unchanged_source`].
+///
+/// Fails when serde rejects the part or the active
+/// [element budget](crate::element_budget) is exhausted. The caller enters the
+/// budget scope.
+pub fn parse_pivot_cache_definition_xml(
+    xml: &str,
+) -> Result<PivotCacheDefinition, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut definition = PivotCacheDefinition::deserialize(&mut deserializer)?;
+    let snapshot = definition.clone();
+    definition.source = PartSource::new(xml.to_string(), snapshot);
+    Ok(definition)
 }
 
 /// Source of data for the pivot cache.
@@ -195,14 +227,43 @@ pub struct PivotCacheRecords {
         deserialize_with = "crate::element_budget::deserialize_vec"
     )]
     pub records: Vec<CacheRecord>,
+
+    /// Source text. Records can be very large, so no second copy is kept to
+    /// detect edits: code that changes loaded records must reset this to
+    /// `Default::default()`, or the original text is written back.
+    #[serde(skip)]
+    pub source: PartSource<()>,
+}
+
+impl PivotCacheRecords {
+    /// The original part text, or `None` for records that were not read with
+    /// [`parse_pivot_cache_records_xml`] or whose source was reset by an edit.
+    pub fn source_xml(&self) -> Option<&str> {
+        self.source.unchanged(&())
+    }
+}
+
+/// Parse a pivot cache records part and remember the text for
+/// [`PivotCacheRecords::source_xml`].
+///
+/// Fails when serde rejects the part or the active
+/// [element budget](crate::element_budget) is exhausted. The caller enters the
+/// budget scope.
+pub fn parse_pivot_cache_records_xml(xml: &str) -> Result<PivotCacheRecords, quick_xml::DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut records = PivotCacheRecords::deserialize(&mut deserializer)?;
+    records.source = PartSource::new(xml.to_string(), ());
+    Ok(records)
 }
 
 /// Individual cache record containing field values.
 ///
-/// Each record uses separate optional vectors for each value type because
-/// serde + quick-xml does not reliably roundtrip internally-tagged enums
-/// within a mixed-content element. This flat representation is simpler and
-/// still captures the data faithfully.
+/// Each value type has its own vector, so the model is a reduced view: the
+/// order of values of different types is lost, and `d` (date), `m` (missing)
+/// and `e` (error) items are not modelled. Writing a record that has them from
+/// this model loses data; only the text in [`PivotCacheRecords::source_xml`]
+/// preserves them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CacheRecord {
     #[serde(
@@ -494,6 +555,7 @@ mod tests {
                     },
                 ],
             },
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&def).unwrap();
         let parsed: PivotCacheDefinition = quick_xml::de::from_str(&xml).unwrap();
@@ -524,6 +586,7 @@ mod tests {
                     shared_items: None,
                 }],
             },
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&def).unwrap();
         assert!(xml.contains("<pivotCacheDefinition"));
@@ -622,6 +685,7 @@ mod tests {
                     bool_fields: vec![],
                 },
             ],
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&records).unwrap();
         let parsed: PivotCacheRecords = quick_xml::de::from_str(&xml).unwrap();
@@ -636,6 +700,7 @@ mod tests {
                 .to_string(),
             count: Some(0),
             records: vec![],
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&records).unwrap();
         let parsed: PivotCacheRecords = quick_xml::de::from_str(&xml).unwrap();
@@ -655,9 +720,43 @@ mod tests {
                 string_fields: vec![],
                 bool_fields: vec![],
             }],
+            source: Default::default(),
         };
         let xml = quick_xml::se::to_string(&records).unwrap();
         assert!(xml.contains("<pivotCacheRecords"));
         assert!(xml.contains("count=\"1\""));
+    }
+
+    #[test]
+    fn test_pivot_cache_definition_source_is_kept_until_the_model_changes() {
+        let xml = r#"<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1" recordCount="2"><cacheSource type="worksheet"><worksheetSource ref="A1:A3" sheet="Data"/></cacheSource><cacheFields count="1"><cacheField name="When" numFmtId="14"><sharedItems containsBlank="1" count="3"><d v="2026-01-01T00:00:00"/><m/><s v="x"/></sharedItems></cacheField></cacheFields></pivotCacheDefinition>"#;
+        let parsed = parse_pivot_cache_definition_xml(xml).unwrap();
+        assert_eq!(parsed.unchanged_source(), Some(xml));
+        assert_eq!(parsed.clone().unchanged_source(), Some(xml));
+
+        let without_source: PivotCacheDefinition = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(without_source.unchanged_source(), None);
+        assert_eq!(parsed, without_source);
+
+        let mut edited = parsed.clone();
+        edited.cache_fields.fields[0].name = "Date".to_string();
+        assert_eq!(edited.unchanged_source(), None);
+        assert_eq!(parsed.unchanged_source(), Some(xml));
+    }
+
+    #[test]
+    fn test_pivot_cache_records_source_is_kept_until_it_is_reset() {
+        let xml = r##"<pivotCacheRecords xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2"><r><n v="1"/><x v="0"/><d v="2026-01-01T00:00:00"/></r><r><m/><e v="#N/A"/></r></pivotCacheRecords>"##;
+        let mut parsed = parse_pivot_cache_records_xml(xml).unwrap();
+        assert_eq!(parsed.records.len(), 2);
+        assert_eq!(parsed.source_xml(), Some(xml));
+        assert_eq!(parsed.clone().source_xml(), Some(xml));
+
+        let without_source: PivotCacheRecords = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(without_source.source_xml(), None);
+        assert_eq!(parsed, without_source);
+
+        parsed.source = PartSource::default();
+        assert_eq!(parsed.source_xml(), None);
     }
 }
