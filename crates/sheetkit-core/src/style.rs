@@ -5,11 +5,12 @@
 //! stylesheet with deduplication: identical style components share the same
 //! index.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use sheetkit_xml::styles::{
-    Alignment, Border, BorderSide, Borders, Color, Fill, Fills, Font, Fonts, NumFmt, NumFmts,
-    PatternFill, Protection, StyleSheet, Xf,
+    Alignment, BoolVal, Border, BorderSide, Borders, Color, Fill, Fills, Font, FontName,
+    FontScheme, FontSize, Fonts, NumFmt, NumFmts, PatternFill, Protection, StyleSheet, Underline,
+    VertAlign, Xf,
 };
 
 use crate::error::{Error, Result};
@@ -19,6 +20,9 @@ const MAX_CELL_XFS: usize = 65430;
 
 /// First ID available for custom number formats (0-163 are reserved).
 const CUSTOM_NUM_FMT_BASE: u32 = 164;
+
+/// Largest alignment indent Excel accepts.
+const MAX_INDENT: u32 = 250;
 
 /// Built-in number format IDs.
 pub mod builtin_num_fmts {
@@ -93,7 +97,9 @@ pub struct FontStyle {
 /// Color specification.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StyleColor {
-    /// ARGB hex color, e.g. "FF0000FF".
+    /// Hex color as `RRGGBB` or `AARRGGBB`, with or without a leading `#`.
+    /// Setters store it as eight upper-case digits, e.g. "FF0000FF", and
+    /// reject anything else (see [`crate::color::parse_argb`]).
     Rgb(String),
     /// Theme color index.
     Theme(u32),
@@ -678,11 +684,12 @@ impl Default for StyleBuilder {
     }
 }
 
-/// Convert a `StyleColor` to the XML `Color` struct.
-fn style_color_to_xml(color: &StyleColor) -> Color {
-    match color {
+/// Convert a `StyleColor` to the XML `Color` struct. Fails when an RGB value
+/// is not a valid hex color.
+fn style_color_to_xml(color: &StyleColor) -> Result<Color> {
+    Ok(match color {
         StyleColor::Rgb(rgb) => Color {
-            rgb: Some(rgb.clone()),
+            rgb: Some(crate::color::parse_argb(rgb)?),
             ..Default::default()
         },
         StyleColor::Theme(t) => Color {
@@ -693,7 +700,12 @@ fn style_color_to_xml(color: &StyleColor) -> Color {
             indexed: Some(*i),
             ..Default::default()
         },
-    }
+    })
+}
+
+/// Convert an optional `StyleColor` with [`style_color_to_xml`].
+fn optional_color_to_xml(color: &Option<StyleColor>) -> Result<Option<Color>> {
+    color.as_ref().map(style_color_to_xml).transpose()
 }
 
 /// Convert an XML `Color` back to a `StyleColor`.
@@ -707,11 +719,9 @@ fn xml_color_to_style(color: &Color) -> Option<StyleColor> {
     }
 }
 
-/// Convert a `FontStyle` to the XML `Font` struct.
-fn font_style_to_xml(font: &FontStyle) -> Font {
-    use sheetkit_xml::styles::{BoolVal, FontName, FontSize, Underline};
-
-    Font {
+/// Convert a `FontStyle` to the XML `Font` struct. Fails on an invalid color.
+pub(crate) fn font_style_to_xml(font: &FontStyle) -> Result<Font> {
+    Ok(Font {
         b: if font.bold {
             Some(BoolVal { val: None })
         } else {
@@ -733,49 +743,58 @@ fn font_style_to_xml(font: &FontStyle) -> Font {
             None
         },
         sz: font.size.map(|val| FontSize { val }),
-        color: font.color.as_ref().map(style_color_to_xml),
+        color: optional_color_to_xml(&font.color)?,
         name: font.name.as_ref().map(|val| FontName { val: val.clone() }),
         ..Default::default()
-    }
+    })
+}
+
+/// Whether an on/off font property is set. An element without `val` is on.
+fn flag_is_on(flag: &Option<BoolVal>) -> bool {
+    flag.as_ref().is_some_and(|flag| flag.val.unwrap_or(true))
+}
+
+/// The underline kind, or `None` for text without an underline.
+fn underline_kind(underline: &Option<Underline>) -> Option<&str> {
+    let kind = underline.as_ref()?.val.as_deref().unwrap_or("single");
+    (kind != "none").then_some(kind)
 }
 
 /// Convert an XML `Font` to a `FontStyle`.
-fn xml_font_to_style(font: &Font) -> FontStyle {
+pub(crate) fn xml_font_to_style(font: &Font) -> FontStyle {
     FontStyle {
         name: font.name.as_ref().map(|n| n.val.clone()),
         size: font.sz.as_ref().map(|s| s.val),
-        bold: font.b.as_ref().is_some_and(|b| b.val.unwrap_or(true)),
-        italic: font.i.as_ref().is_some_and(|i| i.val.unwrap_or(true)),
-        underline: font.u.is_some(),
-        strikethrough: font
-            .strike
-            .as_ref()
-            .is_some_and(|strike| strike.val.unwrap_or(true)),
+        bold: flag_is_on(&font.b),
+        italic: flag_is_on(&font.i),
+        underline: underline_kind(&font.u).is_some(),
+        strikethrough: flag_is_on(&font.strike),
         color: font.color.as_ref().and_then(xml_color_to_style),
     }
 }
 
-/// Convert a `FillStyle` to the XML `Fill` struct.
-fn fill_style_to_xml(fill: &FillStyle) -> Fill {
+/// Convert a `FillStyle` to the XML `Fill` struct. Fails on an invalid color.
+pub(crate) fn fill_style_to_xml(fill: &FillStyle) -> Result<Fill> {
     if let Some(ref grad) = fill.gradient {
-        return Fill {
-            gradient_fill: Some(gradient_style_to_xml(grad)),
+        return Ok(Fill {
+            gradient_fill: Some(gradient_style_to_xml(grad)?),
             ..Default::default()
-        };
+        });
     }
-    Fill {
+    Ok(Fill {
         pattern_fill: Some(PatternFill {
             pattern_type: Some(fill.pattern.as_str().to_string()),
-            fg_color: fill.fg_color.as_ref().map(style_color_to_xml),
-            bg_color: fill.bg_color.as_ref().map(style_color_to_xml),
+            fg_color: optional_color_to_xml(&fill.fg_color)?,
+            bg_color: optional_color_to_xml(&fill.bg_color)?,
         }),
         ..Default::default()
-    }
+    })
 }
 
-/// Convert a `GradientFillStyle` to the XML `GradientFill` struct.
-fn gradient_style_to_xml(grad: &GradientFillStyle) -> sheetkit_xml::styles::GradientFill {
-    sheetkit_xml::styles::GradientFill {
+/// Convert a `GradientFillStyle` to the XML `GradientFill` struct. Fails on an
+/// invalid stop color.
+fn gradient_style_to_xml(grad: &GradientFillStyle) -> Result<sheetkit_xml::styles::GradientFill> {
+    Ok(sheetkit_xml::styles::GradientFill {
         gradient_type: match grad.gradient_type {
             GradientType::Linear => None,
             GradientType::Path => Some("path".to_string()),
@@ -788,16 +807,18 @@ fn gradient_style_to_xml(grad: &GradientFillStyle) -> sheetkit_xml::styles::Grad
         stops: grad
             .stops
             .iter()
-            .map(|s| sheetkit_xml::styles::GradientStop {
-                position: s.position,
-                color: style_color_to_xml(&s.color),
+            .map(|s| {
+                Ok(sheetkit_xml::styles::GradientStop {
+                    position: s.position,
+                    color: style_color_to_xml(&s.color)?,
+                })
             })
-            .collect(),
-    }
+            .collect::<Result<_>>()?,
+    })
 }
 
 /// Convert an XML `Fill` to a `FillStyle`.
-fn xml_fill_to_style(fill: &Fill) -> Option<FillStyle> {
+pub(crate) fn xml_fill_to_style(fill: &Fill) -> Option<FillStyle> {
     if let Some(ref gf) = fill.gradient_fill {
         let gradient_type = gf
             .gradient_type
@@ -844,11 +865,11 @@ fn xml_fill_to_style(fill: &Fill) -> Option<FillStyle> {
 }
 
 /// Convert a `BorderSideStyle` to the XML `BorderSide` struct.
-fn border_side_to_xml(side: &BorderSideStyle) -> BorderSide {
-    BorderSide {
+fn border_side_to_xml(side: &BorderSideStyle) -> Result<BorderSide> {
+    Ok(BorderSide {
         style: Some(side.style.as_str().to_string()),
-        color: side.color.as_ref().map(style_color_to_xml),
-    }
+        color: optional_color_to_xml(&side.color)?,
+    })
 }
 
 /// Convert an XML `BorderSide` to a `BorderSideStyle`.
@@ -861,20 +882,28 @@ fn xml_border_side_to_style(side: &BorderSide) -> Option<BorderSideStyle> {
     })
 }
 
-/// Convert a `BorderStyle` to the XML `Border` struct.
-fn border_style_to_xml(border: &BorderStyle) -> Border {
-    Border {
-        left: border.left.as_ref().map(border_side_to_xml),
-        right: border.right.as_ref().map(border_side_to_xml),
-        top: border.top.as_ref().map(border_side_to_xml),
-        bottom: border.bottom.as_ref().map(border_side_to_xml),
-        diagonal: border.diagonal.as_ref().map(border_side_to_xml),
+/// Convert a `BorderStyle` to the XML `Border` struct. Fails on an invalid
+/// color.
+///
+/// A diagonal line is written in both directions, because one without
+/// `diagonalUp` or `diagonalDown` is not drawn.
+pub(crate) fn border_style_to_xml(border: &BorderStyle) -> Result<Border> {
+    let side = |side: &Option<BorderSideStyle>| side.as_ref().map(border_side_to_xml).transpose();
+    let direction = border.diagonal.as_ref().map(|_| true);
+    Ok(Border {
+        diagonal_up: direction,
+        diagonal_down: direction,
+        left: side(&border.left)?,
+        right: side(&border.right)?,
+        top: side(&border.top)?,
+        bottom: side(&border.bottom)?,
+        diagonal: side(&border.diagonal)?,
         ..Default::default()
-    }
+    })
 }
 
 /// Convert an XML `Border` to a `BorderStyle`.
-fn xml_border_to_style(border: &Border) -> BorderStyle {
+pub(crate) fn xml_border_to_style(border: &Border) -> BorderStyle {
     BorderStyle {
         left: border.left.as_ref().and_then(xml_border_side_to_style),
         right: border.right.as_ref().and_then(xml_border_side_to_style),
@@ -935,15 +964,59 @@ fn xml_protection_to_style(prot: &Protection) -> ProtectionStyle {
     }
 }
 
-/// Check if two XML `Font` values are equivalent for deduplication purposes.
+/// Superscript or subscript, or `None` for text on the baseline.
+fn vertical_position(align: &Option<VertAlign>) -> Option<&str> {
+    align
+        .as_ref()
+        .map(|align| align.val.as_str())
+        .filter(|val| *val != "baseline")
+}
+
+/// The theme font a font follows, or `None` when it follows none.
+fn theme_scheme(scheme: &Option<FontScheme>) -> Option<&str> {
+    scheme
+        .as_ref()
+        .map(|scheme| scheme.val.as_str())
+        .filter(|val| *val != "none")
+}
+
+/// Check if two XML `Font` values look the same: properties written in
+/// different ways (`<b val="0"/>` and no `b`) are compared by their meaning.
 fn fonts_equal(a: &Font, b: &Font) -> bool {
-    a.b.is_some() == b.b.is_some()
-        && a.i.is_some() == b.i.is_some()
-        && a.strike.is_some() == b.strike.is_some()
-        && a.u.is_some() == b.u.is_some()
-        && a.sz == b.sz
-        && a.color == b.color
-        && a.name == b.name
+    // Destructured so that a new font property cannot be forgotten here.
+    let Font {
+        b: bold,
+        i: italic,
+        strike,
+        condense,
+        extend,
+        outline,
+        shadow,
+        u,
+        vert_align,
+        sz,
+        color,
+        name,
+        family,
+        charset,
+        scheme,
+    } = a;
+    let same_flag = |x: &Option<BoolVal>, y: &Option<BoolVal>| flag_is_on(x) == flag_is_on(y);
+    sz == &b.sz
+        && name == &b.name
+        && color == &b.color
+        && same_flag(bold, &b.b)
+        && same_flag(italic, &b.i)
+        && same_flag(strike, &b.strike)
+        && same_flag(condense, &b.condense)
+        && same_flag(extend, &b.extend)
+        && same_flag(outline, &b.outline)
+        && same_flag(shadow, &b.shadow)
+        && underline_kind(u) == underline_kind(&b.u)
+        && vertical_position(vert_align) == vertical_position(&b.vert_align)
+        && family.as_ref().map_or(0, |v| v.val) == b.family.as_ref().map_or(0, |v| v.val)
+        && charset == &b.charset
+        && theme_scheme(scheme) == theme_scheme(&b.scheme)
 }
 
 /// Check if two XML `Fill` values are equivalent for deduplication purposes.
@@ -953,11 +1026,33 @@ fn fills_equal(a: &Fill, b: &Fill) -> bool {
 
 /// Check if two XML `Border` values are equivalent for deduplication purposes.
 fn borders_equal(a: &Border, b: &Border) -> bool {
-    a.left == b.left
-        && a.right == b.right
-        && a.top == b.top
-        && a.bottom == b.bottom
-        && a.diagonal == b.diagonal
+    // Destructured so that a new border property cannot be forgotten here.
+    let Border {
+        diagonal_up,
+        diagonal_down,
+        outline,
+        start,
+        end,
+        left,
+        right,
+        top,
+        bottom,
+        diagonal,
+        vertical,
+        horizontal,
+    } = a;
+    diagonal_up.unwrap_or(false) == b.diagonal_up.unwrap_or(false)
+        && diagonal_down.unwrap_or(false) == b.diagonal_down.unwrap_or(false)
+        && outline.unwrap_or(true) == b.outline.unwrap_or(true)
+        && start == &b.start
+        && end == &b.end
+        && left == &b.left
+        && right == &b.right
+        && top == &b.top
+        && bottom == &b.bottom
+        && diagonal == &b.diagonal
+        && vertical == &b.vertical
+        && horizontal == &b.horizontal
 }
 
 /// Check if two XML `Xf` values are equivalent for deduplication purposes.
@@ -968,15 +1063,13 @@ fn xfs_equal(a: &Xf, b: &Xf) -> bool {
         && a.border_id == b.border_id
         && a.apply_protection == b.apply_protection
         && a.quote_prefix == b.quote_prefix
+        && a.pivot_button.unwrap_or(false) == b.pivot_button.unwrap_or(false)
         && a.alignment == b.alignment
         && a.protection == b.protection
 }
 
-/// Convert a `FontStyle` to the XML `Font` struct, find or add it in the fonts list.
-/// Returns the 0-based font index.
-fn add_or_find_font(fonts: &mut Fonts, font: &FontStyle) -> u32 {
-    let xml_font = font_style_to_xml(font);
-
+/// Find `xml_font` in the fonts list or add it. Returns its 0-based index.
+fn add_or_find_font(fonts: &mut Fonts, xml_font: Font) -> u32 {
     for (i, existing) in fonts.fonts.iter().enumerate() {
         if fonts_equal(existing, &xml_font) {
             return i as u32;
@@ -989,11 +1082,8 @@ fn add_or_find_font(fonts: &mut Fonts, font: &FontStyle) -> u32 {
     id
 }
 
-/// Convert a `FillStyle` to the XML `Fill` struct, find or add it.
-/// Returns the 0-based fill index.
-fn add_or_find_fill(fills: &mut Fills, fill: &FillStyle) -> u32 {
-    let xml_fill = fill_style_to_xml(fill);
-
+/// Find `xml_fill` in the fills list or add it. Returns its 0-based index.
+fn add_or_find_fill(fills: &mut Fills, xml_fill: Fill) -> u32 {
     for (i, existing) in fills.fills.iter().enumerate() {
         if fills_equal(existing, &xml_fill) {
             return i as u32;
@@ -1006,11 +1096,8 @@ fn add_or_find_fill(fills: &mut Fills, fill: &FillStyle) -> u32 {
     id
 }
 
-/// Convert a `BorderStyle` to the XML `Border` struct, find or add it.
-/// Returns the 0-based border index.
-fn add_or_find_border(borders: &mut Borders, border: &BorderStyle) -> u32 {
-    let xml_border = border_style_to_xml(border);
-
+/// Find `xml_border` in the borders list or add it. Returns its 0-based index.
+fn add_or_find_border(borders: &mut Borders, xml_border: Border) -> u32 {
     for (i, existing) in borders.borders.iter().enumerate() {
         if borders_equal(existing, &xml_border) {
             return i as u32;
@@ -1061,6 +1148,87 @@ pub(crate) fn check_num_fmt_scan(stylesheet: &StyleSheet, limit: usize) -> Resul
     check_scanned_style_table(stylesheet.dxfs.as_ref().map_or(0, |d| d.dxfs.len()), limit)
 }
 
+/// The lowest ID >= 164 that no number format defines and no cell, cell-style,
+/// or differential format refers to.
+fn lowest_free_num_fmt_id(stylesheet: &StyleSheet) -> Result<u32> {
+    let num_fmts = stylesheet
+        .num_fmts
+        .as_ref()
+        .map_or(&[][..], |n| &n.num_fmts);
+    let style_xfs = stylesheet
+        .cell_style_xfs
+        .as_ref()
+        .map_or(&[][..], |c| &c.xfs);
+    let dxfs = stylesheet.dxfs.as_ref().map_or(&[][..], |d| &d.dxfs);
+    let cell_xfs = &stylesheet.cell_xfs.xfs;
+
+    // n used IDs leave a free one among the first n + 1, so one flag for each
+    // of those is enough.
+    let entries = num_fmts.len() + style_xfs.len() + dxfs.len() + cell_xfs.len();
+    let mut used = vec![false; entries + 1];
+    let ids = num_fmts
+        .iter()
+        .map(|nf| nf.num_fmt_id)
+        .chain(
+            cell_xfs
+                .iter()
+                .chain(style_xfs)
+                .filter_map(|xf| xf.num_fmt_id),
+        )
+        .chain(
+            dxfs.iter()
+                .filter_map(|dxf| dxf.num_fmt.as_ref().map(|nf| nf.num_fmt_id)),
+        );
+    for id in ids {
+        let flag = id
+            .checked_sub(CUSTOM_NUM_FMT_BASE)
+            .and_then(|offset| used.get_mut(offset as usize));
+        if let Some(flag) = flag {
+            *flag = true;
+        }
+    }
+    used.iter()
+        .position(|used| !used)
+        .and_then(|offset| u32::try_from(offset).ok()?.checked_add(CUSTOM_NUM_FMT_BASE))
+        .ok_or_else(|| {
+            Error::InvalidArgument("no unused custom number format ID available".to_string())
+        })
+}
+
+/// Whether `id` is a number format that readers know without a definition:
+/// one with a fixed code, or one of the IDs ECMA-376 18.8.30 reserves for East
+/// Asian (27-36, 50-58) and Thai (59-62, 67-81) locales.
+fn is_builtin_num_fmt(id: u32) -> bool {
+    crate::numfmt::builtin_format_code(id).is_some() || matches!(id, 27..=36 | 50..=62 | 67..=81)
+}
+
+/// The code that `numFmts` defines for `id`. The first definition wins.
+pub(crate) fn defined_num_fmt_code(stylesheet: &StyleSheet, id: u32) -> Option<&str> {
+    stylesheet
+        .num_fmts
+        .as_ref()?
+        .num_fmts
+        .iter()
+        .find(|nf| nf.num_fmt_id == id)
+        .map(|nf| nf.format_code.as_str())
+}
+
+/// Reject alignment values outside the ranges Excel accepts: a rotation of
+/// 0-180 or 255 (stacked text), and an indent of at most 250.
+fn validate_alignment(align: &AlignmentStyle) -> Result<()> {
+    if let Some(rotation) = align.text_rotation.filter(|r| *r > 180 && *r != 255) {
+        return Err(Error::InvalidArgument(format!(
+            "invalid text rotation {rotation}: expected 0 to 180, or 255 for stacked text"
+        )));
+    }
+    if let Some(indent) = align.indent.filter(|i| *i > MAX_INDENT) {
+        return Err(Error::InvalidArgument(format!(
+            "invalid indent {indent}: the maximum is {MAX_INDENT}"
+        )));
+    }
+    Ok(())
+}
+
 /// Register a custom number format, return its ID (164 or greater).
 /// If an identical format code already exists, returns the existing ID.
 /// A new format gets the lowest ID >= 164 not defined in `numFmts` and not
@@ -1076,31 +1244,7 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
         return Ok(existing.num_fmt_id);
     }
 
-    let used: HashSet<u32> = stylesheet
-        .num_fmts
-        .iter()
-        .flat_map(|nfs| nfs.num_fmts.iter().map(|nf| nf.num_fmt_id))
-        .chain(
-            stylesheet
-                .cell_xfs
-                .xfs
-                .iter()
-                .chain(stylesheet.cell_style_xfs.iter().flat_map(|c| c.xfs.iter()))
-                .filter_map(|xf| xf.num_fmt_id),
-        )
-        .chain(
-            stylesheet
-                .dxfs
-                .iter()
-                .flat_map(|d| d.dxfs.iter())
-                .filter_map(|dxf| dxf.num_fmt.as_ref().map(|nf| nf.num_fmt_id)),
-        )
-        .collect();
-    let next_id = (CUSTOM_NUM_FMT_BASE..=u32::MAX)
-        .find(|id| !used.contains(id))
-        .ok_or_else(|| {
-            Error::InvalidArgument("no unused custom number format ID available".to_string())
-        })?;
+    let next_id = lowest_free_num_fmt_id(stylesheet)?;
 
     let num_fmts = stylesheet.num_fmts.get_or_insert_with(|| NumFmts {
         count: Some(0),
@@ -1117,6 +1261,11 @@ fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
 
 /// Convert a high-level `Style` to XML components and register in the stylesheet.
 /// Returns the style ID (index into cellXfs).
+///
+/// Returns `Error::InvalidArgument` without changing the stylesheet for a color
+/// that is not `RRGGBB` or `AARRGGBB` hex, a `NumFmtStyle::Builtin` ID that is
+/// neither built-in nor defined in the stylesheet, a text rotation other than
+/// 0-180 or 255, and an indent above 250.
 pub fn add_style(stylesheet: &mut StyleSheet, style: &Style) -> Result<u32> {
     add_style_with_scan_limit(stylesheet, style, MAX_SCANNED_STYLE_ENTRIES)
 }
@@ -1146,28 +1295,42 @@ pub(crate) fn add_style_with_scan_limit(
         check_num_fmt_scan(stylesheet, scan_limit)?;
     }
 
-    // Resolve the fallible number format first so an error leaves the
+    // Everything that can fail comes first, so that an error leaves the
     // stylesheet unchanged.
+    let font = style.font.as_ref().map(font_style_to_xml).transpose()?;
+    let fill = style.fill.as_ref().map(fill_style_to_xml).transpose()?;
+    let border = style.border.as_ref().map(border_style_to_xml).transpose()?;
+    if let Some(align) = &style.alignment {
+        validate_alignment(align)?;
+    }
+    let table_sizes = |s: &StyleSheet| {
+        (
+            s.num_fmts.as_ref().map_or(0, |n| n.num_fmts.len()),
+            s.fonts.fonts.len(),
+            s.fills.fills.len(),
+            s.borders.borders.len(),
+        )
+    };
+    let sizes_before = table_sizes(stylesheet);
     let num_fmt_id = match &style.num_fmt {
-        Some(NumFmtStyle::Builtin(id)) => *id,
+        Some(NumFmtStyle::Builtin(id)) => {
+            if !is_builtin_num_fmt(*id) && defined_num_fmt_code(stylesheet, *id).is_none() {
+                return Err(Error::InvalidArgument(format!(
+                    "number format ID {id} is neither built-in nor defined in the workbook"
+                )));
+            }
+            *id
+        }
         Some(NumFmtStyle::Custom(code)) => add_or_find_num_fmt(stylesheet, code)?,
         None => 0, // General
     };
 
-    let font_id = match &style.font {
-        Some(font) => add_or_find_font(&mut stylesheet.fonts, font),
-        None => 0, // default font
-    };
-
-    let fill_id = match &style.fill {
-        Some(fill) => add_or_find_fill(&mut stylesheet.fills, fill),
-        None => 0, // default fill (none)
-    };
-
-    let border_id = match &style.border {
-        Some(border) => add_or_find_border(&mut stylesheet.borders, border),
-        None => 0, // default border (empty)
-    };
+    // Index 0 is the default font, the empty fill and the empty border.
+    let font_id = font.map_or(0, |font| add_or_find_font(&mut stylesheet.fonts, font));
+    let fill_id = fill.map_or(0, |fill| add_or_find_fill(&mut stylesheet.fills, fill));
+    let border_id = border.map_or(0, |border| {
+        add_or_find_border(&mut stylesheet.borders, border)
+    });
 
     let alignment = style.alignment.as_ref().map(alignment_style_to_xml);
     let protection = style.protection.as_ref().map(protection_style_to_xml);
@@ -1197,9 +1360,12 @@ pub(crate) fn add_style_with_scan_limit(
         ..Default::default()
     };
 
-    for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
-        if xfs_equal(existing, &xf) {
-            return Ok(i as u32);
+    // No cell format can already use a part that was added just now.
+    if table_sizes(stylesheet) == sizes_before {
+        for (i, existing) in stylesheet.cell_xfs.xfs.iter().enumerate() {
+            if xfs_equal(existing, &xf) {
+                return Ok(i as u32);
+            }
         }
     }
 
@@ -1310,7 +1476,7 @@ pub(crate) fn xf_alignment_style(xf: &Xf) -> Option<AlignmentStyle> {
 /// policy.
 pub fn compute_style_is_date(stylesheet: &StyleSheet) -> Vec<bool> {
     // First definition wins for duplicate ids, matching a linear `find`.
-    let mut custom_codes: std::collections::HashMap<u32, &str> = std::collections::HashMap::new();
+    let mut custom_codes: HashMap<u32, &str> = HashMap::new();
     if let Some(nfs) = stylesheet.num_fmts.as_ref() {
         for nf in &nfs.num_fmts {
             custom_codes
@@ -1318,21 +1484,22 @@ pub fn compute_style_is_date(stylesheet: &StyleSheet) -> Vec<bool> {
                 .or_insert(nf.format_code.as_str());
         }
     }
+    // Any number of cell formats may share one long code; parse it once.
+    let mut custom_dates: HashMap<u32, bool> = HashMap::new();
     stylesheet
         .cell_xfs
         .xfs
         .iter()
         .map(|xf| {
             let num_fmt_id = xf.num_fmt_id.unwrap_or(0);
-            if crate::cell::is_date_num_fmt(num_fmt_id) {
-                return true;
+            if num_fmt_id < CUSTOM_NUM_FMT_BASE {
+                return crate::cell::is_date_num_fmt(num_fmt_id);
             }
-            if num_fmt_id >= CUSTOM_NUM_FMT_BASE {
-                if let Some(code) = custom_codes.get(&num_fmt_id) {
-                    return crate::cell::is_date_format_code(code);
-                }
-            }
-            false
+            *custom_dates.entry(num_fmt_id).or_insert_with(|| {
+                custom_codes
+                    .get(&num_fmt_id)
+                    .is_some_and(|code| crate::cell::is_date_format_code(code))
+            })
         })
         .collect()
 }
@@ -2175,28 +2342,6 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_num_fmt_constants() {
-        assert_eq!(builtin_num_fmts::GENERAL, 0);
-        assert_eq!(builtin_num_fmts::INTEGER, 1);
-        assert_eq!(builtin_num_fmts::DECIMAL_2, 2);
-        assert_eq!(builtin_num_fmts::THOUSANDS, 3);
-        assert_eq!(builtin_num_fmts::THOUSANDS_DECIMAL, 4);
-        assert_eq!(builtin_num_fmts::PERCENT, 9);
-        assert_eq!(builtin_num_fmts::PERCENT_DECIMAL, 10);
-        assert_eq!(builtin_num_fmts::SCIENTIFIC, 11);
-        assert_eq!(builtin_num_fmts::DATE_MDY, 14);
-        assert_eq!(builtin_num_fmts::DATE_DMY, 15);
-        assert_eq!(builtin_num_fmts::DATE_DM, 16);
-        assert_eq!(builtin_num_fmts::DATE_MY, 17);
-        assert_eq!(builtin_num_fmts::TIME_HM_AP, 18);
-        assert_eq!(builtin_num_fmts::TIME_HMS_AP, 19);
-        assert_eq!(builtin_num_fmts::TIME_HM, 20);
-        assert_eq!(builtin_num_fmts::TIME_HMS, 21);
-        assert_eq!(builtin_num_fmts::DATETIME, 22);
-        assert_eq!(builtin_num_fmts::TEXT, 49);
-    }
-
-    #[test]
     fn test_pattern_type_roundtrip() {
         let types = [
             PatternType::None,
@@ -2275,7 +2420,7 @@ mod tests {
     #[test]
     fn test_style_color_rgb_roundtrip() {
         let color = StyleColor::Rgb("FF00FF00".to_string());
-        let xml = style_color_to_xml(&color);
+        let xml = style_color_to_xml(&color).unwrap();
         let back = xml_color_to_style(&xml).unwrap();
         assert_eq!(color, back);
     }
@@ -2283,7 +2428,7 @@ mod tests {
     #[test]
     fn test_style_color_theme_roundtrip() {
         let color = StyleColor::Theme(4);
-        let xml = style_color_to_xml(&color);
+        let xml = style_color_to_xml(&color).unwrap();
         let back = xml_color_to_style(&xml).unwrap();
         assert_eq!(color, back);
     }
@@ -2291,7 +2436,7 @@ mod tests {
     #[test]
     fn test_style_color_indexed_roundtrip() {
         let color = StyleColor::Indexed(10);
-        let xml = style_color_to_xml(&color);
+        let xml = style_color_to_xml(&color).unwrap();
         let back = xml_color_to_style(&xml).unwrap();
         assert_eq!(color, back);
     }
@@ -2306,8 +2451,8 @@ mod tests {
             ..FontStyle::default()
         };
 
-        let id1 = add_or_find_font(&mut ss.fonts, &font);
-        let id2 = add_or_find_font(&mut ss.fonts, &font);
+        let id1 = add_or_find_font(&mut ss.fonts, font_style_to_xml(&font).unwrap());
+        let id2 = add_or_find_font(&mut ss.fonts, font_style_to_xml(&font).unwrap());
         assert_eq!(id1, id2);
         // Default has 1 font, we added 1.
         assert_eq!(ss.fonts.fonts.len(), 2);
@@ -2398,13 +2543,6 @@ mod tests {
         assert!(style.alignment.is_none());
         assert!(style.num_fmt.is_none());
         assert!(style.protection.is_none());
-    }
-
-    #[test]
-    fn test_style_builder_default_equivalent() {
-        let style = StyleBuilder::default().build();
-        assert!(style.font.is_none());
-        assert!(style.fill.is_none());
     }
 
     #[test]

@@ -5,12 +5,14 @@
 //! formula-based rules, color scales, data bars, duplicate/unique values,
 //! top/bottom N, above/below average, and text-based rules.
 
+use crate::color::parse_argb;
 use crate::error::{Error, Result};
 use crate::style::{
-    BorderLineStyle, BorderSideStyle, BorderStyle, FillStyle, FontStyle, NumFmtStyle, PatternType,
-    StyleColor,
+    border_style_to_xml, defined_num_fmt_code, fill_style_to_xml, font_style_to_xml,
+    xml_border_to_style, xml_fill_to_style, xml_font_to_style, BorderStyle, FillStyle, FontStyle,
+    NumFmtStyle, PatternType,
 };
-use sheetkit_xml::styles::{Dxf, Dxfs, NumFmt, StyleSheet};
+use sheetkit_xml::styles::{Dxf, Dxfs, Fill, NumFmt, StyleSheet};
 use sheetkit_xml::worksheet::{
     CfColor, CfColorScale, CfDataBar, CfRule, CfVo, ConditionalFormatting, WorksheetXml,
 };
@@ -109,7 +111,8 @@ pub enum ConditionalFormatType {
     },
     /// Formula-based rule.
     Expression { formula: String },
-    /// Color scale (2 or 3 color gradient).
+    /// Color scale (2 or 3 color gradient). Colors are hex strings, see
+    /// [`crate::color::parse_argb`]; a midpoint type needs a midpoint color.
     ColorScale {
         min_type: CfValueType,
         min_value: Option<String>,
@@ -121,7 +124,8 @@ pub enum ConditionalFormatType {
         max_value: Option<String>,
         max_color: String,
     },
-    /// Data bar visualization.
+    /// Data bar visualization. The color is a hex string, see
+    /// [`crate::color::parse_argb`].
     DataBar {
         min_type: CfValueType,
         min_value: Option<String>,
@@ -183,21 +187,20 @@ pub struct ConditionalFormatRule {
     pub stop_if_true: bool,
 }
 
-/// Convert a `ConditionalStyle` to an XML `Dxf` and add it to the stylesheet.
-/// Returns the DXF index.
-fn add_dxf(stylesheet: &mut StyleSheet, style: &ConditionalStyle) -> u32 {
-    let mut dxf = conditional_style_to_dxf(style);
-
-    if let (Some(NumFmtStyle::Custom(format_code)), Some(num_fmt)) =
-        (&style.num_fmt, &mut dxf.num_fmt)
-    {
-        num_fmt.num_fmt_id = custom_num_fmt_id(stylesheet, format_code);
-    }
-
+/// Return the index of `dxf` in the differential formats, adding it when no
+/// equal entry exists. Existing entries are never changed or moved: tables,
+/// pivot tables and sheets that are not loaded refer to them by index too.
+/// Tables of more than `scan_limit` entries are not searched.
+fn find_or_add_dxf(stylesheet: &mut StyleSheet, dxf: Dxf, scan_limit: usize) -> u32 {
     let dxfs = stylesheet.dxfs.get_or_insert_with(|| Dxfs {
         count: Some(0),
         dxfs: Vec::new(),
     });
+    if dxfs.dxfs.len() <= scan_limit {
+        if let Some(index) = dxfs.dxfs.iter().position(|existing| *existing == dxf) {
+            return index as u32;
+        }
+    }
 
     let id = dxfs.dxfs.len() as u32;
     dxfs.dxfs.push(dxf);
@@ -228,178 +231,83 @@ fn custom_num_fmt_id(stylesheet: &StyleSheet, format_code: &str) -> u32 {
 }
 
 /// Convert a `ConditionalStyle` to the XML `Dxf` struct.
-fn conditional_style_to_dxf(style: &ConditionalStyle) -> Dxf {
-    use sheetkit_xml::styles::{
-        BoolVal, Border, BorderSide, Fill, Font, FontName, FontSize, PatternFill, Underline,
-    };
-
-    let font = style.font.as_ref().map(|f| Font {
-        b: if f.bold {
-            Some(BoolVal { val: None })
-        } else {
-            None
-        },
-        i: if f.italic {
-            Some(BoolVal { val: None })
-        } else {
-            None
-        },
-        strike: if f.strikethrough {
-            Some(BoolVal { val: None })
-        } else {
-            None
-        },
-        u: if f.underline {
-            Some(Underline { val: None })
-        } else {
-            None
-        },
-        sz: f.size.map(|val| FontSize { val }),
-        color: f.color.as_ref().map(style_color_to_xml_color),
-        name: f.name.as_ref().map(|val| FontName { val: val.clone() }),
-        ..Default::default()
-    });
-
-    let fill = style.fill.as_ref().map(|f| Fill {
-        pattern_fill: Some(PatternFill {
-            pattern_type: Some(pattern_type_str(&f.pattern).to_string()),
-            fg_color: f.fg_color.as_ref().map(style_color_to_xml_color),
-            bg_color: f.bg_color.as_ref().map(style_color_to_xml_color),
-        }),
-        ..Default::default()
-    });
-
-    let border = style.border.as_ref().map(|b| {
-        let side_to_xml = |s: &BorderSideStyle| BorderSide {
-            style: Some(border_line_str(&s.style).to_string()),
-            color: s.color.as_ref().map(style_color_to_xml_color),
-        };
-        Border {
-            left: b.left.as_ref().map(side_to_xml),
-            right: b.right.as_ref().map(side_to_xml),
-            top: b.top.as_ref().map(side_to_xml),
-            bottom: b.bottom.as_ref().map(side_to_xml),
-            diagonal: b.diagonal.as_ref().map(side_to_xml),
-            ..Default::default()
+///
+/// A custom number format gets its ID in [`set_conditional_format`]. Fails on
+/// an invalid color and on a `Builtin` number format whose code is neither
+/// built-in nor defined in `stylesheet`, because `formatCode` is required.
+fn conditional_style_to_dxf(stylesheet: &StyleSheet, style: &ConditionalStyle) -> Result<Dxf> {
+    let num_fmt = match &style.num_fmt {
+        Some(NumFmtStyle::Builtin(id)) => {
+            let code = defined_num_fmt_code(stylesheet, *id)
+                .or_else(|| crate::numfmt::builtin_format_code(*id))
+                .ok_or_else(|| {
+                    Error::InvalidArgument(format!(
+                        "number format ID {id} has no known format code; \
+                         use a custom number format instead"
+                    ))
+                })?;
+            Some(NumFmt {
+                num_fmt_id: *id,
+                format_code: code.to_string(),
+            })
         }
-    });
-
-    let num_fmt = style.num_fmt.as_ref().map(|nf| match nf {
-        NumFmtStyle::Builtin(id) => NumFmt {
-            num_fmt_id: *id,
-            format_code: String::new(),
-        },
-        NumFmtStyle::Custom(code) => NumFmt {
+        Some(NumFmtStyle::Custom(code)) => Some(NumFmt {
             num_fmt_id: 164,
             format_code: code.clone(),
-        },
-    });
+        }),
+        None => None,
+    };
 
-    Dxf {
-        font,
+    Ok(Dxf {
+        font: style.font.as_ref().map(font_style_to_xml).transpose()?,
         num_fmt,
-        fill,
-        border,
+        fill: style.fill.as_ref().map(dxf_fill_to_xml).transpose()?,
+        border: style.border.as_ref().map(border_style_to_xml).transpose()?,
         ..Default::default()
-    }
+    })
 }
 
-/// Convert a `StyleColor` to an XML `Color`.
-fn style_color_to_xml_color(color: &StyleColor) -> sheetkit_xml::styles::Color {
-    sheetkit_xml::styles::Color {
-        indexed: match color {
-            StyleColor::Indexed(i) => Some(*i),
-            _ => None,
-        },
-        rgb: match color {
-            StyleColor::Rgb(rgb) => Some(rgb.clone()),
-            _ => None,
-        },
-        theme: match color {
-            StyleColor::Theme(t) => Some(*t),
-            _ => None,
-        },
-        ..Default::default()
+/// Convert a fill for a differential format.
+///
+/// Unlike in a cell format, a solid fill there takes its color from
+/// `bgColor`. The foreground color is therefore written to both, unless the
+/// style has its own background color.
+fn dxf_fill_to_xml(fill: &FillStyle) -> Result<Fill> {
+    let mut xml = fill_style_to_xml(fill)?;
+    if fill.pattern == PatternType::Solid {
+        if let Some(pattern) = &mut xml.pattern_fill {
+            if pattern.bg_color.is_none() {
+                pattern.bg_color = pattern.fg_color.clone();
+            }
+        }
     }
+    Ok(xml)
 }
 
-/// Get the string for a PatternType.
-fn pattern_type_str(pattern: &PatternType) -> &str {
-    match pattern {
-        PatternType::None => "none",
-        PatternType::Solid => "solid",
-        PatternType::Gray125 => "gray125",
-        PatternType::DarkGray => "darkGray",
-        PatternType::MediumGray => "mediumGray",
-        PatternType::LightGray => "lightGray",
+/// Convert the fill of a differential format. A solid fill reports the color
+/// it shows, `bgColor` or else `fgColor`, as its foreground color. A fill
+/// with colors but no pattern type is solid, which is how Excel writes it.
+fn xml_dxf_fill_to_style(fill: &Fill) -> Option<FillStyle> {
+    let mut style = xml_fill_to_style(fill)?;
+    let has_color = style.fg_color.is_some() || style.bg_color.is_some();
+    let untyped = fill
+        .pattern_fill
+        .as_ref()
+        .is_some_and(|pattern| pattern.pattern_type.is_none());
+    if untyped && has_color {
+        style.pattern = PatternType::Solid;
     }
-}
-
-/// Get the string for a BorderLineStyle.
-fn border_line_str(style: &BorderLineStyle) -> &str {
-    match style {
-        BorderLineStyle::Thin => "thin",
-        BorderLineStyle::Medium => "medium",
-        BorderLineStyle::Thick => "thick",
-        BorderLineStyle::Dashed => "dashed",
-        BorderLineStyle::Dotted => "dotted",
-        BorderLineStyle::Double => "double",
-        BorderLineStyle::Hair => "hair",
-        BorderLineStyle::MediumDashed => "mediumDashed",
-        BorderLineStyle::DashDot => "dashDot",
-        BorderLineStyle::MediumDashDot => "mediumDashDot",
-        BorderLineStyle::DashDotDot => "dashDotDot",
-        BorderLineStyle::MediumDashDotDot => "mediumDashDotDot",
-        BorderLineStyle::SlantDashDot => "slantDashDot",
+    if style.pattern == PatternType::Solid && style.bg_color.is_some() {
+        style.fg_color = style.bg_color.clone();
     }
+    Some(style)
 }
 
 /// Convert an XML `Dxf` back to a `ConditionalStyle`.
 fn dxf_to_conditional_style(dxf: &Dxf) -> ConditionalStyle {
-    let font = dxf.font.as_ref().map(|f| FontStyle {
-        name: f.name.as_ref().map(|n| n.val.clone()),
-        size: f.sz.as_ref().map(|s| s.val),
-        bold: f.b.is_some(),
-        italic: f.i.is_some(),
-        underline: f.u.is_some(),
-        strikethrough: f.strike.is_some(),
-        color: f.color.as_ref().and_then(xml_color_to_style_color),
-    });
-
-    let fill = dxf.fill.as_ref().and_then(|f| {
-        let pf = f.pattern_fill.as_ref()?;
-        Some(FillStyle {
-            pattern: pf
-                .pattern_type
-                .as_ref()
-                .map(|s| parse_pattern_type(s))
-                .unwrap_or(PatternType::None),
-            fg_color: pf.fg_color.as_ref().and_then(xml_color_to_style_color),
-            bg_color: pf.bg_color.as_ref().and_then(xml_color_to_style_color),
-            gradient: None,
-        })
-    });
-
-    let border = dxf.border.as_ref().map(|b| {
-        let side = |s: &sheetkit_xml::styles::BorderSide| -> Option<BorderSideStyle> {
-            let style_str = s.style.as_ref()?;
-            let line_style = parse_border_line_style(style_str)?;
-            Some(BorderSideStyle {
-                style: line_style,
-                color: s.color.as_ref().and_then(xml_color_to_style_color),
-            })
-        };
-        BorderStyle {
-            left: b.left.as_ref().and_then(side),
-            right: b.right.as_ref().and_then(side),
-            top: b.top.as_ref().and_then(side),
-            bottom: b.bottom.as_ref().and_then(side),
-            diagonal: b.diagonal.as_ref().and_then(side),
-        }
-    });
-
     let num_fmt = dxf.num_fmt.as_ref().map(|nf| {
-        if nf.format_code.is_empty() {
+        let builtin = crate::numfmt::builtin_format_code(nf.num_fmt_id);
+        if nf.format_code.is_empty() || builtin == Some(nf.format_code.as_str()) {
             NumFmtStyle::Builtin(nf.num_fmt_id)
         } else {
             NumFmtStyle::Custom(nf.format_code.clone())
@@ -407,54 +315,10 @@ fn dxf_to_conditional_style(dxf: &Dxf) -> ConditionalStyle {
     });
 
     ConditionalStyle {
-        font,
-        fill,
-        border,
+        font: dxf.font.as_ref().map(xml_font_to_style),
+        fill: dxf.fill.as_ref().and_then(xml_dxf_fill_to_style),
+        border: dxf.border.as_ref().map(xml_border_to_style),
         num_fmt,
-    }
-}
-
-/// Convert an XML Color to a StyleColor.
-fn xml_color_to_style_color(color: &sheetkit_xml::styles::Color) -> Option<StyleColor> {
-    if let Some(ref rgb) = color.rgb {
-        Some(StyleColor::Rgb(rgb.clone()))
-    } else if let Some(theme) = color.theme {
-        Some(StyleColor::Theme(theme))
-    } else {
-        color.indexed.map(StyleColor::Indexed)
-    }
-}
-
-/// Parse a pattern type string.
-fn parse_pattern_type(s: &str) -> PatternType {
-    match s {
-        "none" => PatternType::None,
-        "solid" => PatternType::Solid,
-        "gray125" => PatternType::Gray125,
-        "darkGray" => PatternType::DarkGray,
-        "mediumGray" => PatternType::MediumGray,
-        "lightGray" => PatternType::LightGray,
-        _ => PatternType::None,
-    }
-}
-
-/// Parse a border line style string.
-fn parse_border_line_style(s: &str) -> Option<BorderLineStyle> {
-    match s {
-        "thin" => Some(BorderLineStyle::Thin),
-        "medium" => Some(BorderLineStyle::Medium),
-        "thick" => Some(BorderLineStyle::Thick),
-        "dashed" => Some(BorderLineStyle::Dashed),
-        "dotted" => Some(BorderLineStyle::Dotted),
-        "double" => Some(BorderLineStyle::Double),
-        "hair" => Some(BorderLineStyle::Hair),
-        "mediumDashed" => Some(BorderLineStyle::MediumDashed),
-        "dashDot" => Some(BorderLineStyle::DashDot),
-        "mediumDashDot" => Some(BorderLineStyle::MediumDashDot),
-        "dashDotDot" => Some(BorderLineStyle::DashDotDot),
-        "mediumDashDotDot" => Some(BorderLineStyle::MediumDashDotDot),
-        "slantDashDot" => Some(BorderLineStyle::SlantDashDot),
-        _ => None,
     }
 }
 
@@ -477,45 +341,67 @@ fn next_priority(ws: &WorksheetXml) -> Option<u32> {
     max.checked_add(1).filter(|p| *p <= MAX_CF_PRIORITY)
 }
 
-/// Convert a `ConditionalFormatRule` to an XML `CfRule`, adding a DXF to the
-/// stylesheet if needed. Returns the CfRule ready for insertion.
-fn rule_to_xml(
-    rule: &ConditionalFormatRule,
-    stylesheet: &mut StyleSheet,
-    priority: u32,
-    first_cell: &str,
-) -> CfRule {
-    let dxf_id = rule.format.as_ref().map(|style| add_dxf(stylesheet, style));
+/// A threshold of a color scale or data bar.
+fn cf_value(value_type: &CfValueType, value: &Option<String>) -> CfVo {
+    CfVo {
+        value_type: value_type.as_str().to_string(),
+        val: value.clone(),
+        ..Default::default()
+    }
+}
 
-    let stop_if_true = if rule.stop_if_true { Some(true) } else { None };
+/// A color of a color scale or data bar. Fails when it is not a hex color.
+fn cf_color(color: &str) -> Result<CfColor> {
+    Ok(CfColor {
+        rgb: Some(parse_argb(color)?),
+        ..Default::default()
+    })
+}
 
-    match &rule.rule_type {
+/// Whether rules of this type apply a differential format. Color scales and
+/// data bars draw their own colors.
+fn uses_dxf(rule_type: &ConditionalFormatType) -> bool {
+    !matches!(
+        rule_type,
+        ConditionalFormatType::ColorScale { .. } | ConditionalFormatType::DataBar { .. }
+    )
+}
+
+/// Convert a `ConditionalFormatRule` to an XML `CfRule` without its `dxfId`.
+/// Text rules refer to `first_cell`. Fails on an invalid or missing color.
+fn rule_to_xml(rule: &ConditionalFormatRule, priority: u32, first_cell: &str) -> Result<CfRule> {
+    let base = |rule_type: &str| CfRule {
+        rule_type: rule_type.to_string(),
+        priority,
+        stop_if_true: rule.stop_if_true.then_some(true),
+        ..Default::default()
+    };
+    let top10 = |rank: u32, percent: bool, bottom: bool| CfRule {
+        percent: percent.then_some(true),
+        rank: Some(rank),
+        bottom: bottom.then_some(true),
+        ..base("top10")
+    };
+    let text_rule = |rule_type: &str, operator: &str, text: &str, formula: String| CfRule {
+        operator: Some(operator.to_string()),
+        text: Some(text.to_string()),
+        formulas: vec![formula],
+        ..base(rule_type)
+    };
+
+    Ok(match &rule.rule_type {
         ConditionalFormatType::CellIs {
             operator,
             formula,
             formula2,
-        } => {
-            let mut formulas = vec![formula.clone()];
-            if let Some(f2) = formula2 {
-                formulas.push(f2.clone());
-            }
-            CfRule {
-                rule_type: "cellIs".to_string(),
-                dxf_id,
-                priority,
-                operator: Some(operator.as_str().to_string()),
-                stop_if_true,
-                formulas,
-                ..Default::default()
-            }
-        }
+        } => CfRule {
+            operator: Some(operator.as_str().to_string()),
+            formulas: std::iter::once(formula).chain(formula2).cloned().collect(),
+            ..base("cellIs")
+        },
         ConditionalFormatType::Expression { formula } => CfRule {
-            rule_type: "expression".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
             formulas: vec![formula.clone()],
-            ..Default::default()
+            ..base("expression")
         },
         ConditionalFormatType::ColorScale {
             min_type,
@@ -528,45 +414,22 @@ fn rule_to_xml(
             max_value,
             max_color,
         } => {
-            let mut cfvos = vec![CfVo {
-                value_type: min_type.as_str().to_string(),
-                val: min_value.clone(),
-                ..Default::default()
-            }];
-            let mut colors = vec![CfColor {
-                rgb: Some(min_color.clone()),
-                ..Default::default()
-            }];
-
-            if let Some(mt) = mid_type {
-                cfvos.push(CfVo {
-                    value_type: mt.as_str().to_string(),
-                    val: mid_value.clone(),
-                    ..Default::default()
-                });
-                colors.push(CfColor {
-                    rgb: mid_color.clone(),
-                    ..Default::default()
-                });
+            let mut cfvos = vec![cf_value(min_type, min_value)];
+            let mut colors = vec![cf_color(min_color)?];
+            if let Some(mid_type) = mid_type {
+                let mid_color = mid_color.as_deref().ok_or_else(|| {
+                    Error::InvalidArgument(
+                        "a color scale with a midpoint needs a midpoint color".to_string(),
+                    )
+                })?;
+                cfvos.push(cf_value(mid_type, mid_value));
+                colors.push(cf_color(mid_color)?);
             }
-
-            cfvos.push(CfVo {
-                value_type: max_type.as_str().to_string(),
-                val: max_value.clone(),
-                ..Default::default()
-            });
-            colors.push(CfColor {
-                rgb: Some(max_color.clone()),
-                ..Default::default()
-            });
-
+            cfvos.push(cf_value(max_type, max_value));
+            colors.push(cf_color(max_color)?);
             CfRule {
-                rule_type: "colorScale".to_string(),
-                priority,
-                stop_if_true,
                 color_scale: Some(CfColorScale { cfvos, colors }),
-                // No dxf_id: color scales do not use DXF.
-                ..Default::default()
+                ..base("colorScale")
             }
         }
         ConditionalFormatType::DataBar {
@@ -576,168 +439,52 @@ fn rule_to_xml(
             max_value,
             color,
             show_value,
-        } => {
-            let cfvos = vec![
-                CfVo {
-                    value_type: min_type.as_str().to_string(),
-                    val: min_value.clone(),
-                    ..Default::default()
-                },
-                CfVo {
-                    value_type: max_type.as_str().to_string(),
-                    val: max_value.clone(),
-                    ..Default::default()
-                },
-            ];
-            CfRule {
-                rule_type: "dataBar".to_string(),
-                priority,
-                stop_if_true,
-                data_bar: Some(CfDataBar {
-                    show_value: if *show_value { None } else { Some(false) },
-                    cfvos,
-                    color: Some(CfColor {
-                        rgb: Some(color.clone()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-                // No dxf_id: data bars do not use DXF.
+        } => CfRule {
+            data_bar: Some(CfDataBar {
+                show_value: if *show_value { None } else { Some(false) },
+                cfvos: vec![cf_value(min_type, min_value), cf_value(max_type, max_value)],
+                color: Some(cf_color(color)?),
                 ..Default::default()
-            }
-        }
-        ConditionalFormatType::DuplicateValues => CfRule {
-            rule_type: "duplicateValues".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
+            }),
+            ..base("dataBar")
         },
-        ConditionalFormatType::UniqueValues => CfRule {
-            rule_type: "uniqueValues".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
-        },
-        ConditionalFormatType::Top10 { rank, percent } => CfRule {
-            rule_type: "top10".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            percent: if *percent { Some(true) } else { None },
-            rank: Some(*rank),
-            ..Default::default()
-        },
-        ConditionalFormatType::Bottom10 { rank, percent } => CfRule {
-            rule_type: "top10".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            percent: if *percent { Some(true) } else { None },
-            rank: Some(*rank),
-            bottom: Some(true),
-            ..Default::default()
-        },
+        ConditionalFormatType::DuplicateValues => base("duplicateValues"),
+        ConditionalFormatType::UniqueValues => base("uniqueValues"),
+        ConditionalFormatType::Top10 { rank, percent } => top10(*rank, *percent, false),
+        ConditionalFormatType::Bottom10 { rank, percent } => top10(*rank, *percent, true),
         ConditionalFormatType::AboveAverage {
             above,
             equal_average,
         } => CfRule {
-            rule_type: "aboveAverage".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
             above_average: if *above { None } else { Some(false) },
-            equal_average: if *equal_average { Some(true) } else { None },
-            ..Default::default()
+            equal_average: equal_average.then_some(true),
+            ..base("aboveAverage")
         },
-        ConditionalFormatType::ContainsBlanks => CfRule {
-            rule_type: "containsBlanks".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
-        },
-        ConditionalFormatType::NotContainsBlanks => CfRule {
-            rule_type: "notContainsBlanks".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
-        },
-        ConditionalFormatType::ContainsErrors => CfRule {
-            rule_type: "containsErrors".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
-        },
-        ConditionalFormatType::NotContainsErrors => CfRule {
-            rule_type: "notContainsErrors".to_string(),
-            dxf_id,
-            priority,
-            stop_if_true,
-            ..Default::default()
-        },
-        ConditionalFormatType::ContainsText { text } => CfRule {
-            rule_type: "containsText".to_string(),
-            dxf_id,
-            priority,
-            operator: Some("containsText".to_string()),
-            text: Some(text.clone()),
-            stop_if_true,
-            formulas: vec![format!(
-                "NOT(ISERROR(SEARCH(\"{}\",{})))",
-                escape_formula_string(text),
-                first_cell
-            )],
-            ..Default::default()
-        },
-        ConditionalFormatType::NotContainsText { text } => CfRule {
-            rule_type: "notContainsText".to_string(),
-            dxf_id,
-            priority,
-            operator: Some("notContains".to_string()),
-            text: Some(text.clone()),
-            stop_if_true,
-            formulas: vec![format!(
-                "ISERROR(SEARCH(\"{}\",{}))",
-                escape_formula_string(text),
-                first_cell
-            )],
-            ..Default::default()
-        },
-        ConditionalFormatType::BeginsWith { text } => CfRule {
-            rule_type: "beginsWith".to_string(),
-            dxf_id,
-            priority,
-            operator: Some("beginsWith".to_string()),
-            text: Some(text.clone()),
-            stop_if_true,
-            formulas: vec![format!(
-                "LEFT({},LEN(\"{}\"))=\"{}\"",
-                first_cell,
-                escape_formula_string(text),
-                escape_formula_string(text)
-            )],
-            ..Default::default()
-        },
-        ConditionalFormatType::EndsWith { text } => CfRule {
-            rule_type: "endsWith".to_string(),
-            dxf_id,
-            priority,
-            operator: Some("endsWith".to_string()),
-            text: Some(text.clone()),
-            stop_if_true,
-            formulas: vec![format!(
-                "RIGHT({},LEN(\"{}\"))=\"{}\"",
-                first_cell,
-                escape_formula_string(text),
-                escape_formula_string(text)
-            )],
-            ..Default::default()
-        },
-    }
+        ConditionalFormatType::ContainsBlanks => base("containsBlanks"),
+        ConditionalFormatType::NotContainsBlanks => base("notContainsBlanks"),
+        ConditionalFormatType::ContainsErrors => base("containsErrors"),
+        ConditionalFormatType::NotContainsErrors => base("notContainsErrors"),
+        ConditionalFormatType::ContainsText { text } => {
+            let quoted = escape_formula_string(text);
+            let formula = format!("NOT(ISERROR(SEARCH(\"{quoted}\",{first_cell})))");
+            text_rule("containsText", "containsText", text, formula)
+        }
+        ConditionalFormatType::NotContainsText { text } => {
+            let quoted = escape_formula_string(text);
+            let formula = format!("ISERROR(SEARCH(\"{quoted}\",{first_cell}))");
+            text_rule("notContainsText", "notContains", text, formula)
+        }
+        ConditionalFormatType::BeginsWith { text } => {
+            let quoted = escape_formula_string(text);
+            let formula = format!("LEFT({first_cell},LEN(\"{quoted}\"))=\"{quoted}\"");
+            text_rule("beginsWith", "beginsWith", text, formula)
+        }
+        ConditionalFormatType::EndsWith { text } => {
+            let quoted = escape_formula_string(text);
+            let formula = format!("RIGHT({first_cell},LEN(\"{quoted}\"))=\"{quoted}\"");
+            text_rule("endsWith", "endsWith", text, formula)
+        }
+    })
 }
 
 fn escape_formula_string(value: &str) -> String {
@@ -1032,6 +779,12 @@ fn xml_to_rule(cf_rule: &CfRule, stylesheet: &StyleSheet) -> ConditionalFormatRu
 /// Set conditional formatting rules on a cell range. Each call adds a new
 /// `conditionalFormatting` element with one or more `cfRule` children.
 ///
+/// Rules whose format equals an existing differential format share it.
+///
+/// Colors are `RRGGBB` or `AARRGGBB` hex with an optional leading `#`. An
+/// invalid or missing color, or a built-in number format ID without a known
+/// code, returns `Error::InvalidArgument` without modifying anything.
+///
 /// Rules without an explicit priority get one greater than the current
 /// maximum. Returns `Error::InvalidArgument` without modifying the worksheet
 /// or stylesheet when such a priority would exceed `i32::MAX`.
@@ -1097,10 +850,34 @@ pub(crate) fn set_conditional_format_with_scan_limit(
         priorities.push(priority);
     }
 
-    let mut xml_rules = Vec::with_capacity(rules.len());
+    // Convert every rule before the first change to the stylesheet.
     let first_cell = first_cell_reference(&sqref);
+    let mut converted = Vec::with_capacity(rules.len());
     for (rule, priority) in rules.iter().zip(priorities) {
-        let cf_rule = rule_to_xml(rule, stylesheet, priority, first_cell);
+        let cf_rule = rule_to_xml(rule, priority, first_cell)?;
+        let dxf = match &rule.format {
+            Some(style) if uses_dxf(&rule.rule_type) => {
+                Some(conditional_style_to_dxf(stylesheet, style)?)
+            }
+            _ => None,
+        };
+        converted.push((cf_rule, dxf));
+    }
+
+    let mut xml_rules = Vec::with_capacity(rules.len());
+    for (rule, (mut cf_rule, dxf)) in rules.iter().zip(converted) {
+        if let Some(mut dxf) = dxf {
+            let style_num_fmt = rule
+                .format
+                .as_ref()
+                .and_then(|style| style.num_fmt.as_ref());
+            if let (Some(NumFmtStyle::Custom(code)), Some(num_fmt)) =
+                (style_num_fmt, &mut dxf.num_fmt)
+            {
+                num_fmt.num_fmt_id = custom_num_fmt_id(stylesheet, code);
+            }
+            cf_rule.dxf_id = Some(find_or_add_dxf(stylesheet, dxf, scan_limit));
+        }
         xml_rules.push(cf_rule);
     }
 
@@ -1134,7 +911,8 @@ pub fn get_conditional_formats(
 }
 
 /// Upper bound on the heap bytes [`dxf_to_conditional_style`] copies out of
-/// one differential format: font name, number format code, and RGB colors.
+/// one differential format: font name, number format code, RGB colors, and
+/// gradient stops.
 fn dxf_output_bytes(dxf: &Dxf) -> usize {
     let color = |color: Option<&sheetkit_xml::styles::Color>| {
         color.and_then(|c| c.rgb.as_ref()).map_or(0, String::len)
@@ -1146,9 +924,18 @@ fn dxf_output_bytes(dxf: &Dxf) -> usize {
             .saturating_add(color(font.color.as_ref()));
     }
     if let Some(pf) = dxf.fill.as_ref().and_then(|f| f.pattern_fill.as_ref()) {
+        // A solid fill reports its background color twice.
+        let background = color(pf.bg_color.as_ref());
         bytes = bytes
-            .saturating_add(color(pf.fg_color.as_ref()))
-            .saturating_add(color(pf.bg_color.as_ref()));
+            .saturating_add(color(pf.fg_color.as_ref()).max(background))
+            .saturating_add(background);
+    }
+    if let Some(gradient) = dxf.fill.as_ref().and_then(|f| f.gradient_fill.as_ref()) {
+        for stop in &gradient.stops {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<crate::style::GradientStop>())
+                .saturating_add(color(Some(&stop.color)));
+        }
     }
     if let Some(b) = &dxf.border {
         for side in [&b.left, &b.right, &b.top, &b.bottom, &b.diagonal] {
@@ -1215,6 +1002,7 @@ pub fn delete_conditional_format(ws: &mut WorksheetXml, sqref: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::{BorderLineStyle, BorderSideStyle, StyleColor};
 
     fn default_stylesheet() -> StyleSheet {
         StyleSheet::default()
@@ -2387,7 +2175,7 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&style);
+        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let font = roundtrip.font.unwrap();
@@ -2410,7 +2198,7 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&style);
+        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let fill = roundtrip.fill.unwrap();
@@ -2431,7 +2219,7 @@ mod tests {
             ..ConditionalStyle::default()
         };
 
-        let dxf = conditional_style_to_dxf(&style);
+        let dxf = conditional_style_to_dxf(&default_stylesheet(), &style).unwrap();
         let roundtrip = dxf_to_conditional_style(&dxf);
 
         let border = roundtrip.border.unwrap();
