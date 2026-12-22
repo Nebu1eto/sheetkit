@@ -1,0 +1,179 @@
+//! Rendering of date and time sections.
+
+use super::digits::fixed_digits;
+use super::tokens::{AmPmStyle, DatePart, ElapsedUnit, Section, Token};
+use crate::date_serial::{serial_to_date, CivilDate};
+
+const SECONDS_PER_DAY: u64 = 86_400;
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Weekday names from Monday.
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// A serial split into the values that date tokens show.
+struct Moment {
+    /// `None` for a serial without a calendar date.
+    date: Option<CivilDate>,
+    /// Whole seconds since midnight.
+    seconds: u64,
+    /// Decimal digits of the second, as many as the section shows.
+    fraction: String,
+    /// Whole seconds of the absolute value of the serial.
+    elapsed: u64,
+    negative: bool,
+}
+
+impl Moment {
+    /// Splits a finite 1900-based `serial`. The time is rounded once, to
+    /// `precision` digits after the second, and carries up to the next day.
+    fn new(serial: f64, precision: usize) -> Self {
+        let magnitude = serial.abs();
+        let day_seconds = magnitude.fract() * SECONDS_PER_DAY as f64;
+        let (seconds, fraction) = fixed_digits(day_seconds, precision);
+        let seconds: u64 = seconds.parse().unwrap_or(0);
+        let carry = seconds / SECONDS_PER_DAY;
+        let seconds = seconds % SECONDS_PER_DAY;
+        // The cutoff is 10000-01-01. Only the carry reaches that date, so
+        // 2958465.9999999 shows it and 2958466 has no date.
+        let date = if serial < 2_958_466.0 {
+            serial_to_date(serial.floor() + carry as f64)
+        } else {
+            None
+        };
+        let elapsed = (magnitude as u64)
+            .saturating_add(carry)
+            .saturating_mul(SECONDS_PER_DAY)
+            .saturating_add(seconds);
+        Moment {
+            date,
+            seconds,
+            fraction,
+            elapsed,
+            negative: serial < 0.0,
+        }
+    }
+}
+
+/// Renders `serial` through a date section. A serial without a calendar date,
+/// such as one below 1 or from 2958466 on, shows 1900-01-01 and no weekday;
+/// the time still comes from its fraction.
+pub(super) fn format_section(serial: f64, section: &Section<'_>) -> String {
+    let parts = || {
+        section.tokens.iter().filter_map(|token| match token {
+            Token::Date(part) => Some(*part),
+            _ => None,
+        })
+    };
+    let precision = parts()
+        .map(|part| match part {
+            DatePart::FractionalSecond(digits) => usize::from(digits),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let twelve_hour = parts().any(|part| matches!(part, DatePart::AmPm(_)));
+
+    let moment = Moment::new(serial, precision);
+    let mut sign_pending = moment.negative && moment.elapsed > 0;
+    let mut out = String::new();
+    for token in &section.tokens {
+        match token {
+            Token::Date(part) => {
+                if matches!(part, DatePart::Elapsed(..)) && std::mem::take(&mut sign_pending) {
+                    out.push('-');
+                }
+                push_part(&mut out, *part, &moment, twelve_hour);
+            }
+            other => out.push_str(other.literal_text()),
+        }
+    }
+    out
+}
+
+/// Writes one date or time component.
+fn push_part(out: &mut String, part: DatePart, moment: &Moment, twelve_hour: bool) {
+    let (year, month, day) = moment
+        .date
+        .map_or((1900, 1, 1), |date| (date.year(), date.month(), date.day()));
+    let hour = moment.seconds / 3_600;
+    match part {
+        DatePart::Year(0..=2) => push_padded(out, u64::from(year.unsigned_abs() % 100), 2),
+        DatePart::Year(_) => push_padded(out, u64::from(year.unsigned_abs()), 4),
+        DatePart::Month(width @ 0..=2) => push_padded(out, u64::from(month), width),
+        DatePart::Month(width) => push_name(out, MONTHS[month as usize - 1], width),
+        DatePart::Day(width @ 0..=2) => push_padded(out, u64::from(day), width),
+        DatePart::Day(width) => {
+            if let Some(date) = moment.date {
+                let name = WEEKDAYS[date.weekday().num_days_from_monday() as usize];
+                push_name(out, name, width.min(4));
+            }
+        }
+        DatePart::Hour(width) => {
+            let hour = match hour % 12 {
+                _ if !twelve_hour => hour,
+                0 => 12,
+                hour => hour,
+            };
+            push_padded(out, hour, width.min(2));
+        }
+        DatePart::Minute(width) => push_padded(out, moment.seconds / 60 % 60, width),
+        DatePart::Second(width) => push_padded(out, moment.seconds % 60, width.min(2)),
+        DatePart::FractionalSecond(digits) => {
+            out.push('.');
+            out.push_str(&moment.fraction[..usize::from(digits)]);
+        }
+        DatePart::AmPm(style) => {
+            let (morning, afternoon) = match style {
+                AmPmStyle::Full => ("AM", "PM"),
+                AmPmStyle::Upper => ("A", "P"),
+                AmPmStyle::Lower => ("a", "p"),
+            };
+            out.push_str(if hour < 12 { morning } else { afternoon });
+        }
+        DatePart::Elapsed(unit, width) => {
+            let unit_seconds = match unit {
+                ElapsedUnit::Hours => 3_600,
+                ElapsedUnit::Minutes => 60,
+                ElapsedUnit::Seconds => 1,
+            };
+            push_padded(out, moment.elapsed / unit_seconds, width);
+        }
+    }
+}
+
+/// Writes `value` with zeros up to `width` digits.
+fn push_padded(out: &mut String, value: u64, width: u8) {
+    out.push_str(&format!("{value:0width$}", width = usize::from(width)));
+}
+
+/// Writes an English month or weekday name for a run of `width` letters:
+/// three for the abbreviation, five for the initial, else the full name.
+fn push_name(out: &mut String, name: &str, width: u8) {
+    out.push_str(match width {
+        3 => &name[..3],
+        5 => &name[..1],
+        _ => name,
+    });
+}

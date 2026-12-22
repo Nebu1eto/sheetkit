@@ -200,41 +200,15 @@ pub fn is_date_num_fmt(num_fmt_id: u32) -> bool {
     matches!(num_fmt_id, 14..=22 | 45..=47)
 }
 
-/// Returns `true` if a custom number format string looks like a date/time format.
+/// Returns `true` if a custom number format code formats numbers as dates or
+/// times.
 ///
-/// Checks for common date/time tokens such as y, m, d, h, s in the format code.
-/// Ignores text in quoted strings and escaped characters.
+/// One of the first two sections must hold a date or time token such as
+/// `yyyy`, `h`, `AM/PM`, or `[mm]`. Quoted text, escaped and padding
+/// characters, and other bracket groups (colors, conditions, and currency or
+/// locale tags) are not tokens. A code longer than 4,096 bytes is never a date.
 pub fn is_date_format_code(code: &str) -> bool {
-    let mut in_quotes = false;
-    let mut prev_backslash = false;
-    for ch in code.chars() {
-        if prev_backslash {
-            prev_backslash = false;
-            continue;
-        }
-        if ch == '\\' {
-            prev_backslash = true;
-            continue;
-        }
-        if ch == '"' {
-            in_quotes = !in_quotes;
-            continue;
-        }
-        if in_quotes {
-            continue;
-        }
-        let lower = ch.to_ascii_lowercase();
-        if matches!(lower, 'y' | 'd' | 'h' | 's') {
-            return true;
-        }
-        // 'm' is ambiguous (month vs minute); consider it a date token
-        // when not preceded by 'h' or followed by 's'. For simplicity,
-        // treat any bare 'm' as a date indicator.
-        if lower == 'm' {
-            return true;
-        }
-    }
-    false
+    crate::numfmt::tokens::parse_format(code).is_ok_and(|format| format.is_date())
 }
 
 #[cfg(test)]

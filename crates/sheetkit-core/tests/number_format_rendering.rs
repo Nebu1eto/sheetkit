@@ -1,0 +1,289 @@
+//! Number-format rendering through the public API: digit placement, rounding,
+//! dates and times, and which codes make a cell a date.
+//!
+//! Expected texts follow the placeholder rules of ECMA-376 Part 1, 18.8.31.
+//! Excel itself was not run. Four audit expectations are left out because other
+//! tests pin a different result or the rounding rule is not documented: serials
+//! 0 and 60 as `m/d/yyyy` (1/0/1900 and 2/29/1900), and whether `h:mm` cuts off
+//! or rounds 12:29:59.9997 and 0:00:59.9.
+
+use sheetkit_core::cell::{is_date_format_code, CellValue};
+use sheetkit_core::numfmt::{builtin_format_code, format_number};
+use sheetkit_core::style::{NumFmtStyle, Style};
+use sheetkit_core::workbook::Workbook;
+
+/// Checks every `(value, code, expected text)` row and reports all mismatches.
+fn check(rows: &[(f64, &str, &str)]) {
+    let mismatches: Vec<String> = rows
+        .iter()
+        .filter_map(|(value, code, expected)| {
+            let actual = format_number(*value, code);
+            (actual != *expected)
+                .then(|| format!("{value:?} as {code:?}: got {actual:?}, expected {expected:?}"))
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn digits_fill_placeholders_from_the_right() {
+    check(&[
+        (1234.0, "00000", "01234"),
+        (5.0, "000", "005"),
+        (0.0, "000", "000"),
+        (7.0, "00.0", "07.0"),
+        (12.0, "0,000", "0,012"),
+        (0.0, "#", ""),
+        (0.0, "#,###", ""),
+        (0.5, "#.##", ".5"),
+        (5.0, "#.##", "5."),
+        (0.0, "0.##", "0."),
+        (0.5, "#.00", ".50"),
+        (5.0, "???", "  5"),
+        (5.0, "?,???", "    5"),
+        (3.5, "0.0?", "3.5 "),
+        (12.5, "??.??", "12.5 "),
+        (1.0, "0.#0", "1.00"),
+        (0.0, "0,###", "0,000"),
+    ]);
+}
+
+#[test]
+fn literals_keep_their_place_between_digits() {
+    check(&[
+        (5_551_234_567.0, "(000) 000-0000", "(555) 123-4567"),
+        (
+            5_551_234_567.0,
+            "[<=9999999]###-####;(###) ###-####",
+            "(555) 123-4567",
+        ),
+        (
+            -5_551_234.0,
+            "[<=9999999]###-####;(###) ###-####",
+            "-555-1234",
+        ),
+        (123_456_789.0, "000-00-0000", "123-45-6789"),
+        (1_234_567.0, "0\"-\"000\"-\"000", "1-234-567"),
+        (5.0, "0.00\"E\"", "5.00E"),
+        (5.0, "\"[Red]\"0", "[Red]5"),
+        (5.0, "0 \u{20ac}", "5 \u{20ac}"),
+        (5.0, "\\\u{e9}0", "\u{e9}5"),
+    ]);
+}
+
+#[test]
+fn commas_and_percents_scale_the_value() {
+    check(&[
+        (1_234_567.0, "0.0,,\"M\"", "1.2M"),
+        (1_234_567.0, "0,\"K\"", "1235K"),
+        (1_234_567.0, "#,##0,", "1,235"),
+        (0.123, "0.0%", "12.3%"),
+        (0.5, "0%%", "5000%%"),
+        (-0.5, "0%", "-50%"),
+    ]);
+    // Scaling moves the decimal point, so no number of tokens overflows.
+    let percents = "%".repeat(400);
+    let expected = format!("1{}{percents}", "0".repeat(800));
+    assert_eq!(format_number(1.0, &format!("0{percents}")), expected);
+}
+
+#[test]
+fn signs_currency_and_colors() {
+    check(&[
+        (1234.5, "[$$-409]#,##0.00", "$1,234.50"),
+        (1234.5, "#,##0.00 [$\u{20ac}-1]", "1,234.50 \u{20ac}"),
+        (5.0, "[$USD] 0", "USD 5"),
+        (-5.0, "$0.00", "-$5.00"),
+        (-1234.5, "\"$\"#,##0.00", "-$1,234.50"),
+        (-5.0, "\"Loss \"0", "-Loss 5"),
+        (-1234.5, "0.00;(0.00)", "(1234.50)"),
+        (-5.0, "0.00;@", "-5.00"),
+        (-0.0, "0.00", "0.00"),
+        (42.0, "[Color11]0", "42"),
+        (42.0, "[Color 3]0", "42"),
+    ]);
+}
+
+#[test]
+fn sections_with_only_literals_or_text() {
+    check(&[
+        (5.0, "\"text\"", "text"),
+        (0.0, "0;-0;;@", ""),
+        (-5.0, "0;\"below zero\"", "below zero"),
+        (-5.0, "[<0]\"below zero\";0", "below zero"),
+        (5.0, "\"x: \"@", "x: 5"),
+        (-5.0, "@", "-5"),
+    ]);
+}
+
+#[test]
+fn accounting_formats_pad_and_ignore_the_fill() {
+    let [plain, dollar] = [43, 44].map(|id| builtin_format_code(id).unwrap());
+    check(&[
+        (0.0, plain, " -   "),
+        (1234.5, plain, " 1,234.50 "),
+        (-1234.5, plain, " (1,234.50)"),
+        (0.0, dollar, " $-   "),
+        (-1234.5, dollar, " $(1,234.50)"),
+    ]);
+}
+
+#[test]
+fn values_round_half_away_from_zero_at_fifteen_digits() {
+    check(&[
+        (0.285, "0%", "29%"),
+        (0.145, "0%", "15%"),
+        (1.005, "0.00", "1.01"),
+        (-1.005, "0.00", "-1.01"),
+        (8.325, "0.00", "8.33"),
+        (2.5, "0", "3"),
+        (1e20, "0", "100000000000000000000"),
+        (2e19, "#,##0", "20,000,000,000,000,000,000"),
+        (999.96, "##0.0E+0", "1.0E+3"),
+        (9.996, "0.00E+00", "1.00E+01"),
+    ]);
+}
+
+#[test]
+fn general_uses_at_most_eleven_characters() {
+    check(&[
+        (1_234_567.1, "General", "1234567.1"),
+        (12_345_678.9, "General", "12345678.9"),
+        (1.0 / 3.0, "General", "0.333333333"),
+        (0.1 + 0.2, "General", "0.3"),
+        (12_345_678_901.0, "General", "12345678901"),
+        (99_999_999_999.9, "General", "1E+11"),
+        (123_456_789_012.0, "General", "1.23457E+11"),
+        (-1e20, "General", "-1E+20"),
+        (1e-5, "General", "1E-05"),
+        (1.234_567e-200, "General", "1.2346E-200"),
+        (0.0001, "General", "0.0001"),
+        (5.0, "[Red]General", "5"),
+        (1234.5, "General\" units\"", "1234.5 units"),
+        (-5.0, "General;-General", "-5"),
+    ]);
+}
+
+#[test]
+fn scientific_and_fraction_formats_keep_their_literals() {
+    check(&[
+        (5e-10, "0.0E+0\" J\"", "5.0E-10 J"),
+        (0.0, "0.00E+00", "0.00E+00"),
+        (1_234_567.0, "##0.0E+0", "1.2E+6"),
+        (1500.0, "0.0E-0", "1.5E3"),
+        (1.5, "# ?/?", "1 1/2"),
+        (0.5, "# ?/?", " 1/2"),
+        (2.0, "# ?/?", "2    "),
+        (0.0, "# ?/?", "0    "),
+        (1.999_999, "# ?/?", "2    "),
+        (0.75, "#\\ ?/4", " 3/4"),
+        (5.25, "# ?/?\" in\"", "5 1/4 in"),
+        (-1.25, "# ?/?", "-1 1/4"),
+        (2.14159, "# ??/??", "2 14/99"),
+        (1.5, "?/?", "3/2"),
+        (
+            900_000_000_000_000.0,
+            "?/99999",
+            "89999100000000000000/99999",
+        ),
+        (0.5, "# ?/100", " 50/100"),
+        (12.0, "0\"/\"0", "1/2"),
+    ]);
+}
+
+#[test]
+fn minutes_and_months_are_told_apart() {
+    let afternoon = 45_306.687_5; // 2024-01-15 16:30
+    check(&[
+        (
+            afternoon,
+            "h\"\u{c2dc}\" mm\"\u{bd84}\"",
+            "16\u{c2dc} 30\u{bd84}",
+        ),
+        (afternoon, "h\"h\"mm", "16h30"),
+        (afternoon, "h\\:mm", "16:30"),
+        (afternoon, "[h]\".\"mm", "1087360.30"),
+        (afternoon, "mm\" min \"ss", "30 min 00"),
+        (afternoon, "h:mm m/d", "16:30 1/15"),
+        (afternoon, "yyyy-mm-dd hh:mm", "2024-01-15 16:30"),
+        (afternoon, "h:mmm", "16:Jan"),
+        (afternoon, "mmmmm", "J"),
+        (afternoon, "h a/p", "4 p"),
+        (afternoon, "[$-409]mmmm\\ d\\,\\ yyyy;@", "January 15, 2024"),
+        (afternoon, "[$-F800]dddd, mmm dd", "Monday, Jan 15"),
+    ]);
+}
+
+#[test]
+fn seconds_round_once_and_carry() {
+    let seconds = |seconds: f64| seconds / 86_400.0;
+    check(&[
+        (seconds(1.7), builtin_format_code(47).unwrap(), "00:01.7"),
+        (seconds(1.5), "ss.00", "01.50"),
+        (seconds(0.999), "ss.000", "00.999"),
+        (seconds(59.96), "mm:ss.0", "01:00.0"),
+        (seconds(3_599.96), "h:mm:ss.0", "1:00:00.0"),
+        (seconds(1.25), "h:mm:ss.000", "0:00:01.250"),
+        (45_292.0 + seconds(86_399.99), "d h:mm:ss.0", "2 0:00:00.0"),
+        (1.5, "[h]:mm:ss", "36:00:00"),
+        (0.0625, "[hh]:mm", "01:30"),
+        (0.0625, "[mm]:ss", "90:00"),
+        (-0.0625, "[h]:mm", "-1:30"),
+        (seconds(75.25), "[s].00", "75.25"),
+    ]);
+}
+
+#[test]
+fn text_function_uses_the_same_renderer() {
+    let mut wb = Workbook::new();
+    wb.set_cell_formula("Sheet1", "A1", "TEXT(1234,\"00000\")")
+        .unwrap();
+    wb.calculate_all().unwrap();
+    match wb.get_cell_value("Sheet1", "A1").unwrap() {
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => assert_eq!(*result, CellValue::String("01234".to_string())),
+        other => panic!("expected a calculated formula, got {other:?}"),
+    }
+}
+
+/// Stores 1234.5 with a custom number format, saves, and reads it back.
+fn reopened_value(code: &str) -> CellValue {
+    let mut wb = Workbook::new();
+    let style = wb
+        .add_style(&Style {
+            num_fmt: Some(NumFmtStyle::Custom(code.to_string())),
+            ..Style::default()
+        })
+        .unwrap();
+    wb.set_cell_value("Sheet1", "A1", 1234.5).unwrap();
+    wb.set_cell_style("Sheet1", "A1", style).unwrap();
+    let bytes = wb.save_to_buffer().unwrap();
+    let wb = Workbook::open_from_buffer(&bytes).unwrap();
+    wb.get_cell_value("Sheet1", "A1").unwrap()
+}
+
+#[test]
+fn brackets_and_padding_do_not_make_a_number_a_date() {
+    for code in [
+        "[Red]0.00",
+        "#,##0.00;[Red]-#,##0.00",
+        "[$USD] #,##0",
+        "0.00_d",
+        "0*d",
+    ] {
+        assert_eq!(reopened_value(code), CellValue::Number(1234.5), "{code}");
+    }
+    for code in ["[h]:mm", "[$-409]d-mmm", "[Red]yyyy", "0;d"] {
+        assert_eq!(reopened_value(code), CellValue::Date(1234.5), "{code}");
+    }
+}
+
+#[test]
+fn only_the_first_two_sections_decide_on_a_date() {
+    assert!(is_date_format_code("yyyy;@"));
+    assert!(!is_date_format_code("0;-0;d"));
+    // Codes past the 4,096-byte limit are not interpreted at all.
+    assert!(!is_date_format_code(&"d".repeat(4097)));
+}
