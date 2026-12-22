@@ -1252,7 +1252,9 @@ byte (positive safe integer in Node.js). Exceeding it raises a resource-limit
 error with category `xml` and dimension `retained_bytes` (on 64-bit builds,
 8,388,608 plain shared strings account for roughly 604 MB of this budget).
 Under trusted opens, omitting this limit or keeping the 1 GiB default lifts it;
-setting another value keeps it active even above 4 GiB.
+setting another value keeps it active even above 4 GiB. Since 1.3, XML that is
+kept without a model counts as well; see
+[Migrating to 1.3](./migration-v1-3.md#opening-and-saving).
 
 ~~~~ typescript
 import { Workbook } from '@sheetkit/node';

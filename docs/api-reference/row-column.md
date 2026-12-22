@@ -16,8 +16,8 @@ Insert `count` empty rows starting at `start_row`, shifting existing rows at
 and below that position downward. References to moved cells follow them on every
 sheet; see
 [What row and column edits update](#what-row-and-column-edits-update). Returns
-an error without changing the workbook if a cell, merge, or comment would move
-past the last row.
+an error without changing the workbook if a cell, a comment, or a part of a
+table, merge, filter, rule, or print area would move past the last row.
 
 **Rust:**
 
@@ -220,8 +220,9 @@ const visible: boolean = wb.getColVisible("Sheet1", "C");
 
 Insert `count` empty columns starting at `col`, shifting existing columns at
 and to the right of `col` rightward. References to moved cells follow them on
-every sheet. Returns an error without changing the workbook if a cell, merge, or
-comment would move past the last column.
+every sheet. Returns an error without changing the workbook if a cell, a
+comment, or a part of a table, merge, filter, rule, or print area would move
+past the last column.
 
 **Rust:**
 
@@ -323,8 +324,18 @@ breaks, protected ranges, scenarios, and views. The rules are:
  -  A range that ends on the last row or column keeps that end, so
     `SUM(A2:A1048576)` becomes `SUM(A3:A1048576)` after inserting a row above
     it.
+ -  An insertion that would cut any other stored range fails: tables, merges,
+    filters, data validations, conditional formats, protected ranges, links,
+    print areas, and print titles. It also fails for four ranges that already
+    end at the edge: a table whose last column is `XFD`, a filter with criteria
+    on `XFD`, a table with its totals row on the last row, and a merge of which
+    only one cell would be left. Ranges in formulas, defined names, charts, and
+    sparklines are cut at the edge instead.
  -  A formula reference to a single cell that leaves the grid becomes `#REF!`.
-    Selections, frozen panes, link targets, and drawings stay at the edge.
+    Selections, frozen panes, the first visible cell of a view, link targets,
+    and drawings stay at the edge.
+ -  Text behind a link to another file, as in `other.xlsx#Sheet1!A5`, does not
+    change.
  -  Drawings follow their stored setting: move and resize with cells (also the
     default), move only, or neither.
  -  Shared formulas on the edited sheet, and those on other sheets that refer to

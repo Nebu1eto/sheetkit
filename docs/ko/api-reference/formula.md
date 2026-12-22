@@ -146,9 +146,11 @@ wb.calculateAll();
 
 순환 참조가 있으면
 `Error::CircularReference`(`circular reference detected at ...`)가 반환됩니다.
-수식 셀이 이어지는 체인의 길이에는 제한이 없지만, 수식 하나 안에서 평가 재귀
-깊이는 최대 1,024단계로 제한됩니다. WebAssembly에서는 가중치 기반 스택 상한도
-적용됩니다. 자세한 내용은
+`calculate_all` / `calculateAll`은 모든 분기의 참조를 세므로 `A1`에 있는
+`IF(FALSE,A1,1)`도 순환 참조입니다. `ROW`, `ROWS`, `COLUMN`, `COLUMNS`는
+참조하는 셀의 값에 의존하지 않습니다. 수식 셀이 이어지는 체인의 길이에는 제한이
+없지만, 수식 하나 안에서 평가 재귀 깊이는 최대 1,024단계로 제한됩니다.
+WebAssembly에서는 가중치 기반 스택 상한도 적용됩니다. 자세한 내용은
 [WebAssembly에서는 수식 평가 깊이에 상한이 있습니다](../guide/known-limitations.md#webassembly에서는-수식-평가-깊이에-상한이-있습니다)를
 참고하세요.
 

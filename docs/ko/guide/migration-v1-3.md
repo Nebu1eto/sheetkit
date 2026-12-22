@@ -169,7 +169,8 @@ Excel은 아래로 채운 수식을 한 번만 저장하고 다른 셀이 이를
     다른 시트를 가리키는 범위에서 첫 번째 시트만 읽었습니다.
  -  `ROW`, `ROWS`, `COLUMN`, `COLUMNS`는 참조의 위치만 사용하므로 `A5`에 있는
     `=ROWS(A$1:A5)`는 5입니다. 1.2에서는 `calculate_all` / `calculateAll`이
-    순환 참조 오류를 보고하고 아무것도 계산하지 않았습니다.
+    순환 참조 오류를 보고하고 아무것도 계산하지 않았습니다. 참조는 `INDEX`의
+    결과여도 됩니다. `ROW(INDEX(A1:A2,2))`는 2이며, 1.2에서는 `#VALUE!`였습니다.
  -  함수 접두사 `_xlfn.`과 `_xlws.`는 무시합니다.
  -  `evaluate_formula`는 참조된 모든 수식을 한 번씩 평가하며, 수식 셀 체인은
     WebAssembly에서도 길이에 제한이 없습니다.
@@ -397,8 +398,17 @@ invalid argument: sheet 'Chart1' is a chart sheet and cannot be read or edited
     텍스트가 있어도 더 이상 바뀌지 않습니다. 위에 행을 하나 삽입하면
     `'Sales Q1'!Rate*A5`는 `'Sales Q1'!Rate*A6`이 됩니다. 1.2에서는
     `'Sales Q2'!Rate*A6`으로 바뀌었습니다.
- -  시트 범위를 벗어난 단일 셀 참조는 `#REF!`가 됩니다. 셀, 병합 범위, 메모가
-    시트 범위를 벗어나게 되는 편집은 여전히 실패하며 아무것도 변경하지 않습니다.
+ -  시트 범위를 벗어난 단일 셀 참조는 `#REF!`가 됩니다. 셀이나 메모가 시트
+    범위를 벗어나게 되거나 테이블, 병합 범위, 필터, 규칙, 인쇄 영역의 일부가
+    잘리게 되는 편집은 이전처럼 실패하며 아무것도 변경하지 않습니다. 이미
+    가장자리에서 끝나는 범위의 예외는
+    [행과 열 편집 시 갱신되는 항목](../api-reference/row-column.md#행과-열-편집-시-갱신되는-항목)에
+    있습니다.
+ -  보기의 첫 번째 표시 셀은 해당 행이나 열과 함께 이동합니다. 따라서 시트 맨
+    위에 행을 삽입하면 화면은 이전 첫 행에 머무릅니다. 1.2에서는 같은 주소에
+    머물렀습니다.
+ -  `other.xlsx#Sheet1!A5`처럼 다른 파일을 가리키는 링크의 위치는 그대로
+    유지됩니다. 1.2에서는 편집한 시트를 따라 이동했습니다.
  -  셀이 모두 제거된 항목은 스파크라인을 포함해 함께 제거됩니다.
  -  메모는 상자의 크기와 모양을 유지합니다. 드로잉은 파일에 저장된 “위치와 크기
     변함” 설정을 따릅니다.
@@ -481,6 +491,9 @@ invalid argument: sheet 'Chart1' is a chart sheet and cannot be read or edited
  -  시트가 바뀌면 `xl/calcChain.xml`을 제거합니다. 이 파트는 선택 사항입니다.
  -  ZIP 파일 안의 파트 순서가 바뀌었으며, 같은 내용을 두 번 저장하면 같은
     바이트가 나옵니다.
+ -  `max_parsed_element_bytes` / `maxParsedElementBytes`는 모델 없이 보관하는
+    XML도 합산합니다. 직접 지정한 제한에 가까운 파일은 이제 거부될 수 있습니다.
+    기본값 1 GiB는 그대로입니다.
  -  필수 파트가 없으면
     `missing part 'xl/styles.xml' referenced by 'xl/workbook.xml'`처럼 오류에
     파트 이름이 표시됩니다. 스타일 파트가 전혀 없는 패키지는 열립니다.
@@ -582,6 +595,9 @@ Rust API
  -  `comments::CommentRunProperties`는 이제 `shared_strings::RPr`이며, 유닛 값
     `BoldFlag`는 `BoldFlag { val: None }`입니다.
  -  `worksheet::Row.spans`가 제거되었습니다. 이 필드는 읽거나 쓴 적이 없습니다.
+
+`sheetkit_core::formula::ast::Expr`에는 정의된 이름을 나타내는 새 배리언트
+`Name`이 있습니다. 모든 배리언트를 나열한 `match`에는 이 배리언트를 추가하세요.
 
 ### Deprecated 항목
 

@@ -146,9 +146,12 @@ wb.calculateAll();
 ~~~~
 
 Circular references return `Error::CircularReference`
-(`circular reference detected at ...`). A chain of formula cells can have any
-length; within one formula, evaluation recursion is capped at 1,024 levels. On
-WebAssembly, a weighted stack cap applies as well; see
+(`circular reference detected at ...`). `calculate_all` / `calculateAll` counts
+the references of every branch, so `IF(FALSE,A1,1)` in `A1` is circular. `ROW`,
+`ROWS`, `COLUMN`, and `COLUMNS` do not depend on the cells of their reference.
+A chain of formula cells can have any length; within one formula, evaluation
+recursion is capped at 1,024 levels. On WebAssembly, a weighted stack cap
+applies as well; see
 [Formula evaluation depth is capped on WebAssembly](../guide/known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
 
 

@@ -519,9 +519,12 @@ workbook.
 Details for `limits.parsed_element_bytes` / `maxParsedElementBytes` and
 `compressionRatioFloorBytes`:
 
- -  `parsed_element_bytes` counts only the fixed struct size of retained list
+ -  `parsed_element_bytes` counts the fixed struct size of retained list
     elements (shared strings and runs, style records, relationships), excluding
-    heap-owned data, allocation overhead, and worksheet rows or cells.
+    their heap-owned data, allocation overhead, and worksheet rows or cells. It
+    also counts XML that is kept without a model, such as extension lists: 48
+    bytes for each element, attribute, and text, plus the length of names and
+    text. Namespace declarations copied from enclosing elements are included.
  -  When `untrusted`, `parsed_element_bytes` accepts values from 1 byte to 4
     GiB. Under `trusted`, omitting it or passing 1 GiB lifts the cap, while any
     other positive value (a positive safe integer in Node.js) stays in effect

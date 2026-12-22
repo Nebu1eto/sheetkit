@@ -228,8 +228,9 @@ wb.setCellHyperlinks("Sheet1", [
 Get hyperlink information for a cell, or `None` / `null` if no hyperlink
 exists. `cell` accepts any A1 spelling, so `"b2"` and `"$B$2"` match a link
 stored as `"B2"`. An external link that has a separate location in the file is
-returned as `target#location`, and `mailto:` in any letter case is an email
-link.
+returned as `target#location`. The location belongs to the other file, so
+renaming sheets and editing rows or columns do not change it. A `mailto:`
+prefix in any letter case marks an email link.
 
 **Rust:**
 

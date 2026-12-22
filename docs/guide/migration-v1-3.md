@@ -171,7 +171,9 @@ reference would leave the grid.
     two ends name different sheets read only the first sheet.
  -  `ROW`, `ROWS`, `COLUMN`, and `COLUMNS` use only the position of a
     reference, so `=ROWS(A$1:A5)` in `A5` is 5. In 1.2, `calculate_all` /
-    `calculateAll` reported a circular reference and calculated nothing.
+    `calculateAll` reported a circular reference and calculated nothing. The
+    reference can come from `INDEX`: `ROW(INDEX(A1:A2,2))` is 2, where 1.2 gave
+    `#VALUE!`.
  -  Function prefixes `_xlfn.` and `_xlws.` are ignored.
  -  `evaluate_formula` evaluates every referenced formula once, and a chain of
     formula cells can have any length, also on WebAssembly.
@@ -403,9 +405,17 @@ states, custom views, and extension rules. Pivot tables are still not updated.
     changes when it reads like a cell. After inserting a row above,
     `'Sales Q1'!Rate*A5` is `'Sales Q1'!Rate*A6`. In 1.2 it became
     `'Sales Q2'!Rate*A6`.
- -  A reference to a single cell that leaves the grid becomes `#REF!`. A cell,
-    merge, or note that would leave the grid still makes the edit fail and
-    changes nothing.
+ -  A reference to a single cell that leaves the grid becomes `#REF!`. As
+    before, the edit fails and changes nothing when a cell or note would leave
+    the grid, or when a table, merge, filter, rule, or print area would lose a
+    part there.
+    [What row and column edits update](../api-reference/row-column.md#what-row-and-column-edits-update)
+    lists the exceptions for ranges that already end at the edge.
+ -  The first visible cell of a view moves with its row or column. Inserting
+    rows at the top of a sheet therefore leaves the view on the old first row.
+    In 1.2 the view stayed at the same address.
+ -  The location in a link to another file, as in `other.xlsx#Sheet1!A5`,
+    stays. In 1.2 it moved with the edited sheet.
  -  An entry whose cells are all removed goes away, including sparklines.
  -  Notes keep the size and look of their boxes. Drawings follow the “move and
     size with cells” setting stored in the file.
@@ -488,6 +498,9 @@ describes what is kept.
  -  `xl/calcChain.xml` is dropped once a sheet changes. The part is optional.
  -  Part order in the ZIP file changed, and two saves of the same content give
     the same bytes.
+ -  `max_parsed_element_bytes` / `maxParsedElementBytes` also counts the XML
+    that is kept without a model. A file close to a limit that you set can now
+    be refused. The default of 1 GiB is unchanged.
  -  A missing required part is named in the error, for example
     `missing part 'xl/styles.xml' referenced by 'xl/workbook.xml'`. A package
     without any styles part opens.
@@ -589,6 +602,9 @@ Two types changed:
  -  `comments::CommentRunProperties` is now `shared_strings::RPr`, and the unit
     value `BoldFlag` is `BoldFlag { val: None }`.
  -  `worksheet::Row.spans` is gone. It was never read or written.
+
+`sheetkit_core::formula::ast::Expr` has a new variant `Name` for defined names.
+A `match` over all variants needs an arm for it.
 
 ### Deprecated items
 

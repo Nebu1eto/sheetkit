@@ -31,6 +31,19 @@ rejected.
     (`perFormulaReadBytes`).
  -  **Status**: Behaves as designed.
 
+### Many formulas over large ranges take long to calculate
+
+Every formula reads each occupied cell of its ranges, and SheetKit does not
+build an index for lookups. The time grows with the number of formulas times the
+number of rows: 10,000 exact `VLOOKUP` formulas over 10,000 rows read about 100
+million cells, and twice as many formulas over twice as many rows take about
+four times as long.
+
+ -  **Impact**: thousands of lookups or sums over thousands of rows can dominate
+    the time of `calculate_all` / `calculateAll`.
+ -  **Workaround**: shorten the ranges, or let Excel calculate the workbook.
+ -  **Status**: Not scheduled.
+
 ### Criteria, lookups, and logical functions on non-blank cells
 
 Blank cells match Excel (see
@@ -98,7 +111,8 @@ evaluate. The formula keeps its stored result, and formulas that refer to it
 read that result, also in `evaluate_formula` / `evaluateFormula`. This applies
 to a formula that contains or is one of the following:
 
- -  an unknown function (such as `SUMPRODUCT`) or a defined name;
+ -  an unknown function (such as `SUMPRODUCT`) or a defined name, but not the
+    error value `#NAME?` written in a formula;
  -  a structured reference (`Sales[Qty]`) or an array constant (`{1,2;3,4}`);
  -  a reference to another workbook (`[1]Sheet1!A1`), to several sheets
     (`Jan:Feb!A1`), or outside the grid;
@@ -206,11 +220,11 @@ another cell's formula as their cached value only. Full-sheet readers such as
 
 ### Positions inside a deleted band move instead of becoming `#REF!`
 
-Frozen panes, selections, drawing anchors (charts, images, shapes), and internal
-hyperlink targets pointing into deleted rows or columns shift to the first row
-or column after the deleted band. Formulas, by contrast, become `#REF!`, and
-entries that lie only in the band, such as merges, notes, and sparklines, are
-removed.
+Frozen panes, selections, the first visible cell of a view, drawing anchors
+(charts, images, shapes), and internal hyperlink targets pointing into deleted
+rows or columns shift to the first row or column after the deleted band.
+Formulas, by contrast, become `#REF!`, and entries that lie only in the band,
+such as merges, notes, and sparklines, are removed.
 
  -  **Impact**: an internal hyperlink can end up pointing at a different cell
     than before the edit.

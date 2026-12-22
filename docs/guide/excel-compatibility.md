@@ -280,7 +280,9 @@ Excel itself.
     `General` in the fourth section shows the text.
  -  Serial 0 shows as 1900-01-01 and serial 60 as 1900-02-28, where Excel shows
     1/0/1900 and 2/29/1900.
- -  In a 1904 workbook, a negative date or time shows its absolute value after a
+ -  In a 1904 workbook, a negative date or time shows its absolute value after
+    a minus sign. The same holds for elapsed times such as `[s].000` in every
+    workbook. A time that rounds to zero at its last fraction digit has no
     minus sign.
 
 ### Formulas
@@ -306,6 +308,8 @@ Excel itself.
  -  A range that ends on the last row or column stays there when rows or columns
     are inserted before its end. Selections, pane corners, hyperlink targets,
     and drawings stay at the edge as well.
+ -  An insertion that would push a part of a table, merge, filter, rule, or
+    print area off the grid is refused.
  -  `delete_sheet` writes `#REF!` in place of the whole reference. Excel keeps
     the cell behind it, as in `#REF!A1`.
  -  Hiding or deleting the active sheet activates the next visible sheet, or
