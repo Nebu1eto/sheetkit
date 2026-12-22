@@ -4,7 +4,8 @@
 //! [`CellDataProvider`] trait. Supports arithmetic, comparison, string
 //! concatenation, cell/range references, and built-in function calls.
 
-use std::cmp::Reverse;
+use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::cell::CellValue;
@@ -15,6 +16,8 @@ use crate::formula::ast::{
 use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
+use crate::utils::constants::MAX_ROWS;
+use crate::utils::decimal::{general_text, snap15};
 
 /// How range reads are performed; selected per thread by tests.
 #[cfg(test)]
@@ -514,6 +517,38 @@ pub(crate) enum ScalarRange {
     Reject,
 }
 
+/// What the evaluator does with error values among a function's arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorArguments {
+    /// The function receives them: it inspects, counts, or matches errors.
+    Receive,
+    /// The first argument the function evaluates to an error is the result;
+    /// arguments it does not evaluate do not count.
+    Propagate,
+    /// Like [`Propagate`](Self::Propagate), and so is the first error cell
+    /// of a range argument the function reads.
+    PropagateRanges,
+}
+
+/// How the evaluator reads the direct arguments of the function being
+/// called.
+#[derive(Clone, Copy)]
+struct DirectArguments {
+    /// The evaluation depth of those arguments.
+    depth: usize,
+    ranges: ScalarRange,
+    errors: ErrorArguments,
+}
+
+impl DirectArguments {
+    /// No function is being called; no expression is evaluated at depth 0.
+    const NONE: Self = Self {
+        depth: 0,
+        ranges: ScalarRange::Intersect,
+        errors: ErrorArguments::Receive,
+    };
+}
+
 /// Ceiling of the weighted native recursion of one evaluation.
 ///
 /// Evaluation recurses on the native stack through a fixed set of frames:
@@ -523,7 +558,8 @@ pub(crate) enum ScalarRange {
 /// of those frames is active its weight below counts toward the ceiling,
 /// so the sum bounds the stack the evaluation uses; a frame that would
 /// pass the ceiling fails with the evaluation nesting-depth error instead
-/// of being entered.
+/// of being entered. Where referenced formulas are among the frames,
+/// [`Evaluator::resolve_suspended`] then evaluates them one by one.
 ///
 /// On WebAssembly that stack is the JavaScript engine's, which a page
 /// cannot size and which is small in some Web Workers. The weights are the
@@ -540,6 +576,16 @@ const NATIVE_RECURSION_LIMIT: u64 = 2_600;
 /// See the WebAssembly definition.
 #[cfg(not(target_family = "wasm"))]
 const NATIVE_RECURSION_LIMIT: u64 = u64::MAX;
+
+/// Referenced formulas that are evaluated on the native stack inside one
+/// another; a longer chain continues on the explicit stack of
+/// [`Evaluator::resolve_suspended`]. Keeps a chain of calls within the 2 MiB
+/// stack of a Rust thread, also without optimization.
+const MAX_NESTED_CELLS: usize = 40;
+/// Referenced formulas nested less deeply than this resolve an interrupted
+/// chain themselves, so that the formula that reads them, perhaps over a
+/// large range, need not start over.
+const RESOLVING_CELLS: usize = 16;
 
 /// Weight of an [`Evaluator::eval_expr`] frame.
 const EXPR_FRAME_WEIGHT: u64 = 8;
@@ -558,12 +604,38 @@ const RANGE_CELL_FRAME_WEIGHT: u64 = 20;
 struct CellContext {
     /// The native recursion weight charged for the cell.
     weight: u64,
-    sheet: String,
-    col: u32,
-    row: u32,
+    key: CellKey,
     sheet_override: Option<String>,
     position: (u32, u32),
     in_cell: bool,
+    direct_arguments: DirectArguments,
+    /// Whether [`Evaluator::resolve_suspended`] evaluates the cell.
+    resumed: bool,
+}
+
+/// A cell of one evaluation: the index of its sheet in [`SheetNames`],
+/// column, and row.
+type CellKey = (usize, u32, u32);
+
+/// The sheet names met by one evaluation, numbered in order of appearance so
+/// that cell keys need no string.
+#[derive(Default)]
+struct SheetNames {
+    indices: HashMap<String, usize>,
+    names: Vec<String>,
+}
+
+impl SheetNames {
+    /// The index of `sheet`, assigned on first use.
+    fn index(&mut self, sheet: &str) -> usize {
+        if let Some(&index) = self.indices.get(sheet) {
+            return index;
+        }
+        let index = self.names.len();
+        self.names.push(sheet.to_string());
+        self.indices.insert(sheet.to_string(), index);
+        index
+    }
 }
 
 /// A cell read by [`Evaluator::enter_cell`]: its value, or its formula to
@@ -584,22 +656,46 @@ enum CellEntry {
 /// row or column (implicit intersection), or #VALUE! when there is none;
 /// N and T read the first cell, and Analysis ToolPak functions give
 /// #VALUE! for a range of more than one cell.
+///
+/// Each referenced formula is evaluated once per top-level expression; later
+/// references reuse its result. A chain of referenced formulas may be longer
+/// than the nesting limit, which then applies to each formula on its own.
+///
+/// An evaluation failure that Excel shows in the cell, such as an unknown
+/// function or a text operand of `+`, is an error value
+/// ([`CellValue::Error`]). `Err` means that the evaluation was abandoned: a
+/// resource limit, a circular reference, or an internal failure.
 pub struct Evaluator<'a> {
     provider: &'a dyn CellDataProvider,
-    eval_stack: HashSet<(String, u32, u32)>,
+    /// The sheet names behind the keys of the fields below.
+    sheets: SheetNames,
+    /// The referenced formulas being evaluated, including suspended ones.
+    eval_stack: HashSet<CellKey>,
+    /// The results of the referenced formulas evaluated so far for the
+    /// current top-level expression.
+    memo: HashMap<CellKey, CellValue>,
+    /// Whether [`eval_root`](Self::eval_root) is running.
+    rooted: bool,
+    /// Whether the evaluation is unwinding because it passed a nesting limit.
+    too_deep: bool,
+    /// The referenced formulas that unwinding left unfinished, innermost
+    /// first.
+    suspended: Vec<CellKey>,
+    /// Whether the next referenced formula is evaluated by
+    /// [`resolve_suspended`](Self::resolve_suspended).
+    resuming: bool,
     depth: usize,
     position: (u32, u32),
     /// Whether `position` is the cell of the formula being evaluated.
     in_cell: bool,
-    /// The depth of the direct arguments of the function being called, and
-    /// how a range there reads.
-    direct_ranges: (usize, ScalarRange),
+    /// The direct arguments of the function being called.
+    direct_arguments: DirectArguments,
     /// Whether a direct argument of the function being called was a range
     /// it rejects.
     rejected_range: bool,
     sheet_override: Option<String>,
     /// What each referenced formula being evaluated replaced: its cell,
-    /// and the sheet override, position, and `in_cell` to restore.
+    /// and the evaluation context to restore.
     cell_contexts: Vec<CellContext>,
     /// Weighted native recursion of the evaluation; see
     /// [`NATIVE_RECURSION_LIMIT`].
@@ -637,11 +733,17 @@ impl<'a> Evaluator<'a> {
     ) -> Self {
         Self {
             provider,
+            sheets: SheetNames::default(),
             eval_stack: HashSet::new(),
+            memo: HashMap::new(),
+            rooted: false,
+            too_deep: false,
+            suspended: Vec::new(),
+            resuming: false,
             depth: 0,
             position: (1, 1),
             in_cell: false,
-            direct_ranges: (0, ScalarRange::Intersect),
+            direct_arguments: DirectArguments::NONE,
             rejected_range: false,
             sheet_override: None,
             cell_contexts: Vec::new(),
@@ -664,8 +766,13 @@ impl<'a> Evaluator<'a> {
     #[inline]
     fn enter_native(&mut self, weight: u64) -> Result<()> {
         let observed = self.native_depth.saturating_add(weight);
-        self.budget
-            .check_native_recursion(self.native_limit, observed)?;
+        if let Err(error) = self
+            .budget
+            .check_native_recursion(self.native_limit, observed)
+        {
+            self.too_deep = true;
+            return Err(error);
+        }
         self.native_depth = observed;
         Ok(())
     }
@@ -691,7 +798,16 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Evaluate an AST expression node.
+    ///
+    /// A failure that belongs in the cell is returned as an error value, not
+    /// as `Err`. Only an argument that a built-in function evaluates to an
+    /// error value while the evaluator calls it comes back as
+    /// [`Error::FormulaError`]: the function returns it with `?`, and the
+    /// evaluator turns it back into the value.
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<CellValue> {
+        if !self.rooted && self.depth == 0 && self.cell_contexts.is_empty() {
+            return self.eval_root(expr);
+        }
         self.enter()?;
         if let Err(error) = self.enter_native(EXPR_FRAME_WEIGHT) {
             self.depth -= 1;
@@ -701,8 +817,117 @@ impl<'a> Evaluator<'a> {
             .eval_inner(expr)
             .and_then(|value| self.charge_output(value));
         self.leave_native(EXPR_FRAME_WEIGHT);
+        let direct = self.direct_arguments;
+        let propagates = direct.depth == self.depth && direct.errors != ErrorArguments::Receive;
         self.depth -= 1;
+        match result {
+            Ok(CellValue::Error(error)) if propagates => Err(Error::FormulaError(error)),
+            result => result,
+        }
+    }
+
+    /// Evaluates `expr` as a top-level expression: forgets the results of
+    /// the previous one, and when a chain of referenced formulas passes a
+    /// nesting limit that no formula of the chain could resolve, evaluates
+    /// that chain first and starts over.
+    #[inline(never)]
+    fn eval_root(&mut self, expr: &Expr) -> Result<CellValue> {
+        self.memo.clear();
+        self.suspended.clear();
+        self.too_deep = false;
+        self.rooted = true;
+        let result = loop {
+            match self.eval_expr(expr) {
+                Err(error) if !self.suspended.is_empty() => {
+                    if let Err(error) = self.resolve_suspended(error) {
+                        break Err(error);
+                    }
+                }
+                result => break result,
+            }
+        };
+        self.rooted = false;
+        self.suspended.clear();
+        self.eval_stack.clear();
         result
+    }
+
+    /// Evaluates the referenced formulas in `suspended`, which a nesting
+    /// limit interrupted with `error`.
+    ///
+    /// The formulas wait on an explicit stack, innermost on top, and each
+    /// starts at the current depth with the ones above it already evaluated.
+    /// One that passes the limit again puts the formulas it was reading on
+    /// top. They stay on the cycle stack while they wait, so a cycle longer
+    /// than the limit is still reported. When a formula passes the limit
+    /// without reading another one, every waiting formula is suspended again
+    /// for the next caller, which has more room, and the limit error is
+    /// returned.
+    fn resolve_suspended(&mut self, mut error: Error) -> Result<()> {
+        let mut waiting: Vec<CellKey> = Vec::new();
+        loop {
+            let mut chain = std::mem::take(&mut self.suspended);
+            if let Some(&top) = waiting.last() {
+                // The outermost formula of the chain is the one that was
+                // being evaluated, which is waiting already.
+                chain.pop();
+                self.eval_stack.insert(top);
+            }
+            if chain.is_empty() {
+                for key in &waiting {
+                    self.eval_stack.remove(key);
+                }
+                waiting.reverse();
+                self.suspended = waiting;
+                return Err(error);
+            }
+            self.too_deep = false;
+            waiting
+                .try_reserve(chain.len())
+                .map_err(|_| range_allocation_error())?;
+            for key in chain.into_iter().rev() {
+                self.eval_stack.insert(key);
+                waiting.push(key);
+            }
+            loop {
+                let Some(&key) = waiting.last() else {
+                    return Ok(());
+                };
+                self.eval_stack.remove(&key);
+                match self.resume_cell(key) {
+                    Ok(_) => {
+                        waiting.pop();
+                    }
+                    Err(failure) if !self.suspended.is_empty() => {
+                        error = failure;
+                        break;
+                    }
+                    Err(failure) => return Err(failure),
+                }
+            }
+        }
+    }
+
+    /// The value of the cell `key`, whose formula a nesting limit interrupted
+    /// with `error`, after evaluating the interrupted chain. Kept out of line
+    /// so that the frame of [`leave_cell`](Self::leave_cell) stays small.
+    #[cold]
+    #[inline(never)]
+    fn resolve_interrupted(&mut self, key: CellKey, error: Error) -> Result<CellValue> {
+        self.resolve_suspended(error)?;
+        self.memo
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| Error::Internal("interrupted formula has no result".to_string()))
+    }
+
+    /// Evaluates the formula of the cell `key` for
+    /// [`resolve_suspended`](Self::resolve_suspended).
+    #[inline(never)]
+    fn resume_cell(&mut self, (sheet, col, row): CellKey) -> Result<CellValue> {
+        let sheet = self.sheets.names[sheet].clone();
+        self.resuming = true;
+        self.resolve_cell(&sheet, col, row, CELL_REFERENCE_FRAME_WEIGHT)
     }
 
     /// Charges one evaluation step and enters one level deeper, failing at
@@ -712,6 +937,7 @@ impl<'a> Evaluator<'a> {
         self.budget.charge_evaluation_steps(1)?;
         self.depth += 1;
         if let Err(error) = self.budget.check_evaluation_depth(self.depth as u64) {
+            self.too_deep = true;
             self.depth -= 1;
             return Err(error);
         }
@@ -722,35 +948,17 @@ impl<'a> Evaluator<'a> {
     /// holds and returns it.
     #[inline]
     fn charge_output(&self, value: CellValue) -> Result<CellValue> {
-        let output_bytes = match &value {
-            CellValue::String(value) | CellValue::Error(value) => value.len() as u64,
-            CellValue::RichString(runs) => runs
-                .iter()
-                .map(|run| run.text.len() as u64)
-                .fold(0_u64, u64::saturating_add),
-            _ => 0,
-        };
-        self.budget.charge_output_bytes(output_bytes)?;
+        self.budget.charge_output_bytes(text_bytes(&value))?;
         Ok(value)
-    }
-
-    /// Evaluate a single argument expression at `index`, returning an error if
-    /// the index is out of bounds.
-    pub fn eval_arg(&mut self, args: &[Expr], index: usize) -> Result<CellValue> {
-        if index >= args.len() {
-            return Err(Error::FormulaError(format!(
-                "missing argument at index {index}"
-            )));
-        }
-        self.eval_expr(&args[index])
     }
 
     /// Collect numeric values for aggregate functions such as SUM or AVERAGE.
     ///
     /// Reference arguments (ranges and single-cell references) contribute only
     /// numeric cells (see [`reference_number`]); empty, boolean, and text cells
-    /// are skipped, and an error cell aborts with that error once every cell
-    /// of its range has been read. Other arguments are direct values and use
+    /// are skipped, and an error cell is returned as
+    /// [`Error::FormulaError`] once every cell of its range has been read,
+    /// which makes it the result of the function. Other arguments are direct values and use
     /// [`coerce_to_number`], so `TRUE` counts as 1 and numeric text is
     /// parsed.
     ///
@@ -797,6 +1005,10 @@ impl<'a> Evaluator<'a> {
     ///
     /// Every range is materialized with [`expand_range`](Self::expand_range);
     /// the evaluator's own functions read ranges without it.
+    #[deprecated(
+        since = "1.3.0",
+        note = "not used by SheetKit itself; planned for removal in 2.0"
+    )]
     pub fn flatten_args_to_values(&mut self, args: &[Expr]) -> Result<Vec<CellValue>> {
         let mut values = Vec::new();
         for arg in args {
@@ -859,7 +1071,29 @@ impl<'a> Evaluator<'a> {
                 values.push(self.resolve_cell(&sheet, c, r, RANGE_CELL_FRAME_WEIGHT)?);
             }
         }
+        self.check_range_errors(values.iter())?;
         Ok(values)
+    }
+
+    /// Fails with the first error among `values`, the cells of a range that
+    /// the function being called has read, when that function propagates
+    /// error cells ([`ErrorArguments::PropagateRanges`]).
+    fn check_range_errors<'v>(
+        &self,
+        mut values: impl Iterator<Item = &'v CellValue>,
+    ) -> Result<()> {
+        let direct = self.direct_arguments;
+        if direct.errors != ErrorArguments::PropagateRanges || direct.depth != self.depth + 1 {
+            return Ok(());
+        }
+        let error = values.find_map(|value| match value {
+            CellValue::Error(error) => Some(error.clone()),
+            _ => None,
+        });
+        match error {
+            Some(error) => Err(Error::FormulaError(error)),
+            None => Ok(()),
+        }
     }
 
     /// Read a range with the bounds checks, error texts and up-front charges
@@ -972,6 +1206,7 @@ impl<'a> Evaluator<'a> {
             max_row: 1,
         });
         view.area = self.read_range_into(start, end, &mut view)?;
+        self.check_range_errors(view.entries.iter().map(|(_, value)| value))?;
         Ok(view)
     }
 
@@ -1014,7 +1249,7 @@ impl<'a> Evaluator<'a> {
     #[inline(always)]
     fn eval_inner(&mut self, expr: &Expr) -> Result<CellValue> {
         match expr {
-            Expr::Number(n) => Ok(CellValue::Number(*n)),
+            Expr::Number(n) => Ok(finite_number(*n)),
             Expr::String(s) => Ok(CellValue::String(s.clone())),
             Expr::Bool(b) => Ok(CellValue::Bool(*b)),
             Expr::Error(e) => Ok(CellValue::Error(e.clone())),
@@ -1023,7 +1258,8 @@ impl<'a> Evaluator<'a> {
             Expr::Range { start, end } => {
                 #[cfg(test)]
                 if range_read_mode() == RangeReadMode::Reference {
-                    return functions::dense_reference::scalar_range(self, start, end);
+                    return functions::dense_reference::scalar_range(self, start, end)
+                        .or_else(error_into_value);
                 }
                 self.range_as_value(start, end)
             }
@@ -1084,7 +1320,8 @@ impl<'a> Evaluator<'a> {
     /// after evaluating the right operand. A right operand that is itself a
     /// parenthesized, unary, or binary node is charged like
     /// [`eval_expr`](Self::eval_expr) and walked directly, so nesting on the
-    /// right does not repeat the frame of `eval_expr` per level.
+    /// right does not repeat the frame of `eval_expr` per level. A failure
+    /// that belongs in the cell becomes the operator's error value here.
     fn apply_operator(&mut self, operator: &Expr, first: CellValue) -> Result<CellValue> {
         match operator {
             Expr::BinaryOp { op, right, .. } => {
@@ -1092,8 +1329,9 @@ impl<'a> Evaluator<'a> {
                 let rhs = self.eval_right_operand(right);
                 self.leave_native(RIGHT_OPERAND_FRAME_WEIGHT);
                 self.apply_binary(*op, first, rhs?)
+                    .or_else(error_into_value)
             }
-            Expr::UnaryOp { op, .. } => apply_unary(*op, first),
+            Expr::UnaryOp { op, .. } => apply_unary(*op, first).or_else(error_into_value),
             _ => Ok(first),
         }
     }
@@ -1115,8 +1353,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Kept out of line so that the frame of [`eval_expr`](Self::eval_expr)
-    /// stays small.
+    /// The value of a referenced cell, or #REF! when the reference lies
+    /// outside the grid. Kept out of line so that the frame of
+    /// [`eval_expr`](Self::eval_expr) stays small.
     #[inline(never)]
     fn eval_cell_ref(&mut self, cell_ref: &CellReference) -> Result<CellValue> {
         let sheet = cell_ref
@@ -1124,7 +1363,10 @@ impl<'a> Evaluator<'a> {
             .as_deref()
             .unwrap_or_else(|| self.current_sheet())
             .to_string();
-        let col = column_name_to_number(&cell_ref.col)?;
+        let col = match column_name_to_number(&cell_ref.col) {
+            Ok(col) => col,
+            Err(error) => return error_into_value(error),
+        };
         let row = cell_ref.row;
         self.resolve_cell(&sheet, col, row, CELL_REFERENCE_FRAME_WEIGHT)
     }
@@ -1132,7 +1374,8 @@ impl<'a> Evaluator<'a> {
     /// A range where one value is expected: every cell is resolved, with the
     /// charges of any range read, then the cell that
     /// [`scalar_range_offset`](Self::scalar_range_offset) picks is returned
-    /// (`Empty` when blank), or #VALUE! when it picks none. Kept out of line
+    /// (`Empty` when blank), or #VALUE! when it picks none. A range outside
+    /// the grid is #REF!. Kept out of line
     /// so that the range read does not grow the frame of every expression
     /// evaluation.
     #[inline(never)]
@@ -1142,7 +1385,9 @@ impl<'a> Evaluator<'a> {
             offset,
             value: None,
         };
-        self.read_range_into(start, end, &mut sink)?;
+        if let Err(error) = self.read_range_into(start, end, &mut sink) {
+            return error_into_value(error);
+        }
         Ok(match offset {
             Some(_) => sink.value.unwrap_or(CellValue::Empty),
             None => CellValue::Error("#VALUE!".to_string()),
@@ -1158,8 +1403,8 @@ impl<'a> Evaluator<'a> {
         if !self.in_cell || area.len() == 1 {
             return Some(0);
         }
-        let mode = if self.direct_ranges.0 == self.depth {
-            self.direct_ranges.1
+        let mode = if self.direct_arguments.depth == self.depth {
+            self.direct_arguments.ranges
         } else {
             ScalarRange::Intersect
         };
@@ -1196,7 +1441,8 @@ impl<'a> Evaluator<'a> {
     /// position as context; the caller's context is restored afterwards on
     /// both success and error. Cycle keys are sheet-qualified. A formula
     /// whose result is blank reads as 0, as a formula cell never holds a
-    /// blank.
+    /// blank. The result is kept for later references of the same top-level
+    /// expression.
     ///
     /// Only the evaluation of the referenced formula stays in this frame,
     /// which a chain of formula cells repeats per link; the lookup, the
@@ -1208,65 +1454,120 @@ impl<'a> Evaluator<'a> {
             CellEntry::Value(value) => return Ok(value),
             CellEntry::Formula(parsed) => parsed,
         };
-        let result = self.eval_expr(&parsed).map(blank_as_zero);
+        let result = self.eval_expr(&parsed);
         drop(parsed);
-        self.leave_cell();
-        result
+        self.leave_cell(result)
     }
 
-    /// Reads the cell for [`resolve_cell`](Self::resolve_cell). A formula is
-    /// returned parsed, with the cell's sheet and position as the context,
-    /// the cell on the cycle stack, and `weight`, the native recursion of
-    /// the caller's frame, charged;
-    /// [`leave_cell`](Self::leave_cell) undoes that once it is evaluated. A
-    /// failing parse is undone here.
+    /// Reads the cell for [`resolve_cell`](Self::resolve_cell). A formula
+    /// evaluated before is returned as its result. Any other is returned
+    /// parsed, with the cell's sheet and position as the context, the cell on
+    /// the cycle stack, and `weight`, the native recursion of the caller's
+    /// frame, charged; [`leave_cell`](Self::leave_cell) undoes that once it
+    /// is evaluated. A failing parse is undone here.
     #[inline(never)]
     fn enter_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellEntry> {
-        // The stack is empty unless a referenced formula is being evaluated,
-        // so plain range reads build no key.
-        if !self.eval_stack.is_empty() && self.eval_stack.contains(&(sheet.to_string(), col, row)) {
+        // Only formulas need a key, so plain range reads build none.
+        let expr = match self.provider.get_cell(sheet, col, row) {
+            CellValue::Formula { expr, .. } => expr,
+            other => return Ok(CellEntry::Value(other)),
+        };
+        let key = (self.sheets.index(sheet), col, row);
+        let resumed = std::mem::take(&mut self.resuming);
+        if let Some(value) = self.memo.get(&key) {
+            self.budget.charge_read_bytes(text_bytes(value))?;
+            return Ok(CellEntry::Value(value.clone()));
+        }
+        if self.eval_stack.contains(&key) {
             let col_name = column_number_to_name(col)?;
             return Err(Error::CircularReference {
                 cell: format!("{col_name}{row}"),
             });
         }
-        let expr = match self.provider.get_cell(sheet, col, row) {
-            CellValue::Formula { expr, .. } => expr,
-            other => return Ok(CellEntry::Value(other)),
-        };
-        self.enter_native(weight)?;
-        self.eval_stack.insert((sheet.to_string(), col, row));
+        if self.rooted && self.cell_contexts.len() >= MAX_NESTED_CELLS {
+            self.too_deep = true;
+            self.suspend(key)?;
+            // Never reported: the chain has room at a lower level.
+            return Err(Error::Internal("formula chain interrupted".to_string()));
+        }
+        if let Err(error) = self.enter_native(weight) {
+            self.suspend(key)?;
+            return Err(error);
+        }
+        self.eval_stack.insert(key);
         let context = CellContext {
             weight,
-            sheet: sheet.to_string(),
-            col,
-            row,
+            key,
             sheet_override: self.sheet_override.replace(sheet.to_string()),
             position: std::mem::replace(&mut self.position, (col, row)),
             in_cell: std::mem::replace(&mut self.in_cell, true),
+            direct_arguments: std::mem::replace(&mut self.direct_arguments, DirectArguments::NONE),
+            resumed,
         };
         self.cell_contexts.push(context);
         match crate::formula::parser::parse_formula_with_budget(&expr, &self.budget) {
             Ok(parsed) => Ok(CellEntry::Formula(ReleaseOnDrop(parsed))),
+            Err(error) => self.leave_cell(Err(error)).map(CellEntry::Value),
+        }
+    }
+
+    /// Restores what [`enter_cell`](Self::enter_cell) replaced for the
+    /// innermost referenced formula, and returns the value of its cell given
+    /// the `result` of its expression.
+    ///
+    /// The value is kept for later references, charged to the formula's read
+    /// window like a cell of a range. A formula interrupted by a nesting
+    /// limit is resolved here when it is nested less deeply than
+    /// [`RESOLVING_CELLS`], and otherwise recorded for the caller that does.
+    #[inline(never)]
+    fn leave_cell(&mut self, result: Result<CellValue>) -> Result<CellValue> {
+        let Some(context) = self.cell_contexts.pop() else {
+            return result;
+        };
+        self.sheet_override = context.sheet_override;
+        self.position = context.position;
+        self.in_cell = context.in_cell;
+        self.direct_arguments = context.direct_arguments;
+        self.eval_stack.remove(&context.key);
+        self.leave_native(context.weight);
+        match result {
+            Ok(value) => {
+                let value = blank_as_zero(value);
+                if self.rooted {
+                    self.budget.charge_formula_read_bytes(
+                        CELL_VALUE_SLOT_BYTES.saturating_add(text_bytes(&value)),
+                    )?;
+                    self.memo
+                        .try_reserve(1)
+                        .map_err(|_| range_allocation_error())?;
+                    self.memo.insert(context.key, value.clone());
+                }
+                Ok(value)
+            }
             Err(error) => {
-                self.leave_cell();
+                if !self.too_deep {
+                    return Err(error);
+                }
+                self.suspend(context.key)?;
+                if self.rooted && !context.resumed && self.cell_contexts.len() < RESOLVING_CELLS {
+                    return self.resolve_interrupted(context.key, error);
+                }
                 Err(error)
             }
         }
     }
 
-    /// Restores what [`enter_cell`](Self::enter_cell) replaced for the
-    /// innermost referenced formula.
-    #[inline(never)]
-    fn leave_cell(&mut self) {
-        if let Some(context) = self.cell_contexts.pop() {
-            self.sheet_override = context.sheet_override;
-            self.position = context.position;
-            self.in_cell = context.in_cell;
-            self.eval_stack
-                .remove(&(context.sheet, context.col, context.row));
-            self.leave_native(context.weight);
+    /// Records that a nesting limit kept the formula of the cell `key` from
+    /// being evaluated, for [`resolve_suspended`](Self::resolve_suspended).
+    #[cold]
+    fn suspend(&mut self, key: CellKey) -> Result<()> {
+        if self.rooted {
+            self.suspended
+                .try_reserve(1)
+                .map_err(|_| range_allocation_error())?;
+            self.suspended.push(key);
         }
+        Ok(())
     }
 
     /// The result of `lhs op rhs` for already evaluated operands. Kept out
@@ -1312,13 +1613,10 @@ impl<'a> Evaluator<'a> {
                         }
                         ln / rn
                     }
-                    BinaryOperator::Pow => ln.powf(rn),
+                    BinaryOperator::Pow => return Ok(power(ln, rn)),
                     _ => unreachable!(),
                 };
-                if !result.is_finite() {
-                    return Ok(CellValue::Error("#NUM!".to_string()));
-                }
-                Ok(CellValue::Number(result))
+                Ok(finite_number(result))
             }
             BinaryOperator::Eq
             | BinaryOperator::Ne
@@ -1328,16 +1626,12 @@ impl<'a> Evaluator<'a> {
             | BinaryOperator::Ge => {
                 let ord = compare_values(&lhs, &rhs);
                 let result = match op {
-                    BinaryOperator::Eq => ord == std::cmp::Ordering::Equal,
-                    BinaryOperator::Ne => ord != std::cmp::Ordering::Equal,
-                    BinaryOperator::Lt => ord == std::cmp::Ordering::Less,
-                    BinaryOperator::Le => {
-                        ord == std::cmp::Ordering::Less || ord == std::cmp::Ordering::Equal
-                    }
-                    BinaryOperator::Gt => ord == std::cmp::Ordering::Greater,
-                    BinaryOperator::Ge => {
-                        ord == std::cmp::Ordering::Greater || ord == std::cmp::Ordering::Equal
-                    }
+                    BinaryOperator::Eq => ord.is_eq(),
+                    BinaryOperator::Ne => ord.is_ne(),
+                    BinaryOperator::Lt => ord.is_lt(),
+                    BinaryOperator::Le => ord.is_le(),
+                    BinaryOperator::Gt => ord.is_gt(),
+                    BinaryOperator::Ge => ord.is_ge(),
                     _ => unreachable!(),
                 };
                 Ok(CellValue::Bool(result))
@@ -1345,35 +1639,172 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Inlined into [`eval_expr`](Self::eval_expr) through its only caller,
-    /// so that a nested function call costs one evaluator frame.
+    /// The result of calling the function `name`. An unknown function, a
+    /// wrong argument count, and any other failure that belongs in the cell
+    /// give its error value, and a result that is not a finite number gives
+    /// #NUM!. Inlined into [`eval_expr`](Self::eval_expr) through its only
+    /// caller, so that a nested function call costs one evaluator frame.
     #[inline(always)]
     fn eval_function(&mut self, name: &str, args: &[Expr]) -> Result<CellValue> {
-        let (func, ranges) =
-            functions::lookup_function_with_ranges(name).ok_or_else(|| Error::UnknownFunction {
+        let Some(builtin) = functions::resolve_function(name) else {
+            return error_into_value(Error::UnknownFunction {
                 name: name.to_string(),
-            })?;
+            });
+        };
         #[cfg(test)]
-        let func = match range_read_mode() {
-            RangeReadMode::Reference => {
-                functions::dense_reference::lookup(&name.to_ascii_uppercase()).unwrap_or(func)
-            }
-            _ => func,
+        let builtin = match range_read_mode() {
+            RangeReadMode::Reference => functions::dense_reference::substitute(name, builtin),
+            _ => builtin,
         };
         self.enter_native(FUNCTION_FRAME_WEIGHT)?;
-        let saved = std::mem::replace(&mut self.direct_ranges, (self.depth + 1, ranges));
+        let arguments = DirectArguments {
+            depth: self.depth + 1,
+            ranges: builtin.ranges,
+            errors: builtin.errors,
+        };
+        let saved = std::mem::replace(&mut self.direct_arguments, arguments);
         let saved_rejected = std::mem::replace(&mut self.rejected_range, false);
-        let result = func(args, self);
+        let result = (builtin.func)(args, self);
         let rejected = std::mem::replace(&mut self.rejected_range, saved_rejected);
-        self.direct_ranges = saved;
+        self.direct_arguments = saved;
         self.leave_native(FUNCTION_FRAME_WEIGHT);
-        match result {
-            Ok(_) | Err(Error::FormulaError(_)) if rejected => {
-                Ok(CellValue::Error("#VALUE!".to_string()))
+        function_value(result, rejected)
+    }
+}
+
+/// The value of a function call given the `result` of the function body and
+/// whether a direct argument was a range it rejects.
+#[inline]
+fn function_value(result: Result<CellValue>, rejected: bool) -> Result<CellValue> {
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => error_into_value(error)?,
+    };
+    if rejected {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
+    Ok(match value {
+        CellValue::Number(n) | CellValue::Date(n) if !n.is_finite() => finite_number(n),
+        value => value,
+    })
+}
+
+/// The cell error an evaluation failure maps to, or `None` when it must
+/// abort the calculation: a resource limit, a circular reference, or an
+/// internal failure.
+pub(crate) fn cell_error_code(error: &Error) -> Option<&'static str> {
+    const CODES: [&str; 7] = [
+        "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+    ];
+    match error {
+        Error::FormulaError(message) => Some(
+            CODES
+                .into_iter()
+                .find(|code| code == message)
+                .unwrap_or("#VALUE!"),
+        ),
+        Error::UnknownFunction { .. } => Some("#NAME?"),
+        Error::WrongArgCount { .. } => Some("#VALUE!"),
+        Error::InvalidCellReference(_)
+        | Error::InvalidRowNumber(_)
+        | Error::InvalidColumnNumber(_)
+        | Error::InvalidReference { .. } => Some("#REF!"),
+        _ => None,
+    }
+}
+
+/// Turns a failure into the error value it maps to
+/// ([`cell_error_code`]), or returns it when it must abort. An error value
+/// that a function passed on keeps its code, also one that
+/// [`cell_error_code`] does not list, such as #SPILL!.
+#[cold]
+fn error_into_value(error: Error) -> Result<CellValue> {
+    match error {
+        Error::FormulaError(code)
+            if code.starts_with('#') && !code.contains(char::is_whitespace) =>
+        {
+            Ok(CellValue::Error(code))
+        }
+        error => match cell_error_code(&error) {
+            Some(code) => Ok(CellValue::Error(code.to_string())),
+            None => Err(error),
+        },
+    }
+}
+
+/// Why SheetKit cannot calculate the parsed formula `expr`, or `None` when
+/// it can.
+///
+/// Reports unknown functions, defined names (a `#NAME?` literal, or a name
+/// such as `Rate1` that reads as a cell outside the grid), and references
+/// outside the grid. Array constants and structured references have no
+/// syntax tree: parsing them fails, so the caller classifies those.
+pub fn unsupported_reason(expr: &Expr) -> Option<&'static str> {
+    fn outside_grid(cell: &CellReference) -> bool {
+        !(1..=MAX_ROWS).contains(&cell.row) || column_name_to_number(&cell.col).is_err()
+    }
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Function { name, args } => {
+                if functions::resolve_function(name).is_none() {
+                    return Some("unknown function");
+                }
+                stack.extend(args);
             }
-            result => result,
+            Expr::Error(code) if code == "#NAME?" => return Some("defined name"),
+            Expr::CellRef(cell) if outside_grid(cell) => {
+                return Some("defined name or reference outside the grid");
+            }
+            Expr::Range { start, end } if outside_grid(start) || outside_grid(end) => {
+                return Some("defined name or reference outside the grid");
+            }
+            Expr::BinaryOp { left, right, .. } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            _ => {}
         }
     }
+    None
+}
+
+/// Bytes of the text that `value` holds.
+#[inline]
+fn text_bytes(value: &CellValue) -> u64 {
+    match value {
+        CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
+        CellValue::RichString(runs) => runs
+            .iter()
+            .map(|run| run.text.len() as u64)
+            .fold(0_u64, u64::saturating_add),
+        _ => 0,
+    }
+}
+
+/// `value` as a number result, or #NUM! when no cell can hold it (NaN and
+/// infinities).
+#[inline]
+pub(crate) fn finite_number(value: f64) -> CellValue {
+    if value.is_finite() {
+        CellValue::Number(value)
+    } else {
+        CellValue::Error("#NUM!".to_string())
+    }
+}
+
+/// `base` raised to `exponent` as Excel's `^` and POWER give it: 0^0 and
+/// results that are not real numbers or overflow are #NUM!, and 0 to a
+/// negative power is #DIV/0!.
+pub(crate) fn power(base: f64, exponent: f64) -> CellValue {
+    if base == 0.0 && exponent < 0.0 {
+        return CellValue::Error("#DIV/0!".to_string());
+    }
+    if base == 0.0 && exponent == 0.0 {
+        return CellValue::Error("#NUM!".to_string());
+    }
+    finite_number(base.powf(exponent))
 }
 
 /// The inner expression, operand, or left operand of a parenthesized,
@@ -1443,16 +1874,15 @@ pub fn reference_number(value: &CellValue) -> Option<f64> {
 }
 
 /// Coerce a CellValue to f64. Booleans become 0/1, empty becomes 0,
-/// numeric strings are parsed. Non-numeric strings yield an error.
+/// numeric strings are parsed. Other strings yield an error, also those that
+/// `f64` reads as NaN or an infinity, such as "nan", "inf", and "1e999".
 pub fn coerce_to_number(value: &CellValue) -> Result<f64> {
     match value {
         CellValue::Number(n) => Ok(*n),
         CellValue::Date(n) => Ok(*n),
         CellValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         CellValue::Empty => Ok(0.0),
-        CellValue::String(s) => s
-            .parse::<f64>()
-            .map_err(|_| Error::FormulaError(format!("cannot convert \"{}\" to number", Echo(s)))),
+        CellValue::String(s) => text_to_number(s),
         CellValue::Error(e) => Err(Error::FormulaError(e.clone())),
         CellValue::Formula { result, .. } => {
             if let Some(ref inner) = result {
@@ -1461,26 +1891,27 @@ pub fn coerce_to_number(value: &CellValue) -> Result<f64> {
                 Ok(0.0)
             }
         }
-        CellValue::RichString(runs) => {
-            let plain = crate::rich_text::rich_text_to_plain(runs);
-            plain.parse::<f64>().map_err(|_| {
-                Error::FormulaError(format!("cannot convert \"{}\" to number", Echo(&plain)))
-            })
-        }
+        CellValue::RichString(runs) => text_to_number(&crate::rich_text::rich_text_to_plain(runs)),
     }
 }
 
-/// Coerce a CellValue to a string.
+/// The finite number that `text` spells.
+fn text_to_number(text: &str) -> Result<f64> {
+    match text.parse::<f64>() {
+        Ok(number) if number.is_finite() => Ok(number),
+        _ => Err(Error::FormulaError(format!(
+            "cannot convert \"{}\" to number",
+            Echo(text)
+        ))),
+    }
+}
+
+/// Coerce a CellValue to a string. Numbers and dates use at most 15
+/// significant digits, in scientific notation from 1E+15 and below 1E-9.
 pub fn coerce_to_string(value: &CellValue) -> String {
     match value {
         CellValue::String(s) => s.clone(),
-        CellValue::Number(n) => {
-            if n.fract() == 0.0 && n.is_finite() {
-                format!("{}", *n as i64)
-            } else {
-                format!("{n}")
-            }
-        }
+        CellValue::Number(n) | CellValue::Date(n) => number_text(*n),
         CellValue::Bool(b) => {
             if *b {
                 "TRUE".to_string()
@@ -1490,7 +1921,6 @@ pub fn coerce_to_string(value: &CellValue) -> String {
         }
         CellValue::Empty => String::new(),
         CellValue::Error(e) => e.clone(),
-        CellValue::Date(n) => format!("{n}"),
         CellValue::Formula { result, .. } => {
             if let Some(ref inner) = result {
                 coerce_to_string(inner)
@@ -1500,6 +1930,29 @@ pub fn coerce_to_string(value: &CellValue) -> String {
         }
         CellValue::RichString(runs) => crate::rich_text::rich_text_to_plain(runs),
     }
+}
+
+/// The text of `number` as [`general_text`] gives it, without its decimal
+/// rounding for the numbers that need none.
+fn number_text(number: f64) -> String {
+    let magnitude = number.abs();
+    if number.fract() == 0.0 && magnitude < 1e15 {
+        return (number as i64).to_string();
+    }
+    if (1e-9..1e15).contains(&magnitude) {
+        // The shortest text that reads back as the number. With 15 digits or
+        // fewer it is also the number rounded to 15 digits.
+        let shortest = number.to_string();
+        let digits = shortest
+            .bytes()
+            .skip_while(|byte| matches!(byte, b'-' | b'0' | b'.'))
+            .filter(u8::is_ascii_digit)
+            .count();
+        if digits <= 15 {
+            return shortest;
+        }
+    }
+    general_text(number)
 }
 
 /// Coerce a CellValue to a boolean. Numbers: 0 is false, nonzero is true.
@@ -1541,98 +1994,125 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
 }
 
 /// Compare two CellValues for ordering. Uses Excel comparison semantics:
-/// numbers compare numerically, strings compare case-insensitively,
-/// mixed types rank as: empty < number < string < bool. Empty compares as
-/// 0 with a number, as "" with text, and as FALSE with a boolean.
-pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-
-    fn is_empty_text(value: &CellValue) -> bool {
-        match value {
-            CellValue::String(text) => text.is_empty(),
-            CellValue::RichString(runs) => runs.iter().all(|run| run.text.is_empty()),
-            _ => false,
-        }
-    }
-    match (lhs, rhs) {
-        (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => {
-            return 0.0_f64.partial_cmp(n).unwrap_or(Ordering::Equal);
-        }
-        (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => {
-            return n.partial_cmp(&0.0).unwrap_or(Ordering::Equal);
-        }
-        (CellValue::Empty, CellValue::String(_) | CellValue::RichString(_)) => {
-            return if is_empty_text(rhs) {
-                Ordering::Equal
-            } else {
-                Ordering::Less
-            };
-        }
-        (CellValue::String(_) | CellValue::RichString(_), CellValue::Empty) => {
-            return if is_empty_text(lhs) {
-                Ordering::Equal
-            } else {
-                Ordering::Greater
-            };
-        }
-        (CellValue::Empty, CellValue::Bool(b)) => return false.cmp(b),
-        (CellValue::Bool(b), CellValue::Empty) => return b.cmp(&false),
-        _ => {}
-    }
-
+/// numbers and dates compare as numbers of 15 significant digits, text
+/// compares without regard to Unicode case, and mixed types rank as: empty <
+/// number < string < bool. Empty compares as 0 with a number, as "" with
+/// text, and as FALSE with a boolean.
+pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> Ordering {
     fn type_rank(v: &CellValue) -> u8 {
         match v {
-            CellValue::Empty => 0,
+            CellValue::Empty | CellValue::Formula { .. } => 0,
             CellValue::Number(_) | CellValue::Date(_) => 1,
             CellValue::String(_) | CellValue::RichString(_) => 2,
             CellValue::Bool(_) => 3,
             CellValue::Error(_) => 4,
-            CellValue::Formula { .. } => 5,
         }
     }
-
-    let lr = type_rank(lhs);
-    let rr = type_rank(rhs);
-    if lr != rr {
-        return lr.cmp(&rr);
+    /// The text of a string cell, and "" for a blank one.
+    fn text(v: &CellValue) -> Cow<'_, str> {
+        match v {
+            CellValue::String(text) => Cow::Borrowed(text),
+            CellValue::RichString(runs) => Cow::Owned(crate::rich_text::rich_text_to_plain(runs)),
+            _ => Cow::Borrowed(""),
+        }
+    }
+    /// The value a formula cell holds.
+    fn cached(result: &Option<Box<CellValue>>) -> &CellValue {
+        result.as_deref().unwrap_or(&EMPTY_CELL)
     }
 
     match (lhs, rhs) {
-        (CellValue::Empty, CellValue::Empty) => Ordering::Equal,
-        (CellValue::Number(a), CellValue::Number(b))
-        | (CellValue::Date(a), CellValue::Date(b))
-        | (CellValue::Number(a), CellValue::Date(b))
-        | (CellValue::Date(a), CellValue::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        (CellValue::String(a), CellValue::String(b)) => compare_ignoring_ascii_case(a, b),
+        (CellValue::Number(a) | CellValue::Date(a), CellValue::Number(b) | CellValue::Date(b)) => {
+            compare_numbers(*a, *b)
+        }
+        (CellValue::String(a), CellValue::String(b)) => compare_text(a, b),
+        (CellValue::Formula { result, .. }, _) => compare_values(cached(result), rhs),
+        (_, CellValue::Formula { result, .. }) => compare_values(lhs, cached(result)),
+        (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => compare_numbers(0.0, *n),
+        (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => compare_numbers(*n, 0.0),
+        (CellValue::Empty, CellValue::Bool(b)) => false.cmp(b),
+        (CellValue::Bool(b), CellValue::Empty) => b.cmp(&false),
         (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
-        _ => Ordering::Equal,
+        (
+            CellValue::Empty | CellValue::String(_) | CellValue::RichString(_),
+            CellValue::Empty | CellValue::String(_) | CellValue::RichString(_),
+        ) => compare_text(&text(lhs), &text(rhs)),
+        _ => type_rank(lhs).cmp(&type_rank(rhs)),
     }
 }
 
-/// Orders `a` and `b` like their `to_ascii_lowercase` copies, without
-/// allocating them for every cell of a lookup range. Equal 8-byte words are
-/// skipped whole; only a word that differs, and the tail, are compared byte
-/// by byte.
-fn compare_ignoring_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
-    fn first_difference(left: &[u8], right: &[u8]) -> Option<std::cmp::Ordering> {
-        left.iter()
-            .zip(right)
-            .map(|(x, y)| x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()))
-            .find(|ordering| ordering.is_ne())
+/// Orders two numbers after rounding both to 15 significant digits, the
+/// precision Excel compares at. For callers of [`compare_values`] that have
+/// converted their operands already.
+#[inline]
+pub(crate) fn compare_numbers(a: f64, b: f64) -> Ordering {
+    // One unit of the 15th digit is at most 1e-14 of the value, so numbers
+    // further apart round to different ones in the same order.
+    if a == b || (a - b).abs() > 1e-14 * a.abs().max(b.abs()) {
+        return a.partial_cmp(&b).unwrap_or(Ordering::Equal);
     }
+    snap15(a).partial_cmp(&snap15(b)).unwrap_or(Ordering::Equal)
+}
 
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let common = a.len().min(b.len());
-    let (a_words, a_tail) = a[..common].as_chunks::<8>();
-    let (b_words, b_tail) = b[..common].as_chunks::<8>();
-    for (left, right) in a_words.iter().zip(b_words) {
-        if left != right {
-            if let Some(ordering) = first_difference(left, right) {
-                return ordering;
-            }
+/// Orders `a` and `b` by their characters after Unicode simple case folding,
+/// as [`compare_values`] orders text.
+///
+/// Allocates nothing, so that a lookup range costs no copy per cell. Equal
+/// 8-byte words are skipped whole; characters are folded only from the first
+/// place where the texts differ in more than ASCII case.
+pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
+    let (left, right) = (a.as_bytes(), b.as_bytes());
+    let common = left.len().min(right.len());
+    let mut at = 0;
+    while at < common {
+        let end = at + 8;
+        if end <= common && left[at..end] == right[at..end] {
+            at = end;
+            continue;
         }
+        let end = end.min(common);
+        for index in at..end {
+            let (x, y) = (left[index], right[index]);
+            if x.eq_ignore_ascii_case(&y) {
+                continue;
+            }
+            if x.is_ascii() && y.is_ascii() {
+                return x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+            }
+            // The bytes before `index` have the same character boundaries in
+            // both texts.
+            let start = (0..=index).rev().find(|&at| a.is_char_boundary(at));
+            let start = start.unwrap_or(0);
+            return a[start..]
+                .chars()
+                .map(fold_case)
+                .cmp(b[start..].chars().map(fold_case));
+        }
+        at = end;
     }
-    first_difference(a_tail, b_tail).unwrap_or_else(|| a.len().cmp(&b.len()))
+    left.len().cmp(&right.len())
+}
+
+/// The Unicode simple case folding of `c`.
+///
+/// Lowercasing the uppercase form also joins characters that share only an
+/// uppercase form, such as the two lowercase sigmas and the long s.
+/// Characters whose case mapping is longer than one character fold to
+/// themselves or their lowercase form, as simple folding defines.
+fn fold_case(c: char) -> char {
+    fn single(mut mapped: impl Iterator<Item = char>) -> Option<char> {
+        let first = mapped.next()?;
+        mapped.next().is_none().then_some(first)
+    }
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    // The dotless i shares its uppercase form with i but does not fold to it.
+    if c == '\u{131}' {
+        return c;
+    }
+    let upper = single(c.to_uppercase()).unwrap_or(c);
+    single(upper.to_lowercase()).unwrap_or(c)
 }
 
 /// A cell coordinate used as a node in the dependency graph.
@@ -1755,10 +2235,10 @@ fn visit_formula_dependencies(
 /// Unlike [`build_dependency_graph`], only edges between formula cells are
 /// stored (four bytes each), so a range over plain values adds no edges
 /// whatever its size. Dependency work is charged as described on
-/// [`FormulaLimits::operation_dependency_edges`](crate::formula::FormulaLimits::operation_dependency_edges)
-/// and queue work as in [`topological_sort`], whose tie order
-/// `(sheet name, row, column)` this function keeps. Cycles and duplicate
-/// coordinates return [`Error::CircularReference`].
+/// [`FormulaLimits::operation_dependency_edges`](crate::formula::FormulaLimits::operation_dependency_edges),
+/// and each push to and pop from the ready queue as one queue operation.
+/// Formulas ready at the same time come out by `(sheet name, row, column)`.
+/// Cycles and duplicate coordinates return [`Error::CircularReference`].
 pub(crate) fn order_formula_cells(
     formula_cells: &[(CellCoord, Expr)],
     budget: &FormulaBudget,
@@ -1864,7 +2344,7 @@ pub(crate) fn order_formula_cells(
         rank[idx as usize] = position as u32;
     }
 
-    // Kahn's algorithm, charged like `topological_sort_with_budget`.
+    // Kahn's algorithm.
     let mut queue: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
     queue
         .try_reserve(count)
@@ -1900,6 +2380,8 @@ pub(crate) fn order_formula_cells(
 
 /// Build a dependency graph from formula cells.
 /// Returns a map from each formula cell to the cells it depends on.
+///
+/// Not used by SheetKit itself; planned for removal in 2.0.
 pub fn build_dependency_graph(
     formula_cells: &[(CellCoord, String)],
 ) -> Result<HashMap<CellCoord, Vec<CellCoord>>> {
@@ -1914,6 +2396,8 @@ pub fn build_dependency_graph(
 
 /// Build a dependency graph from formula cells that have already been parsed.
 /// Returns a map from each formula cell to the cells it depends on.
+///
+/// Not used by SheetKit itself; planned for removal in 2.0.
 pub fn build_dependency_graph_from_parsed(
     formula_cells: &[(CellCoord, Expr)],
 ) -> Result<HashMap<CellCoord, Vec<CellCoord>>> {
@@ -2015,101 +2499,6 @@ fn extract_cell_refs(
     Ok(refs)
 }
 
-/// Topological sort of formula cells based on dependencies.
-/// Returns cells in evaluation order (dependencies first).
-/// Detects cycles and returns an error if found.
-pub fn topological_sort(
-    formula_cells: &[CellCoord],
-    deps: &HashMap<CellCoord, Vec<CellCoord>>,
-) -> Result<Vec<CellCoord>> {
-    let budget = FormulaBudget::secure_calculation();
-    topological_sort_with_budget(formula_cells, deps, &budget)
-}
-
-/// Deterministically sort formula cells while charging queue operations.
-pub(crate) fn topological_sort_with_budget(
-    formula_cells: &[CellCoord],
-    deps: &HashMap<CellCoord, Vec<CellCoord>>,
-    budget: &FormulaBudget,
-) -> Result<Vec<CellCoord>> {
-    let mut formula_set: HashSet<CellCoord> = HashSet::new();
-    formula_set
-        .try_reserve(formula_cells.len())
-        .map_err(|_| Error::Internal("formula ordering allocation failed".to_string()))?;
-    formula_set.extend(formula_cells.iter().cloned());
-
-    let mut in_degree: HashMap<CellCoord, usize> = HashMap::new();
-    let mut dependents: HashMap<CellCoord, Vec<CellCoord>> = HashMap::new();
-    in_degree
-        .try_reserve(formula_cells.len())
-        .map_err(|_| Error::Internal("formula ordering allocation failed".to_string()))?;
-    dependents
-        .try_reserve(formula_cells.len())
-        .map_err(|_| Error::Internal("formula ordering allocation failed".to_string()))?;
-
-    for cell in formula_cells {
-        in_degree.entry(cell.clone()).or_insert(0);
-    }
-
-    for (cell, cell_deps) in deps {
-        let dep_count = cell_deps.iter().filter(|d| formula_set.contains(d)).count();
-        in_degree.insert(cell.clone(), dep_count);
-        for dep in cell_deps {
-            if formula_set.contains(dep) {
-                let entries = dependents.entry(dep.clone()).or_default();
-                entries.try_reserve(1).map_err(|_| {
-                    Error::Internal("formula ordering allocation failed".to_string())
-                })?;
-                entries.push(cell.clone());
-            }
-        }
-    }
-
-    // Kahn's algorithm
-    let mut queue: BinaryHeap<Reverse<(String, u32, u32)>> = BinaryHeap::new();
-    queue
-        .try_reserve(formula_cells.len())
-        .map_err(|_| Error::Internal("formula ordering allocation failed".to_string()))?;
-    for (cell, degree) in &in_degree {
-        if *degree == 0 {
-            budget.charge_ready_queue_ops(1)?;
-            queue.push(Reverse((cell.sheet.clone(), cell.row, cell.col)));
-        }
-    }
-
-    let mut sorted = Vec::new();
-    sorted
-        .try_reserve_exact(formula_cells.len())
-        .map_err(|_| Error::Internal("formula ordering allocation failed".to_string()))?;
-    let mut visited = 0;
-
-    while let Some(Reverse((sheet, row, col))) = queue.pop() {
-        budget.charge_ready_queue_ops(1)?;
-        let cell = CellCoord { sheet, col, row };
-        sorted.push(cell.clone());
-        visited += 1;
-        if let Some(cell_dependents) = dependents.get(&cell) {
-            for dep in cell_dependents {
-                if let Some(deg) = in_degree.get_mut(dep) {
-                    *deg -= 1;
-                    if *deg == 0 {
-                        budget.charge_ready_queue_ops(1)?;
-                        queue.push(Reverse((dep.sheet.clone(), dep.row, dep.col)));
-                    }
-                }
-            }
-        }
-    }
-
-    if visited != formula_cells.len() {
-        return Err(Error::CircularReference {
-            cell: "multiple cells".to_string(),
-        });
-    }
-
-    Ok(sorted)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2135,7 +2524,7 @@ mod tests {
     }
 
     #[test]
-    fn string_comparison_matches_ascii_lowercased_copies() {
+    fn string_comparison_matches_lowercased_copies() {
         let words = [
             "",
             "a",
@@ -2163,7 +2552,7 @@ mod tests {
                         &CellValue::String(left.to_string()),
                         &CellValue::String(right.to_string())
                     ),
-                    left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase()),
+                    left.to_lowercase().cmp(&right.to_lowercase()),
                     "{left:?} vs {right:?}"
                 );
             }
@@ -2171,7 +2560,7 @@ mod tests {
     }
 
     #[test]
-    fn long_string_comparison_matches_ascii_lowercased_copies() {
+    fn long_string_comparison_matches_lowercased_copies() {
         const CHARS: [char; 10] = ['a', 'A', 'b', 'B', 'Z', '_', '[', '0', '\u{e9}', '\u{212a}'];
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = move |bound: u64| {
@@ -2207,7 +2596,7 @@ mod tests {
             for (a, b) in [(&left, &right), (&right, &left)] {
                 assert_eq!(
                     compare_values(&CellValue::String(a.clone()), &CellValue::String(b.clone())),
-                    a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
+                    a.to_lowercase().cmp(&b.to_lowercase()),
                     "{a:?} vs {b:?}"
                 );
             }
@@ -2246,74 +2635,6 @@ mod tests {
             "range_cell_count"
         );
         assert_eq!(provider.0.get(), 4);
-    }
-
-    #[test]
-    fn ready_queue_budget_is_cumulative_and_deterministic() {
-        let a = CellCoord {
-            sheet: "Sheet1".to_string(),
-            col: 1,
-            row: 1,
-        };
-        let b = CellCoord {
-            sheet: "Sheet1".to_string(),
-            col: 2,
-            row: 1,
-        };
-        let deps = HashMap::from([(a.clone(), vec![]), (b.clone(), vec![])]);
-        let limits = FormulaLimits {
-            operation_ready_queue_ops: 4,
-            ..FormulaLimits::secure_default()
-        };
-        let budget = FormulaBudget::for_calculation(limits).unwrap();
-        assert_eq!(
-            topological_sort_with_budget(&[b.clone(), a.clone()], &deps, &budget).unwrap(),
-            vec![a.clone(), b.clone()]
-        );
-
-        let limits = FormulaLimits {
-            operation_ready_queue_ops: 3,
-            ..FormulaLimits::secure_default()
-        };
-        let budget = FormulaBudget::for_calculation(limits).unwrap();
-        let error = topological_sort_with_budget(&[a, b], &deps, &budget).unwrap_err();
-        assert_eq!(
-            error.resource_metadata().unwrap().dimension_code(),
-            "operation_count"
-        );
-    }
-
-    #[test]
-    fn large_independent_graph_has_exact_bounded_queue_work() {
-        let cells: Vec<CellCoord> = (1..=1_024)
-            .rev()
-            .map(|row| CellCoord {
-                sheet: "Sheet1".to_string(),
-                col: 1,
-                row,
-            })
-            .collect();
-        let deps: HashMap<CellCoord, Vec<CellCoord>> = cells
-            .iter()
-            .cloned()
-            .map(|cell| (cell, Vec::new()))
-            .collect();
-        let limits = FormulaLimits {
-            operation_ready_queue_ops: 2_048,
-            ..FormulaLimits::secure_default()
-        };
-        let budget = FormulaBudget::for_calculation(limits).unwrap();
-        let sorted = topological_sort_with_budget(&cells, &deps, &budget).unwrap();
-        assert_eq!((sorted[0].row, sorted[1_023].row), (1, 1_024));
-
-        let limits = FormulaLimits {
-            operation_ready_queue_ops: 2_047,
-            ..FormulaLimits::secure_default()
-        };
-        let budget = FormulaBudget::for_calculation(limits).unwrap();
-        let error = topological_sort_with_budget(&cells, &deps, &budget).unwrap_err();
-        let metadata = error.resource_metadata().unwrap();
-        assert_eq!((metadata.limit(), metadata.observed()), (2_047, 2_048));
     }
 
     #[test]
@@ -2395,6 +2716,64 @@ mod tests {
         .unwrap()
     }
 
+    fn queue_limits(operations: u64) -> FormulaBudget {
+        FormulaBudget::for_calculation(FormulaLimits {
+            operation_ready_queue_ops: operations,
+            ..FormulaLimits::secure_default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn ready_queue_budget_is_cumulative_and_deterministic() {
+        let cells = parsed_formula_cells(&[(2, 1, "1"), (1, 1, "2")]);
+        assert_eq!(
+            order_formula_cells(&cells, &queue_limits(4)).unwrap(),
+            [1, 0]
+        );
+        let error = order_formula_cells(&cells, &queue_limits(3)).unwrap_err();
+        assert_eq!(
+            error.resource_metadata().unwrap().dimension_code(),
+            "operation_count"
+        );
+    }
+
+    #[test]
+    fn large_independent_graph_has_exact_bounded_queue_work() {
+        let cells: Vec<(u32, u32, &str)> = (1..=1_024).rev().map(|row| (1, row, "1")).collect();
+        let cells = parsed_formula_cells(&cells);
+        let order = order_formula_cells(&cells, &queue_limits(2_048)).unwrap();
+        assert!(order.into_iter().eq((0..1_024).rev()));
+
+        let error = order_formula_cells(&cells, &queue_limits(2_047)).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!((metadata.limit(), metadata.observed()), (2_047, 2_048));
+    }
+
+    /// The order that [`order_formula_cells`] must give, from the full graph:
+    /// repeatedly the first cell by (sheet, row, column) whose formula
+    /// dependencies all come before it.
+    fn reference_order(
+        cells: &[CellCoord],
+        deps: &HashMap<CellCoord, Vec<CellCoord>>,
+    ) -> Vec<CellCoord> {
+        let mut sorted: Vec<CellCoord> = Vec::new();
+        while sorted.len() < cells.len() {
+            let next = cells
+                .iter()
+                .filter(|cell| !sorted.contains(cell))
+                .filter(|cell| {
+                    deps[*cell]
+                        .iter()
+                        .all(|dep| !cells.contains(dep) || sorted.contains(dep))
+                })
+                .min_by_key(|cell| (&cell.sheet, cell.row, cell.col))
+                .expect("the graph should have no cycle");
+            sorted.push(next.clone());
+        }
+        sorted
+    }
+
     #[test]
     fn formula_order_matches_the_full_graph_order() {
         let cells = parsed_formula_cells(&[
@@ -2408,7 +2787,7 @@ mod tests {
         let order = order_formula_cells(&cells, &FormulaBudget::secure_calculation()).unwrap();
         let graph = build_dependency_graph_from_parsed(&cells).unwrap();
         let coords: Vec<CellCoord> = cells.iter().map(|(coord, _)| coord.clone()).collect();
-        let expected = topological_sort(&coords, &graph).unwrap();
+        let expected = reference_order(&coords, &graph);
         let actual: Vec<CellCoord> = order.iter().map(|&idx| coords[idx].clone()).collect();
         assert_eq!(actual, expected);
     }
@@ -2512,33 +2891,6 @@ mod tests {
     // -- Literal evaluation --
 
     #[test]
-    fn eval_number_literal() {
-        let snap = make_snapshot();
-        let result = evaluate(&Expr::Number(42.0), &snap).unwrap();
-        assert_eq!(result, CellValue::Number(42.0));
-    }
-
-    #[test]
-    fn eval_string_literal() {
-        let snap = make_snapshot();
-        let result = evaluate(&Expr::String("hello".to_string()), &snap).unwrap();
-        assert_eq!(result, CellValue::String("hello".to_string()));
-    }
-
-    #[test]
-    fn eval_bool_literal() {
-        let snap = make_snapshot();
-        assert_eq!(
-            evaluate(&Expr::Bool(true), &snap).unwrap(),
-            CellValue::Bool(true)
-        );
-        assert_eq!(
-            evaluate(&Expr::Bool(false), &snap).unwrap(),
-            CellValue::Bool(false)
-        );
-    }
-
-    #[test]
     fn eval_error_literal() {
         let snap = make_snapshot();
         let result = evaluate(&Expr::Error("#N/A".to_string()), &snap).unwrap();
@@ -2554,48 +2906,51 @@ mod tests {
 
     // -- Binary operations --
 
-    #[test]
-    fn eval_add() {
-        let snap = make_snapshot();
+    fn eval_numbers(op: BinaryOperator, left: f64, right: f64) -> CellValue {
         let expr = Expr::BinaryOp {
-            op: BinaryOperator::Add,
-            left: Box::new(Expr::Number(10.0)),
-            right: Box::new(Expr::Number(5.0)),
+            op,
+            left: Box::new(Expr::Number(left)),
+            right: Box::new(Expr::Number(right)),
         };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Number(15.0));
+        evaluate(&expr, &make_snapshot()).unwrap()
     }
 
     #[test]
-    fn eval_sub() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Sub,
-            left: Box::new(Expr::Number(10.0)),
-            right: Box::new(Expr::Number(3.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Number(7.0));
+    fn arithmetic_operators() {
+        for (op, left, right, expected) in [
+            (BinaryOperator::Add, 10.0, 5.0, 15.0),
+            (BinaryOperator::Sub, 10.0, 3.0, 7.0),
+            (BinaryOperator::Mul, 4.0, 5.0, 20.0),
+            (BinaryOperator::Div, 20.0, 4.0, 5.0),
+            (BinaryOperator::Pow, 2.0, 10.0, 1024.0),
+        ] {
+            assert_eq!(
+                eval_numbers(op, left, right),
+                CellValue::Number(expected),
+                "{op:?}"
+            );
+        }
     }
 
     #[test]
-    fn eval_mul() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Mul,
-            left: Box::new(Expr::Number(4.0)),
-            right: Box::new(Expr::Number(3.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Number(12.0));
-    }
-
-    #[test]
-    fn eval_div() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Div,
-            left: Box::new(Expr::Number(10.0)),
-            right: Box::new(Expr::Number(4.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Number(2.5));
+    fn comparison_operators() {
+        // Results for a smaller, an equal, and a larger left operand.
+        for (op, expected) in [
+            (BinaryOperator::Eq, [false, true, false]),
+            (BinaryOperator::Ne, [true, false, true]),
+            (BinaryOperator::Lt, [true, false, false]),
+            (BinaryOperator::Le, [true, true, false]),
+            (BinaryOperator::Gt, [false, false, true]),
+            (BinaryOperator::Ge, [false, true, true]),
+        ] {
+            for (left, expected) in [3.0, 5.0, 7.0].into_iter().zip(expected) {
+                assert_eq!(
+                    eval_numbers(op, left, 5.0),
+                    CellValue::Bool(expected),
+                    "{left} {op:?} 5"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2610,17 +2965,6 @@ mod tests {
             evaluate(&expr, &snap).unwrap(),
             CellValue::Error("#DIV/0!".to_string())
         );
-    }
-
-    #[test]
-    fn eval_pow() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Pow,
-            left: Box::new(Expr::Number(2.0)),
-            right: Box::new(Expr::Number(10.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Number(1024.0));
     }
 
     #[test]
@@ -2646,72 +2990,6 @@ mod tests {
             evaluate(&expr, &snap).unwrap(),
             CellValue::String("hello world".to_string())
         );
-    }
-
-    #[test]
-    fn eval_eq() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Eq,
-            left: Box::new(Expr::Number(5.0)),
-            right: Box::new(Expr::Number(5.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
-    }
-
-    #[test]
-    fn eval_ne() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Ne,
-            left: Box::new(Expr::Number(5.0)),
-            right: Box::new(Expr::Number(3.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
-    }
-
-    #[test]
-    fn eval_lt() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Lt,
-            left: Box::new(Expr::Number(3.0)),
-            right: Box::new(Expr::Number(5.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
-    }
-
-    #[test]
-    fn eval_le() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Le,
-            left: Box::new(Expr::Number(5.0)),
-            right: Box::new(Expr::Number(5.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
-    }
-
-    #[test]
-    fn eval_gt() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Gt,
-            left: Box::new(Expr::Number(5.0)),
-            right: Box::new(Expr::Number(3.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
-    }
-
-    #[test]
-    fn eval_ge() {
-        let snap = make_snapshot();
-        let expr = Expr::BinaryOp {
-            op: BinaryOperator::Ge,
-            left: Box::new(Expr::Number(5.0)),
-            right: Box::new(Expr::Number(5.0)),
-        };
-        assert_eq!(evaluate(&expr, &snap).unwrap(), CellValue::Bool(true));
     }
 
     // -- Unary operations --
@@ -2822,8 +3100,10 @@ mod tests {
         snap.set_cell("Sheet1", 1, 2, CellValue::Error("#DIV/0!".to_string()));
         let expr = parse_formula("SUM(A1:A2)").unwrap();
 
-        let error = evaluate(&expr, &snap).unwrap_err();
-        assert!(error.to_string().contains("#DIV/0!"));
+        assert_eq!(
+            evaluate(&expr, &snap).unwrap(),
+            CellValue::Error("#DIV/0!".to_string())
+        );
     }
 
     #[test]
@@ -3024,6 +3304,7 @@ mod tests {
     fn native_recursion_ceiling_is_exact_and_leaves_the_evaluator_usable() {
         let mut snap = make_snapshot();
         // A1 = A2, ..., A4 = A5, A5 = 7: four links of referenced formulas.
+        // B1 = B2, ..., B4 = B1: a cycle of four links.
         for row in 1..=4 {
             snap.set_cell(
                 "Sheet1",
@@ -3031,6 +3312,15 @@ mod tests {
                 row,
                 CellValue::Formula {
                     expr: format!("A{}", row + 1),
+                    result: None,
+                },
+            );
+            snap.set_cell(
+                "Sheet1",
+                2,
+                row,
+                CellValue::Formula {
+                    expr: format!("B{}", row % 4 + 1),
                     result: None,
                 },
             );
@@ -3047,36 +3337,168 @@ mod tests {
         // A link is a cell reference frame and the referenced expression.
         let chain =
             |links: u64| (links + 1) * EXPR_FRAME_WEIGHT + links * CELL_REFERENCE_FRAME_WEIGHT;
-        let cases = [
-            (
-                nested(5),
-                nested(6),
-                nesting(5),
-                nesting(5) + FUNCTION_FRAME_WEIGHT,
-            ),
-            (
-                parse_formula("A2").unwrap(),
-                parse_formula("A1").unwrap(),
-                chain(3),
-                chain(3) + CELL_REFERENCE_FRAME_WEIGHT,
-            ),
-        ];
-        for (at_limit, over, limit, observed) in cases {
-            let mut evaluator = Evaluator::new(&snap).with_native_recursion_limit(limit);
-            let value = evaluator.eval_expr(&at_limit).unwrap();
-            assert!(matches!(value, CellValue::Number(_)), "{at_limit:?}");
+        let limit = nesting(5);
+        let mut evaluator = Evaluator::new(&snap).with_native_recursion_limit(limit);
+        let value = evaluator.eval_expr(&nested(5)).unwrap();
+        assert_eq!(value, CellValue::Number(1.0));
+        let error = evaluator.eval_expr(&nested(6)).unwrap_err();
+        let metadata = error.resource_metadata().unwrap();
+        assert_eq!(metadata.operation_code(), "formula_calculate");
+        assert_eq!(metadata.dimension_code(), "nesting_depth");
+        assert_eq!(metadata.stage_code(), Some("calculate"));
+        assert_eq!(
+            (metadata.limit(), metadata.observed()),
+            (limit, limit + FUNCTION_FRAME_WEIGHT)
+        );
+        // The failed evaluation released its frames, cells, and context.
+        assert_eq!(evaluator.eval_expr(&nested(5)).unwrap(), value);
+        assert_eq!(evaluator.native_depth, 0);
+        assert!(evaluator.eval_stack.is_empty() && evaluator.cell_contexts.is_empty());
 
-            let error = evaluator.eval_expr(&over).unwrap_err();
-            let metadata = error.resource_metadata().unwrap();
-            assert_eq!(metadata.operation_code(), "formula_calculate");
-            assert_eq!(metadata.dimension_code(), "nesting_depth");
-            assert_eq!(metadata.stage_code(), Some("calculate"));
-            assert_eq!((metadata.limit(), metadata.observed()), (limit, observed));
-
-            // The failed evaluation released its frames, cells, and context.
-            assert_eq!(evaluator.eval_expr(&at_limit).unwrap(), value);
+        // Referenced formulas do not add up: with room for two links, a
+        // chain of four still evaluates and a cycle of four is still found.
+        let mut evaluator = Evaluator::new(&snap).with_native_recursion_limit(chain(2));
+        let first = parse_formula("A1").unwrap();
+        for _ in 0..2 {
+            assert_eq!(evaluator.eval_expr(&first).unwrap(), CellValue::Number(7.0));
+            assert!(matches!(
+                evaluator.eval_expr(&parse_formula("B1").unwrap()),
+                Err(Error::CircularReference { .. })
+            ));
             assert_eq!(evaluator.native_depth, 0);
             assert!(evaluator.eval_stack.is_empty() && evaluator.cell_contexts.is_empty());
+        }
+
+        // Without room for one referenced formula, the evaluation fails.
+        let one_cell = CELL_REFERENCE_FRAME_WEIGHT + EXPR_FRAME_WEIGHT;
+        let mut evaluator = Evaluator::new(&snap).with_native_recursion_limit(one_cell - 1);
+        let error = evaluator.eval_expr(&first).unwrap_err();
+        assert_eq!(error.resource_metadata().unwrap().observed(), one_cell);
+    }
+
+    #[test]
+    fn number_text_shortcuts_match_the_general_format() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for case in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // Up to 19 digits around every threshold, and arbitrary numbers.
+            let scaled = (state >> (case % 60)) as f64 / 10_f64.powi(case % 27);
+            for number in [scaled, -scaled, f64::from_bits(state)] {
+                if number.is_finite() {
+                    assert_eq!(number_text(number), general_text(number), "{number:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_folds_unicode_case_one_character_at_a_time() {
+        let same = [
+            ("\u{c9}", "\u{e9}"),
+            ("\u{39f}\u{3a3}", "\u{3bf}\u{3c2}"),
+            ("\u{3c3}", "\u{3c2}"),
+            ("\u{1e9e}", "\u{df}"),
+            ("\u{17f}", "S"),
+            ("\u{b5}", "\u{3bc}"),
+            ("\u{212a}elvin", "KELVIN"),
+            ("prefix12\u{416}", "PREFIX12\u{436}"),
+        ];
+        for (a, b) in same {
+            assert_eq!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
+            assert_eq!(compare_text(b, a), Ordering::Equal, "{b:?} {a:?}");
+        }
+        for (a, b) in [
+            ("i", "\u{131}"),
+            ("i\u{307}", "\u{130}"),
+            ("ss", "\u{df}"),
+            ("prefix12\u{436}", "PREFIX12\u{417}\u{416}"),
+        ] {
+            assert_ne!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
+            assert_eq!(compare_text(a, b), compare_text(b, a).reverse());
+        }
+    }
+
+    #[test]
+    fn rich_text_compares_as_its_plain_text() {
+        let rich = |text: &str| {
+            CellValue::RichString(vec![crate::rich_text::RichTextRun {
+                text: text.to_string(),
+                font: None,
+                size: None,
+                bold: false,
+                italic: false,
+                color: None,
+            }])
+        };
+        let plain = CellValue::String("b".to_string());
+        assert_eq!(compare_values(&rich("B"), &plain), Ordering::Equal);
+        assert_eq!(compare_values(&rich("a"), &plain), Ordering::Less);
+        assert_eq!(compare_values(&rich("a"), &rich("b")), Ordering::Less);
+        assert_eq!(
+            compare_values(&rich(""), &CellValue::Empty),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn failures_map_to_cell_errors_or_abort() {
+        for (error, code) in [
+            (Error::FormulaError("#N/A".to_string()), Some("#N/A")),
+            (Error::FormulaError("bad text".to_string()), Some("#VALUE!")),
+            (
+                Error::UnknownFunction {
+                    name: "F".to_string(),
+                },
+                Some("#NAME?"),
+            ),
+            (Error::InvalidColumnNumber(20_000), Some("#REF!")),
+            (Error::InvalidRowNumber(0), Some("#REF!")),
+            (Error::Internal("empty formula".to_string()), None),
+            (
+                Error::CircularReference {
+                    cell: "A1".to_string(),
+                },
+                None,
+            ),
+        ] {
+            assert_eq!(cell_error_code(&error), code, "{error}");
+        }
+    }
+
+    #[test]
+    fn unsupported_formulas_are_classified() {
+        for formula in [
+            "SUM(A1:A3)+IFERROR(B1,-2%)",
+            "_xlfn.IFS(A1,1)",
+            "#N/A",
+            "Sheet2!XFD1048576",
+        ] {
+            let expr = parse_formula(formula).unwrap();
+            assert_eq!(unsupported_reason(&expr), None, "{formula}");
+        }
+        for (formula, reason) in [
+            ("1+(-SUM(_xlfn.XLOOKUP(1,A1,B1)))", "unknown function"),
+            ("SUM(1,#NAME?)", "defined name"),
+        ] {
+            let expr = parse_formula(formula).unwrap();
+            assert_eq!(unsupported_reason(&expr), Some(reason), "{formula}");
+        }
+        let outside = |col: &str, row| {
+            Expr::CellRef(CellReference {
+                col: col.to_string(),
+                row,
+                abs_col: false,
+                abs_row: false,
+                sheet: None,
+            })
+        };
+        for expr in [outside("RATE", 1), outside("A", 0), outside("A", 1_048_577)] {
+            assert_eq!(
+                unsupported_reason(&expr),
+                Some("defined name or reference outside the grid")
+            );
         }
     }
 
@@ -3114,9 +3536,10 @@ mod tests {
     fn eval_unknown_function() {
         let snap = make_snapshot();
         let expr = parse_formula("NONEXISTENT(1)").unwrap();
-        let result = evaluate(&expr, &snap);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("unknown function"));
+        assert_eq!(
+            evaluate(&expr, &snap).unwrap(),
+            CellValue::Error("#NAME?".to_string())
+        );
     }
 
     #[test]
@@ -3196,9 +3619,10 @@ mod tests {
     fn eval_wrong_arg_count() {
         let snap = make_snapshot();
         let expr = parse_formula("ABS(1,2)").unwrap();
-        let result = evaluate(&expr, &snap);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("expects"));
+        assert_eq!(
+            evaluate(&expr, &snap).unwrap(),
+            CellValue::Error("#VALUE!".to_string())
+        );
     }
 
     #[test]
@@ -3267,91 +3691,6 @@ mod tests {
         assert!(refs.contains(&coord("Sheet1", 2, 3))); // B3
         assert!(refs.contains(&coord("Sheet1", 3, 1))); // C1
         assert_eq!(refs.len(), 5);
-    }
-
-    #[test]
-    fn test_topological_sort_linear_chain() {
-        // A2 = A1 + 1, A3 = A2 + 1 (A1 is a value, not a formula)
-        let formula_cells = vec![coord("Sheet1", 1, 2), coord("Sheet1", 1, 3)];
-        let mut deps = HashMap::new();
-        deps.insert(coord("Sheet1", 1, 2), vec![coord("Sheet1", 1, 1)]); // A2 depends on A1 (value)
-        deps.insert(
-            coord("Sheet1", 1, 3),
-            vec![coord("Sheet1", 1, 2)], // A3 depends on A2 (formula)
-        );
-        let sorted = topological_sort(&formula_cells, &deps).unwrap();
-        assert_eq!(sorted.len(), 2);
-        // A2 must come before A3
-        let pos_a2 = sorted
-            .iter()
-            .position(|c| *c == coord("Sheet1", 1, 2))
-            .unwrap();
-        let pos_a3 = sorted
-            .iter()
-            .position(|c| *c == coord("Sheet1", 1, 3))
-            .unwrap();
-        assert!(pos_a2 < pos_a3);
-    }
-
-    #[test]
-    fn test_topological_sort_diamond() {
-        // A1 = B1 + C1, B1 = D1, C1 = D1
-        // D1 is a value, so formula_cells = [A1, B1, C1]
-        let formula_cells = vec![
-            coord("Sheet1", 1, 1), // A1
-            coord("Sheet1", 2, 1), // B1
-            coord("Sheet1", 3, 1), // C1
-        ];
-        let mut deps = HashMap::new();
-        deps.insert(
-            coord("Sheet1", 1, 1),
-            vec![coord("Sheet1", 2, 1), coord("Sheet1", 3, 1)],
-        );
-        deps.insert(coord("Sheet1", 2, 1), vec![coord("Sheet1", 4, 1)]); // D1 value
-        deps.insert(coord("Sheet1", 3, 1), vec![coord("Sheet1", 4, 1)]); // D1 value
-
-        let sorted = topological_sort(&formula_cells, &deps).unwrap();
-        assert_eq!(sorted.len(), 3);
-        let pos_a1 = sorted
-            .iter()
-            .position(|c| *c == coord("Sheet1", 1, 1))
-            .unwrap();
-        let pos_b1 = sorted
-            .iter()
-            .position(|c| *c == coord("Sheet1", 2, 1))
-            .unwrap();
-        let pos_c1 = sorted
-            .iter()
-            .position(|c| *c == coord("Sheet1", 3, 1))
-            .unwrap();
-        // B1 and C1 must come before A1
-        assert!(pos_b1 < pos_a1);
-        assert!(pos_c1 < pos_a1);
-    }
-
-    #[test]
-    fn test_topological_sort_cycle_detection() {
-        // A1 = B1, B1 = A1
-        let formula_cells = vec![coord("Sheet1", 1, 1), coord("Sheet1", 2, 1)];
-        let mut deps = HashMap::new();
-        deps.insert(coord("Sheet1", 1, 1), vec![coord("Sheet1", 2, 1)]);
-        deps.insert(coord("Sheet1", 2, 1), vec![coord("Sheet1", 1, 1)]);
-
-        let result = topological_sort(&formula_cells, &deps);
-        assert!(result.is_err());
-        let err_str = result.unwrap_err().to_string();
-        assert!(
-            err_str.contains("circular reference"),
-            "expected circular reference error, got: {err_str}"
-        );
-    }
-
-    #[test]
-    fn test_topological_sort_no_formulas() {
-        let formula_cells: Vec<CellCoord> = vec![];
-        let deps: HashMap<CellCoord, Vec<CellCoord>> = HashMap::new();
-        let sorted = topological_sort(&formula_cells, &deps).unwrap();
-        assert!(sorted.is_empty());
     }
 
     #[test]

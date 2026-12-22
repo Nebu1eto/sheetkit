@@ -298,8 +298,13 @@ fn nested_cross_sheet_chain_restores_each_context() {
 fn context_is_restored_after_an_error_in_a_referenced_formula() {
     let mut snapshot = two_sheet_snapshot();
     snapshot.set_cell("Sheet2", 5, 1, formula("NOSUCHFUNCTION(1)"));
+    snapshot.set_cell("Sheet2", 5, 2, formula("E2"));
     let expr = parse_formula("Sheet2!E1").unwrap();
     let mut evaluator = Evaluator::new(&snapshot);
+    assert_eq!(evaluator.eval_expr(&expr).unwrap(), error("#NAME?"));
+    assert_eq!(evaluator.current_sheet(), "Sheet1");
+    // A cycle abandons the evaluation from inside the other sheet.
+    let expr = parse_formula("Sheet2!E2").unwrap();
     assert!(evaluator.eval_expr(&expr).is_err());
     assert_eq!(evaluator.current_sheet(), "Sheet1");
     let expr = parse_formula("A1").unwrap();
@@ -390,15 +395,20 @@ fn direct_scalar_arguments_keep_coercion() {
         eval_in(&snapshot, "SUM(A1:A2,1)").unwrap(),
         CellValue::Number(12.0)
     );
-    assert!(eval_in(&snapshot, "SUM(\"x\")").is_err());
+    assert_eq!(eval_in(&snapshot, "SUM(\"x\")").unwrap(), error("#VALUE!"));
 }
 
 #[test]
 fn errors_inside_aggregated_ranges_still_propagate() {
     let mut snapshot = aggregate_snapshot();
     snapshot.set_cell("Sheet1", 1, 2, error("#DIV/0!"));
-    assert!(eval_in(&snapshot, "AVERAGE(A1:A6)").is_err());
-    assert!(eval_in(&snapshot, "SUM(A2)").is_err());
+    for formula in ["AVERAGE(A1:A6)", "SUM(A2)"] {
+        assert_eq!(
+            eval_in(&snapshot, formula).unwrap(),
+            error("#DIV/0!"),
+            "{formula}"
+        );
+    }
 }
 
 // F-F3: WORKDAY holiday handling must scale and charge evaluation work.

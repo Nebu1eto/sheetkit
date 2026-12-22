@@ -3,7 +3,7 @@
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_bool, Evaluator};
+use crate::formula::eval::{coerce_to_bool, compare_values, Evaluator};
 use crate::formula::functions::{check_arg_count, FlatArgs};
 
 /// TRUE() - returns boolean TRUE.
@@ -18,29 +18,24 @@ pub fn fn_false(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Bool(false))
 }
 
-/// IFERROR(value, value_if_error) - returns value_if_error if the first arg is an error.
+/// IFERROR(value, value_if_error) - returns value_if_error if the first arg
+/// is an error value. A failure that aborts the calculation, such as a
+/// resource limit or a circular reference, is not replaced.
 pub fn fn_iferror(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IFERROR", args, 2, 2)?;
-    match ctx.eval_expr(&args[0]) {
-        Ok(CellValue::Error(_)) | Err(_) => ctx.eval_expr(&args[1]),
-        Ok(v) => Ok(v),
+    match ctx.eval_expr(&args[0])? {
+        CellValue::Error(_) => ctx.eval_expr(&args[1]),
+        value => Ok(value),
     }
 }
 
 /// IFNA(value, value_if_na) - returns value_if_na if the first arg is #N/A.
+/// Failures that abort the calculation are not replaced, as in IFERROR.
 pub fn fn_ifna(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IFNA", args, 2, 2)?;
-    match ctx.eval_expr(&args[0]) {
-        Ok(CellValue::Error(ref e)) if e == "#N/A" => ctx.eval_expr(&args[1]),
-        Ok(v) => Ok(v),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("#N/A") {
-                ctx.eval_expr(&args[1])
-            } else {
-                Err(e)
-            }
-        }
+    match ctx.eval_expr(&args[0])? {
+        CellValue::Error(error) if error == "#N/A" => ctx.eval_expr(&args[1]),
+        value => Ok(value),
     }
 }
 
@@ -64,7 +59,8 @@ pub fn fn_ifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Error("#N/A".to_string()))
 }
 
-/// SWITCH(expression, value1, result1, \[value2, result2\], ..., \[default\]) - matches a value.
+/// SWITCH(expression, value1, result1, \[value2, result2\], ..., \[default\]) - matches a value,
+/// comparing like the `=` operator.
 pub fn fn_switch(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if args.len() < 3 {
         return Err(Error::WrongArgCount {
@@ -83,7 +79,7 @@ pub fn fn_switch(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let mut i = 1;
     while i + 1 < pairs_end {
         let case_val = ctx.eval_expr(&args[i])?;
-        if values_equal(&expr_val, &case_val) {
+        if compare_values(&expr_val, &case_val).is_eq() {
             return ctx.eval_expr(&args[i + 1]);
         }
         i += 2;
@@ -93,16 +89,6 @@ pub fn fn_switch(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         ctx.eval_expr(&args[args.len() - 1])
     } else {
         Ok(CellValue::Error("#N/A".to_string()))
-    }
-}
-
-fn values_equal(a: &CellValue, b: &CellValue) -> bool {
-    match (a, b) {
-        (CellValue::Number(x), CellValue::Number(y)) => (x - y).abs() < f64::EPSILON,
-        (CellValue::String(x), CellValue::String(y)) => x.eq_ignore_ascii_case(y),
-        (CellValue::Bool(x), CellValue::Bool(y)) => x == y,
-        (CellValue::Empty, CellValue::Empty) => true,
-        _ => false,
     }
 }
 
@@ -127,29 +113,13 @@ pub fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formula::eval::{evaluate, CellSnapshot, Evaluator};
+    use crate::formula::eval::{evaluate, CellSnapshot};
     use crate::formula::parser::parse_formula;
 
     fn eval(formula: &str) -> CellValue {
         let snap = CellSnapshot::new("Sheet1".to_string());
         let expr = parse_formula(formula).unwrap();
         evaluate(&expr, &snap).unwrap()
-    }
-
-    #[test]
-    fn test_true_function() {
-        let snap = CellSnapshot::new("Sheet1".to_string());
-        let mut evaluator = Evaluator::new(&snap);
-        let result = fn_true(&[], &mut evaluator).unwrap();
-        assert_eq!(result, CellValue::Bool(true));
-    }
-
-    #[test]
-    fn test_false_function() {
-        let snap = CellSnapshot::new("Sheet1".to_string());
-        let mut evaluator = Evaluator::new(&snap);
-        let result = fn_false(&[], &mut evaluator).unwrap();
-        assert_eq!(result, CellValue::Bool(false));
     }
 
     #[test]

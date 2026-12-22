@@ -3,9 +3,8 @@
 //!
 //! Each body below is a copy of the function of the same name as it was
 //! before range reads skipped empty cells: every range is materialized with
-//! [`Evaluator::expand_range`], [`Evaluator::flatten_args_to_values`] or
-//! [`collect_criteria_range_values`], which stay unchanged. Only the
-//! visibility of each signature differs. Tests select these bodies with
+//! [`Evaluator::expand_range`], directly or through [`flat_values`] and
+//! [`argument_values`]. Only the visibility of each signature differs. Tests select these bodies with
 //! `RangeReadMode::Reference` and compare every other mode against them.
 //!
 //! The bodies follow Excel's blank-cell rules in the same way as the
@@ -29,15 +28,43 @@ use crate::formula::functions::conversion::{
 use crate::formula::functions::date_time::{is_serial_weekday, workday_date, workday_serial};
 use crate::formula::functions::engineering::{format_complex, parse_complex};
 use crate::formula::functions::{
-    chars_equal_case_insensitive, check_arg_count, collect_criteria_range_values, is_empty_text,
-    matches_prepared_criteria, prepare_criteria, tokenize_wildcard_pattern,
-    wildcard_pattern_token_count, FunctionFn, WildcardToken,
+    chars_equal_case_insensitive, check_arg_count, is_empty_text, matches_prepared_criteria,
+    prepare_criteria, strip_function_prefix, tokenize_wildcard_pattern,
+    wildcard_pattern_token_count, Builtin, FunctionFn, WildcardToken,
 };
 use crate::utils::cell_ref::column_name_to_number;
 
+/// `builtin`, the function called `name`, with its dense body when it reads
+/// ranges.
+pub(crate) fn substitute(name: &str, builtin: Builtin) -> Builtin {
+    let name = name.to_ascii_uppercase();
+    Builtin {
+        func: lookup(strip_function_prefix(&name)).unwrap_or(builtin.func),
+        ..builtin
+    }
+}
+
+/// The value of every argument in order, each range expanded row by row.
+fn flat_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<CellValue>> {
+    let mut values = Vec::new();
+    for arg in args {
+        values.extend(argument_values(arg, ctx)?);
+    }
+    Ok(values)
+}
+
+/// The values of one argument: the cells of a range, or the one value of any
+/// other expression.
+fn argument_values(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
+    match arg {
+        Expr::Range { start, end } => ctx.expand_range(start, end),
+        _ => Ok(vec![ctx.eval_expr(arg)?]),
+    }
+}
+
 /// Returns the dense body of a function that reads ranges, or `None` for
 /// functions whose code did not change.
-pub(crate) fn lookup(name: &str) -> Option<FunctionFn> {
+fn lookup(name: &str) -> Option<FunctionFn> {
     match name {
         "COUNT" => Some(fn_count),
         "COUNTA" => Some(fn_counta),
@@ -147,7 +174,7 @@ pub(crate) fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
 
 pub(crate) fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTA", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     let count = values
         .iter()
         .filter(|v| !matches!(v, CellValue::Empty))
@@ -157,7 +184,7 @@ pub(crate) fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
 
 pub(crate) fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AND", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     if values.iter().all(|v| matches!(v, CellValue::Empty)) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
@@ -174,7 +201,7 @@ pub(crate) fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 pub(crate) fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("OR", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     if values.iter().all(|v| matches!(v, CellValue::Empty)) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
@@ -191,11 +218,11 @@ pub(crate) fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 pub(crate) fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUMIF", args, 2, 3)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range_vals = argument_values(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let sum_vals = if args.len() == 3 {
-        collect_criteria_range_values(&args[2], ctx)?
+        argument_values(&args[2], ctx)?
     } else {
         range_vals.clone()
     };
@@ -215,12 +242,12 @@ pub(crate) fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let sum_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let sum_vals = argument_values(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[1 + i * 2], ctx)?;
+        let range_vals = argument_values(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
         criteria_ranges.push(range_vals);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
@@ -249,11 +276,11 @@ pub(crate) fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
 
 pub(crate) fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AVERAGEIF", args, 2, 3)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range_vals = argument_values(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let avg_vals = if args.len() == 3 {
-        collect_criteria_range_values(&args[2], ctx)?
+        argument_values(&args[2], ctx)?
     } else {
         range_vals.clone()
     };
@@ -278,12 +305,12 @@ pub(crate) fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let avg_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let avg_vals = argument_values(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[1 + i * 2], ctx)?;
+        let range_vals = argument_values(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
         criteria_ranges.push(range_vals);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
@@ -317,7 +344,7 @@ pub(crate) fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
 
 pub(crate) fn fn_countblank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTBLANK", args, 1, 1)?;
-    let values = collect_criteria_range_values(&args[0], ctx)?;
+    let values = argument_values(&args[0], ctx)?;
     let count = values
         .iter()
         .filter(|v| matches!(v, CellValue::Empty) || is_empty_text(v))
@@ -327,7 +354,7 @@ pub(crate) fn fn_countblank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
 
 pub(crate) fn fn_countif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTIF", args, 2, 2)?;
-    let range_vals = collect_criteria_range_values(&args[0], ctx)?;
+    let range_vals = argument_values(&args[0], ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let mut count = 0usize;
@@ -348,7 +375,7 @@ pub(crate) fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValu
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range_vals = collect_criteria_range_values(&args[i * 2], ctx)?;
+        let range_vals = argument_values(&args[i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[i * 2 + 1])?;
         criteria_ranges.push(range_vals);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);
@@ -376,7 +403,7 @@ pub(crate) fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValu
 
 pub(crate) fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LARGE", args, 2, 2)?;
-    let mut nums = collect_criteria_range_values(&args[0], ctx)?
+    let mut nums = argument_values(&args[0], ctx)?
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
@@ -390,7 +417,7 @@ pub(crate) fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
 
 pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SMALL", args, 2, 2)?;
-    let mut nums = collect_criteria_range_values(&args[0], ctx)?
+    let mut nums = argument_values(&args[0], ctx)?
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
@@ -405,7 +432,7 @@ pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
 pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
     let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let ref_vals = collect_criteria_range_values(&args[1], ctx)?;
+    let ref_vals = argument_values(&args[1], ctx)?;
     let order = if args.len() > 2 {
         let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
         let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
@@ -432,7 +459,7 @@ pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 pub(crate) fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XOR", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     if values.iter().all(|v| matches!(v, CellValue::Empty)) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
@@ -454,7 +481,7 @@ pub(crate) fn fn_imsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     check_arg_count("IMSUM", args, 1, 255)?;
     let mut real_sum = 0.0;
     let mut imag_sum = 0.0;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     for v in &values {
         if matches!(v, CellValue::Empty) {
             continue;
@@ -473,7 +500,7 @@ pub(crate) fn fn_imsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
 
 pub(crate) fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMPRODUCT", args, 1, 255)?;
-    let values = ctx.flatten_args_to_values(args)?;
+    let values = flat_values(ctx, args)?;
     let mut real = 1.0;
     let mut imag = 0.0;
     let mut blank = false;
@@ -741,7 +768,7 @@ pub(crate) fn holiday_dates(
         return Ok(Ok(Vec::new()));
     }
 
-    let values = collect_criteria_range_values(&args[2], ctx)?;
+    let values = argument_values(&args[2], ctx)?;
     ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
     let mut holidays = Vec::new();
     for value in values {
@@ -768,7 +795,7 @@ pub(crate) fn holiday_serials(
     if args.len() < 3 {
         return Ok(Ok(Vec::new()));
     }
-    let values = collect_criteria_range_values(&args[2], ctx)?;
+    let values = argument_values(&args[2], ctx)?;
     ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
     let mut holidays = Vec::new();
     for value in values {

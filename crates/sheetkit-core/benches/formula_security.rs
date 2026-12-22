@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
 use criterion::{criterion_group, criterion_main, Criterion};
-use sheetkit_core::formula::{parse_formula, topological_sort, CellCoord};
+use sheetkit_core::formula::parse_formula;
 use sheetkit_core::workbook::Workbook;
 use std::hint::black_box;
 
@@ -23,23 +21,17 @@ fn bench_oversized_range_rejection(c: &mut Criterion) {
 }
 
 fn bench_large_ready_queue(c: &mut Criterion) {
-    let cells: Vec<CellCoord> = (1..=10_000)
-        .rev()
-        .map(|row| CellCoord {
-            sheet: "Sheet1".to_string(),
-            col: 1,
-            row,
-        })
-        .collect();
-    let deps: HashMap<CellCoord, Vec<CellCoord>> = cells
-        .iter()
-        .cloned()
-        .map(|cell| (cell, Vec::new()))
-        .collect();
+    let mut workbook = Workbook::new();
+    for row in 1..=10_000 {
+        workbook
+            .set_cell_formula("Sheet1", &format!("A{row}"), "1")
+            .expect("benchmark input should be accepted");
+    }
     c.bench_function("formula_security/large_ready_queue", |b| {
         b.iter(|| {
-            topological_sort(black_box(&cells), black_box(&deps))
-                .expect("independent graph should sort")
+            black_box(&mut workbook)
+                .calculate_all()
+                .expect("independent formulas should calculate")
         });
     });
 }

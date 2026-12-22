@@ -14,7 +14,7 @@ mod range_differential;
 pub use ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 pub use budget::{FormulaBudget, FormulaLimits};
 pub use eval::{
-    build_dependency_graph, evaluate, topological_sort, CellArea, CellCoord, CellDataProvider,
-    CellSnapshot, Evaluator, OccupiedCells,
+    build_dependency_graph, evaluate, CellArea, CellCoord, CellDataProvider, CellSnapshot,
+    Evaluator, OccupiedCells,
 };
 pub use parser::parse_formula;

@@ -1,7 +1,8 @@
 //! Built-in Excel function dispatch.
 //!
-//! Provides [`lookup_function`] to resolve a function name to its implementation,
-//! and helper utilities used by individual function implementations.
+//! Resolves a function name to its implementation and to how the evaluator
+//! treats its arguments, and provides helper utilities used by individual
+//! function implementations.
 
 pub(crate) mod conversion;
 pub mod date_time;
@@ -17,34 +18,52 @@ pub mod statistical;
 pub mod text;
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{
-    coerce_to_number, coerce_to_string, range_allocation_error, split_gaps, CountNumbersSink,
-    Evaluator, RangeView, ScalarRange, EMPTY_CELL,
+    coerce_to_number, coerce_to_string, compare_numbers, compare_text, finite_number,
+    range_allocation_error, split_gaps, CountNumbersSink, ErrorArguments, Evaluator, RangeView,
+    ScalarRange, EMPTY_CELL,
 };
 
 /// Signature for a built-in function implementation.
 ///
 /// Functions receive unevaluated argument expressions and a mutable evaluator,
 /// allowing short-circuit evaluation (e.g., IF) and range expansion (e.g., SUM).
+/// An `Err` that maps to a cell error becomes that error value when the
+/// evaluator called the function.
 pub type FunctionFn = fn(&[Expr], &mut Evaluator) -> Result<CellValue>;
 
-/// Resolve a function name (case-insensitive) to its implementation.
-pub fn lookup_function(name: &str) -> Option<FunctionFn> {
-    lookup_function_with_ranges(name).map(|(func, _)| func)
+/// A built-in function and how the evaluator treats its arguments.
+#[derive(Clone, Copy)]
+pub(crate) struct Builtin {
+    pub(crate) func: FunctionFn,
+    /// How a direct argument reads a range where one value is expected.
+    pub(crate) ranges: ScalarRange,
+    /// Whether an error among the arguments is the result.
+    pub(crate) errors: ErrorArguments,
 }
 
-/// Resolve a function name (case-insensitive) to its implementation and to
-/// how its direct arguments read a range where one value is expected.
+/// The name of a function without the prefixes that Excel stores for
+/// functions newer than the file format, such as `_XLFN.IFS`. Expects an
+/// uppercase name.
+pub(crate) fn strip_function_prefix(name: &str) -> &str {
+    let name = name.strip_prefix("_XLFN.").unwrap_or(name);
+    name.strip_prefix("_XLWS.").unwrap_or(name)
+}
+
+/// Resolve a function name (case-insensitive, with or without the `_xlfn.`
+/// and `_xlws.` prefixes) to its implementation.
 /// Kept out of line so that its name match stays out of the frame of the
 /// evaluator, which every nested function call repeats.
 #[inline(never)]
-pub(crate) fn lookup_function_with_ranges(name: &str) -> Option<(FunctionFn, ScalarRange)> {
+pub(crate) fn resolve_function(name: &str) -> Option<Builtin> {
     let name = name.to_ascii_uppercase();
-    let func: Option<FunctionFn> = match name.as_str() {
+    let name = strip_function_prefix(&name);
+    let func: Option<FunctionFn> = match name {
         "SUM" => Some(fn_sum),
         "AVERAGE" => Some(fn_average),
         "COUNT" => Some(fn_count),
@@ -211,7 +230,30 @@ pub(crate) fn lookup_function_with_ranges(name: &str) -> Option<(FunctionFn, Sca
         "BESSELY" => Some(engineering::fn_bessely),
         _ => None,
     };
-    Some((func?, scalar_ranges(&name)))
+    Some(Builtin {
+        func: func?,
+        ranges: scalar_ranges(name),
+        errors: error_arguments(name),
+    })
+}
+
+/// What an error among the arguments of the function `name` (uppercase)
+/// does. Unless listed here, the first one that the function evaluates is
+/// the result.
+fn error_arguments(name: &str) -> ErrorArguments {
+    match name {
+        // Functions that inspect or replace errors.
+        "ERROR.TYPE" | "IFERROR" | "IFNA" | "ISBLANK" | "ISERR" | "ISERROR" | "ISLOGICAL"
+        | "ISNA" | "ISNUMBER" | "ISTEXT" | "TYPE" => ErrorArguments::Receive,
+        // Counts take errors as values, and criteria match error cells.
+        "AVERAGEIF" | "AVERAGEIFS" | "COUNT" | "COUNTA" | "COUNTBLANK" | "COUNTIF" | "COUNTIFS"
+        | "SUMIF" | "SUMIFS" => ErrorArguments::Receive,
+        // Aggregates that do not go through `Evaluator::collect_numbers`.
+        "AND" | "IMPRODUCT" | "IMSUM" | "LARGE" | "OR" | "RANK" | "SMALL" | "XOR" => {
+            ErrorArguments::PropagateRanges
+        }
+        _ => ErrorArguments::Propagate,
+    }
 }
 
 /// How the direct arguments of the function `name` (uppercase) read a
@@ -251,22 +293,7 @@ pub fn check_arg_count(name: &str, args: &[Expr], min: usize, max: usize) -> Res
 }
 
 fn finite_number_or_num_error(value: f64) -> Result<CellValue> {
-    if value.is_finite() {
-        Ok(CellValue::Number(value))
-    } else {
-        Ok(CellValue::Error("#NUM!".to_string()))
-    }
-}
-
-/// Check whether a cell value matches a criteria string.
-///
-/// Criteria format: ">5", "<=10", "<>text", "=exact", plain "text".
-/// Numeric comparisons are used when both sides parse as numbers;
-/// otherwise strings are compared case-insensitively. Wildcards use Excel's
-/// `*` and `?` behavior, with `~` escaping `*`, `?`, or `~`.
-pub fn matches_criteria(cell_value: &CellValue, criteria: &str, ctx: &Evaluator) -> Result<bool> {
-    let criteria = PreparedCriteria::new(Cow::Borrowed(criteria), 0);
-    matches_prepared_criteria(cell_value, &criteria, ctx)
+    Ok(finite_number(value))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -279,9 +306,24 @@ enum CriteriaOp {
     Ge,
 }
 
-/// A criteria string split, number-parsed, and lowercased once, so matching
-/// a range costs work proportional to each cell rather than to the
-/// criterion.
+impl CriteriaOp {
+    /// Whether a cell that compares to the operand as `ordering` matches.
+    fn accepts(self, ordering: Ordering) -> bool {
+        match self {
+            Self::Eq => ordering.is_eq(),
+            Self::Ne => ordering.is_ne(),
+            Self::Lt => ordering.is_lt(),
+            Self::Gt => ordering.is_gt(),
+            Self::Le => ordering.is_le(),
+            Self::Ge => ordering.is_ge(),
+        }
+    }
+}
+
+/// A criteria string split and number-parsed once, so matching a range costs
+/// work proportional to each cell rather than to the criterion.
+///
+/// Criteria format: ">5", "<=10", "<>text", "=exact", plain "text".
 pub(crate) struct PreparedCriteria<'a> {
     text: Cow<'a, str>,
     op: CriteriaOp,
@@ -290,8 +332,6 @@ pub(crate) struct PreparedCriteria<'a> {
     number: Option<f64>,
     /// `=` or `<>` with `*`, `?`, or `~` in the operand.
     wildcard: bool,
-    /// The operand lowercased with `str::to_lowercase`; empty when unused.
-    lower: String,
     ascii: bool,
     prepaid_match_bytes: u64,
 }
@@ -314,24 +354,20 @@ impl<'a> PreparedCriteria<'a> {
             (CriteriaOp::Eq, 0)
         };
         let operand = &text[operand_start..];
-        let number = operand.parse().ok();
+        // "NaN" and "inf" are text, although `f64` parses them.
+        let number = operand
+            .parse()
+            .ok()
+            .filter(|number: &f64| number.is_finite());
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
         let ascii = operand.is_ascii();
-        let lower = if wildcard {
-            String::new()
-        } else if ascii {
-            operand.to_ascii_lowercase()
-        } else {
-            operand.to_lowercase()
-        };
         Self {
             text,
             op,
             operand_start,
             number,
             wildcard,
-            lower,
             ascii,
             prepaid_match_bytes,
         }
@@ -358,9 +394,9 @@ pub(crate) fn prepare_criteria(
 /// blank cell matches `<>` and nothing else; a wildcard operand still
 /// charges its match work for it. A boolean likewise matches a numeric
 /// operand only through `<>`, so that a blank criterion, which means 0,
-/// does not match FALSE. Otherwise numeric comparisons are used when both
-/// sides parse as numbers, and text compares case-insensitively with
-/// `str::to_lowercase` semantics. Wildcard operands use Excel's `*`, `?`,
+/// does not match FALSE. Otherwise numbers compare like
+/// [`compare_numbers`] when both sides parse as numbers, and text like
+/// [`compare_text`]. Wildcard operands use Excel's `*`, `?`,
 /// and `~` rules.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
@@ -387,14 +423,7 @@ pub(crate) fn matches_prepared_criteria(
             return Ok(criteria.op == CriteriaOp::Ne);
         }
         if let Ok(cn) = coerce_to_number(cell_value) {
-            return Ok(match criteria.op {
-                CriteriaOp::Le => cn <= crn,
-                CriteriaOp::Ge => cn >= crn,
-                CriteriaOp::Ne => (cn - crn).abs() > f64::EPSILON,
-                CriteriaOp::Lt => cn < crn,
-                CriteriaOp::Gt => cn > crn,
-                CriteriaOp::Eq => (cn - crn).abs() < f64::EPSILON,
-            });
+            return Ok(criteria.op.accepts(compare_numbers(cn, crn)));
         }
     }
 
@@ -419,40 +448,17 @@ pub(crate) fn matches_prepared_criteria(
     }
 
     let cell_text = cell_value_as_text(cell_value);
-    Ok(text_criteria_matches(cell_text.as_ref(), criteria))
-}
-
-/// Match cell text against criteria without wildcards.
-fn text_criteria_matches(cell_text: &str, criteria: &PreparedCriteria<'_>) -> bool {
-    let lower = criteria.lower.as_str();
-    let ascii = criteria.ascii && cell_text.is_ascii();
-    // ASCII lowercasing keeps byte length, so a length mismatch settles
-    // equality without touching the text.
-    let equal = || {
-        if ascii {
-            cell_text.len() == lower.len() && cell_text.eq_ignore_ascii_case(lower)
-        } else {
-            cell_text.to_lowercase() == lower
-        }
-    };
-    let ordering = || {
-        if ascii {
-            cell_text
-                .bytes()
-                .map(|byte| byte.to_ascii_lowercase())
-                .cmp(lower.bytes())
-        } else {
-            cell_text.to_lowercase().as_str().cmp(lower)
-        }
-    };
-    match criteria.op {
-        CriteriaOp::Eq => equal(),
-        CriteriaOp::Ne => !equal(),
-        CriteriaOp::Lt => ordering().is_lt(),
-        CriteriaOp::Gt => ordering().is_gt(),
-        CriteriaOp::Le => ordering().is_le(),
-        CriteriaOp::Ge => ordering().is_ge(),
+    // Folding ASCII text keeps its length, so unequal lengths settle equality.
+    if criteria.ascii
+        && cell_text.len() != criteria.operand().len()
+        && matches!(criteria.op, CriteriaOp::Eq | CriteriaOp::Ne)
+        && cell_text.is_ascii()
+    {
+        return Ok(criteria.op == CriteriaOp::Ne);
     }
+    Ok(criteria
+        .op
+        .accepts(compare_text(&cell_text, criteria.operand())))
 }
 
 /// What [`matches_prepared_criteria`] charges and returns for
@@ -1001,6 +1007,10 @@ fn chars_equal_case_insensitive(left: char, right: char) -> bool {
 }
 
 /// Expand a single argument expression into a flat list of CellValues.
+#[deprecated(
+    since = "1.3.0",
+    note = "not used by SheetKit itself; planned for removal in 2.0"
+)]
 pub fn collect_criteria_range_values(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
     match arg {
         Expr::Range { start, end } => ctx.expand_range(start, end),
@@ -1224,11 +1234,7 @@ fn fn_power(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("POWER", args, 2, 2)?;
     let base = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[0])?)?;
     let exp = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let result = base.powf(exp);
-    if !result.is_finite() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    Ok(CellValue::Number(result))
+    Ok(crate::formula::eval::power(base, exp))
 }
 
 fn fn_sqrt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1423,7 +1429,10 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::{engineering, financial, matches_criteria, math, text, wildcard_match};
+    use super::{
+        engineering, financial, matches_prepared_criteria, math, text, wildcard_match,
+        PreparedCriteria,
+    };
     use crate::cell::CellValue;
     use crate::formula::ast::Expr;
     use crate::formula::budget::{FormulaBudget, FormulaLimits};
@@ -1435,6 +1444,15 @@ mod tests {
         let snapshot = CellSnapshot::new("Sheet1".to_string());
         let expr = parse_formula(formula).unwrap();
         evaluate(&expr, &snapshot).unwrap()
+    }
+
+    fn matches_criteria(
+        cell_value: &CellValue,
+        criteria: &str,
+        ctx: &Evaluator,
+    ) -> crate::error::Result<bool> {
+        let criteria = PreparedCriteria::new(criteria.into(), 0);
+        matches_prepared_criteria(cell_value, &criteria, ctx)
     }
 
     #[test]
@@ -1727,8 +1745,8 @@ mod tests {
         }
     }
 
-    /// The text comparison that `matches_criteria` used before criteria were
-    /// prepared once per range.
+    /// Criteria matching without preparation: text compares by copies whose
+    /// characters are folded one by one.
     fn reference_text_criteria(cell_value: &CellValue, criteria: &str) -> bool {
         use crate::formula::eval::coerce_to_number;
         let blank = matches!(cell_value, CellValue::Empty);
@@ -1769,14 +1787,25 @@ mod tests {
             return match op {
                 "<=" => cn <= crn,
                 ">=" => cn >= crn,
-                "<>" => (cn - crn).abs() > f64::EPSILON,
+                "<>" => cn != crn,
                 "<" => cn < crn,
                 ">" => cn > crn,
-                _ => (cn - crn).abs() < f64::EPSILON,
+                _ => cn == crn,
             };
         }
-        let cell_lower = super::cell_value_as_text(cell_value).to_lowercase();
-        let crit_lower = val_str.to_lowercase();
+        // The cells and criteria of the test need no folding beyond the
+        // lowercase mapping, the final sigma, and the unfolded dotted I.
+        let fold = |text: &str| -> String {
+            text.chars()
+                .map(|c| match c {
+                    '\u{3c2}' => '\u{3c3}',
+                    '\u{130}' => c,
+                    c => c.to_lowercase().next().unwrap_or(c),
+                })
+                .collect()
+        };
+        let cell_lower = fold(&super::cell_value_as_text(cell_value));
+        let crit_lower = fold(val_str);
         match op {
             "=" => cell_lower == crit_lower,
             "<>" => cell_lower != crit_lower,

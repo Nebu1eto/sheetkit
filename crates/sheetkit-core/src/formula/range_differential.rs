@@ -434,14 +434,9 @@ fn pin_r10_logical_and_counta_over_blank_ranges() {
             ("XOR(A8,L1:L3,A8)", "Bool(false)"),
             ("COUNTA(A1:C12)", "Number(15.0)"),
             ("COUNTA(L1,L2:L3)", "Number(0.0)"),
-            (
-                "AND(A1:A3)",
-                "error: formula evaluation error: cannot convert \"\" to boolean",
-            ),
-            (
-                "OR(B1:B2)",
-                "error: formula evaluation error: cannot convert \"a\" to boolean",
-            ),
+            // Excel ignores text in a referenced range and gives TRUE here.
+            ("AND(A1:A3)", "Error(\"#VALUE!\")"),
+            ("OR(B1:B2)", "Error(\"#VALUE!\")"),
         ],
     );
 }
@@ -458,8 +453,8 @@ fn pin_r11_aggregate_error_and_cycle_order() {
             ("MAX(J5:J7)", "error: circular reference detected at J5"),
             ("MODE(J1:J3)", "error: circular reference detected at J2"),
             ("MEDIAN(J5:J7)", "error: circular reference detected at J5"),
-            ("SUM(J7:J8)", "error: formula evaluation error: #DIV/0!"),
-            ("SUM(J1:J1)", "error: formula evaluation error: #N/A"),
+            ("SUM(J7:J8)", "Error(\"#DIV/0!\")"),
+            ("SUM(J1:J1)", "Error(\"#N/A\")"),
             ("COUNT(J1:J8)", "error: circular reference detected at J2"),
         ],
     );
@@ -475,10 +470,7 @@ fn pin_r12_ranges_in_scalar_context() {
             ("ABS(C2:C4)", "Number(0.0)"),
             ("A1:A3+1", "Number(2.0)"),
             ("-C2:C3", "Number(-0.0)"),
-            (
-                "ABS(B2:B4)",
-                "error: formula evaluation error: cannot convert \"x\" to number",
-            ),
+            ("ABS(B2:B4)", "Error(\"#VALUE!\")"),
             ("LEN(L1:L3)", "Number(0.0)"),
         ],
     );
