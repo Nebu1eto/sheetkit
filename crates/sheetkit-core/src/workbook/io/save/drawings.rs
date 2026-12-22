@@ -6,13 +6,14 @@ use super::plan::{PartBody, PartOrder, SavePlan, XmlModel};
 use super::*;
 
 impl Workbook {
-    /// Plan the drawing graph. A part whose owner was not edited is written
-    /// from its original bytes.
+    /// Plan the drawing graph. Drawings are written from their text; another
+    /// part whose owner was not edited is written from its original bytes.
     pub(super) fn plan_drawings<'a>(&'a self, plan: &mut SavePlan<'a>) -> Result<()> {
-        let mut models: Vec<(Cow<'a, str>, XmlModel<'a>)> = Vec::new();
         for (path, drawing) in &self.drawings {
-            models.push((path.into(), XmlModel::Drawing(drawing)));
+            let body = PartBody::XmlBytes(drawing.as_bytes().into());
+            plan.add_new(path.as_str(), PartOrder::Drawings, None, body)?;
         }
+        let mut models: Vec<(Cow<'a, str>, XmlModel<'a>)> = Vec::new();
         for (path, chart) in &self.charts {
             models.push((path.into(), XmlModel::Chart(chart)));
         }

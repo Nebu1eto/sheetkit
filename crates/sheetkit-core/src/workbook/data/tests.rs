@@ -991,13 +991,10 @@ fn test_add_slicer_drawing_id_overflow_is_atomic() {
         },
     )
     .unwrap();
-    wb.drawings[0].1.two_cell_anchors[0]
-        .shape
-        .as_mut()
-        .unwrap()
-        .nv_sp_pr
-        .c_nv_pr
-        .id = u32::MAX;
+    let (path, drawing) = &mut wb.drawings[0];
+    let xml = std::str::from_utf8(drawing.as_bytes()).unwrap();
+    let xml = xml.replacen("id=\"2\"", &format!("id=\"{}\"", u32::MAX), 1);
+    *drawing = crate::workbook::drawing_doc::DrawingDoc::parse(path, xml.as_bytes()).unwrap();
     let before = wb.save_to_buffer().unwrap();
 
     let result = wb.add_slicer("Sheet1", &make_slicer_config("S1", "Status"));

@@ -1,68 +1,172 @@
+use super::aux::internal_target;
+use super::drawing_doc::{AnchorInfo, AnchorObject, DrawingDoc, DrawingIndex};
 use super::*;
+use sheetkit_xml::drawing::{
+    AExt, CNvGraphicFramePr, CNvPr, ClientData, Extent, NvGraphicFramePr, Offset, OneCellAnchor,
+    SlicerAlternateContent, SlicerChoice, SlicerFallback, SlicerGraphic, SlicerGraphicData,
+    SlicerGraphicFrame, SlicerRef, Xfrm, SLICER_DRAWING_2010_NS,
+};
 
-fn next_drawing_object_id(drawing: &WsDr) -> Result<u32> {
-    drawing
-        .two_cell_anchors
-        .iter()
-        .flat_map(|anchor| {
-            anchor
-                .shape
-                .as_ref()
-                .map(|shape| shape.nv_sp_pr.c_nv_pr.id)
-                .into_iter()
-                .chain(
-                    anchor
-                        .pic
-                        .as_ref()
-                        .map(|picture| picture.nv_pic_pr.c_nv_pr.id),
-                )
-                .chain(
-                    anchor
-                        .graphic_frame
-                        .as_ref()
-                        .map(|frame| frame.nv_graphic_frame_pr.c_nv_pr.id),
-                )
-        })
-        .chain(drawing.one_cell_anchors.iter().filter_map(|anchor| {
-            anchor
-                .pic
-                .as_ref()
-                .map(|picture| picture.nv_pic_pr.c_nv_pr.id)
-        }))
-        .chain(drawing.one_cell_anchors.iter().filter_map(|anchor| {
-            anchor.alternate_content.as_ref().map(|content| {
-                content
-                    .fallback
-                    .shape
-                    .nv_sp_pr
-                    .c_nv_pr
-                    .id
-                    .max(content.choice.graphic_frame.nv_graphic_frame_pr.c_nv_pr.id)
-            })
-        }))
-        .max()
-        .unwrap_or(1)
+const TWO_CELL_ANCHOR: &str = "xdr:twoCellAnchor";
+const ONE_CELL_ANCHOR: &str = "xdr:oneCellAnchor";
+
+/// Serialize an anchor that SheetKit built as an element named `name`, with
+/// the character filter that generated parts pass on their way into a package.
+fn anchor_xml<T: Serialize>(name: &str, anchor: &T) -> Result<String> {
+    let xml = quick_xml::se::to_string_with_root(name, anchor)
+        .map_err(|error| Error::XmlParse(error.to_string()))?;
+    Ok(crate::utils::xml_output::sanitize_xml_document(&xml).into_owned())
+}
+
+/// The zero-based marker of a one-based cell position.
+fn cell_marker((col, row): (u32, u32)) -> MarkerType {
+    MarkerType {
+        col: col - 1,
+        col_off: 0,
+        row: row - 1,
+        row_off: 0,
+    }
+}
+
+/// The frame of a slicer with a rectangle for applications without slicers.
+/// The rectangle takes `object_id` and the frame the id after it.
+fn slicer_anchor(
+    cell: &str,
+    width_px: u32,
+    height_px: u32,
+    name: &str,
+    caption: &str,
+    object_id: u32,
+) -> Result<OneCellAnchor> {
+    let frame_id = object_id
         .checked_add(1)
-        .ok_or_else(|| Error::InvalidArgument("drawing object ID overflow".to_string()))
+        .ok_or_else(|| Error::InvalidArgument("drawing object ID overflow".to_string()))?;
+    let from = cell_marker(cell_name_to_coordinates(cell)?);
+    let fallback = crate::shape::build_shape(
+        &crate::shape::ShapeConfig {
+            shape_type: crate::shape::ShapeType::Rect,
+            from_cell: cell.to_string(),
+            to_cell: cell.to_string(),
+            text: Some(caption.to_string()),
+            fill_color: Some("FFFFFF".to_string()),
+            line_color: Some("A6A6A6".to_string()),
+            line_width: Some(0.75),
+        },
+        object_id,
+    )?;
+    let cx = u64::from(width_px) * crate::slicer::PX_TO_EMU;
+    let cy = u64::from(height_px) * crate::slicer::PX_TO_EMU;
+    let graphic_frame = SlicerGraphicFrame {
+        macro_name: None,
+        nv_graphic_frame_pr: NvGraphicFramePr {
+            c_nv_pr: CNvPr {
+                id: frame_id,
+                name: format!("Slicer {name}"),
+            },
+            c_nv_graphic_frame_pr: CNvGraphicFramePr {},
+        },
+        xfrm: Xfrm {
+            off: Offset { x: 0, y: 0 },
+            ext: AExt { cx, cy },
+        },
+        graphic: SlicerGraphic {
+            graphic_data: SlicerGraphicData {
+                uri: SLICER_DRAWING_2010_NS.to_string(),
+                xmlns_sle: SLICER_DRAWING_2010_NS.to_string(),
+                slicer: SlicerRef {
+                    name: name.to_string(),
+                },
+            },
+        },
+    };
+    Ok(OneCellAnchor {
+        from,
+        ext: Extent { cx, cy },
+        pic: None,
+        alternate_content: Some(SlicerAlternateContent {
+            xmlns_mc: sheetkit_xml::namespaces::MC.to_string(),
+            choice: SlicerChoice {
+                requires: "sle".to_string(),
+                graphic_frame,
+            },
+            fallback: SlicerFallback { shape: fallback },
+        }),
+        client_data: ClientData {},
+    })
+}
+
+/// Drawing of a sheet that an edit is about to extend.
+struct DrawingTarget {
+    /// Index in `Workbook::drawings`; `None` while the sheet has no drawing.
+    existing: Option<usize>,
+    /// Free id for the next drawing object.
+    object_id: u32,
 }
 
 impl Workbook {
+    /// Load the drawing of a sheet for an edit that adds an anchor. Fails
+    /// before any change when the drawing, its relationships (if the anchor
+    /// needs one) or the sheet cannot be edited.
+    fn drawing_target(&mut self, sheet_idx: usize, needs_rel: bool) -> Result<DrawingTarget> {
+        let existing = if needs_rel {
+            self.ensure_drawing_relationships_hydratable(sheet_idx)?;
+            self.hydrate_drawings();
+            self.ensure_drawing_relationships_editable(sheet_idx)?
+        } else {
+            self.ensure_owned_drawing_hydratable(sheet_idx)?;
+            self.hydrate_drawings();
+            self.ensure_owned_drawing_parsed(sheet_idx)?
+        };
+        let object_id = match existing {
+            Some(drawing_idx) => self.drawings[drawing_idx].1.next_object_id()?,
+            None => {
+                // Attaching a new drawing edits the worksheet; prove it parses
+                // before anything is allocated.
+                self.ensure_hydrated(sheet_idx)?;
+                DrawingDoc::empty().next_object_id()?
+            }
+        };
+        Ok(DrawingTarget {
+            existing,
+            object_id,
+        })
+    }
+
+    /// Index in `drawings` of the target, which is created when absent.
+    fn open_drawing(&mut self, sheet_idx: usize, target: &DrawingTarget) -> Result<usize> {
+        match target.existing {
+            Some(drawing_idx) => Ok(drawing_idx),
+            None => self.ensure_drawing_for_sheet(sheet_idx),
+        }
+    }
+
+    /// Relate a drawing to the part at `path` and return the relationship id.
+    fn add_drawing_relationship(
+        &mut self,
+        drawing_idx: usize,
+        rel_type: &str,
+        path: &str,
+    ) -> String {
+        let id = self.next_drawing_rid(drawing_idx);
+        let target = relative_relationship_target(&self.drawings[drawing_idx].0, path);
+        self.drawing_rels
+            .entry(drawing_idx)
+            .or_insert_with(default_relationships)
+            .relationships
+            .push(Relationship {
+                id: id.clone(),
+                rel_type: rel_type.to_string(),
+                target,
+                target_mode: None,
+            });
+        self.mark_drawing_relationships_dirty(drawing_idx);
+        id
+    }
+
     /// Validate that a slicer anchor can be allocated without mutating it.
     pub(crate) fn validate_slicer_anchor(&mut self, sheet_idx: usize, cell: &str) -> Result<()> {
-        self.ensure_owned_drawing_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        if let Some(drawing_idx) = self.ensure_owned_drawing_parsed(sheet_idx)? {
-            let fallback_id = next_drawing_object_id(&self.drawings[drawing_idx].1)?;
-            fallback_id
-                .checked_add(1)
-                .ok_or_else(|| Error::InvalidArgument("drawing object ID overflow".to_string()))?;
-        } else {
-            // Attaching a new drawing edits the worksheet; prove it parses
-            // before the caller commits slicer parts.
-            self.ensure_hydrated(sheet_idx)?;
-        }
-        cell_name_to_coordinates(cell)?;
-        Ok(())
+        let target = self.drawing_target(sheet_idx, false)?;
+        slicer_anchor(cell, 0, 0, "", "", target.object_id).map(drop)
     }
 
     /// Add the visible anchor used by a slicer.
@@ -75,88 +179,13 @@ impl Workbook {
         name: &str,
         caption: &str,
     ) -> Result<()> {
-        self.ensure_owned_drawing_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let existing = self.ensure_owned_drawing_parsed(sheet_idx)?;
-        let drawing_idx = match existing {
-            Some(idx) => idx,
-            None => self.ensure_drawing_for_sheet(sheet_idx)?,
-        };
-        let (col, row) = cell_name_to_coordinates(cell)?;
-        let fallback = crate::shape::build_shape_anchor(
-            &crate::shape::ShapeConfig {
-                shape_type: crate::shape::ShapeType::Rect,
-                from_cell: cell.to_string(),
-                to_cell: cell.to_string(),
-                text: Some(caption.to_string()),
-                fill_color: Some("FFFFFF".to_string()),
-                line_color: Some("A6A6A6".to_string()),
-                line_width: Some(0.75),
-            },
-            next_drawing_object_id(&self.drawings[drawing_idx].1)?,
-        )?
-        .shape
-        .expect("shape builder always creates a fallback shape");
-        let fallback_id = fallback.nv_sp_pr.c_nv_pr.id;
-        let frame_id = fallback_id
-            .checked_add(1)
-            .ok_or_else(|| Error::InvalidArgument("drawing object ID overflow".to_string()))?;
-        self.drawings[drawing_idx]
-            .1
-            .one_cell_anchors
-            .push(sheetkit_xml::drawing::OneCellAnchor {
-                from: MarkerType {
-                    col: col - 1,
-                    col_off: 0,
-                    row: row - 1,
-                    row_off: 0,
-                },
-                ext: sheetkit_xml::drawing::Extent {
-                    cx: u64::from(width_px) * crate::slicer::PX_TO_EMU,
-                    cy: u64::from(height_px) * crate::slicer::PX_TO_EMU,
-                },
-                pic: None,
-                alternate_content: Some(sheetkit_xml::drawing::SlicerAlternateContent {
-                    xmlns_mc: sheetkit_xml::namespaces::MC.to_string(),
-                    choice: sheetkit_xml::drawing::SlicerChoice {
-                        requires: "sle".to_string(),
-                        graphic_frame: sheetkit_xml::drawing::SlicerGraphicFrame {
-                            macro_name: None,
-                            nv_graphic_frame_pr: sheetkit_xml::drawing::NvGraphicFramePr {
-                                c_nv_pr: sheetkit_xml::drawing::CNvPr {
-                                    id: frame_id,
-                                    name: format!("Slicer {name}"),
-                                },
-                                c_nv_graphic_frame_pr: sheetkit_xml::drawing::CNvGraphicFramePr {},
-                            },
-                            xfrm: sheetkit_xml::drawing::Xfrm {
-                                off: sheetkit_xml::drawing::Offset { x: 0, y: 0 },
-                                ext: sheetkit_xml::drawing::AExt {
-                                    cx: u64::from(width_px) * crate::slicer::PX_TO_EMU,
-                                    cy: u64::from(height_px) * crate::slicer::PX_TO_EMU,
-                                },
-                            },
-                            graphic: sheetkit_xml::drawing::SlicerGraphic {
-                                graphic_data: sheetkit_xml::drawing::SlicerGraphicData {
-                                    uri: "http://schemas.microsoft.com/office/drawing/2010/slicer"
-                                        .to_string(),
-                                    xmlns_sle:
-                                        "http://schemas.microsoft.com/office/drawing/2010/slicer"
-                                            .to_string(),
-                                    slicer: sheetkit_xml::drawing::SlicerRef {
-                                        name: name.to_string(),
-                                    },
-                                },
-                            },
-                        },
-                    },
-                    fallback: sheetkit_xml::drawing::SlicerFallback { shape: fallback },
-                }),
-                client_data: sheetkit_xml::drawing::ClientData {},
-            });
-        self.mark_drawing_dirty(drawing_idx);
-        Ok(())
+        let target = self.drawing_target(sheet_idx, false)?;
+        let anchor = slicer_anchor(cell, width_px, height_px, name, caption, target.object_id)?;
+        let xml = anchor_xml(ONE_CELL_ANCHOR, &anchor)?;
+        let drawing_idx = self.open_drawing(sheet_idx, &target)?;
+        self.drawings[drawing_idx].1.append_anchor(&xml)
     }
+
     /// Add a chart to a sheet, anchored between two cells.
     ///
     /// The chart spans from `from_cell` (e.g., `"B2"`) to `to_cell`
@@ -176,9 +205,8 @@ impl Workbook {
                 }
             })?;
 
-        // Parse cell references to marker coordinates (0-based).
-        let (from_col, from_row) = cell_name_to_coordinates(from_cell)?;
-        let (to_col, to_row) = cell_name_to_coordinates(to_cell)?;
+        let from = cell_marker(cell_name_to_coordinates(from_cell)?);
+        let to = cell_marker(cell_name_to_coordinates(to_cell)?);
         let required_series = match config.chart_type {
             crate::chart::ChartType::StockHLC => Some(3),
             crate::chart::ChartType::StockOHLC | crate::chart::ChartType::StockVHLC => Some(4),
@@ -193,84 +221,22 @@ impl Workbook {
                 )));
             }
         }
-        self.ensure_drawing_relationships_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let existing_drawing_idx = self.ensure_drawing_relationships_editable(sheet_idx)?;
-        if existing_drawing_idx.is_none() {
-            // Attaching a new drawing edits the worksheet; prove it parses
-            // before allocating the chart part.
-            self.ensure_hydrated(sheet_idx)?;
-        }
-        let object_id = existing_drawing_idx
-            .map(|drawing_idx| next_drawing_object_id(&self.drawings[drawing_idx].1))
-            .transpose()?
-            .unwrap_or(2);
-
-        let from_marker = MarkerType {
-            col: from_col - 1,
-            col_off: 0,
-            row: from_row - 1,
-            row_off: 0,
-        };
-        let to_marker = MarkerType {
-            col: to_col - 1,
-            col_off: 0,
-            row: to_row - 1,
-            row_off: 0,
-        };
-
-        // Allocate chart part.
-        let chart_path = self.next_available_part_path("xl/charts/chart", ".xml");
+        let target = self.drawing_target(sheet_idx, true)?;
         let chart_space = crate::chart::build_chart_xml(config);
+
+        let drawing_idx = self.open_drawing(sheet_idx, &target)?;
+        let chart_path = self.allocate_graph_part_path("xl/charts/chart", ".xml");
         self.charts.push((chart_path.clone(), chart_space));
         self.mark_graph_part_dirty(&chart_path);
-
-        // Get or create drawing for this sheet.
-        let drawing_idx = match existing_drawing_idx {
-            Some(idx) => idx,
-            None => self.ensure_drawing_for_sheet(sheet_idx)?,
-        };
-
-        // Add chart reference to the drawing's relationships.
-        let chart_rid = self.next_drawing_rid(drawing_idx);
-        let chart_rel_target = crate::workbook_paths::relative_relationship_target(
-            &self.drawings[drawing_idx].0,
-            &chart_path,
-        );
-
-        let dr_rels = self
-            .drawing_rels
-            .entry(drawing_idx)
-            .or_insert_with(|| Relationships {
-                xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-                relationships: vec![],
-            });
-        dr_rels.relationships.push(Relationship {
-            id: chart_rid.clone(),
-            rel_type: rel_types::CHART.to_string(),
-            target: chart_rel_target,
-            target_mode: None,
-        });
-
-        // Build the chart anchor and add it to the drawing.
-        let drawing = &mut self.drawings[drawing_idx].1;
-        let anchor = crate::chart::build_drawing_with_chart_id(
-            &chart_rid,
-            from_marker,
-            to_marker,
-            object_id,
-        );
-        drawing.two_cell_anchors.extend(anchor.two_cell_anchors);
-        self.mark_drawing_dirty(drawing_idx);
-        self.mark_drawing_relationships_dirty(drawing_idx);
-
-        // Add content type for the chart.
         self.content_types.overrides.push(ContentTypeOverride {
             part_name: format!("/{chart_path}"),
             content_type: mime_types::CHART.to_string(),
         });
 
-        Ok(())
+        let rid = self.add_drawing_relationship(drawing_idx, rel_types::CHART, &chart_path);
+        let anchor = crate::chart::build_chart_anchor(&rid, from, to, target.object_id);
+        let xml = anchor_xml(TWO_CELL_ANCHOR, &anchor)?;
+        self.drawings[drawing_idx].1.append_anchor(&xml)
     }
 
     /// Add a shape to a sheet, anchored between two cells.
@@ -285,23 +251,13 @@ impl Workbook {
                     name: sheet.to_string(),
                 }
             })?;
-        self.ensure_owned_drawing_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let existing_drawing_idx = self.ensure_owned_drawing_parsed(sheet_idx)?;
+        let target = self.drawing_target(sheet_idx, false)?;
+        // An invalid shape must not leave an empty drawing on the sheet.
+        let anchor = crate::shape::build_shape_anchor(config, target.object_id)?;
+        let xml = anchor_xml(TWO_CELL_ANCHOR, &anchor)?;
 
-        let drawing_idx = match existing_drawing_idx {
-            Some(idx) => idx,
-            None => self.ensure_drawing_for_sheet(sheet_idx)?,
-        };
-
-        let drawing = &mut self.drawings[drawing_idx].1;
-        let shape_id = next_drawing_object_id(drawing)?;
-
-        let anchor = crate::shape::build_shape_anchor(config, shape_id)?;
-        drawing.two_cell_anchors.push(anchor);
-        self.mark_drawing_dirty(drawing_idx);
-
-        Ok(())
+        let drawing_idx = self.open_drawing(sheet_idx, &target)?;
+        self.drawings[drawing_idx].1.append_anchor(&xml)
     }
 
     /// Add an image to a sheet from bytes.
@@ -318,25 +274,26 @@ impl Workbook {
                     name: sheet.to_string(),
                 }
             })?;
-        self.ensure_drawing_relationships_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let existing_drawing_idx = self.ensure_drawing_relationships_editable(sheet_idx)?;
-        if existing_drawing_idx.is_none() {
-            // Attaching a new drawing edits the worksheet; prove it parses
-            // before allocating the media part.
-            self.ensure_hydrated(sheet_idx)?;
-        }
+        let target = self.drawing_target(sheet_idx, true)?;
 
-        // Allocate image media part.
-        let image_path = self
-            .next_available_part_path("xl/media/image", &format!(".{}", config.format.extension()));
+        let drawing_idx = self.open_drawing(sheet_idx, &target)?;
+        let suffix = format!(".{}", config.format.extension());
+        let image_path = self.allocate_graph_part_path("xl/media/image", &suffix);
         self.images.push((image_path.clone(), config.data.clone()));
+        self.register_image_type(&image_path, &config.format);
 
-        // Type the new media part as its image format. OPC compares extensions
-        // case-insensitively; when an existing Default for the extension names
-        // another type, it must not decide this part, so add an Override.
-        let ext = config.format.extension();
-        let content_type = config.format.content_type();
+        let rid = self.add_drawing_relationship(drawing_idx, rel_types::IMAGE, &image_path);
+        let anchor = crate::image::build_image_anchor(&rid, config, target.object_id)?;
+        let xml = anchor_xml(ONE_CELL_ANCHOR, &anchor)?;
+        self.drawings[drawing_idx].1.append_anchor(&xml)
+    }
+
+    /// Type a new media part as its image format. OPC compares extensions
+    /// case-insensitively; when an existing Default for the extension names
+    /// another type, it must not decide this part, so an Override is added.
+    fn register_image_type(&mut self, image_path: &str, format: &crate::image::ImageFormat) {
+        let ext = format.extension();
+        let content_type = format.content_type();
         match self
             .content_types
             .defaults
@@ -349,665 +306,245 @@ impl Workbook {
             }),
             Some(default) if default.content_type.eq_ignore_ascii_case(content_type) => {}
             Some(_) => {
-                let part_name = format!("/{image_path}");
-                self.content_types
-                    .overrides
-                    .retain(|o| !o.part_name.eq_ignore_ascii_case(&part_name));
+                self.remove_content_type_override(image_path);
                 self.content_types.overrides.push(ContentTypeOverride {
-                    part_name,
+                    part_name: format!("/{image_path}"),
                     content_type: content_type.to_string(),
                 });
             }
         }
-
-        // Get or create drawing for this sheet.
-        let drawing_idx = match existing_drawing_idx {
-            Some(idx) => idx,
-            None => self.ensure_drawing_for_sheet(sheet_idx)?,
-        };
-
-        // Add image reference to the drawing's relationships.
-        let image_rid = self.next_drawing_rid(drawing_idx);
-        let image_rel_target = crate::workbook_paths::relative_relationship_target(
-            &self.drawings[drawing_idx].0,
-            &image_path,
-        );
-
-        let dr_rels = self
-            .drawing_rels
-            .entry(drawing_idx)
-            .or_insert_with(|| Relationships {
-                xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-                relationships: vec![],
-            });
-        dr_rels.relationships.push(Relationship {
-            id: image_rid.clone(),
-            rel_type: rel_types::IMAGE.to_string(),
-            target: image_rel_target,
-            target_mode: None,
-        });
-
-        let drawing = &mut self.drawings[drawing_idx].1;
-        let pic_id = next_drawing_object_id(drawing)?;
-
-        // Add image anchor to the drawing.
-        crate::image::add_image_to_drawing(drawing, &image_rid, config, pic_id)?;
-        self.mark_drawing_dirty(drawing_idx);
-        self.mark_drawing_relationships_dirty(drawing_idx);
-
-        Ok(())
     }
 
     /// Delete a chart anchored at the given cell.
     ///
-    /// Removes the drawing anchor, chart data, relationship entry, and content
-    /// type override for the chart at `cell` on `sheet`. A chart part that
-    /// another drawing relationship still targets is kept.
+    /// Removes the drawing anchor and, unless something else still uses them,
+    /// its relationship, the chart part, its content type and the parts that
+    /// belong to the chart, such as its style and colors. A drawing whose last
+    /// anchor goes is removed from the sheet.
     pub fn delete_chart(&mut self, sheet: &str, cell: &str) -> Result<()> {
-        let sheet_idx = self.sheet_index(sheet)?;
-        let (col, row) = cell_name_to_coordinates(cell)?;
-        self.ensure_drawing_relationships_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let target_col = col - 1;
-        let target_row = row - 1;
-
-        let drawing_idx = self
-            .ensure_drawing_relationships_editable(sheet_idx)?
-            .ok_or_else(|| Error::ChartNotFound {
-                sheet: sheet.to_string(),
-                cell: cell.to_string(),
-            })?;
-
-        let drawing = &self.drawings[drawing_idx].1;
-        let anchor_pos = drawing
-            .two_cell_anchors
-            .iter()
-            .position(|a| {
-                a.from.col == target_col && a.from.row == target_row && a.graphic_frame.is_some()
-            })
-            .ok_or_else(|| Error::ChartNotFound {
-                sheet: sheet.to_string(),
-                cell: cell.to_string(),
-            })?;
-
-        let anchor = &drawing.two_cell_anchors[anchor_pos];
-        let chart_rid = anchor
-            .graphic_frame
-            .as_ref()
-            .unwrap()
-            .graphic
-            .graphic_data
-            .chart
-            .r_id
-            .clone();
-
-        let chart_path = self
-            .resolve_drawing_rel_target(drawing_idx, &chart_rid)
-            .ok_or_else(|| Error::ChartNotFound {
-                sheet: sheet.to_string(),
-                cell: cell.to_string(),
-            })?;
-
-        if let Some(rels) = self.drawing_rels.get_mut(&drawing_idx) {
-            rels.relationships.retain(|r| r.id != chart_rid);
-        }
-
-        // A chart part that another drawing relationship still targets stays.
-        if !self.any_drawing_rel_targets_path(rel_types::CHART, &chart_path) {
-            self.charts.retain(|(path, _)| path != &chart_path);
-            self.raw_charts.retain(|(path, _)| path != &chart_path);
-            self.remove_graph_part(&chart_path);
-            let ct_part_name = format!("/{}", chart_path);
-            self.content_types
-                .overrides
-                .retain(|o| o.part_name != ct_part_name);
-        }
-
-        self.drawings[drawing_idx]
-            .1
-            .two_cell_anchors
-            .remove(anchor_pos);
-        self.mark_drawing_dirty(drawing_idx);
-        self.mark_drawing_relationships_dirty(drawing_idx);
-
-        Ok(())
-    }
-
-    /// Delete a picture anchored at the given cell.
-    ///
-    /// Removes the drawing anchor, image data, relationship entry, and content
-    /// type for the picture at `cell` on `sheet`. Searches both one-cell and
-    /// two-cell anchors.
-    pub fn delete_picture(&mut self, sheet: &str, cell: &str) -> Result<()> {
-        let sheet_idx = self.sheet_index(sheet)?;
-        let (col, row) = cell_name_to_coordinates(cell)?;
-        self.ensure_drawing_relationships_hydratable(sheet_idx)?;
-        self.hydrate_drawings();
-        let target_col = col - 1;
-        let target_row = row - 1;
-
-        let drawing_idx = self
-            .ensure_drawing_relationships_editable(sheet_idx)?
-            .ok_or_else(|| Error::PictureNotFound {
-                sheet: sheet.to_string(),
-                cell: cell.to_string(),
-            })?;
-
-        let drawing = &self.drawings[drawing_idx].1;
-
-        // Check one-cell anchors first
-        if let Some(pos) = drawing
-            .one_cell_anchors
-            .iter()
-            .position(|a| a.from.col == target_col && a.from.row == target_row && a.pic.is_some())
-        {
-            let image_rid = drawing.one_cell_anchors[pos]
-                .pic
-                .as_ref()
-                .unwrap()
-                .blip_fill
-                .blip
-                .r_embed
-                .clone();
-
-            self.remove_picture_data(drawing_idx, &image_rid);
-            self.drawings[drawing_idx].1.one_cell_anchors.remove(pos);
-            self.mark_drawing_dirty(drawing_idx);
-            self.mark_drawing_relationships_dirty(drawing_idx);
-            return Ok(());
-        }
-
-        // Check two-cell anchors
-        if let Some(pos) = drawing
-            .two_cell_anchors
-            .iter()
-            .position(|a| a.from.col == target_col && a.from.row == target_row && a.pic.is_some())
-        {
-            let image_rid = drawing.two_cell_anchors[pos]
-                .pic
-                .as_ref()
-                .unwrap()
-                .blip_fill
-                .blip
-                .r_embed
-                .clone();
-
-            self.remove_picture_data(drawing_idx, &image_rid);
-            self.drawings[drawing_idx].1.two_cell_anchors.remove(pos);
-            self.mark_drawing_dirty(drawing_idx);
-            self.mark_drawing_relationships_dirty(drawing_idx);
-            return Ok(());
-        }
-
-        Err(Error::PictureNotFound {
+        let found = self.delete_anchor_at(sheet, cell, &AnchorObject::Chart)?;
+        found.then_some(()).ok_or_else(|| Error::ChartNotFound {
             sheet: sheet.to_string(),
             cell: cell.to_string(),
         })
     }
 
-    /// Remove the relationship for a picture and clean up the image data only
-    /// when no other relationship across any drawing still references it.
-    fn remove_picture_data(&mut self, drawing_idx: usize, image_rid: &str) {
-        let image_path = self.resolve_drawing_rel_target(drawing_idx, image_rid);
-
-        // Remove the relationship entry for this specific picture.
-        if let Some(rels) = self.drawing_rels.get_mut(&drawing_idx) {
-            rels.relationships.retain(|r| r.id != image_rid);
-        }
-
-        // Only remove the actual image bytes when no remaining relationship
-        // across ALL drawings still targets the same media path.
-        if let Some(path) = image_path {
-            if !self.any_drawing_rel_targets_path(rel_types::IMAGE, &path) {
-                self.images.retain(|(p, _)| p != &path);
-                let part_name = format!("/{path}");
-                self.content_types
-                    .overrides
-                    .retain(|o| o.part_name != part_name);
-            }
-        }
+    /// Delete a picture anchored at the given cell.
+    ///
+    /// Removes the drawing anchor and, unless something else still uses them,
+    /// its relationship, the image data and its content type. A drawing whose
+    /// last anchor goes is removed from the sheet. A picture inside a group is
+    /// not found.
+    pub fn delete_picture(&mut self, sheet: &str, cell: &str) -> Result<()> {
+        let found = self.delete_anchor_at(sheet, cell, &AnchorObject::Picture)?;
+        found.then_some(()).ok_or_else(|| Error::PictureNotFound {
+            sheet: sheet.to_string(),
+            cell: cell.to_string(),
+        })
     }
 
-    /// Check whether any relationship of `rel_type` in any drawing resolves
-    /// to `target_path`.
-    fn any_drawing_rel_targets_path(&self, rel_type: &str, target_path: &str) -> bool {
-        for (&di, rels) in &self.drawing_rels {
-            let drawing_path = match self.drawings.get(di) {
-                Some((p, _)) => p,
-                None => continue,
-            };
-
-            for rel in &rels.relationships {
-                if rel.rel_type != rel_type {
-                    continue;
-                }
-                if resolve_relationship_target(drawing_path, &rel.target) == target_path {
-                    return true;
-                }
-            }
+    /// Delete the first anchor at `cell` that holds `object`. Returns whether
+    /// there was one.
+    fn delete_anchor_at(&mut self, sheet: &str, cell: &str, object: &AnchorObject) -> Result<bool> {
+        let sheet_idx = self.sheet_index(sheet)?;
+        let (col, row) = cell_name_to_coordinates(cell)?;
+        self.ensure_drawing_relationships_hydratable(sheet_idx)?;
+        self.hydrate_drawings();
+        if self
+            .ensure_drawing_relationships_editable(sheet_idx)?
+            .is_none()
+        {
+            return Ok(false);
         }
-        false
+        self.remove_drawing_anchor(sheet_idx, |anchor| {
+            anchor.object == *object && anchor.from == Some((col - 1, row - 1))
+        })
     }
 
-    /// Resolve a relationship target to a full zip path.
-    fn resolve_drawing_rel_target(&self, drawing_idx: usize, rid: &str) -> Option<String> {
-        let rel = self
-            .drawing_rels
-            .get(&drawing_idx)?
-            .relationships
+    /// Remove the first anchor of a sheet that `matches`, with the
+    /// relationships and parts that nothing else uses. Returns whether there
+    /// was one. The drawing must have been loaded; fails without a change when
+    /// the last anchor goes and the sheet cannot be edited.
+    pub(crate) fn remove_drawing_anchor(
+        &mut self,
+        sheet_idx: usize,
+        matches: impl Fn(&AnchorInfo) -> bool,
+    ) -> Result<bool> {
+        let Some(&drawing_idx) = self.worksheet_drawings.get(&sheet_idx) else {
+            return Ok(false);
+        };
+        let Some((_, drawing)) = self.drawings.get(drawing_idx) else {
+            return Ok(false);
+        };
+        let Some(position) = drawing.anchors().iter().position(matches) else {
+            return Ok(false);
+        };
+        if drawing.anchors().len() == 1 {
+            // The sheet may lose its drawing element below.
+            self.ensure_hydrated(sheet_idx)?;
+        }
+        let (drawing_path, drawing) = &mut self.drawings[drawing_idx];
+        let anchor = drawing.remove_anchor(position);
+        if drawing.is_empty() {
+            self.detach_drawing(sheet_idx, drawing_idx);
+            return Ok(true);
+        }
+
+        let unused: HashSet<&str> = anchor
+            .relationship_ids()
             .iter()
-            .find(|r| r.id == rid)?;
-        let drawing_path = &self.drawings.get(drawing_idx)?.0;
-        Some(resolve_relationship_target(drawing_path, &rel.target))
+            .map(String::as_str)
+            .filter(|rid| !drawing.rel_id_in_use(rid))
+            .collect();
+        if unused.is_empty() {
+            return Ok(true);
+        }
+        let mut released = Vec::new();
+        if let Some(rels) = self.drawing_rels.get_mut(&drawing_idx) {
+            rels.relationships.retain(|relationship| {
+                let is_unused = unused.contains(relationship.id.as_str());
+                if is_unused {
+                    released.extend(internal_target(drawing_path, relationship));
+                }
+                !is_unused
+            });
+        }
+        self.mark_drawing_relationships_dirty(drawing_idx);
+        self.remove_unreferenced_parts(released);
+        Ok(true)
+    }
+
+    /// Take the drawing off a sheet and remove it unless another sheet shows
+    /// it too.
+    fn detach_drawing(&mut self, sheet_idx: usize, drawing_idx: usize) {
+        self.worksheet_drawings.remove(&sheet_idx);
+        let sheet_path = self.sheet_part_path(sheet_idx);
+        let drawing_path = &self.drawings[drawing_idx].0;
+        if let Some(rels) = self.worksheet_rels.get_mut(&sheet_idx) {
+            rels.relationships.retain(|relationship| {
+                relationship.rel_type != rel_types::DRAWING
+                    || resolve_relationship_target(&sheet_path, &relationship.target)
+                        != *drawing_path
+            });
+        }
+        if let Some(worksheet) = self.worksheets[sheet_idx].1.get_mut() {
+            worksheet.drawing = None;
+        }
+        self.mark_sheet_dirty(sheet_idx);
+        self.remove_unreferenced_drawing(drawing_idx);
     }
 
     /// Get all pictures anchored at the given cell.
     ///
     /// Returns picture data, format, anchor cell, and dimensions for each
-    /// picture found at the specified cell.
+    /// picture found at the specified cell, in drawing order. Pictures inside
+    /// a group are not listed.
     pub fn get_pictures(&self, sheet: &str, cell: &str) -> Result<Vec<crate::image::PictureInfo>> {
         let sheet_idx = self.sheet_index(sheet)?;
         let (col, row) = cell_name_to_coordinates(cell)?;
-        let target_col = col - 1;
-        let target_row = row - 1;
-
-        let (drawing_idx, drawing) = match self
-            .worksheet_drawings
-            .get(&sheet_idx)
-            .and_then(|idx| self.drawings.get(*idx).map(|drawing| (*idx, drawing)))
-        {
-            Some((idx, (_, drawing))) => (idx, drawing),
-            None => return self.get_deferred_pictures(sheet_idx, cell, target_col, target_row),
-        };
-        let mut pending = Vec::new();
-
-        for anchor in &drawing.one_cell_anchors {
-            if anchor.from.col == target_col && anchor.from.row == target_row {
-                if let Some(pic) = &anchor.pic {
-                    if let Some(info) = self.extract_picture_info(drawing_idx, pic) {
-                        pending.push(info);
-                    }
-                }
-            }
-        }
-
-        for anchor in &drawing.two_cell_anchors {
-            if anchor.from.col == target_col && anchor.from.row == target_row {
-                if let Some(pic) = &anchor.pic {
-                    if let Some(info) = self.extract_picture_info(drawing_idx, pic) {
-                        pending.push(info);
-                    }
-                }
-            }
-        }
-
-        if pending.is_empty() {
-            return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
-        }
-        finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
-    }
-
-    /// Extract picture info from a Picture element by resolving its relationship.
-    ///
-    /// Borrows the image bytes; [`finish_pictures`] copies them once the whole
-    /// result fits the output budget.
-    fn extract_picture_info(
-        &self,
-        drawing_idx: usize,
-        pic: &sheetkit_xml::drawing::Picture,
-    ) -> Option<PendingPicture<'_>> {
-        let rid = &pic.blip_fill.blip.r_embed;
-        let image_path = self.resolve_drawing_rel_target(drawing_idx, rid)?;
-        let (data, format) = self.find_image_with_format(&image_path)?;
-
-        let cx = pic.sp_pr.xfrm.ext.cx;
-        let cy = pic.sp_pr.xfrm.ext.cy;
-        let width_px = (cx / crate::image::EMU_PER_PIXEL) as u32;
-        let height_px = (cy / crate::image::EMU_PER_PIXEL) as u32;
-
-        Some(PendingPicture {
-            image_path,
-            data,
-            format,
-            width_px,
-            height_px,
-        })
-    }
-
-    /// Find image data and determine format from the zip path extension.
-    fn find_image_with_format(
-        &self,
-        image_path: &str,
-    ) -> Option<(&Vec<u8>, crate::image::ImageFormat)> {
-        self.images
-            .iter()
-            .find(|(p, _)| p == image_path)
-            .and_then(|(path, data)| {
-                let ext = path.rsplit('.').next()?;
-                let format = crate::image::ImageFormat::from_extension(ext).ok()?;
-                Some((data, format))
-            })
-    }
-
-    /// Get all cells that have pictures anchored to them on the given sheet.
-    pub fn get_picture_cells(&self, sheet: &str) -> Result<Vec<String>> {
-        let sheet_idx = self.sheet_index(sheet)?;
-
-        let drawing = match self
-            .worksheet_drawings
-            .get(&sheet_idx)
-            .and_then(|idx| self.drawings.get(*idx))
-        {
-            Some((_, drawing)) => drawing,
-            None => return self.get_deferred_picture_cells(sheet_idx),
-        };
-        let mut cells = Vec::new();
-
-        for anchor in &drawing.one_cell_anchors {
-            if anchor.pic.is_some() {
-                if let Ok(name) = crate::utils::cell_ref::coordinates_to_cell_name(
-                    anchor.from.col + 1,
-                    anchor.from.row + 1,
-                ) {
-                    cells.push(name);
-                }
-            }
-        }
-
-        for anchor in &drawing.two_cell_anchors {
-            if anchor.pic.is_some() {
-                if let Ok(name) = crate::utils::cell_ref::coordinates_to_cell_name(
-                    anchor.from.col + 1,
-                    anchor.from.row + 1,
-                ) {
-                    cells.push(name);
-                }
-            }
-        }
-
-        if cells.is_empty() {
-            return self.get_raw_picture_cells(sheet_idx);
-        }
-        Ok(cells)
-    }
-
-    /// Read-only view of a deferred drawing for `&self` accessors.
-    ///
-    /// The parsed drawing and its relationship targets are memoized in the
-    /// deferred-part cache, so repeated getter calls do not re-parse the
-    /// drawing. Returns `None` when the sheet has no deferred drawing or
-    /// when the drawing or its relationships are missing or malformed.
-    fn deferred_drawing_view(&self, sheet_idx: usize) -> Option<DeferredDrawingView> {
-        use crate::workbook::aux::AuxCategory;
-
-        let drawing_path = self.sheet_drawing_path(sheet_idx)?;
-        let drawing = self.deferred_parts.parsed(
-            AuxCategory::Drawings,
-            &drawing_path,
-            PARSED_DRAWING,
-            |bytes| {
-                crate::workbook::io::deserialize_xml_bytes::<sheetkit_xml::drawing::WsDr>(bytes)
-                    .ok()
-            },
-        )?;
-        if drawing.is_none() {
-            return None;
-        }
-        let rels_path = crate::workbook_paths::relationship_part_path(&drawing_path);
-        let rels = self.deferred_parts.parsed(
-            AuxCategory::DrawingRels,
-            &rels_path,
-            PARSED_DRAWING_RELS,
-            parse_rel_targets,
-        )?;
-        if rels.is_none() {
-            return None;
-        }
-        Some(DeferredDrawingView {
-            drawing_path,
-            drawing,
-            rels,
-        })
-    }
-
-    /// Resolve the part path of the first drawing relationship of a sheet.
-    fn sheet_drawing_path(&self, sheet_idx: usize) -> Option<String> {
-        let drawing_rel = self
-            .worksheet_rels
-            .get(&sheet_idx)?
-            .relationships
-            .iter()
-            .find(|rel| rel.rel_type == sheetkit_xml::relationships::rel_types::DRAWING)?;
-        Some(crate::workbook_paths::resolve_relationship_target(
-            &self.sheet_part_path(sheet_idx),
-            &drawing_rel.target,
-        ))
-    }
-
-    fn get_deferred_pictures(
-        &self,
-        sheet_idx: usize,
-        cell: &str,
-        target_col: u32,
-        target_row: u32,
-    ) -> Result<Vec<crate::image::PictureInfo>> {
-        use crate::workbook::aux::AuxCategory;
-
-        let Some(view) = self.deferred_drawing_view(sheet_idx) else {
+        let Some(drawing) = self.sheet_drawing(sheet_idx) else {
             return Ok(vec![]);
         };
-        let (Some(drawing), Some(rels)) = (view.drawing.as_ref(), view.rels.as_ref()) else {
-            return Ok(vec![]);
-        };
-        let drawing_path = &view.drawing_path;
+        let at_cell = drawing
+            .pictures()
+            .filter(|(from, _, _)| *from == (col - 1, row - 1));
         let mut pending = Vec::new();
-        let mut append = |pic: &sheetkit_xml::drawing::Picture| {
-            let rid = &pic.blip_fill.blip.r_embed;
-            let target = rels.get(rid)?;
-            let image_path =
-                crate::workbook_paths::resolve_relationship_target(drawing_path, target);
-            let data = self
-                .deferred_parts
-                .get_path(AuxCategory::Images, &image_path)?;
-            let extension = image_path.rsplit('.').next()?;
-            let format = crate::image::ImageFormat::from_extension(extension).ok()?;
+        for (_, rid, extent) in at_cell {
+            let Some(target) = drawing.relationship_target(rid) else {
+                continue;
+            };
+            let image_path = resolve_relationship_target(&drawing.path, target);
+            let Some((data, format)) = self.find_image(&image_path) else {
+                continue;
+            };
+            let pixels = |emu: u64| (emu / crate::image::EMU_PER_PIXEL) as u32;
+            let (cx, cy) = extent.unwrap_or_default();
             pending.push(PendingPicture {
                 image_path,
                 data,
                 format,
-                width_px: (pic.sp_pr.xfrm.ext.cx / crate::image::EMU_PER_PIXEL) as u32,
-                height_px: (pic.sp_pr.xfrm.ext.cy / crate::image::EMU_PER_PIXEL) as u32,
-            });
-            Some(())
-        };
-        for anchor in drawing
-            .one_cell_anchors
-            .iter()
-            .filter(|anchor| anchor.from.col == target_col && anchor.from.row == target_row)
-        {
-            if let Some(pic) = &anchor.pic {
-                append(pic);
-            }
-        }
-        for anchor in drawing
-            .two_cell_anchors
-            .iter()
-            .filter(|anchor| anchor.from.col == target_col && anchor.from.row == target_row)
-        {
-            if let Some(pic) = &anchor.pic {
-                append(pic);
-            }
-        }
-        if pending.is_empty() {
-            return self.get_raw_pictures(sheet_idx, cell, target_col, target_row);
-        }
-        finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
-    }
-
-    fn get_deferred_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
-        let Some(view) = self.deferred_drawing_view(sheet_idx) else {
-            return Ok(vec![]);
-        };
-        let Some(drawing) = view.drawing.as_ref() else {
-            return Ok(vec![]);
-        };
-        let mut cells = Vec::new();
-        for anchor in &drawing.one_cell_anchors {
-            if anchor.pic.is_some() {
-                if let Ok(cell) = crate::utils::cell_ref::coordinates_to_cell_name(
-                    anchor.from.col + 1,
-                    anchor.from.row + 1,
-                ) {
-                    cells.push(cell);
-                }
-            }
-        }
-        for anchor in &drawing.two_cell_anchors {
-            if anchor.pic.is_some() {
-                if let Ok(cell) = crate::utils::cell_ref::coordinates_to_cell_name(
-                    anchor.from.col + 1,
-                    anchor.from.row + 1,
-                ) {
-                    cells.push(cell);
-                }
-            }
-        }
-        if cells.is_empty() {
-            return self.get_raw_picture_cells(sheet_idx);
-        }
-        Ok(cells)
-    }
-
-    /// Picture anchors scanned from the raw drawing XML of a sheet, with the
-    /// drawing path and the drawing relationships part path.
-    ///
-    /// Bytes retained in `raw_graph_parts` take precedence and are scanned on
-    /// each call; deferred bytes are scanned once and memoized. Returns `None`
-    /// when the drawing or its relationships part is absent.
-    fn raw_drawing_view(
-        &self,
-        sheet_idx: usize,
-    ) -> Option<(String, String, std::sync::Arc<Vec<RawPictureAnchor>>)> {
-        use crate::workbook::aux::AuxCategory;
-
-        let drawing_path = self.sheet_drawing_path(sheet_idx)?;
-        let rels_path = crate::workbook_paths::relationship_part_path(&drawing_path);
-        let anchors = match self.raw_graph_parts.get(&drawing_path) {
-            Some(bytes) => std::sync::Arc::new(parse_raw_picture_anchors(bytes)),
-            None => self.deferred_parts.parsed(
-                AuxCategory::Drawings,
-                &drawing_path,
-                PARSED_RAW_PICTURE_ANCHORS,
-                parse_raw_picture_anchors,
-            )?,
-        };
-        let has_rels = self.raw_graph_parts.contains_key(&rels_path)
-            || self
-                .deferred_parts
-                .get_path(AuxCategory::DrawingRels, &rels_path)
-                .is_some();
-        if !has_rels {
-            return None;
-        }
-        Some((drawing_path, rels_path, anchors))
-    }
-
-    /// Relationship targets by ID of a drawing relationships part, preferring
-    /// bytes retained in `raw_graph_parts` over memoized deferred bytes.
-    fn raw_drawing_rel_targets(
-        &self,
-        rels_path: &str,
-    ) -> Option<std::sync::Arc<Option<DrawingRelTargets>>> {
-        use crate::workbook::aux::AuxCategory;
-
-        match self.raw_graph_parts.get(rels_path) {
-            Some(bytes) => Some(std::sync::Arc::new(parse_rel_targets(bytes))),
-            None => self.deferred_parts.parsed(
-                AuxCategory::DrawingRels,
-                rels_path,
-                PARSED_DRAWING_RELS,
-                parse_rel_targets,
-            ),
-        }
-    }
-
-    fn get_raw_pictures(
-        &self,
-        sheet_idx: usize,
-        cell: &str,
-        target_col: u32,
-        target_row: u32,
-    ) -> Result<Vec<crate::image::PictureInfo>> {
-        use crate::workbook::aux::AuxCategory;
-
-        let Some((drawing_path, rels_path, anchors)) = self.raw_drawing_view(sheet_idx) else {
-            return Ok(vec![]);
-        };
-        let Some(rels) = self.raw_drawing_rel_targets(&rels_path) else {
-            return Ok(vec![]);
-        };
-        let Some(rels) = rels.as_ref() else {
-            return Ok(vec![]);
-        };
-        let mut pending = Vec::new();
-        for anchor in anchors.iter() {
-            if anchor.col != target_col || anchor.row != target_row {
-                continue;
-            }
-            let Some(target) = rels.get(&anchor.rid) else {
-                continue;
-            };
-            let image_path =
-                crate::workbook_paths::resolve_relationship_target(&drawing_path, target);
-            let bytes = self
-                .images
-                .iter()
-                .find(|(path, _)| path == &image_path)
-                .map(|(_, bytes)| bytes.as_slice())
-                .or_else(|| {
-                    self.deferred_parts
-                        .get_path(AuxCategory::Images, &image_path)
-                });
-            let Some(bytes) = bytes else {
-                continue;
-            };
-            let Some(extension) = image_path.rsplit('.').next() else {
-                continue;
-            };
-            let Ok(format) = crate::image::ImageFormat::from_extension(extension) else {
-                continue;
-            };
-            pending.push(PendingPicture {
-                image_path,
-                data: bytes,
-                format,
-                width_px: (anchor.cx / crate::image::EMU_PER_PIXEL as i64) as u32,
-                height_px: (anchor.cy / crate::image::EMU_PER_PIXEL as i64) as u32,
+                width_px: pixels(cx),
+                height_px: pixels(cy),
             });
         }
         finish_pictures(pending, cell, self.limits.repeated_getter_bytes)
     }
 
-    fn get_raw_picture_cells(&self, sheet_idx: usize) -> Result<Vec<String>> {
-        let Some((_, _, anchors)) = self.raw_drawing_view(sheet_idx) else {
+    /// Get all cells that have pictures anchored to them on the given sheet,
+    /// in drawing order. Pictures inside a group are not listed.
+    pub fn get_picture_cells(&self, sheet: &str) -> Result<Vec<String>> {
+        let sheet_idx = self.sheet_index(sheet)?;
+        let Some(drawing) = self.sheet_drawing(sheet_idx) else {
             return Ok(vec![]);
         };
-        Ok(anchors
-            .iter()
-            .filter_map(|anchor| {
-                crate::utils::cell_ref::coordinates_to_cell_name(anchor.col + 1, anchor.row + 1)
-                    .ok()
+        Ok(drawing
+            .pictures()
+            .filter_map(|((col, row), _, _)| {
+                crate::utils::cell_ref::coordinates_to_cell_name(
+                    col.checked_add(1)?,
+                    row.checked_add(1)?,
+                )
+                .ok()
             })
             .collect())
     }
+
+    /// Data and format of the image part at `image_path`.
+    fn find_image(&self, image_path: &str) -> Option<(&[u8], crate::image::ImageFormat)> {
+        use crate::workbook::aux::AuxCategory;
+
+        let loaded = self.images.iter().find(|(path, _)| path == image_path);
+        let data = match loaded {
+            Some((_, data)) => data.as_slice(),
+            None => self
+                .deferred_parts
+                .get_path(AuxCategory::Images, image_path)?,
+        };
+        let extension = image_path.rsplit('.').next()?;
+        let format = crate::image::ImageFormat::from_extension(extension).ok()?;
+        Some((data, format))
+    }
+
+    /// The drawing of a sheet for reading, whether or not it was loaded for an
+    /// edit. `None` when the sheet has none or its part is malformed.
+    fn sheet_drawing(&self, sheet_idx: usize) -> Option<SheetDrawing<'_>> {
+        use crate::workbook::aux::AuxCategory;
+
+        if let Some(drawing_idx) = self.worksheet_drawings.get(&sheet_idx) {
+            let (path, drawing) = self.drawings.get(*drawing_idx)?;
+            return Some(SheetDrawing {
+                path: path.clone(),
+                content: DrawingContent::Loaded {
+                    drawing,
+                    rels: self.drawing_rels.get(drawing_idx),
+                },
+            });
+        }
+        // The index and the relationship targets are memoized, so repeated
+        // getter calls do not read the parts again.
+        let path = self.owned_drawing_path(sheet_idx)?;
+        let index =
+            self.deferred_parts
+                .parsed(AuxCategory::Drawings, &path, PARSED_DRAWING, |bytes| {
+                    DrawingIndex::scan(&path, bytes).ok()
+                })?;
+        let targets = self.deferred_parts.parsed(
+            AuxCategory::DrawingRels,
+            &relationship_part_path(&path),
+            PARSED_DRAWING_RELS,
+            parse_rel_targets,
+        );
+        Some(SheetDrawing {
+            path,
+            content: DrawingContent::Deferred { index, targets },
+        })
+    }
 }
 
-/// Memoization key for a typed deferred drawing.
+/// Memoization key for the anchor index of a deferred drawing.
 const PARSED_DRAWING: &str = "drawing";
 /// Memoization key for the relationship targets of a deferred drawing.
 const PARSED_DRAWING_RELS: &str = "drawing-rels";
-/// Memoization key for picture anchors scanned from raw drawing XML.
-const PARSED_RAW_PICTURE_ANCHORS: &str = "raw-picture-anchors";
 
 /// Relationship targets of a drawing part by relationship ID. The first
 /// relationship with a given ID wins, matching a front-to-back search.
@@ -1027,11 +564,56 @@ fn parse_rel_targets(bytes: &[u8]) -> Option<DrawingRelTargets> {
     Some(targets)
 }
 
-/// A deferred drawing parsed for read-only access, shared with the cache.
-struct DeferredDrawingView {
-    drawing_path: String,
-    drawing: std::sync::Arc<Option<sheetkit_xml::drawing::WsDr>>,
-    rels: std::sync::Arc<Option<DrawingRelTargets>>,
+/// The drawing of a sheet for getters.
+struct SheetDrawing<'a> {
+    path: String,
+    content: DrawingContent<'a>,
+}
+
+enum DrawingContent<'a> {
+    Loaded {
+        drawing: &'a DrawingDoc,
+        rels: Option<&'a Relationships>,
+    },
+    /// Shared with the cache of the deferred parts.
+    Deferred {
+        index: std::sync::Arc<Option<DrawingIndex>>,
+        targets: Option<std::sync::Arc<Option<DrawingRelTargets>>>,
+    },
+}
+
+impl SheetDrawing<'_> {
+    /// Zero-based cell, relationship id and extent of every embedded picture
+    /// with an anchor cell.
+    fn pictures(&self) -> impl Iterator<Item = ((u32, u32), &str, Option<(u64, u64)>)> {
+        let anchors = match &self.content {
+            DrawingContent::Loaded { drawing, .. } => drawing.anchors(),
+            DrawingContent::Deferred { index, .. } => index
+                .as_ref()
+                .as_ref()
+                .map_or(&[][..], |index| index.anchors()),
+        };
+        anchors
+            .iter()
+            .filter(|anchor| anchor.object == AnchorObject::Picture)
+            .filter_map(|anchor| Some((anchor.from?, anchor.embed_rid.as_deref()?, anchor.extent)))
+    }
+
+    /// Target of the relationship `rid` as written in the relationships part.
+    fn relationship_target(&self, rid: &str) -> Option<&str> {
+        match &self.content {
+            DrawingContent::Loaded { rels, .. } => rels
+                .as_ref()?
+                .relationships
+                .iter()
+                .find(|relationship| relationship.id == rid)
+                .map(|relationship| relationship.target.as_str()),
+            DrawingContent::Deferred { targets, .. } => {
+                let targets = targets.as_ref()?.as_ref().as_ref()?;
+                targets.get(rid).map(String::as_str)
+            }
+        }
+    }
 }
 
 /// A picture found by a getter, borrowing its media bytes until the whole
@@ -1072,122 +654,17 @@ fn finish_pictures(
         .collect())
 }
 
-struct RawPictureAnchor {
-    col: u32,
-    row: u32,
-    rid: String,
-    cx: i64,
-    cy: i64,
-}
-
-fn parse_raw_picture_anchors(xml: &[u8]) -> Vec<RawPictureAnchor> {
-    use quick_xml::events::Event;
-
-    let mut reader = quick_xml::Reader::from_reader(xml);
-    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    reader.config_mut().trim_text(true);
-    let mut buffer = Vec::new();
-    let mut anchors = Vec::new();
-    let mut current: Option<RawPictureAnchor> = None;
-    let mut in_from = false;
-    let mut in_pic = false;
-    let mut value_target: Option<bool> = None;
-
-    loop {
-        match reader.read_event_into(&mut buffer) {
-            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
-                let event_name = event.name();
-                let name = local_xml_name(event_name.as_ref().as_bytes());
-                match name {
-                    b"oneCellAnchor" | b"twoCellAnchor" => {
-                        current = Some(RawPictureAnchor {
-                            col: 0,
-                            row: 0,
-                            rid: String::new(),
-                            cx: 0,
-                            cy: 0,
-                        });
-                    }
-                    b"from" if current.is_some() => in_from = true,
-                    b"pic" if current.is_some() => in_pic = true,
-                    b"col" if in_from => value_target = Some(true),
-                    b"row" if in_from => value_target = Some(false),
-                    b"blip" if in_pic => {
-                        if let Some(anchor) = current.as_mut() {
-                            for attribute in event.attributes().flatten() {
-                                if local_xml_name(attribute.key.as_ref().as_bytes()) == b"embed" {
-                                    anchor.rid = attribute.value.into_owned();
-                                }
-                            }
-                        }
-                    }
-                    b"ext" if in_pic => {
-                        if let Some(anchor) = current.as_mut() {
-                            for attribute in event.attributes().flatten() {
-                                match local_xml_name(attribute.key.as_ref().as_bytes()) {
-                                    b"cx" => anchor.cx = attribute.value.parse().unwrap_or(0),
-                                    b"cy" => anchor.cy = attribute.value.parse().unwrap_or(0),
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Text(text)) => {
-                if let (Some(is_col), Some(anchor)) = (value_target, current.as_mut()) {
-                    let value = text.parse().unwrap_or(0);
-                    if is_col {
-                        anchor.col = value;
-                    } else {
-                        anchor.row = value;
-                    }
-                }
-            }
-            Ok(Event::GeneralRef(_)) => {
-                // Text containing a reference never parses as a number.
-                if let (Some(is_col), Some(anchor)) = (value_target.take(), current.as_mut()) {
-                    if is_col {
-                        anchor.col = 0;
-                    } else {
-                        anchor.row = 0;
-                    }
-                }
-            }
-            Ok(Event::End(event)) => {
-                let event_name = event.name();
-                match local_xml_name(event_name.as_ref().as_bytes()) {
-                    b"col" | b"row" => value_target = None,
-                    b"from" => in_from = false,
-                    b"pic" => in_pic = false,
-                    b"oneCellAnchor" | b"twoCellAnchor" => {
-                        if let Some(anchor) = current.take().filter(|anchor| !anchor.rid.is_empty())
-                        {
-                            anchors.push(anchor);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buffer.clear();
-    }
-    anchors
-}
-
-fn local_xml_name(name: &[u8]) -> &[u8] {
-    name.rsplit(|byte| *byte == b':').next().unwrap_or(name)
-}
-
 #[cfg(test)]
 #[allow(clippy::unnecessary_cast)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// Number of `kind` elements in the first drawing.
+    fn anchor_count(wb: &Workbook, kind: &str) -> usize {
+        let xml = std::str::from_utf8(wb.drawings[0].1.as_bytes()).unwrap();
+        xml.matches(&format!("<xdr:{kind}>")).count()
+    }
 
     #[test]
     fn test_add_chart_basic() {
@@ -1271,7 +748,7 @@ mod tests {
 
         assert_eq!(wb.charts.len(), 2);
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 2);
     }
 
     #[test]
@@ -1351,7 +828,7 @@ mod tests {
 
         assert_eq!(wb.images.len(), 1);
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
         assert!(wb.worksheet_drawings.contains_key(&0));
     }
 
@@ -1598,7 +1075,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(wb.images.len(), 3);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 3);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 3);
 
         let ext_defaults: Vec<&str> = wb
             .content_types
@@ -1627,11 +1104,8 @@ mod tests {
         wb.add_shape("Sheet1", &config).unwrap();
 
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
-        let anchor = &wb.drawings[0].1.two_cell_anchors[0];
-        assert!(anchor.shape.is_some());
-        assert!(anchor.graphic_frame.is_none());
-        assert!(anchor.pic.is_none());
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 1);
+        assert_eq!(wb.drawings[0].1.anchors()[0].object, AnchorObject::Shape);
     }
 
     #[test]
@@ -1666,7 +1140,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 2);
     }
 
     #[test]
@@ -1709,7 +1183,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 2);
     }
 
     #[test]
@@ -1744,8 +1218,8 @@ mod tests {
         wb.add_image("Sheet1", &image_config).unwrap();
 
         assert_eq!(wb.drawings.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
         assert_eq!(wb.charts.len(), 1);
         assert_eq!(wb.images.len(), 1);
     }
@@ -1863,11 +1337,12 @@ mod tests {
         };
         wb.add_chart("Sheet1", "E1", "L10", &config).unwrap();
         assert_eq!(wb.charts.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 1);
 
         wb.delete_chart("Sheet1", "E1").unwrap();
         assert_eq!(wb.charts.len(), 0);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 0);
+        assert!(wb.drawings.is_empty());
+        assert!(wb.worksheets[0].1.get().unwrap().drawing.is_none());
     }
 
     #[test]
@@ -1956,12 +1431,12 @@ mod tests {
         wb.add_chart("Sheet1", "A1", "F10", &config).unwrap();
         wb.add_chart("Sheet1", "A12", "F22", &config).unwrap();
         assert_eq!(wb.charts.len(), 2);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 2);
 
         wb.delete_chart("Sheet1", "A1").unwrap();
         assert_eq!(wb.charts.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors[0].from.row, 11);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 1);
+        assert_eq!(wb.drawings[0].1.anchors()[0].from, Some((0, 11)));
     }
 
     #[test]
@@ -1977,11 +1452,11 @@ mod tests {
         };
         wb.add_image("Sheet1", &config).unwrap();
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
 
         wb.delete_picture("Sheet1", "B2").unwrap();
         assert_eq!(wb.images.len(), 0);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 0);
+        assert!(wb.drawings.is_empty());
     }
 
     #[test]
@@ -2037,12 +1512,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wb.images.len(), 2);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 2);
 
         wb.delete_picture("Sheet1", "A1").unwrap();
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors[0].from.col, 2);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
+        assert_eq!(wb.drawings[0].1.anchors()[0].from, Some((2, 2)));
     }
 
     #[test]
@@ -2151,18 +1626,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_picture_anchor_parser_reads_two_cell_anchor() {
-        let xml = br#"<wsDr><xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:row>5</xdr:row></xdr:from><xdr:pic><xdr:blipFill><a:blip r:embed="rId7"/></xdr:blipFill><xdr:spPr><a:xfrm><a:ext cx="952500" cy="1905000"/></a:xfrm></xdr:spPr></xdr:pic></xdr:twoCellAnchor></wsDr>"#;
-        let anchors = parse_raw_picture_anchors(xml);
-        assert_eq!(anchors.len(), 1);
-        assert_eq!(anchors[0].col, 4);
-        assert_eq!(anchors[0].row, 5);
-        assert_eq!(anchors[0].rid, "rId7");
-        assert_eq!(anchors[0].cx, 952500);
-        assert_eq!(anchors[0].cy, 1905000);
-    }
-
-    #[test]
     fn test_get_pictures_empty_cell() {
         let wb = Workbook::new();
         let pics = wb.get_pictures("Sheet1", "A1").unwrap();
@@ -2218,7 +1681,7 @@ mod tests {
         .unwrap();
         wb.save(&path1).unwrap();
 
-        // Delete the chart from the in-memory workbook before save
+        let mut wb = Workbook::open(&path1).unwrap();
         wb.delete_chart("Sheet1", "E1").unwrap();
         wb.save(&path2).unwrap();
 
@@ -2248,7 +1711,7 @@ mod tests {
         .unwrap();
         wb.save(&path1).unwrap();
 
-        // Delete the picture from the in-memory workbook before save
+        let mut wb = Workbook::open(&path1).unwrap();
         wb.delete_picture("Sheet1", "B2").unwrap();
         wb.save(&path2).unwrap();
 
@@ -2297,8 +1760,8 @@ mod tests {
         wb.delete_chart("Sheet1", "E1").unwrap();
         assert_eq!(wb.charts.len(), 0);
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 0);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 0);
     }
 
     #[test]
@@ -2341,8 +1804,8 @@ mod tests {
         wb.delete_picture("Sheet1", "E12").unwrap();
         assert_eq!(wb.images.len(), 0);
         assert_eq!(wb.charts.len(), 1);
-        assert_eq!(wb.drawings[0].1.two_cell_anchors.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 0);
+        assert_eq!(anchor_count(&wb, "twoCellAnchor"), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 0);
     }
 
     // Every site resolves relationship targets the way open does.
@@ -2416,15 +1879,10 @@ mod tests {
             let drawing_idx = wb.worksheet_drawings[&0];
             set_drawing_rel_target(&mut wb, drawing_idx, rel_types::IMAGE, target);
             let expected = resolve_relationship_target(&wb.drawings[drawing_idx].0, target);
-            wb.images[0].0 = expected.clone();
-            let rid = wb.drawing_rels[&drawing_idx].relationships[0].id.clone();
+            wb.images[0].0 = expected;
 
-            assert_eq!(
-                wb.resolve_drawing_rel_target(drawing_idx, &rid),
-                Some(expected.clone()),
-                "{target}"
-            );
-            assert!(wb.any_drawing_rel_targets_path(rel_types::IMAGE, &expected));
+            let pictures = wb.get_pictures("Sheet1", "B2").unwrap();
+            assert_eq!(pictures.len(), 1, "{target}");
             wb.delete_picture("Sheet1", "B2").unwrap();
             assert!(wb.images.is_empty(), "media left behind for {target}");
         }
@@ -2558,73 +2016,28 @@ mod tests {
         from_row: u32,
         pic_id: u32,
     ) -> String {
-        use sheetkit_xml::drawing::*;
-        use sheetkit_xml::relationships::Relationship;
-
         let rid = wb.next_drawing_rid(drawing_idx);
-
-        let rels = wb
-            .drawing_rels
+        wb.drawing_rels
             .entry(drawing_idx)
-            .or_insert_with(|| Relationships {
-                xmlns: sheetkit_xml::namespaces::PACKAGE_RELATIONSHIPS.to_string(),
-                relationships: vec![],
+            .or_insert_with(default_relationships)
+            .relationships
+            .push(Relationship {
+                id: rid.clone(),
+                rel_type: rel_types::IMAGE.to_string(),
+                target: media_rel_target.to_string(),
+                target_mode: None,
             });
-        rels.relationships.push(Relationship {
-            id: rid.clone(),
-            rel_type: rel_types::IMAGE.to_string(),
-            target: media_rel_target.to_string(),
-            target_mode: None,
-        });
-
-        let pic = Picture {
-            nv_pic_pr: NvPicPr {
-                c_nv_pr: CNvPr {
-                    id: pic_id,
-                    name: format!("Picture {}", pic_id - 1),
-                },
-                c_nv_pic_pr: CNvPicPr {},
-            },
-            blip_fill: BlipFill {
-                blip: Blip {
-                    r_embed: rid.clone(),
-                },
-                stretch: Stretch {
-                    fill_rect: FillRect {},
-                },
-            },
-            sp_pr: SpPr {
-                xfrm: Xfrm {
-                    off: Offset { x: 0, y: 0 },
-                    ext: AExt {
-                        cx: 100 * crate::image::EMU_PER_PIXEL as u64,
-                        cy: 100 * crate::image::EMU_PER_PIXEL as u64,
-                    },
-                },
-                prst_geom: PrstGeom {
-                    prst: "rect".to_string(),
-                },
-            },
+        let config = ImageConfig {
+            data: Vec::new(),
+            format: crate::image::ImageFormat::Png,
+            from_cell: crate::utils::cell_ref::coordinates_to_cell_name(from_col + 1, from_row + 1)
+                .unwrap(),
+            width_px: 100,
+            height_px: 100,
         };
-
-        wb.drawings[drawing_idx]
-            .1
-            .one_cell_anchors
-            .push(OneCellAnchor {
-                from: MarkerType {
-                    col: from_col,
-                    col_off: 0,
-                    row: from_row,
-                    row_off: 0,
-                },
-                ext: Extent {
-                    cx: 100 * crate::image::EMU_PER_PIXEL as u64,
-                    cy: 100 * crate::image::EMU_PER_PIXEL as u64,
-                },
-                pic: Some(pic),
-                alternate_content: None,
-                client_data: ClientData {},
-            });
+        let anchor = crate::image::build_image_anchor(&rid, &config, pic_id).unwrap();
+        let xml = anchor_xml(ONE_CELL_ANCHOR, &anchor).unwrap();
+        wb.drawings[drawing_idx].1.append_anchor(&xml).unwrap();
 
         rid
     }
@@ -2652,7 +2065,7 @@ mod tests {
         add_shared_media_anchor(&mut wb, drawing_idx, "../media/image1.png", 3, 3, 3);
 
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 2);
 
         // Delete the first picture (B2 = col 1, row 1 in 0-based).
         wb.delete_picture("Sheet1", "B2").unwrap();
@@ -2660,7 +2073,7 @@ mod tests {
         // The media must survive because the second anchor still references it.
         assert_eq!(wb.images.len(), 1);
         assert_eq!(wb.images[0].0, "xl/media/image1.png");
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
 
         // The surviving picture should still be retrievable.
         let pics = wb.get_pictures("Sheet1", "D4").unwrap();
@@ -2689,7 +2102,7 @@ mod tests {
         add_shared_media_anchor(&mut wb, drawing_idx, "../media/image1.png", 3, 3, 3);
 
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 2);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 2);
 
         // Delete first picture.
         wb.delete_picture("Sheet1", "B2").unwrap();
@@ -2698,7 +2111,7 @@ mod tests {
         // Delete second picture -- now the media should be removed.
         wb.delete_picture("Sheet1", "D4").unwrap();
         assert_eq!(wb.images.len(), 0);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 0);
+        assert!(wb.drawings.is_empty());
     }
 
     #[test]
@@ -2766,7 +2179,7 @@ mod tests {
         // Delete picture at B2 -- shared media must survive.
         wb.delete_picture("Sheet1", "B2").unwrap();
         assert_eq!(wb.images.len(), 1);
-        assert_eq!(wb.drawings[0].1.one_cell_anchors.len(), 1);
+        assert_eq!(anchor_count(&wb, "oneCellAnchor"), 1);
 
         // Save and verify the media file is in the zip archive.
         wb.save(&path).unwrap();

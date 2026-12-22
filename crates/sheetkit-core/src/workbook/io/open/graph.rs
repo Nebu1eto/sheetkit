@@ -2,24 +2,24 @@
 //! relationships, charts and images.
 
 use super::*;
+use crate::workbook::drawing_doc::DrawingDoc;
 
-/// Drawings, charts and images with their original bytes.
+/// Drawings, charts and images.
 #[derive(Default)]
 pub(super) struct GraphParts {
-    pub(super) drawings: Vec<(String, WsDr)>,
+    pub(super) drawings: Vec<(String, DrawingDoc)>,
     /// Sheet index to index in `drawings`.
     pub(super) worksheet_drawings: HashMap<usize, usize>,
     /// Index in `drawings` to the relationships of that drawing.
     pub(super) drawing_rels: HashMap<usize, Relationships>,
-    pub(super) charts: Vec<(String, ChartSpace)>,
-    /// Charts that the typed model cannot read.
+    /// Charts are never parsed: the typed model lacks most of what they hold.
     pub(super) raw_charts: Vec<(String, Vec<u8>)>,
-    /// Original bytes of drawings, drawing relationships and typed charts.
+    /// Original bytes of drawing relationships and unreadable drawings.
     pub(super) raw_graph_parts: HashMap<String, Vec<u8>>,
     pub(super) images: Vec<(String, Vec<u8>)>,
     /// Every drawing path referenced so far, whether or not it was readable.
     drawing_paths: HashSet<String>,
-    /// Path of each typed drawing to its index in `drawings`.
+    /// Path of each readable drawing to its index in `drawings`.
     drawing_indices: HashMap<String, usize>,
     chart_paths: HashSet<String>,
 }
@@ -104,7 +104,7 @@ impl GraphParts {
     }
 
     /// Retain the drawing at `path` and return its index in `drawings`, or
-    /// `None` when the part is absent or the typed model cannot read it.
+    /// `None` when the part is absent or not a readable drawing.
     fn load_drawing<A: ArchiveAccess>(
         &mut self,
         archive: &mut A,
@@ -115,9 +115,8 @@ impl GraphParts {
             return Ok(None);
         };
         context.known_paths.insert(path.clone());
-        let parsed = deserialize_xml_bytes::<WsDr>(&bytes);
-        self.raw_graph_parts.insert(path.clone(), bytes);
-        let Ok(drawing) = parsed else {
+        let Ok(drawing) = DrawingDoc::parse(&path, &bytes) else {
+            self.raw_graph_parts.insert(path, bytes);
             return Ok(None);
         };
         let idx = self.drawings.len();
@@ -140,13 +139,7 @@ impl GraphParts {
             return Ok(());
         };
         context.known_paths.insert(path.clone());
-        match deserialize_xml_bytes::<ChartSpace>(&bytes) {
-            Ok(chart) => {
-                self.raw_graph_parts.insert(path.clone(), bytes);
-                self.charts.push((path, chart));
-            }
-            Err(_) => self.raw_charts.push((path, bytes)),
-        }
+        self.raw_charts.push((path, bytes));
         Ok(())
     }
 }

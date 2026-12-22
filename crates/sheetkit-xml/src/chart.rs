@@ -20,7 +20,7 @@ pub struct ChartSpace {
     #[serde(rename = "@xmlns:r", default = "crate::default_relationships_ns")]
     pub xmlns_r: String,
 
-    #[serde(rename = "c:chart")]
+    #[serde(rename(serialize = "c:chart", deserialize = "chart"))]
     pub chart: Chart,
 }
 
@@ -38,43 +38,55 @@ impl Default for ChartSpace {
 /// The chart element containing plot area, legend, and title.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Chart {
-    #[serde(rename = "c:title", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:title", deserialize = "title"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub title: Option<ChartTitle>,
 
-    #[serde(rename = "c:view3D", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:view3D", deserialize = "view3D"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub view_3d: Option<View3D>,
 
-    #[serde(rename = "c:plotArea")]
+    #[serde(rename(serialize = "c:plotArea", deserialize = "plotArea"))]
     pub plot_area: PlotArea,
 
-    #[serde(rename = "c:legend", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:legend", deserialize = "legend"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub legend: Option<Legend>,
 
-    #[serde(rename = "c:plotVisOnly", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:plotVisOnly", deserialize = "plotVisOnly"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub plot_vis_only: Option<BoolVal>,
 }
 
 /// Chart title.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartTitle {
-    #[serde(rename = "c:tx")]
+    #[serde(rename(serialize = "c:tx", deserialize = "tx"))]
     pub tx: TitleTx,
 }
 
 /// Title text body.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TitleTx {
-    #[serde(rename = "c:rich")]
+    #[serde(rename(serialize = "c:rich", deserialize = "rich"))]
     pub rich: RichText,
 }
 
 /// Rich text body for chart titles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RichText {
-    #[serde(rename = "a:bodyPr")]
+    #[serde(rename(serialize = "a:bodyPr", deserialize = "bodyPr"))]
     pub body_pr: BodyPr,
 
-    #[serde(rename = "a:p")]
+    #[serde(rename(serialize = "a:p", deserialize = "p"))]
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -85,14 +97,14 @@ pub struct BodyPr {}
 /// A paragraph in rich text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Paragraph {
-    #[serde(rename = "a:r", default)]
+    #[serde(rename(serialize = "a:r", deserialize = "r"), default)]
     pub runs: Vec<Run>,
 }
 
 /// A text run within a paragraph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
-    #[serde(rename = "a:t")]
+    #[serde(rename(serialize = "a:t", deserialize = "t"))]
     pub t: String,
 }
 
@@ -165,45 +177,45 @@ pub struct PlotArea {
 
 #[derive(Deserialize)]
 struct PlotAreaDe {
-    #[serde(rename = "c:layout")]
+    #[serde(rename = "layout")]
     layout: Option<Layout>,
-    #[serde(rename = "c:barChart")]
+    #[serde(rename = "barChart")]
     bar_chart: Option<BarChart>,
-    #[serde(rename = "c:bar3DChart")]
+    #[serde(rename = "bar3DChart")]
     bar_3d_chart: Option<Bar3DChart>,
-    #[serde(rename = "c:lineChart")]
+    #[serde(rename = "lineChart")]
     line_chart: Option<LineChart>,
-    #[serde(rename = "c:line3DChart")]
+    #[serde(rename = "line3DChart")]
     line_3d_chart: Option<Line3DChart>,
-    #[serde(rename = "c:pieChart")]
+    #[serde(rename = "pieChart")]
     pie_chart: Option<PieChart>,
-    #[serde(rename = "c:pie3DChart")]
+    #[serde(rename = "pie3DChart")]
     pie_3d_chart: Option<Pie3DChart>,
-    #[serde(rename = "c:doughnutChart")]
+    #[serde(rename = "doughnutChart")]
     doughnut_chart: Option<DoughnutChart>,
-    #[serde(rename = "c:areaChart")]
+    #[serde(rename = "areaChart")]
     area_chart: Option<AreaChart>,
-    #[serde(rename = "c:area3DChart")]
+    #[serde(rename = "area3DChart")]
     area_3d_chart: Option<Area3DChart>,
-    #[serde(rename = "c:scatterChart")]
+    #[serde(rename = "scatterChart")]
     scatter_chart: Option<ScatterChart>,
-    #[serde(rename = "c:bubbleChart")]
+    #[serde(rename = "bubbleChart")]
     bubble_chart: Option<BubbleChart>,
-    #[serde(rename = "c:radarChart")]
+    #[serde(rename = "radarChart")]
     radar_chart: Option<RadarChart>,
-    #[serde(rename = "c:stockChart")]
+    #[serde(rename = "stockChart")]
     stock_chart: Option<StockChart>,
-    #[serde(rename = "c:surfaceChart")]
+    #[serde(rename = "surfaceChart")]
     surface_chart: Option<SurfaceChart>,
-    #[serde(rename = "c:surface3DChart")]
+    #[serde(rename = "surface3DChart")]
     surface_3d_chart: Option<Surface3DChart>,
-    #[serde(rename = "c:ofPieChart")]
+    #[serde(rename = "ofPieChart")]
     of_pie_chart: Option<OfPieChart>,
-    #[serde(rename = "c:catAx")]
+    #[serde(rename = "catAx")]
     cat_ax: Option<CatAx>,
-    #[serde(rename = "c:valAx", alias = "valAx", default)]
+    #[serde(rename = "valAx", default)]
     val_axes: Vec<ValAx>,
-    #[serde(rename = "c:serAx")]
+    #[serde(rename = "serAx")]
     ser_ax: Option<SerAx>,
 }
 
@@ -244,25 +256,31 @@ pub struct Layout {}
 /// Bar chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarChart {
-    #[serde(rename = "c:barDir")]
+    #[serde(rename(serialize = "c:barDir", deserialize = "barDir"))]
     pub bar_dir: StringVal,
 
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
     /// Gap between bar clusters, as a percentage of the bar width (0 to 500).
-    #[serde(rename = "c:gapWidth", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:gapWidth", deserialize = "gapWidth"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub gap_width: Option<UintVal>,
 
     /// Overlap of the bars in a cluster, as a percentage of the bar width (-100 to 100).
     /// Stacked bars need 100 to share one column.
-    #[serde(rename = "c:overlap", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:overlap", deserialize = "overlap"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub overlap: Option<IntVal>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
@@ -287,191 +305,227 @@ impl Default for BarChart {
 /// 3D bar chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bar3DChart {
-    #[serde(rename = "c:barDir")]
+    #[serde(rename(serialize = "c:barDir", deserialize = "barDir"))]
     pub bar_dir: StringVal,
 
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:shape", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:shape", deserialize = "shape"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub shape: Option<StringVal>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Line chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LineChart {
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// 3D line chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line3DChart {
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Pie chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PieChart {
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 }
 
 /// 3D pie chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pie3DChart {
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 }
 
 /// Doughnut chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoughnutChart {
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:holeSize", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:holeSize", deserialize = "holeSize"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub hole_size: Option<UintVal>,
 }
 
 /// Area chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AreaChart {
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// 3D area chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Area3DChart {
-    #[serde(rename = "c:grouping")]
+    #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Scatter chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScatterChart {
-    #[serde(rename = "c:scatterStyle")]
+    #[serde(rename(serialize = "c:scatterStyle", deserialize = "scatterStyle"))]
     pub scatter_style: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<ScatterSeries>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Scatter series (uses xVal/yVal instead of cat/val).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScatterSeries {
-    #[serde(rename = "c:idx")]
+    #[serde(rename(serialize = "c:idx", deserialize = "idx"))]
     pub idx: UintVal,
 
-    #[serde(rename = "c:order")]
+    #[serde(rename(serialize = "c:order", deserialize = "order"))]
     pub order: UintVal,
 
-    #[serde(rename = "c:tx", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:tx", deserialize = "tx"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tx: Option<SeriesText>,
 
-    #[serde(rename = "c:xVal", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:xVal", deserialize = "xVal"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub x_val: Option<CategoryRef>,
 
-    #[serde(rename = "c:yVal", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:yVal", deserialize = "yVal"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub y_val: Option<ValueRef>,
 }
 
 /// Bubble chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BubbleChart {
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<BubbleSeries>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Bubble series (uses xVal/yVal/bubbleSize).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BubbleSeries {
-    #[serde(rename = "c:idx")]
+    #[serde(rename(serialize = "c:idx", deserialize = "idx"))]
     pub idx: UintVal,
 
-    #[serde(rename = "c:order")]
+    #[serde(rename(serialize = "c:order", deserialize = "order"))]
     pub order: UintVal,
 
-    #[serde(rename = "c:tx", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:tx", deserialize = "tx"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tx: Option<SeriesText>,
 
-    #[serde(rename = "c:xVal", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:xVal", deserialize = "xVal"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub x_val: Option<CategoryRef>,
 
-    #[serde(rename = "c:yVal", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:yVal", deserialize = "yVal"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub y_val: Option<ValueRef>,
 
-    #[serde(rename = "c:bubbleSize", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:bubbleSize", deserialize = "bubbleSize"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bubble_size: Option<ValueRef>,
 
-    #[serde(rename = "c:bubble3D", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:bubble3D", deserialize = "bubble3D"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bubble_3d: Option<BoolVal>,
 }
 
 /// Radar chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RadarChart {
-    #[serde(rename = "c:radarStyle")]
+    #[serde(rename(serialize = "c:radarStyle", deserialize = "radarStyle"))]
     pub radar_style: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Stock chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StockChart {
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:hiLowLines", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:hiLowLines", deserialize = "hiLowLines"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub hi_low_lines: Option<HighLowLines>,
 
-    #[serde(rename = "c:upDownBars", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:upDownBars", deserialize = "upDownBars"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub up_down_bars: Option<UpDownBars>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
@@ -486,39 +540,48 @@ pub struct UpDownBars {}
 /// Surface chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SurfaceChart {
-    #[serde(rename = "c:wireframe", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:wireframe", deserialize = "wireframe"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub wireframe: Option<BoolVal>,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// 3D surface chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Surface3DChart {
-    #[serde(rename = "c:wireframe", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:wireframe", deserialize = "wireframe"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub wireframe: Option<BoolVal>,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:axId", default)]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"), default)]
     pub ax_ids: Vec<UintVal>,
 }
 
 /// Of-pie chart definition (pie-of-pie or bar-of-pie).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OfPieChart {
-    #[serde(rename = "c:ofPieType")]
+    #[serde(rename(serialize = "c:ofPieType", deserialize = "ofPieType"))]
     pub of_pie_type: StringVal,
 
-    #[serde(rename = "c:ser", default)]
+    #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
-    #[serde(rename = "c:serLines", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:serLines", deserialize = "serLines"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ser_lines: Option<SerLines>,
 }
 
@@ -529,150 +592,189 @@ pub struct SerLines {}
 /// A data series within a chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Series {
-    #[serde(rename = "c:idx")]
+    #[serde(rename(serialize = "c:idx", deserialize = "idx"))]
     pub idx: UintVal,
 
-    #[serde(rename = "c:order")]
+    #[serde(rename(serialize = "c:order", deserialize = "order"))]
     pub order: UintVal,
 
-    #[serde(rename = "c:tx", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:tx", deserialize = "tx"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tx: Option<SeriesText>,
 
-    #[serde(rename = "c:cat", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:cat", deserialize = "cat"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cat: Option<CategoryRef>,
 
-    #[serde(rename = "c:val", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:val", deserialize = "val"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub val: Option<ValueRef>,
 }
 
 /// Series text (name) reference.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesText {
-    #[serde(rename = "c:strRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:strRef", deserialize = "strRef"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub str_ref: Option<StrRef>,
 
-    #[serde(rename = "c:v", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:v", deserialize = "v"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub v: Option<String>,
 }
 
 /// String reference (a formula to a cell range).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrRef {
-    #[serde(rename = "c:f")]
+    #[serde(rename(serialize = "c:f", deserialize = "f"))]
     pub f: String,
 }
 
 /// Category axis data reference.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CategoryRef {
-    #[serde(rename = "c:strRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:strRef", deserialize = "strRef"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub str_ref: Option<StrRef>,
 
-    #[serde(rename = "c:numRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:numRef", deserialize = "numRef"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub num_ref: Option<NumRef>,
 }
 
 /// Value axis data reference.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValueRef {
-    #[serde(rename = "c:numRef", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:numRef", deserialize = "numRef"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub num_ref: Option<NumRef>,
 }
 
 /// Numeric reference (a formula to a numeric cell range).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NumRef {
-    #[serde(rename = "c:f")]
+    #[serde(rename(serialize = "c:f", deserialize = "f"))]
     pub f: String,
 }
 
 /// Chart legend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Legend {
-    #[serde(rename = "c:legendPos")]
+    #[serde(rename(serialize = "c:legendPos", deserialize = "legendPos"))]
     pub legend_pos: StringVal,
 }
 
 /// Category axis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatAx {
-    #[serde(rename = "c:axId")]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"))]
     pub ax_id: UintVal,
 
-    #[serde(rename = "c:scaling")]
+    #[serde(rename(serialize = "c:scaling", deserialize = "scaling"))]
     pub scaling: Scaling,
 
-    #[serde(rename = "c:delete")]
+    #[serde(rename(serialize = "c:delete", deserialize = "delete"))]
     pub delete: BoolVal,
 
-    #[serde(rename = "c:axPos")]
+    #[serde(rename(serialize = "c:axPos", deserialize = "axPos"))]
     pub ax_pos: StringVal,
 
-    #[serde(rename = "c:crossAx")]
+    #[serde(rename(serialize = "c:crossAx", deserialize = "crossAx"))]
     pub cross_ax: UintVal,
 }
 
 /// Value axis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValAx {
-    #[serde(rename = "c:axId", alias = "axId")]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"))]
     pub ax_id: UintVal,
 
-    #[serde(rename = "c:scaling", alias = "scaling")]
+    #[serde(rename(serialize = "c:scaling", deserialize = "scaling"))]
     pub scaling: Scaling,
 
-    #[serde(rename = "c:delete", alias = "delete")]
+    #[serde(rename(serialize = "c:delete", deserialize = "delete"))]
     pub delete: BoolVal,
 
-    #[serde(rename = "c:axPos", alias = "axPos")]
+    #[serde(rename(serialize = "c:axPos", deserialize = "axPos"))]
     pub ax_pos: StringVal,
 
-    #[serde(rename = "c:crossAx", alias = "crossAx")]
+    #[serde(rename(serialize = "c:crossAx", deserialize = "crossAx"))]
     pub cross_ax: UintVal,
 }
 
 /// Series axis (used by surface and some 3D charts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SerAx {
-    #[serde(rename = "c:axId")]
+    #[serde(rename(serialize = "c:axId", deserialize = "axId"))]
     pub ax_id: UintVal,
 
-    #[serde(rename = "c:scaling")]
+    #[serde(rename(serialize = "c:scaling", deserialize = "scaling"))]
     pub scaling: Scaling,
 
-    #[serde(rename = "c:delete")]
+    #[serde(rename(serialize = "c:delete", deserialize = "delete"))]
     pub delete: BoolVal,
 
-    #[serde(rename = "c:axPos")]
+    #[serde(rename(serialize = "c:axPos", deserialize = "axPos"))]
     pub ax_pos: StringVal,
 
-    #[serde(rename = "c:crossAx")]
+    #[serde(rename(serialize = "c:crossAx", deserialize = "crossAx"))]
     pub cross_ax: UintVal,
 }
 
 /// 3D view settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct View3D {
-    #[serde(rename = "c:rotX", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:rotX", deserialize = "rotX"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rot_x: Option<IntVal>,
 
-    #[serde(rename = "c:rotY", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:rotY", deserialize = "rotY"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rot_y: Option<IntVal>,
 
-    #[serde(rename = "c:depthPercent", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:depthPercent", deserialize = "depthPercent"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub depth_percent: Option<UintVal>,
 
-    #[serde(rename = "c:rAngAx", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:rAngAx", deserialize = "rAngAx"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub r_ang_ax: Option<BoolVal>,
 
-    #[serde(rename = "c:perspective", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename(serialize = "c:perspective", deserialize = "perspective"),
+        skip_serializing_if = "Option::is_none"
+    )]
     pub perspective: Option<UintVal>,
 }
 
 /// Axis scaling (orientation).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scaling {
-    #[serde(rename = "c:orientation", alias = "orientation")]
+    #[serde(rename(serialize = "c:orientation", deserialize = "orientation"))]
     pub orientation: StringVal,
 }
 
@@ -968,6 +1070,88 @@ mod tests {
         let xml = quick_xml::se::to_string(&ser_ax).unwrap();
         assert!(xml.contains("val=\"3\""));
         assert!(xml.contains("minMax"));
+    }
+
+    /// The writer uses prefixed names and the reader local ones.
+    #[test]
+    fn test_chart_space_reads_what_it_writes() {
+        let axis_scaling = || Scaling {
+            orientation: StringVal {
+                val: "minMax".to_string(),
+            },
+        };
+        let text = |f: &str| StrRef { f: f.to_string() };
+        let numbers = |f: &str| NumRef { f: f.to_string() };
+        let chart_space = ChartSpace {
+            chart: Chart {
+                title: Some(ChartTitle {
+                    tx: TitleTx {
+                        rich: RichText {
+                            body_pr: BodyPr {},
+                            paragraphs: vec![Paragraph {
+                                runs: vec![Run {
+                                    t: "Sales".to_string(),
+                                }],
+                            }],
+                        },
+                    },
+                }),
+                view_3d: Some(View3D {
+                    rot_x: Some(IntVal { val: -5 }),
+                    rot_y: Some(IntVal { val: 6 }),
+                    depth_percent: Some(UintVal { val: 7 }),
+                    r_ang_ax: Some(BoolVal { val: true }),
+                    perspective: Some(UintVal { val: 8 }),
+                }),
+                plot_area: PlotArea {
+                    layout: Some(Layout {}),
+                    bar_chart: Some(BarChart {
+                        series: vec![Series {
+                            idx: UintVal { val: 0 },
+                            order: UintVal { val: 1 },
+                            tx: Some(SeriesText {
+                                str_ref: Some(text("S!$B$1")),
+                                v: None,
+                            }),
+                            cat: Some(CategoryRef {
+                                str_ref: Some(text("S!$A$2:$A$4")),
+                                num_ref: None,
+                            }),
+                            val: Some(ValueRef {
+                                num_ref: Some(numbers("S!$B$2:$B$4")),
+                            }),
+                        }],
+                        overlap: Some(IntVal { val: 100 }),
+                        ax_ids: vec![UintVal { val: 1 }, UintVal { val: 2 }],
+                        ..BarChart::default()
+                    }),
+                    cat_ax: Some(CatAx {
+                        ax_id: UintVal { val: 1 },
+                        scaling: axis_scaling(),
+                        delete: BoolVal { val: false },
+                        ax_pos: StringVal {
+                            val: "b".to_string(),
+                        },
+                        cross_ax: UintVal { val: 2 },
+                    }),
+                    ..PlotArea::default()
+                },
+                legend: Some(Legend {
+                    legend_pos: StringVal {
+                        val: "r".to_string(),
+                    },
+                }),
+                plot_vis_only: Some(BoolVal { val: true }),
+            },
+            ..ChartSpace::default()
+        };
+
+        let xml = quick_xml::se::to_string(&chart_space).unwrap();
+        assert!(xml.contains("<c:f>S!$B$2:$B$4</c:f>"), "{xml}");
+        assert_eq!(
+            quick_xml::de::from_str::<ChartSpace>(&xml).unwrap(),
+            chart_space
+        );
     }
 
     #[test]

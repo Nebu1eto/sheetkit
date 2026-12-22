@@ -152,7 +152,9 @@ pub(crate) fn rewrite_raw_chart_formulas<F>(
 where
     F: FnMut(&str) -> Result<String>,
 {
-    let xml = decode_aux_xml(path, raw)?;
+    let part = decode_aux_xml(path, raw)?;
+    // The reader skips a byte order mark without counting it.
+    let xml = part.strip_prefix('\u{feff}').unwrap_or(part);
     let mut reader = quick_xml::Reader::from_reader(xml.as_bytes());
     let mut namespaces = NamespaceResolver::new();
     // Steps of the open elements while every one of them is on a formula
@@ -240,7 +242,8 @@ where
         return Ok(None);
     }
     let added: usize = splices.iter().map(|(_, text)| text.len()).sum();
-    let mut patched = String::with_capacity(xml.len().saturating_add(added));
+    let mut patched = String::with_capacity(part.len().saturating_add(added));
+    patched.push_str(&part[..part.len() - xml.len()]);
     let mut copied = 0usize;
     for (range, text) in splices {
         patched.push_str(&xml[copied..range.start]);
@@ -308,6 +311,16 @@ mod tests {
                 "<c:f>Sheet1!$B$2:$B$5#</c:f>",
             );
         assert_eq!(patched.unwrap(), expected);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_displace_the_rewrite() {
+        let xml = chart_space(
+            "<c:barChart><c:ser><c:val><c:numRef><c:f>Sheet1!$A$1</c:f></c:numRef></c:val></c:ser></c:barChart>",
+        );
+        let expected = xml.replace("$A$1</c:f>", "$A$1#</c:f>");
+        let (patched, _) = mark(&format!("\u{feff}{xml}"));
+        assert_eq!(patched.unwrap(), format!("\u{feff}{expected}"));
     }
 
     #[test]

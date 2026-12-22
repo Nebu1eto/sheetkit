@@ -79,7 +79,6 @@ pub(super) enum XmlModel<'a> {
     PivotTable(&'a sheetkit_xml::pivot_table::PivotTableDefinition),
     PivotCacheDefinition(&'a sheetkit_xml::pivot_cache::PivotCacheDefinition),
     Slicers(&'a sheetkit_xml::slicer::SlicerDefinitions),
-    Drawing(&'a WsDr),
     Chart(&'a ChartSpace),
     AppProperties(&'a sheetkit_xml::doc_props::ExtendedProperties),
 }
@@ -101,7 +100,6 @@ impl Serialize for XmlModel<'_> {
             Self::PivotTable(model) => model.serialize(serializer),
             Self::PivotCacheDefinition(model) => model.serialize(serializer),
             Self::Slicers(model) => model.serialize(serializer),
-            Self::Drawing(model) => model.serialize(serializer),
             Self::Chart(model) => model.serialize(serializer),
             Self::AppProperties(model) => model.serialize(serializer),
         }

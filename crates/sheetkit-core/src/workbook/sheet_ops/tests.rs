@@ -482,7 +482,7 @@ fn test_delete_sheet_retargets_threaded_comments_by_surviving_sheet() {
 }
 
 #[test]
-fn test_delete_last_threaded_sheet_removes_person_and_comment_parts() {
+fn test_delete_last_threaded_sheet_removes_comment_parts_and_keeps_persons() {
     let mut wb = Workbook::new();
     wb.new_sheet("Survivor").unwrap();
     wb.add_threaded_comment(
@@ -505,19 +505,12 @@ fn test_delete_last_threaded_sheet_removes_person_and_comment_parts() {
     assert!(!names
         .iter()
         .any(|name| name.starts_with("xl/threadedComments/")));
-    assert!(!names.iter().any(|name| name == "xl/persons/person.xml"));
+    assert!(names.iter().any(|name| name == "xl/persons/person.xml"));
 
     let reopened = Workbook::open_from_buffer(&bytes).unwrap();
-    assert!(!reopened
-        .workbook_rels
-        .relationships
-        .iter()
-        .any(|relationship| {
-            relationship.rel_type == sheetkit_xml::threaded_comment::REL_TYPE_PERSON
-        }));
+    assert_eq!(reopened.get_persons().len(), 1);
     assert!(!reopened.content_types.overrides.iter().any(|entry| {
         entry.content_type == sheetkit_xml::threaded_comment::THREADED_COMMENTS_CONTENT_TYPE
-            || entry.content_type == sheetkit_xml::threaded_comment::PERSON_LIST_CONTENT_TYPE
     }));
 }
 
@@ -660,6 +653,15 @@ fn test_copy_sheet_rejects_unresolved_supported_relationships() {
     assert_copy_rejected_without_mutation(threaded);
 }
 
+/// Change the text of the first drawing.
+fn replace_in_drawing(workbook: &mut Workbook, old: &str, new: &str) {
+    let (path, drawing) = &mut workbook.drawings[0];
+    let xml = std::str::from_utf8(drawing.as_bytes()).unwrap();
+    assert!(xml.contains(old), "{xml}");
+    let xml = xml.replacen(old, new, 1);
+    *drawing = crate::workbook::drawing_doc::DrawingDoc::parse(path, xml.as_bytes()).unwrap();
+}
+
 #[test]
 fn test_copy_sheet_rejects_missing_drawing_relationships_and_rids() {
     use crate::chart::{ChartConfig, ChartSeries, ChartType};
@@ -688,14 +690,7 @@ fn test_copy_sheet_rejects_missing_drawing_relationships_and_rids() {
     missing_rid
         .add_chart("Sheet1", "E1", "L10", &config)
         .unwrap();
-    missing_rid.drawings[0].1.two_cell_anchors[0]
-        .graphic_frame
-        .as_mut()
-        .unwrap()
-        .graphic
-        .graphic_data
-        .chart
-        .r_id = "missing".to_string();
+    replace_in_drawing(&mut missing_rid, "r:id=\"rId1\"", "r:id=\"missing\"");
     assert_copy_rejected_without_mutation(missing_rid);
 }
 
@@ -1520,18 +1515,12 @@ fn structural_edit_preserves_advanced_raw_chart_and_drawing_fragments() {
     let bytes = source.save_to_buffer().unwrap();
     let drawing_path = source.drawings[0].0.clone();
     let chart_path = source.charts[0].0.clone();
-    let drawing = String::from_utf8(zip_part(&bytes, &drawing_path)).unwrap();
     let chart = String::from_utf8(zip_part(&bytes, &chart_path)).unwrap();
-    source.raw_graph_parts.insert(
-        drawing_path.clone(),
-        drawing
-            .replace(
-                "</xdr:wsDr>",
-                "<xdr:opaque><xdr:keep/></xdr:opaque></xdr:wsDr>",
-            )
-            .into_bytes(),
+    replace_in_drawing(
+        &mut source,
+        "</xdr:wsDr>",
+        "<xdr:opaque><xdr:keep/></xdr:opaque></xdr:wsDr>",
     );
-    source.dirty_graph_parts.remove(&drawing_path);
     source.raw_graph_parts.insert(
         chart_path.clone(),
         chart
@@ -1567,10 +1556,11 @@ fn structural_edit_rejects_unpatchable_raw_drawing_before_mutation() {
             },
         )
         .unwrap();
-    let drawing_path = workbook.drawings[0].0.clone();
-    workbook
-        .raw_graph_parts
-        .insert(drawing_path, b"<xdr:wsDr/>".to_vec());
+    replace_in_drawing(
+        &mut workbook,
+        "<xdr:row>1</xdr:row>",
+        "<xdr:row>?</xdr:row>",
+    );
 
     assert!(matches!(
         workbook.insert_rows("Sheet1", 1, 1),

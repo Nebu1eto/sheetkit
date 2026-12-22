@@ -1,20 +1,17 @@
 use super::*;
 use crate::cell_ref_shift::StructuralShift;
+use crate::workbook::drawing_doc::DrawingIndex;
 
-fn validate_anchor_shift<F>(col: u32, row: u32, shift_cell: F) -> Result<()>
-where
-    F: Fn(u32, u32) -> (u32, u32),
-{
-    let col = col.checked_add(1).ok_or(Error::InvalidColumnNumber(col))?;
-    let row = row.checked_add(1).ok_or(Error::InvalidRowNumber(row))?;
-    let (col, row) = shift_cell(col, row);
-    if !(1..=crate::utils::constants::MAX_COLUMNS).contains(&col) {
-        return Err(Error::InvalidColumnNumber(col));
+/// Where `edit` moves a zero-based drawing marker.
+fn shift_marker(edit: StructuralShift) -> impl Fn(u32, u32) -> Result<(u32, u32)> {
+    move |col, row| {
+        let (Some(one_based_col), Some(one_based_row)) = (col.checked_add(1), row.checked_add(1))
+        else {
+            return Ok((col, row));
+        };
+        let (col, row) = edit.shift_point(one_based_col, one_based_row);
+        Ok((col.saturating_sub(1), row.saturating_sub(1)))
     }
-    if !(1..=crate::utils::constants::MAX_ROWS).contains(&row) {
-        return Err(Error::InvalidRowNumber(row));
-    }
-    Ok(())
 }
 
 /// Shift formula references owned by `owner_sheet_idx` for a structural edit
@@ -299,64 +296,6 @@ fn replace_raw_text_once(raw: &[u8], old: &str, new: &str, path: &str) -> Result
         )));
     }
     Ok(raw.replacen(old, new, 1).into_bytes())
-}
-
-fn patch_raw_drawing_coordinates<F>(
-    raw: &[u8],
-    drawing: &WsDr,
-    shift_cell: F,
-    path: &str,
-) -> Result<Vec<u8>>
-where
-    F: Fn(u32, u32) -> (u32, u32) + Copy,
-{
-    let raw =
-        std::str::from_utf8(raw).map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-    let mut values = std::collections::BTreeMap::new();
-    for anchor in &drawing.one_cell_anchors {
-        values.insert(
-            ("col", anchor.from.col),
-            shift_cell(anchor.from.col + 1, anchor.from.row + 1).0 - 1,
-        );
-        values.insert(
-            ("row", anchor.from.row),
-            shift_cell(anchor.from.col + 1, anchor.from.row + 1).1 - 1,
-        );
-    }
-    for anchor in &drawing.two_cell_anchors {
-        for marker in [&anchor.from, &anchor.to] {
-            let (col, row) = shift_cell(marker.col + 1, marker.row + 1);
-            values.insert(("col", marker.col), col - 1);
-            values.insert(("row", marker.row), row - 1);
-        }
-    }
-    // DrawingML markers use distinct col/row elements. Patch through temporary
-    // tokens so a 0->1 shift cannot be shifted a second time as 1->2.
-    let mut patched = raw.to_string();
-    for ((tag, old), new) in &values {
-        if old == new {
-            continue;
-        }
-        let needle = format!("<xdr:{tag}>{old}</xdr:{tag}>");
-        if !patched.contains(&needle) {
-            return Err(Error::InvalidArgument(format!(
-                "cannot safely patch retained raw XML for '{path}'"
-            )));
-        }
-        patched = patched.replace(
-            &needle,
-            &format!("<xdr:{tag}>__sheetkit_{tag}_{old}__</xdr:{tag}>"),
-        );
-    }
-    for ((tag, old), new) in values {
-        if old != new {
-            patched = patched.replace(
-                &format!("<xdr:{tag}>__sheetkit_{tag}_{old}__</xdr:{tag}>"),
-                &format!("<xdr:{tag}>{new}</xdr:{tag}>"),
-            );
-        }
-    }
-    Ok(patched.into_bytes())
 }
 
 fn visit_series_references<F>(
@@ -835,18 +774,6 @@ impl Workbook {
                 patched = replace_raw_text_once(&patched, &old, &new, path)?;
             }
         }
-        if let Some(&drawing_idx) = self.worksheet_drawings.get(&target_sheet_idx) {
-            if let Some((path, drawing)) = self.drawings.get(drawing_idx) {
-                if let Some(raw) = self.raw_graph_parts.get(path) {
-                    patch_raw_drawing_coordinates(
-                        raw,
-                        drawing,
-                        |col, row| edit.shift_point(col, row),
-                        path,
-                    )?;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -858,18 +785,7 @@ impl Workbook {
         let _scope = self.aux_parse_scope();
         use crate::workbook::aux::AuxCategory;
 
-        let shift_cell = |col: u32, row: u32| edit.shift_point(col, row);
         let target_sheet_name_lowercase = self.worksheets[target_sheet_idx].0.to_lowercase();
-        let validate = |text: &str, owner_sheet_idx: usize| {
-            shift_references_for_owner(
-                text,
-                owner_sheet_idx,
-                target_sheet_idx,
-                &target_sheet_name_lowercase,
-                edit,
-            )
-            .map(|_| ())
-        };
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::DrawingRels) {
             for (path, bytes) in entries {
                 crate::workbook::aux::parse_aux_xml::<Relationships>(path, bytes)?;
@@ -878,16 +794,9 @@ impl Workbook {
         if let Some(entries) = self.deferred_parts.entries(AuxCategory::Drawings) {
             let owners = self.sheets_referencing_parts(rel_types::DRAWING, entries);
             for ((path, bytes), sheets) in entries.iter().zip(owners) {
-                let drawing = crate::workbook::aux::parse_aux_xml::<WsDr>(path, bytes)?;
-                let owner = sheets.first().copied();
-                if owner == Some(target_sheet_idx) {
-                    for anchor in &drawing.one_cell_anchors {
-                        validate_anchor_shift(anchor.from.col, anchor.from.row, shift_cell)?;
-                    }
-                    for anchor in &drawing.two_cell_anchors {
-                        validate_anchor_shift(anchor.from.col, anchor.from.row, shift_cell)?;
-                        validate_anchor_shift(anchor.to.col, anchor.to.row, shift_cell)?;
-                    }
+                let drawing = DrawingIndex::scan(path, bytes)?;
+                if sheets.contains(&target_sheet_idx) {
+                    drawing.check_move(path, shift_marker(edit))?;
                 }
             }
         }
@@ -900,27 +809,17 @@ impl Workbook {
                         "cannot structurally edit a workbook with an unresolved chart owner '{path}'"
                     ))
                 })?;
-                // A chart the typed model cannot read is hydrated as raw XML
-                // and shifted by rewriting its formula texts.
-                match crate::workbook::aux::parse_aux_xml::<ChartSpace>(path, bytes) {
-                    Ok(mut chart) => visit_chart_references(&mut chart, |formula| {
-                        validate(formula, owner_sheet_idx)
-                    })?,
-                    Err(error) => {
-                        if sheetkit_xml::element_budget::violation().is_some() {
-                            return Err(error);
-                        }
-                        super::raw_chart::rewrite_raw_chart_formulas(path, bytes, |formula| {
-                            shift_references_for_owner(
-                                formula,
-                                owner_sheet_idx,
-                                target_sheet_idx,
-                                &target_sheet_name_lowercase,
-                                edit,
-                            )
-                        })?;
-                    }
-                }
+                // Charts of a package are shifted by rewriting their formula
+                // texts.
+                super::raw_chart::rewrite_raw_chart_formulas(path, bytes, |formula| {
+                    shift_references_for_owner(
+                        formula,
+                        owner_sheet_idx,
+                        target_sheet_idx,
+                        &target_sheet_name_lowercase,
+                        edit,
+                    )
+                })?;
             }
         }
         Ok(())
@@ -1064,7 +963,6 @@ impl Workbook {
         target_sheet_idx: usize,
         edit: StructuralShift,
     ) -> Result<()> {
-        let shift_cell = |col: u32, row: u32| edit.shift_point(col, row);
         let target_sheet_name_lowercase = self.worksheets[target_sheet_idx].0.to_lowercase();
         let validate = |text: &str, owner_sheet_idx: usize| {
             shift_references_for_owner(
@@ -1190,14 +1088,8 @@ impl Workbook {
             visit_chart_references(&mut chart, |formula| validate(formula, owner_sheet_idx))?;
         }
         if let Some(&drawing_idx) = self.worksheet_drawings.get(&target_sheet_idx) {
-            if let Some((_, drawing)) = self.drawings.get(drawing_idx) {
-                for anchor in &drawing.one_cell_anchors {
-                    validate_anchor_shift(anchor.from.col, anchor.from.row, shift_cell)?;
-                }
-                for anchor in &drawing.two_cell_anchors {
-                    validate_anchor_shift(anchor.from.col, anchor.from.row, shift_cell)?;
-                    validate_anchor_shift(anchor.to.col, anchor.to.row, shift_cell)?;
-                }
+            if let Some((path, drawing)) = self.drawings.get(drawing_idx) {
+                drawing.index().check_move(path, shift_marker(edit))?;
             }
         }
         if let Some(entries) = self
@@ -1392,7 +1284,6 @@ impl Workbook {
         edit: StructuralShift,
         raw_chart_patches: Vec<(String, Vec<u8>)>,
     ) -> Result<()> {
-        let shift_cell = |col: u32, row: u32| edit.shift_point(col, row);
         let target_sheet_name_lowercase = self.worksheets[sheet_idx].0.to_lowercase();
         let mut removed_hyperlink_rids: Vec<String> = Vec::new();
         for owner_sheet_idx in 0..self.worksheets.len() {
@@ -1758,37 +1649,8 @@ impl Workbook {
 
         // Drawing anchors attached to this sheet.
         if let Some(&drawing_idx) = self.worksheet_drawings.get(&sheet_idx) {
-            let mut changed = false;
-            let raw_drawing = self.drawings.get(drawing_idx).and_then(|(path, drawing)| {
-                self.raw_graph_parts
-                    .get(path)
-                    .map(|raw| (path.clone(), drawing.clone(), raw.clone()))
-            });
-            if let Some((_, drawing)) = self.drawings.get_mut(drawing_idx) {
-                for anchor in &mut drawing.one_cell_anchors {
-                    let (new_col, new_row) = shift_cell(anchor.from.col + 1, anchor.from.row + 1);
-                    changed |= new_col != anchor.from.col + 1 || new_row != anchor.from.row + 1;
-                    anchor.from.col = new_col - 1;
-                    anchor.from.row = new_row - 1;
-                }
-                for anchor in &mut drawing.two_cell_anchors {
-                    let (from_col, from_row) = shift_cell(anchor.from.col + 1, anchor.from.row + 1);
-                    changed |= from_col != anchor.from.col + 1 || from_row != anchor.from.row + 1;
-                    anchor.from.col = from_col - 1;
-                    anchor.from.row = from_row - 1;
-                    let (to_col, to_row) = shift_cell(anchor.to.col + 1, anchor.to.row + 1);
-                    changed |= to_col != anchor.to.col + 1 || to_row != anchor.to.row + 1;
-                    anchor.to.col = to_col - 1;
-                    anchor.to.row = to_row - 1;
-                }
-            }
-            if changed {
-                if let Some((path, drawing, raw)) = raw_drawing {
-                    let patched = patch_raw_drawing_coordinates(&raw, &drawing, shift_cell, &path)?;
-                    self.raw_graph_parts.insert(path, patched);
-                } else {
-                    self.mark_drawing_dirty(drawing_idx);
-                }
+            if let Some((path, drawing)) = self.drawings.get_mut(drawing_idx) {
+                drawing.move_markers(path, shift_marker(edit))?;
             }
         }
 

@@ -652,7 +652,7 @@ fn opaque_graph_buffer() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         1,
     );
     assert!(drawing.contains("xmlns:xdr='"));
-    if let Err(error) = deserialize_xml_bytes::<WsDr>(drawing.as_bytes()) {
+    if let Err(error) = deserialize_xml_bytes::<sheetkit_xml::drawing::WsDr>(drawing.as_bytes()) {
         panic!("opaque drawing must remain partially parseable: {error}");
     }
 
@@ -4938,9 +4938,6 @@ fn mutating_drawing_keeps_existing_chart_raw_xml_clean() {
         .unwrap();
     assert!(!workbook.dirty_graph_parts.contains("xl/charts/chart1.xml"));
     assert!(workbook.dirty_graph_parts.contains("xl/charts/chart2.xml"));
-    assert!(workbook
-        .dirty_graph_parts
-        .contains("xl/drawings/drawing1.xml"));
     assert!(workbook
         .dirty_graph_parts
         .contains("xl/drawings/_rels/drawing1.xml.rels"));

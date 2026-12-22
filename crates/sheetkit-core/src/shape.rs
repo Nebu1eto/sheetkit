@@ -150,6 +150,7 @@ const MAX_LINE_WIDTH_POINTS: f64 = 1584.0;
 /// The shape spans from `config.from_cell` to `config.to_cell`. An
 /// incrementing `shape_id` is used for the non-visual properties.
 pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCellAnchor> {
+    let shape = build_shape(config, shape_id)?;
     let (from_col, from_row) = cell_name_to_coordinates(&config.from_cell)?;
     let (to_col, to_row) = cell_name_to_coordinates(&config.to_cell)?;
 
@@ -166,6 +167,18 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
         row_off: 0,
     };
 
+    Ok(TwoCellAnchor {
+        from: from_marker,
+        to: to_marker,
+        graphic_frame: None,
+        pic: None,
+        shape: Some(shape),
+        client_data: ClientData {},
+    })
+}
+
+/// Build the shape element of a config, without its position on the sheet.
+pub(crate) fn build_shape(config: &ShapeConfig, shape_id: u32) -> Result<Shape> {
     let solid_fill = config.fill_color.as_ref().map(|color| SolidFill {
         srgb_clr: SrgbClr { val: color.clone() },
     });
@@ -203,7 +216,7 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
         }],
     });
 
-    let shape = Shape {
+    Ok(Shape {
         nv_sp_pr: NvSpPr {
             c_nv_pr: CNvPr {
                 id: shape_id,
@@ -223,15 +236,6 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
             ln,
         },
         tx_body,
-    };
-
-    Ok(TwoCellAnchor {
-        from: from_marker,
-        to: to_marker,
-        graphic_frame: None,
-        pic: None,
-        shape: Some(shape),
-        client_data: ClientData {},
     })
 }
 
@@ -506,43 +510,6 @@ mod tests {
         assert!(drawing_xml.contains("ellipse"));
         assert!(drawing_xml.contains("Circle"));
         assert!(drawing_xml.contains("00FF00"));
-    }
-
-    #[test]
-    fn test_save_with_shape() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("with_shape.xlsx");
-
-        let mut wb = Workbook::new();
-        let config = ShapeConfig {
-            shape_type: ShapeType::RoundRect,
-            from_cell: "B2".to_string(),
-            to_cell: "F10".to_string(),
-            text: Some("Hello".to_string()),
-            fill_color: Some("4472C4".to_string()),
-            line_color: Some("2F528F".to_string()),
-            line_width: Some(1.5),
-        };
-        wb.add_shape("Sheet1", &config).unwrap();
-        wb.save(&path).unwrap();
-
-        let file = std::fs::File::open(&path).unwrap();
-        let mut archive = zip::ZipArchive::new(file).unwrap();
-        assert!(archive.by_name("xl/drawings/drawing1.xml").is_ok());
-
-        let drawing_xml = {
-            use std::io::Read;
-            let mut buf = String::new();
-            archive
-                .by_name("xl/drawings/drawing1.xml")
-                .unwrap()
-                .read_to_string(&mut buf)
-                .unwrap();
-            buf
-        };
-        assert!(drawing_xml.contains("roundRect"));
-        assert!(drawing_xml.contains("4472C4"));
-        assert!(drawing_xml.contains("Hello"));
     }
 
     #[test]

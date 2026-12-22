@@ -1,3 +1,5 @@
+use super::aux::{internal_target, is_external, rels_path_to_owner};
+use super::drawing_doc::{DrawingDoc, DrawingIndex};
 use super::*;
 use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
@@ -6,6 +8,30 @@ mod structural;
 #[cfg(test)]
 #[allow(clippy::approx_constant)]
 mod tests;
+
+/// Which parts the relationships of a package name.
+struct RelationshipUses {
+    /// Number of relationships that name each part.
+    counts: HashMap<String, usize>,
+    /// Targets in each relationship part that is kept as bytes, by its path.
+    raw_targets: HashMap<String, Vec<String>>,
+}
+
+/// Numbers of the parts whose names share a prefix and a suffix.
+#[derive(Debug, Default)]
+pub(super) struct PartNumbers {
+    /// Numbers in use when the names were collected.
+    taken: HashSet<usize>,
+    /// The number handed out last; every smaller one is in use.
+    last: usize,
+}
+
+/// The number in `path` when it reads `{prefix}{number}{suffix}`.
+fn part_number(path: &str, prefix: &str, suffix: &str) -> Option<usize> {
+    let digits = path.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    let number: usize = digits.parse().ok()?;
+    (number.to_string() == digits).then_some(number)
+}
 
 fn next_numbered_part_path(
     prefix: &str,
@@ -24,30 +50,22 @@ fn next_numbered_part_path(
     }
 }
 
-fn validate_drawing_relationship_ids(drawing: &WsDr, relationships: &Relationships) -> Result<()> {
-    let mut required = Vec::new();
-    for anchor in &drawing.two_cell_anchors {
-        if let Some(frame) = &anchor.graphic_frame {
-            required.push((
-                frame.graphic.graphic_data.chart.r_id.as_str(),
-                rel_types::CHART,
-            ));
-        }
-        if let Some(picture) = &anchor.pic {
-            required.push((picture.blip_fill.blip.r_embed.as_str(), rel_types::IMAGE));
-        }
-    }
-    for anchor in &drawing.one_cell_anchors {
-        if let Some(picture) = &anchor.pic {
-            required.push((picture.blip_fill.blip.r_embed.as_str(), rel_types::IMAGE));
-        }
-    }
+/// Check that every chart and embedded picture of a drawing names a relationship
+/// of the right type.
+fn validate_drawing_relationship_ids(
+    drawing: &DrawingDoc,
+    relationships: &Relationships,
+) -> Result<()> {
     let available = relationship_id_types(relationships);
-    for (r_id, rel_type) in required {
-        if !available.contains(&(r_id, rel_type)) {
-            return Err(Error::InvalidArgument(format!(
-                "drawing relationship '{r_id}' is missing or has the wrong type"
-            )));
+    for anchor in drawing.anchors() {
+        let chart = anchor.chart_rid.as_deref().map(|id| (id, rel_types::CHART));
+        let image = anchor.embed_rid.as_deref().map(|id| (id, rel_types::IMAGE));
+        for (r_id, rel_type) in chart.into_iter().chain(image) {
+            if !available.contains(&(r_id, rel_type)) {
+                return Err(Error::InvalidArgument(format!(
+                    "drawing relationship '{r_id}' is missing or has the wrong type"
+                )));
+            }
         }
     }
     Ok(())
@@ -490,13 +508,7 @@ impl Workbook {
                 .flatten()
                 .filter(|(path, _)| path == drawing_path)
             {
-                let xml = std::str::from_utf8(bytes)
-                    .map_err(|error| Error::XmlParse(format!("{path}: {error}")))?;
-                super::io::xml_from_str::<WsDr>(xml).map_err(|error| {
-                    super::io::budget_error_or(Error::XmlDeserialize(format!(
-                        "cannot hydrate lifecycle part '{path}': {error}"
-                    )))
-                })?;
+                DrawingIndex::scan(path, bytes)?;
             }
             for (path, bytes) in self
                 .deferred_parts
@@ -631,7 +643,7 @@ impl Workbook {
                             sheetkit_xml::threaded_comment::ThreadedComments,
                         >(xml)
                         .is_ok(),
-                        _ => super::io::xml_from_str::<WsDr>(xml).is_ok(),
+                        _ => DrawingIndex::scan(path, bytes).is_ok(),
                     };
                 if !valid {
                     super::io::check_element_budget()?;
@@ -705,22 +717,18 @@ impl Workbook {
                 .deferred_parts
                 .remove_path(AuxCategory::Drawings, &drawing_path)
             {
-                let xml = std::str::from_utf8(&bytes)
-                    .map_err(|error| Error::XmlParse(error.to_string()))?;
-                let drawing = super::io::xml_from_str(xml)
-                    .map_err(|error| Error::XmlDeserialize(error.to_string()))?;
-                self.remember_raw_graph_part(drawing_path.clone(), bytes);
+                let drawing = DrawingDoc::parse(&drawing_path, &bytes)?;
                 let idx = self.drawings.len();
                 self.drawings.push((drawing_path.clone(), drawing));
                 self.worksheet_drawings.insert(sheet_idx, idx);
             }
         }
         for (drawing_path, rels_path, rels) in drawing_rels {
-            if self
+            if let Some(bytes) = self
                 .deferred_parts
                 .remove_path(AuxCategory::DrawingRels, &rels_path)
-                .is_some()
             {
+                self.remember_raw_graph_part(rels_path, bytes);
                 if let Some(idx) = self
                     .drawings
                     .iter()
@@ -739,12 +747,7 @@ impl Workbook {
                             if let Some(bytes) =
                                 self.deferred_parts.remove_path(AuxCategory::Charts, &path)
                             {
-                                self.remember_raw_graph_part(path.clone(), bytes.clone());
-                                match super::io::xml_from_reader::<_, ChartSpace>(bytes.as_slice())
-                                {
-                                    Ok(chart) => self.charts.push((path, chart)),
-                                    Err(_) => self.raw_charts.push((path, bytes)),
-                                }
+                                self.raw_charts.push((path, bytes));
                             }
                         }
                     }
@@ -755,49 +758,20 @@ impl Workbook {
         Ok(())
     }
 
-    fn remove_unreferenced_drawing(&mut self, drawing_idx: usize) {
-        if self
+    /// Remove a drawing that no sheet shows any more, together with every part
+    /// that only the drawing used.
+    pub(super) fn remove_unreferenced_drawing(&mut self, drawing_idx: usize) {
+        let is_used = self
             .worksheet_drawings
             .values()
-            .any(|existing_idx| *existing_idx == drawing_idx)
-        {
+            .any(|existing_idx| *existing_idx == drawing_idx);
+        if is_used || drawing_idx >= self.drawings.len() {
             return;
         }
-        let Some((drawing_path, _)) = self.drawings.get(drawing_idx) else {
-            return;
-        };
-        let drawing_path = drawing_path.clone();
-        let removed_chart_paths: Vec<String> = self
-            .drawing_rels
-            .get(&drawing_idx)
-            .into_iter()
-            .flat_map(|rels| &rels.relationships)
-            .filter(|relationship| relationship.rel_type == rel_types::CHART)
-            .map(|relationship| {
-                crate::workbook_paths::resolve_relationship_target(
-                    &drawing_path,
-                    &relationship.target,
-                )
-            })
-            .collect();
-        let removed_image_paths: Vec<String> = self
-            .drawing_rels
-            .get(&drawing_idx)
-            .into_iter()
-            .flat_map(|rels| &rels.relationships)
-            .filter(|relationship| relationship.rel_type == rel_types::IMAGE)
-            .map(|relationship| {
-                crate::workbook_paths::resolve_relationship_target(
-                    &drawing_path,
-                    &relationship.target,
-                )
-            })
-            .collect();
-
-        self.drawings.remove(drawing_idx);
-        self.drawing_rels.remove(&drawing_idx);
-        self.remove_graph_part(&drawing_path);
+        let (drawing_path, _) = self.drawings.remove(drawing_idx);
+        let relationships = self.drawing_rels.remove(&drawing_idx);
         self.remove_graph_part(&relationship_part_path(&drawing_path));
+        self.remove_content_type_override(&drawing_path);
         self.drawing_rels = self
             .drawing_rels
             .drain()
@@ -814,49 +788,123 @@ impl Workbook {
                 *existing_idx -= 1;
             }
         }
+        self.part_numbers.clear();
+        let targets = relationships
+            .iter()
+            .flat_map(|rels| &rels.relationships)
+            .filter_map(|relationship| internal_target(&drawing_path, relationship))
+            .collect();
+        self.remove_unreferenced_parts(targets);
+    }
+
+    /// Remove the charts, images and uninterpreted parts among `candidates`
+    /// that no relationship of the package names any more, each with its own
+    /// relationships, and then every part that only those named: the style,
+    /// colors and embedded data of a chart, for example.
+    ///
+    /// Keeps all of them when a relationship part cannot be read, because it
+    /// may name one of them.
+    pub(super) fn remove_unreferenced_parts(&mut self, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(mut uses) = self.relationship_uses() else {
+            return;
+        };
+        let mut removed = HashSet::new();
+        let mut pending = candidates;
+        while let Some(path) = pending.pop() {
+            if uses.counts.get(&path).is_some_and(|count| *count > 0) {
+                continue;
+            }
+            let rels_path = relationship_part_path(&path);
+            for target in uses.raw_targets.remove(&rels_path).unwrap_or_default() {
+                if let Some(count) = uses.counts.get_mut(&target) {
+                    *count -= 1;
+                }
+                pending.push(target);
+            }
+            removed.insert(rels_path);
+            removed.insert(path);
+        }
+        if removed.is_empty() {
+            return;
+        }
+        self.images.retain(|(path, _)| !removed.contains(path));
+        self.charts.retain(|(path, _)| !removed.contains(path));
+        self.raw_charts.retain(|(path, _)| !removed.contains(path));
+        self.raw_graph_parts
+            .retain(|path, _| !removed.contains(path));
+        self.dirty_graph_parts
+            .retain(|path| !removed.contains(path));
+        self.unknown_parts
+            .retain(|(path, _)| !removed.contains(path));
         self.content_types
             .overrides
-            .retain(|entry| entry.part_name != format!("/{drawing_path}"));
+            .retain(|entry| !removed.contains(entry.part_name.trim_start_matches('/')));
+        self.part_numbers.clear();
+    }
 
-        for chart_path in removed_chart_paths {
-            let still_referenced = self.drawing_rels.iter().any(|(idx, rels)| {
-                let owner_path = &self.drawings[*idx].0;
-                rels.relationships.iter().any(|relationship| {
-                    relationship.rel_type == rel_types::CHART
-                        && crate::workbook_paths::resolve_relationship_target(
-                            owner_path,
-                            &relationship.target,
-                        ) == chart_path
-                })
-            });
-            if !still_referenced {
-                self.charts.retain(|(path, _)| path != &chart_path);
-                self.raw_charts.retain(|(path, _)| path != &chart_path);
-                self.remove_graph_part(&chart_path);
-                self.content_types
-                    .overrides
-                    .retain(|entry| entry.part_name != format!("/{chart_path}"));
+    /// Count the uses of every part; `None` when a relationship part cannot be
+    /// read.
+    fn relationship_uses(&self) -> Option<RelationshipUses> {
+        let _scope = self.aux_parse_scope();
+        let targets = |owner: &str, rels: &Relationships| -> Vec<String> {
+            rels.relationships
+                .iter()
+                .filter_map(|relationship| internal_target(owner, relationship))
+                .collect()
+        };
+        let mut uses: HashMap<String, usize> = HashMap::new();
+        let mut count = |paths: Vec<String>| {
+            for path in paths {
+                *uses.entry(path).or_default() += 1;
+            }
+        };
+        count(targets("", &self.package_rels));
+        count(targets("xl/workbook.xml", &self.workbook_rels));
+        for (sheet_idx, rels) in &self.worksheet_rels {
+            count(targets(&self.sheet_part_path(*sheet_idx), rels));
+        }
+        let mut typed_parts = HashSet::new();
+        for (drawing_idx, rels) in &self.drawing_rels {
+            if let Some((path, _)) = self.drawings.get(*drawing_idx) {
+                typed_parts.insert(relationship_part_path(path));
+                count(targets(path, rels));
             }
         }
-        for image_path in removed_image_paths {
-            let still_referenced = self.drawing_rels.iter().any(|(idx, rels)| {
-                let owner_path = &self.drawings[*idx].0;
-                rels.relationships.iter().any(|relationship| {
-                    relationship.rel_type == rel_types::IMAGE
-                        && crate::workbook_paths::resolve_relationship_target(
-                            owner_path,
-                            &relationship.target,
-                        ) == image_path
-                })
-            });
-            if !still_referenced {
-                self.images.retain(|(path, _)| path != &image_path);
-                let part_name = format!("/{image_path}");
-                self.content_types
-                    .overrides
-                    .retain(|entry| entry.part_name != part_name);
-            }
+
+        let unknown = self.unknown_parts.iter();
+        let raw_parts = unknown
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .chain(self.deferred_parts.remaining_parts())
+            .chain(
+                self.raw_graph_parts
+                    .iter()
+                    .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+            )
+            .filter(|(path, _)| path.ends_with(".rels") && !typed_parts.contains(*path));
+        let mut raw_targets = HashMap::new();
+        for (path, bytes) in raw_parts {
+            let rels = io::deserialize_xml_bytes::<Relationships>(bytes).ok()?;
+            let named = targets(&rels_path_to_owner(path), &rels);
+            count(named.clone());
+            raw_targets.insert(path.to_string(), named);
         }
+        Some(RelationshipUses {
+            counts: uses,
+            raw_targets,
+        })
+    }
+
+    /// Remove the content type that names the part at `path`.
+    pub(super) fn remove_content_type_override(&mut self, path: &str) {
+        self.content_types.overrides.retain(|entry| {
+            !entry
+                .part_name
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(path)
+        });
     }
 
     /// Debug assertion that all per-sheet parallel vectors have the same
@@ -1165,19 +1213,22 @@ impl Workbook {
                 })?;
             let new_drawing_path =
                 next_numbered_part_path("xl/drawings/drawing", ".xml", &occupied_aux_paths);
-            let mut new_drawing_rels =
-                self.drawing_rels
-                    .get(&drawing_idx)
-                    .cloned()
-                    .ok_or_else(|| {
-                        Error::InvalidArgument("worksheet drawing relationships are missing".into())
-                    })?;
+            // A drawing that only holds shapes has no relationships.
+            let mut new_drawing_rels = self
+                .drawing_rels
+                .get(&drawing_idx)
+                .cloned()
+                .unwrap_or_else(default_relationships);
             validate_drawing_relationship_ids(source_drawing, &new_drawing_rels)?;
             let mut cloned_charts = Vec::new();
             let mut cloned_images = Vec::new();
             let mut reserved_chart_paths = occupied_aux_paths.clone();
             let mut reserved_image_paths = occupied_aux_paths.clone();
             for relationship in &mut new_drawing_rels.relationships {
+                // Linked files and hyperlinks name nothing in the package.
+                if is_external(relationship) || relationship.rel_type == rel_types::HYPERLINK {
+                    continue;
+                }
                 if relationship.rel_type == rel_types::IMAGE {
                     let source_image_path = crate::workbook_paths::resolve_relationship_target(
                         source_drawing_path,
@@ -1362,11 +1413,13 @@ impl Workbook {
                     );
                 }
             }
+            self.part_numbers.clear();
             self.drawings.push((drawing_path.clone(), drawing));
-            self.mark_graph_part_dirty(&drawing_path);
             self.worksheet_drawings.insert(idx, drawing_idx);
-            self.drawing_rels.insert(drawing_idx, drawing_rels);
-            self.mark_drawing_relationships_dirty(drawing_idx);
+            if !drawing_rels.relationships.is_empty() {
+                self.drawing_rels.insert(drawing_idx, drawing_rels);
+                self.mark_drawing_relationships_dirty(drawing_idx);
+            }
             self.content_types.overrides.push(ContentTypeOverride {
                 part_name: format!("/{drawing_path}"),
                 content_type: mime_types::DRAWING.to_string(),
@@ -1569,9 +1622,9 @@ impl Workbook {
         self.ensure_hydrated(sheet_idx)?;
 
         let idx = self.drawings.len();
-        let drawing_path = self.next_available_part_path("xl/drawings/drawing", ".xml");
-        self.drawings.push((drawing_path.clone(), WsDr::default()));
-        self.mark_graph_part_dirty(&drawing_path);
+        let drawing_path = self.allocate_graph_part_path("xl/drawings/drawing", ".xml");
+        self.drawings
+            .push((drawing_path.clone(), DrawingDoc::empty()));
         self.worksheet_drawings.insert(sheet_idx, idx);
 
         // Add drawing reference to the worksheet.
@@ -1610,7 +1663,9 @@ impl Workbook {
     }
 
     /// Every package path in use, plus the ASCII-lowercased form of each so
-    /// that allocators can skip case variants of used part names.
+    /// that allocators can skip case variants of used part names. A name that
+    /// only has a relationship part is in use too: a new part under it would
+    /// inherit the relationships.
     pub(crate) fn occupied_part_paths(&self) -> std::collections::HashSet<String> {
         let mut paths: std::collections::HashSet<String> = self
             .content_types
@@ -1640,6 +1695,12 @@ impl Workbook {
                 .remaining_parts()
                 .map(|(path, _)| path.to_string()),
         );
+        let owners: Vec<String> = paths
+            .iter()
+            .filter(|path| path.ends_with(".rels"))
+            .map(|path| rels_path_to_owner(path))
+            .collect();
+        paths.extend(owners);
         let folded: Vec<String> = paths
             .iter()
             .filter(|path| path.bytes().any(|byte| byte.is_ascii_uppercase()))
@@ -1652,6 +1713,32 @@ impl Workbook {
     pub(crate) fn next_available_part_path(&self, prefix: &str, suffix: &str) -> String {
         let occupied = self.occupied_part_paths();
         next_numbered_part_path(prefix, suffix, &occupied)
+    }
+
+    /// Take the first free path `{prefix}{number}{suffix}` for a new drawing,
+    /// chart or image.
+    ///
+    /// The numbers in use are collected once per prefix and suffix, so that n
+    /// additions cost O(n). A path is never handed out twice. Code that adds or
+    /// removes such a part in another way must clear `part_numbers`.
+    pub(super) fn allocate_graph_part_path(&mut self, prefix: &str, suffix: &str) -> String {
+        let key = (prefix.to_string(), suffix.to_string());
+        if !self.part_numbers.contains_key(&key) {
+            let taken = self
+                .occupied_part_paths()
+                .iter()
+                .filter_map(|path| part_number(path, prefix, suffix))
+                .collect();
+            self.part_numbers
+                .insert(key.clone(), PartNumbers { taken, last: 0 });
+        }
+        let numbers = self.part_numbers.entry(key).or_default();
+        loop {
+            numbers.last += 1;
+            if !numbers.taken.contains(&numbers.last) {
+                return format!("{prefix}{}{suffix}", numbers.last);
+            }
+        }
     }
 
     /// Generate the next relationship ID for a worksheet's rels.
@@ -1671,6 +1758,11 @@ impl Workbook {
             .get(&drawing_idx)
             .map(|r| r.relationships.as_slice())
             .unwrap_or(&[]);
+        // The usual answer, found without collecting the IDs in use.
+        let candidate = format!("rId{}", existing.len() + 1);
+        if existing.iter().all(|r| r.id != candidate) {
+            return candidate;
+        }
         crate::sheet::next_rid(existing)
     }
 }

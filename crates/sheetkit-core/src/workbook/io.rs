@@ -86,6 +86,7 @@ impl Workbook {
             raw_graph_parts: HashMap::new(),
             dirty_graph_parts: HashSet::new(),
             images: vec![],
+            part_numbers: HashMap::new(),
             worksheet_drawings: HashMap::new(),
             worksheet_rels: HashMap::new(),
             drawing_rels: HashMap::new(),

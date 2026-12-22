@@ -482,6 +482,7 @@ fn category_bit(cat: AuxCategory) -> u32 {
     }
 }
 
+use super::drawing_doc::DrawingDoc;
 use super::Workbook;
 use crate::error::{Error, Result};
 use crate::workbook_paths::resolve_relationship_target;
@@ -528,7 +529,7 @@ pub(crate) fn parse_aux_part<T>(
 /// Inverse of `relationship_part_path`: given a rels path like
 /// `xl/drawings/_rels/drawing1.xml.rels`, return the owner part path
 /// `xl/drawings/drawing1.xml`.
-fn rels_path_to_owner(rels_path: &str) -> String {
+pub(crate) fn rels_path_to_owner(rels_path: &str) -> String {
     // Strip the .rels suffix.
     let without_rels_ext = rels_path.strip_suffix(".rels").unwrap_or(rels_path);
     // The path should be like `<dir>/_rels/<file>`. Remove `/_rels/` segment.
@@ -544,11 +545,17 @@ fn rels_path_to_owner(rels_path: &str) -> String {
 }
 
 /// Whether the target of `relationship` lies outside the package.
-fn is_external(relationship: &Relationship) -> bool {
+pub(crate) fn is_external(relationship: &Relationship) -> bool {
     relationship
         .target_mode
         .as_deref()
         .is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
+}
+
+/// The part that an internal relationship of `owner` names; `None` for an
+/// external one.
+pub(crate) fn internal_target(owner: &str, relationship: &Relationship) -> Option<String> {
+    (!is_external(relationship)).then(|| resolve_relationship_target(owner, &relationship.target))
 }
 
 impl Workbook {
@@ -882,14 +889,11 @@ impl Workbook {
 
     /// Hydrate deferred drawings, charts, images, and their relationships.
     ///
-    /// This is the most complex hydration because drawings reference charts and
-    /// images through relationship files. The method parses all drawing XML,
-    /// drawing relationship files, chart XML, and image binary data.
+    /// Drawings are indexed and their relationships parsed. Charts stay raw,
+    /// because the typed model lacks most of what a chart can hold. Drawings
+    /// and relationships that cannot be read are kept as they are.
     pub(crate) fn hydrate_drawings(&mut self) {
         let _scope = self.aux_parse_scope();
-        use sheetkit_xml::chart::ChartSpace;
-        use sheetkit_xml::drawing::WsDr;
-
         let needs_drawings = self.deferred_parts.has_category(AuxCategory::Drawings);
         let needs_charts = self.deferred_parts.has_category(AuxCategory::Charts);
         let needs_images = self.deferred_parts.has_category(AuxCategory::Images);
@@ -904,16 +908,16 @@ impl Workbook {
             let sheets_by_entry =
                 self.sheets_referencing_parts(rel_types::DRAWING, &drawing_entries);
             for ((path, bytes), sheets) in drawing_entries.into_iter().zip(sheets_by_entry) {
-                let parsed = parse_aux_xml::<WsDr>(&path, &bytes);
-                self.remember_raw_graph_part(path.clone(), bytes);
-                if let Ok(drawing) = parsed {
-                    let idx = self.drawings.len();
-                    self.drawings.push((path, drawing));
+                let Ok(drawing) = DrawingDoc::parse(&path, &bytes) else {
+                    self.remember_raw_graph_part(path, bytes);
+                    continue;
+                };
+                let idx = self.drawings.len();
+                self.drawings.push((path, drawing));
 
-                    // Link to sheets via worksheet_drawings.
-                    for sheet_idx in sheets {
-                        self.worksheet_drawings.insert(sheet_idx, idx);
-                    }
+                // Link to sheets via worksheet_drawings.
+                for sheet_idx in sheets {
+                    self.worksheet_drawings.insert(sheet_idx, idx);
                 }
             }
         }
@@ -941,17 +945,7 @@ impl Workbook {
 
         if needs_charts {
             let chart_entries = self.deferred_parts.take(AuxCategory::Charts);
-            for (path, bytes) in chart_entries {
-                match parse_aux_xml::<ChartSpace>(&path, &bytes) {
-                    Ok(chart) => {
-                        self.remember_raw_graph_part(path.clone(), bytes);
-                        self.charts.push((path, chart));
-                    }
-                    Err(_) => {
-                        self.raw_charts.push((path, bytes));
-                    }
-                }
-            }
+            self.raw_charts.extend(chart_entries);
         }
 
         if needs_images {

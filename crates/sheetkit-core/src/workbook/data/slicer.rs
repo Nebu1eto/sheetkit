@@ -464,86 +464,10 @@ impl Workbook {
             }
         }
 
-        // Remove the visible one-cell slicer anchor from the owning drawing.
-        let mut empty_drawing = None;
-        if let Some(&drawing_idx) = self.worksheet_drawings.get(&sheet_idx) {
-            let mut anchor_removed = false;
-            let mut anchors_empty = false;
-            if let Some((_, drawing)) = self.drawings.get_mut(drawing_idx) {
-                let before = drawing.one_cell_anchors.len();
-                drawing.one_cell_anchors.retain(|anchor| {
-                    anchor.alternate_content.as_ref().is_none_or(|content| {
-                        content
-                            .choice
-                            .graphic_frame
-                            .graphic
-                            .graphic_data
-                            .slicer
-                            .name
-                            != name
-                    })
-                });
-                anchor_removed = drawing.one_cell_anchors.len() != before;
-                anchors_empty =
-                    drawing.one_cell_anchors.is_empty() && drawing.two_cell_anchors.is_empty();
-            }
-            if anchor_removed {
-                self.mark_drawing_dirty(drawing_idx);
-            }
-            if anchors_empty
-                && self
-                    .drawing_rels
-                    .get(&drawing_idx)
-                    .is_none_or(|relationships| relationships.relationships.is_empty())
-            {
-                empty_drawing = Some(drawing_idx);
-            }
-        }
-        if let Some(drawing_idx) = empty_drawing {
-            self.remove_empty_drawing(sheet_idx, drawing_idx);
-        }
+        // Remove every frame that shows the slicer.
+        while self.remove_drawing_anchor(sheet_idx, |anchor| anchor.slicer_name() == Some(name))? {}
         self.mark_sheet_dirty(sheet_idx);
 
         Ok(())
-    }
-
-    fn remove_empty_drawing(&mut self, sheet_idx: usize, drawing_idx: usize) {
-        let last_idx = self.drawings.len() - 1;
-        let (drawing_path, _) = self.drawings.swap_remove(drawing_idx);
-        let relationships_path = relationship_part_path(&drawing_path);
-        self.drawing_rels.remove(&drawing_idx);
-        self.remove_graph_part(&drawing_path);
-        self.remove_graph_part(&relationships_path);
-        self.worksheet_drawings.remove(&sheet_idx);
-
-        if drawing_idx != last_idx {
-            if let Some(relationships) = self.drawing_rels.remove(&last_idx) {
-                self.drawing_rels.insert(drawing_idx, relationships);
-            }
-            for existing_idx in self.worksheet_drawings.values_mut() {
-                if *existing_idx == last_idx {
-                    *existing_idx = drawing_idx;
-                }
-            }
-        }
-
-        self.content_types
-            .overrides
-            .retain(|override_| override_.part_name != format!("/{drawing_path}"));
-        let sheet_path = self.sheet_part_path(sheet_idx);
-        if let Some(relationships) = self.worksheet_rels.get_mut(&sheet_idx) {
-            relationships.relationships.retain(|relationship| {
-                if relationship.rel_type != rel_types::DRAWING {
-                    return true;
-                }
-                crate::workbook_paths::resolve_relationship_target(
-                    &sheet_path,
-                    &relationship.target,
-                ) != drawing_path
-            });
-        }
-        if let Some(worksheet) = self.worksheets[sheet_idx].1.get_mut() {
-            worksheet.drawing = None;
-        }
     }
 }

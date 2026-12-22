@@ -209,18 +209,37 @@ pub fn build_chart_xml(config: &ChartConfig) -> ChartSpace {
 }
 
 /// Build a drawing XML structure containing a chart reference.
+#[deprecated(since = "1.3.0", note = "use Workbook::add_chart")]
 pub fn build_drawing_with_chart(chart_ref_id: &str, from: MarkerType, to: MarkerType) -> WsDr {
-    build_drawing_with_chart_id(chart_ref_id, from, to, 2)
+    WsDr {
+        two_cell_anchors: vec![build_chart_anchor(chart_ref_id, from, to, 2)],
+        ..WsDr::default()
+    }
 }
 
 /// Build a drawing XML structure containing a chart reference with a unique
 /// non-visual drawing ID.
+#[deprecated(since = "1.3.0", note = "use Workbook::add_chart")]
 pub fn build_drawing_with_chart_id(
     chart_ref_id: &str,
     from: MarkerType,
     to: MarkerType,
     object_id: u32,
 ) -> WsDr {
+    WsDr {
+        two_cell_anchors: vec![build_chart_anchor(chart_ref_id, from, to, object_id)],
+        ..WsDr::default()
+    }
+}
+
+/// Build the two-cell anchor that shows the chart behind `chart_ref_id`.
+/// `object_id` is the drawing object id of the chart frame.
+pub(crate) fn build_chart_anchor(
+    chart_ref_id: &str,
+    from: MarkerType,
+    to: MarkerType,
+    object_id: u32,
+) -> TwoCellAnchor {
     let graphic_frame = GraphicFrame {
         nv_graphic_frame_pr: NvGraphicFramePr {
             c_nv_pr: CNvPr {
@@ -243,17 +262,13 @@ pub fn build_drawing_with_chart_id(
             },
         },
     };
-    let anchor = TwoCellAnchor {
+    TwoCellAnchor {
         from,
         to,
         graphic_frame: Some(graphic_frame),
         pic: None,
         shape: None,
         client_data: ClientData {},
-    };
-    WsDr {
-        two_cell_anchors: vec![anchor],
-        ..WsDr::default()
     }
 }
 
@@ -1122,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn test_drawing_with_chart() {
+    fn test_build_chart_anchor() {
         let from = MarkerType {
             col: 1,
             col_off: 0,
@@ -1135,10 +1150,7 @@ mod tests {
             row: 15,
             row_off: 0,
         };
-        let dr = build_drawing_with_chart("rId1", from, to);
-        assert_eq!(dr.two_cell_anchors.len(), 1);
-        let anchor = &dr.two_cell_anchors[0];
-        assert!(anchor.graphic_frame.is_some());
+        let anchor = build_chart_anchor("rId1", from, to, 2);
         assert_eq!(anchor.from.col, 1);
         assert_eq!(anchor.to.col, 10);
         let gf = anchor.graphic_frame.as_ref().unwrap();

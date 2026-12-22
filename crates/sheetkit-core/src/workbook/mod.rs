@@ -73,7 +73,7 @@ impl WorkbookFormat {
     }
 }
 
-use sheetkit_xml::drawing::{MarkerType, WsDr};
+use sheetkit_xml::drawing::MarkerType;
 use sheetkit_xml::relationships::{self, rel_types, Relationship, Relationships};
 use sheetkit_xml::shared_strings::Sst;
 use sheetkit_xml::styles::StyleSheet;
@@ -106,6 +106,7 @@ pub(crate) mod budget;
 mod cell_ops;
 mod data;
 mod drawing;
+mod drawing_doc;
 mod features;
 mod io;
 pub mod open_options;
@@ -230,19 +231,25 @@ pub struct Workbook {
     sst_runtime: SharedStringTable,
     /// Per-sheet comments, parallel to the `worksheets` vector.
     sheet_comments: Vec<Option<Comments>>,
-    /// Chart parts: (zip path like "xl/charts/chart1.xml", ChartSpace data).
+    /// Charts created in this session: (zip path like "xl/charts/chart1.xml",
+    /// ChartSpace data).
     charts: Vec<(String, ChartSpace)>,
-    /// Chart parts preserved as raw XML when typed parsing is not supported.
+    /// Chart parts read from a package, always as their XML: the typed model
+    /// lacks most of what a chart can hold.
     raw_charts: Vec<(String, Vec<u8>)>,
-    /// Drawing parts: (zip path like "xl/drawings/drawing1.xml", WsDr data).
-    drawings: Vec<(String, WsDr)>,
-    /// Original bytes for chart, drawing, and drawing relationship parts.
-    /// Clean entries take precedence over typed serialization on save.
+    /// Drawing parts: (zip path like "xl/drawings/drawing1.xml", indexed XML).
+    drawings: Vec<(String, drawing_doc::DrawingDoc)>,
+    /// Original bytes for chart and relationship parts, and for drawings that
+    /// cannot be read. Clean entries take precedence over typed serialization
+    /// on save.
     raw_graph_parts: HashMap<String, Vec<u8>>,
     /// Graph part paths whose typed owner was mutated after opening.
     dirty_graph_parts: HashSet<String>,
     /// Image parts: (zip path like "xl/media/image1.png", raw bytes).
     images: Vec<(String, Vec<u8>)>,
+    /// Part numbers in use, by name prefix and suffix, for the parts that
+    /// [`allocate_graph_part_path`](Self::allocate_graph_part_path) names.
+    part_numbers: HashMap<(String, String), sheet_ops::PartNumbers>,
     /// Maps sheet index -> drawing index in `drawings`.
     worksheet_drawings: HashMap<usize, usize>,
     /// Per-sheet worksheet relationship files.
@@ -541,12 +548,6 @@ impl Workbook {
 
     pub(crate) fn mark_graph_part_dirty(&mut self, path: &str) {
         self.dirty_graph_parts.insert(path.to_string());
-    }
-
-    pub(crate) fn mark_drawing_dirty(&mut self, drawing_idx: usize) {
-        if let Some((path, _)) = self.drawings.get(drawing_idx) {
-            self.dirty_graph_parts.insert(path.clone());
-        }
     }
 
     pub(crate) fn mark_drawing_relationships_dirty(&mut self, drawing_idx: usize) {
@@ -924,7 +925,7 @@ impl Workbook {
             .deferred_parts
             .get_path(aux::AuxCategory::Drawings, &owned_path)
         {
-            return io::xml_from_reader::<_, WsDr>(bytes)
+            return drawing_doc::DrawingIndex::scan(&owned_path, bytes)
                 .map(|_| ())
                 .map_err(|_| {
                     io::budget_error_or(Error::InvalidArgument(format!(

@@ -131,7 +131,13 @@ pub fn violation() -> Option<ElementBudgetViolation> {
 
 /// Charge `bytes` against the active budget. Returns `false` once the
 /// total exceeds the limit; always `true` without an active scope.
-pub(crate) fn charge(bytes: u64) -> bool {
+///
+/// The readers in this crate call it for every list element and fragment they
+/// keep, and `sheetkit-core` for the index it builds over a drawing part. A
+/// reader whose charge is refused must stop and fail. The budget stays
+/// exhausted until its scope ends, so [`violation`] can report it even when
+/// the error of that reader was tolerated.
+pub fn charge(bytes: u64) -> bool {
     STATE.with(|state| match state.get() {
         Some(mut current) => {
             current.used = current.used.saturating_add(bytes);
