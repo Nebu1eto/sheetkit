@@ -137,8 +137,17 @@ pub(super) struct SheetLinks {
     pub legacy_drawing: Option<Option<String>>,
     /// Relationship IDs for `tableParts`; `None` keeps the element of the model.
     pub table_parts: Option<Vec<String>>,
-    /// `(shapeId, r:id, name)` of every form control; `None` keeps the source.
-    pub controls: Option<Vec<(usize, String, String)>>,
+    /// Changes to the controls; `None` keeps the element of the model.
+    pub controls: Option<ControlLinks>,
+}
+
+/// How the controls of a worksheet differ from those of its model.
+pub(super) struct ControlLinks {
+    /// Relationship IDs of the controls that stay. Their elements are written
+    /// as they are; those of other controls are left out.
+    pub kept: HashSet<String>,
+    /// `(shapeId, r:id, name)` of every new form control.
+    pub added: Vec<(usize, String, String)>,
 }
 
 /// Package parts, content types and relationships of one save.
@@ -308,12 +317,14 @@ impl<'a> SavePlan<'a> {
                 .any(|reserved| path.eq_ignore_ascii_case(reserved))
     }
 
-    /// Claim the first free path `{prefix}{number}{suffix}`, counting from 1.
+    /// Claim the first free path `{prefix}{number}{suffix}`, counting from 1. A
+    /// path that only has a relationship part is not free: the new part would
+    /// inherit the relationships.
     pub(super) fn claim_numbered(&mut self, prefix: &str, suffix: &str) -> Result<ClaimedPath> {
         let mut number = 1usize;
         loop {
             let candidate = format!("{prefix}{number}{suffix}");
-            if !self.claims(&candidate) {
+            if !self.claims(&candidate) && !self.claims(&relationship_part_path(&candidate)) {
                 return self.claim(candidate);
             }
             number += 1;
@@ -380,7 +391,7 @@ impl Workbook {
         self.plan_pivots(&mut plan)?;
         self.plan_tables(&mut plan)?;
         self.plan_threaded_comments(&mut plan)?;
-        let notes = self.survey_sheet_notes(&mut plan)?;
+        let notes = self.survey_sheet_notes()?;
         for (path, bytes) in &self.unknown_parts {
             plan.preserve(path, bytes)?;
         }

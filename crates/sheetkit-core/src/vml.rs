@@ -63,29 +63,112 @@ fn insert_comment_shapes(
     start_shape_id: usize,
     shapes_below: usize,
 ) -> Option<String> {
-    let bom = byte_order_mark_len(existing);
-    let close_pos = bom + crate::control::vml_root_end_offset(existing.get(bom..)?)?;
-    let namespaces = missing_namespace_declarations(existing);
-    let shapes = build_comment_shapes(cells, start_shape_id, shapes_below, &namespaces);
-    let mut result = String::with_capacity(existing.len() + shapes.len());
-    result.push_str(existing.get(..close_pos)?);
-    if !existing.contains("_x0000_t202") {
+    insert_shapes(existing, 202, |namespaces| {
+        build_comment_shapes(cells, start_shape_id, shapes_below, namespaces)
+    })
+}
+
+/// Add shapes before the end of the root element of `vml`.
+///
+/// `build` writes the shapes with the prefixes `v`, `o` and `x` and adds the
+/// declarations that it gets to the start tag of each. `shape_type` is the
+/// number of the shape type they use, which is added unless `vml` defines it.
+/// Everything else keeps its bytes. Returns `None` when the root has no end tag.
+pub(crate) fn insert_shapes(
+    vml: &str,
+    shape_type: u16,
+    build: impl FnOnce(&str) -> String,
+) -> Option<String> {
+    let shape_type_id = format!("_x0000_t{shape_type}");
+    let InsertionPoint {
+        offset,
+        namespaces,
+        has_shape_type,
+    } = insertion_point(vml, &shape_type_id)?;
+    let shapes = build(&namespaces);
+    let mut result = String::with_capacity(vml.len() + shapes.len());
+    result.push_str(vml.get(..offset)?);
+    if !has_shape_type {
         result.push_str(&format!(
-            " <v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" \
-             o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"{namespaces}>\n\
-              <v:stroke joinstyle=\"miter\"/>\n\
-              <v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>\n\
+            " <v:shapetype id=\"{shape_type_id}\" coordsize=\"21600,21600\" \
+             o:spt=\"{shape_type}\" path=\"m,l,21600r21600,l21600,xe\"{namespaces}>\n  \
+             <v:stroke joinstyle=\"miter\"/>\n  \
+             <v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>\n \
              </v:shapetype>\n"
         ));
     }
     result.push_str(&shapes);
-    result.push_str(existing.get(close_pos..)?);
+    result.push_str(vml.get(offset..)?);
     Some(result)
+}
+
+/// Where new shapes go in a VML drawing, and what they find there.
+struct InsertionPoint {
+    /// Offset of the end tag of the root element.
+    offset: usize,
+    /// Declarations for the start tag of each new element, see
+    /// [`missing_namespace_declarations`].
+    namespaces: String,
+    has_shape_type: bool,
+}
+
+/// The end of the root element of `vml`. An end tag inside a comment or a CDATA
+/// section is never taken for it. When the text cannot be read to its end, the
+/// last literal end tag counts, so that existing content is not discarded.
+fn insertion_point(vml: &str, shape_type_id: &str) -> Option<InsertionPoint> {
+    let bom = byte_order_mark_len(vml);
+    let mut reader = lenient_reader(vml.get(bom..)?);
+    let mut root: Option<(String, String)> = None;
+    let mut offset = None;
+    let mut has_shape_type = false;
+    loop {
+        let event_start = bom + usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element)) => {
+                if root.is_none() {
+                    let name = element.name().as_ref().to_string();
+                    root = Some((name, missing_namespace_declarations(&element)));
+                }
+                has_shape_type |= element.local_name().as_ref() == "shapetype"
+                    && element.attributes().flatten().any(|attribute| {
+                        attribute.key.as_ref() == "id" && attribute.value == shape_type_id
+                    });
+            }
+            Ok(Event::End(element)) => {
+                let is_root = |(name, _): &(String, String)| name == element.name().as_ref();
+                if root.as_ref().is_some_and(is_root) {
+                    offset = Some(event_start);
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(_) => {
+                let (name, _) = root.as_ref()?;
+                offset = offset.or_else(|| vml.rfind(&format!("</{name}>")));
+                break;
+            }
+        }
+    }
+    let (_, namespaces) = root?;
+    Some(InsertionPoint {
+        offset: offset?,
+        namespaces,
+        has_shape_type,
+    })
+}
+
+/// A reader for legacy markup, which may hold HTML-style unclosed tags such as
+/// `<br>` and a bare `&`. Its text is never decoded.
+fn lenient_reader(vml: &str) -> Reader<&[u8]> {
+    let mut reader = Reader::from_str(vml);
+    reader.config_mut().check_end_names = false;
+    reader.config_mut().allow_dangling_amp = true;
+    reader
 }
 
 /// Length of the byte order mark at the start of `text`. The XML reader skips
 /// the mark without counting it in its positions.
-fn byte_order_mark_len(text: &str) -> usize {
+pub(crate) fn byte_order_mark_len(text: &str) -> usize {
     if text.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -93,21 +176,30 @@ fn byte_order_mark_len(text: &str) -> usize {
     }
 }
 
-/// Declarations of the prefixes that generated shapes use and that `vml` does
-/// not declare itself, because its producer chose other prefixes.
-fn missing_namespace_declarations(vml: &str) -> String {
+/// Declarations that make generated markup right directly below `root`: the
+/// prefixes `v`, `o` and `x` where `root` binds them to something else or not
+/// at all, and no default namespace, because text boxes hold plain HTML tags.
+fn missing_namespace_declarations(root: &BytesStart<'_>) -> String {
+    let declared = |name: &str| {
+        root.attributes()
+            .with_checks(false)
+            .flatten()
+            .filter(|attribute| attribute.key.as_ref() == name)
+            .last()
+            .map(|attribute| attribute.value.into_owned())
+    };
     let mut declarations = String::new();
-    for (prefix, uri) in [
-        ("v", "urn:schemas-microsoft-com:vml"),
-        ("o", "urn:schemas-microsoft-com:office:office"),
-        ("x", "urn:schemas-microsoft-com:office:excel"),
+    for (name, uri) in [
+        ("xmlns:v", "urn:schemas-microsoft-com:vml"),
+        ("xmlns:o", "urn:schemas-microsoft-com:office:office"),
+        ("xmlns:x", "urn:schemas-microsoft-com:office:excel"),
     ] {
-        let is_declared = ['"', '\'']
-            .iter()
-            .any(|quote| vml.contains(&format!("xmlns:{prefix}={quote}{uri}{quote}")));
-        if !is_declared {
-            declarations.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        if declared(name).as_deref() != Some(uri) {
+            declarations.push_str(&format!(" {name}=\"{uri}\""));
         }
+    }
+    if declared("xmlns").is_some_and(|uri| !uri.is_empty()) {
+        declarations.push_str(" xmlns=\"\"");
     }
     declarations
 }
@@ -126,16 +218,11 @@ const EXCEL_NS: &[u8] = b"urn:schemas-microsoft-com:office:excel";
 /// non-comment shape remains or the VML cannot be parsed.
 pub fn strip_vml_comment_shapes_from_vml(vml_bytes: &[u8]) -> Option<Vec<u8>> {
     let vml = String::from_utf8_lossy(vml_bytes);
-    let shapes = scan_vml_shapes(&vml)?;
-    if shapes.iter().all(|shape| shape.is_note) {
+    let scan = VmlScan::of(&vml);
+    if !scan.is_complete {
         return None;
     }
-    let edits = shapes
-        .iter()
-        .filter(|shape| shape.is_note)
-        .map(|shape| removal(&vml, &shape.range))
-        .collect();
-    splice(&vml, edits).map(String::into_bytes)
+    scan.without_shapes(&vml, |shape| shape.is_note)
 }
 
 /// Zero-based row and column of the cell that a note belongs to.
@@ -225,11 +312,11 @@ pub(crate) fn move_note_shapes(
             continue;
         }
         let start = edits.len();
-        edits.push((shape.texts[ROW].clone()?, target.0.to_string()));
-        edits.push((shape.texts[COLUMN].clone()?, target.1.to_string()));
-        if let Some(range) = &shape.texts[ANCHOR] {
+        edits.push((shape.field("Row")?, target.0.to_string()));
+        edits.push((shape.field("Column")?, target.1.to_string()));
+        if let Some(range) = shape.field("Anchor") {
             if let Some(anchor) = move_anchor(vml.get(range.clone())?, cell, target) {
-                edits.push((range.clone(), anchor));
+                edits.push((range, anchor));
             }
         }
         edits[start..].sort_by_key(|(range, _)| range.start);
@@ -334,12 +421,15 @@ pub(crate) fn control_shapes(vml: &str) -> Option<Vec<ControlShape>> {
         if !shape.is_control {
             continue;
         }
-        let anchor = shape.texts[ANCHOR].clone().and_then(|range| {
+        let anchor = shape.field("Anchor").and_then(|range| {
             let anchor = parse_anchor(vml.get(range.clone())?)?;
             Some((range, anchor))
         });
-        let mut links = Vec::with_capacity(shape.links.len());
-        for range in shape.links {
+        let mut links = Vec::new();
+        for (name, range) in shape.fields {
+            if !LINK_ELEMENTS.contains(&name) {
+                continue;
+            }
             let text = quick_xml::escape::unescape(vml.get(range.clone())?).ok()?;
             links.push((range, text.into_owned()));
         }
@@ -384,14 +474,14 @@ fn in_namespace(ns: &ResolveResult<'_>, uri: &[u8], conventional_prefix: &[u8]) 
     }
 }
 
-fn is_vml_shape(namespaces: &NamespaceResolver, name: QName<'_>) -> bool {
-    name.local_name().as_ref() == "shape"
-        && in_namespace(&namespaces.resolve_element(name).0, VML_NS, b"v")
+/// Whether `name` is in the VML namespace.
+fn is_vml(namespaces: &NamespaceResolver, name: QName<'_>) -> bool {
+    in_namespace(&namespaces.resolve_element(name).0, VML_NS, b"v")
 }
 
-/// Whether an Excel `ClientData` element makes its shape a note. `None` for
-/// every other element.
-fn client_data_is_note(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> Option<bool> {
+/// The object type that an Excel `ClientData` element gives its shape, empty
+/// when it gives none. `None` for every other element.
+fn client_data_type(namespaces: &NamespaceResolver, element: &BytesStart<'_>) -> Option<String> {
     let is_client_data = element.local_name().as_ref() == "ClientData"
         && in_namespace(
             &namespaces.resolve_element(element.name()).0,
@@ -404,11 +494,10 @@ fn client_data_is_note(namespaces: &NamespaceResolver, element: &BytesStart<'_>)
             .flatten()
             .find(|attr| attr.key.as_ref().as_bytes() == b"ObjectType")
             .and_then(|attr| {
-                quick_xml::escape::unescape(&attr.value)
-                    .ok()
-                    .map(|value| value.into_owned())
+                let value = quick_xml::escape::unescape(&attr.value).ok()?;
+                Some(value.trim().to_string())
             })
-            .is_some_and(|value| value.trim() == "Note")
+            .unwrap_or_default()
     })
 }
 
@@ -426,122 +515,225 @@ fn shape_number(element: &BytesStart<'_>) -> Option<u32> {
     })
 }
 
-/// An outermost VML `shape` element and, for a note or a control, the text
-/// ranges that tell where it is.
+/// An outermost VML `shape` element and, for a note or a control, the places of
+/// the texts that say what it is.
 #[derive(Debug)]
-struct ScannedShape {
+pub(crate) struct ScannedShape<'a> {
     range: Range<usize>,
-    id: Option<u32>,
+    /// The number in its shape ID.
+    pub(crate) id: Option<u32>,
     is_note: bool,
     /// Whether it stands on the grid without being a note.
     is_control: bool,
-    /// Text ranges of the elements at [`ROW`], [`COLUMN`] and [`ANCHOR`].
-    texts: [Option<Range<usize>>; 3],
-    /// Text ranges of the elements [`LINK_ELEMENTS`] of a control.
-    links: Vec<Range<usize>>,
+    /// The type in its first `ClientData` element, such as `Button`.
+    pub(crate) object_type: Option<String>,
+    /// Local name and text range of the elements in `ClientData`: those in
+    /// [`NOTE_FIELDS`] of a note, all of a control.
+    fields: Vec<(&'a str, Range<usize>)>,
+    /// The content of the text box of a control.
+    pub(crate) text_box: Option<Range<usize>>,
 }
+
+/// Elements of a note that say where it is.
+const NOTE_FIELDS: [&str; 3] = ["Row", "Column", "Anchor"];
 
 /// Elements of a control that name cells: the linked cell, the list range, and
 /// the cell that a text box shows.
 const LINK_ELEMENTS: [&str; 3] = ["FmlaLink", "FmlaRange", "FmlaTxbx"];
 
-/// Index of the note's row in [`ScannedShape::texts`].
-const ROW: usize = 0;
-/// Index of the note's column in [`ScannedShape::texts`].
-const COLUMN: usize = 1;
-/// Index of the position of the box in [`ScannedShape::texts`].
-const ANCHOR: usize = 2;
+/// VML elements other than `shape` that draw something.
+const OTHER_DRAWN_ELEMENTS: [&str; 10] = [
+    "arc",
+    "background",
+    "curve",
+    "group",
+    "image",
+    "line",
+    "oval",
+    "polyline",
+    "rect",
+    "roundrect",
+];
 
-impl ScannedShape {
+impl<'a> ScannedShape<'a> {
+    /// Remember the element `name`, whose tag has its name at `name_start` and
+    /// which holds `text`, if it is a wanted one in `ClientData`.
+    fn add_field(
+        &mut self,
+        namespaces: &NamespaceResolver,
+        name: QName<'_>,
+        vml: &'a str,
+        name_start: usize,
+        text: Range<usize>,
+    ) {
+        let local_name = name.local_name();
+        let is_wanted = if self.is_control {
+            local_name.as_ref() != "ClientData"
+        } else {
+            self.is_note && NOTE_FIELDS.contains(&local_name.as_ref())
+        };
+        if !is_wanted || !in_namespace(&namespaces.resolve_element(name).0, EXCEL_NS, b"x") {
+            return;
+        }
+        let name_end = name_start + name.as_ref().len();
+        let local_start = name_end - local_name.as_ref().len();
+        if let Some(name) = vml.get(local_start..name_end) {
+            self.fields.push((name, text));
+        }
+    }
+
+    /// Text range of the first element called `name` in `ClientData`.
+    pub(crate) fn field(&self, name: &str) -> Option<Range<usize>> {
+        let mut fields = self.fields.iter();
+        fields
+            .find(|(field, _)| *field == name)
+            .map(|(_, range)| range.clone())
+    }
+
     /// The cell of the note, or `None` when the shape does not name one.
     fn cell(&self, vml: &str) -> Option<NoteCell> {
-        let number = |text: usize| -> Option<u32> {
-            vml.get(self.texts[text].clone()?)?.trim().parse().ok()
-        };
-        Some((number(ROW)?, number(COLUMN)?))
+        let number =
+            |name: &str| -> Option<u32> { vml.get(self.field(name)?)?.trim().parse().ok() };
+        Some((number("Row")?, number("Column")?))
+    }
+}
+
+/// What one pass over a VML drawing finds.
+#[derive(Debug, Default)]
+pub(crate) struct VmlScan<'a> {
+    /// The closed outermost shapes in document order, up to the first place
+    /// where the markup cannot be read.
+    pub(crate) shapes: Vec<ScannedShape<'a>>,
+    /// Whether all of the markup was read and every shape is closed.
+    is_complete: bool,
+    /// Whether something other than shapes is drawn.
+    draws_more: bool,
+}
+
+impl<'a> VmlScan<'a> {
+    pub(crate) fn of(vml: &'a str) -> Self {
+        let mut scan = Self::default();
+        scan.is_complete = scan.read(vml).is_some();
+        scan
+    }
+
+    /// `vml`, the text that was scanned, without the shapes that `is_removed`
+    /// selects. Everything else keeps its bytes. `None` when nothing drawn
+    /// remains.
+    pub(crate) fn without_shapes(
+        &self,
+        vml: &str,
+        is_removed: impl Fn(&ScannedShape<'_>) -> bool,
+    ) -> Option<Vec<u8>> {
+        let removed = self.shapes.iter().filter(|shape| is_removed(shape));
+        let edits: Vec<TextEdit> = removed.map(|shape| removal(vml, &shape.range)).collect();
+        if edits.len() == self.shapes.len() && !self.draws_more {
+            return None;
+        }
+        splice(vml, edits).map(String::into_bytes)
+    }
+
+    /// Collect the shapes. Returns `None` if the markup cannot be parsed or a
+    /// shape is not closed.
+    fn read(&mut self, vml: &'a str) -> Option<()> {
+        let bom = byte_order_mark_len(vml);
+        let mut reader = lenient_reader(vml.get(bom..)?);
+        let mut namespaces = NamespaceResolver::new();
+        // The shape currently open, whose range ends where it starts, and the
+        // number of open shapes inside it.
+        let mut open_shape: Option<(ScannedShape<'a>, usize)> = None;
+        // Start of the content of the element last opened in the shape.
+        let mut text_start = 0;
+        let mut text_box_start = None;
+
+        loop {
+            let event_start = bom + usize::try_from(reader.buffer_position()).ok()?;
+            let event = reader.read_event().ok()?;
+            let event_end = bom + usize::try_from(reader.buffer_position()).ok()?;
+            namespaces.observe(&event).ok()?;
+            match event {
+                Event::Start(ref e) | Event::Empty(ref e) => {
+                    let is_empty = matches!(event, Event::Empty(_));
+                    let Some((shape, nested)) = open_shape.as_mut() else {
+                        if !is_vml(&namespaces, e.name()) {
+                            continue;
+                        }
+                        let local_name = e.local_name();
+                        if local_name.as_ref() != "shape" {
+                            self.draws_more |= OTHER_DRAWN_ELEMENTS.contains(&local_name.as_ref());
+                            continue;
+                        }
+                        let shape = ScannedShape {
+                            range: event_start..event_end,
+                            id: shape_number(e),
+                            is_note: false,
+                            is_control: false,
+                            object_type: None,
+                            fields: Vec::new(),
+                            text_box: None,
+                        };
+                        if is_empty {
+                            self.shapes.push(shape);
+                        } else {
+                            open_shape = Some((shape, 0));
+                            text_box_start = None;
+                        }
+                        continue;
+                    };
+                    text_start = event_end;
+                    if let Some(object_type) = client_data_type(&namespaces, e) {
+                        let is_note = object_type == "Note";
+                        shape.is_note |= is_note;
+                        shape.is_control |= !is_note;
+                        shape.object_type.get_or_insert(object_type);
+                    } else if is_empty {
+                        let text = event_end..event_end;
+                        shape.add_field(&namespaces, e.name(), vml, event_start + 1, text);
+                    } else if is_vml(&namespaces, e.name()) {
+                        match e.local_name().as_ref() {
+                            "shape" => *nested += 1,
+                            "textbox" => text_box_start = Some(event_end),
+                            _ => {}
+                        }
+                    }
+                }
+                Event::End(ref e) => {
+                    let Some((shape, nested)) = open_shape.as_mut() else {
+                        continue;
+                    };
+                    if !is_vml(&namespaces, e.name()) {
+                        let text = text_start..event_start;
+                        shape.add_field(&namespaces, e.name(), vml, event_start + 2, text);
+                        continue;
+                    }
+                    match e.local_name().as_ref() {
+                        "textbox" => {
+                            if let Some(start) = text_box_start.take() {
+                                shape.text_box.get_or_insert(start..event_start);
+                            }
+                        }
+                        "shape" if *nested > 0 => *nested -= 1,
+                        "shape" => {
+                            shape.range.end = event_end;
+                            self.shapes
+                                .extend(open_shape.take().map(|(shape, _)| shape));
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        open_shape.is_none().then_some(())
     }
 }
 
 /// The outermost VML shapes in document order. Returns `None` if the markup
 /// cannot be parsed or a shape is not closed.
-fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape>> {
-    let bom = byte_order_mark_len(vml);
-    let mut reader = Reader::from_str(vml.get(bom..)?);
-    let mut namespaces = NamespaceResolver::new();
-    // Legacy VML textboxes may contain HTML-style unclosed tags such as `<br>`.
-    reader.config_mut().check_end_names = false;
-    // Text is never read here; keep accepting a bare `&` in legacy markup.
-    reader.config_mut().allow_dangling_amp = true;
-
-    let mut shapes = Vec::new();
-    // The shape currently open; its range ends where it starts.
-    let mut open_shape: Option<ScannedShape> = None;
-    // Start of the text of the `Row`, `Column` or `Anchor` element last opened.
-    let mut text_start = 0;
-
-    loop {
-        let event_start = bom + usize::try_from(reader.buffer_position()).ok()?;
-        let event = reader.read_event().ok()?;
-        let event_end = bom + usize::try_from(reader.buffer_position()).ok()?;
-        namespaces.observe(&event).ok()?;
-        match event {
-            Event::Start(ref e) | Event::Empty(ref e) => {
-                if let Some(shape) = open_shape.as_mut() {
-                    match client_data_is_note(&namespaces, e) {
-                        Some(true) => shape.is_note = true,
-                        Some(false) => shape.is_control = true,
-                        None => {}
-                    }
-                    text_start = event_end;
-                } else if is_vml_shape(&namespaces, e.name()) {
-                    let mut shape = ScannedShape {
-                        range: event_start..event_start,
-                        id: shape_number(e),
-                        is_note: false,
-                        is_control: false,
-                        texts: [None, None, None],
-                        links: Vec::new(),
-                    };
-                    if matches!(event, Event::Empty(_)) {
-                        shape.range.end = event_end;
-                        shapes.push(shape);
-                    } else {
-                        open_shape = Some(shape);
-                    }
-                }
-            }
-            Event::End(ref e) => {
-                if is_vml_shape(&namespaces, e.name()) {
-                    if let Some(mut shape) = open_shape.take() {
-                        shape.range.end = event_end;
-                        shapes.push(shape);
-                    }
-                } else if let Some(shape) = open_shape
-                    .as_mut()
-                    .filter(|shape| shape.is_note || shape.is_control)
-                {
-                    let namespace = namespaces.resolve_element(e.name()).0;
-                    if !in_namespace(&namespace, EXCEL_NS, b"x") {
-                        continue;
-                    }
-                    let field = match e.local_name().as_ref() {
-                        "Row" => ROW,
-                        "Column" => COLUMN,
-                        "Anchor" => ANCHOR,
-                        name if shape.is_control && LINK_ELEMENTS.contains(&name) => {
-                            shape.links.push(text_start..event_start);
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    shape.texts[field].get_or_insert(text_start..event_start);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    open_shape.is_none().then_some(shapes)
+fn scan_vml_shapes(vml: &str) -> Option<Vec<ScannedShape<'_>>> {
+    let scan = VmlScan::of(vml);
+    scan.is_complete.then_some(scan.shapes)
 }
 
 /// New text for a range of a document.

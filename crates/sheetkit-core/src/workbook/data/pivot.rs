@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::traversal::{checked_output_add, CheckedRect, TraversalLimits};
+use crate::vml::TextEdit;
+use crate::workbook::aux::{decode_aux_xml, AuxCategory};
 use crate::workbook::io::serialize_xml;
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
 struct PivotOutputBudget {
     limits: TraversalLimits,
@@ -382,9 +385,14 @@ impl Workbook {
     }
 
     /// Delete a pivot table by name.
+    ///
+    /// Everything that refers to it goes with it: the selection of the pivot
+    /// table in a sheet view, its entry in slicers and timelines that also filter
+    /// another pivot table, its cache unless another pivot table uses it, and the
+    /// link of a pivot chart, which becomes an ordinary chart. Returns
+    /// `Error::InvalidArgument` without changing the workbook while a slicer or
+    /// timeline filters only this pivot table; delete a slicer first.
     pub fn delete_pivot_table(&mut self, name: &str) -> Result<()> {
-        use crate::workbook::aux::AuxCategory;
-
         self.hydrate_pivot_tables();
         // Find the pivot table.
         let pt_idx = self
@@ -394,6 +402,26 @@ impl Workbook {
             .ok_or_else(|| Error::PivotTableNotFound {
                 name: name.to_string(),
             })?;
+
+        // Everything that can fail comes before the first change.
+        let links = self.pivot_table_links(&self.pivot_tables[pt_idx].0);
+        let sheets: Vec<usize> = links.iter().map(|(sheet_idx, _)| *sheet_idx).collect();
+        let filters = self.filters_without_pivot(name, &sheets)?;
+        let mut selections = Vec::new();
+        for (sheet_idx, id) in &links {
+            if self.selects_pivot(*sheet_idx, id)? {
+                self.ensure_hydrated(*sheet_idx)?;
+                selections.push((*sheet_idx, id.as_str()));
+            }
+        }
+        for (sheet_idx, id) in selections {
+            let views = &mut self.worksheet_mut_by_index(sheet_idx)?.sheet_views;
+            for view in views.iter_mut().flat_map(|views| &mut views.sheet_views) {
+                view.extra.retain(|child| !is_pivot_selection(child, id));
+            }
+        }
+        self.replace_filters(filters);
+        self.unlink_pivot_charts(name, &sheets);
 
         let (pt_path, pt_def) = self.pivot_tables.remove(pt_idx);
         let cache_id = pt_def.cache_id;
@@ -405,8 +433,10 @@ impl Workbook {
         let cache_still_used = self
             .pivot_tables
             .iter()
-            .any(|(_, table)| table.cache_id == cache_id);
+            .any(|(_, table)| table.cache_id == cache_id)
+            || self.has_unread_pivot_table();
 
+        let mut removed_parts = vec![pt_path.clone()];
         let mut wb_cache_rid = None;
         if !cache_still_used {
             if let Some(ref mut pivot_caches) = self.workbook_xml.pivot_caches {
@@ -472,66 +502,272 @@ impl Workbook {
                     // Lazily opened records stay raw in the deferred index.
                     self.deferred_parts
                         .remove_path(AuxCategory::PivotCaches, &records_path);
+                    removed_parts.push(records_path);
                 }
                 self.raw_graph_parts.remove(&cache_rels_path);
                 self.dirty_graph_parts.remove(&cache_rels_path);
                 self.unknown_parts
                     .retain(|(path, _)| path != &cache_rels_path);
+                removed_parts.push(cache_path);
             }
             self.workbook_rels.relationships.retain(|r| r.id != *rid);
         }
 
         // Remove content type overrides for the removed parts.
-        let pt_part = format!("/{}", pt_path);
-        self.content_types
-            .overrides
-            .retain(|o| o.part_name != pt_part);
-
-        // Also remove cache def and records content types if the paths were removed.
-        self.content_types.overrides.retain(|o| {
-            let p = o.part_name.trim_start_matches('/');
-            // Keep if it is still in our live lists.
-            if o.content_type == mime_types::PIVOT_CACHE_DEFINITION {
-                return self.pivot_cache_defs.iter().any(|(path, _)| path == p);
-            }
-            if o.content_type == mime_types::PIVOT_CACHE_RECORDS {
-                return self.pivot_cache_records.iter().any(|(path, _)| path == p)
-                    || self
-                        .deferred_parts
-                        .get_path(AuxCategory::PivotCaches, p)
-                        .is_some();
-            }
-            if o.content_type == mime_types::PIVOT_TABLE {
-                return self.pivot_tables.iter().any(|(path, _)| path == p);
-            }
-            true
+        self.content_types.overrides.retain(|entry| {
+            let path = entry.part_name.trim_start_matches('/');
+            !removed_parts.iter().any(|removed| removed == path)
         });
 
-        // Remove worksheet relationship for this pivot table.
-        let sheet_paths: HashMap<usize, String> = self
-            .worksheet_rels
-            .iter()
-            .filter(|(_, rels)| {
-                rels.relationships
-                    .iter()
-                    .any(|r| r.rel_type == rel_types::PIVOT_TABLE)
+        // A chart sheet can show a pivot table that only the workbook names.
+        let removed: HashSet<String> = self
+            .workbook_rels
+            .relationships
+            .extract_if(.., |r| {
+                r.rel_type == rel_types::PIVOT_TABLE
+                    && resolve_relationship_target("xl/workbook.xml", &r.target) == pt_path
             })
-            .map(|(&sheet_idx, _)| (sheet_idx, self.sheet_part_path(sheet_idx)))
+            .map(|relationship| relationship.id)
+            .chain(wb_cache_rid)
             .collect();
-        for (sheet_idx, rels) in self.worksheet_rels.iter_mut() {
-            let Some(sheet_path) = sheet_paths.get(sheet_idx) else {
-                continue;
-            };
-            rels.relationships.retain(|r| {
-                if r.rel_type != rel_types::PIVOT_TABLE {
-                    return true;
-                }
-                // Check if the target matches the removed pivot table.
-                resolve_relationship_target(sheet_path, &r.target) != pt_path
-            });
+        if let Some(extensions) = &mut self.workbook_xml.ext_lst {
+            if !retain_references(extensions, &removed) {
+                self.workbook_xml.ext_lst = None;
+            }
+        }
+
+        // Remove worksheet relationships for this pivot table.
+        for (sheet_idx, id) in &links {
+            if let Some(rels) = self.worksheet_rels.get_mut(sheet_idx) {
+                rels.relationships.retain(|r| r.id != *id);
+            }
         }
 
         Ok(())
+    }
+
+    /// Whether the package has a pivot table part that could not be read. Any
+    /// cache may belong to it.
+    fn has_unread_pivot_table(&self) -> bool {
+        let is_stored = |path: &str| {
+            let mut unknown = self.unknown_parts.iter();
+            unknown.any(|(stored, _)| stored == path)
+        };
+        self.deferred_parts.has_category(AuxCategory::PivotTables)
+            || self.content_types.overrides.iter().any(|entry| {
+                entry.content_type == mime_types::PIVOT_TABLE
+                    && is_stored(entry.part_name.trim_start_matches('/'))
+            })
+    }
+
+    /// Sheet index and relationship ID of every link to the pivot table part at
+    /// `path`, by sheet.
+    fn pivot_table_links(&self, path: &str) -> Vec<(usize, String)> {
+        let mut links = Vec::new();
+        for (&sheet_idx, rels) in &self.worksheet_rels {
+            let mut relationships = rels
+                .relationships
+                .iter()
+                .filter(|relationship| relationship.rel_type == rel_types::PIVOT_TABLE)
+                .peekable();
+            if relationships.peek().is_none() {
+                continue;
+            }
+            let sheet_path = self.sheet_part_path(sheet_idx);
+            links.extend(
+                relationships
+                    .filter(|relationship| {
+                        resolve_relationship_target(&sheet_path, &relationship.target) == path
+                    })
+                    .map(|relationship| (sheet_idx, relationship.id.clone())),
+            );
+        }
+        links.sort();
+        links
+    }
+
+    /// Whether a view of the sheet selects a part of the pivot table with the
+    /// relationship `id`. A sheet that is not loaded is read up to its rows.
+    fn selects_pivot(&self, sheet_idx: usize, id: &str) -> Result<bool> {
+        if self.streamed_sheets.contains_key(&sheet_idx) {
+            return Ok(false);
+        }
+        if let Some(worksheet) = self.loaded_worksheet(sheet_idx) {
+            let views = worksheet.sheet_views.iter();
+            return Ok(views
+                .flat_map(|views| &views.sheet_views)
+                .flat_map(|view| &view.extra)
+                .any(|child| is_pivot_selection(child, id)));
+        }
+        if let Some(Some(bytes)) = self.raw_sheet_xml.get(sheet_idx) {
+            return has_pivot_selection(bytes.as_slice(), id);
+        }
+        match self.spool_source_sheet(sheet_idx)? {
+            Some(spool) => has_pivot_selection(std::io::BufReader::new(spool), id),
+            None => Ok(false),
+        }
+    }
+
+    /// The slicer and timeline caches that filter the pivot table `name` on one
+    /// of `sheets`, as path and new text without it. Fails when a cache filters
+    /// no other pivot table.
+    fn filters_without_pivot(&self, name: &str, sheets: &[usize]) -> Result<Vec<(String, String)>> {
+        let listed = &self.workbook_xml.sheets.sheets;
+        let sheet_ids: Vec<u32> = sheets
+            .iter()
+            .filter_map(|&sheet_idx| Some(listed.get(sheet_idx)?.sheet_id))
+            .collect();
+        let deferred = self.deferred_parts.entries(AuxCategory::SlicerCaches);
+        let deferred = deferred
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(path, bytes)| Some((path, decode_aux_xml(path, bytes).ok()?)));
+        let slicers = self
+            .slicer_caches
+            .iter()
+            .filter_map(|(path, cache)| Some((path, cache.unchanged_source()?)))
+            .chain(deferred)
+            .map(|(path, xml)| (path, xml, true));
+        let timeline_paths: HashSet<String> = self
+            .workbook_rels
+            .relationships
+            .iter()
+            .filter(|relationship| relationship.rel_type.ends_with("/timelineCache"))
+            .map(|relationship| {
+                resolve_relationship_target("xl/workbook.xml", &relationship.target)
+            })
+            .collect();
+        let timelines = self
+            .unknown_parts
+            .iter()
+            .filter(|(path, _)| timeline_paths.contains(path))
+            .filter_map(|(path, bytes)| Some((path, std::str::from_utf8(bytes).ok()?, false)));
+
+        let mut edited = Vec::new();
+        for (path, xml, is_slicer) in slicers.chain(timelines) {
+            let Some(filter) = PivotFilter::of(xml) else {
+                continue;
+            };
+            let is_deleted = |pivot: &FilteredPivot| {
+                pivot.name == name && sheet_ids.iter().any(|id| pivot.tab_id == Some(*id))
+            };
+            let edits: Vec<TextEdit> = filter
+                .pivots
+                .iter()
+                .filter(|pivot| is_deleted(pivot))
+                .map(|pivot| (pivot.range.clone(), String::new()))
+                .collect();
+            if edits.is_empty() {
+                continue;
+            }
+            if edits.len() == filter.pivots.len() {
+                return Err(Error::InvalidArgument(if is_slicer {
+                    let slicer = self.slicer_of_cache(&filter.name).unwrap_or(filter.name);
+                    format!(
+                        "pivot table '{name}' is used by slicer '{slicer}'; delete the slicer first"
+                    )
+                } else {
+                    format!(
+                        "pivot table '{name}' is used by timeline '{}', which SheetKit cannot delete",
+                        filter.name
+                    )
+                }));
+            }
+            if let Some(xml) = crate::vml::splice(xml, edits) {
+                edited.push((path.clone(), xml));
+            }
+        }
+        Ok(edited)
+    }
+
+    /// The name of a slicer that shows the slicer cache `cache`.
+    fn slicer_of_cache(&self, cache: &str) -> Option<String> {
+        use sheetkit_xml::slicer::{parse_slicer_definitions_xml, SlicerDefinitions};
+
+        let _scope = self.aux_parse_scope();
+        let shown_by = |definitions: &SlicerDefinitions| {
+            let mut slicers = definitions.slicers.iter();
+            let slicer = slicers.find(|slicer| slicer.cache == cache)?;
+            Some(slicer.name.clone())
+        };
+        let loaded = self.slicer_defs.iter().find_map(|(_, defs)| shown_by(defs));
+        loaded.or_else(|| {
+            let deferred = self.deferred_parts.entries(AuxCategory::Slicers);
+            deferred
+                .unwrap_or_default()
+                .iter()
+                .find_map(|(path, bytes)| {
+                    let parse = parse_slicer_definitions_xml;
+                    shown_by(&crate::workbook::aux::parse_aux_part(path, bytes, parse).ok()?)
+                })
+        })
+    }
+
+    /// Store the new texts of slicer and timeline caches.
+    fn replace_filters(&mut self, filters: Vec<(String, String)>) {
+        for (path, xml) in filters {
+            let mut slicer_caches = self.slicer_caches.iter_mut();
+            if let Some((_, cache)) = slicer_caches.find(|(stored, _)| *stored == path) {
+                if let Some(edited) = sheetkit_xml::slicer::parse_slicer_cache(&xml) {
+                    *cache = edited;
+                }
+                continue;
+            }
+            let category = AuxCategory::SlicerCaches;
+            if self.deferred_parts.remove_path(category, &path).is_some() {
+                self.deferred_parts.insert(path, xml.into_bytes());
+                continue;
+            }
+            let mut unknown_parts = self.unknown_parts.iter_mut();
+            if let Some((_, bytes)) = unknown_parts.find(|(stored, _)| *stored == path) {
+                *bytes = xml.into_bytes();
+            }
+        }
+    }
+
+    /// Turn the charts that show the pivot table `name` on one of `sheets` into
+    /// ordinary charts, which keep their cell references. A sheet that was
+    /// renamed since the chart was written counts as one of `sheets`.
+    fn unlink_pivot_charts(&mut self, name: &str, sheets: &[usize]) {
+        let is_deleted = |source: &str| {
+            let sheet = source
+                .strip_suffix(name)
+                .and_then(|rest| rest.strip_suffix('!'));
+            let Some(sheet) = sheet else {
+                return false;
+            };
+            let sheet = sheet.rsplit_once(']').map_or(sheet, |(_, sheet)| sheet);
+            let sheet = sheet.trim_matches('\'').replace("''", "'");
+            let mut worksheets = self.worksheets.iter();
+            worksheets
+                .position(|(title, _)| title.to_lowercase() == sheet.to_lowercase())
+                .is_none_or(|position| sheets.contains(&position))
+        };
+        let unlinked = |bytes: &[u8]| {
+            let xml = std::str::from_utf8(bytes).ok()?;
+            without_pivot_source(xml, is_deleted).map(String::into_bytes)
+        };
+
+        let deferred = self.deferred_parts.entries(AuxCategory::Charts);
+        let deferred: Vec<(String, Vec<u8>)> = deferred
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(path, bytes)| Some((path.clone(), unlinked(bytes)?)))
+            .collect();
+        let raw: Vec<Option<Vec<u8>>> = self
+            .raw_charts
+            .iter()
+            .map(|(_, bytes)| unlinked(bytes))
+            .collect();
+        for (path, xml) in deferred {
+            self.deferred_parts.remove_path(AuxCategory::Charts, &path);
+            self.deferred_parts.insert(path, xml);
+        }
+        for ((_, bytes), xml) in self.raw_charts.iter_mut().zip(raw) {
+            if let Some(xml) = xml {
+                *bytes = xml;
+            }
+        }
     }
 
     fn charge_pivot_config(
@@ -818,5 +1054,167 @@ impl Workbook {
             .map(|(sheet_idx, _)| *sheet_idx)
             .min()?;
         self.worksheets.get(sheet_idx).map(|(name, _)| name.clone())
+    }
+}
+
+/// Whether `element` is the selection of the pivot table with the relationship
+/// `id`.
+fn is_pivot_selection(element: &XmlFragment, id: &str) -> bool {
+    element.local_name() == "pivotSelection" && crate::control::relationship_id(element) == Some(id)
+}
+
+/// Remove the elements at or below `element` that name a relationship in
+/// `removed`, and those that this leaves empty. Returns whether `element` stays.
+fn retain_references(element: &mut XmlFragment, removed: &HashSet<String>) -> bool {
+    if crate::control::relationship_id(element).is_some_and(|id| removed.contains(id)) {
+        return false;
+    }
+    let is_element = |child: &XmlFragmentChild| matches!(child, XmlFragmentChild::Element(_));
+    let was_empty = !element.children.iter().any(is_element);
+    element.children.retain_mut(|child| match child {
+        XmlFragmentChild::Element(child) => retain_references(child, removed),
+        XmlFragmentChild::Text(_) => true,
+    });
+    was_empty || element.children.iter().any(is_element)
+}
+
+/// [`is_pivot_selection`] for the sheet views of a worksheet part.
+fn has_pivot_selection(source: impl std::io::BufRead, id: &str) -> Result<bool> {
+    use quick_xml::events::Event;
+
+    let xml_error = |error: &dyn std::fmt::Display| Error::XmlParse(error.to_string());
+    let mut reader = quick_xml::Reader::from_reader(source);
+    // Text is not decoded here; accept a bare `&` as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
+    let mut buffer = Vec::with_capacity(4096);
+    loop {
+        buffer.clear();
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| xml_error(&error))?;
+        let element = match event {
+            Event::Start(element) | Event::Empty(element) => element,
+            Event::Eof => return Ok(false),
+            _ => continue,
+        };
+        match element.local_name().as_ref() {
+            "sheetData" => return Ok(false),
+            "pivotSelection" => {
+                for attribute in element.attributes() {
+                    let attribute = attribute.map_err(|error| xml_error(&error))?;
+                    let value = quick_xml::escape::unescape(&attribute.value)
+                        .map_err(|error| xml_error(&error))?;
+                    if attribute.key.as_ref().ends_with(":id") && value == id {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A slicer or timeline cache and the pivot tables that it filters.
+struct PivotFilter {
+    name: String,
+    pivots: Vec<FilteredPivot>,
+}
+
+struct FilteredPivot {
+    name: String,
+    /// The `sheetId` of its sheet.
+    tab_id: Option<u32>,
+    /// Its element in the cache part.
+    range: std::ops::Range<usize>,
+}
+
+impl PivotFilter {
+    /// Read a cache part. `None` when it is not one or cannot be parsed.
+    fn of(xml: &str) -> Option<Self> {
+        let mut cache_name = None;
+        let mut pivots = Vec::new();
+        walk_elements(xml, |path, element, range| {
+            let attribute = |name: &str| {
+                let mut attributes = element.attributes().flatten();
+                let attribute = attributes.find(|attribute| attribute.key.as_ref() == name)?;
+                let value = quick_xml::escape::unescape(&attribute.value).ok()?;
+                Some(value.into_owned())
+            };
+            match path {
+                [_] => cache_name = attribute("name"),
+                [_, list, pivot] if list == "pivotTables" && pivot == "pivotTable" => {
+                    pivots.push(FilteredPivot {
+                        name: attribute("name").unwrap_or_default(),
+                        tab_id: attribute("tabId").and_then(|id| id.trim().parse().ok()),
+                        range,
+                    });
+                }
+                _ => {}
+            }
+        })?;
+        Some(Self {
+            name: cache_name?,
+            pivots,
+        })
+    }
+}
+
+/// The chart part `xml` without its link to a pivot table when `is_deleted` says
+/// so for the name in that link. `None` when nothing changes.
+fn without_pivot_source(xml: &str, is_deleted: impl Fn(&str) -> bool) -> Option<String> {
+    if !xml.contains("pivotSource") {
+        return None;
+    }
+    let mut link = None;
+    walk_elements(xml, |path, _, range| {
+        if matches!(path, [_, element] if element == "pivotSource") {
+            link = Some(range);
+        }
+    })?;
+    let link = link?;
+    let element = xml.get(link.clone())?;
+    let start = element.find("name")?;
+    let text = element.get(start..)?.split_once('>')?.1;
+    let name = quick_xml::escape::unescape(text.split_once('<')?.0).ok()?;
+    is_deleted(name.trim())
+        .then(|| crate::vml::splice(xml, vec![(link, String::new())]))
+        .flatten()
+}
+
+/// Call `visit` for every element of `xml` at its end, with the local names from
+/// the root down to it, its start tag, and its range in the text. Returns `None`
+/// when the text is not well-formed.
+fn walk_elements(
+    xml: &str,
+    mut visit: impl FnMut(&[String], &quick_xml::events::BytesStart<'_>, std::ops::Range<usize>),
+) -> Option<()> {
+    use quick_xml::events::Event;
+
+    let mark = crate::vml::byte_order_mark_len(xml);
+    let mut reader = quick_xml::Reader::from_str(xml.get(mark..)?);
+    let mut path: Vec<String> = Vec::new();
+    let mut open = Vec::new();
+    loop {
+        let start = mark + usize::try_from(reader.buffer_position()).ok()?;
+        let event = reader.read_event().ok()?;
+        let end = mark + usize::try_from(reader.buffer_position()).ok()?;
+        match event {
+            Event::Start(element) => {
+                path.push(element.local_name().as_ref().to_string());
+                open.push((element, start));
+            }
+            Event::Empty(element) => {
+                path.push(element.local_name().as_ref().to_string());
+                visit(&path, &element, start..end);
+                path.pop();
+            }
+            Event::End(_) => {
+                let (element, start) = open.pop()?;
+                visit(&path, &element, start..end);
+                path.pop();
+            }
+            Event::Eof => return open.is_empty().then_some(()),
+            _ => {}
+        }
     }
 }

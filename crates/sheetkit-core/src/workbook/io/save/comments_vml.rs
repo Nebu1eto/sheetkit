@@ -3,12 +3,15 @@
 use std::borrow::Cow;
 
 use super::plan::{
-    internal_target, push_relationship, ClaimedPath, PartBody, PartOrder, SavePlan, XmlModel,
+    internal_target, push_relationship, ClaimedPath, ControlLinks, PartBody, PartOrder, SavePlan,
+    XmlModel,
 };
 use super::worksheet_emit::{
     parse_worksheet_control_entries, parse_worksheet_control_entries_reader,
 };
 use super::*;
+use crate::control::{is_control_relationship, relationship_id};
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 
 /// Highest VML shape ID that Excel accepts for a form control.
 const MAX_CONTROL_SHAPE_ID: usize = 67_098_623;
@@ -19,23 +22,15 @@ pub(super) struct SheetNotes<'a> {
     index: usize,
     comments: Option<&'a Comments>,
     vml: Option<Cow<'a, [u8]>>,
-    /// Every control of an edited sheet; `None` while the controls are unchanged.
-    controls: Option<Vec<ControlEntry<'a>>>,
+    /// The controls that a save adds; `None` while the controls are unchanged.
+    controls: Option<Vec<NewControl<'a>>>,
 }
 
-/// One `<control>` of a worksheet.
-enum ControlEntry<'a> {
-    /// A control of the source; its relationship and properties part stay.
-    Kept {
-        shape_id: usize,
-        id: String,
-        name: String,
-    },
-    New {
-        shape_id: usize,
-        name: String,
-        control: &'a crate::control::FormControlConfig,
-    },
+/// A form control that has no `<control>` element and no properties part yet.
+struct NewControl<'a> {
+    shape_id: usize,
+    name: String,
+    config: &'a crate::control::FormControlConfig,
 }
 
 /// A part that keeps the path and the relationship it has in the source.
@@ -64,12 +59,8 @@ enum WrittenLink<'a> {
 }
 
 impl Workbook {
-    /// Collect the sheets whose notes, VML or controls this save writes, and
-    /// leave out the properties parts of deleted form controls.
-    pub(super) fn survey_sheet_notes<'a>(
-        &'a self,
-        plan: &mut SavePlan<'a>,
-    ) -> Result<Vec<SheetNotes<'a>>> {
+    /// Collect the sheets whose notes, VML or controls this save writes.
+    pub(super) fn survey_sheet_notes(&self) -> Result<Vec<SheetNotes<'_>>> {
         let mut surveyed = Vec::new();
         for index in 0..self.worksheets.len() {
             let comments = self.sheet_comments.get(index).and_then(Option::as_ref);
@@ -93,12 +84,9 @@ impl Workbook {
                 }
             }
             let controls = if controls_dirty {
-                let source_entries = self.source_control_entries(index)?;
-                let shape_ids = source_vml
-                    .map(crate::control::form_control_shape_ids)
-                    .unwrap_or_default();
-                self.omit_deleted_controls(plan, index, &source_entries, &shape_ids);
-                Some(self.merge_controls(index, &mut vml, source_entries, &shape_ids)?)
+                let stored =
+                    source_vml.map_or(0, |vml| crate::control::form_control_shape_ids(vml).len());
+                Some(self.draw_new_controls(index, &mut vml, stored)?)
             } else {
                 None
             };
@@ -196,34 +184,32 @@ impl Workbook {
         }
 
         if let Some(controls) = sheet.controls {
-            let mut entries = Vec::with_capacity(controls.len());
+            // A copied sheet has the elements of controls that it does not own.
+            let kept = plan.worksheet_rels.get(&index).into_iter();
+            let kept = kept
+                .flat_map(|relationships| &relationships.relationships)
+                .filter(|relationship| is_control_relationship(&relationship.rel_type))
+                .map(|relationship| relationship.id.clone())
+                .collect();
+            let mut added = Vec::with_capacity(controls.len());
             for control in controls {
-                entries.push(match control {
-                    ControlEntry::Kept { shape_id, id, name } => (shape_id, id, name),
-                    ControlEntry::New {
-                        shape_id,
-                        name,
-                        control,
-                    } => {
-                        let path = plan.claim_numbered("xl/ctrlProps/ctrlProp", ".xml")?;
-                        let target = relative_relationship_target(&sheet_path, path.as_str());
-                        let id = push_relationship(
-                            plan.sheet_rels_mut(index),
-                            rel_types::CONTROL_PROPERTIES,
-                            target,
-                        );
-                        let xml = crate::control::build_control_property_xml(control);
-                        plan.add(
-                            path,
-                            PartOrder::Comments,
-                            Some(mime_types::CONTROL_PROPERTIES),
-                            PartBody::XmlBytes(xml.into_bytes().into()),
-                        );
-                        (shape_id, id, name)
-                    }
-                });
+                let path = plan.claim_numbered("xl/ctrlProps/ctrlProp", ".xml")?;
+                let target = relative_relationship_target(&sheet_path, path.as_str());
+                let id = push_relationship(
+                    plan.sheet_rels_mut(index),
+                    rel_types::CONTROL_PROPERTIES,
+                    target,
+                );
+                let xml = crate::control::build_control_property_xml(control.config);
+                plan.add(
+                    path,
+                    PartOrder::Comments,
+                    Some(mime_types::CONTROL_PROPERTIES),
+                    PartBody::XmlBytes(xml.into_bytes().into()),
+                );
+                added.push((control.shape_id, id, control.name));
             }
-            plan.sheet_links[index].controls = Some(entries);
+            plan.sheet_links[index].controls = Some(ControlLinks { kept, added });
         }
 
         if let Some(vml) = sheet.vml {
@@ -355,8 +341,26 @@ impl Workbook {
         dropped
     }
 
-    /// The `<control>` entries of the source worksheet.
-    fn source_control_entries(&self, index: usize) -> Result<Vec<(usize, String, String)>> {
+    /// `(shapeId, r:id, name)` of every `control` element of the worksheet, form
+    /// controls and others.
+    pub(in crate::workbook) fn control_entries(
+        &self,
+        index: usize,
+    ) -> Result<Vec<(usize, String, String)>> {
+        if let Some(worksheet) = self.loaded_worksheet(index) {
+            let typed = worksheet.controls.iter();
+            let mut entries: Vec<_> = typed
+                .flat_map(|controls| &controls.controls)
+                .map(|control| {
+                    let name = control.name.clone().unwrap_or_default();
+                    (control.shape_id as usize, control.r_id.clone(), name)
+                })
+                .collect();
+            for child in &worksheet.opaque {
+                collect_control_entries(&child.fragment, &mut entries);
+            }
+            return Ok(entries);
+        }
         let retained = self
             .raw_sheet_xml
             .get(index)
@@ -365,62 +369,20 @@ impl Workbook {
         if let Some(xml) = retained {
             return parse_worksheet_control_entries(xml);
         }
-        if !self
-            .sheet_package_backed
-            .get(index)
-            .copied()
-            .unwrap_or(false)
-        {
-            return Ok(Vec::new());
+        match self.spool_source_sheet(index)? {
+            Some(spool) => parse_worksheet_control_entries_reader(std::io::BufReader::new(spool)),
+            None => Ok(Vec::new()),
         }
-        let source = self
-            .package_source
-            .as_ref()
-            .ok_or_else(|| Error::Internal("package-backed sheet has no source".to_string()))?;
-        let spool = source.spool_xml_part(&self.sheet_part_path(index), &self.limits.open)?;
-        parse_worksheet_control_entries_reader(std::io::BufReader::new(spool))
     }
 
-    /// Remove the relationships of source controls whose shape is gone and
-    /// leave their properties parts out.
-    fn omit_deleted_controls(
-        &self,
-        plan: &mut SavePlan<'_>,
-        index: usize,
-        source_entries: &[(usize, String, String)],
-        shape_ids: &[usize],
-    ) {
-        let deleted: HashSet<&str> = source_entries
-            .iter()
-            .filter(|(shape_id, _, _)| !shape_ids.contains(shape_id))
-            .map(|(_, id, _)| id.as_str())
-            .collect();
-        let Some(mut relationships) = plan.worksheet_rels.remove(&index) else {
-            return;
-        };
-        let sheet_path = self.sheet_part_path(index);
-        relationships.relationships.retain(|relationship| {
-            let is_deleted = deleted.contains(relationship.id.as_str());
-            if is_deleted {
-                plan.omit(&resolve_relationship_target(
-                    &sheet_path,
-                    &relationship.target,
-                ));
-            }
-            !is_deleted
-        });
-        plan.worksheet_rels.insert(index, relationships);
-    }
-
-    /// Add the shapes of new controls to `vml` and list every control of the
-    /// sheet. The first `shape_ids.len()` controls are those of the source.
-    fn merge_controls<'a>(
+    /// Add the shapes of new controls to `vml` and list these controls. The
+    /// first `stored` controls of the sheet are in its drawing already.
+    fn draw_new_controls<'a>(
         &'a self,
         index: usize,
         vml: &mut Option<Cow<'a, [u8]>>,
-        source_entries: Vec<(usize, String, String)>,
-        shape_ids: &[usize],
-    ) -> Result<Vec<ControlEntry<'a>>> {
+        stored: usize,
+    ) -> Result<Vec<NewControl<'a>>> {
         let controls = self
             .sheet_form_controls
             .get(index)
@@ -429,62 +391,51 @@ impl Workbook {
         if controls.is_empty() {
             return Ok(Vec::new());
         }
-        let new_controls = controls.get(shape_ids.len()..).ok_or_else(|| {
+        let new_controls = controls.get(stored..).ok_or_else(|| {
             Error::InvalidArgument("cannot safely preserve existing form controls".to_string())
         })?;
+        if new_controls.is_empty() {
+            return Ok(Vec::new());
+        }
         let start_id = vml
             .as_deref()
             .map(crate::control::next_vml_shape_id)
             .unwrap_or(1025);
         let last_shape_id = start_id
-            .checked_add(new_controls.len().saturating_sub(1))
+            .checked_add(new_controls.len() - 1)
             .ok_or_else(|| Error::InvalidArgument("form control shape ID overflow".to_string()))?;
-        if (!new_controls.is_empty() && last_shape_id > MAX_CONTROL_SHAPE_ID)
-            || shape_ids.iter().any(|id| *id > MAX_CONTROL_SHAPE_ID)
-        {
+        if last_shape_id > MAX_CONTROL_SHAPE_ID {
             return Err(Error::InvalidArgument(
                 "form control shape IDs exceed Excel's supported range".to_string(),
             ));
         }
-        if !new_controls.is_empty() {
-            let merged = match vml.as_deref() {
-                Some(existing) => {
-                    crate::control::merge_vml_controls(existing, new_controls, start_id)
-                }
-                None => crate::control::build_form_control_vml(new_controls, 1025).into_bytes(),
-            };
-            *vml = Some(merged.into());
-        }
-
-        let has_properties = |id: &str| {
-            self.worksheet_rels.get(&index).is_some_and(|rels| {
-                rels.relationships.iter().any(|relationship| {
-                    relationship.id == id && relationship.rel_type == rel_types::CONTROL_PROPERTIES
-                })
-            })
+        let merged = match vml.as_deref() {
+            Some(existing) => crate::control::merge_vml_controls(existing, new_controls, start_id),
+            None => crate::control::build_form_control_vml(new_controls, 1025).into_bytes(),
         };
-        let mut kept: HashMap<usize, (String, String)> = source_entries
-            .into_iter()
-            .filter(|(_, id, _)| has_properties(id))
-            .map(|(shape_id, id, name)| (shape_id, (id, name)))
-            .collect();
-        let new_ids = (0..new_controls.len()).map(|offset| start_id + offset);
-        Ok(shape_ids
+        *vml = Some(merged.into());
+
+        let entries = self.control_entries(index)?;
+        let mut names: HashSet<String> = entries.into_iter().map(|(_, _, name)| name).collect();
+        let mut number = stored;
+        Ok(new_controls
             .iter()
-            .copied()
-            .chain(new_ids)
-            .zip(controls)
             .enumerate()
-            .map(
-                |(offset, (shape_id, control))| match kept.remove(&shape_id) {
-                    Some((id, name)) => ControlEntry::Kept { shape_id, id, name },
-                    None => ControlEntry::New {
-                        shape_id,
-                        name: format!("{} {}", control.control_type.object_type(), offset + 1),
-                        control,
-                    },
-                },
-            )
+            .map(|(offset, config)| {
+                let object_type = config.control_type.object_type();
+                let name = loop {
+                    number += 1;
+                    let name = format!("{object_type} {number}");
+                    if names.insert(name.clone()) {
+                        break name;
+                    }
+                };
+                NewControl {
+                    shape_id: start_id + offset,
+                    name,
+                    config,
+                }
+            })
             .collect())
     }
 
@@ -605,6 +556,24 @@ impl Workbook {
             )?;
         }
         Ok(())
+    }
+}
+
+/// Add the `control` elements at or below `element` to `entries`, one for each
+/// alternative that the markup offers.
+fn collect_control_entries(element: &XmlFragment, entries: &mut Vec<(usize, String, String)>) {
+    if element.local_name() == "control" {
+        let shape_id = element.attr("shapeId").and_then(|id| id.parse().ok());
+        if let (Some(shape_id), Some(id)) = (shape_id, relationship_id(element)) {
+            let name = element.attr("name").unwrap_or_default().to_string();
+            entries.push((shape_id, id.to_string(), name));
+        }
+        return;
+    }
+    for child in &element.children {
+        if let XmlFragmentChild::Element(child) = child {
+            collect_control_entries(child, entries);
+        }
     }
 }
 

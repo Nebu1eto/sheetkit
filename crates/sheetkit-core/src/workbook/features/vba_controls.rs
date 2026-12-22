@@ -96,16 +96,17 @@ impl Workbook {
         self.hydrate_comments(idx)?;
         self.hydrate_form_controls(idx);
 
-        let controls = &self.sheet_form_controls[idx];
-        if !controls.is_empty() {
-            let vml = crate::control::build_form_control_vml(controls, 1025);
-            return Ok(crate::control::parse_form_controls(&vml));
-        }
-
-        Ok(vec![])
+        Ok(self.sheet_form_controls[idx]
+            .iter()
+            .map(crate::control::FormControlInfo::of_config)
+            .collect())
     }
 
-    /// Delete a form control from a sheet by its 0-based index.
+    /// Delete a form control from a sheet by its 0-based index in
+    /// [`get_form_controls`](Self::get_form_controls).
+    ///
+    /// Its shape, its entry in the worksheet and its properties part go. Notes
+    /// and all other controls stay as they are.
     pub fn delete_form_control(&mut self, sheet: &str, index: usize) -> Result<()> {
         let idx = self.sheet_index(sheet)?;
         self.hydrate_comments(idx)?;
@@ -117,11 +118,58 @@ impl Workbook {
             )));
         }
         if let Some(Some(vml_bytes)) = self.sheet_vml.get(idx) {
-            self.sheet_vml[idx] = crate::control::remove_form_control_shape(vml_bytes, index);
+            let shape_ids = crate::control::form_control_shape_ids(vml_bytes);
+            let remaining = crate::control::remove_form_control_shape(vml_bytes, index);
+            if let Some(shape_id) = shape_ids.get(index).copied().flatten() {
+                self.remove_control_properties(idx, shape_id)?;
+            }
+            self.sheet_vml[idx] = remaining;
+            self.drop_pictures_of_last_shape(idx);
         }
         self.sheet_form_controls[idx].remove(index);
         self.sheet_controls_dirty[idx] = true;
         self.mark_sheet_dirty(idx);
+        Ok(())
+    }
+
+    /// Remove the relationship and the properties part of the control with the
+    /// shape number `shape_id`. A save leaves out `control` elements without a
+    /// relationship.
+    fn remove_control_properties(&mut self, idx: usize, shape_id: u32) -> Result<()> {
+        // The complete worksheet also lists controls without a name.
+        self.ensure_hydrated(idx)?;
+        let entries = self.control_entries(idx)?.into_iter();
+        let ids: HashSet<String> = entries
+            .filter(|(number, _, _)| u32::try_from(*number) == Ok(shape_id))
+            .map(|(_, id, _)| id)
+            .collect();
+        let sheet_path = self.sheet_part_path(idx);
+        let Some(relationships) = self.worksheet_rels.get_mut(&idx) else {
+            return Ok(());
+        };
+        let removed: HashSet<String> = relationships
+            .relationships
+            .extract_if(.., |relationship| {
+                ids.contains(&relationship.id)
+                    && crate::control::is_control_relationship(&relationship.rel_type)
+            })
+            .map(|relationship| resolve_relationship_target(&sheet_path, &relationship.target))
+            .collect();
+        let is_shared = |path: &String| {
+            self.worksheet_rels.iter().any(|(owner, relationships)| {
+                let owner_path = self.sheet_part_path(*owner);
+                let mut relationships = relationships.relationships.iter();
+                relationships.any(|relationship| {
+                    resolve_relationship_target(&owner_path, &relationship.target) == *path
+                })
+            })
+        };
+        let removed: HashSet<String> = removed
+            .into_iter()
+            .filter(|path| !is_shared(path))
+            .collect();
+        self.unknown_parts
+            .retain(|(path, _)| !removed.contains(path));
         Ok(())
     }
 

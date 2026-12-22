@@ -3,13 +3,16 @@
 use std::borrow::Cow;
 
 use super::plan::{
-    ClaimedPath, PartBody, PartOrder, SavePlan, SheetLinks, WorksheetEntry, XmlModel,
+    ClaimedPath, ControlLinks, PartBody, PartOrder, SavePlan, SheetLinks, WorksheetEntry, XmlModel,
 };
 use super::worksheet_emit::{
     controls_xml, lists_slicers, merged_extensions, parse_extension_list, TableSlicerIndex,
 };
 use super::*;
+use crate::control::relationship_id;
+use sheetkit_xml::raw::{XmlFragment, XmlFragmentChild};
 use sheetkit_xml::worksheet::{TablePart, TableParts};
+use sheetkit_xml::worksheet_capture::WorksheetSlot;
 
 /// A worksheet that is serialized from its model when it is written.
 pub(super) struct WorksheetModel {
@@ -197,7 +200,7 @@ impl Workbook {
         let controls = links
             .controls
             .as_ref()
-            .map(|controls| controls_xml(controls));
+            .map(|links| merged_controls(&worksheet, links));
         let extensions = merged_extensions(&worksheet, self.loaded_sparklines(*index), slicers);
         let overlay = WorksheetOverlay {
             legacy_drawing: legacy_drawing.as_ref().map(Option::as_ref),
@@ -215,6 +218,111 @@ impl SheetLinks {
     fn is_changed(&self) -> bool {
         self.legacy_drawing.is_some() || self.table_parts.is_some() || self.controls.is_some()
     }
+}
+
+/// The controls of `worksheet` after the changes in `links`, or `None` when there
+/// are none. The elements of kept controls, their properties and their markup
+/// compatibility wrappers stay; a new control joins the list of the others.
+fn merged_controls(worksheet: &WorksheetXml, links: &ControlLinks) -> Option<String> {
+    let typed = worksheet.controls.iter().map(|controls| {
+        let controls = controls.controls.iter().map(|control| {
+            let mut attributes = vec![
+                ("shapeId".to_string(), control.shape_id.to_string()),
+                ("r:id".to_string(), control.r_id.clone()),
+            ];
+            attributes.extend(control.name.clone().map(|name| ("name".to_string(), name)));
+            control_element(attributes)
+        });
+        XmlFragment {
+            name: "controls".to_string(),
+            attributes: Vec::new(),
+            children: controls.collect(),
+        }
+    });
+    let opaque = worksheet.opaque.iter().filter(|child| {
+        child.slot == WorksheetSlot::Controls
+            && matches!(child.fragment.local_name(), "AlternateContent" | "controls")
+    });
+    let mut lists: Vec<XmlFragment> = typed
+        .chain(opaque.map(|child| child.fragment.clone()))
+        .collect();
+    lists.retain_mut(|list| retain_controls(list, &links.kept));
+
+    if !links.added.is_empty() {
+        let Some(list) = lists.first_mut() else {
+            return controls_xml(&links.added);
+        };
+        add_controls(list, &links.added, &worksheet.xmlns);
+    }
+    let xml: String = lists.iter().map(XmlFragment::to_xml_string).collect();
+    (!xml.is_empty()).then_some(xml)
+}
+
+fn control_element(attributes: Vec<(String, String)>) -> XmlFragmentChild {
+    XmlFragmentChild::Element(XmlFragment {
+        name: "control".to_string(),
+        attributes,
+        children: Vec::new(),
+    })
+}
+
+/// Remove the `control` elements below `element` whose relationship is not in
+/// `kept`, and the wrappers that this leaves empty. Returns whether `element`
+/// itself stays.
+fn retain_controls(element: &mut XmlFragment, kept: &HashSet<String>) -> bool {
+    let is_element = |child: &XmlFragmentChild| matches!(child, XmlFragmentChild::Element(_));
+    match element.local_name() {
+        "control" => return relationship_id(element).is_some_and(|id| kept.contains(id)),
+        "AlternateContent" | "Choice" | "Fallback" | "controls" => {}
+        _ => return true,
+    }
+    let was_empty = !element.children.iter().any(is_element);
+    element.children.retain_mut(|child| match child {
+        XmlFragmentChild::Element(child) => retain_controls(child, kept),
+        XmlFragmentChild::Text(_) => true,
+    });
+    match element.local_name() {
+        // A fallback alone is no alternative.
+        "AlternateContent" => element.children_named("Choice").next().is_some(),
+        "controls" => element.children.iter().any(is_element),
+        _ => was_empty || element.children.iter().any(is_element),
+    }
+}
+
+/// Append `added` to every `controls` element in `list`, one of which applies.
+/// `default_ns` is the default namespace of the worksheet.
+fn add_controls(list: &mut XmlFragment, added: &[(usize, String, String)], default_ns: &str) {
+    let expected = [
+        ("xmlns", default_ns),
+        ("xmlns:r", sheetkit_xml::namespaces::RELATIONSHIPS),
+    ];
+    // Declarations inside the list can give the plain names another meaning.
+    let mut declarations = Vec::new();
+    list.for_each_mut(&mut |element| {
+        for (name, uri) in expected {
+            if element.attr(name).is_some_and(|declared| declared != uri) {
+                declarations.push((name.to_string(), uri.to_string()));
+            }
+        }
+    });
+    declarations.sort();
+    declarations.dedup();
+    list.for_each_mut(&mut |element| {
+        if element.local_name() != "controls" {
+            return;
+        }
+        element
+            .children
+            .extend(added.iter().map(|(shape_id, id, name)| {
+                let mut attributes = declarations.clone();
+                attributes.extend([
+                    ("shapeId".to_string(), shape_id.to_string()),
+                    ("r:id".to_string(), id.clone()),
+                    ("name".to_string(), name.clone()),
+                ]);
+                control_element(attributes)
+            }));
+    });
 }
 
 /// The `tableParts` element for the relationships `ids`: those that `current`

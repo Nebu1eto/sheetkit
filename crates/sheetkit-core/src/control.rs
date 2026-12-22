@@ -6,8 +6,11 @@
 //! markup needed to add form controls and parses existing VML to read
 //! them back.
 
+use sheetkit_xml::raw::XmlFragment;
+
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::cell_name_to_coordinates;
+use crate::vml::{ScannedShape, VmlScan};
 
 fn escape_xml(value: &str) -> String {
     quick_xml::escape::escape(value).into_owned()
@@ -441,7 +444,7 @@ pub fn build_form_control_vml(controls: &[FormControlConfig], start_shape_id: us
             }
         };
 
-        write_form_control_shape(&mut shapes, shape_id, i + 1, &anchor, config);
+        write_form_control_shape(&mut shapes, shape_id, i + 1, &anchor, config, "");
     }
 
     let mut doc = String::with_capacity(1024 + shapes.len());
@@ -468,13 +471,15 @@ pub fn build_form_control_vml(controls: &[FormControlConfig], start_shape_id: us
     doc
 }
 
-/// Write a single VML form control shape element.
+/// Write a single VML form control shape element. `namespaces` is added to its
+/// attributes.
 fn write_form_control_shape(
     out: &mut String,
     shape_id: usize,
     z_index: usize,
     anchor: &str,
     config: &FormControlConfig,
+    namespaces: &str,
 ) {
     use std::fmt::Write;
 
@@ -482,7 +487,7 @@ fn write_form_control_shape(
     let _ = write!(out, " type=\"#{FORM_CONTROL_SHAPETYPE_ID}\"");
     let _ = write!(
         out,
-        " style=\"position:absolute;z-index:{z_index};visibility:visible\""
+        " style=\"position:absolute;z-index:{z_index};visibility:visible\"{namespaces}"
     );
 
     match config.control_type {
@@ -597,124 +602,92 @@ fn write_form_control_shape(
     out.push_str(" </v:shape>\n");
 }
 
+/// A form control in a VML drawing.
+struct StoredControl {
+    /// The number in its shape ID, which the worksheet calls `shapeId`.
+    shape_id: Option<u32>,
+    config: FormControlConfig,
+}
+
+/// The form controls that a VML drawing holds, in document order. Shapes of
+/// other types, such as notes and ActiveX controls, are left out, and so are
+/// controls without a valid position.
+fn stored_controls(vml: &str) -> Vec<StoredControl> {
+    let shapes = VmlScan::of(vml).shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| {
+            let config = control_config(vml, shape)?;
+            Some(StoredControl {
+                shape_id: shape.id,
+                config,
+            })
+        })
+        .collect()
+}
+
 /// Parse form controls from a VML drawing XML string.
 ///
-/// Scans for `<x:ClientData ObjectType="...">` elements and extracts
-/// control properties. Returns a list of FormControlInfo.
+/// Elements are matched by namespace and local name, so any prefix is
+/// accepted. Returns a list of FormControlInfo.
 pub fn parse_form_controls(vml_xml: &str) -> Vec<FormControlInfo> {
-    let mut controls = Vec::new();
-
-    for range in vml_shape_ranges(vml_xml) {
-        let shape_xml = &vml_xml[range];
-
-        // Skip non-form-control shapes (e.g. comment shapes use ObjectType="Note").
-        if let Some(info) = parse_single_control(shape_xml) {
-            controls.push(info);
-        }
-    }
-
-    controls
+    stored_controls(vml_xml)
+        .into_iter()
+        .map(|control| FormControlInfo::from_config(control.config))
+        .collect()
 }
 
 /// Parse form controls into the complete configuration needed for regeneration.
 pub(crate) fn parse_form_control_configs(vml_xml: &str) -> Vec<FormControlConfig> {
-    let mut controls = Vec::new();
-    for range in vml_shape_ranges(vml_xml) {
-        let shape_xml = &vml_xml[range];
-        if let Some(info) = parse_single_control(shape_xml) {
-            let mut config = info.to_config();
-            if let Some((width, height)) = extract_anchor_dimensions(shape_xml) {
-                config.width = Some(width);
-                config.height = Some(height);
-            }
-            if shape_xml.contains("<x:NoThreeD") {
-                config.three_d = Some(false);
-            }
-            controls.push(config);
-        }
-    }
-    controls
+    stored_controls(vml_xml)
+        .into_iter()
+        .map(|control| control.config)
+        .collect()
 }
 
-/// Parse a single v:shape element into a FormControlInfo, if it is a form control.
-fn parse_single_control(shape_xml: &str) -> Option<FormControlInfo> {
-    // Find the ClientData element.
-    let cd_start = shape_xml.find("<x:ClientData ")?;
-    // Search for the close tag after the open tag so that a stray close tag
-    // earlier in the shape cannot produce an inverted slice range.
-    let cd_end = shape_xml[cd_start..]
-        .find("</x:ClientData>")
-        .map(|p| cd_start + p + "</x:ClientData>".len())?;
-    let cd_xml = &shape_xml[cd_start..cd_end];
+/// The configuration of a shape, or `None` when it is not a form control.
+fn control_config(vml: &str, shape: &ScannedShape<'_>) -> Option<FormControlConfig> {
+    let control_type = FormControlType::from_object_type(shape.object_type.as_deref()?)?;
+    let field = |name: &str| {
+        let text = vml.get(shape.field(name)?)?.trim();
+        (!text.is_empty()).then(|| unescape_xml(text))
+    };
+    let number = |name: &str| field(name)?.parse().ok();
+    let anchor = field("Anchor")?;
+    let (width, height) = anchor_dimensions(&anchor).unzip();
+    let is_flat = ["NoThreeD", "NoThreeD2"].map(|name| shape.field(name).is_some());
 
-    // Extract ObjectType attribute.
-    let obj_type = extract_attr(cd_xml, "ObjectType")?;
-    let control_type = FormControlType::from_object_type(&obj_type)?;
-
-    let cell = extract_anchor_cell(cd_xml).unwrap_or_default();
-    let text = extract_textbox_text(shape_xml);
-    let macro_name = extract_element(cd_xml, "x:FmlaMacro");
-    let cell_link = extract_element(cd_xml, "x:FmlaLink");
-    let checked = extract_element(cd_xml, "x:Checked").and_then(|v| match v.as_str() {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    });
-    let current_value = extract_element(cd_xml, "x:Val").and_then(|v| v.parse().ok());
-    let min_value = extract_element(cd_xml, "x:Min").and_then(|v| v.parse().ok());
-    let max_value = extract_element(cd_xml, "x:Max").and_then(|v| v.parse().ok());
-    let increment = extract_element(cd_xml, "x:Inc").and_then(|v| v.parse().ok());
-    let page_increment = extract_element(cd_xml, "x:Page").and_then(|v| v.parse().ok());
-
-    Some(FormControlInfo {
+    Some(FormControlConfig {
         control_type,
-        cell,
-        text,
-        macro_name,
-        cell_link,
-        checked,
-        current_value,
-        min_value,
-        max_value,
-        increment,
-        page_increment,
+        cell: anchor_cell(&anchor)?,
+        width,
+        height,
+        text: shape
+            .text_box
+            .clone()
+            .and_then(|content| markup_text(vml.get(content)?)),
+        macro_name: field("FmlaMacro"),
+        cell_link: field("FmlaLink"),
+        checked: field("Checked").and_then(|value| match value.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }),
+        min_value: number("Min"),
+        max_value: number("Max"),
+        increment: number("Inc"),
+        page_increment: number("Page"),
+        current_value: number("Val"),
+        three_d: is_flat.contains(&true).then_some(false),
     })
 }
 
-/// Extract an XML attribute value from a tag.
-fn extract_attr(xml: &str, attr: &str) -> Option<String> {
-    let pattern = format!("{attr}=\"");
-    let start = xml.find(&pattern)?;
-    let val_start = start + pattern.len();
-    let end = xml[val_start..].find('"')?;
-    Some(unescape_xml(&xml[val_start..val_start + end]))
-}
-
-/// Extract text content of an XML element like `<tag>content</tag>`.
-fn extract_element(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)?;
-    let content_start = start + open.len();
-    let end = xml[content_start..].find(&close)?;
-    let text = xml[content_start..content_start + end].trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(unescape_xml(&text))
-    }
-}
-
-/// Extract textbox text from a v:shape element.
-fn extract_textbox_text(shape_xml: &str) -> Option<String> {
-    let tb_start = shape_xml.find("<v:textbox>")? + "<v:textbox>".len();
-    let tb_end = tb_start + shape_xml[tb_start..].find("</v:textbox>")?;
-    let tb_content = &shape_xml[tb_start..tb_end];
-
-    // Text is inside a <div> or <font> element; extract plain text.
+/// The text between the tags of `markup`, such as the `div` and `font`
+/// elements of a text box.
+fn markup_text(markup: &str) -> Option<String> {
     let mut text = String::new();
     let mut in_tag = false;
-    for ch in tb_content.chars() {
+    for ch in markup.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => in_tag = false,
@@ -722,21 +695,16 @@ fn extract_textbox_text(shape_xml: &str) -> Option<String> {
             _ => {}
         }
     }
-    let trimmed = text.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(unescape_xml(&trimmed))
-    }
+    let text = text.trim();
+    (!text.is_empty()).then(|| unescape_xml(text))
 }
 
-/// Extract the anchor cell reference from x:Anchor element.
+/// The cell under the first corner of an `Anchor` text.
 ///
 /// The anchor format is "col1, col1Off, row1, row1Off, col2, col2Off, row2, row2Off".
 /// We derive the cell from col1 (0-based) and row1 (0-based).
-fn extract_anchor_cell(cd_xml: &str) -> Option<String> {
-    let anchor_text = extract_element(cd_xml, "x:Anchor")?;
-    let parts: Vec<&str> = anchor_text.split(',').map(|s| s.trim()).collect();
+fn anchor_cell(anchor: &str) -> Option<String> {
+    let parts: Vec<&str> = anchor.split(',').map(|s| s.trim()).collect();
     if parts.len() < 4 {
         return None;
     }
@@ -746,9 +714,9 @@ fn extract_anchor_cell(cd_xml: &str) -> Option<String> {
         .ok()
 }
 
-fn extract_anchor_dimensions(shape_xml: &str) -> Option<(f64, f64)> {
-    let anchor_text = extract_element(shape_xml, "x:Anchor")?;
-    let parts = anchor_text
+/// Width and height in points of the box that an `Anchor` text describes.
+fn anchor_dimensions(anchor: &str) -> Option<(f64, f64)> {
+    let parts = anchor
         .split(',')
         .map(str::trim)
         .map(str::parse::<i64>)
@@ -786,59 +754,67 @@ fn anchor_span_units(
 /// Merge new form control VML into existing VML bytes (for sheets that
 /// already have VML content from comments or other controls).
 ///
-/// This appends new shape elements before the closing `</xml>` tag and
-/// updates the shapetype if needed.
+/// The new shapes follow the existing content, which keeps its bytes. They
+/// declare the namespace prefixes that the existing root element lacks.
 pub fn merge_vml_controls(
     existing_vml: &[u8],
     controls: &[FormControlConfig],
     start_shape_id: usize,
 ) -> Vec<u8> {
-    let existing_str = String::from_utf8_lossy(existing_vml);
+    let existing = String::from_utf8_lossy(existing_vml);
+    let merged = crate::vml::insert_shapes(&existing, 201, |namespaces| {
+        let mut shapes = String::new();
+        for (i, config) in controls.iter().enumerate() {
+            let shape_id = start_shape_id + i;
+            let (default_w, default_h) = default_dimensions(&config.control_type);
+            let width = config.width.unwrap_or(default_w);
+            let height = config.height.unwrap_or(default_h);
 
-    // Generate shape elements for the new controls.
-    let mut shapes = String::new();
-    for (i, config) in controls.iter().enumerate() {
-        let shape_id = start_shape_id + i;
-        let (default_w, default_h) = default_dimensions(&config.control_type);
-        let width = config.width.unwrap_or(default_w);
-        let height = config.height.unwrap_or(default_h);
-
-        if let Ok(anchor) = build_control_anchor(&config.cell, width, height) {
-            write_form_control_shape(&mut shapes, shape_id, shape_id, &anchor, config);
+            if let Ok(anchor) = build_control_anchor(&config.cell, width, height) {
+                write_form_control_shape(
+                    &mut shapes,
+                    shape_id,
+                    shape_id,
+                    &anchor,
+                    config,
+                    namespaces,
+                );
+            }
         }
-    }
-
-    // Check if the form control shapetype already exists.
-    let shapetype_exists = existing_str.contains(FORM_CONTROL_SHAPETYPE_ID);
-
-    let shapetype_xml = if !shapetype_exists {
-        format!(
-            " <v:shapetype id=\"{FORM_CONTROL_SHAPETYPE_ID}\" coordsize=\"21600,21600\" \
-             o:spt=\"201\" path=\"m,l,21600r21600,l21600,xe\">\n\
-             \x20 <v:stroke joinstyle=\"miter\"/>\n\
-             \x20 <v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/>\n\
-             </v:shapetype>\n"
-        )
-    } else {
-        String::new()
-    };
-
-    // Insert before the closing tag of the root element.
-    if let Some(close_pos) = vml_root_end_offset(&existing_str) {
-        let mut result =
-            String::with_capacity(existing_str.len() + shapetype_xml.len() + shapes.len());
-        result.push_str(&existing_str[..close_pos]);
-        result.push_str(&shapetype_xml);
-        result.push_str(&shapes);
-        result.push_str("</xml>\n");
-        result.into_bytes()
-    } else {
+        shapes
+    });
+    merged
         // Malformed VML; return new VML document.
-        build_form_control_vml(controls, start_shape_id).into_bytes()
-    }
+        .unwrap_or_else(|| build_form_control_vml(controls, start_shape_id))
+        .into_bytes()
 }
 
 impl FormControlInfo {
+    /// What `get_form_controls` reports about a control.
+    fn from_config(config: FormControlConfig) -> Self {
+        Self {
+            control_type: config.control_type,
+            cell: config.cell,
+            text: config.text,
+            macro_name: config.macro_name,
+            cell_link: config.cell_link,
+            checked: config.checked,
+            current_value: config.current_value,
+            min_value: config.min_value,
+            max_value: config.max_value,
+            increment: config.increment,
+            page_increment: config.page_increment,
+        }
+    }
+
+    /// [`Self::from_config`] with the values as a save writes them, so that a
+    /// control reads the same before and after it is saved.
+    pub(crate) fn of_config(config: &FormControlConfig) -> Self {
+        let vml = build_form_control_vml(std::slice::from_ref(config), 1025);
+        let saved = parse_form_controls(&vml).pop();
+        saved.unwrap_or_else(|| Self::from_config(config.clone()))
+    }
+
     /// Convert a parsed `FormControlInfo` back to a `FormControlConfig`.
     ///
     /// This is used during VML hydration to reconstruct the config list from
@@ -863,6 +839,20 @@ impl FormControlInfo {
     }
 }
 
+/// The relationship that an attribute such as `r:id` of `element` names.
+pub(crate) fn relationship_id(element: &XmlFragment) -> Option<&str> {
+    let mut attributes = element.attributes.iter();
+    let id = attributes.find(|(name, _)| name.ends_with(":id"));
+    id.map(|(_, id)| id.as_str())
+}
+
+/// Whether a relationship of the type `rel_type` leads from a `control` element
+/// to its part: the properties of a form control or an ActiveX control.
+pub(crate) fn is_control_relationship(rel_type: &str) -> bool {
+    rel_type == sheetkit_xml::relationships::rel_types::CONTROL_PROPERTIES
+        || rel_type.ends_with("/control")
+}
+
 /// Return an unused VML shape ID after all existing shape IDs.
 pub(crate) fn next_vml_shape_id(vml_bytes: &[u8]) -> usize {
     let text = String::from_utf8_lossy(vml_bytes);
@@ -879,48 +869,28 @@ pub(crate) fn next_vml_shape_id(vml_bytes: &[u8]) -> usize {
     next
 }
 
-pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<usize> {
-    let text = String::from_utf8_lossy(vml_bytes);
-    let mut ids = Vec::new();
-    for range in vml_shape_ranges(&text) {
-        let shape = &text[range];
-        if parse_single_control(shape).is_some() {
-            if let Some(marker) = shape.find("id=\"_x0000_s") {
-                let digits = &shape[marker + "id=\"_x0000_s".len()..];
-                let length = digits.bytes().take_while(u8::is_ascii_digit).count();
-                if let Ok(id) = digits[..length].parse() {
-                    ids.push(id);
-                }
-            }
-        }
-    }
-    ids
+/// The number in the shape ID of each form control in a VML drawing, in the
+/// order of [`parse_form_controls`]; `None` for a shape without one.
+pub(crate) fn form_control_shape_ids(vml_bytes: &[u8]) -> Vec<Option<u32>> {
+    stored_controls(&String::from_utf8_lossy(vml_bytes))
+        .into_iter()
+        .map(|control| control.shape_id)
+        .collect()
 }
 
+/// Cut the shape of the form control at `control_index` out of a VML drawing.
+/// Everything else keeps its bytes. Returns `None` when nothing drawn remains.
 pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) -> Option<Vec<u8>> {
-    let text = String::from_utf8_lossy(vml_bytes);
-    let mut current_control = 0usize;
-    for range in vml_shape_ranges(&text) {
-        let (abs_start, shape_end) = (range.start, range.end);
-        let shape = &text[abs_start..shape_end];
-        if parse_single_control(shape).is_some() {
-            if current_control == control_index {
-                let mut result = String::with_capacity(text.len() - (shape_end - abs_start));
-                result.push_str(&text[..abs_start]);
-                result.push_str(&text[shape_end..]);
-                return if parse_form_controls(&result).is_empty()
-                    && !result.contains("ObjectType=\"Note\"")
-                    && vml_shape_ranges(&result).is_empty()
-                {
-                    None
-                } else {
-                    Some(result.into_bytes())
-                };
-            }
-            current_control += 1;
-        }
-    }
-    Some(vml_bytes.to_vec())
+    let vml = String::from_utf8_lossy(vml_bytes);
+    let scan = VmlScan::of(&vml);
+    let mut controls = scan
+        .shapes
+        .iter()
+        .filter(|shape| control_config(&vml, shape).is_some());
+    let Some(removed) = controls.nth(control_index) else {
+        return Some(vml_bytes.to_vec());
+    };
+    scan.without_shapes(&vml, |shape| std::ptr::eq(shape, removed))
 }
 
 /// Strip form control shapes from VML bytes, keeping non-control shapes.
@@ -929,114 +899,10 @@ pub(crate) fn remove_form_control_shape(vml_bytes: &[u8], control_index: usize) 
 /// from the original text; everything else, including comments, is kept
 /// byte-for-byte. Shapes are located by an event-reader pass, so markup
 /// inside comments or CDATA is never treated as a shape. Returns `None`
-/// if no non-control shapes remain after stripping.
+/// if nothing drawn remains after stripping.
 pub fn strip_form_control_shapes_from_vml(vml_bytes: &[u8]) -> Option<Vec<u8>> {
-    let vml_str = String::from_utf8_lossy(vml_bytes);
-
-    let mut result = String::with_capacity(vml_str.len());
-    let mut cursor = 0;
-    let mut has_preserved_shapes = false;
-    for range in vml_shape_ranges(&vml_str) {
-        if parse_single_control(&vml_str[range.clone()]).is_none() {
-            has_preserved_shapes = true;
-            continue;
-        }
-        result.push_str(&vml_str[cursor..range.start]);
-        let rest = &vml_str[range.end..];
-        cursor = range.end
-            + if rest.starts_with("\r\n") {
-                2
-            } else if rest.starts_with('\n') {
-                1
-            } else {
-                0
-            };
-    }
-
-    if !has_preserved_shapes {
-        return None;
-    }
-
-    result.push_str(&vml_str[cursor..]);
-    Some(result.into_bytes())
-}
-
-/// Byte ranges of the outermost `v:shape` elements in VML text.
-///
-/// Uses the quick-xml event reader in one pass, so markup inside comments,
-/// CDATA, or attribute values is never taken for a shape. End-tag names are
-/// not checked because legacy VML textboxes may contain HTML-style unclosed
-/// tags such as `<br>`. Scanning stops at the first tokenizer error and
-/// returns the shapes completed before it; an unclosed shape is ignored.
-fn vml_shape_ranges(vml: &str) -> Vec<std::ops::Range<usize>> {
-    use quick_xml::events::Event;
-
-    let mut reader = quick_xml::Reader::from_str(vml);
-    reader.config_mut().check_end_names = false;
-    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    let mut ranges = Vec::new();
-    // Start offset of the open outermost shape and the number of nested
-    // `v:shape` start tags inside it.
-    let mut open: Option<(usize, usize)> = None;
-    while let Ok(event_start) = usize::try_from(reader.buffer_position()) {
-        let Ok(event) = reader.read_event() else {
-            break;
-        };
-        let Ok(event_end) = usize::try_from(reader.buffer_position()) else {
-            break;
-        };
-        match event {
-            Event::Start(element) if element.name().as_ref() == "v:shape" => match &mut open {
-                Some((_, nested)) => *nested += 1,
-                None => open = Some((event_start, 0)),
-            },
-            Event::Empty(element) if element.name().as_ref() == "v:shape" => {
-                if open.is_none() {
-                    ranges.push(event_start..event_end);
-                }
-            }
-            Event::End(element) if element.name().as_ref() == "v:shape" => match &mut open {
-                Some((_, nested)) if *nested > 0 => *nested -= 1,
-                Some((start, _)) => {
-                    ranges.push(*start..event_end);
-                    open = None;
-                }
-                None => {}
-            },
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    ranges
-}
-
-/// Byte offset of the closing `</xml>` tag of the VML root element.
-///
-/// Located with the quick-xml event reader, so an `</xml>` inside a comment
-/// or CDATA section (including one placed after the root element) is never
-/// chosen. If the text cannot be tokenized before any `</xml>` end tag is
-/// seen, the last literal `</xml>` is used, as before, so existing content
-/// of such parts is not discarded. Returns `None` when there is none.
-pub(crate) fn vml_root_end_offset(vml: &str) -> Option<usize> {
-    use quick_xml::events::Event;
-
-    let mut reader = quick_xml::Reader::from_str(vml);
-    reader.config_mut().check_end_names = false;
-    // Text is never decoded here; accept a bare `&` as quick-xml 0.36 did.
-    reader.config_mut().allow_dangling_amp = true;
-    let mut root_end = None;
-    while let Ok(event_start) = usize::try_from(reader.buffer_position()) {
-        match reader.read_event() {
-            Ok(Event::End(element)) if element.name().as_ref() == "xml" => {
-                root_end = Some(event_start);
-            }
-            Ok(Event::Eof) => break,
-            Err(_) => return root_end.or_else(|| vml.rfind("</xml>")),
-            Ok(_) => {}
-        }
-    }
-    root_end
+    let vml = String::from_utf8_lossy(vml_bytes);
+    VmlScan::of(&vml).without_shapes(&vml, |shape| control_config(&vml, shape).is_some())
 }
 
 #[cfg(test)]
@@ -1525,8 +1391,7 @@ mod tests {
 
     #[test]
     fn test_extract_anchor_cell() {
-        let cd = "<x:ClientData ObjectType=\"Button\"><x:Anchor>1, 15, 0, 10, 3, 63, 2, 24</x:Anchor></x:ClientData>";
-        let cell = extract_anchor_cell(cd).unwrap();
+        let cell = anchor_cell("1, 15, 0, 10, 3, 63, 2, 24").unwrap();
         assert_eq!(cell, "B1");
     }
 
@@ -2303,7 +2168,7 @@ mod tests {
         assert_eq!(parse_form_control_configs(COMMENTED_SHAPE_VML).len(), 1);
         assert_eq!(
             form_control_shape_ids(COMMENTED_SHAPE_VML.as_bytes()),
-            vec![1027]
+            vec![Some(1027)]
         );
 
         let removed = remove_form_control_shape(COMMENTED_SHAPE_VML.as_bytes(), 0).unwrap();
