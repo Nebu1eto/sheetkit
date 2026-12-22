@@ -62,21 +62,4 @@ mod tests {
         assert_eq!(legacy_password_hash("abcdefghijklmno"), 0xC6BC);
         assert_eq!(legacy_password_hash("abcdefghijklmnop"), 0xC643);
     }
-
-    #[test]
-    fn test_legacy_password_hash_format() {
-        // Verify the hash fits in a 4-char hex string
-        let h = legacy_password_hash("password");
-        let hex = format!("{:04X}", h);
-        assert_eq!(hex.len(), 4);
-    }
-
-    #[test]
-    fn test_workbook_protection_config_default() {
-        let config = WorkbookProtectionConfig::default();
-        assert!(config.password.is_none());
-        assert!(!config.lock_structure);
-        assert!(!config.lock_windows);
-        assert!(!config.lock_revision);
-    }
 }

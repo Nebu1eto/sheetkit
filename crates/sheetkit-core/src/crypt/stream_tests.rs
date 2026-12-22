@@ -604,8 +604,8 @@ fn cfb_fat_check_agrees_for_file_and_slice() {
     for (index, input) in inputs.iter().enumerate() {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(input).unwrap();
-        let from_slice = crate::vba::cfb_fat_is_bounded(input);
-        let from_file = crate::vba::cfb_bytes_fat_is_bounded(&file);
+        let from_slice = crate::cfb_util::cfb_fat_is_bounded(input);
+        let from_file = crate::cfb_util::cfb_bytes_fat_is_bounded(&file);
         assert_eq!(from_slice, from_file, "input {index}");
         if !from_slice {
             rejected += 1;
@@ -613,7 +613,7 @@ fn cfb_fat_check_agrees_for_file_and_slice() {
     }
     assert!(rejected > 0, "the mutations must reach a rejecting verdict");
     for seed in &seeds {
-        assert!(crate::vba::cfb_fat_is_bounded(seed));
+        assert!(crate::cfb_util::cfb_fat_is_bounded(seed));
     }
 }
 

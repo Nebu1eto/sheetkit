@@ -729,7 +729,7 @@ pub enum EncryptionType {
 /// use sheetkit_core::crypt::parse_encryption_info;
 /// ```
 #[derive(Debug)]
-pub enum EncryptionInfo {
+pub(crate) enum EncryptionInfo {
     /// Standard Encryption metadata.
     Standard(StandardEncryptionHeader, StandardEncryptionVerifier),
     /// Agile Encryption metadata.
@@ -756,7 +756,8 @@ fn parse_encryption_info_with_limits(
     let version_minor = u16::from_le_bytes([data[2], data[3]]);
 
     match (version_major, version_minor) {
-        (3, 2) | (4, 2) => {
+        // MS-OFFCRYPTO 2.3.4.5: vMajor is 2, 3, or 4 and vMinor is 2.
+        (2..=4, 2) => {
             // Standard Encryption: skip 8-byte header (version + flags)
             let (header, verifier) = standard::parse_standard_encryption_info(&data[8..])?;
             Ok(EncryptionInfo::Standard(header, verifier))

@@ -2,6 +2,7 @@
 
 pub mod cell;
 pub(crate) mod cell_ref_shift;
+mod cfb_util;
 pub mod chart;
 pub mod col;
 pub mod comment;

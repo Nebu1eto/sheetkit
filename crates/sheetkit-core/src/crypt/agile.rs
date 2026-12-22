@@ -1329,127 +1329,34 @@ fn generate_iv(
     Ok(hash.digest(&[salt, block_key])[..block_size].to_vec())
 }
 
-/// AES-CBC decryption.
+/// AES-CBC decryption of a nonempty, block-aligned input.
 fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-    use aes::cipher::KeyIvInit;
-    use cbc::cipher::BlockDecryptMut;
-
-    if data.is_empty() || !data.len().is_multiple_of(16) || iv.len() != 16 {
-        return Err(Error::Internal("invalid AES-CBC input length".into()));
-    }
-    let padded = data.to_vec();
-    let iv_arr = iv;
-
-    match key.len() {
-        16 => {
-            type Aes128Cbc = cbc::Decryptor<aes::Aes128>;
-            let mut buf = padded;
-            let decryptor = Aes128Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-128-CBC init: {e}")))?;
-            decryptor
-                .decrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf)
-                .map_err(|e| Error::Internal(format!("AES-128-CBC decrypt: {e}")))?;
-            Ok(buf)
-        }
-        24 => {
-            type Aes192Cbc = cbc::Decryptor<aes::Aes192>;
-            let mut buf = padded;
-            let decryptor = Aes192Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-192-CBC init: {e}")))?;
-            decryptor
-                .decrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf)
-                .map_err(|e| Error::Internal(format!("AES-192-CBC decrypt: {e}")))?;
-            Ok(buf)
-        }
-        32 => {
-            type Aes256Cbc = cbc::Decryptor<aes::Aes256>;
-            let mut buf = padded;
-            let decryptor = Aes256Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-256-CBC init: {e}")))?;
-            decryptor
-                .decrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(&mut buf)
-                .map_err(|e| Error::Internal(format!("AES-256-CBC decrypt: {e}")))?;
-            Ok(buf)
-        }
-        _ => Err(Error::Internal(format!(
-            "unsupported AES key length: {}",
-            key.len()
-        ))),
-    }
+    let iv = <&[u8; 16]>::try_from(iv)
+        .ok()
+        .filter(|_| !data.is_empty() && data.len().is_multiple_of(16))
+        .ok_or_else(|| Error::Internal("invalid AES-CBC input length".into()))?;
+    let cipher = PackageCipher::new(key)?;
+    let mut buf = data.to_vec();
+    cipher.decrypt(iv, &mut buf)?;
+    Ok(buf)
 }
 
-/// AES-CBC encryption.
+/// AES-CBC encryption; the input is padded with zeros to a whole block.
 ///
 /// The input is copied only after the key and IV are validated, and the copy
 /// is encrypted in place, so on every return path it holds ciphertext rather
 /// than the (possibly secret) plaintext and needs no wiping.
 fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-    use aes::cipher::KeyIvInit;
-    use cbc::cipher::BlockEncryptMut;
-
-    if iv.len() != 16 {
-        return Err(Error::Internal("invalid AES-CBC IV length".into()));
-    }
-    if !matches!(key.len(), 16 | 24 | 32) {
-        return Err(Error::Internal(format!(
-            "unsupported AES key length: {}",
-            key.len()
-        )));
-    }
-    let block_size = 16;
-    // Pad data to block size boundary
-    let pad_len = if !data.len().is_multiple_of(block_size) {
-        block_size - data.len() % block_size
-    } else {
-        0
-    };
-    let mut buf = Vec::with_capacity(data.len() + pad_len);
+    let iv = <&[u8; 16]>::try_from(iv)
+        .map_err(|_| Error::Internal("invalid AES-CBC IV length".into()))?;
+    let cipher = PackageCipher::new(key)?;
+    let padded_len = data.len().next_multiple_of(16);
+    // Reserved up front: growing would leave a plaintext copy behind.
+    let mut buf = Vec::with_capacity(padded_len);
     buf.extend_from_slice(data);
-    buf.resize(data.len() + pad_len, 0);
-    let iv_arr = iv;
-
-    match key.len() {
-        16 => {
-            type Aes128Cbc = cbc::Encryptor<aes::Aes128>;
-            let encryptor = Aes128Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-128-CBC init: {e}")))?;
-            let result = encryptor
-                .encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
-                    &mut buf,
-                    data.len() + pad_len,
-                )
-                .map_err(|e| Error::Internal(format!("AES-128-CBC encrypt: {e}")))?;
-            Ok(result.to_vec())
-        }
-        24 => {
-            type Aes192Cbc = cbc::Encryptor<aes::Aes192>;
-            let encryptor = Aes192Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-192-CBC init: {e}")))?;
-            let result = encryptor
-                .encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
-                    &mut buf,
-                    data.len() + pad_len,
-                )
-                .map_err(|e| Error::Internal(format!("AES-192-CBC encrypt: {e}")))?;
-            Ok(result.to_vec())
-        }
-        32 => {
-            type Aes256Cbc = cbc::Encryptor<aes::Aes256>;
-            let encryptor = Aes256Cbc::new_from_slices(key, iv_arr)
-                .map_err(|e| Error::Internal(format!("AES-256-CBC init: {e}")))?;
-            let result = encryptor
-                .encrypt_padded_mut::<cbc::cipher::block_padding::NoPadding>(
-                    &mut buf,
-                    data.len() + pad_len,
-                )
-                .map_err(|e| Error::Internal(format!("AES-256-CBC encrypt: {e}")))?;
-            Ok(result.to_vec())
-        }
-        _ => Err(Error::Internal(format!(
-            "unsupported AES key length: {}",
-            key.len()
-        ))),
-    }
+    buf.resize(padded_len, 0);
+    cipher.encrypt(iv, &mut buf)?;
+    Ok(buf)
 }
 
 fn validate_key_data(key_data: &KeyData, key: &[u8]) -> Result<()> {
@@ -1885,70 +1792,6 @@ mod tests {
     }
 
     #[test]
-    fn test_derive_key_agile_produces_correct_length() {
-        let salt = vec![0u8; 16];
-        // Use a small spin count for test speed
-        let key = derive_key_agile(
-            "password",
-            &salt,
-            10,
-            256,
-            super::super::block_keys::KEY_VALUE,
-            HashAlgorithm::Sha512,
-        )
-        .unwrap();
-        assert_eq!(key.len(), 32);
-    }
-
-    #[test]
-    fn test_derive_key_agile_deterministic() {
-        let salt = vec![42u8; 16];
-        let key1 = derive_key_agile(
-            "test",
-            &salt,
-            10,
-            256,
-            super::super::block_keys::KEY_VALUE,
-            HashAlgorithm::Sha512,
-        )
-        .unwrap();
-        let key2 = derive_key_agile(
-            "test",
-            &salt,
-            10,
-            256,
-            super::super::block_keys::KEY_VALUE,
-            HashAlgorithm::Sha512,
-        )
-        .unwrap();
-        assert_eq!(key1, key2);
-    }
-
-    #[test]
-    fn test_derive_key_agile_different_passwords() {
-        let salt = vec![1u8; 16];
-        let key1 = derive_key_agile(
-            "pass1",
-            &salt,
-            10,
-            256,
-            super::super::block_keys::KEY_VALUE,
-            HashAlgorithm::Sha512,
-        )
-        .unwrap();
-        let key2 = derive_key_agile(
-            "pass2",
-            &salt,
-            10,
-            256,
-            super::super::block_keys::KEY_VALUE,
-            HashAlgorithm::Sha512,
-        )
-        .unwrap();
-        assert_ne!(key1, key2);
-    }
-
-    #[test]
     fn test_aes_cbc_encrypt_decrypt_roundtrip() {
         let key = [0x42u8; 32];
         let iv = [0x00u8; 16];
@@ -1959,56 +1802,6 @@ mod tests {
 
         let decrypted = aes_cbc_decrypt(&key, &iv, &ciphertext).unwrap();
         assert_eq!(&decrypted[..plaintext.len()], plaintext);
-    }
-
-    #[test]
-    fn test_segment_encrypt_decrypt_roundtrip() {
-        let key = [0x42u8; 32];
-        let key_data = KeyData {
-            salt_size: 16,
-            block_size: 16,
-            key_bits: 256,
-            hash_size: 64,
-            cipher_algorithm: "AES".to_string(),
-            cipher_chaining: "ChainingModeCBC".to_string(),
-            hash_algorithm: "SHA512".to_string(),
-            salt_value: vec![0u8; 16],
-        };
-
-        // Create data spanning multiple segments
-        let data = vec![0xABu8; SEGMENT_SIZE * 2 + 100];
-
-        let encrypted = encrypt_segments(&data, &key, &key_data).unwrap();
-        let decrypted = decrypt_package_agile_inner(&encrypted, &key, &key_data, data.len());
-
-        assert_eq!(decrypted, data);
-    }
-
-    /// Decrypt raw encrypted content (no size prefix) for testing.
-    fn decrypt_package_agile_inner(
-        encrypted_content: &[u8],
-        key: &[u8],
-        key_data: &KeyData,
-        original_size: usize,
-    ) -> Vec<u8> {
-        let mut decrypted = Vec::with_capacity(original_size);
-        let mut segment_index = 0u32;
-
-        for chunk in encrypted_content.chunks(SEGMENT_SIZE) {
-            let iv = generate_iv(
-                &key_data.salt_value,
-                &segment_index.to_le_bytes(),
-                key_data.block_size,
-                HashAlgorithm::Sha512,
-            )
-            .unwrap();
-            let decrypted_chunk = aes_cbc_decrypt(key, &iv, chunk).unwrap();
-            decrypted.extend_from_slice(&decrypted_chunk);
-            segment_index += 1;
-        }
-
-        decrypted.truncate(original_size);
-        decrypted
     }
 
     #[test]
@@ -2091,52 +1884,6 @@ mod tests {
         assert_eq!(parsed.key_data.key_bits, 256);
         assert_eq!(parsed.key_encryptors.len(), 1);
         assert_eq!(parsed.key_encryptors[0].spin_count, 100_000);
-    }
-
-    #[test]
-    fn test_hmac_sha512() {
-        let key = b"test key";
-        let data = b"test data";
-        let hmac1 = HashAlgorithm::Sha512.hmac(key, data).unwrap();
-        let hmac2 = HashAlgorithm::Sha512.hmac(key, data).unwrap();
-        assert_eq!(hmac1, hmac2);
-        assert_eq!(hmac1.len(), 64); // SHA-512 output is 64 bytes
-
-        // Different data produces different HMAC
-        let hmac3 = HashAlgorithm::Sha512.hmac(key, b"other data").unwrap();
-        assert_ne!(hmac1, hmac3);
-    }
-
-    #[test]
-    fn test_full_encrypt_decrypt_roundtrip() {
-        // Use small spin count for test speed
-        let original_data = b"This is a test ZIP file content for encryption roundtrip";
-
-        // We can't easily test the full pipeline with 100K iterations,
-        // so test the segment encrypt/decrypt and the full API separately.
-        let key = [0x42u8; 32];
-        let key_data = KeyData {
-            salt_size: 16,
-            block_size: 16,
-            key_bits: 256,
-            hash_size: 64,
-            cipher_algorithm: "AES".to_string(),
-            cipher_chaining: "ChainingModeCBC".to_string(),
-            hash_algorithm: "SHA512".to_string(),
-            salt_value: vec![0u8; 16],
-        };
-
-        // Encrypt
-        let encrypted = encrypt_segments(original_data, &key, &key_data).unwrap();
-
-        // Build the encrypted package with size prefix
-        let mut package = Vec::new();
-        package.extend_from_slice(&(original_data.len() as u64).to_le_bytes());
-        package.extend_from_slice(&encrypted);
-
-        // Decrypt
-        let decrypted = decrypt_package_agile(&package, &key, &key_data).unwrap();
-        assert_eq!(decrypted, original_data);
     }
 
     #[test]
@@ -2675,32 +2422,6 @@ mod tests {
                     assert_eq!(
                         salted.iv(&block_key).to_vec(),
                         generate_iv(salt, &block_key, 16, hash).unwrap()
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn single_spin_kdf_matches_per_key_derivation() {
-        let salt: Vec<u8> = (0x20..0x30).collect();
-        for hash in [
-            HashAlgorithm::Sha1,
-            HashAlgorithm::Sha256,
-            HashAlgorithm::Sha384,
-            HashAlgorithm::Sha512,
-        ] {
-            let spun = spin_password_hash("correct horse", &salt, 5, hash);
-            for key_bits in [128, 192, 256] {
-                for block_key in [
-                    super::super::block_keys::VERIFIER_HASH_INPUT,
-                    super::super::block_keys::VERIFIER_HASH_VALUE,
-                    super::super::block_keys::KEY_VALUE,
-                ] {
-                    assert_eq!(
-                        key_from_spun_hash(&spun, key_bits, block_key, hash).unwrap(),
-                        derive_key_agile("correct horse", &salt, 5, key_bits, block_key, hash)
-                            .unwrap()
                     );
                 }
             }

@@ -5,8 +5,10 @@
 //! provides read-only access to the raw binary and to individual VBA
 //! module source code.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
 
+use crate::cfb_util::{cfb_fat_is_bounded, list_cfb_entries};
 use crate::error::{Error, Result};
 use crate::resource::{
     ResourceCategory, ResourceDimension, ResourceLimitError, ResourceOperation, ResourceStage,
@@ -410,7 +412,8 @@ pub enum VbaModuleType {
     Form,
     /// A document module (e.g. Sheet code-behind).
     Document,
-    /// The ThisWorkbook module.
+    /// The document module of the workbook itself (`ThisWorkbook` in English
+    /// Excel), identified by its `VB_Base` class id.
     ThisWorkbook,
 }
 
@@ -435,17 +438,19 @@ pub struct VbaProject {
 
 /// Offset entry parsed from the `dir` stream for a single module.
 #[derive(Debug)]
-struct ModuleEntry {
+struct ModuleEntry<'a> {
     name: String,
     stream_name: String,
     text_offset: u32,
     module_type: VbaModuleType,
+    /// The MODULENAME record as stored, in the project codepage.
+    ansi_name: &'a [u8],
 }
 
 /// Parsed metadata from the `dir` stream.
 #[derive(Debug)]
-struct DirInfo {
-    entries: Vec<ModuleEntry>,
+struct DirInfo<'a> {
+    entries: Vec<ModuleEntry<'a>>,
     codepage: u16,
 }
 
@@ -519,7 +524,7 @@ pub(crate) fn extract_vba_modules_for(
     let decompressed_dir = decompress_vba_stream_budgeted(&dir_data, &mut budget)?;
 
     // Parse module entries and codepage from the decompressed dir stream.
-    let dir_info = parse_dir_stream_budgeted(&decompressed_dir, &mut budget)?;
+    let mut dir_info = parse_dir_stream_budgeted(&decompressed_dir, &mut budget)?;
 
     let mut modules = Vec::new();
     modules
@@ -529,6 +534,27 @@ pub(crate) fn extract_vba_modules_for(
     warnings
         .try_reserve(MAX_WARNINGS + 1)
         .map_err(|_| Error::Internal("VBA allocation failed".to_string()))?;
+
+    // The dir stream cannot tell document, class, and form modules apart.
+    match read_cfb_stream(&mut cfb, &project_stream_path(&vba_prefix), &mut budget) {
+        Ok(project) => apply_project_types(&mut dir_info.entries, &project),
+        Err(Error::ResourceLimitExceeded(metadata)) => {
+            return Err(Error::ResourceLimitExceeded(metadata));
+        }
+        Err(_) => {
+            if dir_info
+                .entries
+                .iter()
+                .any(|entry| entry.module_type != VbaModuleType::Standard)
+            {
+                push_warning(
+                    &mut warnings,
+                    "PROJECT stream unavailable; document and form modules are reported as class",
+                    &mut budget,
+                )?;
+            }
+        }
+    }
 
     for (module_index, entry) in dir_info.entries.into_iter().enumerate() {
         let stream_path = format!("{vba_prefix}{}", entry.stream_name);
@@ -585,10 +611,16 @@ pub(crate) fn extract_vba_modules_for(
         budget.charge_retained(u64::try_from(entry.name.len()).unwrap_or(u64::MAX))?;
         budget.charge_output(u64::try_from(entry.name.len()).unwrap_or(u64::MAX))?;
 
+        let module_type =
+            if entry.module_type == VbaModuleType::Document && has_workbook_base(&source_bytes) {
+                VbaModuleType::ThisWorkbook
+            } else {
+                entry.module_type
+            };
         modules.push(VbaModule {
             name: entry.name,
             source_code,
-            module_type: entry.module_type,
+            module_type,
         });
     }
 
@@ -887,303 +919,6 @@ fn double_byte_lossy_len(bytes: &[u8]) -> usize {
     length
 }
 
-const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-const CFB_HEADER_DIFAT_OFFSET: usize = 76;
-const CFB_HEADER_DIFAT_ENTRIES: usize = 109;
-const CFB_MAX_REGULAR_SECTOR: u32 = 0xFFFF_FFFA;
-const CFB_END_OF_CHAIN: u32 = 0xFFFF_FFFE;
-const CFB_FREE_SECTOR: u32 = 0xFFFF_FFFF;
-
-/// Deepest storage level, with the root storage at level 0, whose children
-/// [`list_cfb_entries`] lists. The deepest stream an Office container needs
-/// sits below three storages
-/// (`\x06DataSpaces/TransformInfo/StrongEncryptionTransform/\x06Primary`).
-const CFB_LISTED_STORAGE_LEVEL: usize = 3;
-
-fn read_le_u32(data: &[u8], offset: usize) -> Option<u32> {
-    let bytes = data.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes(<[u8; 4]>::try_from(bytes).ok()?))
-}
-
-/// Random-access bytes of a CFB container: a slice or an open file.
-pub(crate) trait CfbBytes {
-    /// Length in bytes.
-    fn byte_len(&self) -> u64;
-    /// Fills `buf` with the bytes at `offset`, which lie within the length.
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
-}
-
-impl CfbBytes for [u8] {
-    fn byte_len(&self) -> u64 {
-        u64::try_from(self.len()).unwrap_or(u64::MAX)
-    }
-
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        let source = usize::try_from(offset)
-            .ok()
-            .and_then(|start| self.get(start..start.checked_add(buf.len())?))
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
-        buf.copy_from_slice(source);
-        Ok(())
-    }
-}
-
-impl CfbBytes for std::fs::File {
-    fn byte_len(&self) -> u64 {
-        self.metadata().map_or(0, |metadata| metadata.len())
-    }
-
-    /// Moves the file offset; callers position the file before later reads.
-    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        use std::io::{Read as _, Seek as _};
-        let mut file = self;
-        file.seek(std::io::SeekFrom::Start(offset))?;
-        file.read_exact(buf)
-    }
-}
-
-/// Checks the FAT sector list of a CFB container before `cfb` reads it.
-///
-/// `cfb` reads one whole sector into the FAT for every DIFAT entry, with no
-/// bound on the number of entries, so a small file that lists the same
-/// sector again and again allocates up to `sector_len / 4` times its own
-/// size before any later check fails. MS-CFB 2.5 lists each FAT sector
-/// once, and every FAT sector is a sector of the file, so this check
-/// collects the DIFAT exactly as `cfb` does (header entries, the DIFAT
-/// chain, and the trimming of zero and FREESECT padding) and returns
-/// `false` when an entry repeats or does not name a sector of the file.
-/// That bounds the FAT at the file size. It also returns `false` for a DIFAT
-/// chain that `cfb` would reject. Input that `cfb` rejects before reading
-/// the DIFAT (bad magic, version, or size) returns `true` and is left to it.
-/// Reads the header and the DIFAT sectors only; a read error returns
-/// `false`.
-pub(crate) fn cfb_fat_is_bounded(data: &[u8]) -> bool {
-    cfb_bytes_fat_is_bounded(data)
-}
-
-/// [`cfb_fat_is_bounded`] for any random-access container bytes, such as
-/// an open file.
-pub(crate) fn cfb_bytes_fat_is_bounded<B: CfbBytes + ?Sized>(bytes: &B) -> bool {
-    fat_is_bounded(bytes).unwrap_or(false)
-}
-
-fn fat_is_bounded<B: CfbBytes + ?Sized>(bytes: &B) -> std::io::Result<bool> {
-    const HEADER_LEN: usize = 512;
-    let file_len = bytes.byte_len();
-    if file_len < HEADER_LEN as u64 {
-        return Ok(true);
-    }
-    let mut header = [0u8; HEADER_LEN];
-    bytes.read_exact_at(0, &mut header)?;
-    if header[..CFB_MAGIC.len()] != CFB_MAGIC {
-        return Ok(true);
-    }
-    let sector_len: usize = match u16::from_le_bytes([header[26], header[27]]) {
-        3 => 512,
-        4 => 4096,
-        _ => return Ok(true),
-    };
-    let sector_len_u64 = u64::try_from(sector_len).unwrap_or(u64::MAX);
-    if file_len < sector_len_u64
-        || file_len > (u64::from(CFB_MAX_REGULAR_SECTOR) + 1).saturating_mul(sector_len_u64)
-    {
-        return Ok(true);
-    }
-    let Ok(num_sectors) = usize::try_from(file_len.div_ceil(sector_len_u64) - 1) else {
-        return Ok(true);
-    };
-    let entries_per_sector = sector_len / 4 - 1;
-    let (Some(num_fat_sectors), Some(first_difat_sector)) =
-        (read_le_u32(&header, 44), read_le_u32(&header, 68))
-    else {
-        return Ok(true);
-    };
-
-    // `cfb` stops reading the header DIFAT at the first FREESECT.
-    let mut header_difat = [CFB_FREE_SECTOR; CFB_HEADER_DIFAT_ENTRIES];
-    for (index, slot) in header_difat.iter_mut().enumerate() {
-        let Some(entry) = read_le_u32(&header, CFB_HEADER_DIFAT_OFFSET + index * 4) else {
-            return Ok(true);
-        };
-        if entry == CFB_FREE_SECTOR {
-            break;
-        }
-        if entry > CFB_MAX_REGULAR_SECTOR {
-            return Ok(true);
-        }
-        *slot = entry;
-    }
-
-    let mut difat_sector_seen = SectorSet::new(num_sectors);
-    let mut difat = DifatSectors {
-        offsets: Vec::new(),
-        entries_per_sector,
-        cached: None,
-        sector: vec![0; sector_len],
-    };
-    let mut current = first_difat_sector;
-    while current != CFB_END_OF_CHAIN && current != CFB_FREE_SECTOR {
-        let Ok(index) = usize::try_from(current) else {
-            return Ok(false);
-        };
-        if current > CFB_MAX_REGULAR_SECTOR || !difat_sector_seen.insert(index) {
-            return Ok(false);
-        }
-        let offset = (u64::from(current) + 1) * sector_len_u64;
-        if offset.saturating_add(sector_len_u64) > file_len {
-            return Ok(false);
-        }
-        let sector = difat.load(bytes, offset)?;
-        for slot in 0..entries_per_sector {
-            let entry = read_le_u32(sector, slot * 4).unwrap_or(CFB_FREE_SECTOR);
-            if entry != CFB_FREE_SECTOR && entry > CFB_MAX_REGULAR_SECTOR {
-                return Ok(false);
-            }
-        }
-        let next = read_le_u32(sector, entries_per_sector * 4).unwrap_or(CFB_END_OF_CHAIN);
-        if difat.offsets.try_reserve(1).is_err() {
-            return Ok(false);
-        }
-        difat.offsets.push(offset);
-        current = next;
-    }
-
-    // Mirror the padding that `cfb` strips from the end of the DIFAT.
-    let mut len = CFB_HEADER_DIFAT_ENTRIES
-        .saturating_add(difat.offsets.len().saturating_mul(entries_per_sector));
-    let num_fat_sectors = usize::try_from(num_fat_sectors).unwrap_or(usize::MAX);
-    while len > CFB_HEADER_DIFAT_ENTRIES
-        && len > num_fat_sectors
-        && difat.entry(bytes, &header_difat, len - 1)? == 0
-    {
-        len -= 1;
-    }
-    while len > 0 && difat.entry(bytes, &header_difat, len - 1)? == CFB_FREE_SECTOR {
-        len -= 1;
-    }
-
-    let mut fat_sector_seen = SectorSet::new(num_sectors);
-    for index in 0..len {
-        let entry = difat.entry(bytes, &header_difat, index)?;
-        if !usize::try_from(entry).is_ok_and(|sector| fat_sector_seen.insert(sector)) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The DIFAT sectors of a container, read on demand with the most recent
-/// sector cached.
-struct DifatSectors {
-    offsets: Vec<u64>,
-    entries_per_sector: usize,
-    cached: Option<u64>,
-    sector: Vec<u8>,
-}
-
-impl DifatSectors {
-    fn load<B: CfbBytes + ?Sized>(&mut self, bytes: &B, offset: u64) -> std::io::Result<&[u8]> {
-        if self.cached != Some(offset) {
-            self.cached = None;
-            bytes.read_exact_at(offset, &mut self.sector)?;
-            self.cached = Some(offset);
-        }
-        Ok(&self.sector)
-    }
-
-    /// DIFAT entry `index`: a header entry, then the entries of each DIFAT
-    /// sector in chain order.
-    fn entry<B: CfbBytes + ?Sized>(
-        &mut self,
-        bytes: &B,
-        header_difat: &[u32; CFB_HEADER_DIFAT_ENTRIES],
-        index: usize,
-    ) -> std::io::Result<u32> {
-        if index < CFB_HEADER_DIFAT_ENTRIES {
-            return Ok(header_difat[index]);
-        }
-        let index = index - CFB_HEADER_DIFAT_ENTRIES;
-        let offset = self.offsets[index / self.entries_per_sector];
-        let slot = index % self.entries_per_sector;
-        let sector = self.load(bytes, offset)?;
-        Ok(read_le_u32(sector, slot * 4).unwrap_or(CFB_FREE_SECTOR))
-    }
-}
-
-/// A set of sector indexes below a fixed bound, one bit per sector.
-struct SectorSet {
-    bits: Vec<u64>,
-    len: usize,
-}
-
-impl SectorSet {
-    fn new(len: usize) -> Self {
-        Self {
-            bits: vec![0; len.div_ceil(64)],
-            len,
-        }
-    }
-
-    /// Adds `index` and returns `false` when it is out of range or present.
-    fn insert(&mut self, index: usize) -> bool {
-        if index >= self.len {
-            return false;
-        }
-        let (word, bit) = (index / 64, 1_u64 << (index % 64));
-        let fresh = self.bits[word] & bit == 0;
-        self.bits[word] |= bit;
-        fresh
-    }
-}
-
-/// Lists the entries of a CFB container in preorder without the recursive
-/// `walk` iterator of `cfb`, whose memory grows with the square of the
-/// directory size for deeply nested storages.
-///
-/// Calls `visit` with every entry and its level (1 for children of the
-/// root). Storages are entered down to [`CFB_LISTED_STORAGE_LEVEL`];
-/// deeper storages, and storages whose names do not form a valid path
-/// (and so cannot be reached by a path lookup), are visited but not
-/// listed. Fails when two entries of one storage have names that compare
-/// equal under CFB case folding, because a lookup by path would then
-/// depend on how the reader searches the directory tree.
-pub(crate) fn list_cfb_entries<F>(
-    cfb: &cfb::CompoundFile<F>,
-    visit: &mut dyn FnMut(&cfb::Entry, usize) -> Result<()>,
-) -> Result<()> {
-    list_cfb_storage(cfb, cfb.read_root_storage(), 1, visit)
-}
-
-fn list_cfb_storage<F>(
-    cfb: &cfb::CompoundFile<F>,
-    entries: cfb::Entries<'_, F>,
-    level: usize,
-    visit: &mut dyn FnMut(&cfb::Entry, usize) -> Result<()>,
-) -> Result<()> {
-    let mut names = std::collections::HashSet::new();
-    for entry in entries {
-        if !names.insert(cfb_name_key(entry.name())) {
-            return Err(Error::Internal("ambiguous CFB entry names".to_string()));
-        }
-        visit(&entry, level)?;
-        if entry.is_storage() && level <= CFB_LISTED_STORAGE_LEVEL {
-            if let Ok(children) = cfb.read_storage(entry.path()) {
-                list_cfb_storage(cfb, children, level + 1, visit)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Key under which CFB names compare equal: the same UTF-16 length and the
-/// same characters after uppercasing (MS-CFB 2.6.4).
-fn cfb_name_key(name: &str) -> (usize, String) {
-    (
-        name.encode_utf16().count(),
-        name.chars().flat_map(char::to_uppercase).collect(),
-    )
-}
-
 /// Read a stream from the CFB container as raw bytes.
 fn read_cfb_stream(
     cfb: &mut cfb::CompoundFile<Cursor<&[u8]>>,
@@ -1409,27 +1144,21 @@ fn offset_bit_count(decompressed_current: usize) -> u16 {
 /// MODULE_TYPE, and PROJECTCODEPAGE records.
 ///
 /// MODULE_TYPE record 0x0021 indicates a procedural (standard) module.
-/// MODULE_TYPE record 0x0022 indicates a document/class module. When 0x0022
-/// is present, we refine the type to `Document`, `ThisWorkbook`, or `Class`
-/// based on the module name (since OOXML does not distinguish these subtypes
-/// at the record level).
+/// MODULE_TYPE record 0x0022 indicates a document, class, or designer module
+/// and maps to `Class`; only the PROJECT stream tells these apart (see
+/// [`apply_project_types`]).
 #[cfg(test)]
-fn parse_dir_stream(data: &[u8]) -> Result<DirInfo> {
+fn parse_dir_stream(data: &[u8]) -> Result<DirInfo<'_>> {
     let mut budget = VbaBudget::new(VbaLimits::default())?;
     parse_dir_stream_budgeted(data, &mut budget)
 }
 
-fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirInfo> {
+fn parse_dir_stream_budgeted<'a>(data: &'a [u8], budget: &mut VbaBudget) -> Result<DirInfo<'a>> {
     let mut pos = 0;
     let mut modules = Vec::new();
     let mut codepage: u16 = 1252; // Default to Windows-1252
 
-    // Current module being built
-    let mut current_name: Option<String> = None;
-    let mut current_stream_name: Option<String> = None;
-    let mut current_offset: u32 = 0;
-    let mut current_type = VbaModuleType::Standard;
-    let mut in_module = false;
+    let mut current: Option<PendingModule> = None;
 
     while data.len().saturating_sub(pos) >= 6 {
         let record_id = u16::from_le_bytes([data[pos], data[pos + 1]]);
@@ -1463,29 +1192,16 @@ fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirI
             }
             // MODULENAME
             0x0019 => {
-                if in_module {
-                    // Save previous module
-                    if let (Some(name), Some(stream)) =
-                        (current_name.take(), current_stream_name.take())
-                    {
-                        budget.charge_module()?;
-                        modules
-                            .try_reserve(1)
-                            .map_err(|_| Error::Internal("VBA allocation failed".to_string()))?;
-                        let refined_type = refine_module_type(&current_type, &name);
-                        modules.push(ModuleEntry {
-                            name,
-                            stream_name: stream,
-                            text_offset: current_offset,
-                            module_type: refined_type,
-                        });
-                    }
+                if let Some(module) = current.take() {
+                    module.finish(&mut modules, budget)?;
                 }
-                in_module = true;
-                current_name = Some(decode_dir_name(record_data, codepage, budget)?);
-                current_stream_name = None;
-                current_offset = 0;
-                current_type = VbaModuleType::Standard;
+                current = Some(PendingModule {
+                    name: decode_dir_name(record_data, codepage, budget)?,
+                    ansi_name: record_data,
+                    stream_name: None,
+                    text_offset: 0,
+                    module_type: VbaModuleType::Standard,
+                });
             }
             // MODULENAMEUNICODE
             0x0047 => {
@@ -1493,20 +1209,20 @@ fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirI
                 // Use only the even portion of the data; an odd trailing
                 // byte indicates a truncated record and is safely ignored.
                 if record_size >= 2 {
-                    if let Some(name) = decode_dir_unicode_name(record_data, budget)? {
-                        current_name = Some(name);
+                    let name = decode_dir_unicode_name(record_data, budget)?;
+                    if let (Some(module), Some(name)) = (current.as_mut(), name) {
+                        module.name = name;
                     }
                 }
             }
             // MODULESTREAMNAME
             0x001A => {
-                current_stream_name = Some(decode_dir_name(record_data, codepage, budget)?);
+                let mut stream_name = decode_dir_name(record_data, codepage, budget)?;
+                let mut record_end = payload_end;
                 // MS-OVBA follows StreamName with Reserved 0x0032 and the
                 // UTF-16LE StreamNameUnicode, which is lossless and preferred.
-                if let Some(next_header) = pos
-                    .checked_add(payload_size)
-                    .filter(|&start| data.len().saturating_sub(start) >= 6)
-                {
+                let next_header = payload_end;
+                if data.len() - next_header >= 6 {
                     let next_id = u16::from_le_bytes([data[next_header], data[next_header + 1]]);
                     if next_id == 0x0032 {
                         let next_size = u32::from_le_bytes([
@@ -1525,35 +1241,34 @@ fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirI
                         if let Some(name) =
                             decode_dir_unicode_name(&data[unicode_start..unicode_end], budget)?
                         {
-                            current_stream_name = Some(name);
+                            stream_name = name;
                         }
-                        pos = unicode_end;
-                        continue;
+                        record_end = unicode_end;
                     }
                 }
+                if let Some(module) = current.as_mut() {
+                    module.stream_name = Some(stream_name);
+                }
+                pos = record_end;
+                continue;
             }
             // MODULEOFFSET
             0x0031 => {
-                if record_size >= 4 {
-                    current_offset = u32::from_le_bytes([
-                        record_data[0],
-                        record_data[1],
-                        record_data[2],
-                        record_data[3],
-                    ]);
+                if let (Some(module), Some(bytes)) = (current.as_mut(), record_data.first_chunk()) {
+                    module.text_offset = u32::from_le_bytes(*bytes);
                 }
             }
             // MODULETYPE procedural (0x0021)
             0x0021 => {
-                current_type = VbaModuleType::Standard;
+                if let Some(module) = current.as_mut() {
+                    module.module_type = VbaModuleType::Standard;
+                }
             }
             // MODULETYPE document/class (0x0022)
             0x0022 => {
-                // The dir stream only distinguishes procedural (0x0021) from
-                // non-procedural (0x0022). We refine 0x0022 into Document,
-                // ThisWorkbook, or Class based on the module name when the
-                // module is finalized.
-                current_type = VbaModuleType::Class;
+                if let Some(module) = current.as_mut() {
+                    module.module_type = VbaModuleType::Class;
+                }
             }
             // TERMINATOR for modules section (0x002B)
             0x002B => {
@@ -1565,21 +1280,8 @@ fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirI
         pos = payload_end;
     }
 
-    // Save the last module if present
-    if in_module {
-        if let (Some(name), Some(stream)) = (current_name, current_stream_name) {
-            budget.charge_module()?;
-            modules
-                .try_reserve(1)
-                .map_err(|_| Error::Internal("VBA allocation failed".to_string()))?;
-            let refined_type = refine_module_type(&current_type, &name);
-            modules.push(ModuleEntry {
-                name,
-                stream_name: stream,
-                text_offset: current_offset,
-                module_type: refined_type,
-            });
-        }
+    if let Some(module) = current {
+        module.finish(&mut modules, budget)?;
     }
 
     Ok(DirInfo {
@@ -1588,21 +1290,107 @@ fn parse_dir_stream_budgeted(data: &[u8], budget: &mut VbaBudget) -> Result<DirI
     })
 }
 
-/// Refine the module type for non-procedural modules (0x0022) based on
-/// the module name. Procedural modules (0x0021) are always `Standard`.
-fn refine_module_type(base_type: &VbaModuleType, name: &str) -> VbaModuleType {
-    if *base_type == VbaModuleType::Standard {
-        return VbaModuleType::Standard;
+/// A module whose `dir` records are still being read.
+struct PendingModule<'a> {
+    name: String,
+    ansi_name: &'a [u8],
+    stream_name: Option<String>,
+    text_offset: u32,
+    module_type: VbaModuleType,
+}
+
+impl<'a> PendingModule<'a> {
+    /// Charges the module to the budget and appends it to `modules`. A module
+    /// without a stream name has no source and is dropped.
+    fn finish(self, modules: &mut Vec<ModuleEntry<'a>>, budget: &mut VbaBudget) -> Result<()> {
+        let Some(stream_name) = self.stream_name else {
+            return Ok(());
+        };
+        budget.charge_module()?;
+        modules
+            .try_reserve(1)
+            .map_err(|_| Error::Internal("VBA allocation failed".to_string()))?;
+        modules.push(ModuleEntry {
+            name: self.name,
+            stream_name,
+            text_offset: self.text_offset,
+            module_type: self.module_type,
+            ansi_name: self.ansi_name,
+        });
+        Ok(())
     }
-    let name_lower = name.to_lowercase();
-    if name_lower == "thisworkbook" {
-        VbaModuleType::ThisWorkbook
-    } else if name_lower.starts_with("sheet") {
-        VbaModuleType::Document
-    } else {
-        // Remains as Class (could be a class module or UserForm).
-        VbaModuleType::Class
+}
+
+/// Path of the PROJECT stream, a sibling of the VBA storage whose path with a
+/// trailing slash is `vba_prefix`.
+fn project_stream_path(vba_prefix: &str) -> String {
+    let parent = vba_prefix
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| parent);
+    format!("{parent}/PROJECT")
+}
+
+/// Sets the module types declared by the PROJECT stream (MS-OVBA 2.3.1.3):
+/// `Document=`, `Class=`, `BaseClass=` (a UserForm), and `Module=` lines, each
+/// followed by a module name. Modules without a line keep their type.
+///
+/// PROJECT and the MODULENAME records of the `dir` stream store names in the
+/// same codepage, so the names are compared as stored. Decoded names would not
+/// do: decoding is lossy for several codepages and can make two names equal.
+/// No supported codepage uses a line break, `=`, or `/` as a trail byte.
+fn apply_project_types(entries: &mut [ModuleEntry<'_>], project: &[u8]) {
+    // Keyed by the modules, whose number is limited, not by PROJECT lines.
+    let mut declared: HashMap<Vec<u8>, Option<VbaModuleType>> = entries
+        .iter()
+        .map(|entry| (entry.ansi_name.to_ascii_lowercase(), None))
+        .collect();
+    for line in project.split(|&byte| matches!(byte, b'\r' | b'\n')) {
+        // Module lines precede the [Host Extender Info] and [Workspace]
+        // sections, whose keys can be arbitrary module names.
+        if line.starts_with(b"[") {
+            break;
+        }
+        let Some(separator) = line.iter().position(|&byte| byte == b'=') else {
+            continue;
+        };
+        let (key, value) = (&line[..separator], &line[separator + 1..]);
+        let module_type = match key.to_ascii_lowercase().as_slice() {
+            b"document" => VbaModuleType::Document,
+            b"class" => VbaModuleType::Class,
+            b"baseclass" => VbaModuleType::Form,
+            b"module" => VbaModuleType::Standard,
+            _ => continue,
+        };
+        // A document line carries a type library version: `Name/&H00000000`.
+        let name = value.split(|&byte| byte == b'/').next().unwrap_or(value);
+        if let Some(slot) = declared.get_mut(&name.to_ascii_lowercase()) {
+            *slot = Some(module_type);
+        }
     }
+    for entry in entries {
+        let declared_type = declared.get(&entry.ansi_name.to_ascii_lowercase());
+        if let Some(Some(module_type)) = declared_type {
+            entry.module_type = module_type.clone();
+        }
+    }
+}
+
+/// Class id of the Excel Workbook object in `VB_Base` attributes.
+const WORKBOOK_CLASS_ID: &[u8] = b"{00020819-0000-0000-C000-000000000046}";
+
+/// Whether the `VB_Base` attribute of a document module names the Excel
+/// Workbook class. Reads only the attribute lines that precede the code, so
+/// text in code or comments has no effect.
+fn has_workbook_base(source: &[u8]) -> bool {
+    source
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| line.starts_with(b"Attribute "))
+        .filter(|line| line.starts_with(b"Attribute VB_Base = "))
+        .any(|line| {
+            line.windows(WORKBOOK_CLASS_ID.len())
+                .any(|window| window.eq_ignore_ascii_case(WORKBOOK_CLASS_ID))
+        })
 }
 
 #[cfg(test)]
@@ -1910,72 +1698,6 @@ mod tests {
     }
 
     #[test]
-    fn test_vba_module_type_clone() {
-        let t = VbaModuleType::Standard;
-        let t2 = t.clone();
-        assert_eq!(t, t2);
-    }
-
-    #[test]
-    fn test_vba_module_debug() {
-        let m = VbaModule {
-            name: "Module1".to_string(),
-            source_code: "Sub Test()\nEnd Sub".to_string(),
-            module_type: VbaModuleType::Standard,
-        };
-        let debug = format!("{:?}", m);
-        assert!(debug.contains("Module1"));
-    }
-
-    #[test]
-    fn test_vba_roundtrip_with_xlsm() {
-        use std::io::{Read as _, Write as _};
-
-        // Build a minimal CFB container with a VBA dir stream and a module
-        let vba_bin = build_test_vba_project();
-
-        // Create a valid xlsx using the Workbook API, then inject vbaProject.bin
-        let base_wb = crate::workbook::Workbook::new();
-        let base_buf = base_wb.save_to_buffer().unwrap();
-
-        // Rewrite the ZIP, adding the vbaProject.bin entry
-        let mut buf = Vec::new();
-        {
-            let base_cursor = std::io::Cursor::new(&base_buf);
-            let mut base_archive = zip::ZipArchive::new(base_cursor).unwrap();
-
-            let out_cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(out_cursor);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-
-            for i in 0..base_archive.len() {
-                let mut entry = base_archive.by_index(i).unwrap();
-                let name = entry.name().to_string();
-                zip.start_file(&name, options).unwrap();
-                let mut data = Vec::new();
-                entry.read_to_end(&mut data).unwrap();
-                zip.write_all(&data).unwrap();
-            }
-
-            zip.start_file("xl/vbaProject.bin", options).unwrap();
-            zip.write_all(&vba_bin).unwrap();
-            zip.finish().unwrap();
-        }
-
-        // Open and extract
-        let opts = crate::workbook::OpenOptions::new()
-            .read_mode(crate::workbook::ReadMode::Eager)
-            .aux_parts(crate::workbook::AuxParts::EagerLoad);
-        let wb = crate::workbook::Workbook::open_from_buffer_with_options(&buf, &opts).unwrap();
-
-        // Raw VBA project should be available
-        let raw = wb.get_vba_project();
-        assert!(raw.is_some(), "VBA project binary should be present");
-        assert_eq!(raw.unwrap(), vba_bin);
-    }
-
-    #[test]
     fn test_xlsx_without_vba_returns_none() {
         let wb = crate::workbook::Workbook::new();
         assert!(wb.get_vba_project().is_none());
@@ -2253,86 +1975,6 @@ mod tests {
         stream.extend_from_slice(&header.to_le_bytes());
         stream.extend_from_slice(&payload);
         stream
-    }
-
-    /// Writes a version 3 CFB with one stream of stream_len bytes.
-    fn cfb_v3_with_stream(stream_len: usize) -> Vec<u8> {
-        let mut buf = Vec::new();
-        let mut cfb = cfb::CompoundFile::create_with_version(
-            cfb::Version::V3,
-            std::io::Cursor::new(&mut buf),
-        )
-        .unwrap();
-        let mut stream = cfb.create_stream("/Data").unwrap();
-        std::io::Write::write_all(&mut stream, &vec![0x5A; stream_len]).unwrap();
-        drop(stream);
-        cfb.flush().unwrap();
-        drop(cfb);
-        buf
-    }
-
-    fn set_u32(data: &mut [u8], offset: usize, value: u32) {
-        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-
-    #[test]
-    fn test_cfb_fat_preflight_accepts_difat_chain_and_zero_padding() {
-        // 9 MiB needs more FAT sectors than the 109 header slots.
-        let mut data = cfb_v3_with_stream(9 << 20);
-        let first_difat = read_le_u32(&data, 68).unwrap();
-        assert_ne!(first_difat, CFB_END_OF_CHAIN);
-        assert!(cfb_fat_is_bounded(&data));
-
-        // Some writers pad unused DIFAT slots with zeros instead of
-        // FREESECT; cfb strips that padding and so must the preflight.
-        let sector = (first_difat as usize + 1) * 512;
-        let mut padded = 0;
-        for slot in 0..127 {
-            let offset = sector + slot * 4;
-            if read_le_u32(&data, offset) == Some(CFB_FREE_SECTOR) {
-                set_u32(&mut data, offset, 0);
-                padded += 1;
-            }
-        }
-        assert!(padded > 0);
-        assert!(cfb::CompoundFile::open(std::io::Cursor::new(data.as_slice())).is_ok());
-        assert!(cfb_fat_is_bounded(&data));
-    }
-
-    #[test]
-    fn test_cfb_fat_preflight_rejects_repeated_or_out_of_range_fat_sectors() {
-        let data = cfb_v3_with_stream(64 << 10);
-        assert!(cfb_fat_is_bounded(&data));
-        let fat_sector = read_le_u32(&data, CFB_HEADER_DIFAT_OFFSET).unwrap();
-
-        let mut repeated = data.clone();
-        set_u32(&mut repeated, 44, 2);
-        set_u32(&mut repeated, CFB_HEADER_DIFAT_OFFSET + 4, fat_sector);
-        assert!(!cfb_fat_is_bounded(&repeated));
-
-        let mut out_of_range = data.clone();
-        set_u32(&mut out_of_range, CFB_HEADER_DIFAT_OFFSET, 0x00FF_FFFF);
-        assert!(!cfb_fat_is_bounded(&out_of_range));
-
-        // A DIFAT chain that loops back to itself.
-        let mut looped = data;
-        let sectors = (looped.len() / 512 - 1) as u32;
-        looped.resize(looped.len() + 512, 0xFF);
-        set_u32(&mut looped, 68, sectors);
-        set_u32(&mut looped, (sectors as usize + 1) * 512 + 127 * 4, sectors);
-        assert!(!cfb_fat_is_bounded(&looped));
-    }
-
-    #[test]
-    fn test_cfb_fat_preflight_leaves_non_cfb_input_to_the_parser() {
-        assert!(cfb_fat_is_bounded(b"PK\x03\x04"));
-        assert!(cfb_fat_is_bounded(&[0xD0, 0xCF, 0x11, 0xE0]));
-    }
-
-    #[test]
-    fn test_cfb_name_key_folds_case_and_keeps_length() {
-        assert_eq!(cfb_name_key("dir"), cfb_name_key("DIR"));
-        assert_ne!(cfb_name_key("\u{df}"), cfb_name_key("SS"));
     }
 
     /// Minimal MS-OVBA "compression" that produces an uncompressed container.

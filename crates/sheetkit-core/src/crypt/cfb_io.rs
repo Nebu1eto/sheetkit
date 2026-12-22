@@ -22,7 +22,7 @@ impl<'data> CfbReader<Cursor<&'data [u8]>> {
     /// Opens an in-memory container after checking its size and FAT.
     pub(crate) fn open_slice(data: &'data [u8], budget: &CryptBudget) -> Result<Self> {
         budget.check_outer_cfb(data.len() as u64)?;
-        if !crate::vba::cfb_fat_is_bounded(data) {
+        if !crate::cfb_util::cfb_fat_is_bounded(data) {
             return Err(Error::Internal("invalid CFB container".to_string()));
         }
         Self::open_checked(Cursor::new(data), budget)
@@ -34,7 +34,7 @@ impl CfbReader<BufReader<std::fs::File>> {
     /// the length is taken from the file's metadata.
     pub(crate) fn open_file(file: std::fs::File, budget: &CryptBudget) -> Result<Self> {
         budget.check_outer_cfb(file.metadata()?.len())?;
-        if !crate::vba::cfb_bytes_fat_is_bounded(&file) {
+        if !crate::cfb_util::cfb_bytes_fat_is_bounded(&file) {
             return Err(Error::Internal("invalid CFB container".to_string()));
         }
         // cfb reads FAT and directory entries four bytes at a time.
@@ -51,7 +51,7 @@ impl<F: Read + Seek> CfbReader<F> {
         // root stream resolves to the one entry any directory search finds.
         let mut stream_count = 0u64;
         let mut stream_declared_bytes = 0u64;
-        crate::vba::list_cfb_entries(&compound, &mut |entry, _level| {
+        crate::cfb_util::list_cfb_entries(&compound, &mut |entry, _level| {
             if entry.is_stream() {
                 stream_count = stream_count.saturating_add(1);
                 budget.check_stream_count(stream_count)?;

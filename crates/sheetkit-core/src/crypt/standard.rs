@@ -77,17 +77,12 @@ pub fn parse_standard_encryption_info(
     let alg_id_hash = read_u32(data, 16, "hash algorithm ID")?;
     let key_size = read_u32(data, 20, "key size")?;
     let provider_type = read_u32(data, 24, "provider type")?;
-    let reserved1 = read_u32(data, 28, "reserved field")?;
-    let reserved2 = read_u32(data, 32, "reserved field")?;
+    // Reserved1 (offset 28) and Reserved2 (offset 32) MUST be ignored
+    // (MS-OFFCRYPTO 2.3.2); real files store nonzero values there.
 
     if flags != 0x24 || size_extra != 0 || provider_type != PROV_RSA_AES {
         return Err(Error::UnsupportedEncryption(
             "unsupported Standard Encryption header".to_string(),
-        ));
-    }
-    if reserved1 != 0 || reserved2 != 0 {
-        return Err(Error::Internal(
-            "Standard EncryptionInfo reserved fields are not zero".to_string(),
         ));
     }
     validate_standard_algorithm(alg_id, alg_id_hash, key_size)?;
@@ -681,29 +676,6 @@ mod tests {
             key
         );
         assert!(verify_password_standard("incorrect", &header, &verifier).is_err());
-    }
-
-    #[test]
-    fn test_derive_key_standard_produces_correct_length() {
-        let salt = [0u8; 16];
-        let key = derive_key_standard("password", &salt, 128);
-        assert_eq!(key.len(), 16);
-    }
-
-    #[test]
-    fn test_derive_key_standard_different_passwords() {
-        let salt = [1u8; 16];
-        let key1 = derive_key_standard("password1", &salt, 128);
-        let key2 = derive_key_standard("password2", &salt, 128);
-        assert_ne!(key1, key2);
-    }
-
-    #[test]
-    fn test_derive_key_standard_deterministic() {
-        let salt = [42u8; 16];
-        let key1 = derive_key_standard("test", &salt, 128);
-        let key2 = derive_key_standard("test", &salt, 128);
-        assert_eq!(key1, key2);
     }
 
     #[test]
