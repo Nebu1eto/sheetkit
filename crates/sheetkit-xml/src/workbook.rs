@@ -1,14 +1,31 @@
 //! Workbook XML schema structures.
 //!
-//! Represents `xl/workbook.xml` in the OOXML package.
+//! Represents `xl/workbook.xml` in the OOXML package. Read the part with
+//! [`parse_workbook_xml`]: plain serde ignores the root attributes and the
+//! children that the model keeps as raw fragments.
 
-use serde::{Deserialize, Serialize};
+use quick_xml::events::Event;
+use quick_xml::DeError;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::namespaces;
+use crate::raw::{
+    capture_by_rules, local_name, name_prefix, read_attributes, CaptureOptions, CaptureRule,
+    NameMatch, XmlFragment, MAX_FRAGMENT_DEPTH,
+};
+use crate::styles::lenient_u32;
+
+/// Read an optional boolean attribute; an unknown spelling reads as absent.
+fn lenient_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    Ok(crate::boolean::parse(&String::deserialize(deserializer)?))
+}
 
 /// Workbook root element (`xl/workbook.xml`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename = "workbook")]
+///
+/// It is written with its children in the order of `CT_Workbook`. The fields
+/// without a serde name are filled by [`parse_workbook_xml`] only.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct WorkbookXml {
     #[serde(rename = "@xmlns", default = "crate::default_spreadsheet_ml_ns")]
     pub xmlns: String,
@@ -16,42 +33,346 @@ pub struct WorkbookXml {
     #[serde(rename = "@xmlns:r", default = "crate::default_relationships_ns")]
     pub xmlns_r: String,
 
-    #[serde(rename = "fileVersion", skip_serializing_if = "Option::is_none")]
+    /// Root attributes other than the two declarations above, as qualified
+    /// names and values: `mc:Ignorable`, further `xmlns:*` and the like. The
+    /// parser keeps only those whose prefixes are declared.
+    #[serde(skip_deserializing)]
+    pub extra_attributes: Vec<(String, String)>,
+
+    #[serde(rename = "fileVersion")]
     pub file_version: Option<FileVersion>,
 
-    #[serde(rename = "fileSharing", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "fileSharing")]
     pub file_sharing: Option<FileSharing>,
 
-    #[serde(rename = "workbookPr", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "workbookPr")]
     pub workbook_pr: Option<WorkbookPr>,
 
-    #[serde(rename = "workbookProtection", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "workbookProtection")]
     pub workbook_protection: Option<WorkbookProtection>,
 
-    #[serde(rename = "bookViews", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "bookViews")]
     pub book_views: Option<BookViews>,
 
     #[serde(rename = "sheets")]
     pub sheets: Sheets,
 
-    #[serde(rename = "externalReferences", skip_serializing_if = "Option::is_none")]
+    /// User-defined function categories (`functionGroups`).
+    #[serde(skip_deserializing)]
+    pub function_groups: Option<XmlFragment>,
+
+    #[serde(rename = "externalReferences")]
     pub external_references: Option<ExternalReferences>,
 
-    #[serde(rename = "definedNames", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "definedNames")]
     pub defined_names: Option<DefinedNames>,
 
-    #[serde(rename = "calcPr", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "calcPr")]
     pub calc_pr: Option<CalcPr>,
 
-    #[serde(rename = "oleSize", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "oleSize")]
     pub ole_size: Option<OleSize>,
 
-    #[serde(rename = "pivotCaches", skip_serializing_if = "Option::is_none")]
+    /// Saved per-user views (`customWorkbookViews`).
+    #[serde(skip_deserializing)]
+    pub custom_workbook_views: Option<XmlFragment>,
+
+    #[serde(rename = "pivotCaches")]
     pub pivot_caches: Option<PivotCaches>,
+
+    /// Smart tag properties (`smartTagPr`).
+    #[serde(skip_deserializing)]
+    pub smart_tag_pr: Option<XmlFragment>,
+
+    /// Smart tag types (`smartTagTypes`).
+    #[serde(skip_deserializing)]
+    pub smart_tag_types: Option<XmlFragment>,
+
+    /// Web publishing properties (`webPublishing`).
+    #[serde(skip_deserializing)]
+    pub web_publishing: Option<XmlFragment>,
+
+    /// File recovery properties (`fileRecoveryPr`, repeatable).
+    #[serde(skip_deserializing)]
+    pub file_recovery_pr: Vec<XmlFragment>,
+
+    /// Web publishing objects (`webPublishObjects`).
+    #[serde(skip_deserializing)]
+    pub web_publish_objects: Option<XmlFragment>,
+
+    /// Extension list (`extLst`). Serialization leaves it out; the writer of
+    /// the part inserts the extension list itself.
+    #[serde(skip_deserializing)]
+    pub ext_lst: Option<XmlFragment>,
+
+    /// Children that `CT_Workbook` does not define, such as
+    /// `mc:AlternateContent` and `xr:revisionPtr`, in source order. Each is
+    /// paired with the local name of the closest `CT_Workbook` child before it
+    /// (empty when there is none) and is written after that child's position.
+    #[serde(skip_deserializing)]
+    pub foreign_children: Vec<(String, XmlFragment)>,
+}
+
+/// Local names of the `CT_Workbook` children, in schema order.
+const WORKBOOK_CHILDREN: [&str; 19] = [
+    "fileVersion",
+    "fileSharing",
+    "workbookPr",
+    "workbookProtection",
+    "bookViews",
+    "sheets",
+    "functionGroups",
+    "externalReferences",
+    "definedNames",
+    "calcPr",
+    "oleSize",
+    "customWorkbookViews",
+    "pivotCaches",
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+const RULE_CHILD: u16 = 0;
+const RULE_FOREIGN_CHILD: u16 = 1;
+const RULE_VIEW_EXT_LST: u16 = 2;
+
+/// Rule that captures one `CT_Workbook` child without a typed model.
+const fn child_rule(name: &'static str) -> CaptureRule {
+    CaptureRule {
+        id: RULE_CHILD,
+        parents: &["workbook"],
+        name: NameMatch::Exact(name),
+    }
+}
+
+static WORKBOOK_RULES: [CaptureRule; 10] = [
+    child_rule("functionGroups"),
+    child_rule("customWorkbookViews"),
+    child_rule("smartTagPr"),
+    child_rule("smartTagTypes"),
+    child_rule("webPublishing"),
+    child_rule("fileRecoveryPr"),
+    child_rule("webPublishObjects"),
+    child_rule("extLst"),
+    CaptureRule {
+        id: RULE_FOREIGN_CHILD,
+        parents: &["workbook"],
+        name: NameMatch::AnyExcept(&WORKBOOK_CHILDREN),
+    },
+    CaptureRule {
+        id: RULE_VIEW_EXT_LST,
+        parents: &["workbook", "bookViews", "workbookView"],
+        name: NameMatch::Exact("extLst"),
+    },
+];
+
+/// Parse `xl/workbook.xml`, including the root attributes and the children that
+/// have no typed model.
+///
+/// Fails on the errors of the serde reader, and when a captured fragment is
+/// nested too deeply or exceeds the active element budget.
+pub fn parse_workbook_xml(xml: &str) -> Result<WorkbookXml, DeError> {
+    let mut deserializer = quick_xml::de::Deserializer::from_str(xml);
+    deserializer.event_buffer_size(crate::element_budget::event_buffer_limit());
+    let mut workbook = WorkbookXml::deserialize(&mut deserializer)?;
+    read_root_attributes(xml, &mut workbook)?;
+
+    let options = CaptureOptions {
+        max_depth: MAX_FRAGMENT_DEPTH,
+        keep_whitespace_text: false,
+    };
+    let captured = capture_by_rules(
+        xml.as_bytes(),
+        &WORKBOOK_RULES,
+        &[],
+        options,
+        &workbook.xmlns,
+    )?;
+    for item in captured {
+        let fragment = item.fragment;
+        match item.rule {
+            RULE_CHILD => {
+                let slot = match fragment.local_name() {
+                    "functionGroups" => &mut workbook.function_groups,
+                    "customWorkbookViews" => &mut workbook.custom_workbook_views,
+                    "smartTagPr" => &mut workbook.smart_tag_pr,
+                    "smartTagTypes" => &mut workbook.smart_tag_types,
+                    "webPublishing" => &mut workbook.web_publishing,
+                    "webPublishObjects" => &mut workbook.web_publish_objects,
+                    "extLst" => &mut workbook.ext_lst,
+                    _ => {
+                        workbook.file_recovery_pr.push(fragment);
+                        continue;
+                    }
+                };
+                slot.get_or_insert(fragment);
+            }
+            RULE_FOREIGN_CHILD => {
+                let preceding = item.preceding.unwrap_or_default();
+                let anchor = if WORKBOOK_CHILDREN.contains(&preceding.as_str()) {
+                    preceding
+                } else {
+                    // The sibling before it is foreign too: share its position.
+                    workbook
+                        .foreign_children
+                        .last()
+                        .map_or_else(String::new, |(anchor, _)| anchor.clone())
+                };
+                workbook.foreign_children.push((anchor, fragment));
+            }
+            _ => {
+                let view = item
+                    .ordinals
+                    .last()
+                    .and_then(|&index| usize::try_from(index).ok())
+                    .and_then(|index| workbook.book_views.as_mut()?.workbook_views.get_mut(index));
+                if let Some(view) = view {
+                    view.ext_lst.get_or_insert(fragment);
+                }
+            }
+        }
+    }
+    Ok(workbook)
+}
+
+/// Fill `extra_attributes` from the root element of `xml`, and take the main
+/// namespace from the root's own prefix when it has one, because the model is
+/// written without prefixes.
+fn read_root_attributes(xml: &str, workbook: &mut WorkbookXml) -> Result<(), DeError> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let (prefix, attributes) = loop {
+        match reader.read_event()? {
+            Event::Start(root) | Event::Empty(root) => {
+                let prefix = name_prefix(root.name().as_ref()).map(str::to_string);
+                break (prefix, read_attributes(&root, false)?);
+            }
+            Event::Eof => return Ok(()),
+            _ => {}
+        }
+    };
+    let namespace_of = |prefix: &str| {
+        attributes
+            .iter()
+            .find(|(name, _)| name.strip_prefix("xmlns:") == Some(prefix))
+            .map(|(_, uri)| uri)
+    };
+    if let Some(uri) = prefix.as_deref().and_then(namespace_of) {
+        workbook.xmlns.clone_from(uri);
+    }
+    workbook.extra_attributes = attributes
+        .iter()
+        .filter(|(name, _)| name != "xmlns" && name != "xmlns:r")
+        .filter_map(|(name, value)| {
+            let Some(prefix) = name_prefix(name) else {
+                return Some((name.clone(), value.clone()));
+            };
+            namespace_of(prefix)?;
+            // The lists of ignorable and required namespaces name prefixes.
+            if !matches!(local_name(name), "Ignorable" | "MustUnderstand") {
+                return Some((name.clone(), value.clone()));
+            }
+            let declared: Vec<&str> = value
+                .split_whitespace()
+                .filter(|listed| namespace_of(listed).is_some())
+                .collect();
+            (!declared.is_empty()).then(|| (name.clone(), declared.join(" ")))
+        })
+        .collect();
+    Ok(())
+}
+
+impl WorkbookXml {
+    /// The workbook's extension list. Its `ext` children are told apart by their
+    /// `uri` attribute.
+    pub fn ext_lst(&self) -> Option<&XmlFragment> {
+        self.ext_lst.as_ref()
+    }
+
+    /// Write the foreign children that follow the child named `anchor`.
+    fn serialize_foreign<M: SerializeMap>(
+        &self,
+        map: &mut M,
+        anchor: &str,
+    ) -> Result<(), M::Error> {
+        for (_, fragment) in self.foreign_children.iter().filter(|(a, _)| a == anchor) {
+            map.serialize_entry(&fragment.name, fragment)?;
+        }
+        Ok(())
+    }
+
+    /// Write one optional child and the foreign children that follow it. These
+    /// are written also when the child itself is absent.
+    fn serialize_child<M: SerializeMap, T: Serialize>(
+        &self,
+        map: &mut M,
+        name: &str,
+        child: Option<&T>,
+    ) -> Result<(), M::Error> {
+        if let Some(child) = child {
+            map.serialize_entry(name, child)?;
+        }
+        self.serialize_foreign(map, name)
+    }
+}
+
+impl Serialize for WorkbookXml {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Attribute and element names that come from the source need a map; the
+        // newtype supplies the root element's name.
+        serializer.serialize_newtype_struct("workbook", &WorkbookContent(self))
+    }
+}
+
+/// Attributes and children of the root element.
+struct WorkbookContent<'a>(&'a WorkbookXml);
+
+impl Serialize for WorkbookContent<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wb = self.0;
+        let recovery = (!wb.file_recovery_pr.is_empty()).then_some(&wb.file_recovery_pr);
+        let mut state = serializer.serialize_map(None)?;
+        let map = &mut state;
+        map.serialize_entry("@xmlns", &wb.xmlns)?;
+        map.serialize_entry("@xmlns:r", &wb.xmlns_r)?;
+        for (name, value) in &wb.extra_attributes {
+            map.serialize_entry(&format!("@{name}"), value)?;
+        }
+        wb.serialize_foreign(map, "")?;
+        wb.serialize_child(map, "fileVersion", wb.file_version.as_ref())?;
+        wb.serialize_child(map, "fileSharing", wb.file_sharing.as_ref())?;
+        wb.serialize_child(map, "workbookPr", wb.workbook_pr.as_ref())?;
+        wb.serialize_child(map, "workbookProtection", wb.workbook_protection.as_ref())?;
+        wb.serialize_child(map, "bookViews", wb.book_views.as_ref())?;
+        wb.serialize_child(map, "sheets", Some(&wb.sheets))?;
+        wb.serialize_child(map, "functionGroups", wb.function_groups.as_ref())?;
+        wb.serialize_child(map, "externalReferences", wb.external_references.as_ref())?;
+        wb.serialize_child(map, "definedNames", wb.defined_names.as_ref())?;
+        wb.serialize_child(map, "calcPr", wb.calc_pr.as_ref())?;
+        wb.serialize_child(map, "oleSize", wb.ole_size.as_ref())?;
+        wb.serialize_child(
+            map,
+            "customWorkbookViews",
+            wb.custom_workbook_views.as_ref(),
+        )?;
+        wb.serialize_child(map, "pivotCaches", wb.pivot_caches.as_ref())?;
+        wb.serialize_child(map, "smartTagPr", wb.smart_tag_pr.as_ref())?;
+        wb.serialize_child(map, "smartTagTypes", wb.smart_tag_types.as_ref())?;
+        wb.serialize_child(map, "webPublishing", wb.web_publishing.as_ref())?;
+        wb.serialize_child(map, "fileRecoveryPr", recovery)?;
+        wb.serialize_child(map, "webPublishObjects", wb.web_publish_objects.as_ref())?;
+        // The core writer still adds the extension list as text, so writing
+        // `ext_lst` here would duplicate it.
+        wb.serialize_foreign(map, "extLst")?;
+        state.end()
+    }
 }
 
 /// File version information.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FileVersion {
     #[serde(rename = "@appName", skip_serializing_if = "Option::is_none")]
     pub app_name: Option<String>,
@@ -251,6 +572,42 @@ pub struct BookViews {
 /// Individual workbook view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorkbookView {
+    /// Window visibility: `visible`, `hidden` or `veryHidden`.
+    #[serde(rename = "@visibility", skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+
+    #[serde(
+        rename = "@minimized",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub minimized: Option<bool>,
+
+    #[serde(
+        rename = "@showHorizontalScroll",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub show_horizontal_scroll: Option<bool>,
+
+    #[serde(
+        rename = "@showVerticalScroll",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub show_vertical_scroll: Option<bool>,
+
+    #[serde(
+        rename = "@showSheetTabs",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub show_sheet_tabs: Option<bool>,
+
     #[serde(rename = "@xWindow", skip_serializing_if = "Option::is_none")]
     pub x_window: Option<i32>,
 
@@ -263,8 +620,42 @@ pub struct WorkbookView {
     #[serde(rename = "@windowHeight", skip_serializing_if = "Option::is_none")]
     pub window_height: Option<u32>,
 
+    /// Width of the sheet tabs relative to the scroll bar, in thousandths.
+    #[serde(
+        rename = "@tabRatio",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub tab_ratio: Option<u32>,
+
+    /// Zero-based index of the first sheet tab in view.
+    #[serde(
+        rename = "@firstSheet",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub first_sheet: Option<u32>,
+
     #[serde(rename = "@activeTab", skip_serializing_if = "Option::is_none")]
     pub active_tab: Option<u32>,
+
+    #[serde(
+        rename = "@autoFilterDateGrouping",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub auto_filter_date_grouping: Option<bool>,
+
+    /// Extension list, filled by [`parse_workbook_xml`].
+    #[serde(
+        rename = "extLst",
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ext_lst: Option<XmlFragment>,
 }
 
 /// Sheets container.
@@ -342,6 +733,73 @@ pub struct DefinedName {
     )]
     pub hidden: Option<bool>,
 
+    #[serde(rename = "@customMenu", skip_serializing_if = "Option::is_none")]
+    pub custom_menu: Option<String>,
+
+    #[serde(rename = "@description", skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    /// Help topic of the name.
+    #[serde(rename = "@help", skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+
+    #[serde(rename = "@statusBar", skip_serializing_if = "Option::is_none")]
+    pub status_bar: Option<String>,
+
+    /// The name refers to a user-defined function.
+    #[serde(
+        rename = "@function",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub function: Option<bool>,
+
+    /// The name refers to a VBA procedure.
+    #[serde(
+        rename = "@vbProcedure",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub vb_procedure: Option<bool>,
+
+    /// The name refers to an Excel 4.0 macro.
+    #[serde(
+        rename = "@xlm",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub xlm: Option<bool>,
+
+    #[serde(
+        rename = "@functionGroupId",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub function_group_id: Option<u32>,
+
+    #[serde(rename = "@shortcutKey", skip_serializing_if = "Option::is_none")]
+    pub shortcut_key: Option<String>,
+
+    #[serde(
+        rename = "@publishToServer",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub publish_to_server: Option<bool>,
+
+    #[serde(
+        rename = "@workbookParameter",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_bool"
+    )]
+    pub workbook_parameter: Option<bool>,
+
     /// The formula/reference value (element text content). An element with
     /// no text, such as `<definedName name="x"/>`, reads as an empty string.
     #[serde(rename = "$value", default)]
@@ -353,6 +811,12 @@ pub struct DefinedName {
 pub struct WorkbookProtection {
     #[serde(rename = "@workbookPassword", skip_serializing_if = "Option::is_none")]
     pub workbook_password: Option<String>,
+
+    #[serde(
+        rename = "@workbookPasswordCharacterSet",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workbook_password_character_set: Option<String>,
 
     #[serde(
         rename = "@lockStructure",
@@ -380,6 +844,66 @@ pub struct WorkbookProtection {
         deserialize_with = "crate::boolean::deserialize_option"
     )]
     pub lock_revision: Option<bool>,
+
+    #[serde(
+        rename = "@revisionsPasswordCharacterSet",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revisions_password_character_set: Option<String>,
+
+    /// Hash algorithm of the structure password, for example `SHA-512`.
+    #[serde(
+        rename = "@workbookAlgorithmName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workbook_algorithm_name: Option<String>,
+
+    /// Base64 hash of the structure password.
+    #[serde(rename = "@workbookHashValue", skip_serializing_if = "Option::is_none")]
+    pub workbook_hash_value: Option<String>,
+
+    /// Base64 salt of the structure password.
+    #[serde(rename = "@workbookSaltValue", skip_serializing_if = "Option::is_none")]
+    pub workbook_salt_value: Option<String>,
+
+    /// Hash iterations of the structure password.
+    #[serde(
+        rename = "@workbookSpinCount",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub workbook_spin_count: Option<u32>,
+
+    /// Hash algorithm of the revision password, for example `SHA-512`.
+    #[serde(
+        rename = "@revisionsAlgorithmName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revisions_algorithm_name: Option<String>,
+
+    /// Base64 hash of the revision password.
+    #[serde(
+        rename = "@revisionsHashValue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revisions_hash_value: Option<String>,
+
+    /// Base64 salt of the revision password.
+    #[serde(
+        rename = "@revisionsSaltValue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revisions_salt_value: Option<String>,
+
+    /// Hash iterations of the revision password.
+    #[serde(
+        rename = "@revisionsSpinCount",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "lenient_u32"
+    )]
+    pub revisions_spin_count: Option<u32>,
 }
 
 /// Calculation properties.
@@ -496,6 +1020,7 @@ impl Default for WorkbookXml {
         Self {
             xmlns: namespaces::SPREADSHEET_ML.to_string(),
             xmlns_r: namespaces::RELATIONSHIPS.to_string(),
+            extra_attributes: Vec::new(),
             file_version: None,
             file_sharing: None,
             workbook_pr: None,
@@ -509,11 +1034,20 @@ impl Default for WorkbookXml {
                     r_id: "rId1".to_string(),
                 }],
             },
+            function_groups: None,
             external_references: None,
             defined_names: None,
             calc_pr: None,
             ole_size: None,
+            custom_workbook_views: None,
             pivot_caches: None,
+            smart_tag_pr: None,
+            smart_tag_types: None,
+            web_publishing: None,
+            file_recovery_pr: Vec::new(),
+            web_publish_objects: None,
+            ext_lst: None,
+            foreign_children: Vec::new(),
         }
     }
 }
@@ -647,6 +1181,7 @@ mod tests {
                     window_width: Some(28800),
                     window_height: Some(12210),
                     active_tab: Some(0),
+                    ..Default::default()
                 }],
             }),
             sheets: Sheets {
@@ -834,6 +1369,7 @@ mod tests {
             lock_windows: Some(false),
             revisions_password: Some("1234".to_string()),
             lock_revision: Some(true),
+            ..Default::default()
         };
         let xml = quick_xml::se::to_string(&prot).unwrap();
         let parsed: WorkbookProtection = quick_xml::de::from_str(&xml).unwrap();
@@ -926,5 +1462,208 @@ mod tests {
         assert_eq!(names[0].value, "");
         assert_eq!(names[1].value.trim(), "");
         assert_eq!(names[2].value, "Sheet1!$A$1");
+    }
+
+    /// The document as a tree that ignores what a rewrite may change: attribute
+    /// order, boolean spelling and namespace declarations below the root.
+    fn tree(xml: &str) -> XmlFragment {
+        let mut reader = quick_xml::Reader::from_reader(xml.as_bytes());
+        let options = CaptureOptions {
+            max_depth: MAX_FRAGMENT_DEPTH,
+            keep_whitespace_text: false,
+        };
+        let mut root = loop {
+            if let Event::Start(start) = reader.read_event().unwrap() {
+                break crate::raw::capture_fragment(&mut reader, &start, false, 1, options)
+                    .unwrap();
+            }
+        };
+        let mut at_root = true;
+        root.for_each_mut(&mut |element| {
+            if !at_root {
+                element
+                    .attributes
+                    .retain(|(name, _)| !name.starts_with("xmlns"));
+            }
+            at_root = false;
+            for (_, value) in &mut element.attributes {
+                match value.as_str() {
+                    "true" => *value = "1".to_string(),
+                    "false" => *value = "0".to_string(),
+                    _ => {}
+                }
+            }
+            element.attributes.sort();
+        });
+        root
+    }
+
+    /// The workbook part of the package fidelity fixture, extended to every
+    /// CT_Workbook child and the markup that current Excel versions add.
+    const RICH_WORKBOOK: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+ xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x15 xr"
+ xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+ xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" conformance="transitional">
+<fileVersion appName="xl" lastEdited="7" lowestEdited="7" rupBuild="22228"/>
+<fileSharing readOnlyRecommended="1" userName="owner"/>
+<workbookPr codeName="ThisWorkbook" defaultThemeVersion="166925"/>
+<mc:AlternateContent><mc:Choice Requires="x15"><x15ac:absPath url="C:\Reports\" xmlns:x15ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac"/></mc:Choice></mc:AlternateContent>
+<xr:revisionPtr revIDLastSave="0" documentId="8_{00000000-0000-0000-0000-0000000000B1}"/>
+<workbookProtection workbookAlgorithmName="SHA-512" workbookHashValue="aGFzaA==" workbookSaltValue="c2FsdA==" workbookSpinCount="100000" lockWindows="1" revisionsAlgorithmName="SHA-256" revisionsHashValue="cmV2" revisionsSaltValue="c2FsdDI=" revisionsSpinCount="50000" lockRevision="1" workbookPasswordCharacterSet="UTF-16" revisionsPasswordCharacterSet="UTF-8"/>
+<bookViews><workbookView xWindow="120" yWindow="60" windowWidth="24000" windowHeight="12000" tabRatio="700" firstSheet="1" activeTab="1" showSheetTabs="0"/><workbookView visibility="hidden" minimized="1" showHorizontalScroll="0" showVerticalScroll="0" autoFilterDateGrouping="0"><extLst><ext uri="{VIEW}"><x15:view kind="a"/></ext></extLst></workbookView></bookViews>
+<sheets>
+<sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/>
+</sheets>
+<functionGroups builtInGroupCount="17"><functionGroup name="Reports"/></functionGroups>
+<externalReferences><externalReference r:id="rId5"/></externalReferences>
+<definedNames>
+<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Data!$A$1:$B$4</definedName>
+<definedName name="RunReport" comment="Entry point" description="Builds the report" function="1" vbProcedure="1" functionGroupId="14" shortcutKey="k">Data!$A$1</definedName>
+<definedName name="Legacy" customMenu="Menu" help="Topic" statusBar="Working" xlm="1" publishToServer="1" workbookParameter="1">Data!$B$1</definedName>
+</definedNames>
+<calcPr calcId="191029" iterate="1" iterateCount="50"/>
+<oleSize ref="A1:C3"/>
+<customWorkbookViews><customWorkbookView name="Review" guid="{00000000-0000-0000-0000-0000000000A1}" maximized="1" windowWidth="1600" windowHeight="900" tabRatio="600" activeSheetId="1"/></customWorkbookViews>
+<pivotCaches><pivotCache cacheId="1" r:id="rId10"/></pivotCaches>
+<smartTagPr embed="1" show="none"/>
+<smartTagTypes><smartTagType namespaceUri="urn:tags" name="place"/></smartTagTypes>
+<webPublishing css="0" codePage="1252"/>
+<fileRecoveryPr autoRecover="0"/><fileRecoveryPr repairLoad="1"/>
+<webPublishObjects count="1"><webPublishObject id="1" divId="a" destinationFile="out.htm"/></webPublishObjects>
+<extLst>
+<ext uri="{46BE6895-7355-4a93-B00E-2C351335B9C9}"><x15:slicerCaches xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:slicerCache r:id="rId11"/></x15:slicerCaches></ext>
+<ext uri="{140A7094-0E35-4892-8432-C4D2E57EDEB5}"><x15:workbookPr chartTrackingRefBase="1"/></ext>
+</extLst>
+</workbook>"#;
+
+    #[test]
+    fn parsed_workbook_is_rewritten_without_loss_in_schema_order() {
+        let workbook = parse_workbook_xml(RICH_WORKBOOK).unwrap();
+        let written = quick_xml::se::to_string(&workbook).unwrap();
+
+        let mut expected = tree(RICH_WORKBOOK);
+        let ext_lst = expected.children.pop();
+        assert_eq!(tree(&written), expected);
+
+        // The extension list stays with the caller, able to stand alone.
+        let kept = workbook.ext_lst().unwrap().to_xml_string();
+        assert_eq!(
+            ext_lst,
+            Some(crate::raw::XmlFragmentChild::Element(tree_below(&kept)))
+        );
+        let uris: Vec<_> = workbook
+            .ext_lst()
+            .unwrap()
+            .children_named("ext")
+            .filter_map(|ext| ext.attr("uri"))
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "{46BE6895-7355-4a93-B00E-2C351335B9C9}",
+                "{140A7094-0E35-4892-8432-C4D2E57EDEB5}"
+            ]
+        );
+        assert!(kept.contains(
+            "xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\""
+        ));
+
+        let mut reparsed = parse_workbook_xml(&written).unwrap();
+        reparsed.ext_lst.clone_from(&workbook.ext_lst);
+        assert_eq!(reparsed, workbook);
+    }
+
+    /// [`tree`] of an element that is not the document root in the source.
+    fn tree_below(xml: &str) -> XmlFragment {
+        let mut element = tree(xml);
+        element
+            .attributes
+            .retain(|(name, _)| !name.starts_with("xmlns"));
+        element
+    }
+
+    #[test]
+    fn password_hashes_survive_plain_serde() {
+        let xml = r#"<workbookProtection lockStructure="true" workbookAlgorithmName="SHA-512" workbookHashValue="aGFzaA==" workbookSaltValue="c2FsdA==" workbookSpinCount="100000"/>"#;
+        let protection: WorkbookProtection = quick_xml::de::from_str(xml).unwrap();
+        assert_eq!(protection.workbook_spin_count, Some(100_000));
+        let written = quick_xml::se::to_string(&protection).unwrap();
+        for attribute in [
+            "workbookAlgorithmName=\"SHA-512\"",
+            "workbookHashValue=\"aGFzaA==\"",
+            "workbookSaltValue=\"c2FsdA==\"",
+            "workbookSpinCount=\"100000\"",
+        ] {
+            assert!(written.contains(attribute), "{attribute} in {written}");
+        }
+    }
+
+    #[test]
+    fn prefixed_root_is_rewritten_in_its_own_namespace() {
+        let xml = r#"<x:workbook xmlns:x="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="Data" sheetId="1" rel:id="rId1"/></x:sheets><x:customWorkbookViews><x:customWorkbookView name="Review"/></x:customWorkbookViews></x:workbook>"#;
+        let workbook = parse_workbook_xml(xml).unwrap();
+        assert_eq!(workbook.sheets.sheets[0].r_id, "rId1");
+        assert_eq!(
+            workbook.xmlns,
+            "http://purl.oclc.org/ooxml/spreadsheetml/main"
+        );
+        let written = quick_xml::se::to_string(&workbook).unwrap();
+        assert!(written.starts_with("<workbook xmlns=\"http://purl.oclc.org/"));
+        let views = parse_workbook_xml(&written)
+            .unwrap()
+            .custom_workbook_views
+            .unwrap();
+        assert_eq!(views.children_named("customWorkbookView").count(), 1);
+    }
+
+    #[test]
+    fn undeclared_prefixes_are_not_kept_on_the_root() {
+        let xml = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x15="urn:x15" mc:Ignorable="x15 gone" gone:mark="1"><sheets><sheet name="Data" sheetId="1" id="rId1"/></sheets></workbook>"#;
+        let workbook = parse_workbook_xml(xml).unwrap();
+        let kept: Vec<(&str, &str)> = workbook
+            .extra_attributes
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (
+                    "xmlns:mc",
+                    "http://schemas.openxmlformats.org/markup-compatibility/2006"
+                ),
+                ("xmlns:x15", "urn:x15"),
+                ("mc:Ignorable", "x15"),
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_children_are_written_when_their_anchor_is_gone() {
+        let mut workbook = parse_workbook_xml(RICH_WORKBOOK).unwrap();
+        workbook.workbook_pr = None;
+        let written = quick_xml::se::to_string(&workbook).unwrap();
+        let order: Vec<_> = ["<fileSharing", "<mc:Alt", "<xr:rev", "<workbookProtection"]
+            .iter()
+            .map(|name| written.find(name).unwrap())
+            .collect();
+        assert!(order.is_sorted(), "{written}");
+    }
+
+    #[test]
+    fn unreadable_values_of_optional_attributes_read_as_absent() {
+        let view: WorkbookView = quick_xml::de::from_str(
+            r#"<workbookView tabRatio="60%" firstSheet="-1" showSheetTabs="maybe" activeTab="1"/>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            view,
+            WorkbookView {
+                active_tab: Some(1),
+                ..Default::default()
+            }
+        );
     }
 }
