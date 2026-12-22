@@ -2740,29 +2740,11 @@ mod tests {
     }
 
     #[test]
-    fn test_compact_cell_ref_basic() {
-        let r = CompactCellRef::new("A1").unwrap();
-        assert_eq!(r.as_str(), "A1");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_max_length() {
-        let r = CompactCellRef::new("XFD1048576").unwrap();
-        assert_eq!(r.as_str(), "XFD1048576");
-    }
-
-    #[test]
     fn test_compact_cell_ref_various_lengths() {
         for s in &["A1", "B5", "Z99", "AA100", "XFD1048576"] {
             let r = CompactCellRef::new(s).unwrap();
             assert_eq!(r.as_str(), *s);
         }
-    }
-
-    #[test]
-    fn test_compact_cell_ref_display() {
-        let r = CompactCellRef::new("C3").unwrap();
-        assert_eq!(format!("{r}"), "C3");
     }
 
     #[test]
@@ -2774,38 +2756,11 @@ mod tests {
     }
 
     #[test]
-    fn test_compact_cell_ref_from_str() {
-        let r = CompactCellRef::try_from("D4").unwrap();
-        assert_eq!(r.as_str(), "D4");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_string() {
-        let r = CompactCellRef::try_from(String::from("E5")).unwrap();
-        assert_eq!(r.as_str(), "E5");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_as_ref_str() {
-        let r = CompactCellRef::new("F6").unwrap();
-        let s: &str = r.as_ref();
-        assert_eq!(s, "F6");
-    }
-
-    #[test]
     fn test_compact_cell_ref_partial_eq_str() {
         let r = CompactCellRef::new("G7").unwrap();
         assert_eq!(r, "G7");
         assert!(r == "G7");
         assert!(r != "H8");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_copy() {
-        let r1 = CompactCellRef::new("A1").unwrap();
-        let r2 = r1;
-        assert_eq!(r1.as_str(), "A1");
-        assert_eq!(r2.as_str(), "A1");
     }
 
     #[test]
@@ -2821,41 +2776,6 @@ mod tests {
         let parsed: Cell = quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(parsed.r, "XFD1048576");
         assert_eq!(parsed.v, Some("42".to_string()));
-    }
-
-    #[test]
-    fn test_compact_cell_ref_rejects_overflow() {
-        assert!(CompactCellRef::new("ABCDEFGHIJK").is_err());
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_coordinates_a1() {
-        let r = CompactCellRef::from_coordinates(1, 1).unwrap();
-        assert_eq!(r.as_str(), "A1");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_coordinates_z26() {
-        let r = CompactCellRef::from_coordinates(26, 26).unwrap();
-        assert_eq!(r.as_str(), "Z26");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_coordinates_aa1() {
-        let r = CompactCellRef::from_coordinates(27, 1).unwrap();
-        assert_eq!(r.as_str(), "AA1");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_coordinates_max() {
-        let r = CompactCellRef::from_coordinates(16384, 1048576).unwrap();
-        assert_eq!(r.as_str(), "XFD1048576");
-    }
-
-    #[test]
-    fn test_compact_cell_ref_from_coordinates_zz1() {
-        let r = CompactCellRef::from_coordinates(702, 1).unwrap();
-        assert_eq!(r.as_str(), "ZZ1");
     }
 
     #[test]

@@ -16,8 +16,8 @@ use quick_xml::name::{
     LocalName, Namespace, NamespaceError, Prefix, PrefixDeclaration, QName, ResolveResult,
 };
 
-/// Namespace permanently bound to the `xml` prefix.
-const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+use crate::namespaces;
+
 /// Namespace permanently bound to the `xmlns` prefix.
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
@@ -93,7 +93,7 @@ impl NamespaceResolver {
             let prefix = match attribute.key.as_namespace_binding() {
                 Some(PrefixDeclaration::Default) => String::new(),
                 Some(PrefixDeclaration::Named("xml")) => {
-                    if namespace != XML_NAMESPACE {
+                    if namespace != namespaces::XML {
                         return Err(
                             NamespaceError::InvalidXmlPrefixBind(namespace.to_owned()).into()
                         );
@@ -104,7 +104,7 @@ impl NamespaceResolver {
                     return Err(NamespaceError::InvalidXmlnsPrefixBind(namespace.to_owned()).into());
                 }
                 Some(PrefixDeclaration::Named(prefix)) => {
-                    if namespace == XML_NAMESPACE {
+                    if namespace == namespaces::XML {
                         return Err(NamespaceError::InvalidPrefixForXml(prefix.to_owned()).into());
                     }
                     if namespace == XMLNS_NAMESPACE {
@@ -151,7 +151,7 @@ impl NamespaceResolver {
         };
         let prefix = prefix.into_inner();
         if prefix == "xml" {
-            return ResolveResult::Bound(Namespace(XML_NAMESPACE));
+            return ResolveResult::Bound(Namespace(namespaces::XML));
         }
         if prefix == "xmlns" {
             return ResolveResult::Bound(Namespace(XMLNS_NAMESPACE));

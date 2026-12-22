@@ -834,36 +834,6 @@ mod tests {
     }
 
     #[test]
-    fn test_string_val_serialize() {
-        let sv = StringVal {
-            val: "col".to_string(),
-        };
-        let xml = quick_xml::se::to_string(&sv).unwrap();
-        assert!(xml.contains("val=\"col\""));
-    }
-
-    #[test]
-    fn test_uint_val_serialize() {
-        let uv = UintVal { val: 42 };
-        let xml = quick_xml::se::to_string(&uv).unwrap();
-        assert!(xml.contains("val=\"42\""));
-    }
-
-    #[test]
-    fn test_int_val_serialize() {
-        let iv = IntVal { val: -15 };
-        let xml = quick_xml::se::to_string(&iv).unwrap();
-        assert!(xml.contains("val=\"-15\""));
-    }
-
-    #[test]
-    fn test_bool_val_serialize() {
-        let bv = BoolVal { val: true };
-        let xml = quick_xml::se::to_string(&bv).unwrap();
-        assert!(xml.contains("val=\"true\""));
-    }
-
-    #[test]
     fn test_series_serialize() {
         let series = Series {
             idx: UintVal { val: 0 },

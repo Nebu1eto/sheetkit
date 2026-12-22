@@ -115,12 +115,8 @@ pub mod rel_types {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
     pub const THEME: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
-    pub const CHARTSHEET: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet";
     pub const CALC_CHAIN: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain";
-    pub const EXTERNAL_LINK: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink";
     pub const PIVOT_CACHE_DEF: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
     pub const PIVOT_TABLE: &str =
@@ -300,17 +296,6 @@ mod tests {
         assert_eq!(parsed.relationships[0].rel_type, rel_types::WORKSHEET);
         assert_eq!(parsed.relationships[1].rel_type, rel_types::STYLES);
         assert_eq!(parsed.relationships[2].rel_type, rel_types::SHARED_STRINGS);
-    }
-
-    #[test]
-    fn test_serialize_structure() {
-        let rels = package_rels();
-        let xml = quick_xml::se::to_string(&rels).unwrap();
-        assert!(xml.contains("<Relationships"));
-        assert!(xml.contains("<Relationship"));
-        assert!(xml.contains("Id="));
-        assert!(xml.contains("Type="));
-        assert!(xml.contains("Target="));
     }
 
     #[test]

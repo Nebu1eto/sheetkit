@@ -54,7 +54,7 @@ pub fn serialize_core_properties(props: &CoreProperties) -> String {
     root.push_attribute(("xmlns:cp", namespaces::CORE_PROPERTIES));
     root.push_attribute(("xmlns:dc", namespaces::DC));
     root.push_attribute(("xmlns:dcterms", namespaces::DC_TERMS));
-    root.push_attribute(("xmlns:dcmitype", DC_MITYPE));
+    root.push_attribute(("xmlns:dcmitype", namespaces::DC_MITYPE));
     root.push_attribute(("xmlns:xsi", namespaces::XSI));
     writer.write_event(Event::Start(root)).unwrap();
 
@@ -211,9 +211,6 @@ pub fn deserialize_core_properties(xml: &str) -> Result<CoreProperties, String> 
 
     Ok(props)
 }
-
-// DCMI Type namespace (not in namespaces.rs because it's only used here)
-const DC_MITYPE: &str = "http://purl.org/dc/dcmitype/";
 
 /// Extended (application) properties (`docProps/app.xml`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

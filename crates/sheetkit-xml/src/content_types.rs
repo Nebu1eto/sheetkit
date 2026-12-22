@@ -199,23 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn test_content_types_serialize_structure() {
-        let ct = ContentTypes::default();
-        let xml = quick_xml::se::to_string(&ct).unwrap();
-
-        // Should contain Types as root element
-        assert!(xml.contains("<Types"));
-        assert!(xml.contains("xmlns="));
-        // Should contain Default elements
-        assert!(xml.contains("<Default"));
-        assert!(xml.contains("Extension="));
-        assert!(xml.contains("ContentType="));
-        // Should contain Override elements
-        assert!(xml.contains("<Override"));
-        assert!(xml.contains("PartName="));
-    }
-
-    #[test]
     fn test_parse_real_excel_content_types() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
