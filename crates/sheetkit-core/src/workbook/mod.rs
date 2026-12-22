@@ -773,10 +773,15 @@ impl Workbook {
             }
         }
         let ws = self.parse_sheet_source(idx, None)?;
+        self.hold_complete_sheet(idx, ws);
+        Ok(())
+    }
+
+    /// Keep `ws`, which has all rows of the sheet at `idx`, as its model.
+    fn hold_complete_sheet(&mut self, idx: usize, ws: WorksheetXml) {
         self.forget_shared_formulas(idx);
         self.worksheets[idx].1 = initialized_lock(ws);
         self.sheet_materialized[idx] = true;
-        Ok(())
     }
 
     /// Hydrate if needed and return a mutable reference to the worksheet

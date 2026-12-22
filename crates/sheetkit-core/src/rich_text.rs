@@ -6,6 +6,7 @@
 
 use sheetkit_xml::shared_strings::{BoolVal, Color, FontName, FontSize, RPr, Si, R, T};
 
+use crate::color::parse_argb;
 use crate::error::{Error, Result};
 
 /// A single formatted text segment within a rich text cell.
@@ -21,7 +22,10 @@ pub struct RichTextRun {
     pub bold: bool,
     /// Whether the text is italic.
     pub italic: bool,
-    /// Font color as an RGB hex string (e.g., "#FF0000").
+    /// Font color as `RRGGBB` or `AARRGGBB` hex digits, with or without a
+    /// leading `#` (e.g., "#FF0000"). It is stored as eight upper-case digits.
+    /// Reading returns the text of the file, which a setter rejects when it is
+    /// not such a color; replace or clear it before writing the run again.
     pub color: Option<String>,
 }
 
@@ -47,6 +51,9 @@ pub(crate) fn validate_run_sizes(runs: &[RichTextRun]) -> Result<()> {
 }
 
 /// Convert a high-level [`RichTextRun`] into an XML `<r>` element.
+///
+/// The color is written in the form of [`parse_argb`]. Text that is not a
+/// color is kept; the workbook setters reject it before they get here.
 pub fn run_to_xml(run: &RichTextRun) -> R {
     let has_formatting =
         run.bold || run.italic || run.font.is_some() || run.size.is_some() || run.color.is_some();
@@ -65,7 +72,7 @@ pub fn run_to_xml(run: &RichTextRun) -> R {
                 None
             },
             color: run.color.as_ref().map(|rgb| Color {
-                rgb: Some(rgb.clone()),
+                rgb: Some(parse_argb(rgb).unwrap_or_else(|_| rgb.clone())),
                 ..Default::default()
             }),
             sz: run.size.map(|val| FontSize { val }),
@@ -201,7 +208,7 @@ mod tests {
             size: Some(12.0),
             bold: true,
             italic: true,
-            color: Some("#FF0000".to_string()),
+            color: Some("FFFF0000".to_string()),
         };
         let xml_r = run_to_xml(&original);
         let back = xml_to_run(&xml_r);

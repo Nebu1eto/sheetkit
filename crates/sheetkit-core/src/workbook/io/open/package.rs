@@ -3,10 +3,7 @@
 
 use super::core_parts::parse_source_part;
 use super::*;
-use crate::cfb_util::{cfb_bytes_fat_is_bounded, CfbBytes};
-
-/// First bytes of a CFB (OLE compound file) container.
-const CFB_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+use crate::cfb_util::{cfb_bytes_fat_is_bounded, CfbBytes, CFB_MAGIC};
 
 /// Fail when the input is a CFB container instead of a ZIP package.
 ///
@@ -22,10 +19,10 @@ where
     B: CfbBytes + ?Sized,
     R: std::io::Read + std::io::Seek,
 {
-    let mut signature = [0u8; CFB_SIGNATURE.len()];
-    if bytes.byte_len() < CFB_SIGNATURE.len() as u64
+    let mut signature = [0u8; CFB_MAGIC.len()];
+    if bytes.byte_len() < CFB_MAGIC.len() as u64
         || bytes.read_exact_at(0, &mut signature).is_err()
-        || signature != CFB_SIGNATURE
+        || signature != CFB_MAGIC
     {
         return Ok(());
     }

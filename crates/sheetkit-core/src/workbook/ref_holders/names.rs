@@ -136,10 +136,12 @@ impl Workbook {
     /// sheet at `except`, which is about to go.
     ///
     /// An error changes nothing: everything that names a sheet is loaded and the
-    /// edit is tried before the first change. Besides unreadable parts, sheets
-    /// that are not in memory as a whole are a reason to refuse, when they name
-    /// the sheet: the rows behind the `sheet_rows` limit and streamed rows.
-    /// Charts that cannot be read stay as they are.
+    /// edit is tried before the first change. Besides unreadable parts, streamed
+    /// rows that name the sheet are a reason to refuse. Charts that cannot be
+    /// read stay as they are.
+    ///
+    /// With a `sheet_rows` limit, the sheets that `edit` changes are loaded with
+    /// all of their rows and the others keep the limit.
     ///
     /// Call [`Self::apply_sheet_names`] after this succeeded.
     pub(in crate::workbook) fn check_sheet_names(
@@ -148,15 +150,16 @@ impl Workbook {
         except: Option<usize>,
     ) -> Result<()> {
         self.check_streamed_names(edit, except)?;
+        let mut complete_sheets = Vec::new();
         for idx in (0..self.worksheets.len()).filter(|&idx| Some(idx) != except) {
-            let is_loaded = self.loaded_worksheet(idx).is_some();
-            if self.sheet_rows_limit.is_some() {
-                // Loading it would cut a sheet off that is to be saved whole.
-                if !is_loaded || !self.sheet_dirty.get(idx).copied().unwrap_or(true) {
-                    self.check_unread_rows(edit, idx)?;
-                }
-            } else if !is_loaded && self.source_may_name_a_sheet(idx)? {
+            let is_complete = self.loaded_worksheet(idx).is_some() && !self.holds_limited_rows(idx);
+            if is_complete || !self.source_may_name_a_sheet(idx)? {
+                continue;
+            }
+            if self.sheet_rows_limit.is_none() {
                 self.ensure_hydrated(idx)?;
+            } else if let Some(worksheet) = self.sheet_to_change(edit, idx)? {
+                complete_sheets.push((idx, worksheet));
             }
         }
         let tables = self.deferred_parts.entries(aux::AuxCategory::Tables);
@@ -164,7 +167,11 @@ impl Workbook {
             self.hydrate_tables()?;
         }
         self.load_linked_controls(None);
-        self.walk_holders(None, except, Pass::Check, edit)
+        self.walk_holders(None, except, Pass::Check, edit)?;
+        for (idx, worksheet) in complete_sheets {
+            self.hold_complete_sheet(idx, worksheet);
+        }
+        Ok(())
     }
 
     /// Carry out an edit that [`Self::check_sheet_names`] accepted.
@@ -196,15 +203,13 @@ impl Workbook {
         }
     }
 
-    /// Refuse `edit` when it changes a sheet of which only the first rows are
-    /// loaded. A save copies such a sheet from its source as long as it is
-    /// unchanged, and would lose the other rows after a change.
-    fn check_unread_rows(&self, edit: &mut SheetNameEdit, idx: usize) -> Result<()> {
-        let is_package_backed = self.sheet_package_backed.get(idx).copied();
-        if !is_package_backed.unwrap_or(false) || !self.source_may_name_a_sheet(idx)? {
-            return Ok(());
-        }
-        let mut worksheet = self.deserialize_package_sheet_for_save(idx)?;
+    /// The sheet at `idx` with all of its rows, if `edit` changes it.
+    fn sheet_to_change(
+        &self,
+        edit: &mut SheetNameEdit,
+        idx: usize,
+    ) -> Result<Option<WorksheetXml>> {
+        let mut worksheet = self.parse_sheet_source(idx, None)?;
         let mut walk = Walk {
             visitor: edit,
             pass: Pass::Check,
@@ -213,14 +218,7 @@ impl Workbook {
             changed: false,
         };
         walk.worksheet(&mut worksheet, idx, true, &mut Vec::new())?;
-        if walk.changed {
-            return Err(Error::InvalidArgument(format!(
-                "sheet '{}' refers to the sheet to rename or delete, but the workbook was opened \
-                 with sheet_rows and does not hold all of its rows",
-                self.worksheets[idx].0
-            )));
-        }
-        Ok(())
+        Ok(walk.changed.then_some(worksheet))
     }
 
     /// Refuse `edit` when it changes a formula in streamed rows, which are

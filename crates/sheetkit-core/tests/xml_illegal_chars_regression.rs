@@ -87,7 +87,7 @@ fn workbook_with_payload(payload: &str) -> Workbook {
             size: None,
             bold: true,
             italic: false,
-            color: Some(p.to_string()),
+            color: None,
         }],
     )
     .unwrap();
@@ -191,8 +191,8 @@ fn workbook_with_payload(payload: &str) -> Workbook {
             from_cell: "M12".into(),
             to_cell: "O15".into(),
             text: Some(p.into()),
-            fill_color: Some(p.into()),
-            line_color: Some(p.into()),
+            fill_color: None,
+            line_color: None,
             line_width: Some(1.0),
         },
     )

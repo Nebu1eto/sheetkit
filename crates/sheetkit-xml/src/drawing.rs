@@ -451,6 +451,20 @@ pub struct SolidFill {
 pub struct SrgbClr {
     #[serde(rename = "@val")]
     pub val: String,
+
+    #[serde(
+        rename(serialize = "a:alpha", deserialize = "alpha"),
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub alpha: Option<Alpha>,
+}
+
+/// Opacity of a color, in thousandths of a percent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alpha {
+    #[serde(rename = "@val")]
+    pub val: String,
 }
 
 /// Line properties.
@@ -608,6 +622,9 @@ mod tests {
                 solid_fill: Some(SolidFill {
                     srgb_clr: SrgbClr {
                         val: "FF0000".to_string(),
+                        alpha: Some(Alpha {
+                            val: "50196".to_string(),
+                        }),
                     },
                 }),
                 ln: Some(Ln {

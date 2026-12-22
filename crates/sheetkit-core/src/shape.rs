@@ -4,11 +4,12 @@
 //! and helpers for building the corresponding drawing XML structures.
 
 use sheetkit_xml::drawing::{
-    AExt, BodyPr, CNvPr, CNvSpPr, ClientData, Ln, LstStyle, MarkerType, NvSpPr, Offset, Paragraph,
-    PrstGeom, RunProperties, Shape, ShapeSpPr, SolidFill, SrgbClr, TextRun, TwoCellAnchor, TxBody,
-    Xfrm,
+    AExt, Alpha, BodyPr, CNvPr, CNvSpPr, ClientData, Ln, LstStyle, MarkerType, NvSpPr, Offset,
+    Paragraph, PrstGeom, RunProperties, Shape, ShapeSpPr, SolidFill, SrgbClr, TextRun,
+    TwoCellAnchor, TxBody, Xfrm,
 };
 
+use crate::color::parse_argb;
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::cell_name_to_coordinates;
 
@@ -130,9 +131,10 @@ pub struct ShapeConfig {
     pub to_cell: String,
     /// Optional text content displayed inside the shape.
     pub text: Option<String>,
-    /// Optional fill color as a hex string (e.g., `"4472C4"`).
+    /// Optional fill color as `RRGGBB` or `AARRGGBB` hex digits, with or
+    /// without a leading `#` (e.g., `"4472C4"`).
     pub fill_color: Option<String>,
-    /// Optional line/border color as a hex string (e.g., `"2F528F"`).
+    /// Optional line/border color in the same forms (e.g., `"2F528F"`).
     pub line_color: Option<String>,
     /// Optional line width in points. Converted to EMU internally.
     pub line_width: Option<f64>,
@@ -177,11 +179,27 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
     })
 }
 
+/// The solid fill of a color given as in [`ShapeConfig`]. An alpha other than
+/// `FF` becomes an `a:alpha` element, because `a:srgbClr` holds six digits.
+fn solid_fill(color: &str) -> Result<SolidFill> {
+    let argb = parse_argb(color)?;
+    let (alpha, rgb) = argb.split_at(2);
+    let alpha = u32::from_str_radix(alpha, 16)
+        .map_err(|_| Error::Internal("color alpha is not hexadecimal".to_string()))?;
+    Ok(SolidFill {
+        srgb_clr: SrgbClr {
+            val: rgb.to_string(),
+            alpha: (alpha != 255).then(|| Alpha {
+                val: ((alpha * 100_000 + 127) / 255).to_string(),
+            }),
+        },
+    })
+}
+
 /// Build the shape element of a config, without its position on the sheet.
 pub(crate) fn build_shape(config: &ShapeConfig, shape_id: u32) -> Result<Shape> {
-    let solid_fill = config.fill_color.as_ref().map(|color| SolidFill {
-        srgb_clr: SrgbClr { val: color.clone() },
-    });
+    let fill = config.fill_color.as_deref().map(solid_fill).transpose()?;
+    let line_fill = config.line_color.as_deref().map(solid_fill).transpose()?;
 
     if let Some(width) = config.line_width {
         if !(0.0..=MAX_LINE_WIDTH_POINTS).contains(&width) {
@@ -191,12 +209,10 @@ pub(crate) fn build_shape(config: &ShapeConfig, shape_id: u32) -> Result<Shape> 
         }
     }
 
-    let ln = if config.line_color.is_some() || config.line_width.is_some() {
+    let ln = if line_fill.is_some() || config.line_width.is_some() {
         Some(Ln {
             w: config.line_width.map(|pts| (pts * EMU_PER_POINT) as u64),
-            solid_fill: config.line_color.as_ref().map(|color| SolidFill {
-                srgb_clr: SrgbClr { val: color.clone() },
-            }),
+            solid_fill: line_fill,
         })
     } else {
         None
@@ -232,7 +248,7 @@ pub(crate) fn build_shape(config: &ShapeConfig, shape_id: u32) -> Result<Shape> 
             prst_geom: PrstGeom {
                 prst: config.shape_type.preset_name().to_string(),
             },
-            solid_fill,
+            solid_fill: fill,
             ln,
         },
         tx_body,
@@ -607,6 +623,21 @@ mod tests {
         let ln = shape.sp_pr.ln.as_ref().unwrap();
         assert_eq!(ln.w, Some(38100));
         assert!(ln.solid_fill.is_none());
+    }
+
+    #[test]
+    fn every_alpha_of_a_fill_color_can_be_read_back() {
+        for alpha in 0..=255_u32 {
+            let xml =
+                quick_xml::se::to_string(&solid_fill(&format!("#{alpha:02x}4472c4")).unwrap());
+            let read: SolidFill = quick_xml::de::from_str(&xml.unwrap()).unwrap();
+            assert_eq!(read.srgb_clr.val, "4472C4");
+            let opacity = read
+                .srgb_clr
+                .alpha
+                .map_or(100_000.0, |alpha| alpha.val.parse::<f64>().unwrap());
+            assert_eq!((opacity * 255.0 / 100_000.0).round(), f64::from(alpha));
+        }
     }
 
     #[test]

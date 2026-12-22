@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::error::{Error, Result};
+use crate::error::{Echo, Error, Result};
 use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use sheetkit_xml::table::{
@@ -441,8 +441,8 @@ pub(crate) fn validate_table_config(config: &TableConfig) -> Result<()> {
         }
         if !names.insert(column.name.to_lowercase()) {
             return Err(Error::InvalidArgument(format!(
-                "table column names must be unique ignoring case: {:?} is repeated",
-                column.name
+                "table column names must be unique ignoring case: \"{}\" is repeated",
+                Echo(&column.name)
             )));
         }
     }

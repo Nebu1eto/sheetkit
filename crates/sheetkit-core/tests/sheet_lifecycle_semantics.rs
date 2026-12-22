@@ -9,7 +9,7 @@ use std::io::Write as _;
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::control::FormControlConfig;
-use sheetkit_core::error::{Error, Result};
+use sheetkit_core::error::Error;
 use sheetkit_core::hyperlink::HyperlinkType;
 use sheetkit_core::pivot::{AggregateFunction, PivotDataField, PivotField, PivotTableConfig};
 use sheetkit_core::sheet::SheetVisibility;
@@ -489,6 +489,87 @@ fn only_the_active_sheet_is_selected() {
 }
 
 #[test]
+fn a_visible_sheet_replaces_a_deleted_active_one() {
+    use SheetVisibility::{Hidden, VeryHidden, Visible};
+    let shown = [Visible; 5];
+    let after = [Visible, Visible, Hidden, VeryHidden, Visible];
+    let before = [Visible, Hidden, VeryHidden, Visible, Hidden];
+    // The states of S0 to S4, the active and the deleted sheet, the new active one.
+    for (states, active, deleted, expected) in [
+        (shown, "S1", "S1", "S2"),
+        (shown, "S4", "S4", "S3"),
+        (after, "S1", "S1", "S4"),
+        (before, "S3", "S3", "S0"),
+        (
+            [Visible, Hidden, Visible, Visible, Visible],
+            "S0",
+            "S0",
+            "S2",
+        ),
+        (after, "S4", "S2", "S4"),
+        (after, "S0", "S1", "S0"),
+    ] {
+        let label = format!("{states:?} {deleted}");
+        let mut wb = Workbook::new();
+        wb.set_sheet_name("Sheet1", "S0").unwrap();
+        for (index, state) in states.into_iter().enumerate() {
+            let name = format!("S{index}");
+            if index > 0 {
+                wb.new_sheet(&name).unwrap();
+            }
+            wb.set_cell_value(&name, "A1", name.as_str()).unwrap();
+            wb.set_sheet_visibility(&name, state).unwrap();
+        }
+        wb.set_active_sheet(active).unwrap();
+        let view = format!("activeTab=\"{}\"", &active[1..]);
+        // The second window shows S4.
+        let text = part_text(&saved(&wb), WORKBOOK);
+        let start = text.find("<workbookView ").unwrap();
+        let end = start + text[start..].find("/>").unwrap() + 2;
+        assert!(text[start..end].contains(&view), "{text}");
+        let second = r#"<workbookView activeTab="4"/>"#;
+        let text = format!("{}{second}{}", &text[..end], &text[end..]);
+        let input = with_part(&saved(&wb), WORKBOOK, text);
+
+        for (mode, mut opened) in opened(&input) {
+            opened.delete_sheet(deleted).unwrap();
+            assert_eq!(opened.get_active_sheet(), expected, "{label} {mode}");
+            let output = saved(&opened);
+            let wb = reopen(output.clone());
+            assert_eq!(wb.get_active_sheet(), expected, "{label} {mode}");
+            let number: usize = expected[1..].parse().unwrap();
+            let selected = format!("xl/worksheets/sheet{}.xml", number + 1);
+            assert_eq!(selected_tabs(&output), [selected], "{label} {mode}");
+
+            let text = part_text(&output, WORKBOOK);
+            let window = text.rsplit_once("activeTab=\"").unwrap().1;
+            let tab: usize = window.split_once('"').unwrap().0.parse().unwrap();
+            let shown = if deleted == "S4" { expected } else { "S4" };
+            assert_eq!(wb.sheet_names()[tab], shown, "{label} {mode}");
+        }
+    }
+}
+
+#[test]
+fn a_chart_sheet_replaces_a_deleted_active_sheet() {
+    let input = chart_sheet_workbook();
+    for (mode, mut wb) in opened(&input) {
+        let sheets: Vec<String> = wb.sheet_names().into_iter().map(String::from).collect();
+        for sheet in sheets.iter().filter(|sheet| *sheet != "Chart1") {
+            wb.set_active_sheet(sheet).unwrap();
+            wb.delete_sheet(sheet).unwrap();
+        }
+        assert_eq!(wb.get_active_sheet(), "Chart1", "{mode}");
+        let output = saved(&wb);
+        assert_eq!(
+            selected_tabs(&output),
+            ["xl/chartsheets/sheet1.xml"],
+            "{mode}"
+        );
+    }
+}
+
+#[test]
 fn created_copied_and_streamed_sheets_are_selected_one_at_a_time() {
     let mut wb = Workbook::new();
     wb.new_sheet("S2").unwrap();
@@ -607,19 +688,6 @@ fn a_partly_read_workbook_loses_no_rows() {
         );
         assert_eq!(formula(&full, "Sheet1", "A9"), "Data!A9");
 
-        // The formula in an unread row names the sheet.
-        let mut wb = open();
-        let before = wb.save_to_buffer().unwrap();
-        let edits: [fn(&mut Workbook) -> Result<()>; 2] = [
-            |wb| wb.set_sheet_name("Data", "Sales"),
-            |wb| wb.delete_sheet("Data"),
-        ];
-        for edit in edits {
-            let error = edit(&mut wb).unwrap_err();
-            assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
-            assert_same_parts("limited", &wb.save_to_buffer().unwrap(), &before);
-        }
-
         // A sheet that was left out is read when it names the renamed one.
         let filtered = OpenOptions::new()
             .read_mode(mode)
@@ -635,6 +703,77 @@ fn a_partly_read_workbook_loses_no_rows() {
             full.get_cell_value("Plain", "A9").unwrap(),
             CellValue::from("Wow!")
         );
+    }
+}
+
+/// The sheets that name the changed one are loaded as a whole. The others keep
+/// the limit.
+#[test]
+fn formulas_behind_the_row_limit_follow_a_rename_and_a_deletion() {
+    const LAST_ROW: u32 = 60;
+    let mut wb = Workbook::new();
+    for sheet in ["Data", "Report", "Plain"] {
+        wb.new_sheet(sheet).unwrap();
+        for row in 1..=LAST_ROW {
+            let text = format!("{sheet} {row}!");
+            wb.set_cell_value(sheet, &format!("A{row}"), text).unwrap();
+        }
+    }
+    wb.set_cell_formula("Report", "B50", "SUM(Data!A1:A9)+1")
+        .unwrap();
+    let input = saved(&wb);
+    let assert_rows = |label: &str, wb: &Workbook, sheet: &str, text: &str| {
+        for row in 1..=LAST_ROW {
+            let value = wb.get_cell_value(sheet, &format!("A{row}")).unwrap();
+            assert_eq!(value, format!("{text} {row}!").into(), "{label}");
+        }
+    };
+
+    for mode in [ReadMode::Lazy, ReadMode::Eager, ReadMode::Stream] {
+        let limited = OpenOptions::new().read_mode(mode).sheet_rows(5);
+        let filtered = limited.clone().sheets(vec!["Data".to_string()]);
+        // Reads load the first rows, and an activation changes the kept text.
+        for (options, is_read) in [(&limited, false), (&limited, true), (&filtered, false)] {
+            let label = format!("{mode:?} {is_read} {:?}", options.sheets);
+            let open = || {
+                let mut wb = Workbook::open_from_buffer_with_options(&input, options).unwrap();
+                if is_read {
+                    assert_eq!(wb.get_rows("Report").unwrap().len(), 5, "{label}");
+                    wb.set_active_sheet("Report").unwrap();
+                }
+                wb
+            };
+
+            let mut wb = open();
+            wb.set_sheet_name("Data", "New Data").unwrap();
+            assert_eq!(formula(&wb, "Report", "B50"), "SUM('New Data'!A1:A9)+1");
+            if options.sheets.is_none() {
+                assert_eq!(wb.get_rows("Plain").unwrap().len(), 5, "{label}");
+            }
+            let output = saved(&wb);
+            assert_eq!(
+                selected_tabs(&output).len(),
+                usize::from(is_read),
+                "{label}"
+            );
+            let full = reopen(output);
+            assert_eq!(formula(&full, "Report", "B50"), "SUM('New Data'!A1:A9)+1");
+            for (sheet, text) in [
+                ("New Data", "Data"),
+                ("Report", "Report"),
+                ("Plain", "Plain"),
+            ] {
+                assert_rows(&label, &full, sheet, text);
+            }
+
+            let mut wb = open();
+            wb.delete_sheet("Data").unwrap();
+            let full = reopen(saved(&wb));
+            assert_eq!(formula(&full, "Report", "B50"), "SUM(#REF!)+1");
+            for sheet in ["Report", "Plain"] {
+                assert_rows(&label, &full, sheet, sheet);
+            }
+        }
     }
 }
 

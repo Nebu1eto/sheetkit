@@ -353,9 +353,12 @@ impl Workbook {
     /// form controls. A reference to a range of sheets that starts or ends with
     /// the deleted one shrinks. The names whose scope is the sheet go with it.
     ///
+    /// If the sheet was the active one, the next visible sheet becomes active,
+    /// or else the nearest visible one before it.
+    ///
     /// An error changes nothing. Returns [`Error::InvalidArgument`] for a chart,
-    /// dialog or macro sheet, for the last visible sheet, and in the cases of
-    /// [`Workbook::set_sheet_name`].
+    /// dialog or macro sheet and for the last visible sheet. Streamed rows and
+    /// `sheet_rows` are handled as in [`Workbook::set_sheet_name`].
     pub fn delete_sheet(&mut self, name: &str) -> Result<()> {
         let idx = self.sheet_index(name)?;
         self.assert_parallel_vecs_in_sync();
@@ -364,10 +367,7 @@ impl Workbook {
                 "cannot delete the last sheet in a workbook".into(),
             ));
         }
-        let is_visible = |entry: &sheetkit_xml::workbook::SheetEntry| {
-            use crate::sheet::SheetVisibility;
-            SheetVisibility::from_xml_str(entry.state.as_deref()) == SheetVisibility::Visible
-        };
+        let is_visible = active_sheet::is_visible;
         let sheets = &self.workbook_xml.sheets.sheets;
         let mut others = sheets.iter().enumerate().filter(|(other, _)| *other != idx);
         if is_visible(&sheets[idx]) && !others.any(|(_, entry)| is_visible(entry)) {
@@ -436,8 +436,7 @@ impl Workbook {
         if let Some(book_views) = &mut self.workbook_xml.book_views {
             let last_sheet_idx = self.worksheets.len().saturating_sub(1) as u32;
             for view in &mut book_views.workbook_views {
-                let tabs = [&mut view.active_tab, &mut view.first_sheet];
-                for tab in tabs.into_iter().flatten() {
+                if let Some(tab) = &mut view.first_sheet {
                     if *tab > idx as u32 {
                         *tab -= 1;
                     }
@@ -484,6 +483,7 @@ impl Workbook {
         }
         self.remove_unreferenced_unknown_targets(&deleted_direct_targets);
         self.rebuild_sheet_index();
+        self.replace_deleted_active_sheet(idx);
         Ok(())
     }
 
@@ -1016,10 +1016,10 @@ impl Workbook {
     /// charts, form controls and the sources of pivot tables. Text in string
     /// literals and references to other workbooks stay as they are.
     ///
-    /// An error changes nothing. A workbook opened with `sheet_rows` returns
-    /// [`Error::InvalidArgument`] when a sheet of the file refers to the renamed
-    /// one, and a workbook with streamed rows [`Error::StreamedSheetMutation`]
-    /// when these do, because such rows cannot be changed.
+    /// An error changes nothing. Returns [`Error::StreamedSheetMutation`] when
+    /// streamed rows name the sheet, because such rows cannot be changed. In a
+    /// workbook opened with `sheet_rows`, each sheet that names the renamed one
+    /// is loaded with all of its rows, which later reads then see.
     pub fn set_sheet_name(&mut self, old_name: &str, new_name: &str) -> Result<()> {
         let idx = crate::sheet::check_rename(&self.worksheets, old_name, new_name)?;
         if old_name == new_name {

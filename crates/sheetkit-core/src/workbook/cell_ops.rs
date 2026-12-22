@@ -106,6 +106,7 @@ impl Workbook {
         value: CellValue,
     ) -> Result<()> {
         validate_stored_string(&value)?;
+        validate_run_colors(&value, col, row_num)?;
         self.reject_streamed_mutation(sheet_idx)?;
         self.ensure_hydrated(sheet_idx)?;
 
@@ -622,6 +623,7 @@ impl Workbook {
         let mut targets = CellTargets::with_capacity(entries.len());
         for (cell, value) in &entries {
             let (col, row_num) = cell_name_to_coordinates(cell)?;
+            validate_run_colors(value, col, row_num)?;
             coordinates.push((row_num, col));
             targets.add(row_num, col, value);
         }
@@ -809,8 +811,11 @@ impl Workbook {
             limits.trust,
             true,
         )?;
-        for value in data.iter().flat_map(|row| row.iter()) {
-            validate_stored_string(value)?;
+        for (row_num, row_values) in (start_row..).zip(&data) {
+            for (col, value) in (start_col..).zip(row_values) {
+                validate_stored_string(value)?;
+                validate_run_colors(value, col, row_num)?;
+            }
         }
 
         self.ensure_hydrated(sheet_idx)?;
@@ -1050,6 +1055,21 @@ fn validate_stored_string(value: &CellValue) -> Result<()> {
         },
         _ => Ok(()),
     }
+}
+
+/// Reject a rich text run whose color [`crate::color::parse_argb`] does not
+/// accept. The error names the cell at `(col, row)`.
+fn validate_run_colors(value: &CellValue, col: u32, row: u32) -> Result<()> {
+    let CellValue::RichString(runs) = value else {
+        return Ok(());
+    };
+    for color in runs.iter().filter_map(|run| run.color.as_deref()) {
+        if let Err(Error::InvalidArgument(message)) = crate::color::parse_argb(color) {
+            let cell = crate::utils::cell_ref::coordinates_to_cell_name(col, row)?;
+            return Err(Error::InvalidArgument(format!("cell {cell}: {message}")));
+        }
+    }
+    Ok(())
 }
 
 /// Bytes that the cached formula result `value` adds to the output. Fails for
@@ -2019,7 +2039,7 @@ mod tests {
         assert!(got_runs[0].bold);
         assert_eq!(got_runs[0].font.as_deref(), Some("Arial"));
         assert_eq!(got_runs[0].size, Some(14.0));
-        assert_eq!(got_runs[0].color.as_deref(), Some("#FF0000"));
+        assert_eq!(got_runs[0].color.as_deref(), Some("FFFF0000"));
         assert_eq!(got_runs[1].text, "World");
         assert!(got_runs[1].italic);
         assert!(!got_runs[1].bold);

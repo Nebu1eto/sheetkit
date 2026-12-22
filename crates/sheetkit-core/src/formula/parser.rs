@@ -23,7 +23,7 @@ use nom::{
 
 use super::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 use super::budget::{FormulaBudget, FormulaLimits};
-use crate::error::{Error, Result};
+use crate::error::{Echo, Error, Result};
 use crate::utils::cell_ref::{is_unquoted_sheet_name_char, reference_column, reference_row};
 use crate::utils::constants::MAX_ROWS;
 
@@ -64,10 +64,20 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
         Ok((remaining, expr)) => {
             expr.release();
             Err(Error::Internal(format!(
-                "unexpected trailing input: {remaining}"
+                "unexpected trailing input: {}",
+                Echo(remaining)
             )))
         }
-        Err(e) => Err(Error::Internal(format!("formula parse error: {e}"))),
+        Err(error) => {
+            let input = match error {
+                nom::Err::Error(error) | nom::Err::Failure(error) => error.input,
+                nom::Err::Incomplete(_) => "",
+            };
+            Err(Error::Internal(format!(
+                "formula parse error: unexpected input: {}",
+                Echo(input)
+            )))
+        }
     }
 }
 

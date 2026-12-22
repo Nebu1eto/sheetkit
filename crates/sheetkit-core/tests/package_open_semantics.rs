@@ -444,8 +444,12 @@ fn sheet_lifecycle_around_a_chart_sheet_keeps_every_part_with_its_sheet() {
         workbook.set_cell_value("Again", "A1", "again").unwrap();
 
         let output = workbook.save_to_buffer().unwrap();
-        assert_chart_sheet_kept(&input, &output, mode);
         let reopened = open(&output, &options);
+        // It replaces the deleted active sheet, so its tab is selected.
+        assert_eq!(reopened.get_active_sheet(), "Chart1", "{mode}");
+        let mut unselected = parts(&output);
+        replace(&mut unselected, CHART_SHEET, " tabSelected=\"1\"", "");
+        assert_chart_sheet_kept(&input, &rezip(&unselected), mode);
         assert_eq!(
             reopened.sheet_names(),
             ["Chart1", "End", "Copy", "Streamed", "Again"],

@@ -8,6 +8,12 @@ use quick_xml::events::Event;
 use super::*;
 use crate::workbook::ref_holders::attribute_values;
 
+/// Whether the tab of a sheet is shown.
+pub(super) fn is_visible(sheet: &sheetkit_xml::workbook::SheetEntry) -> bool {
+    use crate::sheet::SheetVisibility;
+    SheetVisibility::from_xml_str(sheet.state.as_deref()) == SheetVisibility::Visible
+}
+
 /// The `sheetView` elements of a sheet part.
 struct SheetViewTags {
     /// The start tags of the views in the first workbook window. The window of
@@ -177,10 +183,52 @@ impl Workbook {
             }
         })?;
         crate::sheet::set_active_sheet_index(&mut self.workbook_xml, idx as u32);
+        self.select_only_tab(idx);
+        Ok(())
+    }
+
+    /// Select the tab of the sheet at `idx` and no other one.
+    fn select_only_tab(&mut self, idx: usize) {
         for other in 0..self.worksheets.len() {
             self.select_tab(other, other == idx);
         }
-        Ok(())
+    }
+
+    /// Adapt the active tabs of all workbook windows after the sheet at
+    /// `deleted` went. A window that showed it gets the next visible sheet, or
+    /// else the nearest visible one before it. If that is the first window, the
+    /// tab of the new sheet becomes the only selected one.
+    pub(super) fn replace_deleted_active_sheet(&mut self, deleted: usize) {
+        let sheets = &self.workbook_xml.sheets.sheets;
+        let count = sheets.len();
+        let replacement = |tab: usize| {
+            let start = tab.min(count);
+            let mut after = start..count;
+            let next = after.find(|&idx| is_visible(&sheets[idx]));
+            next.or_else(|| (0..start).rev().find(|&idx| is_visible(&sheets[idx])))
+                .unwrap_or_else(|| start.min(count.saturating_sub(1)))
+        };
+        let adapted = |tab: usize| match tab {
+            tab if tab == deleted || tab > count => replacement(tab),
+            tab if tab > deleted => tab - 1,
+            tab => tab,
+        };
+
+        let old = crate::sheet::active_sheet_index(&self.workbook_xml);
+        let new = adapted(old);
+        let book_views = self.workbook_xml.book_views.iter_mut();
+        for view in book_views.flat_map(|views| views.workbook_views.iter_mut().skip(1)) {
+            let tab = view.active_tab.unwrap_or(0) as usize;
+            if adapted(tab) != tab {
+                view.active_tab = Some(adapted(tab) as u32);
+            }
+        }
+        if new != old {
+            crate::sheet::set_active_sheet_index(&mut self.workbook_xml, new as u32);
+        }
+        if old == deleted || old > count {
+            self.select_only_tab(new);
+        }
     }
 
     /// Select the tab of the sheet at `idx` or not. Returns `None` when its part
