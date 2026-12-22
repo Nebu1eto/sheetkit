@@ -1693,10 +1693,9 @@ mod tests {
         );
 
         let mut evaluator = Evaluator::new(&snapshot);
-        let fact_error = math::fn_fact(&[Expr::Number(1e100)], &mut evaluator).unwrap_err();
         assert_eq!(
-            fact_error.resource_metadata().unwrap().dimension_code(),
-            "operation_count"
+            math::fn_fact(&[Expr::Number(1e100)], &mut evaluator).unwrap(),
+            CellValue::Error("#NUM!".to_string())
         );
 
         for (function, args) in [

@@ -235,9 +235,9 @@ pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let lower = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
     if args.len() > 1 {
         let upper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-        Ok(CellValue::Number(erf_approx(upper) - erf_approx(lower)))
+        Ok(CellValue::Number(erf(upper) - erf(lower)))
     } else {
-        Ok(CellValue::Number(erf_approx(lower)))
+        Ok(CellValue::Number(erf(lower)))
     }
 }
 
@@ -245,7 +245,7 @@ pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_erfc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERFC", args, 1, 1)?;
     let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    Ok(CellValue::Number(1.0 - erf_approx(x)))
+    Ok(CellValue::Number(erfc(x)))
 }
 
 /// COMPLEX(real_num, i_num, \[suffix\])
@@ -622,14 +622,51 @@ fn format_oct(n: i64, args: &[Expr], ctx: &mut Evaluator, places_idx: usize) -> 
     Ok(CellValue::String(s))
 }
 
-fn erf_approx(x: f64) -> f64 {
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * x);
-    let poly = t
-        * (0.254829592
-            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    sign * (1.0 - poly * (-x * x).exp())
+/// Magnitude from which the continued fraction replaces the power series.
+const ERF_TAIL_START: f64 = 2.0;
+
+/// Error function, accurate to about 1e-15.
+fn erf(x: f64) -> f64 {
+    if x.abs() < ERF_TAIL_START {
+        erf_series(x)
+    } else {
+        (1.0 - erfc_tail(x.abs())).copysign(x)
+    }
+}
+
+/// Complementary error function; keeps its relative accuracy for large `x`,
+/// where `1 - erf(x)` would lose every digit.
+fn erfc(x: f64) -> f64 {
+    if x.abs() < ERF_TAIL_START {
+        1.0 - erf_series(x)
+    } else if x < 0.0 {
+        2.0 - erfc_tail(-x)
+    } else {
+        erfc_tail(x)
+    }
+}
+
+/// Power series of erf for small `|x|` (Abramowitz and Stegun 7.1.6). Its
+/// terms all have the sign of `x`, so nothing cancels.
+fn erf_series(x: f64) -> f64 {
+    let mut term = x;
+    let mut sum = x;
+    // 60 terms reach full precision at |x| = 2.
+    for n in 1_i32..=60 {
+        term *= 2.0 * x * x / f64::from(2 * n + 1);
+        sum += term;
+    }
+    std::f64::consts::FRAC_2_SQRT_PI * (-x * x).exp() * sum
+}
+
+/// Continued fraction of erfc for `x >= 2` (Abramowitz and Stegun 7.1.14),
+/// evaluated from the innermost level outward.
+fn erfc_tail(x: f64) -> f64 {
+    // 60 levels reach full precision at x = 2; larger x converge faster.
+    let denominator = (1_i32..=60)
+        .rev()
+        .fold(x, |inner, level| x + f64::from(level) / 2.0 / inner);
+    std::f64::consts::FRAC_2_SQRT_PI / 2.0 * (-x * x).exp() / denominator
 }
 
 pub(super) fn parse_complex(s: &str) -> Option<(f64, f64)> {
@@ -1414,17 +1451,17 @@ mod tests {
 
     #[test]
     fn erf_basic() {
-        assert_approx(eval("ERF(1)"), 0.8427, 0.001);
+        assert_approx(eval("ERF(1)"), 0.8427007929497149, 1e-9);
     }
 
     #[test]
     fn erf_range() {
-        assert_approx(eval("ERF(0,1)"), 0.8427, 0.001);
+        assert_approx(eval("ERF(0,1)"), 0.8427007929497149, 1e-9);
     }
 
     #[test]
     fn erfc_basic() {
-        assert_approx(eval("ERFC(1)"), 0.1573, 0.001);
+        assert_approx(eval("ERFC(1)"), 0.1572992070502851, 1e-9);
     }
 
     #[test]

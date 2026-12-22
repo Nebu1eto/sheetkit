@@ -981,47 +981,64 @@ mod tests {
         assert_approx(eval("CUMPRINC(0.09/12,30*12,125000,1,1,0)"), -68.2782, 0.01);
     }
 
-    #[test]
-    fn xnpv_basic() {
-        let data = vec![
-            ("Sheet1", 1, 1, CellValue::Number(-10000.0)),
-            ("Sheet1", 1, 2, CellValue::Number(2750.0)),
-            ("Sheet1", 1, 3, CellValue::Number(4250.0)),
-            ("Sheet1", 1, 4, CellValue::Number(3250.0)),
-            ("Sheet1", 1, 5, CellValue::Number(2750.0)),
-            ("Sheet1", 2, 1, CellValue::Number(39448.0)),
-            ("Sheet1", 2, 2, CellValue::Number(39508.0)),
-            ("Sheet1", 2, 3, CellValue::Number(39600.0)),
-            ("Sheet1", 2, 4, CellValue::Number(39692.0)),
-            ("Sheet1", 2, 5, CellValue::Number(39783.0)),
-        ];
-        let result = eval_with_data("XNPV(0.09,A1:A5,B1:B5)", &data);
-        if let CellValue::Number(n) = result {
-            assert!(n > 2000.0, "XNPV should be positive, got {n}");
-        } else {
-            panic!("expected number, got {result:?}");
+    /// Cash flows of the XNPV and XIRR tests as (amount, date serial).
+    const DATED_FLOWS: [(f64, f64); 5] = [
+        (-10000.0, 39448.0),
+        (2750.0, 39508.0),
+        (4250.0, 39600.0),
+        (3250.0, 39692.0),
+        (2750.0, 39783.0),
+    ];
+
+    /// Sum of the flows discounted to the first date, from the definition.
+    fn discounted_flows(rate: f64) -> f64 {
+        DATED_FLOWS
+            .iter()
+            .map(|(amount, date)| {
+                let years = (date - DATED_FLOWS[0].1) / 365.0;
+                amount * (-years * (1.0 + rate).ln()).exp()
+            })
+            .sum()
+    }
+
+    /// Evaluate `formula` with the amounts in column A and dates in column B.
+    fn eval_dated_flows(formula: &str) -> f64 {
+        let data: Vec<_> = (1..)
+            .zip(DATED_FLOWS)
+            .flat_map(|(row, (amount, date))| {
+                [
+                    ("Sheet1", 1, row, CellValue::Number(amount)),
+                    ("Sheet1", 2, row, CellValue::Number(date)),
+                ]
+            })
+            .collect();
+        match eval_with_data(formula, &data) {
+            CellValue::Number(value) => value,
+            other => panic!("expected number, got {other:?}"),
         }
     }
 
     #[test]
+    fn xnpv_basic() {
+        let npv = eval_dated_flows("XNPV(0.09,A1:A5,B1:B5)");
+        let expected = discounted_flows(0.09);
+        assert!((npv - expected).abs() < 1e-9, "got {npv}, not {expected}");
+    }
+
+    #[test]
     fn xirr_basic() {
-        let data = vec![
-            ("Sheet1", 1, 1, CellValue::Number(-10000.0)),
-            ("Sheet1", 1, 2, CellValue::Number(2750.0)),
-            ("Sheet1", 1, 3, CellValue::Number(4250.0)),
-            ("Sheet1", 1, 4, CellValue::Number(3250.0)),
-            ("Sheet1", 1, 5, CellValue::Number(2750.0)),
-            ("Sheet1", 2, 1, CellValue::Number(39448.0)),
-            ("Sheet1", 2, 2, CellValue::Number(39508.0)),
-            ("Sheet1", 2, 3, CellValue::Number(39600.0)),
-            ("Sheet1", 2, 4, CellValue::Number(39692.0)),
-            ("Sheet1", 2, 5, CellValue::Number(39783.0)),
-        ];
-        let result = eval_with_data("XIRR(A1:A5,B1:B5)", &data);
-        if let CellValue::Number(n) = result {
-            assert!(n > 0.0, "XIRR should be positive, got {n}");
-        } else {
-            panic!("expected number, got {result:?}");
+        let irr = eval_dated_flows("XIRR(A1:A5,B1:B5)");
+        // The value falls as the rate rises, so bisection finds the root.
+        let (mut low, mut high) = (0.0, 1.0);
+        assert!(discounted_flows(low) > 0.0 && discounted_flows(high) < 0.0);
+        for _ in 0..60 {
+            let middle = (low + high) / 2.0;
+            if discounted_flows(middle) > 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
         }
+        assert!((irr - low).abs() < 1e-9, "got {irr}, not {low}");
     }
 }

@@ -10,6 +10,7 @@ use crate::formula::functions::{
     aligned_segments, check_arg_count, matches_prepared_criteria, prepare_criteria, range_arg,
     EmptyGaps, Segment,
 };
+use crate::utils::decimal::{round_away_from_zero, round_half_away, round_toward_zero, snap15};
 
 /// Return the next value of the generator behind RAND and RANDBETWEEN.
 ///
@@ -46,26 +47,14 @@ pub(crate) enum RoundMode {
     Down,
 }
 
-impl RoundMode {
-    fn apply(self, value: f64) -> f64 {
-        match self {
-            Self::Nearest => value.round(),
-            Self::Up if value >= 0.0 => value.ceil(),
-            Self::Up => value.floor(),
-            Self::Down => value.trunc(),
-        }
-    }
-}
-
-/// Largest power of ten representable as a finite `f64`.
-const MAX_DECIMAL_EXPONENT: i32 = 308;
 /// Digit counts are clamped to this magnitude; beyond it no `f64` changes.
 const MAX_ROUND_DIGITS: i32 = 400;
-/// Every `f64` at or above this magnitude is already an integer.
-const INTEGRAL_MAGNITUDE: f64 = 4_503_599_627_370_496.0;
+/// Largest argument whose factorial is a finite `f64`.
+const MAX_FACTORIAL: f64 = 170.0;
 
-/// Round `n` to `digits` decimal places (negative digits round to the left
-/// of the decimal point), truncating `digits` toward zero.
+/// Round the 15-digit decimal value of `n` to `digits` decimal places
+/// (negative digits round to the left of the decimal point), truncating
+/// `digits` toward zero.
 ///
 /// Digit counts beyond what an `f64` can resolve leave the value unchanged
 /// (positive digits) or collapse it to zero (negative digits). A non-finite
@@ -84,30 +73,38 @@ pub(crate) fn round_to_digits(n: f64, digits: f64, mode: RoundMode) -> CellValue
     ) else {
         return num_error();
     };
-    let result = if digits > 0 {
-        let factor = 10f64.powi(digits.min(MAX_DECIMAL_EXPONENT));
-        let scaled = n * factor;
-        if !scaled.is_finite() || scaled.abs() >= INTEGRAL_MAGNITUDE {
-            n
-        } else {
-            mode.apply(scaled) / factor
-        }
-    } else if digits == 0 {
-        mode.apply(n)
-    } else if -digits > MAX_DECIMAL_EXPONENT {
-        // |n| < 10^309 / 2, so only rounding away from zero leaves zero.
-        if mode == RoundMode::Up && n != 0.0 {
-            return num_error();
-        }
-        0.0
-    } else {
-        let factor = 10f64.powi(-digits);
-        mode.apply(n / factor) * factor
+    let result = match mode {
+        RoundMode::Nearest => round_half_away(n, digits),
+        RoundMode::Up => round_away_from_zero(n, digits),
+        RoundMode::Down => round_toward_zero(n, digits),
     };
     if result.is_finite() {
         CellValue::Number(result)
     } else {
         num_error()
+    }
+}
+
+/// Quotient of `n` and `significance`, snapped to 15 significant digits so
+/// that a multiple stored with binary noise still divides evenly.
+fn multiple_count(n: f64, significance: f64) -> f64 {
+    let quotient = n / significance;
+    if quotient.abs() < 1e15 {
+        snap15(quotient)
+    } else {
+        quotient
+    }
+}
+
+/// `count * significance`. The product of an integer and a decimal
+/// significance is a decimal too, so its binary noise is removed; a
+/// significance such as 1/3 keeps the full `f64` product.
+fn multiple_of(count: f64, significance: f64) -> f64 {
+    let product = count * significance;
+    if product.abs() < 1e15 && snap15(significance) == significance {
+        snap15(product)
+    } else {
+        product
     }
 }
 
@@ -214,8 +211,8 @@ pub fn fn_ceiling(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if n > 0.0 && sig < 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let result = (n / sig).ceil() * sig;
-    Ok(CellValue::Number(result))
+    let count = multiple_count(n, sig).ceil();
+    Ok(CellValue::Number(multiple_of(count, sig)))
 }
 
 /// FLOOR(number, significance) - round down to nearest multiple of significance
@@ -229,8 +226,8 @@ pub fn fn_floor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if n > 0.0 && sig < 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let result = (n / sig).floor() * sig;
-    Ok(CellValue::Number(result))
+    let count = multiple_count(n, sig).floor();
+    Ok(CellValue::Number(multiple_of(count, sig)))
 }
 
 /// SIGN(number) - returns -1, 0, or 1
@@ -302,7 +299,21 @@ pub fn fn_log(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if base <= 0.0 || base == 1.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    Ok(CellValue::Number(n.log(base)))
+    let result = if base == 10.0 {
+        n.log10()
+    } else if base == 2.0 {
+        n.log2()
+    } else {
+        // A quotient of two rounded logarithms misses exact powers slightly.
+        let quotient = n.ln() / base.ln();
+        let nearest = quotient.round();
+        if (quotient - nearest).abs() <= 1e-12 * nearest.abs() {
+            nearest
+        } else {
+            quotient
+        }
+    };
+    Ok(CellValue::Number(result))
 }
 
 /// LOG10(number) - base-10 logarithm
@@ -359,23 +370,13 @@ pub fn fn_quotient(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_fact(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FACT", args, 1, 1)?;
     let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    if !n.is_finite() || n < 0.0 {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     let truncated = n.floor();
-    if truncated > u64::MAX as f64 {
-        ctx.charge_evaluation_work(u64::MAX)?;
-        unreachable!("an unrepresentable factorial must exceed the formula budget");
+    if !(0.0..=MAX_FACTORIAL).contains(&truncated) {
+        return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let n_int = truncated as u64;
     ctx.charge_evaluation_work(n_int.saturating_sub(1))?;
-    let mut result: f64 = 1.0;
-    for i in 2..=n_int {
-        result *= i as f64;
-        if !result.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        }
-    }
+    let result: f64 = (2..=n_int).map(|factor| factor as f64).product();
     Ok(CellValue::Number(result))
 }
 

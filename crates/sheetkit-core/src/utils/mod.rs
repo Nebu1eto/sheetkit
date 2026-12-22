@@ -2,6 +2,7 @@
 
 pub mod cell_ref;
 pub mod constants;
+pub(crate) mod decimal;
 pub(crate) mod xml_output;
 
 pub(crate) fn is_xml_char(ch: char) -> bool {
