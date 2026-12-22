@@ -512,8 +512,9 @@ In Rust, each `limits.*` field also has a matching `OpenOptions` builder method
 sheet loads the complete sheet first, so a save keeps every row, and later
 reads of that sheet return all rows. `calculate_all`, `copy_sheet`, and
 renaming or deleting a sheet that other sheets refer to also load complete
-sheets. Inserting, removing, or duplicating rows or columns returns
-`InvalidArgument` in such a workbook.
+sheets, and `add_pivot_table` loads the complete source sheet. Inserting,
+removing, or duplicating rows or columns returns `InvalidArgument` in such a
+workbook.
 
 Details for `limits.parsed_element_bytes` / `maxParsedElementBytes` and
 `compressionRatioFloorBytes`:

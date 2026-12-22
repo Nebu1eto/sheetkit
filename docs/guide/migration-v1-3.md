@@ -169,6 +169,9 @@ reference would leave the grid.
     or a syntax error.
  -  `A1:Other!B2` and `Jan:Feb!A1` are not calculated. In 1.2, a range whose
     two ends name different sheets read only the first sheet.
+ -  `ROW`, `ROWS`, `COLUMN`, and `COLUMNS` use only the position of a
+    reference, so `=ROWS(A$1:A5)` in `A5` is 5. In 1.2, `calculate_all` /
+    `calculateAll` reported a circular reference and calculated nothing.
  -  Function prefixes `_xlfn.` and `_xlws.` are ignored.
  -  `evaluate_formula` evaluates every referenced formula once, and a chain of
     formula cells can have any length, also on WebAssembly.
@@ -396,6 +399,10 @@ states, custom views, and extension rules. Pivot tables are still not updated.
 
  -  A range that ends on the last row or column stays there: `SUM(A2:A1048576)`
     becomes `SUM(A3:A1048576)`. In 1.2 the insertion failed.
+ -  Text in quoted sheet names, table names, and defined names no longer
+    changes when it reads like a cell. After inserting a row above,
+    `'Sales Q1'!Rate*A5` is `'Sales Q1'!Rate*A6`. In 1.2 it became
+    `'Sales Q2'!Rate*A6`.
  -  A reference to a single cell that leaves the grid becomes `#REF!`. A cell,
     merge, or note that would leave the grid still makes the edit fail and
     changes nothing.

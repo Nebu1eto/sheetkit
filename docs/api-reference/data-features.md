@@ -189,9 +189,9 @@ wb.setCellHyperlink(
 ### `set_cell_hyperlinks(sheet, links)` / `setCellHyperlinks(sheet, links, policy?)`
 
 Set several hyperlinks in one call. The result is the same as calling
-`set_cell_hyperlink` for each entry in order, but the links already on the sheet
-are read only once, so use it when you set many links. All entries are validated
-first; an invalid entry returns its error and leaves the sheet unchanged.
+`set_cell_hyperlink` for each entry in order, but one call costs less when it
+replaces many existing links. All entries are validated first; an invalid entry
+returns its error and leaves the sheet unchanged.
 
 In Rust, each entry is a tuple of cell, `HyperlinkType`, optional display text,
 and optional tooltip. In TypeScript, each entry is a `JsCellHyperlink` object

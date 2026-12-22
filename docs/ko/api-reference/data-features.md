@@ -187,8 +187,8 @@ wb.setCellHyperlink(
 ### `set_cell_hyperlinks(sheet, links)` / `setCellHyperlinks(sheet, links, policy?)`
 
 한 번의 호출로 하이퍼링크 여러 개를 설정합니다. 결과는 각 항목에 대해
-`set_cell_hyperlink`를 순서대로 호출한 것과 같지만, 시트에 이미 있는 링크를 한
-번만 읽으므로 링크를 많이 설정할 때 사용하세요. 모든 항목을 먼저 검사하며,
+`set_cell_hyperlink`를 순서대로 호출한 것과 같지만, 기존 링크를 많이 교체할
+때는 한 번에 호출하는 편이 비용이 적게 듭니다. 모든 항목을 먼저 검사하며,
 잘못된 항목이 있으면 해당 오류를 반환하고 시트를 변경하지 않습니다.
 
 Rust에서 각 항목은 셀, `HyperlinkType`, 선택적 표시 텍스트, 선택적 툴팁으로

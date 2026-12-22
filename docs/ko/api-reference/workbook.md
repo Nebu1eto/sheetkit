@@ -501,8 +501,9 @@ Rust에서는 각 `limits.*` 필드에 대응하는 `OpenOptions` 빌더
 `sheet_rows` / `sheetRows`는 읽기만 제한합니다. 시트를 변경할 수 있는 작업은
 먼저 시트 전체를 로드하므로, 저장할 때 모든 행이 유지되고 이후 그 시트를 읽으면
 모든 행이 반환됩니다. `calculate_all`, `copy_sheet`, 다른 시트에서 참조하는
-시트의 이름 변경이나 삭제도 시트 전체를 로드합니다. 이런 워크북에서 행이나 열을
-삽입, 삭제, 복제하면 `InvalidArgument`를 반환합니다.
+시트의 이름 변경이나 삭제도 시트 전체를 로드하고, `add_pivot_table`은 원본 시트
+전체를 로드합니다. 이런 워크북에서 행이나 열을 삽입, 삭제, 복제하면
+`InvalidArgument`를 반환합니다.
 
 `limits.parsed_element_bytes` / `maxParsedElementBytes`와
 `compressionRatioFloorBytes`의 세부 동작은 다음과 같습니다.
