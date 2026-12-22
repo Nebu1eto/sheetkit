@@ -24,10 +24,11 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{
-    coerce_to_number, coerce_to_string, compare_numbers, compare_text, finite_number,
-    range_allocation_error, split_gaps, CountNumbersSink, ErrorArguments, Evaluator, RangeView,
-    ScalarRange, EMPTY_CELL,
+    coerce_to_bool, coerce_to_number, coerce_to_string, compare_numbers, compare_text,
+    finite_number, range_allocation_error, range_area, split_gaps, CellArea, CountNumbersSink,
+    ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
 };
+use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// Signature for a built-in function implementation.
 ///
@@ -329,6 +330,7 @@ pub(crate) struct PreparedCriteria<'a> {
     op: CriteriaOp,
     /// Byte offset of the operand after the operator prefix.
     operand_start: usize,
+    /// The operand as a number, or as the serial of the date it spells.
     number: Option<f64>,
     /// `=` or `<>` with `*`, `?`, or `~` in the operand.
     wildcard: bool,
@@ -358,7 +360,8 @@ impl<'a> PreparedCriteria<'a> {
         let number = operand
             .parse()
             .ok()
-            .filter(|number: &f64| number.is_finite());
+            .filter(|number: &f64| number.is_finite())
+            .or_else(|| date_time::date_text_serial(operand));
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
         let ascii = operand.is_ascii();
@@ -394,9 +397,10 @@ pub(crate) fn prepare_criteria(
 /// blank cell matches `<>` and nothing else; a wildcard operand still
 /// charges its match work for it. A boolean likewise matches a numeric
 /// operand only through `<>`, so that a blank criterion, which means 0,
-/// does not match FALSE. Otherwise numbers compare like
-/// [`compare_numbers`] when both sides parse as numbers, and text like
-/// [`compare_text`]. Wildcard operands use Excel's `*`, `?`,
+/// does not match FALSE. An error cell equals only an operand that spells
+/// its code; it matches no comparison and no wildcard. Otherwise numbers
+/// compare like [`compare_numbers`] when both sides parse as numbers, a date
+/// operand being its serial, and text like [`compare_text`]. Wildcard operands use Excel's `*`, `?`,
 /// and `~` rules.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
@@ -416,6 +420,14 @@ pub(crate) fn matches_prepared_criteria(
     }
     if blank && !criteria.wildcard {
         return Ok(criteria.op == CriteriaOp::Ne);
+    }
+    if let Some(code) = error_code(cell_value) {
+        let equal = !criteria.wildcard && compare_text(code, criteria.operand()).is_eq();
+        return Ok(match criteria.op {
+            CriteriaOp::Eq => equal,
+            CriteriaOp::Ne => !equal,
+            _ => false,
+        });
     }
 
     if let Some(crn) = criteria.number {
@@ -553,16 +565,132 @@ impl EmptyGaps {
     }
 }
 
-/// Read a criteria-function argument: a range as a view (no evaluation
-/// step), any other expression as a one-position view of its value.
+/// Read an argument that may be a range: a range, or the cells that an INDEX
+/// call selects, as a view, any other expression as a one-position view of
+/// its value. An error in place of the reference, such as the #REF! of an
+/// INDEX call outside its array or of a deleted range, is returned as `Err`.
 /// Inlined into the functions, so that an argument nesting another call
 /// recurses through one frame fewer.
 #[inline(always)]
 pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
-    match arg {
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => ctx.read_range(start, end),
-        _ => Ok(RangeView::single(ctx.eval_expr(arg)?)),
+        Expr::Error(code) => Err(Error::FormulaError(code.clone())),
+        arg => Ok(RangeView::single(ctx.eval_expr(arg)?)),
     }
+}
+
+/// The expression that SUMIF and AVERAGEIF read in place of `arg`, their
+/// last argument, or `None` to read `arg` itself.
+///
+/// Excel uses only the top-left cell of a reference there and gives it the
+/// shape of `criteria_range`, the first argument with an INDEX call already
+/// resolved. Rows below the grid are left out, and so are columns beyond it
+/// when the shape has one row; otherwise such columns give #REF!.
+pub(crate) fn value_range(
+    arg: &Expr,
+    criteria_range: &Expr,
+    ctx: &mut Evaluator,
+) -> Result<Option<Box<Expr>>> {
+    let resolved = ctx.resolve_index(arg)?;
+    let (start, end) = match resolved.as_deref().unwrap_or(arg) {
+        Expr::Range { start, end } => (start, end),
+        Expr::CellRef(cell) => (cell, cell),
+        _ => return Ok(resolved),
+    };
+    let Some(given) = range_area(start, end).filter(|area| area.min_row <= MAX_ROWS) else {
+        return Ok(resolved);
+    };
+    let (width, height) = match criteria_range {
+        Expr::Range { start, end } => {
+            range_area(start, end).map_or((1, 1), |area| (area.width(), area.height()))
+        }
+        _ => (1, 1),
+    };
+    // Both ends stay far below the `u64` limit, and below `u32` once clamped.
+    let last = |first: u32, count: u64| u64::from(first) + count.saturating_sub(1);
+    let max_col = last(given.min_col, width);
+    if max_col > u64::from(MAX_COLUMNS) && height > 1 {
+        return Err(Error::FormulaError("#REF!".to_string()));
+    }
+    let area = CellArea {
+        max_col: max_col.min(u64::from(MAX_COLUMNS)) as u32,
+        max_row: last(given.min_row, height).min(u64::from(MAX_ROWS)) as u32,
+        ..given
+    };
+    if area == given {
+        return Ok(resolved);
+    }
+    Ok(Some(Box::new(lookup::area_range(start, area)?)))
+}
+
+/// How many logical values the arguments of AND, OR, or XOR hold.
+pub(crate) struct LogicalTally {
+    pub(crate) trues: u64,
+    pub(crate) falses: u64,
+}
+
+impl LogicalTally {
+    fn count(&mut self, truth: bool) {
+        if truth {
+            self.trues += 1;
+        } else {
+            self.falses += 1;
+        }
+    }
+}
+
+/// The logical value of a cell that AND, OR, or XOR reads through a
+/// reference, or `None` for the text and blank cells they ignore.
+fn reference_logical(value: &CellValue) -> Option<bool> {
+    match value {
+        CellValue::Bool(truth) => Some(*truth),
+        CellValue::Number(number) | CellValue::Date(number) => Some(*number != 0.0),
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => reference_logical(result),
+        _ => None,
+    }
+}
+
+/// Counts the logical values of the arguments of AND, OR, or XOR, or returns
+/// `None` when there is none.
+///
+/// Every argument is evaluated. Text in a reference is ignored, and text
+/// given directly must spell TRUE or FALSE. The first error among the
+/// arguments, or the first such text, is returned as `Err`. Inlined into the
+/// functions, so that an argument nesting another call recurses through one
+/// frame fewer.
+#[inline(always)]
+pub(crate) fn tally_logicals(args: &[Expr], ctx: &mut Evaluator) -> Result<Option<LogicalTally>> {
+    let mut tally = LogicalTally {
+        trues: 0,
+        falses: 0,
+    };
+    for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        match resolved.as_deref().unwrap_or(arg) {
+            Expr::Range { start, end } => {
+                let view = ctx.read_range(start, end)?;
+                for truth in view.non_empty().filter_map(|(_, v)| reference_logical(v)) {
+                    tally.count(truth);
+                }
+            }
+            arg => {
+                let value = ctx.eval_expr(arg)?;
+                if matches!(arg, Expr::CellRef(_)) {
+                    if let Some(truth) = reference_logical(&value) {
+                        tally.count(truth);
+                    }
+                } else if !matches!(value, CellValue::Empty) {
+                    tally.count(coerce_to_bool(&value)?);
+                }
+            }
+        }
+    }
+    Ok((tally.trues + tally.falses > 0).then_some(tally))
 }
 
 /// One step of [`aligned_segments`].
@@ -669,8 +797,8 @@ impl Iterator for AlignedSegments<'_> {
     }
 }
 
-/// Arguments of COUNTA, AND, OR, XOR, IMSUM and IMPRODUCT in order: a view
-/// for each range, a one-position view for any other argument.
+/// Arguments of COUNTA, IMSUM and IMPRODUCT in order: a view for each range,
+/// a one-position view for any other argument.
 pub(crate) struct FlatArgs {
     segments: Vec<RangeView>,
 }
@@ -686,7 +814,11 @@ impl FlatArgs {
             .try_reserve_exact(args.len())
             .map_err(|_| range_allocation_error())?;
         for arg in args {
-            segments.push(range_arg(arg, ctx)?);
+            let resolved = ctx.resolve_index(arg)?;
+            segments.push(match resolved.as_deref().unwrap_or(arg) {
+                Expr::Range { start, end } => ctx.read_range(start, end)?,
+                arg => RangeView::single(ctx.eval_expr(arg)?),
+            });
         }
         Ok(Self { segments })
     }
@@ -704,13 +836,6 @@ impl FlatArgs {
             .iter()
             .any(|segment| segment.non_empty_count() < segment.len())
     }
-
-    /// Whether any position holds a value other than `Empty`.
-    pub(crate) fn holds_value(&self) -> bool {
-        self.segments
-            .iter()
-            .any(|segment| segment.non_empty_count() > 0)
-    }
 }
 
 /// Whether `value` is text without characters, such as a formula result
@@ -725,6 +850,27 @@ pub(crate) fn is_empty_text(value: &CellValue) -> bool {
         } => is_empty_text(result),
         _ => false,
     }
+}
+
+/// Whether `value` is a text cell, such as the ones a wildcard lookup reads.
+pub(crate) fn is_text(value: &CellValue) -> bool {
+    match value {
+        CellValue::String(_) | CellValue::RichString(_) => true,
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => is_text(result),
+        _ => false,
+    }
+}
+
+/// The pattern that the lookup value `value` gives an exact MATCH, VLOOKUP,
+/// or HLOOKUP: text with `*`, `?`, or `~`. `None` for any other value, which
+/// is compared as it is.
+pub(crate) fn wildcard_pattern(value: &CellValue) -> Option<Cow<'_, str>> {
+    is_text(value)
+        .then(|| cell_value_as_text(value))
+        .filter(|text| text.contains(['*', '?', '~']))
 }
 
 fn cell_value_as_text(value: &CellValue) -> Cow<'_, str> {
@@ -754,7 +900,9 @@ fn cell_value_into_criteria_text(value: CellValue, ctx: &Evaluator) -> Result<(S
     }
 }
 
-fn cell_value_as_wildcard_text<'a>(
+/// The text that a wildcard pattern is matched against, with its bytes whose
+/// decoding is charged already: rich text is charged while it is joined.
+pub(crate) fn cell_value_as_wildcard_text<'a>(
     value: &'a CellValue,
     ctx: &Evaluator,
 ) -> Result<(Cow<'a, str>, u64)> {
@@ -806,7 +954,9 @@ fn wildcard_match(text: &str, pattern: &str, ctx: &Evaluator) -> Result<bool> {
     wildcard_match_with_prepaid(text, pattern, 0, ctx)
 }
 
-fn wildcard_match_with_prepaid(
+/// Matches `text` against a wildcard `pattern` after charging the work, of
+/// which decoding `prepaid_decode_bytes` bytes has been charged before.
+pub(crate) fn wildcard_match_with_prepaid(
     text: &str,
     pattern: &str,
     prepaid_decode_bytes: u64,
@@ -1024,12 +1174,18 @@ pub fn collect_criteria_range_values(arg: &Expr, ctx: &mut Evaluator) -> Result<
 /// Return the error value carried by `value`, looking through a cached
 /// formula result.
 pub(crate) fn error_value(value: &CellValue) -> Option<CellValue> {
+    error_code(value).map(|code| CellValue::Error(code.to_string()))
+}
+
+/// The code of the error value carried by `value`, as [`error_value`] finds
+/// it.
+fn error_code(value: &CellValue) -> Option<&str> {
     match value {
-        CellValue::Error(_) => Some(value.clone()),
+        CellValue::Error(code) => Some(code),
         CellValue::Formula {
             result: Some(inner),
             ..
-        } => error_value(inner),
+        } => error_code(inner),
         _ => None,
     }
 }
@@ -1085,13 +1241,15 @@ fn fn_average(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// COUNT(value1, ...) - counts numeric values.
 ///
-/// Reference arguments contribute only numeric cells. Direct arguments also
+/// Reference arguments, INDEX calls included, contribute only numeric cells. Direct arguments also
 /// count booleans, omitted arguments, and text that converts to a finite
 /// number; direct error values are not counted.
 fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNT", args, 1, 255)?;
     let mut count = 0u64;
     for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let arg = resolved.as_deref().unwrap_or(arg);
         match arg {
             Expr::Range { start, end } => {
                 let mut numbers = CountNumbersSink(0);
@@ -1158,32 +1316,24 @@ fn fn_if(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
+/// AND(logical1, ...) - TRUE when no logical value is FALSE; see
+/// [`tally_logicals`] for the values it reads.
 fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AND", args, 1, 255)?;
-    let values = FlatArgs::read(args, ctx)?;
-    if !values.holds_value() {
-        return Ok(CellValue::Error("#VALUE!".to_string()));
-    }
-    for v in values.values() {
-        if !crate::formula::eval::coerce_to_bool(v)? {
-            return Ok(CellValue::Bool(false));
-        }
-    }
-    Ok(CellValue::Bool(true))
+    Ok(match tally_logicals(args, ctx)? {
+        Some(tally) => CellValue::Bool(tally.falses == 0),
+        None => CellValue::Error("#VALUE!".to_string()),
+    })
 }
 
+/// OR(logical1, ...) - TRUE when any logical value is TRUE; reads its
+/// arguments as AND does.
 fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("OR", args, 1, 255)?;
-    let values = FlatArgs::read(args, ctx)?;
-    if !values.holds_value() {
-        return Ok(CellValue::Error("#VALUE!".to_string()));
-    }
-    for v in values.values() {
-        if crate::formula::eval::coerce_to_bool(v)? {
-            return Ok(CellValue::Bool(true));
-        }
-    }
-    Ok(CellValue::Bool(false))
+    Ok(match tally_logicals(args, ctx)? {
+        Some(tally) => CellValue::Bool(tally.trues > 0),
+        None => CellValue::Error("#VALUE!".to_string()),
+    })
 }
 
 fn fn_not(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1275,14 +1425,16 @@ fn fn_upper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     finished_text(ctx, s.to_uppercase())
 }
 
+/// TRIM(text) - removes the spaces (U+0020) at both ends and shortens runs of
+/// them to one; other whitespace, such as line breaks, stays.
 fn fn_trim(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TRIM", args, 1, 1)?;
     let s = match eval_text_arg(&args[0], ctx)? {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    // Excel TRIM removes leading/trailing spaces and collapses internal runs.
-    let trimmed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: Vec<&str> = s.split(' ').filter(|word| !word.is_empty()).collect();
+    let trimmed = words.join(" ");
     finished_text(ctx, trimmed)
 }
 
@@ -1414,6 +1566,8 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
+/// TEXT(value, format_text) - a number in the given format. Text that is not
+/// a number is returned as it is.
 fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TEXT", args, 2, 2)?;
     let value = ctx.eval_expr(&args[0])?;
@@ -1422,7 +1576,7 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     let Ok(number) = crate::formula::eval::coerce_to_number(&value) else {
-        return Ok(CellValue::Error("#VALUE!".to_string()));
+        return finished_text(ctx, coerce_to_string(&value));
     };
     finished_text(ctx, crate::numfmt::format_number(number, &format_code))
 }
@@ -1777,6 +1931,13 @@ mod tests {
         }
         if blank {
             return op == "<>";
+        }
+        if let CellValue::Error(code) = cell_value {
+            return match op {
+                "=" => code == val_str,
+                "<>" => code != val_str,
+                _ => false,
+            };
         }
         let cell_num = coerce_to_number(cell_value).ok();
         let crit_num: Option<f64> = val_str.parse().ok();
@@ -2292,11 +2453,11 @@ mod tests {
     }
 
     #[test]
-    fn text_requires_numeric_value_and_string_format() {
+    fn text_requires_string_format_and_returns_text_unchanged() {
         assert_eq!(eval("TEXT(12,0)"), CellValue::Error("#VALUE!".to_string()));
         assert_eq!(
             eval("TEXT(\"word\",\"0.00\")"),
-            CellValue::Error("#VALUE!".to_string())
+            CellValue::String("word".to_string())
         );
     }
 

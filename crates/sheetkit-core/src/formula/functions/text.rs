@@ -28,6 +28,8 @@ pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONCAT", args, 1, 255)?;
     let mut result = String::new();
     for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let arg = resolved.as_deref().unwrap_or(arg);
         if let Expr::Range { start, end } = arg {
             let view = ctx.read_range(start, end)?;
             for (_, value) in view.non_empty() {
@@ -129,8 +131,7 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             replacement_count,
         );
         let Some(output_len) = output_len else {
-            ctx.check_output_bytes(u64::MAX)?;
-            unreachable!("an overflowing substitute result must exceed the formula budget");
+            return Ok(CellValue::Error("#VALUE!".to_string()));
         };
         ctx.check_output_bytes(u64::try_from(output_len).unwrap_or(u64::MAX))?;
         let Some((position, _)) = occurrence else {
@@ -152,8 +153,7 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             new_text.len(),
             replacement_count,
         ) else {
-            ctx.check_output_bytes(u64::MAX)?;
-            unreachable!("an overflowing substitute result must exceed the formula budget");
+            return Ok(CellValue::Error("#VALUE!".to_string()));
         };
         ctx.check_output_bytes(u64::try_from(output_len).unwrap_or(u64::MAX))?;
         let mut result = String::new();

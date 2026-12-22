@@ -246,21 +246,22 @@ fn pin_r2_countif_criteria_over_blanks() {
 
 #[test]
 fn pin_r3_sumif_and_averageif_with_other_shapes() {
+    // The last range takes the shape of the first from its top-left cell.
     check_pins(
         pin_workbook,
         None,
         &[
-            ("SUMIF(A1:C2,\"<>\",E1:E6)", "Number(11.0)"),
-            ("SUMIF(E1:E6,\">2\",A1:C2)", "Number(3.0)"),
-            ("SUMIF(A6:C6,\"<>\",E1:E3)", "Number(3.0)"),
-            ("SUMIF(E1:E3,\">0\",A6:C6)", "Number(8.0)"),
-            ("SUMIF(E1:E6,\">0\",C1:C2)", "Number(3.0)"),
+            ("SUMIF(A1:C2,\"<>\",E1:E6)", "Number(1.0)"),
+            ("SUMIF(E1:E6,\">2\",A1:C2)", "Number(5.0)"),
+            ("SUMIF(A6:C6,\"<>\",E1:E3)", "Number(1.0)"),
+            ("SUMIF(E1:E3,\">0\",A6:C6)", "Number(5.0)"),
+            ("SUMIF(E1:E6,\">0\",C1:C2)", "Number(2.0)"),
             ("SUMIF(C1:C2,\"\",E1:E6)", "Number(2.0)"),
             ("SUMIF(A1:A12,\"\")", "Number(0.0)"),
             ("SUMIF(A1:A12,\"<>\")", "Number(6.0)"),
             ("SUMIF(A1:A12,\"*\",E1:E12)", "Number(14.0)"),
-            ("AVERAGEIF(A1:C2,\"<>\",E1:E6)", "Number(2.75)"),
-            ("AVERAGEIF(E1:E6,\">2\",A1:C2)", "Number(3.0)"),
+            ("AVERAGEIF(A1:C2,\"<>\",E1:E6)", "Number(1.0)"),
+            ("AVERAGEIF(E1:E6,\">2\",A1:C2)", "Number(5.0)"),
             ("AVERAGEIF(C1:C2,\"\",E1:E6)", "Number(2.0)"),
             ("AVERAGEIF(A1:A12,\"\")", "Error(\"#DIV/0!\")"),
             (
@@ -377,7 +378,7 @@ fn pin_r7_index_blank_and_bounds() {
             ("INDEX(H1:I6,3,2)", "Empty"),
             ("INDEX(H1:I6,7,1)", "Error(\"#REF!\")"),
             ("INDEX(H1:I6,1,3)", "Error(\"#REF!\")"),
-            ("INDEX(H1:I6,0,1)", "Error(\"#REF!\")"),
+            ("INDEX(H1:I6,0,1)", "Empty"),
             ("INDEX(G1:G9,4)", "Empty"),
             ("INDEX(G1:G9,5)", "Number(3.0)"),
         ],
@@ -434,8 +435,7 @@ fn pin_r10_logical_and_counta_over_blank_ranges() {
             ("XOR(A8,L1:L3,A8)", "Bool(false)"),
             ("COUNTA(A1:C12)", "Number(15.0)"),
             ("COUNTA(L1,L2:L3)", "Number(0.0)"),
-            // Excel ignores text in a referenced range and gives TRUE here.
-            ("AND(A1:A3)", "Error(\"#VALUE!\")"),
+            ("AND(A1:A3)", "Bool(true)"),
             ("OR(B1:B2)", "Error(\"#VALUE!\")"),
         ],
     );
@@ -623,7 +623,7 @@ const SHEETS: [&str; 3] = ["Sheet1", "Sheet2", "Sheet3"];
 const TEXTS: [&str; 14] = [
     "", "a", "A", "a*", "b", "abc", "x", "5", "1+i", "2", "key1", "Key1", "~", "*",
 ];
-const CRITERIA: [&str; 20] = [
+const CRITERIA: [&str; 23] = [
     "\"\"",
     "\"=\"",
     "\"<>\"",
@@ -644,6 +644,9 @@ const CRITERIA: [&str; 20] = [
     "TRUE",
     "\"<>\"&\"\"",
     "\"=a\"",
+    "\">=4/1/2023\"",
+    "\"#N/A\"",
+    "\"<>#N/A\"",
 ];
 
 /// Column of the formulas placed by `calculate_case`, beyond every
@@ -839,7 +842,10 @@ impl Case {
     }
 
     fn inner_formula(&self, rng: &mut Rng, sheet: usize, area: &mut u64) -> String {
-        let r = self.range(rng, sheet, area);
+        let mut r = self.range(rng, sheet, area);
+        if rng.chance(1, 10) {
+            r = format!("INDEX({r},{},{})", rng.below(4), rng.below(3));
+        }
         let k = rng.range(1, 4);
         match rng.below(40) {
             0 => format!("SUM({r})"),

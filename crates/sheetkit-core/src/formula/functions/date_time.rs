@@ -46,19 +46,28 @@ fn to_serial(v: &CellValue) -> std::result::Result<f64, CellValue> {
     match v {
         CellValue::Number(n) => Ok(*n),
         CellValue::Date(n) => Ok(*n),
-        CellValue::String(s) => {
-            if let Ok(n) = s.parse::<f64>() {
-                Ok(n)
-            } else if let Some(d) = parse_date_string(s) {
-                Ok(date_to_serial(d))
-            } else {
-                Err(CellValue::Error("#VALUE!".to_string()))
-            }
-        }
+        CellValue::String(s) => coerce_to_number(v)
+            .ok()
+            .or_else(|| date_text_serial(s))
+            .ok_or_else(|| CellValue::Error("#VALUE!".to_string())),
         CellValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         CellValue::Empty => Ok(0.0),
         _ => Err(CellValue::Error("#VALUE!".to_string())),
     }
+}
+
+/// The serial of the date that `text` spells, as DATEVALUE reads it, or
+/// `None` when it is not a date.
+pub(super) fn date_text_serial(text: &str) -> Option<f64> {
+    parse_date_string(text).map(date_to_serial)
+}
+
+/// The first day, counted from Monday = 0, of the week that the return types
+/// 11 (Monday) to 17 (Sunday) of WEEKDAY and WEEKNUM select.
+fn week_start(return_type: i32) -> Option<u32> {
+    u32::try_from(return_type.checked_sub(11)?)
+        .ok()
+        .filter(|&start| start < 7)
 }
 
 /// Parse common date string formats: YYYY-MM-DD and MM/DD/YYYY.
@@ -601,13 +610,16 @@ pub fn fn_eomonth(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_datevalue(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATEVALUE", args, 1, 1)?;
     let text = coerce_to_string(&ctx.eval_expr(&args[0])?);
-    match parse_date_string(&text) {
-        Some(d) => Ok(CellValue::Date(date_to_serial(d))),
+    match date_text_serial(&text) {
+        Some(serial) => Ok(CellValue::Date(serial)),
         None => Ok(CellValue::Error("#VALUE!".to_string())),
     }
 }
 
 /// WEEKDAY(serial_number, \[return_type\]) - day of the week.
+///
+/// Return type 1 (or omitted) counts from Sunday = 1, 2 from Monday = 1, 3
+/// from Monday = 0, and 11 to 17 from Monday = 1 to Sunday = 1.
 pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WEEKDAY", args, 1, 2)?;
     let v = ctx.eval_expr(&args[0])?;
@@ -633,12 +645,20 @@ pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         1 => ((weekday_num + 1) % 7) + 1, // Sun=1, Mon=2, ..., Sat=7
         2 => weekday_num + 1,             // Mon=1, ..., Sun=7
         3 => weekday_num,                 // Mon=0, ..., Sun=6
-        _ => return Ok(CellValue::Error("#NUM!".to_string())),
+        _ => match week_start(return_type) {
+            Some(start) => (weekday_num + 7 - start) % 7 + 1,
+            None => return Ok(num_error()),
+        },
     };
     Ok(CellValue::Number(result as f64))
 }
 
 /// WEEKNUM(serial_number, \[return_type\]) - week number of the year.
+///
+/// Week 1 holds January 1. Weeks begin on Sunday for return type 1 (or
+/// omitted), on Monday for 2, and on Monday to Sunday for 11 to 17. Return
+/// type 21 gives the ISO 8601 week, where week 1 holds the year's first
+/// Thursday.
 pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WEEKNUM", args, 1, 2)?;
     let v = ctx.eval_expr(&args[0])?;
@@ -659,6 +679,14 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Some(d) => d,
         None => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
+    if return_type == 21 {
+        // The week belongs to the year of its Thursday.
+        let from_monday = i64::from(date.weekday().num_days_from_monday());
+        return Ok(match checked_add_days(date, 3 - from_monday) {
+            Some(thursday) => CellValue::Number(f64::from((thursday.ordinal() - 1) / 7 + 1)),
+            None => num_error(),
+        });
+    }
     let Some(jan1) = CivilDate::from_ymd_opt(date.year(), 1, 1) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
@@ -668,7 +696,10 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let week_start_offset = match return_type {
         1 => (jan1_weekday + 1) % 7, // Sunday-based
         2 => jan1_weekday,           // Monday-based
-        _ => return Ok(CellValue::Error("#NUM!".to_string())),
+        _ => match week_start(return_type) {
+            Some(start) => (jan1_weekday + 7 - start) % 7,
+            None => return Ok(num_error()),
+        },
     };
     let week = (day_of_year - 1 + week_start_offset as i32) / 7 + 1;
     Ok(CellValue::Number(week as f64))

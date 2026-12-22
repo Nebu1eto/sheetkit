@@ -4,7 +4,7 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_bool, compare_values, Evaluator};
-use crate::formula::functions::{check_arg_count, FlatArgs};
+use crate::formula::functions::{check_arg_count, tally_logicals};
 
 /// TRUE() - returns boolean TRUE.
 pub fn fn_true(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
@@ -92,22 +92,14 @@ pub fn fn_switch(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// XOR(logical1, \[logical2\], ...) - returns TRUE if an odd number of arguments are TRUE.
+/// XOR(logical1, \[logical2\], ...) - returns TRUE if an odd number of arguments are TRUE;
+/// reads its arguments as AND does.
 pub fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XOR", args, 1, 255)?;
-    let values = FlatArgs::read(args, ctx)?;
-    if !values.holds_value() {
-        return Ok(CellValue::Error("#VALUE!".to_string()));
-    }
-    let mut true_count = 0u32;
-    for v in values.values() {
-        if coerce_to_bool(v)? {
-            true_count += 1;
-        }
-    }
-    Ok(CellValue::Bool(
-        !true_count.is_multiple_of(2) && true_count > 0,
-    ))
+    Ok(match tally_logicals(args, ctx)? {
+        Some(tally) => CellValue::Bool(!tally.trues.is_multiple_of(2)),
+        None => CellValue::Error("#VALUE!".to_string()),
+    })
 }
 
 #[cfg(test)]

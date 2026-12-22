@@ -4,21 +4,28 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
+use crate::formula::eval::{coerce_to_number, compare_numbers, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
-    aligned_segments, check_arg_count, is_empty_text, matches_prepared_criteria, prepare_criteria,
-    range_arg, EmptyGaps, Segment,
+    aligned_segments, check_arg_count, error_value, is_empty_text, matches_prepared_criteria,
+    prepare_criteria, range_arg, value_range, EmptyGaps, Segment,
 };
+use crate::utils::decimal::snap15;
 
 /// AVERAGEIF(range, criteria, \[average_range\])
+///
+/// `average_range` takes the shape of `range`, and the first error among the
+/// averaged cells is the result, as in SUMIF.
 pub fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AVERAGEIF", args, 2, 3)?;
-    let range = range_arg(&args[0], ctx)?;
+    let resolved = ctx.resolve_index(&args[0])?;
+    let criteria_range = resolved.as_deref().unwrap_or(&args[0]);
+    let range = range_arg(criteria_range, ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let average_range = if args.len() == 3 {
-        Some(range_arg(&args[2], ctx)?)
+        let resized = value_range(&args[2], criteria_range, ctx)?;
+        Some(range_arg(resized.as_deref().unwrap_or(&args[2]), ctx)?)
     } else {
         None
     };
@@ -32,9 +39,12 @@ pub fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         match segment {
             Segment::Point(i) => {
                 if matches_prepared_criteria(segments.value(0, i), &criteria, ctx)? {
-                    if let Some(n) = reference_number(segments.value(1, i)) {
+                    let value = segments.value(1, i);
+                    if let Some(n) = reference_number(value) {
                         sum += n;
                         count += 1;
+                    } else if let Some(error) = error_value(value) {
+                        return Ok(error);
                     }
                 }
             }
@@ -80,9 +90,12 @@ pub fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         match segment {
             Segment::Point(idx) => {
                 if segments.criteria_match(1, &criteria_ranges, &criteria_values, idx, ctx)? {
-                    if let Some(n) = reference_number(segments.value(0, idx)) {
+                    let value = segments.value(0, idx);
+                    if let Some(n) = reference_number(value) {
                         sum += n;
                         count += 1;
+                    } else if let Some(error) = error_value(value) {
+                        return Ok(error);
                     }
                 }
             }
@@ -193,7 +206,8 @@ pub fn fn_median(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(median))
 }
 
-/// MODE(args...) - most frequently occurring value
+/// MODE(args...) - most frequently occurring value; numbers equal at 15
+/// significant digits, as in `=`, count as one value.
 pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MODE", args, 1, 255)?;
     let nums = ctx.collect_numbers(args)?;
@@ -201,8 +215,10 @@ pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
     let mut counts: std::collections::HashMap<u64, (f64, usize)> = std::collections::HashMap::new();
+    // Adding 0 turns -0 into 0.
+    let key_of = |n: f64| (snap15(n) + 0.0).to_bits();
     for &n in &nums {
-        let key = n.to_bits();
+        let key = key_of(n);
         let entry = counts.entry(key).or_insert((n, 0));
         entry.1 += 1;
     }
@@ -212,7 +228,7 @@ pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
     // Return the first value that has max_count occurrences (in order of appearance)
     for &n in &nums {
-        let key = n.to_bits();
+        let key = key_of(n);
         if let Some((_, c)) = counts.get(&key) {
             if *c == max_count {
                 return Ok(CellValue::Number(n));
@@ -254,6 +270,7 @@ pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// RANK(number, ref, \[order\]) - rank of a number in a list.
 /// order=0 or omitted: descending (largest=1). order=nonzero: ascending (smallest=1).
+/// Numbers compare as in `=`, at 15 significant digits.
 pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
     let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -273,13 +290,19 @@ pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .collect();
     let rank = if order == 0 {
         // Descending: count how many are greater than number, +1
-        nums.iter().filter(|&&n| n > number).count() + 1
+        nums.iter()
+            .filter(|&&n| compare_numbers(n, number).is_gt())
+            .count()
+            + 1
     } else {
         // Ascending: count how many are less than number, +1
-        nums.iter().filter(|&&n| n < number).count() + 1
+        nums.iter()
+            .filter(|&&n| compare_numbers(n, number).is_lt())
+            .count()
+            + 1
     };
     // If the number is not in the list, return #N/A
-    if !nums.iter().any(|&n| (n - number).abs() < f64::EPSILON) {
+    if !nums.iter().any(|&n| compare_numbers(n, number).is_eq()) {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
     Ok(CellValue::Number(rank as f64))

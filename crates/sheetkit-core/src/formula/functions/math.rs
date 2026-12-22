@@ -7,8 +7,8 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{
-    aligned_segments, check_arg_count, matches_prepared_criteria, prepare_criteria, range_arg,
-    EmptyGaps, Segment,
+    aligned_segments, check_arg_count, error_value, matches_prepared_criteria, prepare_criteria,
+    range_arg, value_range, EmptyGaps, Segment,
 };
 use crate::utils::decimal::{round_away_from_zero, round_half_away, round_toward_zero, snap15};
 
@@ -109,13 +109,19 @@ fn multiple_of(count: f64, significance: f64) -> f64 {
 }
 
 /// SUMIF(range, criteria, \[sum_range\])
+///
+/// `sum_range` gives only its top-left cell and takes the shape of `range`.
+/// The first error among the summed cells is the result, here and in SUMIFS.
 pub fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUMIF", args, 2, 3)?;
-    let range = range_arg(&args[0], ctx)?;
+    let resolved = ctx.resolve_index(&args[0])?;
+    let criteria_range = resolved.as_deref().unwrap_or(&args[0]);
+    let range = range_arg(criteria_range, ctx)?;
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let sum_range = if args.len() == 3 {
-        Some(range_arg(&args[2], ctx)?)
+        let resized = value_range(&args[2], criteria_range, ctx)?;
+        Some(range_arg(resized.as_deref().unwrap_or(&args[2]), ctx)?)
     } else {
         None
     };
@@ -128,8 +134,11 @@ pub fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         match segment {
             Segment::Point(i) => {
                 if matches_prepared_criteria(segments.value(0, i), &criteria, ctx)? {
-                    if let Some(n) = reference_number(segments.value(1, i)) {
+                    let value = segments.value(1, i);
+                    if let Some(n) = reference_number(value) {
                         total += n;
+                    } else if let Some(error) = error_value(value) {
+                        return Ok(error);
                     }
                 }
             }
@@ -171,8 +180,11 @@ pub fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         match segment {
             Segment::Point(idx) => {
                 if segments.criteria_match(1, &criteria_ranges, &criteria_values, idx, ctx)? {
-                    if let Some(n) = reference_number(segments.value(0, idx)) {
+                    let value = segments.value(0, idx);
+                    if let Some(n) = reference_number(value) {
                         total += n;
+                    } else if let Some(error) = error_value(value) {
+                        return Ok(error);
                     }
                 }
             }

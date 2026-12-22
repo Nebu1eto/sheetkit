@@ -955,7 +955,8 @@ impl<'a> Evaluator<'a> {
     /// Collect numeric values for aggregate functions such as SUM or AVERAGE.
     ///
     /// Reference arguments (ranges and single-cell references) contribute only
-    /// numeric cells (see [`reference_number`]); empty, boolean, and text cells
+    /// numeric cells (see [`reference_number`]), and so does an INDEX call over
+    /// a range, which counts as a reference; empty, boolean, and text cells
     /// are skipped, and an error cell is returned as
     /// [`Error::FormulaError`] once every cell of its range has been read,
     /// which makes it the result of the function. Other arguments are direct values and use
@@ -972,6 +973,8 @@ impl<'a> Evaluator<'a> {
         }
         let mut nums = Vec::new();
         for arg in args {
+            let resolved = self.resolve_index(arg)?;
+            let arg = resolved.as_deref().unwrap_or(arg);
             match arg {
                 Expr::Range { start, end } => {
                     let mut sink = NumberSink {
@@ -999,6 +1002,57 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(nums)
+    }
+
+    /// The expression that stands for `arg`, an argument that may be a range,
+    /// when it is an INDEX call over a range: the range of the cells that
+    /// INDEX selects, also when it selects one, or the error it gives.
+    /// `None` for any other argument, which the caller reads as it is.
+    ///
+    /// Evaluates the row and column numbers, and nothing else, as arguments
+    /// of INDEX one level deeper; the selected cells are charged when the
+    /// caller reads the range.
+    #[inline(always)]
+    pub(crate) fn resolve_index(&mut self, arg: &Expr) -> Result<Option<Box<Expr>>> {
+        match arg {
+            Expr::Function { name, args } if name.eq_ignore_ascii_case("INDEX") => {
+                self.index_as_range(args)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Resolves a call of INDEX with the arguments `args` for
+    /// [`resolve_index`](Self::resolve_index).
+    #[inline(never)]
+    fn index_as_range(&mut self, args: &[Expr]) -> Result<Option<Box<Expr>>> {
+        const WEIGHT: u64 = EXPR_FRAME_WEIGHT + FUNCTION_FRAME_WEIGHT;
+        if !functions::lookup::indexes_range(args) {
+            return Ok(None);
+        }
+        self.enter()?;
+        if let Err(error) = self.enter_native(WEIGHT) {
+            self.depth -= 1;
+            return Err(error);
+        }
+        let arguments = DirectArguments {
+            depth: self.depth + 1,
+            ranges: ScalarRange::Intersect,
+            errors: ErrorArguments::Propagate,
+        };
+        let saved = std::mem::replace(&mut self.direct_arguments, arguments);
+        let result = functions::lookup::index_range(args, self);
+        self.direct_arguments = saved;
+        self.leave_native(WEIGHT);
+        self.depth -= 1;
+        let expr = match result {
+            Ok(range) => range,
+            Err(error) => match error_into_value(error)? {
+                CellValue::Error(code) => Expr::Error(code),
+                _ => return Ok(None),
+            },
+        };
+        Ok(Some(Box::new(expr)))
     }
 
     /// Flatten all arguments into a Vec of CellValues, expanding ranges.
@@ -1739,7 +1793,7 @@ fn error_into_value(error: Error) -> Result<CellValue> {
 /// such as `Rate1` that reads as a cell outside the grid), and references
 /// outside the grid. Array constants and structured references have no
 /// syntax tree: parsing them fails, so the caller classifies those.
-pub fn unsupported_reason(expr: &Expr) -> Option<&'static str> {
+pub(crate) fn unsupported_reason(expr: &Expr) -> Option<&'static str> {
     fn outside_grid(cell: &CellReference) -> bool {
         !(1..=MAX_ROWS).contains(&cell.row) || column_name_to_number(&cell.col).is_err()
     }

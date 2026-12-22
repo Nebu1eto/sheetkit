@@ -12,15 +12,19 @@
 //! cell [`Evaluator::scalar_range_offset`] picks; AND, OR and XOR without a
 //! value give #VALUE!; COUNTBLANK counts empty text; IMSUM and IMPRODUCT
 //! count blanks as 0; lookups take a blank lookup value as 0 and pass over
-//! blank cells. Criteria use the shared matcher.
+//! blank cells. Criteria use the shared matcher, and an INDEX call given as
+//! a range is resolved by the shared [`Evaluator::resolve_index`]. The rules
+//! changed since then are written here a second time: wildcard lookups, the
+//! cells INDEX selects as a value, the shape of a sum range, errors in summed
+//! cells, and the text that AND, OR and XOR ignore.
 
 use crate::cell::CellValue;
 use crate::date_serial::CivilDate;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_bool, coerce_to_number, coerce_to_string, compare_values, range_area,
-    reference_number, Evaluator,
+    blank_as_zero, coerce_to_bool, coerce_to_number, coerce_to_string, compare_numbers,
+    compare_values, range_area, reference_number, CellArea, Evaluator,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
@@ -32,7 +36,7 @@ use crate::formula::functions::{
     prepare_criteria, strip_function_prefix, tokenize_wildcard_pattern,
     wildcard_pattern_token_count, Builtin, FunctionFn, WildcardToken,
 };
-use crate::utils::cell_ref::column_name_to_number;
+use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 
 /// `builtin`, the function called `name`, with its dense body when it reads
 /// ranges.
@@ -48,17 +52,115 @@ pub(crate) fn substitute(name: &str, builtin: Builtin) -> Builtin {
 fn flat_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<CellValue>> {
     let mut values = Vec::new();
     for arg in args {
-        values.extend(argument_values(arg, ctx)?);
+        let resolved = ctx.resolve_index(arg)?;
+        match resolved.as_deref().unwrap_or(arg) {
+            Expr::Range { start, end } => values.extend(ctx.expand_range(start, end)?),
+            arg => values.push(ctx.eval_expr(arg)?),
+        }
     }
     Ok(values)
 }
 
-/// The values of one argument: the cells of a range, or the one value of any
-/// other expression.
+/// The values of one range parameter: the cells of a range, or the one value
+/// of any other expression. An error literal in its place fails.
 fn argument_values(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
-    match arg {
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => ctx.expand_range(start, end),
-        _ => Ok(vec![ctx.eval_expr(arg)?]),
+        Expr::Error(code) => Err(Error::FormulaError(code.clone())),
+        arg => Ok(vec![ctx.eval_expr(arg)?]),
+    }
+}
+
+/// The cells of `arg`, the last argument of SUMIF or AVERAGEIF, one for each
+/// position of `criteria_range`, the first one: counted from the top-left
+/// cell of `arg`, and ending at the edge of the grid.
+fn aligned_values(
+    arg: &Expr,
+    criteria_range: &Expr,
+    ctx: &mut Evaluator,
+) -> Result<Vec<CellValue>> {
+    let shape = ctx.resolve_index(criteria_range)?;
+    let (cols, rows) = match shape.as_deref().unwrap_or(criteria_range) {
+        Expr::Range { start, end } => {
+            let start_col = column_name_to_number(&start.col)?;
+            let end_col = column_name_to_number(&end.col)?;
+            (start_col.abs_diff(end_col), start.row.abs_diff(end.row))
+        }
+        _ => (0, 0),
+    };
+    let resolved = ctx.resolve_index(arg)?;
+    let arg = resolved.as_deref().unwrap_or(arg);
+    let (first, last) = match arg {
+        Expr::Range { start, end } => (start, end),
+        Expr::CellRef(_) if cols == 0 && rows == 0 => return argument_values(arg, ctx),
+        Expr::CellRef(cell) => (cell, cell),
+        _ => return argument_values(arg, ctx),
+    };
+    let col = column_name_to_number(&first.col)?.min(column_name_to_number(&last.col)?);
+    let row = first.row.min(last.row);
+    if col + cols > 16_384 && rows > 0 {
+        return Err(Error::FormulaError("#REF!".to_string()));
+    }
+    let corner = |col: u32, row: u32| -> Result<CellReference> {
+        Ok(CellReference {
+            col: column_number_to_name(col)?,
+            row,
+            ..first.clone()
+        })
+    };
+    let start = corner(col, row)?;
+    let end = corner((col + cols).min(16_384), (row + rows).min(1_048_576))?;
+    ctx.expand_range(&start, &end)
+}
+
+/// The error in a cell, if it holds one.
+fn cell_error(value: &CellValue) -> Option<CellValue> {
+    matches!(value, CellValue::Error(_)).then(|| value.clone())
+}
+
+/// The logical values of the arguments of AND, OR and XOR: numbers and
+/// booleans of references, and every direct argument that is not blank.
+fn logical_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<bool>> {
+    let mut truths = Vec::new();
+    for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let arg = resolved.as_deref().unwrap_or(arg);
+        let (cells, reference) = match arg {
+            Expr::Range { start, end } => (ctx.expand_range(start, end)?, true),
+            _ => (vec![ctx.eval_expr(arg)?], matches!(arg, Expr::CellRef(_))),
+        };
+        for cell in cells {
+            match cell {
+                CellValue::Empty => {}
+                CellValue::String(_) | CellValue::RichString(_) if reference => {}
+                cell => truths.push(coerce_to_bool(&cell)?),
+            }
+        }
+    }
+    Ok(truths)
+}
+
+/// Whether the key `cell` equals the value `lookup` of an exact lookup, which
+/// is a wildcard pattern when it is text with `*`, `?` or `~`.
+fn exact_key(cell: &CellValue, lookup: &CellValue, ctx: &Evaluator) -> Result<bool> {
+    let pattern = match lookup {
+        CellValue::String(_) | CellValue::RichString(_) => coerce_to_string(lookup),
+        _ => String::new(),
+    };
+    if !pattern.contains(['*', '?', '~']) {
+        return Ok(!matches!(cell, CellValue::Empty)
+            && compare_values(cell, lookup) == std::cmp::Ordering::Equal);
+    }
+    match cell {
+        CellValue::String(text) => wildcard_match_with_prepaid(text, &pattern, 0, ctx),
+        CellValue::RichString(_) => {
+            let text = coerce_to_string(cell);
+            let bytes = text.len() as u64;
+            ctx.charge_match_work(bytes)?;
+            wildcard_match_with_prepaid(&text, &pattern, bytes, ctx)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -96,6 +198,8 @@ fn lookup(name: &str) -> Option<FunctionFn> {
 pub(crate) fn collect_numbers(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<f64>> {
     let mut nums = Vec::new();
     for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let arg = resolved.as_deref().unwrap_or(arg);
         match arg {
             Expr::Range { start, end } => {
                 let values = ctx.expand_range(start, end)?;
@@ -149,6 +253,8 @@ pub(crate) fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     check_arg_count("COUNT", args, 1, 255)?;
     let mut count = 0usize;
     for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let arg = resolved.as_deref().unwrap_or(arg);
         match arg {
             Expr::Range { start, end } => {
                 let values = ctx.expand_range(start, end)?;
@@ -184,36 +290,20 @@ pub(crate) fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
 
 pub(crate) fn fn_and(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AND", args, 1, 255)?;
-    let values = flat_values(ctx, args)?;
-    if values.iter().all(|v| matches!(v, CellValue::Empty)) {
+    let truths = logical_values(ctx, args)?;
+    if truths.is_empty() {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
-        if !crate::formula::eval::coerce_to_bool(v)? {
-            return Ok(CellValue::Bool(false));
-        }
-    }
-    Ok(CellValue::Bool(true))
+    Ok(CellValue::Bool(truths.iter().all(|truth| *truth)))
 }
 
 pub(crate) fn fn_or(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("OR", args, 1, 255)?;
-    let values = flat_values(ctx, args)?;
-    if values.iter().all(|v| matches!(v, CellValue::Empty)) {
+    let truths = logical_values(ctx, args)?;
+    if truths.is_empty() {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
-        if crate::formula::eval::coerce_to_bool(v)? {
-            return Ok(CellValue::Bool(true));
-        }
-    }
-    Ok(CellValue::Bool(false))
+    Ok(CellValue::Bool(truths.contains(&true)))
 }
 
 pub(crate) fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -222,13 +312,16 @@ pub(crate) fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let sum_vals = if args.len() == 3 {
-        argument_values(&args[2], ctx)?
+        aligned_values(&args[2], &args[0], ctx)?
     } else {
         range_vals.clone()
     };
     let mut total = 0.0;
     for (i, rv) in range_vals.iter().enumerate() {
         if matches_prepared_criteria(rv, &criteria, ctx)? {
+            if let Some(error) = sum_vals.get(i).and_then(cell_error) {
+                return Ok(error);
+            }
             if let Some(n) = sum_vals.get(i).and_then(reference_number) {
                 total += n;
             }
@@ -266,6 +359,9 @@ pub(crate) fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
             }
         }
         if all_match {
+            if let Some(error) = cell_error(sv) {
+                return Ok(error);
+            }
             if let Some(n) = reference_number(sv) {
                 total += n;
             }
@@ -280,7 +376,7 @@ pub(crate) fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVal
     let criteria_val = ctx.eval_expr(&args[1])?;
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let avg_vals = if args.len() == 3 {
-        argument_values(&args[2], ctx)?
+        aligned_values(&args[2], &args[0], ctx)?
     } else {
         range_vals.clone()
     };
@@ -288,6 +384,9 @@ pub(crate) fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVal
     let mut count = 0u64;
     for (i, rv) in range_vals.iter().enumerate() {
         if matches_prepared_criteria(rv, &criteria, ctx)? {
+            if let Some(error) = avg_vals.get(i).and_then(cell_error) {
+                return Ok(error);
+            }
             if let Some(n) = avg_vals.get(i).and_then(reference_number) {
                 sum += n;
                 count += 1;
@@ -330,6 +429,9 @@ pub(crate) fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
             }
         }
         if all_match {
+            if let Some(error) = cell_error(sv) {
+                return Ok(error);
+            }
             if let Some(n) = reference_number(sv) {
                 sum += n;
                 count += 1;
@@ -443,37 +545,29 @@ pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         0
     };
     let nums: Vec<f64> = ref_vals.iter().filter_map(reference_number).collect();
-    let rank = if order == 0 {
-        // Descending: count how many are greater than number, +1
-        nums.iter().filter(|&&n| n > number).count() + 1
-    } else {
-        // Ascending: count how many are less than number, +1
-        nums.iter().filter(|&&n| n < number).count() + 1
-    };
+    let orderings: Vec<_> = nums.iter().map(|&n| compare_numbers(n, number)).collect();
     // If the number is not in the list, return #N/A
-    if !nums.iter().any(|&n| (n - number).abs() < f64::EPSILON) {
+    if !orderings.contains(&std::cmp::Ordering::Equal) {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
+    // Descending counts the greater numbers, ascending the lesser ones.
+    let before = if order == 0 {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Less
+    };
+    let rank = orderings.iter().filter(|&&o| o == before).count() + 1;
     Ok(CellValue::Number(rank as f64))
 }
 
 pub(crate) fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XOR", args, 1, 255)?;
-    let values = flat_values(ctx, args)?;
-    if values.iter().all(|v| matches!(v, CellValue::Empty)) {
+    let truths = logical_values(ctx, args)?;
+    if truths.is_empty() {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let mut true_count = 0u32;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
-        if coerce_to_bool(v)? {
-            true_count += 1;
-        }
-    }
     Ok(CellValue::Bool(
-        !true_count.is_multiple_of(2) && true_count > 0,
+        truths.into_iter().fold(false, |odd, truth| odd ^ truth),
     ))
 }
 
@@ -539,6 +633,18 @@ pub(crate) fn read_range(
     expr: &Expr,
     ctx: &mut Evaluator,
 ) -> Result<(Vec<CellValue>, usize, usize)> {
+    let (values, area) = read_table(expr, ctx)?;
+    Ok((values, area.width() as usize, area.height() as usize))
+}
+
+/// The cells of a range, or of the range an INDEX call selects, and its place
+/// on the sheet.
+fn read_table(expr: &Expr, ctx: &mut Evaluator) -> Result<(Vec<CellValue>, CellArea)> {
+    let resolved = ctx.resolve_index(expr)?;
+    let expr = resolved.as_deref().unwrap_or(expr);
+    if let Expr::Error(code) = expr {
+        return Err(Error::FormulaError(code.clone()));
+    }
     let (start, end) = extract_range(expr)?;
     let start_col = column_name_to_number(&start.col)?;
     let end_col = column_name_to_number(&end.col)?;
@@ -546,10 +652,14 @@ pub(crate) fn read_range(
     let max_col = start_col.max(end_col);
     let min_row = start.row.min(end.row);
     let max_row = start.row.max(end.row);
-    let num_cols = (max_col - min_col + 1) as usize;
-    let num_rows = (max_row - min_row + 1) as usize;
     let values = ctx.expand_range(start, end)?;
-    Ok((values, num_cols, num_rows))
+    let area = CellArea {
+        min_col,
+        min_row,
+        max_col,
+        max_row,
+    };
+    Ok((values, area))
 }
 
 pub(crate) fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -591,10 +701,7 @@ pub(crate) fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
     } else {
         // Exact match
         for r in 0..num_rows {
-            let cell = &values[r * num_cols];
-            if !matches!(cell, CellValue::Empty)
-                && compare_values(cell, &lookup_val) == std::cmp::Ordering::Equal
-            {
+            if exact_key(&values[r * num_cols], &lookup_val, ctx)? {
                 return Ok(values[r * num_cols + col_index - 1].clone());
             }
         }
@@ -638,9 +745,7 @@ pub(crate) fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
         }
     } else {
         for (c, cell) in values.iter().enumerate().take(num_cols) {
-            if !matches!(cell, CellValue::Empty)
-                && compare_values(cell, &lookup_val) == std::cmp::Ordering::Equal
-            {
+            if exact_key(cell, &lookup_val, ctx)? {
                 return Ok(values[(row_index - 1) * num_cols + c].clone());
             }
         }
@@ -650,18 +755,45 @@ pub(crate) fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
 
 pub(crate) fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("INDEX", args, 2, 3)?;
-    let (values, num_cols, num_rows) = read_range(&args[0], ctx)?;
-    let row_num = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
-    let col_num = if args.len() > 2 {
-        checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0)
-    } else {
-        1
+    let (values, table) = read_table(&args[0], ctx)?;
+    let (num_cols, num_rows) = (table.width() as usize, table.height() as usize);
+    let mut numbers = Vec::new();
+    for arg in &args[1..] {
+        numbers.push(checked_trunc_count(coerce_to_number(&ctx.eval_expr(arg)?)?));
+    }
+    let (row_num, col_num) = match numbers[..] {
+        [col] if num_rows == 1 => (Some(1), col),
+        [row] => (row, Some(1)),
+        [row, col, ..] => (row, col),
+        [] => (None, None),
     };
-
-    if row_num < 1 || row_num > num_rows || col_num < 1 || col_num > num_cols {
+    let (Some(row_num), Some(col_num)) = (row_num, col_num) else {
+        return Ok(CellValue::Error("#REF!".to_string()));
+    };
+    if row_num > num_rows || col_num > num_cols {
         return Ok(CellValue::Error("#REF!".to_string()));
     }
-    Ok(values[(row_num - 1) * num_cols + (col_num - 1)].clone())
+    // The cells INDEX selects, listed one by one with their position.
+    let selected: Vec<(u32, u32)> = (table.min_row..=table.max_row)
+        .flat_map(|row| (table.min_col..=table.max_col).map(move |col| (row, col)))
+        .filter(|&(row, col)| {
+            (row_num == 0 || (row - table.min_row) as usize == row_num - 1)
+                && (col_num == 0 || (col - table.min_col) as usize == col_num - 1)
+        })
+        .collect();
+    let (first, last) = (selected[0], selected[selected.len() - 1]);
+    let picked = ctx.scalar_range_offset(CellArea {
+        min_col: first.1,
+        min_row: first.0,
+        max_col: last.1,
+        max_row: last.0,
+    });
+    let Some(picked) = picked else {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    };
+    let (row, col) = selected[picked as usize];
+    let offset = (row - table.min_row) as usize * num_cols + (col - table.min_col) as usize;
+    Ok(values[offset].clone())
 }
 
 pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -693,7 +825,7 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         0 => {
             // Exact match
             for (i, v) in items {
-                if compare_values(v, &lookup_val) == std::cmp::Ordering::Equal {
+                if exact_key(v, &lookup_val, ctx)? {
                     return Ok(CellValue::Number((i + 1) as f64));
                 }
             }
