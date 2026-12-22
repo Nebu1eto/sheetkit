@@ -1628,7 +1628,8 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 /// TEXT(value, format_text) - a number in the given format. Text that is not
-/// a number is returned as it is.
+/// a number goes through the text section of the format. A logical value is
+/// TRUE or FALSE in every format.
 fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TEXT", args, 2, 2)?;
     let value = ctx.eval_expr(&args[0])?;
@@ -1636,11 +1637,17 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let CellValue::String(format_code) = format else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
-    let Ok(number) = crate::formula::eval::coerce_to_number(&value) else {
+    if let CellValue::Bool(_) = value {
         return finished_text(ctx, coerce_to_string(&value));
-    };
-    let text = crate::numfmt::format_number_in(number, &format_code, ctx.date_system());
-    finished_text(ctx, text)
+    }
+    if let Ok(number) = crate::formula::eval::coerce_to_number(&value) {
+        let text = crate::numfmt::format_number_in(number, &format_code, ctx.date_system());
+        return finished_text(ctx, text);
+    }
+    match crate::numfmt::format_text(&coerce_to_string(&value), &format_code) {
+        Some(text) => finished_text(ctx, text.into_owned()),
+        None => Ok(CellValue::Error("#VALUE!".to_string())),
+    }
 }
 
 #[cfg(test)]

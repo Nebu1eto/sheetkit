@@ -195,7 +195,52 @@ struct ParsedReference {
     ref_start: usize,
     end: usize,
     area: RefArea,
-    qualified_sheet: Option<String>,
+    scope: RefScope,
+}
+
+/// The sheets that a reference points into.
+#[derive(Debug, Clone)]
+enum RefScope {
+    /// The sheet of the formula: the reference names none.
+    Local,
+    /// The sheet of this name, without quotes and escapes. The name of a sheet
+    /// of another workbook includes the workbook.
+    Sheet(String),
+    /// Several sheets, as in `Jan:Dec!A1`. A quoted workbook path with a drive
+    /// letter counts as this too.
+    Sheets,
+}
+
+impl RefScope {
+    /// Whether this is the sheet of the formula and `local` is true, or a
+    /// single sheet whose name `is_selected` accepts.
+    fn selects(&self, local: bool, is_selected: impl Fn(&str) -> bool) -> bool {
+        match self {
+            RefScope::Local => local,
+            RefScope::Sheet(name) => is_selected(name),
+            RefScope::Sheets => false,
+        }
+    }
+}
+
+/// An area behind a sheet name.
+#[derive(Debug, Clone, Copy)]
+struct QualifiedArea {
+    /// Start of the area, after the `!`.
+    ref_start: usize,
+    end: usize,
+    area: RefArea,
+}
+
+impl QualifiedArea {
+    fn in_scope(self, scope: RefScope) -> ParsedReference {
+        ParsedReference {
+            ref_start: self.ref_start,
+            end: self.end,
+            area: self.area,
+            scope,
+        }
+    }
 }
 
 fn is_ref_start_boundary(s: &str, index: usize) -> bool {
@@ -492,9 +537,27 @@ fn quoted_sheet_end(bytes: &[u8], start: usize, memo: &mut QuoteCloseMemo) -> Op
     }
 }
 
+/// Parse the area behind the `!` that a sheet name ending at `name_end` needs.
+fn parse_area_after_name(text: &str, name_end: usize) -> Option<QualifiedArea> {
+    if text.as_bytes().get(name_end) != Some(&b'!') {
+        return None;
+    }
+    let ref_start = name_end + 1;
+    let (area, end) = parse_area_at(text, ref_start)?;
+    Some(QualifiedArea {
+        ref_start,
+        end,
+        area,
+    })
+}
+
 /// Parse the second sheet and the area of a 3-D reference whose second sheet
-/// name starts at `start`, and return the end of the reference.
-fn second_sheet_area_end(text: &str, start: usize, memo: &mut QuoteCloseMemo) -> Option<usize> {
+/// name starts at `start`.
+fn parse_second_sheet_at(
+    text: &str,
+    start: usize,
+    memo: &mut QuoteCloseMemo,
+) -> Option<QualifiedArea> {
     let bytes = text.as_bytes();
     let sheet_end = if bytes.get(start) == Some(&b'\'') {
         quoted_sheet_end(bytes, start, memo)?
@@ -502,32 +565,28 @@ fn second_sheet_area_end(text: &str, start: usize, memo: &mut QuoteCloseMemo) ->
         let end = unquoted_sheet_name_end(text, start);
         (end > start).then_some(end)?
     };
-    if bytes.get(sheet_end) != Some(&b'!') {
-        return None;
-    }
-    parse_area_at(text, sheet_end + 1).map(|(_, end)| end)
+    parse_area_after_name(text, sheet_end)
 }
 
 /// What follows the closing quote of a quoted sheet name. It depends only on
 /// the closing position, so it is computed once per position.
 #[derive(Debug, Clone, Copy, Default)]
 struct AfterQuotedName {
-    /// `!` and an area follow: the area and its end.
-    area: Option<(RefArea, usize)>,
-    /// `:`, a second sheet, `!`, and an area follow: the end of the 3-D
-    /// reference.
-    three_dimensional_end: Option<usize>,
+    /// `!` and an area follow.
+    area: Option<QualifiedArea>,
+    /// `:`, a second sheet, `!`, and an area follow.
+    three_dimensional: Option<QualifiedArea>,
 }
 
 fn after_quoted_name(text: &str, close: usize, memo: &mut QuoteCloseMemo) -> AfterQuotedName {
     match text.as_bytes().get(close) {
         Some(b'!') => AfterQuotedName {
-            area: parse_area_at(text, close + 1),
-            three_dimensional_end: None,
+            area: parse_area_after_name(text, close),
+            three_dimensional: None,
         },
         Some(b':') => AfterQuotedName {
             area: None,
-            three_dimensional_end: second_sheet_area_end(text, close + 1, memo),
+            three_dimensional: parse_second_sheet_at(text, close + 1, memo),
         },
         _ => AfterQuotedName::default(),
     }
@@ -535,10 +594,8 @@ fn after_quoted_name(text: &str, close: usize, memo: &mut QuoteCloseMemo) -> Aft
 
 /// How a reference that starts with an apostrophe resolves.
 enum QuotedToken {
-    /// A 3-D reference that is copied verbatim up to the given end.
-    ThreeDimensional(usize),
     /// A reference qualified by a quoted sheet name.
-    Qualified(ParsedReference),
+    Reference(ParsedReference),
     /// No reference starts here; `run_end` ends the apostrophe run.
     NotReference { run_end: usize },
 }
@@ -609,22 +666,20 @@ impl QuoteScanner {
                 after
             }
         };
-        if let Some((_, end)) = after.area {
+        let reference = match (after.area, after.three_dimensional) {
             // A quoted name such as 'Sheet1:Sheet3' spans several sheets.
-            if self.has_colon(bytes, start + 1, close - 1) {
-                return QuotedToken::ThreeDimensional(end);
+            (Some(area), _) if self.has_colon(bytes, start + 1, close - 1) => {
+                Some(area.in_scope(RefScope::Sheets))
             }
-        }
-        if let Some(end) = after.three_dimensional_end {
-            return QuotedToken::ThreeDimensional(end);
-        }
-        match after.area {
-            Some((area, end)) => QuotedToken::Qualified(ParsedReference {
-                ref_start: close + 1,
-                end,
-                area,
-                qualified_sheet: Some(text[start + 1..close - 1].replace("''", "'")),
-            }),
+            (Some(area), _) => {
+                let sheet = text[start + 1..close - 1].replace("''", "'");
+                Some(area.in_scope(RefScope::Sheet(sheet)))
+            }
+            (None, Some(area)) => Some(area.in_scope(RefScope::Sheets)),
+            (None, None) => None,
+        };
+        match reference {
+            Some(reference) => QuotedToken::Reference(reference),
             None => QuotedToken::NotReference { run_end },
         }
     }
@@ -638,18 +693,11 @@ fn parse_qualified_ref_at(s: &str, start: usize) -> Option<ParsedReference> {
 
     // Quoted sheet names are resolved by `QuoteScanner`.
     let sheet_end = unquoted_sheet_name_end(s, start);
-    if sheet_end == start || bytes.get(sheet_end) != Some(&b'!') {
+    if sheet_end == start {
         return None;
     }
-    let (sheet_name, ref_start) = (s[start..sheet_end].to_string(), sheet_end + 1);
-
-    let (area, end) = parse_area_at(s, ref_start)?;
-    Some(ParsedReference {
-        ref_start,
-        end,
-        area,
-        qualified_sheet: Some(sheet_name),
-    })
+    let area = parse_area_after_name(s, sheet_end)?;
+    Some(area.in_scope(RefScope::Sheet(s[start..sheet_end].to_string())))
 }
 
 fn parse_external_qualified_ref_at(s: &str, start: usize) -> Option<ParsedReference> {
@@ -661,18 +709,11 @@ fn parse_external_qualified_ref_at(s: &str, start: usize) -> Option<ParsedRefere
     let book_end = start + 1 + s[start + 1..].find(']')?;
     let sheet_start = book_end + 1;
     let sheet_end = unquoted_sheet_name_end(s, sheet_start);
-    if sheet_end == sheet_start || bytes.get(sheet_end) != Some(&b'!') {
+    if sheet_end == sheet_start {
         return None;
     }
-
-    let ref_start = sheet_end + 1;
-    let (area, end) = parse_area_at(s, ref_start)?;
-    Some(ParsedReference {
-        ref_start,
-        end,
-        area,
-        qualified_sheet: Some(s[start..sheet_end].to_string()),
-    })
+    let area = parse_area_after_name(s, sheet_end)?;
+    Some(area.in_scope(RefScope::Sheet(s[start..sheet_end].to_string())))
 }
 
 fn parse_reference_at(s: &str, start: usize) -> Option<ParsedReference> {
@@ -683,18 +724,18 @@ fn parse_reference_at(s: &str, start: usize) -> Option<ParsedReference> {
                 ref_start: start,
                 end,
                 area,
-                qualified_sheet: None,
+                scope: RefScope::Local,
             })
         })
 }
 
-/// Return the end of a 3-D reference whose first sheet name is unquoted and
-/// starts at `start`. Quoted first sheets are resolved by `QuoteScanner`.
-fn end_of_three_dimensional_reference(
+/// Parse a 3-D reference whose first sheet name is unquoted and starts at
+/// `start`. Quoted first sheets are resolved by `QuoteScanner`.
+fn parse_three_dimensional_ref_at(
     text: &str,
     start: usize,
     memo: &mut QuoteCloseMemo,
-) -> Option<usize> {
+) -> Option<ParsedReference> {
     if !is_ref_start_boundary(text, start) {
         return None;
     }
@@ -702,14 +743,27 @@ fn end_of_three_dimensional_reference(
     if first_sheet_end == start || text.as_bytes().get(first_sheet_end) != Some(&b':') {
         return None;
     }
-    second_sheet_area_end(text, first_sheet_end + 1, memo)
+    let area = parse_second_sheet_at(text, first_sheet_end + 1, memo)?;
+    Some(area.in_scope(RefScope::Sheets))
+}
+
+/// Whether the bracket at `index` belongs to a column name of a structured
+/// reference: an odd run of apostrophes before it escapes it.
+fn is_escaped_bracket(text: &str, index: usize) -> bool {
+    let before = text[..index].bytes().rev();
+    let apostrophes = before.take_while(|&byte| byte == b'\'').count();
+    !apostrophes.is_multiple_of(2)
 }
 
 fn end_of_bracketed_reference(text: &str, start: usize) -> Option<usize> {
     if text.as_bytes().get(start) != Some(&b'[') {
         return None;
     }
-    text[start + 1..].find(']').map(|offset| start + offset + 2)
+    let brackets = text[start + 1..].match_indices(']');
+    brackets
+        .map(|(offset, _)| start + 1 + offset)
+        .find(|&index| !is_escaped_bracket(text, index))
+        .map(|index| index + 1)
 }
 
 fn end_of_string_literal(text: &str, start: usize) -> usize {
@@ -820,8 +874,8 @@ impl RefSink for LenSink {
 
 /// Scan formula text and rewrite every reference token through `edit`.
 ///
-/// String literals, structured references, and 3-D references are copied
-/// verbatim. `edit` receives the unquoted sheet qualifier, if any.
+/// String literals, structured references, and names are copied verbatim.
+/// `edit` receives every reference with the sheets it points into.
 ///
 /// The scan is linear in the length of `text`: quoted sheet names are
 /// resolved through a [`QuoteScanner`] instead of being rescanned from every
@@ -829,11 +883,14 @@ impl RefSink for LenSink {
 fn rewrite_references<S, C>(text: &str, sink: &mut S, mut edit: C) -> Result<()>
 where
     S: RefSink,
-    C: FnMut(Option<&str>, &RefArea) -> Result<RefEdit>,
+    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
 {
     let mut i = 0usize;
     let bytes = text.as_bytes();
-    let last_closing_bracket = text.rfind(']');
+    let last_closing_bracket = text
+        .rmatch_indices(']')
+        .map(|(index, _)| index)
+        .find(|&index| !is_escaped_bracket(text, index));
     let mut quotes = QuoteScanner::default();
 
     while i < bytes.len() {
@@ -843,11 +900,7 @@ where
             i = end;
         } else if bytes[i] == b'\'' && is_ref_start_boundary(text, i) {
             match quotes.resolve(text, i) {
-                QuotedToken::ThreeDimensional(end) => {
-                    sink.emit(&text[i..end])?;
-                    i = end;
-                }
-                QuotedToken::Qualified(parsed) => {
+                QuotedToken::Reference(parsed) => {
                     i = emit_reference(text, i, &parsed, sink, &mut edit)?;
                 }
                 QuotedToken::NotReference { run_end } => {
@@ -864,9 +917,8 @@ where
                     i = end;
                 }
             }
-        } else if let Some(end) = end_of_three_dimensional_reference(text, i, &mut quotes.near) {
-            sink.emit(&text[i..end])?;
-            i = end;
+        } else if let Some(parsed) = parse_three_dimensional_ref_at(text, i, &mut quotes.near) {
+            i = emit_reference(text, i, &parsed, sink, &mut edit)?;
         } else if bytes[i] == b'[' && last_closing_bracket.is_none_or(|end| end < i) {
             sink.emit("[")?;
             i += 1;
@@ -898,10 +950,10 @@ fn emit_reference<S, C>(
 ) -> Result<usize>
 where
     S: RefSink,
-    C: FnMut(Option<&str>, &RefArea) -> Result<RefEdit>,
+    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
 {
     sink.emit(&text[start..parsed.ref_start])?;
-    match edit(parsed.qualified_sheet.as_deref(), &parsed.area)? {
+    match edit(&parsed.scope, &parsed.area)? {
         RefEdit::Keep => sink.emit(&text[parsed.ref_start..parsed.end])?,
         RefEdit::Replace(area) => sink.emit(&format_area(&area)?)?,
         RefEdit::Delete => sink.emit("#REF!")?,
@@ -924,49 +976,84 @@ fn clamp_range_to_grid(start: &mut RefEndpoint, end: &mut RefEndpoint) {
     clamp(&mut start.row, &mut end.row, MAX_ROWS);
 }
 
-/// Adapt a per-cell callback to [`rewrite_references`]. Whole-row and
-/// whole-column references have no cell coordinates and are kept verbatim.
-/// With `clamp_ranges`, a range that the callback extends past the grid is
-/// pinned to its edge; without it, that is an error, as it is for a cell.
+/// Moves the endpoints of `area` through `shift_cell`, which receives
+/// `(col, row, abs_col, abs_row)` and returns the new `(col, row)`.
+///
+/// Every form of reference that is filled, shared, or copied passes through
+/// here. An endpoint of a whole row has no column and one of a whole column no
+/// row: `shift_cell` receives 1 in its place, and the result for it is dropped.
+fn shift_area<F>(area: &RefArea, shift_cell: F) -> RefArea
+where
+    F: Fn(u32, u32, bool, bool) -> (u32, u32),
+{
+    let shift = |endpoint: RefEndpoint| {
+        let (col, row) = shift_cell(
+            endpoint.col.unwrap_or(1),
+            endpoint.row.unwrap_or(1),
+            endpoint.abs_col,
+            endpoint.abs_row,
+        );
+        RefEndpoint {
+            col: endpoint.col.and(Some(col)),
+            row: endpoint.row.and(Some(row)),
+            ..endpoint
+        }
+    };
+    RefArea {
+        start: shift(area.start),
+        end: area.end.map(shift),
+    }
+}
+
+/// Adapt a per-cell callback to [`rewrite_references`] for the references in
+/// the scopes that `is_wanted` selects. With `clamp_ranges`, a range that the
+/// callback extends past the grid is pinned to its edge; without it, that is an
+/// error, as it is for a cell.
 fn cell_callback_edit<F, P>(
-    shift_local: bool,
-    shift_qualified_sheet: P,
+    is_wanted: P,
     shift_cell: F,
     clamp_ranges: bool,
-) -> impl FnMut(Option<&str>, &RefArea) -> Result<RefEdit>
+) -> impl FnMut(&RefScope, &RefArea) -> Result<RefEdit>
 where
-    F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
-    P: Fn(&str) -> bool + Copy,
+    F: Fn(u32, u32, bool, bool) -> (u32, u32),
+    P: Fn(&RefScope) -> bool,
 {
-    move |sheet, area| {
-        if !sheet.map_or(shift_local, shift_qualified_sheet) {
+    move |scope, area| {
+        if !is_wanted(scope) {
             return Ok(RefEdit::Keep);
         }
-        let shift = |endpoint: RefEndpoint| -> Option<RefEndpoint> {
-            let (col, row) = (endpoint.col?, endpoint.row?);
-            let (col, row) = shift_cell(col, row, endpoint.abs_col, endpoint.abs_row);
-            Some(RefEndpoint {
-                col: Some(col),
-                row: Some(row),
-                ..endpoint
-            })
-        };
-        let Some(mut start) = shift(area.start) else {
-            return Ok(RefEdit::Keep);
-        };
-        let end = match area.end {
-            Some(end) => match shift(end) {
-                Some(mut end) => {
-                    if clamp_ranges {
-                        clamp_range_to_grid(&mut start, &mut end);
-                    }
-                    Some(end)
-                }
-                None => return Ok(RefEdit::Keep),
+        let mut shifted = shift_area(area, &shift_cell);
+        if let Some(end) = shifted.end.as_mut().filter(|_| clamp_ranges) {
+            clamp_range_to_grid(&mut shifted.start, end);
+        }
+        Ok(RefEdit::Replace(shifted))
+    }
+}
+
+/// The shift of a formula that moves from the cell `from` to the cell `to`,
+/// both `(col, row)`: relative coordinates move by the distance, absolute ones
+/// stay. A coordinate that would leave the grid stops at its edge.
+pub(crate) fn move_within_grid(
+    from: (u32, u32),
+    to: (u32, u32),
+) -> impl Fn(u32, u32, bool, bool) -> (u32, u32) + Copy {
+    let moved = |value: u32, from: u32, to: u32, max: u32| {
+        let value = i64::from(value) + i64::from(to) - i64::from(from);
+        value.clamp(1, i64::from(max)) as u32
+    };
+    move |col, row, abs_col, abs_row| {
+        (
+            if abs_col {
+                col
+            } else {
+                moved(col, from.0, to.0, MAX_COLUMNS)
             },
-            None => None,
-        };
-        Ok(RefEdit::Replace(RefArea { start, end }))
+            if abs_row {
+                row
+            } else {
+                moved(row, from.1, to.1, MAX_ROWS)
+            },
+        )
     }
 }
 
@@ -983,7 +1070,21 @@ where
     shift_cell_references_with_abs_and_scope(text, true, |_| true, shift_cell)
 }
 
-/// Shifts cell references after the caller has admitted the exact output size.
+/// Shifts every reference of a formula that is filled, shared, or copied, on
+/// whatever sheets it points into. `shift_cell` is as for [`shift_area`]; a
+/// coordinate that it moves off the grid is an error.
+pub(crate) fn shift_all_references<F>(text: &str, shift_cell: F) -> Result<String>
+where
+    F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
+{
+    shift_with_capacity(
+        text,
+        text.len(),
+        cell_callback_edit(|_| true, shift_cell, false),
+    )
+}
+
+/// [`shift_all_references`] after the caller has admitted the exact output size.
 pub(crate) fn shift_cell_references_with_abs_preallocated<F>(
     text: &str,
     output_len: usize,
@@ -992,20 +1093,17 @@ pub(crate) fn shift_cell_references_with_abs_preallocated<F>(
 where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
 {
-    let shifted = shift_cell_references_with_abs_and_scope_capacity(
+    let shifted = shift_with_capacity(
         text,
-        true,
-        |_| true,
         output_len,
-        shift_cell,
-        false,
+        cell_callback_edit(|_| true, shift_cell, false),
     )?;
     debug_assert_eq!(shifted.len(), output_len);
     Ok(shifted)
 }
 
-/// Returns the exact byte length of a shifted formula without allocating the
-/// proportional output string.
+/// Returns the exact byte length of the result of [`shift_all_references`]
+/// without allocating the proportional output string.
 pub(crate) fn shifted_cell_references_len_with_abs<F>(text: &str, shift_cell: F) -> Result<usize>
 where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
@@ -1014,7 +1112,7 @@ where
     rewrite_references(
         text,
         &mut sink,
-        cell_callback_edit(true, |_| true, shift_cell, false),
+        cell_callback_edit(|_| true, shift_cell, false),
     )?;
     Ok(sink.0)
 }
@@ -1022,7 +1120,8 @@ where
 /// Shift references selected independently by their local or qualified scope.
 ///
 /// Qualified sheet names are unquoted before they are passed to the predicate;
-/// escaped apostrophes are restored to a single apostrophe.
+/// escaped apostrophes are restored to a single apostrophe. 3-D references are
+/// never in scope: moving the cells of one sheet does not change them.
 ///
 /// A range whose end the callback moves past the last row or column ends there
 /// instead. A cell, or a whole range, outside the grid is an error.
@@ -1036,36 +1135,24 @@ where
     F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
     P: Fn(&str) -> bool + Copy,
 {
-    shift_cell_references_with_abs_and_scope_capacity(
+    let is_wanted = |scope: &RefScope| scope.selects(shift_local, shift_qualified_sheet);
+    shift_with_capacity(
         text,
-        shift_local,
-        shift_qualified_sheet,
         text.len(),
-        shift_cell,
-        true,
+        cell_callback_edit(is_wanted, shift_cell, true),
     )
 }
 
-fn shift_cell_references_with_abs_and_scope_capacity<F, P>(
-    text: &str,
-    shift_local: bool,
-    shift_qualified_sheet: P,
-    output_len: usize,
-    shift_cell: F,
-    clamp_ranges: bool,
-) -> Result<String>
+/// Rewrites every reference of `text` through `edit` into a string that starts
+/// with room for `capacity` bytes.
+fn shift_with_capacity<C>(text: &str, capacity: usize, edit: C) -> Result<String>
 where
-    F: Fn(u32, u32, bool, bool) -> (u32, u32) + Copy,
-    P: Fn(&str) -> bool + Copy,
+    C: FnMut(&RefScope, &RefArea) -> Result<RefEdit>,
 {
     let mut out = String::new();
-    out.try_reserve_exact(output_len)
+    out.try_reserve_exact(capacity)
         .map_err(|_| Error::Internal("shifted formula allocation failed".to_string()))?;
-    rewrite_references(
-        text,
-        &mut out,
-        cell_callback_edit(shift_local, shift_qualified_sheet, shift_cell, clamp_ranges),
-    )?;
+    rewrite_references(text, &mut out, edit)?;
     Ok(out)
 }
 
@@ -1083,17 +1170,13 @@ pub(crate) fn shift_references_structural<P>(
 where
     P: Fn(&str) -> bool + Copy,
 {
-    let mut out = String::new();
-    out.try_reserve_exact(text.len())
-        .map_err(|_| Error::Internal("shifted formula allocation failed".to_string()))?;
-    rewrite_references(text, &mut out, |sheet, area| {
-        if sheet.map_or(shift_local, shift_qualified_sheet) {
-            Ok(edit.apply(area))
+    shift_with_capacity(text, text.len(), |scope, area| {
+        Ok(if scope.selects(shift_local, shift_qualified_sheet) {
+            edit.apply(area)
         } else {
-            Ok(RefEdit::Keep)
-        }
-    })?;
-    Ok(out)
+            RefEdit::Keep
+        })
+    })
 }
 
 /// Apply a structural edit to a space-separated sqref list.
@@ -1168,29 +1251,18 @@ where
         start: target_row,
         count: 1,
     };
-    let mut out = String::new();
-    out.try_reserve_exact(text.len())
-        .map_err(|_| Error::Internal("shifted formula allocation failed".to_string()))?;
-    rewrite_references(text, &mut out, |sheet, area| {
-        let on_target = sheet.is_none_or(is_target_sheet);
-        let shift = |endpoint: RefEndpoint| -> RefEndpoint {
-            let Some(row) = endpoint.row else {
-                return endpoint;
-            };
-            let row = if !endpoint.abs_row {
+    shift_with_capacity(text, text.len(), |scope, area| {
+        let on_target = scope.selects(true, is_target_sheet);
+        let RefArea { mut start, mut end } = shift_area(area, |col, row, _, abs_row| {
+            let row = if !abs_row {
                 row.saturating_add(1)
             } else if on_target {
                 insertion.shift_index(row).unwrap_or(row)
             } else {
                 row
             };
-            RefEndpoint {
-                row: Some(row),
-                ..endpoint
-            }
-        };
-        let mut start = shift(area.start);
-        let mut end = area.end.map(shift);
+            (col, row)
+        });
         if let Some(end) = &mut end {
             clamp_range_to_grid(&mut start, end);
         }
@@ -1199,8 +1271,7 @@ where
             return Ok(RefEdit::Delete);
         }
         Ok(RefEdit::Replace(RefArea { start, end }))
-    })?;
-    Ok(out)
+    })
 }
 
 #[cfg(test)]
@@ -1538,12 +1609,51 @@ mod tests {
     }
 
     #[test]
-    fn cell_callback_api_keeps_whole_line_references_verbatim() {
-        let shifted = shift_cell_references_with_abs("SUM(A:A)+SUM(1:1)+B2", |col, row, _, _| {
-            (col + 1, row + 1)
-        })
-        .unwrap();
-        assert_eq!(shifted, "SUM(A:A)+SUM(1:1)+C3");
+    fn every_form_of_reference_moves_with_its_formula() {
+        let cases = [
+            ("A1+$A1+A$1+$A$1+a1", "B3+$A3+B$1+$A$1+B3"),
+            ("A1:$B$2+$C3:D$4", "B3:$B$2+$C5:E$4"),
+            ("3:3+$3:$3+3:$5+$3:5", "5:5+$3:$3+5:$5+$3:7"),
+            ("C:C+$C:$C+c:$e+$C:E", "D:D+$C:$C+D:$E+$C:F"),
+            ("Oth!3:3+'My Sheet'!C:$D", "Oth!5:5+'My Sheet'!D:$D"),
+            ("[1]Oth!A1+'[1]My Sheet'!3:3", "[1]Oth!B3+'[1]My Sheet'!5:5"),
+            (
+                "Jan:Dec!A1+'Jan 1:Dec 1'!C:C",
+                "Jan:Dec!B3+'Jan 1:Dec 1'!D:D",
+            ),
+            ("'a b':Dec!$A3+Jan:'c d'!3:4", "'a b':Dec!$A5+Jan:'c d'!5:6"),
+            ("'C:\\[B.xlsx]S'!A1", "'C:\\[B.xlsx]S'!B3"),
+        ];
+        let unmoved = [
+            "Tax_Rate+Rate1+Q1_total+XFE1+LOG10(2)",
+            "\"A1:B2 3:3\"&\"C:C\"",
+            "Tab[A1]+Tab[[#This Row],[C:C]]+Tab[a'] 3:3]",
+        ];
+        let shift = move_within_grid((3, 7), (4, 9));
+        for (text, expected) in cases.into_iter().chain(unmoved.map(|text| (text, text))) {
+            assert_eq!(shift_all_references(text, shift).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn relative_references_stop_at_the_edge_of_the_grid() {
+        let moved = |text, from, to| {
+            let shift = move_within_grid(from, to);
+            shift_all_references(text, shift).unwrap()
+        };
+        assert_eq!(moved("B2+2:3+B:C", (5, 5), (3, 3)), "A1+1:1+A:A");
+        assert_eq!(moved("$B2+$2:3", (5, 5), (3, 3)), "$B1+$2:1");
+        assert_eq!(
+            moved("XFC1048575+1048575:1048576+XFC:XFD", (1, 1), (3, 3)),
+            "XFD1048576+1048576:1048576+XFD:XFD"
+        );
+        // A fill reports what the callback moves off the grid.
+        let down = |col, row, _, _| (col, row + 1);
+        assert!(matches!(
+            shift_all_references("1048576:1048576", down),
+            Err(Error::InvalidRowNumber(1_048_577))
+        ));
+        assert_eq!(shift_all_references("XFD:XFD", down).unwrap(), "XFD:XFD");
     }
 
     #[test]
@@ -1564,12 +1674,15 @@ mod tests {
     #[test]
     fn duplicated_row_references_follow_copy_and_insertion() {
         let shifted = shift_duplicated_row_references(
-            "A$10+A10+Sheet1!A$10+Other!A$10+A$2+A2+$5:$5+B:B",
+            "A$10+A10+Sheet1!A$10+Other!A$10+A$2+A2+$5:$5+B:B+Jan:Dec!A2:A$10",
             |sheet| sheet == "sheet1" || sheet == "Sheet1",
             6,
         )
         .unwrap();
-        assert_eq!(shifted, "A$11+A11+Sheet1!A$11+Other!A$10+A$2+A3+$5:$5+B:B");
+        assert_eq!(
+            shifted,
+            "A$11+A11+Sheet1!A$11+Other!A$10+A$2+A3+$5:$5+B:B+Jan:Dec!A3:A$10"
+        );
     }
 
     #[test]

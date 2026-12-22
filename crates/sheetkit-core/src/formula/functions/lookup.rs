@@ -199,7 +199,8 @@ pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 /// The cells of `table` that the row and column numbers of the INDEX
-/// arguments `args` select, or #REF! when they lie outside it.
+/// arguments `args` select, #VALUE! when one of them is negative, or #REF! when
+/// they lie outside it.
 fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<CellArea> {
     /// The first and last position that `number` selects among `count`
     /// positions from `first`; 0 selects all of them.
@@ -223,6 +224,9 @@ fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<
     } else {
         (first, 1.0)
     };
+    if row.trunc() < 0.0 || col.trunc() < 0.0 {
+        return Err(Error::FormulaError("#VALUE!".to_string()));
+    }
     let rows = select(row, table.min_row, table.height());
     let cols = select(col, table.min_col, table.width());
     let (Some((min_row, max_row)), Some((min_col, max_col))) = (rows, cols) else {

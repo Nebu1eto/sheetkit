@@ -296,7 +296,8 @@ pub fn fn_pi(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(std::f64::consts::PI))
 }
 
-/// LOG(number, \[base\]) - logarithm with optional base (default 10)
+/// LOG(number, \[base\]) - logarithm with optional base (default 10). Base 1
+/// divides by zero, the logarithm of 1.
 pub fn fn_log(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOG", args, 1, 2)?;
     let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -308,8 +309,11 @@ pub fn fn_log(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         10.0
     };
-    if base <= 0.0 || base == 1.0 {
+    if base <= 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
+    }
+    if base == 1.0 {
+        return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
     let result = if base == 10.0 {
         n.log10()

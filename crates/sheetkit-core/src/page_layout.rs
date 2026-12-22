@@ -175,8 +175,10 @@ pub fn get_page_margins(ws: &WorksheetXml) -> PageMarginsConfig {
 ///
 /// `fit_to_width` and `fit_to_height` are page counts, where 0 means as many
 /// pages as needed. Passing either one makes the sheet print fitted to these
-/// counts instead of at `scale`; a count that was never set defaults to 1.
-/// When both counts are 0, the sheet prints at `scale` again.
+/// counts instead of at `scale`, also when `scale` is passed in the same call;
+/// a count that was never set defaults to 1. The sheet prints at `scale` again
+/// after a call with both counts 0, or one with `scale` and no count, which
+/// keeps the stored counts.
 pub fn set_page_setup(
     ws: &mut WorksheetXml,
     orientation: Option<Orientation>,
@@ -214,6 +216,8 @@ pub fn set_page_setup(
     if fit_to_width.is_some() || fit_to_height.is_some() {
         let fit = (setup.fit_to_width, setup.fit_to_height) != (Some(0), Some(0));
         set_fit_to_page(ws, fit);
+    } else if scale.is_some() {
+        set_fit_to_page(ws, false);
     }
     Ok(())
 }

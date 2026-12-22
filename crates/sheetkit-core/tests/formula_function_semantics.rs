@@ -99,7 +99,14 @@ fn index_counts_along_a_row_vector_and_selects_whole_rows_and_columns() {
             ("INDEX(H1:J1,4)", error("#REF!")),
             ("INDEX(A1:A5,2)", number(2.0)),
             ("INDEX(A1:B5,3,2)", number(30.0)),
-            ("INDEX(A1:B5,-1,2)", error("#REF!")),
+            ("INDEX(A1:B5,-1,2)", error("#VALUE!")),
+            ("INDEX(A1:B5,1,-1)", error("#VALUE!")),
+            ("INDEX(A1:B5,9,-1)", error("#VALUE!")),
+            ("INDEX(A1:A5,-1)", error("#VALUE!")),
+            ("INDEX(H1:J1,-1)", error("#VALUE!")),
+            ("SUM(INDEX(A1:B5,0,-1))", error("#VALUE!")),
+            ("SUM(INDEX(A1:A5,-0.5))", number(15.0)),
+            ("INDEX(A1:A5,6)", error("#REF!")),
             ("SUM(INDEX(A1:B5,0,2))", number(150.0)),
             ("SUM(INDEX(A1:B5,2,0))", number(22.0)),
             ("SUM(INDEX(A1:B5,2,))", number(22.0)),
@@ -420,7 +427,7 @@ fn switch_matches_dates() {
 }
 
 #[test]
-fn trim_removes_spaces_and_text_returns_text_unchanged() {
+fn trim_removes_spaces_and_text_formats_text_and_logical_values() {
     check(
         data(),
         &[
@@ -432,6 +439,32 @@ fn trim_removes_spaces_and_text_returns_text_unchanged() {
             ("TEXT(C1,\"yyyy\")", text("apple")),
             ("TEXT(\"12\",\"0.0\")", text("12.0")),
             ("TEXT(1/0,\"0\")", error("#DIV/0!")),
+            (
+                "TEXT(\"abc\",\"0;-0;0;\"\"<\"\"@\"\">\"\"\")",
+                text("<abc>"),
+            ),
+            ("TEXT(\"12\",\"0;-0;0;\"\"<\"\"@\"\">\"\"\")", text("12")),
+            ("TEXT(E1,\"@\")", error("#N/A")),
+            ("TEXT(TRUE,\"0\")", text("TRUE")),
+            ("TEXT(FALSE,\"0.00\")", text("FALSE")),
+            ("TEXT(1=1,\"@\")", text("TRUE")),
+            ("TEXT(ZZ1,\"0.0\")", text("0.0")),
+        ],
+    );
+}
+
+#[test]
+fn log_tells_a_base_of_one_from_an_invalid_base() {
+    check(
+        data(),
+        &[
+            ("LOG(2,1)", error("#DIV/0!")),
+            ("LOG(1,1)", error("#DIV/0!")),
+            ("LOG(2,TRUE)", error("#DIV/0!")),
+            ("LOG(2,0)", error("#NUM!")),
+            ("LOG(2,-2)", error("#NUM!")),
+            ("LOG(-2,1)", error("#NUM!")),
+            ("LOG(0,1)", error("#NUM!")),
         ],
     );
 }

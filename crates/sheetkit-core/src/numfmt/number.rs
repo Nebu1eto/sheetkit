@@ -105,6 +105,18 @@ fn push_general(out: &mut String, value: f64, tokens: &[Token<'_>]) {
     }
 }
 
+/// The text `value` as rendered through a text section: `value` at each `@` or
+/// `General` token between the literal text of the others. `None` when the
+/// result is longer than `max_len` bytes.
+pub(super) fn text_through(value: &str, tokens: &[Token<'_>], max_len: usize) -> Option<String> {
+    let piece = |token| match token {
+        &Token::General | &Token::TextPlaceholder => value,
+        other => other.literal_text(),
+    };
+    let len: usize = tokens.iter().map(|token| piece(token).len()).sum();
+    (len <= max_len).then(|| tokens.iter().map(piece).collect())
+}
+
 /// Number of digit placeholders in `tokens`.
 fn count_digits(tokens: &[Token<'_>]) -> usize {
     tokens

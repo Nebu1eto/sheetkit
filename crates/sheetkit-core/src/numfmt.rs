@@ -8,6 +8,8 @@
 //!
 //! The `tokens` submodule parses a code once; the others render its sections.
 
+use std::borrow::Cow;
+
 mod datetime;
 mod digits;
 mod number;
@@ -91,6 +93,26 @@ pub(crate) fn format_number_in(value: f64, format_code: &str, date_system: DateS
         _ => number::push_section(&mut text, value, &section),
     }
     text
+}
+
+/// Longest text, in UTF-8 bytes, that a text section may produce. A cell holds
+/// 32,767 characters, and a code may repeat `@` thousands of times.
+const MAX_SHOWN_TEXT_LEN: usize = 1 << 20;
+
+/// Text that `value`, the text of a cell, shows in the given format code.
+///
+/// The last section applies if the code has four sections or if that section
+/// contains `@`, which stands for `value`; an empty fourth section hides the text.
+/// Every other code, and one longer than 4,096 bytes, shows `value` as it is.
+/// Returns `None` when the result would be longer than 1 MiB.
+pub(crate) fn format_text<'v>(value: &'v str, format_code: &str) -> Option<Cow<'v, str>> {
+    let format = parse_format(format_code).ok();
+    match format.as_ref().and_then(|format| format.text_section()) {
+        Some(section) => {
+            number::text_through(value, section.tokens, MAX_SHOWN_TEXT_LEN).map(Cow::Owned)
+        }
+        None => Some(Cow::Borrowed(value)),
+    }
 }
 
 /// Format a numeric value using a built-in format ID.

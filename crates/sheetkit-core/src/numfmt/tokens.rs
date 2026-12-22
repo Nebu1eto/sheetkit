@@ -340,6 +340,16 @@ impl<'a> ParsedFormat<'a> {
             .any(|header| header.kind == SectionKind::Date)
     }
 
+    /// Section that applies to text: the last one, if the code has all four
+    /// sections or if that section contains `@`. Every other code shows text as
+    /// it is.
+    pub(crate) fn text_section(&self) -> Option<Section<'_, 'a>> {
+        let last = self.section(self.count - 1);
+        let is_for_text =
+            self.count == MAX_SECTIONS || last.tokens.contains(&Token::TextPlaceholder);
+        is_for_text.then_some(last)
+    }
+
     /// Section that applies to `value`, and whether it formats the absolute
     /// value because the section itself stands for the sign.
     ///

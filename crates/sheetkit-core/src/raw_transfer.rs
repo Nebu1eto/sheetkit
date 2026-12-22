@@ -37,7 +37,8 @@ use std::collections::HashMap;
 
 use crate::cell::CellValue;
 use crate::cell_ref_shift::{
-    shift_cell_references_with_abs_preallocated, shifted_cell_references_len_with_abs,
+    move_within_grid, shift_cell_references_with_abs_preallocated,
+    shifted_cell_references_len_with_abs,
 };
 use crate::error::{Error, Result};
 use crate::resource::ResourceDimension;
@@ -48,7 +49,6 @@ use crate::traversal::{
     TraversalMode, TraversalOptions,
 };
 use crate::utils::cell_ref::cell_name_to_coordinates;
-use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use sheetkit_xml::worksheet::{CellTypeTag, WorksheetXml};
 
 use raw_transfer_common::{resolve_col, scan_dimensions, SheetScan};
@@ -488,21 +488,7 @@ impl SharedFormulaResolver {
         };
         let col = resolve_col(cell)?;
         let (_, row) = cell_name_to_coordinates(cell.r.as_str())?;
-        let col_delta = i64::from(col) - i64::from(master.col);
-        let row_delta = i64::from(row) - i64::from(master.row);
-        let shift = |ref_col: u32, ref_row: u32, abs_col: bool, abs_row: bool| {
-            let shifted_col = if abs_col {
-                ref_col
-            } else {
-                (i64::from(ref_col) + col_delta).clamp(1, i64::from(MAX_COLUMNS)) as u32
-            };
-            let shifted_row = if abs_row {
-                ref_row
-            } else {
-                (i64::from(ref_row) + row_delta).clamp(1, i64::from(MAX_ROWS)) as u32
-            };
-            (shifted_col, shifted_row)
-        };
+        let shift = move_within_grid((master.col, master.row), (col, row));
         budget.charge(master.formula.len())?;
         let shifted_len = shifted_cell_references_len_with_abs(&master.formula, shift)?;
         budget.charge(shifted_len)?;

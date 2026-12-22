@@ -758,8 +758,14 @@ pub(crate) fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     let (values, table) = read_table(&args[0], ctx)?;
     let (num_cols, num_rows) = (table.width() as usize, table.height() as usize);
     let mut numbers = Vec::new();
+    let mut is_negative = false;
     for arg in &args[1..] {
-        numbers.push(checked_trunc_count(coerce_to_number(&ctx.eval_expr(arg)?)?));
+        let number = coerce_to_number(&ctx.eval_expr(arg)?)?;
+        is_negative |= number.trunc() < 0.0;
+        numbers.push(checked_trunc_count(number));
+    }
+    if is_negative {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let (row_num, col_num) = match numbers[..] {
         [col] if num_rows == 1 => (Some(1), col),

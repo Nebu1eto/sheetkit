@@ -8,10 +8,9 @@ use std::collections::{HashMap, HashSet};
 
 use sheetkit_xml::worksheet::{CellFormula, WorksheetXml};
 
-use crate::cell_ref_shift::shift_cell_references_with_abs_and_scope;
+use crate::cell_ref_shift::{move_within_grid, shift_all_references};
 use crate::error::Result;
 use crate::formula::budget::FormulaBudget;
-use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// The master of every shared-formula group of one sheet, by group index.
 #[derive(Debug)]
@@ -100,30 +99,8 @@ pub(crate) fn follower_text(
     let Some(master) = index.masters.get(&si) else {
         return Ok(None);
     };
-    let moved = |value: u32, to: u32, from: u32, max: u32| {
-        let value = i64::from(value) + i64::from(to) - i64::from(from);
-        value.clamp(1, i64::from(max)) as u32
-    };
-    shift_cell_references_with_abs_and_scope(
-        &master.text,
-        true,
-        |_| true,
-        |ref_col, ref_row, abs_col, abs_row| {
-            (
-                if abs_col {
-                    ref_col
-                } else {
-                    moved(ref_col, col, master.col, MAX_COLUMNS)
-                },
-                if abs_row {
-                    ref_row
-                } else {
-                    moved(ref_row, row, master.row, MAX_ROWS)
-                },
-            )
-        },
-    )
-    .map(Some)
+    let shift = move_within_grid((master.col, master.row), (col, row));
+    shift_all_references(&master.text, shift).map(Some)
 }
 
 /// Rewrites every cell of the given groups as a plain formula and removes

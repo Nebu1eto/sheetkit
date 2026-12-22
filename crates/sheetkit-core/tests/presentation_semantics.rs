@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::{Error, Result};
 use sheetkit_core::hyperlink::{CellHyperlink, HyperlinkType};
+use sheetkit_core::page_layout::Orientation;
 use sheetkit_core::render::RenderOptions;
 use sheetkit_core::style::{
     BorderLineStyle, BorderSideStyle, BorderStyle, FillStyle, FontStyle, PatternType, Style,
@@ -155,9 +156,15 @@ fn fit_to_page_counts_switch_the_fit_to_page_flag() {
         let mut reopened = Workbook::open_from_buffer(&workbook.save_to_buffer().unwrap()).unwrap();
         assert_eq!(fit_to_page(&reopened), Some(true), "{width:?} {height:?}");
 
-        // Unrelated options leave the flag alone; counts of 0 remove it.
+        // Unrelated options leave the flag alone, and a count wins over a scale
+        // of the same call; counts of 0 remove the flag.
+        let landscape = Some(Orientation::Landscape);
         reopened
-            .set_page_setup(SHEET, None, None, Some(50), None, None)
+            .set_page_setup(SHEET, landscape, None, None, None, None)
+            .unwrap();
+        assert_eq!(fit_to_page(&reopened), Some(true));
+        reopened
+            .set_page_setup(SHEET, None, None, Some(50), width, height)
             .unwrap();
         assert_eq!(fit_to_page(&reopened), Some(true));
         reopened
@@ -169,6 +176,26 @@ fn fit_to_page_counts_switch_the_fit_to_page_flag() {
             .sheet_pr
             .is_none());
     }
+}
+
+#[test]
+fn a_scale_without_counts_takes_effect_again() {
+    let mut workbook = Workbook::new();
+    workbook
+        .set_page_setup(SHEET, None, None, None, Some(1), Some(0))
+        .unwrap();
+    workbook
+        .set_page_setup(SHEET, None, None, Some(80), None, None)
+        .unwrap();
+    let mut reopened = Workbook::open_from_buffer(&workbook.save_to_buffer().unwrap()).unwrap();
+    assert_eq!(fit_to_page(&reopened), None);
+    // The counts stay stored and apply again with the next one that is set.
+    let details = reopened.get_page_setup_details(SHEET).unwrap();
+    assert_eq!(details, (Some(80), Some(1), Some(0)));
+    reopened
+        .set_page_setup(SHEET, None, None, None, Some(2), None)
+        .unwrap();
+    assert_eq!(fit_to_page(&reopened), Some(true));
 }
 
 #[test]

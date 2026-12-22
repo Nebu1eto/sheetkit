@@ -1,5 +1,5 @@
 //! Number-format rendering through the public API: digit placement, rounding,
-//! dates and times, and which codes make a cell a date.
+//! dates and times, the text section, and which codes make a cell a date.
 //!
 //! Expected texts follow the placeholder rules of ECMA-376 Part 1, 18.8.31.
 //! Excel itself was not run. Four audit expectations are left out because other
@@ -9,6 +9,7 @@
 
 use sheetkit_core::cell::{is_date_format_code, CellValue};
 use sheetkit_core::numfmt::{builtin_format_code, format_number};
+use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::style::{NumFmtStyle, Style};
 use sheetkit_core::workbook::Workbook;
 
@@ -286,4 +287,105 @@ fn only_the_first_two_sections_decide_on_a_date() {
     assert!(!is_date_format_code("0;-0;d"));
     // Codes past the 4,096-byte limit are not interpreted at all.
     assert!(!is_date_format_code(&"d".repeat(4097)));
+}
+
+/// Codes with the text that a cell holding `abc` shows.
+const TEXT_SECTIONS: [(&str, &str); 16] = [
+    ("0;-0;0;\"<\"@\">\"", "<abc>"),
+    ("0;-0;0;[Red]\\<@\\>", "<abc>"),
+    ("0;0;0;@\"/\"@", "abc/abc"),
+    ("0;0;0;General", "abc"),
+    ("0.00;-0.00;0;\"text\"", "text"),
+    ("0.00;;;", ""),
+    (";;;", ""),
+    // The text section comes last when there are fewer than four.
+    ("\"x: \"@", "x: abc"),
+    ("0.00;@\" (text)\"", "abc (text)"),
+    ("@", "abc"),
+    // Without one, text is shown as it is.
+    ("0.00", "abc"),
+    ("0.00;", "abc"),
+    ("0.00;-0.00;\"zero\"", "abc"),
+    ("\"@\"0", "abc"),
+    ("yyyy-mm-dd", "abc"),
+    ("General", "abc"),
+];
+
+#[test]
+fn text_goes_through_the_text_section() {
+    let mut wb = Workbook::new();
+    let mut failures = Vec::new();
+    let mut rows = TEXT_SECTIONS.to_vec();
+    let accounting = builtin_format_code(43).unwrap();
+    rows.push((accounting, " abc "));
+    let long = "@".repeat(4097);
+    rows.push((&long, "abc"));
+    for (code, expected) in rows {
+        let style = Style {
+            num_fmt: Some(NumFmtStyle::Custom(code.to_string())),
+            ..Style::default()
+        };
+        let runs = ["a", "bc"].map(|text| RichTextRun {
+            text: text.to_string(),
+            font: None,
+            size: None,
+            bold: false,
+            italic: false,
+            color: None,
+        });
+        let formula = CellValue::Formula {
+            expr: "\"abc\"".to_string(),
+            result: Some(Box::new(CellValue::String("abc".to_string()))),
+        };
+        wb.set_cell_value("Sheet1", "A1", "abc").unwrap();
+        wb.set_cell_value("Sheet1", "A2", formula).unwrap();
+        wb.set_cell_value("Sheet1", "A3", CellValue::RichString(runs.to_vec()))
+            .unwrap();
+        // A logical value has no section of its own.
+        wb.set_cell_value("Sheet1", "A4", true).unwrap();
+        // The long code is checked through TEXT only: a style refuses it.
+        if code.len() <= 255 {
+            let style = wb.add_style(&style).unwrap();
+            for (cell, expected) in [
+                ("A1", expected),
+                ("A2", expected),
+                ("A3", expected),
+                ("A4", "TRUE"),
+            ] {
+                wb.set_cell_style("Sheet1", cell, style).unwrap();
+                let shown = wb.get_cell_formatted_value("Sheet1", cell).unwrap();
+                if shown != expected {
+                    failures.push(format!("{cell} as {code}: {shown:?}, not {expected:?}"));
+                }
+            }
+        }
+        wb.set_cell_value("Sheet1", "B1", code).unwrap();
+        for formula in ["TEXT(\"abc\",B1)", "TEXT(A1,B1)"] {
+            let shown = wb.evaluate_formula("Sheet1", formula).unwrap();
+            if shown != CellValue::String(expected.to_string()) {
+                failures.push(format!("{formula} as {code}: {shown:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A code can repeat the text thousands of times.
+#[test]
+fn a_text_section_cannot_blow_up_the_text() {
+    let mut wb = Workbook::new();
+    let text = "a".repeat(32_767);
+    wb.set_cell_value("Sheet1", "A1", text.as_str()).unwrap();
+    wb.set_cell_value("Sheet1", "A2", "@".repeat(4096)).unwrap();
+    assert_eq!(
+        wb.evaluate_formula("Sheet1", "TEXT(A1,A2)").unwrap(),
+        CellValue::Error("#VALUE!".to_string())
+    );
+    let style = Style {
+        num_fmt: Some(NumFmtStyle::Custom("@".repeat(255))),
+        ..Style::default()
+    };
+    let style = wb.add_style(&style).unwrap();
+    wb.set_cell_style("Sheet1", "A1", style).unwrap();
+    assert_eq!(wb.get_cell_formatted_value("Sheet1", "A1").unwrap(), text);
 }

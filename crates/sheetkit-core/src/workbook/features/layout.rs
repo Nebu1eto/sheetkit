@@ -53,7 +53,8 @@ impl Workbook {
     /// Only non-`None` parameters are applied; existing values for `None`
     /// parameters are preserved. `scale` must be in `10..=400`. Setting a
     /// fit-to-page count makes the sheet print fitted to it instead of at
-    /// `scale`. See [`crate::page_layout::set_page_setup`].
+    /// `scale`; setting `scale` without a count makes it print at `scale` again.
+    /// See [`crate::page_layout::set_page_setup`].
     pub fn set_page_setup(
         &mut self,
         sheet: &str,
