@@ -268,16 +268,16 @@ describe('Shape colors', () => {
   it.each([
     ['fill', { fillColor: 'red' }, 'red'],
     ['line', { fillColor: '4472C4', lineColor: '#4472C' }, '#4472C'],
-    ['empty fill', { fillColor: '' }, ''],
-    ['theme line', { lineColor: 'theme:4' }, 'theme:4'],
-  ])('should reject an invalid %s color and change nothing', (_name, colors, text) => {
+    ['fill', { fillColor: '' }, ''],
+    ['line', { lineColor: 'theme:4' }, 'theme:4'],
+  ])('should reject the invalid %s color of %j and change nothing', (part, colors, text) => {
     const wb = new Workbook();
     wb.addShape('Sheet1', { ...area, text: 'kept' });
     const before = readZip(wb.writeBufferSync());
 
     const { message } = captureError(() => wb.addShape('Sheet1', { ...area, ...colors }));
     expect(message).toBe(
-      `invalid argument: invalid colour '${text}': expected RRGGBB or AARRGGBB hex`,
+      `invalid argument: shape ${part}: invalid colour '${text}': expected RRGGBB or AARRGGBB hex`,
     );
     expect(readZip(wb.writeBufferSync())).toEqual(before);
   });

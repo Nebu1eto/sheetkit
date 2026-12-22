@@ -4,6 +4,7 @@ import { Workbook as NativeWorkbook } from '../../binding.js';
 import { type FormulaValue, isResourceLimitError, Workbook } from '../../index.js';
 import { cleanup, tmpFile } from '../helpers/files.js';
 import { MAIN_NS, workbookWithSheetXml } from '../helpers/sheet-xml.js';
+import { entryText, readZip } from '../helpers/zip.js';
 
 describe('Formula Evaluation', () => {
   const out = tmpFile('test-formula-eval.xlsx');
@@ -22,6 +23,17 @@ describe('Formula Evaluation', () => {
     wb.setCellValue('Sheet1', 'A1', 'hello');
     const result = wb.evaluateFormula('Sheet1', 'UPPER(A1)');
     expect(result).toBe('HELLO');
+  });
+
+  // toBe tells 0 from -0.
+  it.each(['SUM(A1:A3)', '-0*1'])('should give 0 and not -0 for %s', (formula) => {
+    const wb = new Workbook();
+    expect(wb.evaluateFormula('Sheet1', formula)).toBe(0);
+
+    wb.setCellFormula('Sheet1', 'B1', formula);
+    wb.calculateAll();
+    const sheet = entryText(readZip(wb.writeBufferSync()), 'xl/worksheets/sheet1.xml');
+    expect(sheet).toContain('<v>0</v>');
   });
 
   it('should calculate all formulas', async () => {

@@ -842,9 +842,11 @@ pub struct JsShapeConfig {
     pub to_cell: String,
     /// Optional text content displayed inside the shape.
     pub text: Option<String>,
-    /// Optional fill color as a hex string (e.g., "4472C4").
+    /// Optional fill color as RRGGBB or AARRGGBB hex digits, with or without
+    /// a leading # (e.g., "4472C4"). Anything else is an error.
     pub fill_color: Option<String>,
-    /// Optional line/border color as a hex string (e.g., "2F528F").
+    /// Optional line/border color as RRGGBB or AARRGGBB hex digits, with or
+    /// without a leading # (e.g., "2F528F"). Anything else is an error.
     pub line_color: Option<String>,
     /// Optional line width in points.
     pub line_width: Option<f64>,

@@ -183,12 +183,15 @@ fn shape_colors_are_written_as_six_digits_and_an_alpha() {
 fn an_invalid_shape_color_changes_nothing() {
     let mut wb = Workbook::new();
     let before = saved(&wb);
-    for config in [
-        shape(Some("red"), None),
-        shape(Some("4472C4"), Some("#4472C")),
+    for (config, expected) in [
+        (shape(Some("red"), None), "shape fill: invalid colour 'red'"),
+        (
+            shape(Some("4472C4"), Some("#4472C")),
+            "shape line: invalid colour '#4472C'",
+        ),
     ] {
         let message = invalid_argument(wb.add_shape("Sheet1", &config));
-        assert!(message.starts_with("invalid colour '"), "{message}");
+        assert!(message.starts_with(expected), "{message}");
         assert_eq!(saved(&wb), before);
     }
 }
@@ -213,28 +216,41 @@ fn a_stored_shape_color_that_is_none_survives_an_edit_of_the_drawing() {
 
 #[test]
 fn errors_repeat_a_bounded_part_of_the_text() {
-    let column = |name: String| TableColumn {
-        name,
-        totals_row_function: None,
+    let column = |name: &str, function: Option<&str>| TableColumn {
+        name: name.to_string(),
+        totals_row_function: function.map(String::from),
         totals_row_label: None,
     };
-    let name = format!("\u{1b}{}", "n".repeat(30_000));
-    let table = TableConfig {
+    let long = format!("\u{1b}{}", "n".repeat(30_000));
+    let table = |range: &str, columns: Vec<TableColumn>| TableConfig {
         name: "Table1".to_string(),
         display_name: "Table1".to_string(),
-        range: "A1:B3".to_string(),
-        columns: vec![column(name.clone()), column(name)],
+        range: range.to_string(),
+        columns,
         ..TableConfig::default()
     };
+    let tables = [
+        table("A1:B3", vec![column(&long, None), column(&long, None)]),
+        table(&format!("A1:B3:{long}"), vec![column("Name", None)]),
+        table("A1:A3", vec![column("Name", Some(&long))]),
+        table("A1:A3", vec![column(&long, Some("median"))]),
+    ];
+    // A range may be long without being invalid.
+    let zeros = "0".repeat(30_000);
+    let short = table(&format!("A1:A{zeros}2"), vec![column("Name", Some("sum"))]);
     let mut wb = Workbook::new();
-    let duplicate = wb.add_table("Sheet1", &table).unwrap_err();
+    let message = invalid_argument(wb.add_table("Sheet1", &short));
+    assert!(message.contains("000... must include"), "{message}");
+    assert!(message.len() < 200, "{} bytes", message.len());
+    let tables = tables.map(|table| wb.add_table("Sheet1", &table).unwrap_err());
+    let shape_type = ShapeType::parse(&long).unwrap_err();
     // The first is read up to the second number, the other not at all.
     let formulas = [
         format!("1 \u{1b}{}", "2".repeat(5_000)),
         format!(")\u{1b}{}", "x".repeat(5_000)),
     ];
     let errors = formulas.map(|formula| parse_formula(&formula).unwrap_err());
-    for error in errors.iter().chain([&duplicate]) {
+    for error in errors.iter().chain(&tables).chain([&shape_type]) {
         let message = error.to_string();
         assert!(message.len() < 200, "{} bytes", message.len());
         assert!(message.contains("\\u{1b}"), "{message}");

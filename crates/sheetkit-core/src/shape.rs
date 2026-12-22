@@ -10,7 +10,7 @@ use sheetkit_xml::drawing::{
 };
 
 use crate::color::parse_argb;
-use crate::error::{Error, Result};
+use crate::error::{Echo, Error, Result};
 use crate::utils::cell_ref::cell_name_to_coordinates;
 
 /// Preset geometry shape types supported by OOXML.
@@ -115,7 +115,7 @@ impl ShapeType {
             "cloud" => Ok(ShapeType::Cloud),
             "callout1" | "wedgerectcallout" => Ok(ShapeType::Callout1),
             "callout2" | "wedgeroundrectcallout" => Ok(ShapeType::Callout2),
-            _ => Err(Error::Internal(format!("unknown shape type: {s}"))),
+            _ => Err(Error::Internal(format!("unknown shape type: {}", Echo(s)))),
         }
     }
 }
@@ -132,9 +132,10 @@ pub struct ShapeConfig {
     /// Optional text content displayed inside the shape.
     pub text: Option<String>,
     /// Optional fill color as `RRGGBB` or `AARRGGBB` hex digits, with or
-    /// without a leading `#` (e.g., `"4472C4"`).
+    /// without a leading `#` (e.g., `"4472C4"`). Anything else is an error.
     pub fill_color: Option<String>,
-    /// Optional line/border color in the same forms (e.g., `"2F528F"`).
+    /// Optional line/border color as `RRGGBB` or `AARRGGBB` hex digits, with
+    /// or without a leading `#` (e.g., `"2F528F"`). Anything else is an error.
     pub line_color: Option<String>,
     /// Optional line width in points. Converted to EMU internally.
     pub line_width: Option<f64>,
@@ -179,10 +180,16 @@ pub fn build_shape_anchor(config: &ShapeConfig, shape_id: u32) -> Result<TwoCell
     })
 }
 
-/// The solid fill of a color given as in [`ShapeConfig`]. An alpha other than
+/// The solid fill of a color given as in [`ShapeConfig`]; `part`, "fill" or
+/// "line", names the color in the error of an invalid one. An alpha other than
 /// `FF` becomes an `a:alpha` element, because `a:srgbClr` holds six digits.
-fn solid_fill(color: &str) -> Result<SolidFill> {
-    let argb = parse_argb(color)?;
+fn solid_fill(part: &str, color: &str) -> Result<SolidFill> {
+    let argb = parse_argb(color).map_err(|error| match error {
+        Error::InvalidArgument(message) => {
+            Error::InvalidArgument(format!("shape {part}: {message}"))
+        }
+        other => other,
+    })?;
     let (alpha, rgb) = argb.split_at(2);
     let alpha = u32::from_str_radix(alpha, 16)
         .map_err(|_| Error::Internal("color alpha is not hexadecimal".to_string()))?;
@@ -198,8 +205,12 @@ fn solid_fill(color: &str) -> Result<SolidFill> {
 
 /// Build the shape element of a config, without its position on the sheet.
 pub(crate) fn build_shape(config: &ShapeConfig, shape_id: u32) -> Result<Shape> {
-    let fill = config.fill_color.as_deref().map(solid_fill).transpose()?;
-    let line_fill = config.line_color.as_deref().map(solid_fill).transpose()?;
+    let color_fill = |part: &str, color: &Option<String>| {
+        let color = color.as_deref();
+        color.map(|color| solid_fill(part, color)).transpose()
+    };
+    let fill = color_fill("fill", &config.fill_color)?;
+    let line_fill = color_fill("line", &config.line_color)?;
 
     if let Some(width) = config.line_width {
         if !(0.0..=MAX_LINE_WIDTH_POINTS).contains(&width) {
@@ -628,8 +639,9 @@ mod tests {
     #[test]
     fn every_alpha_of_a_fill_color_can_be_read_back() {
         for alpha in 0..=255_u32 {
-            let xml =
-                quick_xml::se::to_string(&solid_fill(&format!("#{alpha:02x}4472c4")).unwrap());
+            let xml = quick_xml::se::to_string(
+                &solid_fill("fill", &format!("#{alpha:02x}4472c4")).unwrap(),
+            );
             let read: SolidFill = quick_xml::de::from_str(&xml.unwrap()).unwrap();
             assert_eq!(read.srgb_clr.val, "4472C4");
             let opacity = read

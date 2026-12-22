@@ -880,7 +880,7 @@ impl<'a> Evaluator<'a> {
         self.trees.clear();
         self.too_deep = false;
         self.rooted = true;
-        let result = loop {
+        let mut result = loop {
             match self.eval_expr(expr) {
                 Err(error) if !self.suspended.is_empty() => {
                     if let Err(error) = self.resolve_suspended(error) {
@@ -894,6 +894,12 @@ impl<'a> Evaluator<'a> {
         self.suspended.clear();
         self.trees.clear();
         self.eval_stack.clear();
+        // -0 becomes 0, the only zero that Excel stores. Within a formula -0
+        // may occur: no operator or function tells it from 0. Adding 0 changes
+        // no other number.
+        if let Ok(CellValue::Number(n) | CellValue::Date(n)) = &mut result {
+            *n += 0.0;
+        }
         result
     }
 

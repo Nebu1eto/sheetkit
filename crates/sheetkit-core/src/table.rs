@@ -283,7 +283,8 @@ fn table_range_bounds(range: &str) -> Result<(u32, u32, u32, u32)> {
     let end = cells.next().unwrap_or(start);
     if cells.next().is_some() {
         return Err(Error::InvalidArgument(format!(
-            "table range must contain one cell or a single cell range: {range}"
+            "table range must contain one cell or a single cell range: {}",
+            Echo(range)
         )));
     }
 
@@ -453,8 +454,9 @@ pub(crate) fn validate_table_config(config: &TableConfig) -> Result<()> {
                 .any(|(name, _)| name == function)
             {
                 return Err(Error::InvalidArgument(format!(
-                    "unsupported totals row function {function:?} for column {}",
-                    column.name
+                    "unsupported totals row function \"{}\" for column {}",
+                    Echo(function),
+                    Echo(&column.name)
                 )));
             }
         }
@@ -465,7 +467,7 @@ pub(crate) fn validate_table_config(config: &TableConfig) -> Result<()> {
         if rows < header_rows + 2 {
             return Err(Error::InvalidArgument(format!(
                 "table range {} must include at least one data row and the totals row",
-                config.range
+                Echo(&config.range)
             )));
         }
     }

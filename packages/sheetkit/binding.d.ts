@@ -1318,9 +1318,15 @@ export interface JsShapeConfig {
   toCell: string
   /** Optional text content displayed inside the shape. */
   text?: string
-  /** Optional fill color as a hex string (e.g., "4472C4"). */
+  /**
+   * Optional fill color as RRGGBB or AARRGGBB hex digits, with or without
+   * a leading # (e.g., "4472C4"). Anything else is an error.
+   */
   fillColor?: string
-  /** Optional line/border color as a hex string (e.g., "2F528F"). */
+  /**
+   * Optional line/border color as RRGGBB or AARRGGBB hex digits, with or
+   * without a leading # (e.g., "2F528F"). Anything else is an error.
+   */
   lineColor?: string
   /** Optional line width in points. */
   lineWidth?: number

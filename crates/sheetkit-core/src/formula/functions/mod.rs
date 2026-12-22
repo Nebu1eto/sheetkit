@@ -1284,10 +1284,16 @@ pub(crate) fn finished_text(ctx: &Evaluator, text: String) -> Result<CellValue> 
 
 // -- Aggregate functions --
 
+/// The sum of `numbers`, 0 when there are none; `Iterator::sum` starts at
+/// -0.0.
+fn total(numbers: &[f64]) -> f64 {
+    numbers.iter().fold(0.0, |sum, number| sum + number)
+}
+
 fn fn_sum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUM", args, 1, 255)?;
     let nums = ctx.collect_numbers(args)?;
-    Ok(CellValue::Number(nums.iter().sum()))
+    Ok(CellValue::Number(total(&nums)))
 }
 
 fn fn_average(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1296,8 +1302,7 @@ fn fn_average(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if nums.is_empty() {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
-    let sum: f64 = nums.iter().sum();
-    Ok(CellValue::Number(sum / nums.len() as f64))
+    Ok(CellValue::Number(total(&nums) / nums.len() as f64))
 }
 
 /// COUNT(value1, ...) - counts numeric values.
@@ -1653,7 +1658,7 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 #[cfg(test)]
 mod tests {
     use super::{
-        engineering, financial, matches_prepared_criteria, math, text, wildcard_match,
+        engineering, financial, fn_sum, matches_prepared_criteria, math, text, wildcard_match,
         PreparedCriteria,
     };
     use crate::cell::CellValue;
@@ -1677,6 +1682,17 @@ mod tests {
     ) -> crate::error::Result<bool> {
         let criteria = PreparedCriteria::new(criteria.into(), 0, DateSystem::V1900);
         matches_prepared_criteria(cell_value, &criteria, ctx)
+    }
+
+    #[test]
+    fn sum_without_numbers_starts_at_positive_zero() {
+        let snapshot = CellSnapshot::new("Sheet1".to_string());
+        let mut evaluator = Evaluator::new(&snapshot);
+        let Expr::Function { args, .. } = parse_formula("SUM(A1:A3)").unwrap() else {
+            panic!("SUM should parse as a function call");
+        };
+        let sum = fn_sum(&args, &mut evaluator).unwrap();
+        assert!(matches!(sum, CellValue::Number(n) if n == 0.0 && n.is_sign_positive()));
     }
 
     #[test]

@@ -304,7 +304,7 @@ pub fn fn_imargument(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             if r == 0.0 && i == 0.0 {
                 return Ok(CellValue::Error("#DIV/0!".to_string()));
             }
-            Ok(CellValue::Number(i.atan2(r)))
+            Ok(CellValue::Number(complex_argument(r, i)))
         }
         None => Ok(CellValue::Error("#NUM!".to_string())),
     }
@@ -410,7 +410,7 @@ pub fn fn_impower(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
                 }
                 return Ok(CellValue::Error("#NUM!".to_string()));
             }
-            let arg = i.atan2(r);
+            let arg = complex_argument(r, i);
             let new_mod = modulus.powf(n);
             let new_arg = arg * n;
             let real = new_mod * new_arg.cos();
@@ -428,7 +428,7 @@ pub fn fn_imsqrt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     match parse_complex(&s) {
         Some((r, i)) => {
             let modulus = (r * r + i * i).sqrt();
-            let arg = i.atan2(r);
+            let arg = complex_argument(r, i);
             let new_mod = modulus.sqrt();
             let new_arg = arg / 2.0;
             let real = new_mod * new_arg.cos();
@@ -756,6 +756,12 @@ pub(super) fn format_complex(real: f64, imag: f64, suffix: &str) -> String {
         format!("{}{suffix}", format_number(imag))
     };
     format!("{}{imag_str}", format_number(real))
+}
+
+/// The angle of `real + imag i` in radians. An imaginary part of -0, as in
+/// "-1-0i", counts as 0 and gives pi for a negative real number, not -pi.
+fn complex_argument(real: f64, imag: f64) -> f64 {
+    (imag + 0.0).atan2(real)
 }
 
 fn clean_float(v: f64) -> f64 {

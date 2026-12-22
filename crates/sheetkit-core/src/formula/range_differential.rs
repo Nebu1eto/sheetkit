@@ -469,7 +469,7 @@ fn pin_r12_ranges_in_scalar_context() {
             ("A5:A7+1", "Number(1.0)"),
             ("ABS(C2:C4)", "Number(0.0)"),
             ("A1:A3+1", "Number(2.0)"),
-            ("-C2:C3", "Number(-0.0)"),
+            ("-C2:C3", "Number(0.0)"),
             ("ABS(B2:B4)", "Error(\"#VALUE!\")"),
             ("LEN(L1:L3)", "Number(0.0)"),
         ],
@@ -576,7 +576,7 @@ fn pin_r14_read_window_holds_every_text() {
     check_read_window_pins(
         12,
         [
-            "Number(-0.0)",
+            "Number(0.0)",
             "Number(3.0)",
             "Number(3.0)",
             "String(\"aaaa\")",

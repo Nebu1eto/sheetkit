@@ -2,10 +2,13 @@
 //! Excel's rules for wildcards, reference shapes, error cells and optional
 //! arguments.
 
+mod support;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::{Error, Result};
 use sheetkit_core::formula::FormulaLimits;
 use sheetkit_core::workbook::Workbook;
+use support::package::part_text;
 
 const SHEET: &str = "Sheet1";
 
@@ -520,6 +523,49 @@ fn address_quotes_sheet_names_and_rejects_cells_outside_the_grid() {
             ("ADDRESS(1,20000)", error("#VALUE!")),
             ("ADDRESS(1,16385,1,FALSE)", error("#VALUE!")),
             ("ADDRESS(2000000,1)", error("#VALUE!")),
+        ],
+    );
+}
+
+#[test]
+fn no_formula_gives_negative_zero() {
+    let formulas = [
+        "SUM(A1:A3)",
+        "-SUM(A1:A3)",
+        "-0*1",
+        "0*-5",
+        "ROUND(-0.4,0)",
+        "AVERAGE(-0,-0)",
+        "IF(TRUE,-0)",
+        "IMAGINARY(\"1-0i\")",
+        "B3",
+    ];
+    let mut wb = Workbook::new();
+    for (row, formula) in formulas.iter().enumerate() {
+        wb.set_cell_formula(SHEET, &format!("B{}", row + 1), formula)
+            .unwrap();
+    }
+    for formula in formulas {
+        let value = wb.evaluate_formula(SHEET, formula).unwrap();
+        assert!(
+            matches!(value, CellValue::Number(n) if n == 0.0 && n.is_sign_positive()),
+            "{formula}: {value:?}"
+        );
+    }
+    wb.calculate_all().unwrap();
+    let sheet = part_text(&wb.save_to_buffer().unwrap(), "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("<v>0</v>").count(), formulas.len(), "{sheet}");
+    assert!(!sheet.contains("<v>-0</v>"), "{sheet}");
+}
+
+#[test]
+fn a_negative_zero_part_does_not_turn_a_complex_number() {
+    check(
+        Workbook::new(),
+        &[
+            ("IMARGUMENT(\"-1-0i\")", number(std::f64::consts::PI)),
+            ("IMSQRT(\"-4-0i\")", text("2i")),
+            ("IMPOWER(\"-4-0i\",0.5)", text("2i")),
         ],
     );
 }
