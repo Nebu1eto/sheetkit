@@ -13,9 +13,10 @@ Layout
     formulas, charts, streaming, encryption behind the `encryption` feature).
  -  `crates/sheetkit`: public facade that re-exports `sheetkit-core`.
  -  `packages/sheetkit`: napi cdylib plus the TypeScript wrapper (`index.ts`,
-    `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`, `platform.ts`).
-    `binding.js`/`binding.d.ts` and the `.js`/`.d.ts` next to the sources are
-    generated.
+    and the modules it imports: `export-*.ts`, `import-json.ts`,
+    `column-names.ts`, `buffer-codec.ts`, `sheet-data.ts`, `open-options.ts`,
+    `platform.ts`). `binding.js`/`binding.d.ts` and the `.js`/`.d.ts` next to
+    the sources are generated.
  -  `packages/wasm` (`@sheetkit/wasm`): the same binding crate built for
     `wasm32-wasip1` with emnapi, plus its loader. Output in `dist/`.
  -  `packages/browser` (`@sheetkit/browser`): the Node wrapper compiled against
@@ -88,6 +89,7 @@ cargo test --workspace --features sheetkit-core/encryption
 cargo test -p sheetkit --features cli
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 pnpm check            # oxlint + oxfmt --check + hongdown --check + typecheck of lint rules, scripts, examples
+pnpm check:snippets   # compiles the Rust snippets of README.md and docs/
 pnpm lint:md          # hongdown --check (Markdown lint and format gate)
 pnpm format:md        # hongdown --write (format Markdown files)
 pnpm -r build         # node (napi build -> tsc --noEmit -> tsdown), wasm, browser, examples/web

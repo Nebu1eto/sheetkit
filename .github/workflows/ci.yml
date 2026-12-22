@@ -169,6 +169,10 @@ jobs:
         if: matrix.primary
         run: node scripts/check-ci-hardening.ts
 
+      - name: Compile the Rust snippets of the documentation
+        if: matrix.primary
+        run: pnpm check:snippets
+
       - name: Build (napi + typecheck + tsdown)
         run: pnpm --filter @sheetkit/node build
 
