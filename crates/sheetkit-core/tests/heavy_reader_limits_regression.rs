@@ -1,49 +1,21 @@
 //! The skipped-event limit at its production value, on every worksheet
 //! reading path, through the public API.
 
-#[path = "support/heavy.rs"]
-mod heavy;
-
-use std::io::{Cursor, Read, Write};
+mod support;
 
 use sheetkit_core::workbook::Workbook;
-use zip::write::SimpleFileOptions;
+use support::heavy::require_heavy;
+use support::package::with_part;
 
 /// The production skipped-event limit.
 const LIMIT: usize = 1 << 22;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const CF: &str = r#"<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>1</formula></cfRule></conditionalFormatting>"#;
 
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
 /// A package whose first worksheet is `sheet`.
 fn package(sheet: &str) -> Vec<u8> {
     let base = Workbook::new().save_to_buffer().unwrap();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts(&base) {
-        writer
-            .start_file(
-                &name,
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
-            )
-            .unwrap();
-        if name == "xl/worksheets/sheet1.xml" {
-            writer.write_all(sheet.as_bytes()).unwrap();
-        } else {
-            writer.write_all(&bytes).unwrap();
-        }
-    }
-    writer.finish().unwrap().into_inner()
+    with_part(&base, "xl/worksheets/sheet1.xml", sheet)
 }
 
 /// Exactly `count` (at least 2) set-aside events from elements whose
@@ -111,7 +83,7 @@ fn check(name: &str, sheet_data: &str, reads: bool) {
 #[test]
 #[ignore = "heavy: set SHEETKIT_HEAVY_TESTS=1 and run pnpm test:heavy:rust"]
 fn heavy_reader_event_limit_matrix() {
-    heavy::require_heavy();
+    require_heavy();
     for (count, reads) in [(LIMIT, true), (LIMIT + 1, false)] {
         let aside = set_aside(count);
         check(

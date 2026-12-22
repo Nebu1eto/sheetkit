@@ -287,27 +287,6 @@ pub fn losses(
     losses
 }
 
-/// Every location in `parts` that can be lost, by part. Leaves out what
-/// [`ALLOWED`] always excuses.
-pub fn locations(parts: &BTreeMap<String, Vec<u8>>) -> BTreeSet<(String, String)> {
-    let mut locations = BTreeSet::new();
-    for part in parts.keys().filter(|part| *part != CONTENT_TYPES) {
-        let inventory = match relationship_owner(part) {
-            Some(owner) => Inventory::of_relationships(parts, &owner),
-            None => Inventory::of_part(parts, part),
-        };
-        for path in inventory.counts.into_keys() {
-            let always = ALLOWED
-                .iter()
-                .any(|allowed| matches!(allowed.when, When::Always) && allowed.covers(part, &path));
-            if !always {
-                locations.insert((part.clone(), path));
-            }
-        }
-    }
-    locations
-}
-
 /// The part of `output` that holds the content of `part`: the same name or,
 /// when that is absent, the only target that a part which pointed to `part` has
 /// for the same relationship type.

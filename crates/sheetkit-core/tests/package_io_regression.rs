@@ -1,3 +1,8 @@
+//! Opening and saving packages: actual sizes count against the limits, corrupt,
+//! duplicate or aliased parts fail, and file modes and links are kept.
+
+mod support;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
 use sheetkit_core::save::SaveLimits;
@@ -5,43 +10,10 @@ use sheetkit_core::save::SaveLimits;
 use sheetkit_core::save::SaveOptions;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 use sheetkit_core::ResourceDimension;
-use std::io::{Cursor, Read, Write};
-use zip::write::SimpleFileOptions;
+use std::io::{Cursor, Write};
+use support::package::{edit_part, part_text, parts, rezip, with_part};
 
 const ALL_MODES: [ReadMode; 3] = [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream];
-
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn rewrite_part(buffer: &[u8], name: &str, rewrite: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
-    let mut parts = parts(buffer);
-    let part = parts
-        .iter_mut()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap();
-    part.1 = rewrite(&part.1);
-    rezip(&parts)
-}
 
 fn with_doc_props() -> Vec<u8> {
     let mut parts = parts(&Workbook::new().save_to_buffer().unwrap());
@@ -55,18 +27,9 @@ fn with_doc_props() -> Vec<u8> {
             &b"<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"/>"[..],
         ),
     ] {
-        parts.retain(|(part_name, _)| part_name != name);
-        parts.push((name.to_string(), bytes.to_vec()));
+        parts.insert(name.to_string(), bytes.to_vec());
     }
     rezip(&parts)
-}
-
-fn part_bytes(buffer: &[u8], name: &str) -> Vec<u8> {
-    parts(buffer)
-        .into_iter()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap()
-        .1
 }
 
 fn header_positions(buffer: &[u8], name: &str) -> (Vec<usize>, Vec<usize>) {
@@ -162,7 +125,7 @@ fn assert_declared_size_exceeded(error: Error) {
 const SHEET1: &str = "xl/worksheets/sheet1.xml";
 
 #[test]
-fn io_f1_lazy_clean_save_counts_actual_worksheet_bytes() {
+fn lazy_clean_save_counts_actual_worksheet_bytes() {
     let mut buffer = large_sheet_workbook(false);
     assert!(entry_size(&buffer, SHEET1) > 200_000);
     declare_size(&mut buffer, SHEET1, 100);
@@ -177,7 +140,7 @@ fn io_f1_lazy_clean_save_counts_actual_worksheet_bytes() {
 }
 
 #[test]
-fn io_f1_eager_filtered_sheet_save_counts_actual_worksheet_bytes() {
+fn eager_filtered_sheet_save_counts_actual_worksheet_bytes() {
     let mut buffer = large_sheet_workbook(true);
     declare_size(&mut buffer, SHEET1, 100);
 
@@ -194,7 +157,7 @@ fn io_f1_eager_filtered_sheet_save_counts_actual_worksheet_bytes() {
 }
 
 #[test]
-fn io_f1_declared_size_mismatch_is_rejected_on_every_read_path() {
+fn declared_size_mismatch_is_rejected_on_every_read_path() {
     let mut buffer = large_sheet_workbook(false);
     declare_size(&mut buffer, SHEET1, 100);
 
@@ -212,7 +175,7 @@ fn io_f1_declared_size_mismatch_is_rejected_on_every_read_path() {
 }
 
 #[test]
-fn io_f1_lazy_clean_save_accepts_exact_actual_size() {
+fn lazy_clean_save_accepts_exact_actual_size() {
     let buffer = large_sheet_workbook(false);
     let actual = entry_size(&buffer, SHEET1);
     let workbook = open(&buffer, &OpenOptions::new().read_mode(ReadMode::Lazy)).unwrap();
@@ -235,9 +198,9 @@ fn io_f1_lazy_clean_save_accepts_exact_actual_size() {
 
 #[cfg(unix)]
 #[test]
-fn io_f2_save_preserves_existing_mode_and_default_mode() {
+fn save_preserves_existing_mode_and_default_mode() {
     for options in SAVE_MODES {
-        save_preserves_existing_mode_and_default_mode(options);
+        assert_save_keeps_modes(options);
     }
 }
 
@@ -255,7 +218,7 @@ fn save_with(workbook: &Workbook, path: &std::path::Path, options: SaveOptions) 
 }
 
 #[cfg(unix)]
-fn save_preserves_existing_mode_and_default_mode(options: SaveOptions) {
+fn assert_save_keeps_modes(options: SaveOptions) {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().unwrap();
@@ -278,14 +241,14 @@ fn save_preserves_existing_mode_and_default_mode(options: SaveOptions) {
 
 #[cfg(unix)]
 #[test]
-fn io_f2_save_through_symlink_updates_the_link_target() {
+fn save_through_symlink_updates_the_link_target() {
     for options in SAVE_MODES {
-        save_through_symlink_updates_the_link_target(options);
+        assert_save_updates_link_target(options);
     }
 }
 
 #[cfg(unix)]
-fn save_through_symlink_updates_the_link_target(options: SaveOptions) {
+fn assert_save_updates_link_target(options: SaveOptions) {
     let directory = tempfile::tempdir().unwrap();
     let nested = directory.path().join("nested");
     std::fs::create_dir(&nested).unwrap();
@@ -329,15 +292,15 @@ fn save_through_symlink_updates_the_link_target(options: SaveOptions) {
 
 fn with_custom_part() -> Vec<u8> {
     let mut parts = parts(&Workbook::new().save_to_buffer().unwrap());
-    parts.push((
+    parts.insert(
         "customXml/item1.xml".to_string(),
         b"<item>hello</item>".to_vec(),
-    ));
+    );
     rezip(&parts)
 }
 
 #[test]
-fn io_f3_corrupt_unknown_part_fails_open_in_every_mode() {
+fn corrupt_unknown_part_fails_open_in_every_mode() {
     let mut buffer = with_custom_part();
     for mode in ALL_MODES {
         open(&buffer, &OpenOptions::new().read_mode(mode)).unwrap();
@@ -350,7 +313,7 @@ fn io_f3_corrupt_unknown_part_fails_open_in_every_mode() {
 }
 
 #[test]
-fn io_f3_corrupt_optional_known_parts_fail_open() {
+fn corrupt_optional_known_parts_fail_open() {
     let base = with_doc_props();
     let eager = OpenOptions::new()
         .read_mode(ReadMode::Eager)
@@ -376,7 +339,7 @@ fn io_f3_corrupt_optional_known_parts_fail_open() {
 }
 
 #[test]
-fn io_f3_corrupt_required_xml_part_fails_open() {
+fn corrupt_required_xml_part_fails_open() {
     let base = Workbook::new().save_to_buffer().unwrap();
     let mut buffer = base.clone();
     corrupt_crc(&mut buffer, "xl/styles.xml");
@@ -385,15 +348,15 @@ fn io_f3_corrupt_required_xml_part_fails_open() {
 }
 
 #[test]
-fn io_f3_malformed_but_intact_optional_part_is_still_preserved() {
+fn malformed_but_intact_optional_part_is_still_preserved() {
     let base = with_doc_props();
-    let buffer = rewrite_part(&base, "docProps/app.xml", |_| b"<not-closed".to_vec());
+    let buffer = with_part(&base, "docProps/app.xml", "<not-closed");
     let eager = OpenOptions::new()
         .read_mode(ReadMode::Eager)
         .aux_parts(AuxParts::EagerLoad);
     let workbook = open(&buffer, &eager).unwrap();
     let saved = workbook.save_to_buffer().unwrap();
-    assert_eq!(part_bytes(&saved, "docProps/app.xml"), b"<not-closed");
+    assert_eq!(part_text(&saved, "docProps/app.xml"), "<not-closed");
 }
 
 fn two_sheet_package() -> Vec<u8> {
@@ -406,7 +369,7 @@ fn two_sheet_package() -> Vec<u8> {
 }
 
 #[test]
-fn io_f4_worksheet_relationship_aliases_fail_open_in_every_mode() {
+fn worksheet_relationship_aliases_fail_open_in_every_mode() {
     let base = two_sheet_package();
     let rels = "xl/_rels/workbook.xml.rels";
     let cases = [
@@ -425,10 +388,9 @@ fn io_f4_worksheet_relationship_aliases_fail_open_in_every_mode() {
         ),
     ];
     for (from, to) in cases {
-        let buffer = rewrite_part(&base, rels, |bytes| {
-            let text = String::from_utf8(bytes.to_vec()).unwrap();
+        let buffer = edit_part(&base, rels, |text| {
             assert!(text.contains(from));
-            text.replacen(from, to, 1).into_bytes()
+            text.replacen(from, to, 1)
         });
         for mode in ALL_MODES {
             let error = expect_err(
@@ -444,13 +406,10 @@ fn io_f4_worksheet_relationship_aliases_fail_open_in_every_mode() {
 }
 
 #[test]
-fn io_f4_valid_worksheet_targets_still_open_in_every_mode() {
+fn valid_worksheet_targets_still_open_in_every_mode() {
     let base = two_sheet_package();
-    let buffer = rewrite_part(&base, "xl/_rels/workbook.xml.rels", |bytes| {
-        String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .replacen("worksheets/sheet2.xml", "/xl/worksheets/sheet2.xml", 1)
-            .into_bytes()
+    let buffer = edit_part(&base, "xl/_rels/workbook.xml.rels", |text| {
+        text.replacen("worksheets/sheet2.xml", "/xl/worksheets/sheet2.xml", 1)
     });
     for mode in ALL_MODES {
         let workbook = open(&buffer, &OpenOptions::new().read_mode(mode)).unwrap();
@@ -459,7 +418,7 @@ fn io_f4_valid_worksheet_targets_still_open_in_every_mode() {
 }
 
 #[test]
-fn io_f4_explicit_internal_target_mode_still_opens_in_every_mode() {
+fn explicit_internal_target_mode_still_opens_in_every_mode() {
     let mut workbook = Workbook::new();
     workbook
         .set_cell_value("Sheet1", "A1", CellValue::String("x".into()))
@@ -477,25 +436,20 @@ fn io_f4_explicit_internal_target_mode_still_opens_in_every_mode() {
     };
     workbook.add_table("Sheet1", &table).unwrap();
     let base = workbook.save_to_buffer().unwrap();
-    let buffer = rewrite_part(&base, "xl/_rels/workbook.xml.rels", |bytes| {
-        String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .replacen(
-                "Target=\"worksheets/sheet1.xml\"",
-                "Target=\"worksheets/sheet1.xml\" TargetMode=\"Internal\"",
-                1,
-            )
-            .into_bytes()
+    let buffer = edit_part(&base, "xl/_rels/workbook.xml.rels", |text| {
+        text.replacen(
+            "Target=\"worksheets/sheet1.xml\"",
+            "Target=\"worksheets/sheet1.xml\" TargetMode=\"Internal\"",
+            1,
+        )
     });
-    let buffer = rewrite_part(&buffer, "xl/worksheets/_rels/sheet1.xml.rels", |bytes| {
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let buffer = edit_part(&buffer, "xl/worksheets/_rels/sheet1.xml.rels", |text| {
         assert!(text.contains("Target=\"../tables/table1.xml\""));
         text.replacen(
             "Target=\"../tables/table1.xml\"",
             "Target=\"../tables/table1.xml\" TargetMode=\"Internal\"",
             1,
         )
-        .into_bytes()
     });
     for mode in ALL_MODES {
         let workbook = open(&buffer, &OpenOptions::new().read_mode(mode))
@@ -505,7 +459,7 @@ fn io_f4_explicit_internal_target_mode_still_opens_in_every_mode() {
 }
 
 #[test]
-fn io_f5_eager_load_reads_each_worksheet_once() {
+fn eager_load_reads_each_worksheet_once() {
     let mut workbook = Workbook::new();
     for row in 1..=20_000u32 {
         workbook
@@ -570,13 +524,13 @@ fn padded_package(value: f64, padding_entries: usize) -> Vec<u8> {
         .unwrap();
     let mut parts = parts(&workbook.save_to_buffer().unwrap());
     for index in 0..padding_entries {
-        parts.insert(0, (format!("customXml/pad{index}.xml"), b"<p/>".to_vec()));
+        parts.insert(format!("customXml/pad{index}.xml"), b"<p/>".to_vec());
     }
     rezip(&parts)
 }
 
 #[test]
-fn io_f6_lazy_reads_do_not_reparse_a_rewritten_package() {
+fn lazy_reads_do_not_reparse_a_rewritten_package() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("book.xlsx");
     std::fs::write(&path, padded_package(1.0, 0)).unwrap();
@@ -608,7 +562,7 @@ fn io_f6_lazy_reads_do_not_reparse_a_rewritten_package() {
 fn with_duplicate_entry(name: &str, placeholder: &str, contents: &[u8]) -> Vec<u8> {
     assert_eq!(name.len(), placeholder.len());
     let mut parts = parts(&Workbook::new().save_to_buffer().unwrap());
-    parts.push((placeholder.to_string(), contents.to_vec()));
+    parts.insert(placeholder.to_string(), contents.to_vec());
     let mut buffer = rezip(&parts);
     let (local, central) = header_positions(&buffer, placeholder);
     for header in local {
@@ -621,7 +575,7 @@ fn with_duplicate_entry(name: &str, placeholder: &str, contents: &[u8]) -> Vec<u
 }
 
 #[test]
-fn io_f7_duplicate_entry_names_fail_open() {
+fn duplicate_entry_names_fail_open() {
     let buffer = with_duplicate_entry("xl/workbook.xml", "xl/workbook.xmz", b"<workbook/>");
     for mode in ALL_MODES {
         let error = expect_err(open(&buffer, &OpenOptions::new().read_mode(mode)), "dup");
@@ -630,7 +584,7 @@ fn io_f7_duplicate_entry_names_fail_open() {
 }
 
 #[test]
-fn io_f7_case_insensitive_duplicate_part_names_fail_open() {
+fn case_insensitive_duplicate_part_names_fail_open() {
     let buffer = with_duplicate_entry("XL/STYLES.XML", "xl/styles.xmz", b"<styleSheet/>");
     for mode in ALL_MODES {
         let error = expect_err(open(&buffer, &OpenOptions::new().read_mode(mode)), "case");

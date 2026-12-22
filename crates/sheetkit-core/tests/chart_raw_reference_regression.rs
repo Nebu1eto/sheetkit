@@ -5,11 +5,12 @@
 //! shifting that charts created in the session get, and keep every other
 //! byte of the part.
 
-use std::io::{Read, Write};
+mod support;
 
 use quick_xml::events::Event;
 use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
+use support::package::{part_text, with_part};
 
 const CHART_PATH: &str = "xl/charts/chart1.xml";
 /// A chart part written by Microsoft Excel; see fixtures/excel/README.md.
@@ -33,38 +34,6 @@ fn config(chart_type: ChartType, series: Vec<ChartSeries>) -> ChartConfig {
         show_legend: false,
         view_3d: None,
     }
-}
-
-fn read_part(bytes: &[u8], name: &str) -> Vec<u8> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut data = Vec::new();
-    archive
-        .by_name(name)
-        .unwrap()
-        .read_to_end(&mut data)
-        .unwrap();
-    data
-}
-
-/// Return a copy of the package in `base` with `name` replaced by `data`.
-fn with_part(base: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(base)).unwrap();
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let entry_name = entry.name().to_string();
-        let mut entry_data = Vec::new();
-        entry.read_to_end(&mut entry_data).unwrap();
-        out.start_file(entry_name.as_str(), options).unwrap();
-        if entry_name == name {
-            out.write_all(data).unwrap();
-        } else {
-            out.write_all(&entry_data).unwrap();
-        }
-    }
-    out.finish().unwrap().into_inner()
 }
 
 /// Decoded text of every `c:f` element of a chart part, in document order.
@@ -151,7 +120,7 @@ fn structural_edits_update_a_chart_read_from_a_package() {
             .unwrap_or_else(|error| panic!("{mode}: {error}"));
         let saved = wb.save_to_buffer().unwrap();
         assert_eq!(
-            chart_formulas(&read_part(&saved, CHART_PATH)),
+            chart_formulas(part_text(&saved, CHART_PATH).as_bytes()),
             ["Sheet1!$B$2", "Sheet1!$A$3:$A$6", "Sheet1!$B$3:$B$6"],
             "{mode}"
         );
@@ -163,7 +132,7 @@ fn structural_edits_update_a_chart_read_from_a_package() {
         wb.duplicate_row("Sheet1", 3).unwrap();
         let saved = wb.save_to_buffer().unwrap();
         assert_eq!(
-            chart_formulas(&read_part(&saved, CHART_PATH)),
+            chart_formulas(part_text(&saved, CHART_PATH).as_bytes()),
             ["Sheet1!$C$1", "Sheet1!$B$2:$B$6", "Sheet1!$C$2:$C$6"],
             "{mode}"
         );
@@ -178,7 +147,7 @@ type Edit = (&'static str, fn(&mut Workbook));
 fn chart_with_an_unprefixed_root_is_updated_in_place() {
     // SheetKit 1.0 wrote the chart root as `<chartSpace>` in no namespace.
     let base = chart_package();
-    let written = String::from_utf8(read_part(&base, CHART_PATH)).unwrap();
+    let written = part_text(&base, CHART_PATH);
     assert!(written.contains("<c:chartSpace "), "{written}");
     let legacy = written
         .replacen("<c:chartSpace ", "<chartSpace ", 1)
@@ -201,7 +170,7 @@ fn chart_with_an_unprefixed_root_is_updated_in_place() {
         let mut wb = Workbook::open_from_buffer_with_options(&package, &options).unwrap();
         wb.insert_rows("Sheet1", 1, 1).unwrap();
         let saved = wb.save_to_buffer().unwrap();
-        let chart = String::from_utf8(read_part(&saved, CHART_PATH)).unwrap();
+        let chart = part_text(&saved, CHART_PATH);
         assert_eq!(chart, expected, "{mode}");
     }
 }
@@ -209,7 +178,7 @@ fn chart_with_an_unprefixed_root_is_updated_in_place() {
 #[test]
 fn edits_that_change_no_chart_formula_keep_chart_bytes() {
     let base = chart_package();
-    let original = read_part(&base, CHART_PATH);
+    let original = part_text(&base, CHART_PATH);
     let edits: [Edit; 4] = [
         ("insert rows on Other", |wb| {
             wb.insert_rows("Other", 1, 3).unwrap()
@@ -229,7 +198,7 @@ fn edits_that_change_no_chart_formula_keep_chart_bytes() {
             let mut wb = Workbook::open_from_buffer_with_options(&base, &options).unwrap();
             edit(&mut wb);
             let saved = wb.save_to_buffer().unwrap();
-            assert_eq!(read_part(&saved, CHART_PATH), original, "{mode}: {label}");
+            assert_eq!(part_text(&saved, CHART_PATH), original, "{mode}: {label}");
         }
     }
 }
@@ -261,7 +230,7 @@ fn excel_chart_keeps_every_byte_except_series_formula_texts() {
         wb.insert_rows("Sheet1", 1, 1).unwrap();
         wb.remove_col("Sheet1", "A").unwrap();
         let saved = wb.save_to_buffer().unwrap();
-        let chart = String::from_utf8(read_part(&saved, CHART_PATH)).unwrap();
+        let chart = part_text(&saved, CHART_PATH);
         assert_eq!(chart, expected, "{mode}");
     }
 }
@@ -346,7 +315,7 @@ fn all_chart_formulas(package: &[u8]) -> Vec<(String, Vec<String>)> {
     (1..=4)
         .map(|number| {
             let path = format!("xl/charts/chart{number}.xml");
-            let formulas = chart_formulas(&read_part(package, &path));
+            let formulas = chart_formulas(part_text(package, &path).as_bytes());
             (path, formulas)
         })
         .collect()

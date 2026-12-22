@@ -1,7 +1,7 @@
 //! Regression tests for XML-illegal characters and `_xHHHH_` escapes on save
 //! and open.
 
-use std::io::{Cursor, Read as _};
+mod support;
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
@@ -15,6 +15,7 @@ use sheetkit_core::style::{FontStyle, NumFmtStyle, Style};
 use sheetkit_core::threaded_comment::{PersonInput, ThreadedCommentInput};
 use sheetkit_core::validation::{DataValidationConfig, ValidationType};
 use sheetkit_core::workbook::Workbook;
+use support::package::{part_text, parts, with_part};
 
 /// XML 1.0 `Char` production.
 fn is_xml_char(ch: char) -> bool {
@@ -23,46 +24,16 @@ fn is_xml_char(ch: char) -> bool {
 }
 
 fn xml_parts(bytes: &[u8]) -> Vec<(String, String)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut parts = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let name = entry.name().to_string();
-        if !(name.ends_with(".xml") || name.ends_with(".rels") || name.ends_with(".vml")) {
-            continue;
-        }
-        let mut text = String::new();
-        entry.read_to_string(&mut text).unwrap();
-        parts.push((name, text));
-    }
-    parts
-}
-
-fn part(bytes: &[u8], name: &str) -> String {
-    xml_parts(bytes)
+    let is_xml = |name: &String| {
+        [".xml", ".rels", ".vml"]
+            .iter()
+            .any(|end| name.ends_with(end))
+    };
+    parts(bytes)
         .into_iter()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap_or_else(|| panic!("missing part {name}"))
-        .1
-}
-
-fn replace_part(bytes: &[u8], name: &str, data: &str) -> Vec<u8> {
-    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..input.len() {
-        let mut entry = input.by_index(index).unwrap();
-        let entry_name = entry.name().to_string();
-        let mut content = Vec::new();
-        entry.read_to_end(&mut content).unwrap();
-        if entry_name == name {
-            content = data.as_bytes().to_vec();
-        }
-        output.start_file(entry_name, options).unwrap();
-        std::io::Write::write_all(&mut output, &content).unwrap();
-    }
-    output.finish().unwrap().into_inner()
+        .filter(|(name, _)| is_xml(name))
+        .map(|(name, content)| (name, String::from_utf8(content).unwrap()))
+        .collect()
 }
 
 /// Assert the XML 1.0 properties a strict parser checks and quick-xml does
@@ -281,7 +252,7 @@ fn hostile_characters_in_every_sink_save_strict_xml() {
 
         // Cell and comment text are ST_Xstring: the characters survive as
         // _xHHHH_ escapes and read back unchanged, on every read path.
-        let sst = part(&saved, "xl/sharedStrings.xml");
+        let sst = part_text(&saved, "xl/sharedStrings.xml");
         assert!(sst.contains("_x00") || sst.contains("_xFFF"), "{sst}");
         let mut reopened = Workbook::open_from_buffer(&saved).unwrap();
         assert_eq!(
@@ -331,8 +302,8 @@ fn white_space_survives_conforming_parsers() {
     .unwrap();
     let saved = wb.save_to_buffer().unwrap();
     assert_package_strict(&saved);
-    assert!(part(&saved, "xl/sharedStrings.xml").contains("line1&#13;\nline2&#13;line3\ttab"));
-    assert!(part(&saved, "xl/worksheets/sheet1.xml")
+    assert!(part_text(&saved, "xl/sharedStrings.xml").contains("line1&#13;\nline2&#13;line3\ttab"));
+    assert!(part_text(&saved, "xl/worksheets/sheet1.xml")
         .contains("tooltip=\"line1&#13;&#10;line2&#13;line3&#9;tab\""));
 
     let reopened = Workbook::open_from_buffer(&saved).unwrap();
@@ -367,9 +338,9 @@ fn literal_escape_sequences_round_trip() {
     let saved = wb.save_to_buffer().unwrap();
 
     let escaped = "lit_x005F_x0041_ and _x005F_x000D_ end";
-    assert!(part(&saved, "xl/sharedStrings.xml").contains(escaped));
-    assert!(part(&saved, "xl/comments1.xml").contains(escaped));
-    assert!(part(&saved, "xl/worksheets/sheet2.xml").contains(escaped));
+    assert!(part_text(&saved, "xl/sharedStrings.xml").contains(escaped));
+    assert!(part_text(&saved, "xl/comments1.xml").contains(escaped));
+    assert!(part_text(&saved, "xl/worksheets/sheet2.xml").contains(escaped));
 
     let mut reopened = Workbook::open_from_buffer(&saved).unwrap();
     for sheet in ["Sheet1", "Streamed"] {
@@ -401,15 +372,15 @@ fn escapes_written_by_excel_are_decoded_on_every_read_path() {
     wb.apply_stream_writer(sw).unwrap();
     let saved = wb.save_to_buffer().unwrap();
 
-    let sst = part(&saved, "xl/sharedStrings.xml")
+    let sst = part_text(&saved, "xl/sharedStrings.xml")
         .replace(">PLAIN<", ">_x0041__x000D_<")
         .replace("<t>SPACED</t>", "<t xml:space=\"preserve\"> _x0042_</t>");
-    let saved = replace_part(&saved, "xl/sharedStrings.xml", &sst);
-    let comments = part(&saved, "xl/comments1.xml").replace(">NOTE<", ">n_x0043_<");
-    let saved = replace_part(&saved, "xl/comments1.xml", &comments);
+    let saved = with_part(&saved, "xl/sharedStrings.xml", sst);
+    let comments = part_text(&saved, "xl/comments1.xml").replace(">NOTE<", ">n_x0043_<");
+    let saved = with_part(&saved, "xl/comments1.xml", comments);
     let sheet =
-        part(&saved, "xl/worksheets/sheet2.xml").replace(">INLINE<", ">_x0044__x005F_x0045_<");
-    let saved = replace_part(&saved, "xl/worksheets/sheet2.xml", &sheet);
+        part_text(&saved, "xl/worksheets/sheet2.xml").replace(">INLINE<", ">_x0044__x005F_x0045_<");
+    let saved = with_part(&saved, "xl/worksheets/sheet2.xml", sheet);
 
     let mut reopened = Workbook::open_from_buffer(&saved).unwrap();
     assert_eq!(
@@ -451,20 +422,20 @@ fn forbidden_character_references_are_not_written_back_raw() {
         .unwrap();
     wb.apply_stream_writer(sw).unwrap();
     let saved = wb.save_to_buffer().unwrap();
-    let saved = replace_part(
+    let saved = with_part(
         &saved,
         "xl/sharedStrings.xml",
-        &part(&saved, "xl/sharedStrings.xml").replace("QQ", "&#1;"),
+        part_text(&saved, "xl/sharedStrings.xml").replace("QQ", "&#1;"),
     );
-    let saved = replace_part(
+    let saved = with_part(
         &saved,
         "xl/comments1.xml",
-        &part(&saved, "xl/comments1.xml").replace("QQ", "&#xFFFE;"),
+        part_text(&saved, "xl/comments1.xml").replace("QQ", "&#xFFFE;"),
     );
-    let saved = replace_part(
+    let saved = with_part(
         &saved,
         "xl/worksheets/sheet2.xml",
-        &part(&saved, "xl/worksheets/sheet2.xml").replace("QQ", "&#xB;"),
+        part_text(&saved, "xl/worksheets/sheet2.xml").replace("QQ", "&#xB;"),
     );
 
     let mut wb = Workbook::open_from_buffer(&saved).unwrap();
@@ -496,7 +467,7 @@ fn forbidden_character_references_are_not_written_back_raw() {
         "xl/worksheets/sheet1.xml",
         "xl/worksheets/sheet2.xml",
     ] {
-        assert_strict_xml(name, &part(&resaved, name));
+        assert_strict_xml(name, &part_text(&resaved, name));
     }
 
     let mut reopened = Workbook::open_from_buffer(&resaved).unwrap();

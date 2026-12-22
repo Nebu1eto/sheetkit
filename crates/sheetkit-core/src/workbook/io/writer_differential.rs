@@ -1636,13 +1636,19 @@ fn part_archive(
     Ok(zip.finish().unwrap().into_inner())
 }
 
+/// Number of generated documents: `SHEETKIT_DIFF_CASES`, else 1,000. The weekly
+/// Fuzz workflow runs more.
+fn generated_cases() -> u64 {
+    std::env::var("SHEETKIT_DIFF_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1_000)
+}
+
 #[test]
 fn worksheet_writer_matches_serde_on_generated_worksheets() {
     let seed = 0x6E4E_5EED_0000_0004_u64;
-    let cases = std::env::var("SHEETKIT_DIFF_CASES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(20_000);
+    let cases = generated_cases();
     let pool = field_pool();
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut rng = XorShift::new(seed);
@@ -1739,10 +1745,7 @@ fn root_children(xml: &str) -> (&str, Vec<(WorksheetSlot, &str)>) {
 #[test]
 fn worksheet_writer_inserts_captured_content_by_slot() {
     let seed = 0x6E4E_5EED_0000_0005_u64;
-    let cases = std::env::var("SHEETKIT_DIFF_CASES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(20_000);
+    let cases = generated_cases();
     let pool = field_pool();
     let mut rng = XorShift::new(seed);
     for case in 0..cases {
@@ -2143,10 +2146,7 @@ fn shared_strings_archive(
 #[test]
 fn shared_strings_writer_matches_serde_on_generated_tables() {
     let seed = 0x55D1_5EED_0000_0005_u64;
-    let cases = std::env::var("SHEETKIT_DIFF_CASES")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(20_000);
+    let cases = generated_cases();
     let limit = SaveLimits::default().xml_part_bytes;
     let mut rng = XorShift::new(seed);
     for case in 0..cases {

@@ -1,52 +1,18 @@
 //! Regression tests for the typed XML element budget and for pivot cache
 //! records that stay raw after lazy hydration.
 
-use std::io::{Cursor, Read, Write};
+mod support;
 
 use sheetkit_core::error::Error;
 use sheetkit_core::pivot::{AggregateFunction, PivotDataField, PivotField, PivotTableConfig};
 use sheetkit_core::workbook::{OpenLimits, OpenOptions, ReadMode, Workbook};
 use sheetkit_core::{ResourceCategory, ResourceDimension, ResourceStage};
-use zip::write::SimpleFileOptions;
-use zip::ZipArchive;
+use support::package::{part_text, parts, with_parts};
 
 const SPREADSHEET_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PIVOT_CACHE_RECORDS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
 const BUDGET: u64 = 1024 * 1024;
-
-/// Rewrite `package` with the named parts replaced or added.
-fn replace_parts(package: &[u8], replacements: &[(&str, String)]) -> Vec<u8> {
-    let mut source = ZipArchive::new(Cursor::new(package.to_vec())).unwrap();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..source.len() {
-        let mut entry = source.by_index(index).unwrap();
-        let name = entry.name().to_string();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        if let Some((_, xml)) = replacements.iter().find(|(part, _)| *part == name) {
-            bytes = xml.as_bytes().to_vec();
-        }
-        writer.start_file(name, options).unwrap();
-        writer.write_all(&bytes).unwrap();
-    }
-    for (part, xml) in replacements {
-        if source.by_name(part).is_err() {
-            writer.start_file(*part, options).unwrap();
-            writer.write_all(xml.as_bytes()).unwrap();
-        }
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn read_part(package: &[u8], name: &str) -> Option<Vec<u8>> {
-    let mut archive = ZipArchive::new(Cursor::new(package.to_vec())).unwrap();
-    let mut entry = archive.by_name(name).ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).unwrap();
-    Some(bytes)
-}
 
 fn string_package() -> Vec<u8> {
     let mut workbook = Workbook::new();
@@ -107,7 +73,7 @@ fn dxf_package(count: usize) -> Vec<u8> {
          <dxfs>{}</dxfs></styleSheet>",
         "<dxf/>".repeat(count)
     );
-    replace_parts(&string_package(), &[("xl/styles.xml", styles)])
+    with_parts(&string_package(), &[("xl/styles.xml", styles)])
 }
 
 /// Smallest limit in 1..=high for which the open succeeds, given that it
@@ -196,7 +162,7 @@ fn shared_string_runs_beyond_the_budget_fail_the_open() {
          <sst xmlns=\"{SPREADSHEET_NS}\" count=\"1\" uniqueCount=\"1\"><si>{}</si></sst>",
         "<r><t>x</t></r>".repeat(8_000)
     );
-    let package = replace_parts(&string_package(), &[("xl/sharedStrings.xml", sst)]);
+    let package = with_parts(&string_package(), &[("xl/sharedStrings.xml", sst)]);
     assert_element_budget_error(open_error(&package, &limited(ReadMode::Lazy)));
 }
 
@@ -215,7 +181,7 @@ fn optional_part_beyond_the_budget_is_an_error_not_a_dropped_part() {
          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
          {relationships}</Relationships>"
     );
-    let package = replace_parts(
+    let package = with_parts(
         &string_package(),
         &[("xl/worksheets/_rels/sheet1.xml.rels", rels)],
     );
@@ -230,7 +196,7 @@ fn lazy_worksheet_hydration_charges_the_configured_budget() {
          <sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>",
         "<col min=\"1\" max=\"1\" width=\"9\"/>".repeat(40_000)
     );
-    let package = replace_parts(&string_package(), &[("xl/worksheets/sheet1.xml", sheet)]);
+    let package = with_parts(&string_package(), &[("xl/worksheets/sheet1.xml", sheet)]);
 
     // Lazy open defers the sheet; its first read hydrates it.
     let workbook =
@@ -305,8 +271,7 @@ fn pivot_workbook() -> Vec<u8> {
 }
 
 fn records_overrides(package: &[u8]) -> Vec<String> {
-    let content_types =
-        String::from_utf8(read_part(package, "[Content_Types].xml").unwrap()).unwrap();
+    let content_types = part_text(package, "[Content_Types].xml");
     let mut reader = quick_xml::Reader::from_str(&content_types);
     let mut part_names = Vec::new();
     loop {
@@ -338,16 +303,16 @@ fn lazy_pivot_hydration_keeps_cache_records_raw() {
     let package = pivot_workbook();
     let records_path = "xl/pivotCache/pivotCacheRecords1.xml";
     // Formatting that a typed round trip would normalize away.
-    let original = String::from_utf8(read_part(&package, records_path).unwrap()).unwrap();
+    let original = part_text(&package, records_path);
     let marked = original.replace("<r>", "\n  <r>");
     assert_ne!(marked, original);
-    let package = replace_parts(&package, &[(records_path, marked.clone())]);
+    let package = with_parts(&package, &[(records_path, marked.clone())]);
 
     let mut workbook = Workbook::open_from_buffer(&package).unwrap();
     // A failed lookup still hydrates every pivot part.
     assert!(workbook.delete_pivot_table("Missing").is_err());
     let saved = workbook.save_to_buffer().unwrap();
-    assert_eq!(read_part(&saved, records_path).unwrap(), marked.as_bytes());
+    assert_eq!(part_text(&saved, records_path), marked);
 
     let reopened = Workbook::open_from_buffer(&saved).unwrap();
     let mut names: Vec<String> = reopened
@@ -369,15 +334,15 @@ fn lazy_delete_removes_only_the_deleted_pivots_raw_records() {
             "/xl/pivotCache/pivotCacheRecords2.xml"
         ]
     );
-    let kept = read_part(&package, "xl/pivotCache/pivotCacheRecords2.xml").unwrap();
+    let kept = part_text(&package, "xl/pivotCache/pivotCacheRecords2.xml");
 
     let mut workbook = Workbook::open_from_buffer(&package).unwrap();
     workbook.delete_pivot_table("First").unwrap();
     let saved = workbook.save_to_buffer().unwrap();
 
-    assert!(read_part(&saved, "xl/pivotCache/pivotCacheRecords1.xml").is_none());
+    assert!(!parts(&saved).contains_key("xl/pivotCache/pivotCacheRecords1.xml"));
     assert_eq!(
-        read_part(&saved, "xl/pivotCache/pivotCacheRecords2.xml").unwrap(),
+        part_text(&saved, "xl/pivotCache/pivotCacheRecords2.xml"),
         kept
     );
     assert_eq!(

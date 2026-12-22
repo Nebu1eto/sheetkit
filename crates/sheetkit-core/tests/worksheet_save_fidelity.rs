@@ -14,7 +14,7 @@ use sheetkit_core::sparkline::SparklineConfig;
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 use support::package::{
-    assert_package_consistent, content_type, part_text, parts, relationships, rezip, with_part,
+    assert_package_consistent, content_type, part_text, parts, relationships, replaced_once, rezip,
 };
 use support::rich_fixture::{rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET, PIVOT_SHEET};
 use support::xml_tree::{parse_xml, Element};
@@ -38,13 +38,6 @@ fn options() -> [(&'static str, OpenOptions); 4] {
         ("lazy-aux", eager_aux(ReadMode::Lazy)),
         ("eager-aux", eager_aux(ReadMode::Eager)),
     ]
-}
-
-/// `bytes` with `from`, which must occur once in the part `path`, replaced.
-fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
-    let text = part_text(bytes, path);
-    assert_eq!(text.matches(from).count(), 1, "{from} in {path}");
-    with_part(bytes, path, text.replace(from, to))
 }
 
 /// The rich workbook without the style parts of its chart, which row and column
@@ -186,7 +179,7 @@ fn control_workbook() -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     workbook.add_form_control("Sheet1", FormControlConfig::button("B2", "Run"))?;
     let bytes = workbook.save_to_buffer()?;
-    Ok(replaced(
+    Ok(replaced_once(
         &bytes,
         DATA,
         "<sheetData/>",
@@ -248,14 +241,14 @@ fn removing_the_last_note_and_control_removes_the_legacy_drawing() -> Result<()>
 /// relationship comes before or after the one of the notes.
 fn header_image_workbook(first: bool) -> Vec<u8> {
     const RELS: &str = "xl/worksheets/_rels/sheet2.xml.rels";
-    let input = replaced(
+    let input = replaced_once(
         &editable_workbook(),
         "xl/worksheets/_rels/sheet1.xml.rels",
         "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" Target=\"../drawings/vmlDrawing2.vml\"/>",
         "",
     );
-    let input = replaced(&input, DATA, "<legacyDrawingHF r:id=\"rId3\"/>", "");
-    let input = replaced(
+    let input = replaced_once(&input, DATA, "<legacyDrawingHF r:id=\"rId3\"/>", "");
+    let input = replaced_once(
         &input,
         NOTES,
         "<legacyDrawing r:id=\"rId1\"/>",
@@ -270,7 +263,7 @@ fn header_image_workbook(first: bool) -> Vec<u8> {
     } else {
         ("</Relationships>", format!("{header}</Relationships>"))
     };
-    let input = replaced(&input, RELS, from, &to);
+    let input = replaced_once(&input, RELS, from, &to);
     assert_package_consistent(&input);
     input
 }
@@ -364,13 +357,13 @@ fn malformed_table_workbook() -> Vec<u8> {
     let types = ["1", "2"]
         .map(|id| format!("<Override PartName=\"/xl/tables/table{id}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml\"/>"))
         .concat();
-    let input = replaced(
+    let input = replaced_once(
         &rezip(&input),
         "[Content_Types].xml",
         "</Types>",
         &format!("{types}</Types>"),
     );
-    replaced(
+    replaced_once(
         &input,
         DATA,
         "</worksheet>",
@@ -411,7 +404,7 @@ fn a_malformed_table_keeps_its_links_next_to_a_valid_one() -> Result<()> {
 #[test]
 fn malformed_notes_keep_their_links_next_to_a_valid_drawing() -> Result<()> {
     const COMMENTS: &str = "xl/comments1.xml";
-    let input = replaced(
+    let input = replaced_once(
         &rich_workbook(),
         COMMENTS,
         "</comments>",
@@ -438,7 +431,7 @@ fn malformed_notes_keep_their_links_next_to_a_valid_drawing() -> Result<()> {
 
 #[test]
 fn a_nested_extension_list_stays_in_an_original_sparkline_group() -> Result<()> {
-    let input = replaced(
+    let input = replaced_once(
         &rich_workbook(),
         DATA,
         "</x14:sparklines></x14:sparklineGroup>",
@@ -502,7 +495,7 @@ fn sparkline_edits_replace_only_the_sparkline_extension() -> Result<()> {
 
 #[test]
 fn sparklines_follow_rows_inserted_on_another_sheet() -> Result<()> {
-    let input = replaced(
+    let input = replaced_once(
         &editable_workbook(),
         PIVOT,
         "<xm:f>Pivot!B4:B5</xm:f>",
@@ -603,13 +596,13 @@ fn threads_and_persons_keep_their_part_names() -> Result<()> {
     let mut input = parts(&rich_workbook());
     let persons = input.remove("xl/persons/person.xml").unwrap();
     input.insert(PERSONS.to_string(), persons);
-    let input = replaced(
+    let input = replaced_once(
         &rezip(&input),
         types,
         "/xl/persons/person.xml",
         "/xl/persons/people.xml",
     );
-    let renamed = replaced(
+    let renamed = replaced_once(
         &input,
         "xl/_rels/workbook.xml.rels",
         "persons/person.xml",
@@ -650,13 +643,13 @@ fn threads_and_persons_keep_their_part_names() -> Result<()> {
 
 #[test]
 fn a_copied_sheet_keeps_unmodelled_content_and_names_only_its_own_parts() -> Result<()> {
-    let input = replaced(
+    let input = replaced_once(
         &control_workbook()?,
         DATA,
         "<legacyDrawing",
         "<ignoredErrors><ignoredError sqref=\"A1\" numberStoredAsText=\"1\"/></ignoredErrors><legacyDrawing",
     );
-    let input = replaced(
+    let input = replaced_once(
         &input,
         DATA,
         "</controls>",

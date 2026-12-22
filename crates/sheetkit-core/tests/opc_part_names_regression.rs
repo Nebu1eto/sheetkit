@@ -1,57 +1,26 @@
 //! Regressions for OPC part-name validation and relationship-derived output
 //! paths.
 
+mod support;
+
+use std::collections::BTreeMap;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::doc_props::DocProperties;
 use sheetkit_core::error::Error;
 use sheetkit_core::style::{FontStyle, Style};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use std::io::{Cursor, Read, Write};
-use zip::write::SimpleFileOptions;
+use support::package::{entry_names, part_text, parts, rezip};
 
 const ALL_MODES: [ReadMode; 3] = [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream];
 const SHEET1_RELS: &str = "xl/worksheets/_rels/sheet1.xml.rels";
 
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn part<'a>(parts: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
-    &parts
-        .iter()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap()
-        .1
-}
-
-fn replace_in_part(parts: &mut [(String, Vec<u8>)], name: &str, from: &str, to: &str) {
-    let entry = parts
-        .iter_mut()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap();
-    let text = String::from_utf8(entry.1.clone()).unwrap();
+fn replace_in_part(parts: &mut BTreeMap<String, Vec<u8>>, name: &str, from: &str, to: &str) {
+    let content = parts.get_mut(name).unwrap();
+    let text = std::str::from_utf8(content).unwrap();
     assert!(text.contains(from), "{name} does not contain {from}");
-    entry.1 = text.replace(from, to).into_bytes();
+    *content = text.replace(from, to).into_bytes();
 }
 
 fn open(buffer: &[u8], mode: ReadMode) -> sheetkit_core::error::Result<Workbook> {
@@ -84,10 +53,6 @@ fn commented_workbook() -> Vec<u8> {
     workbook.save_to_buffer().unwrap()
 }
 
-fn entry_names(buffer: &[u8]) -> Vec<String> {
-    parts(buffer).into_iter().map(|(name, _)| name).collect()
-}
-
 fn comment_cells(workbook: &mut Workbook) -> Vec<String> {
     let mut cells: Vec<String> = workbook
         .get_comments("Sheet1")
@@ -115,7 +80,7 @@ fn non_part_entry_names_fail_open() {
         "",
     ] {
         let mut parts = base.clone();
-        parts.push((name.to_string(), b"payload".to_vec()));
+        parts.insert(name.to_string(), b"payload".to_vec());
         let buffer = rezip(&parts);
         for mode in ALL_MODES {
             assert_invalid_argument(open(&buffer, mode), &format!("{name:?} {mode:?}"));
@@ -133,7 +98,7 @@ fn ordinary_unknown_entry_names_still_round_trip() {
         "customXml/item 1.xml",
     ];
     for name in kept {
-        parts.push((name.to_string(), Vec::new()));
+        parts.insert(name.to_string(), Vec::new());
     }
     let buffer = rezip(&parts);
     for mode in ALL_MODES {
@@ -149,10 +114,10 @@ fn ordinary_unknown_entry_names_still_round_trip() {
 fn office_document_relationship_to_another_workbook_fails_open() {
     let base = parts(&Workbook::new().save_to_buffer().unwrap());
     let mut decoy = base.clone();
-    decoy.push((
+    decoy.insert(
         "real/workbook.xml".to_string(),
-        part(&base, "xl/workbook.xml").to_vec(),
-    ));
+        base["xl/workbook.xml"].clone(),
+    );
     replace_in_part(
         &mut decoy,
         "_rels/.rels",
@@ -219,8 +184,8 @@ fn styles_shared_strings_and_theme_relationships_must_name_fixed_parts() {
         open(&accepted, ReadMode::Lazy).unwrap();
 
         replace_in_part(&mut parts, "xl/_rels/workbook.xml.rels", from, to);
-        let copy = part(&parts, copied_from).to_vec();
-        parts.push((alternative.to_string(), copy));
+        let copy = parts[copied_from].clone();
+        parts.insert(alternative.to_string(), copy);
         let buffer = rezip(&parts);
         for mode in ALL_MODES {
             assert_invalid_argument(open(&buffer, mode), &format!("{alternative} {mode:?}"));
@@ -252,7 +217,7 @@ fn bold() -> Style {
 
 /// A workbook with a shared string, a bold cell, a title, a custom accent
 /// color, and a second sheet, saved under canonical part names.
-fn case_source_parts() -> Vec<(String, Vec<u8>)> {
+fn case_source_parts() -> BTreeMap<String, Vec<u8>> {
     let mut workbook = Workbook::new();
     workbook.set_cell_value("Sheet1", "A1", "shared").unwrap();
     let style = workbook.add_style(&bold()).unwrap();
@@ -319,13 +284,9 @@ fn case_variant_package() -> Vec<u8> {
         "<Override PartName=\"/xl/theme/Theme1.xml\" \
          ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/></Types>",
     );
-    for (name, _) in &mut parts {
-        if let Some((_, variant)) = FIXED_PART_VARIANTS
-            .iter()
-            .find(|(canonical, _)| name == canonical)
-        {
-            *name = variant.to_string();
-        }
+    for (canonical, variant) in FIXED_PART_VARIANTS {
+        let content = parts.remove(canonical).unwrap();
+        parts.insert(variant.to_string(), content);
     }
     rezip(&parts)
 }
@@ -418,8 +379,7 @@ fn saves_write_fixed_parts_once_under_canonical_names() {
             assert!(names.iter().any(|name| name == canonical), "{context}");
         }
         // References name the canonical parts, so exact-name readers agree.
-        let saved_parts = parts(&saved);
-        let package_rels = String::from_utf8(part(&saved_parts, "_rels/.rels").to_vec()).unwrap();
+        let package_rels = part_text(&saved, "_rels/.rels");
         assert!(
             package_rels.contains("Target=\"xl/workbook.xml\""),
             "{context}"
@@ -428,16 +388,14 @@ fn saves_write_fixed_parts_once_under_canonical_names() {
             package_rels.contains("Target=\"docProps/core.xml\""),
             "{context}"
         );
-        let workbook_rels =
-            String::from_utf8(part(&saved_parts, "xl/_rels/workbook.xml.rels").to_vec()).unwrap();
+        let workbook_rels = part_text(&saved, "xl/_rels/workbook.xml.rels");
         for target in ["styles.xml", "sharedStrings.xml", "/xl/theme/theme1.xml"] {
             assert!(
                 workbook_rels.contains(&format!("Target=\"{target}\"")),
                 "{context}: {target} in {workbook_rels}"
             );
         }
-        let content_types =
-            String::from_utf8(part(&saved_parts, "[Content_Types].xml").to_vec()).unwrap();
+        let content_types = part_text(&saved, "[Content_Types].xml");
         for variant in [
             "Workbook.xml",
             "Styles.xml",
@@ -463,8 +421,8 @@ fn part_names_differing_only_by_case_fail_open() {
         .chain(&[("xl/worksheets/sheet1.xml", "xl/worksheets/Sheet1.xml")])
     {
         let mut parts = base.clone();
-        let copy = part(&parts, canonical).to_vec();
-        parts.push((variant.to_string(), copy));
+        let copy = parts[*canonical].clone();
+        parts.insert(variant.to_string(), copy);
         let buffer = rezip(&parts);
         for mode in ALL_MODES {
             assert_invalid_argument(open(&buffer, mode), &format!("{variant} {mode:?}"));
@@ -475,11 +433,8 @@ fn part_names_differing_only_by_case_fail_open() {
 #[test]
 fn worksheet_parts_still_resolve_by_exact_name() {
     let mut parts = case_source_parts();
-    for (name, _) in &mut parts {
-        if name == "xl/worksheets/sheet1.xml" {
-            *name = "xl/worksheets/Sheet1.xml".to_string();
-        }
-    }
+    let sheet = parts.remove("xl/worksheets/sheet1.xml").unwrap();
+    parts.insert("xl/worksheets/Sheet1.xml".to_string(), sheet);
     let buffer = rezip(&parts);
     for mode in ALL_MODES {
         assert!(open(&buffer, mode).is_err(), "{mode:?}");
@@ -571,8 +526,7 @@ fn comment_targets_aliasing_other_parts_get_fresh_paths() {
             let saved_parts = parts(&saved);
             for owner in ["xl/styles.xml", "xl/worksheets/sheet2.xml"] {
                 assert_eq!(
-                    part(&saved_parts, owner),
-                    part(&original, owner),
+                    saved_parts[owner], original[owner],
                     "{target} {mode:?}: {owner} was overwritten"
                 );
             }

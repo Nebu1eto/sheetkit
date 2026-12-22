@@ -303,23 +303,10 @@ mod tests {
         assert!(opts.max_zip_entries.is_none());
         assert_eq!(opts.limits, crate::workbook::OpenLimits::default());
         assert_eq!(opts.read_mode, ReadMode::Lazy);
+        assert_eq!(opts.aux_parts, AuxParts::Deferred);
         assert!(opts.skip_aux_parts());
         assert_eq!(opts.date_interpretation, DateInterpretation::NumFmt);
         assert_eq!(opts.trust, crate::trust::Trust::Untrusted);
-    }
-
-    #[test]
-    fn test_date_interpretation_default_is_num_fmt() {
-        assert_eq!(DateInterpretation::default(), DateInterpretation::NumFmt);
-    }
-
-    #[test]
-    fn test_date_interpretation_builder() {
-        let opts = OpenOptions::new().date_interpretation(DateInterpretation::CellType);
-        assert_eq!(opts.date_interpretation, DateInterpretation::CellType);
-
-        let opts = opts.date_interpretation(DateInterpretation::NumFmt);
-        assert_eq!(opts.date_interpretation, DateInterpretation::NumFmt);
     }
 
     #[test]
@@ -343,35 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn test_read_mode_default_is_lazy() {
-        let mode = ReadMode::default();
-        assert_eq!(mode, ReadMode::Lazy);
-    }
-
-    #[test]
-    fn test_read_mode_combined_with_other_options() {
-        let opts = OpenOptions::new().sheet_rows(50).read_mode(ReadMode::Lazy);
-        assert_eq!(opts.sheet_rows, Some(50));
-        assert!(opts.skip_aux_parts());
-    }
-
-    #[test]
     fn test_stream_mode_skips_aux_parts() {
         let opts = OpenOptions::new().read_mode(ReadMode::Stream);
         assert!(opts.skip_aux_parts());
         assert!(!opts.is_eager());
-    }
-
-    #[test]
-    fn test_aux_parts_default_is_deferred() {
-        let opts = OpenOptions::default();
-        assert_eq!(opts.aux_parts, AuxParts::Deferred);
-    }
-
-    #[test]
-    fn test_aux_parts_deferred() {
-        let opts = OpenOptions::new().aux_parts(AuxParts::Deferred);
-        assert_eq!(opts.aux_parts, AuxParts::Deferred);
     }
 
     #[test]

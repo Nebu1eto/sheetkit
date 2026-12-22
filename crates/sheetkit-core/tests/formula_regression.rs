@@ -1,4 +1,5 @@
-//! Regression tests for formula-engine and number-format audit findings.
+//! Regression tests for the formula engine and number formats: hostile
+//! arguments never panic, and results agree with Excel.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -33,7 +34,7 @@ fn number(value: CellValue) -> f64 {
     }
 }
 
-// F-F1: exponent parsing must not mix uppercased and original byte offsets.
+// Exponent parsing must not mix uppercased and original byte offsets.
 
 #[test]
 fn text_with_multibyte_scientific_format_does_not_panic() {
@@ -86,7 +87,7 @@ fn exponent_digit_count_uses_original_format_positions() {
     assert_eq!(plain, "1.2E+004");
 }
 
-// F-F2: date constructors and arithmetic must reject out-of-domain values.
+// Date constructors and arithmetic must reject out-of-domain values.
 
 #[test]
 fn date_with_overflowing_day_returns_num_error() {
@@ -176,7 +177,7 @@ fn integer_arguments_derived_from_formulas_never_panic() {
     }
 }
 
-// F-F6: REPLACE must not overflow when counts saturate; Excel rejects counts
+// REPLACE must not overflow when counts saturate; Excel rejects counts
 // above 32767.
 
 #[test]
@@ -207,7 +208,7 @@ fn text_slicing_with_huge_or_negative_counts() {
     assert_eq!(eval("FIND(\"b\",\"abc\",1E30)"), error("#VALUE!"));
 }
 
-// F-F7: rounding must never produce NaN or infinity for finite inputs.
+// Rounding must never produce NaN or infinity for finite inputs.
 
 #[test]
 fn round_with_digits_beyond_f64_precision_keeps_value() {
@@ -231,7 +232,7 @@ fn round_in_range_digits_are_unchanged() {
     assert_eq!(eval("ROUND(1.5,2.9)"), CellValue::Number(1.5));
 }
 
-// F-F4: referenced formulas evaluate in their own sheet context.
+// Referenced formulas evaluate in their own sheet context.
 
 fn two_sheet_snapshot() -> CellSnapshot {
     let mut snapshot = CellSnapshot::new("Sheet1".to_string());
@@ -340,7 +341,7 @@ fn same_address_on_different_sheets_is_not_a_cycle() {
     assert_eq!(eval_in(&snapshot, "H2").unwrap(), CellValue::Number(8.0));
 }
 
-// F-F5: numeric aggregates over references only use numeric cells.
+// Numeric aggregates over references only use numeric cells.
 
 fn aggregate_snapshot() -> CellSnapshot {
     let mut snapshot = CellSnapshot::new("Sheet1".to_string());
@@ -411,7 +412,7 @@ fn errors_inside_aggregated_ranges_still_propagate() {
     }
 }
 
-// F-F3: WORKDAY holiday handling must scale and charge evaluation work.
+// WORKDAY holiday handling must scale and charge evaluation work.
 
 fn holiday_snapshot(count: u32) -> CellSnapshot {
     let mut snapshot = CellSnapshot::new("Sheet1".to_string());

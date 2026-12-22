@@ -1,44 +1,17 @@
 //! Regression tests for deep and namespace-heavy XML nesting in table parts,
 //! worksheets with table relationships, and their readers.
 
-use std::io::{Cursor, Read, Write};
+mod support;
+
 use std::time::{Duration, Instant};
 
 use sheetkit_core::error::Error;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use support::package::{part_text, with_part};
 
 const TABLE_PATH: &str = "xl/tables/table1.xml";
 const SHEET_PATH: &str = "xl/worksheets/sheet1.xml";
-
-fn read_part(package: &[u8], path: &str) -> String {
-    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
-    let mut part = archive.by_name(path).unwrap();
-    let mut xml = String::new();
-    part.read_to_string(&mut xml).unwrap();
-    xml
-}
-
-fn replace_part(package: &[u8], path: &str, data: &str) -> Vec<u8> {
-    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).unwrap();
-        let name = entry.name().to_string();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        writer.start_file(name.as_str(), options).unwrap();
-        if name == path {
-            writer.write_all(data.as_bytes()).unwrap();
-        } else {
-            writer.write_all(&bytes).unwrap();
-        }
-    }
-    writer.finish().unwrap().into_inner()
-}
 
 /// A workbook with one table `T` over `A1:B3` on Sheet1.
 fn table_package() -> Vec<u8> {
@@ -68,9 +41,9 @@ fn table_package() -> Vec<u8> {
 /// Insert `content` into the table part right before `</table>`.
 fn with_table_content(content: &str) -> Vec<u8> {
     let package = table_package();
-    let xml = read_part(&package, TABLE_PATH);
+    let xml = part_text(&package, TABLE_PATH);
     let xml = xml.replace("</table>", &format!("{content}</table>"));
-    replace_part(&package, TABLE_PATH, &xml)
+    with_part(&package, TABLE_PATH, xml)
 }
 
 /// An `extLst` whose innermost element sits `depth` levels deep (root = 1).
@@ -106,7 +79,7 @@ fn table_extension_at_depth_cap_survives_edit_and_save() {
     let mut wb = Workbook::open_from_buffer(&package).unwrap();
     wb.insert_rows("Sheet1", 1, 1).unwrap();
     let saved = wb.save_to_buffer().unwrap();
-    let table = read_part(&saved, TABLE_PATH);
+    let table = part_text(&saved, TABLE_PATH);
     assert!(table.contains(r#"ref="A2:B4""#), "{table}");
     assert_eq!(
         table.matches("<a>").count() + table.matches("<a/>").count(),
@@ -132,17 +105,17 @@ fn deep_unknown_table_nesting_is_rejected() {
 
 /// Insert `content` right after the worksheet root start tag of Sheet1.
 fn with_sheet_prefix(package: &[u8], content: &str) -> Vec<u8> {
-    let xml = read_part(package, SHEET_PATH);
+    let xml = part_text(package, SHEET_PATH);
     let root = xml.find("<worksheet").unwrap();
     let end = root + xml[root..].find('>').unwrap() + 1;
     let xml = format!("{}{content}{}", &xml[..end], &xml[end..]);
-    replace_part(package, SHEET_PATH, &xml)
+    with_part(package, SHEET_PATH, xml)
 }
 
 #[test]
 fn namespace_declarations_do_not_slow_table_part_validation() {
     let package = table_package();
-    assert!(read_part(&package, SHEET_PATH).contains("<tableParts"));
+    assert!(part_text(&package, SHEET_PATH).contains("<tableParts"));
     let levels = 100_000;
     let deep = with_sheet_prefix(
         &package,

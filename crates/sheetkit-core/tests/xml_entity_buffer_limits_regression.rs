@@ -1,37 +1,12 @@
-//! Regression tests for the quick-xml 0.42 upgrade and for the entity,
-//! character-reference, CDATA, and DOCTYPE behavior that the port must keep.
+//! Limits on XML buffering and attribute counts, and the handling of entities,
+//! character references, CDATA and DOCTYPE.
+
+mod support;
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::workbook::{OpenOptions, Workbook};
-use std::io::{Cursor, Read, Write};
 use std::time::{Duration, Instant};
-use zip::write::SimpleFileOptions;
-
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(
-                name,
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
-            )
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
+use support::package::{part_text, with_part};
 
 /// A workbook with a shared string in A1, a number in B1, and a row 1.
 fn base_workbook() -> Vec<u8> {
@@ -46,16 +21,10 @@ fn base_workbook() -> Vec<u8> {
 }
 
 fn rewrite(buffer: &[u8], name: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut parts = parts(buffer);
-    let part = parts
-        .iter_mut()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap_or_else(|| panic!("missing part {name}"));
-    let text = String::from_utf8(part.1.clone()).unwrap();
+    let text = part_text(buffer, name);
     let rewritten = rewrite(&text);
     assert_ne!(rewritten, text, "rewrite of {name} changed nothing");
-    part.1 = rewritten.into_bytes();
-    rezip(&parts)
+    with_part(buffer, name, rewritten)
 }
 
 fn replace_once(text: &str, from: &str, to: &str) -> String {

@@ -55,6 +55,19 @@ pub fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
     parts
 }
 
+/// The name of every ZIP entry in archive order, directories included.
+pub fn entry_names(bytes: &[u8]) -> Vec<String> {
+    let archive = ZipArchive::new(Cursor::new(bytes)).expect("readable ZIP archive");
+    (0..archive.len())
+        .map(|index| {
+            archive
+                .name_for_index(index)
+                .expect("ZIP entry")
+                .to_string()
+        })
+        .collect()
+}
+
 /// The UTF-8 text of one part. Panics when the part is absent.
 pub fn part_text(bytes: &[u8], path: &str) -> String {
     let content = parts(bytes)
@@ -84,6 +97,38 @@ pub fn with_part(bytes: &[u8], path: &str, content: impl Into<Vec<u8>>) -> Vec<u
     let mut parts = parts(bytes);
     parts.insert(path.to_string(), content.into());
     rezip(&parts)
+}
+
+/// The package with every named part added or replaced, like [`with_part`].
+pub fn with_parts(bytes: &[u8], replacements: &[(&str, String)]) -> Vec<u8> {
+    let mut parts = parts(bytes);
+    for (path, content) in replacements {
+        parts.insert(path.to_string(), content.clone().into_bytes());
+    }
+    rezip(&parts)
+}
+
+/// The package with the text of the part `path` changed by `edit`. Panics when
+/// the part is absent.
+pub fn edit_part(bytes: &[u8], path: &str, edit: impl FnOnce(&str) -> String) -> Vec<u8> {
+    with_part(bytes, path, edit(&part_text(bytes, path)))
+}
+
+/// The package with every `from` in the part `path` replaced by `to`. Panics
+/// when `from` does not occur.
+pub fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
+    edit_part(bytes, path, |text| {
+        assert!(text.contains(from), "{from} not found in {path}: {text}");
+        text.replace(from, to)
+    })
+}
+
+/// Like [`replaced`], but `from` must occur exactly once.
+pub fn replaced_once(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
+    edit_part(bytes, path, |text| {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {path}");
+        text.replace(from, to)
+    })
 }
 
 /// The path of the relationship part of `owner`; "" is the package itself.

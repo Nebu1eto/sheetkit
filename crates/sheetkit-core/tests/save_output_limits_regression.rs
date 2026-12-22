@@ -1,3 +1,5 @@
+mod support;
+
 use std::io::{Cursor, Read as _};
 
 use sheetkit_core::resource::{
@@ -5,24 +7,7 @@ use sheetkit_core::resource::{
 };
 use sheetkit_core::save::SaveLimits;
 use sheetkit_core::workbook::Workbook;
-
-fn append_xml_part(source: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
-    let mut input = zip::ZipArchive::new(Cursor::new(source)).unwrap();
-    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..input.len() {
-        let mut entry = input.by_index(index).unwrap();
-        let entry_name = entry.name().to_string();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.start_file(entry_name, options).unwrap();
-        std::io::Write::write_all(&mut output, &bytes).unwrap();
-    }
-    output.start_file(name, options).unwrap();
-    std::io::Write::write_all(&mut output, data).unwrap();
-    output.finish().unwrap().into_inner()
-}
+use support::package::with_part;
 
 fn assert_save_limit(
     error: sheetkit_core::error::Error,
@@ -180,7 +165,7 @@ fn lazy_package_backed_rows_cells_and_raw_non_sheet_xml_obey_save_limits() {
         })
         .collect::<String>();
     let raw_part = format!("<root>{payload}</root>");
-    let package = append_xml_part(&baseline, "customXml/item1.XML", raw_part.as_bytes());
+    let package = with_part(&baseline, "customXml/item1.XML", raw_part.as_bytes());
     let opened = Workbook::open_from_buffer_with_options(
         &package,
         &sheetkit_core::workbook::OpenOptions::default(),

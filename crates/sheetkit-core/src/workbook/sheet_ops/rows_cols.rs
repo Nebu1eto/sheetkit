@@ -1,5 +1,11 @@
 use super::*;
 
+/// Rows that have cells: the row number and the (column number, value) pairs.
+type SparseRows = Vec<(u32, Vec<(u32, CellValue)>)>;
+
+/// Columns that have cells: the column name and the (row number, value) pairs.
+type SparseCols = Vec<(String, Vec<(u32, CellValue)>)>;
+
 impl Workbook {
     /// Set the height of a row in points.
     pub fn set_row_height(&mut self, sheet: &str, row: u32, height: f64) -> Result<()> {
@@ -59,19 +65,17 @@ impl Workbook {
     /// Returns a Vec of `(row_number, Vec<(column_number, CellValue)>)` tuples.
     /// Column numbers are 1-based (A=1, B=2, ...). Only rows that contain at
     /// least one cell are included (sparse).
-    #[allow(clippy::type_complexity)]
-    pub fn get_rows(&self, sheet: &str) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+    pub fn get_rows(&self, sheet: &str) -> Result<SparseRows> {
         self.get_rows_with_limits(sheet, self.default_traversal_limits())
     }
 
     /// Gets sparse rows with explicit materialization limits, validated for
     /// the workbook's trust level.
-    #[allow(clippy::type_complexity)]
     pub fn get_rows_with_limits(
         &self,
         sheet: &str,
         limits: crate::traversal::TraversalLimits,
-    ) -> Result<Vec<(u32, Vec<(u32, CellValue)>)>> {
+    ) -> Result<SparseRows> {
         let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();
@@ -86,19 +90,17 @@ impl Workbook {
     ///
     /// Returns a Vec of `(column_name, Vec<(row_number, CellValue)>)` tuples.
     /// Only columns that have data are included (sparse).
-    #[allow(clippy::type_complexity)]
-    pub fn get_cols(&self, sheet: &str) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+    pub fn get_cols(&self, sheet: &str) -> Result<SparseCols> {
         self.get_cols_with_limits(sheet, self.default_traversal_limits())
     }
 
     /// Gets sparse columns with explicit materialization limits, validated
     /// for the workbook's trust level.
-    #[allow(clippy::type_complexity)]
     pub fn get_cols_with_limits(
         &self,
         sheet: &str,
         limits: crate::traversal::TraversalLimits,
-    ) -> Result<Vec<(String, Vec<(u32, CellValue)>)>> {
+    ) -> Result<SparseCols> {
         let limits = limits.validate_for(self.trust())?;
         let ws = self.worksheet_ref(sheet)?;
         let style_is_date = self.computed_style_is_date();

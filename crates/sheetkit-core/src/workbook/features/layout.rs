@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Print options: grid lines, headings, horizontal and vertical centring.
+type PrintOptions = (Option<bool>, Option<bool>, Option<bool>, Option<bool>);
+
 impl Workbook {
     /// Set freeze panes on a sheet.
     ///
@@ -131,11 +134,7 @@ impl Workbook {
     /// Get print options for a sheet.
     ///
     /// Returns `(grid_lines, headings, horizontal_centered, vertical_centered)`.
-    #[allow(clippy::type_complexity)]
-    pub fn get_print_options(
-        &self,
-        sheet: &str,
-    ) -> Result<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)> {
+    pub fn get_print_options(&self, sheet: &str) -> Result<PrintOptions> {
         let ws = self.worksheet_ref(sheet)?;
         Ok(crate::page_layout::get_print_options(ws))
     }

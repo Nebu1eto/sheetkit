@@ -5,53 +5,20 @@
 //! input and require the cost to grow far below the quadratic 256x. Linear
 //! work grows by about 16x; the bound leaves room for noise.
 
-use std::io::{Read, Write};
+mod support;
+
 use std::time::{Duration, Instant};
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::style::{FontStyle, Style};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
+use support::package::{part_text, parts, with_parts};
 
 const SCALE: u32 = 16;
 const MAX_GROWTH: u32 = 64;
 const HYPERLINK_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-
-/// Return a copy of the package in `base` with `parts` replaced or added.
-fn with_parts(base: &[u8], parts: &[(&str, String)]) -> Vec<u8> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(base)).unwrap();
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let name = entry.name().to_string();
-        if parts.iter().any(|(part, _)| *part == name) {
-            continue;
-        }
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        out.start_file(name, options).unwrap();
-        out.write_all(&data).unwrap();
-    }
-    for (name, data) in parts {
-        out.start_file(*name, options).unwrap();
-        out.write_all(data.as_bytes()).unwrap();
-    }
-    out.finish().unwrap().into_inner()
-}
-
-fn read_part(bytes: &[u8], name: &str) -> String {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut text = String::new();
-    archive
-        .by_name(name)
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
-}
 
 fn base_package(sheets: &[&str]) -> Vec<u8> {
     let mut wb = Workbook::new();
@@ -169,14 +136,14 @@ fn remove_row_drops_only_relationships_of_removed_hyperlinks() {
     let mut wb = hyperlink_rows_workbook(3);
     wb.remove_row("Sheet1", 1).unwrap();
     let saved = wb.save_to_buffer().unwrap();
-    let rels = read_part(&saved, "xl/worksheets/_rels/sheet1.xml.rels");
+    let rels = part_text(&saved, "xl/worksheets/_rels/sheet1.xml.rels");
     for removed in 1..=3 {
         assert!(!rels.contains(&format!(r#"Id="rId{removed}""#)), "{rels}");
     }
     for kept in 4..=6 {
         assert!(rels.contains(&format!(r#"Id="rId{kept}""#)), "{rels}");
     }
-    let sheet = read_part(&saved, "xl/worksheets/sheet1.xml");
+    let sheet = part_text(&saved, "xl/worksheets/sheet1.xml");
     assert_eq!(sheet.matches("<hyperlink ").count(), 3, "{sheet}");
     assert!(!sheet.contains(r#"ref="A2""#), "{sheet}");
 }
@@ -324,9 +291,9 @@ fn delete_sheet_keeps_unknown_parts_still_referenced_elsewhere() {
     let mut wb = Workbook::open_from_buffer(&bytes).unwrap();
     wb.delete_sheet("Sheet1").unwrap();
     let saved = wb.save_to_buffer().unwrap();
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
-    assert!(archive.by_name("xl/custom/shared.bin").is_ok());
-    assert!(archive.by_name("xl/custom/own.bin").is_err());
+    let saved = parts(&saved);
+    assert!(saved.contains_key("xl/custom/shared.bin"));
+    assert!(!saved.contains_key("xl/custom/own.bin"));
 }
 
 /// A sheet with values in rows `count+1..=2*count`, below the written range.
@@ -431,13 +398,13 @@ fn set_cell_values_applies_unsorted_entries_in_input_order() {
 
     // Shared strings are added in input order, as before.
     let saved = wb.save_to_buffer().unwrap();
-    let sst = read_part(&saved, "xl/sharedStrings.xml");
+    let sst = part_text(&saved, "xl/sharedStrings.xml");
     let second = sst.find("second").unwrap();
     let first = sst.find("first").unwrap();
     assert!(second < first, "{sst}");
 
     // Rows touched only by Empty entries are still created, as before.
-    let sheet = read_part(&saved, "xl/worksheets/sheet1.xml");
+    let sheet = part_text(&saved, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<row r="1""#), "{sheet}");
     assert!(sheet.contains(r#"<row r="5""#), "{sheet}");
 }
@@ -478,7 +445,7 @@ fn set_sheet_data_merges_with_rows_and_cells_around_the_range() {
         CellValue::String("E2".into())
     );
     let saved = wb.save_to_buffer().unwrap();
-    let sheet = read_part(&saved, "xl/worksheets/sheet1.xml");
+    let sheet = part_text(&saved, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<row r="3""#), "{sheet}");
 }
 /// Sheet1 with `count` column charts over A1:B3, all in one drawing.
@@ -550,7 +517,7 @@ fn structural_edit_chart_owner_lookup_scales_linearly() {
     insert_row(&mut wb);
     let saved = wb.save_to_buffer().unwrap();
     for number in [1, SMALL * SCALE] {
-        let chart = read_part(&saved, &format!("xl/charts/chart{number}.xml"));
+        let chart = part_text(&saved, &format!("xl/charts/chart{number}.xml"));
         assert!(chart.contains("<c:f>Sheet1!$A$3:$A$4</c:f>"), "{chart}");
     }
 }

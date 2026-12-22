@@ -9,7 +9,9 @@ use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 
 mod support;
 
-use support::package::{assert_package_consistent, part_text, parts, relationships, rezip};
+use support::package::{
+    assert_package_consistent, part_text, parts, relationships, replaced, rezip,
+};
 use support::rich_fixture::{rich_workbook, NOTES_SHEET};
 
 const NOTES: &str = "xl/worksheets/sheet2.xml";
@@ -28,13 +30,6 @@ fn modes() -> [(&'static str, OpenOptions); 3] {
         ("eager", eager().aux_parts(AuxParts::Deferred)),
         ("eager-aux", eager().aux_parts(AuxParts::EagerLoad)),
     ]
-}
-
-/// `bytes` with every `from` in the part at `path` replaced by `to`.
-fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
-    let text = part_text(bytes, path);
-    assert!(text.contains(from), "{path}: {from}");
-    support::package::with_part(bytes, path, text.replace(from, to))
 }
 
 /// `bytes` with a part renamed, also where `owner` and the content types name it.

@@ -1,8 +1,7 @@
 //! Regression tests for file-reachable panics in form-control VML parsing,
 //! theme tint resolution, and drawing attachment on lazily opened sheets.
 
-use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
+mod support;
 
 use sheetkit_core::chart::{ChartConfig, ChartSeries, ChartType};
 use sheetkit_core::comment::CommentConfig;
@@ -12,47 +11,13 @@ use sheetkit_core::shape::{ShapeConfig, ShapeType};
 use sheetkit_core::slicer::SlicerConfig;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::workbook::Workbook;
-use zip::write::SimpleFileOptions;
+use support::package::{edit_part, parts};
 
 const VML_HEADER: &str = concat!(
     r##"<xml xmlns:v="urn:schemas-microsoft-com:vml""##,
     r##" xmlns:o="urn:schemas-microsoft-com:office:office""##,
     r##" xmlns:x="urn:schemas-microsoft-com:office:excel">"##,
 );
-
-fn parts(buffer: &[u8]) -> BTreeMap<String, Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = BTreeMap::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.insert(entry.name().to_string(), bytes);
-    }
-    output
-}
-
-fn rezip(parts: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name.as_str(), SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-/// Replace the text of the first part whose name contains `name_fragment`.
-fn rewrite_part(buffer: &[u8], name_fragment: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut parts = parts(buffer);
-    let (_, bytes) = parts
-        .iter_mut()
-        .find(|(name, _)| name.contains(name_fragment))
-        .unwrap();
-    *bytes = rewrite(std::str::from_utf8(bytes).unwrap()).into_bytes();
-    rezip(&parts)
-}
 
 /// A workbook whose Sheet1 owns a legacy VML part replaced by `shapes`.
 fn workbook_with_vml_shapes(shapes: &str) -> Vec<u8> {
@@ -68,7 +33,7 @@ fn workbook_with_vml_shapes(shapes: &str) -> Vec<u8> {
         )
         .unwrap();
     let buffer = workbook.save_to_buffer().unwrap();
-    rewrite_part(&buffer, "vmlDrawing", |_| {
+    edit_part(&buffer, "xl/drawings/vmlDrawing1.vml", |_| {
         format!("{VML_HEADER}{shapes}</xml>")
     })
 }
@@ -162,7 +127,7 @@ fn overflowing_anchor_values_do_not_panic() {
 
 fn workbook_with_theme_colors(dk1_last_color: &str, accent1: &str) -> Workbook {
     let buffer = Workbook::new().save_to_buffer().unwrap();
-    let buffer = rewrite_part(&buffer, "theme/theme1.xml", |xml| {
+    let buffer = edit_part(&buffer, "xl/theme/theme1.xml", |xml| {
         xml.replace(
             r##"lastClr="000000""##,
             &format!(r##"lastClr="{dk1_last_color}""##),
@@ -225,7 +190,7 @@ fn workbook_with_unparseable_sheet() -> Vec<u8> {
         )
         .unwrap();
     let buffer = workbook.save_to_buffer().unwrap();
-    rewrite_part(&buffer, "worksheets/sheet1.xml", |xml| {
+    edit_part(&buffer, "xl/worksheets/sheet1.xml", |xml| {
         let start = xml.find("<sheetData").unwrap();
         let end = xml.find("</sheetData>").unwrap() + "</sheetData>".len();
         format!("{}{}", &xml[..start], &xml[end..])

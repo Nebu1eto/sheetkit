@@ -16,7 +16,7 @@ use sheetkit_core::style::{
 };
 use sheetkit_core::validation::{DataValidationConfig, ValidationOperator, ValidationType};
 use sheetkit_core::workbook::Workbook;
-use support::package::{part_text, with_part};
+use support::package::replaced;
 
 const SHEET: &str = "Sheet1";
 const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
@@ -24,9 +24,7 @@ const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
 /// Save, replace `from` by `to` in one part, and open the result.
 fn reopen_with(workbook: &Workbook, part: &str, from: &str, to: &str) -> Workbook {
     let saved = workbook.save_to_buffer().unwrap();
-    let text = part_text(&saved, part);
-    assert!(text.contains(from), "{from} not in {text}");
-    Workbook::open_from_buffer(&with_part(&saved, part, text.replace(from, to))).unwrap()
+    Workbook::open_from_buffer(&replaced(&saved, part, from, to)).unwrap()
 }
 
 fn link(target: &str) -> HyperlinkType {

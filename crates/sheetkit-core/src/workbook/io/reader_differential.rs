@@ -935,12 +935,13 @@ impl Rng {
     }
 }
 
-/// Number of generated documents; `SHEETKIT_DIFF_CASES` raises it.
-fn generated_cases(default: usize) -> usize {
+/// Number of generated documents: `SHEETKIT_DIFF_CASES`, else 1,000. The weekly
+/// Fuzz workflow runs more.
+fn generated_cases() -> usize {
     std::env::var("SHEETKIT_DIFF_CASES")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
+        .unwrap_or(1_000)
 }
 
 /// Apply one random mutation to `xml`.
@@ -1203,7 +1204,7 @@ fn boundary_sst_levels() {
 fn sst_generated_documents_match_serde() {
     let seed = 0x5eed_0001_u64;
     let mut rng = Rng(seed);
-    let cases = generated_cases(20_000);
+    let cases = generated_cases();
     let mut direct_count = 0usize;
     for case in 0..cases {
         let mut xml = generate_sst(&mut rng);
@@ -1624,7 +1625,7 @@ fn conditional_formatting_first(xml: &str) -> bool {
 fn worksheet_generated_documents_match_the_serde_and_legacy_readers() {
     let seed = 0x5eed_0002_u64;
     let mut rng = Rng(seed);
-    let cases = generated_cases(20_000);
+    let cases = generated_cases();
     let mut runs = 0usize;
     let mut accepted = 0usize;
     let mut message_differences = Vec::new();

@@ -2874,7 +2874,7 @@ fn test_stream_save_reopen_all_types() {
         &[
             CellValue::from("text"),
             CellValue::from(42),
-            CellValue::from(3.14),
+            CellValue::from(2.5),
             CellValue::from(true),
             CellValue::Formula {
                 expr: "SUM(B1:C1)".to_string(),

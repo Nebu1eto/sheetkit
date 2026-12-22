@@ -6,22 +6,9 @@
 //! Every scenario runs in every open mode, and the edit itself must be visible
 //! after reopening the output. The output must also be a consistent package.
 //!
-//! Losses that still exist are listed in `support/known_losses/`. The test
-//! fails on a loss that is not listed and also on an entry whose loss no longer
-//! occurs, so a fix has to delete its entries. To print the current losses as
-//! the source of those files, each after a `// ==> known_losses/<file>` line:
-//!
-//! ```text
-//! SHEETKIT_PRINT_LOSSES=1 cargo test -p sheetkit-core --features encryption \
-//!     --test package_fidelity package_content_survives -- --nocapture
-//! ```
-//!
-//! That run ends with the losses that the checked-in lists do not cover, after
-//! a `// ==> new losses` line, instead of failing. There must be none: a fix
-//! can split a `/**` entry into narrower ones, but it must not lose anything
-//! that was kept before.
+//! A loss is either a defect to fix or a new `ALLOWED` entry with its reason.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::doc_props::CustomPropertyValue;
@@ -33,14 +20,13 @@ use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 
 mod support;
 
-use support::known_losses::{Loss, Universe};
 use support::package::{
-    assert_package_consistent, package_problems, part_text, parts, rezip, with_part, Problem,
+    assert_package_consistent, package_problems, parts, replaced_once, rezip, with_part, Problem,
 };
 use support::rich_fixture::{
     chart_sheet_workbook, rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET, PIVOT_SHEET,
 };
-use support::xml_inventory::{locations, losses};
+use support::xml_inventory::losses;
 use support::xml_tree::parse_xml;
 
 const SHEETS: [&str; 4] = [DATA_SHEET, NOTES_SHEET, DRAWING_SHEET, PIVOT_SHEET];
@@ -285,63 +271,31 @@ fn save(input: &[u8], scenario: &Scenario, options: &OpenOptions) -> Result<Vec<
 fn package_content_survives_every_edit_in_every_mode() {
     let input = rich_workbook();
     let input_parts = parts(&input);
-    let mut current: BTreeMap<Loss, String> = BTreeMap::new();
+    let mut found: Vec<String> = Vec::new();
     for scenario in &SCENARIOS {
         for (mode, read_mode, aux_parts) in MODES {
             let options = OpenOptions::new().read_mode(read_mode).aux_parts(aux_parts);
-            let mut record = |part: String, path: String, detail: String| {
-                let loss = (scenario.name.to_string(), mode.to_string(), part, path);
-                current.insert(loss, detail);
-            };
+            let context = format!("{} in {mode}", scenario.name);
             let output = match save(&input, scenario, &options) {
                 Ok(output) => parts(&output),
                 Err(error) => {
-                    record("*".to_string(), "*".to_string(), error.to_string());
+                    found.push(format!("{context}: {error}"));
                     continue;
                 }
             };
             for ((part, path), detail) in losses(&input_parts, &output, scenario.changes_sheet) {
-                record(part, path, detail);
+                found.push(format!("{context}: {part}: {path}: {detail}"));
             }
             for Problem { part, what } in package_problems(&output) {
-                record(part, format!("(package) {what}"), String::new());
+                found.push(format!("{context}: {part}: (package) {what}"));
             }
         }
     }
-
-    let scenarios = SCENARIOS.map(|scenario| scenario.name);
-    let modes = MODES.map(|(mode, _, _)| mode);
-    let found: BTreeSet<Loss> = current.keys().cloned().collect();
-    let universe = Universe {
-        scenarios: &scenarios,
-        modes: &modes,
-        locations: &locations(&input_parts),
-    };
-    let known = universe.known_losses();
-    let new: Vec<String> = current
-        .iter()
-        .filter(|(loss, _)| !known.contains(*loss))
-        .map(|(loss, detail)| format!("{loss:?}: {detail}"))
-        .collect();
-    if std::env::var("SHEETKIT_PRINT_LOSSES").as_deref() == Ok("1") {
-        for (file, source) in universe.render(&found) {
-            print!("// ==> known_losses/{file}\n{source}");
-        }
-        println!("// ==> new losses\n{}", shorten(&new));
-        return;
-    }
-    let fixed: Vec<String> = known
-        .difference(&found)
-        .map(|loss| format!("{loss:?}"))
-        .collect();
     assert!(
-        new.is_empty() && fixed.is_empty(),
-        "{} content losses that are not listed in support/known_losses:\n{}\n\
-         {} listed losses that no longer occur; delete their entries:\n{}",
-        new.len(),
-        shorten(&new),
-        fixed.len(),
-        shorten(&fixed),
+        found.is_empty(),
+        "{} losses or package defects:\n{}",
+        found.len(),
+        shorten(&found)
     );
 }
 
@@ -369,10 +323,7 @@ fn fixtures_are_consistent_packages() {
 
 /// The rich package with one replacement in one part.
 fn changed(part: &str, from: &str, to: &str) -> BTreeMap<String, Vec<u8>> {
-    let input = rich_workbook();
-    let text = part_text(&input, part);
-    assert_eq!(text.matches(from).count(), 1, "{from} in {part}");
-    parts(&with_part(&input, part, text.replace(from, to)))
+    parts(&replaced_once(&rich_workbook(), part, from, to))
 }
 
 /// The locations that the package `output` lost.

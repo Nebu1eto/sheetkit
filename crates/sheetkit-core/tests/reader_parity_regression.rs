@@ -13,8 +13,9 @@
 //! - The typed reader trims surrounding whitespace from text values; the
 //!   corpus therefore avoids padded text (padded numbers are covered).
 
+mod support;
+
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use sheetkit_core::cell::CellValue;
@@ -25,39 +26,12 @@ use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::traversal::TraversalOptions;
 use sheetkit_core::utils::cell_ref::coordinates_to_cell_name;
 use sheetkit_core::workbook::{DateInterpretation, OpenOptions, ReadMode, Workbook};
-use zip::write::SimpleFileOptions;
+use support::package::{part_text, with_part};
 
 const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 type Grid = BTreeMap<(u32, u32), CellValue>;
-
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn with_sheet_xml(base: &[u8], xml: &str) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts(base) {
-        writer
-            .start_file(name.as_str(), SimpleFileOptions::default())
-            .unwrap();
-        if name == SHEET_PART {
-            writer.write_all(xml.as_bytes()).unwrap();
-        } else {
-            writer.write_all(&bytes).unwrap();
-        }
-    }
-    writer.finish().unwrap().into_inner()
-}
 
 fn sheet_xml(sheet_data: &str, tail: &str) -> String {
     format!(
@@ -104,12 +78,7 @@ fn base_package() -> (Vec<u8>, u32) {
         .unwrap();
     workbook.set_cell_formula("Sheet1", "A8", "A5*2").unwrap();
     let buffer = workbook.save_to_buffer().unwrap();
-    let sheet = parts(&buffer)
-        .into_iter()
-        .find(|(name, _)| name == SHEET_PART)
-        .unwrap()
-        .1;
-    let sheet = String::from_utf8(sheet).unwrap();
+    let sheet = part_text(&buffer, SHEET_PART);
     let start = sheet.find("r=\"A4\" s=\"").unwrap() + "r=\"A4\" s=\"".len();
     let end = start + sheet[start..].find('"').unwrap();
     (buffer, sheet[start..end].parse().unwrap())
@@ -566,14 +535,14 @@ fn rejected_cases() -> Vec<(&'static str, &'static str, &'static str)> {
 fn generated_edge_cases_read_identically_on_every_path() {
     let (base, date_style) = base_package();
     for (label, sheet_data, tail) in accepted_cases(date_style) {
-        let package = with_sheet_xml(&base, &sheet_xml(&sheet_data, tail));
+        let package = with_part(&base, SHEET_PART, sheet_xml(&sheet_data, tail));
         assert!(
             check_package(label, &package),
             "{label}: expected every path to read"
         );
     }
     for (label, sheet_data, tail) in rejected_cases() {
-        let package = with_sheet_xml(&base, &sheet_xml(sheet_data, tail));
+        let package = with_part(&base, SHEET_PART, sheet_xml(sheet_data, tail));
         assert!(
             !check_package(label, &package),
             "{label}: expected every path to fail"
@@ -588,7 +557,7 @@ fn truncated_worksheet_fails_on_every_path() {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"{MAIN_NS}\">\
          <sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row>"
     );
-    let package = with_sheet_xml(&base, &truncated);
+    let package = with_part(&base, SHEET_PART, truncated);
     assert!(!check_package("truncated after </row>", &package));
 }
 
@@ -600,7 +569,7 @@ fn content_after_the_root_element_is_ignored_on_every_path() {
          </sheetData></worksheet>",
         sheet_xml("<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>", "")
     );
-    let package = with_sheet_xml(&base, &xml);
+    let package = with_part(&base, SHEET_PART, xml);
     assert!(check_package("trailing root", &package));
     let workbook = Workbook::open_from_buffer(&package).unwrap();
     assert_eq!(
@@ -630,7 +599,11 @@ fn cells_are_classified_once() {
         ),
     ];
     for (cell, expected) in cells {
-        let package = with_sheet_xml(&base, &sheet_xml(&format!("<row r=\"1\">{cell}</row>"), ""));
+        let package = with_part(
+            &base,
+            SHEET_PART,
+            sheet_xml(&format!("<row r=\"1\">{cell}</row>"), ""),
+        );
         assert!(check_package(cell, &package));
         let workbook = Workbook::open_from_buffer(&package).unwrap();
         assert_eq!(

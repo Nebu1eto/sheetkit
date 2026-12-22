@@ -655,7 +655,6 @@ fn finish_pictures(
 }
 
 #[cfg(test)]
-#[allow(clippy::unnecessary_cast)]
 mod tests {
     use super::*;
     use tempfile::TempDir;

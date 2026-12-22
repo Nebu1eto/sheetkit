@@ -10,7 +10,7 @@ use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::doc_props::{CustomPropertyValue, DocProperties};
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook, WorkbookFormat};
 use support::package::{
-    assert_package_consistent, content_type, part_text, parts, relationships, rezip,
+    assert_package_consistent, content_type, entry_names, part_text, parts, relationships, rezip,
 };
 use support::rich_fixture::{rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET};
 
@@ -193,13 +193,6 @@ fn note(cell: &str) -> CommentConfig {
 fn notes_of(workbook: &mut Workbook, sheet: &str) -> Vec<String> {
     let notes = workbook.get_comments(sheet).expect("readable notes");
     notes.into_iter().map(|note| note.text).collect()
-}
-
-fn entry_names(bytes: &[u8]) -> Vec<String> {
-    let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("readable ZIP");
-    (0..archive.len())
-        .map(|index| archive.name_for_index(index).expect("entry").to_string())
-        .collect()
 }
 
 #[test]

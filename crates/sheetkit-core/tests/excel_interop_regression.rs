@@ -1,5 +1,7 @@
 //! Regressions found by opening SheetKit output in Microsoft Excel.
 
+mod support;
+
 use std::io::{Cursor, Read};
 
 use quick_xml::events::Event;
@@ -9,6 +11,7 @@ use sheetkit_core::slicer::SlicerConfig;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::workbook::Workbook;
+use support::package::edit_part;
 use zip::ZipArchive;
 
 const X14_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
@@ -430,7 +433,7 @@ fn deleting_a_thread_keeps_an_ordinary_note_that_mentions_the_placeholder() {
     // starts with Excel's placeholder label. Rewrite the saved legacy part to
     // that state and reopen it.
     let saved = wb.save_to_buffer().unwrap();
-    let patched = rewrite_part(&saved, "xl/comments1.xml", |xml| {
+    let patched = edit_part(&saved, "xl/comments1.xml", |xml| {
         let author_start = xml.find("<author>").unwrap();
         let author_end = xml.find("</author>").unwrap() + "</author>".len();
         let xml = format!(
@@ -542,30 +545,10 @@ fn table_without_totals_keeps_autofilter_on_full_range() {
     assert!(table.contains("<autoFilter ref=\"A1:A3\""), "{table}");
 }
 
-fn rewrite_part(buffer: &[u8], name: &str, edit: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut archive = ZipArchive::new(Cursor::new(buffer.to_vec())).unwrap();
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        let bytes = if entry.name() == name {
-            edit(&String::from_utf8(bytes).unwrap()).into_bytes()
-        } else {
-            bytes
-        };
-        out.start_file(entry.name().to_string(), options).unwrap();
-        std::io::Write::write_all(&mut out, &bytes).unwrap();
-    }
-    out.finish().unwrap().into_inner()
-}
-
 #[test]
 fn unparsable_slicer_cache_keeps_the_source_extension_on_the_sheet() {
     let buffer = slicer_workbook().save_to_buffer().unwrap();
-    let broken = rewrite_part(&buffer, "xl/slicerCaches/slicerCache1.xml", |xml| {
+    let broken = edit_part(&buffer, "xl/slicerCaches/slicerCache1.xml", |xml| {
         xml.replacen("sourceName=", "srcName=", 1)
     });
     for mode in [

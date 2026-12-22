@@ -1,57 +1,16 @@
 //! Real-file namespace compatibility: optional `xmlns:r`, extra namespace
 //! declarations, and a prefixed SpreadsheetML default namespace.
 
+mod support;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
-use std::io::{Cursor, Read, Write};
-use zip::write::SimpleFileOptions;
+use support::package::{edit_part, part_text};
 
 const ALL_MODES: [ReadMode; 3] = [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream];
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn rewrite_part(buffer: &[u8], name: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut parts = parts(buffer);
-    let part = parts
-        .iter_mut()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap();
-    part.1 = rewrite(std::str::from_utf8(&part.1).unwrap()).into_bytes();
-    rezip(&parts)
-}
-
-fn part_text(buffer: &[u8], name: &str) -> String {
-    let bytes = parts(buffer)
-        .into_iter()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap()
-        .1;
-    String::from_utf8(bytes).unwrap()
-}
 
 fn base_package() -> Vec<u8> {
     let mut workbook = Workbook::new();
@@ -165,19 +124,19 @@ fn assert_round_trip(buffer: &[u8], context: &str) {
 #[test]
 fn missing_relationship_namespace_opens_in_all_modes() {
     let base = base_package();
-    let sheet = rewrite_part(&base, "xl/worksheets/sheet1.xml", drop_root_rel_ns);
+    let sheet = edit_part(&base, "xl/worksheets/sheet1.xml", drop_root_rel_ns);
     assert_round_trip(&sheet, "sheet without xmlns:r");
-    let both = rewrite_part(&sheet, "xl/workbook.xml", workbook_without_root_rel_ns);
+    let both = edit_part(&sheet, "xl/workbook.xml", workbook_without_root_rel_ns);
     assert_round_trip(&both, "sheet and workbook without root xmlns:r");
 }
 
 #[test]
 fn missing_relationship_namespace_with_unrelated_mc_opens_in_all_modes() {
     let base = base_package();
-    let sheet = rewrite_part(&base, "xl/worksheets/sheet1.xml", |xml| {
+    let sheet = edit_part(&base, "xl/worksheets/sheet1.xml", |xml| {
         add_unrelated_mc(&drop_root_rel_ns(xml), "worksheet")
     });
-    let both = rewrite_part(&sheet, "xl/workbook.xml", |xml| {
+    let both = edit_part(&sheet, "xl/workbook.xml", |xml| {
         add_unrelated_mc(&workbook_without_root_rel_ns(xml), "workbook")
     });
     assert_round_trip(&both, "xmlns:mc without xmlns:r");
@@ -186,14 +145,14 @@ fn missing_relationship_namespace_with_unrelated_mc_opens_in_all_modes() {
 #[test]
 fn prefixed_main_namespace_opens_in_all_modes() {
     let base = base_package();
-    let sheet = rewrite_part(&base, "xl/worksheets/sheet1.xml", prefix_main_namespace);
+    let sheet = edit_part(&base, "xl/worksheets/sheet1.xml", prefix_main_namespace);
     assert!(part_text(&sheet, "xl/worksheets/sheet1.xml").contains("<x:worksheet xmlns:x="));
     assert_round_trip(&sheet, "prefixed worksheet");
-    let both = rewrite_part(&sheet, "xl/workbook.xml", prefix_main_namespace);
+    let both = edit_part(&sheet, "xl/workbook.xml", prefix_main_namespace);
     assert!(part_text(&both, "xl/workbook.xml").contains("<x:sheet "));
     assert_round_trip(&both, "prefixed worksheet and workbook");
-    let shared = rewrite_part(&both, "xl/sharedStrings.xml", prefix_main_namespace);
-    let all = rewrite_part(&shared, "xl/styles.xml", prefix_main_namespace);
+    let shared = edit_part(&both, "xl/sharedStrings.xml", prefix_main_namespace);
+    let all = edit_part(&shared, "xl/styles.xml", prefix_main_namespace);
     assert!(part_text(&all, "xl/sharedStrings.xml").contains("<x:si>"));
     assert_round_trip(&all, "prefixed worksheet, workbook, strings, and styles");
 }
@@ -217,7 +176,7 @@ fn saved_roots_still_declare_both_namespaces() {
     let resaved_sheet = part_text(&reopened, "xl/worksheets/sheet1.xml");
     assert!(resaved_sheet.contains(&format!("xmlns:r=\"{REL_NS}\"")));
 
-    let stripped = rewrite_part(&saved, "xl/worksheets/sheet1.xml", drop_root_rel_ns);
+    let stripped = edit_part(&saved, "xl/worksheets/sheet1.xml", drop_root_rel_ns);
     let mut opened = Workbook::open_from_buffer_with_options(
         &stripped,
         &OpenOptions::new().read_mode(ReadMode::Eager),

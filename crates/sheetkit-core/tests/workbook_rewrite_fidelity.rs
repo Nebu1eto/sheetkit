@@ -7,7 +7,7 @@ use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Result;
 use sheetkit_core::sheet::SheetVisibility;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use support::package::{assert_package_consistent, part_text, parts, with_part};
+use support::package::{assert_package_consistent, part_text, parts, replaced_once, with_part};
 use support::rich_fixture::{rich_workbook, DATA_SHEET, DRAWING_SHEET};
 use support::xml_tree::{parse_xml, Element};
 
@@ -26,36 +26,29 @@ fn options() -> [OpenOptions; 3] {
     ]
 }
 
-/// `bytes` with `from`, which must occur once in the part `path`, replaced.
-fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
-    let text = part_text(bytes, path);
-    assert_eq!(text.matches(from).count(), 1, "{from} in {path}");
-    with_part(bytes, path, text.replace(from, to))
-}
-
 /// The rich fixture as a macro workbook with a code name in `fileVersion`.
 fn macro_workbook(code_name: &str) -> Vec<u8> {
     let types = "[Content_Types].xml";
-    let input = replaced(
+    let input = replaced_once(
         &rich_workbook(),
         types,
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
         "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
     );
-    let input = replaced(
+    let input = replaced_once(
         &input,
         types,
         "</Types>",
         r#"<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>"#,
     );
-    let input = replaced(
+    let input = replaced_once(
         &input,
         "xl/_rels/workbook.xml.rels",
         "</Relationships>",
         r#"<Relationship Id="rId90" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>"#,
     );
     let input = with_part(&input, "xl/vbaProject.bin", "project");
-    let input = replaced(
+    let input = replaced_once(
         &input,
         WORKBOOK,
         "<fileVersion ",
@@ -115,7 +108,7 @@ fn first_visible_tab_of_every_view_follows_the_sheet_list() -> Result<()> {
     for name in ["Sheet2", "Sheet3", "Sheet4"] {
         source.new_sheet(name)?;
     }
-    let input = replaced(
+    let input = replaced_once(
         &source.save_to_buffer()?,
         WORKBOOK,
         "<workbookView activeTab=\"0\"/>",
@@ -219,7 +212,7 @@ fn rule_extension_list_stays_in_the_rule_on_a_sheet_with_a_slicer() -> Result<()
     let rule = format!(
         "</sheetData><conditionalFormatting sqref=\"A1\"><cfRule type=\"dataBar\" priority=\"1\"><dataBar><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"FF638EC6\"/></dataBar><extLst><ext uri=\"{RULE_EXT_URI}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:id>{{AAAAAAAA-0000-0000-0000-000000000002}}</x14:id></ext></extLst></cfRule></conditionalFormatting>"
     );
-    let input = replaced(&rich_workbook(), PART, "</sheetData>", &rule);
+    let input = replaced_once(&rich_workbook(), PART, "</sheetData>", &rule);
     let source = parse_xml(part_text(&input, PART).as_bytes()).unwrap();
     for options in options() {
         let mut workbook = Workbook::open_from_buffer_with_options(&input, &options)?;

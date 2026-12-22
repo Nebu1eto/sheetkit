@@ -17,7 +17,7 @@ use sheetkit_core::sparkline::SparklineConfig;
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use support::package::{assert_package_consistent, part_text, parts, with_part};
+use support::package::{assert_package_consistent, part_text, parts, replaced, with_part};
 use support::rich_fixture::{
     chart_sheet_workbook, rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET, PIVOT_SHEET,
 };
@@ -58,12 +58,6 @@ fn saved(wb: &Workbook) -> Vec<u8> {
     let bytes = wb.save_to_buffer().unwrap();
     assert_package_consistent(&bytes);
     bytes
-}
-
-fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
-    let text = part_text(bytes, path);
-    assert!(text.contains(from), "{from} in {path}");
-    with_part(bytes, path, text.replace(from, to))
 }
 
 fn assert_contains(label: &str, text: &str, expected: &[&str]) {

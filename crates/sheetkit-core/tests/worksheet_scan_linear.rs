@@ -2,10 +2,12 @@
 //! That pass must stay linear in the part size, also when one markup
 //! construct spans many decompressor reads.
 
-use std::io::{Cursor, Read as _, Write as _};
+mod support;
+
 use std::time::{Duration, Instant};
 
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
+use support::package::{part_text, with_part};
 
 const MIB: usize = 1024 * 1024;
 const SHEET_PATH: &str = "xl/worksheets/sheet1.xml";
@@ -28,22 +30,7 @@ fn incompressible_text(length: usize) -> String {
 /// A one-sheet package whose worksheet part is `sheet_xml`.
 fn package_with_sheet(sheet_xml: &str) -> Vec<u8> {
     let base = Workbook::new().save_to_buffer().unwrap();
-    let mut input = zip::ZipArchive::new(Cursor::new(base)).unwrap();
-    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..input.len() {
-        let mut entry = input.by_index(index).unwrap();
-        output.start_file(entry.name(), options).unwrap();
-        if entry.name() == SHEET_PATH {
-            output.write_all(sheet_xml.as_bytes()).unwrap();
-        } else {
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            output.write_all(&bytes).unwrap();
-        }
-    }
-    output.finish().unwrap().into_inner()
+    with_part(&base, SHEET_PATH, sheet_xml)
 }
 
 /// A worksheet whose root element carries `note` and whose only cell holds
@@ -94,12 +81,6 @@ fn a_sheet_with_a_long_attribute_is_saved_unchanged() {
         Workbook::open_from_buffer_with_options(&package_with_sheet(&sheet), &options).unwrap();
     let saved = workbook.save_to_buffer().unwrap();
 
-    let mut archive = zip::ZipArchive::new(Cursor::new(saved)).unwrap();
-    let mut written = String::new();
-    archive
-        .by_name(SHEET_PATH)
-        .unwrap()
-        .read_to_string(&mut written)
-        .unwrap();
+    let written = part_text(&saved, SHEET_PATH);
     assert!(written == sheet, "the untouched worksheet part changed");
 }

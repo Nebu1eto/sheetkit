@@ -2,13 +2,14 @@
 //! `yes`, `t` and similar spellings still open in every read mode, and
 //! values that are not booleans are still rejected.
 
+mod support;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
 use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::style::{FontStyle, Style};
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
-use std::io::{Cursor, Read, Write};
-use zip::write::SimpleFileOptions;
+use support::package::{part_text, parts, rezip};
 
 const WORKBOOK: &str = "xl/workbook.xml";
 const SHEET: &str = "xl/worksheets/sheet1.xml";
@@ -16,51 +17,16 @@ const STYLES: &str = "xl/styles.xml";
 const SST: &str = "xl/sharedStrings.xml";
 const MODES: [ReadMode; 3] = [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream];
 
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn part_text(buffer: &[u8], name: &str) -> String {
-    let (_, bytes) = parts(buffer)
-        .into_iter()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap_or_else(|| panic!("missing part {name}"));
-    String::from_utf8(bytes).unwrap()
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(
-                name,
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
-            )
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
 /// Apply each `(part, from, to)` replacement once; every `from` must occur.
 fn rewrite(buffer: &[u8], edits: &[(&str, &str, &str)]) -> Vec<u8> {
     let mut parts = parts(buffer);
     for (name, from, to) in edits {
         let part = parts
-            .iter_mut()
-            .find(|(part_name, _)| part_name == name)
+            .get_mut(*name)
             .unwrap_or_else(|| panic!("missing part {name}"));
-        let text = String::from_utf8(part.1.clone()).unwrap();
+        let text = std::str::from_utf8(part).unwrap();
         assert!(text.contains(from), "{from} not found in {name}: {text}");
-        part.1 = text.replacen(from, to, 1).into_bytes();
+        *part = text.replacen(from, to, 1).into_bytes();
     }
     rezip(&parts)
 }

@@ -2,7 +2,8 @@
 //! without a budget, and hydration, comment lookup, picture getters and style
 //! interning must not rescan file-sized tables per item or per call.
 
-use std::io::{Cursor, Read, Write};
+mod support;
+
 use std::time::{Duration, Instant};
 
 use sheetkit_core::comment::CommentConfig;
@@ -15,35 +16,12 @@ use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
 use sheetkit_core::{ResourceCategory, ResourceDimension};
 use sheetkit_xml::styles::StyleSheet;
 use sheetkit_xml::worksheet::WorksheetXml;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use support::package::{parts, rezip};
 
 /// Size of one shared payload. 66 references copy it 65 extra times, which
 /// is 260 MiB of repeated output, above the 256 MiB getter budget.
 const PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 const OVER_BUDGET_REFERENCES: usize = 66;
-
-fn read_parts(package: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
-    (0..archive.len())
-        .map(|i| {
-            let mut entry = archive.by_index(i).unwrap();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            (entry.name().to_string(), bytes)
-        })
-        .collect()
-}
-
-fn write_parts(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for (name, bytes) in parts {
-        writer.start_file(name.as_str(), options).unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
 
 /// Rewrite the parts whose name satisfies `select` with `edit`, and append
 /// `extra` parts.
@@ -53,14 +31,14 @@ fn edit_package(
     edit: impl Fn(&str) -> String,
     extra: Vec<(String, Vec<u8>)>,
 ) -> Vec<u8> {
-    let mut parts = read_parts(package);
+    let mut parts = parts(package);
     for (name, bytes) in &mut parts {
         if select(name) {
             *bytes = edit(&String::from_utf8(bytes.clone()).unwrap()).into_bytes();
         }
     }
     parts.extend(extra);
-    write_parts(&parts)
+    rezip(&parts)
 }
 
 fn eager_options() -> OpenOptions {
@@ -301,8 +279,7 @@ fn hydrating_drawings_is_linear_in_relationships() {
         "insert_rows took {elapsed:?}"
     );
     let saved = wb.save_to_buffer().unwrap();
-    let names: Vec<String> = read_parts(&saved).into_iter().map(|(n, _)| n).collect();
-    assert!(names.iter().any(|n| n == "xl/drawings/drawing1.xml"));
+    assert!(parts(&saved).contains_key("xl/drawings/drawing1.xml"));
 }
 
 #[test]

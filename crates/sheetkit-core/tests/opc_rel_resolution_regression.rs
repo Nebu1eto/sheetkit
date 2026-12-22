@@ -1,8 +1,9 @@
 //! Regression tests for relationship resolution, aliased sheet parts and
 //! content-type ownership.
 
+mod support;
+
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Cursor, Read, Write};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -13,7 +14,7 @@ use sheetkit_core::pivot::{AggregateFunction, PivotDataField, PivotField, PivotT
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use zip::write::SimpleFileOptions;
+use support::package::{part_text, parts, with_parts};
 
 const COMMENTS_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
@@ -37,45 +38,6 @@ const PNG: &[u8] = &[
     0x78, 0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, 0x49, 0x45, 0x4E,
     0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
-
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-/// Replace or add parts by name.
-fn with_parts(buffer: &[u8], replacements: &[(&str, String)]) -> Vec<u8> {
-    let mut parts = parts(buffer);
-    for (name, xml) in replacements {
-        parts.retain(|(part, _)| part != name);
-        parts.push((name.to_string(), xml.as_bytes().to_vec()));
-    }
-    rezip(&parts)
-}
-
-fn part_text(buffer: &[u8], name: &str) -> String {
-    let parts = parts(buffer);
-    let (_, bytes) = parts.iter().find(|(part, _)| part == name).unwrap();
-    String::from_utf8(bytes.clone()).unwrap()
-}
 
 fn rels(entries: &[(&str, &str, &str)]) -> String {
     let mut xml = String::from(
@@ -329,9 +291,9 @@ fn pivot_relationship_targets_resolve_like_every_other_part() {
             let saved = workbook.save_to_buffer().unwrap();
             let saved_parts = parts(&saved);
             assert!(saved_parts
-                .iter()
-                .all(|(name, _)| name != "xl/pivotTables/pivotTable1.xml"));
-            if let Some((_, bytes)) = saved_parts.iter().find(|(name, _)| name == rels_name) {
+                .keys()
+                .all(|name| name != "xl/pivotTables/pivotTable1.xml"));
+            if let Some(bytes) = saved_parts.get(rels_name) {
                 let xml = String::from_utf8_lossy(bytes);
                 assert!(
                     !xml.contains(PIVOT_REL),
@@ -475,7 +437,7 @@ fn edit_and_save(template: &[u8]) -> Vec<u8> {
 /// name is used twice under OPC case folding.
 fn assert_owned_types(saved: &[u8]) {
     let content_types = strict_content_types(&part_text(saved, "[Content_Types].xml"));
-    let names: Vec<String> = parts(saved).into_iter().map(|(name, _)| name).collect();
+    let names: Vec<String> = parts(saved).into_keys().collect();
     let mut folded_names = std::collections::HashSet::new();
     for name in &names {
         assert!(

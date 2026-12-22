@@ -2,13 +2,14 @@
 //! the feature getter reports a typed error, the outcome is the same in
 //! every read mode, and save writes the original bytes back unchanged.
 
+mod support;
+
 use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::error::Error;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use std::io::{Cursor, Read, Write};
-use zip::write::SimpleFileOptions;
+use support::package::{part_text, parts, with_part};
 
 fn modes() -> [(&'static str, OpenOptions); 3] {
     [
@@ -23,50 +24,14 @@ fn modes() -> [(&'static str, OpenOptions); 3] {
     ]
 }
 
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut output = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        output.push((entry.name().to_string(), bytes));
-    }
-    output
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in parts {
-        writer
-            .start_file(name, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(bytes).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn part_bytes(buffer: &[u8], name: &str) -> Option<Vec<u8>> {
-    parts(buffer)
-        .into_iter()
-        .find(|(part_name, _)| part_name == name)
-        .map(|(_, bytes)| bytes)
-}
-
 /// Replace one part and return the new package and the replacement bytes.
 fn rewrite_part(
     buffer: &[u8],
     name: &str,
     rewrite: impl Fn(&str) -> Vec<u8>,
 ) -> (Vec<u8>, Vec<u8>) {
-    let mut parts = parts(buffer);
-    let part = parts
-        .iter_mut()
-        .find(|(part_name, _)| part_name == name)
-        .unwrap();
-    part.1 = rewrite(std::str::from_utf8(&part.1).unwrap());
-    let replacement = part.1.clone();
-    (rezip(&parts), replacement)
+    let replacement = rewrite(&part_text(buffer, name));
+    (with_part(buffer, name, replacement.as_slice()), replacement)
 }
 
 /// A workbook with a note, a table, a threaded comment, and a title.
@@ -123,8 +88,7 @@ fn base_workbook() -> Vec<u8> {
 
 fn part_name(buffer: &[u8], prefix: &str) -> String {
     parts(buffer)
-        .into_iter()
-        .map(|(name, _)| name)
+        .into_keys()
         .find(|name| name.starts_with(prefix) && name.ends_with(".xml"))
         .unwrap()
 }
@@ -178,8 +142,8 @@ fn check_part(prefix: &str, marker: &str, touch: impl Fn(&mut Workbook, &str) ->
             assert!(failures.is_empty(), "{context}: {failures:#?}");
             let saved = wb.save_to_buffer().unwrap();
             assert_eq!(
-                part_bytes(&saved, &name).as_deref(),
-                Some(replacement.as_slice()),
+                parts(&saved).get(&name),
+                Some(&replacement),
                 "{context}: part must be written back unchanged"
             );
         }
@@ -297,10 +261,7 @@ fn invalid_utf8_doc_props_decode_the_same_in_every_mode() {
         let title = wb.get_doc_props().title;
         assert_eq!(title, None, "{mode}: strict decoding must not invent text");
         let saved = wb.save_to_buffer().unwrap();
-        assert_eq!(
-            part_bytes(&saved, "docProps/core.xml").as_deref(),
-            Some(replacement.as_slice())
-        );
+        assert_eq!(parts(&saved).get("docProps/core.xml"), Some(&replacement));
     }
 }
 

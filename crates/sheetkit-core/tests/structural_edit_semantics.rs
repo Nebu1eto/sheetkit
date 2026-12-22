@@ -15,7 +15,7 @@ use sheetkit_core::hyperlink::HyperlinkType;
 use sheetkit_core::sparkline::SparklineConfig;
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
-use support::package::{assert_package_consistent, part_text, parts, with_part};
+use support::package::{assert_package_consistent, part_text, parts, replaced, with_part};
 use support::rich_fixture::{rich_workbook, DATA_SHEET, DRAWING_SHEET, NOTES_SHEET};
 
 const DATA: &str = "xl/worksheets/sheet1.xml";
@@ -73,12 +73,6 @@ fn assert_same_parts(label: &str, left: &[u8], right: &[u8]) {
         };
         assert_eq!(text(&left), text(&right), "{label}: {name}");
     }
-}
-
-fn replaced(bytes: &[u8], path: &str, from: &str, to: &str) -> Vec<u8> {
-    let text = part_text(bytes, path);
-    assert!(text.contains(from), "{from} in {path}");
-    with_part(bytes, path, text.replace(from, to))
 }
 
 /// A one-sheet package whose worksheet has `content` inside its root element.

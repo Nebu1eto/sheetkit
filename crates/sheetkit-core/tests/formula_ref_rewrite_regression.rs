@@ -2,13 +2,13 @@
 //! must rewrite stored formulas in time linear in their length, whatever
 //! apostrophes they contain.
 
-use std::io::{Cursor, Read, Write};
+mod support;
+
 use std::time::{Duration, Instant};
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::workbook::Workbook;
-use zip::write::SimpleFileOptions;
-use zip::CompressionMethod;
+use support::package::replaced;
 
 const PLACEHOLDER: &str = "PLACEHOLDER()";
 
@@ -38,26 +38,8 @@ fn package_with_stored_formula(hostile: &str) -> Vec<u8> {
         .unwrap();
     let buffer = wb.save_to_buffer().unwrap();
 
-    let mut archive = zip::ZipArchive::new(Cursor::new(buffer)).unwrap();
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut replaced = 0;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        let name = entry.name().to_string();
-        if name == "xl/worksheets/sheet1.xml" || name == "xl/workbook.xml" {
-            let text = String::from_utf8(bytes).unwrap();
-            assert!(text.contains(PLACEHOLDER), "{name} lacks the placeholder");
-            bytes = text.replace(PLACEHOLDER, hostile).into_bytes();
-            replaced += 1;
-        }
-        writer.start_file(name, options).unwrap();
-        writer.write_all(&bytes).unwrap();
-    }
-    assert_eq!(replaced, 2);
-    writer.finish().unwrap().into_inner()
+    let buffer = replaced(&buffer, "xl/worksheets/sheet1.xml", PLACEHOLDER, hostile);
+    replaced(&buffer, "xl/workbook.xml", PLACEHOLDER, hostile)
 }
 
 fn hostile_formulas() -> Vec<String> {

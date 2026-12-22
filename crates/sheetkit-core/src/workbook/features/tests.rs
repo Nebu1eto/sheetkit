@@ -1828,21 +1828,6 @@ fn test_table_roundtrip_resave() {
 }
 
 #[test]
-fn test_auto_filter_not_regressed_by_tables() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("autofilter_with_table.xlsx");
-
-    let mut wb = Workbook::new();
-    wb.set_auto_filter("Sheet1", "A1:C50").unwrap();
-    wb.save(&path).unwrap();
-
-    let wb2 = Workbook::open(&path).unwrap();
-    let ws = wb2.worksheet_ref("Sheet1").unwrap();
-    assert!(ws.auto_filter.is_some());
-    assert_eq!(ws.auto_filter.as_ref().unwrap().reference, "A1:C50");
-}
-
-#[test]
 fn test_delete_sheet_removes_tables() {
     use crate::table::{TableColumn, TableConfig};
 

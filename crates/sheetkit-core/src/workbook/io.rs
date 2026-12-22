@@ -1692,5 +1692,4 @@ fn write_package_bytes_part<W: std::io::Write + std::io::Seek>(
 mod reader_differential;
 
 #[cfg(test)]
-#[allow(clippy::unnecessary_map_or)]
 mod tests;

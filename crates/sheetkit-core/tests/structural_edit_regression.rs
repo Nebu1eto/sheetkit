@@ -1,4 +1,7 @@
-//! Regression tests for row/column structural-edit audit findings.
+//! Regression tests for inserting, removing and duplicating rows and columns,
+//! and for copying a sheet with tables.
+
+mod support;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -12,6 +15,7 @@ use sheetkit_core::threaded_comment::ThreadedCommentInput;
 use sheetkit_core::validation::DataValidationConfig;
 use sheetkit_core::workbook::Workbook;
 use sheetkit_xml::worksheet::WorksheetXml;
+use support::package::{edit_part, part_text, parts};
 
 fn formula(wb: &Workbook, sheet: &str, cell: &str) -> String {
     match wb.get_cell_value(sheet, cell).unwrap() {
@@ -198,20 +202,8 @@ fn remove_row_drops_fully_deleted_auto_filter() {
     let mut wb = Workbook::new();
     wb.set_auto_filter("Sheet1", "K5:L5").unwrap();
     wb.remove_row("Sheet1", 5).unwrap();
-    let sheet_xml = sheet_part(&wb.save_to_buffer().unwrap(), "xl/worksheets/sheet1.xml");
+    let sheet_xml = part_text(&wb.save_to_buffer().unwrap(), "xl/worksheets/sheet1.xml");
     assert!(!sheet_xml.contains("<autoFilter"), "{sheet_xml}");
-}
-
-fn sheet_part(bytes: &[u8], name: &str) -> String {
-    use std::io::Read;
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut part = String::new();
-    archive
-        .by_name(name)
-        .unwrap()
-        .read_to_string(&mut part)
-        .unwrap();
-    part
 }
 
 #[test]
@@ -540,33 +532,13 @@ fn copy_sheet_rejects_invalid_generated_table_name_without_mutation() {
     assert_eq!(wb.sheet_names(), vec!["Sheet1"]);
 }
 
-fn rewrite_part(bytes: &[u8], name: &str, edit: impl Fn(&str) -> String) -> Vec<u8> {
-    use std::io::{Read, Write};
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let entry_name = entry.name().to_string();
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        if entry_name == name {
-            data = edit(std::str::from_utf8(&data).unwrap()).into_bytes();
-        }
-        out.start_file(entry_name, options).unwrap();
-        out.write_all(&data).unwrap();
-    }
-    out.finish().unwrap().into_inner()
-}
-
 #[test]
 fn copy_sheet_preserves_table_sort_state_from_lazy_part() {
     let mut source = Workbook::new();
     source
         .add_table("Sheet1", &table("Sales", "A1:B3", &["Name", "Total"]))
         .unwrap();
-    let bytes = rewrite_part(
+    let bytes = edit_part(
         &source.save_to_buffer().unwrap(),
         "xl/tables/table1.xml",
         |xml| {
@@ -577,19 +549,18 @@ fn copy_sheet_preserves_table_sort_state_from_lazy_part() {
             )
         },
     );
-    assert!(sheet_part(&bytes, "xl/tables/table1.xml").contains("sortState"));
+    assert!(part_text(&bytes, "xl/tables/table1.xml").contains("sortState"));
 
     let mut wb = Workbook::open_from_buffer(&bytes).unwrap();
     wb.copy_sheet("Sheet1", "Copied").unwrap();
     let saved = wb.save_to_buffer().unwrap();
 
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
-    let table_parts: Vec<String> = (0..archive.len())
-        .map(|index| archive.by_index(index).unwrap().name().to_string())
+    let table_parts: Vec<String> = parts(&saved)
+        .into_keys()
         .filter(|name| name.starts_with("xl/tables/table"))
         .collect();
     assert_eq!(table_parts.len(), 2, "{table_parts:?}");
     for part in table_parts {
-        assert!(sheet_part(&saved, &part).contains("sortState"), "{part}");
+        assert!(part_text(&saved, &part).contains("sortState"), "{part}");
     }
 }

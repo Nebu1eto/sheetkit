@@ -868,53 +868,6 @@ fn test_new_workbook_writes_interop_workbook_defaults() {
 }
 
 #[test]
-fn test_new_workbook_save_creates_file() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("test.xlsx");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-    assert!(path.exists());
-}
-
-#[test]
-fn test_save_and_open_roundtrip() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("roundtrip.xlsx");
-
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    let wb2 = Workbook::open(&path).unwrap();
-    assert_eq!(wb2.sheet_names(), vec!["Sheet1"]);
-}
-
-#[test]
-fn test_saved_file_is_valid_zip() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("valid.xlsx");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    // Verify it's a valid ZIP with expected entries
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-
-    let expected_files = [
-        "[Content_Types].xml",
-        "_rels/.rels",
-        "xl/workbook.xml",
-        "xl/_rels/workbook.xml.rels",
-        "xl/worksheets/sheet1.xml",
-        "xl/styles.xml",
-        "xl/sharedStrings.xml",
-    ];
-
-    for name in &expected_files {
-        assert!(archive.by_name(name).is_ok(), "Missing ZIP entry: {}", name);
-    }
-}
-
-#[test]
 fn test_open_nonexistent_file_returns_error() {
     let result = Workbook::open("/nonexistent/path.xlsx");
     assert!(result.is_err());
@@ -937,12 +890,6 @@ fn test_saved_xml_has_declarations() {
     )
     .unwrap();
     assert!(content.starts_with("<?xml"));
-}
-
-#[test]
-fn test_default_trait() {
-    let wb = Workbook::default();
-    assert_eq!(wb.sheet_names(), vec!["Sheet1"]);
 }
 
 #[test]
@@ -1904,19 +1851,6 @@ fn test_new_workbook_defaults_to_xlsx_format() {
 }
 
 #[test]
-fn test_xlsx_roundtrip_preserves_format() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("roundtrip_format.xlsx");
-
-    let wb = Workbook::new();
-    assert_eq!(wb.format(), WorkbookFormat::Xlsx);
-    wb.save(&path).unwrap();
-
-    let wb2 = Workbook::open(&path).unwrap();
-    assert_eq!(wb2.format(), WorkbookFormat::Xlsx);
-}
-
-#[test]
 fn test_save_writes_correct_content_type_for_each_extension() {
     let dir = TempDir::new().unwrap();
 
@@ -1930,7 +1864,9 @@ fn test_save_writes_correct_content_type_for_each_extension() {
 
     for (expected_fmt, filename) in cases {
         let path = dir.path().join(filename);
+        // The extension decides, not the format that the workbook stores.
         let wb = Workbook::new();
+        assert_eq!(wb.format(), WorkbookFormat::Xlsx);
         wb.save(&path).unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
@@ -1949,15 +1885,6 @@ fn test_save_writes_correct_content_type_for_each_extension() {
             filename
         );
     }
-}
-
-#[test]
-fn test_set_format_changes_workbook_format() {
-    let mut wb = Workbook::new();
-    assert_eq!(wb.format(), WorkbookFormat::Xlsx);
-
-    wb.set_format(WorkbookFormat::Xlsm);
-    assert_eq!(wb.format(), WorkbookFormat::Xlsm);
 }
 
 #[test]
@@ -1991,29 +1918,6 @@ fn test_open_with_default_options_is_equivalent_to_open() {
         wb2.get_cell_value("Sheet1", "A1").unwrap(),
         CellValue::String("test".to_string())
     );
-}
-
-#[test]
-fn test_format_inference_from_content_types_overrides() {
-    use sheetkit_xml::content_types::mime_types;
-
-    // Simulate a content_types with xlsm workbook type.
-    let ct = ContentTypes {
-        xmlns: "http://schemas.openxmlformats.org/package/2006/content-types".to_string(),
-        defaults: vec![],
-        overrides: vec![ContentTypeOverride {
-            part_name: "/xl/workbook.xml".to_string(),
-            content_type: mime_types::WORKBOOK_MACRO.to_string(),
-        }],
-    };
-
-    let detected = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .and_then(|o| WorkbookFormat::from_content_type(&o.content_type))
-        .unwrap_or_default();
-    assert_eq!(detected, WorkbookFormat::Xlsm);
 }
 
 #[test]
@@ -2704,30 +2608,16 @@ fn test_from_extension_unrecognized() {
 }
 
 #[test]
-fn test_save_unsupported_extension_csv() {
+fn test_save_rejects_unsupported_extensions() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.csv");
-    let wb = Workbook::new();
-    let result = wb.save(&path);
-    assert!(matches!(result, Err(Error::UnsupportedFileExtension(ext)) if ext == "csv"));
-}
-
-#[test]
-fn test_save_unsupported_extension_xls() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xls");
-    let wb = Workbook::new();
-    let result = wb.save(&path);
-    assert!(matches!(result, Err(Error::UnsupportedFileExtension(ext)) if ext == "xls"));
-}
-
-#[test]
-fn test_save_unsupported_extension_unknown() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.foo");
-    let wb = Workbook::new();
-    let result = wb.save(&path);
-    assert!(matches!(result, Err(Error::UnsupportedFileExtension(ext)) if ext == "foo"));
+    for extension in ["csv", "xls", "foo"] {
+        let path = dir.path().join("output").with_extension(extension);
+        let result = Workbook::new().save(&path);
+        assert!(
+            matches!(&result, Err(Error::UnsupportedFileExtension(ext)) if ext == extension),
+            "{extension}: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -2740,103 +2630,6 @@ fn test_save_no_extension_fails() {
         result,
         Err(Error::UnsupportedFileExtension(ext)) if ext.is_empty()
     ));
-}
-
-#[test]
-fn test_save_as_xlsm_writes_xlsm_content_type() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xlsm");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let ct: ContentTypes = read_xml_part(&mut archive, "[Content_Types].xml").unwrap();
-    let wb_ct = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .expect("workbook override must exist");
-    assert_eq!(wb_ct.content_type, WorkbookFormat::Xlsm.content_type());
-}
-
-#[test]
-fn test_save_as_xltx_writes_template_content_type() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xltx");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let ct: ContentTypes = read_xml_part(&mut archive, "[Content_Types].xml").unwrap();
-    let wb_ct = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .expect("workbook override must exist");
-    assert_eq!(wb_ct.content_type, WorkbookFormat::Xltx.content_type());
-}
-
-#[test]
-fn test_save_as_xltm_writes_template_macro_content_type() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xltm");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let ct: ContentTypes = read_xml_part(&mut archive, "[Content_Types].xml").unwrap();
-    let wb_ct = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .expect("workbook override must exist");
-    assert_eq!(wb_ct.content_type, WorkbookFormat::Xltm.content_type());
-}
-
-#[test]
-fn test_save_as_xlam_writes_addin_content_type() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xlam");
-    let wb = Workbook::new();
-    wb.save(&path).unwrap();
-
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let ct: ContentTypes = read_xml_part(&mut archive, "[Content_Types].xml").unwrap();
-    let wb_ct = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .expect("workbook override must exist");
-    assert_eq!(wb_ct.content_type, WorkbookFormat::Xlam.content_type());
-}
-
-#[test]
-fn test_save_extension_overrides_stored_format() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("output.xlsm");
-
-    // Workbook has Xlsx format stored, but saved as .xlsm
-    let wb = Workbook::new();
-    assert_eq!(wb.format(), WorkbookFormat::Xlsx);
-    wb.save(&path).unwrap();
-
-    let file = std::fs::File::open(&path).unwrap();
-    let mut archive = zip::ZipArchive::new(file).unwrap();
-    let ct: ContentTypes = read_xml_part(&mut archive, "[Content_Types].xml").unwrap();
-    let wb_ct = ct
-        .overrides
-        .iter()
-        .find(|o| o.part_name == "/xl/workbook.xml")
-        .expect("workbook override must exist");
-    assert_eq!(
-        wb_ct.content_type,
-        WorkbookFormat::Xlsm.content_type(),
-        "extension .xlsm must override stored Xlsx format"
-    );
 }
 
 #[test]
@@ -2991,17 +2784,6 @@ fn test_selective_sheets_multiple() {
         wb2.get_cell_value("Beta", "A1").unwrap(),
         CellValue::Number(3.0)
     );
-}
-
-#[test]
-fn test_save_does_not_mutate_stored_format() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("test.xlsm");
-    let wb = Workbook::new();
-    assert_eq!(wb.format(), WorkbookFormat::Xlsx);
-    wb.save(&path).unwrap();
-    // The save call takes &self, so the stored format is unchanged.
-    assert_eq!(wb.format(), WorkbookFormat::Xlsx);
 }
 
 #[test]
@@ -3189,20 +2971,6 @@ fn test_selective_sheet_parsing_preserves_unparsed_sheets_on_save() {
     assert_eq!(
         wb3.get_cell_value("Data", "D4").unwrap(),
         CellValue::Bool(true)
-    );
-}
-
-#[test]
-fn test_open_from_buffer_with_options_backwards_compatible() {
-    let mut wb = Workbook::new();
-    wb.set_cell_value("Sheet1", "A1", CellValue::String("Hello".to_string()))
-        .unwrap();
-    let buf = wb.save_to_buffer().unwrap();
-
-    let wb2 = Workbook::open_from_buffer(&buf).unwrap();
-    assert_eq!(
-        wb2.get_cell_value("Sheet1", "A1").unwrap(),
-        CellValue::String("Hello".to_string())
     );
 }
 
@@ -3415,7 +3183,7 @@ fn test_readfast_preserves_styles() {
     assert!(sid.is_some());
     let style = crate::style::get_style(&wb2.stylesheet, sid.unwrap());
     assert!(style.is_some());
-    assert!(style.unwrap().font.map_or(false, |f| f.bold));
+    assert!(style.unwrap().font.is_some_and(|f| f.bold));
 }
 
 #[test]
@@ -4183,6 +3951,9 @@ fn test_readfast_add_comment_vml_roundtrip() {
     assert_eq!(comments.len(), 2);
 }
 
+/// Part numbers with gaps are kept. 7 and 9 never equal a sheet index plus one,
+/// so numbers that collide with another sheet are not covered here but in
+/// `notes_of_every_sheet_survive_when_part_numbers_are_shifted`.
 #[test]
 fn test_lazy_sparse_comment_paths_remain_package_consistent_after_mutation() {
     use crate::workbook::aux::AuxCategory;
@@ -4515,8 +4286,9 @@ fn test_eager_open_save_preserves_all_data() {
     wb.set_cell_value("Sheet2", "A1", "sheet2").unwrap();
     let buf = wb.save_to_buffer().unwrap();
 
-    // Eager mode (default): all sheets parsed at open time.
-    let wb2 = Workbook::open_from_buffer(&buf).unwrap();
+    // Eager mode: all sheets are parsed at open time.
+    let options = OpenOptions::new().read_mode(ReadMode::Eager);
+    let wb2 = Workbook::open_from_buffer_with_options(&buf, &options).unwrap();
     let saved = wb2.save_to_buffer().unwrap();
 
     let wb3 = Workbook::open_from_buffer(&saved).unwrap();

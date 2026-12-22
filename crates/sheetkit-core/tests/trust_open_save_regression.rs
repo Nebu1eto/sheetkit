@@ -2,7 +2,10 @@
 //! trust after open, ZIP64 use, and the structural and safety checks that
 //! stay on for trusted workbooks.
 
-use std::io::{Cursor, Read, Write};
+mod support;
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Write};
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
@@ -10,8 +13,9 @@ use sheetkit_core::image::{ImageConfig, ImageFormat};
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
 use sheetkit_core::Trust;
+use support::package::{part_text, parts, rezip, with_part};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, ZipWriter};
 
 const MIB: u64 = 1024 * 1024;
 const HINT: &str = "; this is the default limit for untrusted workbooks: if the file comes from a trusted source, open it as trusted";
@@ -26,43 +30,15 @@ fn open(bytes: &[u8], options: &OpenOptions) -> sheetkit_core::error::Result<Wor
     Workbook::open_from_buffer_with_options(bytes, options)
 }
 
-fn parts(buffer: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut archive = ZipArchive::new(Cursor::new(buffer)).unwrap();
-    (0..archive.len())
-        .map(|index| {
-            let mut entry = archive.by_index(index).unwrap();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            (entry.name().to_string(), bytes)
-        })
-        .collect()
-}
-
-fn rezip_with(parts: &[(String, Vec<u8>)], method: CompressionMethod) -> Vec<u8> {
+/// Writes a package without compression, so that tests can edit its bytes.
+fn rezip_stored(parts: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(method);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (name, bytes) in parts {
         writer.start_file(name.as_str(), options).unwrap();
         writer.write_all(bytes).unwrap();
     }
     writer.finish().unwrap().into_inner()
-}
-
-fn rezip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
-    rezip_with(parts, CompressionMethod::Deflated)
-}
-
-fn replace_part(package: &[u8], path: &str, data: &[u8]) -> Vec<u8> {
-    let mut parts = parts(package);
-    let part = parts.iter_mut().find(|(name, _)| name == path).unwrap();
-    part.1 = data.to_vec();
-    rezip(&parts)
-}
-
-fn part_text(package: &[u8], path: &str) -> String {
-    let parts = parts(package);
-    let (_, bytes) = parts.iter().find(|(name, _)| name == path).unwrap();
-    String::from_utf8(bytes.clone()).unwrap()
 }
 
 fn base_package() -> Vec<u8> {
@@ -75,7 +51,7 @@ fn base_package() -> Vec<u8> {
 fn with_extra_parts(count: usize, size: usize) -> Vec<u8> {
     let mut parts = parts(&base_package());
     for index in 0..count {
-        parts.push((format!("customXml/item{index}.bin"), vec![0; size]));
+        parts.insert(format!("customXml/item{index}.bin"), vec![0; size]);
     }
     rezip(&parts)
 }
@@ -130,12 +106,7 @@ fn trusted_open_accepts_high_compression_ratio() {
     assert_hinted(&error);
     let workbook = open(&package, &trusted()).unwrap();
     let saved = workbook.save_to_buffer().unwrap();
-    let parts = parts(&saved);
-    let (_, zeros) = parts
-        .iter()
-        .find(|(name, _)| name == "customXml/item0.bin")
-        .unwrap();
-    assert_eq!(zeros.len(), 9 * MIB as usize);
+    assert_eq!(parts(&saved)["customXml/item0.bin"].len(), 9 * MIB as usize);
 }
 
 #[test]
@@ -174,8 +145,8 @@ fn header_offsets(zip: &[u8], name: &str) -> (usize, usize) {
 #[test]
 fn zero_compressed_entry_rejected_when_trusted() {
     let mut parts = parts(&base_package());
-    parts.push(("customXml/empty.bin".to_string(), Vec::new()));
-    let mut zip = rezip_with(&parts, CompressionMethod::Stored);
+    parts.insert("customXml/empty.bin".to_string(), Vec::new());
+    let mut zip = rezip_stored(&parts);
     let (local, central) = header_offsets(&zip, "customXml/empty.bin");
     zip[local + 22..local + 26].copy_from_slice(&7u32.to_le_bytes());
     zip[central + 24..central + 28].copy_from_slice(&7u32.to_le_bytes());
@@ -193,7 +164,7 @@ fn event_heavy_package() -> Vec<u8> {
     let sheet = format!(
         r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"/>{siblings}x</sheetData></worksheet>"#
     );
-    replace_part(&base_package(), SHEET_PATH, sheet.as_bytes())
+    with_part(&base_package(), SHEET_PATH, sheet.as_bytes())
 }
 
 #[test]
@@ -318,7 +289,7 @@ fn trusted_open_rejects_hostile_part_names() {
         "xl/media/../evil.bin",
     ] {
         let mut parts = base.clone();
-        parts.push((name.to_string(), b"payload".to_vec()));
+        parts.insert(name.to_string(), b"payload".to_vec());
         let package = rezip(&parts);
         for mode in [ReadMode::Lazy, ReadMode::Eager] {
             let result = open(&package, &trusted().read_mode(mode));
@@ -331,13 +302,8 @@ fn trusted_open_rejects_hostile_part_names() {
 
     // Two names that differ only by ASCII case are one part.
     let mut parts = base.clone();
-    let workbook = parts
-        .iter()
-        .find(|(name, _)| name == "xl/workbook.xml")
-        .unwrap()
-        .1
-        .clone();
-    parts.push(("XL/Workbook.xml".to_string(), workbook));
+    let workbook = parts["xl/workbook.xml"].clone();
+    parts.insert("XL/Workbook.xml".to_string(), workbook);
     assert!(open(&rezip(&parts), &trusted()).is_err());
 }
 
@@ -349,7 +315,7 @@ fn trusted_reads_keep_the_namespace_binding_bound() {
     let sheet = format!(
         r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"{bindings}/></sheetData></worksheet>"#
     );
-    let package = replace_part(&base_package(), SHEET_PATH, sheet.as_bytes());
+    let package = with_part(&base_package(), SHEET_PATH, sheet.as_bytes());
     let workbook = open(&package, &trusted()).unwrap();
     let error = workbook.get_rows("Sheet1").unwrap_err();
     assert!(
@@ -387,7 +353,7 @@ fn table_package_with(content: &str) -> Vec<u8> {
     let package = workbook.save_to_buffer().unwrap();
     let path = "xl/tables/table1.xml";
     let table = part_text(&package, path).replace("</table>", &format!("{content}</table>"));
-    replace_part(&package, path, table.as_bytes())
+    with_part(&package, path, table.as_bytes())
 }
 
 #[test]
@@ -421,7 +387,7 @@ fn trusted_reads_keep_the_xml_depth_bounds() {
 
 #[test]
 fn trusted_open_keeps_zip_structure_checks() {
-    let stored = rezip_with(&parts(&base_package()), CompressionMethod::Stored);
+    let stored = rezip_stored(&parts(&base_package()));
     let eager = trusted().read_mode(ReadMode::Eager);
 
     // A payload byte that no longer matches the CRC; the XML stays valid.

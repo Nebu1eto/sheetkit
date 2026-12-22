@@ -10,7 +10,6 @@ mod active_sheet;
 mod rows_cols;
 mod structural;
 #[cfg(test)]
-#[allow(clippy::approx_constant)]
 mod tests;
 
 /// Which parts the relationships of a package name.
