@@ -499,7 +499,7 @@ fn count_rows_and_cells<R: BufRead>(reader: R) -> Result<(u64, u64)> {
     Ok((rows, cells))
 }
 
-/// Markup found at a `<` by [`fast_count_rows_and_cells`].
+/// Markup found by [`MarkupScan::advance`]. Indices are relative to its `<`.
 enum Markup {
     /// More input is needed to finish the construct.
     Incomplete,
@@ -511,40 +511,61 @@ enum Markup {
     Tag(usize),
 }
 
-/// Find the end of the markup starting at `data[lt] == b'<'`, mirroring
-/// quick-xml 0.36: `<?` ends at the first `?>`, other tags at the first
-/// `>` outside single or double quotes.
-fn find_markup_end(data: &[u8], lt: usize) -> Markup {
-    let Some(&kind) = data.get(lt + 1) else {
-        return Markup::Incomplete;
-    };
-    match kind {
-        b'!' => Markup::Unsupported,
-        b'?' => {
-            for end in lt + 2..data.len() {
-                if data[end] == b'>' && data[end - 1] == b'?' {
-                    // `<?>` is an unclosed declaration in quick-xml.
-                    return if end == lt + 2 {
-                        Markup::Unsupported
-                    } else {
-                        Markup::Instruction(end)
-                    };
+/// Longest markup construct [`fast_count_rows_and_cells`] buffers, in bytes
+/// from its `<` through its `>`. Longer ones are left to quick-xml.
+const MAX_FAST_MARKUP_BYTES: usize = 1024 * 1024;
+
+/// Resumable search for the end of one markup construct, so that input
+/// arriving in small reads is examined once. Starts at the default state
+/// for each construct.
+#[derive(Default)]
+struct MarkupScan {
+    /// Bytes from the construct's `<` that were already examined.
+    scanned: usize,
+    /// The quote that opened the current attribute value, or 0 outside one.
+    quote: u8,
+}
+
+impl MarkupScan {
+    /// Find the end of the construct starting at `markup[0] == b'<'`,
+    /// mirroring quick-xml 0.36: `<?` ends at the first `?>`, other tags at
+    /// the first `>` outside single or double quotes.
+    ///
+    /// After [`Markup::Incomplete`], call again with the same bytes followed
+    /// by more input; the search resumes where it stopped.
+    fn advance(&mut self, markup: &[u8]) -> Markup {
+        let Some(&kind) = markup.get(1) else {
+            return Markup::Incomplete;
+        };
+        match kind {
+            b'!' => return Markup::Unsupported,
+            b'?' => {
+                for end in self.scanned.max(2)..markup.len() {
+                    if markup[end] == b'>' && markup[end - 1] == b'?' {
+                        // `<?>` is an unclosed declaration in quick-xml.
+                        return if end == 2 {
+                            Markup::Unsupported
+                        } else {
+                            Markup::Instruction(end)
+                        };
+                    }
                 }
             }
-            Markup::Incomplete
-        }
-        _ => {
-            let mut quote = 0u8;
-            for (end, &byte) in data.iter().enumerate().skip(lt + 1) {
-                match (quote, byte) {
-                    (0, b'>') => return Markup::Tag(end),
-                    (0, b'\'' | b'"') => quote = byte,
-                    (open, close) if open == close => quote = 0,
-                    _ => {}
+            _ => {
+                let mut quote = self.quote;
+                for (end, &byte) in markup.iter().enumerate().skip(self.scanned.max(1)) {
+                    match (quote, byte) {
+                        (0, b'>') => return Markup::Tag(end),
+                        (0, b'\'' | b'"') => quote = byte,
+                        (open, close) if open == close => quote = 0,
+                        _ => {}
+                    }
                 }
+                self.quote = quote;
             }
-            Markup::Incomplete
         }
+        self.scanned = markup.len();
+        Markup::Incomplete
     }
 }
 
@@ -552,23 +573,29 @@ fn find_markup_end(data: &[u8], lt: usize) -> Markup {
 /// [`count_rows_and_cells`] would return, without per-event copies.
 ///
 /// Only text, tags, and `<?...?>` instructions are mirrored. `None` means
-/// the input left that subset, was ill-formed, ended inside markup, or
-/// failed to read; the caller must then rerun the quick-xml pass, which
-/// reports any error exactly as before.
+/// the input left that subset, was ill-formed, ended inside markup, held a
+/// construct longer than [`MAX_FAST_MARKUP_BYTES`], or failed to read; the
+/// caller must then rerun the quick-xml pass, which reports any error
+/// exactly as before. The time is linear in the input size however small
+/// the reads are.
 fn fast_count_rows_and_cells<R: Read>(mut reader: R) -> Option<(u64, u64)> {
     const CHUNK: usize = 256 * 1024;
     let is_whitespace = |byte: u8| matches!(byte, b' ' | b'\r' | b'\n' | b'\t');
     let mut buffer = vec![0u8; CHUNK];
     let mut filled = 0usize;
+    // Search state of the construct left unfinished by the previous read.
+    let mut scan = MarkupScan::default();
     let mut opened: Vec<u8> = Vec::new();
     let mut opened_starts: Vec<usize> = Vec::new();
     let mut rows = 0u64;
     let mut cells = 0u64;
     loop {
         if filled == buffer.len() {
-            // One unfinished construct fills the buffer; quick-xml would
-            // also buffer it whole.
-            buffer.resize(buffer.len().saturating_mul(2), 0);
+            // One unfinished construct fills the buffer.
+            if filled >= MAX_FAST_MARKUP_BYTES {
+                return None;
+            }
+            buffer.resize((filled * 2).min(MAX_FAST_MARKUP_BYTES), 0);
         }
         let read = loop {
             match reader.read(&mut buffer[filled..]) {
@@ -584,15 +611,17 @@ fn fast_count_rows_and_cells<R: Read>(mut reader: R) -> Option<(u64, u64)> {
         let mut position = 0usize;
         while let Some(offset) = data[position..].iter().position(|&byte| byte == b'<') {
             let lt = position + offset;
-            let end = match find_markup_end(data, lt) {
+            let end = match scan.advance(&data[lt..]) {
                 Markup::Incomplete => break,
                 Markup::Unsupported => return None,
                 Markup::Instruction(end) => {
-                    position = end + 1;
+                    scan = MarkupScan::default();
+                    position = lt + end + 1;
                     continue;
                 }
-                Markup::Tag(end) => end,
+                Markup::Tag(end) => lt + end,
             };
+            scan = MarkupScan::default();
             position = end + 1;
             let content = &data[lt + 1..end];
             if let Some(closing) = content.strip_prefix(b"/") {
@@ -634,14 +663,16 @@ fn fast_count_rows_and_cells<R: Read>(mut reader: R) -> Option<(u64, u64)> {
             // quick-xml reports `<` without a closing `>` as a syntax error.
             return (!data[position..].contains(&b'<')).then_some((rows, cells));
         }
-        // Text carries no state; markup that is still open is retried from
-        // its `<` with more input.
+        // Text carries no state; markup that is still open moves to the
+        // front, where `scan` resumes it with more input.
         let keep_from = data[position..]
             .iter()
             .position(|&byte| byte == b'<')
             .map_or(filled, |offset| position + offset);
-        buffer.copy_within(keep_from..filled, 0);
-        filled -= keep_from;
+        if keep_from > 0 {
+            buffer.copy_within(keep_from..filled, 0);
+            filled -= keep_from;
+        }
     }
 }
 
@@ -911,6 +942,56 @@ mod tests {
         ];
         for data in fallback {
             assert_eq!(fast_count_in_chunks(data, &[2, 5]), None, "{data:?}");
+        }
+    }
+
+    #[test]
+    fn fast_row_and_cell_count_is_independent_of_read_boundaries() {
+        type Case = (&'static [u8], Option<(u64, u64)>);
+        // quick-xml counts for each input; `None` where the fast pass falls
+        // back because of a comment, a CDATA section, or an open construct.
+        let cases: [Case; 10] = [
+            (b"<row a='1>2' b=\"3>4\"><c r='>'/></row>", Some((1, 1))),
+            (b"<row a='\">' b=\"'>\"><c/></row>", Some((1, 1))),
+            (b"<row a='<c>'><c a=\"<row>\"/></row>", Some((1, 1))),
+            (b"<row a=''><c b=\"\"/></row>", Some((1, 1))),
+            (b"<?pi '>\" ??><row><c/></row>", Some((1, 1))),
+            (b"<?pi <c> ? > ?><c/>", Some((0, 1))),
+            (b"<row><!-- '> <c/> --><c/></row>", None),
+            (b"<row><![CDATA[<c/>'>]]><c/></row>", None),
+            (b"<row a='>\"><c/>", None),
+            (b"<row/><?pi ? >", None),
+        ];
+        for (data, expected) in cases {
+            let label = String::from_utf8_lossy(data);
+            if let Some(counts) = expected {
+                assert_eq!(count_rows_and_cells(data).unwrap(), counts, "{label}");
+            }
+            assert_eq!(fast_count_rows_and_cells(data), expected, "{label}");
+            assert_eq!(fast_count_in_chunks(data, &[1]), expected, "{label}");
+            // One boundary at every offset, including right after a `>`.
+            for split in 1..data.len() {
+                let sizes = [split, data.len()];
+                assert_eq!(fast_count_in_chunks(data, &sizes), expected, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_row_and_cell_count_caps_one_construct() {
+        for (open, close) in [("<c a='>", "'/>"), ("<?pi >", "?>")] {
+            let construct = |length: usize| {
+                let filler = "x".repeat(length - open.len() - close.len());
+                format!("{open}{filler}{close}<row/>").into_bytes()
+            };
+            let cells = u64::from(open.starts_with("<c"));
+            let longest = construct(MAX_FAST_MARKUP_BYTES);
+            let too_long = construct(MAX_FAST_MARKUP_BYTES + 1);
+            for sizes in [&[usize::MAX][..], &[4096, 1, 333]] {
+                assert_eq!(fast_count_in_chunks(&longest, sizes), Some((1, cells)));
+                assert_eq!(fast_count_in_chunks(&too_long, sizes), None);
+            }
+            assert_eq!(count_rows_and_cells(&too_long[..]).unwrap(), (1, cells));
         }
     }
 
