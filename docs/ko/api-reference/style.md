@@ -31,8 +31,9 @@ SheetKit은 중복 여부를 확인하기 위해 해당 스타일이 사용하�
 **Rust:**
 
 ~~~~ rust
-use sheetkit::style::*;
+use sheetkit::{style::*, Workbook};
 
+let mut wb = Workbook::open("report.xlsx")?;
 let style = Style {
     font: Some(FontStyle {
         name: Some("Arial".to_string()),
@@ -56,6 +57,9 @@ let style_id: u32 = wb.add_style(&style)?;
 **TypeScript:**
 
 ~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("report.xlsx");
 const styleId = wb.addStyle({
     font: {
         name: "Arial",

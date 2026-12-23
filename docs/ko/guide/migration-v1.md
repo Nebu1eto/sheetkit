@@ -475,8 +475,9 @@ Node.js의 `saveWithPassword`와 `saveWithPasswordSync`는 `SaveLimits` 대신
 전원이 끊겨도 파일이 남아야 한다면 durability를 요청하세요.
 
 ~~~~ rust
-use sheetkit::{SaveLimits, SaveOptions};
+use sheetkit::{SaveLimits, SaveOptions, Workbook};
 
+let workbook = Workbook::new();
 workbook.save_with_options("output.xlsx", SaveLimits::default(), SaveOptions { durable: true })?;
 ~~~~
 

@@ -32,8 +32,9 @@ differential formats) exceeds `130,860` entries, the call fails with
 **Rust:**
 
 ~~~~ rust
-use sheetkit::style::*;
+use sheetkit::{style::*, Workbook};
 
+let mut wb = Workbook::open("report.xlsx")?;
 let style = Style {
     font: Some(FontStyle {
         name: Some("Arial".to_string()),
@@ -57,6 +58,9 @@ let style_id: u32 = wb.add_style(&style)?;
 **TypeScript:**
 
 ~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("report.xlsx");
 const styleId = wb.addStyle({
     font: {
         name: "Arial",

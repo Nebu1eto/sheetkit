@@ -22,12 +22,18 @@ table, merge, filter, rule, or print area would move past the last row.
 **Rust:**
 
 ~~~~ rust
+use sheetkit::Workbook;
+
+let mut wb = Workbook::open("report.xlsx")?;
 wb.insert_rows("Sheet1", 3, 2)?; // insert 2 rows starting at row 3
 ~~~~
 
 **TypeScript:**
 
 ~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("report.xlsx");
 wb.insertRows("Sheet1", 3, 2);
 ~~~~
 
@@ -158,7 +164,12 @@ not set).
 **Rust:**
 
 ~~~~ rust
-let style_id = wb.add_style(&style)?;
+use sheetkit::{NumFmtStyle, Style};
+
+let style_id = wb.add_style(&Style {
+    num_fmt: Some(NumFmtStyle::Builtin(9)), // 0%
+    ..Default::default()
+})?;
 wb.set_row_style("Sheet1", 1, style_id)?;
 let current: u32 = wb.get_row_style("Sheet1", 1)?;
 ~~~~
@@ -166,7 +177,7 @@ let current: u32 = wb.get_row_style("Sheet1", 1)?;
 **TypeScript:**
 
 ~~~~ typescript
-const styleId = wb.addStyle(style);
+const styleId = wb.addStyle({ numFmtId: 9 }); // 0%
 wb.setRowStyle("Sheet1", 1, styleId);
 const current: number = wb.getRowStyle("Sheet1", 1);
 ~~~~

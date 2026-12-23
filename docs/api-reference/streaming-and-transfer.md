@@ -733,6 +733,7 @@ buffers beyond untrusted defaults. On error, `sheet` remains unchanged.
 **Rust:**
 
 ~~~~ rust
+let buf = std::fs::read("rows.bin")?; // written with getRowsBufferV2()
 wb.set_sheet_data_buffer("Sheet2", &buf, "A1")?;
 ~~~~
 

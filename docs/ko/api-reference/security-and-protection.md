@@ -32,6 +32,7 @@ use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
     let wb = Workbook::open_with_password("encrypted.xlsx", "secret")?;
+    println!("{:?}", wb.sheet_names());
     Ok(())
 }
 ~~~~
@@ -62,6 +63,7 @@ use sheetkit::Workbook;
 fn main() -> sheetkit::Result<()> {
     let bytes = std::fs::read("encrypted.xlsx")?;
     let wb = Workbook::open_from_buffer_with_password(&bytes, "secret")?;
+    println!("{:?}", wb.sheet_names());
     Ok(())
 }
 ~~~~
@@ -131,7 +133,7 @@ Agile Encryption을 사용해 워크북을 암호화된 `.xlsx` 파일로 저장
 use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
-    let mut wb = Workbook::new();
+    let wb = Workbook::new();
     wb.save_with_password("encrypted.xlsx", "secret")?;
     Ok(())
 }

@@ -131,7 +131,7 @@ use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
     // "Sheet1"이 포함된 빈 워크북 생성
-    let mut wb = Workbook::new();
+    let wb = Workbook::new();
 
     // 파일로 저장
     wb.save("output.xlsx")?;

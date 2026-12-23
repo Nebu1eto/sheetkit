@@ -277,8 +277,10 @@ Run every gate affected by your change; CI runs all of them:
     typechecking of the lint rules, `scripts`, `examples/node`,
     `benchmarks/node`, and `docs/.vitepress`.
  -  [ ] `pnpm check:snippets`: compiles the Rust snippets of `README.md` and the
-    English documentation. Run it when you change a snippet or a public Rust
-    API. Mark a block that must not be compiled as `rust,ignore`.
+    English documentation and fails on any error or warning. Run it when you
+    change a snippet or a public Rust API. A block without `fn main` may use a
+    value of an earlier block on the page when the script lists it in
+    `contextValues`. Mark a block that must not be compiled as `rust,ignore`.
  -  [ ] `pnpm lint:md`: passes Markdown lint and formatting checks
     (`hongdown --check`).
  -  [ ] `pnpm -r build`: builds all packages in dependency order.

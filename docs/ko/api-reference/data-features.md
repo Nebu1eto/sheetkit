@@ -27,12 +27,18 @@
 **Rust:**
 
 ~~~~ rust
+use sheetkit::Workbook;
+
+let mut wb = Workbook::open("report.xlsx")?;
 wb.merge_cells("Sheet1", "A1", "C3")?;
 ~~~~
 
 **TypeScript:**
 
 ~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("report.xlsx");
 wb.mergeCells("Sheet1", "A1", "C3");
 ~~~~
 
@@ -168,6 +174,7 @@ wb.setCellHyperlink("Sheet1", "C1", {
 ~~~~ rust
 use sheetkit::hyperlink::{HyperlinkPolicy, HyperlinkType};
 
+let user_url = "https://example.com/".to_string();
 let link = HyperlinkType::External(user_url);
 HyperlinkPolicy::web().check(&link)?; // http, https, mailto 허용
 wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
@@ -176,6 +183,7 @@ wb.set_cell_hyperlink("Sheet1", "A1", link, None, None)?;
 **TypeScript:**
 
 ~~~~ typescript
+const userUrl = "https://example.com/";
 wb.setCellHyperlink(
     "Sheet1",
     "A1",

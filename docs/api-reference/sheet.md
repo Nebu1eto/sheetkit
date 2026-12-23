@@ -12,12 +12,18 @@ case-insensitively).
 **Rust:**
 
 ~~~~ rust
+use sheetkit::Workbook;
+
+let mut wb = Workbook::open("report.xlsx")?;
 let index: usize = wb.new_sheet("Sales")?;
 ~~~~
 
 **TypeScript:**
 
 ~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = await Workbook.open("report.xlsx");
 const index: number = wb.newSheet("Sales");
 ~~~~
 

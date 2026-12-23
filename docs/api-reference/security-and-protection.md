@@ -34,6 +34,7 @@ use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
     let wb = Workbook::open_with_password("encrypted.xlsx", "secret")?;
+    println!("{:?}", wb.sheet_names());
     Ok(())
 }
 ~~~~
@@ -64,6 +65,7 @@ use sheetkit::Workbook;
 fn main() -> sheetkit::Result<()> {
     let bytes = std::fs::read("encrypted.xlsx")?;
     let wb = Workbook::open_from_buffer_with_password(&bytes, "secret")?;
+    println!("{:?}", wb.sheet_names());
     Ok(())
 }
 ~~~~
@@ -134,7 +136,7 @@ Save the workbook as an encrypted `.xlsx` file using Agile Encryption.
 use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
-    let mut wb = Workbook::new();
+    let wb = Workbook::new();
     wb.save_with_password("encrypted.xlsx", "secret")?;
     Ok(())
 }

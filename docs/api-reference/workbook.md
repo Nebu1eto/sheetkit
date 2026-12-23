@@ -74,10 +74,13 @@ await wb.save("output.xlsx");
 > **Note (Node.js):** `wb.save(path)` is async and returns `Promise<void>`. Use
 > `wb.saveSync(path)` for synchronous execution.
 
-While an asynchronous save of a workbook is pending, methods that change it
-throw `workbook has an async save operation in progress`. `getComments` and
+In `@sheetkit/node`, while an asynchronous save of a workbook is pending,
+methods that change it throw
+`workbook has an async save operation in progress`. `getComments` and
 `getFormControls` throw it too, because they can load parts into the workbook.
-Other getters and further saves work.
+Other getters and further saves work. `@sheetkit/browser` and `@sheetkit/wasm`
+finish the save before they return the promise, so no call throws this error
+there.
 
 ### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits?, options?)`
 
@@ -431,7 +434,7 @@ error.
 **Rust:**
 
 ~~~~ rust
-let mut wb = Workbook::new();
+let wb = Workbook::new();
 // Format is inferred from the ".xlsm" extension
 wb.save("output.xlsm")?;
 assert_eq!(wb.format(), WorkbookFormat::Xlsm);
@@ -694,10 +697,10 @@ use sheetkit::Workbook;
 let wb = Workbook::open("large.xlsx")?;
 
 // Borrowed reader (lifetime tied to `wb`)
-let mut reader = wb.open_sheet_reader("Sheet1")?;
+let reader = wb.open_sheet_reader("Sheet1")?;
 
 // Owned reader (FFI-friendly, independent of `wb` lifetime)
-let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
+let owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 ~~~~
 
 The streaming reader enforces the same worksheet XML rules as other read APIs:
@@ -772,6 +775,7 @@ buffer transfer workflows.
 **Rust:**
 
 ~~~~ rust
+let buf = std::fs::read("rows.bin")?; // written with getRowsBufferV2()
 wb.set_sheet_data_buffer("Sheet1", &buf, "A1")?;
 ~~~~
 

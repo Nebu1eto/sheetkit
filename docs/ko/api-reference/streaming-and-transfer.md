@@ -726,6 +726,7 @@ v1, v2 또는 v3 raw 행 버퍼를 디코딩해 버퍼의 첫 번째 셀이 `sta
 **Rust:**
 
 ~~~~ rust
+let buf = std::fs::read("rows.bin")?; // written with getRowsBufferV2()
 wb.set_sheet_data_buffer("Sheet2", &buf, "A1")?;
 ~~~~
 

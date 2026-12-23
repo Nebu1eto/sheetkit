@@ -171,6 +171,9 @@ Excel은 아래로 채운 수식을 한 번만 저장하고 다른 셀이 이를
     `=ROWS(A$1:A5)`는 5입니다. 1.2에서는 `calculate_all` / `calculateAll`이
     순환 참조 오류를 보고하고 아무것도 계산하지 않았습니다. 참조는 `INDEX`의
     결과여도 됩니다. `ROW(INDEX(A1:A2,2))`는 2이며, 1.2에서는 `#VALUE!`였습니다.
+ -  다른 함수에 전달할 범위를 `INDEX`로 선택하면 표의 나머지 셀에는 더 이상
+    의존하지 않습니다. `D4`에 있는 `SUM(INDEX(D1:D9,1))`은 이제 계산됩니다.
+    1.2에서는 `calculate_all` / `calculateAll`이 순환 참조 오류를 보고했습니다.
  -  함수 접두사 `_xlfn.`과 `_xlws.`는 무시합니다.
  -  `evaluate_formula`는 참조된 모든 수식을 한 번씩 평가하며, 수식 셀 체인은
     WebAssembly에서도 길이에 제한이 없습니다.
@@ -404,9 +407,9 @@ invalid argument: sheet 'Chart1' is a chart sheet and cannot be read or edited
     가장자리에서 끝나는 범위의 예외는
     [행과 열 편집 시 갱신되는 항목](../api-reference/row-column.md#행과-열-편집-시-갱신되는-항목)에
     있습니다.
- -  보기의 첫 번째 표시 셀은 해당 행이나 열과 함께 이동합니다. 따라서 시트 맨
-    위에 행을 삽입하면 화면은 이전 첫 행에 머무릅니다. 1.2에서는 같은 주소에
-    머물렀습니다.
+ -  파일에 저장된 보기의 첫 번째 표시 셀(`topLeftCell`)은 해당 행이나 열과 함께
+    이동합니다. 1.2에서는 같은 주소에 머물렀습니다. 저장된 셀이 없는 보기는 편집
+    전후 모두 `A1`에서 시작합니다.
  -  `other.xlsx#Sheet1!A5`처럼 다른 파일을 가리키는 링크의 위치는 그대로
     유지됩니다. 1.2에서는 편집한 시트를 따라 이동했습니다.
  -  셀이 모두 제거된 항목은 스파크라인을 포함해 함께 제거됩니다.
@@ -548,17 +551,33 @@ Node.js와 브라우저
 
 ### 비동기 저장 중 호출
 
-`save`, `writeBuffer`, `saveWithPassword`가 진행 중일 때 워크북을 변경하는 모든
-메서드는 `workbook has an async save operation in progress` 오류를 던집니다.
+`@sheetkit/node`에서는 `save`, `writeBuffer`, `saveWithPassword`의 Promise가
+완료되지 않은 동안 워크북을 변경하는 모든 메서드가
+`workbook has an async save operation in progress` 오류를 던집니다.
 `getComments`와 `getFormControls`도 같은 오류를 던집니다. 그 밖의 읽기는
 동작합니다.
+
+`@sheetkit/browser`와 `@sheetkit/wasm`은 저장을 끝낸 뒤에 Promise를 반환합니다.
+따라서 이 오류가 발생하지 않으며, Promise가 완료되기 전에 변경한 내용은 저장된
+파일에 들어가지 않습니다.
 
 ### 타입
 
 `JsStreamWriter`는 이제 private 필드가 있는 TypeScript 클래스이므로 같은 모양의
 객체 리터럴을 할당할 수 없습니다. `getFormat()`은 `string` 대신 유니언 타입
-`WorkbookFormat`을 반환합니다. `writeRow`, `writeRows`, `writeRowWithStyle`은
-기존 워크북 메서드와 마찬가지로 값 객체의 자체 속성만 읽습니다.
+`WorkbookFormat`을 반환합니다.
+
+### 셀 값과 배열
+
+셀을 쓰는 `Workbook`과 스트림 라이터의 메서드는 값 객체의 자체 속성만 읽으며,
+상속된 getter를 실행하지 않습니다. 1.2에서는 스트림 라이터가 상속된 속성도
+사용했고, 워크북 메서드는 상속된 `type`을 읽은 다음에 객체를 거부했습니다.
+
+이 메서드들은 배열을 인덱스로 읽습니다. 1.2에서는 `setCellValues`,
+`setRowValues`, `setSheetData`가 배열의 `map` 메서드를 호출했으므로 재정의한
+`map`이 값을 바꿀 수 있었고, 자체 `map` 메서드가 있는 객체도 받았습니다. 이제
+배열이 아닌 값은 `TypeError`를 던집니다. 타입 배열과 빠진 요소가 있는 배열은
+이전처럼 실패하지만 메시지가 달라졌습니다.
 
 
 CLI

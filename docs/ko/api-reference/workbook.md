@@ -73,10 +73,12 @@ await wb.save("output.xlsx");
 > **참고(Node.js):** `wb.save(path)`는 비동기이며 `Promise<void>`를 반환합니다.
 > 동기 실행이 필요하면 `wb.saveSync(path)`를 사용하세요.
 
-워크북의 비동기 저장이 진행 중일 때 워크북을 변경하는 메서드를 호출하면
-`workbook has an async save operation in progress` 오류를 던집니다.
-`getComments`와 `getFormControls`도 워크북에 파트를 로드할 수 있으므로 같은
-오류를 던집니다. 그 밖의 getter와 추가 저장은 정상적으로 동작합니다.
+`@sheetkit/node`에서는 워크북의 비동기 저장이 진행 중일 때 워크북을 변경하는
+메서드를 호출하면 `workbook has an async save operation in progress` 오류를
+던집니다. `getComments`와 `getFormControls`도 워크북에 파트를 로드할 수 있으므로
+같은 오류를 던집니다. 그 밖의 getter와 추가 저장은 정상적으로 동작합니다.
+`@sheetkit/browser`와 `@sheetkit/wasm`은 저장을 끝낸 뒤에 Promise를 반환하므로
+이 오류가 발생하지 않습니다.
 
 ### `wb.save_with_options(path, limits, options)` / `wb.save(path, limits?, options?)`
 
@@ -421,7 +423,7 @@ wb.save_with_limits("output.xlsx", limits)?;
 **Rust:**
 
 ~~~~ rust
-let mut wb = Workbook::new();
+let wb = Workbook::new();
 // ".xlsm" 확장자에서 형식이 추론됩니다
 wb.save("output.xlsm")?;
 assert_eq!(wb.format(), WorkbookFormat::Xlsm);
@@ -680,10 +682,10 @@ use sheetkit::Workbook;
 let wb = Workbook::open("large.xlsx")?;
 
 // 빌린 리더(`wb` 수명에 종속)
-let mut reader = wb.open_sheet_reader("Sheet1")?;
+let reader = wb.open_sheet_reader("Sheet1")?;
 
 // 소유한 리더(FFI 친화적, `wb` 수명과 무관)
-let mut owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
+let owned_reader = wb.open_sheet_reader_owned("Sheet1")?;
 ~~~~
 
 스트리밍 리더는 다른 읽기 API와 동일한 워크시트 XML 규칙을 적용합니다.
@@ -755,6 +757,7 @@ TypeScript에서는 선택 사항이며 기본값 `"A1"`)에 배치합니다. �
 **Rust:**
 
 ~~~~ rust
+let buf = std::fs::read("rows.bin")?; // written with getRowsBufferV2()
 wb.set_sheet_data_buffer("Sheet1", &buf, "A1")?;
 ~~~~
 

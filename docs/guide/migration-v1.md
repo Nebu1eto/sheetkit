@@ -485,8 +485,9 @@ temporary file behind.
 Request durability when the file must survive a power loss:
 
 ~~~~ rust
-use sheetkit::{SaveLimits, SaveOptions};
+use sheetkit::{SaveLimits, SaveOptions, Workbook};
 
+let workbook = Workbook::new();
 workbook.save_with_options("output.xlsx", SaveLimits::default(), SaveOptions { durable: true })?;
 ~~~~
 

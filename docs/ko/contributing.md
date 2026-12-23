@@ -280,7 +280,9 @@ SheetKit은 테스트 주도 개발(TDD) 방식을 따릅니다.
     규칙, `scripts`, `examples/node`, `benchmarks/node`, `docs/.vitepress`의
     타입 검사를 통과합니다.
  -  [ ] `pnpm check:snippets`: `README.md`와 영어 문서의 Rust 코드 조각을
-    컴파일합니다. 코드 조각이나 공개 Rust API를 바꿨을 때 실행하세요.
+    컴파일하며, 오류나 경고가 있으면 실패합니다. 코드 조각이나 공개 Rust API를
+    바꿨을 때 실행하세요. `fn main`이 없는 블록은 같은 페이지의 앞선 블록에서
+    정의한 값 가운데 스크립트의 `contextValues`에 있는 값을 사용할 수 있습니다.
     컴파일하지 않아야 하는 블록은 `rust,ignore`로 표시합니다.
  -  [ ] `pnpm lint:md`: Markdown 린트 및 포매팅 검사(`hongdown --check`)를
     통과합니다.

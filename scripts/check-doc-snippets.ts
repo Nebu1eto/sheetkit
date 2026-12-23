@@ -5,13 +5,19 @@
  * Run from the repository root: `node scripts/check-doc-snippets.ts`. Writes
  * each `rust` code block of README.md and the user documentation to its own
  * binary in a scratch package under target/doc-snippets and runs `cargo check` on them. Prints
- * each compiler error with its position in the Markdown file and exits with
- * status 1 when a snippet does not compile.
+ * each compiler error and warning with its position in the Markdown file and
+ * exits with status 1 when a snippet has one, or when cargo fails for another
+ * reason.
  *
- * Not compiled: blocks marked `rust,ignore`, blocks with a `...` placeholder,
- * lists of function signatures, and blocks that use a crate in `otherCrates`.
- * A value that only the surrounding text defines is not an error; the other
- * errors of such a block still are.
+ * A block with a `main` function, or one that holds only items, compiles as it
+ * is written. Any other block is a fragment. It compiles as the body of a
+ * function with `use sheetkit::*`, and may use the values of `contextValues`
+ * that an earlier Rust block of the same page defines with `let`. Every other
+ * missing name is an error.
+ *
+ * Not compiled: blocks marked `rust,ignore`, and, unless they have a `main`
+ * function, blocks with a `...` placeholder, lists of function signatures, and
+ * blocks that use a crate in `otherCrates`. The output lists these excerpts.
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -25,14 +31,30 @@ const targetDir = resolve(env.CARGO_TARGET_DIR ?? 'target');
 /** Crates that snippets show but SheetKit does not depend on. */
 const otherCrates = ['chrono'];
 
+/**
+ * The values that a fragment may take from an earlier Rust block of its page,
+ * and their types. A name that no fragment needs is an error.
+ */
+const contextValues = new Map([
+  ['wb', 'sheetkit::Workbook'],
+  ['sw', 'sheetkit::StreamWriter'],
+  ['style_id', 'u32'],
+  ['comment_id', 'String'],
+  ['runs', 'Vec<sheetkit::RichTextRun>'],
+]);
+
 /** Return types to try for a snippet that has no `main` of its own. */
 const resultTypes = ['std::result::Result<(), Box<dyn std::error::Error>>', 'sheetkit::Result<()>'];
 
 interface Snippet {
+  /** The name of its binary. */
+  name: string;
   file: string;
   /** The line of the opening fence, from 1. */
   line: number;
   body: string;
+  /** The names in `contextValues` that the block takes from the page. */
+  context: string[];
 }
 
 /** The fields read from a line of `cargo check --message-format json`. */
@@ -43,61 +65,116 @@ interface CargoMessage {
     level: string;
     message: string;
     code: { code: string } | null;
-    spans: { line_start: number; is_primary: boolean }[];
+    spans: { file_name: string; line_start: number; is_primary: boolean }[];
   };
+}
+
+/** Reports whether a block names a value itself, or a field, method, or path. */
+function usesValue(body: string, name: string): boolean {
+  return new RegExp(`(?<![\\w.:])${name}(?!\\w|\\s*:)`).test(body);
+}
+
+function definesValue(body: string, name: string): boolean {
+  return new RegExp(`\\blet (?:mut )?${name}\\b`).test(body);
 }
 
 /** Returns the `rust` blocks of a Markdown file that are meant to compile. */
 function readSnippets(file: string): Snippet[] {
   const text = readFileSync(file, 'utf8');
   const fences = text.matchAll(/^( *)(~{3,}|`{3,}) *(\S+)[^\n]*\n(.*?)^\1\2 *$/gms);
+  const defined = new Set<string>();
   const snippets: Snippet[] = [];
 
   for (const fence of fences) {
     const [, indent = '', , info = '', block = ''] = fence;
 
-    if (info !== 'rust') continue;
+    if (!/^rust(?:,|$)/.test(info) || info === 'rust,ignore') continue;
 
     const body = block
       .split('\n')
       .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
       .join('\n');
 
-    snippets.push({ file, line: text.slice(0, fence.index).split('\n').length, body });
+    const names = [...contextValues.keys()];
+
+    const context = names.filter(
+      (name) => defined.has(name) && usesValue(body, name) && !definesValue(body, name),
+    );
+
+    for (const name of names) {
+      if (definesValue(body, name)) defined.add(name);
+    }
+
+    const line = text.slice(0, fence.index).split('\n').length;
+    const name = `${file}_${line}`.replaceAll(/\W+/g, '_');
+
+    snippets.push({ name, file, line, body, context });
   }
 
   return snippets;
 }
 
+function hasMain({ body }: Snippet): boolean {
+  return /\bfn main\s*\(/.test(body);
+}
+
+/** Reports whether every statement of a block is an item, such as a function. */
+function hasOnlyItems({ body }: Snippet): boolean {
+  const item =
+    /^(?:\/\/|#\[|[)}]|(?:pub|use|fn|async|unsafe|struct|enum|impl|trait|type|const|static|mod)\b)/;
+
+  return body.split('\n').every((line) => line === '' || line.startsWith(' ') || item.test(line));
+}
+
 /** Reports whether a snippet is an excerpt that cannot compile by design. */
-function isExcerpt({ body }: Snippet): boolean {
-  const code = body.replaceAll(/\/\/.*$/gm, '');
+function isExcerpt(snippet: Snippet): boolean {
+  const code = snippet.body.replaceAll(/"(?:\\.|[^"\\])*"/g, '""').replaceAll(/\/\/.*$/gm, '');
+
   const signature = /^\s*(?:pub )?fn [^{}]*;\s*$/m;
 
   return (
-    code.includes('...') ||
-    signature.test(code) ||
-    otherCrates.some((name) => new RegExp(`\\b${name}::`).test(code))
+    !hasMain(snippet) &&
+    (code.includes('...') ||
+      signature.test(code) ||
+      otherCrates.some((name) => new RegExp(`\\b${name}::`).test(code)))
   );
 }
 
 /** Returns the source of the binary for a snippet, and the lines put before it. */
-function wrap({ body }: Snippet, resultType: string) {
-  if (/\bfn main\s*\(/.test(body)) return { source: body, offset: 0 };
+function wrap(snippet: Snippet, resultType: string) {
+  const { body, context } = snippet;
 
-  const usesWorkbook = /\bwb\b/.test(body) && !/\blet (?:mut )?wb\b/.test(body);
+  if (hasMain(snippet)) return { source: body, offset: 0 };
 
+  // Nothing calls the items that the block shows.
+  if (hasOnlyItems(snippet)) {
+    return { source: `#![allow(dead_code)]\n${body}\nfn main() {}\n`, offset: 1 };
+  }
+
+  // Only some fragments change the workbook that they are given.
+  const parameters = context.map(
+    (name) => `#[allow(unused_mut)] mut ${name}: ${contextValues.get(name)}`,
+  );
+
+  // A fragment may bind a result to show its type or name and leave the use to
+  // the reader. No other lint is allowed for the code of the documentation.
   const header = [
-    'use sheetkit::*;',
-    'fn main() {}',
-    `fn snippet() -> ${resultType} {`,
-    usesWorkbook ? 'let mut wb: sheetkit::Workbook = todo!();' : '',
+    '#[allow(unused_imports)] use sheetkit::*;',
+    'fn main() { let _ = snippet; }',
+    '#[allow(unused_variables)]',
+    `fn snippet(${parameters.join(', ')}) -> ${resultType} {`,
   ];
 
-  return { source: `${header.join('\n')}\n${body}\n;Ok(())\n}\n`, offset: header.length };
+  const isStatement = /[;}]\s*$/.test(body.replaceAll(/(?<=^|\s)\/\/.*$/gm, ''));
+  const end = isStatement ? 'Ok(())\n}\n' : ';\nOk(())\n}\n';
+
+  return { source: `${header.join('\n')}\n${body}\n${end}`, offset: header.length };
 }
 
-/** Compiles the snippets and returns the errors of each one that fails. */
+/**
+ * Compiles the snippets and returns the errors and warnings of each one that
+ * has any. Throws when cargo fails and the output of no snippet explains it.
+ */
 function check(snippets: Snippet[], resultType: string): Map<Snippet, string[]> {
   const binDir = join(scratchDir, 'src', 'bin');
 
@@ -112,9 +189,6 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-[lints.rust]
-warnings = "allow"
-
 [dependencies]
 sheetkit = { path = ${JSON.stringify(resolve('crates', 'sheetkit'))}, features = ["encryption"] }
 # Its types are part of the date and time API, so snippets use it directly.
@@ -128,12 +202,11 @@ jiff = "1"
 
   const byName = new Map<string, { snippet: Snippet; offset: number }>();
 
-  for (const [index, snippet] of snippets.entries()) {
-    const name = `snippet_${index}`;
+  for (const snippet of snippets) {
     const { source, offset } = wrap(snippet, resultType);
 
-    writeFileSync(join(binDir, `${name}.rs`), source);
-    byName.set(name, { snippet, offset });
+    writeFileSync(join(binDir, `${snippet.name}.rs`), source);
+    byName.set(snippet.name, { snippet, offset });
   }
 
   const cargo = spawnSync(
@@ -142,8 +215,10 @@ jiff = "1"
     { cwd: scratchDir, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024 },
   );
 
-  const errors = new Map<Snippet, string[]>();
-  let reported = 0;
+  const problems = new Map<Snippet, string[]>();
+  /** The snippets that compiled, and those with an error that says why not. */
+  const explained = new Set<Snippet>();
+  const otherErrors: string[] = [];
 
   for (const line of (cargo.stdout ?? '').split('\n')) {
     if (!line.startsWith('{')) continue;
@@ -152,34 +227,56 @@ jiff = "1"
     const { reason, target, message } = JSON.parse(line) as CargoMessage;
     const entry = byName.get(target?.name ?? '');
 
-    if (reason !== 'compiler-message' || entry == null || message?.level !== 'error') continue;
+    if (reason === 'compiler-artifact' && entry != null) explained.add(entry.snippet);
 
-    reported += 1;
+    if (reason !== 'compiler-message' || message == null) continue;
 
-    const span = message.spans.find((candidate) => candidate.is_primary);
+    const isError = message.level.startsWith('error');
 
-    // "aborting due to ..." has no position.
-    if (span == null) continue;
+    if (!isError && message.level !== 'warning') continue;
 
-    const missingValue =
-      ['E0423', 'E0425'].includes(message.code?.code ?? '') &&
-      message.message.startsWith('cannot find value');
-
-    if (missingValue) continue;
+    if (entry == null) {
+      if (isError) otherErrors.push(message.message);
+      continue;
+    }
 
     const { snippet, offset } = entry;
-    const position = `${snippet.file}:${snippet.line + span.line_start - offset}`;
-    const code = message.code == null ? '' : `[${message.code.code}]`;
-    const list = errors.get(snippet) ?? [];
 
-    list.push(`${position}: error${code}: ${message.message}`);
-    errors.set(snippet, list);
+    // These lines only count the messages before them.
+    if (/^(?:aborting due to|\d+ warnings? emitted)/.test(message.message)) continue;
+
+    if (isError) explained.add(snippet);
+
+    const span = message.spans.find(
+      (candidate) => candidate.is_primary && candidate.file_name.endsWith(`${snippet.name}.rs`),
+    );
+
+    const position = snippet.line + (span == null ? 0 : span.line_start - offset);
+    const code = message.code == null ? '' : `[${message.code.code}]`;
+    const list = problems.get(snippet) ?? [];
+
+    list.push(`${snippet.file}:${position}: ${message.level}${code}: ${message.message}`);
+    problems.set(snippet, list);
   }
 
-  // A failure without a snippet error means that the check itself is broken.
-  assert(cargo.status === 0 || reported > 0, `cargo check failed:\n${cargo.stderr}`);
+  const unexplained = snippets.filter((snippet) => !explained.has(snippet));
+  const allCompiled = snippets.every((snippet) => explained.has(snippet) && !problems.has(snippet));
 
-  return errors;
+  assert(
+    cargo.error == null &&
+      otherErrors.length === 0 &&
+      unexplained.length === 0 &&
+      (cargo.status === 0 || (cargo.status != null && !allCompiled)),
+    [
+      `cargo check failed outside the snippets (status ${cargo.status}, signal ${cargo.signal})`,
+      ...(cargo.error == null ? [] : [cargo.error.message]),
+      ...otherErrors,
+      ...unexplained.map(({ file, line }) => `${file}:${line}: not compiled`),
+      cargo.stderr ?? '',
+    ].join('\n'),
+  );
+
+  return problems;
 }
 
 // contributing.md and architecture.md show internal code, not the public API.
@@ -190,7 +287,8 @@ const files = globSync([
 ]).toSorted();
 
 const all = files.flatMap((file) => readSnippets(file));
-const snippets = all.filter((snippet) => !isExcerpt(snippet));
+const excerpts = all.filter((snippet) => isExcerpt(snippet));
+const snippets = all.filter((snippet) => !excerpts.includes(snippet));
 
 assert(snippets.length > 0, 'found no Rust snippet; run this from the repository root');
 
@@ -201,25 +299,36 @@ for (const [index, resultType] of resultTypes.entries()) {
 
   if (pending.length === 0) break;
 
-  const errors = check(pending, resultType);
+  const problems = check(pending, resultType);
 
-  // Keep the errors of the first return type for a snippet that never compiles.
+  // Keep the messages of the first return type for a snippet that never compiles.
   failures =
-    index === 0 ? errors : new Map([...failures].filter(([snippet]) => errors.has(snippet)));
+    index === 0 ? problems : new Map([...failures].filter(([snippet]) => problems.has(snippet)));
 }
 
 // cargo reports the binaries in no fixed order.
 for (const snippet of snippets) {
-  for (const error of failures.get(snippet) ?? []) {
-    console.error(error);
+  for (const problem of failures.get(snippet) ?? []) {
+    console.error(problem);
   }
 }
 
-const skipped = all.length - snippets.length;
+for (const { file, line } of excerpts) console.log(`${file}:${line}: excerpt, not compiled`);
 
-console.log(`${snippets.length} Rust snippets checked, ${skipped} excerpts skipped`);
+for (const name of contextValues.keys()) {
+  const count = snippets.filter(({ context }) => context.includes(name)).length;
+
+  console.log(`${count} fragments take ${name} from an earlier block`);
+
+  if (count === 0) {
+    console.error(`no fragment takes ${name}; remove it from contextValues`);
+    process.exitCode = 1;
+  }
+}
+
+console.log(`${snippets.length} Rust snippets checked, ${excerpts.length} excerpts skipped`);
 
 if (failures.size > 0) {
-  console.error(`${failures.size} snippets do not compile`);
+  console.error(`${failures.size} snippets do not compile without errors and warnings`);
   process.exitCode = 1;
 }

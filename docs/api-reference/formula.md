@@ -147,7 +147,10 @@ wb.calculateAll();
 
 Circular references return `Error::CircularReference`
 (`circular reference detected at ...`). `calculate_all` / `calculateAll` counts
-the references of every branch, so `IF(FALSE,A1,1)` in `A1` is circular. `ROW`,
+the references of every branch, so `IF(FALSE,A1,1)` in `A1` is circular. When a
+function such as `SUM` takes its range from `INDEX`, constant row and column
+numbers count as if the selected range were written. With calculated numbers,
+only the cells that are read can make a cycle. `ROW`,
 `ROWS`, `COLUMN`, and `COLUMNS` do not depend on the cells of their reference.
 A chain of formula cells can have any length; within one formula, evaluation
 recursion is capped at 1,024 levels. On WebAssembly, a weighted stack cap

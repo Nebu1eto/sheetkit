@@ -174,6 +174,9 @@ reference would leave the grid.
     `calculateAll` reported a circular reference and calculated nothing. The
     reference can come from `INDEX`: `ROW(INDEX(A1:A2,2))` is 2, where 1.2 gave
     `#VALUE!`.
+ -  A range that `INDEX` selects for another function no longer depends on the
+    rest of its table: `SUM(INDEX(D1:D9,1))` in `D4` is calculated. In 1.2,
+    `calculate_all` / `calculateAll` reported a circular reference.
  -  Function prefixes `_xlfn.` and `_xlws.` are ignored.
  -  `evaluate_formula` evaluates every referenced formula once, and a chain of
     formula cells can have any length, also on WebAssembly.
@@ -411,9 +414,9 @@ states, custom views, and extension rules. Pivot tables are still not updated.
     part there.
     [What row and column edits update](../api-reference/row-column.md#what-row-and-column-edits-update)
     lists the exceptions for ranges that already end at the edge.
- -  The first visible cell of a view moves with its row or column. Inserting
-    rows at the top of a sheet therefore leaves the view on the old first row.
-    In 1.2 the view stayed at the same address.
+ -  A first visible cell that the file stores for a view (`topLeftCell`) moves
+    with its row or column. In 1.2 it stayed at the same address. A view
+    without a stored cell starts at `A1` before and after the edit.
  -  The location in a link to another file, as in `other.xlsx#Sheet1!A5`,
     stays. In 1.2 it moved with the edited sheet.
  -  An entry whose cells are all removed goes away, including sparklines.
@@ -556,17 +559,33 @@ as they are.
 
 ### Calls during an asynchronous save
 
-While `save`, `writeBuffer`, or `saveWithPassword` is pending, every method that
-changes the workbook throws `workbook has an async save operation in progress`.
-`getComments` and `getFormControls` throw it too. Other reads work.
+In `@sheetkit/node`, while the promise of `save`, `writeBuffer`, or
+`saveWithPassword` is pending, every method that changes the workbook throws
+`workbook has an async save operation in progress`. `getComments` and
+`getFormControls` throw it too. Other reads work.
+
+`@sheetkit/browser` and `@sheetkit/wasm` finish the save before they return the
+promise. No call throws this error there, and a change made while the promise is
+pending is not in the saved file.
 
 ### Types
 
 `JsStreamWriter` is now a TypeScript class with a private field, so an object
 literal of the same shape is not assignable to it. `getFormat()` returns the
-union type `WorkbookFormat` instead of `string`. `writeRow`, `writeRows`, and
-`writeRowWithStyle` read only own properties of value objects, as the workbook
-methods already did.
+union type `WorkbookFormat` instead of `string`.
+
+### Cell values and arrays
+
+The methods of `Workbook` and of the stream writer that write cells read only
+own properties of value objects and run no inherited getter. In 1.2, the stream
+writer also used inherited properties, and the workbook methods read an
+inherited `type` before they rejected the object.
+
+These methods read arrays by index. In 1.2, `setCellValues`, `setRowValues`, and
+`setSheetData` called the `map` method of the array, so an override could
+replace the values, and an object with its own `map` method was accepted. Now
+anything that is not an array throws a `TypeError`. Typed arrays and arrays
+with a missing element still fail, with a different message.
 
 
 CLI

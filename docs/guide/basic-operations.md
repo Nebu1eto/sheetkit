@@ -132,7 +132,7 @@ use sheetkit::Workbook;
 
 fn main() -> sheetkit::Result<()> {
     // Create a new empty workbook with a single "Sheet1"
-    let mut wb = Workbook::new();
+    let wb = Workbook::new();
 
     // Save the workbook to a file
     wb.save("output.xlsx")?;
