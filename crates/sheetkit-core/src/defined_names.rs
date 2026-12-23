@@ -114,6 +114,25 @@ pub(crate) fn defined_names_equal(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 
+/// The form in which a new name is compared with the names of tables and the
+/// defined names. Names that differ only in letter case have the same key, also
+/// when a letter has two lowercase forms, such as the Greek sigma. Use it to
+/// refuse a new name, not to find a stored one.
+pub(crate) fn name_conflict_key(name: &str) -> String {
+    let upper = |c: char| {
+        let mut upper = c.to_uppercase();
+        match (upper.next(), upper.next()) {
+            // The capital of the dotless i is also that of the plain i.
+            (Some(only), None) if c != '\u{131}' => only,
+            _ => c,
+        }
+    };
+    name.chars()
+        .map(upper)
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn r1c1_component_is_valid(component: &str) -> bool {
     component.chars().all(|ch| ch.is_ascii_digit())
         || (component.starts_with('[')

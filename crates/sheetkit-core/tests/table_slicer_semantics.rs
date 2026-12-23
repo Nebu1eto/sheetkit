@@ -292,6 +292,53 @@ fn a_slicer_is_refused_when_a_table_has_the_name_of_its_cache() {
     }
 }
 
+/// The capital sigma has two lowercase letters. The defect: a comparison of
+/// lowercase text took names with them for different names.
+#[test]
+fn new_names_conflict_in_every_lowercase_form() {
+    let sigmas = ["\u{3a3}", "\u{3c3}", "\u{3c2}"];
+    for (stored, new) in sigmas.iter().flat_map(|a| sigmas.map(|b| (*a, b))) {
+        let [stored_name, new_name] = [stored, new].map(|sigma| format!("Slicer_{sigma}"));
+        let new_slicer = slicer(new, "Sales", "Region");
+        let other = table(&new_name, "D1:D4", &["Units"]);
+
+        let mut wb = workbook_for_slicers();
+        wb.add_table("Sheet1", &table(&stored_name, "F1:F4", &["Units"]))
+            .unwrap();
+        for mut wb in with_reopened(wb) {
+            let refusal = message(wb.add_slicer("Dashboard", &new_slicer));
+            assert!(refusal.contains("conflicts with a table name"), "{refusal}");
+            wb.set_defined_name(&new_name, "Sheet1!$A$1", None, None)
+                .unwrap_err();
+            wb.add_table("Sheet1", &other).unwrap_err();
+            assert!(names_of(&wb).is_empty());
+        }
+
+        let mut wb = workbook_for_slicers();
+        wb.set_defined_name(&stored_name, "Sheet1!$A$1", None, None)
+            .unwrap();
+        for mut wb in with_reopened(wb) {
+            let refusal = message(wb.add_slicer("Dashboard", &new_slicer));
+            assert!(refusal.contains("already exists"), "{refusal}");
+            let refusal = message(wb.add_table("Sheet1", &other));
+            assert!(refusal.contains("conflicts with defined name"), "{refusal}");
+            assert_eq!(names_of(&wb).len(), 1);
+        }
+    }
+
+    // Different letters, although one capital or a pair of them is the same.
+    for (stored, new) in [("\u{131}", "i"), ("\u{df}", "ss")] {
+        let mut wb = workbook_for_slicers();
+        wb.add_table(
+            "Sheet1",
+            &table(&format!("Slicer_{stored}"), "F1:F4", &["Units"]),
+        )
+        .unwrap();
+        wb.add_slicer("Dashboard", &slicer(new, "Sales", "Region"))
+            .unwrap();
+    }
+}
+
 #[test]
 fn tables_with_empty_or_repeated_column_names_are_rejected() {
     for (columns, expected) in [

@@ -76,13 +76,14 @@ impl Workbook {
         )
     }
 
-    /// True when `name` equals, ignoring case, the name or display name of a
+    /// True when `name` conflicts, ignoring case, with the name or display name of a
     /// loaded or still-deferred table. Deferred tables are parsed, not
     /// hydrated, so the saved table parts stay untouched.
     pub(crate) fn table_name_taken(&self, name: &str) -> bool {
-        let lower = name.to_lowercase();
+        use crate::defined_names::name_conflict_key;
+        let key = name_conflict_key(name);
         let matches = |table: &sheetkit_xml::table::TableXml| {
-            table.name.to_lowercase() == lower || table.display_name.to_lowercase() == lower
+            name_conflict_key(&table.name) == key || name_conflict_key(&table.display_name) == key
         };
         if self.tables.iter().any(|(_, table, _)| matches(table)) {
             return true;

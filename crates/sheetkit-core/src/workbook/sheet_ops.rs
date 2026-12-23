@@ -1508,12 +1508,12 @@ impl Workbook {
             let base_name = format!("{}_Copy", table.name);
             let mut name = base_name.clone();
             let mut suffix = 2usize;
-            while taken_names.contains(&name.to_lowercase()) {
+            while taken_names.contains(&crate::defined_names::name_conflict_key(&name)) {
                 name = format!("{base_name}{suffix}");
                 suffix += 1;
             }
             crate::table::validate_table_name("table name", &name)?;
-            taken_names.insert(name.to_lowercase());
+            taken_names.insert(crate::defined_names::name_conflict_key(&name));
             table.name = name.clone();
             table.display_name = name;
             cloned.push((path, table));
@@ -1736,14 +1736,15 @@ impl Workbook {
             .collect();
     }
 
-    /// Lowercased names already used by tables (name and display name),
+    /// Conflict keys of the names already used by tables (name and display name),
     /// including deferred table parts, and by defined names. These share one
     /// case-insensitive namespace.
     fn taken_table_names(&self) -> std::collections::HashSet<String> {
+        use crate::defined_names::name_conflict_key;
         let mut taken = std::collections::HashSet::new();
         for (_, table, _) in &self.tables {
-            taken.insert(table.name.to_lowercase());
-            taken.insert(table.display_name.to_lowercase());
+            taken.insert(name_conflict_key(&table.name));
+            taken.insert(name_conflict_key(&table.display_name));
         }
         if let Some(entries) = self
             .deferred_parts
@@ -1753,13 +1754,13 @@ impl Workbook {
                 if let Ok(table) =
                     sheetkit_xml::table::parse_table_xml(&String::from_utf8_lossy(bytes))
                 {
-                    taken.insert(table.name.to_lowercase());
-                    taken.insert(table.display_name.to_lowercase());
+                    taken.insert(name_conflict_key(&table.name));
+                    taken.insert(name_conflict_key(&table.display_name));
                 }
             }
         }
         for defined in crate::defined_names::get_all_defined_names(&self.workbook_xml) {
-            taken.insert(defined.name.to_lowercase());
+            taken.insert(name_conflict_key(&defined.name));
         }
         taken
     }

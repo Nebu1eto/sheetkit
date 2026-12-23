@@ -47,6 +47,7 @@ impl Workbook {
         }
 
         let cache_name = crate::slicer::slicer_cache_name(&config.name);
+        let cache_key = crate::defined_names::name_conflict_key(&cache_name);
         if self
             .workbook_xml
             .defined_names
@@ -54,7 +55,7 @@ impl Workbook {
             .is_some_and(|names| {
                 names.defined_names.iter().any(|defined| {
                     defined.local_sheet_id.is_none()
-                        && crate::defined_names::defined_names_equal(&defined.name, &cache_name)
+                        && crate::defined_names::name_conflict_key(&defined.name) == cache_key
                 })
             })
         {

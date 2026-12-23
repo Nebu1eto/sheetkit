@@ -25,6 +25,7 @@ impl Workbook {
     /// totals label or function, the label or `SUBTOTAL` formula is written into
     /// the last row of `config.range`, which is the totals row.
     pub fn add_table(&mut self, sheet: &str, config: &crate::table::TableConfig) -> Result<()> {
+        use crate::defined_names::name_conflict_key;
         use crate::workbook::aux::AuxCategory;
 
         crate::table::validate_table_config(config)?;
@@ -36,11 +37,8 @@ impl Workbook {
         // Table names share one case-insensitive namespace with every other
         // table name, table display name, and defined name in the workbook.
         let display_name = crate::table::effective_display_name(config);
-        let new_names = [config.name.to_lowercase(), display_name.to_lowercase()];
-        let collides = |existing: &str| {
-            let existing = existing.to_lowercase();
-            new_names.contains(&existing)
-        };
+        let new_names = [config.name.as_str(), display_name].map(name_conflict_key);
+        let collides = |existing: &str| new_names.contains(&name_conflict_key(existing));
         if self
             .tables
             .iter()
