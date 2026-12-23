@@ -604,3 +604,80 @@ fn rank_and_mode_compare_exact_numbers() {
         ],
     );
 }
+
+/// A formula with a stored result that is no longer right.
+fn stale(formula: &str) -> CellValue {
+    CellValue::Formula {
+        expr: formula.to_string(),
+        result: Some(Box::new(number(999.0))),
+    }
+}
+
+#[test]
+fn lookup_follows_formulas_beyond_its_result_vector() {
+    let mut wb = Workbook::new();
+    set(&mut wb, "A1", stale("LOOKUP(3,D1:D3,F1:F2)"));
+    set(&mut wb, "A2", stale("LOOKUP(2,D1:D3,F5)"));
+    set(&mut wb, "A3", stale("LOOKUP(3,D1:D3,INDEX(F1:F2,2))"));
+    // The cells after C4 include this one, which the result does not need.
+    set(&mut wb, "D4", stale("LOOKUP(1,D1:D3,C4)"));
+    set(&mut wb, "B1", stale("A1+A2"));
+    for row in 1..=3 {
+        set(&mut wb, &format!("D{row}"), f64::from(row));
+    }
+    set(&mut wb, "C4", 7.0);
+    set(&mut wb, "F3", stale("F9*10"));
+    set(&mut wb, "G5", stale("F9*100"));
+    set(&mut wb, "H2", stale("F9*1000"));
+    set(&mut wb, "F9", stale("D3"));
+    wb.calculate_all().unwrap();
+    for (cell, expected) in [
+        ("A1", 30.0),
+        ("A2", 300.0),
+        ("A3", 3000.0),
+        ("B1", 330.0),
+        ("D4", 7.0),
+    ] {
+        assert_eq!(cached(&wb, cell), number(expected), "{cell}");
+    }
+
+    // The same formulas in a file, where they come with their stored results.
+    set(&mut wb, "D3", 3.5);
+    let mut wb = Workbook::open_from_buffer(&wb.save_to_buffer().unwrap()).unwrap();
+    wb.calculate_all().unwrap();
+    // 3 now finds the second key, whose result is in the blank F2.
+    assert_eq!(cached(&wb, "A1"), number(0.0));
+    assert_eq!(cached(&wb, "A2"), number(350.0));
+}
+
+#[test]
+fn lookup_beyond_its_result_vector_can_be_a_cycle() {
+    for (vector, cell) in [("F1:F2", "F3"), ("F1", "H1"), ("Sheet1!F1:F1", "H1")] {
+        let mut wb = Workbook::new();
+        for row in 1..=3 {
+            set(&mut wb, &format!("D{row}"), f64::from(row));
+        }
+        set(&mut wb, "A1", stale(&format!("LOOKUP(3,D1:D3,{vector})")));
+        set(&mut wb, cell, stale("A1+1"));
+        assert!(
+            matches!(wb.calculate_all(), Err(Error::CircularReference { .. })),
+            "{vector}"
+        );
+        // Another key reads another cell.
+        set(&mut wb, "D3", 9.0);
+        wb.calculate_all().unwrap();
+    }
+}
+
+#[test]
+fn one_cell_is_a_table_for_lookups() {
+    let mut wb = Workbook::new();
+    set(&mut wb, "A1", stale("MATCH(1,D1,0)"));
+    set(&mut wb, "A2", stale("VLOOKUP(5,D1,1)"));
+    set(&mut wb, "A3", stale("HLOOKUP(0,D1,1,FALSE)"));
+    set(&mut wb, "D1", 1.0);
+    wb.calculate_all().unwrap();
+    assert_eq!(cached(&wb, "A1"), number(1.0));
+    assert_eq!(cached(&wb, "A2"), number(1.0));
+    assert_eq!(cached(&wb, "A3"), error("#N/A"));
+}

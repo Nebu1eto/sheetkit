@@ -85,9 +85,6 @@ fn formulas_that_need_array_evaluation_keep_their_cached_values() {
         "MODE(B1:B9*0)",
         "IRR(B1:B9-3)",
         "ROWS(B1:B9*1)",
-        // One cell as the table of a lookup.
-        "MATCH(\"y\",A1,0)",
-        "INDEX(B1,1)",
         // A range that reaches the function around it through another node.
         "VLOOKUP(\"x\",IF(TRUE,A1:B9,A1:B3),2,FALSE)",
         "SUM(IF(TRUE,B1:B9,B1:B3))",
@@ -113,6 +110,9 @@ fn ordinary_formulas_with_ranges_are_still_calculated() {
         ("SUMIFS(B1:B9,A1:A9,\"x\",B1:B9,\">2\")", number(5.0)),
         ("ROWS(B1:B9)+ROW(B7)+COLUMNS(B1)", number(17.0)),
         ("MATCH(1,#REF!,0)", error("#REF!")),
+        // One cell as the table of a lookup.
+        ("MATCH(\"y\",A1,0)", number(1.0)),
+        ("INDEX(B1,1)", number(1.0)),
         // Implicit intersection finds no cell in these rows.
         ("SUM(B1:B9*2)", error("#VALUE!")),
         ("ABS(B1:B9)", error("#VALUE!")),

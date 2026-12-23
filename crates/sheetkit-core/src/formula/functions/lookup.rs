@@ -7,7 +7,8 @@ use crate::formula::ast::{CellReference, Expr};
 use std::cmp::Ordering;
 
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_string, compare_keys, range_area, CellArea, Evaluator, RangeView, Run,
+    blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, equal_by_character, range_area,
+    CellArea, Evaluator, RangeView, Run,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
@@ -19,25 +20,19 @@ use crate::formula::functions::{
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
-/// Extract (start, end) CellReference pair from a Range expression.
+/// The corners of a reference, which for one cell are the same.
 fn extract_range(expr: &Expr) -> Result<(&CellReference, &CellReference)> {
     match expr {
         Expr::Range { start, end } => Ok((start, end)),
+        Expr::CellRef(cell) => Ok((cell, cell)),
         _ => Err(Error::FormulaError(
             "expected a range reference".to_string(),
         )),
     }
 }
 
-/// Read a range, or the cells that an INDEX call selects, and return
-/// (values, num_cols, num_rows).
-fn read_range(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, usize, usize)> {
-    let (values, area) = read_table(expr, ctx)?;
-    Ok((values, area.width() as usize, area.height() as usize))
-}
-
-/// Read a range, or the cells that an INDEX call selects, with its place on
-/// the sheet.
+/// Read a range, one cell, or the cells that an INDEX call selects, with the
+/// place on the sheet.
 fn read_table(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, CellArea)> {
     let resolved = ctx.resolve_index(expr)?;
     let expr = resolved.as_deref().unwrap_or(expr);
@@ -56,32 +51,155 @@ fn table_area(start: &CellReference, end: &CellReference) -> Result<CellArea> {
     range_area(start, end).ok_or_else(|| Error::FormulaError("#REF!".to_string()))
 }
 
-/// The walk index of the last position, in `runs` order, whose value
-/// compares to `lookup`, by [`compare_keys`], other than `skip`; with
-/// `stop_early`, the walk ends at the first value that compares as `skip`.
-/// Blank cells are passed over, as in Excel's approximate lookups.
-fn last_not<'v>(
-    runs: impl Iterator<Item = Run<'v>>,
-    lookup: &CellValue,
-    skip: Ordering,
-    stop_early: bool,
-) -> Option<u64> {
-    let mut best = None;
-    for run in runs {
-        let Run::Value { index, value } = run else {
-            continue;
-        };
-        if compare_keys(value, lookup) != skip {
-            best = Some(index);
-        } else if stop_early {
-            break;
+/// The type of a lookup key. An approximate lookup compares only keys of the
+/// type of the lookup value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyType {
+    Number,
+    Text,
+    Logical,
+}
+
+impl KeyType {
+    /// The type of `value`, or `None` for a blank or an error.
+    fn of(value: &CellValue) -> Option<Self> {
+        match value {
+            CellValue::Number(_) | CellValue::Date(_) => Some(Self::Number),
+            CellValue::String(_) | CellValue::RichString(_) => Some(Self::Text),
+            CellValue::Bool(_) => Some(Self::Logical),
+            CellValue::Formula { result, .. } => result.as_deref().and_then(Self::of),
+            CellValue::Empty | CellValue::Error(_) => None,
         }
     }
-    best
+}
+
+/// The keys of a lookup: `count` positions of `values`, `step` apart from the
+/// first one.
+struct Keys<'v> {
+    values: &'v RangeView,
+    step: u64,
+    count: u64,
+}
+
+impl<'v> Keys<'v> {
+    /// The keys in the first column of `values`, which has `area`.
+    fn first_column(values: &'v RangeView, area: CellArea) -> Self {
+        Self {
+            values,
+            step: area.width(),
+            count: area.height(),
+        }
+    }
+
+    /// The keys in the first row of `values`, which has `area`.
+    fn first_row(values: &'v RangeView, area: CellArea) -> Self {
+        Self {
+            values,
+            step: 1,
+            count: area.width(),
+        }
+    }
+
+    /// Walks the keys from the position `from` up to and without `end`, whose
+    /// indices count from `from`.
+    fn runs(&self, from: u64, end: u64) -> impl Iterator<Item = Run<'v>> {
+        let to = end
+            .checked_sub(1)
+            .map_or(0, |last| last.saturating_mul(self.step) + 1);
+        self.values
+            .runs_in(from.saturating_mul(self.step), to, self.step)
+    }
+
+    /// Every key.
+    fn all(&self) -> impl Iterator<Item = Run<'v>> {
+        self.runs(0, self.count)
+    }
+
+    /// The key that Excel finds for `lookup` in ascending keys: the last of the
+    /// adjacent keys that are equal to it, or else one that is smaller.
+    ///
+    /// A binary search, whose result on keys in another order depends on the
+    /// keys that it visits. When the middle key has another type, the next one
+    /// of the right type takes its place, and the part to the left follows when
+    /// there is none.
+    fn ascending(&self, lookup: &CellValue) -> Option<u64> {
+        let key_type = KeyType::of(lookup);
+        let (mut low, mut end) = (0, self.count);
+        let mut smaller = None;
+        while low < end {
+            let middle = low + (end - low - 1) / 2;
+            let candidate = self.runs(middle, end).find_map(|run| match run {
+                Run::Value { index, value } if KeyType::of(value) == key_type => {
+                    Some((middle + index, value))
+                }
+                _ => None,
+            });
+            let Some((position, value)) = candidate else {
+                end = middle;
+                continue;
+            };
+            match compare_keys(value, lookup) {
+                Ordering::Less => {
+                    smaller = Some(position);
+                    low = position + 1;
+                }
+                Ordering::Equal => return Some(self.last_equal(position, lookup)),
+                Ordering::Greater => end = middle,
+            }
+        }
+        smaller
+    }
+
+    /// The last of the adjacent keys from `position` on that equal `lookup`, as
+    /// the one there does.
+    fn last_equal(&self, position: u64, lookup: &CellValue) -> u64 {
+        let key_type = KeyType::of(lookup);
+        let equal = |run: &Run<'_>| match run {
+            Run::Value { value, .. } => {
+                KeyType::of(value) == key_type && compare_keys(value, lookup).is_eq()
+            }
+            Run::Empty => false,
+        };
+        let following = self.runs(position + 1, self.count).take_while(equal);
+        position + following.count() as u64
+    }
+
+    /// The key that Excel finds for `lookup` in descending keys: the first equal
+    /// one, or else the last one before the first smaller key.
+    fn descending(&self, lookup: &CellValue) -> Option<u64> {
+        let key_type = KeyType::of(lookup);
+        let mut larger = None;
+        for run in self.all() {
+            let Run::Value { index, value } = run else {
+                continue;
+            };
+            if KeyType::of(value) != key_type {
+                continue;
+            }
+            match compare_keys(value, lookup) {
+                Ordering::Less => break,
+                Ordering::Equal => return Some(index),
+                Ordering::Greater => larger = Some(index),
+            }
+        }
+        larger
+    }
+}
+
+/// Whether `key` is the value `lookup` of an exact lookup. Text compares
+/// character by character.
+fn same_key(key: &CellValue, lookup: &CellValue) -> bool {
+    match (key, lookup) {
+        (CellValue::String(key), CellValue::String(lookup)) => equal_by_character(key, lookup),
+        _ if is_text(key) && is_text(lookup) => {
+            equal_by_character(&coerce_to_string(key), &coerce_to_string(lookup))
+        }
+        _ => compare_keys(key, lookup).is_eq(),
+    }
 }
 
 /// The walk index of the first position, in `runs` order, whose value
-/// equals `lookup`, by [`compare_keys`]. A blank cell equals nothing. A text
+/// equals `lookup`, by [`same_key`]. A blank cell equals nothing. A text
 /// `lookup` with `*`, `?`, or `~` is a wildcard pattern that only text cells
 /// match.
 fn first_equal<'v>(
@@ -95,7 +213,7 @@ fn first_equal<'v>(
             continue;
         };
         let matched = match &pattern {
-            None => compare_keys(value, lookup) == Ordering::Equal,
+            None => same_key(value, lookup),
             Some(pattern) if is_text(value) => {
                 let (text, prepaid_bytes) = cell_value_as_wildcard_text(value, ctx)?;
                 wildcard_match_with_prepaid(&text, pattern, prepaid_bytes, ctx)?
@@ -112,70 +230,66 @@ fn first_equal<'v>(
 /// VLOOKUP(lookup_value, table_array, col_index_num, \[range_lookup\]); a
 /// blank lookup value means 0, and blank keys never match. An exact lookup
 /// of a text value honours the wildcards `*` and `?` and the escape `~`.
+/// `col_index_num` matters only once a row is found.
 pub fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("VLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
-    let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let col_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
-    let range_lookup = if args.len() > 3 {
-        match ctx.eval_expr(&args[3])? {
-            CellValue::Bool(b) => b,
-            v => ctx.number(&v)? != 0.0,
-        }
-    } else {
-        true
+    let (values, area) = read_table(&args[1], ctx)?;
+    let col_index = ctx.eval_number(&args[2])?;
+    let keys = Keys::first_column(&values, area);
+    let Some(row) = table_line(&keys, &lookup_val, args.get(3), ctx)? else {
+        return Ok(CellValue::Error("#N/A".to_string()));
     };
-
-    if col_index < 1 || col_index > num_cols {
-        return Ok(CellValue::Error("#REF!".to_string()));
-    }
-
-    let width = num_cols as u64;
-    let first_column = values.runs_in(0, values.len(), width);
-    debug_assert_eq!(values.len() / width, num_rows as u64);
-    let row = if range_lookup {
-        // Approximate match: the last row up to the first first-column
-        // value greater than lookup_val.
-        last_not(first_column, &lookup_val, Ordering::Greater, true)
-    } else {
-        first_equal(first_column, &lookup_val, ctx)?
-    };
-    match row {
-        Some(row) => Ok(values.get(row * width + col_index as u64 - 1).clone()),
-        None => Ok(CellValue::Error("#N/A".to_string())),
-    }
+    let col = line_index(col_index, area.width())?;
+    Ok(values.get(row * area.width() + col).clone())
 }
 
-/// HLOOKUP(lookup_value, table_array, row_index_num, \[range_lookup\]); blanks
-/// and wildcards as in VLOOKUP.
+/// HLOOKUP(lookup_value, table_array, row_index_num, \[range_lookup\]); blanks,
+/// wildcards, and `row_index_num` as in VLOOKUP.
 pub fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("HLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
-    let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let row_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
-    let range_lookup = if args.len() > 3 {
-        match ctx.eval_expr(&args[3])? {
-            CellValue::Bool(b) => b,
-            v => ctx.number(&v)? != 0.0,
-        }
-    } else {
-        true
+    let (values, area) = read_table(&args[1], ctx)?;
+    let row_index = ctx.eval_number(&args[2])?;
+    let keys = Keys::first_row(&values, area);
+    let Some(col) = table_line(&keys, &lookup_val, args.get(3), ctx)? else {
+        return Ok(CellValue::Error("#N/A".to_string()));
     };
+    let row = line_index(row_index, area.height())?;
+    Ok(values.get(row * area.width() + col).clone())
+}
 
-    if row_index < 1 || row_index > num_rows {
-        return Ok(CellValue::Error("#REF!".to_string()));
+/// The row that VLOOKUP, or the column that HLOOKUP, finds: approximately
+/// unless `range_lookup` is given and false.
+fn table_line(
+    keys: &Keys<'_>,
+    lookup: &CellValue,
+    range_lookup: Option<&Expr>,
+    ctx: &mut Evaluator,
+) -> Result<Option<u64>> {
+    let approximate = match range_lookup {
+        Some(arg) => coerce_to_bool(&ctx.eval_expr(arg)?)?,
+        None => true,
+    };
+    if approximate {
+        Ok(keys.ascending(lookup))
+    } else {
+        first_equal(keys.all(), lookup, ctx)
     }
+}
 
-    let width = num_cols as u64;
-    let first_row = values.runs_in(0, width, 1);
-    let col = if range_lookup {
-        last_not(first_row, &lookup_val, Ordering::Greater, true)
-    } else {
-        first_equal(first_row, &lookup_val, ctx)?
-    };
-    match col {
-        Some(col) => Ok(values.get((row_index as u64 - 1) * width + col).clone()),
-        None => Ok(CellValue::Error("#N/A".to_string())),
+/// The offset of the row or column `number`, counted from 1, of a table with
+/// `count` of them.
+///
+/// # Errors
+///
+/// #VALUE! for a number below 1 and #REF! for one after the last.
+fn line_index(number: f64, count: u64) -> Result<u64> {
+    let error = |code: &str| Err(Error::FormulaError(code.to_string()));
+    match checked_trunc_count(number) {
+        None | Some(0) => error("#VALUE!"),
+        Some(number) if number as u64 > count => error("#REF!"),
+        Some(number) => Ok(number as u64 - 1),
     }
 }
 
@@ -301,34 +415,32 @@ pub(crate) fn area_range(origin: &CellReference, area: CellArea) -> Result<Expr>
 }
 
 /// MATCH(lookup_value, lookup_array, \[match_type\]); blanks and, for an
-/// exact match, wildcards as in VLOOKUP.
+/// exact match, wildcards as in VLOOKUP. Only the sign of `match_type` counts.
 pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MATCH", args, 2, 3)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
-    let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let match_type = if args.len() > 2 {
-        let value = ctx.eval_number(&args[2])?;
-        let Some(match_type) = checked_trunc_i32(value) else {
-            return Ok(CellValue::Error("#N/A".to_string()));
-        };
-        match_type
-    } else {
-        1
+    let (values, area) = read_table(&args[1], ctx)?;
+    let match_type = match args.get(2) {
+        Some(arg) => ctx.eval_number(arg)?,
+        None => 1.0,
     };
 
     // MATCH works on a 1-D array (single row or column)
-    if num_rows != 1 && num_cols != 1 {
+    if area.height() != 1 && area.width() != 1 {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
 
-    let found = match match_type {
-        // Exact match
-        0 => first_equal(values.runs(), &lookup_val, ctx)?,
-        // The last value <= lookup_val (data sorted ascending)
-        1 => last_not(values.runs(), &lookup_val, Ordering::Greater, false),
-        // The last value >= lookup_val (data sorted descending)
-        -1 => last_not(values.runs(), &lookup_val, Ordering::Less, false),
-        _ => None,
+    let keys = Keys {
+        values: &values,
+        step: 1,
+        count: values.len(),
+    };
+    let found = if match_type > 0.0 {
+        keys.ascending(&lookup_val)
+    } else if match_type < 0.0 {
+        keys.descending(&lookup_val)
+    } else {
+        first_equal(values.runs(), &lookup_val, ctx)?
     };
     match found {
         Some(i) => Ok(CellValue::Number((i + 1) as f64)),
@@ -336,29 +448,65 @@ pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// LOOKUP(lookup_value, lookup_vector, \[result_vector\]) - vector form;
-/// blanks as in VLOOKUP.
+/// LOOKUP(lookup_value, lookup_vector, \[result_vector\]); blanks as in
+/// VLOOKUP.
+///
+/// The keys are the first row of an array with more columns than rows, and
+/// otherwise its first column. Without `result_vector` the result is in the last
+/// row or column. A result vector shorter than the keys goes on in its
+/// direction, and a single cell to the right.
 pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOOKUP", args, 2, 3)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
-    let (lookup_values, _, _) = read_range(&args[1], ctx)?;
-
-    // Find largest value <= lookup_val (assumes sorted ascending)
-    let idx = match last_not(lookup_values.runs(), &lookup_val, Ordering::Greater, false) {
-        Some(i) => i,
-        None => return Ok(CellValue::Error("#N/A".to_string())),
+    let (values, area) = read_table(&args[1], ctx)?;
+    let in_row = area.width() > area.height();
+    let keys = if in_row {
+        Keys::first_row(&values, area)
+    } else {
+        Keys::first_column(&values, area)
+    };
+    let Some(found) = keys.ascending(&lookup_val) else {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    };
+    let Some(result_vector) = args.get(2) else {
+        let offset = if in_row {
+            (area.height() - 1) * area.width() + found
+        } else {
+            (found + 1) * area.width() - 1
+        };
+        return Ok(values.get(offset).clone());
     };
 
-    if args.len() > 2 {
-        let (result_values, _, _) = read_range(&args[2], ctx)?;
-        if idx < result_values.len() {
-            Ok(result_values.get(idx).clone())
-        } else {
-            Ok(CellValue::Error("#N/A".to_string()))
-        }
-    } else {
-        Ok(lookup_values.get(idx).clone())
+    let resolved = ctx.resolve_index(result_vector)?;
+    let result_vector = resolved.as_deref().unwrap_or(result_vector);
+    let (results, area) = read_table(result_vector, ctx)?;
+    if area.width() != 1 && area.height() != 1 {
+        return Ok(CellValue::Error("#N/A".to_string()));
     }
+    if found < results.len() {
+        return Ok(results.get(found).clone());
+    }
+    let (col, row) = if area.height() == 1 {
+        (u64::from(area.min_col) + found, u64::from(area.min_row))
+    } else {
+        (u64::from(area.min_col), u64::from(area.min_row) + found)
+    };
+    if col > u64::from(MAX_COLUMNS) || row > u64::from(MAX_ROWS) {
+        return Ok(CellValue::Number(0.0));
+    }
+    let (col, row) = (col as u32, row as u32);
+    let (origin, _) = extract_range(result_vector)?;
+    let cell = area_range(
+        origin,
+        CellArea {
+            min_col: col,
+            min_row: row,
+            max_col: col,
+            max_row: row,
+        },
+    )?;
+    let (results, _) = read_table(&cell, ctx)?;
+    Ok(results.get(0).clone())
 }
 
 /// ROW([reference]) - returns the row number of a reference. An INDEX call

@@ -31,8 +31,8 @@ pub(crate) enum ArgumentRead<'e> {
 /// AVERAGEIF has the shape of the first one.
 ///
 /// A row or column number of INDEX that is no constant can select any row or
-/// column. It is taken to select one: when it is 0 and selects them all, SUMIF
-/// and AVERAGEIF may read cells that are not listed.
+/// column. It is taken to select one: when it is 0 and selects them all, SUMIF,
+/// AVERAGEIF, and LOOKUP may read cells that are not listed.
 pub(crate) fn push_argument_reads<'e>(
     name: &str,
     args: &'e [Expr],
@@ -47,6 +47,7 @@ pub(crate) fn push_argument_reads<'e>(
                 push_index_numbers(arg, stack);
             }
         }
+        ("LOOKUP", [lookup, keys, results]) => push_lookup_reads(lookup, keys, results, stack),
         ("AVERAGEIF" | "SUMIF", [range, criterion, values]) => {
             push_conditional_reads(range, criterion, values, stack);
         }
@@ -143,6 +144,46 @@ fn push_conditional_reads<'e>(
     reads.extend(area.map(|area| place.read(area)));
 }
 
+/// Pushes what LOOKUP reads when it is called with three arguments. Besides the
+/// result vector it may read one cell of those that follow the vector, up to
+/// the number of keys.
+fn push_lookup_reads<'e>(
+    lookup: &'e Expr,
+    keys: &'e Expr,
+    results: &'e Expr,
+    reads: &mut Vec<ArgumentRead<'e>>,
+) {
+    reads.push(ArgumentRead::Value(lookup));
+    push_range(keys, reads);
+    push_range(results, reads);
+    let (Some(keys), Some(results)) = (Selection::of(keys), Selection::of(results)) else {
+        return;
+    };
+    let count = keys.cols.count.max(keys.rows.count);
+    let vector = results.cells();
+    let mut following = if results.rows.count == 1 {
+        results.resized_cells(count, 1)
+    } else if results.cols.count == 1 {
+        results.resized_cells(1, count)
+    } else {
+        return;
+    };
+    if results.is_constant {
+        if results.rows.count == 1 {
+            following.min_col = vector.max_col + 1;
+        } else {
+            following.min_row = vector.max_row + 1;
+        }
+    }
+    if !following.is_empty() {
+        reads.push(ArgumentRead::Cells {
+            origin: results.origin,
+            area: following,
+            certain: false,
+        });
+    }
+}
+
 /// Pushes the row and column numbers of `arg`, an INDEX call over a range, and
 /// of the INDEX calls nested as its array. Finding the position of `arg`
 /// evaluates these and nothing else. Any other `arg` has none.
@@ -179,6 +220,15 @@ impl<'e> Selection<'e> {
         let selection = Self::of_reference(table)?;
         let mut calls = calls.into_iter().rev();
         Some(calls.try_fold(selection, |selection, args| selection.index(args)))
+    }
+
+    /// The cells of `arg` when it is a reference or an INDEX call that selects
+    /// some.
+    fn of(arg: &'e Expr) -> Option<Self> {
+        match Self::of_index(arg) {
+            Some(selection) => selection,
+            None => Self::of_reference(arg),
+        }
     }
 
     /// The whole of `arg` when it is a range or a cell on the grid.

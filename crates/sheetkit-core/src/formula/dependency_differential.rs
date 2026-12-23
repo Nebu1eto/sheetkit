@@ -211,9 +211,9 @@ fn evaluate(expr: &Expr, seed: u64) -> (Option<CellValue>, BTreeSet<Cell>) {
     (value, provider.reads.into_inner())
 }
 
-/// Whether `expr` holds a SUMIF or AVERAGEIF call with an INDEX call of which a
-/// row or column number is no constant and 0 over the values of `seed`. Only
-/// such a number may select a larger shape than the order expects.
+/// Whether `expr` holds a SUMIF, AVERAGEIF, or LOOKUP call with an INDEX call of
+/// which a row or column number is no constant and 0 over the values of `seed`.
+/// Only such a number may select a larger shape than the order expects.
 fn computes_a_whole_line(expr: &Expr, seed: u64) -> bool {
     let is_computed_zero = |number: &Expr| {
         functions::reads::constant(number).is_none()
@@ -232,9 +232,12 @@ fn computes_a_whole_line(expr: &Expr, seed: u64) -> bool {
     };
     match expr {
         Expr::Function { name, args } => {
-            matches!(name.as_str(), "AVERAGEIF" | "SUMIF")
-                && args.len() == 3
-                && (selects(&args[0]) || selects(&args[2]))
+            let shape = match name.as_str() {
+                "AVERAGEIF" | "SUMIF" => 0,
+                "LOOKUP" => 1,
+                _ => usize::MAX,
+            };
+            args.len() == 3 && shape < 3 && (selects(&args[shape]) || selects(&args[2]))
                 || args.iter().any(|arg| computes_a_whole_line(arg, seed))
         }
         Expr::BinaryOp { left, right, .. } => {

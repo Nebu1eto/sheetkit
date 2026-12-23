@@ -78,11 +78,11 @@ fn to_serial(v: &CellValue, system: DateSystem) -> std::result::Result<f64, Cell
     }
 }
 
-/// The serial in `system` of the date that the text of a criterion or a holiday
-/// spells, or `None` when it is not a date or one before a 1904 system.
+/// The serial in `system` of the date that the text of a holiday spells, or
+/// `None` when it is not a date or one before a 1904 system.
 ///
 /// 1900-02-29 is serial 60 of the 1900 system.
-pub(super) fn date_text_serial(text: &str, system: DateSystem) -> Option<f64> {
+fn date_text_serial(text: &str, system: DateSystem) -> Option<f64> {
     if system == DateSystem::V1900 && ymd_fields(text) == Some((1900, 2, 29)) {
         return Some(60.0);
     }
@@ -315,18 +315,15 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let year = ctx.eval_number(&args[0])?;
     let month = ctx.eval_number(&args[1])?;
     let day = ctx.eval_number(&args[2])?;
-    let (Some(year), Some(month), Some(day)) = (
-        checked_trunc_i32(year),
-        checked_trunc_i32(month),
-        checked_trunc_i32(day),
-    ) else {
+    let (Some(year), Some(month)) = (checked_trunc_i32(year), checked_trunc_i32(month)) else {
         return Ok(num_error());
     };
     if !(0..=MAX_EXCEL_YEAR).contains(&year) || i16::try_from(month).is_err() {
         return Ok(num_error());
     }
     // Excel counts every day outside the 16-bit integers as the largest one.
-    let day = i16::try_from(day).unwrap_or(i16::MAX);
+    let day = checked_trunc_i64(day, i64::from(i16::MIN), i64::from(i16::MAX))
+        .unwrap_or(i64::from(i16::MAX));
     let adj_year = if year < 1900 { year + 1900 } else { year };
 
     let system = ctx.date_system();
@@ -335,9 +332,9 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .and_then(|first| {
             if system == DateSystem::V1900 && first.year() >= 1900 {
                 // Counting in serials passes over 1900-02-29.
-                return Some(system.serial_of(first) + f64::from(day) - 1.0);
+                return Some(system.serial_of(first) + (day - 1) as f64);
             }
-            let date = first.checked_add_days(i64::from(day) - 1)?;
+            let date = first.checked_add_days(day - 1)?;
             Some(system.serial_of(date))
         })
         .filter(|serial| is_date_serial(*serial, system));

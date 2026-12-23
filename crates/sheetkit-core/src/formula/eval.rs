@@ -2081,6 +2081,7 @@ fn argument_place(name: &str, index: usize, arg: &Expr, place: Place) -> Option<
     let is_index = matches!(arg, Expr::Function { name, .. } if functions::is_index(name));
     let is_range = match arg {
         Expr::Range { .. } | Expr::Error(_) | Expr::Name(_) => true,
+        Expr::CellRef(_) if parameter == RangeParameter::Table => true,
         _ => is_index && place != Place::Array,
     };
     match parameter {
@@ -2465,6 +2466,39 @@ pub(crate) fn compare_numbers(a: f64, b: f64) -> Ordering {
 /// 8-byte words are skipped whole; characters are folded only from the first
 /// place where the texts differ in more than ASCII case.
 pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
+    match first_difference(a, b) {
+        Difference::Ascii(order) => order,
+        Difference::Characters(start) => compare_folded(&a[start..], &b[start..]),
+    }
+}
+
+/// Whether `a` and `b` hold the same characters after [`fold_simple`], as an
+/// exact lookup of Excel needs. Unlike for [`compare_text`], one character
+/// never equals two: the sharp s is not "ss".
+///
+/// Costs no more than [`compare_text`] and allocates nothing either.
+pub(crate) fn equal_by_character(a: &str, b: &str) -> bool {
+    match first_difference(a, b) {
+        Difference::Ascii(order) => order.is_eq(),
+        Difference::Characters(start) => a[start..]
+            .chars()
+            .map(fold_simple)
+            .eq(b[start..].chars().map(fold_simple)),
+    }
+}
+
+/// Where two texts differ in more than ASCII case.
+enum Difference {
+    /// In an ASCII character or in length, or not at all: the order of the
+    /// texts.
+    Ascii(Ordering),
+    /// In the character at this byte offset, which is not ASCII in both.
+    Characters(usize),
+}
+
+/// The first [`Difference`] of `a` and `b`.
+#[inline(always)]
+fn first_difference(a: &str, b: &str) -> Difference {
     let (left, right) = (a.as_bytes(), b.as_bytes());
     let common = left.len().min(right.len());
     let mut at = 0;
@@ -2481,39 +2515,40 @@ pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
                 continue;
             }
             if x.is_ascii() && y.is_ascii() {
-                return x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+                return Difference::Ascii(x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()));
             }
             // The bytes before `index` have the same character boundaries in
             // both texts.
             let start = (0..=index).rev().find(|&at| a.is_char_boundary(at));
-            let start = start.unwrap_or(0);
-            return compare_folded(&a[start..], &b[start..]);
+            return Difference::Characters(start.unwrap_or(0));
         }
         at = end;
     }
-    left.len().cmp(&right.len())
+    Difference::Ascii(left.len().cmp(&right.len()))
 }
 
 /// The order of [`compare_text`] for texts with characters outside ASCII.
 fn compare_folded(a: &str, b: &str) -> Ordering {
-    let (mut left, mut right) = (folded(a), folded(b));
-    let mut accents = Ordering::Equal;
-    loop {
-        let (x, y) = match (left.next(), right.next()) {
-            (Some(x), Some(y)) => (x, y),
-            (None, None) => return accents,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-        };
-        if x == y {
-            continue;
-        }
-        let letters = base_letter(x).cmp(&base_letter(y));
-        if letters.is_ne() {
-            return letters;
-        }
-        accents = accents.then(x.cmp(&y));
+    fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
+        folded(text).filter(|c| !is_kana_mark(*c)).map(base_letter)
     }
+    /// The marks of kana become the largest characters, so that a kana sorts
+    /// before the same one with a mark whatever follows.
+    fn marks_last(text: &str) -> impl Iterator<Item = char> + '_ {
+        folded(text).map(|c| match c {
+            '\u{3099}' => '\u{10fffe}',
+            '\u{309a}' => char::MAX,
+            _ => c,
+        })
+    }
+    letters(a)
+        .cmp(letters(b))
+        .then_with(|| marks_last(a).cmp(marks_last(b)))
+}
+
+/// Whether `c` is the combining mark of a voiced or semi-voiced kana.
+fn is_kana_mark(c: char) -> bool {
+    matches!(c, '\u{3099}' | '\u{309a}')
 }
 
 /// The characters of `text` after [`fold_character`].
@@ -2526,43 +2561,21 @@ fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
 
 /// What Excel compares `c` as: the first character and the rest.
 ///
-/// Besides letter case, it ignores the difference between the sharp s and
-/// "ss", Latin ligatures and their letters, full-width and half-width forms,
-/// and hiragana and katakana. A voiced kana is its base and a combining mark,
+/// Besides the differences that [`fold_simple`] ignores, the sharp s is "ss", a
+/// Latin ligature its letters, and a voiced kana its base and a combining mark,
 /// as in half-width text.
 fn fold_character(c: char) -> (char, &'static [char]) {
     const VOICED: &[char] = &['\u{3099}'];
     const SEMI_VOICED: &[char] = &['\u{309a}'];
-    /// The full-width forms of U+FF61 to U+FF9F.
-    const WIDE: [char; 63] = [
-        '。', '「', '」', '、', '・', 'ヲ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ',
-        'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ',
-        'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ', 'ヘ',
-        'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ',
-        'ン', '\u{3099}', '\u{309a}',
-    ];
-    /// The character `offset` code points before `c`.
-    fn before(c: char, offset: u32) -> char {
-        char::from_u32(u32::from(c) - offset).unwrap_or(c)
-    }
-
-    let c = match c {
-        '\u{3041}'..='\u{3096}' | '\u{309d}'..='\u{309e}' => {
-            char::from_u32(u32::from(c) + 0x60).unwrap_or(c)
-        }
-        _ => c,
-    };
+    let c = fold_simple(c);
     match c {
-        '\u{df}' | '\u{1e9e}' => ('s', &['s']),
+        '\u{df}' => ('s', &['s']),
         '\u{fb00}' => ('f', &['f']),
         '\u{fb01}' => ('f', &['i']),
         '\u{fb02}' => ('f', &['l']),
         '\u{fb03}' => ('f', &['f', 'i']),
         '\u{fb04}' => ('f', &['f', 'l']),
         '\u{fb05}' | '\u{fb06}' => ('s', &['t']),
-        '\u{3000}' => (' ', &[]),
-        '\u{ff01}'..='\u{ff5e}' => (before(c, 0xfee0).to_ascii_lowercase(), &[]),
-        '\u{ff61}'..='\u{ff9f}' => (WIDE[(u32::from(c) - 0xff61) as usize], &[]),
         // From カ to ヂ the voiced kana have the even code points, from ヅ to
         // ド the odd ones, and from ハ to ポ every base has two of them.
         '\u{30ac}'..='\u{30c2}' if u32::from(c).is_multiple_of(2) => (before(c, 1), VOICED),
@@ -2575,8 +2588,60 @@ fn fold_character(c: char) -> (char, &'static [char]) {
         '\u{30f4}' => ('ウ', VOICED),
         '\u{30f7}'..='\u{30fa}' => (before(c, 8), VOICED),
         '\u{30fe}' => (before(c, 1), VOICED),
-        _ => (fold_case(c), &[]),
+        _ => (c, &[]),
     }
+}
+
+/// The one character that Excel compares `c` as where characters are compared
+/// one by one, in exact lookups, wildcards, and SEARCH: without letter case,
+/// width, the difference between hiragana and katakana, and that between small
+/// and large kana.
+pub(crate) fn fold_simple(c: char) -> char {
+    /// The large full-width forms of U+FF61 to U+FF9F.
+    const WIDE: [char; 63] = [
+        '。', '「', '」', '、', '・', 'ヲ', 'ア', 'イ', 'ウ', 'エ', 'オ', 'ヤ', 'ユ', 'ヨ', 'ツ',
+        'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ',
+        'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ', 'ヘ',
+        'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ',
+        'ン', '\u{3099}', '\u{309a}',
+    ];
+    /// The narrow forms of U+FFE0 to U+FFE6.
+    const SIGNS: [char; 7] = ['¢', '£', '¬', '¯', '¦', '¥', '₩'];
+    /// The large forms of U+31F0 to U+31FF.
+    const LARGE: [char; 16] = [
+        'ク', 'シ', 'ス', 'ト', 'ヌ', 'ハ', 'ヒ', 'フ', 'ヘ', 'ホ', 'ム', 'ラ', 'リ', 'ル', 'レ',
+        'ロ',
+    ];
+    let c = match c {
+        '\u{3041}'..='\u{3096}' => char::from_u32(u32::from(c) + 0x60).unwrap_or(c),
+        _ => c,
+    };
+    let from = |first: u32| (u32::from(c) - first) as usize;
+    match c {
+        '\u{3000}' => ' ',
+        'ァ' => 'ア',
+        'ィ' => 'イ',
+        'ゥ' => 'ウ',
+        'ェ' => 'エ',
+        'ォ' => 'オ',
+        'ッ' => 'ツ',
+        'ャ' => 'ヤ',
+        'ュ' => 'ユ',
+        'ョ' => 'ヨ',
+        'ヮ' => 'ワ',
+        'ヵ' => 'カ',
+        'ヶ' => 'ケ',
+        '\u{31f0}'..='\u{31ff}' => LARGE[from(0x31f0)],
+        '\u{ff01}'..='\u{ff5e}' => before(c, 0xfee0).to_ascii_lowercase(),
+        '\u{ff61}'..='\u{ff9f}' => WIDE[from(0xff61)],
+        '\u{ffe0}'..='\u{ffe6}' => SIGNS[from(0xffe0)],
+        _ => fold_case(c),
+    }
+}
+
+/// The character `offset` code points before `c`.
+fn before(c: char, offset: u32) -> char {
+    char::from_u32(u32::from(c) - offset).unwrap_or(c)
 }
 
 /// The unaccented letter of the folded `c` in Latin-1 and Latin Extended-A, or
@@ -4089,8 +4154,20 @@ mod tests {
             ("ヂヅデド", "ﾁﾞﾂﾞﾃﾞﾄﾞ"),
             ("バパビピボポ", "ﾊﾞﾊﾟﾋﾞﾋﾟﾎﾞﾎﾟ"),
             ("ヴー・。「ン」、ッ", "ｳﾞｰ･｡｢ﾝ｣､ｯ"),
-            ("がゔゞぱぁ", "ガヴヾパァ"),
+            ("がゔぱぁ", "ガヴパア"),
             ("ツテトナハホマ", "ﾂﾃﾄﾅﾊﾎﾏ"),
+            ("ァィゥェォッャュョヮヵヶ", "ｱｲｳｴｵﾂﾔﾕﾖﾜｶｹ"),
+            ("ｧｨｩｪｫｯｬｭｮ", "ぁぃぅぇぉっゃゅょ"),
+            (
+                "\u{31f0}\u{31f1}\u{31f2}\u{31f3}\u{31f4}\u{31f5}",
+                "クシストヌハ",
+            ),
+            (
+                "\u{31f6}\u{31f7}\u{31f8}\u{31f9}\u{31fa}\u{31fb}",
+                "ヒフヘホムラ",
+            ),
+            ("\u{31fc}\u{31fd}\u{31fe}\u{31ff}", "リルレロ"),
+            ("￠￡￢￣￤￥￦", "¢£¬¯¦¥₩"),
         ];
         for (a, b) in same {
             assert_eq!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
@@ -4104,7 +4181,8 @@ mod tests {
             ("カ", "ガ"),
             ("ハ", "バ"),
             ("バ", "パ"),
-            ("ッ", "ツ"),
+            ("ヽ", "ゝ"),
+            ("ッ", "チ"),
             ("prefix12\u{436}", "PREFIX12\u{417}\u{416}"),
         ] {
             assert_ne!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
@@ -4113,9 +4191,10 @@ mod tests {
     }
 
     #[test]
-    fn accented_letters_sort_with_their_base_letters() {
+    fn accents_and_voice_marks_sort_after_the_base_letters() {
         let sorted = [
-            "e", "\u{e9}", "ea", "\u{e9}a", "eb", "f", "\u{17a}", "\u{4e2d}",
+            "e", "\u{e9}", "ea", "\u{e9}a", "eb", "f", "\u{17a}", "カア", "ガア", "カイ", "ガイ",
+            "\u{4e2d}",
         ];
         for (at, a) in sorted.iter().enumerate() {
             for (other, b) in sorted.iter().enumerate() {
@@ -4179,6 +4258,10 @@ mod tests {
             "#N/A",
             "IFERROR(#NAME?,A1)",
             "Sheet2!XFD1048576",
+            "MATCH(1,A1,0)",
+            "VLOOKUP(1,A1,1)+HLOOKUP(1,Sheet2!A1,1)",
+            "LOOKUP(1,A1:A3,B1)",
+            "INDEX(A1,1)",
         ] {
             let expr = parse_formula(formula).unwrap();
             assert_eq!(unsupported_reason(&expr, false), None, "{formula}");
@@ -4187,6 +4270,9 @@ mod tests {
             ("1+(-SUM(_xlfn.XLOOKUP(1,A1,B1)))", "unknown function"),
             ("SUM(1,Rate,#NAME?)", "defined name"),
             ("COUNTIF(Sheet1!Rate1,1)", "defined name"),
+            ("MATCH(1,A1+0,0)", "array evaluation"),
+            ("LOOKUP(1,A1:A3,IF(A1,B1))", "array evaluation"),
+            ("IRR(A1:A3+B1)", "array evaluation"),
         ] {
             let expr = parse_formula(formula).unwrap();
             assert_eq!(unsupported_reason(&expr, false), Some(reason), "{formula}");

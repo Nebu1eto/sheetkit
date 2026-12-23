@@ -8,7 +8,7 @@ use crate::formula::eval::{reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, matches_prepared_criteria, prepare_criteria,
-    range_arg, value_range, EmptyGaps, Segment,
+    range_arg, range_of_shape, value_range, EmptyGaps, Segment,
 };
 use crate::utils::decimal::{round_away_from_zero, round_half_away, round_toward_zero, snap15};
 
@@ -157,12 +157,12 @@ pub fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let sum = range_arg(&args[0], ctx)?;
+    let (sum, shape) = range_of_shape(&args[0], None, ctx)?;
     let pair_count = (args.len() - 1) / 2;
     let mut criteria_ranges = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
-        let range = range_arg(&args[1 + i * 2], ctx)?;
+        let (range, _) = range_of_shape(&args[1 + i * 2], Some(shape), ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
         criteria_ranges.push(range);
         criteria_values.push(prepare_criteria(crit_val, ctx)?);

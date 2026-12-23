@@ -26,9 +26,9 @@ use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    coerce_to_bool, coerce_to_string, compare_numbers, compare_text, finite_number,
-    range_allocation_error, range_area, settled_sum, split_gaps, CellArea, CountNumbersSink,
-    ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
+    coerce_to_bool, coerce_to_string, compare_numbers, compare_text, finite_number, fold_simple,
+    range_allocation_error, range_area, reference_number, settled_sum, split_gaps, CellArea,
+    CountNumbersSink, ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::utils::decimal::snap15;
@@ -304,8 +304,8 @@ fn scalar_ranges(name: &str) -> ScalarRange {
 pub(crate) enum RangeParameter {
     /// Computes one value from its cells.
     Cells,
-    /// Looks values up in it. SheetKit accepts nothing but a range here;
-    /// Excel also accepts one cell and an array that it calculates.
+    /// Looks values up in it. SheetKit accepts nothing but a range or one cell
+    /// here; Excel also accepts an array that it calculates.
     Table,
     /// Computes one value from its cells, or from an array that Excel
     /// calculates when the argument is an expression over ranges.
@@ -405,7 +405,7 @@ pub(crate) struct PreparedCriteria<'a> {
     op: CriteriaOp,
     /// Byte offset of the operand after the operator prefix.
     operand_start: usize,
-    /// The operand as a number, or as the serial of the date it spells.
+    /// The number, date, or time that the operand spells, as VALUE reads it.
     number: Option<f64>,
     /// The operand as a logical value.
     logical: Option<bool>,
@@ -434,8 +434,7 @@ impl<'a> PreparedCriteria<'a> {
         };
         let operand = &text[operand_start..];
         // "NaN" and "inf" are text, although `f64` parses them.
-        let number = conversion::plain_number(operand)
-            .or_else(|| date_time::date_text_serial(operand, date_system));
+        let number = conversion::text_number(operand, date_system);
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
         let logical = text_logical(operand);
@@ -457,23 +456,6 @@ impl<'a> PreparedCriteria<'a> {
     }
 }
 
-/// The number that a cell compares to a numeric criterion as, or `None`. Text
-/// counts only when it is written as a plain number.
-fn criteria_number(value: &CellValue) -> Option<f64> {
-    match value {
-        CellValue::Number(n) | CellValue::Date(n) => Some(*n),
-        CellValue::Bool(truth) => Some(f64::from(u8::from(*truth))),
-        CellValue::Empty | CellValue::Formula { result: None, .. } => Some(0.0),
-        CellValue::Formula {
-            result: Some(inner),
-            ..
-        } => criteria_number(inner),
-        CellValue::String(text) => conversion::plain_number(text),
-        CellValue::RichString(_) => conversion::plain_number(&cell_value_as_text(value)),
-        CellValue::Error(_) => None,
-    }
-}
-
 pub(crate) fn prepare_criteria(
     criteria_value: CellValue,
     ctx: &Evaluator,
@@ -492,16 +474,14 @@ pub(crate) fn prepare_criteria(
 /// empty text, `"="` only blank cells, `"<>"` every cell that is not
 /// blank, and a comparison without an operand nothing. With an operand, a
 /// blank cell matches `<>` and nothing else; a wildcard operand still
-/// charges its match work for it. A boolean likewise matches a numeric
-/// operand only through `<>`, so that a blank criterion, which means 0,
-/// does not match FALSE. An error cell equals only an operand that spells
-/// its code; it matches no comparison and no wildcard. `<`, `>`, `<=`, and
-/// `>=` match only cells of the type of the operand: a number, a logical
-/// value, or text, the empty one included. Otherwise numbers
-/// compare like [`compare_numbers`] when both sides parse as numbers, a date
-/// operand being its serial, and text like [`compare_text`]. Wildcard
-/// operands use Excel's `*`, `?`, and `~` rules and match only text, the
-/// empty one included.
+/// charges its match work for it. An error cell equals only an operand that
+/// spells its code; it matches no comparison and no wildcard. Every other cell
+/// compares only to an operand of its type and otherwise matches `<>` alone:
+/// numbers like [`compare_numbers`], logical values, and text, the empty one
+/// included, like [`compare_text`]. The one exception is that `=` with a
+/// number also matches text that [`conversion::text_number`] reads as that
+/// number, which `<>` does not exclude. Wildcard operands use Excel's `*`,
+/// `?`, and `~` rules and match only text, the empty one included.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
     criteria: &PreparedCriteria<'_>,
@@ -530,35 +510,30 @@ pub(crate) fn matches_prepared_criteria(
         });
     }
 
-    let is_ordering = !matches!(criteria.op, CriteriaOp::Eq | CriteriaOp::Ne);
     if let Some(crn) = criteria.number {
-        if matches!(cell_value, CellValue::Bool(_)) {
-            return Ok(criteria.op == CriteriaOp::Ne);
-        }
-        if is_ordering && is_text(cell_value) {
-            return Ok(false);
-        }
-        if let Some(cn) = criteria_number(cell_value) {
+        if let Some(cn) = reference_number(cell_value) {
             return Ok(criteria.op.accepts(compare_numbers(cn, crn)));
         }
+        // Only `=` reads the number that a text cell spells.
+        return Ok(match criteria.op {
+            CriteriaOp::Eq if is_text(cell_value) => {
+                conversion::text_number(&cell_value_as_text(cell_value), ctx.date_system())
+                    .is_some_and(|cn| compare_numbers(cn, crn).is_eq())
+            }
+            op => op == CriteriaOp::Ne,
+        });
     }
-
-    if is_ordering && criteria.number.is_none() {
-        if let Some(operand) = criteria.logical {
-            return Ok(match cell_value {
-                CellValue::Bool(truth) => criteria.op.accepts(truth.cmp(&operand)),
-                _ => false,
-            });
-        }
-        if !is_text(cell_value) {
-            return Ok(false);
-        }
+    if let Some(operand) = criteria.logical {
+        return Ok(match cell_value {
+            CellValue::Bool(truth) => criteria.op.accepts(truth.cmp(&operand)),
+            _ => criteria.op == CriteriaOp::Ne,
+        });
+    }
+    if !blank && !is_text(cell_value) {
+        return Ok(criteria.op == CriteriaOp::Ne);
     }
 
     if criteria.wildcard {
-        if !blank && !is_text(cell_value) {
-            return Ok(criteria.op == CriteriaOp::Ne);
-        }
         let (cell_text, prepaid_text_bytes) = cell_value_as_wildcard_text(cell_value, ctx)?;
         let prepaid_decode_bytes = criteria
             .prepaid_match_bytes
@@ -682,6 +657,31 @@ impl EmptyGaps {
         ctx.charge_match_work_repeated(unit, len)?;
         Ok(matched)
     }
+}
+
+/// The columns and rows of a range.
+pub(crate) type Shape = (u64, u64);
+
+/// [`range_arg`] for the ranges of SUMIFS, COUNTIFS, and AVERAGEIFS, with the
+/// shape of the range. One of another shape than `expected`, that of the first
+/// range, is #VALUE! and is not read.
+pub(crate) fn range_of_shape(
+    arg: &Expr,
+    expected: Option<Shape>,
+    ctx: &mut Evaluator,
+) -> Result<(RangeView, Shape)> {
+    let resolved = ctx.resolve_index(arg)?;
+    let arg = resolved.as_deref().unwrap_or(arg);
+    let shape = match arg {
+        Expr::Range { start, end } => {
+            range_area(start, end).map_or((1, 1), |area| (area.width(), area.height()))
+        }
+        _ => (1, 1),
+    };
+    if arg.error_code().is_none() && expected.is_some_and(|expected| expected != shape) {
+        return Err(Error::FormulaError("#VALUE!".to_string()));
+    }
+    Ok((range_arg(arg, ctx)?, shape))
 }
 
 /// Read an argument that may be a range: a range, or the cells that an INDEX
@@ -1175,7 +1175,7 @@ fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
                 WildcardToken::Star => row[index - 1] || above,
                 WildcardToken::AnyOne => diagonal,
                 WildcardToken::Literal(pattern_char) => {
-                    diagonal && chars_equal_case_insensitive(text_char, pattern_char)
+                    diagonal && characters_match(text_char, pattern_char)
                 }
             };
             diagonal = above;
@@ -1235,7 +1235,7 @@ pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Res
                 WildcardToken::Star => row[index],
                 WildcardToken::AnyOne => row[index - 1],
                 WildcardToken::Literal(pattern_char) => {
-                    row[index - 1].filter(|_| chars_equal_case_insensitive(text_char, pattern_char))
+                    row[index - 1].filter(|_| characters_match(text_char, pattern_char))
                 }
             };
         }
@@ -1306,8 +1306,9 @@ fn tokenize_wildcard_pattern(pattern: &str) -> Result<Vec<WildcardToken>> {
     Ok(tokens)
 }
 
-fn chars_equal_case_insensitive(left: char, right: char) -> bool {
-    left.to_lowercase().eq(right.to_lowercase())
+/// Whether wildcards and SEARCH take two characters as the same.
+fn characters_match(left: char, right: char) -> bool {
+    left == right || fold_simple(left) == fold_simple(right)
 }
 
 /// Expand a single argument expression into a flat list of CellValues.
@@ -2111,7 +2112,6 @@ mod tests {
     /// Criteria matching without preparation: text compares by copies whose
     /// characters are folded one by one.
     fn reference_text_criteria(cell_value: &CellValue, criteria: &str) -> bool {
-        use crate::formula::eval::coerce_to_number;
         let blank = matches!(cell_value, CellValue::Empty);
         if criteria.is_empty() {
             return blank || super::is_empty_text(cell_value);
@@ -2148,31 +2148,32 @@ mod tests {
                 _ => false,
             };
         }
-        let cell_num = coerce_to_number(cell_value).ok();
-        let crit_num: Option<f64> = val_str.parse().ok();
-        if crit_num.is_some() && matches!(cell_value, CellValue::Bool(_)) {
-            return op == "<>";
+        let compare = |ordering: std::cmp::Ordering| match op {
+            "<=" => ordering.is_le(),
+            ">=" => ordering.is_ge(),
+            "<>" => ordering.is_ne(),
+            "<" => ordering.is_lt(),
+            ">" => ordering.is_gt(),
+            _ => ordering.is_eq(),
+        };
+        // A cell compares only to an operand of its type. The texts and criteria
+        // of the test spell numbers in plain notation.
+        let truth = val_str.to_lowercase().parse::<bool>().ok();
+        let same_type = match (cell_value, val_str.parse::<f64>().ok(), truth) {
+            (CellValue::Number(cell), Some(number), _) => cell.partial_cmp(&number),
+            (CellValue::Bool(cell), _, Some(truth)) => Some(cell.cmp(&truth)),
+            (CellValue::String(cell), Some(number), _) if op == "=" => cell
+                .parse::<f64>()
+                .ok()
+                .and_then(|cell| cell.partial_cmp(&number)),
+            (CellValue::String(_), None, None) => None,
+            _ => return op == "<>",
+        };
+        if let Some(ordering) = same_type {
+            return compare(ordering);
         }
-        if !matches!(op, "=" | "<>") {
-            let truth = val_str.parse::<bool>().ok();
-            let same_type = match cell_value {
-                CellValue::Bool(_) => truth.is_some(),
-                CellValue::String(_) => truth.is_none() && crit_num.is_none(),
-                _ => crit_num.is_some(),
-            };
-            if !same_type {
-                return false;
-            }
-        }
-        if let (Some(cn), Some(crn)) = (cell_num, crit_num) {
-            return match op {
-                "<=" => cn <= crn,
-                ">=" => cn >= crn,
-                "<>" => cn != crn,
-                "<" => cn < crn,
-                ">" => cn > crn,
-                _ => cn == crn,
-            };
+        if op == "=" && val_str.parse::<f64>().is_ok() {
+            return false;
         }
         // The cells and criteria of the test need no folding beyond the
         // lowercase mapping, the final sigma, the unfolded dotted I, and the
@@ -2187,16 +2188,7 @@ mod tests {
                 .collect::<String>()
                 .replace('\u{df}', "ss")
         };
-        let cell_lower = fold(&super::cell_value_as_text(cell_value));
-        let crit_lower = fold(val_str);
-        match op {
-            "=" => cell_lower == crit_lower,
-            "<>" => cell_lower != crit_lower,
-            "<" => cell_lower < crit_lower,
-            ">" => cell_lower > crit_lower,
-            "<=" => cell_lower <= crit_lower,
-            _ => cell_lower >= crit_lower,
-        }
+        compare(fold(&super::cell_value_as_text(cell_value)).cmp(&fold(val_str)))
     }
 
     #[test]

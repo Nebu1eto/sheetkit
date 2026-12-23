@@ -22,13 +22,28 @@ pub(crate) fn plain_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|number: &f64| number.is_finite())
 }
 
+/// Whether `text` has a word that is no part of a number, a date, or a time:
+/// one longer than the name of a month, or with characters outside ASCII.
+/// Settles most text that begins with a digit before anything is parsed.
+fn has_foreign_word(text: &str) -> bool {
+    let mut letters = 0;
+    text.bytes().any(|byte| {
+        letters = if byte.is_ascii_alphabetic() {
+            letters + 1
+        } else {
+            0
+        };
+        letters > 3 || !byte.is_ascii()
+    })
+}
+
 /// The number that Excel makes of `text` where a formula needs one, or `None`
 /// for other text.
 ///
-/// Reads, between spaces, a number with an optional sign, `,` between groups of
-/// three digits, a fraction (`1 1/2`), a `%` before or after it, a `$`, and
-/// parentheses for a negative number, and what [`text_date_time`] reads. The
-/// forms are the same on every computer, unlike those of Excel.
+/// Reads, between spaces, a number with an optional sign, `,` before groups of
+/// at least three digits, a fraction (`1 1/2`), a `%` before or after it, a
+/// `$`, and parentheses for a negative number, and what [`text_date_time`]
+/// reads. The forms are the same on every computer, unlike those of Excel.
 pub(crate) fn text_number(text: &str, system: DateSystem) -> Option<f64> {
     if let Some(number) = plain_number(text) {
         return Some(number);
@@ -37,7 +52,8 @@ pub(crate) fn text_number(text: &str, system: DateSystem) -> Option<f64> {
     if !matches!(
         text.as_bytes().first()?,
         b'0'..=b'9' | b'.' | b'+' | b'-' | b'(' | b'$' | b'%'
-    ) {
+    ) || has_foreign_word(text)
+    {
         return None;
     }
     signed_number(text)
@@ -76,7 +92,8 @@ fn signed_number(text: &str) -> Option<f64> {
     Some(sign.unwrap_or(1.0) * number)
 }
 
-/// `text` after its sign, which becomes `sign` unless that is known already.
+/// `text` after its sign and the spaces behind it. The sign becomes `sign`
+/// unless that is known already.
 fn take_sign<'t>(text: &'t str, sign: &mut Option<f64>) -> &'t str {
     if sign.is_some() {
         return text;
@@ -87,7 +104,7 @@ fn take_sign<'t>(text: &'t str, sign: &mut Option<f64>) -> &'t str {
         _ => return text,
     };
     *sign = Some(value);
-    rest
+    rest.trim_start_matches(' ')
 }
 
 /// A number without a sign, in which `,` may group the digits before the
@@ -118,14 +135,15 @@ fn digit_groups(text: &str) -> Option<f64> {
     is_whole(text).then(|| unsigned_number(text))?
 }
 
-/// Whether `,` separates `text` into up to three digits and groups of three.
+/// Whether `,` separates `text` into digits other than zeros and groups of at
+/// least three digits.
 fn is_grouped(text: &str) -> bool {
     let digits = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
     let mut groups = text.split(',');
     groups
         .next()
-        .is_some_and(|first| (1..=3).contains(&first.len()) && digits(first))
-        && groups.all(|group| group.len() == 3 && digits(group))
+        .is_some_and(|first| digits(first) && first.bytes().any(|digit| digit != b'0'))
+        && groups.all(|group| group.len() >= 3 && digits(group))
 }
 
 /// `text` of up to `max_len` digits, or `None`.
@@ -148,17 +166,17 @@ fn simple_fraction(text: &str) -> Option<f64> {
 ///
 /// Dates are `2024-01-31`, `01/31/2024`, and `31 Jan 2024` from 1900 on and not
 /// before a 1904 system; 1900-02-29 is serial 60 of the 1900 system. Times are
-/// `12:30`, `12:30:15`, and `12:30 PM`, and without a date also `25:00`.
+/// `12:30`, `12:30:15`, `12:30 PM`, and `25:00`.
 pub(crate) fn text_date_time(text: &str, system: DateSystem) -> Option<f64> {
     let text = text.trim_matches(' ');
     if text.len() > MAX_DATE_TEXT_LEN {
         return None;
     }
-    if let Some(serial) = time_of_day(text, false).or_else(|| date_serial(text, system)) {
+    if let Some(serial) = time_of_day(text).or_else(|| date_serial(text, system)) {
         return Some(serial);
     }
     text.match_indices(' ').find_map(|(at, _)| {
-        let time = time_of_day(text[at..].trim_start_matches(' '), true)?;
+        let time = time_of_day(text[at..].trim_start_matches(' '))?;
         Some(date_serial(&text[..at], system)? + time)
     })
 }
@@ -196,9 +214,9 @@ fn date_with_month_name(text: &str) -> Option<CivilDate> {
 }
 
 /// The part of a day that a time such as `12:30`, `1:02:03.5`, or `12 PM` is.
-/// Without AM or PM the hours, minutes, and seconds may pass 24 and 60, unless
-/// the time `follows_date`.
-fn time_of_day(text: &str, follows_date: bool) -> Option<f64> {
+/// Without AM or PM one of the hours, minutes, and whole seconds may pass 24 or
+/// 60.
+fn time_of_day(text: &str) -> Option<f64> {
     let half = text.len().checked_sub(2).and_then(|at| text.get(at..));
     let afternoon = match half {
         Some(half) if half.eq_ignore_ascii_case("AM") => Some(false),
@@ -222,7 +240,9 @@ fn time_of_day(text: &str, follows_date: bool) -> Option<f64> {
     if fields.next().is_some() {
         return None;
     }
-    if (follows_date || afternoon.is_some()) && (hours >= 24 || minutes >= 60 || seconds >= 60.0) {
+    let passed = [hours >= 24, minutes >= 60, seconds >= 60.0];
+    let allowed = usize::from(afternoon.is_none() && seconds.fract() == 0.0);
+    if passed.into_iter().filter(|&passed| passed).count() > allowed {
         return None;
     }
     if let Some(afternoon) = afternoon {
@@ -305,6 +325,12 @@ mod tests {
             ("1,234,567.5", 1_234_567.5),
             ("12,345E2", 1_234_500.0),
             ("-1 1/2", -1.5),
+            ("- 5", -5.0),
+            ("+  5%", 0.05),
+            ("1234,567", 1_234_567.0),
+            ("001,2345,678.5", 12_345_678.5),
+            ("2024-01-02 25:00", 45_293.0 + 25.0 / 24.0),
+            ("2024-01-02 12:60", 45_293.0 + 13.0 / 24.0),
             ("1,234 1/2", 1234.5),
             ("-5%", -0.05),
             ("%-5", -0.05),
@@ -335,15 +361,26 @@ mod tests {
             "(-5)",
             "-(5)",
             "+-5",
-            "- 5",
             "$$5",
             "1,",
             ",123",
-            "1234,567",
             "1,234,5",
             "1.5,000",
             "1,234 1",
             "1/2",
+            "0,123",
+            "00,123",
+            "1,234,56",
+            "12,34,567",
+            "1:60:60",
+            "24:60",
+            "25:60",
+            "1:2:60.5",
+            "2024-01-02 25:60",
+            "2024-01-02 10000:00",
+            "5 apples",
+            "2024 report",
+            "key1",
             "1 1/0",
             "1 1/-2",
             "1.5 1/2",
@@ -362,8 +399,6 @@ mod tests {
             "31 Feb 2024",
             "2024-02-30",
             "1.5.2",
-            "2024-01-02 25:00",
-            "2024-01-02 12:60",
             "2024-01-02T12:00",
             "13:00 PM",
             "12:60 PM",

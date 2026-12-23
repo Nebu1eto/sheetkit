@@ -7,6 +7,7 @@
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::numfmt::format_number;
 use sheetkit_core::style::{NumFmtStyle, Style};
+use sheetkit_core::utils::cell_ref::coordinates_to_cell_name;
 use sheetkit_core::workbook::Workbook;
 
 const SHEET: &str = "Sheet1";
@@ -591,28 +592,55 @@ fn address_quotes_the_sheet_names_that_excel_quotes() {
     }
 }
 
-/// The formula, and its result as Excel gave it to 13 digits.
+/// [`assert_measured_over`] with the numbers and texts of most tables.
 fn assert_measured(cases: &[(&str, &str)]) {
+    let data = [
+        ("A1", "0.1"),
+        ("A2", "0.2"),
+        ("A3", "0.3"),
+        ("A4", "'12%"),
+        ("A5", "'5"),
+        ("A6", "1.1"),
+        ("A7", "1"),
+        ("A8", "'abc"),
+        ("I1", "1000.1"),
+        ("I2", "-1000"),
+        ("I3", "-0.1"),
+        ("J1", "0.1"),
+        ("J2", "0.2"),
+        ("J3", "-0.3"),
+    ];
+    assert_measured_over(&data, cases);
+}
+
+/// The value of a cell as the tables write it: text after an apostrophe, a
+/// formula after an equals sign, a logical value, or a number.
+fn cell_value(text: &str) -> CellValue {
+    if let Some(text) = text.strip_prefix('\'') {
+        return CellValue::String(text.to_string());
+    }
+    if let Some(formula) = text.strip_prefix('=') {
+        return CellValue::Formula {
+            expr: formula.to_string(),
+            result: None,
+        };
+    }
+    match text {
+        "TRUE" => CellValue::Bool(true),
+        "FALSE" => CellValue::Bool(false),
+        _ => CellValue::Number(text.parse().unwrap()),
+    }
+}
+
+/// Asserts results as Excel gave them, to 13 digits or more, of formulas over
+/// `data`, the cells of the sheet D.
+fn assert_measured_over(data: &[(&str, &str)], cases: &[(&str, &str)]) {
     let mut workbook = Workbook::new();
     workbook.new_sheet("D").unwrap();
-    let numbers = [
-        ("A1", 0.1),
-        ("A2", 0.2),
-        ("A3", 0.3),
-        ("A6", 1.1),
-        ("A7", 1.0),
-        ("I1", 1000.1),
-        ("I2", -1000.0),
-        ("I3", -0.1),
-        ("J1", 0.1),
-        ("J2", 0.2),
-        ("J3", -0.3),
-    ];
-    for (cell, number) in numbers {
-        workbook.set_cell_value("D", cell, number).unwrap();
-    }
-    for (cell, text) in [("A4", "12%"), ("A5", "5"), ("A8", "abc")] {
-        workbook.set_cell_value("D", cell, text).unwrap();
+    for (cell, value) in data {
+        workbook
+            .set_cell_value("D", cell, cell_value(value))
+            .unwrap();
     }
     for (row, (formula, _)) in (1..).zip(cases) {
         workbook
@@ -638,7 +666,7 @@ fn assert_measured(cases: &[(&str, &str)]) {
         ] {
             match result {
                 CellValue::Number(number) | CellValue::Date(number) => {
-                    let expected: f64 = expected.parse().unwrap();
+                    let expected: f64 = expected.parse().unwrap_or(f64::NAN);
                     assert!(
                         (number - expected).abs() <= 1e-11 * expected.abs(),
                         "{formula} gives {number:e}, not {expected:e}"
@@ -649,6 +677,8 @@ fn assert_measured(cases: &[(&str, &str)]) {
                 }
                 CellValue::String(text) => assert_eq!(format!("'{text}"), *expected, "{formula}"),
                 CellValue::Error(code) => assert_eq!(code, *expected, "{formula}"),
+                // A formula cell never holds a blank, which reads as 0.
+                CellValue::Empty => assert_eq!(*expected, "0", "{formula}"),
                 other => panic!("{formula} gives {other:?}"),
             }
         }
@@ -925,4 +955,989 @@ fn date_counts_days_outside_16_bits_as_the_largest() {
         ("DATE(2024,40000,1)", "#NUM!"),
         ("DATE(2024,-40000,1)", "#NUM!"),
     ]);
+}
+
+#[test]
+fn approximate_lookups_and_result_vectors() {
+    let data = [
+        ("B1", "1"),
+        ("B2", "'a"),
+        ("B3", "3"),
+        ("B4", "TRUE"),
+        ("B5", "'b"),
+        ("B6", "5"),
+        ("C1", "10"),
+        ("C2", "20"),
+        ("C3", "30"),
+        ("C4", "40"),
+        ("C5", "50"),
+        ("C6", "60"),
+        ("D1", "1"),
+        ("D2", "5"),
+        ("D3", "3"),
+        ("D4", "7"),
+        ("D5", "2"),
+        ("D6", "9"),
+        ("D7", "4"),
+        ("E1", "9"),
+        ("E2", "7"),
+        ("E3", "7"),
+        ("E4", "4"),
+        ("E5", "1"),
+        ("H1", "=1/0"),
+        ("H2", "2"),
+        ("H3", "3"),
+        ("K1", "1"),
+        ("K2", "11"),
+        ("K3", "100"),
+        ("L1", "2"),
+        ("L2", "22"),
+        ("L3", "200"),
+        ("M1", "3"),
+        ("M2", "33"),
+        ("M3", "300"),
+        ("N1", "4"),
+        ("N2", "44"),
+        ("N3", "400"),
+        ("O1", "5"),
+        ("O2", "55"),
+        ("O3", "500"),
+        ("P1", "6"),
+        ("P2", "66"),
+        ("P3", "600"),
+        ("XFD1", "8"),
+        ("XFD2", "9"),
+        ("R1", "1"),
+        ("R2", "2"),
+        ("R3", "3"),
+        ("S1", "10"),
+        ("S3", "=D!R3*100"),
+        ("S4", "'"),
+    ];
+    assert_measured_over(
+        &data,
+        &[
+            ("MATCH(4,D!D1:D7,2)", "1"),
+            ("MATCH(4,D!D1:D7,-2)", "#N/A"),
+            ("MATCH(4,D!D1:D7,0.5)", "1"),
+            ("MATCH(4,D!D1:D7,-0.5)", "#N/A"),
+            ("MATCH(4,D!D1:D7,1.9)", "1"),
+            ("MATCH(4,D!D1:D7,100)", "1"),
+            ("MATCH(4,D!D1:D7,TRUE)", "1"),
+            ("MATCH(4,D!D1:D7,\"\")", "#VALUE!"),
+            ("MATCH(4,D!D1:D7,)", "7"),
+            ("MATCH(4,D!D1:D7)", "1"),
+            ("MATCH(1,D!D1,0)", "1"),
+            ("MATCH(1,D!D1,1)", "1"),
+            ("VLOOKUP(1,D!D1,1,FALSE)", "1"),
+            ("VLOOKUP(1,D!D1,1)", "1"),
+            ("HLOOKUP(1,D!D1,1,FALSE)", "1"),
+            ("LOOKUP(1,D!D1)", "1"),
+            ("LOOKUP(1,D!D1,D!C1)", "10"),
+            ("MATCH(4,D!D1:E7,1)", "#N/A"),
+            ("MATCH(4,D!D1:E7,0)", "#N/A"),
+            ("LOOKUP(3,D!R1:R3,D!S1)", "0"),
+            ("LOOKUP(3,D!R1:R3,D!S1:S1)", "0"),
+            ("LOOKUP(3,D!R1:R3,D!S1:S2)", "300"),
+            ("LOOKUP(2,D!R1:R3,D!S1:S3)", "0"),
+            ("LOOKUP(3,D!R1:R3,D!K2:L2)", "33"),
+            ("LOOKUP(3,D!R1:R3,D!XFC1:XFD1)", "0"),
+            ("LOOKUP(3,D!R1:R3,D!XFD1)", "0"),
+            ("LOOKUP(2,D!K1:P1,D!R1:R2)", "2"),
+            ("LOOKUP(4,D!K1:P1,D!C1:C2)", "40"),
+            ("LOOKUP(4,D!K1:P1,D!C1)", "0"),
+            ("LOOKUP(2,D!K1:M2,D!C1:C3)", "20"),
+            ("LOOKUP(3,D!K1:P3)", "300"),
+            ("LOOKUP(4,D!K1:P3,D!C1:C6)", "40"),
+            ("LOOKUP(4,D!K1:P3,D!K2:P2)", "44"),
+            ("LOOKUP(2,D!K1:L2)", "2"),
+            ("LOOKUP(1,D!K1:M3)", "3"),
+            ("LOOKUP(11,D!K1:M3)", "33"),
+            ("LOOKUP(0,D!R1:R3,D!B1:C3)", "#N/A"),
+            ("LOOKUP(3,D!R1:R3,D!C1:XFD1)", "9"),
+            ("LOOKUP(1,D!H1:H3)", "#N/A"),
+            ("LOOKUP(3,D!R1:R3,D!H1:H2)", "3"),
+            ("LOOKUP(1,D!R1:R3,D!H1:H2)", "#DIV/0!"),
+            ("LOOKUP(D!Z1,D!D1:D7)", "#N/A"),
+            ("LOOKUP(\"b\",D!B1:B6,D!C1:C6)", "50"),
+            ("LOOKUP(3,D!R1:R3,D!A1048576)", "0"),
+            ("LOOKUP(3,D!R1:R3,D!A1048575:A1048576)", "0"),
+            ("LOOKUP(1/0,D!R1:R3)", "#DIV/0!"),
+            ("HLOOKUP(4,D!K1:P3,2)", "44"),
+            ("HLOOKUP(4.5,D!K1:P3,3,TRUE)", "400"),
+            ("HLOOKUP(TRUE,D!K1:P3,3,TRUE)", "#N/A"),
+            ("VLOOKUP(TRUE,D!B1:C6,2)", "40"),
+            ("VLOOKUP(\"a\",D!B1:C6,2)", "20"),
+            ("VLOOKUP(4,D!D1:E7,2)", "9"),
+            ("VLOOKUP(0,D!B1:C6,2)", "#N/A"),
+            ("VLOOKUP(9,D!B1:C6,3)", "#REF!"),
+            ("VLOOKUP(0,D!B1:C6,3)", "#N/A"),
+        ],
+    );
+}
+
+#[test]
+fn criteria_ranges_need_one_shape() {
+    let data = [
+        ("G1", "1"),
+        ("G2", "2"),
+        ("G3", "3"),
+        ("H1", "=1/0"),
+        ("H2", "2"),
+        ("H3", "3"),
+        ("K1", "1"),
+        ("K2", "11"),
+        ("K3", "100"),
+        ("L1", "2"),
+        ("L2", "22"),
+        ("L3", "200"),
+        ("M1", "3"),
+        ("M2", "33"),
+        ("M3", "300"),
+        ("N1", "4"),
+        ("N2", "44"),
+        ("N3", "400"),
+        ("R1", "1"),
+        ("R2", "2"),
+        ("R3", "3"),
+        ("S1", "10"),
+        ("S3", "=D!R3*100"),
+        ("S4", "'"),
+    ];
+    assert_measured_over(
+        &data,
+        &[
+            ("SUMIFS(D!G1:G3,D!R1:R2,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!H1:H3,D!R1:R2,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!G1:G3,D!R1:R2,1/0)", "#VALUE!"),
+            ("SUMIFS(D!G1:G3,D!R1:R3,\">0\",D!S1:S2,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!G1:G3,D!K1:M1,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!G1:H2,D!K1:L2,\">0\")", "#DIV/0!"),
+            ("SUMIFS(D!G1:H2,D!K1:N1,\">0\")", "#VALUE!"),
+            ("COUNTIFS(D!G1:G3,\"x\",D!R1:R2,\">0\")", "#VALUE!"),
+            ("COUNTIFS(D!G1:G3,\">0\",D!R1,\">0\")", "#VALUE!"),
+            ("COUNTIFS(D!G1,\">0\",D!R1,\">0\")", "1"),
+            ("COUNTIFS(D!G1,\">0\",D!R1:R2,\">0\")", "#VALUE!"),
+            ("AVERAGEIFS(D!G1:G3,D!R1:R2,\"x\")", "#VALUE!"),
+            ("AVERAGEIFS(D!G1:G3,D!R1:R4,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!G:G,D!R:R,\">0\")", "6"),
+            ("SUMIFS(D!G1:G3,D!R:R,\">0\")", "#VALUE!"),
+            ("SUMIFS(D!G1:G3,D!R1:R2,D!H1)", "#VALUE!"),
+            ("SUMIFS(D!H1:H3,D!R1:R3,\">0\")", "#DIV/0!"),
+            ("IFERROR(SUMIFS(D!G1:G3,D!R1:R2,\">0\"),\"e\")", "'e"),
+            ("AVERAGEIF(D!R1:R3,\">0\",D!G1)", "2"),
+        ],
+    );
+}
+
+#[test]
+fn numbers_dates_and_times_in_text() {
+    let data = [];
+    assert_measured_over(
+        &data,
+        &[
+            ("VALUE(\"-  5\")", "-5"),
+            ("VALUE(\"+ 5\")", "5"),
+            ("VALUE(\"- 5%\")", "-0.05"),
+            ("VALUE(\"- 1 1/2\")", "-1.5"),
+            ("VALUE(\"1,2345\")", "12345"),
+            ("VALUE(\"12345,678\")", "12345678"),
+            ("VALUE(\"1,234,56\")", "#VALUE!"),
+            ("VALUE(\"0,123\")", "#VALUE!"),
+            ("VALUE(\"0,000\")", "#VALUE!"),
+            ("VALUE(\"1234,567,890\")", "1234567890"),
+            ("VALUE(\"12,34,567\")", "#VALUE!"),
+            ("VALUE(\"1,234567\")", "1234567"),
+            ("VALUE(\"(1234,567)\")", "-1234567"),
+            ("VALUE(\"1234,567 1/2\")", "1234567.5"),
+            ("VALUE(\"2024-01-02 24:00\")", "45294"),
+            ("VALUE(\"2024-01-02 12:60\")", "45293.541666666664"),
+            ("VALUE(\"2024-01-02 12:00:60\")", "45293.50069444445"),
+            ("VALUE(\"2024-01-02 9999:00\")", "45709.625"),
+            ("VALUE(\"2024-01-02 10000:00\")", "#VALUE!"),
+            ("VALUE(\"2024-01-02 13:00 PM\")", "#VALUE!"),
+            ("DATEVALUE(\"2024-01-02 25:00\")", "45294"),
+            ("DATEVALUE(\"25:00\")", "1"),
+            ("DATE(2024,1,1E10)", "78058"),
+            ("DATE(2024,1,1E300)", "78058"),
+            ("DATE(2024,1,-1E300)", "78058"),
+            ("DATE(2024,1,2147483648)", "78058"),
+            ("DATE(2024,3E9,1)", "#NUM!"),
+            ("DATE(3E9,1,1)", "#NUM!"),
+            ("VALUE(\"12:9999\")", "7.44375"),
+            ("VALUE(\"1:10000\")", "#VALUE!"),
+            ("VALUE(\"25:60\")", "#VALUE!"),
+            ("VALUE(\"1:60:60\")", "#VALUE!"),
+            ("VALUE(\"0:60:00\")", "0.041666666666666664"),
+            ("VALUE(\"0:99:99\")", "#VALUE!"),
+            ("VALUE(\"01,234\")", "1234"),
+            ("VALUE(\"0,1234\")", "#VALUE!"),
+            ("VALUE(\"1,2345,678\")", "12345678"),
+            ("VALUE(\"00,123\")", "#VALUE!"),
+            ("VALUE(\"001,234\")", "1234"),
+            ("VALUE(\"10,000\")", "10000"),
+            ("VALUE(\"0123,456\")", "123456"),
+            ("VALUE(\"1234567,890\")", "1234567890"),
+            ("VALUE(\"1,234567,890\")", "1234567890"),
+            ("VALUE(\"-0,123\")", "#VALUE!"),
+            ("VALUE(\"1,2345.5\")", "12345.5"),
+            ("VALUE(\"1,234.5,6\")", "#VALUE!"),
+            ("VALUE(\"0,123.5\")", "#VALUE!"),
+            ("VALUE(\"1,234,5678\")", "12345678"),
+            ("VALUE(\"(- 5)\")", "#VALUE!"),
+            ("VALUE(\"24:60\")", "#VALUE!"),
+            ("VALUE(\"23:60\")", "1"),
+            ("VALUE(\"2024-01-02 25:60\")", "#VALUE!"),
+            ("VALUE(\"2024-01-02 12:9999\")", "45300.44375"),
+            ("VALUE(\"12:60 PM\")", "#VALUE!"),
+            ("VALUE(\"1:2:9999\")", "0.15878472222222223"),
+            ("VALUE(\"24:00:60\")", "#VALUE!"),
+            ("VALUE(\"12:00:60 PM\")", "#VALUE!"),
+            ("VALUE(\"2024-01-02 12:60 PM\")", "#VALUE!"),
+            ("VALUE(\"1:2:60.5\")", "#VALUE!"),
+            ("VALUE(\"1:60:00.5\")", "#VALUE!"),
+        ],
+    );
+}
+
+#[test]
+fn table_lines_and_match_flags() {
+    let data = [
+        ("A1", "1"),
+        ("A2", "3"),
+        ("A3", "5"),
+        ("B1", "10"),
+        ("B2", "30"),
+        ("B3", "50"),
+        ("C1", "'ａbc"),
+        ("C2", "'straße"),
+        ("C3", "'アイ"),
+        ("C4", "'ﬁn"),
+        ("C5", "'ｶﾞ"),
+        ("C6", "'éa"),
+        ("C7", "'ſa"),
+        ("E1", "=1/0"),
+        ("E2", "=NA()"),
+        ("E3", "2"),
+    ];
+    assert_measured_over(
+        &data,
+        &[
+            ("VLOOKUP(3,D!A1:B3,0)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,-1)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,3)", "#REF!"),
+            ("VLOOKUP(3,D!A1:B3,2)", "30"),
+            ("VLOOKUP(3,D!A1:B3,0.9)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,\"\")", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,0,TRUE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,-1,TRUE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,3,TRUE)", "#REF!"),
+            ("VLOOKUP(3,D!A1:B3,2,TRUE)", "30"),
+            ("VLOOKUP(3,D!A1:B3,0.9,TRUE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,\"\",TRUE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,0,FALSE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,-1,FALSE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,3,FALSE)", "#REF!"),
+            ("VLOOKUP(3,D!A1:B3,2,FALSE)", "30"),
+            ("VLOOKUP(3,D!A1:B3,0.9,FALSE)", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,\"\",FALSE)", "#VALUE!"),
+            ("VLOOKUP(0,D!A1:B3,0)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,-1)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,3)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,2)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,0.9)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,\"\")", "#VALUE!"),
+            ("VLOOKUP(0,D!A1:B3,0,TRUE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,-1,TRUE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,3,TRUE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,2,TRUE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,0.9,TRUE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,\"\",TRUE)", "#VALUE!"),
+            ("VLOOKUP(0,D!A1:B3,0,FALSE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,-1,FALSE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,3,FALSE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,2,FALSE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,0.9,FALSE)", "#N/A"),
+            ("VLOOKUP(0,D!A1:B3,\"\",FALSE)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,0)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,-1)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,3)", "#REF!"),
+            ("VLOOKUP(2,D!A1:B3,2)", "10"),
+            ("VLOOKUP(2,D!A1:B3,0.9)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,\"\")", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,0,TRUE)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,-1,TRUE)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,3,TRUE)", "#REF!"),
+            ("VLOOKUP(2,D!A1:B3,2,TRUE)", "10"),
+            ("VLOOKUP(2,D!A1:B3,0.9,TRUE)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,\"\",TRUE)", "#VALUE!"),
+            ("VLOOKUP(2,D!A1:B3,0,FALSE)", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,-1,FALSE)", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,3,FALSE)", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,2,FALSE)", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,0.9,FALSE)", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,\"\",FALSE)", "#VALUE!"),
+            ("HLOOKUP(1,D!A1:B3,0)", "#VALUE!"),
+            ("HLOOKUP(0,D!A1:B3,0)", "#N/A"),
+            ("HLOOKUP(0,D!A1:B3,0,FALSE)", "#N/A"),
+            ("HLOOKUP(1,D!A1:B3,4)", "#REF!"),
+            ("HLOOKUP(0,D!A1:B3,4)", "#N/A"),
+            ("HLOOKUP(0,D!A1:B3,4,FALSE)", "#N/A"),
+            ("HLOOKUP(1,D!A1:B3,2)", "3"),
+            ("HLOOKUP(0,D!A1:B3,2)", "#N/A"),
+            ("HLOOKUP(0,D!A1:B3,2,FALSE)", "#N/A"),
+            ("LOOKUP(1,D!E1:E3,D!A1:B2)", "#N/A"),
+            ("LOOKUP(9,D!A1:A3,D!A1:B2)", "#N/A"),
+            ("LOOKUP(0,D!A1:A3,D!B1)", "#N/A"),
+            ("LOOKUP(9,D!A1:A3,D!A1:B1)", "'ａbc"),
+            ("LOOKUP(\"x\",D!A1:A3)", "#N/A"),
+            ("MATCH(D!E2,D!A1:A3,1)", "#N/A"),
+            ("MATCH(9,D!A1:A3,\"1\")", "3"),
+            ("MATCH(9,D!A1:A3,\"x\")", "#VALUE!"),
+            ("MATCH(3,D!A1:A3,1/0)", "#DIV/0!"),
+            ("MATCH(3,D!A1:B3,1/0)", "#DIV/0!"),
+            ("VLOOKUP(0,D!A1:B3,1/0)", "#DIV/0!"),
+            ("VLOOKUP(3,D!A1:B3,2,\"x\")", "#VALUE!"),
+            ("VLOOKUP(3,D!A1:B3,2,\"FALSE\")", "30"),
+            ("VLOOKUP(2,D!A1:B3,2,\"FALSE\")", "#N/A"),
+            ("VLOOKUP(2,D!A1:B3,2,\"0\")", "#VALUE!"),
+        ],
+    );
+}
+
+#[test]
+fn characters_match_one_by_one() {
+    let data = [
+        ("C1", "'ａbc"),
+        ("C2", "'straße"),
+        ("C3", "'アイ"),
+        ("C4", "'ﬁn"),
+        ("C5", "'ｶﾞ"),
+        ("C6", "'éa"),
+        ("C7", "'ſa"),
+        ("H1", "'x"),
+        ("H2", "'X"),
+        ("H3", "'a*b"),
+        ("I1", "'ß"),
+        ("I2", "'ss"),
+        ("I3", "'ß"),
+    ];
+    assert_measured_over(
+        &data,
+        &[
+            ("SEARCH(\"a\",D!C1)", "1"),
+            ("SEARCH(\"A\",D!C1)", "1"),
+            ("SEARCH(\"ａ\",D!C1)", "1"),
+            ("SEARCH(\"ss\",D!C2)", "#VALUE!"),
+            ("SEARCH(\"ß\",D!C2)", "5"),
+            ("SEARCH(\"ẞ\",D!C2)", "5"),
+            ("SEARCH(\"あ\",D!C3)", "1"),
+            ("SEARCH(\"ｱ\",D!C3)", "1"),
+            ("SEARCH(\"ア\",D!C3)", "1"),
+            ("SEARCH(\"fi\",D!C4)", "#VALUE!"),
+            ("SEARCH(\"ﬁ\",D!C4)", "1"),
+            ("SEARCH(\"ガ\",D!C5)", "#VALUE!"),
+            ("SEARCH(\"カ\",D!C5)", "1"),
+            ("SEARCH(\"ｶ\",D!C5)", "1"),
+            ("SEARCH(\"か\",D!C5)", "1"),
+            ("SEARCH(\"e\",D!C6)", "#VALUE!"),
+            ("SEARCH(\"É\",D!C6)", "1"),
+            ("SEARCH(\"s\",D!C7)", "1"),
+            ("SEARCH(\"S\",D!C7)", "1"),
+            ("SEARCH(\"？b\",D!C1)", "#VALUE!"),
+            ("SEARCH(\"?b\",D!C1)", "1"),
+            ("COUNTIF(D!C1,\"＊\")", "0"),
+            ("MATCH(\"＊\",D!C1,0)", "#N/A"),
+            ("COUNTIF(D!C1,\"ａ？c\")", "0"),
+            ("MATCH(\"ａ？c\",D!C1,0)", "#N/A"),
+            ("COUNTIF(D!C1,\"a?c\")", "1"),
+            ("MATCH(\"a?c\",D!C1,0)", "1"),
+            ("COUNTIF(D!C1,\"*a~\")", "0"),
+            ("MATCH(\"*a~\",D!C1,0)", "#N/A"),
+            ("COUNTIF(D!C3,\"ｱ*\")", "1"),
+            ("MATCH(\"ｱ*\",D!C3,0)", "1"),
+            ("COUNTIF(D!C5,\"カ*\")", "1"),
+            ("MATCH(\"カ*\",D!C5,0)", "1"),
+            ("COUNTIF(D!C5,\"ガ*\")", "0"),
+            ("MATCH(\"ガ*\",D!C5,0)", "#N/A"),
+            ("COUNTIF(D!H3,\"*~*b\")", "1"),
+            ("MATCH(\"*~*b\",D!H3,0)", "1"),
+            ("COUNTIF(D!H3,\"*～*b\")", "0"),
+            ("MATCH(\"*～*b\",D!H3,0)", "#N/A"),
+            ("MATCH(\"ss\",D!I1:I3,1)", "3"),
+            ("MATCH(\"ß\",D!I1:I3,1)", "3"),
+            ("MATCH(\"ß\",D!I1:I3,-1)", "1"),
+            ("MATCH(\"ss\",D!I1:I3,-1)", "1"),
+            ("MATCH(\"ss\",D!I1:I3,0)", "2"),
+            ("MATCH(\"x*\",D!H1:H2,1)", "2"),
+        ],
+    );
+}
+
+#[test]
+fn criteria_compare_logical_values_and_errors() {
+    let data = [
+        ("A1", "1"),
+        ("A2", "3"),
+        ("A3", "5"),
+        ("E1", "=1/0"),
+        ("E2", "=NA()"),
+        ("E3", "2"),
+        ("F1", "'TRUE"),
+        ("F2", "TRUE"),
+        ("F3", "1"),
+        ("F4", "'true"),
+        ("G1", "'１"),
+        ("G2", "'x"),
+        ("G3", "1"),
+    ];
+    assert_measured_over(
+        &data,
+        &[
+            ("COUNTIF(D!F1:F4,TRUE)", "1"),
+            ("COUNTIF(D!F1:F4,\"TRUE\")", "1"),
+            ("COUNTIF(D!F1:F4,\"=TRUE\")", "1"),
+            ("COUNTIF(D!F1:F4,\"true\")", "1"),
+            ("COUNTIF(D!F1:F4,\"<>TRUE\")", "3"),
+            ("COUNTIF(D!F1:F4,\"<>FALSE\")", "4"),
+            ("COUNTIF(D!F1:F4,\"FALSE\")", "0"),
+            ("COUNTIF(D!F1:F4,D!F1)", "1"),
+            ("COUNTIF(D!F1:F4,\"TRU*\")", "2"),
+            ("COUNTIF(D!F1:F4,\">FALSE\")", "1"),
+            ("COUNTIF(D!F1:F4,\">=TRUE\")", "1"),
+            ("COUNTIF(D!G1:G3,\"1\")", "1"),
+            ("COUNTIF(D!G1:G3,\"=1\")", "1"),
+            ("COUNTIF(D!G1:G3,\"<>1\")", "2"),
+            ("COUNTIF(D!G1:G3,\"１\")", "1"),
+            ("COUNTIF(D!G1:G3,1)", "1"),
+            ("SUMIFS(D!A1:A3,D!E1:E3,1/0)", "1"),
+            ("SUMIFS(D!A1:A3,D!E1:E3,D!E1)", "1"),
+            ("SUMIFS(D!A1:A3,D!A1:A3,1/0,D!A1:A2,1)", "#VALUE!"),
+            ("COUNTIFS(D!A1:A3,1/0)", "0"),
+            ("COUNTIFS(D!A1:A3,1/0,D!A1:A2,1)", "#VALUE!"),
+            ("AVERAGEIFS(D!A1:A3,D!A1:A2,1/0)", "#VALUE!"),
+        ],
+    );
+}
+
+#[test]
+fn match_searches_unsorted_lists_as_excel_does() {
+    // Each list, and for every value that is looked up in it the position that
+    // MATCH gives with the match types 1 and -1. A dot is a blank cell, a
+    // hyphen #N/A. A question mark stands for a list of mixed types whose
+    // result follows no known rule.
+    let lists = [
+        (
+            "4 1 5 4 0 6 7 3 8 1 3 10 10 5 3 6 7 2",
+            "2:2:1 5:5:- 8:9:- 11:18:- 0:-:5",
+        ),
+        (
+            "5 b 6 9 6 d 11 7 8 2 #N/A 8 e 3 c 1 TRUE",
+            "3:-:9 7:3:- d:6:- bb:2:- TRUE:17:17 FALSE:-:17",
+        ),
+        (
+            "3 11 0 7 2 9 10 11 0 8 1 10 3 6 0 9 8 9",
+            "2:11:2 5:11:- 8:15:- 11:18:- 0:9:3",
+        ),
+        (
+            "11 FALSE 11 7 e",
+            "3:-:4 7:-:4 d:-:5 bb:-:5 TRUE:2:- FALSE:2:2",
+        ),
+        (
+            "5 8 1 11 6 3 0 10 8 1 9 7 7 8 10 7 5 5",
+            "2:-:2 5:1:1 8:9:- 11:18:- 0:-:7",
+        ),
+        (
+            "2 4 FALSE 2 9 h c 3 . c 0 3 10 TRUE 0",
+            "3:8:- 7:15:- d:10:6 bb:-:10 TRUE:14:- FALSE:3:3",
+        ),
+        ("7 10 2 10 8 10", "2:3:3 5:3:2 8:5:- 11:6:- 0:-:6"),
+        (
+            "#N/A 2 1 9 TRUE f h 8 2 a h g",
+            "3:3:- 7:3:- d:-:7 bb:-:7 TRUE:5:5 FALSE:-:5",
+        ),
+        ("10 0 2 6 1 3 6 8", "2:3:1 5:3:1 8:8:1 11:8:- 0:2:2"),
+        (
+            "#N/A e 3 3 10 h FALSE FALSE b 2 f #N/A 11",
+            "3:10:3 7:10:- d:9:6 bb:9:6 TRUE:8:- FALSE:8:7",
+        ),
+        ("11 5 4 7 6 11 1", "2:-:6 5:2:2 8:5:1 11:6:1 0:-:7"),
+        (
+            "5 7 e b FALSE f d c 7 1 1 5 9 7",
+            "3:-:9 7:9:- d:7:3 bb:-:3 TRUE:5:- FALSE:5:5",
+        ),
+        (
+            "9 7 11 5 2 8 4 8 11 3 4 5 6 7 10 10 8 11",
+            "2:-:5 5:4:4 8:6:1 11:9:- 0:-:18",
+        ),
+        (
+            "FALSE e d g . 1 10 a 6 10",
+            "3:6:- 7:9:- d:8:3 bb:8:4 TRUE:1:- FALSE:1:1",
+        ),
+        ("11 8 2 8", "2:-:3 5:-:2 8:2:2 11:4:1 0:-:4"),
+        (
+            "a 11 #N/A 2 h 5 4 2 #N/A g",
+            "3:?:2 7:8:2 d:1:- bb:1:- TRUE:-:- FALSE:-:-",
+        ),
+        ("0 5 10 7", "2:1:- 5:2:- 8:2:- 11:4:- 0:1:1"),
+        (
+            "c TRUE TRUE 7 2 6",
+            "3:-:4 7:4:4 d:1:- bb:-:1 TRUE:3:2 FALSE:-:3",
+        ),
+        (
+            "7 9 10 9 5 5 0 3 11 8 8 4 2 9 3 10 8",
+            "2:-:6 5:-:5 8:1:- 11:9:- 0:-:7",
+        ),
+        (
+            "4 d 3 11 b . TRUE 5 #N/A TRUE",
+            "3:3:3 7:8:- d:5:2 bb:5:2 TRUE:7:7 FALSE:-:10",
+        ),
+        ("3 1 1 11 8 4 1", "2:3:1 5:3:- 8:3:- 11:4:- 0:-:7"),
+        (
+            "7 e 5 0 10 . 7 1 7 2 d #N/A g #N/A 8",
+            "3:?:3 7:?:1 d:11:11 bb:-:13 TRUE:-:- FALSE:-:-",
+        ),
+        ("7 9 7 2 1 4 8 5 8 9 11", "2:-:4 5:6:3 8:9:- 11:11:- 0:-:11"),
+        (
+            "FALSE TRUE 0 5 2 3 3 TRUE 2 FALSE",
+            "3:9:- 7:9:- d:-:- bb:-:- TRUE:8:- FALSE:1:1",
+        ),
+        (
+            "8 1 9 7 5 3 8 9 4 8 2 2 2 0 11 9 10 4 3 4",
+            "2:2:1 5:5:1 8:10:1 11:15:- 0:-:14",
+        ),
+        (
+            ". 11 b 2 2 TRUE 11 4 4 5",
+            "3:5:2 7:10:2 d:3:- bb:3:- TRUE:6:6 FALSE:-:6",
+        ),
+        (
+            "7 0 10 8 5 0 2 0 1 10 9 11 8 3 0 9 4 7 7 10",
+            "2:2:1 5:5:1 8:9:- 11:20:- 0:2:2",
+        ),
+        (
+            "9 #N/A f 1 10 h TRUE 0 10 8 5",
+            "3:8:1 7:8:1 d:-:6 bb:-:6 TRUE:7:7 FALSE:-:7",
+        ),
+        (
+            "0 10 9 3 1 3 2 5 3 0 0 8 10",
+            "2:7:- 5:11:- 8:12:- 11:13:- 0:1:1",
+        ),
+        (
+            "#N/A 10 10 a a",
+            "3:-:3 7:-:3 d:5:- bb:5:- TRUE:-:- FALSE:-:-",
+        ),
+        ("5 5 11 6 1 1", "2:-:4 5:2:1 8:2:- 11:3:- 0:-:6"),
+        (
+            "9 2 b 3 3 h 1 h f",
+            "3:5:1 7:7:1 d:3:- bb:3:- TRUE:-:- FALSE:-:-",
+        ),
+        ("1 1 7 2 4 1 6", "2:4:- 5:6:- 8:7:- 11:7:- 0:-:7"),
+        (
+            "c b TRUE 3 10 6 #N/A . #N/A 3 0 1 6 2 d 9 TRUE . 0",
+            "3:10:4 7:14:- d:15:- bb:?:1 TRUE:17:3 FALSE:-:17",
+        ),
+        (
+            "7 11 11 0 11 6 2 9 11 11 11 7 8 7",
+            "2:7:3 5:7:3 8:7:- 11:11:- 0:-:4",
+        ),
+        (
+            "7 5 7 . 8 10 2 9 TRUE #N/A FALSE 8 d 2",
+            "3:7:6 7:7:1 d:13:13 bb:-:13 TRUE:9:9 FALSE:-:11",
+        ),
+        ("4 10 4 3 1 4 0 8 7 5", "2:5:4 5:7:- 8:8:- 11:10:- 0:-:7"),
+        (
+            "1 FALSE FALSE f 2 TRUE h 2 FALSE 11 . b 11 10 5 7 3 8 FALSE 10",
+            "3:8:- 7:8:- d:12:7 bb:12:7 TRUE:19:- FALSE:19:2",
+        ),
+        (
+            "0 9 4 8 5 0 11 3 6 9 7 7 6",
+            "2:1:- 5:5:- 8:6:- 11:7:- 0:1:1",
+        ),
+        (
+            "10 FALSE 11 3 FALSE 5 3 8 TRUE 11 0 #N/A a TRUE 7",
+            "3:4:4 7:7:3 d:13:- bb:13:- TRUE:9:- FALSE:5:2",
+        ),
+    ];
+    let mut workbook = Workbook::new();
+    let mut expected = Vec::new();
+    for (index, (list, lookups)) in lists.iter().enumerate() {
+        let line = u32::try_from(index).unwrap() + 1;
+        let values: Vec<CellValue> = list
+            .split(' ')
+            .map(|token| match token {
+                "." => CellValue::Empty,
+                "#N/A" => CellValue::Error(token.to_string()),
+                letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_lowercase() => {
+                    CellValue::String(token.to_string())
+                }
+                _ => cell_value(token),
+            })
+            .collect();
+        let count = u32::try_from(values.len()).unwrap();
+        let last = |col| coordinates_to_cell_name(col, line).unwrap();
+        let range = format!("A{line}:{}", last(count));
+        workbook.set_row_values(SHEET, line, 1, values).unwrap();
+        for lookup in lookups.split(' ') {
+            let [key, ascending, descending] =
+                <[&str; 3]>::try_from(lookup.split(':').collect::<Vec<_>>()).unwrap();
+            let key = if key.as_bytes()[0].is_ascii_lowercase() {
+                format!("\"{key}\"")
+            } else {
+                key.to_string()
+            };
+            for (match_type, position) in [("1", ascending), ("-1", descending)] {
+                if position != "?" {
+                    expected.push((format!("MATCH({key},{range},{match_type})"), position));
+                }
+            }
+        }
+    }
+    assert_eq!(expected.len(), 436);
+    for (formula, position) in expected {
+        let result = match workbook.evaluate_formula(SHEET, &formula).unwrap() {
+            CellValue::Number(number) => number.to_string(),
+            CellValue::Error(code) if code == "#N/A" => "-".to_string(),
+            other => panic!("{formula} gives {other:?}"),
+        };
+        assert_eq!(result, position, "{formula}");
+    }
+}
+
+#[test]
+fn criteria_read_numbers_dates_and_logical_values_in_text() {
+    // Cells as the other tables write them. No criterion matches 0 or a blank
+    // cell by accident, since each cell has its own bit in the sums.
+    let cells = [
+        "1000",
+        "'1,000",
+        "5",
+        "'5",
+        "'(5)",
+        "-5",
+        "0.12",
+        "'12%",
+        "TRUE",
+        "'TRUE",
+        "1",
+        "'1",
+        "(blank)",
+        "'",
+        "' '",
+        "45293",
+        "'2024-01-02",
+        "'2 Jan 2024",
+        "0.5",
+        "'12:00",
+        "'x",
+        "' 5 ",
+        "'1e3",
+        "'１",
+        "'1 1/2",
+        "1.5",
+        "=1/0",
+        "=\"5\"",
+        "'0",
+        "'+5",
+    ];
+    // The cells that a criterion matches, and those that `<>` leaves out.
+    let cases: &[(&str, &[&str])] = &[
+        ("\"1000\"", &["1000", "'1,000", "'1e3"]),
+        ("\"=1000\"", &["1000", "'1,000", "'1e3"]),
+        ("\"1,000\"", &["1000", "'1,000", "'1e3"]),
+        ("\"=1,000\"", &["1000", "'1,000", "'1e3"]),
+        ("1000", &["1000", "'1,000", "'1e3"]),
+        ("\"<>1000\"", &["1000"]),
+        ("\"<>1,000\"", &["1000"]),
+        ("\"5\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"=5\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("5", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"<>5\"", &["5"]),
+        ("\"(5)\"", &["'(5)", "-5"]),
+        ("\"-5\"", &["'(5)", "-5"]),
+        ("-5", &["'(5)", "-5"]),
+        ("\" 5\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"5 \"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"= 5\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"+5\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"5.0\"", &["5", "'5", "' 5 ", "=\"5\"", "'+5"]),
+        ("\"<6\"", &["5", "-5", "0.12", "1", "0.5", "1.5"]),
+        ("\"<5\"", &["-5", "0.12", "1", "0.5", "1.5"]),
+        ("\">=5\"", &["1000", "5", "45293"]),
+        ("\">5\"", &["1000", "45293"]),
+        (
+            "\"<=1,000\"",
+            &["1000", "5", "-5", "0.12", "1", "0.5", "1.5"],
+        ),
+        ("\">=1,000\"", &["1000", "45293"]),
+        ("\"12%\"", &["0.12", "'12%"]),
+        ("\"=12%\"", &["0.12", "'12%"]),
+        ("0.12", &["0.12", "'12%"]),
+        ("\"<>12%\"", &["0.12"]),
+        ("\"<1%\"", &["-5"]),
+        ("\"TRUE\"", &["TRUE"]),
+        ("\"=TRUE\"", &["TRUE"]),
+        ("TRUE", &["TRUE"]),
+        ("\"<>TRUE\"", &["TRUE"]),
+        ("\"<>true\"", &["TRUE"]),
+        ("\">FALSE\"", &["TRUE"]),
+        ("\">=TRUE\"", &["TRUE"]),
+        ("\"FALSE\"", &[]),
+        ("\"1\"", &["1", "'1"]),
+        ("1", &["1", "'1"]),
+        ("\"=1\"", &["1", "'1"]),
+        (
+            "\"1*\"",
+            &["'1,000", "'12%", "'1", "'12:00", "'1e3", "'１", "'1 1/2"],
+        ),
+        (
+            "\"=1*\"",
+            &["'1,000", "'12%", "'1", "'12:00", "'1e3", "'１", "'1 1/2"],
+        ),
+        (
+            "\"<>1*\"",
+            &["'1,000", "'12%", "'1", "'12:00", "'1e3", "'１", "'1 1/2"],
+        ),
+        (
+            "\"*\"",
+            &[
+                "'1,000",
+                "'5",
+                "'(5)",
+                "'12%",
+                "'TRUE",
+                "'1",
+                "'",
+                "' '",
+                "'2024-01-02",
+                "'2 Jan 2024",
+                "'12:00",
+                "'x",
+                "' 5 ",
+                "'1e3",
+                "'１",
+                "'1 1/2",
+                "=\"5\"",
+                "'0",
+                "'+5",
+            ],
+        ),
+        (
+            "\"<>*\"",
+            &[
+                "'1,000",
+                "'5",
+                "'(5)",
+                "'12%",
+                "'TRUE",
+                "'1",
+                "'",
+                "' '",
+                "'2024-01-02",
+                "'2 Jan 2024",
+                "'12:00",
+                "'x",
+                "' 5 ",
+                "'1e3",
+                "'１",
+                "'1 1/2",
+                "=\"5\"",
+                "'0",
+                "'+5",
+            ],
+        ),
+        ("\"?\"", &["'5", "'1", "'x", "'１", "=\"5\"", "'0"]),
+        ("\"5*\"", &["'5", "=\"5\""]),
+        ("\"\"", &["(blank)", "'"]),
+        ("\"=\"", &["(blank)"]),
+        ("\"<>\"", &["(blank)"]),
+        ("Z1", &["'0"]),
+        ("\"0\"", &["'0"]),
+        ("\"=0\"", &["'0"]),
+        ("\"<>0\"", &[]),
+        ("0", &["'0"]),
+        ("\"2024-01-02\"", &["45293", "'2024-01-02", "'2 Jan 2024"]),
+        ("\"=2 Jan 2024\"", &["45293", "'2024-01-02", "'2 Jan 2024"]),
+        ("\">2024-01-01\"", &["45293"]),
+        ("\"<>2024-01-02\"", &["45293"]),
+        ("\"12:00\"", &["0.5", "'12:00"]),
+        ("0.5", &["0.5", "'12:00"]),
+        ("\"0.5\"", &["0.5", "'12:00"]),
+        ("\"<>12:00\"", &["0.5"]),
+        ("\"1 1/2\"", &["'1 1/2", "1.5"]),
+        ("\"１\"", &["'1", "'１"]),
+        ("\"1e3\"", &["1000", "'1,000", "'1e3"]),
+        ("\"TRU*\"", &["'TRUE"]),
+        ("\"=x\"", &["'x"]),
+        (
+            "\"<x\"",
+            &[
+                "'1,000",
+                "'5",
+                "'(5)",
+                "'12%",
+                "'TRUE",
+                "'1",
+                "'",
+                "' '",
+                "'2024-01-02",
+                "'2 Jan 2024",
+                "'12:00",
+                "' 5 ",
+                "'1e3",
+                "'１",
+                "'1 1/2",
+                "=\"5\"",
+                "'0",
+                "'+5",
+            ],
+        ),
+        ("\">=\"", &[]),
+        ("\"#DIV/0!\"", &["=1/0"]),
+        ("\"<>#DIV/0!\"", &["=1/0"]),
+    ];
+    let mut workbook = Workbook::new();
+    for (index, text) in cells.iter().enumerate() {
+        let row = index + 1;
+        if *text != "(blank)" {
+            workbook
+                .set_cell_value(SHEET, &format!("A{row}"), cell_value(text))
+                .unwrap();
+        }
+        let bit = f64::from(1u32 << index);
+        workbook
+            .set_cell_value(SHEET, &format!("B{row}"), bit)
+            .unwrap();
+    }
+    workbook.calculate_all().unwrap();
+    let last = cells.len();
+    let (range, bits) = (format!("A1:A{last}"), format!("B1:B{last}"));
+    for (criterion, listed) in cases {
+        let matched = |index: usize| listed.contains(&cells[index]) != criterion.contains("<>");
+        let indices: Vec<usize> = (0..last).filter(|&index| matched(index)).collect();
+        let sum: f64 = indices.iter().map(|&index| f64::from(1u32 << index)).sum();
+        let count = indices.len() as f64;
+        let average = if indices.is_empty() {
+            CellValue::Error("#DIV/0!".to_string())
+        } else {
+            CellValue::Number(sum / count)
+        };
+        for (formula, expected) in [
+            (
+                format!("SUMIF({range},{criterion},{bits})"),
+                CellValue::Number(sum),
+            ),
+            (
+                format!("SUMIFS({bits},{range},{criterion})"),
+                CellValue::Number(sum),
+            ),
+            (
+                format!("COUNTIF({range},{criterion})"),
+                CellValue::Number(count),
+            ),
+            (
+                format!("COUNTIFS({range},{criterion})"),
+                CellValue::Number(count),
+            ),
+            (
+                format!("AVERAGEIF({range},{criterion},{bits})"),
+                average.clone(),
+            ),
+            (format!("AVERAGEIFS({bits},{range},{criterion})"), average),
+        ] {
+            assert_eq!(
+                workbook.evaluate_formula(SHEET, &formula).unwrap(),
+                expected,
+                "{formula}"
+            );
+        }
+    }
+}
+
+#[test]
+fn exact_lookups_compare_text_character_by_character() {
+    // How the first text orders against the second, and whether an exact lookup
+    // finds one with the other.
+    let pairs = [
+        ("ß", "ss", "=", false),
+        ("ẞ", "ß", "=", true),
+        ("ﬁ", "fi", "=", false),
+        ("ﬀ", "ff", "=", false),
+        ("ａ", "a", "=", true),
+        ("Ａ", "a", "=", true),
+        ("ア", "ｱ", "=", true),
+        ("あ", "ア", "=", true),
+        ("ｱ", "あ", "=", true),
+        ("ガ", "ｶﾞ", "=", false),
+        ("が", "ガ", "=", true),
+        ("ゕ", "か", "=", true),
+        ("é", "e", ">", false),
+        ("É", "é", "=", true),
+        ("Σ", "ς", "=", true),
+        ("ſ", "s", "=", true),
+        ("µ", "μ", "=", true),
+        ("K", "k", "=", true),
+        ("æ", "ae", ">", false),
+        ("－", "-", "=", true),
+        ("　", " ", "=", true),
+        ("a-b", "ab", "<", false),
+        ("é", "f", "<", false),
+        ("ea", "éa", "<", false),
+        ("ハ", "ﾊ", "=", true),
+        ("ﾊﾟ", "パ", "=", false),
+        ("１", "1", "=", true),
+        ("ァ", "ア", "=", true),
+        ("ッ", "ツ", "=", true),
+        ("ャ", "ヤ", "=", true),
+        ("ヶ", "ケ", "=", true),
+        ("ヵ", "カ", "=", true),
+        ("ゎ", "わ", "=", true),
+        ("ぁ", "ア", "=", true),
+        ("ｧ", "ｱ", "=", true),
+        ("ｯ", "ツ", "=", true),
+        ("ア", "ィ", "<", false),
+        ("ッ", "チ", ">", false),
+        ("キャ", "キヤ", "=", true),
+        ("ァ", "イ", "<", false),
+        ("ヽ", "ゝ", ">", false),
+        ("ｰ", "ー", "=", true),
+        ("・", "･", "=", true),
+        ("ゞ", "ヾ", "<", false),
+        ("カ", "ガ", "<", false),
+        ("カイ", "ガア", ">", false),
+        ("￥", "¥", "=", true),
+        ("￦", "₩", "=", true),
+        ("ａ１", "A1", "=", true),
+        ("ﾜ", "ヮ", "=", true),
+        ("ㇰ", "ク", "=", true),
+    ];
+    let mut workbook = Workbook::new();
+    let position = |found: bool| {
+        if found {
+            CellValue::Number(1.0)
+        } else {
+            CellValue::Error("#N/A".to_string())
+        }
+    };
+    for (a, b, order, is_same) in pairs {
+        workbook.set_cell_value(SHEET, "A1", a).unwrap();
+        workbook.set_cell_value(SHEET, "B1", b).unwrap();
+        for (formula, expected) in [
+            ("MATCH(B1,A1:A1,0)", position(is_same)),
+            ("MATCH(A1,B1:B1,0)", position(is_same)),
+            ("MATCH(B1&\"*\",A1:A1,0)", position(is_same)),
+            ("IFNA(HLOOKUP(B1,A1:A1,1,FALSE)=A1,FALSE)", is_same.into()),
+            ("MATCH(B1,A1:A1,1)", position(order != ">")),
+            ("MATCH(B1,A1:A1,-1)", position(order != "<")),
+            ("MATCH(A1,B1:B1,1)", position(order != "<")),
+            ("MATCH(A1,B1:B1,-1)", position(order != ">")),
+            ("A1=B1", (order == "=").into()),
+            ("A1<B1", (order == "<").into()),
+        ] {
+            assert_eq!(
+                workbook.evaluate_formula(SHEET, formula).unwrap(),
+                expected,
+                "{formula} for {a:?} and {b:?}"
+            );
+        }
+    }
 }

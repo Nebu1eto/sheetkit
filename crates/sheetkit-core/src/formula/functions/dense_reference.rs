@@ -12,30 +12,32 @@
 //! cell [`Evaluator::scalar_range_offset`] picks; AND, OR and XOR without a
 //! value give #VALUE!; COUNTBLANK counts empty text; IMSUM and IMPRODUCT
 //! count blanks as 0; lookups take a blank lookup value as 0 and pass over
-//! blank cells. Criteria use the shared matcher, and an INDEX call given as
-//! a range is resolved by the shared [`Evaluator::resolve_index`]. The rules
-//! changed since then are written here a second time: wildcard lookups, the
-//! cells INDEX selects as a value, the shape of a sum range, errors in summed
-//! cells, and the text that AND, OR and XOR ignore.
+//! blank cells. An INDEX call given as a range is resolved by the shared
+//! [`Evaluator::resolve_index`]. The rules changed since then are written here
+//! a second time: criteria, of which only the shared [`prepare_criteria`]
+//! charges the work, lookups and their wildcards, the shapes of criteria
+//! ranges, the cells INDEX selects as a value, the shape of a sum range, errors
+//! in summed cells, and the text that AND, OR and XOR ignore.
+
+use std::cmp::Ordering;
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, range_area, reference_number,
-    CellArea, Evaluator,
+    blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, compare_numbers, compare_text,
+    range_area, reference_number, CellArea, Evaluator,
 };
-use crate::formula::functions::conversion::{
-    checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
-};
+use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64, text_number};
 use crate::formula::functions::date_time::{is_serial_weekday, ToSerialDay};
 use crate::formula::functions::engineering::{format_complex, parse_complex};
 use crate::formula::functions::{
-    chars_equal_case_insensitive, check_arg_count, is_empty_text, matches_prepared_criteria,
-    prepare_criteria, strip_function_prefix, tokenize_wildcard_pattern,
-    wildcard_pattern_token_count, Builtin, FunctionFn, WildcardToken,
+    characters_match, check_arg_count, is_empty_text, prepare_criteria, strip_function_prefix,
+    tokenize_wildcard_pattern, wildcard_pattern_token_count, Builtin, FunctionFn, PreparedCriteria,
+    WildcardToken,
 };
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
+use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// `builtin`, the function called `name`, with its dense body when it reads
 /// ranges.
@@ -144,6 +146,134 @@ fn logical_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<bool>> {
     Ok(truths)
 }
 
+/// The columns and rows of a range argument, 1 by 1 for one value.
+fn argument_shape(arg: &Expr, ctx: &mut Evaluator) -> Result<(u64, u64)> {
+    let resolved = ctx.resolve_index(arg)?;
+    Ok(match resolved.as_deref().unwrap_or(arg) {
+        Expr::Range { start, end } => match range_area(start, end) {
+            Some(area) => (area.width(), area.height()),
+            None => (1, 1),
+        },
+        _ => (1, 1),
+    })
+}
+
+/// Whether `cell` meets a criterion, worked out from the text of the criterion
+/// for each cell: how the cell orders against the operand, if the two are of one
+/// type, and what the operator makes of that.
+fn criterion_accepts(
+    cell: &CellValue,
+    criteria: &PreparedCriteria<'_>,
+    ctx: &Evaluator,
+) -> Result<bool> {
+    let text: &str = &criteria.text;
+    let is_text = matches!(cell, CellValue::String(_) | CellValue::RichString(_));
+    if text.is_empty() {
+        return Ok(matches!(cell, CellValue::Empty) || is_empty_text(cell));
+    }
+    let operator = ["<=", ">=", "<>", "<", ">", "="]
+        .into_iter()
+        .find(|operator| text.starts_with(operator))
+        .unwrap_or("");
+    let operand = &text[operator.len()..];
+    let blank = matches!(cell, CellValue::Empty);
+    if operand.is_empty() {
+        return Ok(match operator {
+            "=" => blank,
+            "<>" => !blank,
+            _ => false,
+        });
+    }
+    let number = text_number(operand, ctx.date_system());
+    let truth = match operand.to_ascii_uppercase().as_str() {
+        "TRUE" => Some(true),
+        "FALSE" => Some(false),
+        _ => None,
+    };
+    let equality = matches!(operator, "" | "=" | "<>");
+    let order = match cell {
+        _ if equality && operand.contains(['*', '?', '~']) => {
+            let mut matched = false;
+            if blank || is_text {
+                let cell_text = coerce_to_string(cell);
+                let mut prepaid = criteria.prepaid_match_bytes;
+                if matches!(cell, CellValue::RichString(_)) {
+                    let bytes = cell_text.len() as u64;
+                    ctx.charge_match_work(bytes)?;
+                    prepaid += bytes;
+                }
+                matched = wildcard_match_with_prepaid(&cell_text, operand, prepaid, ctx)?;
+            }
+            (matched && is_text).then_some(Ordering::Equal)
+        }
+        CellValue::Error(code) => equality.then(|| compare_text(code, operand)),
+        CellValue::Number(value) | CellValue::Date(value) => {
+            number.map(|number| compare_numbers(*value, number))
+        }
+        CellValue::Bool(value) => truth.map(|truth| value.cmp(&truth)),
+        _ if !is_text || truth.is_some() => None,
+        _ => match number {
+            Some(number) if matches!(operator, "" | "=") => {
+                text_number(&coerce_to_string(cell), ctx.date_system())
+                    .map(|value| compare_numbers(value, number))
+            }
+            Some(_) => None,
+            None => Some(compare_text(&coerce_to_string(cell), operand)),
+        },
+    };
+    Ok(match operator {
+        "<>" => order != Some(Ordering::Equal),
+        "<" => order == Some(Ordering::Less),
+        ">" => order == Some(Ordering::Greater),
+        "<=" => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+        ">=" => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+        _ => order == Some(Ordering::Equal),
+    })
+}
+
+/// The position that an approximate lookup in ascending `keys` finds: the
+/// binary search of Excel, among the keys of the type of `lookup` only.
+fn search_ascending(keys: &[&CellValue], lookup: &CellValue) -> Option<usize> {
+    let same_type = |at: usize| key_rank(keys[at]) == key_rank(lookup);
+    let mut open = 0..keys.len();
+    let mut best = None;
+    while !open.is_empty() {
+        let middle = (open.start + open.end - 1) / 2;
+        let Some(at) = (middle..open.end).find(|&at| same_type(at)) else {
+            open.end = middle;
+            continue;
+        };
+        let order = compare_keys(keys[at], lookup);
+        if order == Ordering::Equal {
+            let mut last = at;
+            while last + 1 < keys.len()
+                && same_type(last + 1)
+                && compare_keys(keys[last + 1], lookup) == Ordering::Equal
+            {
+                last += 1;
+            }
+            return Some(last);
+        }
+        if order == Ordering::Less {
+            best = Some(at);
+            open.start = at + 1;
+        } else {
+            open.end = middle;
+        }
+    }
+    best
+}
+
+/// A number for the type of a lookup key; 0 for what no lookup compares.
+fn key_rank(value: &CellValue) -> u8 {
+    match value {
+        CellValue::Number(_) | CellValue::Date(_) => 1,
+        CellValue::String(_) | CellValue::RichString(_) => 2,
+        CellValue::Bool(_) => 3,
+        _ => 0,
+    }
+}
+
 /// Whether the key `cell` equals the value `lookup` of an exact lookup, which
 /// is a wildcard pattern when it is text with `*`, `?` or `~`.
 fn exact_key(cell: &CellValue, lookup: &CellValue, ctx: &Evaluator) -> Result<bool> {
@@ -152,8 +282,18 @@ fn exact_key(cell: &CellValue, lookup: &CellValue, ctx: &Evaluator) -> Result<bo
         _ => String::new(),
     };
     if !pattern.contains(['*', '?', '~']) {
-        return Ok(!matches!(cell, CellValue::Empty)
-            && compare_keys(cell, lookup) == std::cmp::Ordering::Equal);
+        if key_rank(cell) != 2 || key_rank(lookup) != 2 {
+            return Ok(
+                !matches!(cell, CellValue::Empty) && compare_keys(cell, lookup) == Ordering::Equal
+            );
+        }
+        let cell: Vec<char> = coerce_to_string(cell).chars().collect();
+        let lookup: Vec<char> = coerce_to_string(lookup).chars().collect();
+        return Ok(cell.len() == lookup.len()
+            && cell
+                .iter()
+                .zip(&lookup)
+                .all(|(a, b)| characters_match(*a, *b)));
     }
     match cell {
         CellValue::String(text) => wildcard_match_with_prepaid(text, &pattern, 0, ctx),
@@ -321,7 +461,7 @@ pub(crate) fn fn_sumif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     };
     let mut total = 0.0;
     for (i, rv) in range_vals.iter().enumerate() {
-        if matches_prepared_criteria(rv, &criteria, ctx)? {
+        if criterion_accepts(rv, &criteria, ctx)? {
             if let Some(error) = sum_vals.get(i).and_then(cell_error) {
                 return Ok(error);
             }
@@ -338,11 +478,15 @@ pub(crate) fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
+    let shape = argument_shape(&args[0], ctx)?;
     let sum_vals = argument_values(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
+        if argument_shape(&args[1 + i * 2], ctx)? != shape {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
         let range_vals = argument_values(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
         criteria_ranges.push(range_vals);
@@ -356,7 +500,7 @@ pub(crate) fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
                 all_match = false;
                 break;
             };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
+            if !criterion_accepts(value, criteria, ctx)? {
                 all_match = false;
                 break;
             }
@@ -386,7 +530,7 @@ pub(crate) fn fn_averageif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVal
     let mut sum = 0.0;
     let mut count = 0u64;
     for (i, rv) in range_vals.iter().enumerate() {
-        if matches_prepared_criteria(rv, &criteria, ctx)? {
+        if criterion_accepts(rv, &criteria, ctx)? {
             if let Some(error) = avg_vals.get(i).and_then(cell_error) {
                 return Ok(error);
             }
@@ -407,11 +551,15 @@ pub(crate) fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
     if !(args.len() - 1).is_multiple_of(2) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
+    let shape = argument_shape(&args[0], ctx)?;
     let avg_vals = argument_values(&args[0], ctx)?;
     let pair_count = (args.len() - 1) / 2;
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
+        if argument_shape(&args[1 + i * 2], ctx)? != shape {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
         let range_vals = argument_values(&args[1 + i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[2 + i * 2])?;
         criteria_ranges.push(range_vals);
@@ -426,7 +574,7 @@ pub(crate) fn fn_averageifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVa
                 all_match = false;
                 break;
             };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
+            if !criterion_accepts(value, criteria, ctx)? {
                 all_match = false;
                 break;
             }
@@ -464,7 +612,7 @@ pub(crate) fn fn_countif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
     let criteria = prepare_criteria(criteria_val, ctx)?;
     let mut count = 0usize;
     for value in &range_vals {
-        if matches_prepared_criteria(value, &criteria, ctx)? {
+        if criterion_accepts(value, &criteria, ctx)? {
             count += 1;
         }
     }
@@ -480,6 +628,9 @@ pub(crate) fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValu
     let mut criteria_ranges: Vec<Vec<CellValue>> = Vec::with_capacity(pair_count);
     let mut criteria_values = Vec::with_capacity(pair_count);
     for i in 0..pair_count {
+        if argument_shape(&args[i * 2], ctx)? != argument_shape(&args[0], ctx)? {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
         let range_vals = argument_values(&args[i * 2], ctx)?;
         let crit_val = ctx.eval_expr(&args[i * 2 + 1])?;
         criteria_ranges.push(range_vals);
@@ -494,7 +645,7 @@ pub(crate) fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValu
                 all_match = false;
                 break;
             };
-            if !matches_prepared_criteria(value, criteria, ctx)? {
+            if !criterion_accepts(value, criteria, ctx)? {
                 all_match = false;
                 break;
             }
@@ -626,6 +777,7 @@ pub(crate) fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellVal
 pub(crate) fn extract_range(expr: &Expr) -> Result<(&CellReference, &CellReference)> {
     match expr {
         Expr::Range { start, end } => Ok((start, end)),
+        Expr::CellRef(cell) => Ok((cell, cell)),
         _ => Err(Error::FormulaError(
             "expected a range reference".to_string(),
         )),
@@ -669,91 +821,66 @@ pub(crate) fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
     check_arg_count("VLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let col_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
-    let range_lookup = if args.len() > 3 {
-        match ctx.eval_expr(&args[3])? {
-            CellValue::Bool(b) => b,
-            v => ctx.number(&v)? != 0.0,
-        }
+    let index = ctx.eval_number(&args[2])?;
+    let approximate = args.len() < 4 || coerce_to_bool(&ctx.eval_expr(&args[3])?)?;
+
+    let keys: Vec<&CellValue> = (0..num_rows).map(|row| &values[row * num_cols]).collect();
+    debug_assert_eq!(values.len(), num_cols * num_rows);
+    let mut found = None;
+    if approximate {
+        found = search_ascending(&keys, &lookup_val);
     } else {
-        true
-    };
-
-    if col_index < 1 || col_index > num_cols {
-        return Ok(CellValue::Error("#REF!".to_string()));
-    }
-
-    if range_lookup {
-        // Approximate match: find largest value <= lookup_val in first column
-        let mut best_row: Option<usize> = None;
-        for r in 0..num_rows {
-            let cell = &values[r * num_cols];
-            if matches!(cell, CellValue::Empty) {
-                continue;
-            }
-            if compare_keys(cell, &lookup_val) != std::cmp::Ordering::Greater {
-                best_row = Some(r);
-            } else {
+        for (at, key) in keys.iter().enumerate() {
+            if exact_key(key, &lookup_val, ctx)? {
+                found = Some(at);
                 break;
             }
         }
-        match best_row {
-            Some(r) => Ok(values[r * num_cols + col_index - 1].clone()),
-            None => Ok(CellValue::Error("#N/A".to_string())),
-        }
-    } else {
-        // Exact match
-        for r in 0..num_rows {
-            if exact_key(&values[r * num_cols], &lookup_val, ctx)? {
-                return Ok(values[r * num_cols + col_index - 1].clone());
-            }
-        }
-        Ok(CellValue::Error("#N/A".to_string()))
     }
+    let Some(found) = found else {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    };
+    if index < 1.0 {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
+    if index.trunc() > num_cols as f64 {
+        return Ok(CellValue::Error("#REF!".to_string()));
+    }
+    let index = index as usize;
+    Ok(values[found * num_cols + index - 1].clone())
 }
 
 pub(crate) fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("HLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let row_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
-    let range_lookup = if args.len() > 3 {
-        match ctx.eval_expr(&args[3])? {
-            CellValue::Bool(b) => b,
-            v => ctx.number(&v)? != 0.0,
-        }
+    let index = ctx.eval_number(&args[2])?;
+    let approximate = args.len() < 4 || coerce_to_bool(&ctx.eval_expr(&args[3])?)?;
+
+    let keys: Vec<&CellValue> = values.iter().take(num_cols).collect();
+    debug_assert_eq!(values.len(), num_cols * num_rows);
+    let mut found = None;
+    if approximate {
+        found = search_ascending(&keys, &lookup_val);
     } else {
-        true
-    };
-
-    if row_index < 1 || row_index > num_rows {
-        return Ok(CellValue::Error("#REF!".to_string()));
-    }
-
-    if range_lookup {
-        let mut best_col: Option<usize> = None;
-        for (c, cell) in values.iter().enumerate().take(num_cols) {
-            if matches!(cell, CellValue::Empty) {
-                continue;
-            }
-            if compare_keys(cell, &lookup_val) != std::cmp::Ordering::Greater {
-                best_col = Some(c);
-            } else {
+        for (at, key) in keys.iter().enumerate() {
+            if exact_key(key, &lookup_val, ctx)? {
+                found = Some(at);
                 break;
             }
         }
-        match best_col {
-            Some(c) => Ok(values[(row_index - 1) * num_cols + c].clone()),
-            None => Ok(CellValue::Error("#N/A".to_string())),
-        }
-    } else {
-        for (c, cell) in values.iter().enumerate().take(num_cols) {
-            if exact_key(cell, &lookup_val, ctx)? {
-                return Ok(values[(row_index - 1) * num_cols + c].clone());
-            }
-        }
-        Ok(CellValue::Error("#N/A".to_string()))
     }
+    let Some(found) = found else {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    };
+    if index < 1.0 {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
+    if index.trunc() > num_rows as f64 {
+        return Ok(CellValue::Error("#REF!".to_string()));
+    }
+    let index = index as usize;
+    Ok(values[(index - 1) * num_cols + found].clone())
 }
 
 pub(crate) fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -810,13 +937,9 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let match_type = if args.len() > 2 {
-        let value = ctx.eval_number(&args[2])?;
-        let Some(match_type) = checked_trunc_i32(value) else {
-            return Ok(CellValue::Error("#N/A".to_string()));
-        };
-        match_type
+        ctx.eval_number(&args[2])?
     } else {
-        1
+        1.0
     };
 
     // MATCH works on a 1-D array (single row or column)
@@ -826,79 +949,88 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         return Ok(CellValue::Error("#N/A".to_string()));
     };
 
-    let items = items
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| !matches!(v, CellValue::Empty));
-    match match_type {
-        0 => {
-            // Exact match
-            for (i, v) in items {
-                if exact_key(v, &lookup_val, ctx)? {
-                    return Ok(CellValue::Number((i + 1) as f64));
-                }
+    let mut found = None;
+    if match_type > 0.0 {
+        found = search_ascending(&items.iter().collect::<Vec<_>>(), &lookup_val);
+    } else if match_type < 0.0 {
+        // Descending: the last larger key before a smaller one, or an equal one.
+        for (i, v) in items.iter().enumerate() {
+            if key_rank(v) != key_rank(&lookup_val) {
+                continue;
             }
-            Ok(CellValue::Error("#N/A".to_string()))
-        }
-        1 => {
-            // Largest value <= lookup_val (data sorted ascending)
-            let mut best: Option<usize> = None;
-            for (i, v) in items {
-                if compare_keys(v, &lookup_val) != std::cmp::Ordering::Greater {
-                    best = Some(i);
-                }
+            let order = compare_keys(v, &lookup_val);
+            if order != Ordering::Less {
+                found = Some(i);
             }
-            match best {
-                Some(i) => Ok(CellValue::Number((i + 1) as f64)),
-                None => Ok(CellValue::Error("#N/A".to_string())),
+            if order != Ordering::Greater {
+                break;
             }
         }
-        -1 => {
-            // Smallest value >= lookup_val (data sorted descending)
-            let mut best: Option<usize> = None;
-            for (i, v) in items {
-                if compare_keys(v, &lookup_val) != std::cmp::Ordering::Less {
-                    best = Some(i);
-                }
-            }
-            match best {
-                Some(i) => Ok(CellValue::Number((i + 1) as f64)),
-                None => Ok(CellValue::Error("#N/A".to_string())),
+    } else {
+        for (i, v) in items.iter().enumerate() {
+            if exact_key(v, &lookup_val, ctx)? {
+                found = Some(i);
+                break;
             }
         }
-        _ => Ok(CellValue::Error("#N/A".to_string())),
+    }
+    match found {
+        Some(i) => Ok(CellValue::Number((i + 1) as f64)),
+        None => Ok(CellValue::Error("#N/A".to_string())),
     }
 }
 
 pub(crate) fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOOKUP", args, 2, 3)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
-    let (lookup_values, _, _) = read_range(&args[1], ctx)?;
-
-    // Find largest value <= lookup_val (assumes sorted ascending)
-    let mut best: Option<usize> = None;
-    for (i, v) in lookup_values.iter().enumerate() {
-        if !matches!(v, CellValue::Empty)
-            && compare_keys(v, &lookup_val) != std::cmp::Ordering::Greater
-        {
-            best = Some(i);
-        }
-    }
-    let idx = match best {
-        Some(i) => i,
-        None => return Ok(CellValue::Error("#N/A".to_string())),
-    };
-
-    if args.len() > 2 {
-        let (result_values, _, _) = read_range(&args[2], ctx)?;
-        if idx < result_values.len() {
-            Ok(result_values[idx].clone())
-        } else {
-            Ok(CellValue::Error("#N/A".to_string()))
-        }
+    let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
+    // A wide array is searched along its first row, any other down its first
+    // column.
+    let wide = num_cols > num_rows;
+    let keys: Vec<&CellValue> = if wide {
+        values[..num_cols].iter().collect()
     } else {
-        Ok(lookup_values[idx].clone())
+        values.iter().step_by(num_cols).collect()
+    };
+    let Some(found) = search_ascending(&keys, &lookup_val) else {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    };
+    if args.len() < 3 {
+        let (row, col) = if wide {
+            (num_rows - 1, found)
+        } else {
+            (found, num_cols - 1)
+        };
+        return Ok(values[row * num_cols + col].clone());
     }
+    let resolved = ctx.resolve_index(&args[2])?;
+    let vector = resolved.as_deref().unwrap_or(&args[2]);
+    let (results, num_cols, num_rows) = read_range(vector, ctx)?;
+    if num_cols > 1 && num_rows > 1 {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    }
+    if let Some(value) = results.get(found) {
+        return Ok(value.clone());
+    }
+    let (start, end) = extract_range(vector)?;
+    let first_col = column_name_to_number(&start.col)?.min(column_name_to_number(&end.col)?);
+    let (mut col, mut row) = (first_col, start.row.min(end.row));
+    if num_rows == 1 {
+        col += found as u32;
+    } else {
+        row += found as u32;
+    }
+    if col > MAX_COLUMNS || row > MAX_ROWS {
+        return Ok(CellValue::Number(0.0));
+    }
+    let cell = CellReference {
+        col: column_number_to_name(col)?,
+        row,
+        abs_col: false,
+        abs_row: false,
+        sheet: start.sheet.clone(),
+    };
+    Ok(ctx.expand_range(&cell, &cell)?.remove(0))
 }
 
 pub(crate) fn holiday_serials(
@@ -981,7 +1113,7 @@ pub(crate) fn wildcard_match_with_prepaid(
                 WildcardToken::Star => row[index - 1] || above,
                 WildcardToken::AnyOne => diagonal,
                 WildcardToken::Literal(pattern_char) => {
-                    diagonal && chars_equal_case_insensitive(text_char, pattern_char)
+                    diagonal && characters_match(text_char, pattern_char)
                 }
             };
             diagonal = above;
