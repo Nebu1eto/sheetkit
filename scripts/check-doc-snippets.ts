@@ -53,7 +53,9 @@ interface Snippet {
   /** The line of the opening fence, from 1. */
   line: number;
   body: string;
-  /** The names in `contextValues` that the block takes from the page. */
+  /** The names in `contextValues` that earlier blocks of the page define. */
+  available: string[];
+  /** Those of `available` that the compiler does not find in the block itself. */
   context: string[];
 }
 
@@ -69,24 +71,7 @@ interface CargoMessage {
   };
 }
 
-/**
- * Returns the names that a string takes from the code around it when it is used
- * as a format string: `{name}`, `{name:?}`, and `{:width$}`.
- */
-function capturedNames(literal: string): string[] {
-  const placeholders = literal.replaceAll('{{', '').matchAll(/\{([^{}]*)\}/g);
-
-  return [...placeholders].flatMap(([, content = '']) =>
-    [...content.matchAll(/^\s*([a-z_]\w*)\s*(?=:|$)|([a-z_]\w*)\$/gi)].map(
-      ([, argument, count]) => argument ?? count ?? '',
-    ),
-  );
-}
-
-/**
- * Returns Rust source with a space for each comment and character literal, and
- * with the names that it captures, in parentheses, for each string.
- */
+/** Returns Rust source with a space for each comment, string, and character literal. */
 function codeOnly(source: string): string {
   // In order: line comment, start of a block comment, raw string, string, and
   // character. A lifetime such as 'a has no closing quote and does not match.
@@ -97,9 +82,7 @@ function codeOnly(source: string): string {
   let position = 0;
 
   for (let match = token.exec(source); match != null; match = token.exec(source)) {
-    const names = /^\w*#*"/.test(match[0]) ? capturedNames(match[0]) : [];
-
-    code += `${source.slice(position, match.index)} ${names.map((name) => `(${name}) `).join('')}`;
+    code += `${source.slice(position, match.index)} `;
     position = token.lastIndex;
 
     // Rust block comments nest.
@@ -116,11 +99,6 @@ function codeOnly(source: string): string {
   }
 
   return code + source.slice(position);
-}
-
-/** Reports whether code names a value itself, or a field, method, or path. */
-function usesValue(code: string, name: string): boolean {
-  return new RegExp(`(?<![\\w.:])${name}(?!\\w|\\s*:)`).test(code);
 }
 
 function definesValue(code: string, name: string): boolean {
@@ -146,10 +124,7 @@ function readSnippets(file: string): Snippet[] {
 
     const names = [...contextValues.keys()];
     const code = codeOnly(body);
-
-    const context = names.filter(
-      (name) => defined.has(name) && usesValue(code, name) && !definesValue(code, name),
-    );
+    const available = [...defined];
 
     for (const name of names) {
       if (definesValue(code, name)) defined.add(name);
@@ -158,10 +133,15 @@ function readSnippets(file: string): Snippet[] {
     const line = text.slice(0, fence.index).split('\n').length;
     const name = `${file}_${line}`.replaceAll(/\W+/g, '_');
 
-    snippets.push({ name, file, line, body, context });
+    snippets.push({ name, file, line, body, available, context: [] });
   }
 
   return snippets;
+}
+
+/** Returns the name in a compiler message about a value that is not defined. */
+function missingValue(message: string): string | undefined {
+  return /^cannot find value `(\w+)`/.exec(message)?.[1];
 }
 
 function hasMain({ body }: Snippet): boolean {
@@ -222,7 +202,9 @@ function wrap(snippet: Snippet, resultType: string) {
 
 /**
  * Compiles the snippets and returns the errors and warnings of each one that
- * has any. Throws when cargo fails and the output of no snippet explains it.
+ * has any. Adds a value that a fragment misses to its `context` when it is
+ * available, so that the next call supplies it. Throws when cargo fails and the
+ * output of no snippet explains it.
  */
 function check(snippets: Snippet[], resultType: string): Map<Snippet, string[]> {
   const binDir = join(scratchDir, 'src', 'bin');
@@ -296,6 +278,18 @@ jiff = "1"
 
     if (isError) explained.add(snippet);
 
+    const missing = missingValue(message.message);
+
+    if (
+      missing != null &&
+      snippet.available.includes(missing) &&
+      !snippet.context.includes(missing) &&
+      !hasMain(snippet) &&
+      !hasOnlyItems(snippet)
+    ) {
+      snippet.context.push(missing);
+    }
+
     const span = message.spans.find(
       (candidate) => candidate.is_primary && candidate.file_name.endsWith(`${snippet.name}.rs`),
     );
@@ -341,18 +335,35 @@ const snippets = all.filter((snippet) => !excerpts.includes(snippet));
 
 assert(snippets.length > 0, 'found no Rust snippet; run this from the repository root');
 
-let failures = new Map<Snippet, string[]>();
+const [resultType, ...otherResultTypes] = resultTypes;
 
-for (const [index, resultType] of resultTypes.entries()) {
-  const pending = index === 0 ? snippets : [...failures.keys()];
+assert(resultType != null);
 
-  if (pending.length === 0) break;
+const failures = check(snippets, resultType);
 
-  const problems = check(pending, resultType);
+// The first pass finds the values that a fragment misses, this one supplies them.
+const supplied = snippets.filter(({ context }) => context.length > 0);
 
-  // Keep the messages of the first return type for a snippet that never compiles.
-  failures =
-    index === 0 ? problems : new Map([...failures].filter(([snippet]) => problems.has(snippet)));
+if (supplied.length > 0) {
+  const problems = check(supplied, resultType);
+
+  for (const snippet of supplied) {
+    const list = problems.get(snippet);
+
+    if (list == null) failures.delete(snippet);
+    else failures.set(snippet, list);
+  }
+}
+
+// A snippet that never compiles keeps the messages of the first return type.
+for (const otherType of otherResultTypes) {
+  if (failures.size === 0) break;
+
+  const problems = check([...failures.keys()], otherType);
+
+  for (const snippet of failures.keys()) {
+    if (!problems.has(snippet)) failures.delete(snippet);
+  }
 }
 
 // cargo reports the binaries in no fixed order.
