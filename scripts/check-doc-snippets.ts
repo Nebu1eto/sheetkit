@@ -69,13 +69,43 @@ interface CargoMessage {
   };
 }
 
-/** Reports whether a block names a value itself, or a field, method, or path. */
-function usesValue(body: string, name: string): boolean {
-  return new RegExp(`(?<![\\w.:])${name}(?!\\w|\\s*:)`).test(body);
+/** Returns Rust source with a space for each comment, string, and character literal. */
+function codeOnly(source: string): string {
+  // In order: line comment, start of a block comment, raw string, string, and
+  // character. A lifetime such as 'a has no closing quote and does not match.
+  const token =
+    /\/\/.*|\/\*|(?<!\w)(?:b|c)?r(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'/gu;
+
+  let code = '';
+  let position = 0;
+
+  for (let match = token.exec(source); match != null; match = token.exec(source)) {
+    code += `${source.slice(position, match.index)} `;
+    position = token.lastIndex;
+
+    // Rust block comments nest.
+    for (let depth = match[0] === '/*' ? 1 : 0; depth > 0 && position < source.length;) {
+      const mark = source.slice(position, position + 2);
+
+      if (mark === '/*') depth += 1;
+
+      if (mark === '*/') depth -= 1;
+      position += mark === '/*' || mark === '*/' ? 2 : 1;
+    }
+
+    token.lastIndex = position;
+  }
+
+  return code + source.slice(position);
 }
 
-function definesValue(body: string, name: string): boolean {
-  return new RegExp(`\\blet (?:mut )?${name}\\b`).test(body);
+/** Reports whether code names a value itself, or a field, method, or path. */
+function usesValue(code: string, name: string): boolean {
+  return new RegExp(`(?<![\\w.:])${name}(?!\\w|\\s*:)`).test(code);
+}
+
+function definesValue(code: string, name: string): boolean {
+  return new RegExp(`\\blet\\s+(?:mut\\s+)?${name}\\b`).test(code);
 }
 
 /** Returns the `rust` blocks of a Markdown file that are meant to compile. */
@@ -96,13 +126,14 @@ function readSnippets(file: string): Snippet[] {
       .join('\n');
 
     const names = [...contextValues.keys()];
+    const code = codeOnly(body);
 
     const context = names.filter(
-      (name) => defined.has(name) && usesValue(body, name) && !definesValue(body, name),
+      (name) => defined.has(name) && usesValue(code, name) && !definesValue(code, name),
     );
 
     for (const name of names) {
-      if (definesValue(body, name)) defined.add(name);
+      if (definesValue(code, name)) defined.add(name);
     }
 
     const line = text.slice(0, fence.index).split('\n').length;
@@ -128,8 +159,7 @@ function hasOnlyItems({ body }: Snippet): boolean {
 
 /** Reports whether a snippet is an excerpt that cannot compile by design. */
 function isExcerpt(snippet: Snippet): boolean {
-  const code = snippet.body.replaceAll(/"(?:\\.|[^"\\])*"/g, '""').replaceAll(/\/\/.*$/gm, '');
-
+  const code = codeOnly(snippet.body);
   const signature = /^\s*(?:pub )?fn [^{}]*;\s*$/m;
 
   return (
