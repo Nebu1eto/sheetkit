@@ -220,6 +220,90 @@ fn a_standalone_stream_reader_uses_the_system_it_is_given() {
     assert_eq!(rows[0].cells, mixed_values());
 }
 
+/// Results measured in Excel 16.118 for Mac.
+#[test]
+fn negative_dates_keep_their_sign_and_their_serial() {
+    let workbook = open(
+        "<row r=\"1\"><c r=\"A1\" s=\"3\"><v>-0.0000001</v></c>\
+         <c r=\"B1\" s=\"1\"><v>-0.000000001</v></c></row>",
+    );
+    assert_eq!(formatted(&workbook, "A1"), "-0:00");
+    assert_eq!(formatted(&workbook, "B1"), "-1904-01-01");
+    for (expr, expected) in [
+        ("TEXT(-1E-9,\"[s].000\")", "-0.000"),
+        ("TEXT(-1E-9,\"[h]:mm\")", "-0:00"),
+        ("TEXT(-1E-9,\"h:mm\")", "-0:00"),
+        ("TEXT(-1E-9,\"yyyy-mm-dd\")", "-1904-01-01"),
+        ("TEXT(-0.0001/86400,\"ss.0\")", "-00.0"),
+        ("TEXT(-1E-9,\"0.00\")", "0.00"),
+        ("TEXT(2957003,\"yyyy\")", "9999"),
+    ] {
+        let text = CellValue::String(expected.to_string());
+        assert_eq!(evaluate(&workbook, expr), text, "{expr}");
+    }
+    for (expr, expected) in [
+        ("EDATE(0,-1)+0", -31.0),
+        ("EDATE(10,-1)+0", -21.0),
+        ("EDATE(0,-24)+0", -730.0),
+        ("EOMONTH(0,-1)+0", -1.0),
+        ("EOMONTH(31,-2)+0", -1.0),
+        ("WORKDAY(1,-1)+0", 0.0),
+    ] {
+        assert_eq!(
+            evaluate(&workbook, expr),
+            CellValue::Number(expected),
+            "{expr}"
+        );
+    }
+    for expr in [
+        "EDATE(-1,0)",
+        "DATE(1904,1,0)",
+        "DATE(1904,0,1)",
+        "WORKDAY(3,-9)",
+    ] {
+        let error = CellValue::Error("#NUM!".to_string());
+        assert_eq!(evaluate(&workbook, expr), error, "{expr}");
+    }
+    let error = CellValue::Error("#VALUE!".to_string());
+    assert_eq!(evaluate(&workbook, "TEXT(2957004,\"yyyy\")"), error);
+}
+
+/// Results measured in Excel 16.118 for Mac.
+#[test]
+fn date_parts_need_a_serial_of_the_date_system() {
+    let last_day = [
+        ("YEAR", 9999.0),
+        ("MONTH", 12.0),
+        ("DAY", 31.0),
+        ("HOUR", 12.0),
+        ("MINUTE", 0.0),
+        ("SECOND", 0.0),
+        ("WEEKDAY", 6.0),
+        ("WEEKNUM", 53.0),
+    ];
+    let num_error = CellValue::Error("#NUM!".to_string());
+    let no_date = CellValue::Error("#VALUE!".to_string());
+    for (workbook, end) in [(Workbook::new(), 2_958_466), (open(""), 2_957_004)] {
+        for (function, part) in last_day {
+            let result = |serial: &str| evaluate(&workbook, &format!("{function}({serial})"));
+            let last = format!("{}.5", end - 1);
+            assert_eq!(result(&last), CellValue::Number(part), "{function}({last})");
+            // Rounded to the second, this is midnight after the last day.
+            let past_end = format!("{}.9999999", end - 1);
+            for serial in ["-1", "-0.5", "\"-1\"", "1E300", &end.to_string(), &past_end] {
+                assert_eq!(result(serial), num_error, "{function}({serial})");
+            }
+            assert_eq!(result("\"x\""), no_date, "{function}");
+        }
+    }
+    let workbook = open("");
+    assert_eq!(
+        evaluate(&workbook, "DAY(0.9999999)"),
+        CellValue::Number(2.0)
+    );
+    assert_eq!(evaluate(&workbook, "DATEVALUE(\"1900-02-29\")"), no_date);
+}
+
 #[test]
 fn formatted_values_show_the_stored_date() {
     let workbook = open(
@@ -362,9 +446,9 @@ fn formulas_calculate_with_stored_serials() {
         ("YEAR(B1)", number(2020.0)),
         ("MONTH(0)", number(1.0)),
         ("DAY(60)", number(1.0)),
-        ("YEAR(-1)", error("#VALUE!")),
+        ("YEAR(-1)", error("#NUM!")),
         ("YEAR(2957003)", number(9999.0)),
-        ("YEAR(2957004)", error("#VALUE!")),
+        ("YEAR(2957004)", error("#NUM!")),
         ("HOUR(0.5)", number(12.0)),
         ("MINUTE(D1+0.03125)", number(45.0)),
         ("SECOND(A1)", number(0.0)),
@@ -379,7 +463,7 @@ fn formulas_calculate_with_stored_serials() {
         ("DATE(9999,12,31)+0", number(2_957_003.0)),
         ("EDATE(A1,1)-A1", number(31.0)),
         ("EDATE(0,1)+0", number(31.0)),
-        ("EDATE(0,-1)", error("#NUM!")),
+        ("EDATE(0,-1)+0", number(-31.0)),
         ("EDATE(59,0)+0", number(59.0)),
         ("EDATE(60,1)+0", number(91.0)),
         ("EOMONTH(A1,0)-A1", number(30.0)),

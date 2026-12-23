@@ -227,13 +227,18 @@ pub fn fn_ceiling(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(multiple_of(count, sig)))
 }
 
-/// FLOOR(number, significance) - round down to nearest multiple of significance
+/// FLOOR(number, significance) - round down to nearest multiple of significance;
+/// a significance of 0 gives 0 for 0 and #DIV/0! for any other number
 pub fn fn_floor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FLOOR", args, 2, 2)?;
     let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
     let sig = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
     if sig == 0.0 {
-        return Ok(CellValue::Error("#DIV/0!".to_string()));
+        return Ok(if n == 0.0 {
+            CellValue::Number(0.0)
+        } else {
+            CellValue::Error("#DIV/0!".to_string())
+        });
     }
     if n > 0.0 && sig < 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));

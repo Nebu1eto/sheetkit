@@ -96,20 +96,29 @@ impl DateSystem {
         self.stored_serial(date_to_serial(date))
     }
 
-    /// The date of the serial `stored`: [`serial_to_date`] in the 1900
-    /// system, and in the 1904 system `None` for a negative serial.
-    pub(crate) fn date(self, stored: f64) -> Option<CivilDate> {
-        match self {
-            Self::V1900 => serial_to_date(stored),
-            Self::V1904 if stored >= 0.0 => serial_to_date(self.api_serial(stored.floor())),
-            Self::V1904 => None,
+    /// The day that Excel shows for the serial `stored`, or `None` for a
+    /// negative serial and one that [`serial_to_date`] rejects.
+    pub(crate) fn day(self, stored: f64) -> Option<SerialDay> {
+        if stored < 0.0 {
+            return None;
         }
-    }
-
-    /// The date-time of the serial `stored`, like [`serial_to_datetime`] with
-    /// the dates of [`date`](Self::date).
-    pub(crate) fn datetime(self, stored: f64) -> Option<CivilDateTime> {
-        datetime_on(self.date(stored)?, stored)
+        let serial = self.api_serial(stored.floor());
+        let (year, month, day) = if serial == 0.0 {
+            (1900, 1, 0)
+        } else if serial == 60.0 {
+            (1900, 2, 29)
+        } else {
+            let date = serial_to_date(serial)?;
+            (date.year(), date.month(), date.day())
+        };
+        // Serial 1 is a Sunday, and the weeks have no gap.
+        let weekday = (serial as i64 + 5).rem_euclid(7) as u32;
+        Some(SerialDay {
+            year,
+            month,
+            day,
+            weekday,
+        })
     }
 
     /// The ISO text of a `t="d"` cell for the 1900 serial `api`, or `None`
@@ -122,6 +131,19 @@ impl DateSystem {
             _ => serial_to_date_cell_text(api),
         }
     }
+}
+
+/// A day of Excel's calendar, which differs from the real one before March
+/// 1900: serial 0 is 1900-01-00, serial 60 is 1900-02-29, and the weekdays up
+/// to there are one day early. Dates of the API use [`CivilDate`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SerialDay {
+    pub(crate) year: i32,
+    pub(crate) month: u32,
+    /// 0 for serial 0.
+    pub(crate) day: u32,
+    /// Days since Monday.
+    pub(crate) weekday: u32,
 }
 
 /// The serials that a read returns for the dates of a workbook.
@@ -184,17 +206,6 @@ pub(crate) struct CivilDate {
     year: i32,
     month: u32,
     day: u32,
-}
-
-/// A day of the week.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Weekday(u32);
-
-impl Weekday {
-    /// Days since Monday: 0 for Monday through 6 for Sunday.
-    pub(crate) fn num_days_from_monday(self) -> u32 {
-        self.0
-    }
 }
 
 impl CivilDate {
@@ -263,19 +274,6 @@ impl CivilDate {
         self.day
     }
 
-    /// The day of the year, 1..=366.
-    pub(crate) fn ordinal(self) -> u32 {
-        let first = days_from_civil(i64::from(self.year), 1, 1);
-        // 1..=366, so the cast is exact.
-        (self.unix_days() - first + 1) as u32
-    }
-
-    /// The day of the week.
-    pub(crate) fn weekday(self) -> Weekday {
-        // 1970-01-01 was a Thursday, three days after a Monday.
-        Weekday((self.unix_days() + 3).rem_euclid(7) as u32)
-    }
-
     /// The date `days` later, or `None` outside the range.
     pub(crate) fn checked_add_days(self, days: i64) -> Option<Self> {
         Self::from_unix_days(self.unix_days().checked_add(days)?)
@@ -284,13 +282,7 @@ impl CivilDate {
     /// Parses `text` as chrono 0.4.45 parsed it with `%Y-%m-%d`; see
     /// [`Fields`].
     pub(crate) fn parse_ymd(text: &str) -> Option<Self> {
-        let mut fields = Fields::new(text);
-        let year = fields.year()?;
-        fields.literal('-')?;
-        let month = fields.two_digits()?;
-        fields.literal('-')?;
-        let day = fields.two_digits()?;
-        fields.end()?;
+        let (year, month, day) = ymd_fields(text)?;
         Self::from_parsed(year, month, day)
     }
 
@@ -632,12 +624,41 @@ pub(crate) fn serial_to_datetime(serial: f64) -> Option<CivilDateTime> {
 /// `date` at the time that the fraction of `serial` gives, rounded to the
 /// nearest second, or `None` when that is 24:00:00.
 fn datetime_on(date: CivilDate, serial: f64) -> Option<CivilDateTime> {
+    let (hours, minutes, seconds) = clock_time(serial)?;
+    CivilDateTime::new(date, hours, minutes, seconds)
+}
+
+/// The year, month, and day that `text` in the form of
+/// [`CivilDate::parse_ymd`] holds, whether or not they are a date.
+pub(crate) fn ymd_fields(text: &str) -> Option<(i64, i64, i64)> {
+    let mut fields = Fields::new(text);
+    let year = fields.year()?;
+    fields.literal('-')?;
+    let month = fields.two_digits()?;
+    fields.literal('-')?;
+    let day = fields.two_digits()?;
+    fields.end()?;
+    Some((year, month, day))
+}
+
+/// `serial` as Excel splits it into a day and a time: the next whole serial
+/// when its time rounds to 24:00:00, and otherwise unchanged, as is a negative
+/// serial.
+pub(crate) fn carry_midnight(serial: f64) -> f64 {
+    if serial >= 0.0 && (serial.fract() * SECONDS_PER_DAY).round() >= SECONDS_PER_DAY {
+        serial.floor() + 1.0
+    } else {
+        serial
+    }
+}
+
+/// Hour, minute, and second that the fraction of `serial` gives, rounded to
+/// the nearest second, or `None` when that is 24:00:00.
+pub(crate) fn clock_time(serial: f64) -> Option<(u32, u32, u32)> {
     let frac = serial.fract().abs();
     let total_seconds = (frac * SECONDS_PER_DAY).round() as u32;
     let hours = total_seconds / 3600;
-    let minutes = (total_seconds % 3600) / 60;
-    let seconds = total_seconds % 60;
-    CivilDateTime::new(date, hours, minutes, seconds)
+    (hours < 24).then_some((hours, total_seconds % 3600 / 60, total_seconds % 60))
 }
 
 /// The value text of a `t="d"` cell for `serial`: `YYYY-MM-DDTHH:MM:SS`
@@ -807,14 +828,6 @@ mod tests {
         assert_eq!(CivilDate::from_ymd_opt(262_143, 1, 1), None);
         assert_eq!(first.checked_add_days(-1), None);
         assert_eq!(last.checked_add_days(1), None);
-        // 1970-01-01 was a Thursday.
-        assert_eq!(
-            CivilDate::from_unix_days(0)
-                .unwrap()
-                .weekday()
-                .num_days_from_monday(),
-            3
-        );
         // The Gregorian calendar repeats every 400 years, so a span of 400
         // years or more holds every day of the cycle. The spans cover both
         // ends of the range, year 0, 1582, 1900, 2000, and the end of jiff's
@@ -859,18 +872,39 @@ mod tests {
                     let at = days + i64::from(day) - 1;
                     assert_eq!(date.unix_days(), at, "{date}");
                     assert_eq!(CivilDate::from_unix_days(at), Some(date));
-                    assert_eq!(
-                        date.weekday().num_days_from_monday(),
-                        (at + 3).rem_euclid(7) as u32
-                    );
                 }
                 assert_eq!(CivilDate::from_ymd_opt(year, month, length + 1), None);
                 days += i64::from(length);
             }
-            let last = CivilDate::from_ymd_opt(year, 12, 31).unwrap();
-            assert_eq!(last.ordinal(), if leap { 366 } else { 365 });
         }
         assert_eq!(days, MAX_UNIX_DAYS + 1);
+    }
+
+    #[test]
+    fn serial_days_follow_excels_calendar() {
+        let day = |system: DateSystem, serial| {
+            let day = system.day(serial)?;
+            Some((day.year, day.month, day.day, day.weekday))
+        };
+        for (serial, expected) in [
+            (0.0, (1900, 1, 0, 5)),
+            (0.75, (1900, 1, 0, 5)),
+            (1.0, (1900, 1, 1, 6)),
+            (59.0, (1900, 2, 28, 1)),
+            (60.5, (1900, 2, 29, 2)),
+            (61.0, (1900, 3, 1, 3)),
+            (45_306.0, (2024, 1, 15, 0)),
+            (2_958_465.0, (9999, 12, 31, 4)),
+        ] {
+            assert_eq!(day(DateSystem::V1900, serial), Some(expected), "{serial}");
+        }
+        // 1904-01-01 was a Friday, and serial 60 is a day like any other.
+        assert_eq!(day(DateSystem::V1904, 0.0), Some((1904, 1, 1, 4)));
+        assert_eq!(day(DateSystem::V1904, 60.0), Some((1904, 3, 1, 1)));
+        for serial in [-0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(day(DateSystem::V1900, serial), None);
+            assert_eq!(day(DateSystem::V1904, serial), None);
+        }
     }
 
     #[test]

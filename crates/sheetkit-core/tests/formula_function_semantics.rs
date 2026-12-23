@@ -380,9 +380,9 @@ fn logical_functions_read_every_argument_and_ignore_text_in_references() {
             ("AND(FALSE,1/0)", error("#DIV/0!")),
             ("OR(TRUE,1/0)", error("#DIV/0!")),
             ("AND(FALSE,E1)", error("#N/A")),
-            ("AND(FALSE,\"x\")", error("#VALUE!")),
-            ("OR(TRUE,\"x\")", error("#VALUE!")),
-            ("OR(TRUE,\"x\",1/0)", error("#VALUE!")),
+            ("AND(FALSE,\"x\")", truth(false)),
+            ("OR(TRUE,\"x\")", truth(true)),
+            ("OR(TRUE,\"x\",1/0)", error("#DIV/0!")),
             ("OR(TRUE,E1:E2)", error("#N/A")),
             ("AND(L1:L2)", truth(true)),
             ("AND(L1:L5)", truth(false)),
@@ -394,7 +394,7 @@ fn logical_functions_read_every_argument_and_ignore_text_in_references() {
             ("AND(L4:L5)", error("#VALUE!")),
             ("OR(L5)", error("#VALUE!")),
             ("XOR(L2)", error("#VALUE!")),
-            // Text given directly is still converted.
+            // Text given directly counts when it spells a logical value.
             ("AND(\"TRUE\",L1)", truth(true)),
             ("OR(\"false\",L3)", truth(false)),
         ],
@@ -514,12 +514,12 @@ fn address_quotes_sheet_names_and_rejects_cells_outside_the_grid() {
             ("ADDRESS(1,1,1,TRUE,\"My Sheet\")", text("'My Sheet'!$A$1")),
             ("ADDRESS(1,1,4,TRUE,\"it's\")", text("'it''s'!A1")),
             ("ADDRESS(1,1,4,TRUE,\"2024\")", text("'2024'!A1")),
-            ("ADDRESS(1,1,4,TRUE,\"AB12\")", text("'AB12'!A1")),
+            ("ADDRESS(1,1,4,TRUE,\"AB12\")", text("AB12!A1")),
             ("ADDRESS(1,1,4,TRUE,\"r1c1\")", text("'r1c1'!A1")),
             ("ADDRESS(1,1,4,TRUE,\"Data_1.x\")", text("Data_1.x!A1")),
             (
                 "ADDRESS(2,3,1,FALSE,\"[Book1]Sheet1\")",
-                text("'[Book1]Sheet1'!R2C3"),
+                text("[Book1]Sheet1!R2C3"),
             ),
             ("ADDRESS(1048576,16384)", text("$XFD$1048576")),
             ("ADDRESS(1,20000)", error("#VALUE!")),
@@ -584,7 +584,7 @@ fn row_and_column_default_to_the_cell_of_the_formula() {
 }
 
 #[test]
-fn rank_and_mode_compare_numbers_at_15_digits() {
+fn rank_and_mode_compare_exact_numbers() {
     let mut wb = Workbook::new();
     set(&mut wb, "A1", 0.1 + 0.2);
     set(&mut wb, "A2", 5.0);
@@ -596,10 +596,11 @@ fn rank_and_mode_compare_numbers_at_15_digits() {
     check(
         wb,
         &[
-            ("RANK(0.3,A1:A2)", number(2.0)),
-            ("RANK(100000000000000016,B1:B2,1)", number(1.0)),
+            ("RANK(0.3,A1:A2)", error("#N/A")),
+            ("RANK(0.3,A1:A4)", number(3.0)),
+            ("RANK(100000000000000016,B1:B2,1)", error("#N/A")),
             ("RANK(0,C1)", error("#N/A")),
-            ("MODE(A1:A4)", number(0.1 + 0.2)),
+            ("MODE(A1:A4)", error("#N/A")),
         ],
     );
 }

@@ -1,14 +1,19 @@
 //! Rendering of numeric, scientific, fraction, General, and text sections.
 
-use super::digits::{decimal_exponent, Digits};
+use super::digits::{decimal_exponent, Digits, SIGNIFICANT_DIGITS};
 use super::tokens::{Denominator, DigitKind, FractionLayout, Section, SectionKind, Token};
 
 /// Most characters, sign excluded, that General uses for a number.
 const GENERAL_WIDTH: i32 = 11;
 
+/// Most decimals of a number below 0.0001 that General writes without an
+/// exponent.
+const GENERAL_SMALL_DECIMALS: i32 = 9;
+
 /// Text of a finite `value` in the General format: at most 11 characters
 /// besides the sign, in scientific notation for 12 or more integer digits and
-/// for magnitudes below 0.0001. Other values give Rust's text.
+/// for magnitudes below 0.0001 that need more than 9 decimals. Other values
+/// give Rust's text.
 pub(super) fn format_general(value: f64) -> String {
     if !value.is_finite() {
         return value.to_string();
@@ -30,6 +35,16 @@ fn push_general_number(out: &mut String, value: f64) {
         let digits = Digits::scaled(value, decimals as i64);
         if digits.len() <= decimals + GENERAL_WIDTH as usize {
             push_trimmed(out, &digits, decimals);
+            return;
+        }
+    }
+    if (-GENERAL_SMALL_DECIMALS..-4).contains(&exponent) {
+        // All 15 digits, to count the decimals that the number needs.
+        let places = SIGNIFICANT_DIGITS as i32 - 1 - exponent;
+        let digits = Digits::scaled(value, i64::from(places));
+        let zeros = digits.trailing_zeros().unwrap_or(0) as i32;
+        if places - zeros <= GENERAL_SMALL_DECIMALS {
+            push_trimmed(out, &digits, places as usize);
             return;
         }
     }
@@ -77,12 +92,14 @@ fn push_repeated(out: &mut String, ch: char, count: usize) {
 }
 
 /// Appends `value` as rendered through a section that is not a date. A negative
-/// value puts `-` before the first token.
+/// value puts `-` before the first token, except that a decimal number that
+/// rounds to zero has no sign.
 pub(super) fn push_section(out: &mut String, value: f64, section: &Section<'_, '_>) {
     let tokens = section.tokens;
     match section.kind {
         SectionKind::Text => return push_general(out, value, tokens),
         SectionKind::Fraction => return push_fraction(out, value, tokens),
+        SectionKind::Number => return push_number(out, value, tokens),
         _ => {}
     }
     if value < 0.0 && !tokens.is_empty() {
@@ -90,7 +107,6 @@ pub(super) fn push_section(out: &mut String, value: f64, section: &Section<'_, '
     }
     match section.kind {
         SectionKind::Scientific => push_scientific(out, value, tokens),
-        SectionKind::Number => push_number(out, value, tokens),
         _ => push_general(out, value.abs(), tokens),
     }
 }
@@ -325,9 +341,15 @@ fn push_decimal(
     }
 }
 
+/// Writes `value` rounded to the placeholders, with `-` before a negative one
+/// that does not round to zero.
 fn push_number(out: &mut String, value: f64, tokens: &[Token<'_>]) {
     let layout = DecimalLayout::new(tokens);
     let digits = Digits::scaled(value, layout.decimals as i64 + layout.power);
+    let is_zero = digits.trailing_zeros().is_none();
+    if value < 0.0 && !is_zero && !tokens.is_empty() {
+        out.push('-');
+    }
     push_decimal(out, &digits, tokens, &layout, false);
 }
 
@@ -419,8 +441,10 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     let hidden = usize::from(whole == 0 && numerator > 0);
     let grouped = is_grouped(whole_tokens);
     let mut placer = IntegerPlacer::new(&whole_text, hidden, whole_digits, grouped);
-    // A whole number leaves the width of the fraction blank.
-    let blank = if mixed && numerator == 0 {
+    // A whole number leaves the width of the fraction blank, unless a `0`
+    // asks for the numerator.
+    let shows_zero = tokens[layout.numerator.clone()].contains(&Token::Digit(DigitKind::Zero));
+    let blank = if mixed && numerator == 0 && !shows_zero {
         let last = whole_tokens
             .iter()
             .rposition(|token| matches!(token, Token::Digit(_)));

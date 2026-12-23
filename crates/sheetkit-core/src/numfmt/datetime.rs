@@ -3,7 +3,7 @@
 use super::digits::Digits;
 use super::number::push_padded;
 use super::tokens::{AmPmStyle, DatePart, ElapsedUnit, Section, Token};
-use crate::date_serial::{CivilDate, DateSystem};
+use crate::date_serial::{DateSystem, SerialDay};
 
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -33,10 +33,23 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday",
 ];
 
+/// First serial of the 1900 system without a date, that of 10000-01-01.
+const SERIAL_LIMIT: f64 = 2_958_466.0;
+
+/// Whether Excel shows `serial` as a date or time: up to 9999-12-31, and not
+/// below zero in the 1900 system. The 1904 system shows negative times.
+pub(super) fn has_date(serial: f64, date_system: DateSystem) -> bool {
+    let limit = date_system.stored_serial(SERIAL_LIMIT);
+    match date_system {
+        DateSystem::V1900 => (0.0..limit).contains(&serial),
+        DateSystem::V1904 => serial.abs() < limit,
+    }
+}
+
 /// A serial split into the values that date tokens show.
 struct Moment {
-    /// `None` for a serial without a calendar date.
-    date: Option<CivilDate>,
+    /// `None` for a serial without a date.
+    date: Option<SerialDay>,
     /// Whole seconds since midnight.
     seconds: u64,
     /// Seconds since midnight before the carry to the next day, in units of
@@ -64,8 +77,8 @@ impl Moment {
         let seconds = seconds % SECONDS_PER_DAY;
         // The cutoff is 10000-01-01. Only the carry reaches that date, so
         // 2958465.9999999 shows it and 2958466 has no date.
-        let date = if serial < date_system.stored_serial(2_958_466.0) {
-            date_system.date(serial.floor() + carry as f64)
+        let date = if (0.0..date_system.stored_serial(SERIAL_LIMIT)).contains(&serial) {
+            date_system.day(serial.floor() + carry as f64)
         } else {
             None
         };
@@ -88,12 +101,13 @@ impl Moment {
     }
 }
 
-/// Appends `serial` as rendered through a date section. A serial without a calendar date,
-/// such as one below 1 or from 2958466 on in the 1900 system, shows 1900-01-01
-/// and no weekday; the time still comes from its fraction. The 1904 system
-/// shows a negative serial as its absolute value after a minus sign, and both
-/// systems put one before the first elapsed time. A serial that rounds to zero
-/// at the last fraction digit has no sign.
+/// Appends `serial` as rendered through a date section, with the days of
+/// [`SerialDay`]. A serial without a date, which is one below 0 or from 2958466
+/// on in the 1900 system, shows 1900-01-01 and no weekday; the time still comes
+/// from its fraction. The 1904 system shows a negative serial as its absolute
+/// value after a minus sign, also when all shown digits are zero. The 1900
+/// system puts the sign before the first elapsed time, and none for a serial
+/// that rounds to zero at the last fraction digit.
 pub(super) fn push_section(
     out: &mut String,
     serial: f64,
@@ -121,10 +135,10 @@ pub(super) fn push_section(
         precision,
         date_system,
     );
-    let mut sign_pending = serial < 0.0 && !moment.is_zero();
-    if signed && std::mem::take(&mut sign_pending) {
+    if signed {
         out.push('-');
     }
+    let mut sign_pending = serial < 0.0 && !signed && !moment.is_zero();
     for token in section.tokens {
         match token {
             Token::Date(part) => {
@@ -142,7 +156,7 @@ pub(super) fn push_section(
 fn push_part(out: &mut String, part: DatePart, moment: &Moment, twelve_hour: bool) {
     let (year, month, day) = moment
         .date
-        .map_or((1900, 1, 1), |date| (date.year(), date.month(), date.day()));
+        .map_or((1900, 1, 1), |date| (date.year, date.month, date.day));
     let hour = moment.seconds / 3_600;
     match part {
         DatePart::Year(0..=2) => push_padded(out, u64::from(year.unsigned_abs() % 100), 2),
@@ -152,7 +166,7 @@ fn push_part(out: &mut String, part: DatePart, moment: &Moment, twelve_hour: boo
         DatePart::Day(width @ 0..=2) => push_padded(out, u64::from(day), width),
         DatePart::Day(width) => {
             if let Some(date) = moment.date {
-                let name = WEEKDAYS[date.weekday().num_days_from_monday() as usize];
+                let name = WEEKDAYS[date.weekday as usize];
                 push_name(out, name, width.min(4));
             }
         }

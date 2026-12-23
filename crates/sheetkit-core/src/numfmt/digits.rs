@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 /// Significant digits that Excel keeps for display.
-const SIGNIFICANT_DIGITS: usize = 15;
+pub(super) const SIGNIFICANT_DIGITS: usize = 15;
 
 /// Powers of ten that a 15-digit integer reaches, all exact in binary.
 const POWERS_OF_TEN: [f64; SIGNIFICANT_DIGITS + 1] = [

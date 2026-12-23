@@ -19,17 +19,16 @@
 //! cells, and the text that AND, OR and XOR ignore.
 
 use crate::cell::CellValue;
-use crate::date_serial::CivilDate;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_bool, coerce_to_number, coerce_to_string, compare_numbers,
-    compare_values, range_area, reference_number, CellArea, Evaluator,
+    blank_as_zero, coerce_to_bool, coerce_to_number, coerce_to_string, compare_keys, range_area,
+    reference_number, CellArea, Evaluator,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
 };
-use crate::formula::functions::date_time::{is_serial_weekday, workday_date, workday_serial};
+use crate::formula::functions::date_time::{is_serial_weekday, ToSerialDay};
 use crate::formula::functions::engineering::{format_complex, parse_complex};
 use crate::formula::functions::{
     chars_equal_case_insensitive, check_arg_count, is_empty_text, matches_prepared_criteria,
@@ -122,7 +121,7 @@ fn cell_error(value: &CellValue) -> Option<CellValue> {
 }
 
 /// The logical values of the arguments of AND, OR and XOR: numbers and
-/// booleans of references, and every direct argument that is not blank.
+/// booleans, and direct text that spells TRUE or FALSE.
 fn logical_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<bool>> {
     let mut truths = Vec::new();
     for arg in args {
@@ -135,7 +134,9 @@ fn logical_values(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<bool>> {
         for cell in cells {
             match cell {
                 CellValue::Empty => {}
-                CellValue::String(_) | CellValue::RichString(_) if reference => {}
+                CellValue::String(_) | CellValue::RichString(_) => {
+                    truths.extend(coerce_to_bool(&cell).ok().filter(|_| !reference));
+                }
                 cell => truths.push(coerce_to_bool(&cell)?),
             }
         }
@@ -152,7 +153,7 @@ fn exact_key(cell: &CellValue, lookup: &CellValue, ctx: &Evaluator) -> Result<bo
     };
     if !pattern.contains(['*', '?', '~']) {
         return Ok(!matches!(cell, CellValue::Empty)
-            && compare_values(cell, lookup) == std::cmp::Ordering::Equal);
+            && compare_keys(cell, lookup) == std::cmp::Ordering::Equal);
     }
     match cell {
         CellValue::String(text) => wildcard_match_with_prepaid(text, &pattern, 0, ctx),
@@ -547,9 +548,9 @@ pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         0
     };
     let nums: Vec<f64> = ref_vals.iter().filter_map(reference_number).collect();
-    let orderings: Vec<_> = nums.iter().map(|&n| compare_numbers(n, number)).collect();
+    let orderings: Vec<_> = nums.iter().map(|n| n.partial_cmp(&number)).collect();
     // If the number is not in the list, return #N/A
-    if !orderings.contains(&std::cmp::Ordering::Equal) {
+    if !orderings.contains(&Some(std::cmp::Ordering::Equal)) {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
     // Descending counts the greater numbers, ascending the lesser ones.
@@ -558,7 +559,7 @@ pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         std::cmp::Ordering::Less
     };
-    let rank = orderings.iter().filter(|&&o| o == before).count() + 1;
+    let rank = orderings.iter().filter(|&&o| o == Some(before)).count() + 1;
     Ok(CellValue::Number(rank as f64))
 }
 
@@ -690,7 +691,7 @@ pub(crate) fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
             if matches!(cell, CellValue::Empty) {
                 continue;
             }
-            if compare_values(cell, &lookup_val) != std::cmp::Ordering::Greater {
+            if compare_keys(cell, &lookup_val) != std::cmp::Ordering::Greater {
                 best_row = Some(r);
             } else {
                 break;
@@ -735,7 +736,7 @@ pub(crate) fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
             if matches!(cell, CellValue::Empty) {
                 continue;
             }
-            if compare_values(cell, &lookup_val) != std::cmp::Ordering::Greater {
+            if compare_keys(cell, &lookup_val) != std::cmp::Ordering::Greater {
                 best_col = Some(c);
             } else {
                 break;
@@ -843,7 +844,7 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
             // Largest value <= lookup_val (data sorted ascending)
             let mut best: Option<usize> = None;
             for (i, v) in items {
-                if compare_values(v, &lookup_val) != std::cmp::Ordering::Greater {
+                if compare_keys(v, &lookup_val) != std::cmp::Ordering::Greater {
                     best = Some(i);
                 }
             }
@@ -856,7 +857,7 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
             // Smallest value >= lookup_val (data sorted descending)
             let mut best: Option<usize> = None;
             for (i, v) in items {
-                if compare_values(v, &lookup_val) != std::cmp::Ordering::Less {
+                if compare_keys(v, &lookup_val) != std::cmp::Ordering::Less {
                     best = Some(i);
                 }
             }
@@ -878,7 +879,7 @@ pub(crate) fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
     let mut best: Option<usize> = None;
     for (i, v) in lookup_values.iter().enumerate() {
         if !matches!(v, CellValue::Empty)
-            && compare_values(v, &lookup_val) != std::cmp::Ordering::Greater
+            && compare_keys(v, &lookup_val) != std::cmp::Ordering::Greater
         {
             best = Some(i);
         }
@@ -900,37 +901,10 @@ pub(crate) fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
     }
 }
 
-pub(crate) fn holiday_dates(
-    args: &[Expr],
-    ctx: &mut Evaluator,
-) -> Result<std::result::Result<Vec<CivilDate>, CellValue>> {
-    if args.len() < 3 {
-        return Ok(Ok(Vec::new()));
-    }
-
-    let values = argument_values(&args[2], ctx)?;
-    ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
-    let mut holidays = Vec::new();
-    for value in values {
-        if value == CellValue::Empty {
-            continue;
-        }
-        let date = match workday_date(&value, ctx.date_system()) {
-            Ok(date) => date,
-            Err(error) => return Ok(Err(error)),
-        };
-        if date.weekday().num_days_from_monday() < 5 {
-            holidays.push(date);
-        }
-    }
-    holidays.sort_unstable();
-    holidays.dedup();
-    Ok(Ok(holidays))
-}
-
 pub(crate) fn holiday_serials(
     args: &[Expr],
     ctx: &mut Evaluator,
+    to_day: ToSerialDay,
 ) -> Result<std::result::Result<Vec<i64>, CellValue>> {
     if args.len() < 3 {
         return Ok(Ok(Vec::new()));
@@ -942,7 +916,7 @@ pub(crate) fn holiday_serials(
         if value == CellValue::Empty {
             continue;
         }
-        match workday_serial(&value, ctx.date_system()) {
+        match to_day(&value, ctx.date_system()) {
             Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
             Ok(_) => {}
             Err(error) => return Ok(Err(error)),

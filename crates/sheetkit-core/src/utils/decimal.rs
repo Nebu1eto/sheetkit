@@ -364,11 +364,15 @@ pub(crate) fn round_away_from_zero(value: f64, digits: i32) -> f64 {
     round_at(value, digits, Direction::Up)
 }
 
+/// Most characters, sign excluded, of a number that [`general_text`] writes
+/// without an exponent.
+pub(crate) const MAX_PLAIN_TEXT_LEN: usize = 20;
+
 /// Shortest decimal text with at most 15 significant digits.
 ///
-/// Scientific (`1E+20`, `1E-10`) when the absolute value is at least 1e15 or
-/// below 1e-9 and not zero. NaN and infinities, which no cell can hold, give
-/// Rust's `NaN`, `inf`, and `-inf`.
+/// Scientific (`1E+20`, `1E-19`), with at least two exponent digits, when the
+/// plain text would be longer than [`MAX_PLAIN_TEXT_LEN`]. NaN and infinities,
+/// which no cell can hold, give Rust's `NaN`, `inf`, and `-inf`.
 pub(crate) fn general_text(value: f64) -> String {
     let Some(decimal) = Decimal15::new(value) else {
         return value.to_string();
@@ -378,16 +382,22 @@ pub(crate) fn general_text(value: f64) -> String {
     }
     let sign = if value < 0.0 { "-" } else { "" };
     let exponent = decimal.exponent;
-    if (-9..SIGNIFICANT_DIGITS).contains(&exponent) {
-        let decimals = (SIGNIFICANT_DIGITS - 1 - exponent).unsigned_abs() as usize;
-        let (integer, fraction) = fixed_digits(value, decimals);
-        return join_decimal(sign, &integer, &fraction);
-    }
     let digits = decimal.mantissa.to_string();
+    let digits = digits.trim_end_matches('0');
+    let zeros = exponent.unsigned_abs() as usize;
+    if exponent < 0 && 1 + zeros + digits.len() <= MAX_PLAIN_TEXT_LEN {
+        return format!("{sign}0.{}{digits}", "0".repeat(zeros - 1));
+    }
+    if exponent >= 0 && zeros < MAX_PLAIN_TEXT_LEN {
+        let padding = (zeros + 1).saturating_sub(digits.len());
+        let padded = format!("{digits}{}", "0".repeat(padding));
+        let (integer, fraction) = padded.split_at(zeros + 1);
+        return join_decimal(sign, integer, fraction);
+    }
     let (first, rest) = digits.split_at(1);
     let exponent_sign = if exponent < 0 { '-' } else { '+' };
     format!(
-        "{}E{exponent_sign}{}",
+        "{}E{exponent_sign}{:02}",
         join_decimal(sign, first, rest),
         exponent.unsigned_abs()
     )
@@ -398,34 +408,6 @@ fn join_decimal(sign: &str, integer: &str, fraction: &str) -> String {
     let fraction = fraction.trim_end_matches('0');
     let point = if fraction.is_empty() { "" } else { "." };
     format!("{sign}{integer}{point}{fraction}")
-}
-
-/// Decimal digits of `|value|` rounded half away from zero to `decimals`
-/// places, with no integer saturation: returns (integer digits, fraction
-/// digits).
-///
-/// The integer part has no leading zeros except a single `0`; the fraction
-/// has exactly `decimals` digits, so the caller bounds `decimals`. Digits
-/// after the 15th significant one are zeros. NaN and infinities have no
-/// digits and give two empty strings.
-pub(crate) fn fixed_digits(value: f64, decimals: usize) -> (String, String) {
-    let Some(decimal) = Decimal15::new(value) else {
-        return (String::new(), String::new());
-    };
-    let places = i64::try_from(decimals).unwrap_or(i64::MAX);
-    let mut digits = match decimal.round_to(places, Direction::Nearest) {
-        Some(units) => units.to_string(),
-        None if decimal.mantissa == 0 => "0".to_string(),
-        None => {
-            let missing = decimal.digits_below(places).unsigned_abs() as usize;
-            format!("{}{}", decimal.mantissa, "0".repeat(missing))
-        }
-    };
-    if digits.len() <= decimals {
-        digits.insert_str(0, &"0".repeat(decimals - digits.len() + 1));
-    }
-    let fraction = digits.split_off(digits.len() - decimals);
-    (digits, fraction)
 }
 
 #[cfg(test)]
@@ -490,10 +472,6 @@ mod tests {
             assert_eq!(round(f64::INFINITY), f64::INFINITY);
             assert_eq!(round(f64::NEG_INFINITY), f64::NEG_INFINITY);
         }
-        assert_eq!(
-            fixed_digits(f64::INFINITY, 2),
-            (String::new(), String::new())
-        );
     }
 
     #[test]
@@ -545,34 +523,21 @@ mod tests {
             (-2.5, "-2.5"),
             (100.0, "100"),
             (999_999_999_999_999.0, "999999999999999"),
-            (999_999_999_999_999.9, "1E+15"),
-            (1e15, "1E+15"),
+            (999_999_999_999_999.9, "1000000000000000"),
+            (1_234_567_890_123_456.0, "1234567890123460"),
+            (1e15, "1000000000000000"),
+            (-1e19, "-10000000000000000000"),
             (1e20, "1E+20"),
             (-1.25e100, "-1.25E+100"),
             (1e-9, "0.000000001"),
-            (1e-10, "1E-10"),
+            (1e-10, "0.0000000001"),
+            (-1e-18, "-0.000000000000000001"),
+            (1e-19, "1E-19"),
+            (1.234567890123e-5, "0.00001234567890123"),
+            (1.23456789012345e-5, "1.23456789012345E-05"),
             (1.5e-300, "1.5E-300"),
         ] {
             assert_eq!(general_text(value), expected, "{value:e}");
-        }
-    }
-
-    #[test]
-    fn fixed_digits_pads_and_does_not_saturate() {
-        for (value, decimals, integer, fraction) in [
-            (1.005, 2, "1", "01"),
-            (-1.005, 2, "1", "01"),
-            (0.0, 3, "0", "000"),
-            (0.004, 2, "0", "00"),
-            (0.005, 2, "0", "01"),
-            (999.995, 2, "1000", "00"),
-            (0.5, 0, "1", ""),
-            (1e20, 1, "100000000000000000000", "0"),
-            (1.0 / 3.0, 17, "0", "33333333333333300"),
-            (1e-300, 2, "0", "00"),
-        ] {
-            let expected = (integer.to_string(), fraction.to_string());
-            assert_eq!(fixed_digits(value, decimals), expected, "{value:e}");
         }
     }
 }

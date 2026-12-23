@@ -2,10 +2,9 @@
 //! dates and times, the text section, and which codes make a cell a date.
 //!
 //! Expected texts follow the placeholder rules of ECMA-376 Part 1, 18.8.31.
-//! Excel itself was not run. Four audit expectations are left out because other
-//! tests pin a different result or the rounding rule is not documented: serials
-//! 0 and 60 as `m/d/yyyy` (1/0/1900 and 2/29/1900), and whether `h:mm` cuts off
-//! or rounds 12:29:59.9997 and 0:00:59.9.
+//! Results measured in Excel itself are in `excel_measured_results.rs`. Two
+//! audit expectations are left out because the rounding rule is not documented:
+//! whether `h:mm` cuts off or rounds 12:29:59.9997 and 0:00:59.9.
 
 mod support;
 
@@ -159,7 +158,8 @@ fn general_uses_at_most_eleven_characters() {
         (99_999_999_999.9, "General", "1E+11"),
         (123_456_789_012.0, "General", "1.23457E+11"),
         (-1e20, "General", "-1E+20"),
-        (1e-5, "General", "1E-05"),
+        (1e-5, "General", "0.00001"),
+        (1.234_56e-5, "General", "1.23456E-05"),
         (1.234_567e-200, "General", "1.2346E-200"),
         (0.0001, "General", "0.0001"),
         (5.0, "[Red]General", "5"),
@@ -241,9 +241,10 @@ fn seconds_round_once_and_carry() {
 /// value that rounds to zero has none.
 #[test]
 fn negative_times_keep_their_sign_below_one_second() {
-    // Seconds, format code, and the text without a sign. In the 1904 system
-    // every date section has the sign first; the 1900 system puts one before
-    // an elapsed time only.
+    // Seconds, format code, the text without a sign, and whether an elapsed
+    // time below zero has one in the 1900 system. There TEXT gives #VALUE!, and
+    // other date sections have no sign. In the 1904 system the sign comes first
+    // in every date section that has no section of its own for it.
     let cases = [
         (0.25, "[s].000", "0.250", true),
         (0.25, "[h]:mm:ss.0", "0:00:00.3", true),
@@ -269,18 +270,24 @@ fn negative_times_keep_their_sign_below_one_second() {
     assert_eq!(wb_1904.date_system(), DateSystem::V1904);
     wb.set_cell_value("Sheet1", "A1", 0.0).unwrap();
     for (seconds, code, text, negative) in cases {
-        for (wb, elapsed_only) in [(&wb, true), (&wb_1904, false)] {
-            let signed = negative && (!elapsed_only || code.starts_with('['));
-            for (sign, expected) in [("", ""), ("-", if signed { "-" } else { "" })] {
+        let has_own_section = code.contains(';');
+        let shown = |sign: &str| CellValue::String(format!("{sign}{text}"));
+        let negative_1904 = shown(if has_own_section { "" } else { "-" });
+        let no_date = CellValue::Error("#VALUE!".to_string());
+        for (wb, below_zero) in [(&wb, no_date), (&wb_1904, negative_1904)] {
+            for (sign, expected) in [("", shown("")), ("-", below_zero)] {
                 let formula = format!("TEXT({sign}{seconds}/86400,\"{code}\")");
-                assert_eq!(
-                    wb.evaluate_formula("Sheet1", &formula).unwrap(),
-                    CellValue::String(format!("{expected}{text}")),
-                    "{formula}, 1904: {}",
-                    !elapsed_only
-                );
+                let result = wb.evaluate_formula("Sheet1", &formula).unwrap();
+                assert_eq!(result, expected, "{formula}, {:?}", wb.date_system());
             }
         }
+        let sign = if negative && code.starts_with('[') {
+            "-"
+        } else {
+            ""
+        };
+        let formatted = format_number(-seconds / 86_400.0, code);
+        assert_eq!(formatted, format!("{sign}{text}"), "{code}");
     }
 }
 
@@ -391,8 +398,9 @@ fn text_goes_through_the_text_section() {
         wb.set_cell_value("Sheet1", "A2", formula).unwrap();
         wb.set_cell_value("Sheet1", "A3", CellValue::RichString(runs.to_vec()))
             .unwrap();
-        // A logical value has no section of its own.
+        // A logical value goes through the section as its text.
         wb.set_cell_value("Sheet1", "A4", true).unwrap();
+        let logical = expected.replace("abc", "TRUE");
         // The long code is checked through TEXT only: a style refuses it.
         if code.len() <= 255 {
             let style = wb.add_style(&style).unwrap();
@@ -400,7 +408,7 @@ fn text_goes_through_the_text_section() {
                 ("A1", expected),
                 ("A2", expected),
                 ("A3", expected),
-                ("A4", "TRUE"),
+                ("A4", logical.as_str()),
             ] {
                 wb.set_cell_style("Sheet1", cell, style).unwrap();
                 let shown = wb.get_cell_formatted_value("Sheet1", cell).unwrap();

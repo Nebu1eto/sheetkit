@@ -7,7 +7,7 @@ use crate::formula::ast::{CellReference, Expr};
 use std::cmp::Ordering;
 
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_number, coerce_to_string, compare_values, range_area, CellArea,
+    blank_as_zero, coerce_to_number, coerce_to_string, compare_keys, range_area, CellArea,
     Evaluator, RangeView, Run,
 };
 use crate::formula::functions::conversion::{
@@ -58,9 +58,9 @@ fn table_area(start: &CellReference, end: &CellReference) -> Result<CellArea> {
 }
 
 /// The walk index of the last position, in `runs` order, whose value
-/// compares to `lookup` other than `skip`; with `stop_early`, the walk
-/// ends at the first value that compares as `skip`. Blank cells are passed
-/// over, as in Excel's approximate lookups.
+/// compares to `lookup`, by [`compare_keys`], other than `skip`; with
+/// `stop_early`, the walk ends at the first value that compares as `skip`.
+/// Blank cells are passed over, as in Excel's approximate lookups.
 fn last_not<'v>(
     runs: impl Iterator<Item = Run<'v>>,
     lookup: &CellValue,
@@ -72,7 +72,7 @@ fn last_not<'v>(
         let Run::Value { index, value } = run else {
             continue;
         };
-        if compare_values(value, lookup) != skip {
+        if compare_keys(value, lookup) != skip {
             best = Some(index);
         } else if stop_early {
             break;
@@ -82,8 +82,9 @@ fn last_not<'v>(
 }
 
 /// The walk index of the first position, in `runs` order, whose value
-/// equals `lookup`. A blank cell equals nothing. A text `lookup` with
-/// `*`, `?`, or `~` is a wildcard pattern that only text cells match.
+/// equals `lookup`, by [`compare_keys`]. A blank cell equals nothing. A text
+/// `lookup` with `*`, `?`, or `~` is a wildcard pattern that only text cells
+/// match.
 fn first_equal<'v>(
     runs: impl Iterator<Item = Run<'v>>,
     lookup: &CellValue,
@@ -95,7 +96,7 @@ fn first_equal<'v>(
             continue;
         };
         let matched = match &pattern {
-            None => compare_values(value, lookup) == Ordering::Equal,
+            None => compare_keys(value, lookup) == Ordering::Equal,
             Some(pattern) if is_text(value) => {
                 let (text, prepaid_bytes) = cell_value_as_wildcard_text(value, ctx)?;
                 wildcard_match_with_prepaid(&text, pattern, prepaid_bytes, ctx)?
@@ -442,34 +443,40 @@ pub fn fn_choose(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     ctx.eval_expr(&args[index])
 }
 
-/// Whether a formula must put the sheet name `name` in apostrophes: it holds
-/// a character other than a letter, a digit, `_`, or `.`, starts with a digit
-/// or `.`, or reads as a cell reference in the A1 or the R1C1 style.
+/// Whether ADDRESS puts the sheet name `name` in apostrophes: it holds a
+/// character other than a letter, a digit, `_`, `.`, `\`, or `?`, starts with
+/// a digit, `.`, or `?`, or reads as a logical value or as a reference in the
+/// R1C1 style. A workbook name in brackets may come first.
+///
+/// Names like `A1` stay as they are, although a formula has to quote them;
+/// `crate::sheet::needs_quotes_in_formula` decides about formulas.
 fn sheet_name_needs_quotes(name: &str) -> bool {
-    let is_name_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.');
-    let starts_name = name.starts_with(|ch: char| ch.is_alphabetic() || ch == '_');
+    let is_name_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\' | '?');
+    let name = match name.strip_prefix('[').and_then(|name| name.split_once(']')) {
+        Some((book, sheet)) if book.chars().all(is_name_char) => sheet,
+        _ => name,
+    };
+    let starts_name = name.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '\\'));
     if !starts_name || !name.chars().all(is_name_char) {
         return true;
     }
+    if name.eq_ignore_ascii_case("TRUE") || name.eq_ignore_ascii_case("FALSE") {
+        return true;
+    }
     let is_digit = |ch: char| ch.is_ascii_digit();
-    let (letters, digits) = name.split_at(name.find(is_digit).unwrap_or(name.len()));
-    let is_a1 = column_name_to_number(letters).is_ok()
-        && digits
-            .parse::<u32>()
-            .is_ok_and(|row| (1..=MAX_ROWS).contains(&row));
     let after_row = name
         .strip_prefix(['R', 'r'])
         .map_or(name, |rest| rest.trim_start_matches(is_digit));
     let after_column = after_row
         .strip_prefix(['C', 'c'])
         .map_or(after_row, |rest| rest.trim_start_matches(is_digit));
-    is_a1 || after_column.is_empty()
+    after_column.is_empty()
 }
 
 /// ADDRESS(row_num, column_num, \[abs_num\], \[a1\], \[sheet_text\])
 ///
 /// A row or column outside the grid gives #VALUE!, and a sheet name is
-/// quoted where a formula needs it to be.
+/// quoted where Excel's ADDRESS quotes it.
 pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ADDRESS", args, 2, 5)?;
     let row = coerce_to_number(&ctx.eval_expr(&args[0])?)?;

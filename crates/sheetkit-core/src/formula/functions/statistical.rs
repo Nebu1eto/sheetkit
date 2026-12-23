@@ -4,13 +4,12 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, compare_numbers, reference_number, Evaluator};
+use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, is_empty_text, matches_prepared_criteria,
     prepare_criteria, range_arg, value_range, EmptyGaps, Segment,
 };
-use crate::utils::decimal::snap15;
 
 /// AVERAGEIF(range, criteria, \[average_range\])
 ///
@@ -206,8 +205,8 @@ pub fn fn_median(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(median))
 }
 
-/// MODE(args...) - most frequently occurring value; numbers equal at 15
-/// significant digits, as in `=`, count as one value.
+/// MODE(args...) - most frequently occurring value, or #N/A when none occurs
+/// twice; only numbers with the same `f64` value count as one.
 pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MODE", args, 1, 255)?;
     let nums = ctx.collect_numbers(args)?;
@@ -216,7 +215,7 @@ pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
     let mut counts: std::collections::HashMap<u64, (f64, usize)> = std::collections::HashMap::new();
     // Adding 0 turns -0 into 0.
-    let key_of = |n: f64| (snap15(n) + 0.0).to_bits();
+    let key_of = |n: f64| (n + 0.0).to_bits();
     for &n in &nums {
         let key = key_of(n);
         let entry = counts.entry(key).or_insert((n, 0));
@@ -270,7 +269,7 @@ pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// RANK(number, ref, \[order\]) - rank of a number in a list.
 /// order=0 or omitted: descending (largest=1). order=nonzero: ascending (smallest=1).
-/// Numbers compare as in `=`, at 15 significant digits.
+/// Numbers compare by their exact `f64` values.
 pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
     let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -290,19 +289,13 @@ pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .collect();
     let rank = if order == 0 {
         // Descending: count how many are greater than number, +1
-        nums.iter()
-            .filter(|&&n| compare_numbers(n, number).is_gt())
-            .count()
-            + 1
+        nums.iter().filter(|&&n| n > number).count() + 1
     } else {
         // Ascending: count how many are less than number, +1
-        nums.iter()
-            .filter(|&&n| compare_numbers(n, number).is_lt())
-            .count()
-            + 1
+        nums.iter().filter(|&&n| n < number).count() + 1
     };
     // If the number is not in the list, return #N/A
-    if !nums.iter().any(|&n| compare_numbers(n, number).is_eq()) {
+    if !nums.contains(&number) {
         return Ok(CellValue::Error("#N/A".to_string()));
     }
     Ok(CellValue::Number(rank as f64))

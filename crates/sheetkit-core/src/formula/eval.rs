@@ -19,7 +19,7 @@ use crate::formula::functions;
 use crate::formula::functions::reads::ArgumentRead;
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::MAX_ROWS;
-use crate::utils::decimal::{general_text, snap15};
+use crate::utils::decimal::{general_text, snap15, MAX_PLAIN_TEXT_LEN};
 
 /// How range reads are performed; selected per thread by tests.
 #[cfg(test)]
@@ -2200,7 +2200,8 @@ fn text_to_number(text: &str) -> Result<f64> {
 }
 
 /// Coerce a CellValue to a string. Numbers and dates use at most 15
-/// significant digits, in scientific notation from 1E+15 and below 1E-9.
+/// significant digits, in scientific notation when the plain text would be
+/// longer than 20 characters besides the sign.
 pub fn coerce_to_string(value: &CellValue) -> String {
     match value {
         CellValue::String(s) => s.clone(),
@@ -2234,14 +2235,16 @@ fn number_text(number: f64) -> String {
     }
     if (1e-9..1e15).contains(&magnitude) {
         // The shortest text that reads back as the number. With 15 digits or
-        // fewer it is also the number rounded to 15 digits.
+        // fewer it is also the number rounded to 15 digits, and with 20
+        // characters or fewer it needs no scientific notation.
         let shortest = number.to_string();
         let digits = shortest
             .bytes()
             .skip_while(|byte| matches!(byte, b'-' | b'0' | b'.'))
             .filter(u8::is_ascii_digit)
             .count();
-        if digits <= 15 {
+        let length = shortest.trim_start_matches('-').len();
+        if digits <= 15 && length <= MAX_PLAIN_TEXT_LEN {
             return shortest;
         }
     }
@@ -2292,6 +2295,24 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
 /// number < string < bool. Empty compares as 0 with a number, as "" with
 /// text, and as FALSE with a boolean.
 pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> Ordering {
+    compare_with(lhs, rhs, compare_numbers)
+}
+
+/// Compares the key of a lookup table with the lookup value as
+/// [`compare_values`] does, but numbers by their exact `f64` values: Excel
+/// lookups tell 0.3 from 0.1+0.2, which `=` does not.
+pub(crate) fn compare_keys(key: &CellValue, lookup: &CellValue) -> Ordering {
+    compare_with(key, lookup, |a, b| {
+        a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+    })
+}
+
+/// [`compare_values`] with the order of two numbers given by `numbers`.
+fn compare_with(
+    lhs: &CellValue,
+    rhs: &CellValue,
+    numbers: impl Fn(f64, f64) -> Ordering,
+) -> Ordering {
     fn type_rank(v: &CellValue) -> u8 {
         match v {
             CellValue::Empty | CellValue::Formula { .. } => 0,
@@ -2316,13 +2337,13 @@ pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> Ordering {
 
     match (lhs, rhs) {
         (CellValue::Number(a) | CellValue::Date(a), CellValue::Number(b) | CellValue::Date(b)) => {
-            compare_numbers(*a, *b)
+            numbers(*a, *b)
         }
         (CellValue::String(a), CellValue::String(b)) => compare_text(a, b),
-        (CellValue::Formula { result, .. }, _) => compare_values(cached(result), rhs),
-        (_, CellValue::Formula { result, .. }) => compare_values(lhs, cached(result)),
-        (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => compare_numbers(0.0, *n),
-        (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => compare_numbers(*n, 0.0),
+        (CellValue::Formula { result, .. }, _) => compare_with(cached(result), rhs, numbers),
+        (_, CellValue::Formula { result, .. }) => compare_with(lhs, cached(result), numbers),
+        (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => numbers(0.0, *n),
+        (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => numbers(*n, 0.0),
         (CellValue::Empty, CellValue::Bool(b)) => false.cmp(b),
         (CellValue::Bool(b), CellValue::Empty) => b.cmp(&false),
         (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),

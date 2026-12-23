@@ -31,6 +31,7 @@ use crate::formula::eval::{
     ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
+use crate::utils::decimal::snap15;
 
 /// Signature for a built-in function implementation.
 ///
@@ -406,6 +407,8 @@ pub(crate) struct PreparedCriteria<'a> {
     operand_start: usize,
     /// The operand as a number, or as the serial of the date it spells.
     number: Option<f64>,
+    /// The operand as a logical value.
+    logical: Option<bool>,
     /// `=` or `<>` with `*`, `?`, or `~` in the operand.
     wildcard: bool,
     ascii: bool,
@@ -438,12 +441,14 @@ impl<'a> PreparedCriteria<'a> {
             .or_else(|| date_time::date_text_serial(operand, date_system));
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
+        let logical = text_logical(operand);
         let ascii = operand.is_ascii();
         Self {
             text,
             op,
             operand_start,
             number,
+            logical,
             wildcard,
             ascii,
             prepaid_match_bytes,
@@ -476,10 +481,13 @@ pub(crate) fn prepare_criteria(
 /// charges its match work for it. A boolean likewise matches a numeric
 /// operand only through `<>`, so that a blank criterion, which means 0,
 /// does not match FALSE. An error cell equals only an operand that spells
-/// its code; it matches no comparison and no wildcard. Otherwise numbers
+/// its code; it matches no comparison and no wildcard. `<`, `>`, `<=`, and
+/// `>=` match only cells of the type of the operand: a number, a logical
+/// value, or text, the empty one included. Otherwise numbers
 /// compare like [`compare_numbers`] when both sides parse as numbers, a date
-/// operand being its serial, and text like [`compare_text`]. Wildcard operands use Excel's `*`, `?`,
-/// and `~` rules.
+/// operand being its serial, and text like [`compare_text`]. Wildcard
+/// operands use Excel's `*`, `?`, and `~` rules and match only text, the
+/// empty one included.
 pub(crate) fn matches_prepared_criteria(
     cell_value: &CellValue,
     criteria: &PreparedCriteria<'_>,
@@ -508,16 +516,35 @@ pub(crate) fn matches_prepared_criteria(
         });
     }
 
+    let is_ordering = !matches!(criteria.op, CriteriaOp::Eq | CriteriaOp::Ne);
     if let Some(crn) = criteria.number {
         if matches!(cell_value, CellValue::Bool(_)) {
             return Ok(criteria.op == CriteriaOp::Ne);
+        }
+        if is_ordering && is_text(cell_value) {
+            return Ok(false);
         }
         if let Ok(cn) = coerce_to_number(cell_value) {
             return Ok(criteria.op.accepts(compare_numbers(cn, crn)));
         }
     }
 
+    if is_ordering && criteria.number.is_none() {
+        if let Some(operand) = criteria.logical {
+            return Ok(match cell_value {
+                CellValue::Bool(truth) => criteria.op.accepts(truth.cmp(&operand)),
+                _ => false,
+            });
+        }
+        if !is_text(cell_value) {
+            return Ok(false);
+        }
+    }
+
     if criteria.wildcard {
+        if !blank && !is_text(cell_value) {
+            return Ok(criteria.op == CriteriaOp::Ne);
+        }
         let (cell_text, prepaid_text_bytes) = cell_value_as_wildcard_text(cell_value, ctx)?;
         let prepaid_decode_bytes = criteria
             .prepaid_match_bytes
@@ -754,14 +781,24 @@ fn reference_logical(value: &CellValue) -> Option<bool> {
     }
 }
 
+/// The logical value that `text` spells in any letter case.
+fn text_logical(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("TRUE") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("FALSE") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Counts the logical values of the arguments of AND, OR, or XOR, or returns
 /// `None` when there is none.
 ///
-/// Every argument is evaluated. Text in a reference is ignored, and text
-/// given directly must spell TRUE or FALSE. The first error among the
-/// arguments, or the first such text, is returned as `Err`. Inlined into the
-/// functions, so that an argument nesting another call recurses through one
-/// frame fewer.
+/// Every argument is evaluated. Text in a reference is ignored, and so is text
+/// given directly unless it spells TRUE or FALSE. The first error among the
+/// arguments is returned as `Err`. Inlined into the functions, so that an
+/// argument nesting another call recurses through one frame fewer.
 #[inline(always)]
 pub(crate) fn tally_logicals(args: &[Expr], ctx: &mut Evaluator) -> Result<Option<LogicalTally>> {
     let mut tally = LogicalTally {
@@ -781,6 +818,10 @@ pub(crate) fn tally_logicals(args: &[Expr], ctx: &mut Evaluator) -> Result<Optio
                 let value = ctx.eval_expr(arg)?;
                 if matches!(arg, Expr::CellRef(_)) {
                     if let Some(truth) = reference_logical(&value) {
+                        tally.count(truth);
+                    }
+                } else if is_text(&value) {
+                    if let Some(truth) = text_logical(&cell_value_as_text(&value)) {
                         tally.count(truth);
                     }
                 } else if !matches!(value, CellValue::Empty) {
@@ -1456,11 +1497,14 @@ fn fn_abs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(n.abs()))
 }
 
+/// INT(number) - rounds the 15-digit decimal value of the number down.
 fn fn_int(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("INT", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
     let n = crate::formula::eval::coerce_to_number(&v)?;
-    Ok(CellValue::Number(n.floor()))
+    // From 10^15 on, 15 digits do not reach the ones.
+    let snapped = if n.abs() < 1e15 { snap15(n) } else { n };
+    Ok(CellValue::Number(snapped.floor()))
 }
 
 fn fn_round(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1472,6 +1516,11 @@ fn fn_round(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(math::round_to_digits(n, digits, math::RoundMode::Nearest))
 }
 
+/// Quotient from which on MOD gives #NUM!, as in Excel.
+const MOD_QUOTIENT_LIMIT: f64 = 1_125_900_000_000.0;
+
+/// MOD(number, divisor) - the exact remainder of the two `f64` values, moved
+/// to the sign of the divisor.
 fn fn_mod(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MOD", args, 2, 2)?;
     let a = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[0])?)?;
@@ -1479,9 +1528,16 @@ fn fn_mod(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if b == 0.0 {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
-    // Excel MOD: result has the sign of the divisor.
-    let result = a - (a / b).floor() * b;
-    Ok(CellValue::Number(result))
+    if (a / b).abs() >= MOD_QUOTIENT_LIMIT {
+        return Ok(CellValue::Error("#NUM!".to_string()));
+    }
+    let remainder = a % b;
+    let is_opposite = remainder != 0.0 && (remainder < 0.0) != (b < 0.0);
+    Ok(CellValue::Number(if is_opposite {
+        remainder + b
+    } else {
+        remainder
+    }))
 }
 
 fn fn_power(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1670,22 +1726,33 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// TEXT(value, format_text) - a number in the given format. Text that is not
-/// a number goes through the text section of the format. A logical value is
-/// TRUE or FALSE in every format.
+/// TEXT(value, format_text) - a number in the given format, or #VALUE! when
+/// that shows a date or time that the number does not have. A format given as a
+/// number is its text. An empty format, also as a blank cell, gives empty text
+/// for a number. Text that
+/// is not a number and logical values, as TRUE or FALSE, go through the text
+/// section of the format.
 fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TEXT", args, 2, 2)?;
     let value = ctx.eval_expr(&args[0])?;
     let format = ctx.eval_expr(&args[1])?;
-    let CellValue::String(format_code) = format else {
-        return Ok(CellValue::Error("#VALUE!".to_string()));
+    let format_code = match format {
+        CellValue::String(code) => code,
+        CellValue::Number(_) | CellValue::Date(_) | CellValue::Empty => coerce_to_string(&format),
+        _ => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
-    if let CellValue::Bool(_) = value {
-        return finished_text(ctx, coerce_to_string(&value));
-    }
-    if let Ok(number) = crate::formula::eval::coerce_to_number(&value) {
-        let text = crate::numfmt::format_number_in(number, &format_code, ctx.date_system());
-        return finished_text(ctx, text);
+    let number = match value {
+        CellValue::Bool(_) => None,
+        _ => crate::formula::eval::coerce_to_number(&value).ok(),
+    };
+    if let Some(number) = number {
+        if format_code.is_empty() {
+            return Ok(CellValue::String(String::new()));
+        }
+        return match crate::numfmt::format_dated(number, &format_code, ctx.date_system()) {
+            Some(text) => finished_text(ctx, text),
+            None => Ok(CellValue::Error("#VALUE!".to_string())),
+        };
     }
     match crate::numfmt::format_text(&coerce_to_string(&value), &format_code) {
         Some(text) => finished_text(ctx, text.into_owned()),
@@ -2068,6 +2135,17 @@ mod tests {
         if crit_num.is_some() && matches!(cell_value, CellValue::Bool(_)) {
             return op == "<>";
         }
+        if !matches!(op, "=" | "<>") {
+            let truth = val_str.parse::<bool>().ok();
+            let same_type = match cell_value {
+                CellValue::Bool(_) => truth.is_some(),
+                CellValue::String(_) => truth.is_none() && crit_num.is_none(),
+                _ => crit_num.is_some(),
+            };
+            if !same_type {
+                return false;
+            }
+        }
         if let (Some(cn), Some(crn)) = (cell_num, crit_num) {
             return match op {
                 "<=" => cn <= crn,
@@ -2155,6 +2233,9 @@ mod tests {
             "i\u{307}",
             ">B",
             "<b",
+            "<true",
+            ">=true",
+            ">false",
             "TRUE",
             "#N/A",
             "STRASSE",
@@ -2577,8 +2658,12 @@ mod tests {
     }
 
     #[test]
-    fn text_requires_string_format_and_returns_text_unchanged() {
-        assert_eq!(eval("TEXT(12,0)"), CellValue::Error("#VALUE!".to_string()));
+    fn text_requires_text_or_number_format_and_returns_text_unchanged() {
+        assert_eq!(eval("TEXT(12,0)"), CellValue::String("12".to_string()));
+        assert_eq!(
+            eval("TEXT(12,TRUE)"),
+            CellValue::Error("#VALUE!".to_string())
+        );
         assert_eq!(
             eval("TEXT(\"word\",\"0.00\")"),
             CellValue::String("word".to_string())

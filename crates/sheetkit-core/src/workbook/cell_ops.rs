@@ -215,10 +215,10 @@ impl Workbook {
     /// Get the formatted display text for a cell, applying its number format.
     ///
     /// If the cell has a style with a number format, a number is formatted
-    /// according to that format code, and text goes through the text section of
-    /// the code: the fourth section, or a last section with `@`. Other text and
-    /// boolean cells return their default display text. Empty cells return an
-    /// empty string.
+    /// according to that format code. Text, and a boolean as `TRUE` or `FALSE`,
+    /// goes through the text section of the code: the fourth section, or a last
+    /// section with `@`; without one it is returned as it is. Empty cells return
+    /// an empty string.
     pub fn get_cell_formatted_value(&self, sheet: &str, cell: &str) -> Result<String> {
         let ws = self.worksheet_ref(sheet)?;
         let (col, row) = cell_name_to_coordinates(cell)?;
@@ -243,7 +243,7 @@ impl Workbook {
                     let text = crate::numfmt::format_number_in(*number, &format_code, date_system);
                     return Ok(text);
                 }
-                CellValue::String(_) | CellValue::RichString(_) => {
+                CellValue::String(_) | CellValue::RichString(_) | CellValue::Bool(_) => {
                     let text = shown.to_string();
                     let formatted = crate::numfmt::format_text(&text, &format_code);
                     return Ok(formatted.map(String::from).unwrap_or(text));

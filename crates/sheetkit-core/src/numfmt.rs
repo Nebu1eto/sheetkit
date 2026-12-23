@@ -68,7 +68,8 @@ pub fn builtin_format_code(id: u32) -> Option<&'static str> {
 /// Returns the formatted display text. For format codes that contain date/time
 /// tokens, the value is interpreted as an Excel serial number of the 1900
 /// date system. A code longer than 4,096 bytes is not interpreted; the value
-/// is formatted as General.
+/// is formatted as General. A negative number that rounds to zero has no minus
+/// sign unless the code or its fraction format shows one.
 pub fn format_number(value: f64, format_code: &str) -> String {
     format_number_in(value, format_code, DateSystem::V1900)
 }
@@ -78,13 +79,38 @@ pub fn format_number(value: f64, format_code: &str) -> String {
 /// In the 1904 system a date or time section shows a negative number as the
 /// date and time of its absolute value after a minus sign.
 pub(crate) fn format_number_in(value: f64, format_code: &str, date_system: DateSystem) -> String {
+    render(value, format_code, date_system, false).unwrap_or_default()
+}
+
+/// [`format_number_in`] for the TEXT function: `None` when the section that
+/// applies shows a date or time and `value` has none in `date_system`. Those
+/// are the serials after 9999-12-31 and, in the 1900 system, negative numbers.
+pub(crate) fn format_dated(
+    value: f64,
+    format_code: &str,
+    date_system: DateSystem,
+) -> Option<String> {
+    render(value, format_code, date_system, true)
+}
+
+/// Text of `value` in `format_code`. `None` only if `needs_date` and a date
+/// section applies to a `value` without a date.
+fn render(
+    value: f64,
+    format_code: &str,
+    date_system: DateSystem,
+    needs_date: bool,
+) -> Option<String> {
     if format_code.is_empty() || !value.is_finite() {
-        return format_general(value);
+        return Some(format_general(value));
     }
     let Ok(format) = parse_format(format_code) else {
-        return format_general(value);
+        return Some(format_general(value));
     };
     let (section, absolute) = format.section_for(value);
+    if needs_date && section.kind == SectionKind::Date && !datetime::has_date(value, date_system) {
+        return None;
+    }
     let value = if absolute { value.abs() } else { value };
     // Most tokens show one character, and grouping adds a few.
     let mut text = String::with_capacity(section.tokens.len() + 8);
@@ -92,7 +118,7 @@ pub(crate) fn format_number_in(value: f64, format_code: &str, date_system: DateS
         SectionKind::Date => datetime::push_section(&mut text, value, &section, date_system),
         _ => number::push_section(&mut text, value, &section),
     }
-    text
+    Some(text)
 }
 
 /// Longest text, in UTF-8 bytes, that a text section may produce. A cell holds
@@ -448,11 +474,10 @@ mod tests {
     }
 
     #[test]
-    fn test_format_date_edge_serials_match_sheetkit_1_0() {
-        // Output of SheetKit 1.0 (chrono 0.4.45). A time that rounds up on
-        // 9999-12-31 carries into 10000-01-01; serials with no date, such as
-        // those below 1 or from 2958466 on, show 1900-01-01 and no weekday
-        // name.
+    fn test_format_date_edge_serials() {
+        // A time that rounds up on 9999-12-31 carries into 10000-01-01;
+        // serials with no date, such as those below 0 or from 2958466 on, show
+        // 1900-01-01 and no weekday name, as in SheetKit 1.0.
         for (serial, pattern, expected) in [
             (2_958_465.999_999_9, "yyyy-mm-dd", "10000-01-01"),
             (
@@ -460,7 +485,9 @@ mod tests {
                 "yyyy-mm-dd hh:mm:ss",
                 "10000-01-01 00:00:00",
             ),
-            (0.5, "yyyy-mm-dd", "1900-01-01"),
+            (0.5, "yyyy-mm-dd", "1900-01-00"),
+            (0.999_999_9, "yyyy-mm-dd h:mm", "1900-01-01 0:00"),
+            (-0.999_999_9, "yyyy-mm-dd", "1900-01-01"),
             (0.5, "h:mm", "12:00"),
             (-1.0, "yyyy-mm-dd", "1900-01-01"),
             (2_958_466.0, "yyyy-mm-dd", "1900-01-01"),
