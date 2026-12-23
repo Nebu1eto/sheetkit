@@ -238,7 +238,8 @@ wb.setCellValue("Sheet1", "A1", { type: "date", serial: 45000 });
 > A combined date-and-time serial adds the fraction of a day since midnight to
 > the integer day serial (for example, `0.5` is noon). Excel's 1900 leap-year
 > bug treats 1900 as a leap year: SheetKit maps serial `60` to `1900-02-28` and
-> serial `61` to `1900-03-01`.
+> serial `61` to `1900-03-01`. Formatted text and date functions follow Excel
+> instead and show serial `60` as `1900-02-29` and serial `0` as `1900-01-00`.
 
 #### Formula value input
 

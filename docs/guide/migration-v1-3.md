@@ -183,28 +183,34 @@ reference would leave the grid.
 
 ### Function results
 
-| Function                               | 1.2                                                      | 1.3                                                                                                    |
-| -------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `ROUND`, `ROUNDUP`, `ROUNDDOWN`        | Rounded the binary value: `ROUND(1.005,2)` is 1          | Rounds the value at 15 digits: 1.01                                                                    |
-| `FLOOR`, `CEILING`, `LOG`              | `FLOOR(0.3,0.1)` is 0.2; `LOG(2,1)` is `#NUM!`           | 0.3; `LOG(1000)` is exactly 3; `LOG(2,1)` is `#DIV/0!`                                                 |
-| `FACT`                                 | Panic or limit error for huge arguments                  | `#NUM!` from 171                                                                                       |
-| `ERF`, `ERFC`                          | Accurate to about 1E-7                                   | Accurate to about 1E-15                                                                                |
-| `INDEX`                                | `#REF!` for a row vector, a 0 index, or a negative index | Counts along the row; 0 selects the whole row or column; a negative index is `#VALUE!`                 |
-| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`    | `*`, `?`, and `~` were literal                           | Wildcards in text lookups; escape them with `~`                                                        |
-| `SUMIF`, `AVERAGEIF`                   | Used the sum range as given                              | The sum range takes the shape of the first range                                                       |
-| `SUMIF(S)`, `AVERAGEIF(S)`             | Skipped error cells                                      | Return the first error among the matching cells                                                        |
-| `COUNTIF` and other criteria           | `"<0"` and `"*"` counted error cells                     | Error cells match only their own code; `">=2/1/2024"` compares dates                                   |
-| `AND`, `OR`, `XOR`                     | Text in a range gave `#VALUE!`                           | Text and blank cells in a range are ignored; every argument is checked, so `OR(TRUE,"x")` is `#VALUE!` |
-| `TRIM`                                 | Also removed tabs, line breaks, and no-break spaces      | Removes only the space character                                                                       |
-| `TEXT`                                 | `#VALUE!` for text; `TEXT(TRUE,"0")` is `1`              | Formats text with the text section of the code; logical values give `TRUE` or `FALSE`                  |
-| `WEEKDAY`, `WEEKNUM`                   | `#NUM!` for types 11 to 17                               | Supported, and type 21 for `WEEKNUM`                                                                   |
-| `ADDRESS`                              | Sheet name without quotes                                | Quoted when the name needs it; `#VALUE!` outside the grid                                              |
-| `0^0`, `POWER(0,0)`                    | 1                                                        | `#NUM!`                                                                                                |
-| Results of -0, such as `ROUND(-0.4,0)` | -0                                                       | 0                                                                                                      |
-| Error arguments, such as `YEAR(1/0)`   | Often `#VALUE!`                                          | The error itself, `#DIV/0!`                                                                            |
+| Function                                            | 1.2                                                                                                | 1.3                                                                                                                                                         |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ROUND`, `ROUNDUP`, `ROUNDDOWN`                     | Rounded the binary value: `ROUND(1.005,2)` is 1                                                    | Rounds the value at 15 digits: 1.01                                                                                                                         |
+| `FLOOR`, `CEILING`, `LOG`                           | `FLOOR(0.3,0.1)` is 0.2; `FLOOR(0,0)` is `#DIV/0!`; `LOG(2,1)` is `#NUM!`                          | 0.3; 0; `LOG(1000)` is exactly 3; `LOG(2,1)` is `#DIV/0!`                                                                                                   |
+| `INT`, `MOD`                                        | `INT(4.1*100)` is 409; `MOD(1,0.1)` is 0                                                           | 410; 0.09999999999999995; `MOD` is `#NUM!` from a quotient of about 1.126E+12                                                                               |
+| `FACT`                                              | Panic or limit error for huge arguments                                                            | `#NUM!` from 171                                                                                                                                            |
+| `ERF`, `ERFC`                                       | Accurate to about 1E-7                                                                             | Accurate to about 1E-15                                                                                                                                     |
+| `INDEX`                                             | `#REF!` for a row vector, a 0 index, or a negative index                                           | Counts along the row; 0 selects the whole row or column; a negative index is `#VALUE!`                                                                      |
+| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`                 | `*`, `?`, and `~` were literal                                                                     | Wildcards in text lookups; escape them with `~`                                                                                                             |
+| `SUMIF`, `AVERAGEIF`                                | Used the sum range as given                                                                        | The sum range takes the shape of the first range                                                                                                            |
+| `SUMIF(S)`, `AVERAGEIF(S)`                          | Skipped error cells                                                                                | Return the first error among the matching cells                                                                                                             |
+| `COUNTIF` and other criteria                        | `"*"` counted numbers, logical values, and errors; `"<b"` and `"<0"` compared cells of other types | `"*"` counts only text; `<`, `<=`, `>`, and `>=` match only cells of the operand's type; `">=2/1/2024"` compares dates                                      |
+| `AND`, `OR`, `XOR`                                  | Text gave `#VALUE!`; `OR(TRUE,1/0)` is `TRUE`                                                      | Text and blank cells are ignored, so `OR(TRUE,"x")` is `TRUE`; `#VALUE!` without any logical value; errors are always returned                              |
+| `TRIM`                                              | Also removed tabs, line breaks, and no-break spaces                                                | Removes only the space character                                                                                                                            |
+| `TEXT`                                              | `#VALUE!` for text; `TEXT(TRUE,"0")` is `1`; `TEXT(-1,"h:mm")` is `0:00`; `TEXT(0.5,"")` is `0.5`  | Formats text and logical values with the text section of the code; `#VALUE!` for a date outside the date system; an empty code gives empty text for numbers |
+| `WEEKDAY`, `WEEKNUM`                                | `#NUM!` for types 11 to 17                                                                         | Supported, and type 21 for `WEEKNUM`                                                                                                                        |
+| Date parts of a time without a date                 | `HOUR(0.5)` and `YEAR(0)` are `#VALUE!`                                                            | 12 and 1900                                                                                                                                                 |
+| Date parts at midnight                              | `HOUR(45000.9999999)` is `#VALUE!`; `DAY` gives 15                                                 | 0; 16, the day that the rounded time belongs to                                                                                                             |
+| Dates before March 1900                             | `DAY(60)` is 28; `WEEKDAY(1)` is 2; `DATE(1900,2,29)` is 61                                        | 29; 1; 60                                                                                                                                                   |
+| Numbers outside the date system, such as `YEAR(-1)` | `#VALUE!`                                                                                          | `#NUM!`                                                                                                                                                     |
+| `ADDRESS`                                           | Sheet name without quotes                                                                          | Quoted when the name needs it; `#VALUE!` outside the grid                                                                                                   |
+| `0^0`, `POWER(0,0)`                                 | 1                                                                                                  | `#NUM!`                                                                                                                                                     |
+| Results of -0, such as `ROUND(-0.4,0)`              | -0                                                                                                 | 0                                                                                                                                                           |
+| Error arguments, such as `YEAR(1/0)`                | Often `#VALUE!`                                                                                    | The error itself, `#DIV/0!`                                                                                                                                 |
 
-Comparisons, lookups, and criteria compare numbers at 15 significant digits
-(`0.1+0.2=0.3` is `TRUE`) and text without regard to letter case in any script.
+Comparison operators and criteria compare numbers at 15 significant digits
+(`0.1+0.2=0.3` is `TRUE`). Lookups, `MODE`, and `RANK` compare the exact value.
+Text is compared without regard to letter case in any script.
 A number joined to text uses at most 15 digits, so `(1/3)&""` is
 `0.333333333333333` and `1E20&""` is `1E+20`.
 
@@ -234,7 +240,12 @@ placeholder rules of the file format standard.
 | -5, `$0.00`                             | `$-5.00`         | `-$5.00`                                |
 | 0.285, `0%`                             | `28%`            | `29%`                                   |
 | 123456789012, `General`                 | `123456789012`   | `1.23457E+11`                           |
-| 0.00001, `General`                      | `1.000000E-5`    | `1E-05`                                 |
+| 0.00001, `General`                      | `1.000000E-5`    | `0.00001`                               |
+| -0.001, `0.00`                          | `-0.00`          | `0.00`                                  |
+| 2, `0 0/8`                              | `2 /8`           | `2 0/8`                                 |
+| 0, `yyyy-mm-dd`                         | `1900-01-01`     | `1900-01-00`                            |
+| 60, `yyyy-mm-dd`                        | `1900-02-28`     | `1900-02-29`                            |
+| `TRUE`, `0;0;0;"yes"`                   | `TRUE`           | `yes`                                   |
 | 16:30 as a time, `h"h"mm`               | `16h01`          | `16h30`                                 |
 | 1.5 hours, `[hh]:mm`                    | `1:30`           | `01:30`                                 |
 | Any January date, `mmmmm`               | `01`             | `J`                                     |
@@ -478,7 +489,6 @@ Data features and page setup
  -  **Streamed sheets.** Setting a conditional format or a hyperlink on a sheet
     from a `StreamWriter` returns `StreamedSheetMutation`. In 1.2 it dropped the
     streamed rows.
- -  **Charts.** Stacked 2D bars and columns are written with full overlap.
  -  **Document properties.** `set_doc_props` and `set_app_props` keep
     properties that have no field, such as `lastPrinted` and `HyperlinkBase`.
     As before, a field that you leave out is removed.
@@ -488,6 +498,38 @@ Data features and page setup
     Rust `try_set_custom_property` returns the error while
     `set_custom_property` changes nothing.
  -  **SVG.** Theme color tints are applied.
+
+
+Charts
+------
+
+`add_chart` / `addChart` now writes what Excel needs to show the chart type that
+you ask for. Every type was compared in Excel 16.118 for Mac. Charts in opened
+files are not changed.
+
+| Chart types                                                                              | 1.2, as shown by Excel                           | 1.3                                       |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------- |
+| `scatter`, `scatterSmooth`, `scatterLine`, `bubble`, `bubble3D`                          | Horizontal axis with categories                  | Horizontal axis with numbers              |
+| `scatter`                                                                                | Markers joined by smooth lines                   | Markers without lines                     |
+| `scatterLine`                                                                            | Smooth lines with markers                        | Straight lines without markers            |
+| `line`, `lineStacked`, `linePercentStacked`, `line3D`, and the lines of `colLine` charts | Smooth lines                                     | Straight lines                            |
+| `line3D`                                                                                 | No series axis                                   | Series axis                               |
+| `contour`, `wireframeContour`                                                            | Surface in 3D                                    | Surface seen from above                   |
+| `radar`                                                                                  | With markers, like `radarMarker`                 | Without markers                           |
+| `stockHLC`, `stockOHLC`, `stockVHLC`, `stockVOHLC`                                       | Lines from day to day, none between high and low | Lines between high and low, and no others |
+| `colStacked`, `barStacked`, and their 100% forms                                         | Series side by side                              | Series on top of each other               |
+| A column, bar, line, radar, scatter, or bubble chart with one series                     | Each point in its own color                      | One color                                 |
+| All types                                                                                | Title and legend over the plot area              | Title and legend in their own space       |
+
+In Node.js, the aliases `surfaceTop` and `surfaceTopWireframe` now give the
+contour types, which are the top view of a surface. In 1.2 they gave a surface
+in 3D.
+
+**Action:** Remove code that corrects these charts after saving. Use
+`scatterSmooth` if you want smooth lines, and `surface3D` or
+`surfaceWireframe3D` instead of the two aliases if you want the surface in 3D.
+Charts that 1.2 saved stay as they are; delete and add them again to correct
+them.
 
 
 Opening and saving
@@ -608,7 +650,8 @@ Rust API
 
 Most public structs in the modules `worksheet`, `workbook`, `styles`,
 `shared_strings`, `comments`, `threaded_comment`, `pivot_table`,
-`pivot_cache`, and `slicer`, and `chart::BarChart`, `drawing::SrgbClr`, and
+`pivot_cache`, and `slicer`, the chart, series, title, legend, and `NumRef`
+structs in `chart`, `drawing::SrgbClr`, and
 `CoreProperties`, `ExtendedProperties`, and `CustomProperty` in `doc_props`,
 have new public fields. A literal that names every field no longer compiles.
 
@@ -677,11 +720,13 @@ New APIs
 | `with_date_system` on `TraversalOptions` and `Evaluator`; `date_system` on `SheetStreamReader` | Applied by the binding     | Date system for low-level reads                                            |
 
 
-Not verified in Excel
+Verification in Excel
 ---------------------
 
-The behavior described on this page is covered by automated tests, but the
-output of 1.3 has not been opened in Excel, and results that are said to follow
-Excel come from its documentation and the file format standard.
-[Excel Compatibility](./excel-compatibility.md#assumptions-not-checked-in-excel)
-lists the assumptions.
+The formula functions, number formats, and charts that 1.3 changed were compared
+with Excel 16.118 for Mac. Excel Compatibility lists
+[the differences that remain](./excel-compatibility.md#differences-found-with-excel-16-118)
+and
+[the behavior that was not compared](./excel-compatibility.md#assumptions-not-checked-in-excel).
+Automated tests cover that behavior, but it follows only Excel's documentation
+and the file format standard.

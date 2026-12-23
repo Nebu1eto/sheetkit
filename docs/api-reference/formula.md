@@ -162,16 +162,27 @@ Comparison and conversion rules
 -------------------------------
 
  -  Numbers are compared at 15 significant digits, so `0.1+0.2=0.3` is `TRUE`.
-    Text is compared without regard to letter case in any script. Comparison
-    operators, lookups, `SWITCH`, and criteria use the same rules.
+    This applies to comparison operators, `SWITCH`, and criteria. Lookups,
+    `MODE`, and `RANK` compare the exact value, so `MATCH(0.1+0.2,A1:A9,0)`
+    does not find a cell that holds 0.3.
+ -  Text is compared without regard to letter case in any script.
  -  A number joined to text uses at most 15 significant digits: `1E20&""` is
-    `1E+20`.
+    `1E+20`. Numbers are written out up to a length of 20 characters.
  -  Text such as `"nan"` or `"inf"` is not a number.
- -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, and `CEILING` work on the value
-    at 15 significant digits, so `ROUND(1.005,2)` is `1.01`.
+ -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEILING`, and `INT` work on the
+    value at 15 significant digits, so `ROUND(1.005,2)` is `1.01` and
+    `INT(4.1*100)` is `410`. `MOD` uses the exact values.
  -  A function returns the first error among its arguments. Branches that `IF`,
     `IFS`, `CHOOSE`, `SWITCH`, or `IFERROR` does not take are not evaluated.
- -  `AND`, `OR`, and `XOR` ignore text and blank cells in references.
+ -  `AND`, `OR`, and `XOR` ignore blank cells and text other than `"TRUE"` and
+    `"FALSE"`. They return `#VALUE!` when no logical value is left. Every
+    argument is evaluated, so `OR(TRUE,1/0)` is `#DIV/0!`.
+ -  Criteria with `<`, `<=`, `>`, or `>=` match only cells of the same type as
+    the operand: `"<5"` matches numbers and `"<b"` matches text. `"*"` matches
+    only text.
+ -  Dates follow Excel's 1900 calendar: `DAY(0)` is `0` and `DATE(1900,2,29)`
+    is `60`. A number outside the date system is `#NUM!`. Date functions round
+    to the nearest second before they separate the day from the time.
  -  Exact `MATCH`, `VLOOKUP`, and `HLOOKUP` of a text value accept the wildcards
     `*` and `?`. Write `~*`, `~?`, or `~~` for the characters themselves.
  -  `SUMIF` and `AVERAGEIF` give the last range the shape of the first one,

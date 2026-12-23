@@ -48,12 +48,8 @@ four times as long.
 
 Blank cells match Excel (see
 [Migrating to 1.1](./migration-v1-1.md#blank-cells-in-formulas)). When
-comparing against Microsoft Excel 16.115 for Mac, the following differences
+comparing against Microsoft Excel 16.118 for Mac, the following differences
 remain for non-blank cells:
-
- -  Text and wildcard criteria also match numbers and booleans.
-
- -  Numeric criteria compare text cells lexicographically.
 
  -  `"<>5"` does not count the text `"5"`.
 
@@ -67,9 +63,6 @@ remain for non-blank cells:
 
  -  `SUMIFS` and `COUNTIFS` evaluate even when ranges have mismatched shapes;
     Excel returns `#VALUE!`.
-
- -  `HOUR`, `MINUTE`, and `SECOND` return `#VALUE!` for a number below 1, that
-    is, for a time without a date.
 
  -  Only `INDEX` over a range passes a range on to the function around it.
     `IF`, `CHOOSE`, `SWITCH`, and `IFERROR` do not, so without a stored result
@@ -140,13 +133,12 @@ That result is stored and kept by later calculations. Calling
     ranges.
  -  **Status**: Not scheduled.
 
-### Numeric text and early dates
+### Numeric text
 
 `COUNT` and `SUM` recognize numeric text only in SheetKit's plain number syntax,
 so `" 3 "`, `"50%"`, `"1,000"`, `"(5)"`, and `"12:00"` are not counted where
-Excel counts them. `NETWORKDAYS`, `WEEKDAY`, and `WEEKNUM` use calendar
-arithmetic, so serial 0 is rejected and weekdays before March 1900 differ from
-Excel. The full list with Excel's results is in
+Excel counts them. For the same reason, `VALUE("12%")`, `"1,234"+0`, and
+`HOUR("12:30")` are `#VALUE!`. The full list with Excel's results is in
 [Excel Compatibility](./excel-compatibility.md).
 
  -  **Impact**: cached values differ from Excel for these inputs until Excel
@@ -321,28 +313,6 @@ those leftover formulas display as `=SUBTOTAL(102,#REF!)`.
  -  **Impact**: orphaned totals formulas evaluate to `#REF!` in Excel.
  -  **Workaround**: clear the totals row cells after calling `delete_table`.
  -  **Status**: Not scheduled.
-
-
-Charts
-------
-
-### Some chart types are written in a form that Excel may show differently
-
-`add_chart` / `addChart` writes these chart types with other elements than the
-file format standard (ECMA-376) or the name of the type asks for:
-
-| Chart types                                                     | Written as                                                                                                       |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `scatter`, `scatterSmooth`, `scatterLine`, `bubble`, `bubble3D` | One category axis (`c:catAx`) and one value axis. These charts have numbers on both axes and need two value axes |
-| `line3D`                                                        | A `c:line3DChart` with two axis IDs. The standard requires three                                                 |
-| `surface`, `surfaceWireframe`                                   | The flat `c:surfaceChart`, the element of a contour chart, instead of `c:surface3DChart`                         |
-
- -  **Impact**: Excel may repair or reject such a chart, or show it differently,
-    for example `surface` as a contour chart. The current output has not been
-    checked in Excel.
- -  **Workaround**: use `surface3D` or `surfaceWireframe3D` for a surface in 3D.
-    There is none for the other types.
- -  **Status**: Known defect of this version.
 
 
 Tables, slicers, and comments

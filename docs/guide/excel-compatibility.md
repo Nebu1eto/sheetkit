@@ -22,9 +22,12 @@ compared against SheetKit's output for the same edit. Table names and totals
 rows were configured through Excel's list object model.
 
 The Excel results date from SheetKit 1.1. For SheetKit 1.3, the formula results
-in the SheetKit column were measured again and updated where they changed, while
-Excel was not run again. Behavior that 1.3 introduced and nobody has compared
-with Excel is listed under
+in the SheetKit column were measured again and updated where they changed.
+Formula functions, number formats, and charts that 1.3 changed were also
+compared with Excel 16.118 for Mac. The differences that remain are listed
+under
+[Differences found with Excel 16.118](#differences-found-with-excel-16-118),
+and behavior that nobody has compared under
 [Assumptions not checked in Excel](#assumptions-not-checked-in-excel).
 
 Each table uses the following status values:
@@ -260,6 +263,29 @@ VERIFIABLE, and 3 are N/A. The differences fall into three categories:
     digits.
 
 
+Differences found with Excel 16.118
+-----------------------------------
+
+ -  Excel turns the result of a final subtraction into 0 when it is only a
+    rounding error: `0.1+0.2-0.3` is 0, and so is `SUM(0.1,0.2,-0.3)`. SheetKit
+    returns 5.55E-17.
+ -  Excel cuts a number typed in a formula after 15 digits, so
+    `ROUND(1.4999999999999998,0)` is 1. SheetKit reads the whole number and
+    returns 2.
+ -  Excel treats `"ß"` and `"SS"` as equal. SheetKit ignores only letter case.
+ -  `(-8)^(1/3)` is -2 in Excel and `#NUM!` in SheetKit.
+ -  Excel converts text such as `"12%"`, `"1,234"`, `"(5)"`, `" 12 "`, and
+    `"12:30"` to a number. SheetKit returns `#VALUE!`.
+ -  `LOOKUP`, `INDEX`, `IRR`, and `ROWS` calculate arrays in ordinary formulas.
+    SheetKit keeps the stored result of such formulas.
+ -  With `0 1/2`, Excel shows 1.5 as `1 1/2` and 1.75 as `2`. SheetKit shows
+    `2 1/2` for both.
+ -  With `@@`, Excel shows a number once. SheetKit shows it twice.
+ -  Excel does not open a workbook with a number format whose text section also
+    contains digit placeholders, such as `0;0;0;0@`. SheetKit writes such a code
+    without an error and shows the placeholders as their own characters.
+
+
 Assumptions not checked in Excel
 --------------------------------
 
@@ -268,40 +294,13 @@ the file format standard (ECMA-376), or the content of files that Excel wrote.
 Automated tests cover SheetKit's side. Nobody has confirmed these points in
 Excel itself.
 
-### Number formats
-
- -  The decimal point is always shown, so 1 with `0.##` is `1.`, and fractions
-    are padded to the width of their placeholders.
- -  `General` switches to scientific notation at 12 integer digits and below
-    0.0001.
- -  A negative number that rounds to zero keeps its sign: -0.001 with `0.00` is
-    `-0.00`.
- -  Digit placeholders in a text section show as their own characters, and
-    `General` in the fourth section shows the text.
- -  Serial 0 shows as 1900-01-01 and serial 60 as 1900-02-28, where Excel shows
-    1/0/1900 and 2/29/1900.
- -  In a 1904 workbook, a negative date or time shows its absolute value after
-    a minus sign. The same holds for elapsed times such as `[s].000` in every
-    workbook. A time that rounds to zero at its last fraction digit has no
-    minus sign.
-
 ### Formulas
 
- -  Comparisons and rounding use the value at 15 significant digits, and halves
-    at the 16th digit round away from zero. `LOG` results within 1E-12 of an
-    integer become that integer.
- -  Text comparison ignores letter case by simple Unicode rules, independent of
-    the locale.
- -  `LOOKUP`, `INDEX`, `MODE`, `IRR`, `ROWS`, and `COLUMNS` calculate arrays in
-    ordinary formulas. SheetKit keeps the stored result of such formulas.
- -  `LOG` with base 1 is `#DIV/0!`, `INDEX` with a negative row or column
-    number is `#VALUE!`, and `TEXT(TRUE,"0")` is `TRUE`.
+ -  `LOG` results within 1E-12 of an integer become that integer.
+ -  Text comparison does not depend on the locale.
  -  A reference in a shared formula that would leave the grid stops at its edge.
- -  `COUNTA` over a missing sheet is 1. `FLOOR(0,0)` is `#DIV/0!`.
- -  A wildcard lookup for `*` matches empty text. `MODE` treats numbers that are
-    equal at 15 digits as one value.
- -  In a 1904 workbook, `DATEVALUE` of a date before 1904 is `#VALUE!`, and
-    `DATE` and `EDATE` give `#NUM!`.
+ -  `COUNTA` over a missing sheet is 1.
+ -  In a 1904 workbook, `DATEVALUE` of a date before 1904 is `#VALUE!`.
 
 ### Edits
 
