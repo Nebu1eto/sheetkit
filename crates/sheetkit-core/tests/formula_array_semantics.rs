@@ -1,10 +1,11 @@
-//! Formulas that Excel calculates over arrays or over several sheets, which
-//! SheetKit does not: a cached result must survive `calculate_all`, and no
-//! other result may pass for the right one.
+//! Formulas that Excel calculates over arrays, calculated references, and
+//! several sheets: those that SheetKit calculates, and those whose cached result
+//! must survive `calculate_all`.
 
 mod support;
 
 use sheetkit_core::cell::CellValue;
+use sheetkit_core::error::Error;
 use sheetkit_core::formula::{evaluate, parse_formula, CellSnapshot, FormulaLimits};
 use sheetkit_core::workbook::Workbook;
 use support::package::{part_text, with_part};
@@ -72,30 +73,214 @@ fn check_cached(cases: &[(&str, CellValue)]) {
 }
 
 #[test]
-fn formulas_that_need_array_evaluation_keep_their_cached_values() {
-    let formulas = [
-        "LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)",
-        "lookup(2,1/(A1:A9=\"x\"),B1:B9)+1",
-        "LOOKUP(9,B1:B9,B1:B9*2)",
-        "SUMPRODUCT((A1:A9=\"x\")*B1:B9)",
-        "IFERROR(SUMPRODUCT((A1:A9=\"x\")*B1:B9),0)",
-        "INDEX(B1:B9,MATCH(1,(A1:A9=\"x\")*(B1:B9>1),0))",
-        "INDEX(B1:B9,MATCH(1,INDEX((A1:A9=\"x\")*(B1:B9>1),0,1),0))",
-        "MAX(INDEX((A1:A9=\"x\")*B1:B9,0))",
-        "MODE(B1:B9*0)",
-        "IRR(B1:B9-3)",
-        "ROWS(B1:B9*1)",
+fn ordinary_formulas_with_arrays_are_calculated() {
+    check_cached(&[
+        ("LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)", number(5.0)),
+        ("lookup(2,1/(A1:A9=\"x\"),B1:B9)+1", number(6.0)),
+        ("LOOKUP(9,B1:B9,B1:B9*2)", number(18.0)),
+        ("SUMPRODUCT((A1:A9=\"x\")*B1:B9)", number(7.0)),
+        ("IFERROR(SUMPRODUCT((A1:A9=\"x\")*B1:B9),0)", number(7.0)),
+        // MATCH takes no array in an ordinary formula, but INDEX does.
+        (
+            "INDEX(B1:B9,MATCH(1,(A1:A9=\"x\")*(B1:B9>1),0))",
+            error("#VALUE!"),
+        ),
+        (
+            "INDEX(B1:B9,MATCH(1,INDEX((A1:A9=\"x\")*(B1:B9>1),0,1),0))",
+            number(2.0),
+        ),
+        ("MAX(INDEX((A1:A9=\"x\")*B1:B9,0))", number(5.0)),
+        ("MODE(B1:B9*0)", number(0.0)),
+        ("ROUND(IRR(B1:B9-3),6)", number(0.413584)),
+        ("ROWS(B1:B9*1)", number(9.0)),
         // A range that reaches the function around it through another node.
-        "VLOOKUP(\"x\",IF(TRUE,A1:B9,A1:B3),2,FALSE)",
-        "SUM(IF(TRUE,B1:B9,B1:B3))",
-        "SUM(1,CHOOSE(1,(B1:B9),B1:B3))",
-        "SUM(SWITCH(1,1,B1:B9))",
-        "SUM(_xlfn.IFS(TRUE,B1:B9))",
-        "COUNTIF(IF(TRUE,B1:B9),\">1\")",
-        "SUM((B1:B9))",
-        "SUM(IF(TRUE,INDEX(A1:B9,0,2)))",
+        ("VLOOKUP(\"x\",IF(TRUE,A1:B9,A1:B3),2,FALSE)", number(2.0)),
+        ("SUM(IF(TRUE,B1:B9,B1:B3))", number(45.0)),
+        ("SUM(1,CHOOSE(1,(B1:B9),B1:B3))", number(46.0)),
+        ("SUM(SWITCH(1,1,B1:B9))", number(45.0)),
+        ("SUM(_xlfn.IFS(TRUE,B1:B9))", number(45.0)),
+        ("COUNTIF(IF(TRUE,B1:B9),\">1\")", number(8.0)),
+        ("SUM((B1:B9))", number(45.0)),
+        ("SUM(IF(TRUE,INDEX(A1:B9,0,2)))", number(45.0)),
+    ]);
+}
+
+#[test]
+fn formulas_whose_result_in_excel_is_not_known_keep_their_cached_values() {
+    let formulas = [
+        "SUMPRODUCT((Status=\"x\")*B1:B9)",
+        "SUMPRODUCT(NOSUCH(B1:B9)*1)",
+        "SUM(ISBLANK(IF({1;1},B1:B2))*1)",
+        "SUM(ISODD(IF({1,1},3))*1)",
+        "SUMPRODUCT(QUOTIENT(B1:B9,{1;2}))",
+        "SUM(Sheet1!B1:B9 Data!A1:B9)",
+        "SUM(COUNTIFS((A1:A2,A4:A5),\"x\"))",
     ];
     check_cached(&formulas.map(|formula| (formula, number(777.0))));
+}
+
+/// The rows after the last used one count as blank cells, without being held.
+#[test]
+fn whole_columns_are_calculated_as_arrays() {
+    check_cached(&[
+        ("SUMPRODUCT((A:A=\"x\")*B:B)", number(7.0)),
+        ("SUMPRODUCT((A:A=\"\")*1)", number(1_048_576.0 - 9.0)),
+        ("SUMPRODUCT(--(A:A<>\"x\"))", number(1_048_574.0)),
+        ("LOOKUP(2,1/(A:A=\"x\"),B:B)", number(5.0)),
+        ("MATCH(TRUE,INDEX(A:A=\"\",0),0)", number(10.0)),
+        ("ROWS(A:A&\"\")", number(1_048_576.0)),
+        ("INDEX(A:A&\"\",1048576)", CellValue::String(String::new())),
+        ("SUMPRODUCT(ROW(A:A))", number(549_756_338_176.0)),
+    ]);
+}
+
+/// A formula is calculated after every cell that it reads, also one that only
+/// the calculation finds.
+#[test]
+fn calculated_references_are_read_in_order() {
+    let mut wb = Workbook::new();
+    let cells = [
+        // Read through the shape of a calculated range: B1:B3.
+        ("A1", "SUMIF(IF(TRUE,D1:D3),1,B1)"),
+        ("A2", "SUM(B1:INDEX(B:B,3))"),
+        ("A3", "SUM(IF(TRUE,B1):B3)"),
+        ("A4", "SUM((B1:B2,B3))"),
+        ("A5", "SUM(B1:B3 A3:C3)"),
+        ("B1", "C1+1"),
+        ("B2", "C2+1"),
+        ("B3", "C3+1"),
+        // Not a cycle, although the column holds the formula.
+        ("B4", "SUM(B1:INDEX(B:B,ROW()-1))"),
+        ("C1", "SUMPRODUCT({1,2}*D1)"),
+        ("C2", "SUMPRODUCT({1,2}*D2)"),
+        ("C3", "SUMPRODUCT({1,2}*D3)"),
+    ];
+    for (cell, formula) in cells {
+        wb.set_cell_formula(SHEET, cell, formula).unwrap();
+    }
+    for cell in ["D1", "D2", "D3"] {
+        wb.set_cell_value(SHEET, cell, 1.0).unwrap();
+    }
+    wb.calculate_all().unwrap();
+    for (cell, expected) in [
+        ("A1", 12.0),
+        ("A2", 12.0),
+        ("A3", 12.0),
+        ("A4", 12.0),
+        ("A5", 4.0),
+        ("B4", 12.0),
+    ] {
+        assert_eq!(cached(&wb, cell), Some(number(expected)), "{cell}");
+        let value = wb.evaluate_formula(SHEET, cell).unwrap();
+        assert_eq!(value, number(expected), "{cell}");
+    }
+
+    wb.set_cell_formula(SHEET, "B3", "SUM(IF(TRUE,B1):B4)")
+        .unwrap();
+    assert!(matches!(
+        wb.calculate_all(),
+        Err(Error::CircularReference { .. })
+    ));
+}
+
+#[test]
+fn arrays_past_a_limit_fail_before_they_take_memory() {
+    let mut wb = workbook();
+    wb.set_cell_value(SHEET, "C1048576", 1.0).unwrap();
+    for formula in [
+        // More elements than one array may hold.
+        "SUMPRODUCT(A:C*1)",
+        "SUMPRODUCT(ROW(A:A)*{1,2,3})",
+        "SUMPRODUCT(ROW(A:A)*COLUMN(1:1))",
+        // More elements than one function may go through.
+        "SUMPRODUCT(A1:XFD1048576*1)",
+        // Areas that multiply.
+        "SUM((B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9) \
+         (B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9) \
+         (B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9) \
+         (B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9,B1:B9))",
+    ] {
+        let result = wb.evaluate_formula(SHEET, formula);
+        assert!(
+            matches!(result, Err(Error::ResourceLimitExceeded(_))),
+            "{formula} gave {result:?}"
+        );
+    }
+    // The blank rows of a whole column cost a sum of products nothing.
+    let limits = FormulaLimits {
+        operation_match_work: 2_000,
+        ..FormulaLimits::secure_default()
+    };
+    let formula = "SUMPRODUCT((A:A=\"x\")*B:B)";
+    let value = wb.evaluate_formula_with_limits(SHEET, formula, limits);
+    assert_eq!(value.unwrap(), number(7.0));
+    // The work on elements counts toward the limits of the calculation.
+    let limits = FormulaLimits {
+        operation_match_work: 1_000,
+        ..FormulaLimits::secure_default()
+    };
+    let formula = "SUMPRODUCT((A1:A9=\"x\")*B1:B9)";
+    assert!(wb
+        .evaluate_formula_with_limits(SHEET, formula, limits)
+        .is_ok());
+    let formula = "SUMPRODUCT((A1:A99=\"x\")*B1:B99)";
+    assert!(matches!(
+        wb.evaluate_formula_with_limits(SHEET, formula, limits),
+        Err(Error::ResourceLimitExceeded(_))
+    ));
+}
+
+/// Nesting to the limit runs on the 2 MiB stack of a thread, also over a chain
+/// of cells.
+#[test]
+fn nested_arrays_stay_within_the_stack() {
+    let nested = |head: &str, tail: &str, depth: usize| {
+        format!(
+            "SUMPRODUCT({}{{1,2}}{})",
+            head.repeat(depth),
+            tail.repeat(depth)
+        )
+    };
+    let run = move || {
+        let mut wb = Workbook::new();
+        for (formula, expected) in [
+            (nested("ABS(", ")", 60), 3.0),
+            (nested("(", ")", 60), 3.0),
+            (nested("(1*", ")", 60), 3.0),
+            (nested("-", "", 120), 3.0),
+            (nested("(1*", ")", 120), 3.0),
+            (nested("", "+0", 900), 3.0),
+            (nested("IF(TRUE,", ")", 60), 3.0),
+            (nested("CHOOSE(1,", ")", 120), 3.0),
+            (nested("SWITCH(1,1,", ")", 120), 3.0),
+            (nested("IFS(TRUE,", ")", 120), 3.0),
+            (nested("INDEX(", ",0)", 120), 3.0),
+            (nested("SUM(", ")", 120), 3.0),
+            // Only the outermost call is the argument of SUMPRODUCT.
+            (nested("IFERROR(", ",0)", 60), 1.0),
+        ] {
+            let value = wb.evaluate_formula(SHEET, &formula).unwrap();
+            assert_eq!(value, number(expected), "{formula}");
+        }
+        wb.set_cell_value(SHEET, "A1", 1.0).unwrap();
+        for row in 2..=500 {
+            let formula = format!(
+                "SUMPRODUCT({}A{}*{{1}}{})",
+                "ABS(".repeat(40),
+                row - 1,
+                ")".repeat(40)
+            );
+            wb.set_cell_formula(SHEET, &format!("A{row}"), &formula)
+                .unwrap();
+        }
+        assert_eq!(wb.evaluate_formula(SHEET, "A500").unwrap(), number(1.0));
+    };
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -122,18 +307,20 @@ fn ordinary_formulas_with_ranges_are_still_calculated() {
 }
 
 #[test]
-fn array_formulas_are_calculated_when_every_range_gives_one_value() {
+fn array_formulas_in_one_cell_are_calculated() {
     let bytes = workbook().save_to_buffer().unwrap();
     let cases = [
         ("VLOOKUP(\"x\",A1:B9,2,FALSE)", 2.0),
         ("SUMIF(A1:A9,\"x\",B1:B9)", 7.0),
         ("SUM(B1:B9)", 45.0),
-        ("SUM(ROW(B1:B9))", 777.0),
-        ("SUM(INDEX(A1:B9,0,2))", 777.0),
-        ("INDEX(B1:B9,0)", 777.0),
-        ("SUM(COUNTIF(A1:A9,A1:A9))", 777.0),
-        ("SUM(IF(B1:B9>1,B1:B9))", 777.0),
-        ("LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)", 777.0),
+        ("SUM(ROW(B1:B9))", 45.0),
+        ("SUM(INDEX(A1:B9,0,2))", 45.0),
+        ("INDEX(B1:B9,0)", 1.0),
+        ("SUM(COUNTIF(A1:A9,A1:A9))", 53.0),
+        ("SUM(IF(B1:B9>1,B1:B9))", 44.0),
+        ("LOOKUP(2,1/(A1:A9=\"x\"),B1:B9)", 5.0),
+        ("MATCH(1,(A1:A9=\"x\")*(B1:B9>2),0)", 5.0),
+        ("SUM(ISBLANK(IF({1;1},B1:B2))*1)", 777.0),
     ];
     let rows: String = (20..)
         .zip(&cases)
@@ -155,6 +342,21 @@ fn array_formulas_are_calculated_when_every_range_gives_one_value() {
             "{formula}"
         );
     }
+}
+
+/// The range of a dynamic array depends on its result, so an array calculation
+/// does not take the place of its stored value.
+#[test]
+fn dynamic_arrays_keep_their_cached_values() {
+    let bytes = workbook().save_to_buffer().unwrap();
+    let rows = "<row r=\"20\">\
+        <c r=\"D20\" t=\"e\" cm=\"1\"><f t=\"array\" ref=\"D20\">B1:B9*2</f><v>#SPILL!</v></c>\
+        <c r=\"E20\" cm=\"1\"><f t=\"array\" ref=\"E20\">SUM(B1:B9)</f><v>777</v></c></row>";
+    let xml = part_text(&bytes, SHEET_PART).replace("</sheetData>", &format!("{rows}</sheetData>"));
+    let mut wb = Workbook::open_from_buffer(&with_part(&bytes, SHEET_PART, xml)).unwrap();
+    wb.calculate_all().unwrap();
+    assert_eq!(cached(&wb, "D20"), Some(error("#SPILL!")));
+    assert_eq!(cached(&wb, "E20"), Some(number(45.0)));
 }
 
 #[test]
@@ -274,33 +476,46 @@ fn evaluate_formula_parses_each_referenced_formula_once() {
     }
 }
 
-/// Array constants, reference operators, and calls of expressions have a
-/// syntax tree that nothing calculates yet.
+/// Array constants and operators between references.
+#[test]
+fn array_constants_and_reference_operators_are_calculated() {
+    check_cached(&[
+        ("{1,2;3,4}", number(1.0)),
+        ("SUM({1,2,3})", number(6.0)),
+        ("SUM(LARGE(B1:B9,{1,2,3}))", number(24.0)),
+        ("ROWS({1;2})", number(2.0)),
+        ("SUM(B1:INDEX(B1:B9,3))", number(6.0)),
+        ("ROWS(B1:INDEX(B1:B9,3))", number(3.0)),
+        ("COLUMN((B1,C1))", error("#REF!")),
+        ("SUM((B1:B2,B4))", number(7.0)),
+        ("B1,B2", error("#VALUE!")),
+        ("SUM(A1:B2 B1:C3)", number(3.0)),
+        ("SUM(A1:B2 (B1:C3))", number(3.0)),
+        ("SUM(B1:B2:B4)", number(10.0)),
+        ("B1:B9 A2:C2", number(2.0)),
+        ("SUM(#REF!:B3)", error("#REF!")),
+        ("IFERROR(SUM({1,2}),0)", number(3.0)),
+        ("ISERROR(B1:B9 A2:C2)", CellValue::Bool(false)),
+        ("ISERROR(B1:B2 A4:C5)", CellValue::Bool(true)),
+        ("IF(TRUE,1,{1,2})", number(1.0)),
+        ("COUNT({1,2},Missing!A1)", number(2.0)),
+        ("INDEX((B1:B2,B4:B5),2,1,2)", number(5.0)),
+        // A parameter that takes a reference takes no value.
+        ("SUMIF(IF({1},B1:B3),2)", error("#VALUE!")),
+        ("COUNTIF(IF(ROWS({1}),2),2)", error("#VALUE!")),
+    ]);
+}
+
+/// Calls of expressions have a syntax tree that nothing calculates yet.
 #[test]
 fn syntax_without_a_calculation_never_gives_a_result() {
     let formulas = [
-        "{1,2;3,4}",
-        "SUM({1,2,3})",
-        "SUM(LARGE(B1:B9,{1,2,3}))",
-        "ROWS({1;2})",
-        "SUM(B1:INDEX(B1:B9,3))",
-        "ROWS(B1:INDEX(B1:B9,3))",
-        "COLUMN((B1,C1))",
-        "SUM((B1:B2,B4))",
-        "B1,B2",
-        "SUM(A1:B2 B1:C3)",
-        "SUM(A1:B2 (B1:C3))",
-        "SUM(B1:B2:B4)",
-        "B1:B9 A2:C2",
-        "SUM(#REF!:B3)",
         "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)",
         "Sheet1!Twice(2)",
         // No function may take the failure for an error value or skip it.
-        "IFERROR(SUM({1,2}),0)",
-        "ISERROR(B1:B9 A2:C2)",
-        "IF(TRUE,1,{1,2})",
-        "COUNT({1,2},Missing!A1)",
+        "IFERROR(Twice(1)(2),0)",
         "IF(FALSE,Twice(1)(2),3)",
+        "SUM({1,2},Twice(1)(2))",
     ];
     check_cached(&formulas.map(|formula| (formula, number(777.0))));
 
@@ -316,17 +531,11 @@ fn syntax_without_a_calculation_never_gives_a_result() {
         assert_eq!(value, Some(error("#VALUE!")), "{formula}");
     }
 
-    // The evaluator itself fails where a function asks for the value.
     let cells = CellSnapshot::new(SHEET.to_string());
-    for formula in [
-        "{1,2}",
-        "IFERROR(SUM({1,2}),0)",
-        "ISERROR(B1:B9 A2:C2)",
-        "F(1)(2)",
-    ] {
-        let expr = parse_formula(formula).unwrap();
-        assert!(evaluate(&expr, &cells).is_err(), "{formula}");
-    }
+    let expr = parse_formula("F(1)(2)").unwrap();
+    assert!(evaluate(&expr, &cells).is_err());
+    let expr = parse_formula("SUM({1,2})").unwrap();
+    assert_eq!(evaluate(&expr, &cells).unwrap(), number(3.0));
 
     // The operators @ and # are the functions that files hold for them, which
     // are unknown.

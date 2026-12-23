@@ -33,8 +33,8 @@ use crate::formula::functions::date_time::{is_serial_weekday, ToSerialDay};
 use crate::formula::functions::engineering::{format_complex, parse_complex};
 use crate::formula::functions::{
     characters_match, check_arg_count, is_empty_text, prepare_criteria, strip_function_prefix,
-    tokenize_wildcard_pattern, wildcard_pattern_token_count, Builtin, FunctionFn, PreparedCriteria,
-    WildcardToken,
+    tokenize_wildcard_pattern, utf16, wildcard_pattern_token_count, Builtin, FunctionFn,
+    PreparedCriteria, WildcardToken,
 };
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
@@ -1077,7 +1077,7 @@ pub(crate) fn wildcard_match_with_prepaid(
         .unwrap_or(u64::MAX);
     ctx.charge_match_work(decode_work.saturating_sub(prepaid_decode_bytes))?;
 
-    let text_len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    let text_len = u64::try_from(utf16::units(text)).unwrap_or(u64::MAX);
     let pattern_len = wildcard_pattern_token_count(pattern);
     let work = text_len
         .checked_add(1)
@@ -1104,7 +1104,7 @@ pub(crate) fn wildcard_match_with_prepaid(
         row[index] = matches!(tokens[index - 1], WildcardToken::Star) && row[index - 1];
     }
 
-    for text_char in text.chars() {
+    for text_char in utf16::characters(text) {
         let mut diagonal = row[0];
         row[0] = false;
         for index in 1..row_len {
@@ -1113,8 +1113,9 @@ pub(crate) fn wildcard_match_with_prepaid(
                 WildcardToken::Star => row[index - 1] || above,
                 WildcardToken::AnyOne => diagonal,
                 WildcardToken::Literal(pattern_char) => {
-                    diagonal && characters_match(text_char, pattern_char)
+                    diagonal && text_char.is_some_and(|ch| characters_match(ch, pattern_char))
                 }
+                WildcardToken::SecondUnit => diagonal && text_char.is_none(),
             };
             diagonal = above;
         }

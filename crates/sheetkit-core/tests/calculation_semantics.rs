@@ -305,7 +305,7 @@ fn a_formula_without_a_cached_value_becomes_an_error() {
     let mut wb = workbook(
         r#"
 <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOSUCH(1)</f></c><c r="C1"><f>B1+1</f></c></row>
-<row r="2"><c r="B2"><f>SUM({1,2})</f></c><c r="C2"><f>SUM(B2,A1)</f></c></row>
+<row r="2"><c r="B2"><f>Twice(1)(2)</f></c><c r="C2"><f>SUM(B2,A1)</f></c></row>
 <row r="3"><c r="B3"><f>IFERROR(NOSUCH(1),4)</f></c><c r="C3"><f>B3+1</f></c></row>"#,
     );
     check(

@@ -13,10 +13,12 @@ use crate::formula::eval::{
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
 };
+use crate::formula::functions::reads::unwrapped;
 use crate::formula::functions::{
     cell_value_as_wildcard_text, check_arg_count, check_text_bytes, finished_text, is_index,
     is_text, wildcard_match_with_prepaid, wildcard_pattern,
 };
+use crate::formula::value::{Mode, Reference, ReferenceArea, Value};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
@@ -32,12 +34,17 @@ fn extract_range(expr: &Expr) -> Result<(&CellReference, &CellReference)> {
 }
 
 /// Read a range, one cell, or the cells that an INDEX call selects, with the
-/// place on the sheet.
+/// place on the sheet, or an array as if it started at A1.
 fn read_table(expr: &Expr, ctx: &mut Evaluator) -> Result<(RangeView, CellArea)> {
     let resolved = ctx.resolve_index(expr)?;
     let expr = resolved.as_deref().unwrap_or(expr);
     if let Some(code) = expr.error_code() {
         return Err(Error::FormulaError(code.to_string()));
+    }
+    if let Expr::Array(array) = expr {
+        let values = ctx.read_array(array)?;
+        let area = values.area();
+        return Ok((values, area));
     }
     let (start, end) = extract_range(expr)?;
     let area = table_area(start, end)?;
@@ -486,6 +493,9 @@ pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if found < results.len() {
         return Ok(results.get(found).clone());
     }
+    if matches!(result_vector, Expr::Array(_)) {
+        return Ok(CellValue::Error("#N/A".to_string()));
+    }
     let (col, row) = if area.height() == 1 {
         (u64::from(area.min_col) + found, u64::from(area.min_row))
     } else {
@@ -509,6 +519,115 @@ pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(results.get(0).clone())
 }
 
+/// [`fn_index`] with evaluated arguments: gives the selected cells as a
+/// reference, or the selected elements of an array. A fourth argument is the
+/// number of the area in a reference to several.
+pub(crate) fn index_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<Value> {
+    check_arg_count("INDEX", args, 2, 4)?;
+    let error = |code: &str| Err(Error::FormulaError(code.to_string()));
+    if let Some(code) = args[0].error_code() {
+        return error(code);
+    }
+    let reference = Reference::of_argument(&args[0]);
+    let areas = reference
+        .as_ref()
+        .map_or(1, |reference| reference.areas().len());
+    let numbers = &args[..args.len().min(3)];
+    let number = match args.get(3) {
+        Some(arg) => checked_trunc_count(ctx.eval_number(arg)?).unwrap_or(0),
+        None => 1,
+    };
+    if number == 0 {
+        return error("#VALUE!");
+    }
+    if number > areas {
+        return error("#REF!");
+    }
+    if let Some(reference) = reference {
+        let ReferenceArea { sheet, area } = reference.areas()[number - 1].clone();
+        let selected = selected_area(area, numbers, ctx)?;
+        return Ok(Value::Reference(Reference::single(sheet, selected)));
+    }
+    let Expr::Array(array) = &args[0] else {
+        return error("#VALUE!");
+    };
+    let array = array.value();
+    let whole = CellArea {
+        min_col: 1,
+        min_row: 1,
+        max_col: array.columns() as u32,
+        max_row: array.rows() as u32,
+    };
+    let selected = selected_area(whole, numbers, ctx)?;
+    let (row, column) = (selected.min_row as usize - 1, selected.min_col as usize - 1);
+    if selected.len() == 1 {
+        return Ok(Value::Scalar(array.get(row, column).clone()));
+    }
+    let (rows, columns) = (selected.height() as usize, selected.width() as usize);
+    let stored_rows = array.stored_rows().saturating_sub(row).clamp(1, rows);
+    let mut result = ctx.new_array(rows, stored_rows, columns)?;
+    for (offset, value) in result.values_mut().iter_mut().enumerate() {
+        *value = array
+            .get(row + offset / columns, column + offset % columns)
+            .clone();
+    }
+    Ok(Value::Array(result))
+}
+
+/// [`fn_row`] with an evaluated argument: gives the number of every row of a
+/// reference where a range is an array.
+pub(crate) fn row_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
+    match args.first().and_then(Reference::of_argument) {
+        Some(reference) => {
+            let area = reference.areas()[0].area;
+            line_numbers(area.min_row, area.height() as usize, 1, ctx, mode)
+        }
+        None if args.is_empty() && mode == Mode::Cells => {
+            let CellArea {
+                min_row, max_row, ..
+            } = ctx.filled;
+            line_numbers(min_row, (max_row - min_row + 1) as usize, 1, ctx, mode)
+        }
+        None => fn_row(args, ctx).map(Value::Scalar),
+    }
+}
+
+/// [`fn_column`] with an evaluated argument, as [`row_value`] for ROW.
+pub(crate) fn column_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
+    match args.first().and_then(Reference::of_argument) {
+        Some(reference) => {
+            let area = reference.areas()[0].area;
+            line_numbers(area.min_col, 1, area.width() as usize, ctx, mode)
+        }
+        None if args.is_empty() && mode == Mode::Cells => {
+            let CellArea {
+                min_col, max_col, ..
+            } = ctx.filled;
+            line_numbers(min_col, 1, (max_col - min_col + 1) as usize, ctx, mode)
+        }
+        None => fn_column(args, ctx).map(Value::Scalar),
+    }
+}
+
+/// The numbers from `first` on in an array of `rows` by `columns`, or the first
+/// one alone in an ordinary formula.
+fn line_numbers(
+    first: u32,
+    rows: usize,
+    columns: usize,
+    ctx: &mut Evaluator,
+    mode: Mode,
+) -> Result<Value> {
+    if mode == Mode::Cell || rows * columns == 1 {
+        return Ok(Value::Scalar(CellValue::Number(f64::from(first))));
+    }
+    let mut array = ctx.new_array(rows, rows, columns)?;
+    for (value, number) in array.values_mut().iter_mut().zip(first..) {
+        *value = CellValue::Number(f64::from(number));
+    }
+    Ok(Value::Array(array))
+}
+
 /// ROW([reference]) - returns the row number of a reference. An INDEX call
 /// is a reference here and in COLUMN, ROWS, and COLUMNS.
 pub fn fn_row(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -516,8 +635,9 @@ pub fn fn_row(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if args.is_empty() {
         return Ok(CellValue::Number(ctx.position().1 as f64));
     }
-    let resolved = ctx.resolve_index(&args[0])?;
-    match resolved.as_deref().unwrap_or(&args[0]) {
+    let arg = unwrapped(&args[0]);
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::CellRef(cell_ref) => Ok(CellValue::Number(cell_ref.row as f64)),
         Expr::Range { start, .. } => Ok(CellValue::Number(start.row as f64)),
         other => Ok(no_position(other)),
@@ -536,8 +656,9 @@ pub fn fn_column(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if args.is_empty() {
         return Ok(CellValue::Number(ctx.position().0 as f64));
     }
-    let resolved = ctx.resolve_index(&args[0])?;
-    match resolved.as_deref().unwrap_or(&args[0]) {
+    let arg = unwrapped(&args[0]);
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::CellRef(cell_ref) => {
             let col = column_name_to_number(&cell_ref.col)?;
             Ok(CellValue::Number(col as f64))
@@ -550,25 +671,29 @@ pub fn fn_column(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
-/// ROWS(array) - returns the number of rows in a reference.
+/// ROWS(array) - returns the number of rows in a reference or an array; one
+/// value has one row and column.
 pub fn fn_rows(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ROWS", args, 1, 1)?;
-    let resolved = ctx.resolve_index(&args[0])?;
-    match resolved.as_deref().unwrap_or(&args[0]) {
+    let arg = unwrapped(&args[0]);
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => {
             let rows = (end.row.max(start.row) - end.row.min(start.row) + 1) as f64;
             Ok(CellValue::Number(rows))
         }
         Expr::CellRef(_) => Ok(CellValue::Number(1.0)),
-        other => Ok(no_position(other)),
+        Expr::Array(array) => Ok(CellValue::Number(array.rows() as f64)),
+        other => ctx.eval_expr(other).map(|_| CellValue::Number(1.0)),
     }
 }
 
-/// COLUMNS(array) - returns the number of columns in a reference.
+/// COLUMNS(array) - returns the number of columns in a reference or an array.
 pub fn fn_columns(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COLUMNS", args, 1, 1)?;
-    let resolved = ctx.resolve_index(&args[0])?;
-    match resolved.as_deref().unwrap_or(&args[0]) {
+    let arg = unwrapped(&args[0]);
+    let resolved = ctx.resolve_index(arg)?;
+    match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => {
             let start_col = column_name_to_number(&start.col)?;
             let end_col = column_name_to_number(&end.col)?;
@@ -576,7 +701,8 @@ pub fn fn_columns(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             Ok(CellValue::Number(cols))
         }
         Expr::CellRef(_) => Ok(CellValue::Number(1.0)),
-        other => Ok(no_position(other)),
+        Expr::Array(array) => Ok(CellValue::Number(array.columns() as f64)),
+        other => ctx.eval_expr(other).map(|_| CellValue::Number(1.0)),
     }
 }
 

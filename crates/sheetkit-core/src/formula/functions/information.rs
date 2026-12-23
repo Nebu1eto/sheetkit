@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::Evaluator;
 use crate::formula::functions::check_arg_count;
+use crate::formula::value::{Mode, Value};
 
 /// ISERR(value) - TRUE if value is an error other than #N/A
 pub fn fn_iserr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -68,6 +69,14 @@ pub fn fn_type(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         CellValue::Formula { .. } => 1.0,
     };
     Ok(CellValue::Number(code))
+}
+
+/// [`fn_type`] with an evaluated argument: 64 for an array.
+pub(crate) fn type_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<Value> {
+    if let [Expr::Array(_)] = args {
+        return Ok(Value::Scalar(CellValue::Number(64.0)));
+    }
+    fn_type(args, ctx).map(Value::Scalar)
 }
 
 /// N(value) - convert to number: numbers stay, bools become 0/1, errors stay, everything else 0

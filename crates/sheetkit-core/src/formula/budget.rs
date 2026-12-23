@@ -558,6 +558,17 @@ impl FormulaBudget {
         )
     }
 
+    /// Checks that `count`, elements of arrays or areas of a reference, is at
+    /// most `limit`.
+    pub(crate) fn check_array_elements(&self, limit: u64, count: u64) -> Result<()> {
+        self.check_local(
+            ResourceDimension::RangeCellCount,
+            limit,
+            count,
+            ResourceStage::Calculate,
+        )
+    }
+
     pub(crate) fn charge_dependency_edges(&self, amount: u64) -> Result<()> {
         self.charge_counter(
             ResourceDimension::DependencyEdgeCount,

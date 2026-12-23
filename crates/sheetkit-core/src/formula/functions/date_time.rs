@@ -36,7 +36,7 @@ fn is_date_serial(serial: f64, system: DateSystem) -> bool {
 
 /// The day of a serial of `system` on Excel's calendar, or `None` for a number
 /// outside it.
-fn serial_day(serial: f64, system: DateSystem) -> Option<SerialDay> {
+pub(super) fn serial_day(serial: f64, system: DateSystem) -> Option<SerialDay> {
     is_date_serial(serial, system).then(|| system.day(serial))?
 }
 
@@ -129,7 +129,7 @@ const FIRST_SHIFTED_YEAR: i32 = 1900;
 
 /// Shift a year and month by `months`, rejecting results before
 /// [`FIRST_SHIFTED_YEAR`] and after 9999.
-fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
+pub(super) fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
     let total = i64::from(year)
         .checked_mul(12)?
         .checked_add(i64::from(month) - 1)?
@@ -144,7 +144,7 @@ fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
 
 /// Serial of `day`, at most the last one, in the given month; day 0 is the day
 /// before the first.
-fn month_day_serial(year: i32, month: u32, day: u32, system: DateSystem) -> Option<f64> {
+pub(super) fn month_day_serial(year: i32, month: u32, day: u32, system: DateSystem) -> Option<f64> {
     let first = CivilDate::from_ymd_opt(year, month, 1)?;
     Some(system.serial_of(first) + f64::from(day) - 1.0)
 }
@@ -159,7 +159,7 @@ fn last_serial_day(year: i32, month: u32, system: DateSystem) -> u32 {
 }
 
 /// Return the last day of the given month.
-fn last_day_of_month(year: i32, month: u32) -> u32 {
+pub(super) fn last_day_of_month(year: i32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,

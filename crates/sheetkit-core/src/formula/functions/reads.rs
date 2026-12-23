@@ -1,7 +1,7 @@
 //! The cells that a function call reads for its arguments, as far as the
 //! formula tells them before anything is calculated.
 
-use crate::formula::ast::{CellReference, Expr, UnaryOperator};
+use crate::formula::ast::{CellReference, Expr, ReferenceOperator, UnaryOperator};
 use crate::formula::eval::{range_area, CellArea};
 use crate::formula::functions::lookup::{index_arguments, indexes_range, selected_positions};
 use crate::formula::functions::{
@@ -26,13 +26,14 @@ pub(crate) enum ArgumentRead<'e> {
 /// Pushes on `stack` what the function `name` (uppercase) reads for `args`
 /// when it is called, the first thing on top.
 ///
-/// The cells of an INDEX call over a range are those that it selects. ROW and
-/// COLUMN read no cell of a reference, and the last range of SUMIF and
+/// The cells of an INDEX call over a range are those that it selects. ROW,
+/// COLUMN, ROWS, and COLUMNS read no cell of a reference, and the last range of SUMIF and
 /// AVERAGEIF has the shape of the first one.
 ///
 /// A row or column number of INDEX that is no constant can select any row or
 /// column. It is taken to select one: when it is 0 and selects them all, SUMIF,
-/// AVERAGEIF, and LOOKUP may read cells that are not listed.
+/// AVERAGEIF, and LOOKUP may read cells that are not listed. So they may when
+/// the range that gives the shape is calculated in another way.
 pub(crate) fn push_argument_reads<'e>(
     name: &str,
     args: &'e [Expr],
@@ -41,13 +42,17 @@ pub(crate) fn push_argument_reads<'e>(
     let name = strip_function_prefix(name);
     let first = stack.len();
     match (name, args) {
-        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", _) => {
-            // Any other argument count is an error.
-            if let [arg] = args {
+        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", [arg]) => {
+            let arg = unwrapped(arg);
+            if Selection::of_index(arg).is_some() || Selection::of_reference(arg).is_some() {
                 push_index_numbers(arg, stack);
+            } else {
+                stack.push(ArgumentRead::Value(arg));
             }
         }
-        ("LOOKUP", [lookup, keys, results]) => push_lookup_reads(lookup, keys, results, stack),
+        ("LOOKUP", [lookup, keys, results]) => {
+            push_lookup_reads(lookup, keys, results, stack);
+        }
         ("AVERAGEIF" | "SUMIF", [range, criterion, values]) => {
             push_conditional_reads(range, criterion, values, stack);
         }
@@ -65,6 +70,52 @@ pub(crate) fn push_argument_reads<'e>(
         }
     }
     stack[first..].reverse();
+}
+
+/// Pushes on `stack` what the operator `op` between references reads.
+///
+/// The cells of a range between calculated references are only those that the
+/// formula tells: the range that holds every cell which its ends may be. An
+/// end that is no reference and no INDEX call is read as a value, and the cells
+/// between are found when they are read.
+pub(crate) fn push_reference_reads<'e>(
+    op: ReferenceOperator,
+    left: &'e Expr,
+    right: &'e Expr,
+    stack: &mut Vec<ArgumentRead<'e>>,
+) {
+    let first = stack.len();
+    match (
+        op,
+        Selection::of(unwrapped(left)),
+        Selection::of(unwrapped(right)),
+    ) {
+        (ReferenceOperator::Range, Some(start), Some(end)) => {
+            push_index_numbers(unwrapped(left), stack);
+            push_index_numbers(unwrapped(right), stack);
+            let (start_cells, end_cells) = (start.cells(), end.cells());
+            stack.push(ArgumentRead::Cells {
+                origin: start.origin,
+                area: CellArea {
+                    min_col: start_cells.min_col.min(end_cells.min_col),
+                    min_row: start_cells.min_row.min(end_cells.min_row),
+                    max_col: start_cells.max_col.max(end_cells.max_col),
+                    max_row: start_cells.max_row.max(end_cells.max_row),
+                },
+                certain: start.is_constant && end.is_constant,
+            });
+        }
+        _ => stack.extend([ArgumentRead::Value(left), ArgumentRead::Value(right)]),
+    }
+    stack[first..].reverse();
+}
+
+/// `expr` without the parentheses around it.
+pub(crate) fn unwrapped(mut expr: &Expr) -> &Expr {
+    while let Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    expr
 }
 
 /// Pushes what a function reads for `arg`, an argument that may be a range.

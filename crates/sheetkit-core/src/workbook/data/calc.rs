@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::formula::ast::{Expr, ReleaseOnDrop};
+use crate::formula::eval::{Calculation, ParsedFormula};
 use crate::formula::shared::SharedFormulaIndex;
 
 impl Workbook {
@@ -39,9 +40,13 @@ impl Workbook {
         let mut parsed = ReleaseOnDrop(crate::formula::parser::parse_formula_with_budget(
             formula, &budget,
         )?);
-        if let Some(node) = parsed.uncalculated_syntax() {
-            return Err(crate::formula::eval::uncalculated_error(Some(node)));
-        }
+        let calculation = match Calculation::of(&parsed, false) {
+            Some(calculation) => calculation,
+            None => match parsed.uncalculated_syntax() {
+                Some(node) => return Err(crate::formula::eval::uncalculated_error(Some(node))),
+                None => Calculation::Scalar,
+            },
+        };
         WorkbookCellProvider::hydrate_sheets(self)?;
         let provider = WorkbookCellProvider::for_hydrated(self, sheet, &budget);
         if formula.contains('!') {
@@ -51,7 +56,7 @@ impl Workbook {
         let mut evaluator = crate::formula::eval::Evaluator::with_shared_budget(&provider, &budget)
             .with_parsed_formulas(&provider)
             .with_date_system(date_system);
-        let result = evaluator.eval_expr(&parsed);
+        let result = evaluator.eval_formula(&parsed, calculation);
         provider.take_error()?;
         result.map(|value| date_system.api_value(value))
     }
@@ -66,13 +71,14 @@ impl Workbook {
     ///
     /// A formula that SheetKit cannot calculate keeps its cached value, and
     /// formulas that refer to it read that value: one with an unknown
-    /// function, a defined name, a structured reference, an array constant, a
-    /// union, an intersection or a range between expressions such as
-    /// `A1:INDEX(A:A,3)`, a call of an expression, a reference to another
-    /// workbook or to several sheets, a data table, and a formula that needs
-    /// array evaluation, such as `LOOKUP(2,1/(A1:A9="x"),B1:B9)`. Without a
-    /// cached value it becomes the error it evaluates to, `#VALUE!` when it
-    /// cannot be parsed or has syntax that SheetKit does not calculate.
+    /// function, a defined name, a structured reference, a call of an
+    /// expression, a reference to another workbook or to several sheets, a data
+    /// table, an array formula that fills several cells or whose range Excel
+    /// fits to the result (a dynamic array), and a formula that uses
+    /// an array in a way whose result in Excel is not known, such as
+    /// `ISBLANK(IF({1;1},A1:A2))`. Without a cached value it becomes the error it
+    /// evaluates to, `#VALUE!` when it cannot be parsed or has syntax that
+    /// SheetKit does not calculate.
     ///
     /// Uses the workbook's formula limits
     /// ([`Workbook::default_formula_limits`]).
@@ -143,6 +149,10 @@ impl Workbook {
         parsed_cells
             .try_reserve_exact(capacity)
             .map_err(|_| allocation_error())?;
+        let mut calculations = Vec::new();
+        calculations
+            .try_reserve_exact(capacity)
+            .map_err(|_| allocation_error())?;
         let mut parsed_slots = Vec::new();
         parsed_slots
             .try_reserve_exact(capacity)
@@ -162,13 +172,14 @@ impl Workbook {
                         continue;
                     };
                     match provider.parse_stored(cell, formula, &text)? {
-                        StoredFormula::Calculated(expr) => {
+                        StoredFormula::Calculated(expr, calculation) => {
                             let coord = CellCoord {
                                 sheet: sn.clone(),
                                 col: c,
                                 row: r,
                             };
                             parsed_cells.push((coord, expr));
+                            calculations.push(calculation);
                             parsed_slots.push(FormulaCellSlot {
                                 sheet_idx,
                                 row_pos: row_pos as u32,
@@ -216,7 +227,7 @@ impl Workbook {
                         .for_cell(coord.col, coord.row);
                 // A formula cell never holds a blank: a blank result is 0.
                 let evaluated = evaluator
-                    .eval_expr(parsed)
+                    .eval_formula(parsed, calculations[idx])
                     .map(crate::formula::eval::blank_as_zero);
                 let referenced = evaluator.into_referenced_values();
                 provider.take_error()?;
@@ -317,8 +328,8 @@ pub(super) struct FormulaCellSlot {
 /// A parsed stored formula, as [`WorkbookCellProvider::parse_stored`]
 /// classifies it.
 enum StoredFormula {
-    /// The expression to calculate.
-    Calculated(Expr),
+    /// The expression to calculate, and how.
+    Calculated(Expr, Calculation),
     /// The cached value of a formula that SheetKit cannot calculate.
     Kept(CellValue),
 }
@@ -331,6 +342,12 @@ fn has_formula(formula: &CellFormula) -> bool {
         .as_deref()
         .is_some_and(|text| !text.is_empty())
         || crate::formula::shared::follower_group(formula).is_some()
+}
+
+/// Whether the formula of `cell` is a dynamic array, whose range Excel fits to the
+/// result.
+fn is_dynamic(cell: &Cell) -> bool {
+    cell.rare.as_ref().is_some_and(|meta| meta.cm != 0)
 }
 
 /// Whether `formula` is an array formula that fills more than one cell.
@@ -513,7 +530,7 @@ pub(super) struct WorkbookCellProvider<'a, 's> {
     /// Stored cells decoded so far.
     decoded: std::cell::RefCell<DecodedCells>,
     /// The tree of the formula read last, until the evaluator takes it.
-    parsed: std::cell::RefCell<Option<ReleaseOnDrop<Expr>>>,
+    parsed: std::cell::RefCell<Option<ParsedFormula>>,
     current_sheet: &'s str,
     /// The lookup's answer for `current_sheet`, once a read has asked.
     current_sheet_idx: std::cell::Cell<Option<Option<usize>>>,
@@ -804,28 +821,39 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
             Err(_) => {
                 return Ok(match self.cached_value(cell)? {
                     Some(value) => StoredFormula::Kept(value),
-                    None => StoredFormula::Calculated(Expr::Error("#VALUE!".to_string())),
+                    None => StoredFormula::Calculated(
+                        Expr::Error("#VALUE!".to_string()),
+                        Calculation::Scalar,
+                    ),
                 });
             }
         };
         let unresolved = text.contains('!') && resolve_sheet_names(&mut expr, sheets);
         let has_value = cell.v.is_some() || cell.is.is_some();
         let array = formula.t.as_deref() == Some("array");
-        let is_supported = has_value
-            && !unresolved
-            && !fills_several_cells(formula)
-            && crate::formula::eval::unsupported_reason(&expr, array).is_none();
-        if has_value && !is_supported {
+        let calculation = if unresolved || fills_several_cells(formula) {
+            None
+        } else {
+            Calculation::of(&expr, array).filter(|calculation| {
+                // A dynamic array may give more cells than its range has, and
+                // then shows #SPILL!.
+                *calculation != Calculation::Array || !is_dynamic(cell)
+            })
+        };
+        if let Some(calculation) = calculation {
+            return Ok(StoredFormula::Calculated(expr, calculation));
+        }
+        if has_value {
             if let Some(value) = self.cached_value(cell)? {
                 expr.release();
                 return Ok(StoredFormula::Kept(value));
             }
         }
-        if !is_supported && expr.uncalculated_syntax().is_some() {
+        if expr.uncalculated_syntax().is_some() {
             expr.release();
             expr = Expr::Error("#VALUE!".to_string());
         }
-        Ok(StoredFormula::Calculated(expr))
+        Ok(StoredFormula::Calculated(expr, Calculation::Scalar))
     }
 
     /// The cached value of the formula cell `cell`, if it has a valid one.
@@ -853,9 +881,12 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
         };
         Ok(match self.parse_stored(cell, formula, &text)? {
             StoredFormula::Kept(value) => value,
-            StoredFormula::Calculated(Expr::Error(code)) => CellValue::Error(code),
-            StoredFormula::Calculated(expr) => {
-                *self.parsed.borrow_mut() = Some(ReleaseOnDrop(expr));
+            StoredFormula::Calculated(Expr::Error(code), _) => CellValue::Error(code),
+            StoredFormula::Calculated(expr, calculation) => {
+                *self.parsed.borrow_mut() = Some(ParsedFormula {
+                    tree: ReleaseOnDrop(expr),
+                    calculation,
+                });
                 CellValue::Formula {
                     expr: text.into_owned(),
                     result: None,
@@ -896,7 +927,7 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
 }
 
 impl crate::formula::eval::ParsedFormulas for WorkbookCellProvider<'_, '_> {
-    fn take_parsed(&self) -> Option<ReleaseOnDrop<Expr>> {
+    fn take_parsed(&self) -> Option<ParsedFormula> {
         self.parsed.borrow_mut().take()
     }
 }

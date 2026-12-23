@@ -5,18 +5,30 @@
 //! function implementations.
 
 pub(crate) mod conversion;
+mod database;
+mod date_ext;
 pub mod date_time;
 #[cfg(test)]
 pub(crate) mod dense_reference;
 pub mod engineering;
+mod engineering_ext;
 pub mod financial;
+mod financial_ext;
 pub mod information;
 pub mod logical;
 pub mod lookup;
 pub mod math;
+mod math_trig;
+mod matrix;
 pub(crate) mod reads;
+mod stat_basic;
+mod stat_dist;
+mod stat_regression;
 pub mod statistical;
+mod table;
 pub mod text;
+mod text_ext;
+pub(crate) mod utf16;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -28,10 +40,12 @@ use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
     coerce_to_bool, coerce_to_string, compare_numbers, compare_text, finite_number, fold_simple,
     range_allocation_error, range_area, reference_number, settled_sum, split_gaps, CellArea,
-    CountNumbersSink, ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
+    CountNumbersSink, Evaluator, RangeView, EMPTY_CELL,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::utils::decimal::snap15;
+
+pub(crate) use table::{builtin, ArrayBody, Builtin, Parameter, Unions};
 
 /// Signature for a built-in function implementation.
 ///
@@ -41,16 +55,6 @@ use crate::utils::decimal::snap15;
 /// evaluator called the function.
 pub type FunctionFn = fn(&[Expr], &mut Evaluator) -> Result<CellValue>;
 
-/// A built-in function and how the evaluator treats its arguments.
-#[derive(Clone, Copy)]
-pub(crate) struct Builtin {
-    pub(crate) func: FunctionFn,
-    /// How a direct argument reads a range where one value is expected.
-    pub(crate) ranges: ScalarRange,
-    /// Whether an error among the arguments is the result.
-    pub(crate) errors: ErrorArguments,
-}
-
 /// The name of a function without the prefixes that Excel stores for
 /// functions newer than the file format, such as `_XLFN.IFS`. Expects an
 /// uppercase name.
@@ -59,17 +63,24 @@ pub(crate) fn strip_function_prefix(name: &str) -> &str {
     name.strip_prefix("_XLWS.").unwrap_or(name)
 }
 
+/// `name` in uppercase and without a prefix, as [`builtin`] takes it.
+#[inline]
+pub(crate) fn plain_name(name: &str) -> Cow<'_, str> {
+    // The parser stores names in uppercase.
+    if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
+        let name = name.to_ascii_uppercase();
+        return Cow::Owned(strip_function_prefix(&name).to_string());
+    }
+    Cow::Borrowed(strip_function_prefix(name))
+}
+
 /// Resolve a function name (case-insensitive, with or without the `_xlfn.`
 /// and `_xlws.` prefixes) to its implementation.
 /// Kept out of line so that its name match stays out of the frame of the
 /// evaluator, which every nested function call repeats.
 #[inline(never)]
 pub(crate) fn resolve_function(name: &str) -> Option<Builtin> {
-    // The parser stores names in uppercase.
-    if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
-        return builtin(strip_function_prefix(&name.to_ascii_uppercase()));
-    }
-    builtin(strip_function_prefix(name))
+    builtin(&plain_name(name))
 }
 
 /// Whether `name` is INDEX, whose call stands for a range, in every spelling
@@ -85,227 +96,12 @@ pub(crate) fn is_index(name: &str) -> bool {
     name.eq_ignore_ascii_case("INDEX") || name.starts_with('_') && is_prefixed_index(name)
 }
 
-/// The built-in function `name`, given in uppercase and without a prefix.
-pub(crate) fn builtin(name: &str) -> Option<Builtin> {
-    let func: Option<FunctionFn> = match name {
-        "SUM" => Some(fn_sum),
-        "AVERAGE" => Some(fn_average),
-        "COUNT" => Some(fn_count),
-        "COUNTA" => Some(fn_counta),
-        "MIN" => Some(fn_min),
-        "MAX" => Some(fn_max),
-        "IF" => Some(fn_if),
-        "ABS" => Some(fn_abs),
-        "INT" => Some(fn_int),
-        "ROUND" => Some(fn_round),
-        "MOD" => Some(fn_mod),
-        "POWER" => Some(fn_power),
-        "SQRT" => Some(fn_sqrt),
-        "LEN" => Some(fn_len),
-        "LOWER" => Some(fn_lower),
-        "UPPER" => Some(fn_upper),
-        "TRIM" => Some(fn_trim),
-        "LEFT" => Some(fn_left),
-        "RIGHT" => Some(fn_right),
-        "MID" => Some(fn_mid),
-        "CONCATENATE" => Some(fn_concatenate),
-        "AND" => Some(fn_and),
-        "OR" => Some(fn_or),
-        "NOT" => Some(fn_not),
-        "ISNUMBER" => Some(fn_isnumber),
-        "ISTEXT" => Some(fn_istext),
-        "ISBLANK" => Some(fn_isblank),
-        "ISERROR" => Some(fn_iserror),
-        "VALUE" => Some(fn_value),
-        "TEXT" => Some(fn_text),
-        "SUMIF" => Some(math::fn_sumif),
-        "SUMIFS" => Some(math::fn_sumifs),
-        "ROUNDUP" => Some(math::fn_roundup),
-        "ROUNDDOWN" => Some(math::fn_rounddown),
-        "CEILING" => Some(math::fn_ceiling),
-        "FLOOR" => Some(math::fn_floor),
-        "SIGN" => Some(math::fn_sign),
-        "RAND" => Some(math::fn_rand),
-        "RANDBETWEEN" => Some(math::fn_randbetween),
-        "PI" => Some(math::fn_pi),
-        "LOG" => Some(math::fn_log),
-        "LOG10" => Some(math::fn_log10),
-        "LN" => Some(math::fn_ln),
-        "EXP" => Some(math::fn_exp),
-        "PRODUCT" => Some(math::fn_product),
-        "QUOTIENT" => Some(math::fn_quotient),
-        "FACT" => Some(math::fn_fact),
-        "AVERAGEIF" => Some(statistical::fn_averageif),
-        "AVERAGEIFS" => Some(statistical::fn_averageifs),
-        "COUNTBLANK" => Some(statistical::fn_countblank),
-        "COUNTIF" => Some(statistical::fn_countif),
-        "COUNTIFS" => Some(statistical::fn_countifs),
-        "MEDIAN" => Some(statistical::fn_median),
-        "MODE" => Some(statistical::fn_mode),
-        "LARGE" => Some(statistical::fn_large),
-        "SMALL" => Some(statistical::fn_small),
-        "RANK" => Some(statistical::fn_rank),
-        "ISERR" => Some(information::fn_iserr),
-        "ISNA" => Some(information::fn_isna),
-        "ISLOGICAL" => Some(information::fn_islogical),
-        "ISEVEN" => Some(information::fn_iseven),
-        "ISODD" => Some(information::fn_isodd),
-        "TYPE" => Some(information::fn_type),
-        "N" => Some(information::fn_n),
-        "NA" => Some(information::fn_na),
-        "ERROR.TYPE" => Some(information::fn_error_type),
-        "CONCAT" => Some(text::fn_concat),
-        "FIND" => Some(text::fn_find),
-        "SEARCH" => Some(text::fn_search),
-        "SUBSTITUTE" => Some(text::fn_substitute),
-        "REPLACE" => Some(text::fn_replace),
-        "REPT" => Some(text::fn_rept),
-        "EXACT" => Some(text::fn_exact),
-        "T" => Some(text::fn_t),
-        "PROPER" => Some(text::fn_proper),
-        "TRUE" => Some(logical::fn_true),
-        "FALSE" => Some(logical::fn_false),
-        "IFERROR" => Some(logical::fn_iferror),
-        "IFNA" => Some(logical::fn_ifna),
-        "IFS" => Some(logical::fn_ifs),
-        "SWITCH" => Some(logical::fn_switch),
-        "XOR" => Some(logical::fn_xor),
-        "DATE" => Some(date_time::fn_date),
-        "TODAY" => Some(date_time::fn_today),
-        "NOW" => Some(date_time::fn_now),
-        "YEAR" => Some(date_time::fn_year),
-        "MONTH" => Some(date_time::fn_month),
-        "DAY" => Some(date_time::fn_day),
-        "HOUR" => Some(date_time::fn_hour),
-        "MINUTE" => Some(date_time::fn_minute),
-        "SECOND" => Some(date_time::fn_second),
-        "DATEDIF" => Some(date_time::fn_datedif),
-        "EDATE" => Some(date_time::fn_edate),
-        "EOMONTH" => Some(date_time::fn_eomonth),
-        "DATEVALUE" => Some(date_time::fn_datevalue),
-        "WEEKDAY" => Some(date_time::fn_weekday),
-        "WEEKNUM" => Some(date_time::fn_weeknum),
-        "NETWORKDAYS" => Some(date_time::fn_networkdays),
-        "WORKDAY" => Some(date_time::fn_workday),
-        "VLOOKUP" => Some(lookup::fn_vlookup),
-        "HLOOKUP" => Some(lookup::fn_hlookup),
-        "INDEX" => Some(lookup::fn_index),
-        "MATCH" => Some(lookup::fn_match),
-        "LOOKUP" => Some(lookup::fn_lookup),
-        "ROW" => Some(lookup::fn_row),
-        "COLUMN" => Some(lookup::fn_column),
-        "ROWS" => Some(lookup::fn_rows),
-        "COLUMNS" => Some(lookup::fn_columns),
-        "CHOOSE" => Some(lookup::fn_choose),
-        "ADDRESS" => Some(lookup::fn_address),
-        "FV" => Some(financial::fn_fv),
-        "PV" => Some(financial::fn_pv),
-        "NPV" => Some(financial::fn_npv),
-        "IRR" => Some(financial::fn_irr),
-        "PMT" => Some(financial::fn_pmt),
-        "IPMT" => Some(financial::fn_ipmt),
-        "PPMT" => Some(financial::fn_ppmt),
-        "RATE" => Some(financial::fn_rate),
-        "NPER" => Some(financial::fn_nper),
-        "DB" => Some(financial::fn_db),
-        "DDB" => Some(financial::fn_ddb),
-        "SLN" => Some(financial::fn_sln),
-        "SYD" => Some(financial::fn_syd),
-        "EFFECT" => Some(financial::fn_effect),
-        "NOMINAL" => Some(financial::fn_nominal),
-        "DOLLARDE" => Some(financial::fn_dollarde),
-        "DOLLARFR" => Some(financial::fn_dollarfr),
-        "CUMIPMT" => Some(financial::fn_cumipmt),
-        "CUMPRINC" => Some(financial::fn_cumprinc),
-        "XNPV" => Some(financial::fn_xnpv),
-        "XIRR" => Some(financial::fn_xirr),
-        "BIN2DEC" => Some(engineering::fn_bin2dec),
-        "BIN2HEX" => Some(engineering::fn_bin2hex),
-        "BIN2OCT" => Some(engineering::fn_bin2oct),
-        "DEC2BIN" => Some(engineering::fn_dec2bin),
-        "DEC2HEX" => Some(engineering::fn_dec2hex),
-        "DEC2OCT" => Some(engineering::fn_dec2oct),
-        "HEX2BIN" => Some(engineering::fn_hex2bin),
-        "HEX2DEC" => Some(engineering::fn_hex2dec),
-        "HEX2OCT" => Some(engineering::fn_hex2oct),
-        "OCT2BIN" => Some(engineering::fn_oct2bin),
-        "OCT2DEC" => Some(engineering::fn_oct2dec),
-        "OCT2HEX" => Some(engineering::fn_oct2hex),
-        "DELTA" => Some(engineering::fn_delta),
-        "GESTEP" => Some(engineering::fn_gestep),
-        "ERF" => Some(engineering::fn_erf),
-        "ERFC" => Some(engineering::fn_erfc),
-        "COMPLEX" => Some(engineering::fn_complex),
-        "IMREAL" => Some(engineering::fn_imreal),
-        "IMAGINARY" => Some(engineering::fn_imaginary),
-        "IMABS" => Some(engineering::fn_imabs),
-        "IMARGUMENT" => Some(engineering::fn_imargument),
-        "IMCONJUGATE" => Some(engineering::fn_imconjugate),
-        "IMSUM" => Some(engineering::fn_imsum),
-        "IMSUB" => Some(engineering::fn_imsub),
-        "IMPRODUCT" => Some(engineering::fn_improduct),
-        "IMDIV" => Some(engineering::fn_imdiv),
-        "IMPOWER" => Some(engineering::fn_impower),
-        "IMSQRT" => Some(engineering::fn_imsqrt),
-        "CONVERT" => Some(engineering::fn_convert),
-        "BESSELI" => Some(engineering::fn_besseli),
-        "BESSELJ" => Some(engineering::fn_besselj),
-        "BESSELK" => Some(engineering::fn_besselk),
-        "BESSELY" => Some(engineering::fn_bessely),
-        _ => None,
-    };
-    Some(Builtin {
-        func: func?,
-        ranges: scalar_ranges(name),
-        errors: error_arguments(name),
-    })
-}
-
-/// What an error among the arguments of the function `name` (uppercase)
-/// does. Unless listed here, the first one that the function evaluates is
-/// the result.
-fn error_arguments(name: &str) -> ErrorArguments {
-    match name {
-        // Functions that inspect or replace errors.
-        "ERROR.TYPE" | "IFERROR" | "IFNA" | "ISBLANK" | "ISERR" | "ISERROR" | "ISLOGICAL"
-        | "ISNA" | "ISNUMBER" | "ISTEXT" | "TYPE" => ErrorArguments::Receive,
-        // Counts take errors as values, and criteria match error cells.
-        "AVERAGEIF" | "AVERAGEIFS" | "COUNT" | "COUNTA" | "COUNTBLANK" | "COUNTIF" | "COUNTIFS"
-        | "SUMIF" | "SUMIFS" => ErrorArguments::Receive,
-        // Aggregates that do not go through `Evaluator::collect_numbers`.
-        "AND" | "IMPRODUCT" | "IMSUM" | "LARGE" | "OR" | "RANK" | "SMALL" | "XOR" => {
-            ErrorArguments::PropagateRanges
-        }
-        _ => ErrorArguments::Propagate,
-    }
-}
-
-/// How the direct arguments of the function `name` (uppercase) read a
-/// multi-cell range where one value is expected, as Excel calculates a
-/// formula stored in a cell.
-fn scalar_ranges(name: &str) -> ScalarRange {
-    match name {
-        "N" | "T" => ScalarRange::FirstCell,
-        // Analysis ToolPak functions take references and accept one cell
-        // only; their range parameters read ranges directly.
-        "BESSELI" | "BESSELJ" | "BESSELK" | "BESSELY" | "BIN2DEC" | "BIN2HEX" | "BIN2OCT"
-        | "COMPLEX" | "CONVERT" | "CUMIPMT" | "CUMPRINC" | "DEC2BIN" | "DEC2HEX" | "DEC2OCT"
-        | "DELTA" | "DOLLARDE" | "DOLLARFR" | "EDATE" | "EFFECT" | "EOMONTH" | "ERF" | "ERFC"
-        | "GESTEP" | "HEX2BIN" | "HEX2DEC" | "HEX2OCT" | "IMABS" | "IMAGINARY" | "IMARGUMENT"
-        | "IMCONJUGATE" | "IMDIV" | "IMPOWER" | "IMREAL" | "IMSQRT" | "IMSUB" | "ISEVEN"
-        | "ISODD" | "NETWORKDAYS" | "NOMINAL" | "OCT2BIN" | "OCT2DEC" | "OCT2HEX" | "QUOTIENT"
-        | "RANDBETWEEN" | "WEEKNUM" | "WORKDAY" | "XIRR" | "XNPV" => ScalarRange::Reject,
-        _ => ScalarRange::Intersect,
-    }
-}
-
 /// What a parameter that reads a whole range does with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RangeParameter {
     /// Computes one value from its cells.
     Cells,
-    /// Looks values up in it. SheetKit accepts nothing but a range or one cell
-    /// here; Excel also accepts an array that it calculates.
+    /// Looks values up in it.
     Table,
     /// Computes one value from its cells, or from an array that Excel
     /// calculates when the argument is an expression over ranges.
@@ -317,38 +113,7 @@ pub(crate) enum RangeParameter {
 /// How the parameter `index` of the function `name` (uppercase) reads a
 /// range, or `None` when it takes one value.
 pub(crate) fn range_parameter(name: &str, index: usize) -> Option<RangeParameter> {
-    let (kind, reads_range) = match name {
-        "AND" | "AVERAGE" | "CONCAT" | "COUNT" | "COUNTA" | "COUNTBLANK" | "IMPRODUCT"
-        | "IMSUM" | "MAX" | "MEDIAN" | "MIN" | "OR" | "PRODUCT" | "SUM" | "XOR" => {
-            (RangeParameter::Cells, true)
-        }
-        "COUNTIF" | "LARGE" | "SMALL" => (RangeParameter::Cells, index == 0),
-        "COUNTIFS" => (RangeParameter::Cells, index.is_multiple_of(2)),
-        "AVERAGEIF" | "SUMIF" => (RangeParameter::Cells, index != 1),
-        "AVERAGEIFS" | "SUMIFS" => (RangeParameter::Cells, index == 0 || index % 2 == 1),
-        "NPV" | "XNPV" => (RangeParameter::Cells, index >= 1),
-        "XIRR" => (RangeParameter::Cells, index <= 1),
-        "RANK" => (RangeParameter::Cells, index == 1),
-        "NETWORKDAYS" | "WORKDAY" => (RangeParameter::Cells, index == 2),
-        "HLOOKUP" | "MATCH" | "VLOOKUP" => (RangeParameter::Table, index == 1),
-        "LOOKUP" => (RangeParameter::Table, index >= 1),
-        "INDEX" => (RangeParameter::Table, index == 0),
-        "COLUMNS" | "MODE" | "ROWS" => (RangeParameter::Array, true),
-        "IRR" => (RangeParameter::Array, index == 0),
-        "COLUMN" | "ROW" => (RangeParameter::Position, true),
-        _ => return None,
-    };
-    reads_range.then_some(kind)
-}
-
-/// Whether the function `name` (uppercase) may return its argument `index` as
-/// it is, so that Excel passes a range on to the function around it.
-pub(crate) fn may_return_argument(name: &str, index: usize) -> bool {
-    match name {
-        "CHOOSE" | "IF" | "SWITCH" => index >= 1,
-        "IFS" => index % 2 == 1,
-        _ => false,
-    }
+    builtin(name)?.parameters.get(index).reads_range()
 }
 
 /// Verify that `args` has between `min` and `max` entries (inclusive).
@@ -695,6 +460,7 @@ pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
     let resolved = ctx.resolve_index(arg)?;
     match resolved.as_deref().unwrap_or(arg) {
         Expr::Range { start, end } => ctx.read_range(start, end),
+        Expr::Array(array) => ctx.read_array(array),
         arg => match arg.error_code() {
             Some(code) => Err(Error::FormulaError(code.to_string())),
             None => Ok(RangeView::single(ctx.eval_expr(arg)?)),
@@ -822,8 +588,8 @@ pub(crate) fn tally_logicals(args: &[Expr], ctx: &mut Evaluator) -> Result<Optio
     for arg in args {
         let resolved = ctx.resolve_index(arg)?;
         match resolved.as_deref().unwrap_or(arg) {
-            Expr::Range { start, end } => {
-                let view = ctx.read_range(start, end)?;
+            arg @ (Expr::Range { .. } | Expr::Array(_)) => {
+                let view = range_arg(arg, ctx)?;
                 for truth in view.non_empty().filter_map(|(_, v)| reference_logical(v)) {
                     tally.count(truth);
                 }
@@ -838,7 +604,8 @@ pub(crate) fn tally_logicals(args: &[Expr], ctx: &mut Evaluator) -> Result<Optio
                     if let Some(truth) = text_logical(&cell_value_as_text(&value)) {
                         tally.count(truth);
                     }
-                } else if !matches!(value, CellValue::Empty) {
+                } else if !matches!(value, CellValue::Empty) || matches!(arg, Expr::UnaryOp { .. })
+                {
                     tally.count(coerce_to_bool(&value)?);
                 }
             }
@@ -951,10 +718,13 @@ impl Iterator for AlignedSegments<'_> {
     }
 }
 
-/// Arguments of COUNTA, IMSUM and IMPRODUCT in order: a view for each range,
-/// a one-position view for any other argument.
+/// Arguments of COUNTA, IMSUM and IMPRODUCT in order: a view for each range
+/// and array, a one-position view for any other argument.
 pub(crate) struct FlatArgs {
     segments: Vec<RangeView>,
+    /// The blanks among elements of arrays and results of operators, which
+    /// COUNTA counts, unlike blank cells.
+    blank_elements: u64,
 }
 
 impl FlatArgs {
@@ -964,6 +734,7 @@ impl FlatArgs {
     #[inline(always)]
     pub(crate) fn read(args: &[Expr], ctx: &mut Evaluator) -> Result<Self> {
         let mut segments = Vec::new();
+        let mut blank_elements = 0;
         segments
             .try_reserve_exact(args.len())
             .map_err(|_| range_allocation_error())?;
@@ -971,10 +742,23 @@ impl FlatArgs {
             let resolved = ctx.resolve_index(arg)?;
             segments.push(match resolved.as_deref().unwrap_or(arg) {
                 Expr::Range { start, end } => ctx.read_range(start, end)?,
-                arg => RangeView::single(ctx.eval_expr(arg)?),
+                Expr::Array(array) => {
+                    let view = ctx.read_array(array)?;
+                    blank_elements += view.len() - view.non_empty_count();
+                    view
+                }
+                arg => {
+                    let value = ctx.eval_expr(arg)?;
+                    let is_value = matches!(arg, Expr::UnaryOp { .. });
+                    blank_elements += u64::from(is_value && matches!(value, CellValue::Empty));
+                    RangeView::single(value)
+                }
             });
         }
-        Ok(Self { segments })
+        Ok(Self {
+            segments,
+            blank_elements,
+        })
     }
 
     /// The non-empty values in argument order, row-major inside a range.
@@ -1099,8 +883,11 @@ fn flatten_rich_text_with_budget(
 #[derive(Clone, Copy)]
 enum WildcardToken {
     Star,
+    /// Any unit of a text; see [`utf16`].
     AnyOne,
     Literal(char),
+    /// The second unit of the literal before.
+    SecondUnit,
 }
 
 #[cfg(test)]
@@ -1133,7 +920,7 @@ fn wildcard_costs(text: &str, pattern: &str, prepaid_decode_bytes: u64) -> [u64;
                 .and_then(|pattern_bytes| text_bytes.checked_add(pattern_bytes))
         })
         .unwrap_or(u64::MAX);
-    let text_len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    let text_len = u64::try_from(utf16::units(text)).unwrap_or(u64::MAX);
     let pattern_len = wildcard_pattern_token_count(pattern);
     let work = text_len
         .checked_add(1)
@@ -1153,6 +940,18 @@ fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
         u64::try_from(tokens.len()).unwrap_or(u64::MAX),
         wildcard_pattern_token_count(pattern)
     );
+    if utf16::has_pairs(text) {
+        wildcard_run_over(utf16::characters(text), &tokens)
+    } else {
+        wildcard_run_over(text.chars().map(Some), &tokens)
+    }
+}
+
+/// Matches a text, given as [`utf16::characters`], against `tokens`.
+fn wildcard_run_over(
+    text: impl Iterator<Item = Option<char>>,
+    tokens: &[WildcardToken],
+) -> Result<bool> {
     let row_len = tokens
         .len()
         .checked_add(1)
@@ -1166,7 +965,7 @@ fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
         row[index] = matches!(tokens[index - 1], WildcardToken::Star) && row[index - 1];
     }
 
-    for text_char in text.chars() {
+    for text_char in text {
         let mut diagonal = row[0];
         row[0] = false;
         for index in 1..row_len {
@@ -1175,8 +974,9 @@ fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
                 WildcardToken::Star => row[index - 1] || above,
                 WildcardToken::AnyOne => diagonal,
                 WildcardToken::Literal(pattern_char) => {
-                    diagonal && characters_match(text_char, pattern_char)
+                    diagonal && text_char.is_some_and(|ch| characters_match(ch, pattern_char))
                 }
+                WildcardToken::SecondUnit => diagonal && text_char.is_none(),
             };
             diagonal = above;
         }
@@ -1185,7 +985,15 @@ fn wildcard_run(text: &str, pattern: &str) -> Result<bool> {
     Ok(row[row_len - 1])
 }
 
-pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Result<Option<usize>> {
+/// The number of units before the first match of the wildcard `pattern` in
+/// `text`. With `after_first_unit`, the second unit of a character comes before
+/// `text` and is searched too.
+pub(crate) fn wildcard_search(
+    text: &str,
+    after_first_unit: bool,
+    pattern: &str,
+    ctx: &Evaluator,
+) -> Result<Option<usize>> {
     let decode_work = u64::try_from(text.len())
         .ok()
         .and_then(|text_bytes| {
@@ -1196,7 +1004,8 @@ pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Res
         .unwrap_or(u64::MAX);
     ctx.charge_match_work(decode_work)?;
 
-    let text_len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    let length = utf16::units(text).saturating_add(usize::from(after_first_unit));
+    let text_len = u64::try_from(length).unwrap_or(u64::MAX);
     let pattern_len = wildcard_pattern_token_count(pattern);
     let work = text_len
         .checked_add(1)
@@ -1209,6 +1018,21 @@ pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Res
     ctx.charge_match_work(work)?;
 
     let tokens = tokenize_wildcard_pattern(pattern)?;
+    if after_first_unit || utf16::has_pairs(text) {
+        let before = after_first_unit.then_some(None);
+        let characters = before.into_iter().chain(utf16::characters(text));
+        wildcard_search_over(characters, length, &tokens)
+    } else {
+        wildcard_search_over(text.chars().map(Some), length, &tokens)
+    }
+}
+
+/// Searches a text of `length` units, given as [`utf16::characters`].
+fn wildcard_search_over(
+    text: impl Iterator<Item = Option<char>>,
+    length: usize,
+    tokens: &[WildcardToken],
+) -> Result<Option<usize>> {
     let row_len = tokens
         .len()
         .checked_add(1)
@@ -1222,9 +1046,9 @@ pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Res
         .map_err(|_| Error::Internal("wildcard search allocation failed".to_string()))?;
     next.resize(row_len, None);
 
-    for (char_index, text_char) in text.chars().enumerate() {
-        row[0] = Some(char_index);
-        apply_wildcard_search_epsilon(&mut row, &tokens);
+    for (index, text_char) in text.enumerate() {
+        row[0] = Some(index);
+        apply_wildcard_search_epsilon(&mut row, tokens);
         if let Some(start) = row[row_len - 1] {
             return Ok(Some(start));
         }
@@ -1234,16 +1058,17 @@ pub(crate) fn wildcard_search(text: &str, pattern: &str, ctx: &Evaluator) -> Res
             next[index] = match tokens[index - 1] {
                 WildcardToken::Star => row[index],
                 WildcardToken::AnyOne => row[index - 1],
-                WildcardToken::Literal(pattern_char) => {
-                    row[index - 1].filter(|_| characters_match(text_char, pattern_char))
-                }
+                WildcardToken::Literal(pattern_char) => row[index - 1].filter(|_| {
+                    text_char.is_some_and(|character| characters_match(character, pattern_char))
+                }),
+                WildcardToken::SecondUnit => row[index - 1].filter(|_| text_char.is_none()),
             };
         }
         std::mem::swap(&mut row, &mut next);
     }
 
-    row[0] = Some(usize::try_from(text_len).unwrap_or(usize::MAX));
-    apply_wildcard_search_epsilon(&mut row, &tokens);
+    row[0] = Some(length);
+    apply_wildcard_search_epsilon(&mut row, tokens);
     Ok(row[row_len - 1])
 }
 
@@ -1271,7 +1096,7 @@ fn wildcard_pattern_token_count(pattern: &str) -> u64 {
         if is_star && previous_was_star {
             continue;
         }
-        count = count.saturating_add(1);
+        count = count.saturating_add(ch.len_utf16() as u64);
         previous_was_star = is_star;
     }
     count
@@ -1302,6 +1127,9 @@ fn tokenize_wildcard_pattern(pattern: &str) -> Result<Vec<WildcardToken>> {
             continue;
         }
         tokens.push(token);
+        if ch.len_utf16() == 2 {
+            tokens.push(WildcardToken::SecondUnit);
+        }
     }
     Ok(tokens)
 }
@@ -1334,7 +1162,7 @@ pub(crate) fn error_value(value: &CellValue) -> Option<CellValue> {
 
 /// The code of the error value carried by `value`, as [`error_value`] finds
 /// it.
-fn error_code(value: &CellValue) -> Option<&str> {
+pub(crate) fn error_code(value: &CellValue) -> Option<&str> {
     match value {
         CellValue::Error(code) => Some(code),
         CellValue::Formula {
@@ -1420,6 +1248,11 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
                 ctx.read_range_into(start, end, &mut numbers)?;
                 count += numbers.0;
             }
+            Expr::Array(array) => {
+                let view = ctx.read_array(array)?;
+                let numbers = view.non_empty().filter_map(|(_, v)| reference_number(v));
+                count += numbers.count() as u64;
+            }
             Expr::CellRef(_) => {
                 let v = ctx.eval_expr(arg)?;
                 count += u64::from(crate::formula::eval::reference_number(&v).is_some());
@@ -1437,7 +1270,8 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTA", args, 1, 255)?;
-    let count = FlatArgs::read(args, ctx)?.values().count();
+    let args = FlatArgs::read(args, ctx)?;
+    let count = args.values().count() as u64 + args.blank_elements;
     Ok(CellValue::Number(count as f64))
 }
 
@@ -1583,7 +1417,7 @@ fn fn_len(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    Ok(CellValue::Number(s.chars().count() as f64))
+    Ok(CellValue::Number(utf16::units(&s) as f64))
 }
 
 fn fn_lower(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1662,7 +1496,7 @@ const MID_MAX_START: usize = 2_147_483_648;
 /// Largest MID length Excel accepts (2^31 - 1).
 const MID_MAX_COUNT: usize = 2_147_483_647;
 
-/// MID(text, start_num, num_chars) - extracts characters by position.
+/// MID(text, start_num, num_chars) - extracts UTF-16 units by position.
 ///
 /// Both numbers are truncated toward zero. A start outside 1..=2^31 or a
 /// length outside 0..=2^31-1 returns `#VALUE!`, as in Excel.
@@ -1683,7 +1517,8 @@ fn fn_mid(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !(1..=MID_MAX_START).contains(&start) || count > MID_MAX_COUNT {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let result: String = s.chars().skip(start - 1).take(count).collect();
+    let end = (start - 1).saturating_add(count);
+    let result = utf16::slice(&s, start - 1, end).to_string();
     finished_text(ctx, result)
 }
 
@@ -1738,6 +1573,10 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let v = ctx.eval_expr(&args[0])?;
     if let Some(error) = error_value(&v) {
         return Ok(error);
+    }
+    // Unlike arithmetic, VALUE takes no logical value.
+    if matches!(v, CellValue::Bool(_)) {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     match ctx.number(&v) {
         Ok(n) => Ok(CellValue::Number(n)),
@@ -2640,9 +2479,9 @@ mod tests {
     }
 
     #[test]
-    fn len_counts_unicode_scalars() {
+    fn len_counts_utf16_units() {
         assert_eq!(eval("LEN(\"café\")"), CellValue::Number(4.0));
-        assert_eq!(eval("LEN(\"한글🚀\")"), CellValue::Number(3.0));
+        assert_eq!(eval("LEN(\"한글🚀\")"), CellValue::Number(4.0));
     }
 
     #[test]

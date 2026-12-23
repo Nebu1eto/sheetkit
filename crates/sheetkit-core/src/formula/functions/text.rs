@@ -6,7 +6,8 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_count;
 use crate::formula::functions::{
-    check_arg_count, check_text_bytes, error_value, eval_text_arg, finished_text, wildcard_search,
+    check_arg_count, check_text_bytes, error_value, eval_text_arg, finished_text, range_arg, utf16,
+    wildcard_search,
 };
 
 /// Evaluate a text argument, returning its error value from the caller.
@@ -30,8 +31,8 @@ pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     for arg in args {
         let resolved = ctx.resolve_index(arg)?;
         let arg = resolved.as_deref().unwrap_or(arg);
-        if let Expr::Range { start, end } = arg {
-            let view = ctx.read_range(start, end)?;
+        if matches!(arg, Expr::Range { .. } | Expr::Array(_)) {
+            let view = range_arg(arg, ctx)?;
             for (_, value) in view.non_empty() {
                 if let Some(error) = error_value(value) {
                     return Ok(error);
@@ -62,15 +63,18 @@ pub fn fn_find(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Some(start_num) = checked_trunc_count(start_value) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
-    let char_count = within_text.chars().count();
-    if start_num < 1 || start_num > char_count.saturating_add(1) {
+    if start_num < 1 || start_num > utf16::units(&within_text).saturating_add(1) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let search_in = &within_text[character_position_to_byte_offset(&within_text, start_num)..];
-    match search_in.find(&find_text) {
-        Some(pos) => Ok(CellValue::Number(
-            (start_num + search_in[..pos].chars().count()) as f64,
-        )),
+    if find_text.is_empty() {
+        return Ok(CellValue::Number(start_num as f64));
+    }
+    let start = utf16::position(&within_text, start_num - 1);
+    match within_text[start.byte..].find(&find_text) {
+        Some(offset) => {
+            let before = utf16::units(&within_text[..start.byte + offset]);
+            Ok(CellValue::Number((before + 1) as f64))
+        }
         None => Ok(CellValue::Error("#VALUE!".to_string())),
     }
 }
@@ -88,21 +92,16 @@ pub fn fn_search(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Some(start_num) = checked_trunc_count(start_value) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
-    let char_count = within_text.chars().count();
-    if start_num < 1 || start_num > char_count.saturating_add(1) {
+    // Not even an empty text is found after the last character.
+    if start_num < 1 || start_num > utf16::units(&within_text).max(1) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let search_in = &within_text[character_position_to_byte_offset(&within_text, start_num)..];
-    match wildcard_search(search_in, &find_text, ctx)? {
-        Some(char_offset) => Ok(CellValue::Number((char_offset + start_num) as f64)),
+    let start = utf16::position(&within_text, start_num - 1);
+    let search_in = &within_text[start.byte..];
+    match wildcard_search(search_in, start.is_second, &find_text, ctx)? {
+        Some(offset) => Ok(CellValue::Number((offset + start_num) as f64)),
         None => Ok(CellValue::Error("#VALUE!".to_string())),
     }
-}
-
-fn character_position_to_byte_offset(text: &str, position: usize) -> usize {
-    text.char_indices()
-        .nth(position - 1)
-        .map_or(text.len(), |(byte_offset, _)| byte_offset)
 }
 
 /// SUBSTITUTE(text, old_text, new_text, \[instance_num\]) - replaces occurrences.
@@ -201,27 +200,12 @@ pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !(1..=REPLACE_MAX_ARGUMENT).contains(&start_num) || num_chars > REPLACE_MAX_ARGUMENT {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
-    let chars: Vec<char> = old_text.chars().collect();
     let start = start_num - 1;
-    let end = start.saturating_add(num_chars).min(chars.len());
-    let prefix = &chars[..start.min(chars.len())];
-    let suffix = &chars[end..];
-    let utf8_len = |chars: &[char]| chars.iter().map(|ch| ch.len_utf8()).sum::<usize>();
-    check_text_bytes(
-        ctx,
-        utf8_len(prefix)
-            .saturating_add(new_text.len())
-            .saturating_add(utf8_len(suffix)),
-    )?;
-    let mut result = String::new();
-    for &ch in prefix {
-        result.push(ch);
-    }
-    result.push_str(&new_text);
-    for &ch in suffix {
-        result.push(ch);
-    }
-    Ok(CellValue::String(result))
+    let prefix = utf16::slice(&old_text, 0, start);
+    let suffix = utf16::slice(&old_text, start.saturating_add(num_chars), usize::MAX);
+    let kept = prefix.len().saturating_add(suffix.len());
+    check_text_bytes(ctx, kept.saturating_add(new_text.len()))?;
+    Ok(CellValue::String([prefix, &new_text, suffix].concat()))
 }
 
 /// REPT(text, number_times) - repeats text.
@@ -232,9 +216,7 @@ pub fn fn_rept(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let Some(times) = checked_trunc_count(times_value) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
-    if text
-        .chars()
-        .count()
+    if utf16::units(&text)
         .checked_mul(times)
         .is_none_or(|length| length > 32_767)
     {
@@ -336,7 +318,11 @@ mod tests {
     #[test]
     fn test_search_wildcard() {
         assert_eq!(eval(r#"SEARCH("A*C","ABCABC")"#), CellValue::Number(1.0));
-        assert_eq!(eval(r#"SEARCH("*","ABC",4)"#), CellValue::Number(4.0));
+        assert_eq!(eval(r#"SEARCH("*","ABC",3)"#), CellValue::Number(3.0));
+        assert_eq!(
+            eval(r#"SEARCH("*","ABC",4)"#),
+            CellValue::Error("#VALUE!".to_string())
+        );
     }
 
     #[test]

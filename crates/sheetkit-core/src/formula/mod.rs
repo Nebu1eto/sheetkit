@@ -14,6 +14,7 @@ pub mod parser;
 mod range_differential;
 pub(crate) mod shared;
 pub(crate) mod stored_names;
+pub(crate) mod value;
 
 pub use ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
 pub use budget::{FormulaBudget, FormulaLimits};

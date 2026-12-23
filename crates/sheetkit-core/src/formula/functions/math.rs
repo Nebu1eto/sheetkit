@@ -4,7 +4,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{reference_number, Evaluator};
+use crate::formula::eval::{reference_number, Evaluator, RangeView};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, matches_prepared_criteria, prepare_criteria,
@@ -373,6 +373,56 @@ pub fn fn_product(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
     let result: f64 = nums.iter().product();
     Ok(CellValue::Number(result))
+}
+
+/// SUMPRODUCT(array1, \[array2\], ...) - sum of the products of the elements
+/// at the same place.
+///
+/// Text, logical values and blanks count as 0, but an argument that is a single
+/// blank is #VALUE!, as are arguments of different shapes. The first error in
+/// the arguments is the result, whatever their shapes.
+pub fn fn_sumproduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
+    check_arg_count("SUMPRODUCT", args, 1, 255)?;
+    let mut views = Vec::new();
+    for arg in args {
+        let resolved = ctx.resolve_index(arg)?;
+        let view = match resolved.as_deref().unwrap_or(arg) {
+            Expr::Range { start, end } => ctx.read_range(start, end)?,
+            Expr::Array(array) => ctx.read_factors(array)?,
+            arg => RangeView::single(ctx.eval_expr(arg)?),
+        };
+        if view.len() == 1 && view.non_empty_count() == 0 {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
+        if let Some(error) = view.distinct_values().find_map(error_value) {
+            return Ok(error);
+        }
+        views.push(view);
+    }
+    let shape = |view: &RangeView| (view.area().width(), view.area().height());
+    let Some((first, others)) = views.split_first() else {
+        return Ok(CellValue::Number(0.0));
+    };
+    if others.iter().any(|view| shape(view) != shape(first)) {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
+    }
+    let mut others: Vec<_> = others
+        .iter()
+        .map(|view| view.non_empty().peekable())
+        .collect();
+    let mut total = 0.0;
+    for (offset, value) in first.non_empty() {
+        let mut product = reference_number(value).unwrap_or(0.0);
+        for values in &mut others {
+            while values.next_if(|(at, _)| *at < offset).is_some() {}
+            let factor = values
+                .next_if(|(at, _)| *at == offset)
+                .and_then(|(_, value)| reference_number(value));
+            product *= factor.unwrap_or(0.0);
+        }
+        total += product;
+    }
+    Ok(CellValue::Number(total))
 }
 
 /// QUOTIENT(numerator, denominator) - integer part of a division

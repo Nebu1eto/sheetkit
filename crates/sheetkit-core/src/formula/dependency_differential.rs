@@ -9,8 +9,8 @@ use crate::error::Error;
 use crate::formula::ast::Expr;
 use crate::formula::budget::FormulaBudget;
 use crate::formula::eval::{
-    build_dependency_graph_from_parsed_with_budget, coerce_to_number, CellCoord, CellDataProvider,
-    Evaluator,
+    build_dependency_graph_from_parsed_with_budget, coerce_to_number, Calculation, CellCoord,
+    CellDataProvider, Evaluator,
 };
 use crate::formula::functions;
 use crate::formula::parser::parse_formula;
@@ -144,6 +144,27 @@ impl Rng {
         }
     }
 
+    /// An argument that only the array calculation evaluates.
+    fn array_argument(&mut self, names: &[&str], depth: u32) -> String {
+        match self.below(if depth == 0 { 9 } else { 12 }) {
+            0 => "{1,2;3,1}".to_string(),
+            1 => format!("({},{})", self.range(), self.reference()),
+            2 => format!("({} {})", self.range(), self.range()),
+            // Both ends on one sheet.
+            3 => format!("A1:INDEX(A1:C6,{},2)", self.index_number()),
+            4 => format!("({}:INDEX(B2:D5,{}))", "A2", self.cell()),
+            5 => format!("{}*{}", self.range(), self.range()),
+            6 => format!("IF({}>1,{})", self.range(), self.reference()),
+            7 => format!("({})", self.range()),
+            8 => self.reference(),
+            _ => {
+                let name = names[self.below(names.len() as u64) as usize];
+                let count = 1 + self.below(4);
+                self.call_of(name, count, |rng| rng.array_argument(names, depth - 1))
+            }
+        }
+    }
+
     fn call(&mut self, names: &[&str], depth: u32) -> String {
         let name = names[self.below(names.len() as u64) as usize];
         let count = self.below(7);
@@ -163,11 +184,11 @@ impl Rng {
 
 /// The names of all built-in functions, from the table that resolves them.
 fn function_names() -> Vec<&'static str> {
-    let names: Vec<&str> = include_str!("functions/mod.rs")
+    let names: Vec<&str> = include_str!("functions/table.rs")
         .lines()
         .filter_map(|line| {
             let (name, rest) = line.trim().strip_prefix('"')?.split_once('"')?;
-            rest.starts_with(" => Some(").then_some(name)
+            rest.starts_with(" => ").then_some(name)
         })
         .collect();
     assert!(names.len() > 150, "{}", names.len());
@@ -197,13 +218,22 @@ fn ordered_cells(expr: &Expr) -> BTreeSet<Cell> {
 /// The value of `expr` over the values of `seed`, or `None` past a limit, and
 /// the cells that evaluating it reads.
 fn evaluate(expr: &Expr, seed: u64) -> (Option<CellValue>, BTreeSet<Cell>) {
+    evaluate_as(expr, Calculation::Scalar, seed)
+}
+
+/// [`evaluate`] for a formula that is calculated as `calculation` tells.
+fn evaluate_as(
+    expr: &Expr,
+    calculation: Calculation,
+    seed: u64,
+) -> (Option<CellValue>, BTreeSet<Cell>) {
     let provider = Recorder {
         seed,
         reads: RefCell::default(),
     };
     let mut evaluator = Evaluator::new(&provider);
     evaluator.set_position(3, 3);
-    let value = match evaluator.eval_expr(expr) {
+    let value = match evaluator.eval_formula(expr, calculation) {
         Ok(value) => Some(value),
         Err(Error::ResourceLimitExceeded(_)) => None,
         Err(error) => panic!("{expr:?}: {error}"),
@@ -290,6 +320,69 @@ fn formulas_follow_every_cell_that_a_function_reads() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(reads > 100 * seeds(), "{reads}");
     assert!(whole_lines < seeds(), "{whole_lines}");
+}
+
+/// Whether `expr` holds a SUMIF, AVERAGEIF, or LOOKUP call in which a range that
+/// is neither written out nor an INDEX call gives or takes a shape.
+fn shapes_a_calculated_range(expr: &Expr) -> bool {
+    let is_calculated = |arg: &Expr| {
+        !matches!(arg, Expr::Range { .. } | Expr::CellRef(_))
+            && functions::lookup::index_arguments(arg).is_none()
+    };
+    match expr {
+        Expr::Function { name, args } => {
+            let shape = match name.as_str() {
+                "AVERAGEIF" | "SUMIF" => Some(0),
+                "LOOKUP" => Some(1),
+                _ => None,
+            };
+            shape.is_some_and(|shape| {
+                args.len() == 3 && (is_calculated(&args[shape]) || is_calculated(&args[2]))
+            }) || args.iter().any(shapes_a_calculated_range)
+        }
+        Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
+            shapes_a_calculated_range(left) || shapes_a_calculated_range(right)
+        }
+        Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => shapes_a_calculated_range(operand),
+        _ => false,
+    }
+}
+
+/// The same for the array calculation, of every formula that takes it.
+#[test]
+fn array_calculations_follow_every_cell_that_they_read() {
+    let names = function_names();
+    let mut failures = Vec::new();
+    let (mut arrays, mut whole_lines) = (0, 0);
+    for seed in 0..seeds() {
+        for (index, name) in names.iter().enumerate() {
+            for count in 1..=4 {
+                let mut rng = Rng(seed * 20_000 + index as u64 * 10 + count);
+                let formula = rng.call_of(name, count, |rng| rng.array_argument(&names, 1));
+                let expr = parse_formula(&formula).unwrap();
+                for is_array in [false, true] {
+                    let Some(calculation) = Calculation::of(&expr, is_array) else {
+                        continue;
+                    };
+                    arrays += u64::from(calculation != Calculation::Scalar);
+                    let read = evaluate_as(&expr, calculation, seed).1;
+                    let ordered = ordered_cells(&expr);
+                    if read.is_subset(&ordered) || shapes_a_calculated_range(&expr) {
+                        continue;
+                    }
+                    if computes_a_whole_line(&expr, seed) {
+                        whole_lines += 1;
+                        continue;
+                    }
+                    let missed: Vec<_> = read.difference(&ordered).collect();
+                    failures.push(format!("{formula} reads {missed:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(arrays > 100 * seeds(), "{arrays}");
+    assert!(whole_lines < 5 * seeds(), "{whole_lines}");
 }
 
 /// A cell that is never read would only make cycles of formulas without one.

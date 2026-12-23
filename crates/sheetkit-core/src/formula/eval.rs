@@ -7,16 +7,19 @@
 use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 use crate::cell::CellValue;
 use crate::date_serial::DateSystem;
 use crate::error::{Echo, Error, Result};
 use crate::formula::ast::{
-    BinaryOperator, CellReference, Expr, InlineStack, ReleaseOnDrop, UnaryOperator,
+    ArrayConstant, BinaryOperator, CellReference, Expr, InlineStack, ReleaseOnDrop, UnaryOperator,
 };
 use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
 use crate::formula::functions::reads::ArgumentRead;
+use crate::formula::value::{is_measured, passes_range, ArrayValue, Mode};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::MAX_ROWS;
 use crate::utils::decimal::{general_text, snap15, MAX_PLAIN_TEXT_LEN};
@@ -78,6 +81,14 @@ pub struct CellArea {
 }
 
 impl CellArea {
+    /// The area of one cell, for values that have no place on a sheet.
+    pub(crate) const SINGLE: Self = Self {
+        min_col: 1,
+        min_row: 1,
+        max_col: 1,
+        max_row: 1,
+    };
+
     /// Number of columns; 0 when `max_col < min_col`.
     pub fn width(&self) -> u64 {
         span(self.min_col, self.max_col)
@@ -159,7 +170,7 @@ pub(crate) trait ParsedFormulas {
     /// The tree of the formula that the last
     /// [`get_cell`](CellDataProvider::get_cell) call returned, or `None` when
     /// that call did not parse it.
-    fn take_parsed(&self) -> Option<ReleaseOnDrop<Expr>>;
+    fn take_parsed(&self) -> Option<ParsedFormula>;
 }
 
 /// In-memory snapshot of cell data, decoupled from any Workbook borrow.
@@ -252,8 +263,8 @@ impl CellDataProvider for CellSnapshot {
 
 /// Evaluate a parsed formula expression against the given cell data provider.
 pub fn evaluate(expr: &Expr, provider: &dyn CellDataProvider) -> Result<CellValue> {
-    let mut evaluator = Evaluator::new(provider);
-    evaluator.eval_expr(expr)
+    let calculation = Calculation::of(expr, false).unwrap_or(Calculation::Scalar);
+    Evaluator::new(provider).eval_formula(expr, calculation)
 }
 
 /// Ranges up to this area are read position by position; larger ones read
@@ -301,6 +312,23 @@ pub(crate) struct RangeView {
     /// Row-major offsets, strictly increasing, with values that are never
     /// `Empty`.
     entries: Vec<(u64, CellValue)>,
+    /// The rows after the entries, when they are not empty.
+    repeated: Option<RepeatedRow>,
+}
+
+/// A row that fills the end of a [`RangeView`], as the blank rows of a whole
+/// column do in an array that is calculated from it.
+struct RepeatedRow {
+    /// The offset of the first row.
+    from: u64,
+    values: Vec<CellValue>,
+}
+
+impl RepeatedRow {
+    /// The value at `offset`, which is not before the first row.
+    fn get(&self, offset: u64) -> &CellValue {
+        &self.values[((offset - self.from) % self.values.len() as u64) as usize]
+    }
 }
 
 /// One step of a walk over a [`RangeView`]. Indices count the positions
@@ -317,7 +345,40 @@ impl RangeView {
         Self {
             area,
             entries: Vec::new(),
+            repeated: None,
         }
+    }
+
+    /// The elements of `array`, as if they were cells from A1 on.
+    pub(crate) fn of_array(array: &ArrayValue) -> Result<Self> {
+        let columns = array.columns();
+        let mut view = Self::new(CellArea {
+            min_col: 1,
+            min_row: 1,
+            max_col: u32::try_from(columns).map_err(|_| range_allocation_error())?,
+            max_row: u32::try_from(array.rows()).map_err(|_| range_allocation_error())?,
+        });
+        let mut stored = array.values();
+        if array.rows() > array.stored_rows() {
+            let (before, last_row) = stored.split_at(stored.len() - columns);
+            stored = before;
+            if last_row
+                .iter()
+                .any(|value| !matches!(value, CellValue::Empty))
+            {
+                view.repeated = Some(RepeatedRow {
+                    from: before.len() as u64,
+                    values: last_row.to_vec(),
+                });
+            }
+        }
+        RangeSink::reserve(&mut view, stored.len())?;
+        for (offset, value) in stored.iter().enumerate() {
+            if !matches!(value, CellValue::Empty) {
+                view.entries.push((offset as u64, value.clone()));
+            }
+        }
+        Ok(view)
     }
 
     /// A one-position view holding `value`, for arguments that are not
@@ -335,6 +396,11 @@ impl RangeView {
         view
     }
 
+    /// The place of the values.
+    pub(crate) fn area(&self) -> CellArea {
+        self.area
+    }
+
     /// Number of positions, empty ones included.
     pub(crate) fn len(&self) -> u64 {
         self.area.len()
@@ -342,23 +408,45 @@ impl RangeView {
 
     /// Number of non-empty positions.
     pub(crate) fn non_empty_count(&self) -> u64 {
-        self.entries.len() as u64
+        self.entries.len() as u64 + self.repeated_values().count() as u64
+    }
+
+    /// The non-empty values of the repeated row, with their offsets.
+    fn repeated_values(&self) -> impl Iterator<Item = (u64, &CellValue)> {
+        self.repeated.iter().flat_map(|row| {
+            (row.from..self.len())
+                .map(|offset| (offset, row.get(offset)))
+                .filter(|(_, value)| !matches!(value, CellValue::Empty))
+        })
+    }
+
+    /// The non-empty values in row-major order, those of the repeated row once.
+    pub(crate) fn distinct_values(&self) -> impl Iterator<Item = &CellValue> {
+        let repeated = self.repeated.iter().flat_map(|row| &row.values);
+        self.entries.iter().map(|(_, value)| value).chain(repeated)
     }
 
     /// The value at `offset`, or `Empty` when the view holds none.
     pub(crate) fn get(&self, offset: u64) -> &CellValue {
         match self.entries.binary_search_by_key(&offset, |entry| entry.0) {
             Ok(index) => &self.entries[index].1,
-            Err(_) => &EMPTY_CELL,
+            Err(_) => match &self.repeated {
+                Some(row) if offset >= row.from => row.get(offset),
+                _ => &EMPTY_CELL,
+            },
         }
     }
 
     /// The non-empty values with their offsets, in row-major order.
     pub(crate) fn non_empty(&self) -> impl Iterator<Item = (u64, &CellValue)> {
-        self.entries.iter().map(|(offset, value)| (*offset, value))
+        self.entries
+            .iter()
+            .map(|(offset, value)| (*offset, value))
+            .chain(self.repeated_values())
     }
 
-    /// The non-empty values with their offsets, in row-major order.
+    /// The non-empty cells of a range with their offsets, in row-major order.
+    /// The view must not be one [`of_array`](Self::of_array).
     pub(crate) fn entries(&self) -> &[(u64, CellValue)] {
         &self.entries
     }
@@ -380,6 +468,7 @@ impl RangeView {
         let cursor = self.entries.partition_point(|entry| entry.0 < from);
         StridedRuns {
             entries: &self.entries,
+            repeated: self.repeated.as_ref(),
             cursor,
             from,
             step,
@@ -412,6 +501,7 @@ impl RangeSink for RangeView {
 /// Iterator of [`RangeView::runs_in`].
 pub(crate) struct StridedRuns<'v> {
     entries: &'v [(u64, CellValue)],
+    repeated: Option<&'v RepeatedRow>,
     cursor: usize,
     from: u64,
     step: u64,
@@ -441,7 +531,10 @@ impl<'v> Iterator for StridedRuns<'v> {
             Some((offset, _)) if *offset == position => self.next,
             Some((offset, _)) if self.step == 1 => (offset - self.from).min(self.count),
             Some((offset, _)) => (offset - self.from).div_ceil(self.step).min(self.count),
-            None => self.count,
+            None => match self.repeated {
+                Some(row) => return Some(self.next_repeated(row, position)),
+                None => self.count,
+            },
         };
         if hit == self.next {
             let value = &self.entries[self.cursor].1;
@@ -452,6 +545,25 @@ impl<'v> Iterator for StridedRuns<'v> {
         let len = if self.split { 1 } else { hit - self.next };
         self.next += len;
         Some(Run::Empty)
+    }
+}
+
+impl<'v> StridedRuns<'v> {
+    /// The step at the offset `position` after the last entry of a view that
+    /// ends in `row`.
+    #[cold]
+    fn next_repeated(&mut self, row: &'v RepeatedRow, position: u64) -> Run<'v> {
+        let index = self.next;
+        if position < row.from {
+            let first = (row.from - self.from).div_ceil(self.step);
+            self.next = first.min(self.count);
+            return Run::Empty;
+        }
+        self.next += 1;
+        match row.get(position) {
+            CellValue::Empty => Run::Empty,
+            value => Run::Value { index, value },
+        }
     }
 }
 
@@ -609,7 +721,7 @@ const RIGHT_OPERAND_FRAME_WEIGHT: u64 = 9;
 /// Weight of a cell reference whose formula is evaluated.
 const CELL_REFERENCE_FRAME_WEIGHT: u64 = 9;
 /// Weight of a range read whose cell's formula is evaluated.
-const RANGE_CELL_FRAME_WEIGHT: u64 = 20;
+pub(super) const RANGE_CELL_FRAME_WEIGHT: u64 = 20;
 
 /// What [`Evaluator::enter_cell`] replaced to evaluate a referenced formula.
 struct CellContext {
@@ -653,7 +765,7 @@ impl SheetNames {
 /// evaluate.
 enum CellEntry {
     Value(CellValue),
-    Formula(ReleaseOnDrop<Expr>),
+    Formula(ParsedFormula),
 }
 
 /// Stateful evaluator that tracks recursion depth and circular references.
@@ -677,7 +789,7 @@ enum CellEntry {
 /// ([`CellValue::Error`]). `Err` means that the evaluation was abandoned: a
 /// resource limit, a circular reference, or an internal failure.
 pub struct Evaluator<'a> {
-    provider: &'a dyn CellDataProvider,
+    pub(super) provider: &'a dyn CellDataProvider,
     /// Where the trees of formulas read from `provider` come from, if it
     /// parses them.
     parsed: Option<&'a dyn ParsedFormulas>,
@@ -697,11 +809,11 @@ pub struct Evaluator<'a> {
     suspended: Vec<CellKey>,
     /// The trees of formulas that unwinding left unfinished, for the next
     /// time each is evaluated.
-    trees: HashMap<CellKey, ReleaseOnDrop<Expr>>,
+    trees: HashMap<CellKey, ParsedFormula>,
     /// Whether the next referenced formula is evaluated by
     /// [`resolve_suspended`](Self::resolve_suspended).
     resuming: bool,
-    depth: usize,
+    pub(super) depth: usize,
     position: (u32, u32),
     /// Whether `position` is the cell of the formula being evaluated.
     in_cell: bool,
@@ -729,7 +841,11 @@ pub struct Evaluator<'a> {
     date_system: DateSystem,
     /// The evaluator's own budget, or the calculation's, borrowed so that no
     /// counter has to be cloned. Never cloned into an owned copy.
-    budget: std::borrow::Cow<'a, FormulaBudget>,
+    pub(super) budget: std::borrow::Cow<'a, FormulaBudget>,
+    /// The elements that arrays hold, once there was one.
+    pub(super) live_elements: Option<Arc<AtomicU64>>,
+    /// The cells that the array formula being evaluated fills.
+    pub(super) filled: CellArea,
 }
 
 impl<'a> Evaluator<'a> {
@@ -780,6 +896,8 @@ impl<'a> Evaluator<'a> {
             native_limit: NATIVE_RECURSION_LIMIT,
             date_system: DateSystem::V1900,
             budget,
+            live_elements: None,
+            filled: CellArea::SINGLE,
         }
     }
 
@@ -833,7 +951,7 @@ impl<'a> Evaluator<'a> {
     /// Adds `weight` to the weighted native recursion before evaluation
     /// re-enters itself, failing when the sum would pass the ceiling.
     #[inline]
-    fn enter_native(&mut self, weight: u64) -> Result<()> {
+    pub(super) fn enter_native(&mut self, weight: u64) -> Result<()> {
         let observed = self.native_depth.saturating_add(weight);
         if let Err(error) = self
             .budget
@@ -848,7 +966,7 @@ impl<'a> Evaluator<'a> {
 
     /// Removes the `weight` that [`enter_native`](Self::enter_native) added.
     #[inline]
-    fn leave_native(&mut self, weight: u64) {
+    pub(super) fn leave_native(&mut self, weight: u64) {
         self.native_depth = self.native_depth.saturating_sub(weight);
     }
 
@@ -896,7 +1014,7 @@ impl<'a> Evaluator<'a> {
     /// [`Error::FormulaError`]: the function returns it with `?`, and the
     /// evaluator turns it back into the value.
     pub fn eval_expr(&mut self, expr: &Expr) -> Result<CellValue> {
-        if !self.rooted && self.depth == 0 && self.cell_contexts.is_empty() {
+        if self.at_root() {
             return self.eval_root(expr);
         }
         self.enter()?;
@@ -923,14 +1041,33 @@ impl<'a> Evaluator<'a> {
     /// that chain first and starts over.
     #[inline(never)]
     fn eval_root(&mut self, expr: &Expr) -> Result<CellValue> {
+        let mut result = self.run_root(expr, |evaluator| evaluator.eval_expr(expr));
+        match &mut result {
+            Ok(value @ CellValue::Empty) if matches!(expr, Expr::UnaryOp { .. }) => {
+                *value = CellValue::Number(0.0);
+            }
+            Ok(value) => normalize_zero(value),
+            Err(_) => {}
+        }
+        result
+    }
+
+    /// The loop of [`eval_root`](Self::eval_root), with `eval` to evaluate
+    /// `expr`.
+    #[inline(always)]
+    pub(super) fn run_root<T>(
+        &mut self,
+        expr: &Expr,
+        mut eval: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         self.memo.clear();
         self.suspended.clear();
         self.trees.clear();
         self.too_deep = false;
         self.rooted = true;
-        let mut result = loop {
+        let result = loop {
             self.whole_sum = is_sum(expr);
-            match self.eval_expr(expr) {
+            match eval(self) {
                 Err(error) if !self.suspended.is_empty() => {
                     if let Err(error) = self.resolve_suspended(error) {
                         break Err(error);
@@ -944,10 +1081,73 @@ impl<'a> Evaluator<'a> {
         self.suspended.clear();
         self.trees.clear();
         self.eval_stack.clear();
-        if let Ok(value) = &mut result {
-            normalize_zero(value);
-        }
         result
+    }
+
+    /// Whether the next expression is a top-level one.
+    #[inline(always)]
+    pub(super) fn at_root(&self) -> bool {
+        !self.rooted && self.depth == 0 && self.cell_contexts.is_empty()
+    }
+
+    /// Whether the operator evaluated next is the last one of its formula, a
+    /// `+` or `-`; see [`settled_sum`]. Only the first call tells.
+    pub(super) fn take_whole_sum(&mut self) -> bool {
+        std::mem::take(&mut self.whole_sum)
+    }
+
+    /// Evaluates the formula `expr` of a cell as `calculation` tells.
+    #[inline(always)]
+    pub(crate) fn eval_formula(
+        &mut self,
+        expr: &Expr,
+        calculation: Calculation,
+    ) -> Result<CellValue> {
+        match calculation {
+            Calculation::Scalar => self.eval_expr(expr),
+            Calculation::Ordinary => self.eval_array_formula(expr, Mode::Cell),
+            Calculation::Array => self.eval_array_formula(expr, Mode::Formula),
+        }
+    }
+
+    /// Runs `eval` one level deeper, with a native stack frame of `weight`.
+    #[inline(always)]
+    pub(super) fn nested<T>(
+        &mut self,
+        weight: u64,
+        eval: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.enter()?;
+        if let Err(error) = self.enter_native(weight) {
+            self.depth -= 1;
+            return Err(error);
+        }
+        let result = eval(self);
+        self.leave_native(weight);
+        self.depth -= 1;
+        result
+    }
+
+    /// Calls `body` as the function `builtin`, whose direct arguments are
+    /// evaluated one level deeper. A failure that belongs in the cell gives its
+    /// error value.
+    #[inline(always)]
+    pub(super) fn call_builtin<T>(
+        &mut self,
+        builtin: &functions::Builtin,
+        body: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> (Result<T>, bool) {
+        let arguments = DirectArguments {
+            depth: self.depth + 1,
+            ranges: builtin.ranges,
+            errors: builtin.errors,
+        };
+        let saved = std::mem::replace(&mut self.direct_arguments, arguments);
+        let saved_rejected = std::mem::replace(&mut self.rejected_range, false);
+        let result = body(self);
+        let rejected = std::mem::replace(&mut self.rejected_range, saved_rejected);
+        self.direct_arguments = saved;
+        (result, rejected)
     }
 
     /// Evaluates the referenced formulas in `suspended`, which a nesting
@@ -1031,7 +1231,7 @@ impl<'a> Evaluator<'a> {
     /// Charges one evaluation step and enters one level deeper, failing at
     /// the recursion limit with the depth unchanged.
     #[inline]
-    fn enter(&mut self) -> Result<()> {
+    pub(super) fn enter(&mut self) -> Result<()> {
         self.budget.charge_evaluation_steps(1)?;
         self.depth += 1;
         if let Err(error) = self.budget.check_evaluation_depth(self.depth as u64) {
@@ -1045,7 +1245,7 @@ impl<'a> Evaluator<'a> {
     /// Charges the text that `value`, the result of one evaluated node,
     /// holds and returns it.
     #[inline]
-    fn charge_output(&self, value: CellValue) -> Result<CellValue> {
+    pub(super) fn charge_output(&self, value: CellValue) -> Result<CellValue> {
         self.budget.charge_output_bytes(text_bytes(&value))?;
         Ok(value)
     }
@@ -1084,6 +1284,7 @@ impl<'a> Evaluator<'a> {
                         return Err(Error::FormulaError(error));
                     }
                 }
+                Expr::Array(array) => self.collect_elements(array, &mut nums)?,
                 Expr::CellRef(_) => {
                     let v = self.eval_expr(arg)?;
                     if let CellValue::Error(error) = v {
@@ -1100,6 +1301,24 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(nums)
+    }
+
+    /// Adds the numbers of `array` to `numbers` like those of a range.
+    #[inline(never)]
+    fn collect_elements(&self, array: &ArrayConstant, numbers: &mut Vec<f64>) -> Result<()> {
+        self.charge_walk(array.value())?;
+        for value in array.value().iter() {
+            if let CellValue::Error(error) = value {
+                return Err(Error::FormulaError(error.clone()));
+            }
+            if let Some(number) = reference_number(value) {
+                numbers
+                    .try_reserve(1)
+                    .map_err(|_| range_allocation_error())?;
+                numbers.push(number);
+            }
+        }
+        Ok(())
     }
 
     /// The expression that stands for `arg`, an argument that may be a range,
@@ -1354,6 +1573,32 @@ impl<'a> Evaluator<'a> {
         Ok(view)
     }
 
+    /// The elements of `array` as [`read_range`](Self::read_range) gives the
+    /// cells of a range.
+    pub(crate) fn read_array(&self, array: &ArrayConstant) -> Result<RangeView> {
+        self.charge_walk(array.value())?;
+        let view = RangeView::of_array(array.value())?;
+        self.check_range_errors(view.distinct_values())?;
+        Ok(view)
+    }
+
+    /// [`read_array`](Self::read_array) for a sum of products: without the
+    /// repeated row when it adds nothing, so that whole columns cost as much as
+    /// their used rows. The first error value is returned as `Err`.
+    pub(crate) fn read_factors(&self, array: &ArrayConstant) -> Result<RangeView> {
+        let mut view = RangeView::of_array(array.value())?;
+        if let Some(code) = view.distinct_values().find_map(functions::error_code) {
+            return Err(Error::FormulaError(code.to_string()));
+        }
+        let is_zero = |value: &CellValue| reference_number(value).unwrap_or(0.0) == 0.0;
+        view.repeated = view.repeated.filter(|row| !row.values.iter().all(is_zero));
+        match view.repeated {
+            Some(_) => self.charge_walk(array.value())?,
+            None => self.charge_elements(view.entries.len() as u64)?,
+        }
+        Ok(view)
+    }
+
     /// Charge `unit` of matching work `times` times, as that many calls of
     /// [`charge_match_work`](Self::charge_match_work) for each amount would.
     pub(crate) fn charge_match_work_repeated(&self, unit: &[u64], times: u64) -> Result<()> {
@@ -1500,10 +1745,10 @@ impl<'a> Evaluator<'a> {
                 self.enter_native(RIGHT_OPERAND_FRAME_WEIGHT)?;
                 let rhs = self.eval_right_operand(right);
                 self.leave_native(RIGHT_OPERAND_FRAME_WEIGHT);
-                self.apply_binary(*op, first, rhs?, whole_sum)
+                self.apply_binary(*op, &first, &rhs?, whole_sum)
                     .or_else(error_into_value)
             }
-            Expr::UnaryOp { op, .. } => self.apply_unary(*op, first).or_else(error_into_value),
+            Expr::UnaryOp { op, .. } => self.apply_unary(*op, &first).or_else(error_into_value),
             _ => Ok(first),
         }
     }
@@ -1587,25 +1832,34 @@ impl<'a> Evaluator<'a> {
                 self.rejected_range = true;
                 None
             }
-            ScalarRange::Intersect => {
-                let (col, row) = self.position;
-                let col_offset = if area.width() == 1 {
-                    0
-                } else if (area.min_col..=area.max_col).contains(&col) {
-                    u64::from(col - area.min_col)
-                } else {
-                    return None;
-                };
-                let row_offset = if area.height() == 1 {
-                    0
-                } else if (area.min_row..=area.max_row).contains(&row) {
-                    u64::from(row - area.min_row)
-                } else {
-                    return None;
-                };
-                Some(row_offset * area.width() + col_offset)
-            }
+            ScalarRange::Intersect => self.intersected_offset(area),
         }
+    }
+
+    /// The row-major offset in `area` of the cell in the row and column of the
+    /// formula, where an area of one row or one column needs only the other
+    /// one; `None` when there is none. Without a formula cell this is the first
+    /// cell.
+    pub(super) fn intersected_offset(&self, area: CellArea) -> Option<u64> {
+        if !self.in_cell {
+            return Some(0);
+        }
+        let (col, row) = self.position;
+        let col_offset = if area.width() == 1 {
+            0
+        } else if (area.min_col..=area.max_col).contains(&col) {
+            u64::from(col - area.min_col)
+        } else {
+            return None;
+        };
+        let row_offset = if area.height() == 1 {
+            0
+        } else if (area.min_row..=area.max_row).contains(&row) {
+            u64::from(row - area.min_row)
+        } else {
+            return None;
+        };
+        Some(row_offset * area.width() + col_offset)
     }
 
     /// Resolve a single cell, following formula values and detecting cycles.
@@ -1622,13 +1876,19 @@ impl<'a> Evaluator<'a> {
     /// context switch, and the parse run out of line in
     /// [`enter_cell`](Self::enter_cell).
     #[inline(always)]
-    fn resolve_cell(&mut self, sheet: &str, col: u32, row: u32, weight: u64) -> Result<CellValue> {
+    pub(super) fn resolve_cell(
+        &mut self,
+        sheet: &str,
+        col: u32,
+        row: u32,
+        weight: u64,
+    ) -> Result<CellValue> {
         let mut parsed = match self.enter_cell(sheet, col, row, weight)? {
             CellEntry::Value(value) => return Ok(value),
             CellEntry::Formula(parsed) => parsed,
         };
-        self.whole_sum = is_sum(&parsed);
-        let result = self.eval_expr(&parsed);
+        self.whole_sum = is_sum(&parsed.tree);
+        let result = self.eval_formula(&parsed.tree, parsed.calculation);
         self.leave_cell(result, Some(&mut parsed))
     }
 
@@ -1674,7 +1934,7 @@ impl<'a> Evaluator<'a> {
         key: CellKey,
         sheet: &str,
         weight: u64,
-        formula: std::result::Result<ReleaseOnDrop<Expr>, String>,
+        formula: std::result::Result<ParsedFormula, String>,
     ) -> Result<CellEntry> {
         let resumed = std::mem::take(&mut self.resuming);
         let (_, col, row) = key;
@@ -1711,25 +1971,31 @@ impl<'a> Evaluator<'a> {
             Err(text) => text,
         };
         match crate::formula::parser::parse_formula_with_budget(&text, &self.budget) {
-            Ok(parsed) => Ok(CellEntry::Formula(ReleaseOnDrop(parsed))),
+            Ok(parsed) => {
+                let calculation = Calculation::of(&parsed, false).unwrap_or(Calculation::Scalar);
+                Ok(CellEntry::Formula(ParsedFormula {
+                    tree: ReleaseOnDrop(parsed),
+                    calculation,
+                }))
+            }
             Err(error) => self.leave_cell(Err(error), None).map(CellEntry::Value),
         }
     }
 
     /// Restores what [`enter_formula`](Self::enter_formula) replaced for the
     /// innermost referenced formula, and returns the value of its cell given
-    /// the `result` of its expression, `tree`.
+    /// the `result` of its expression in `formula`.
     ///
     /// The value is kept for later references, charged to the formula's read
     /// window like a cell of a range. A formula interrupted by a nesting
     /// limit is resolved here when it is nested less deeply than
     /// [`RESOLVING_CELLS`], and otherwise recorded for the caller that does;
-    /// its tree is then moved out of `tree` to be evaluated again.
+    /// its tree is then moved out of `formula` to be evaluated again.
     #[inline(never)]
     fn leave_cell(
         &mut self,
         result: Result<CellValue>,
-        tree: Option<&mut ReleaseOnDrop<Expr>>,
+        formula: Option<&mut ParsedFormula>,
     ) -> Result<CellValue> {
         let Some(context) = self.cell_contexts.pop() else {
             return result;
@@ -1758,9 +2024,11 @@ impl<'a> Evaluator<'a> {
                 if !self.too_deep {
                     return Err(error);
                 }
-                let tree =
-                    tree.map(|tree| ReleaseOnDrop(std::mem::replace(&mut **tree, Expr::Missing)));
-                self.suspend(context.key, tree)?;
+                let formula = formula.map(|formula| ParsedFormula {
+                    tree: ReleaseOnDrop(std::mem::replace(&mut *formula.tree, Expr::Missing)),
+                    calculation: formula.calculation,
+                });
+                self.suspend(context.key, formula)?;
                 if self.rooted && !context.resumed && self.cell_contexts.len() < RESOLVING_CELLS {
                     return self.resolve_interrupted(context.key, error);
                 }
@@ -1773,7 +2041,7 @@ impl<'a> Evaluator<'a> {
     /// being evaluated, for [`resolve_suspended`](Self::resolve_suspended),
     /// and keeps its `tree`, if it was parsed, until then.
     #[cold]
-    fn suspend(&mut self, key: CellKey, tree: Option<ReleaseOnDrop<Expr>>) -> Result<()> {
+    fn suspend(&mut self, key: CellKey, tree: Option<ParsedFormula>) -> Result<()> {
         if self.rooted {
             self.suspended
                 .try_reserve(1)
@@ -1790,15 +2058,15 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The result of the unary `op` applied to the evaluated `value`.
-    fn apply_unary(&self, op: UnaryOperator, value: CellValue) -> Result<CellValue> {
-        if let CellValue::Error(ref e) = value {
+    pub(super) fn apply_unary(&self, op: UnaryOperator, value: &CellValue) -> Result<CellValue> {
+        if let CellValue::Error(e) = value {
             return Ok(CellValue::Error(e.clone()));
         }
-        let n = self.number(&value)?;
         match op {
-            UnaryOperator::Neg => Ok(CellValue::Number(-n)),
-            UnaryOperator::Pos => Ok(CellValue::Number(n)),
-            UnaryOperator::Percent => Ok(CellValue::Number(n / 100.0)),
+            UnaryOperator::Neg => Ok(CellValue::Number(-self.number(value)?)),
+            // Excel leaves the operand of a plus as it is, also text.
+            UnaryOperator::Pos => Ok(value.clone()),
+            UnaryOperator::Percent => Ok(CellValue::Number(self.number(value)? / 100.0)),
         }
     }
 
@@ -1806,25 +2074,25 @@ impl<'a> Evaluator<'a> {
     /// [`settled_sum`] with `whole_sum`. Kept out of line so that its locals stay out
     /// of the frame of the operator walk.
     #[inline(never)]
-    fn apply_binary(
+    pub(super) fn apply_binary(
         &self,
         op: BinaryOperator,
-        lhs: CellValue,
-        rhs: CellValue,
+        lhs: &CellValue,
+        rhs: &CellValue,
         whole_sum: bool,
     ) -> Result<CellValue> {
         // Propagate errors.
-        if let CellValue::Error(ref e) = lhs {
+        if let CellValue::Error(e) = lhs {
             return Ok(CellValue::Error(e.clone()));
         }
-        if let CellValue::Error(ref e) = rhs {
+        if let CellValue::Error(e) = rhs {
             return Ok(CellValue::Error(e.clone()));
         }
 
         match op {
             BinaryOperator::Concat => {
-                let ls = coerce_to_string(&lhs);
-                let rs = coerce_to_string(&rhs);
+                let ls = coerce_to_string(lhs);
+                let rs = coerce_to_string(rhs);
                 self.budget.check_output_bytes(
                     u64::try_from(ls.len().saturating_add(rs.len())).unwrap_or(u64::MAX),
                 )?;
@@ -1835,8 +2103,8 @@ impl<'a> Evaluator<'a> {
             | BinaryOperator::Mul
             | BinaryOperator::Div
             | BinaryOperator::Pow => {
-                let ln = self.number(&lhs)?;
-                let rn = self.number(&rhs)?;
+                let ln = self.number(lhs)?;
+                let rn = self.number(rhs)?;
                 let result = match op {
                     BinaryOperator::Add if whole_sum => settled_sum(ln, rn),
                     BinaryOperator::Sub if whole_sum => settled_sum(ln, -rn),
@@ -1860,7 +2128,7 @@ impl<'a> Evaluator<'a> {
             | BinaryOperator::Le
             | BinaryOperator::Gt
             | BinaryOperator::Ge => {
-                let ord = compare_values(&lhs, &rhs);
+                let ord = compare_values(lhs, rhs);
                 let result = match op {
                     BinaryOperator::Eq => ord.is_eq(),
                     BinaryOperator::Ne => ord.is_ne(),
@@ -1893,16 +2161,8 @@ impl<'a> Evaluator<'a> {
             _ => builtin,
         };
         self.enter_native(FUNCTION_FRAME_WEIGHT)?;
-        let arguments = DirectArguments {
-            depth: self.depth + 1,
-            ranges: builtin.ranges,
-            errors: builtin.errors,
-        };
-        let saved = std::mem::replace(&mut self.direct_arguments, arguments);
-        let saved_rejected = std::mem::replace(&mut self.rejected_range, false);
-        let result = (builtin.func)(args, self);
-        let rejected = std::mem::replace(&mut self.rejected_range, saved_rejected);
-        self.direct_arguments = saved;
+        let (result, rejected) =
+            self.call_builtin(&builtin, |evaluator| (builtin.func)(args, evaluator));
         self.leave_native(FUNCTION_FRAME_WEIGHT);
         function_value(result, rejected)
     }
@@ -1923,7 +2183,7 @@ pub(crate) fn uncalculated_error(node: Option<&str>) -> Error {
 /// Turns -0 into 0, the only zero that Excel stores. Within a formula -0 may
 /// occur: no operator or function tells it from 0. Adding 0 changes no other
 /// number.
-fn normalize_zero(value: &mut CellValue) {
+pub(super) fn normalize_zero(value: &mut CellValue) {
     if let CellValue::Number(n) | CellValue::Date(n) = value {
         *n += 0.0;
     }
@@ -1932,7 +2192,7 @@ fn normalize_zero(value: &mut CellValue) {
 /// The value of a function call given the `result` of the function body and
 /// whether a direct argument was a range it rejects.
 #[inline]
-fn function_value(result: Result<CellValue>, rejected: bool) -> Result<CellValue> {
+pub(super) fn function_value(result: Result<CellValue>, rejected: bool) -> Result<CellValue> {
     let value = match result {
         Ok(value) => value,
         Err(error) => error_into_value(error)?,
@@ -1975,7 +2235,7 @@ pub(crate) fn cell_error_code(error: &Error) -> Option<&'static str> {
 /// that a function passed on keeps its code, also one that
 /// [`cell_error_code`] does not list, such as #SPILL!.
 #[cold]
-fn error_into_value(error: Error) -> Result<CellValue> {
+pub(super) fn error_into_value(error: Error) -> Result<CellValue> {
     match error {
         Error::FormulaError(code)
             if code.starts_with('#') && !code.contains(char::is_whitespace) =>
@@ -1987,6 +2247,40 @@ fn error_into_value(error: Error) -> Result<CellValue> {
             None => Err(error),
         },
     }
+}
+
+/// How the evaluator calculates a formula that belongs to a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Calculation {
+    /// Every part of it gives one value or is a range that a function reads.
+    Scalar,
+    /// An ordinary formula in which arrays or calculated references occur.
+    Ordinary,
+    /// An array formula.
+    Array,
+}
+
+impl Calculation {
+    /// How to calculate the parsed formula `expr`, an array formula if `array`,
+    /// or `None` when SheetKit cannot.
+    ///
+    /// SheetKit calculates only what Excel was measured to calculate the same
+    /// way; see [`unsupported_reason`] and [`is_measured`].
+    pub(crate) fn of(expr: &Expr, array: bool) -> Option<Self> {
+        if unsupported_reason(expr, array).is_none() {
+            return Some(Self::Scalar);
+        }
+        if array && is_measured(expr, Mode::Formula) {
+            return Some(Self::Array);
+        }
+        (!array && is_measured(expr, Mode::Cell)).then_some(Self::Ordinary)
+    }
+}
+
+/// A formula of a cell, parsed and classified.
+pub(crate) struct ParsedFormula {
+    pub(crate) tree: ReleaseOnDrop<Expr>,
+    pub(crate) calculation: Calculation,
 }
 
 /// Where [`unsupported_reason`] meets an expression.
@@ -2004,8 +2298,8 @@ enum Place {
     Array,
 }
 
-/// Why SheetKit cannot calculate the parsed formula `expr`, or `None` when
-/// it can. `array` tells that it is an array formula.
+/// Why SheetKit cannot calculate the parsed formula `expr` with one value at a
+/// time, or `None` when it can. `array` tells that it is an array formula.
 ///
 /// Reports unknown functions, defined names, references outside the grid, and
 /// expressions that Excel calculates as an array where the evaluator would use
@@ -2021,14 +2315,22 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
     fn outside_grid(cell: &CellReference) -> bool {
         !(1..=MAX_ROWS).contains(&cell.row) || column_name_to_number(&cell.col).is_err()
     }
-    let mut stack = vec![(expr, if array { Place::Array } else { Place::Value })];
+    let root = (expr, if array { Place::Array } else { Place::Value });
+    let mut stack = InlineStack::new(root);
+    stack.push(root);
     while let Some((expr, place)) = stack.pop() {
         match expr {
             Expr::Function { name, args } => {
-                let name = name.to_ascii_uppercase();
-                let name = functions::strip_function_prefix(&name);
-                if functions::builtin(name).is_none() {
+                let name = functions::plain_name(name);
+                let Some(builtin) = functions::builtin(&name) else {
                     return Some("unknown function");
+                };
+                if builtin.gives_array {
+                    return ARRAY;
+                }
+                // The number of an area, which only the array calculation knows.
+                if name == "INDEX" && args.len() > 3 {
+                    return ARRAY;
                 }
                 if name == "INDEX"
                     && matches!(place, Place::PassedRange | Place::Array)
@@ -2037,7 +2339,7 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
                     return ARRAY;
                 }
                 for (index, arg) in args.iter().enumerate() {
-                    match argument_place(name, index, arg, place) {
+                    match argument_place(builtin.parameters.get(index), arg, place) {
                         Some(place) => stack.push((arg, place)),
                         None => return ARRAY,
                     }
@@ -2086,13 +2388,17 @@ fn passed_place(place: Place) -> Place {
     }
 }
 
-/// The place of `arg`, the argument `index` of a call of the function `name`
-/// (uppercase) at `place`, or `None` when the evaluator cannot use it.
-fn argument_place(name: &str, index: usize, arg: &Expr, place: Place) -> Option<Place> {
-    use functions::RangeParameter;
+/// The place of `arg`, the argument that `parameter` of a function called at
+/// `place` takes, or `None` when the evaluator cannot use it.
+fn argument_place(parameter: functions::Parameter, arg: &Expr, place: Place) -> Option<Place> {
+    use functions::{Parameter, RangeParameter};
 
-    let Some(parameter) = functions::range_parameter(name, index) else {
-        return Some(if functions::may_return_argument(name, index) {
+    // These functions tell a reference from a value.
+    if matches!(parameter, Parameter::FirstCell | Parameter::NoReference) && passes_range(arg) {
+        return None;
+    }
+    let Some(parameter) = parameter.reads_range() else {
+        return Some(if parameter == Parameter::Passes {
             passed_place(place)
         } else {
             operand_place(place)
@@ -2800,7 +3106,10 @@ fn visit_precedents<'e>(
             Expr::Function { name, args } => {
                 functions::reads::push_argument_reads(name, args, stack);
             }
-            Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
+            Expr::ReferenceOp { op, left, right } => {
+                functions::reads::push_reference_reads(*op, left, right, stack);
+            }
+            Expr::BinaryOp { left, right, .. } => {
                 stack.push(ArgumentRead::Value(right));
                 stack.push(ArgumentRead::Value(left));
             }

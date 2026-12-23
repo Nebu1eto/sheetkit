@@ -626,7 +626,7 @@ fn format_oct(n: i64, args: &[Expr], ctx: &mut Evaluator, places_idx: usize) -> 
 const ERF_TAIL_START: f64 = 2.0;
 
 /// Error function, accurate to about 1e-15.
-fn erf(x: f64) -> f64 {
+pub(super) fn erf(x: f64) -> f64 {
     if x.abs() < ERF_TAIL_START {
         erf_series(x)
     } else {
@@ -636,7 +636,7 @@ fn erf(x: f64) -> f64 {
 
 /// Complementary error function; keeps its relative accuracy for large `x`,
 /// where `1 - erf(x)` would lose every digit.
-fn erfc(x: f64) -> f64 {
+pub(super) fn erfc(x: f64) -> f64 {
     if x.abs() < ERF_TAIL_START {
         1.0 - erf_series(x)
     } else if x < 0.0 {

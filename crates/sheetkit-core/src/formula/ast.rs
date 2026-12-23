@@ -3,6 +3,7 @@
 use std::ops::{Deref, DerefMut};
 
 use crate::cell::CellValue;
+use crate::formula::value::ArrayValue;
 
 /// A parsed Excel formula expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +113,7 @@ impl Expr {
                     stack.push((callee, depth.saturating_add(1), 0));
                 }
                 Self::Array(array) => {
-                    nodes = nodes.saturating_add(array.values.len() as u64);
+                    nodes = nodes.saturating_add(array.values().len() as u64);
                 }
                 _ => {}
             }
@@ -230,6 +231,14 @@ pub(crate) trait ReleaseExprs {
 impl ReleaseExprs for Expr {
     fn release_exprs(&mut self) {
         std::mem::replace(self, Expr::Missing).release();
+    }
+}
+
+impl ReleaseExprs for Vec<Expr> {
+    fn release_exprs(&mut self) {
+        for expr in self.drain(..) {
+            expr.release();
+        }
     }
 }
 
@@ -378,33 +387,39 @@ pub enum ReferenceOperator {
 /// An array constant: numbers, text, logical values, and error values in rows
 /// of equal length. It holds at least one value.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ArrayConstant {
-    columns: usize,
-    /// The values row by row.
-    values: Vec<CellValue>,
-}
+pub struct ArrayConstant(ArrayValue);
 
 impl ArrayConstant {
     /// Returns the array of `values`, row by row, or `None` when they do not
     /// fill rows of `columns` values or there are none.
     pub(crate) fn new(columns: usize, values: Vec<CellValue>) -> Option<Self> {
-        let fills_rows = columns > 0 && !values.is_empty() && values.len().is_multiple_of(columns);
-        fills_rows.then_some(Self { columns, values })
+        let rows = values.len().checked_div(columns)?;
+        ArrayValue::new(rows, columns, values).map(Self)
+    }
+
+    /// The constant that stands for `array`, an argument that the evaluator has
+    /// calculated.
+    pub(crate) fn of(array: ArrayValue) -> Self {
+        Self(array)
+    }
+
+    pub(crate) fn value(&self) -> &ArrayValue {
+        &self.0
     }
 
     /// The number of rows.
     pub fn rows(&self) -> usize {
-        self.values.len() / self.columns
+        self.0.rows()
     }
 
     /// The number of columns.
     pub fn columns(&self) -> usize {
-        self.columns
+        self.0.columns()
     }
 
     /// The values, row by row: [`CellValue::Number`], [`CellValue::String`],
     /// [`CellValue::Bool`], or [`CellValue::Error`].
     pub fn values(&self) -> &[CellValue] {
-        &self.values
+        self.0.values()
     }
 }
