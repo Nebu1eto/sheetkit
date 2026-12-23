@@ -148,11 +148,17 @@ export declare class Workbook {
    * Returns null if the ID is not recognized.
    */
   static builtinFormatCode(id: number): string | null
-  /** Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear. */
+  /**
+   * Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear.
+   * The cells that an array formula in another cell fills cannot be changed one
+   * by one; write the first cell, or a batch that includes it.
+   */
   setCellValue(sheet: string, cell: string, value: string | number | boolean | DateValueInput | FormulaValueInput | null): void
   /**
    * Set multiple cell values at once. More efficient than calling
    * setCellValue repeatedly because it crosses the FFI boundary only once.
+   * The cells that an array formula in another cell fills cannot be changed one
+   * by one; write the first cell, or a batch that includes it.
    */
   setCellValues(sheet: string, cells: Array<JsCellEntry>): void
   /**
@@ -439,7 +445,9 @@ export declare class Workbook {
    * Apply cell data from a binary buffer to a sheet.
    * The buffer must follow the raw transfer binary format.
    * Optionally specify a start cell (default "A1"). Decoding uses the
-   * workbook's traversal and formula limits.
+   * workbook's traversal and formula limits. Excel opens no file with a cell
+   * that holds #CALC!, #SPILL!, #FIELD!, #BLOCKED!, #UNKNOWN!, #CONNECT!, or
+   * #PYTHON!, so a write stores #VALUE! for these codes.
    */
   setSheetDataBuffer(sheet: string, buf: Buffer, startCell?: string | undefined | null): void
   /**
@@ -461,6 +469,12 @@ export declare class Workbook {
    * exceeded limits throw.
    */
   evaluateFormula(sheet: string, formula: string, limits?: JsFormulaLimits | undefined | null): null | boolean | number | string | DateValue
+  /**
+   * Evaluate a formula as an array formula and return every element of its
+   * result, row by row; a single value is one row with one element. Errors are
+   * those of evaluateFormula.
+   */
+  evaluateFormulaArray(sheet: string, formula: string, limits?: JsFormulaLimits | undefined | null): Array<Array<null | boolean | number | string | DateValue>>
   /** Recalculate all formula cells in the workbook. */
   calculateAll(limits?: JsFormulaLimits | undefined | null): void
   /** Add a pivot table to the workbook. */
@@ -593,7 +607,12 @@ export interface FormulaResultValue {
 
 /** The cached value of a formula cell to write. */
 export interface FormulaResultValueInput {
-  /** Value type: "empty", "string", "number", "boolean", "date", or "error". */
+  /**
+   * Value type: "empty", "string", "number", "boolean", "date", or "error".
+   * Excel opens no file with a cell that holds #CALC!, #SPILL!, #FIELD!,
+   * #BLOCKED!, #UNKNOWN!, #CONNECT!, or #PYTHON!, so a write stores #VALUE!
+   * for these codes.
+   */
   valueType: string
   value?: string
   numberValue?: number

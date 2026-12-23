@@ -86,6 +86,9 @@ pub struct FormulaResultValue {
 #[napi(object)]
 pub struct FormulaResultValueInput {
     /// Value type: "empty", "string", "number", "boolean", "date", or "error".
+    /// Excel opens no file with a cell that holds #CALC!, #SPILL!, #FIELD!,
+    /// #BLOCKED!, #UNKNOWN!, #CONNECT!, or #PYTHON!, so a write stores #VALUE!
+    /// for these codes.
     pub value_type: String,
     pub value: Option<String>,
     pub number_value: Option<f64>,

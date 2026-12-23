@@ -353,8 +353,8 @@ export interface FormulaLimits {
   perFormulaAstNodes?: number;
   /**
    * Memory one formula evaluation may hold in values copied from cells,
-   * including expanded ranges. Exceeding it reports dimension
-   * `retained_bytes`. Default 256 MiB; ceiling 4 GiB.
+   * including ranges, whose cells count as for `operationRangeCells`. Exceeding
+   * it reports dimension `retained_bytes`. Default 256 MiB; ceiling 4 GiB.
    */
   perFormulaReadBytes?: number;
   /**
@@ -369,7 +369,12 @@ export interface FormulaLimits {
   operationTokens?: number;
   /** Syntax-tree nodes across all formulas. Default 2^24; ceiling 2^26. */
   operationAstNodes?: number;
-  /** Cells visited by range references or targeted by a mutation. Default 2^28; ceiling 2^32. */
+  /**
+   * Cells read by range references or targeted by a mutation. A range of up to
+   * 65,536 cells counts with its whole area. A larger one, such as `A:D`, counts
+   * with its used cells, the stored rows in which it has none, and 64 for the
+   * read itself. Default 2^28; ceiling 2^32.
+   */
   operationRangeCells?: number;
   /** Dependency-graph work during calculation. Default 2^26; ceiling 2^30. */
   operationDependencyEdges?: number;
@@ -1382,12 +1387,22 @@ class Workbook {
     return this.#native.getCellFormattedValue(sheet, cell);
   }
 
-  /** Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear. */
+  /**
+   * Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear.
+   *
+   * The cells that an array formula in another cell fills cannot be changed one by one; write
+   * the first cell, or a batch that includes it.
+   */
   setCellValue(sheet: string, cell: string, value: CellValueInput): void {
     this.#native.setCellValue(sheet, cell, toNativeCellValue(value));
   }
 
-  /** Set multiple cell values at once. */
+  /**
+   * Set multiple cell values at once.
+   *
+   * The cells that an array formula in another cell fills cannot be changed one by one; write
+   * the first cell, or a batch that includes it.
+   */
   setCellValues(sheet: string, cells: JsCellEntry[]): void {
     this.#native.setCellValues(
       sheet,
@@ -2060,7 +2075,12 @@ class Workbook {
     }
   }
 
-  /** Apply cell data from a binary buffer to a sheet. */
+  /**
+   * Apply cell data from a binary buffer to a sheet.
+   *
+   * Excel opens no file with a cell that holds #CALC!, #SPILL!, #FIELD!, #BLOCKED!, #UNKNOWN!,
+   * #CONNECT!, or #PYTHON!, so a write stores #VALUE! for these codes.
+   */
   setSheetDataBuffer(sheet: string, buf: Bytes, startCell?: string | undefined | null): void {
     this.#native.setSheetDataBuffer(sheet, buf, startCell);
   }
@@ -2091,6 +2111,20 @@ class Workbook {
     // cell_value_to_either, whose only object output is a DateValue with
     // `type` "date" and an `iso` string or null.
     return this.#native.evaluateFormula(sheet, formula, ownSnapshot(limits)) as CellValue;
+  }
+
+  /**
+   * Evaluate a formula as an array formula and return every element of its
+   * result, row by row; a single value is one row with one element. The result
+   * is what Excel shows for the array formula in a range of exactly that size,
+   * except that a blank element is null and not 0. Errors are those of
+   * `evaluateFormula`, which calculates the same text as an ordinary formula
+   * and returns one value.
+   */
+  evaluateFormulaArray(sheet: string, formula: string, limits?: FormulaLimits): CellValue[][] {
+    // SAFETY: evaluate_formula_array (src/lib.rs) converts every element like
+    // the result of evaluate_formula.
+    return this.#native.evaluateFormulaArray(sheet, formula, ownSnapshot(limits)) as CellValue[][];
   }
 
   /** Recalculate all formula cells in the workbook. */

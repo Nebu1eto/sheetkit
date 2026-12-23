@@ -701,6 +701,8 @@ impl Workbook {
     }
 
     /// Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear.
+    /// The cells that an array formula in another cell fills cannot be changed one
+    /// by one; write the first cell, or a batch that includes it.
     #[napi(catch_unwind)]
     pub fn set_cell_value(
         &mut self,
@@ -717,6 +719,8 @@ impl Workbook {
 
     /// Set multiple cell values at once. More efficient than calling
     /// setCellValue repeatedly because it crosses the FFI boundary only once.
+    /// The cells that an array formula in another cell fills cannot be changed one
+    /// by one; write the first cell, or a batch that includes it.
     #[napi(catch_unwind)]
     pub fn set_cell_values(
         &mut self,
@@ -2208,7 +2212,9 @@ impl Workbook {
     /// Apply cell data from a binary buffer to a sheet.
     /// The buffer must follow the raw transfer binary format.
     /// Optionally specify a start cell (default "A1"). Decoding uses the
-    /// workbook's traversal and formula limits.
+    /// workbook's traversal and formula limits. Excel opens no file with a cell
+    /// that holds #CALC!, #SPILL!, #FIELD!, #BLOCKED!, #UNKNOWN!, #CONNECT!, or
+    /// #PYTHON!, so a write stores #VALUE! for these codes.
     #[napi(catch_unwind)]
     pub fn set_sheet_data_buffer(
         &mut self,
@@ -2326,6 +2332,32 @@ impl Workbook {
             .evaluate_formula_with_limits(&sheet, &formula, limits)
             .map_err(|error| map_core_error(&env, error))?;
         cell_value_to_either(result)
+    }
+
+    /// Evaluate a formula as an array formula and return every element of its
+    /// result, row by row; a single value is one row with one element. Errors are
+    /// those of evaluateFormula.
+    #[napi(
+        catch_unwind,
+        ts_return_type = "Array<Array<null | boolean | number | string | DateValue>>"
+    )]
+    pub fn evaluate_formula_array(
+        &self,
+        env: Env,
+        sheet: String,
+        formula: String,
+        limits: Option<JsFormulaLimits>,
+    ) -> Result<Vec<Vec<JsCellOutputValue>>> {
+        let limits =
+            js_formula_limits_to_core(limits.as_ref(), self.inner.default_formula_limits())
+                .map_err(|error| map_core_error(&env, error))?;
+        let rows = self
+            .inner
+            .evaluate_formula_array_with_limits(&sheet, &formula, limits)
+            .map_err(|error| map_core_error(&env, error))?;
+        rows.into_iter()
+            .map(|row| row.into_iter().map(cell_value_to_either).collect())
+            .collect()
     }
 
     /// Recalculate all formula cells in the workbook.

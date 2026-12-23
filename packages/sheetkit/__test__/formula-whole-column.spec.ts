@@ -56,24 +56,20 @@ describe('whole-column and whole-row references', () => {
     });
   });
 
-  it('charges the area of a whole-sheet range under untrusted limits', () => {
+  it('charges the used cells of a whole-sheet range and 64 for the read', () => {
     const source = new Workbook();
     source.setCellValue('Sheet1', 'A1', 2);
     const workbook = Workbook.openBufferSync(source.writeBufferSync());
 
-    expect(workbook.evaluateFormula('Sheet1', 'SUM(A:A)')).toBe(2);
+    expect(workbook.evaluateFormula('Sheet1', 'SUM(A:XFD)')).toBe(2);
 
-    const error = captureResourceLimitError(() => workbook.evaluateFormula('Sheet1', 'SUM(A:XFD)'));
+    const error = captureResourceLimitError(() =>
+      workbook.evaluateFormula('Sheet1', 'SUM(A:XFD)', { operationRangeCells: 64 }),
+    );
 
     expect(error.operation).toBe('formula_calculate');
     expect(error.dimension).toBe('range_cell_count');
-    expect(error.limit).toBe(268_435_456n);
-    expect(error.observed).toBe(17_179_869_184n);
-    expect(error.message).toBe(
-      'resource limit exceeded: operation=formula_calculate category=formula ' +
-        'dimension=range_cell_count limit=268435456 observed=17179869184 stage=calculate' +
-        '; this is the default limit for untrusted workbooks: if the file comes from ' +
-        'a trusted source, open it as trusted',
-    );
+    expect(error.limit).toBe(64n);
+    expect(error.observed).toBe(65n);
   });
 });

@@ -801,6 +801,7 @@ const SHARED_CALLS: readonly WorkbookCall[] = [
   ['toCSV', (w) => w.toCSV('Sheet1')],
   ['toHTML', (w) => w.toHTML('Sheet1')],
   ['evaluateFormula', (w) => w.evaluateFormula('Sheet1', '1+1')],
+  ['evaluateFormulaArray', (w) => w.evaluateFormulaArray('Sheet1', '{1,2}')],
   ['getPivotTables', (w) => w.getPivotTables()],
   ['getSparklines', (w) => w.getSparklines('Sheet1')],
   ['getTables', (w) => w.getTables('Sheet1')],

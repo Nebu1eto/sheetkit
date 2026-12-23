@@ -60,6 +60,10 @@ workbook.getCols('Sheet1', traversal);
 
 workbook.evaluateFormula('Sheet1', '1+1', formulaLimits);
 
+const elements: CellValue[][] = workbook.evaluateFormulaArray('Sheet1', '{1,2}', formulaLimits);
+
+void elements;
+
 workbook.calculateAll(formulaLimits);
 
 Workbook.openSync('workbook.xlsx', openOptions);
