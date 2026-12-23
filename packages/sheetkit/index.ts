@@ -66,7 +66,12 @@ import {
   type NativeSheetStreamReader,
   Workbook as NativeWorkbook,
 } from './binding.js';
-import { convertElements, ownSnapshot, toNativeOpenOptions } from './open-options.js';
+import {
+  convertElements,
+  isSnapshotLeaf,
+  ownSnapshot,
+  toNativeOpenOptions,
+} from './open-options.js';
 import type { RawRowsResult } from './buffer-codec.js';
 import {
   decodeParsedRowsIterator,
@@ -779,9 +784,17 @@ function toNativeCellValue(value: NativeCellValueInput): NativeCellValueInput {
   // inherited getter runs.
   const own = ownSnapshot(value);
 
-  // The copy of an array and the Date that a snapshot keeps still have a
-  // prototype, and the binding reads object fields through it, so require the
-  // discriminator and its payload as own properties: an inherited
+  // A snapshot keeps a Date or a buffer itself. The binding would run its
+  // getters again and read through its prototype, so refuse it as the value,
+  // as the cached result, and as the date of the result.
+  const result = !isSnapshotLeaf(own) && 'result' in own ? own.result : undefined;
+  const date = result != null && Object.hasOwn(result, 'date') ? result.date : undefined;
+
+  if (isSnapshotLeaf(own) || isSnapshotLeaf(result) || isSnapshotLeaf(date)) {
+    throw new Error('cell value objects must not be Date objects or buffers');
+  }
+
+  // Require the discriminator and its payload as own properties: an inherited
   // `type: 'formula'` must not turn an object into a live formula. Other
   // `type` values are rejected by the binding.
   if (!Object.hasOwn(own, 'type')) {

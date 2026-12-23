@@ -22,17 +22,34 @@ interface SnapshotRecord {
   [key: string]: SnapshotValue;
 }
 
+/**
+ * The class of the arrays that the wrapper builds for the native layer.
+ *
+ * Its prototype has no index property and inherits nothing, and caller code
+ * cannot reach it. Assigning to the next index therefore always creates an own
+ * data property, also when `Array.prototype` or `Object.prototype` has a
+ * setter for that index, and nothing is inherited when the array is read.
+ * Array methods are missing on purpose.
+ */
+export class OwnElements<Element> extends Array<Element> {}
+
+Object.setPrototypeOf(OwnElements.prototype, null);
+
+/** True for a value that a snapshot keeps by reference although it is an object. */
+export function isSnapshotLeaf<Value>(value: Value): value is Value & SnapshotLeaf {
+  return (
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    // Browsers without cross-origin isolation do not define SharedArrayBuffer.
+    (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer) ||
+    value instanceof Date
+  );
+}
+
 /** True for an object whose own properties the snapshot copies into a record. */
 function isSnapshotRecord(value: SnapshotValue): value is SnapshotRecord {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !ArrayBuffer.isView(value) &&
-    !(value instanceof ArrayBuffer) &&
-    // Browsers without cross-origin isolation do not define SharedArrayBuffer.
-    !(typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer) &&
-    !(value instanceof Date)
+    typeof value === 'object' && value !== null && !Array.isArray(value) && !isSnapshotLeaf(value)
   );
 }
 
@@ -44,14 +61,14 @@ function snapshotValue(
     const known = copies.get(value);
 
     if (known !== undefined) return known;
-    const copy: SnapshotValue[] = [];
+    const copy = new OwnElements<SnapshotValue>();
 
     copies.set(value, copy);
 
     const length = value.length;
 
     for (let index = 0; index < length; index += 1) {
-      copy.push(Object.hasOwn(value, index) ? snapshotValue(value[index], copies) : undefined);
+      copy[index] = Object.hasOwn(value, index) ? snapshotValue(value[index], copies) : undefined;
     }
 
     return copy;
@@ -68,7 +85,9 @@ function snapshotValue(
   copies.set(value, copy);
 
   for (const key of Object.getOwnPropertyNames(value)) {
-    copy[key] = snapshotValue(value[key], copies);
+    // A getter that ran for an earlier key can have removed this one. Reading
+    // it would then return an inherited value, so the copy omits it.
+    if (Object.hasOwn(value, key)) copy[key] = snapshotValue(value[key], copies);
   }
 
   return copy;
@@ -78,10 +97,11 @@ function snapshotValue(
  * Deep-copy an option, config, or cell-value object for the native layer.
  *
  * Plain objects become null-prototype objects holding only their own string
- * keys, and arrays become dense arrays, so a native reader can never see a
- * property inherited from a polluted `Object.prototype` and no getter runs
- * once the native call starts. Buffers, typed arrays, ArrayBuffers, and Dates
- * are kept by reference; primitives are returned unchanged.
+ * keys, and arrays become dense {@link OwnElements}, so a native reader can
+ * never see a property inherited from a polluted prototype and no getter runs
+ * once the native call starts. A property that a getter deletes before it is
+ * read is missing from the copy. Buffers, typed arrays, ArrayBuffers, and
+ * Dates are kept by reference; primitives are returned unchanged.
  */
 export function ownSnapshot<T>(value: T): T {
   // An omitted option is returned as is without allocating the cycle map;
@@ -109,14 +129,14 @@ export function convertElements<Element, Converted>(
 ): Converted[] {
   if (!Array.isArray(elements)) throw new TypeError(`${name} must be an array`);
   const length = elements.length;
-  const converted: Converted[] = [];
+  const converted = new OwnElements<Converted>();
 
   for (let index = 0; index < length; index += 1) {
     if (!Object.hasOwn(elements, index)) {
       throw new TypeError(`${name} has no element at index ${index}`);
     }
 
-    converted.push(convert(elements[index]));
+    converted[index] = convert(elements[index]);
   }
 
   return converted;

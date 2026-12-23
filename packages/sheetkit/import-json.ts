@@ -12,7 +12,7 @@ import type {
   FromJsonOptions,
   ResourceLimitError,
 } from './index.js';
-import { ownSnapshot } from './open-options.js';
+import { OwnElements, ownSnapshot } from './open-options.js';
 import { isProxy, utf8ByteLength } from './platform.js';
 
 /** Resolve the `formulas` option, rechecking it at runtime for untyped callers. */
@@ -516,7 +516,7 @@ export function jsonToCellEntries(
     checkFromJsonLimit('row_count', EXCEL_MAX_ROWS, lastRow);
   }
 
-  const keys: string[] = [];
+  const keys = new OwnElements<string>();
   const keyToOffset = new Map<string, number>();
   let retainedBytes = 0;
 
@@ -535,7 +535,7 @@ export function jsonToCellEntries(
       'retained_bytes',
     );
     const offset = keys.length;
-    keys.push(key);
+    keys[offset] = key;
     keyToOffset.set(key, offset);
 
     return offset;
@@ -558,7 +558,7 @@ export function jsonToCellEntries(
 
   if (dataLength === 0) return [];
 
-  const entries: NativeJsCellEntry[] = [];
+  const entries = new OwnElements<NativeJsCellEntry>();
   let cellCount = 0;
 
   for (let rowOffset = 0; rowOffset < dataLength; rowOffset++) {
@@ -596,10 +596,10 @@ export function jsonToCellEntries(
         limits.maxRetainedBytes,
         'retained_bytes',
       );
-      entries.push({
+      entries[entries.length] = {
         cell,
         value: snapshot.value,
-      });
+      };
     }
   }
 
@@ -620,7 +620,7 @@ export function jsonToCellEntries(
         limits.maxRetainedBytes,
         'retained_bytes',
       );
-      entries.push({ cell, value: key });
+      entries[entries.length] = { cell, value: key };
     }
   }
 
