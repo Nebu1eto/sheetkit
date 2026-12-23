@@ -13,9 +13,11 @@ use crate::date_serial::{
 };
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
-use crate::formula::functions::conversion::{checked_trunc_i32, checked_trunc_i64};
-use crate::formula::functions::{check_arg_count, range_arg};
+use crate::formula::eval::{coerce_to_string, Evaluator};
+use crate::formula::functions::conversion::{
+    checked_trunc_i32, checked_trunc_i64, plain_number, text_date_time, text_number,
+};
+use crate::formula::functions::{cell_value_as_text, check_arg_count, range_arg};
 
 /// One past the largest Excel date serial (9999-12-31 23:59:59) in the 1900
 /// system.
@@ -55,7 +57,7 @@ fn serial_time(serial: f64, system: DateSystem) -> Option<(u32, u32, u32)> {
 /// for a number outside `system` once its time is rounded, and otherwise
 /// #VALUE!, as for text that spells a date after 9999.
 fn no_date_error(value: &CellValue, system: DateSystem) -> CellValue {
-    match coerce_to_number(value) {
+    match to_serial(value, system) {
         Ok(serial) if !is_date_serial(carry_midnight(serial), system) => num_error(),
         _ => CellValue::Error("#VALUE!".to_string()),
     }
@@ -66,18 +68,18 @@ fn to_serial(v: &CellValue, system: DateSystem) -> std::result::Result<f64, Cell
     match v {
         CellValue::Number(n) => Ok(*n),
         CellValue::Date(n) => Ok(*n),
-        CellValue::String(s) => coerce_to_number(v)
-            .ok()
-            .or_else(|| date_text_serial(s, system))
-            .ok_or_else(|| CellValue::Error("#VALUE!".to_string())),
+        CellValue::String(_) | CellValue::RichString(_) => {
+            text_number(&cell_value_as_text(v), system)
+                .ok_or_else(|| CellValue::Error("#VALUE!".to_string()))
+        }
         CellValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         CellValue::Empty => Ok(0.0),
         _ => Err(CellValue::Error("#VALUE!".to_string())),
     }
 }
 
-/// The serial in `system` of the date that `text` spells, as DATEVALUE reads
-/// it, or `None` when it is not a date or one before a 1904 system.
+/// The serial in `system` of the date that the text of a criterion or a holiday
+/// spells, or `None` when it is not a date or one before a 1904 system.
 ///
 /// 1900-02-29 is serial 60 of the 1900 system.
 pub(super) fn date_text_serial(text: &str, system: DateSystem) -> Option<f64> {
@@ -175,6 +177,22 @@ fn last_day_of_month(year: i32, month: u32) -> u32 {
 /// How WORKDAY or NETWORKDAYS converts a date argument or a holiday.
 pub(super) type ToSerialDay = fn(&CellValue, DateSystem) -> std::result::Result<i64, CellValue>;
 
+/// The day of the start or end argument `value` of WORKDAY or NETWORKDAYS, of
+/// which `to_day` converts the number. Text may have any form that
+/// [`text_number`] reads.
+fn start_or_end_serial(
+    value: &CellValue,
+    system: DateSystem,
+    to_day: ToSerialDay,
+) -> std::result::Result<i64, CellValue> {
+    match value {
+        CellValue::String(_) | CellValue::RichString(_) => {
+            to_day(&CellValue::Number(to_serial(value, system)?), system)
+        }
+        _ => to_day(value, system),
+    }
+}
+
 /// [`workday_serial`] with the errors of NETWORKDAYS: those of
 /// [`no_date_error`].
 fn networkday_serial(value: &CellValue, system: DateSystem) -> std::result::Result<i64, CellValue> {
@@ -195,6 +213,9 @@ fn weekday_count(start: i64, end: i64) -> i64 {
 /// of the 1900 system, whose weekdays [`is_serial_weekday`] knows, also for a
 /// `value` of the 1904 system.
 ///
+/// Text counts only as a plain number or a date, since holidays are read from
+/// cells; [`start_or_end_serial`] reads the other forms.
+///
 /// Error values propagate, unconvertible text returns `#VALUE!`, and
 /// negative, non-finite, or post-9999 serials return `#NUM!`.
 pub(super) fn workday_serial(
@@ -204,7 +225,13 @@ pub(super) fn workday_serial(
     if let CellValue::Error(error) = value {
         return Err(CellValue::Error(error.clone()));
     }
-    let serial = to_serial(value, system)?;
+    let serial = match value {
+        CellValue::String(text) => plain_number(text)
+            .or_else(|| date_text_serial(text, system))
+            .ok_or_else(|| CellValue::Error("#VALUE!".to_string()))?,
+        CellValue::RichString(_) => return Err(CellValue::Error("#VALUE!".to_string())),
+        _ => to_serial(value, system)?,
+    };
     if !is_date_serial(serial, system) {
         return Err(num_error());
     }
@@ -285,9 +312,9 @@ fn holiday_serials(
 /// system) or after 9999-12-31.
 pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATE", args, 3, 3)?;
-    let year = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let month = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let day = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let year = ctx.eval_number(&args[0])?;
+    let month = ctx.eval_number(&args[1])?;
+    let day = ctx.eval_number(&args[2])?;
     let (Some(year), Some(month), Some(day)) = (
         checked_trunc_i32(year),
         checked_trunc_i32(month),
@@ -295,9 +322,11 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     ) else {
         return Ok(num_error());
     };
-    if !(0..=MAX_EXCEL_YEAR).contains(&year) {
+    if !(0..=MAX_EXCEL_YEAR).contains(&year) || i16::try_from(month).is_err() {
         return Ok(num_error());
     }
+    // Excel counts every day outside the 16-bit integers as the largest one.
+    let day = i16::try_from(day).unwrap_or(i16::MAX);
     let adj_year = if year < 1900 { year + 1900 } else { year };
 
     let system = ctx.date_system();
@@ -537,7 +566,7 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_edate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EDATE", args, 2, 2)?;
     let v = ctx.eval_expr(&args[0])?;
-    let months = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let months = ctx.eval_number(&args[1])?;
     let Some(months) = checked_trunc_i32(months) else {
         return Ok(num_error());
     };
@@ -572,7 +601,7 @@ pub fn fn_edate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_eomonth(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EOMONTH", args, 2, 2)?;
     let v = ctx.eval_expr(&args[0])?;
-    let months = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let months = ctx.eval_number(&args[1])?;
     let Some(months) = checked_trunc_i32(months) else {
         return Ok(num_error());
     };
@@ -601,8 +630,8 @@ pub fn fn_eomonth(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_datevalue(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATEVALUE", args, 1, 1)?;
     let text = coerce_to_string(&ctx.eval_expr(&args[0])?);
-    match date_text_serial(&text, ctx.date_system()) {
-        Some(serial) => Ok(CellValue::Date(serial)),
+    match text_date_time(&text, ctx.date_system()) {
+        Some(serial) => Ok(CellValue::Date(serial.floor())),
         None => Ok(CellValue::Error("#VALUE!".to_string())),
     }
 }
@@ -615,7 +644,7 @@ pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WEEKDAY", args, 1, 2)?;
     let v = ctx.eval_expr(&args[0])?;
     let return_type = if args.len() > 1 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+        let value = ctx.eval_number(&args[1])?;
         let Some(return_type) = checked_trunc_i32(value) else {
             return Ok(num_error());
         };
@@ -653,7 +682,7 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WEEKNUM", args, 1, 2)?;
     let v = ctx.eval_expr(&args[0])?;
     let return_type = if args.len() > 1 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+        let value = ctx.eval_number(&args[1])?;
         let Some(return_type) = checked_trunc_i32(value) else {
             return Ok(num_error());
         };
@@ -703,11 +732,12 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NETWORKDAYS(start_date, end_date, \[holidays\]) - working days between two dates.
 pub fn fn_networkdays(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NETWORKDAYS", args, 2, 3)?;
-    let d1 = match networkday_serial(&ctx.eval_expr(&args[0])?, ctx.date_system()) {
+    let system = ctx.date_system();
+    let d1 = match start_or_end_serial(&ctx.eval_expr(&args[0])?, system, networkday_serial) {
         Ok(date) => date,
         Err(error) => return Ok(error),
     };
-    let d2 = match networkday_serial(&ctx.eval_expr(&args[1])?, ctx.date_system()) {
+    let d2 = match start_or_end_serial(&ctx.eval_expr(&args[1])?, system, networkday_serial) {
         Ok(date) => date,
         Err(error) => return Ok(error),
     };
@@ -741,11 +771,11 @@ pub fn fn_networkdays(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_workday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WORKDAY", args, 2, 3)?;
     let system = ctx.date_system();
-    let start = match workday_serial(&ctx.eval_expr(&args[0])?, system) {
+    let start = match start_or_end_serial(&ctx.eval_expr(&args[0])?, system, workday_serial) {
         Ok(serial) => serial,
         Err(error) => return Ok(error),
     };
-    let days = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let days = ctx.eval_number(&args[1])?;
     let Some(days) = checked_trunc_i64(days, i64::MIN, i64::MAX) else {
         return Ok(num_error());
     };
@@ -856,38 +886,32 @@ mod tests {
             ("DATE(9999,-120000,1)", num.clone()),
             ("DATE(0,-3168515,1)", num.clone()),
             ("DATE(0,-3168527,1)", num.clone()),
-            ("DATE(1900,1,-96439785)", num.clone()),
+            ("DATE(1900,1,-96439785)", CellValue::Date(32_767.0)),
             ("DATE(1900,4800001,-146096999)", num.clone()),
-            ("DATE(1900,-4799999,146097001)", num.clone()),
-            ("DATE(2024,1,-2147483648)", num),
+            ("DATE(1900,-4799999,146097001)", num),
+            ("DATE(2024,1,-2147483648)", CellValue::Date(78_058.0)),
         ] {
             assert_eq!(eval(formula), expected, "{formula}");
         }
     }
 
     #[test]
-    fn test_date_text_after_9999_matches_sheetkit_1_0() {
-        let num = CellValue::Error("#NUM!".to_string());
+    fn date_text_outside_1900_through_9999_is_no_date() {
         let value_error = CellValue::Error("#VALUE!".to_string());
-        for (formula, expected) in [
-            ("DATEVALUE(\"+10000-01-01\")", CellValue::Date(2_958_466.0)),
-            ("DATEVALUE(\"6/1/+10000\")", CellValue::Date(2_958_618.0)),
-            (
-                "DATEVALUE(\"+262142-12-31\")",
-                CellValue::Date(95_051_805.0),
-            ),
-            (
-                "DATEVALUE(\"-262143-01-01\")",
-                CellValue::Date(-96_439_724.0),
-            ),
-            ("DATEVALUE(\"6/1/24\")", CellValue::Date(-685_042.0)),
-            ("EDATE(\"+10000-01-01\",0)", num.clone()),
-            ("EOMONTH(\"+10000-01-01\",0)", num.clone()),
-            ("WORKDAY(\"+10000-01-01\",1)", num),
-            ("YEAR(\"+10000-01-01\")", value_error.clone()),
-            ("NETWORKDAYS(\"+10000-01-01\",1)", value_error),
+        for formula in [
+            "DATEVALUE(\"+10000-01-01\")",
+            "DATEVALUE(\"6/1/+10000\")",
+            "DATEVALUE(\"+262142-12-31\")",
+            "DATEVALUE(\"-262143-01-01\")",
+            "DATEVALUE(\"1899-12-31\")",
+            "DATEVALUE(\"6/1/24\")",
+            "EDATE(\"+10000-01-01\",0)",
+            "EOMONTH(\"+10000-01-01\",0)",
+            "WORKDAY(\"+10000-01-01\",1)",
+            "YEAR(\"+10000-01-01\")",
+            "NETWORKDAYS(\"+10000-01-01\",1)",
         ] {
-            assert_eq!(eval(formula), expected, "{formula}");
+            assert_eq!(eval(formula), value_error, "{formula}");
         }
     }
 

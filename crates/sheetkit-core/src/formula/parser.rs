@@ -11,6 +11,8 @@
 //! 6. Unary (+, -, %)
 //! 7. Primary (literals, references, functions, parens)
 
+use std::borrow::Cow;
+
 use nom::{
     branch::alt,
     bytes::complete::{tag, tag_no_case, take_while1},
@@ -869,7 +871,8 @@ fn parse_primary_after_nested(input: &str) -> IResult<&str, Expr> {
 }
 
 /// Parse a numeric literal (integer, decimal, or scientific notation).
-/// The integer part may be left out, as in `.5`.
+/// The integer part may be left out, as in `.5`. Digits after the 15th
+/// significant one count as 0.
 fn parse_number_literal(input: &str) -> IResult<&str, Expr> {
     let digits = |input| take_while1::<_, &str, _>(|c: char| c.is_ascii_digit())(input);
     let (input, num_str) = recognize(pair(
@@ -879,10 +882,199 @@ fn parse_number_literal(input: &str) -> IResult<&str, Expr> {
         )),
         opt(tuple((one_of("eE"), opt(one_of("+-")), digits))),
     ))(input)?;
-    let n: f64 = num_str.parse().map_err(|_| {
+    let n: f64 = cut_to_15_digits(num_str).parse().map_err(|_| {
         nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Float))
     })?;
     Ok((input, Expr::Number(n)))
+}
+
+/// `literal` with every digit after the 15th significant one of its mantissa
+/// replaced by 0, which is how Excel reads the numbers of a formula.
+fn cut_to_15_digits(literal: &str) -> Cow<'_, str> {
+    if literal.len() <= 15 {
+        return Cow::Borrowed(literal);
+    }
+    let mantissa = literal.find(['e', 'E']).unwrap_or(literal.len());
+    let mut digits = 0;
+    for (at, byte) in literal[..mantissa].bytes().enumerate() {
+        if byte == b'.' || (digits == 0 && byte == b'0') {
+            continue;
+        }
+        digits += 1;
+        if digits > 15 {
+            let zeros = literal[at..mantissa]
+                .chars()
+                .map(|c| if c == '.' { c } else { '0' });
+            let mut cut = literal[..at].to_string();
+            cut.extend(zeros);
+            cut.push_str(&literal[mantissa..]);
+            return Cow::Owned(cut);
+        }
+    }
+    Cow::Borrowed(literal)
+}
+
+/// Smallest decimal exponent of a number in a formula that Excel opens.
+const MIN_LITERAL_EXPONENT: i64 = -309;
+/// Largest decimal exponent of a number in a formula that Excel opens.
+const MAX_LITERAL_EXPONENT: i64 = 307;
+
+/// Rejects formula text for a cell that holds a number whose decimal exponent
+/// Excel does not read, such as `1E308`: Excel reports a file with such a
+/// formula as damaged.
+///
+/// Scans the text instead of parsing it, because cells also store formulas
+/// that this crate does not calculate. Quoted text, names, references, and the
+/// text in brackets are passed over.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidArgument`] naming the first such number.
+pub(crate) fn check_literal_exponents(formula: &str) -> Result<()> {
+    let bytes = formula.as_bytes();
+    if !may_exceed_exponents(bytes) {
+        return Ok(());
+    }
+    let is_word = |byte: &u8| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'.' | b'$' | b'?' | b'\\')
+            || !byte.is_ascii()
+    };
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        let rest = &bytes[at..];
+        at += match byte {
+            b'"' | b'\'' => {
+                let closing = rest[1..].iter().position(|next| next == byte);
+                closing.map_or(rest.len(), |closing| closing + 2)
+            }
+            b'[' => bracketed_len(rest),
+            _ if is_word(byte) => {
+                let literal = literal_len(rest);
+                let word = rest.iter().take_while(|byte| is_word(byte)).count();
+                // A longer word is a name, and one before `!` a sheet.
+                if word <= literal && rest.get(literal) != Some(&b'!') {
+                    check_literal_exponent(&formula[at..at + literal])?;
+                }
+                word.max(literal)
+            }
+            _ => 1,
+        };
+    }
+    Ok(())
+}
+
+/// Whether a formula could hold a number outside the exponents that Excel
+/// reads: only a long one, or one with an exponent of three digits, can.
+#[inline]
+fn may_exceed_exponents(formula: &[u8]) -> bool {
+    /// A number with an exponent of two digits needs more characters.
+    const MIN_LONG_LITERAL: usize = 200;
+    // Without an early exit the search compiles to vector instructions, and
+    // every formula that is written passes it.
+    let has_exponent = formula
+        .iter()
+        .fold(false, |found, byte| found | (byte | 0x20 == b'e'));
+    formula.len() >= MIN_LONG_LITERAL || (has_exponent && has_long_exponent(formula))
+}
+
+/// Whether an E after a digit or decimal point starts an exponent of at least
+/// three digits.
+fn has_long_exponent(formula: &[u8]) -> bool {
+    formula.windows(2).enumerate().any(|(at, pair)| {
+        if !matches!(pair, [b'0'..=b'9' | b'.', b'e' | b'E']) {
+            return false;
+        }
+        let exponent = &formula[at + 2..];
+        let digits = exponent.strip_prefix(b"-").unwrap_or(exponent);
+        let digits = digits.strip_prefix(b"+").unwrap_or(digits);
+        digits.len() >= 3 && digits[..3].iter().all(u8::is_ascii_digit)
+    })
+}
+
+/// Length of the bracketed text that `text` starts with, in which `'` escapes
+/// the next character, or all of it when no bracket closes it.
+fn bracketed_len(text: &[u8]) -> usize {
+    let mut depth = 0usize;
+    let mut bytes = text.iter().enumerate();
+    while let Some((at, byte)) = bytes.next() {
+        match byte {
+            b'\'' => {
+                bytes.next();
+            }
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Length of the number, with its exponent, that `text` starts with, or 0.
+fn literal_len(text: &[u8]) -> usize {
+    let digits = |from: usize| {
+        text[from..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    let whole = digits(0);
+    let mut end = whole;
+    if text.get(end) == Some(&b'.') {
+        end += 1 + digits(end + 1);
+    }
+    if end == whole + 1 && whole == 0 {
+        return 0;
+    }
+    if end > 0 && matches!(text.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(text.get(end + 1), Some(b'+' | b'-')));
+        let exponent = digits((end + 1 + sign).min(text.len()));
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    end
+}
+
+/// Rejects the number `literal` when its first significant digit has a decimal
+/// exponent that Excel does not read. For 0 that is one below the exponent as
+/// written.
+fn check_literal_exponent(literal: &str) -> Result<()> {
+    let (mantissa, exponent) = literal.split_once(['e', 'E']).unwrap_or((literal, "0"));
+    let (negative, digits) = match exponent.as_bytes().first() {
+        Some(b'-') => (true, &exponent[1..]),
+        Some(b'+') => (false, &exponent[1..]),
+        _ => (false, exponent),
+    };
+    let size = digits.bytes().fold(0i64, |size, digit| {
+        size.saturating_mul(10)
+            .saturating_add(i64::from(digit - b'0'))
+    });
+    let written = if negative { -size } else { size };
+    let whole = mantissa.find('.').unwrap_or(mantissa.len());
+    let first = mantissa.find(|c| matches!(c, '1'..='9'));
+    let shift = first.map_or(-1, |at| {
+        // The digits before the point count up from it, those after it down.
+        let (at, whole) = (at as i64, whole as i64);
+        if at < whole {
+            whole - at - 1
+        } else {
+            whole - at
+        }
+    });
+    if (MIN_LITERAL_EXPONENT..=MAX_LITERAL_EXPONENT).contains(&written.saturating_add(shift)) {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument(format!(
+        "Excel cannot open a formula with the number {}: its decimal exponent must be from \
+         {MIN_LITERAL_EXPONENT} to {MAX_LITERAL_EXPONENT}",
+        Echo(literal)
+    )))
 }
 
 /// Parse a string literal with `"` delimiters. `""` is an escaped quote (Excel convention).
@@ -1271,6 +1463,92 @@ fn parse_paren_expr(input: &str) -> IResult<&str, Expr> {
 mod tests {
     use super::*;
     use crate::formula::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
+
+    #[test]
+    fn numbers_are_cut_after_15_significant_digits() {
+        for (literal, number) in [
+            ("1.4999999999999998", 1.499_999_999_999_99),
+            ("123456789012345678", 123_456_789_012_345_000.0),
+            ("1234567890123456.75", 1_234_567_890_123_450.0),
+            ("0.00012345678901234567", 0.000_123_456_789_012_345),
+            ("1.23456789012345678E+20", 1.234_567_890_123_45E20),
+            ("999999999999999", 999_999_999_999_999.0),
+            ("000000000000000001.5", 1.5),
+            (".1234567890123456", 0.123_456_789_012_345),
+        ] {
+            assert_eq!(parse_formula(literal).unwrap(), Expr::Number(number));
+        }
+    }
+
+    #[test]
+    fn literals_outside_the_exponents_of_excel_are_found() {
+        let long_zero = format!("0.{}1", "0".repeat(309));
+        let long_number = "1".repeat(309);
+        for refused in [
+            "1E308",
+            "-1E308",
+            "1.7976931348623157E308",
+            "2e+308",
+            "10E307",
+            "0.1E309",
+            "0E400",
+            "1E-310",
+            "9.9E-310",
+            "10E-311",
+            "0.0000001E-305",
+            "1E-0310",
+            "0E-309",
+            "0E-310",
+            "0E-400",
+            "1E99999999999999999999",
+            ".5E309",
+            "5.E308",
+            "{1,1E308}",
+            "\"1\"&1E308",
+            "IF(A1>1E308,'1E308'!A1,1)",
+            "Table1[[#This Row],[a'[]]]+1E308",
+            &long_zero,
+            &long_number,
+        ] {
+            assert!(
+                matches!(
+                    check_literal_exponents(refused),
+                    Err(Error::InvalidArgument(_))
+                ),
+                "{refused}"
+            );
+        }
+        let long_text = format!("\"{long_number}\"&A1");
+        for accepted in [
+            "9.99999999999999E307",
+            "9.999999999999999E307",
+            "0.1E308",
+            "0E308",
+            "0E307",
+            "1E0307",
+            "1E-309",
+            "5E-309",
+            "100E-311",
+            "2.2250738585072014E-308",
+            "\"1E308\"",
+            "\"a\"\"1E308\"",
+            "'1E308'!A1",
+            "'It''s 1E308'!A1",
+            "1E308!A1",
+            "AE308+$E$308",
+            "X1E308+_1E308",
+            "Table1[1E308]",
+            "Table1['[1E308]",
+            "[1E308.xlsx]Sheet1!A1",
+            "Table1[[#This Row],[1E308]]",
+            "\u{e9}1E308",
+            "1E+30+308",
+            "",
+            &long_text,
+        ] {
+            assert!(check_literal_exponents(accepted).is_ok(), "{accepted}");
+        }
+    }
 
     thread_local! {
         static ALL_PRIMARY_ALTERNATIVES: std::cell::Cell<bool> =

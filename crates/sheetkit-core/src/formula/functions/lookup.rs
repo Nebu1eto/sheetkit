@@ -7,8 +7,7 @@ use crate::formula::ast::{CellReference, Expr};
 use std::cmp::Ordering;
 
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_number, coerce_to_string, compare_keys, range_area, CellArea,
-    Evaluator, RangeView, Run,
+    blank_as_zero, coerce_to_string, compare_keys, range_area, CellArea, Evaluator, RangeView, Run,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
@@ -117,11 +116,11 @@ pub fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("VLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let col_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
+    let col_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
         match ctx.eval_expr(&args[3])? {
             CellValue::Bool(b) => b,
-            v => coerce_to_number(&v)? != 0.0,
+            v => ctx.number(&v)? != 0.0,
         }
     } else {
         true
@@ -153,11 +152,11 @@ pub fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("HLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let row_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
+    let row_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
         match ctx.eval_expr(&args[3])? {
             CellValue::Bool(b) => b,
-            v => coerce_to_number(&v)? != 0.0,
+            v => ctx.number(&v)? != 0.0,
         }
     } else {
         true
@@ -218,9 +217,9 @@ pub(crate) fn selected_positions(number: f64, first: u32, count: u64) -> Option<
 /// arguments `args` select, #VALUE! when one of them is negative, or #REF! when
 /// they lie outside it.
 fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<CellArea> {
-    let first = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let first = ctx.eval_number(&args[1])?;
     let (row, col) = if args.len() > 2 {
-        (first, coerce_to_number(&ctx.eval_expr(&args[2])?)?)
+        (first, ctx.eval_number(&args[2])?)
     } else if table.height() == 1 {
         (1.0, first)
     } else {
@@ -308,7 +307,7 @@ pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let match_type = if args.len() > 2 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+        let value = ctx.eval_number(&args[2])?;
         let Some(match_type) = checked_trunc_i32(value) else {
             return Ok(CellValue::Error("#N/A".to_string()));
         };
@@ -436,7 +435,7 @@ pub fn fn_columns(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// CHOOSE(index_num, value1, \[value2\], ...) - returns value at given index.
 pub fn fn_choose(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CHOOSE", args, 2, 255)?;
-    let index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[0])?)?).unwrap_or(0);
+    let index = checked_trunc_count(ctx.eval_number(&args[0])?).unwrap_or(0);
     if index < 1 || index >= args.len() {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
@@ -479,8 +478,8 @@ fn sheet_name_needs_quotes(name: &str) -> bool {
 /// quoted where Excel's ADDRESS quotes it.
 pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ADDRESS", args, 2, 5)?;
-    let row = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let col = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let row = ctx.eval_number(&args[0])?;
+    let col = ctx.eval_number(&args[1])?;
     let (Some(row), Some(col)) = (
         checked_trunc_i64(row, 0, i64::from(u32::MAX)),
         checked_trunc_i64(col, 0, i64::from(u32::MAX)),
@@ -491,7 +490,7 @@ pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     let abs_num = if args.len() > 2 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+        let value = ctx.eval_number(&args[2])?;
         let Some(abs_num) = checked_trunc_i32(value) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
@@ -503,7 +502,7 @@ pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let a1 = if args.len() > 3 {
         match ctx.eval_expr(&args[3])? {
             CellValue::Bool(b) => b,
-            v => coerce_to_number(&v)? != 0.0,
+            v => ctx.number(&v)? != 0.0,
         }
     } else {
         true

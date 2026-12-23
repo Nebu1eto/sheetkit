@@ -713,6 +713,9 @@ pub struct Evaluator<'a> {
     /// Whether a direct argument of the function being called was a range
     /// it rejects.
     rejected_range: bool,
+    /// Whether the next operator run is a whole formula that ends in `+` or
+    /// `-`; see [`settled_sum`].
+    whole_sum: bool,
     sheet_override: Option<String>,
     /// What each referenced formula being evaluated replaced: its cell,
     /// and the evaluation context to restore.
@@ -770,6 +773,7 @@ impl<'a> Evaluator<'a> {
             own_cell: None,
             direct_arguments: DirectArguments::NONE,
             rejected_range: false,
+            whole_sum: false,
             sheet_override: None,
             cell_contexts: Vec::new(),
             native_depth: 0,
@@ -792,6 +796,23 @@ impl<'a> Evaluator<'a> {
     /// The system of the date serials in this evaluation.
     pub(crate) fn date_system(&self) -> DateSystem {
         self.date_system
+    }
+
+    /// The number that the scalar argument `arg` of a function evaluates to.
+    #[inline(always)]
+    pub(crate) fn eval_number(&mut self, arg: &Expr) -> Result<f64> {
+        let value = self.eval_expr(arg)?;
+        self.number(&value)
+    }
+
+    /// [`coerce_to_number`] with the dates that text spells read as serials of
+    /// the workbook's date system.
+    #[inline]
+    pub(crate) fn number(&self, value: &CellValue) -> Result<f64> {
+        match value {
+            CellValue::Number(n) | CellValue::Date(n) => Ok(*n),
+            _ => number_in(value, self.date_system),
+        }
     }
 
     /// Evaluates the trees that `source`, the evaluator's provider, hands
@@ -908,6 +929,7 @@ impl<'a> Evaluator<'a> {
         self.too_deep = false;
         self.rooted = true;
         let mut result = loop {
+            self.whole_sum = is_sum(expr);
             match self.eval_expr(expr) {
                 Err(error) if !self.suspended.is_empty() => {
                     if let Err(error) = self.resolve_suspended(error) {
@@ -918,6 +940,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         self.rooted = false;
+        self.whole_sum = false;
         self.suspended.clear();
         self.trees.clear();
         self.eval_stack.clear();
@@ -1072,7 +1095,7 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => {
                     let v = self.eval_expr(arg)?;
-                    nums.push(coerce_to_number(&v)?);
+                    nums.push(self.number(&v)?);
                 }
             }
         }
@@ -1420,9 +1443,10 @@ impl<'a> Evaluator<'a> {
     /// every nested function call repeats, stays small.
     #[inline(never)]
     fn eval_operators(&mut self, root: &Expr, first: &Expr) -> Result<CellValue> {
+        let whole_sum = std::mem::take(&mut self.whole_sum);
         self.enter_native(OPERATOR_FRAME_WEIGHT)?;
         let depth = self.depth;
-        let result = self.eval_operator_run(root, first);
+        let result = self.eval_operator_run(root, first, whole_sum);
         if result.is_err() {
             self.depth = depth;
         }
@@ -1431,8 +1455,14 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The walk of [`eval_operators`](Self::eval_operators), leaving the
-    /// depth unspecified on an error.
-    fn eval_operator_run(&mut self, root: &Expr, first: &Expr) -> Result<CellValue> {
+    /// depth unspecified on an error. With `whole_sum`, `root` is a whole
+    /// formula whose result [`settled_sum`] gives.
+    fn eval_operator_run(
+        &mut self,
+        root: &Expr,
+        first: &Expr,
+        whole_sum: bool,
+    ) -> Result<CellValue> {
         let mut operators = InlineStack::new(root);
         let mut operand = first;
         while let Some(inner) = first_operand(operand) {
@@ -1442,11 +1472,11 @@ impl<'a> Evaluator<'a> {
         }
         let mut value = self.eval_expr(operand)?;
         while let Some(operator) = operators.pop() {
-            value = self.apply_operator(operator, value)?;
+            value = self.apply_operator(operator, value, false)?;
             value = self.charge_output(value)?;
             self.depth -= 1;
         }
-        self.apply_operator(root, value)
+        self.apply_operator(root, value, whole_sum)
     }
 
     /// The value of `operator` given the value of its first operand: the
@@ -1456,16 +1486,21 @@ impl<'a> Evaluator<'a> {
     /// [`eval_expr`](Self::eval_expr) and walked directly, so nesting on the
     /// right does not repeat the frame of `eval_expr` per level. A failure
     /// that belongs in the cell becomes the operator's error value here.
-    fn apply_operator(&mut self, operator: &Expr, first: CellValue) -> Result<CellValue> {
+    fn apply_operator(
+        &mut self,
+        operator: &Expr,
+        first: CellValue,
+        whole_sum: bool,
+    ) -> Result<CellValue> {
         match operator {
             Expr::BinaryOp { op, right, .. } => {
                 self.enter_native(RIGHT_OPERAND_FRAME_WEIGHT)?;
                 let rhs = self.eval_right_operand(right);
                 self.leave_native(RIGHT_OPERAND_FRAME_WEIGHT);
-                self.apply_binary(*op, first, rhs?)
+                self.apply_binary(*op, first, rhs?, whole_sum)
                     .or_else(error_into_value)
             }
-            Expr::UnaryOp { op, .. } => apply_unary(*op, first).or_else(error_into_value),
+            Expr::UnaryOp { op, .. } => self.apply_unary(*op, first).or_else(error_into_value),
             _ => Ok(first),
         }
     }
@@ -1589,6 +1624,7 @@ impl<'a> Evaluator<'a> {
             CellEntry::Value(value) => return Ok(value),
             CellEntry::Formula(parsed) => parsed,
         };
+        self.whole_sum = is_sum(&parsed);
         let result = self.eval_expr(&parsed);
         self.leave_cell(result, Some(&mut parsed))
     }
@@ -1750,14 +1786,29 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// The result of `lhs op rhs` for already evaluated operands. Kept out
-    /// of line so that its locals stay out of the frame of the operator walk.
+    /// The result of the unary `op` applied to the evaluated `value`.
+    fn apply_unary(&self, op: UnaryOperator, value: CellValue) -> Result<CellValue> {
+        if let CellValue::Error(ref e) = value {
+            return Ok(CellValue::Error(e.clone()));
+        }
+        let n = self.number(&value)?;
+        match op {
+            UnaryOperator::Neg => Ok(CellValue::Number(-n)),
+            UnaryOperator::Pos => Ok(CellValue::Number(n)),
+            UnaryOperator::Percent => Ok(CellValue::Number(n / 100.0)),
+        }
+    }
+
+    /// The result of `lhs op rhs` for already evaluated operands, settled by
+    /// [`settled_sum`] with `whole_sum`. Kept out of line so that its locals stay out
+    /// of the frame of the operator walk.
     #[inline(never)]
     fn apply_binary(
         &self,
         op: BinaryOperator,
         lhs: CellValue,
         rhs: CellValue,
+        whole_sum: bool,
     ) -> Result<CellValue> {
         // Propagate errors.
         if let CellValue::Error(ref e) = lhs {
@@ -1781,9 +1832,11 @@ impl<'a> Evaluator<'a> {
             | BinaryOperator::Mul
             | BinaryOperator::Div
             | BinaryOperator::Pow => {
-                let ln = coerce_to_number(&lhs)?;
-                let rn = coerce_to_number(&rhs)?;
+                let ln = self.number(&lhs)?;
+                let rn = self.number(&rhs)?;
                 let result = match op {
+                    BinaryOperator::Add if whole_sum => settled_sum(ln, rn),
+                    BinaryOperator::Sub if whole_sum => settled_sum(ln, -rn),
                     BinaryOperator::Add => ln + rn,
                     BinaryOperator::Sub => ln - rn,
                     BinaryOperator::Mul => ln * rn,
@@ -2076,7 +2129,8 @@ pub(crate) fn finite_number(value: f64) -> CellValue {
 
 /// `base` raised to `exponent` as Excel's `^` and POWER give it: 0^0 and
 /// results that are not real numbers or overflow are #NUM!, and 0 to a
-/// negative power is #DIV/0!.
+/// negative power is #DIV/0!. A negative base has a real result when the
+/// exponent is a whole number or the reciprocal of an odd one, such as 1/3.
 pub(crate) fn power(base: f64, exponent: f64) -> CellValue {
     if base == 0.0 && exponent < 0.0 {
         return CellValue::Error("#DIV/0!".to_string());
@@ -2084,7 +2138,44 @@ pub(crate) fn power(base: f64, exponent: f64) -> CellValue {
     if base == 0.0 && exponent == 0.0 {
         return CellValue::Error("#NUM!".to_string());
     }
+    if base < 0.0 && exponent.fract() != 0.0 && is_odd_reciprocal(exponent) {
+        return finite_number(-(-base).powf(exponent));
+    }
     finite_number(base.powf(exponent))
+}
+
+/// Whether `exponent` is 1 divided by an odd whole number, up to the error of
+/// an exponent written with 15 digits.
+fn is_odd_reciprocal(exponent: f64) -> bool {
+    let root = 1.0 / exponent;
+    let whole = root.round();
+    whole % 2.0 != 0.0 && (root - whole).abs() <= 1e-14 * whole.abs()
+}
+
+/// Whether `expr` is an addition or subtraction, not one in parentheses.
+fn is_sum(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::BinaryOp {
+            op: BinaryOperator::Add | BinaryOperator::Sub,
+            ..
+        }
+    )
+}
+
+/// `a + b`, or 0 when the two cancel out to a rounding error: when the binary
+/// exponent of the sum is at least 50 below that of the larger operand.
+///
+/// Excel does this for the operator that a formula ends in and for the results
+/// of SUM and AVERAGE, but not for the operators inside a formula.
+#[inline]
+pub(crate) fn settled_sum(a: f64, b: f64) -> f64 {
+    let exponent = |number: f64| (number.to_bits() >> 52) & 0x7ff;
+    let sum = a + b;
+    if exponent(sum) + 50 <= exponent(a).max(exponent(b)) {
+        return 0.0;
+    }
+    sum
 }
 
 /// The inner expression, operand, or left operand of a parenthesized,
@@ -2099,20 +2190,6 @@ fn first_operand(expr: &Expr) -> Option<&Expr> {
         _ => None,
     }
 }
-
-/// The result of the unary `op` applied to the evaluated `value`.
-fn apply_unary(op: UnaryOperator, value: CellValue) -> Result<CellValue> {
-    if let CellValue::Error(ref e) = value {
-        return Ok(CellValue::Error(e.clone()));
-    }
-    let n = coerce_to_number(&value)?;
-    match op {
-        UnaryOperator::Neg => Ok(CellValue::Number(-n)),
-        UnaryOperator::Pos => Ok(CellValue::Number(n)),
-        UnaryOperator::Percent => Ok(CellValue::Number(n / 100.0)),
-    }
-}
-
 /// The value a formula gives in a cell: a blank result reads as 0.
 pub(crate) fn blank_as_zero(value: CellValue) -> CellValue {
     match value {
@@ -2166,33 +2243,45 @@ pub fn reference_number(value: &CellValue) -> Option<f64> {
     }
 }
 
-/// Coerce a CellValue to f64. Booleans become 0/1, empty becomes 0,
-/// numeric strings are parsed. Other strings yield an error, also those that
-/// `f64` reads as NaN or an infinity, such as "nan", "inf", and "1e999".
+/// Coerce a CellValue to f64. Booleans become 0/1, empty becomes 0, and text
+/// becomes the number, percentage, amount in dollars, fraction, date, or time
+/// that it spells. Other text yields an error, also what `f64` reads as NaN or
+/// an infinity, such as "nan", "inf", and "1e999".
+///
+/// The forms of text do not depend on the computer: `.` is the decimal point,
+/// `,` groups thousands, and dates are `2024-01-31`, `01/31/2024`, or
+/// `31 Jan 2024`. A date becomes its serial in the 1900 date system.
 pub fn coerce_to_number(value: &CellValue) -> Result<f64> {
+    number_in(value, DateSystem::V1900)
+}
+
+/// [`coerce_to_number`] with dates as serials of `system`.
+fn number_in(value: &CellValue, system: DateSystem) -> Result<f64> {
     match value {
         CellValue::Number(n) => Ok(*n),
         CellValue::Date(n) => Ok(*n),
         CellValue::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         CellValue::Empty => Ok(0.0),
-        CellValue::String(s) => text_to_number(s),
+        CellValue::String(s) => text_to_number(s, system),
         CellValue::Error(e) => Err(Error::FormulaError(e.clone())),
         CellValue::Formula { result, .. } => {
             if let Some(ref inner) = result {
-                coerce_to_number(inner)
+                number_in(inner, system)
             } else {
                 Ok(0.0)
             }
         }
-        CellValue::RichString(runs) => text_to_number(&crate::rich_text::rich_text_to_plain(runs)),
+        CellValue::RichString(runs) => {
+            text_to_number(&crate::rich_text::rich_text_to_plain(runs), system)
+        }
     }
 }
 
 /// The finite number that `text` spells.
-fn text_to_number(text: &str) -> Result<f64> {
-    match text.parse::<f64>() {
-        Ok(number) if number.is_finite() => Ok(number),
-        _ => Err(Error::FormulaError(format!(
+fn text_to_number(text: &str, system: DateSystem) -> Result<f64> {
+    match functions::conversion::text_number(text, system) {
+        Some(number) => Ok(number),
+        None => Err(Error::FormulaError(format!(
             "cannot convert \"{}\" to number",
             Echo(text)
         ))),
@@ -2368,8 +2457,9 @@ pub(crate) fn compare_numbers(a: f64, b: f64) -> Ordering {
     snap15(a).partial_cmp(&snap15(b)).unwrap_or(Ordering::Equal)
 }
 
-/// Orders `a` and `b` by their characters after Unicode simple case folding,
-/// as [`compare_values`] orders text.
+/// Orders `a` and `b` by their characters after the folding of
+/// [`fold_character`], as [`compare_values`] orders text. An accented Latin
+/// letter sorts with its base letter, and after it where nothing else differs.
 ///
 /// Allocates nothing, so that a lookup range costs no copy per cell. Equal
 /// 8-byte words are skipped whole; characters are folded only from the first
@@ -2397,14 +2487,123 @@ pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
             // both texts.
             let start = (0..=index).rev().find(|&at| a.is_char_boundary(at));
             let start = start.unwrap_or(0);
-            return a[start..]
-                .chars()
-                .map(fold_case)
-                .cmp(b[start..].chars().map(fold_case));
+            return compare_folded(&a[start..], &b[start..]);
         }
         at = end;
     }
     left.len().cmp(&right.len())
+}
+
+/// The order of [`compare_text`] for texts with characters outside ASCII.
+fn compare_folded(a: &str, b: &str) -> Ordering {
+    let (mut left, mut right) = (folded(a), folded(b));
+    let mut accents = Ordering::Equal;
+    loop {
+        let (x, y) = match (left.next(), right.next()) {
+            (Some(x), Some(y)) => (x, y),
+            (None, None) => return accents,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        };
+        if x == y {
+            continue;
+        }
+        let letters = base_letter(x).cmp(&base_letter(y));
+        if letters.is_ne() {
+            return letters;
+        }
+        accents = accents.then(x.cmp(&y));
+    }
+}
+
+/// The characters of `text` after [`fold_character`].
+fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(|c| {
+        let (first, rest) = fold_character(c);
+        std::iter::once(first).chain(rest.iter().copied())
+    })
+}
+
+/// What Excel compares `c` as: the first character and the rest.
+///
+/// Besides letter case, it ignores the difference between the sharp s and
+/// "ss", Latin ligatures and their letters, full-width and half-width forms,
+/// and hiragana and katakana. A voiced kana is its base and a combining mark,
+/// as in half-width text.
+fn fold_character(c: char) -> (char, &'static [char]) {
+    const VOICED: &[char] = &['\u{3099}'];
+    const SEMI_VOICED: &[char] = &['\u{309a}'];
+    /// The full-width forms of U+FF61 to U+FF9F.
+    const WIDE: [char; 63] = [
+        '。', '「', '」', '、', '・', 'ヲ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ',
+        'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ',
+        'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ', 'ヘ',
+        'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ',
+        'ン', '\u{3099}', '\u{309a}',
+    ];
+    /// The character `offset` code points before `c`.
+    fn before(c: char, offset: u32) -> char {
+        char::from_u32(u32::from(c) - offset).unwrap_or(c)
+    }
+
+    let c = match c {
+        '\u{3041}'..='\u{3096}' | '\u{309d}'..='\u{309e}' => {
+            char::from_u32(u32::from(c) + 0x60).unwrap_or(c)
+        }
+        _ => c,
+    };
+    match c {
+        '\u{df}' | '\u{1e9e}' => ('s', &['s']),
+        '\u{fb00}' => ('f', &['f']),
+        '\u{fb01}' => ('f', &['i']),
+        '\u{fb02}' => ('f', &['l']),
+        '\u{fb03}' => ('f', &['f', 'i']),
+        '\u{fb04}' => ('f', &['f', 'l']),
+        '\u{fb05}' | '\u{fb06}' => ('s', &['t']),
+        '\u{3000}' => (' ', &[]),
+        '\u{ff01}'..='\u{ff5e}' => (before(c, 0xfee0).to_ascii_lowercase(), &[]),
+        '\u{ff61}'..='\u{ff9f}' => (WIDE[(u32::from(c) - 0xff61) as usize], &[]),
+        // From カ to ヂ the voiced kana have the even code points, from ヅ to
+        // ド the odd ones, and from ハ to ポ every base has two of them.
+        '\u{30ac}'..='\u{30c2}' if u32::from(c).is_multiple_of(2) => (before(c, 1), VOICED),
+        '\u{30c5}' | '\u{30c7}' | '\u{30c9}' => (before(c, 1), VOICED),
+        '\u{30cf}'..='\u{30dd}' => match (u32::from(c) - 0x30cf) % 3 {
+            1 => (before(c, 1), VOICED),
+            2 => (before(c, 2), SEMI_VOICED),
+            _ => (c, &[]),
+        },
+        '\u{30f4}' => ('ウ', VOICED),
+        '\u{30f7}'..='\u{30fa}' => (before(c, 8), VOICED),
+        '\u{30fe}' => (before(c, 1), VOICED),
+        _ => (fold_case(c), &[]),
+    }
+}
+
+/// The unaccented letter of the folded `c` in Latin-1 and Latin Extended-A, or
+/// `c` itself.
+fn base_letter(c: char) -> char {
+    match c {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' => 'h',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'İ' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => c,
+    }
 }
 
 /// The Unicode simple case folding of `c`.
@@ -3028,10 +3227,15 @@ mod tests {
                 _ => {}
             }
             let right: String = right.into_iter().collect();
+            // The accent counts only where nothing else differs.
+            let key = |text: &str| {
+                let text = text.to_lowercase();
+                (text.replace('\u{e9}', "e"), text)
+            };
             for (a, b) in [(&left, &right), (&right, &left)] {
                 assert_eq!(
                     compare_values(&CellValue::String(a.clone()), &CellValue::String(b.clone())),
-                    a.to_lowercase().cmp(&b.to_lowercase()),
+                    key(a).cmp(&key(b)),
                     "{a:?} vs {b:?}"
                 );
             }
@@ -3876,6 +4080,17 @@ mod tests {
             ("\u{b5}", "\u{3bc}"),
             ("\u{212a}elvin", "KELVIN"),
             ("prefix12\u{416}", "PREFIX12\u{436}"),
+            ("ss", "\u{df}"),
+            ("Stra\u{df}e", "STRASSE"),
+            ("s\u{df}", "\u{df}s"),
+            ("\u{fb03}", "FFI"),
+            ("\u{ff21}\u{ff11}\u{3000}\u{ff5e}", "a1 ~"),
+            ("ガギグ", "ｶﾞｷﾞｸﾞ"),
+            ("ヂヅデド", "ﾁﾞﾂﾞﾃﾞﾄﾞ"),
+            ("バパビピボポ", "ﾊﾞﾊﾟﾋﾞﾋﾟﾎﾞﾎﾟ"),
+            ("ヴー・。「ン」、ッ", "ｳﾞｰ･｡｢ﾝ｣､ｯ"),
+            ("がゔゞぱぁ", "ガヴヾパァ"),
+            ("ツテトナハホマ", "ﾂﾃﾄﾅﾊﾎﾏ"),
         ];
         for (a, b) in same {
             assert_eq!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
@@ -3884,11 +4099,28 @@ mod tests {
         for (a, b) in [
             ("i", "\u{131}"),
             ("i\u{307}", "\u{130}"),
-            ("ss", "\u{df}"),
+            ("s", "\u{df}"),
+            ("ae", "\u{e6}"),
+            ("カ", "ガ"),
+            ("ハ", "バ"),
+            ("バ", "パ"),
+            ("ッ", "ツ"),
             ("prefix12\u{436}", "PREFIX12\u{417}\u{416}"),
         ] {
             assert_ne!(compare_text(a, b), Ordering::Equal, "{a:?} {b:?}");
             assert_eq!(compare_text(a, b), compare_text(b, a).reverse());
+        }
+    }
+
+    #[test]
+    fn accented_letters_sort_with_their_base_letters() {
+        let sorted = [
+            "e", "\u{e9}", "ea", "\u{e9}a", "eb", "f", "\u{17a}", "\u{4e2d}",
+        ];
+        for (at, a) in sorted.iter().enumerate() {
+            for (other, b) in sorted.iter().enumerate() {
+                assert_eq!(compare_text(a, b), at.cmp(&other), "{a:?} {b:?}");
+            }
         }
     }
 

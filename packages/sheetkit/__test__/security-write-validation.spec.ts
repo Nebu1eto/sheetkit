@@ -66,6 +66,30 @@ describe('write validation', () => {
     }
   });
 
+  it('rejects formulas with a number that Excel cannot read on every write path', () => {
+    const wb = new Workbook();
+    const refused = 'IF(A9>1E308,1,0)';
+    const accepted = 'IF(A9>9.99999999999999E307,1,0)';
+
+    const message =
+      'Excel cannot open a formula with the number 1E308: ' +
+      'its decimal exponent must be from -309 to 307';
+
+    const value: FormulaValue = { type: 'formula', formula: refused };
+
+    expect(writeEverywhere(wb, value, value)).toEqual(ALL_REJECTED);
+    expect(() => wb.setCellValue('Sheet1', 'A1', value)).toThrow(message);
+    expect(() => wb.setCellFormula('Sheet1', 'A1', refused)).toThrow(message);
+    expect(() => wb.fillFormula('Sheet1', 'A1:A3', refused)).toThrow(message);
+    expect(() => wb.setSheetData('Sheet1', [[value]])).toThrow(message);
+    expect(() => wb.newStreamWriter('S').writeRow(1, [value])).toThrow(message);
+    expect(wb.getRows('Sheet1')).toEqual([]);
+
+    wb.setCellFormula('Sheet1', 'A1', accepted);
+    expect(wb.getCellValue('Sheet1', 'A1')).toEqual({ type: 'formula', formula: accepted });
+    expect(wb.evaluateFormula('Sheet1', '1E308/1E308')).toBe(1);
+  });
+
   it('rejects non-finite layout numbers', () => {
     const wb = new Workbook();
 

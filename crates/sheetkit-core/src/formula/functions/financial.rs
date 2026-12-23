@@ -5,7 +5,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, Evaluator};
+use crate::formula::eval::Evaluator;
 use crate::formula::functions::conversion::checked_trunc_i32;
 use crate::formula::functions::{check_arg_count, finite_number_or_num_error};
 
@@ -22,18 +22,18 @@ fn optional_i32_arg(
     if args.len() <= index {
         return Ok(Some(default));
     }
-    let value = coerce_to_number(&ctx.eval_expr(&args[index])?)?;
+    let value = ctx.eval_number(&args[index])?;
     Ok(checked_trunc_i32(value))
 }
 
 /// FV(rate, nper, pmt, \[pv\], \[type\])
 pub fn fn_fv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FV", args, 3, 5)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pmt = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let nper = ctx.eval_number(&args[1])?;
+    let pmt = ctx.eval_number(&args[2])?;
     let pv = if args.len() > 3 {
-        coerce_to_number(&ctx.eval_expr(&args[3])?)?
+        ctx.eval_number(&args[3])?
     } else {
         0.0
     };
@@ -47,11 +47,11 @@ pub fn fn_fv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// PV(rate, nper, pmt, \[fv\], \[type\])
 pub fn fn_pv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("PV", args, 3, 5)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pmt = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let nper = ctx.eval_number(&args[1])?;
+    let pmt = ctx.eval_number(&args[2])?;
     let fv = if args.len() > 3 {
-        coerce_to_number(&ctx.eval_expr(&args[3])?)?
+        ctx.eval_number(&args[3])?
     } else {
         0.0
     };
@@ -65,7 +65,7 @@ pub fn fn_pv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NPV(rate, value1, \[value2\], ...)
 pub fn fn_npv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NPV", args, 2, 255)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let rate = ctx.eval_number(&args[0])?;
     let values = ctx.collect_numbers(&args[1..])?;
     let mut npv = 0.0;
     for (i, v) in values.iter().enumerate() {
@@ -79,7 +79,7 @@ pub fn fn_irr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IRR", args, 1, 2)?;
     let values = ctx.collect_numbers(&args[0..1])?;
     let guess = if args.len() > 1 {
-        coerce_to_number(&ctx.eval_expr(&args[1])?)?
+        ctx.eval_number(&args[1])?
     } else {
         0.1
     };
@@ -92,11 +92,11 @@ pub fn fn_irr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// PMT(rate, nper, pv, \[fv\], \[type\])
 pub fn fn_pmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("PMT", args, 3, 5)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let nper = ctx.eval_number(&args[1])?;
+    let pv = ctx.eval_number(&args[2])?;
     let fv = if args.len() > 3 {
-        coerce_to_number(&ctx.eval_expr(&args[3])?)?
+        ctx.eval_number(&args[3])?
     } else {
         0.0
     };
@@ -110,12 +110,12 @@ pub fn fn_pmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// IPMT(rate, per, nper, pv, \[fv\], \[type\])
 pub fn fn_ipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IPMT", args, 4, 6)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let per = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let per = ctx.eval_number(&args[1])?;
+    let nper = ctx.eval_number(&args[2])?;
+    let pv = ctx.eval_number(&args[3])?;
     let fv = if args.len() > 4 {
-        coerce_to_number(&ctx.eval_expr(&args[4])?)?
+        ctx.eval_number(&args[4])?
     } else {
         0.0
     };
@@ -132,12 +132,12 @@ pub fn fn_ipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// PPMT(rate, per, nper, pv, \[fv\], \[type\])
 pub fn fn_ppmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("PPMT", args, 4, 6)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let per = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let per = ctx.eval_number(&args[1])?;
+    let nper = ctx.eval_number(&args[2])?;
+    let pv = ctx.eval_number(&args[3])?;
     let fv = if args.len() > 4 {
-        coerce_to_number(&ctx.eval_expr(&args[4])?)?
+        ctx.eval_number(&args[4])?
     } else {
         0.0
     };
@@ -155,11 +155,11 @@ pub fn fn_ppmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// RATE(nper, pmt, pv, \[fv\], \[type\], \[guess\])
 pub fn fn_rate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RATE", args, 3, 6)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let pmt = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let nper = ctx.eval_number(&args[0])?;
+    let pmt = ctx.eval_number(&args[1])?;
+    let pv = ctx.eval_number(&args[2])?;
     let fv = if args.len() > 3 {
-        coerce_to_number(&ctx.eval_expr(&args[3])?)?
+        ctx.eval_number(&args[3])?
     } else {
         0.0
     };
@@ -167,7 +167,7 @@ pub fn fn_rate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
     let guess = if args.len() > 5 {
-        coerce_to_number(&ctx.eval_expr(&args[5])?)?
+        ctx.eval_number(&args[5])?
     } else {
         0.1
     };
@@ -180,11 +180,11 @@ pub fn fn_rate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NPER(rate, pmt, pv, \[fv\], \[type\])
 pub fn fn_nper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NPER", args, 3, 5)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let pmt = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let pmt = ctx.eval_number(&args[1])?;
+    let pv = ctx.eval_number(&args[2])?;
     let fv = if args.len() > 3 {
-        coerce_to_number(&ctx.eval_expr(&args[3])?)?
+        ctx.eval_number(&args[3])?
     } else {
         0.0
     };
@@ -212,12 +212,12 @@ pub fn fn_nper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DB(cost, salvage, life, period, \[month\])
 pub fn fn_db(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DB", args, 4, 5)?;
-    let cost = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let salvage = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let life_value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let period_value = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+    let cost = ctx.eval_number(&args[0])?;
+    let salvage = ctx.eval_number(&args[1])?;
+    let life_value = ctx.eval_number(&args[2])?;
+    let period_value = ctx.eval_number(&args[3])?;
     let month_value = if args.len() > 4 {
-        coerce_to_number(&ctx.eval_expr(&args[4])?)?
+        ctx.eval_number(&args[4])?
     } else {
         12.0
     };
@@ -281,12 +281,12 @@ pub fn fn_db(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DDB(cost, salvage, life, period, \[factor\])
 pub fn fn_ddb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DDB", args, 4, 5)?;
-    let cost = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let salvage = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let life = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let period = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+    let cost = ctx.eval_number(&args[0])?;
+    let salvage = ctx.eval_number(&args[1])?;
+    let life = ctx.eval_number(&args[2])?;
+    let period = ctx.eval_number(&args[3])?;
     let factor = if args.len() > 4 {
-        coerce_to_number(&ctx.eval_expr(&args[4])?)?
+        ctx.eval_number(&args[4])?
     } else {
         2.0
     };
@@ -336,9 +336,9 @@ pub fn fn_ddb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// SLN(cost, salvage, life)
 pub fn fn_sln(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SLN", args, 3, 3)?;
-    let cost = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let salvage = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let life = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let cost = ctx.eval_number(&args[0])?;
+    let salvage = ctx.eval_number(&args[1])?;
+    let life = ctx.eval_number(&args[2])?;
     if life == 0.0 {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
@@ -348,10 +348,10 @@ pub fn fn_sln(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// SYD(cost, salvage, life, per)
 pub fn fn_syd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SYD", args, 4, 4)?;
-    let cost = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let salvage = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let life = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let per = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+    let cost = ctx.eval_number(&args[0])?;
+    let salvage = ctx.eval_number(&args[1])?;
+    let life = ctx.eval_number(&args[2])?;
+    let per = ctx.eval_number(&args[3])?;
     if life <= 0.0 || per <= 0.0 || per > life {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -363,7 +363,7 @@ pub fn fn_syd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// EFFECT(nominal_rate, npery)
 pub fn fn_effect(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EFFECT", args, 2, 2)?;
-    let nominal = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let nominal = ctx.eval_number(&args[0])?;
     let Some(npery) = optional_i32_arg(args, 1, 0, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -377,7 +377,7 @@ pub fn fn_effect(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NOMINAL(effect_rate, npery)
 pub fn fn_nominal(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NOMINAL", args, 2, 2)?;
-    let effect = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let effect = ctx.eval_number(&args[0])?;
     let Some(npery) = optional_i32_arg(args, 1, 0, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -391,7 +391,7 @@ pub fn fn_nominal(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DOLLARDE(fractional_dollar, fraction)
 pub fn fn_dollarde(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DOLLARDE", args, 2, 2)?;
-    let fractional = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let fractional = ctx.eval_number(&args[0])?;
     let Some(fraction) = optional_i32_arg(args, 1, 0, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -411,7 +411,7 @@ pub fn fn_dollarde(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DOLLARFR(decimal_dollar, fraction)
 pub fn fn_dollarfr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DOLLARFR", args, 2, 2)?;
-    let decimal = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let decimal = ctx.eval_number(&args[0])?;
     let Some(fraction) = optional_i32_arg(args, 1, 0, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -431,12 +431,12 @@ pub fn fn_dollarfr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// CUMIPMT(rate, nper, pv, start_period, end_period, type)
 pub fn fn_cumipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CUMIPMT", args, 6, 6)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let start_value = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
-    let end_value = coerce_to_number(&ctx.eval_expr(&args[4])?)?;
-    let pmt_type_value = coerce_to_number(&ctx.eval_expr(&args[5])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let nper = ctx.eval_number(&args[1])?;
+    let pv = ctx.eval_number(&args[2])?;
+    let start_value = ctx.eval_number(&args[3])?;
+    let end_value = ctx.eval_number(&args[4])?;
+    let pmt_type_value = ctx.eval_number(&args[5])?;
     let (Some(start), Some(end), Some(pmt_type)) = (
         checked_trunc_i32(start_value),
         checked_trunc_i32(end_value),
@@ -483,12 +483,12 @@ pub fn fn_cumipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// CUMPRINC(rate, nper, pv, start_period, end_period, type)
 pub fn fn_cumprinc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CUMPRINC", args, 6, 6)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let nper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let pv = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
-    let start_value = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
-    let end_value = coerce_to_number(&ctx.eval_expr(&args[4])?)?;
-    let pmt_type_value = coerce_to_number(&ctx.eval_expr(&args[5])?)?;
+    let rate = ctx.eval_number(&args[0])?;
+    let nper = ctx.eval_number(&args[1])?;
+    let pv = ctx.eval_number(&args[2])?;
+    let start_value = ctx.eval_number(&args[3])?;
+    let end_value = ctx.eval_number(&args[4])?;
+    let pmt_type_value = ctx.eval_number(&args[5])?;
     let period_values_are_valid = start_value.is_finite()
         && end_value.is_finite()
         && start_value >= 1.0
@@ -546,7 +546,7 @@ pub fn fn_cumprinc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// XNPV(rate, values, dates)
 pub fn fn_xnpv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XNPV", args, 3, 3)?;
-    let rate = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let rate = ctx.eval_number(&args[0])?;
     let values = ctx.collect_numbers(&args[1..2])?;
     let dates = ctx.collect_numbers(&args[2..3])?;
     if values.len() != dates.len() || values.is_empty() {
@@ -570,7 +570,7 @@ pub fn fn_xirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let values = ctx.collect_numbers(&args[0..1])?;
     let dates = ctx.collect_numbers(&args[1..2])?;
     let guess = if args.len() > 2 {
-        coerce_to_number(&ctx.eval_expr(&args[2])?)?
+        ctx.eval_number(&args[2])?
     } else {
         0.1
     };

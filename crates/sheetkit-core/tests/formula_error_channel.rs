@@ -245,7 +245,7 @@ fn results_that_are_not_finite_are_num_errors() {
             ("PMT(0.05,0,1000)", error("#NUM!")),
             ("PRODUCT(1E200,1E200)", error("#NUM!")),
             ("FV(1,2000,-1)", error("#NUM!")),
-            ("SUM(1E308,1E308)", error("#NUM!")),
+            ("SUM(9E307,9E307)", error("#NUM!")),
             ("VALUE(\"nan\")", error("#VALUE!")),
             ("VALUE(\"-Inf\")", error("#VALUE!")),
             ("\"infinity\"+1", error("#VALUE!")),

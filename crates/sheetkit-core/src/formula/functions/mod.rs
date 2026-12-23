@@ -26,8 +26,8 @@ use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    coerce_to_bool, coerce_to_number, coerce_to_string, compare_numbers, compare_text,
-    finite_number, range_allocation_error, range_area, split_gaps, CellArea, CountNumbersSink,
+    coerce_to_bool, coerce_to_string, compare_numbers, compare_text, finite_number,
+    range_allocation_error, range_area, settled_sum, split_gaps, CellArea, CountNumbersSink,
     ErrorArguments, Evaluator, RangeView, ScalarRange, EMPTY_CELL,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
@@ -434,10 +434,7 @@ impl<'a> PreparedCriteria<'a> {
         };
         let operand = &text[operand_start..];
         // "NaN" and "inf" are text, although `f64` parses them.
-        let number = operand
-            .parse()
-            .ok()
-            .filter(|number: &f64| number.is_finite())
+        let number = conversion::plain_number(operand)
             .or_else(|| date_time::date_text_serial(operand, date_system));
         let wildcard =
             matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
@@ -457,6 +454,23 @@ impl<'a> PreparedCriteria<'a> {
 
     fn operand(&self) -> &str {
         &self.text[self.operand_start..]
+    }
+}
+
+/// The number that a cell compares to a numeric criterion as, or `None`. Text
+/// counts only when it is written as a plain number.
+fn criteria_number(value: &CellValue) -> Option<f64> {
+    match value {
+        CellValue::Number(n) | CellValue::Date(n) => Some(*n),
+        CellValue::Bool(truth) => Some(f64::from(u8::from(*truth))),
+        CellValue::Empty | CellValue::Formula { result: None, .. } => Some(0.0),
+        CellValue::Formula {
+            result: Some(inner),
+            ..
+        } => criteria_number(inner),
+        CellValue::String(text) => conversion::plain_number(text),
+        CellValue::RichString(_) => conversion::plain_number(&cell_value_as_text(value)),
+        CellValue::Error(_) => None,
     }
 }
 
@@ -524,7 +538,7 @@ pub(crate) fn matches_prepared_criteria(
         if is_ordering && is_text(cell_value) {
             return Ok(false);
         }
-        if let Ok(cn) = coerce_to_number(cell_value) {
+        if let Some(cn) = criteria_number(cell_value) {
             return Ok(criteria.op.accepts(compare_numbers(cn, crn)));
         }
     }
@@ -1364,9 +1378,13 @@ pub(crate) fn finished_text(ctx: &Evaluator, text: String) -> Result<CellValue> 
 // -- Aggregate functions --
 
 /// The sum of `numbers`, 0 when there are none; `Iterator::sum` starts at
-/// -0.0.
+/// -0.0. The last addition is settled by [`settled_sum`].
 fn total(numbers: &[f64]) -> f64 {
-    numbers.iter().fold(0.0, |sum, number| sum + number)
+    let Some((last, others)) = numbers.split_last() else {
+        return 0.0;
+    };
+    let partial = others.iter().fold(0.0, |sum, number| sum + number);
+    settled_sum(partial, *last)
 }
 
 fn fn_sum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1407,8 +1425,8 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             }
             _ => {
                 let v = ctx.eval_expr(arg)?;
-                let counted = !matches!(v, CellValue::Error(_))
-                    && crate::formula::eval::coerce_to_number(&v).is_ok_and(f64::is_finite);
+                let counted =
+                    !matches!(v, CellValue::Error(_)) && ctx.number(&v).is_ok_and(f64::is_finite);
                 count += u64::from(counted);
             }
         }
@@ -1493,7 +1511,7 @@ fn fn_not(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_abs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ABS", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    let n = crate::formula::eval::coerce_to_number(&v)?;
+    let n = ctx.number(&v)?;
     Ok(CellValue::Number(n.abs()))
 }
 
@@ -1501,7 +1519,7 @@ fn fn_abs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_int(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("INT", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    let n = crate::formula::eval::coerce_to_number(&v)?;
+    let n = ctx.number(&v)?;
     // From 10^15 on, 15 digits do not reach the ones.
     let snapped = if n.abs() < 1e15 { snap15(n) } else { n };
     Ok(CellValue::Number(snapped.floor()))
@@ -1511,8 +1529,8 @@ fn fn_round(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ROUND", args, 2, 2)?;
     let v = ctx.eval_expr(&args[0])?;
     let d = ctx.eval_expr(&args[1])?;
-    let n = crate::formula::eval::coerce_to_number(&v)?;
-    let digits = crate::formula::eval::coerce_to_number(&d)?;
+    let n = ctx.number(&v)?;
+    let digits = ctx.number(&d)?;
     Ok(math::round_to_digits(n, digits, math::RoundMode::Nearest))
 }
 
@@ -1523,8 +1541,8 @@ const MOD_QUOTIENT_LIMIT: f64 = 1_125_900_000_000.0;
 /// to the sign of the divisor.
 fn fn_mod(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MOD", args, 2, 2)?;
-    let a = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let b = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let a = ctx.eval_number(&args[0])?;
+    let b = ctx.eval_number(&args[1])?;
     if b == 0.0 {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
@@ -1542,14 +1560,14 @@ fn fn_mod(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 fn fn_power(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("POWER", args, 2, 2)?;
-    let base = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let exp = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let base = ctx.eval_number(&args[0])?;
+    let exp = ctx.eval_number(&args[1])?;
     Ok(crate::formula::eval::power(base, exp))
 }
 
 fn fn_sqrt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SQRT", args, 1, 1)?;
-    let n = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     if n < 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -1605,7 +1623,7 @@ fn fn_left(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Err(error) => return Ok(error),
     };
     let n = if args.len() > 1 {
-        let count = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+        let count = ctx.eval_number(&args[1])?;
         let Some(count) = conversion::checked_trunc_count(count) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
@@ -1624,7 +1642,7 @@ fn fn_right(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Err(error) => return Ok(error),
     };
     let n = if args.len() > 1 {
-        let count = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+        let count = ctx.eval_number(&args[1])?;
         let Some(count) = conversion::checked_trunc_count(count) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
@@ -1653,8 +1671,8 @@ fn fn_mid(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    let start = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let count = crate::formula::eval::coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let start = ctx.eval_number(&args[1])?;
+    let count = ctx.eval_number(&args[2])?;
     let (Some(start), Some(count)) = (
         conversion::checked_trunc_count(start),
         conversion::checked_trunc_count(count),
@@ -1720,7 +1738,7 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if let Some(error) = error_value(&v) {
         return Ok(error);
     }
-    match crate::formula::eval::coerce_to_number(&v) {
+    match ctx.number(&v) {
         Ok(n) => Ok(CellValue::Number(n)),
         Err(_) => Ok(CellValue::Error("#VALUE!".to_string())),
     }
@@ -1743,7 +1761,7 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     };
     let number = match value {
         CellValue::Bool(_) => None,
-        _ => crate::formula::eval::coerce_to_number(&value).ok(),
+        _ => ctx.number(&value).ok(),
     };
     if let Some(number) = number {
         if format_code.is_empty() {
@@ -2157,7 +2175,8 @@ mod tests {
             };
         }
         // The cells and criteria of the test need no folding beyond the
-        // lowercase mapping, the final sigma, and the unfolded dotted I.
+        // lowercase mapping, the final sigma, the unfolded dotted I, and the
+        // sharp s.
         let fold = |text: &str| -> String {
             text.chars()
                 .map(|c| match c {
@@ -2165,7 +2184,8 @@ mod tests {
                     '\u{130}' => c,
                     c => c.to_lowercase().next().unwrap_or(c),
                 })
-                .collect()
+                .collect::<String>()
+                .replace('\u{df}', "ss")
         };
         let cell_lower = fold(&super::cell_value_as_text(cell_value));
         let crit_lower = fold(val_str);

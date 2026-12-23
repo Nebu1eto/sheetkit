@@ -22,8 +22,8 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    blank_as_zero, coerce_to_bool, coerce_to_number, coerce_to_string, compare_keys, range_area,
-    reference_number, CellArea, Evaluator,
+    blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, range_area, reference_number,
+    CellArea, Evaluator,
 };
 use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
@@ -226,7 +226,7 @@ pub(crate) fn collect_numbers(ctx: &mut Evaluator, args: &[Expr]) -> Result<Vec<
             }
             _ => {
                 let v = ctx.eval_expr(arg)?;
-                nums.push(coerce_to_number(&v)?);
+                nums.push(ctx.number(&v)?);
             }
         }
     }
@@ -272,8 +272,8 @@ pub(crate) fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
             }
             _ => {
                 let v = ctx.eval_expr(arg)?;
-                let counted = !matches!(v, CellValue::Error(_))
-                    && crate::formula::eval::coerce_to_number(&v).is_ok_and(f64::is_finite);
+                let counted =
+                    !matches!(v, CellValue::Error(_)) && ctx.number(&v).is_ok_and(f64::is_finite);
                 count += usize::from(counted);
             }
         }
@@ -512,7 +512,7 @@ pub(crate) fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
+    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
     if k == 0 || k > nums.len() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -526,7 +526,7 @@ pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
+    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
     if k == 0 || k > nums.len() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -536,10 +536,10 @@ pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
 
 pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
-    let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let number = ctx.eval_number(&args[0])?;
     let ref_vals = argument_values(&args[1], ctx)?;
     let order = if args.len() > 2 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+        let value = ctx.eval_number(&args[2])?;
         let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
             return Ok(CellValue::Error("#NUM!".to_string()));
         };
@@ -669,11 +669,11 @@ pub(crate) fn fn_vlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
     check_arg_count("VLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let col_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
+    let col_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
         match ctx.eval_expr(&args[3])? {
             CellValue::Bool(b) => b,
-            v => coerce_to_number(&v)? != 0.0,
+            v => ctx.number(&v)? != 0.0,
         }
     } else {
         true
@@ -716,11 +716,11 @@ pub(crate) fn fn_hlookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue
     check_arg_count("HLOOKUP", args, 3, 4)?;
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
-    let row_index = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[2])?)?).unwrap_or(0);
+    let row_index = checked_trunc_count(ctx.eval_number(&args[2])?).unwrap_or(0);
     let range_lookup = if args.len() > 3 {
         match ctx.eval_expr(&args[3])? {
             CellValue::Bool(b) => b,
-            v => coerce_to_number(&v)? != 0.0,
+            v => ctx.number(&v)? != 0.0,
         }
     } else {
         true
@@ -763,7 +763,7 @@ pub(crate) fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     let mut numbers = Vec::new();
     let mut is_negative = false;
     for arg in &args[1..] {
-        let number = coerce_to_number(&ctx.eval_expr(arg)?)?;
+        let number = ctx.eval_number(arg)?;
         is_negative |= number.trunc() < 0.0;
         numbers.push(checked_trunc_count(number));
     }
@@ -810,7 +810,7 @@ pub(crate) fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     let lookup_val = blank_as_zero(ctx.eval_expr(&args[0])?);
     let (values, num_cols, num_rows) = read_range(&args[1], ctx)?;
     let match_type = if args.len() > 2 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+        let value = ctx.eval_number(&args[2])?;
         let Some(match_type) = checked_trunc_i32(value) else {
             return Ok(CellValue::Error("#N/A".to_string()));
         };

@@ -598,7 +598,7 @@ fn rank_and_mode_compare_exact_numbers() {
         &[
             ("RANK(0.3,A1:A2)", error("#N/A")),
             ("RANK(0.3,A1:A4)", number(3.0)),
-            ("RANK(100000000000000016,B1:B2,1)", error("#N/A")),
+            ("RANK(1E17+16,B1:B2,1)", error("#N/A")),
             ("RANK(0,C1)", error("#N/A")),
             ("MODE(A1:A4)", error("#N/A")),
         ],

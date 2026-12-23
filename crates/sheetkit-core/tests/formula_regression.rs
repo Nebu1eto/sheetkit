@@ -90,9 +90,10 @@ fn exponent_digit_count_uses_original_format_positions() {
 // Date constructors and arithmetic must reject out-of-domain values.
 
 #[test]
-fn date_with_overflowing_day_returns_num_error() {
-    assert_eq!(eval("DATE(2024,1,2147483647)"), error("#NUM!"));
-    assert_eq!(eval("DATE(2024,1,-2147483648)"), error("#NUM!"));
+fn date_with_an_overflowing_argument_does_not_overflow() {
+    // A day outside the 16-bit integers counts as 32767.
+    assert_eq!(eval("DATE(2024,1,2147483647)"), CellValue::Date(78058.0));
+    assert_eq!(eval("DATE(2024,1,-2147483648)"), CellValue::Date(78058.0));
     assert_eq!(eval("DATE(2024,1,1E300)"), error("#NUM!"));
     assert_eq!(eval("DATE(2024,2147483647,1)"), error("#NUM!"));
     assert_eq!(eval("DATE(1E300,1,1)"), error("#NUM!"));

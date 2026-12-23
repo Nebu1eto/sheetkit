@@ -4,7 +4,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
+use crate::formula::eval::{reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, matches_prepared_criteria, prepare_criteria,
@@ -199,24 +199,24 @@ pub fn fn_sumifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// ROUNDUP(number, digits) - round away from zero
 pub fn fn_roundup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ROUNDUP", args, 2, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let digits = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let n = ctx.eval_number(&args[0])?;
+    let digits = ctx.eval_number(&args[1])?;
     Ok(round_to_digits(n, digits, RoundMode::Up))
 }
 
 /// ROUNDDOWN(number, digits) - round toward zero (truncate)
 pub fn fn_rounddown(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ROUNDDOWN", args, 2, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let digits = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let n = ctx.eval_number(&args[0])?;
+    let digits = ctx.eval_number(&args[1])?;
     Ok(round_to_digits(n, digits, RoundMode::Down))
 }
 
 /// CEILING(number, significance) - round up to nearest multiple of significance
 pub fn fn_ceiling(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CEILING", args, 2, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let sig = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let n = ctx.eval_number(&args[0])?;
+    let sig = ctx.eval_number(&args[1])?;
     if sig == 0.0 {
         return Ok(CellValue::Number(0.0));
     }
@@ -231,8 +231,8 @@ pub fn fn_ceiling(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// a significance of 0 gives 0 for 0 and #DIV/0! for any other number
 pub fn fn_floor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FLOOR", args, 2, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let sig = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let n = ctx.eval_number(&args[0])?;
+    let sig = ctx.eval_number(&args[1])?;
     if sig == 0.0 {
         return Ok(if n == 0.0 {
             CellValue::Number(0.0)
@@ -250,7 +250,7 @@ pub fn fn_floor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// SIGN(number) - returns -1, 0, or 1
 pub fn fn_sign(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SIGN", args, 1, 1)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     let result = if n > 0.0 {
         1.0
     } else if n < 0.0 {
@@ -272,8 +272,8 @@ pub fn fn_rand(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
 /// RANDBETWEEN(bottom, top) - random integer in [bottom, top]
 pub fn fn_randbetween(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANDBETWEEN", args, 2, 2)?;
-    let bottom = coerce_to_number(&ctx.eval_expr(&args[0])?)?.ceil();
-    let top = coerce_to_number(&ctx.eval_expr(&args[1])?)?.floor();
+    let bottom = ctx.eval_number(&args[0])?.ceil();
+    let top = ctx.eval_number(&args[1])?.floor();
     let (Some(bottom), Some(top)) = (
         checked_trunc_i64(bottom, i64::MIN, i64::MAX),
         checked_trunc_i64(top, i64::MIN, i64::MAX),
@@ -305,12 +305,12 @@ pub fn fn_pi(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
 /// divides by zero, the logarithm of 1.
 pub fn fn_log(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOG", args, 1, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     if n <= 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let base = if args.len() > 1 {
-        coerce_to_number(&ctx.eval_expr(&args[1])?)?
+        ctx.eval_number(&args[1])?
     } else {
         10.0
     };
@@ -340,7 +340,7 @@ pub fn fn_log(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// LOG10(number) - base-10 logarithm
 pub fn fn_log10(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LOG10", args, 1, 1)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     if n <= 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -350,7 +350,7 @@ pub fn fn_log10(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// LN(number) - natural logarithm
 pub fn fn_ln(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LN", args, 1, 1)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     if n <= 0.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -360,7 +360,7 @@ pub fn fn_ln(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// EXP(number) - e raised to the power of number
 pub fn fn_exp(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EXP", args, 1, 1)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     Ok(CellValue::Number(n.exp()))
 }
 
@@ -378,8 +378,8 @@ pub fn fn_product(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// QUOTIENT(numerator, denominator) - integer part of a division
 pub fn fn_quotient(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("QUOTIENT", args, 2, 2)?;
-    let num = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let den = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let num = ctx.eval_number(&args[0])?;
+    let den = ctx.eval_number(&args[1])?;
     if den == 0.0 {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
@@ -390,7 +390,7 @@ pub fn fn_quotient(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// FACT(number) - factorial of a non-negative integer
 pub fn fn_fact(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FACT", args, 1, 1)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     let truncated = n.floor();
     if !(0.0..=MAX_FACTORIAL).contains(&truncated) {
         return Ok(CellValue::Error("#NUM!".to_string()));

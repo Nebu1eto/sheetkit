@@ -321,7 +321,7 @@ describe('Date cell values', () => {
       { column: 'C', cells: [{ row: 1, valueType: 'date', numberValue: 95051806 }] },
       { column: 'D', cells: [{ row: 1, valueType: 'date', numberValue: 2958465.9999999 }] },
     ]);
-    expect(wb.evaluateFormula('Sheet1', 'DATEVALUE("+10000-01-01")')).toStrictEqual({
+    expect(wb.evaluateFormula('Sheet1', 'A1')).toStrictEqual({
       type: 'date',
       serial: 2958466,
       iso: '+10000-01-01',

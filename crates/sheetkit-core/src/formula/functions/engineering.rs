@@ -5,7 +5,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
+use crate::formula::eval::{coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
 use crate::formula::functions::{check_arg_count, finite_number_or_num_error, FlatArgs};
 
@@ -63,7 +63,7 @@ pub fn fn_bin2oct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DEC2BIN(number, \[places\])
 pub fn fn_dec2bin(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DEC2BIN", args, 1, 2)?;
-    let value = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let value = ctx.eval_number(&args[0])?;
     let Some(n) = checked_truncated_i64(value, -512, 511) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -73,7 +73,7 @@ pub fn fn_dec2bin(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DEC2HEX(number, \[places\])
 pub fn fn_dec2hex(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DEC2HEX", args, 1, 2)?;
-    let value = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let value = ctx.eval_number(&args[0])?;
     let Some(n) = checked_truncated_i64(value, -549_755_813_888, 549_755_813_887) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -83,7 +83,7 @@ pub fn fn_dec2hex(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DEC2OCT(number, \[places\])
 pub fn fn_dec2oct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DEC2OCT", args, 1, 2)?;
-    let value = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let value = ctx.eval_number(&args[0])?;
     let Some(n) = checked_truncated_i64(value, -536_870_912, 536_870_911) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -207,9 +207,9 @@ pub fn fn_oct2hex(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DELTA(number1, \[number2\])
 pub fn fn_delta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DELTA", args, 1, 2)?;
-    let n1 = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n1 = ctx.eval_number(&args[0])?;
     let n2 = if args.len() > 1 {
-        coerce_to_number(&ctx.eval_expr(&args[1])?)?
+        ctx.eval_number(&args[1])?
     } else {
         0.0
     };
@@ -220,9 +220,9 @@ pub fn fn_delta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// GESTEP(number, \[step\])
 pub fn fn_gestep(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("GESTEP", args, 1, 2)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     let step = if args.len() > 1 {
-        coerce_to_number(&ctx.eval_expr(&args[1])?)?
+        ctx.eval_number(&args[1])?
     } else {
         0.0
     };
@@ -232,9 +232,9 @@ pub fn fn_gestep(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// ERF(lower_limit, \[upper_limit\])
 pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERF", args, 1, 2)?;
-    let lower = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let lower = ctx.eval_number(&args[0])?;
     if args.len() > 1 {
-        let upper = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+        let upper = ctx.eval_number(&args[1])?;
         Ok(CellValue::Number(erf(upper) - erf(lower)))
     } else {
         Ok(CellValue::Number(erf(lower)))
@@ -244,15 +244,15 @@ pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// ERFC(x)
 pub fn fn_erfc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERFC", args, 1, 1)?;
-    let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let x = ctx.eval_number(&args[0])?;
     Ok(CellValue::Number(erfc(x)))
 }
 
 /// COMPLEX(real_num, i_num, \[suffix\])
 pub fn fn_complex(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COMPLEX", args, 2, 3)?;
-    let real = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let imag = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let real = ctx.eval_number(&args[0])?;
+    let imag = ctx.eval_number(&args[1])?;
     let suffix = if args.len() > 2 {
         let s = coerce_to_string(&ctx.eval_expr(&args[2])?);
         if s != "i" && s != "j" {
@@ -400,7 +400,7 @@ pub fn fn_imdiv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_impower(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMPOWER", args, 2, 2)?;
     let s = coerce_to_string(&ctx.eval_expr(&args[0])?);
-    let n = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let n = ctx.eval_number(&args[1])?;
     match parse_complex(&s) {
         Some((r, i)) => {
             let modulus = (r * r + i * i).sqrt();
@@ -442,7 +442,7 @@ pub fn fn_imsqrt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// CONVERT(number, from_unit, to_unit)
 pub fn fn_convert(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONVERT", args, 3, 3)?;
-    let n = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let n = ctx.eval_number(&args[0])?;
     let from = coerce_to_string(&ctx.eval_expr(&args[1])?);
     let to = coerce_to_string(&ctx.eval_expr(&args[2])?);
     match convert_units(n, &from, &to) {
@@ -454,8 +454,8 @@ pub fn fn_convert(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// BESSELI(x, n)
 pub fn fn_besseli(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BESSELI", args, 2, 2)?;
-    let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let order = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let x = ctx.eval_number(&args[0])?;
+    let order = ctx.eval_number(&args[1])?;
     let Some(n) = checked_nonnegative_i32(order) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -468,8 +468,8 @@ pub fn fn_besseli(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// BESSELJ(x, n)
 pub fn fn_besselj(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BESSELJ", args, 2, 2)?;
-    let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let order = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let x = ctx.eval_number(&args[0])?;
+    let order = ctx.eval_number(&args[1])?;
     let Some(n) = checked_nonnegative_i32(order) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -482,8 +482,8 @@ pub fn fn_besselj(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// BESSELK(x, n)
 pub fn fn_besselk(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BESSELK", args, 2, 2)?;
-    let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let order = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let x = ctx.eval_number(&args[0])?;
+    let order = ctx.eval_number(&args[1])?;
     let Some(n) = checked_nonnegative_i32(order) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -499,8 +499,8 @@ pub fn fn_besselk(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// BESSELY(x, n)
 pub fn fn_bessely(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BESSELY", args, 2, 2)?;
-    let x = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
-    let order = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let x = ctx.eval_number(&args[0])?;
+    let order = ctx.eval_number(&args[1])?;
     let Some(n) = checked_nonnegative_i32(order) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
@@ -538,7 +538,7 @@ fn engineering_places(
     if args.len() <= places_idx {
         return Ok(EngineeringPlaces::Omitted);
     }
-    let places = coerce_to_number(&ctx.eval_expr(&args[places_idx])?)?;
+    let places = ctx.eval_number(&args[places_idx])?;
     if !places.is_finite() {
         return Ok(EngineeringPlaces::Invalid);
     }
@@ -1436,7 +1436,7 @@ mod tests {
         let a = 1.0_f64;
         let b = 1.0_f64 + 1e-15;
         assert_ne!(a, b);
-        assert_approx(eval("DELTA(1, 1.000000000000001)"), 0.0, 0.01);
+        assert_approx(eval("DELTA(1, 1+1E-15)"), 0.0, 0.01);
     }
 
     #[test]

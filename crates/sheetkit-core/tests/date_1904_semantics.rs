@@ -82,6 +82,10 @@ fn text(value: &str) -> CellValue {
     CellValue::String(value.to_string())
 }
 
+fn number(value: f64) -> CellValue {
+    CellValue::Number(value)
+}
+
 fn error(code: &str) -> CellValue {
     CellValue::Error(code.to_string())
 }
@@ -567,4 +571,64 @@ fn a_1900_workbook_keeps_its_serials() {
     let date = CellValue::Date(api(2020, 1, 1));
     workbook.set_cell_value(SHEET, "B2", date).unwrap();
     assert!(stored_cell(&mut workbook, "B2").ends_with("<v>43831</v>"));
+}
+
+#[test]
+fn date_text_in_a_scalar_argument_is_a_serial_of_the_workbook() {
+    let formulas = [
+        "\"2024-01-02\"+0",
+        "-(-\"2024-01-02\")",
+        "SUM(\"2024-01-02\",0)",
+        "VALUE(\"2024-01-02\")",
+        "ABS(\"2024-01-02\")",
+        "ROUNDUP(\"2024-01-02\",0)",
+        "SMALL(A1:A1,\"2024-01-02\"-\"2024-01-01\")",
+        "COMPLEX(\"2024-01-02\",0)+0",
+        "SLN(\"2024-01-02\",0,1)",
+        "ISODD(\"2024-01-02\")",
+        "INDEX(A1:A2,\"1904-01-02\")",
+        "ADDRESS(1,1,\"1904-01-02\")",
+        "REPT(\"x\",\"1904-01-03\")",
+        "YEAR(\"2024-01-02\")",
+        "TEXT(\"2024-01-02\",\"yyyy-mm-dd\")",
+        "WORKDAY(\"2024-01-02\",1)",
+        "NETWORKDAYS(\"2024-01-02\",\"01/05/2024\")",
+    ];
+    let rows =
+        "<row r=\"1\"><c r=\"A1\"><v>7</v></c></row><row r=\"2\"><c r=\"A2\"><v>8</v></c></row>";
+    for (date1904, serial) in [(true, 43_831.0), (false, 45_293.0)] {
+        let workbook = Workbook::open_from_buffer(&package(rows, date1904)).unwrap();
+        // Text of a year in which only the 1904 system has such small serials.
+        let (first, relative, twice) = if date1904 {
+            (number(7.0), text("$A$1"), text("xx"))
+        } else {
+            (error("#REF!"), error("#VALUE!"), text(&"x".repeat(1464)))
+        };
+        let expected = [
+            number(serial),
+            number(serial),
+            number(serial),
+            number(serial),
+            number(serial),
+            number(serial),
+            number(7.0),
+            number(serial),
+            number(serial),
+            CellValue::Bool(true),
+            first,
+            relative,
+            twice,
+            number(2024.0),
+            text("2024-01-02"),
+            CellValue::Date(45_294.0),
+            number(4.0),
+        ];
+        for (formula, expected) in formulas.iter().zip(expected) {
+            assert_eq!(
+                evaluate(&workbook, formula),
+                expected,
+                "{formula} {date1904}"
+            );
+        }
+    }
 }

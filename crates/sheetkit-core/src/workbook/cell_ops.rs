@@ -1,5 +1,6 @@
 use super::*;
 use crate::date_serial::{DateSerials, DateSystem};
+use crate::formula::parser::check_literal_exponents;
 use crate::formula::shared::{
     check_materialization, follower_group, follower_text, materialize_groups,
 };
@@ -379,6 +380,7 @@ impl Workbook {
         budget.charge_mutation_cells(1)?;
         let formula_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
         budget.charge_mutation_formula(formula_bytes, formula_bytes)?;
+        check_literal_exponents(formula)?;
         let formula = fallible_formula_copy(formula)?;
         self.set_cell_value_at(
             sheet_idx,
@@ -445,6 +447,7 @@ impl Workbook {
         let scan_count = cell_count.saturating_mul(3).saturating_sub(2);
         let cumulative_input = input_bytes.saturating_mul(scan_count);
         budget.charge_mutation_input_total(cumulative_input)?;
+        check_literal_exponents(formula)?;
 
         let mut cumulative_output = 0u64;
         for row in start_row..=end_row {
@@ -621,6 +624,9 @@ impl Workbook {
         self.reject_streamed_mutation(sheet_idx)?;
         for (_, value) in &transfer.entries {
             validate_finite_cell_value(value)?;
+            if let CellValue::Formula { expr, .. } = value {
+                check_literal_exponents(expr)?;
+            }
         }
         self.set_cell_values_prevalidated(sheet_idx, transfer.entries)
     }
@@ -1021,6 +1027,7 @@ fn validate_mutation_values<'a>(
                 .unwrap_or(0);
             budget.charge_mutation_input(input_bytes)?;
             budget.charge_mutation_output(input_bytes.saturating_add(cached_output_bytes))?;
+            check_literal_exponents(expr)?;
         }
     }
     Ok(())

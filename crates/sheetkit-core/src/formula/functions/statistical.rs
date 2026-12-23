@@ -4,7 +4,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, reference_number, Evaluator};
+use crate::formula::eval::{reference_number, Evaluator};
 use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, is_empty_text, matches_prepared_criteria,
@@ -244,7 +244,7 @@ pub fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .non_empty()
         .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
+    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
     if k == 0 || k > nums.len() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -259,7 +259,7 @@ pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         .non_empty()
         .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(coerce_to_number(&ctx.eval_expr(&args[1])?)?).unwrap_or(0);
+    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
     if k == 0 || k > nums.len() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -272,10 +272,10 @@ pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// Numbers compare by their exact `f64` values.
 pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("RANK", args, 2, 3)?;
-    let number = coerce_to_number(&ctx.eval_expr(&args[0])?)?;
+    let number = ctx.eval_number(&args[0])?;
     let ref_vals = range_arg(&args[1], ctx)?;
     let order = if args.len() > 2 {
-        let value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+        let value = ctx.eval_number(&args[2])?;
         let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
             return Ok(CellValue::Error("#NUM!".to_string()));
         };

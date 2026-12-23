@@ -3,7 +3,7 @@
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, coerce_to_string, Evaluator};
+use crate::formula::eval::{coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_count;
 use crate::formula::functions::{
     check_arg_count, check_text_bytes, error_value, eval_text_arg, finished_text, wildcard_search,
@@ -55,7 +55,7 @@ pub fn fn_find(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let find_text = text_arg!(&args[0], ctx);
     let within_text = text_arg!(&args[1], ctx);
     let start_value = if args.len() > 2 {
-        coerce_to_number(&ctx.eval_expr(&args[2])?)?
+        ctx.eval_number(&args[2])?
     } else {
         1.0
     };
@@ -81,7 +81,7 @@ pub fn fn_search(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let find_text = text_arg!(&args[0], ctx);
     let within_text = text_arg!(&args[1], ctx);
     let start_value = if args.len() > 2 {
-        coerce_to_number(&ctx.eval_expr(&args[2])?)?
+        ctx.eval_number(&args[2])?
     } else {
         1.0
     };
@@ -115,7 +115,7 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::String(text));
     }
     if args.len() > 3 {
-        let instance_value = coerce_to_number(&ctx.eval_expr(&args[3])?)?;
+        let instance_value = ctx.eval_number(&args[3])?;
         let Some(instance_num) = checked_trunc_count(instance_value) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
@@ -189,8 +189,8 @@ fn checked_substitute_output_len(
 pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("REPLACE", args, 4, 4)?;
     let old_text = text_arg!(&args[0], ctx);
-    let start_value = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
-    let count_value = coerce_to_number(&ctx.eval_expr(&args[2])?)?;
+    let start_value = ctx.eval_number(&args[1])?;
+    let count_value = ctx.eval_number(&args[2])?;
     let new_text = text_arg!(&args[3], ctx);
     let (Some(start_num), Some(num_chars)) = (
         checked_trunc_count(start_value),
@@ -228,7 +228,7 @@ pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_rept(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("REPT", args, 2, 2)?;
     let text = text_arg!(&args[0], ctx);
-    let times_value = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
+    let times_value = ctx.eval_number(&args[1])?;
     let Some(times) = checked_trunc_count(times_value) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };

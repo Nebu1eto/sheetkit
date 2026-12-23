@@ -30,6 +30,7 @@ use std::io::{BufWriter, Write as _};
 use crate::cell::CellValue;
 use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
+use crate::formula::parser::check_literal_exponents;
 use crate::formula::{FormulaBudget, FormulaLimits};
 use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, ResourceStage};
 use crate::save::{resource_limit, StreamLimits};
@@ -1358,6 +1359,7 @@ fn collect_formula_usage(
     if let CellValue::Formula { expr, result } = value {
         let bytes = u64::try_from(expr.len()).unwrap_or(u64::MAX);
         budget.check_mutation_input(bytes)?;
+        check_literal_exponents(expr)?;
         *formula_cells = formula_cells.saturating_add(1);
         *formula_input_bytes = formula_input_bytes.saturating_add(bytes);
         *formula_output_bytes = formula_output_bytes.saturating_add(bytes);

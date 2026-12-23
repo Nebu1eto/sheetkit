@@ -4,7 +4,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_number, Evaluator};
+use crate::formula::eval::Evaluator;
 use crate::formula::functions::check_arg_count;
 
 /// ISERR(value) - TRUE if value is an error other than #N/A
@@ -37,7 +37,7 @@ pub fn fn_islogical(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_iseven(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ISEVEN", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    let n = coerce_to_number(&v)?;
+    let n = ctx.number(&v)?;
     if !n.is_finite() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
@@ -49,7 +49,7 @@ pub fn fn_iseven(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_isodd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ISODD", args, 1, 1)?;
     let v = ctx.eval_expr(&args[0])?;
-    let n = coerce_to_number(&v)?;
+    let n = ctx.number(&v)?;
     if !n.is_finite() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }

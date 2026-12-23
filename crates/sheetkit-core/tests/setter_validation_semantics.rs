@@ -1,11 +1,12 @@
-//! What the setters accept as a color, what they write for it, and how the errors
-//! repeat text of the caller.
+//! What the setters accept as a color, what they write for it, how the errors
+//! repeat text of the caller, and which formulas no setter stores.
 
 mod support;
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::{Error, Result};
 use sheetkit_core::formula::parser::parse_formula;
+use sheetkit_core::raw_transfer_write::cells_to_raw_buffer;
 use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::shape::{ShapeConfig, ShapeType};
 use sheetkit_core::table::{TableColumn, TableConfig};
@@ -259,4 +260,70 @@ fn errors_repeat_a_bounded_part_of_the_text() {
             "{message}"
         );
     }
+}
+
+/// The message for a formula with the number `1E308`.
+const REFUSED_NUMBER: &str = "Excel cannot open a formula with the number 1E308: \
+    its decimal exponent must be from -309 to 307";
+
+#[test]
+fn a_formula_with_a_number_that_excel_cannot_read_is_not_stored() {
+    let formula = |text: &str| CellValue::Formula {
+        expr: text.to_string(),
+        result: None,
+    };
+    let write_everywhere = |text: &str| {
+        let value = || formula(text);
+        let mut wb = Workbook::new();
+        let mut writer = wb.new_stream_writer("Streamed").unwrap();
+        let buffer = cells_to_raw_buffer(&[(1, vec![(6, value())])]).unwrap();
+        let results = [
+            wb.set_cell_formula("Sheet1", "A1", text),
+            wb.fill_formula("Sheet1", "B1:B3", text),
+            wb.set_cell_value("Sheet1", "C1", value()),
+            wb.set_cell_values("Sheet1", vec![("D1".to_string(), value())]),
+            wb.set_sheet_data("Sheet1", vec![vec![value()]], 1, 5),
+            wb.set_row_values("Sheet1", 2, 5, vec![value()]),
+            wb.set_sheet_data_buffer("Sheet1", &buffer, "A1"),
+            writer.write_row(1, &[value()]),
+            writer.write_rows(2, &[vec![value()]]),
+        ];
+        (wb, results)
+    };
+
+    let (wb, results) = write_everywhere("IF(A9>1E308,1,0)");
+    for result in results {
+        assert_eq!(invalid_argument(result), REFUSED_NUMBER);
+    }
+    assert!(wb.get_rows("Sheet1").unwrap().is_empty());
+
+    let (_, results) = write_everywhere("IF(A9>9.99999999999999E307,1,0)");
+    for result in results {
+        result.unwrap();
+    }
+    // Nothing is stored here.
+    assert_eq!(
+        wb.evaluate_formula("Sheet1", "1E308/1E308").unwrap(),
+        CellValue::Number(1.0)
+    );
+}
+
+#[test]
+fn a_stored_formula_with_a_number_that_excel_cannot_read_stays() {
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let mut wb = Workbook::new();
+    wb.set_cell_formula("Sheet1", "A1", "1E307/1E307").unwrap();
+    let input = replaced_once(&saved(&wb), SHEET, "1E307/1E307", "1E308/1E308");
+    let mut wb = Workbook::open_from_buffer(&input).unwrap();
+    wb.calculate_all().unwrap();
+    wb.set_cell_value("Sheet1", "B1", 1.0).unwrap();
+    assert_eq!(
+        wb.get_cell_value("Sheet1", "A1").unwrap(),
+        CellValue::Formula {
+            expr: "1E308/1E308".to_string(),
+            result: Some(Box::new(CellValue::Number(1.0))),
+        }
+    );
+    let xml = part_text(&saved(&wb), SHEET);
+    assert!(xml.contains("<f>1E308/1E308</f>"), "{xml}");
 }
