@@ -48,7 +48,9 @@ function snapshotValue(
 
     copies.set(value, copy);
 
-    for (let index = 0; index < value.length; index += 1) {
+    const length = value.length;
+
+    for (let index = 0; index < length; index += 1) {
       copy.push(Object.hasOwn(value, index) ? snapshotValue(value[index], copies) : undefined);
     }
 
@@ -90,6 +92,34 @@ export function ownSnapshot<T>(value: T): T {
   // copies the value's own properties into an object of the same shape, so
   // every property the declared type promises is still present.
   return snapshotValue(value as SnapshotValue, new Map()) as T;
+}
+
+/**
+ * Copy a caller's array into a new array, converting each element.
+ *
+ * Reads `length` once and each own index once. No method, iterator, or
+ * species constructor of the caller's array runs, so none of them can replace
+ * an element or skip `convert`. Throws a TypeError when `elements` is not an
+ * array or has no own element at an index; `name` names it in the message.
+ */
+export function convertElements<Element, Converted>(
+  name: string,
+  elements: readonly Element[],
+  convert: (element: Element) => Converted,
+): Converted[] {
+  if (!Array.isArray(elements)) throw new TypeError(`${name} must be an array`);
+  const length = elements.length;
+  const converted: Converted[] = [];
+
+  for (let index = 0; index < length; index += 1) {
+    if (!Object.hasOwn(elements, index)) {
+      throw new TypeError(`${name} has no element at index ${index}`);
+    }
+
+    converted.push(convert(elements[index]));
+  }
+
+  return converted;
 }
 
 /** True for legacy napi options that select `parseMode` without a `readMode`. */

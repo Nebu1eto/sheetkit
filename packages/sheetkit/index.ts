@@ -66,7 +66,7 @@ import {
   type NativeSheetStreamReader,
   Workbook as NativeWorkbook,
 } from './binding.js';
-import { ownSnapshot, toNativeOpenOptions } from './open-options.js';
+import { convertElements, ownSnapshot, toNativeOpenOptions } from './open-options.js';
 import type { RawRowsResult } from './buffer-codec.js';
 import {
   decodeParsedRowsIterator,
@@ -775,22 +775,38 @@ function isStructuredCellValue(
 function toNativeCellValue(value: NativeCellValueInput): NativeCellValueInput {
   if (!isStructuredCellValue(value)) return value;
   // An own-property copy: a polluted Object.prototype cannot supply `type`,
-  // `result`, or `iso` to the native reader.
+  // `result`, or `iso` to the native reader. Only the copy is read below, so no
+  // inherited getter runs.
   const own = ownSnapshot(value);
 
-  // The binding reads object fields through the prototype chain, so require
-  // the discriminator and its payload as own properties: an inherited
+  // The copy of an array and the Date that a snapshot keeps still have a
+  // prototype, and the binding reads object fields through it, so require the
+  // discriminator and its payload as own properties: an inherited
   // `type: 'formula'` must not turn an object into a live formula. Other
   // `type` values are rejected by the binding.
-  if (value.type === 'formula' || value.type === 'date') {
-    const payload = value.type === 'formula' ? 'formula' : 'serial';
+  if (!Object.hasOwn(own, 'type')) {
+    throw new Error('cell value objects must have own "type" and "formula" or "serial" properties');
+  }
 
-    if (!Object.hasOwn(value, 'type') || !Object.hasOwn(value, payload)) {
+  if (own.type === 'formula' || own.type === 'date') {
+    const payload = own.type === 'formula' ? 'formula' : 'serial';
+
+    if (!Object.hasOwn(own, payload)) {
       throw new Error(`cell value objects must have own "type" and "${payload}" properties`);
     }
   }
 
   return own;
+}
+
+/** Copy a row of cell values for the native layer. */
+function toNativeRow(name: string, values: NativeCellValueInput[]): NativeCellValueInput[] {
+  return convertElements(name, values, toNativeCellValue);
+}
+
+/** Copy rows of cell values for the native layer. */
+function toNativeRows(name: string, rows: NativeCellValueInput[][]): NativeCellValueInput[][] {
+  return convertElements(name, rows, (row) => toNativeRow('row', row));
 }
 
 export interface ToJsonOptions extends TraversalOptions {
@@ -1096,7 +1112,7 @@ class JsStreamWriter {
 
   /** Write a row of values. Rows must be written in ascending order. */
   writeRow(row: number, values: NativeCellValueInput[]): void {
-    this.#native.writeRow(row, values.map(toNativeCellValue));
+    this.#native.writeRow(row, toNativeRow('values', values));
   }
 
   /**
@@ -1105,15 +1121,12 @@ class JsStreamWriter {
    * the FFI boundary only once.
    */
   writeRows(startRow: number, rows: NativeCellValueInput[][]): void {
-    this.#native.writeRows(
-      startRow,
-      rows.map((row) => row.map(toNativeCellValue)),
-    );
+    this.#native.writeRows(startRow, toNativeRows('rows', rows));
   }
 
   /** Write a row with a specific style ID applied to all cells. */
   writeRowWithStyle(row: number, values: NativeCellValueInput[], styleId: number): void {
-    this.#native.writeRowWithStyle(row, values.map(toNativeCellValue), styleId);
+    this.#native.writeRowWithStyle(row, toNativeRow('values', values), styleId);
   }
 
   /** Add a merge cell reference (e.g., "A1:C3"). */
@@ -1163,9 +1176,11 @@ class JsStreamWriter {
 /**
  * Excel workbook for reading and writing .xlsx files.
  *
- * While the promise of `save`, `writeBuffer`, or `saveWithPassword` is
- * pending, methods that change the workbook, and `getComments` and
- * `getFormControls`, throw "workbook has an async save operation in progress".
+ * In `@sheetkit/node`, while the promise of `save`, `writeBuffer`, or
+ * `saveWithPassword` is pending, methods that change the workbook, and
+ * `getComments` and `getFormControls`, throw "workbook has an async save
+ * operation in progress". The WebAssembly binding finishes the save before it
+ * returns the promise, so no call throws this error in `@sheetkit/browser`.
  */
 class Workbook {
   #native: NativeWorkbook;
@@ -1363,13 +1378,16 @@ class Workbook {
   setCellValues(sheet: string, cells: JsCellEntry[]): void {
     this.#native.setCellValues(
       sheet,
-      cells.map(({ cell, value }) => ({ cell, value: toNativeCellValue(value) })),
+      convertElements('cells', cells, ({ cell, value }) => ({
+        cell,
+        value: toNativeCellValue(value),
+      })),
     );
   }
 
   /** Set values in a single row starting from the given column. */
   setRowValues(sheet: string, row: number, startCol: string, values: CellValueInput[]): void {
-    this.#native.setRowValues(sheet, row, startCol, values.map(toNativeCellValue));
+    this.#native.setRowValues(sheet, row, startCol, toNativeRow('values', values));
   }
 
   /**
@@ -1382,11 +1400,7 @@ class Workbook {
     data: CellValueInput[][],
     startCell?: string | undefined | null,
   ): void {
-    this.#native.setSheetData(
-      sheet,
-      data.map((row) => row.map(toNativeCellValue)),
-      startCell,
-    );
+    this.#native.setSheetData(sheet, toNativeRows('data', data), startCell);
   }
 
   /** Create a new empty sheet. Returns the 0-based sheet index. */

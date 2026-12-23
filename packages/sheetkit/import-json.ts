@@ -180,7 +180,11 @@ function ownDataProperty(value: UntrustedObject, key: string): OwnDataProperty {
 
   if (descriptor === undefined) return { present: false, value: undefined };
 
-  if (!('value' in descriptor)) throw new TypeError('JSON values must use data properties');
+  // An own check: the descriptor of an accessor would take `value` from a
+  // polluted Object.prototype.
+  if (!Object.hasOwn(descriptor, 'value')) {
+    throw new TypeError('JSON values must use data properties');
+  }
 
   return { present: true, value: descriptor.value };
 }
@@ -395,7 +399,7 @@ function jsonRecordValue(
 ): CellValueInput | undefined {
   const descriptor = Object.getOwnPropertyDescriptor(record, key);
 
-  if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+  if (descriptor === undefined || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
     throw new TypeError('JSON import rows must use enumerable data properties');
   }
 
@@ -420,7 +424,7 @@ function jsonArrayLength<Element>(value: readonly Element[]): number {
 function jsonArrayElement<Element>(value: readonly Element[], index: number): Element {
   const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
 
-  if (descriptor === undefined || !descriptor.enumerable || !('value' in descriptor)) {
+  if (descriptor === undefined || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
     throw new TypeError('JSON arrays must use dense data properties');
   }
 
