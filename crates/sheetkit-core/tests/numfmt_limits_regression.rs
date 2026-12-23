@@ -1,11 +1,14 @@
 //! Regression tests for number-format length and scan-cost bounds.
 
+mod support;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::numfmt::format_number;
 use sheetkit_core::style::{NumFmtStyle, Style};
 use sheetkit_core::workbook::Workbook;
+use support::package::replaced_once;
 
 /// Excel caps a custom format code at 255 characters; codes up to this many
 /// bytes must still be interpreted.
@@ -16,19 +19,23 @@ fn format_without_panic(value: f64, code: &str) -> String {
         .unwrap_or_else(|_| panic!("format_number panicked for a {}-byte code", code.len()))
 }
 
-/// Saves a workbook whose A1 holds `value` styled with `code`, then reopens it,
-/// so the code reaches the formatter through a parsed styles part.
+/// Opens a workbook whose A1 holds `value` styled with `code`. The code is
+/// written into the styles part, because `add_style` refuses one that Excel
+/// cannot read.
 fn reopened_workbook_with_format(value: f64, code: &str) -> Workbook {
     let mut wb = Workbook::new();
     let style = wb
         .add_style(&Style {
-            num_fmt: Some(NumFmtStyle::Custom(code.to_string())),
+            num_fmt: Some(NumFmtStyle::Custom("0.0000".to_string())),
             ..Style::default()
         })
         .unwrap();
     wb.set_cell_value("Sheet1", "A1", value).unwrap();
     wb.set_cell_style("Sheet1", "A1", style).unwrap();
     let bytes = wb.save_to_buffer().unwrap();
+    let attribute = |code: &str| format!("formatCode=\"{code}\"");
+    let (from, to) = (attribute("0.0000"), attribute(code));
+    let bytes = replaced_once(&bytes, "xl/styles.xml", &from, &to);
     Workbook::open_from_buffer(&bytes).unwrap()
 }
 

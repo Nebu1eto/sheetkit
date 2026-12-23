@@ -1,7 +1,9 @@
 //! Rendering of numeric, scientific, fraction, General, and text sections.
 
 use super::digits::{decimal_exponent, Digits, SIGNIFICANT_DIGITS};
-use super::tokens::{Denominator, DigitKind, FractionLayout, Section, SectionKind, Token};
+use super::tokens::{
+    spelled_digit, Denominator, DigitKind, FractionLayout, Section, SectionKind, Token,
+};
 
 /// Most characters, sign excluded, that General uses for a number.
 const GENERAL_WIDTH: i32 = 11;
@@ -97,7 +99,8 @@ fn push_repeated(out: &mut String, ch: char, count: usize) {
 pub(super) fn push_section(out: &mut String, value: f64, section: &Section<'_, '_>) {
     let tokens = section.tokens;
     match section.kind {
-        SectionKind::Text => return push_general(out, value, tokens),
+        // A number shows once, without the literals around the `@`.
+        SectionKind::Text => return push_general_number(out, value),
         SectionKind::Fraction => return push_fraction(out, value, tokens),
         SectionKind::Number => return push_number(out, value, tokens),
         _ => {}
@@ -111,11 +114,11 @@ pub(super) fn push_section(out: &mut String, value: f64, section: &Section<'_, '
     }
 }
 
-/// Writes the General text of `value` at each `General` or `@` token.
+/// Writes the General text of `value` at each `General` token.
 fn push_general(out: &mut String, value: f64, tokens: &[Token<'_>]) {
     for token in tokens {
         match token {
-            Token::General | Token::TextPlaceholder => push_general_number(out, value),
+            Token::General => push_general_number(out, value),
             other => out.push_str(other.literal_text()),
         }
     }
@@ -421,6 +424,15 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     let mut whole = value.trunc() as u64;
     let (mut numerator, denominator) = match layout.denominator {
         Denominator::Fixed(fixed) => ((value.fract() * fixed as f64).round() as u64, fixed),
+        Denominator::UpTo(limit) if layout.spelled_numerator => {
+            let digits = tokens[layout.numerator.clone()].iter();
+            let spelled = digits
+                .filter_map(spelled_digit)
+                .fold(0u64, |number, digit| {
+                    number.saturating_mul(10).saturating_add(digit)
+                });
+            best_denominator(value.fract(), spelled, limit)
+        }
         Denominator::UpTo(limit) => best_fraction(value.fract(), limit),
     };
     if numerator == denominator {
@@ -442,28 +454,46 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     let grouped = is_grouped(whole_tokens);
     let mut placer = IntegerPlacer::new(&whole_text, hidden, whole_digits, grouped);
     // A whole number leaves the width of the fraction blank, unless a `0`
-    // asks for the numerator.
-    let shows_zero = tokens[layout.numerator.clone()].contains(&Token::Digit(DigitKind::Zero));
-    let blank = if mixed && numerator == 0 && !shows_zero {
+    // asks for the numerator. A spelled-out numerator leaves no width.
+    let spelled = layout.spelled_numerator;
+    let shows_zero =
+        !spelled && tokens[layout.numerator.clone()].contains(&Token::Digit(DigitKind::Zero));
+    let blanks_fraction = mixed && numerator == 0 && !shows_zero;
+    // Without a digit in front, the text before the numerator is blank.
+    let blanks_separator =
+        mixed && hidden > 0 && !whole_tokens.contains(&Token::Digit(DigitKind::Zero));
+    let blank = if blanks_fraction || blanks_separator {
         let last = whole_tokens
             .iter()
             .rposition(|token| matches!(token, Token::Digit(_)));
-        last.map_or(0, |last| last + 1)..layout.denominator_tokens.end
+        last.map_or(0, |last| last + 1)..whole_tokens.len()
     } else {
         0..0
     };
+    // Text with a spelled-out digit is left out instead of blanked.
+    let drops_blanks = if blanks_fraction {
+        spelled
+    } else {
+        whole_tokens[blank.clone()]
+            .iter()
+            .any(|token| spelled_digit(token).is_some())
+    };
     for (i, token) in whole_tokens.iter().enumerate() {
         match token {
-            _ if blank.contains(&i) => push_blank(out, token),
+            _ if blank.contains(&i) => {
+                if !drops_blanks {
+                    push_blank(out, token);
+                }
+            }
             Token::Digit(kind) => placer.place(*kind, out),
             Token::GroupSeparator => {}
             other => out.push_str(other.literal_text()),
         }
     }
     let fraction = layout.numerator.start..layout.denominator_tokens.end;
-    if blank.is_empty() {
+    if !blanks_fraction {
         push_ratio(out, numerator, denominator, tokens, &layout);
-    } else {
+    } else if !spelled {
         for token in &tokens[fraction.clone()] {
             push_blank(out, token);
         }
@@ -486,7 +516,7 @@ fn push_ratio(
     let mut placer = IntegerPlacer::new(&numerator, 0, layout.numerator.len(), false);
     for token in &tokens[layout.numerator.start..layout.denominator_tokens.start] {
         match token {
-            Token::Digit(kind) => placer.place(*kind, out),
+            Token::Digit(kind) if !layout.spelled_numerator => placer.place(*kind, out),
             other => out.push_str(other.literal_text()),
         }
     }
@@ -519,6 +549,21 @@ fn push_ratio(
 /// Writes as many spaces as `token` takes up.
 fn push_blank(out: &mut String, token: &Token<'_>) {
     out.extend(token.literal_text().chars().map(|_| ' '));
+}
+
+/// Closest fraction to `value`, which is in `0.0..1.0`, with the given
+/// `numerator` and a denominator up to `limit`, or zero if that is closer.
+fn best_denominator(value: f64, numerator: u64, limit: u64) -> (u64, u64) {
+    let mut best = (0, 1);
+    let mut best_error = value;
+    for denominator in numerator..=limit {
+        let error = (value - numerator as f64 / denominator as f64).abs();
+        if error < best_error {
+            best_error = error;
+            best = (numerator, denominator);
+        }
+    }
+    best
 }
 
 /// Closest fraction to `value`, which is in `0.0..1.0`, with a denominator up

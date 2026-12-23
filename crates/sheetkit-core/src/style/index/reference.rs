@@ -103,6 +103,7 @@ fn lowest_free_num_fmt_id(stylesheet: &StyleSheet) -> Result<u32> {
 /// referenced by any cell, cell-style, or differential format. Returns an
 /// error without mutating the stylesheet if no such ID remains.
 fn add_or_find_num_fmt(stylesheet: &mut StyleSheet, fmt: &str) -> Result<u32> {
+    crate::numfmt::check_format_code(fmt)?;
     if let Some(existing) = stylesheet
         .num_fmts
         .iter()

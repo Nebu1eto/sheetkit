@@ -203,7 +203,7 @@ fn workbook_with_payload(payload: &str) -> Workbook {
                 name: Some(p.into()),
                 ..Default::default()
             }),
-            num_fmt: Some(NumFmtStyle::Custom(p.into())),
+            num_fmt: Some(NumFmtStyle::Custom(format!("\"{p}\""))),
             ..Default::default()
         })
         .unwrap();
@@ -281,6 +281,9 @@ fn hostile_characters_in_every_sink_save_strict_xml() {
             .unwrap()
             .unwrap();
         assert_eq!(link.tooltip.as_deref(), Some(stripped.as_str()));
+        let styles = part_text(&saved, "xl/styles.xml");
+        let format_code = format!("formatCode=\"&quot;{stripped}&quot;\"");
+        assert!(styles.contains(&format_code), "{styles}");
 
         // A second save of the reopened workbook stays strict as well.
         assert_package_strict(&reopened.save_to_buffer().unwrap());

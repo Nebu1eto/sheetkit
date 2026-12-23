@@ -228,8 +228,9 @@ fn custom_num_fmt_id(stylesheet: &StyleSheet, index: &mut StyleIndex, format_cod
 /// Convert a `ConditionalStyle` to the XML `Dxf` struct.
 ///
 /// A custom number format gets its ID in [`set_conditional_format`]. Fails on
-/// an invalid color and on a `Builtin` number format whose code is neither
-/// built-in nor defined in `stylesheet`, because `formatCode` is required.
+/// an invalid color, on a custom code that Excel refuses, and on a `Builtin`
+/// number format whose code is neither built-in nor defined in `stylesheet`,
+/// because `formatCode` is required.
 pub(crate) fn conditional_style_to_dxf(
     stylesheet: &StyleSheet,
     index: &mut StyleIndex,
@@ -253,11 +254,14 @@ pub(crate) fn conditional_style_to_dxf(
                 ..Default::default()
             })
         }
-        Some(NumFmtStyle::Custom(code)) => Some(NumFmt {
-            num_fmt_id: 164,
-            format_code: code.clone(),
-            ..Default::default()
-        }),
+        Some(NumFmtStyle::Custom(code)) => {
+            crate::numfmt::check_format_code(code)?;
+            Some(NumFmt {
+                num_fmt_id: 164,
+                format_code: code.clone(),
+                ..Default::default()
+            })
+        }
         None => None,
     };
 

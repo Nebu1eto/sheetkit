@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 pub(crate) const MAX_FORMAT_CODE_LEN: usize = 4096;
 
 /// Most sections a format code can hold: positive, negative, zero, and text.
-const MAX_SECTIONS: usize = 4;
+pub(super) const MAX_SECTIONS: usize = 4;
 
 /// Tokens kept without a heap allocation. The longest built-in code, an
 /// accounting format with four sections, has 35.
@@ -316,6 +316,11 @@ impl<'a> ParsedFormat<'a> {
         &self.headers[..self.count]
     }
 
+    /// All sections, in order.
+    pub(super) fn sections(&self) -> impl Iterator<Item = Section<'_, 'a>> {
+        (0..self.count).map(|index| self.section(index))
+    }
+
     /// The section at `index`, which must be below the number of sections.
     fn section(&self, index: usize) -> Section<'_, 'a> {
         let header = self.headers()[index];
@@ -404,14 +409,19 @@ pub(crate) enum Denominator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FractionLayout {
     pub(crate) numerator: Range<usize>,
+    /// Whether the numerator is spelled out, as in `0 1/2`: it is shown as
+    /// written, and only next to a fraction that does not round to zero.
+    pub(crate) spelled_numerator: bool,
     pub(crate) bar: usize,
     pub(crate) denominator_tokens: Range<usize>,
     pub(crate) denominator: Denominator,
 }
 
 impl FractionLayout {
-    /// Locates the first `/` with a digit run before it and a denominator after
-    /// it, either of which may be separated from it by unquoted spaces.
+    /// Locates the first `/` with a numerator before it and a denominator after
+    /// it, either of which may be separated from it by unquoted spaces. The
+    /// numerator is a digit run, or a spelled-out number after the digit run of
+    /// a whole number.
     pub(crate) fn find(tokens: &[Token<'_>]) -> Option<Self> {
         let bar = tokens
             .iter()
@@ -421,7 +431,10 @@ impl FractionLayout {
 
         let before = &tokens[..bar];
         let end = bar - before.iter().rev().take_while(is_space).count();
-        let start = end - before[..end].iter().rev().take_while(is_digit).count();
+        let spelled = spelled_numerator_len(&before[..end]);
+        let length =
+            spelled.unwrap_or_else(|| before[..end].iter().rev().take_while(is_digit).count());
+        let start = end - length;
         if start == end {
             return None;
         }
@@ -448,6 +461,7 @@ impl FractionLayout {
         };
         (length > 0).then_some(FractionLayout {
             numerator: start..end,
+            spelled_numerator: spelled.is_some(),
             bar,
             denominator_tokens: first..first + length,
             denominator,
@@ -455,8 +469,31 @@ impl FractionLayout {
     }
 }
 
-/// The digit that a token of a spelled-out denominator stands for.
-fn spelled_digit(token: &Token<'_>) -> Option<u64> {
+/// Number of tokens of the spelled-out numerator, such as the `1` of `0 1/2`,
+/// that `before` ends with. `None` without one or without a whole number before
+/// it. A closing `0` is a placeholder: `0 10/16` shows 1.5 as `1 18/16`.
+fn spelled_numerator_len(before: &[Token<'_>]) -> Option<usize> {
+    if !matches!(before.last(), Some(Token::Literal(_))) {
+        return None;
+    }
+    let run = before
+        .iter()
+        .rev()
+        .take_while(|token| spelled_digit(token).is_some())
+        .count();
+    let run_start = before.len() - run;
+    let start = run_start
+        + before[run_start..]
+            .iter()
+            .position(|token| matches!(token, Token::Literal(_)))?;
+    let whole = &before[..start];
+    let is_whole_number = whole.iter().any(|token| matches!(token, Token::Digit(_)))
+        && !whole.contains(&Token::DecimalPoint);
+    is_whole_number.then_some(before.len() - start)
+}
+
+/// The digit that a token of a spelled-out number stands for.
+pub(super) fn spelled_digit(token: &Token<'_>) -> Option<u64> {
     match token {
         Token::Digit(DigitKind::Zero) => Some(0),
         Token::Literal(text) => match text.as_bytes() {
@@ -644,7 +681,7 @@ fn scan_letter<'a>(symbol: &'a str, after: &'a str) -> (Token<'a>, &'a str) {
 }
 
 /// Meaning of a `[...]` group.
-enum BracketGroup<'a> {
+pub(super) enum BracketGroup<'a> {
     Color,
     Condition(Comparison, f64),
     Elapsed(ElapsedUnit, u8),
@@ -655,7 +692,7 @@ enum BracketGroup<'a> {
 }
 
 impl<'a> BracketGroup<'a> {
-    fn parse(group: &'a str) -> Self {
+    pub(super) fn parse(group: &'a str) -> Self {
         if let Some(locale) = group.strip_prefix('$') {
             let text = locale.split_once('-').map_or(locale, |(text, _)| text);
             return BracketGroup::Currency(text);
@@ -786,7 +823,7 @@ fn resolve_points(tokens: &mut [Token<'_>], end: usize) {
 }
 
 /// Splits off the first character: the character, its text, and the rest.
-fn split_first_char(text: &str) -> Option<(char, &str, &str)> {
+pub(super) fn split_first_char(text: &str) -> Option<(char, &str, &str)> {
     let first = text.chars().next()?;
     let (symbol, rest) = text.split_at(first.len_utf8());
     Some((first, symbol, rest))
@@ -801,7 +838,7 @@ fn leading_run(text: &str, letter: u8) -> usize {
 }
 
 /// `text` without the ASCII `prefix`, compared case-insensitively.
-fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &text[prefix.len()..])
@@ -911,6 +948,9 @@ mod tests {
             ("[Red]General", SectionKind::General),
             ("# ?/?", SectionKind::Fraction),
             ("# ?/16", SectionKind::Fraction),
+            ("0 1/2", SectionKind::Fraction),
+            ("1/2", SectionKind::Number),
+            ("0.0 1/2", SectionKind::Number),
             ("0.0E+0", SectionKind::Scientific),
             ("yyyy-mm-dd", SectionKind::Date),
             ("[s]", SectionKind::Date),

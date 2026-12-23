@@ -10,11 +10,13 @@
 
 use std::borrow::Cow;
 
+mod check;
 mod datetime;
 mod digits;
 mod number;
 pub(crate) mod tokens;
 
+pub(crate) use check::check_format_code;
 use number::format_general;
 use tokens::{parse_format, SectionKind};
 
@@ -111,6 +113,8 @@ fn render(
     if needs_date && section.kind == SectionKind::Date && !datetime::has_date(value, date_system) {
         return None;
     }
+    // A text section shows no literals, so nothing in it stands for the sign.
+    let absolute = absolute && section.kind != SectionKind::Text;
     let value = if absolute { value.abs() } else { value };
     // Most tokens show one character, and grouping adds a few.
     let mut text = String::with_capacity(section.tokens.len() + 8);

@@ -9,11 +9,13 @@
 mod support;
 
 use sheetkit_core::cell::{is_date_format_code, CellValue, DateSystem};
+use sheetkit_core::conditional::{ConditionalFormatRule, ConditionalFormatType, ConditionalStyle};
+use sheetkit_core::error::Error;
 use sheetkit_core::numfmt::{builtin_format_code, format_number};
 use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::style::{NumFmtStyle, Style};
 use sheetkit_core::workbook::Workbook;
-use support::package::{part_text, with_part};
+use support::package::{part_text, replaced_once, with_part};
 
 /// Checks every `(value, code, expected text)` row and reports all mismatches.
 fn check(rows: &[(f64, &str, &str)]) {
@@ -114,8 +116,85 @@ fn sections_with_only_literals_or_text() {
         (0.0, "0;-0;;@", ""),
         (-5.0, "0;\"below zero\"", "below zero"),
         (-5.0, "[<0]\"below zero\";0", "below zero"),
-        (5.0, "\"x: \"@", "x: 5"),
+        (5.0, "\"x: \"@", "5"),
         (-5.0, "@", "-5"),
+    ]);
+}
+
+/// Measured in Excel 16.118.
+#[test]
+fn a_number_shows_once_under_a_text_code() {
+    check(&[
+        (5.0, "@", "5"),
+        (5.0, "@@", "5"),
+        (1.5, "@@", "1.5"),
+        (5.0, "@\"x\"@", "5"),
+        (5.0, "0;-0;0;@@", "5"),
+        // Excel cannot read this one; the sign must not get lost.
+        (-5.0, "[<0]\"(\"@\")\";0", "-5"),
+    ]);
+}
+
+/// Measured in Excel 16.118: a digit 1 to 9 before the bar is a literal, and
+/// the fraction leaves no blanks when it rounds to zero.
+#[test]
+fn a_spelled_out_numerator_is_shown_as_written() {
+    check(&[
+        (0.0, "0 1/2", "0"),
+        (0.2, "0 1/2", "0"),
+        (0.5, "0 1/2", "0 1/2"),
+        (1.25, "0 1/2", "1 1/2"),
+        (1.5, "0 1/2", "1 1/2"),
+        (1.75, "0 1/2", "2"),
+        (2.0, "0 1/2", "2"),
+        (-0.2, "0 1/2", "-0"),
+        (-1.5, "0 1/2", "-1 1/2"),
+        (0.0, "# 1/2", "0"),
+        (0.2, "# 1/2", "0"),
+        (1.5, "# 1/2", "1 1/2"),
+        (1.75, "# 1/2", "2"),
+        (2.0, "# 1/2", "2"),
+        (1.5, "# ?/2", "1 1/2"),
+        (1.5, "0 3/4", "1 3/4"),
+        (1.5, "# 1/3", "1 1/3"),
+        (1.4, "0 1/3", "1 1/3"),
+        (1.6, "0 2/3", "1 2/3"),
+        (1.5, "0 5/10", "1 5/10"),
+        (1.5, "0 1/?", "1 1/2"),
+        (1.25, "0 1/?", "1 1/4"),
+        (1.3, "0 1/?", "1 1/3"),
+        // Without a whole number, all of it is literal.
+        (1.5, "1/2", "1/2"),
+        (2.0, "1/2", "1/2"),
+        // A closing 0 is a placeholder.
+        (1.5, "0 10/16", "1 18/16"),
+        (0.5, "# 10/16", "8/16"),
+        (-0.2, "# ?/?", "- 1/5"),
+        (0.5, "# 1/2", " 1/2"),
+        (0.5, "# 3/4", " 3/4"),
+        (-0.5, "# 1/2", "- 1/2"),
+    ]);
+}
+
+/// Measured in Excel 16.118: without a digit of the whole number, the text
+/// between it and the numerator is blank.
+#[test]
+fn text_after_a_hidden_whole_number_is_blank() {
+    check(&[
+        (0.5, "#\\ ?/2", " 1/2"),
+        (0.5, "#\" and \"?/2", "     1/2"),
+        (0.5, "#\"x\"?/2", " 1/2"),
+        (0.5, "# \"x\"?/2", "  1/2"),
+        (0.5, "#   ?/2", "   1/2"),
+        (0.0, "#\" and \"?/2", "0        "),
+        (1.0, "#\" and \"?/2", "1        "),
+        (1.5, "#\" and \"?/2", "1 and 1/2"),
+        (-0.5, "# ?/2", "- 1/2"),
+        (0.5, "0 ?/2", "0 1/2"),
+        (0.5, "#,##0 ?/2", "0 1/2"),
+        (0.5, "?? ?/2", "   1/2"),
+        (1.0, "0 ?/2\" in\"", "1     in"),
+        (0.5, "\"a\" # ?/2", "a  1/2"),
     ]);
 }
 
@@ -439,11 +518,101 @@ fn a_text_section_cannot_blow_up_the_text() {
         wb.evaluate_formula("Sheet1", "TEXT(A1,A2)").unwrap(),
         CellValue::Error("#VALUE!".to_string())
     );
-    let style = Style {
-        num_fmt: Some(NumFmtStyle::Custom("@".repeat(255))),
-        ..Style::default()
-    };
-    let style = wb.add_style(&style).unwrap();
+    let style = wb.add_style(&custom("0.0000")).unwrap();
     wb.set_cell_style("Sheet1", "A1", style).unwrap();
+    // A style refuses a code of this length, so it comes from the file.
+    let bytes = wb.save_to_buffer().unwrap();
+    let code = "@".repeat(255);
+    let bytes = replaced_once(
+        &bytes,
+        "xl/styles.xml",
+        "\"0.0000\"",
+        &format!("\"{code}\""),
+    );
+    let wb = Workbook::open_from_buffer(&bytes).unwrap();
     assert_eq!(wb.get_cell_formatted_value("Sheet1", "A1").unwrap(), text);
+}
+
+/// A style with nothing but the custom number format `code`.
+fn custom(code: &str) -> Style {
+    Style {
+        num_fmt: Some(NumFmtStyle::Custom(code.to_string())),
+        ..Style::default()
+    }
+}
+
+/// Excel reports a workbook with this code as damaged, because the fourth
+/// section is for text. The validator tests list all measured codes.
+const REFUSED: &str = "0;0;0;0@";
+
+const REFUSAL: &str = "invalid argument: number format code '0;0;0;0@' has a digit or date \
+    placeholder in its fourth section, which is for text; Excel reports a workbook with such a \
+    code as damaged";
+
+fn conditional_rule(num_fmt: NumFmtStyle) -> ConditionalFormatRule {
+    ConditionalFormatRule {
+        rule_type: ConditionalFormatType::DuplicateValues,
+        format: Some(ConditionalStyle {
+            num_fmt: Some(num_fmt),
+            ..ConditionalStyle::default()
+        }),
+        priority: None,
+        stop_if_true: false,
+    }
+}
+
+#[test]
+fn a_code_that_excel_refuses_cannot_be_added() {
+    let mut wb = Workbook::new();
+    let before = part_text(&wb.save_to_buffer().unwrap(), "xl/styles.xml");
+    let error = wb.add_style(&custom(REFUSED)).unwrap_err();
+    assert!(matches!(error, Error::InvalidArgument(_)));
+    assert_eq!(error.to_string(), REFUSAL);
+
+    // The first rule is valid, and must not leave its format behind.
+    let rules = ["0.0", REFUSED].map(|code| conditional_rule(NumFmtStyle::Custom(code.into())));
+    let error = wb
+        .set_conditional_format("Sheet1", "A1:A3", &rules)
+        .unwrap_err();
+    assert_eq!(error.to_string(), REFUSAL);
+    assert!(wb.get_conditional_formats("Sheet1").unwrap().is_empty());
+    let after = part_text(&wb.save_to_buffer().unwrap(), "xl/styles.xml");
+    assert_eq!(after, before);
+
+    // Showing a value never fails.
+    assert_eq!(format_number(5.0, REFUSED), "5");
+    assert_eq!(
+        wb.evaluate_formula("Sheet1", "TEXT(5,\"0;0;0;0@\")")
+            .unwrap(),
+        CellValue::String("5".to_string())
+    );
+}
+
+#[test]
+fn a_refused_code_in_a_file_is_kept() {
+    let mut wb = Workbook::new();
+    let style = wb.add_style(&custom("0.0000")).unwrap();
+    wb.set_cell_value("Sheet1", "A1", 5.0).unwrap();
+    wb.set_cell_style("Sheet1", "A1", style).unwrap();
+    let bytes = wb.save_to_buffer().unwrap();
+    let to = format!("\"{REFUSED}\"");
+    let bytes = replaced_once(&bytes, "xl/styles.xml", "\"0.0000\"", &to);
+
+    let mut wb = Workbook::open_from_buffer(&bytes).unwrap();
+    assert_eq!(wb.get_cell_formatted_value("Sheet1", "A1").unwrap(), "5");
+    // The style can be used again by its ID, but not be added again.
+    wb.set_cell_value("Sheet1", "A2", 7.0).unwrap();
+    wb.set_cell_style("Sheet1", "A2", style).unwrap();
+    assert_eq!(
+        wb.add_style(&custom(REFUSED)).unwrap_err().to_string(),
+        REFUSAL
+    );
+    // Another style does not touch the code.
+    wb.add_style(&custom("0.000")).unwrap();
+
+    let saved = wb.save_to_buffer().unwrap();
+    let styles = part_text(&saved, "xl/styles.xml");
+    assert_eq!(styles.matches(&format!("formatCode={to}")).count(), 1);
+    let wb = Workbook::open_from_buffer(&saved).unwrap();
+    assert_eq!(wb.get_cell_formatted_value("Sheet1", "A2").unwrap(), "7");
 }

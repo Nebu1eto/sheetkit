@@ -927,12 +927,14 @@ pub(crate) fn has_other_code(format: &NumFmt) -> bool {
 /// If an identical format code already exists, returns the existing ID.
 /// A new format gets the lowest ID >= 164 not defined in `numFmts` and not
 /// referenced by any cell, cell-style, or differential format. Returns an
-/// error without mutating the stylesheet if no such ID remains.
+/// error without mutating the stylesheet if no such ID remains or if Excel
+/// would refuse the code, which also applies to a code that already exists.
 fn add_or_find_num_fmt(
     stylesheet: &mut StyleSheet,
     index: &mut StyleIndex,
     fmt: &str,
 ) -> Result<u32> {
+    crate::numfmt::check_format_code(fmt)?;
     if let Some(existing) = index.num_fmt_by_code(stylesheet, fmt) {
         return Ok(existing.num_fmt_id);
     }
@@ -960,7 +962,8 @@ fn add_or_find_num_fmt(
 ///
 /// Returns `Error::InvalidArgument` without changing the stylesheet for a color
 /// that is not `RRGGBB` or `AARRGGBB` hex, a `NumFmtStyle::Builtin` ID that is
-/// neither built-in nor defined in the stylesheet, a text rotation other than
+/// neither built-in nor defined in the stylesheet, a `NumFmtStyle::Custom` code
+/// that makes Excel report the workbook as damaged, a text rotation other than
 /// 0-180 or 255, and an indent above 250.
 pub fn add_style(stylesheet: &mut StyleSheet, style: &Style) -> Result<u32> {
     let index = &mut StyleIndex::scanning();
