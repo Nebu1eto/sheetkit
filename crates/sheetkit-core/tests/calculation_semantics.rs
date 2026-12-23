@@ -635,6 +635,47 @@ fn index_calls_are_cycles_only_over_the_cells_that_they_select() {
     );
 }
 
+/// Only formulas without a place in the order are ordered again, and only when
+/// one of them holds a calculated INDEX selection. The defect: such a call
+/// anywhere in the workbook made a direct cycle pass the limit.
+#[test]
+fn a_direct_cycle_beside_an_index_selection_is_charged_once() {
+    let calculate = |cells: &[(&str, &str)], selected: f64, edges: u64| {
+        let mut wb = Workbook::new();
+        wb.set_cell_value(SHEET, "D1", selected).unwrap();
+        wb.set_cell_value(SHEET, "A2", 5.0).unwrap();
+        for (cell, formula) in cells {
+            wb.set_cell_formula(SHEET, cell, formula).unwrap();
+        }
+        let limits = FormulaLimits {
+            operation_dependency_edges: edges,
+            ..FormulaLimits::secure_default()
+        };
+        let result = wb.calculate_all_with_limits(limits);
+        result.map(|()| cached(&wb, cells[0].0).unwrap())
+    };
+    let is_cycle = |result| matches!(result, Err(Error::CircularReference { .. }));
+    let is_limit = |result| matches!(result, Err(Error::ResourceLimitExceeded(_)));
+
+    // One unit for A1, and two for D1 and the range in B1.
+    let unrelated = [("A1", "A1"), ("B1", "SUM(INDEX(C1:C2,D1))")];
+    assert!(is_limit(calculate(&unrelated, 1.0, 2)));
+    for edges in [3, 4, 100] {
+        assert!(is_cycle(calculate(&unrelated, 1.0, edges)), "{edges}");
+    }
+
+    // D1, the range, its column with formulas and A1 in it; then D1 again.
+    let selection = [("A1", "SUM(INDEX(A1:A2,D1))")];
+    assert!(is_limit(calculate(&selection, 2.0, 4)));
+    assert_eq!(calculate(&selection, 2.0, 5).unwrap(), number(5.0));
+    assert!(is_cycle(calculate(&selection, 1.0, 5)));
+
+    // The selection is behind the direct cycle: 1 + 4 units, then A1 and D1.
+    let behind = [("A1", "A1"), ("B1", "SUM(INDEX(A1:A2,D1))")];
+    assert!(is_limit(calculate(&behind, 2.0, 6)));
+    assert!(is_cycle(calculate(&behind, 2.0, 7)));
+}
+
 /// `#NAME?` typed into a formula is an error value like any other; only a name
 /// that SheetKit cannot resolve keeps the cached value.
 #[test]

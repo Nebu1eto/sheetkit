@@ -82,9 +82,11 @@ pub struct FormulaLimits {
     /// `COLUMNS` only the row and column numbers of an `INDEX` call cost
     /// anything, and the last range of `SUMIF` and `AVERAGEIF` counts with
     /// the shape of the first one. Where a function reads a range, an `INDEX`
-    /// call counts with the cells that it may select. Formulas that form a
-    /// cycle only through such calls, and those that refer to them, are
-    /// counted twice. Default 67,108,864; ceiling 1,073,741,824.
+    /// call counts with the cells that it may select. If a cycle keeps
+    /// formulas out of the order and one of them has such a call with a
+    /// calculated row or column number, the other references of these
+    /// formulas are counted again. Default 67,108,864; ceiling
+    /// 1,073,741,824.
     pub operation_dependency_edges: u64,
     /// Ready-queue pushes and pops while ordering formulas, two per formula.
     /// `calculate_all` checks two per formula cell before parsing any, so

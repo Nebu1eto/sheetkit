@@ -63,7 +63,9 @@ wb.addSlicer("Sheet1", {
 
 `sheet`가 없으면 `SheetNotFound`를, `cell`이 잘못되었으면
 `InvalidCellReference`를 반환합니다. `name`, `cell`, `table_name`,
-`column_name` 중 하나라도 비어 있거나 캐시 이름이 기존 정의된 이름과 겹치면
+`column_name` 중 하나라도 비어 있으면 `InvalidArgument`를 반환합니다. 캐시
+이름은 `Slicer_` 뒤에 공백을 `_`로 바꾼 슬라이서 이름을 붙인 것이며, 대소문자와
+관계없이 같은 이름의 워크북 범위 정의된 이름이나 테이블이 있어도
 `InvalidArgument`를 반환합니다. 같은 `name`의 슬라이서가 이미 있으면
 `SlicerAlreadyExists`, `table_name`에 해당하는 테이블이 없으면 `TableNotFound`,
 해당 테이블에 `column_name` 열이 없으면 `TableColumnNotFound`를 반환합니다.
@@ -102,7 +104,9 @@ for (const s of slicers) {
 ### `delete_slicer(sheet, name)` / `deleteSlicer(sheet, name)`
 
 워크시트에서 이름으로 슬라이서를 삭제합니다. 슬라이서 정의, 캐시, 콘텐츠 타입
-재정의, 드로잉 배치, 관계 항목을 모두 제거합니다.
+재정의, 드로잉 배치, 관계 항목을 모두 제거합니다. `add_slicer`가 캐시용으로 만든
+정의된 이름도 제거하지만, 값을 직접 바꾼 이름과 특정 시트에 속한 이름은
+유지합니다.
 
 `delete_slicer`와 `deleteSlicer`의 매개변수는 다음과 같습니다.
 

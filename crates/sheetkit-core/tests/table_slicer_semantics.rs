@@ -135,6 +135,163 @@ fn a_slicer_leaves_a_defined_name_in_other_letters_alone() {
     }
 }
 
+/// A workbook with the sheets Sheet1 and Dashboard and a table on Sheet1.
+fn workbook_for_slicers() -> Workbook {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Dashboard").unwrap();
+    wb.add_table("Sheet1", &table("Sales", "A1:B4", &["Region", "Units"]))
+        .unwrap();
+    wb
+}
+
+/// `wb` itself and as it is after a save, opened in every mode.
+fn with_reopened(wb: Workbook) -> Vec<Workbook> {
+    let bytes = wb.save_to_buffer().unwrap();
+    let mut workbooks = open_in_every_mode(&bytes);
+    let stream = OpenOptions::new().read_mode(ReadMode::Stream);
+    workbooks.push(Workbook::open_from_buffer_with_options(&bytes, &stream).unwrap());
+    workbooks.push(wb);
+    workbooks
+}
+
+/// Name, value and scope of every defined name, sorted.
+fn names_of(wb: &Workbook) -> Vec<(String, String, String)> {
+    let names = wb.get_all_defined_names().into_iter();
+    let mut names: Vec<_> = names
+        .map(|name| (name.name, name.value, format!("{:?}", name.scope)))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A slicer and names in the same and in other letters than its cache.
+const SLICER_NAMES: [(&str, [&str; 2]); 2] = [
+    ("Region", ["Slicer_Region", "slicer_REGION"]),
+    ("\u{c9}tat", ["Slicer_\u{c9}tat", "SLICER_\u{e9}tat"]),
+];
+
+/// The cache of a slicer owns a name of the workbook. The defect: a deletion
+/// took the names of single sheets along.
+#[test]
+fn a_deleted_slicer_leaves_the_names_of_sheets() {
+    for (slicer_name, names) in SLICER_NAMES {
+        for name in names {
+            // The last value is the one that the name of a cache has.
+            for value in ["Sheet1!$A$1", "#N/A"] {
+                let mut wb = workbook_for_slicers();
+                wb.add_slicer("Dashboard", &slicer(slicer_name, "Sales", "Region"))
+                    .unwrap();
+                for sheet in ["Sheet1", "Dashboard"] {
+                    wb.set_defined_name(name, value, Some(sheet), Some("mine"))
+                        .unwrap();
+                }
+                for mut wb in with_reopened(wb) {
+                    assert_eq!(names_of(&wb).len(), 3);
+                    wb.delete_slicer("Dashboard", slicer_name).unwrap();
+                    let expected = ["Sheet(0)", "Sheet(1)"]
+                        .map(|scope| (name.to_string(), value.to_string(), scope.to_string()));
+                    for wb in with_reopened(wb) {
+                        assert_eq!(names_of(&wb), expected);
+                        let kept = wb.get_defined_name(name, Some("Sheet1")).unwrap().unwrap();
+                        assert_eq!(kept.comment.as_deref(), Some("mine"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `set_defined_name` finds the name of the cache and replaces its value. From
+/// then on it belongs to the user.
+#[test]
+fn a_deleted_slicer_leaves_a_name_with_a_value_of_the_user() {
+    for (slicer_name, names) in SLICER_NAMES {
+        for name in names {
+            let mut wb = workbook_for_slicers();
+            wb.add_slicer("Dashboard", &slicer(slicer_name, "Sales", "Region"))
+                .unwrap();
+            wb.set_defined_name(name, "Sheet1!$A$1", None, None)
+                .unwrap();
+            for mut wb in with_reopened(wb) {
+                let expected = names_of(&wb);
+                assert_eq!(expected.len(), 1);
+                wb.delete_slicer("Dashboard", slicer_name).unwrap();
+                for wb in with_reopened(wb) {
+                    assert_eq!(names_of(&wb), expected, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// The name of a sheet and that of a cache can exist together, as
+/// `set_defined_name` allows. A name of the workbook refuses the slicer.
+#[test]
+fn a_slicer_can_be_added_beside_the_name_of_a_sheet() {
+    for (slicer_name, names) in SLICER_NAMES {
+        let config = slicer(slicer_name, "Sales", "Region");
+        for name in names {
+            let mut wb = workbook_for_slicers();
+            wb.set_defined_name(name, "Sheet1!$A$1", None, None)
+                .unwrap();
+            for mut wb in with_reopened(wb) {
+                let expected = names_of(&wb);
+                let refusal = message(wb.add_slicer("Dashboard", &config));
+                assert!(refusal.contains("already exists"), "{refusal}");
+                assert_eq!(names_of(&wb), expected, "{name}");
+            }
+
+            let mut wb = workbook_for_slicers();
+            for sheet in ["Sheet1", "Dashboard"] {
+                wb.set_defined_name(name, "Sheet1!$A$1", Some(sheet), None)
+                    .unwrap();
+            }
+            for mut wb in with_reopened(wb) {
+                let before = names_of(&wb);
+                assert_eq!(before.len(), 2);
+                wb.add_slicer("Dashboard", &config).unwrap();
+                for mut wb in with_reopened(wb) {
+                    let cache = wb.get_defined_name(name, None).unwrap().unwrap();
+                    assert_eq!(cache.value, "#N/A");
+                    assert_eq!(names_of(&wb).len(), 3);
+                    wb.delete_slicer("Dashboard", slicer_name).unwrap();
+                    assert_eq!(names_of(&wb), before, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// Tables and defined names share one namespace. The defect: a slicer added the
+/// name of its cache beside a table with that name.
+#[test]
+fn a_slicer_is_refused_when_a_table_has_the_name_of_its_cache() {
+    for (slicer_name, names) in SLICER_NAMES {
+        let config = slicer(slicer_name, "Sales", "Region");
+        for name in names {
+            // Either the name or only the display name of the table is taken.
+            for (table_name, display_name) in [(name, name), ("Other", name), (name, "Other")] {
+                let mut other = table(table_name, "D1:D4", &["Units"]);
+                other.display_name = display_name.to_string();
+                let mut wb = workbook_for_slicers();
+                wb.add_table("Sheet1", &other).unwrap();
+                for mut wb in with_reopened(wb) {
+                    let before = parts(&wb.save_to_buffer().unwrap());
+                    let refusal = message(wb.add_slicer("Dashboard", &config));
+                    assert!(refusal.contains("conflicts with a table name"), "{refusal}");
+                    assert!(names_of(&wb).is_empty());
+                    assert_eq!(parts(&wb.save_to_buffer().unwrap()), before);
+
+                    wb.delete_table("Sheet1", table_name).unwrap();
+                    wb.add_slicer("Dashboard", &config).unwrap();
+                    let refusal = message(wb.add_table("Sheet1", &other));
+                    assert!(refusal.contains("conflicts with defined name"), "{refusal}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn tables_with_empty_or_repeated_column_names_are_rejected() {
     for (columns, expected) in [

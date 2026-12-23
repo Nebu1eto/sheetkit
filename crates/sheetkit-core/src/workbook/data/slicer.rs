@@ -19,6 +19,10 @@ impl Workbook {
     ///
     /// Creates the slicer definition, slicer cache, content type overrides,
     /// and worksheet relationships needed for Excel to render the slicer.
+    /// The cache gets the workbook-scoped name `Slicer_` followed by the slicer
+    /// name with `_` for each space. Returns `Error::InvalidArgument` when a
+    /// defined name of the workbook or a table already has that name in any
+    /// letter case.
     pub fn add_slicer(&mut self, sheet: &str, config: &crate::slicer::SlicerConfig) -> Result<()> {
         use sheetkit_xml::content_types::ContentTypeOverride;
         use sheetkit_xml::slicer::{
@@ -49,12 +53,19 @@ impl Workbook {
             .as_ref()
             .is_some_and(|names| {
                 names.defined_names.iter().any(|defined| {
-                    crate::defined_names::defined_names_equal(&defined.name, &cache_name)
+                    defined.local_sheet_id.is_none()
+                        && crate::defined_names::defined_names_equal(&defined.name, &cache_name)
                 })
             })
         {
             return Err(Error::InvalidArgument(format!(
                 "slicer cache name already exists: {cache_name}"
+            )));
+        }
+        // The cache gets a defined name, and those share one namespace with tables.
+        if self.table_name_taken(&cache_name) {
+            return Err(Error::InvalidArgument(format!(
+                "slicer cache name conflicts with a table name: {cache_name}"
             )));
         }
         let caption = config
@@ -348,6 +359,8 @@ impl Workbook {
     /// Delete a slicer by name from a sheet.
     ///
     /// Removes the slicer definition, cache, content types, and relationships.
+    /// The defined name of the cache goes too, but no name of a sheet and none
+    /// that was given another value than `#N/A`.
     pub fn delete_slicer(&mut self, sheet: &str, name: &str) -> Result<()> {
         self.hydrate_slicers();
         let sheet_idx = self.sheet_index(sheet)?;
@@ -455,7 +468,9 @@ impl Workbook {
             }
             if let Some(defined_names) = self.workbook_xml.defined_names.as_mut() {
                 defined_names.defined_names.retain(|defined| {
-                    !crate::defined_names::defined_names_equal(&defined.name, &cache_name)
+                    defined.local_sheet_id.is_some()
+                        || defined.value.trim() != "#N/A"
+                        || !crate::defined_names::defined_names_equal(&defined.name, &cache_name)
                 });
                 if defined_names.defined_names.is_empty() {
                     self.workbook_xml.defined_names = None;

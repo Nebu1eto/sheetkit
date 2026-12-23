@@ -2608,12 +2608,9 @@ pub(crate) fn order_formula_cells(
 ) -> Result<Vec<usize>> {
     let count = formula_cells.len();
     let cell = |idx: usize| &formula_cells[idx];
-    let (mut order, selects) = order_cells(count, cell, Follow::Possible, budget)?;
+    let (mut order, selecting) = order_cells(count, cell, Follow::Possible, budget)?;
     if order.len() == count {
         return Ok(order);
-    }
-    if !selects {
-        return Err(ordering_cycle());
     }
 
     let mut is_ordered: Vec<bool> = Vec::new();
@@ -2623,6 +2620,10 @@ pub(crate) fn order_formula_cells(
     is_ordered.resize(count, false);
     for &idx in &order {
         is_ordered[idx] = true;
+    }
+    // Without a selection among the rest, the cycle is certain.
+    if selecting.iter().all(|&idx| is_ordered[idx]) {
+        return Err(ordering_cycle());
     }
     let mut rest: Vec<usize> = Vec::new();
     rest.try_reserve_exact(count - order.len())
@@ -2645,14 +2646,14 @@ fn ordering_cycle() -> Error {
 
 /// One run of [`order_formula_cells`] over the `count` formula cells that
 /// `formula_cell` returns by position. Returns the positions of the cells that
-/// have a place in the order, and whether a formula holds a
+/// have a place in the order, and those of all formulas that hold a
 /// [`Precedent::Selection`]. Cells on and behind a cycle have no place.
 fn order_cells<'c>(
     count: usize,
     formula_cell: impl Fn(usize) -> &'c (CellCoord, Expr),
     follow: Follow,
     budget: &FormulaBudget,
-) -> Result<(Vec<usize>, bool)> {
+) -> Result<(Vec<usize>, Vec<usize>)> {
     let formula_cells = || (0..count).map(&formula_cell).enumerate();
 
     let mut by_sheet: HashMap<&str, Vec<(u32, u32, u32)>> = HashMap::new();
@@ -2710,7 +2711,7 @@ fn order_cells<'c>(
             .try_reserve_exact(count)
             .map_err(|_| ordering_allocation_error())?;
     }
-    let mut any_selects = false;
+    let mut selecting: Vec<usize> = Vec::new();
     // The formulas of a sheet are listed together, so its index is looked up
     // once.
     let mut sheet = "";
@@ -2734,7 +2735,12 @@ fn order_cells<'c>(
             Some(budget),
             visit,
         )?;
-        any_selects |= selects;
+        if selects {
+            selecting
+                .try_reserve(1)
+                .map_err(|_| ordering_allocation_error())?;
+            selecting.push(idx);
+        }
         if follow == Follow::Certain {
             is_late.push(selects);
         }
@@ -2822,7 +2828,7 @@ fn order_cells<'c>(
             }
         }
     }
-    Ok((sorted, any_selects))
+    Ok((sorted, selecting))
 }
 
 /// Build a dependency graph from formula cells.

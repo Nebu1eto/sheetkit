@@ -62,10 +62,12 @@ wb.addSlicer("Sheet1", {
 
 Returns `SheetNotFound` if `sheet` does not exist, `InvalidCellReference` if
 `cell` is invalid, and `InvalidArgument` if `name`, `cell`, `table_name`, or
-`column_name` is empty (or if the derived cache name conflicts with an existing
-defined name). Returns `SlicerAlreadyExists` if a slicer with the same `name`
-already exists, `TableNotFound` if `table_name` is missing, and
-`TableColumnNotFound` if `column_name` does not exist on that table.
+`column_name` is empty. It also returns `InvalidArgument` if a workbook-scoped
+defined name or a table already has the name of the cache, `Slicer_` followed
+by the slicer name with `_` for each space, in any letter case. Returns
+`SlicerAlreadyExists` if a slicer with the same `name` already exists,
+`TableNotFound` if `table_name` is missing, and `TableColumnNotFound` if
+`column_name` does not exist on that table.
 
 ### `get_slicers(sheet)` / `getSlicers(sheet)`
 
@@ -101,7 +103,9 @@ Returns `SheetNotFound` if `sheet` does not exist.
 ### `delete_slicer(sheet, name)` / `deleteSlicer(sheet, name)`
 
 Delete a slicer by name from a worksheet. Removes the slicer definition, cache,
-content type overrides, drawing anchor, and relationships.
+content type overrides, drawing anchor, and relationships. The defined name that
+`add_slicer` created for the cache goes too, unless you have given it another
+value. Names that belong to a single sheet stay.
 
 The following table lists the parameters for `delete_slicer` and `deleteSlicer`.
 

@@ -79,7 +79,7 @@ impl Workbook {
     /// True when `name` equals, ignoring case, the name or display name of a
     /// loaded or still-deferred table. Deferred tables are parsed, not
     /// hydrated, so the saved table parts stay untouched.
-    fn table_name_taken(&self, name: &str) -> bool {
+    pub(crate) fn table_name_taken(&self, name: &str) -> bool {
         let lower = name.to_lowercase();
         let matches = |table: &sheetkit_xml::table::TableXml| {
             table.name.to_lowercase() == lower || table.display_name.to_lowercase() == lower
