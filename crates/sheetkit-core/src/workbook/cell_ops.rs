@@ -4,6 +4,7 @@ use crate::formula::parser::check_literal_exponents;
 use crate::formula::shared::{
     check_materialization, follower_group, follower_text, materialize_groups,
 };
+use crate::formula::stored_names::stored_formula;
 use crate::formula::FormulaBudget;
 use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
@@ -88,11 +89,16 @@ impl Workbook {
         cell: &str,
         value: impl Into<CellValue>,
     ) -> Result<()> {
-        let value = value.into();
+        let mut value = value.into();
         let sheet_idx = self.sheet_index(sheet)?;
         let (col, row_num) = cell_name_to_coordinates(cell)?;
         let limits = self.limits();
-        validate_mutation_values(std::iter::once(&value), limits.formula, limits.trust, true)?;
+        validate_mutation_values(
+            std::iter::once(&mut value),
+            limits.formula,
+            limits.trust,
+            true,
+        )?;
         self.set_cell_value_at(sheet_idx, col, row_num, value)
     }
 
@@ -359,7 +365,9 @@ impl Workbook {
     /// Set a formula on a cell.
     ///
     /// This is a convenience wrapper around [`Self::set_cell_value`] with
-    /// [`CellValue::Formula`].
+    /// [`CellValue::Formula`]. Functions newer than Excel 2007 are stored, and
+    /// read back, with the prefix that Excel needs, such as `_xlfn.IFS`; so are
+    /// the parameters of LET and LAMBDA.
     pub fn set_cell_formula(&mut self, sheet: &str, cell: &str, formula: &str) -> Result<()> {
         self.set_cell_formula_with_limits(sheet, cell, formula, self.default_formula_limits())
     }
@@ -379,9 +387,13 @@ impl Workbook {
         let budget = crate::formula::FormulaBudget::for_mutation_with_trust(limits, self.trust())?;
         budget.charge_mutation_cells(1)?;
         let formula_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
-        budget.charge_mutation_formula(formula_bytes, formula_bytes)?;
-        check_literal_exponents(formula)?;
-        let formula = fallible_formula_copy(formula)?;
+        budget.charge_mutation_input(formula_bytes)?;
+        let formula = match stored_formula(formula) {
+            Some(stored) => stored,
+            None => fallible_formula_copy(formula)?,
+        };
+        budget.charge_mutation_output(u64::try_from(formula.len()).unwrap_or(u64::MAX))?;
+        check_literal_exponents(&formula)?;
         self.set_cell_value_at(
             sheet_idx,
             col,
@@ -448,6 +460,8 @@ impl Workbook {
         let cumulative_input = input_bytes.saturating_mul(scan_count);
         budget.charge_mutation_input_total(cumulative_input)?;
         check_literal_exponents(formula)?;
+        let stored = stored_formula(formula);
+        let formula = stored.as_deref().unwrap_or(formula);
 
         let mut cumulative_output = 0u64;
         for row in start_row..=end_row {
@@ -566,13 +580,13 @@ impl Workbook {
     pub fn set_cell_values(
         &mut self,
         sheet: &str,
-        entries: Vec<(String, CellValue)>,
+        mut entries: Vec<(String, CellValue)>,
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
         let limits = self.limits();
         validate_mutation_values(
-            entries.iter().map(|(_, value)| value),
+            entries.iter_mut().map(|(_, value)| value),
             limits.formula,
             limits.trust,
             true,
@@ -618,14 +632,15 @@ impl Workbook {
     pub fn set_validated_cell_transfer(
         &mut self,
         sheet: &str,
-        transfer: crate::raw_transfer_write::ValidatedCellTransfer,
+        mut transfer: crate::raw_transfer_write::ValidatedCellTransfer,
     ) -> Result<()> {
         let sheet_idx = self.sheet_index(sheet)?;
         self.reject_streamed_mutation(sheet_idx)?;
-        for (_, value) in &transfer.entries {
+        for (_, value) in &mut transfer.entries {
             validate_finite_cell_value(value)?;
             if let CellValue::Formula { expr, .. } = value {
                 check_literal_exponents(expr)?;
+                store_function_names(expr);
             }
         }
         self.set_cell_values_prevalidated(sheet_idx, transfer.entries)
@@ -806,7 +821,7 @@ impl Workbook {
     pub fn set_sheet_data(
         &mut self,
         sheet: &str,
-        data: Vec<Vec<CellValue>>,
+        mut data: Vec<Vec<CellValue>>,
         start_row: u32,
         start_col: u32,
     ) -> Result<()> {
@@ -834,7 +849,7 @@ impl Workbook {
 
         let limits = self.limits();
         validate_mutation_values(
-            data.iter().flat_map(|row| row.iter()),
+            data.iter_mut().flatten(),
             limits.formula,
             limits.trust,
             true,
@@ -1000,7 +1015,7 @@ fn shared_master_group(cell: &Cell) -> Option<u32> {
 /// validated for `trust` before any value, so invalid explicit limits fail
 /// even when no formula is written.
 fn validate_mutation_values<'a>(
-    values: impl IntoIterator<Item = &'a CellValue>,
+    values: impl IntoIterator<Item = &'a mut CellValue>,
     limits: crate::formula::FormulaLimits,
     trust: crate::trust::Trust,
     prevalidated: bool,
@@ -1026,7 +1041,9 @@ fn validate_mutation_values<'a>(
                 .transpose()?
                 .unwrap_or(0);
             budget.charge_mutation_input(input_bytes)?;
-            budget.charge_mutation_output(input_bytes.saturating_add(cached_output_bytes))?;
+            store_function_names(expr);
+            let stored_bytes = u64::try_from(expr.len()).unwrap_or(u64::MAX);
+            budget.charge_mutation_output(stored_bytes.saturating_add(cached_output_bytes))?;
             check_literal_exponents(expr)?;
         }
     }
@@ -1055,6 +1072,13 @@ fn validate_finite_cell_value(value: &CellValue) -> Result<()> {
         },
         CellValue::RichString(runs) => crate::rich_text::validate_run_sizes(runs),
         _ => Ok(()),
+    }
+}
+
+/// Gives the functions in the formula of a caller the names that Excel stores.
+fn store_function_names(formula: &mut String) {
+    if let Some(stored) = stored_formula(formula) {
+        *formula = stored;
     }
 }
 
@@ -2427,7 +2451,7 @@ mod tests {
         };
         for prevalidated in [false, true] {
             validate_mutation_values(
-                values.iter(),
+                values.clone().iter_mut(),
                 exact,
                 crate::trust::Trust::Untrusted,
                 prevalidated,
@@ -2439,7 +2463,7 @@ mod tests {
                 ..exact
             };
             let error = validate_mutation_values(
-                values.iter(),
+                values.clone().iter_mut(),
                 over,
                 crate::trust::Trust::Untrusted,
                 prevalidated,
@@ -3718,11 +3742,20 @@ mod write_setup_tests {
                             trust
                         )
                     );
-                    let checked = validate_mutation_values(sequence.iter(), *limits, trust, false);
+                    let checked = validate_mutation_values(
+                        sequence.to_vec().iter_mut(),
+                        *limits,
+                        trust,
+                        false,
+                    );
                     assert_eq!(format!("{checked:?}"), expected, "{trust:?} {limits:?}");
                     if validated {
-                        let prevalidated =
-                            validate_mutation_values(sequence.iter(), *limits, trust, true);
+                        let prevalidated = validate_mutation_values(
+                            sequence.to_vec().iter_mut(),
+                            *limits,
+                            trust,
+                            true,
+                        );
                         assert_eq!(format!("{prevalidated:?}"), expected);
                     }
                 }
@@ -3796,8 +3829,8 @@ mod write_setup_tests {
                 .unwrap_err()
                 .to_string();
             let numbers = [CellValue::Number(1.0), CellValue::Number(2.0)];
-            let error =
-                validate_mutation_values(numbers.iter(), invalid, trust, false).unwrap_err();
+            let error = validate_mutation_values(numbers.clone().iter_mut(), invalid, trust, false)
+                .unwrap_err();
             assert_eq!(error.to_string(), expected);
 
             let mut wb = workbook(trust);

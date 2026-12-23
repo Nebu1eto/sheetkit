@@ -5,6 +5,7 @@
 
 use crate::conditional::normalize_sqref;
 use crate::error::{Error, Result};
+use crate::formula::stored_names::stored_formula;
 use sheetkit_xml::worksheet::{DataValidation, DataValidations, WorksheetXml};
 
 /// The type of data validation to apply.
@@ -349,7 +350,10 @@ fn is_inline_list_formula(formula: &str) -> bool {
 }
 
 /// Convert a `DataValidationConfig` to the XML `DataValidation` struct.
+///
+/// Formulas get the function names that Excel stores, such as `_xlfn.IFS`.
 pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
+    let stored = |formula: &str| stored_formula(formula).unwrap_or_else(|| formula.to_string());
     DataValidation {
         validation_type: Some(config.validation_type.as_str().to_string()),
         operator: config.operator.as_ref().map(|o| o.as_str().to_string()),
@@ -370,8 +374,8 @@ pub fn config_to_xml(config: &DataValidationConfig) -> DataValidation {
         prompt_title: config.prompt_title.clone(),
         prompt: config.prompt_message.clone(),
         sqref: config.sqref.clone(),
-        formula1: config.formula1.clone(),
-        formula2: config.formula2.clone(),
+        formula1: config.formula1.as_deref().map(stored),
+        formula2: config.formula2.as_deref().map(stored),
         ..Default::default()
     }
 }

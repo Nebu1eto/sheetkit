@@ -31,6 +31,7 @@ use crate::cell::CellValue;
 use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::parser::check_literal_exponents;
+use crate::formula::stored_names::stored_formula;
 use crate::formula::{FormulaBudget, FormulaLimits};
 use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, ResourceStage};
 use crate::save::{resource_limit, StreamLimits};
@@ -1503,7 +1504,7 @@ fn write_row_xml<W: RowXmlSink>(
                     }
                 }
                 xml.push_str("><f>");
-                xml_escape_into(xml, expr);
+                xml_escape_into(xml, stored_formula(expr).as_deref().unwrap_or(expr));
                 xml.push_str("</f>");
                 if let Some(res) = result {
                     match res.as_ref() {

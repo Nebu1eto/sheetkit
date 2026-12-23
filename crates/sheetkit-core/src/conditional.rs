@@ -7,6 +7,7 @@
 
 use crate::color::parse_argb;
 use crate::error::{Error, Result};
+use crate::formula::stored_names::stored_formula;
 use crate::style::{
     border_style_to_xml, fill_style_to_xml, font_style_to_xml, xml_border_to_style,
     xml_fill_to_style, xml_font_to_style, BorderStyle, FillStyle, FontStyle, NumFmtStyle,
@@ -348,11 +349,19 @@ fn next_priority(ws: &WorksheetXml) -> Option<u32> {
     max.checked_add(1).filter(|p| *p <= MAX_CF_PRIORITY)
 }
 
+/// A formula with the function names that Excel stores.
+fn cf_formula(formula: &str) -> String {
+    stored_formula(formula).unwrap_or_else(|| formula.to_string())
+}
+
 /// A threshold of a color scale or data bar.
 fn cf_value(value_type: &CfValueType, value: &Option<String>) -> CfVo {
     CfVo {
         value_type: value_type.as_str().to_string(),
-        val: value.clone(),
+        val: match value_type {
+            CfValueType::Formula => value.as_deref().map(cf_formula),
+            _ => value.clone(),
+        },
         ..Default::default()
     }
 }
@@ -403,11 +412,14 @@ fn rule_to_xml(rule: &ConditionalFormatRule, priority: u32, first_cell: &str) ->
             formula2,
         } => CfRule {
             operator: Some(operator.as_str().to_string()),
-            formulas: std::iter::once(formula).chain(formula2).cloned().collect(),
+            formulas: std::iter::once(formula)
+                .chain(formula2)
+                .map(|formula| cf_formula(formula))
+                .collect(),
             ..base("cellIs")
         },
         ConditionalFormatType::Expression { formula } => CfRule {
-            formulas: vec![formula.clone()],
+            formulas: vec![cf_formula(formula)],
             ..base("expression")
         },
         ConditionalFormatType::ColorScale {

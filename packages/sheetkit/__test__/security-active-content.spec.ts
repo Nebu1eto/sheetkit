@@ -39,7 +39,9 @@ describe('fromJSON formulas option', () => {
       type: 'formula',
       formula: DDE.formula,
     });
-    expect(workbook.getCellValue('Sheet1', 'B3')).toMatchObject({ formula: WEBSERVICE.formula });
+    expect(workbook.getCellValue('Sheet1', 'B3')).toMatchObject({
+      formula: `_xlfn.${WEBSERVICE.formula}`,
+    });
   });
 
   it("rejects formula objects with formulas: 'reject' before writing anything", () => {

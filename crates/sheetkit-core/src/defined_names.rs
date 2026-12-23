@@ -7,6 +7,7 @@
 use sheetkit_xml::workbook::{DefinedName, DefinedNames, WorkbookXml};
 
 use crate::error::{Error, Result};
+use crate::formula::stored_names::stored_formula;
 
 /// Characters that are not allowed in defined names.
 const DEFINED_NAME_INVALID_CHARS: &[char] = &['/', '?', '*', '[', ']'];
@@ -163,7 +164,8 @@ fn local_sheet_id_to_scope(local_sheet_id: Option<u32>) -> DefinedNameScope {
 /// Add or update a defined name in the workbook.
 ///
 /// If a defined name with the same name and scope already exists, its value
-/// and comment are updated. Otherwise, a new entry is created.
+/// and comment are updated. Otherwise, a new entry is created. A formula gets
+/// the function names that Excel stores, such as `_xlfn.IFS`.
 pub fn set_defined_name(
     wb: &mut WorkbookXml,
     name: &str,
@@ -179,6 +181,7 @@ pub fn set_defined_name(
     }
 
     let local_sheet_id = scope_to_local_sheet_id(&scope);
+    let value = stored_formula(value).unwrap_or_else(|| value.to_string());
 
     let defined_names = wb.defined_names.get_or_insert_with(|| DefinedNames {
         defined_names: Vec::new(),
@@ -190,7 +193,7 @@ pub fn set_defined_name(
         .iter_mut()
         .find(|dn| defined_names_equal(&dn.name, name) && dn.local_sheet_id == local_sheet_id)
     {
-        existing.value = value.to_string();
+        existing.value = value;
         existing.comment = comment.map(|c| c.to_string());
         return Ok(());
     }
@@ -199,7 +202,7 @@ pub fn set_defined_name(
         name: name.to_string(),
         local_sheet_id,
         comment: comment.map(|c| c.to_string()),
-        value: value.to_string(),
+        value,
         ..Default::default()
     });
 
