@@ -69,18 +69,37 @@ interface CargoMessage {
   };
 }
 
-/** Returns Rust source with a space for each comment, string, and character literal. */
+/**
+ * Returns the names that a string takes from the code around it when it is used
+ * as a format string: `{name}`, `{name:?}`, and `{:width$}`.
+ */
+function capturedNames(literal: string): string[] {
+  const placeholders = literal.replaceAll('{{', '').matchAll(/\{([^{}]*)\}/g);
+
+  return [...placeholders].flatMap(([, content = '']) =>
+    [...content.matchAll(/^\s*([a-z_]\w*)\s*(?=:|$)|([a-z_]\w*)\$/gi)].map(
+      ([, argument, count]) => argument ?? count ?? '',
+    ),
+  );
+}
+
+/**
+ * Returns Rust source with a space for each comment and character literal, and
+ * with the names that it captures, in parentheses, for each string.
+ */
 function codeOnly(source: string): string {
   // In order: line comment, start of a block comment, raw string, string, and
   // character. A lifetime such as 'a has no closing quote and does not match.
   const token =
-    /\/\/.*|\/\*|(?<!\w)(?:b|c)?r(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'/gu;
+    /\/\/[^\n]*|\/\*|(?<!\w)(?:b|c)?r(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'/gu;
 
   let code = '';
   let position = 0;
 
   for (let match = token.exec(source); match != null; match = token.exec(source)) {
-    code += `${source.slice(position, match.index)} `;
+    const names = /^\w*#*"/.test(match[0]) ? capturedNames(match[0]) : [];
+
+    code += `${source.slice(position, match.index)} ${names.map((name) => `(${name}) `).join('')}`;
     position = token.lastIndex;
 
     // Rust block comments nest.
