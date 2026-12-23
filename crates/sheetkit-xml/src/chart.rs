@@ -71,6 +71,13 @@ pub struct Chart {
 pub struct ChartTitle {
     #[serde(rename(serialize = "c:tx", deserialize = "tx"))]
     pub tx: TitleTx,
+
+    /// Excel draws the title over the plot area without this element.
+    #[serde(
+        rename(serialize = "c:overlay", deserialize = "overlay"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overlay: Option<BoolVal>,
 }
 
 /// Title text body.
@@ -262,6 +269,13 @@ pub struct BarChart {
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
+
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
@@ -294,6 +308,7 @@ impl Default for BarChart {
             grouping: StringVal {
                 val: "clustered".to_string(),
             },
+            vary_colors: None,
             series: Vec::new(),
             gap_width: None,
             overlap: None,
@@ -310,6 +325,13 @@ pub struct Bar3DChart {
 
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
+
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
 
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
@@ -330,6 +352,13 @@ pub struct LineChart {
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
+
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
@@ -342,6 +371,13 @@ pub struct LineChart {
 pub struct Line3DChart {
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
+
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
 
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
@@ -383,6 +419,13 @@ pub struct AreaChart {
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
+
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
@@ -396,6 +439,13 @@ pub struct Area3DChart {
     #[serde(rename(serialize = "c:grouping", deserialize = "grouping"))]
     pub grouping: StringVal,
 
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
+
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
 
@@ -408,6 +458,13 @@ pub struct Area3DChart {
 pub struct ScatterChart {
     #[serde(rename(serialize = "c:scatterStyle", deserialize = "scatterStyle"))]
     pub scatter_style: StringVal,
+
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
 
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<ScatterSeries>,
@@ -432,6 +489,18 @@ pub struct ScatterSeries {
     pub tx: Option<SeriesText>,
 
     #[serde(
+        rename(serialize = "c:spPr", deserialize = "spPr"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sp_pr: Option<SeriesShapeProperties>,
+
+    #[serde(
+        rename(serialize = "c:marker", deserialize = "marker"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub marker: Option<Marker>,
+
+    #[serde(
         rename(serialize = "c:xVal", deserialize = "xVal"),
         skip_serializing_if = "Option::is_none"
     )]
@@ -442,11 +511,67 @@ pub struct ScatterSeries {
         skip_serializing_if = "Option::is_none"
     )]
     pub y_val: Option<ValueRef>,
+
+    /// Excel smooths the lines of a line or scatter series without this element.
+    #[serde(
+        rename(serialize = "c:smooth", deserialize = "smooth"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub smooth: Option<BoolVal>,
+}
+
+/// Shape properties of a series, of which only the line is modeled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesShapeProperties {
+    #[serde(
+        rename(serialize = "a:ln", deserialize = "ln"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub line: Option<SeriesLine>,
+}
+
+/// The line of a series, of which only the absence of a fill is modeled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesLine {
+    /// Present when the line is not drawn.
+    #[serde(
+        rename(serialize = "a:noFill", deserialize = "noFill"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_fill: Option<NoFill>,
+}
+
+/// The absence of a fill.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoFill {}
+
+/// Markers at the points of a series.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    /// An `ST_MarkerStyle` value such as `none` or `dot`.
+    #[serde(
+        rename(serialize = "c:symbol", deserialize = "symbol"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub symbol: Option<StringVal>,
+
+    #[serde(
+        rename(serialize = "c:size", deserialize = "size"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub size: Option<UintVal>,
 }
 
 /// Bubble chart definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BubbleChart {
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
+
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<BubbleSeries>,
 
@@ -499,6 +624,13 @@ pub struct BubbleSeries {
 pub struct RadarChart {
     #[serde(rename(serialize = "c:radarStyle", deserialize = "radarStyle"))]
     pub radar_style: StringVal,
+
+    /// Excel gives each point of a single series its own color without this element.
+    #[serde(
+        rename(serialize = "c:varyColors", deserialize = "varyColors"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vary_colors: Option<BoolVal>,
 
     #[serde(rename(serialize = "c:ser", deserialize = "ser"), default)]
     pub series: Vec<Series>,
@@ -605,6 +737,18 @@ pub struct Series {
     pub tx: Option<SeriesText>,
 
     #[serde(
+        rename(serialize = "c:spPr", deserialize = "spPr"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sp_pr: Option<SeriesShapeProperties>,
+
+    #[serde(
+        rename(serialize = "c:marker", deserialize = "marker"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub marker: Option<Marker>,
+
+    #[serde(
         rename(serialize = "c:cat", deserialize = "cat"),
         skip_serializing_if = "Option::is_none"
     )]
@@ -615,6 +759,13 @@ pub struct Series {
         skip_serializing_if = "Option::is_none"
     )]
     pub val: Option<ValueRef>,
+
+    /// Excel smooths the lines of a line or scatter series without this element.
+    #[serde(
+        rename(serialize = "c:smooth", deserialize = "smooth"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub smooth: Option<BoolVal>,
 }
 
 /// Series text (name) reference.
@@ -671,13 +822,30 @@ pub struct ValueRef {
 pub struct NumRef {
     #[serde(rename(serialize = "c:f", deserialize = "f"))]
     pub f: String,
+
+    #[serde(
+        rename(serialize = "c:numCache", deserialize = "numCache"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub num_cache: Option<NumCache>,
 }
+
+/// Cached values of a reference, which are not modeled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NumCache {}
 
 /// Chart legend.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Legend {
     #[serde(rename(serialize = "c:legendPos", deserialize = "legendPos"))]
     pub legend_pos: StringVal,
+
+    /// Excel draws the legend over the plot area without this element.
+    #[serde(
+        rename(serialize = "c:overlay", deserialize = "overlay"),
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub overlay: Option<BoolVal>,
 }
 
 /// Category axis.
@@ -836,6 +1004,9 @@ mod tests {
     #[test]
     fn test_series_serialize() {
         let series = Series {
+            marker: None,
+            smooth: None,
+            sp_pr: None,
             idx: UintVal { val: 0 },
             order: UintVal { val: 0 },
             tx: Some(SeriesText {
@@ -850,6 +1021,7 @@ mod tests {
             }),
             val: Some(ValueRef {
                 num_ref: Some(NumRef {
+                    num_cache: None,
                     f: "Sheet1!$B$2:$B$6".to_string(),
                 }),
             }),
@@ -880,6 +1052,9 @@ mod tests {
     fn test_bar_chart_writes_gap_width_and_overlap_between_series_and_axes() {
         let bar = BarChart {
             series: vec![Series {
+                marker: None,
+                smooth: None,
+                sp_pr: None,
                 idx: UintVal { val: 0 },
                 order: UintVal { val: 0 },
                 tx: None,
@@ -903,6 +1078,7 @@ mod tests {
     #[test]
     fn test_bar_3d_chart_serialize() {
         let bar = Bar3DChart {
+            vary_colors: None,
             bar_dir: StringVal {
                 val: "col".to_string(),
             },
@@ -921,6 +1097,7 @@ mod tests {
     #[test]
     fn test_area_chart_serialize() {
         let area = AreaChart {
+            vary_colors: None,
             grouping: StringVal {
                 val: "standard".to_string(),
             },
@@ -934,21 +1111,27 @@ mod tests {
     #[test]
     fn test_scatter_chart_serialize() {
         let scatter = ScatterChart {
+            vary_colors: None,
             scatter_style: StringVal {
                 val: "lineMarker".to_string(),
             },
             series: vec![ScatterSeries {
+                marker: None,
+                smooth: None,
+                sp_pr: None,
                 idx: UintVal { val: 0 },
                 order: UintVal { val: 0 },
                 tx: None,
                 x_val: Some(CategoryRef {
                     str_ref: None,
                     num_ref: Some(NumRef {
+                        num_cache: None,
                         f: "Sheet1!$A$2:$A$6".to_string(),
                     }),
                 }),
                 y_val: Some(ValueRef {
                     num_ref: Some(NumRef {
+                        num_cache: None,
                         f: "Sheet1!$B$2:$B$6".to_string(),
                     }),
                 }),
@@ -964,6 +1147,7 @@ mod tests {
     #[test]
     fn test_bubble_chart_serialize() {
         let bubble = BubbleChart {
+            vary_colors: None,
             series: vec![BubbleSeries {
                 idx: UintVal { val: 0 },
                 order: UintVal { val: 0 },
@@ -972,6 +1156,7 @@ mod tests {
                 y_val: None,
                 bubble_size: Some(ValueRef {
                     num_ref: Some(NumRef {
+                        num_cache: None,
                         f: "Sheet1!$C$2:$C$6".to_string(),
                     }),
                 }),
@@ -986,6 +1171,7 @@ mod tests {
     #[test]
     fn test_radar_chart_serialize() {
         let radar = RadarChart {
+            vary_colors: None,
             radar_style: StringVal {
                 val: "marker".to_string(),
             },
@@ -1051,10 +1237,14 @@ mod tests {
             },
         };
         let text = |f: &str| StrRef { f: f.to_string() };
-        let numbers = |f: &str| NumRef { f: f.to_string() };
+        let numbers = |f: &str| NumRef {
+            f: f.to_string(),
+            num_cache: Some(NumCache {}),
+        };
         let chart_space = ChartSpace {
             chart: Chart {
                 title: Some(ChartTitle {
+                    overlay: Some(BoolVal { val: false }),
                     tx: TitleTx {
                         rich: RichText {
                             body_pr: BodyPr {},
@@ -1077,6 +1267,18 @@ mod tests {
                     layout: Some(Layout {}),
                     bar_chart: Some(BarChart {
                         series: vec![Series {
+                            marker: Some(Marker {
+                                symbol: Some(StringVal {
+                                    val: "dot".to_string(),
+                                }),
+                                size: Some(UintVal { val: 3 }),
+                            }),
+                            smooth: Some(BoolVal { val: false }),
+                            sp_pr: Some(SeriesShapeProperties {
+                                line: Some(SeriesLine {
+                                    no_fill: Some(NoFill {}),
+                                }),
+                            }),
                             idx: UintVal { val: 0 },
                             order: UintVal { val: 1 },
                             tx: Some(SeriesText {
@@ -1107,6 +1309,7 @@ mod tests {
                     ..PlotArea::default()
                 },
                 legend: Some(Legend {
+                    overlay: Some(BoolVal { val: false }),
                     legend_pos: StringVal {
                         val: "r".to_string(),
                     },
@@ -1162,6 +1365,7 @@ mod tests {
     #[test]
     fn test_legend_serialize() {
         let legend = Legend {
+            overlay: None,
             legend_pos: StringVal {
                 val: "b".to_string(),
             },
@@ -1173,6 +1377,7 @@ mod tests {
     #[test]
     fn test_chart_title_serialize() {
         let title = ChartTitle {
+            overlay: None,
             tx: TitleTx {
                 rich: RichText {
                     body_pr: BodyPr {},
@@ -1191,6 +1396,7 @@ mod tests {
     #[test]
     fn test_num_ref_serialize() {
         let num_ref = NumRef {
+            num_cache: None,
             f: "Sheet1!$B$1:$B$5".to_string(),
         };
         let xml = quick_xml::se::to_string(&num_ref).unwrap();
@@ -1264,6 +1470,7 @@ mod tests {
     #[test]
     fn test_bar_3d_chart_with_shape() {
         let bar = Bar3DChart {
+            vary_colors: None,
             bar_dir: StringVal {
                 val: "col".to_string(),
             },
@@ -1287,6 +1494,9 @@ mod tests {
                 val: "pie".to_string(),
             },
             series: vec![Series {
+                marker: None,
+                smooth: None,
+                sp_pr: None,
                 idx: UintVal { val: 0 },
                 order: UintVal { val: 0 },
                 tx: None,

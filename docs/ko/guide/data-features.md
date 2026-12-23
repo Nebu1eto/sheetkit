@@ -12,8 +12,8 @@
 좌상단 셀과 우하단 셀 사이에 배치됩니다.
 
 SheetKit은 57가지 차트 유형을 지원합니다. TypeScript에서는 `chartType` 문자열의
-대소문자를 구분하지 않습니다. 표준 문자열로는 `"scatterLine"`, `"surface3D"`,
-`"surfaceWireframe3D"`를 사용합니다(별칭인 `"scatterStraight"`, `"surfaceTop"`,
+대소문자를 구분하지 않습니다. 표준 문자열로는 `"scatterLine"`, `"contour"`,
+`"wireframeContour"`를 사용합니다(별칭인 `"scatterStraight"`, `"surfaceTop"`,
 `"surfaceTopWireframe"`도 함께 허용됩니다).
 
 57가지 차트 유형 전체 목록과 `ChartConfig`, `ChartSeries`, `View3DConfig`

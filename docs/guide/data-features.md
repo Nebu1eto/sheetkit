@@ -13,7 +13,7 @@ top-left cell and a bottom-right cell.
 
 SheetKit supports 57 chart types. In TypeScript, `chartType` strings are
 matched case-insensitively. Use the canonical strings `"scatterLine"`,
-`"surface3D"`, and `"surfaceWireframe3D"` (the aliases `"scatterStraight"`,
+`"contour"`, and `"wireframeContour"` (the aliases `"scatterStraight"`,
 `"surfaceTop"`, and `"surfaceTopWireframe"` are also accepted).
 
 See [Charts](../api-reference/chart.md) for the full list of 57 chart types

@@ -155,6 +155,10 @@ The `View3DConfig` struct (`JsView3DConfig` in TypeScript) configures 3D camera
 angles and perspective. When omitted on a 3D chart type, Excel-compatible
 defaults are populated automatically.
 
+A contour chart is a surface seen from above. For `contour` and
+`wireframeContour`, fields that you leave out keep that view, and another
+`rot_x` / `rotX` turns the chart into a surface in 3D.
+
 | Field (Rust / TS)                     | Rust Type      | TS Type    | Description                                           |
 | ------------------------------------- | -------------- | ---------- | ----------------------------------------------------- |
 | `rot_x` / `rotX`                      | `Option<i32>`  | `number?`  | X-axis rotation angle in degrees                      |
@@ -168,7 +172,7 @@ defaults are populated automatically.
 SheetKit supports 57 chart types grouped by family below. In TypeScript, chart
 type strings are matched case-insensitively, and three legacy aliases are also
 accepted: `"scatterStraight"` for `"scatterLine"`, `"surfaceTop"` for
-`"surface3D"`, and `"surfaceTopWireframe"` for `"surfaceWireframe3D"`.
+`"contour"`, and `"surfaceTopWireframe"` for `"wireframeContour"`.
 
 #### Column charts
 
@@ -244,11 +248,11 @@ The following table lists the 6 area chart types.
 
 The following table lists the 3 scatter chart types.
 
-| Rust                       | TypeScript        | Description                 |
-| -------------------------- | ----------------- | --------------------------- |
-| `ChartType::Scatter`       | `"scatter"`       | Scatter (markers only)      |
-| `ChartType::ScatterSmooth` | `"scatterSmooth"` | Scatter with smooth lines   |
-| `ChartType::ScatterLine`   | `"scatterLine"`   | Scatter with straight lines |
+| Rust                       | TypeScript        | Description                    |
+| -------------------------- | ----------------- | ------------------------------ |
+| `ChartType::Scatter`       | `"scatter"`       | Markers without lines          |
+| `ChartType::ScatterSmooth` | `"scatterSmooth"` | Smooth lines with markers      |
+| `ChartType::ScatterLine`   | `"scatterLine"`   | Straight lines without markers |
 
 #### Radar charts
 
@@ -280,14 +284,14 @@ other count.
 
 The following table lists the 6 surface and contour chart types.
 
-| Rust                            | TypeScript             | Description                     |
-| ------------------------------- | ---------------------- | ------------------------------- |
-| `ChartType::Surface`            | `"surface"`            | 3D surface                      |
-| `ChartType::Surface3D`          | `"surface3D"`          | 3D surface (top view)           |
-| `ChartType::SurfaceWireframe`   | `"surfaceWireframe"`   | Wireframe surface               |
-| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | Wireframe surface (top view)    |
-| `ChartType::Contour`            | `"contour"`            | Contour (2D surface projection) |
-| `ChartType::WireframeContour`   | `"wireframeContour"`   | Wireframe contour               |
+| Rust                            | TypeScript             | Description                       |
+| ------------------------------- | ---------------------- | --------------------------------- |
+| `ChartType::Surface`            | `"surface"`            | 3D surface                        |
+| `ChartType::Surface3D`          | `"surface3D"`          | 3D surface, the same as `Surface` |
+| `ChartType::SurfaceWireframe`   | `"surfaceWireframe"`   | Wireframe surface                 |
+| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | The same as `SurfaceWireframe`    |
+| `ChartType::Contour`            | `"contour"`            | Contour (surface from above)      |
+| `ChartType::WireframeContour`   | `"wireframeContour"`   | Wireframe contour (from above)    |
 
 #### Other charts
 

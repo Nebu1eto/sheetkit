@@ -802,9 +802,9 @@ pub(crate) fn parse_chart_type(s: &str) -> Result<ChartType> {
         "stockvohlc" => ChartType::StockVOHLC,
         "bubble" => ChartType::Bubble,
         "surface" => ChartType::Surface,
-        "surfacetop" | "surface3d" => ChartType::Surface3D,
+        "surface3d" => ChartType::Surface3D,
         "surfacewireframe" => ChartType::SurfaceWireframe,
-        "surfacetopwireframe" | "surfacewireframe3d" => ChartType::SurfaceWireframe3D,
+        "surfacewireframe3d" => ChartType::SurfaceWireframe3D,
         "colline" => ChartType::ColLine,
         "collinestacked" => ChartType::ColLineStacked,
         "collinepercentstacked" => ChartType::ColLinePercentStacked,
@@ -819,8 +819,8 @@ pub(crate) fn parse_chart_type(s: &str) -> Result<ChartType> {
         "col3dcylinder" => ChartType::Col3DCylinder,
         "col3dcylinderstacked" => ChartType::Col3DCylinderStacked,
         "col3dcylinderpercentstacked" => ChartType::Col3DCylinderPercentStacked,
-        "contour" => ChartType::Contour,
-        "wireframecontour" => ChartType::WireframeContour,
+        "surfacetop" | "contour" => ChartType::Contour,
+        "surfacetopwireframe" | "wireframecontour" => ChartType::WireframeContour,
         "bubble3d" => ChartType::Bubble3D,
         _ => {
             return Err(Error::from_reason(format!("unknown chart type: {s}")));

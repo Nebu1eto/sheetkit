@@ -94,11 +94,11 @@ const CHART_TYPES: ReadonlyArray<readonly [string, number, readonly string[]]> =
   ['stockOHLC', 4, ['stockChart']],
   ['stockVHLC', 4, ['barChart barDir=col grouping=clustered', 'stockChart']],
   ['stockVOHLC', 5, ['barChart barDir=col grouping=clustered', 'stockChart']],
-  ['surface', 1, ['surfaceChart']],
-  ['surfaceTop', 1, ['surface3DChart']],
-  ['surface3D', 1, ['surface3DChart']],
-  ['surfaceWireframe', 1, ['surfaceChart wireframe=true']],
-  ['surfaceTopWireframe', 1, ['surface3DChart wireframe=true']],
+  ['surface', 1, ['surface3DChart wireframe=false']],
+  ['surfaceTop', 1, ['surfaceChart wireframe=false']],
+  ['surface3D', 1, ['surface3DChart wireframe=false']],
+  ['surfaceWireframe', 1, ['surface3DChart wireframe=true']],
+  ['surfaceTopWireframe', 1, ['surfaceChart wireframe=true']],
   ['surfaceWireframe3D', 1, ['surface3DChart wireframe=true']],
   ['contour', 1, ['surfaceChart wireframe=false']],
   ['wireframeContour', 1, ['surfaceChart wireframe=true']],
@@ -123,8 +123,10 @@ describe('Chart types', () => {
     const chartXml = entryText(readZip(wb.writeBufferSync()), 'xl/charts/chart1.xml');
     expect(plotsOf(chartXml)).toEqual(plots);
     expect(valueFormulasOf(chartXml)).toEqual(seriesOf(count).map((series) => series.values));
-    // Only the 3-D plot elements need a view.
-    expect(chartXml.includes('<c:view3D>')).toBe(plots.some((plot) => /^\w+3DChart/.test(plot)));
+    // Only the 3-D plot elements and the surface seen from above need a view.
+    expect(chartXml.includes('<c:view3D>')).toBe(
+      plots.some((plot) => /^(?:\w+3D|surface)Chart/.test(plot)),
+    );
   });
 
   it('should anchor a chart between its two cells and link it to its part', () => {

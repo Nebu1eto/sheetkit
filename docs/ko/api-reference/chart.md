@@ -152,6 +152,10 @@ SheetKit은 두 형태를 모두 읽습니다.
 각도와 원근감을 설정합니다. 3D 차트 유형에서 생략하면 Excel 호환 기본값이
 자동으로 채워집니다.
 
+등고선 차트는 표면형 차트를 위에서 본 것입니다. `contour`와
+`wireframeContour`에서는 지정하지 않은 필드가 이 시점을 유지하며, `rot_x` /
+`rotX`를 다른 값으로 바꾸면 3D 표면형 차트가 됩니다.
+
 | 필드 (Rust / TS)                      | Rust 타입      | TS 타입    | 설명                                   |
 | ------------------------------------- | -------------- | ---------- | -------------------------------------- |
 | `rot_x` / `rotX`                      | `Option<i32>`  | `number?`  | X축 회전 각도(도 단위)                 |
@@ -164,8 +168,8 @@ SheetKit은 두 형태를 모두 읽습니다.
 
 SheetKit은 아래 계열별로 57가지 차트 유형을 지원합니다. TypeScript에서는 차트
 유형 문자열을 대소문자 구분 없이 비교하며, `"scatterLine"`의 별칭
-`"scatterStraight"`, `"surface3D"`의 별칭 `"surfaceTop"`,
-`"surfaceWireframe3D"`의 별칭 `"surfaceTopWireframe"`도 함께 허용합니다.
+`"scatterStraight"`, `"contour"`의 별칭 `"surfaceTop"`, `"wireframeContour"`의
+별칭 `"surfaceTopWireframe"`도 함께 허용합니다.
 
 #### 세로 막대 차트
 
@@ -243,9 +247,9 @@ SheetKit은 아래 계열별로 57가지 차트 유형을 지원합니다. TypeS
 
 | Rust                       | TypeScript        | 설명               |
 | -------------------------- | ----------------- | ------------------ |
-| `ChartType::Scatter`       | `"scatter"`       | 분산형(표식만)     |
-| `ChartType::ScatterSmooth` | `"scatterSmooth"` | 부드러운 선 분산형 |
-| `ChartType::ScatterLine`   | `"scatterLine"`   | 직선 분산형        |
+| `ChartType::Scatter`       | `"scatter"`       | 선 없이 표식만     |
+| `ChartType::ScatterSmooth` | `"scatterSmooth"` | 부드러운 선과 표식 |
+| `ChartType::ScatterLine`   | `"scatterLine"`   | 표식 없는 직선     |
 
 #### 방사형 차트
 
@@ -277,14 +281,14 @@ SheetKit은 아래 계열별로 57가지 차트 유형을 지원합니다. TypeS
 
 다음 표는 6가지 표면형 및 등고선 차트 유형입니다.
 
-| Rust                            | TypeScript             | 설명                             |
-| ------------------------------- | ---------------------- | -------------------------------- |
-| `ChartType::Surface`            | `"surface"`            | 3D 표면형                        |
-| `ChartType::Surface3D`          | `"surface3D"`          | 3D 표면형(위에서 보기)           |
-| `ChartType::SurfaceWireframe`   | `"surfaceWireframe"`   | 와이어프레임 표면형              |
-| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | 와이어프레임 표면형(위에서 보기) |
-| `ChartType::Contour`            | `"contour"`            | 등고선형(2D 표면 투영)           |
-| `ChartType::WireframeContour`   | `"wireframeContour"`   | 와이어프레임 등고선형            |
+| Rust                            | TypeScript             | 설명                                  |
+| ------------------------------- | ---------------------- | ------------------------------------- |
+| `ChartType::Surface`            | `"surface"`            | 3D 표면형                             |
+| `ChartType::Surface3D`          | `"surface3D"`          | 3D 표면형(`Surface`와 같음)           |
+| `ChartType::SurfaceWireframe`   | `"surfaceWireframe"`   | 와이어프레임 표면형                   |
+| `ChartType::SurfaceWireframe3D` | `"surfaceWireframe3D"` | `SurfaceWireframe`과 같음             |
+| `ChartType::Contour`            | `"contour"`            | 등고선형(위에서 본 표면형)            |
+| `ChartType::WireframeContour`   | `"wireframeContour"`   | 와이어프레임 등고선형(위에서 본 모습) |
 
 #### 기타 차트
 

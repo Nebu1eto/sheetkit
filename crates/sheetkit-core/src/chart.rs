@@ -6,10 +6,11 @@
 use sheetkit_xml::chart::{
     Area3DChart, AreaChart, Bar3DChart, BarChart, BodyPr, BoolVal, BubbleChart, BubbleSeries,
     CatAx, CategoryRef, Chart, ChartSpace, ChartTitle, DoughnutChart, HighLowLines, IntVal, Layout,
-    Legend, Line3DChart, LineChart, NumRef, OfPieChart, Paragraph, Pie3DChart, PieChart, PlotArea,
-    RadarChart, RichText, Run, Scaling, ScatterChart, ScatterSeries, SerAx, SerLines, Series,
-    SeriesText, StockChart, StrRef, StringVal, Surface3DChart, SurfaceChart, TitleTx, UintVal,
-    UpDownBars, ValAx, ValueRef, View3D,
+    Legend, Line3DChart, LineChart, Marker, NoFill, NumCache, NumRef, OfPieChart, Paragraph,
+    Pie3DChart, PieChart, PlotArea, RadarChart, RichText, Run, Scaling, ScatterChart,
+    ScatterSeries, SerAx, SerLines, Series, SeriesLine, SeriesShapeProperties, SeriesText,
+    StockChart, StrRef, StringVal, Surface3DChart, SurfaceChart, TitleTx, UintVal, UpDownBars,
+    ValAx, ValueRef, View3D,
 };
 use sheetkit_xml::drawing::{
     AExt, CNvGraphicFramePr, CNvPr, ChartRef, ClientData, Graphic, GraphicData, GraphicFrame,
@@ -128,7 +129,7 @@ pub enum ChartType {
     Col3DCylinderStacked,
     /// 3D cylinder column chart, percent stacked.
     Col3DCylinderPercentStacked,
-    /// Contour chart (surface chart as 2D projection).
+    /// Contour chart (surface chart seen from above).
     Contour,
     /// Wireframe contour chart.
     WireframeContour,
@@ -189,6 +190,7 @@ pub fn build_chart_xml(config: &ChartConfig) -> ChartSpace {
             legend_pos: StringVal {
                 val: "b".to_string(),
             },
+            overlay: Some(BoolVal { val: false }),
         })
     } else {
         None
@@ -273,6 +275,28 @@ pub(crate) fn build_chart_anchor(
 }
 
 fn build_view_3d(config: &ChartConfig) -> Option<View3D> {
+    // Excel shows a flat surface chart as a surface in 3D unless its view is from above.
+    if matches!(
+        PlotKind::of(&config.chart_type),
+        PlotKind::Surface { is_3d: false, .. }
+    ) {
+        let view = config.view_3d.clone().unwrap_or_default();
+        return Some(View3D {
+            rot_x: Some(IntVal {
+                val: view.rot_x.unwrap_or(90),
+            }),
+            rot_y: Some(IntVal {
+                val: view.rot_y.unwrap_or(0),
+            }),
+            depth_percent: view.depth_percent.map(|val| UintVal { val }),
+            r_ang_ax: Some(BoolVal {
+                val: view.right_angle_axes.unwrap_or(false),
+            }),
+            perspective: Some(UintVal {
+                val: view.perspective.unwrap_or(0),
+            }),
+        });
+    }
     if let Some(v) = &config.view_3d {
         return Some(View3D {
             rot_x: v.rot_x.map(|val| IntVal { val }),
@@ -331,6 +355,7 @@ fn build_series(index: u32, series: &ChartSeries) -> Series {
         Some(ValueRef {
             num_ref: Some(NumRef {
                 f: series.values.clone(),
+                num_cache: None,
             }),
         })
     };
@@ -338,12 +363,64 @@ fn build_series(index: u32, series: &ChartSeries) -> Series {
         idx: UintVal { val: index },
         order: UintVal { val: index },
         tx,
+        sp_pr: None,
+        marker: None,
         cat,
         val,
+        smooth: None,
     }
 }
 
-fn build_scatter_series(index: u32, series: &ChartSeries) -> ScatterSeries {
+/// Draws all points of a series in the color of the series.
+fn one_color() -> Option<BoolVal> {
+    Some(BoolVal { val: false })
+}
+
+/// Shape properties of a series whose points are not connected.
+fn no_line() -> SeriesShapeProperties {
+    SeriesShapeProperties {
+        line: Some(SeriesLine {
+            no_fill: Some(NoFill {}),
+        }),
+    }
+}
+
+fn marker(symbol: &str, size: Option<u32>) -> Marker {
+    Marker {
+        symbol: Some(string_val(symbol)),
+        size: size.map(|val| UintVal { val }),
+    }
+}
+
+/// Connects the points of each series with straight lines. Excel smooths them when the
+/// element is missing.
+fn straight_lines(mut series: Vec<Series>) -> Vec<Series> {
+    for series in &mut series {
+        series.smooth = Some(BoolVal { val: false });
+    }
+    series
+}
+
+/// Shows prices only by the elements of the stock chart. Without up and down bars nothing
+/// else marks the close, which is the last series, so it gets a dot.
+fn stock_prices(series: Vec<Series>, up_down_bars: bool) -> Vec<Series> {
+    let mut series = straight_lines(series);
+    for series in &mut series {
+        series.sp_pr = Some(no_line());
+        series.marker = Some(marker("none", None));
+        // Excel does not draw the lines between high and low when it opens a file without
+        // this element. It reads the values from the cells.
+        if let Some(values) = series.val.as_mut().and_then(|val| val.num_ref.as_mut()) {
+            values.num_cache = Some(NumCache {});
+        }
+    }
+    if let (Some(close), false) = (series.last_mut(), up_down_bars) {
+        close.marker = Some(marker("dot", Some(3)));
+    }
+    series
+}
+
+fn build_scatter_series(index: u32, series: &ChartSeries, look: ScatterLook) -> ScatterSeries {
     let tx = build_series_text(series);
     let x_val = series
         .x_values
@@ -355,7 +432,10 @@ fn build_scatter_series(index: u32, series: &ChartSeries) -> ScatterSeries {
         })
         .map(|ref_str| CategoryRef {
             str_ref: None,
-            num_ref: Some(NumRef { f: ref_str.clone() }),
+            num_ref: Some(NumRef {
+                f: ref_str.clone(),
+                num_cache: None,
+            }),
         });
     let y_val = if series.values.is_empty() {
         None
@@ -363,6 +443,7 @@ fn build_scatter_series(index: u32, series: &ChartSeries) -> ScatterSeries {
         Some(ValueRef {
             num_ref: Some(NumRef {
                 f: series.values.clone(),
+                num_cache: None,
             }),
         })
     };
@@ -370,8 +451,13 @@ fn build_scatter_series(index: u32, series: &ChartSeries) -> ScatterSeries {
         idx: UintVal { val: index },
         order: UintVal { val: index },
         tx,
+        sp_pr: (look == ScatterLook::Points).then(no_line),
+        marker: (look == ScatterLook::StraightLines).then(|| marker("none", None)),
         x_val,
         y_val,
+        smooth: Some(BoolVal {
+            val: look == ScatterLook::SmoothLines,
+        }),
     }
 }
 
@@ -387,7 +473,10 @@ fn build_bubble_series(index: u32, series: &ChartSeries, is_3d: bool) -> BubbleS
         })
         .map(|ref_str| CategoryRef {
             str_ref: None,
-            num_ref: Some(NumRef { f: ref_str.clone() }),
+            num_ref: Some(NumRef {
+                f: ref_str.clone(),
+                num_cache: None,
+            }),
         });
     let y_val = if series.values.is_empty() {
         None
@@ -395,11 +484,15 @@ fn build_bubble_series(index: u32, series: &ChartSeries, is_3d: bool) -> BubbleS
         Some(ValueRef {
             num_ref: Some(NumRef {
                 f: series.values.clone(),
+                num_cache: None,
             }),
         })
     };
     let bubble_size = series.bubble_sizes.as_ref().map(|ref_str| ValueRef {
-        num_ref: Some(NumRef { f: ref_str.clone() }),
+        num_ref: Some(NumRef {
+            f: ref_str.clone(),
+            num_cache: None,
+        }),
     });
     BubbleSeries {
         idx: UintVal { val: index },
@@ -428,53 +521,43 @@ fn build_chart_title(text: &str) -> ChartTitle {
                 }],
             },
         },
+        overlay: Some(BoolVal { val: false }),
     }
 }
 
-fn build_standard_axes() -> (Option<CatAx>, Option<ValAx>) {
-    (
-        Some(CatAx {
-            ax_id: UintVal { val: 1 },
-            scaling: Scaling {
-                orientation: StringVal {
-                    val: "minMax".to_string(),
-                },
-            },
-            delete: BoolVal { val: false },
-            ax_pos: StringVal {
-                val: "b".to_string(),
-            },
-            cross_ax: UintVal { val: 2 },
-        }),
-        Some(ValAx {
-            ax_id: UintVal { val: 2 },
-            scaling: Scaling {
-                orientation: StringVal {
-                    val: "minMax".to_string(),
-                },
-            },
-            delete: BoolVal { val: false },
-            ax_pos: StringVal {
-                val: "l".to_string(),
-            },
-            cross_ax: UintVal { val: 1 },
-        }),
-    )
+fn scaling() -> Scaling {
+    Scaling {
+        orientation: string_val("minMax"),
+    }
+}
+
+fn build_cat_ax() -> CatAx {
+    CatAx {
+        ax_id: UintVal { val: 1 },
+        scaling: scaling(),
+        delete: BoolVal { val: false },
+        ax_pos: string_val("b"),
+        cross_ax: UintVal { val: 2 },
+    }
+}
+
+fn build_val_ax(id: u32, position: &str, cross_id: u32) -> ValAx {
+    ValAx {
+        ax_id: UintVal { val: id },
+        scaling: scaling(),
+        delete: BoolVal { val: false },
+        ax_pos: string_val(position),
+        cross_ax: UintVal { val: cross_id },
+    }
 }
 
 fn build_ser_ax() -> SerAx {
     SerAx {
         ax_id: UintVal { val: 3 },
-        scaling: Scaling {
-            orientation: StringVal {
-                val: "minMax".to_string(),
-            },
-        },
+        scaling: scaling(),
         delete: BoolVal { val: false },
-        ax_pos: StringVal {
-            val: "b".to_string(),
-        },
-        cross_ax: UintVal { val: 1 },
+        ax_pos: string_val("b"),
+        cross_ax: UintVal { val: 2 },
     }
 }
 
@@ -484,22 +567,6 @@ fn standard_ax_ids() -> Vec<UintVal> {
 
 fn volume_ax_ids() -> Vec<UintVal> {
     vec![UintVal { val: 1 }, UintVal { val: 3 }]
-}
-
-fn build_volume_val_ax() -> ValAx {
-    ValAx {
-        ax_id: UintVal { val: 3 },
-        scaling: Scaling {
-            orientation: StringVal {
-                val: "minMax".to_string(),
-            },
-        },
-        delete: BoolVal { val: false },
-        ax_pos: StringVal {
-            val: "r".to_string(),
-        },
-        cross_ax: UintVal { val: 1 },
-    }
 }
 
 /// Direction of the bars of a bar chart.
@@ -562,8 +629,7 @@ enum PlotKind {
     Doughnut,
     /// The field is the `ST_OfPieType` value.
     OfPie(&'static str),
-    /// The field is the `ST_ScatterStyle` value.
-    Scatter(&'static str),
+    Scatter(ScatterLook),
     Bubble {
         bubble_3d: bool,
     },
@@ -574,12 +640,30 @@ enum PlotKind {
         volume: bool,
         up_down_bars: bool,
     },
+    /// Either in 3D or, as a contour chart, seen from above.
     Surface {
-        wireframe: Option<bool>,
+        is_3d: bool,
+        wireframe: bool,
     },
-    Surface3D {
-        wireframe: Option<bool>,
-    },
+}
+
+/// How a scatter chart shows its points.
+#[derive(Clone, Copy, PartialEq)]
+enum ScatterLook {
+    Points,
+    StraightLines,
+    SmoothLines,
+}
+
+impl ScatterLook {
+    /// Returns the `ST_ScatterStyle` value. Excel ignores it and reads the series.
+    fn style(self) -> &'static str {
+        match self {
+            Self::Points => "lineMarker",
+            Self::StraightLines => "line",
+            Self::SmoothLines => "smoothMarker",
+        }
+    }
 }
 
 impl PlotKind {
@@ -632,9 +716,9 @@ impl PlotKind {
             ChartType::Doughnut => Self::Doughnut,
             ChartType::PieOfPie => Self::OfPie("pie"),
             ChartType::BarOfPie => Self::OfPie("bar"),
-            ChartType::Scatter => Self::Scatter("lineMarker"),
-            ChartType::ScatterLine => Self::Scatter("line"),
-            ChartType::ScatterSmooth => Self::Scatter("smoothMarker"),
+            ChartType::Scatter => Self::Scatter(ScatterLook::Points),
+            ChartType::ScatterLine => Self::Scatter(ScatterLook::StraightLines),
+            ChartType::ScatterSmooth => Self::Scatter(ScatterLook::SmoothLines),
             ChartType::Bubble => Self::Bubble { bubble_3d: false },
             ChartType::Bubble3D => Self::Bubble { bubble_3d: true },
             ChartType::Radar => Self::Radar("standard"),
@@ -656,16 +740,21 @@ impl PlotKind {
                 volume: true,
                 up_down_bars: true,
             },
-            ChartType::Surface => Self::Surface { wireframe: None },
-            ChartType::SurfaceWireframe | ChartType::WireframeContour => Self::Surface {
-                wireframe: Some(true),
+            ChartType::Surface | ChartType::Surface3D => Self::Surface {
+                is_3d: true,
+                wireframe: false,
+            },
+            ChartType::SurfaceWireframe | ChartType::SurfaceWireframe3D => Self::Surface {
+                is_3d: true,
+                wireframe: true,
             },
             ChartType::Contour => Self::Surface {
-                wireframe: Some(false),
+                is_3d: false,
+                wireframe: false,
             },
-            ChartType::Surface3D => Self::Surface3D { wireframe: None },
-            ChartType::SurfaceWireframe3D => Self::Surface3D {
-                wireframe: Some(true),
+            ChartType::WireframeContour => Self::Surface {
+                is_3d: false,
+                wireframe: true,
             },
         }
     }
@@ -678,11 +767,10 @@ impl PlotKind {
                 | Self::Line3D(_)
                 | Self::Area3D(_)
                 | Self::Pie3D
-                | Self::Surface3D { .. }
+                | Self::Surface { is_3d: true, .. }
         )
     }
 
-    /// Whether the chart has a category and a value axis.
     fn has_axes(self) -> bool {
         !matches!(
             self,
@@ -690,9 +778,14 @@ impl PlotKind {
         )
     }
 
+    /// Whether both axes show numbers, instead of categories on the horizontal one.
+    fn has_two_value_axes(self) -> bool {
+        matches!(self, Self::Scatter(_) | Self::Bubble { .. })
+    }
+
     /// Whether the chart also has a series axis.
     fn has_series_axis(self) -> bool {
-        matches!(self, Self::Surface { .. } | Self::Surface3D { .. })
+        matches!(self, Self::Line3D(_) | Self::Surface { .. })
     }
 }
 
@@ -713,6 +806,7 @@ fn bar_chart(
     BarChart {
         bar_dir: string_val(direction.as_str()),
         grouping: string_val(grouping.as_str()),
+        vary_colors: one_color(),
         series,
         overlap: grouping.is_stacked().then_some(IntVal { val: 100 }),
         ax_ids,
@@ -737,7 +831,14 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
     };
     let mut ax_ids = vec![];
     if kind.has_axes() {
-        (plot_area.cat_ax, plot_area.val_ax) = build_standard_axes();
+        let vertical = build_val_ax(2, "l", 1);
+        if kind.has_two_value_axes() {
+            plot_area.val_ax = Some(build_val_ax(1, "b", 2));
+            plot_area.additional_val_axes.push(vertical);
+        } else {
+            plot_area.cat_ax = Some(build_cat_ax());
+            plot_area.val_ax = Some(vertical);
+        }
         ax_ids = standard_ax_ids();
     }
     if kind.has_series_axis() {
@@ -754,6 +855,7 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
             plot_area.bar_3d_chart = Some(Bar3DChart {
                 bar_dir: string_val(direction.as_str()),
                 grouping: string_val(grouping.as_str()),
+                vary_colors: one_color(),
                 series,
                 shape: shape.map(string_val),
                 ax_ids,
@@ -769,27 +871,31 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
             ));
             plot_area.line_chart = Some(LineChart {
                 grouping: string_val(Grouping::Standard.as_str()),
-                series: line_series,
+                vary_colors: one_color(),
+                series: straight_lines(line_series),
                 ax_ids,
             });
         }
         PlotKind::Line(grouping) => {
             plot_area.line_chart = Some(LineChart {
                 grouping: string_val(grouping.as_str()),
-                series,
+                vary_colors: one_color(),
+                series: straight_lines(series),
                 ax_ids,
             });
         }
         PlotKind::Line3D(grouping) => {
             plot_area.line_3d_chart = Some(Line3DChart {
                 grouping: string_val(grouping.as_str()),
-                series,
+                vary_colors: one_color(),
+                series: straight_lines(series),
                 ax_ids,
             });
         }
         PlotKind::Area(grouping) => {
             plot_area.area_chart = Some(AreaChart {
                 grouping: string_val(grouping.as_str()),
+                vary_colors: one_color(),
                 series,
                 ax_ids,
             });
@@ -797,6 +903,7 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
         PlotKind::Area3D(grouping) => {
             plot_area.area_3d_chart = Some(Area3DChart {
                 grouping: string_val(grouping.as_str()),
+                vary_colors: one_color(),
                 series,
                 ax_ids,
             });
@@ -816,22 +923,31 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
                 ser_lines: Some(SerLines {}),
             });
         }
-        PlotKind::Scatter(style) => {
+        PlotKind::Scatter(look) => {
             plot_area.scatter_chart = Some(ScatterChart {
-                scatter_style: string_val(style),
-                series: map_series(config, build_scatter_series),
+                scatter_style: string_val(look.style()),
+                vary_colors: one_color(),
+                series: map_series(config, |i, s| build_scatter_series(i, s, look)),
                 ax_ids,
             });
         }
         PlotKind::Bubble { bubble_3d } => {
             plot_area.bubble_chart = Some(BubbleChart {
+                vary_colors: one_color(),
                 series: map_series(config, |i, s| build_bubble_series(i, s, bubble_3d)),
                 ax_ids,
             });
         }
         PlotKind::Radar(style) => {
+            // Excel draws markers for the standard style too.
+            if style == "standard" {
+                for series in &mut series {
+                    series.marker = Some(marker("none", None));
+                }
+            }
             plot_area.radar_chart = Some(RadarChart {
                 radar_style: string_val(style),
+                vary_colors: one_color(),
                 series,
                 ax_ids,
             });
@@ -849,28 +965,30 @@ fn build_plot_area(config: &ChartConfig) -> PlotArea {
                     volume_series,
                     volume_ax_ids(),
                 ));
-                plot_area.additional_val_axes.push(build_volume_val_ax());
+                plot_area.additional_val_axes.push(build_val_ax(3, "r", 1));
             }
             plot_area.stock_chart = Some(StockChart {
-                series,
+                series: stock_prices(series, up_down_bars),
                 hi_low_lines: Some(HighLowLines {}),
                 up_down_bars: up_down_bars.then_some(UpDownBars {}),
                 ax_ids,
             });
         }
-        PlotKind::Surface { wireframe } => {
-            plot_area.surface_chart = Some(SurfaceChart {
-                wireframe: wireframe.map(|val| BoolVal { val }),
-                series,
-                ax_ids,
-            });
-        }
-        PlotKind::Surface3D { wireframe } => {
-            plot_area.surface_3d_chart = Some(Surface3DChart {
-                wireframe: wireframe.map(|val| BoolVal { val }),
-                series,
-                ax_ids,
-            });
+        PlotKind::Surface { is_3d, wireframe } => {
+            let wireframe = Some(BoolVal { val: wireframe });
+            if is_3d {
+                plot_area.surface_3d_chart = Some(Surface3DChart {
+                    wireframe,
+                    series,
+                    ax_ids,
+                });
+            } else {
+                plot_area.surface_chart = Some(SurfaceChart {
+                    wireframe,
+                    series,
+                    ax_ids,
+                });
+            }
         }
     }
 
@@ -1403,20 +1521,33 @@ mod tests {
 
     #[test]
     fn test_surface() {
-        let cs = build_chart_xml(&mc(ChartType::Surface));
-        assert!(cs.chart.plot_area.surface_chart.is_some());
-        assert!(cs.chart.plot_area.ser_ax.is_some());
-        let sf = cs.chart.plot_area.surface_chart.unwrap();
-        assert!(sf.wireframe.is_none());
-        assert_eq!(sf.ax_ids.len(), 3);
+        for (chart_type, wireframe) in [
+            (ChartType::Surface, false),
+            (ChartType::SurfaceWireframe, true),
+        ] {
+            let plot_area = build_chart_xml(&mc(chart_type)).chart.plot_area;
+            assert!(plot_area.ser_ax.is_some());
+            let surface = plot_area.surface_3d_chart.unwrap();
+            assert_eq!(surface.wireframe.unwrap().val, wireframe);
+            assert_eq!(surface.ax_ids.len(), 3);
+        }
     }
 
+    /// A contour chart stays one when the configuration sets only a part of the view.
     #[test]
-    fn test_surface_wireframe() {
-        let cs = build_chart_xml(&mc(ChartType::SurfaceWireframe));
-        let sf = cs.chart.plot_area.surface_chart.unwrap();
-        assert!(sf.wireframe.as_ref().unwrap().val);
-        assert_eq!(sf.ax_ids.len(), 3);
+    fn test_contour_completes_the_view() {
+        let cs = build_chart_xml(&ChartConfig {
+            view_3d: Some(View3DConfig {
+                depth_percent: Some(200),
+                ..View3DConfig::default()
+            }),
+            ..mc(ChartType::Contour)
+        });
+        let v = cs.chart.view_3d.unwrap();
+        assert_eq!((v.rot_x.unwrap().val, v.rot_y.unwrap().val), (90, 0));
+        assert_eq!(v.depth_percent.unwrap().val, 200);
+        assert!(!v.r_ang_ax.unwrap().val);
+        assert_eq!(v.perspective.unwrap().val, 0);
     }
 
     #[test]
