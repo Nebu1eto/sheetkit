@@ -2,8 +2,11 @@
 
 use std::ops::{Deref, DerefMut};
 
+use crate::cell::CellValue;
+
 /// A parsed Excel formula expression.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Expr {
     /// Numeric literal (e.g., 42, 3.14)
     Number(f64),
@@ -40,6 +43,18 @@ pub enum Expr {
     },
     /// Parenthesized expression
     Paren(Box<Expr>),
+    /// Array constant (e.g., {1,2;3,4})
+    Array(ArrayConstant),
+    /// Operator that combines references into a reference
+    /// (e.g., A1:INDEX(B:B,2), A1:C3 B2:D4)
+    ReferenceOp {
+        op: ReferenceOperator,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// Call of the function that an expression gives
+    /// (e.g., LAMBDA(x,x+1)(2), Sheet1!Name(2))
+    Call { callee: Box<Expr>, args: Vec<Expr> },
 }
 
 impl Expr {
@@ -56,8 +71,9 @@ impl Expr {
     /// Return `(nodes, nesting depth, binary-chain depth)` iteratively.
     ///
     /// Binary branches are tracked independently because the parser builds
-    /// them as chains; function, unary, and parenthesized nodes consume the
-    /// parser's nesting budget.
+    /// them as chains, those of reference operators too; function, call,
+    /// unary, and parenthesized nodes consume the parser's nesting budget.
+    /// Every element of an array constant counts as a node.
     pub(crate) fn structural_metrics(&self) -> (u64, u64, u64) {
         let mut nodes = 0_u64;
         let mut max_depth = 0_u64;
@@ -83,11 +99,64 @@ impl Expr {
                 Self::UnaryOp { operand, .. } | Self::Paren(operand) => {
                     stack.push((operand, depth.saturating_add(1), 0));
                 }
+                Self::ReferenceOp { left, right, .. } => {
+                    let chain = parent_binary_chain.saturating_add(1);
+                    max_binary_chain = max_binary_chain.max(chain);
+                    stack.push((right, depth, 0));
+                    stack.push((left, depth, chain));
+                }
+                Self::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push((arg, depth.saturating_add(1), 0));
+                    }
+                    stack.push((callee, depth.saturating_add(1), 0));
+                }
+                Self::Array(array) => {
+                    nodes = nodes.saturating_add(array.values.len() as u64);
+                }
                 _ => {}
             }
         }
 
         (nodes, max_depth, max_binary_chain)
+    }
+
+    /// What this node is when SheetKit parses but does not calculate it, or
+    /// `None` for any other node.
+    pub(crate) fn uncalculated_node(&self) -> Option<&'static str> {
+        match self {
+            Self::Array(_) => Some("an array constant"),
+            Self::ReferenceOp { .. } => Some("an operator between references"),
+            Self::Call { .. } => Some("a call of an expression"),
+            _ => None,
+        }
+    }
+
+    /// The first [`uncalculated_node`](Self::uncalculated_node) of the
+    /// formula.
+    pub(crate) fn uncalculated_syntax(&self) -> Option<&'static str> {
+        let mut stack = InlineStack::new(self);
+        stack.push(self);
+        while let Some(expr) = stack.pop() {
+            match expr {
+                Self::Function { args, .. } => {
+                    for arg in args {
+                        stack.push(arg);
+                    }
+                }
+                Self::BinaryOp { left, right, .. } => {
+                    stack.push(left);
+                    stack.push(right);
+                }
+                Self::UnaryOp { operand, .. } | Self::Paren(operand) => stack.push(operand),
+                expr => {
+                    if let Some(node) = expr.uncalculated_node() {
+                        return Some(node);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Drops the tree with a loop instead of the recursive drop glue.
@@ -102,7 +171,7 @@ impl Expr {
         let mut next = Some(self);
         while let Some(mut expr) = next.take().or_else(|| pending.pop()) {
             match &mut expr {
-                Self::BinaryOp { left, right, .. } => {
+                Self::BinaryOp { left, right, .. } | Self::ReferenceOp { left, right, .. } => {
                     if owns_subtrees(right) {
                         pending.push(take_boxed(right));
                     }
@@ -114,6 +183,10 @@ impl Expr {
                 Self::Function { args, .. } if args.iter().any(owns_subtrees) => {
                     pending.append(args);
                 }
+                Self::Call { callee, args } => {
+                    pending.append(args);
+                    next = Some(take_boxed(callee));
+                }
                 _ => {}
             }
         }
@@ -123,7 +196,11 @@ impl Expr {
 /// Whether dropping `expr` would recurse more than one level.
 fn owns_subtrees(expr: &Expr) -> bool {
     match expr {
-        Expr::BinaryOp { .. } | Expr::UnaryOp { .. } | Expr::Paren(_) => true,
+        Expr::BinaryOp { .. }
+        | Expr::UnaryOp { .. }
+        | Expr::Paren(_)
+        | Expr::ReferenceOp { .. }
+        | Expr::Call { .. } => true,
         Expr::Function { args, .. } => args.iter().any(|arg| {
             matches!(
                 arg,
@@ -131,6 +208,8 @@ fn owns_subtrees(expr: &Expr) -> bool {
                     | Expr::UnaryOp { .. }
                     | Expr::Paren(_)
                     | Expr::Function { .. }
+                    | Expr::ReferenceOp { .. }
+                    | Expr::Call { .. }
             )
         }),
         _ => false,
@@ -281,4 +360,51 @@ pub enum UnaryOperator {
     Pos,
     /// Percent (%)
     Percent,
+}
+
+/// Operators between references whose result is a reference, from the one that
+/// binds tightest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReferenceOperator {
+    /// The smallest range that holds both operands (:)
+    Range,
+    /// The cells that both operands share (space)
+    Intersection,
+    /// The areas of both operands (, outside the arguments of a call)
+    Union,
+}
+
+/// An array constant: numbers, text, logical values, and error values in rows
+/// of equal length. It holds at least one value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrayConstant {
+    columns: usize,
+    /// The values row by row.
+    values: Vec<CellValue>,
+}
+
+impl ArrayConstant {
+    /// Returns the array of `values`, row by row, or `None` when they do not
+    /// fill rows of `columns` values or there are none.
+    pub(crate) fn new(columns: usize, values: Vec<CellValue>) -> Option<Self> {
+        let fills_rows = columns > 0 && !values.is_empty() && values.len().is_multiple_of(columns);
+        fills_rows.then_some(Self { columns, values })
+    }
+
+    /// The number of rows.
+    pub fn rows(&self) -> usize {
+        self.values.len() / self.columns
+    }
+
+    /// The number of columns.
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+
+    /// The values, row by row: [`CellValue::Number`], [`CellValue::String`],
+    /// [`CellValue::Bool`], or [`CellValue::Error`].
+    pub fn values(&self) -> &[CellValue] {
+        &self.values
+    }
 }

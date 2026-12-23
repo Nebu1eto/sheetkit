@@ -194,13 +194,7 @@ fn tokens_outside_the_grid_are_names() {
             "{token}"
         );
     }
-    for text in [
-        "A1:Rate1",
-        "Rate1:A5",
-        "$A$0",
-        "Table1[Qty]",
-        "Sheet1:Sheet3!A1",
-    ] {
+    for text in ["$A$0", "Table1[Qty]", "Sheet1:Sheet3!A1"] {
         assert!(parse_formula(text).is_err(), "{text}");
     }
     assert!(matches!(
@@ -259,5 +253,24 @@ fn number_literals_may_start_with_the_decimal_point() {
     }
     for formula in [".", "1+.", ".e5", "..5"] {
         assert!(parse_formula(formula).is_err(), "{formula}");
+    }
+}
+
+/// A range operator joins a cell and a name. SheetKit does not calculate it.
+#[test]
+fn a_range_between_a_cell_and_a_name_keeps_its_result() {
+    for (text, moved) in [("A1:Rate1", "A2:Rate1"), ("Rate1:A5", "Rate1:A6")] {
+        assert!(parse_formula(text).is_ok(), "{text}");
+        let mut wb = Workbook::new();
+        assert!(wb.evaluate_formula("Sheet1", text).is_err(), "{text}");
+        let stored = |expr: &str| CellValue::Formula {
+            expr: expr.to_string(),
+            result: Some(Box::new(CellValue::Number(777.0))),
+        };
+        wb.set_cell_value("Sheet1", "C1", stored(text)).unwrap();
+        wb.calculate_all().unwrap();
+        assert_eq!(wb.get_cell_value("Sheet1", "C1").unwrap(), stored(text));
+        wb.insert_rows("Sheet1", 1, 1).unwrap();
+        assert_eq!(formula(&wb, "Sheet1", "C2"), moved);
     }
 }

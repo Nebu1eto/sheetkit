@@ -8,8 +8,11 @@
 //! 3. Addition / Subtraction (+, -)
 //! 4. Multiplication / Division (*, /)
 //! 5. Exponentiation (^)
-//! 6. Unary (+, -, %)
-//! 7. Primary (literals, references, functions, parens)
+//! 6. Unary (+, -, @, %)
+//! 7. Union (,), outside the arguments of a call
+//! 8. Intersection (space)
+//! 9. Range (:)
+//! 10. Primary (literals, references, functions, calls, parens)
 
 use std::borrow::Cow;
 
@@ -19,12 +22,16 @@ use nom::{
     character::complete::{alpha1, char, multispace0, one_of},
     combinator::{map, opt, recognize, value},
     error::{ErrorKind, ParseError},
-    sequence::{pair, preceded, terminated, tuple},
+    sequence::{pair, terminated, tuple},
     IResult, InputLength, Parser,
 };
 
-use super::ast::{BinaryOperator, CellReference, Expr, UnaryOperator};
+use super::ast::{
+    ArrayConstant, BinaryOperator, CellReference, Expr, ReferenceOperator, UnaryOperator,
+};
 use super::budget::{FormulaBudget, FormulaLimits};
+use super::functions;
+use crate::cell::CellValue;
 use crate::error::{Echo, Error, Result};
 use crate::utils::cell_ref::{is_unquoted_sheet_name_char, reference_column, reference_row};
 use crate::utils::constants::MAX_ROWS;
@@ -86,10 +93,12 @@ pub(crate) fn parse_formula_with_budget(input: &str, budget: &FormulaBudget) -> 
 /// Scan formula text once and return `(tokens, nesting_depth, binary_chain)`.
 ///
 /// `nesting_depth` is an upper bound on the AST depth that
-/// `Expr::structural_metrics` reports for the parsed formula, and therefore
-/// on how deeply the parser nests. It counts parentheses, unary prefixes,
-/// and postfix `%` along one combined path, so interleaving them cannot
-/// multiply the real depth past the limit.
+/// `Expr::structural_metrics` reports for the parsed formula, unless it holds
+/// `@`, `#`, a reference operator, or a call of an expression. It counts
+/// parentheses, unary prefixes, and postfix `%` along one combined path, so
+/// interleaving them cannot multiply the real depth past the limit. Those
+/// others are counted on the tree only: the parser does not recurse, so the
+/// tokens bound its work.
 fn lexical_metrics(input: &str) -> (u64, u64, u64) {
     // ASCII bytes are exactly the chars they encode, so the byte iterator
     // yields the same sequence without UTF-8 decoding.
@@ -284,6 +293,12 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                     depth = current.operand_base;
                 }
             }
+            '{' => {
+                // An array constant is one primary whatever it holds.
+                tokens = tokens.saturating_add(array_constant_tokens(&mut chars));
+                complete_primary!();
+                frames.at(frame).expects_operand = false;
+            }
             '#' => {
                 while chars.peek().is_some_and(|next| {
                     next.is_alphanumeric() || matches!(*next, '#' | '/' | '!' | '?')
@@ -346,6 +361,35 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
     (tokens, max_depth, max_binary_chain)
 }
 
+/// Reads the rest of an array constant after its `{` and returns its tokens:
+/// one for each value, sign, separator, and the closing `}`.
+/// Inlined, so that the scan of other formulas keeps `chars` in registers.
+#[inline(always)]
+fn array_constant_tokens(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> u64 {
+    let mut tokens = 0_u64;
+    let mut in_word = false;
+    while let Some(ch) = chars.next() {
+        let continues_word = in_word;
+        in_word = ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.' | '#' | '/' | '!' | '?');
+        if ch.is_whitespace() || (in_word && continues_word) {
+            continue;
+        }
+        tokens = tokens.saturating_add(1);
+        match ch {
+            '"' => {
+                while let Some(current) = chars.next() {
+                    if current == '"' && chars.next_if_eq(&'"').is_none() {
+                        break;
+                    }
+                }
+            }
+            '}' => break,
+            _ => {}
+        }
+    }
+    tokens
+}
+
 /// `nom::multi::many0` without the eager `Vec::with_capacity(4)`.
 ///
 /// Function names and sheet prefixes run this once each and nearly always
@@ -382,9 +426,14 @@ where
 /// Precedence, lowest first: comparison (`=`, `<>`, `<`, `<=`, `>`, `>=`),
 /// concatenation (`&`), `+`/`-`, `*`/`/`, and `^`; every level is left
 /// associative. Each operator surrounded by optional ASCII whitespace is
-/// followed by a unary operand: `+`/`-` prefixes, a primary (see
-/// [`parse_primary`]), and postfix `%`. When an operand after an operator
-/// does not parse, the expression ends before the operator and its
+/// followed by a unary operand: `+`/`-`/`@` prefixes, primaries (see
+/// [`parse_primary`]) joined by reference operators, and postfix `%`. The
+/// reference operators are, lowest first, the union `,`, which an argument of
+/// a call cannot hold outside parentheses, the intersection, which is
+/// whitespace between two operands, and the range `:` (see
+/// [`parse_reference_op`]). A primary may be followed by arguments in
+/// parentheses, which call its value, and by `#`. When an operand after an
+/// operator does not parse, the expression ends before the operator and its
 /// whitespace; when the first operand does not parse, the expression fails
 /// with its error.
 ///
@@ -395,26 +444,36 @@ where
 /// The results, the error of a failing input included, are those of the
 /// recursive descent that the grammar above describes.
 fn parse_expr(input: &str) -> IResult<&str, Expr> {
+    parse_expr_in(input, false)
+}
+
+/// [`parse_expr`], or an argument of a call if `is_argument`, which a comma
+/// ends instead of joining references.
+fn parse_expr_in(input: &str, is_argument: bool) -> IResult<&str, Expr> {
     // Operators with their left operands of every open expression; each
     // expression owns the entries from its `ExprState::base`.
-    let mut pending: Vec<(Expr, BinaryOperator)> = Vec::new();
+    let mut pending: Vec<(Expr, Operator)> = Vec::new();
     // Arguments of every open call; each call owns those from its
     // `Call::first_arg`.
     let mut args: Vec<Expr> = Vec::new();
     // Open parentheses and calls, each with the expression it is an operand
     // of.
     let mut open: Vec<(ExprState<'_>, Construct<'_>)> = Vec::new();
-    let mut expr = ExprState::new(input, 0);
+    let mut expr = ExprState::new(input, 0, is_argument);
     let mut step = Step::Operand(input);
     loop {
         step = match step {
             Step::Operand(input) => {
-                let input = expr.read_prefixes(input);
+                // A primary after a reference operator has no prefixes.
+                let input = match expr.joins_reference {
+                    true => input,
+                    false => expr.read_prefixes(input),
+                };
                 match parse_primary(input) {
                     Primary::Parsed(result) => Step::Primary(result),
                     Primary::Paren { start, inner } => {
-                        let outer =
-                            std::mem::replace(&mut expr, ExprState::new(inner, pending.len()));
+                        let inside = ExprState::new(inner, pending.len(), false);
+                        let outer = std::mem::replace(&mut expr, inside);
                         open.push((outer, Construct::Paren { start }));
                         Step::Operand(inner)
                     }
@@ -422,7 +481,7 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
                         rest,
                         Call {
                             start,
-                            name,
+                            callee: Callee::Name(name),
                             first_arg: args.len(),
                         },
                     ),
@@ -438,16 +497,26 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
                     args.push(Expr::Missing);
                     Step::Args(rest, call)
                 } else {
-                    let outer = std::mem::replace(&mut expr, ExprState::new(input, pending.len()));
+                    let argument = ExprState::new(input, pending.len(), true);
+                    let outer = std::mem::replace(&mut expr, argument);
                     open.push((outer, Construct::Call(call)));
                     Step::Operand(input)
                 }
             }
-            Step::Primary(Ok((rest, primary))) => {
+            Step::Primary(Ok((mut rest, mut primary))) => {
+                if expr.joins_reference || may_go_on_as_reference(rest, expr.is_argument) {
+                    match expr.read_reference(&mut pending, &mut args, rest, primary) {
+                        Reference::Complete(end, operand) => (rest, primary) = (end, operand),
+                        Reference::Open(next) => {
+                            step = next;
+                            continue;
+                        }
+                    }
+                }
                 let (rest, operand) = expr.finish_operand(rest, primary);
                 match parse_binary_op(rest) {
                     Some((after_op, op)) => {
-                        expr.push_operator(&mut pending, operand, op, rest);
+                        expr.push_operator(&mut pending, operand, Operator::Binary(op), rest);
                         Step::Operand(after_op)
                     }
                     None => Step::Done(rest, operand),
@@ -482,8 +551,7 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
                         } else if let Some(rest) = input.strip_prefix(')') {
                             Step::Primary(Ok((rest, call.finish(&mut args))))
                         } else {
-                            call.release_args(&mut args);
-                            Step::Primary(parse_primary_after_nested(call.start))
+                            Step::Primary(call.fail(&mut args))
                         }
                     }
                 }
@@ -494,14 +562,10 @@ fn parse_expr(input: &str) -> IResult<&str, Expr> {
                 };
                 // The failed expression holds no operators.
                 expr = outer;
-                let start = match construct {
-                    Construct::Paren { start } => start,
-                    Construct::Call(call) => {
-                        call.release_args(&mut args);
-                        call.start
-                    }
-                };
-                Step::Primary(parse_primary_after_nested(start))
+                Step::Primary(match construct {
+                    Construct::Paren { start } => parse_primary_after_nested(start),
+                    Construct::Call(call) => call.fail(&mut args),
+                })
             }
         };
     }
@@ -533,32 +597,60 @@ enum Construct<'a> {
     Call(Call<'a>),
 }
 
-/// A function call whose arguments are being parsed.
+/// A call whose arguments are being parsed.
 struct Call<'a> {
     /// The input at the name, where the other primaries are tried when the
-    /// call fails.
+    /// call fails, or at the arguments of a [`Callee::Value`].
     start: &'a str,
-    name: &'a str,
+    callee: Callee<'a>,
     /// The index of the call's first argument in the argument stack.
     first_arg: usize,
 }
 
-impl Call<'_> {
+/// What a [`Call`] calls.
+enum Callee<'a> {
+    /// The function of this name.
+    Name(&'a str),
+    /// The value of an expression.
+    Value(Box<Expr>),
+}
+
+impl<'a> Call<'a> {
     /// Takes the call's arguments off `args` into its expression. Collecting
     /// the drained arguments allocates exactly their number, so the vector
     /// a calculation keeps has no spare capacity.
-    fn finish(&self, args: &mut Vec<Expr>) -> Expr {
-        Expr::Function {
-            name: self.name.to_uppercase(),
-            args: args.drain(self.first_arg..).collect(),
+    fn finish(self, args: &mut Vec<Expr>) -> Expr {
+        let args = args.drain(self.first_arg..).collect();
+        match self.callee {
+            Callee::Name(name) => Expr::Function {
+                name: name.to_uppercase(),
+                args,
+            },
+            Callee::Value(callee) => Expr::Call { callee, args },
         }
     }
 
-    /// Takes the arguments of a call that failed off `args` and releases
-    /// them.
-    fn release_args(&self, args: &mut Vec<Expr>) {
+    /// Takes the arguments of a call that failed off `args`, releases them,
+    /// and tries the other primaries at the name. No alternative reads the
+    /// arguments again, which would take twice the time for each level of
+    /// nested calls: none accepts a `(` right behind a name, and behind a
+    /// space, where a cell could go on as an intersection, none is tried.
+    fn fail(self, args: &mut Vec<Expr>) -> IResult<&'a str, Expr> {
         for arg in args.drain(self.first_arg..) {
             arg.release();
+        }
+        match self.callee {
+            Callee::Name(name)
+                if !self.start[name.len()..].starts_with('(')
+                    && parse_single_cell_ref(self.start).is_ok() =>
+            {
+                Err(reference_error(self.start))
+            }
+            Callee::Name(_) => parse_primary_after_nested(self.start),
+            Callee::Value(callee) => {
+                callee.release();
+                Err(reference_error(self.start))
+            }
         }
     }
 }
@@ -573,17 +665,24 @@ struct ExprState<'a> {
     base: usize,
     /// The input before the expression's top operator.
     before_op: &'a str,
-    /// The unary prefixes of the operand being parsed: whitespace, `-`, and
-    /// `+`.
+    /// The unary prefixes of the operand being parsed: whitespace, `-`, `+`,
+    /// and `@`.
     prefixes: &'a str,
+    /// Whether the expression is an argument of a call, which a comma ends.
+    is_argument: bool,
+    /// Whether the expression's top operator is a reference operator, so that
+    /// the primary being parsed is its right operand.
+    joins_reference: bool,
 }
 
 impl<'a> ExprState<'a> {
-    fn new(input: &'a str, base: usize) -> Self {
+    fn new(input: &'a str, base: usize, is_argument: bool) -> Self {
         Self {
             base,
             before_op: input,
             prefixes: "",
+            is_argument,
+            joins_reference: false,
         }
     }
 
@@ -592,7 +691,7 @@ impl<'a> ExprState<'a> {
     fn read_prefixes(&mut self, input: &'a str) -> &'a str {
         let start = input;
         let mut input = input.trim_start();
-        while let Some(rest) = input.strip_prefix(['-', '+']) {
+        while let Some(rest) = input.strip_prefix(['-', '+', '@']) {
             input = rest.trim_start();
         }
         self.prefixes = &start[..start.len() - input.len()];
@@ -601,10 +700,18 @@ impl<'a> ExprState<'a> {
 
     /// Applies postfix `%` operators, each with optional ASCII whitespace
     /// on both sides, and then the prefixes innermost last, so `-+1%` is
-    /// `Neg(Pos(Percent(1)))`.
+    /// `Neg(Pos(Percent(1)))`. An `@`, which becomes a call of [`SINGLE`],
+    /// binds tighter than `%` next to the primary.
     fn finish_operand<'i>(&self, input: &'i str, primary: Expr) -> (&'i str, Expr) {
         let mut input = input;
         let mut result = primary;
+        let mut prefixes = self.prefixes;
+        if !prefixes.is_empty() {
+            while let Some(rest) = prefixes.trim_end().strip_suffix('@') {
+                prefixes = rest;
+                result = stored_call(SINGLE, result);
+            }
+        }
         while let Some(rest) = trim_multispace(input).strip_prefix('%') {
             input = trim_multispace(rest);
             result = Expr::UnaryOp {
@@ -612,10 +719,14 @@ impl<'a> ExprState<'a> {
                 operand: Box::new(result),
             };
         }
-        for prefix in self.prefixes.chars().rev() {
+        for prefix in prefixes.chars().rev() {
             let op = match prefix {
                 '-' => UnaryOperator::Neg,
                 '+' => UnaryOperator::Pos,
+                '@' => {
+                    result = stored_call(SINGLE, result);
+                    continue;
+                }
                 _ => continue,
             };
             result = Expr::UnaryOp {
@@ -626,13 +737,61 @@ impl<'a> ExprState<'a> {
         (input, result)
     }
 
+    /// Continues the operand after `primary`, which a reference operator may
+    /// precede or follow, or arguments or a `#` follow.
+    #[inline(never)]
+    fn read_reference(
+        &mut self,
+        pending: &mut Vec<(Expr, Operator)>,
+        args: &mut Vec<Expr>,
+        input: &'a str,
+        primary: Expr,
+    ) -> Reference<'a> {
+        if let Some(rest) = opened_arguments(input, &primary) {
+            let call = Call {
+                start: rest,
+                callee: Callee::Value(Box::new(primary)),
+                first_arg: args.len(),
+            };
+            return Reference::Open(match rest.strip_prefix(')') {
+                Some(rest) => Step::Primary(Ok((rest, call.finish(args)))),
+                None => Step::Args(rest, call),
+            });
+        }
+        if !may_be_reference(&primary) {
+            if self.joins_reference {
+                primary.release();
+                return Reference::Open(Step::Primary(Err(reference_error(input))));
+            }
+            return Reference::Complete(input, primary);
+        }
+        let (rest, primary) = match input.strip_prefix('#') {
+            Some(rest) => (rest, stored_call(ANCHORARRAY, primary)),
+            None => (input, primary),
+        };
+        if let Some((after_op, op)) = parse_reference_op(rest, self.is_argument) {
+            self.push_operator(pending, primary, Operator::Reference(op), rest);
+            self.joins_reference = true;
+            return Reference::Open(Step::Operand(after_op));
+        }
+        let mut operand = primary;
+        while pending.len() > self.base
+            && matches!(pending.last(), Some((_, Operator::Reference(_))))
+        {
+            operand = reduce_top(pending, operand);
+        }
+        self.joins_reference = false;
+        Reference::Complete(rest, operand)
+    }
+
     /// Pushes `op`, found at `before_op` after `operand`, first applying
     /// the expression's operators that bind at least as tightly.
+    #[inline(always)]
     fn push_operator(
         &mut self,
-        pending: &mut Vec<(Expr, BinaryOperator)>,
+        pending: &mut Vec<(Expr, Operator)>,
         operand: Expr,
-        op: BinaryOperator,
+        op: Operator,
         before_op: &'a str,
     ) {
         let level = precedence(op);
@@ -650,7 +809,7 @@ impl<'a> ExprState<'a> {
 
     /// Pops the expression's top operator and returns its left operand, or
     /// `None` when the expression has no operator.
-    fn pop_operator(&self, pending: &mut Vec<(Expr, BinaryOperator)>) -> Option<Expr> {
+    fn pop_operator(&self, pending: &mut Vec<(Expr, Operator)>) -> Option<Expr> {
         if pending.len() > self.base {
             pending.pop().map(|(left, _)| left)
         } else {
@@ -660,7 +819,7 @@ impl<'a> ExprState<'a> {
 
     /// Applies every operator of the expression, with `last` as the right
     /// operand of the top one.
-    fn reduce(&self, pending: &mut Vec<(Expr, BinaryOperator)>, last: Expr) -> Expr {
+    fn reduce(&self, pending: &mut Vec<(Expr, Operator)>, last: Expr) -> Expr {
         let mut value = last;
         while pending.len() > self.base {
             value = reduce_top(pending, value);
@@ -669,21 +828,62 @@ impl<'a> ExprState<'a> {
     }
 }
 
+/// What [`ExprState::read_reference`] found.
+enum Reference<'a> {
+    /// The primaries of the operand, joined, and the input after them.
+    Complete(&'a str, Expr),
+    /// The operand goes on with this step.
+    Open(Step<'a>),
+}
+
+/// An operator between two operands.
+#[derive(Clone, Copy)]
+enum Operator {
+    Binary(BinaryOperator),
+    Reference(ReferenceOperator),
+}
+
 /// Pops the top operator and applies it to its left operand and `right`.
-fn reduce_top(pending: &mut Vec<(Expr, BinaryOperator)>, right: Expr) -> Expr {
+#[inline(always)]
+fn reduce_top(pending: &mut Vec<(Expr, Operator)>, right: Expr) -> Expr {
     match pending.pop() {
-        Some((left, op)) => Expr::BinaryOp {
+        Some((left, Operator::Binary(op))) => Expr::BinaryOp {
             op,
             left: Box::new(left),
             right: Box::new(right),
         },
+        Some((left, Operator::Reference(op))) => join_references(op, left, right),
         None => right,
+    }
+}
+
+/// The reference operator `op` between `left` and `right`. Two cells around a
+/// colon with spaces are the range that they are without: in `Data!A1 : B2`
+/// both are on the sheet Data.
+#[cold]
+#[inline(never)]
+fn join_references(op: ReferenceOperator, left: Expr, right: Expr) -> Expr {
+    match (op, left, right) {
+        (ReferenceOperator::Range, Expr::CellRef(start), Expr::CellRef(end)) => {
+            Expr::Range { start, end }
+        }
+        (op, left, right) => Expr::ReferenceOp {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
     }
 }
 
 /// Binding strength of `op`; a higher level binds tighter.
 #[inline]
-fn precedence(op: BinaryOperator) -> u8 {
+fn precedence(op: Operator) -> u8 {
+    let op = match op {
+        Operator::Binary(op) => op,
+        Operator::Reference(ReferenceOperator::Union) => return 5,
+        Operator::Reference(ReferenceOperator::Intersection) => return 6,
+        Operator::Reference(ReferenceOperator::Range) => return 7,
+    };
     match op {
         BinaryOperator::Eq
         | BinaryOperator::Ne
@@ -727,11 +927,101 @@ fn parse_binary_op(input: &str) -> Option<(&str, BinaryOperator)> {
     Some((trim_multispace(&input[len..]), op))
 }
 
+/// Whether the operand that a primary before `input` starts may go on with a
+/// reference operator, arguments, or `#`. False for the plain operands of most
+/// formulas, which end the formula or an argument or precede another operator.
+#[inline]
+fn may_go_on_as_reference(input: &str, in_argument: bool) -> bool {
+    match trim_multispace(input).as_bytes().first() {
+        None => false,
+        Some(b',') => !in_argument,
+        Some(b')' | b'+' | b'-' | b'*' | b'/' | b'^' | b'&' | b'=' | b'<' | b'>' | b'%') => false,
+        Some(_) => true,
+    }
+}
+
+/// Parses the reference operator after an operand and returns the input after
+/// it: `:` or, unless `in_argument`, `,`, each with optional ASCII whitespace
+/// on both sides, or the whitespace before another operand, which is the
+/// intersection.
+fn parse_reference_op(input: &str, in_argument: bool) -> Option<(&str, ReferenceOperator)> {
+    if !may_go_on_as_reference(input, in_argument) {
+        return None;
+    }
+    let after_space = trim_multispace(input);
+    if let Some(rest) = after_space.strip_prefix(':') {
+        return Some((trim_multispace(rest), ReferenceOperator::Range));
+    }
+    if let Some(rest) = after_space.strip_prefix(',') {
+        return Some((trim_multispace(rest), ReferenceOperator::Union));
+    }
+    (after_space.len() < input.len()).then_some((after_space, ReferenceOperator::Intersection))
+}
+
+/// Whether `expr`, inside any parentheses, can give a reference, so that a
+/// reference operator may join it.
+fn may_be_reference(expr: &Expr) -> bool {
+    let mut expr = expr;
+    while let Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    matches!(
+        expr,
+        Expr::CellRef(_)
+            | Expr::Range { .. }
+            | Expr::Name(_)
+            | Expr::Error(_)
+            | Expr::Function { .. }
+            | Expr::Call { .. }
+            | Expr::ReferenceOp { .. }
+    )
+}
+
+/// Whether `after_name`, the input behind the word `name`, starts the
+/// arguments of a call. Behind a space they do so for a function that SheetKit
+/// knows; for any other word the space is an intersection, as in `B2 (A1:C3)`.
+fn starts_arguments(name: &str, after_name: &str) -> bool {
+    after_name.starts_with('(')
+        || (trim_multispace(after_name).starts_with('(')
+            && functions::resolve_function(&name.to_uppercase()).is_some())
+}
+
+/// The input after the `(` and any ASCII whitespace when arguments follow
+/// `primary` and call its value: a function, a call, a parenthesized
+/// expression, or a name or cell on a sheet, as in `Sheet1!Name(2)`. Without
+/// a sheet those are the function names that [`parse_primary`] reads.
+fn opened_arguments<'a>(input: &'a str, primary: &Expr) -> Option<&'a str> {
+    let rest = input.strip_prefix('(')?;
+    let is_callable = match primary {
+        Expr::Function { .. } | Expr::Call { .. } | Expr::Paren(_) | Expr::Name(_) => true,
+        Expr::CellRef(cell) => cell.sheet.is_some(),
+        _ => false,
+    };
+    is_callable.then(|| trim_multispace(rest))
+}
+
+/// The function that files hold for the operator `@`.
+const SINGLE: &str = "_XLFN.SINGLE";
+/// The function that files hold for the operator `#`, which stands for the
+/// cells that the formula of a cell fills.
+const ANCHORARRAY: &str = "_XLFN.ANCHORARRAY";
+
+/// A call of the function `name` with the argument `arg`.
+fn stored_call(name: &str, arg: Expr) -> Expr {
+    Expr::Function {
+        name: name.to_string(),
+        args: vec![arg],
+    }
+}
+
 /// `input` without the leading spaces, tabs, carriage returns, and line
 /// feeds that `multispace0` consumes.
 #[inline]
 fn trim_multispace(input: &str) -> &str {
-    input.trim_start_matches([' ', '\t', '\r', '\n'])
+    match input.as_bytes().first() {
+        Some(b' ' | b'\t' | b'\r' | b'\n') => input.trim_start_matches([' ', '\t', '\r', '\n']),
+        _ => input,
+    }
 }
 
 /// How [`parse_primary`] continues: with a parsed primary or its error, or
@@ -767,6 +1057,7 @@ fn parse_primary(input: &str) -> Primary<'_> {
     #[cfg(test)]
     if tests::all_primary_alternatives() {
         return Primary::Parsed(alt((
+            parse_array_constant,
             parse_paren_expr,
             parse_string_literal,
             parse_error_literal,
@@ -801,9 +1092,10 @@ fn parse_primary(input: &str) -> Primary<'_> {
         }
         '"' => attempt!(parse_string_literal),
         '#' => attempt!(parse_error_literal),
+        '{' => attempt!(parse_array_constant),
         _ => {}
     }
-    if first.is_ascii_alphabetic() || first == '_' {
+    if first.is_alphabetic() || first == '_' {
         match parse_function_head(input) {
             Ok((rest, name)) => {
                 if let Some(rest) = rest.strip_prefix(')') {
@@ -1077,6 +1369,73 @@ fn check_literal_exponent(literal: &str) -> Result<()> {
     )))
 }
 
+/// Parse an array constant such as `{1,-2;"a",TRUE}`: rows, separated by `;`, of
+/// equally many values, separated by `,`, with optional ASCII whitespace around
+/// each value. A value is a number with at most one sign, text, a logical
+/// value, or an error value; it cannot be an expression or another array.
+fn parse_array_constant(input: &str) -> IResult<&str, Expr> {
+    let error = || nom::Err::Error(nom::error::Error::new(input, ErrorKind::Verify));
+    let mut rest = input.strip_prefix('{').ok_or_else(error)?;
+    let mut values = Vec::new();
+    let mut rows = 0;
+    // The length of every row, once the first one is complete.
+    let mut columns = 0;
+    loop {
+        let (after, value) = parse_array_value(trim_multispace(rest))?;
+        values.push(value);
+        let after = trim_multispace(after);
+        if let Some(next) = after.strip_prefix(',') {
+            rest = next;
+            continue;
+        }
+        rows += 1;
+        if rows == 1 {
+            columns = values.len();
+        } else if values.len() != rows * columns {
+            return Err(error());
+        }
+        if let Some(next) = after.strip_prefix(';') {
+            rest = next;
+            continue;
+        }
+        let after = after.strip_prefix('}').ok_or_else(error)?;
+        let array = ArrayConstant::new(columns, values).ok_or_else(error)?;
+        return Ok((after, Expr::Array(array)));
+    }
+}
+
+/// Parse one value of an array constant.
+fn parse_array_value(input: &str) -> IResult<&str, CellValue> {
+    /// Excel reads these in any letter case.
+    const ERRORS: [&str; 7] = [
+        "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!", "#N/A",
+    ];
+    if input.starts_with('#') {
+        let code = ERRORS.into_iter().find(|code| {
+            let found = input.get(..code.len());
+            found.is_some_and(|found| found.eq_ignore_ascii_case(code))
+        });
+        let code = code.ok_or_else(|| reference_error(input))?;
+        return Ok((&input[code.len()..], CellValue::Error(code.to_string())));
+    }
+    let (unsigned, sign) = match input.as_bytes().first() {
+        Some(b'-') => (&input[1..], -1.0),
+        Some(b'+') => (&input[1..], 1.0),
+        _ => (input, 1.0),
+    };
+    let (rest, value) = match unsigned.as_bytes().first() {
+        Some(b'0'..=b'9' | b'.') => parse_number_literal(unsigned)?,
+        _ => alt((parse_string_literal, parse_bool_literal))(input)?,
+    };
+    let value = match value {
+        Expr::Number(number) => CellValue::Number(sign * number),
+        Expr::String(text) => CellValue::String(text),
+        Expr::Bool(value) => CellValue::Bool(value),
+        _ => return Err(reference_error(input)),
+    };
+    Ok((rest, value))
+}
+
 /// Parse a string literal with `"` delimiters. `""` is an escaped quote (Excel convention).
 fn parse_string_literal(input: &str) -> IResult<&str, Expr> {
     let (input, _) = tag("\"")(input)?;
@@ -1153,19 +1512,17 @@ fn parse_error_literal(input: &str) -> IResult<&str, Expr> {
 /// Parse a cell reference (possibly with a sheet prefix) or a range (A1:B10).
 fn parse_cell_ref_or_range(input: &str) -> IResult<&str, Expr> {
     let (input, first) = parse_single_cell_ref(input)?;
-    // Check for range operator ':'
-    if let Ok((input, _)) = tag::<&str, &str, nom::error::Error<&str>>(":")(input) {
-        let (input, second) = parse_single_cell_ref(input)?;
-        Ok((
+    // A colon before anything but a cell is a range operator.
+    if let Some(Ok((input, second))) = input.strip_prefix(':').map(parse_single_cell_ref) {
+        return Ok((
             input,
             Expr::Range {
                 start: first,
                 end: second,
             },
-        ))
-    } else {
-        Ok((input, Expr::CellRef(first)))
+        ));
     }
+    Ok((input, Expr::CellRef(first)))
 }
 
 /// Parse a single cell reference, optionally prefixed with a sheet name.
@@ -1193,8 +1550,9 @@ fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
 
 /// Parse a defined name, optionally prefixed with a sheet name, or the
 /// `Sheet1!#REF!` that stands for a deleted cell of a sheet. A word that
-/// starts a call, a range, a sheet prefix or a structured reference is not a
-/// name.
+/// starts a call, a sheet prefix, the sheets of `Jan:Mar!A1` or a structured
+/// reference is not a name. The name of a function on a sheet is one, which
+/// [`opened_arguments`] calls.
 fn parse_name(input: &str) -> IResult<&str, Expr> {
     let (name, sheet) = opt(parse_sheet_prefix)(input)?;
     if sheet.is_some() && name.starts_with("#REF!") {
@@ -1204,7 +1562,13 @@ fn parse_name(input: &str) -> IResult<&str, Expr> {
         return Err(reference_error(name));
     }
     let rest = name.trim_start_matches(is_unquoted_sheet_name_char);
-    if rest.starts_with([':', '!', '[']) || trim_multispace(rest).starts_with('(') {
+    let is_call = sheet.is_none() && starts_arguments(&name[..name.len() - rest.len()], rest);
+    let names_sheets = sheet.is_none()
+        && rest.strip_prefix(':').is_some_and(|last| {
+            let after = last.trim_start_matches(is_unquoted_sheet_name_char);
+            after.len() < last.len() && after.starts_with('!')
+        });
+    if rest.starts_with(['!', '[']) || is_call || names_sheets {
         return Err(reference_error(name));
     }
     let text = &input[..input.len() - rest.len()];
@@ -1403,7 +1767,7 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
             continue;
         }
 
-        let (remaining, arg) = parse_expr(input)?;
+        let (remaining, arg) = parse_expr_in(input, true)?;
         args.push(arg);
         input = remaining.trim_start();
         if let Ok((remaining, _)) = char::<&str, nom::error::Error<&str>>(',')(input) {
@@ -1427,17 +1791,19 @@ fn parse_function_call(input: &str) -> IResult<&str, Expr> {
 /// Parse the name of a function call and its `(`, and return the name with
 /// the input after the `(` and any whitespace.
 fn parse_function_head(input: &str) -> IResult<&str, &str> {
-    // Function name: letters, digits, underscores, dots (e.g., _xlfn.CONCAT)
+    // Function name: letters of any script, digits, underscores, dots (e.g.,
+    // _xlfn.CONCAT)
     let (input, name) = recognize(pair(
-        alt((alpha1, tag("_"))),
+        alt((alpha1, tag("_"), take_while1(char::is_alphabetic))),
         many0(alt((
             take_while1(|c: char| c.is_alphanumeric() || c == '_'),
             tag("."),
         ))),
     ))(input)?;
-    // Must be followed by '('
-    let (input, _) = preceded(multispace0, char('('))(input)?;
-    let (input, _) = multispace0(input)?;
+    if !starts_arguments(name, input) {
+        return Err(reference_error(input));
+    }
+    let (input, _) = tuple((multispace0, char('('), multispace0))(input)?;
     Ok((input, name))
 }
 
@@ -1450,7 +1816,7 @@ fn parse_paren_expr(input: &str) -> IResult<&str, Expr> {
     let (input, _) = char('(')(input)?;
     let (input, _) = multispace0(input)?;
     let (input, expr) = parse_expr(input)?;
-    match preceded(multispace0, char(')'))(input) {
+    match tuple((multispace0, char(')')))(input) {
         Ok((input, _)) => Ok((input, Expr::Paren(Box::new(expr)))),
         Err(error) => {
             expr.release();
@@ -1672,6 +2038,16 @@ mod tests {
             Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
                 combine(own, reference_metrics(operand, depth + 1, 0))
             }
+            Expr::ReferenceOp { left, right, .. } => {
+                let chain = chain + 1;
+                let acc = combine((1, depth, chain), reference_metrics(left, depth, chain));
+                combine(acc, reference_metrics(right, depth, 0))
+            }
+            Expr::Call { callee, args } => args.iter().fold(
+                combine(own, reference_metrics(callee, depth + 1, 0)),
+                |acc, arg| combine(acc, reference_metrics(arg, depth + 1, 0)),
+            ),
+            Expr::Array(array) => (1 + array.values().len() as u64, depth, 0),
             _ => own,
         }
     }
@@ -3079,27 +3455,381 @@ mod tests {
     #[test]
     fn malformed_whole_column_and_row_references_stay_errors() {
         for text in [
-            "XFE:XFE",
-            "A:XFE",
-            "AAAA:A",
             "0:0",
             "1048577:1",
             "1:1048577",
             "A:1",
             "1:A",
-            "A1:B",
-            "A:B1",
             "A:B(",
             "1:2A",
-            "A:B_",
             "A:$",
             "A:B!",
-            "Sheet1!A:Sheet1!B",
             "A:",
             ":A",
             "1:",
         ] {
             assert!(parse_formula(text).is_err(), "{text} should not parse");
+        }
+    }
+
+    /// `expr` as nested text: `(left op right)`, `<left op right>` for a
+    /// reference operator, `[inner]` for parentheses and `{callee}(args)` for a
+    /// call of a value. Only for the small formulas of the tests: it recurses.
+    fn tree(expr: &Expr) -> String {
+        let cell = |cell: &CellReference| {
+            let sheet = cell.sheet.as_ref();
+            let sheet = sheet.map(|name| format!("{name}!")).unwrap_or_default();
+            format!("{sheet}{}{}", cell.col, cell.row)
+        };
+        let list = |args: &[Expr]| args.iter().map(tree).collect::<Vec<_>>().join(",");
+        match expr {
+            Expr::Number(number) => number.to_string(),
+            Expr::String(text) => format!("{text:?}"),
+            Expr::Bool(value) => value.to_string(),
+            Expr::Error(text) | Expr::Name(text) => text.clone(),
+            Expr::Missing => String::new(),
+            Expr::CellRef(reference) => cell(reference),
+            Expr::Range { start, end } => format!("{}:{}", cell(start), cell(end)),
+            Expr::Function { name, args } => format!("{name}({})", list(args)),
+            Expr::BinaryOp { op, left, right } => {
+                format!("({} {op:?} {})", tree(left), tree(right))
+            }
+            Expr::UnaryOp { op, operand } => format!("{op:?}({})", tree(operand)),
+            Expr::Paren(inner) => format!("[{}]", tree(inner)),
+            Expr::Array(array) => {
+                let rows = array.values().chunks(array.columns());
+                let rows = rows.map(|row| {
+                    let values = row.iter().map(|value| match value {
+                        CellValue::Number(number) => number.to_string(),
+                        CellValue::String(text) => format!("{text:?}"),
+                        CellValue::Bool(value) => value.to_string(),
+                        CellValue::Error(code) => code.clone(),
+                        other => panic!("{other:?} in an array constant"),
+                    });
+                    values.collect::<Vec<_>>().join(",")
+                });
+                format!("{{{}}}", rows.collect::<Vec<_>>().join(";"))
+            }
+            Expr::ReferenceOp { op, left, right } => {
+                let op = match op {
+                    ReferenceOperator::Range => ":",
+                    ReferenceOperator::Intersection => "&",
+                    ReferenceOperator::Union => ",",
+                };
+                format!("<{} {op} {}>", tree(left), tree(right))
+            }
+            Expr::Call { callee, args } => format!("{{{}}}({})", tree(callee), list(args)),
+        }
+    }
+
+    fn assert_trees(cases: &[(&str, &str)]) {
+        for (text, expected) in cases {
+            let expr = parse_formula(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            assert_eq!(tree(&expr), *expected, "{text}");
+            assert_eq!(expr.structural_metrics(), reference_metrics(&expr, 1, 0));
+            assert_primary_dispatch_matches(text);
+            expr.release();
+        }
+    }
+
+    #[test]
+    fn array_constants_hold_what_excel_accepts() {
+        assert_trees(&[
+            ("{1,2;3,4}", "{1,2;3,4}"),
+            ("{1;2}", "{1;2}"),
+            ("{+1,-2}", "{1,-2}"),
+            ("{-1.5E-3,.5,1.0}", "{-0.0015,0.5,1}"),
+            ("{ 1 , 2 ;\t3 ,\n4 }", "{1,2;3,4}"),
+            ("{\"a\"\"b\",\"\",\"};{\"}", "{\"a\\\"b\",\"\",\"};{\"}"),
+            ("{TRUE,false}", "{true,false}"),
+            (
+                "{#DIV/0!,#NULL!,#NAME?,#NUM!,#REF!,#VALUE!,#n/a}",
+                "{#DIV/0!,#NULL!,#NAME?,#NUM!,#REF!,#VALUE!,#N/A}",
+            ),
+            ("-{1,2}*{3}%", "(Neg({1,2}) Mul Percent({3}))"),
+            ("SUM({1,2},{3})", "SUM({1,2},{3})"),
+            ("{1.4999999999999998}", "{1.49999999999999}"),
+        ]);
+        let Expr::Array(array) = parse_formula("{1,2,3;4,5,6}").unwrap() else {
+            panic!("not an array constant");
+        };
+        assert_eq!((array.rows(), array.columns()), (2, 3));
+        for refused in [
+            "{}",
+            "{1,2;3}",
+            "{1;2,3}",
+            "{A1}",
+            "{1+1}",
+            "{1%}",
+            "{{1}}",
+            "{1,}",
+            "{,1}",
+            "{1;}",
+            "{--1}",
+            "{- 1}",
+            "{-\"a\"}",
+            "{+TRUE}",
+            "{-TRUE}",
+            "{-#N/A}",
+            "{(1)}",
+            "{1 2}",
+            "{Rate}",
+            "{PI()}",
+            "{#SPILL!}",
+            "{#CALC!}",
+            "{1",
+            "{",
+            "1}",
+            "{\"a}",
+            "{1}(1)",
+            "{1} {2}",
+            "A1:{1}",
+            "{1}#",
+        ] {
+            assert!(parse_formula(refused).is_err(), "{refused}");
+            assert_primary_dispatch_matches(refused);
+        }
+    }
+
+    /// The trees follow from the results that Excel stores for these formulas.
+    #[test]
+    fn reference_operators_bind_as_in_excel() {
+        assert_trees(&[
+            // The range binds tightest. Two cells and the colon between them
+            // are one node wherever they stand, which gives the same range.
+            ("A1:INDEX(B:B,3)", "<A1 : INDEX(B1:B1048576,3)>"),
+            ("INDEX(A:A,1):C3", "<INDEX(A1:A1048576,1) : C3>"),
+            (
+                "INDEX(A:A,1):INDEX(A:A,2)",
+                "<INDEX(A1:A1048576,1) : INDEX(A1:A1048576,2)>",
+            ),
+            ("OFFSET(D!A1,1,0):'D'!A3", "<OFFSET(D!A1,1,0) : D!A3>"),
+            ("A1:B2:C3", "<A1:B2 : C3>"),
+            ("A1:B2:C3:D4", "<A1:B2 : C3:D4>"),
+            ("A:A:B:B", "<A1:A1048576 : B1:B1048576>"),
+            ("A1 : B2", "A1:B2"),
+            ("D!A1 :B2: C3", "<D!A1:B2 : C3>"),
+            ("A : C", "<A : C>"),
+            ("A1:(B2)", "<A1 : [B2]>"),
+            ("(A1):B2", "<[A1] : B2>"),
+            ("#REF!:A3", "<#REF! : A3>"),
+            ("A1:#REF!", "<A1 : #REF!>"),
+            ("Rate:'D'!B3", "<Rate : D!B3>"),
+            ("Jan:'Mar'!A1", "<Jan : Mar!A1>"),
+            ("Rate:Three", "<Rate : Three>"),
+            ("A1:Three", "<A1 : Three>"),
+            ("Jan!Loc:B3", "<Jan!Loc : B3>"),
+            ("A1:Data!B2", "A1:Data!B2"),
+            // Then the intersection, and the union outside arguments.
+            ("A1:C3 B2:D4", "<A1:C3 & B2:D4>"),
+            ("A1:C1 A3:C3  B:B", "<<A1:C1 & A3:C3> & B1:B1048576>"),
+            (
+                "A1:C3 B2:INDEX(D:D,4)",
+                "<A1:C3 & <B2 : INDEX(D1:D1048576,4)>>",
+            ),
+            ("A1:B2 (B2:C3)", "<A1:B2 & [B2:C3]>"),
+            ("B2 (A1:C3)", "<B2 & [A1:C3]>"),
+            ("Three (RowTwo)", "<Three & [RowTwo]>"),
+            ("Rate RowTwo", "<Rate & RowTwo>"),
+            ("1:1 A:A", "<A1:XFD1 & A1:A1048576>"),
+            ("(A1:A2,C1:C2)", "[<A1:A2 , C1:C2>]"),
+            ("(A1,B1,C1)", "[<<A1 , B1> , C1>]"),
+            ("((A1,B1),C1)", "[<[<A1 , B1>] , C1>]"),
+            ("(A1:B2 B2:C3,A1)", "[<<A1:B2 & B2:C3> , A1>]"),
+            ("(A1 , B1)", "[<A1 , B1>]"),
+            ("A1,B1", "<A1 , B1>"),
+            ("SUM(A1:A2,C1:C2 C1:C3)", "SUM(A1:A2,<C1:C2 & C1:C3>)"),
+            ("SUM((A1,B1),C1)", "SUM([<A1 , B1>],C1)"),
+            ("SUM((A1,IF(B1,C1,D1)))", "SUM([<A1 , IF(B1,C1,D1)>])"),
+            ("(A1,B1) A1:C1", "<[<A1 , B1>] & A1:C1>"),
+            // Other operators bind less tightly.
+            ("-A1:A3 A2:C2", "Neg(<A1:A3 & A2:C2>)"),
+            ("A1:A3 A2:C2^2", "(<A1:A3 & A2:C2> Pow 2)"),
+            ("A1:A3 A2:C2%", "Percent(<A1:A3 & A2:C2>)"),
+            ("(-A1,B1)", "[Neg(<A1 , B1>)]"),
+            ("1+A1 B1*2", "(1 Add (<A1 & B1> Mul 2))"),
+            ("A1 -B1", "(A1 Sub B1)"),
+            ("A1 +B1 = C1 & D1", "((A1 Add B1) Eq (C1 Concat D1))"),
+            ("SUM (A1)+LOG10 (A1)", "(SUM(A1) Add LOG10(A1))"),
+        ]);
+    }
+
+    #[test]
+    fn calls_and_stored_operators_have_trees() {
+        assert_trees(&[
+            (
+                "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)",
+                "{_XLFN.LAMBDA(_xlpm.x,(_xlpm.x Add 1))}(2)",
+            ),
+            ("Name(2)", "NAME(2)"),
+            ("\u{c774}\u{b984}(2)", "\u{c774}\u{b984}(2)"),
+            ("Name(1)(2)( 3 , 4)", "{{NAME(1)}(2)}(3,4)"),
+            ("Name(1)()", "{NAME(1)}()"),
+            ("Name(1)(,2)", "{NAME(1)}(,2)"),
+            ("(Name)(4)", "{[Name]}(4)"),
+            ("Jan!Name(2)", "{Jan!Name}(2)"),
+            ("D!A1(2)", "{D!A1}(2)"),
+            ("(A1)(2)", "{[A1]}(2)"),
+            ("F(1)(A1:B2) C1", "<{F(1)}(A1:B2) & C1>"),
+            ("F(G(1)(2)+1)(3)*2", "({F(({G(1)}(2) Add 1))}(3) Mul 2)"),
+            ("_xlpm.f(3)", "_XLPM.F(3)"),
+            ("@A1:A3", "_XLFN.SINGLE(A1:A3)"),
+            ("_xlfn.SINGLE(A1:A3)", "_XLFN.SINGLE(A1:A3)"),
+            (
+                "-@A1:A3 B1%^2",
+                "(Neg(Percent(_XLFN.SINGLE(<A1:A3 & B1>))) Pow 2)",
+            ),
+            (
+                "@ Rate+@INDEX(A:A,1)",
+                "(_XLFN.SINGLE(Rate) Add _XLFN.SINGLE(INDEX(A1:A1048576,1)))",
+            ),
+            ("A1#", "_XLFN.ANCHORARRAY(A1)"),
+            ("_xlfn.ANCHORARRAY(A1)", "_XLFN.ANCHORARRAY(A1)"),
+            ("SUM(D!$A$1#,1)", "SUM(_XLFN.ANCHORARRAY(D!A1),1)"),
+            (
+                "A1#:B2# C1",
+                "<<_XLFN.ANCHORARRAY(A1) : _XLFN.ANCHORARRAY(B2)> & C1>",
+            ),
+            ("#REF!#", "_XLFN.ANCHORARRAY(#REF!)"),
+        ]);
+    }
+
+    #[test]
+    fn text_that_is_no_reference_joins_no_operator() {
+        for refused in [
+            "1 2",
+            "\"a\" A1",
+            "A1 \"a\"",
+            "TRUE A1",
+            "A1:1",
+            "1:A1",
+            "A1:\"a\"",
+            "A1:-A3",
+            "A1:TRUE",
+            "A1::A3",
+            "A1:",
+            "A1 :",
+            "A1##",
+            "1#",
+            "A1:B2(2)",
+            "1(2)",
+            "\"a\"(2)",
+            "(1,2)",
+            "(A1+1,B1)",
+            "(A1,B1+)",
+            "(A1,-B1)",
+            "(A1%,B1)",
+            "(A1,)",
+            "(,A1)",
+            "A1,",
+            ",A1",
+            "SUM((A1,B1)",
+            "F(1)(",
+            "F(1)(2",
+            "F(1) (2)",
+            "Name (4)",
+            "@",
+            // References to several sheets, structured references, and other
+            // workbooks have no tree.
+            "Jan:Mar!A1",
+            "'Jan':Mar!A1",
+            "'Jan':'Mar'!A1",
+            "SUM(Jan:Mar!A1:B2)",
+            "Rate:D!B3",
+            // Excel stores this as a reference to the workbook 1.
+            "1:D!A1",
+            "Sales[Qty]",
+            "SUM(Sales[[#Data],[Qty]])",
+            "Sales[@Qty]",
+            "A1:Sales[Qty]",
+            "[1]Sheet1!A1",
+            "[1]!Name(2)",
+        ] {
+            assert!(parse_formula(refused).is_err(), "{refused}");
+            assert_primary_dispatch_matches(refused);
+        }
+    }
+
+    #[test]
+    fn limits_cover_every_construct_on_a_small_stack() {
+        let stack_kib = if cfg!(debug_assertions) { 256 } else { 64 };
+        on_small_stack(stack_kib, || {
+            let dimension = |formula: &str| {
+                let error = parse_formula(formula).map(Expr::release).unwrap_err();
+                error.resource_metadata().map(|data| data.dimension_code())
+            };
+            let join = |unit: &str, by: &str, count: usize| vec![unit; count].join(by);
+            for by in [":", " ", ",", " : "] {
+                // A colon between two cells makes one node of them.
+                let unit = "F()";
+                assert!(parse_formula(&join(unit, by, 513)).is_ok(), "{by:?}");
+                let over = join(unit, by, 514);
+                assert_eq!(dimension(&over), Some("nesting_depth"), "{by:?}");
+                // As many as the tokens allow.
+                assert_eq!(dimension(&join("A1", by, 6_000)), Some("nesting_depth"));
+            }
+            for (first, repeated, last) in [
+                ("F", "()", ""),
+                ("F", "(1)", ""),
+                ("", "@", "A1"),
+                ("", "-@", "A1"),
+                ("", "(", "A1"),
+                ("", "F(1)(", ""),
+            ] {
+                let formula = format!("{first}{}{last}", repeated.repeat(4_000));
+                assert_eq!(dimension(&formula), Some("nesting_depth"), "{repeated}");
+            }
+            let nested = |depth: usize| {
+                let mut formula = "A1".to_string();
+                for _ in 0..depth {
+                    formula = format!("({formula})#");
+                }
+                formula
+            };
+            assert!(parse_formula(&nested(31)).is_ok());
+            assert_eq!(dimension(&nested(32)), Some("nesting_depth"));
+
+            // An array constant takes a token for every value and separator,
+            // and a node for every value.
+            for by in [",", ";"] {
+                for unit in ["1", "\"\"", "-1", "#N/A", "TRUE"] {
+                    let array = |count| format!("{{{}}}", join(unit, by, count));
+                    assert!(parse_formula(&array(5_000)).is_ok(), "{unit}{by}");
+                }
+                for unit in ["1", "\"\""] {
+                    let array = |count| format!("{{{}}}", join(unit, by, count));
+                    assert!(parse_formula(&array(8_191)).is_ok(), "{unit}{by}");
+                    assert_eq!(dimension(&array(8_192)), Some("token_count"));
+                }
+            }
+            let limits = FormulaLimits {
+                per_formula_ast_nodes: 4,
+                ..FormulaLimits::secure_default()
+            };
+            let budget = FormulaBudget::for_parse(limits).unwrap();
+            assert!(parse_formula_with_budget("{1,2,3}", &budget).is_ok());
+            let error = parse_formula_with_budget("{1,2,3,4}", &budget).unwrap_err();
+            let metadata = error.resource_metadata().unwrap();
+            assert_eq!(metadata.dimension_code(), "node_count");
+            assert_eq!((metadata.limit(), metadata.observed()), (4, 5));
+        });
+    }
+
+    /// A failing call must not make the parser read its arguments again, which
+    /// would double the time with every level of nesting.
+    #[test]
+    fn failing_nested_calls_are_read_once() {
+        for opening in [
+            "F(", "LOG10 (", "B2 (", "S!F(", "F(1)(", "A1:F(", "(A1,", "SUM ((", "@F(",
+        ] {
+            let formula = opening.repeat(30);
+            let started = std::time::Instant::now();
+            assert!(parse_formula(&formula).is_err(), "{opening}");
+            assert!(
+                parse_formula(&format!("{formula}1 1")).is_err(),
+                "{opening}"
+            );
+            assert!(started.elapsed().as_secs() < 5, "{opening}");
         }
     }
 }

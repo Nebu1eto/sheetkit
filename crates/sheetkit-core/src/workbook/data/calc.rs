@@ -39,6 +39,9 @@ impl Workbook {
         let mut parsed = ReleaseOnDrop(crate::formula::parser::parse_formula_with_budget(
             formula, &budget,
         )?);
+        if let Some(node) = parsed.uncalculated_syntax() {
+            return Err(crate::formula::eval::uncalculated_error(Some(node)));
+        }
         WorkbookCellProvider::hydrate_sheets(self)?;
         let provider = WorkbookCellProvider::for_hydrated(self, sheet, &budget);
         if formula.contains('!') {
@@ -63,11 +66,13 @@ impl Workbook {
     ///
     /// A formula that SheetKit cannot calculate keeps its cached value, and
     /// formulas that refer to it read that value: one with an unknown
-    /// function, a defined name, a structured reference, an array constant or
-    /// a reference to another workbook or to several sheets, a data table,
-    /// and a formula that needs array evaluation, such as
-    /// `LOOKUP(2,1/(A1:A9="x"),B1:B9)`. Without a cached value it becomes the
-    /// error it evaluates to, `#VALUE!` when it cannot be parsed.
+    /// function, a defined name, a structured reference, an array constant, a
+    /// union, an intersection or a range between expressions such as
+    /// `A1:INDEX(A:A,3)`, a call of an expression, a reference to another
+    /// workbook or to several sheets, a data table, and a formula that needs
+    /// array evaluation, such as `LOOKUP(2,1/(A1:A9="x"),B1:B9)`. Without a
+    /// cached value it becomes the error it evaluates to, `#VALUE!` when it
+    /// cannot be parsed or has syntax that SheetKit does not calculate.
     ///
     /// Uses the workbook's formula limits
     /// ([`Workbook::default_formula_limits`]).
@@ -806,15 +811,19 @@ impl<'a, 's> WorkbookCellProvider<'a, 's> {
         let unresolved = text.contains('!') && resolve_sheet_names(&mut expr, sheets);
         let has_value = cell.v.is_some() || cell.is.is_some();
         let array = formula.t.as_deref() == Some("array");
-        if has_value
-            && (unresolved
-                || fills_several_cells(formula)
-                || crate::formula::eval::unsupported_reason(&expr, array).is_some())
-        {
+        let is_supported = has_value
+            && !unresolved
+            && !fills_several_cells(formula)
+            && crate::formula::eval::unsupported_reason(&expr, array).is_none();
+        if has_value && !is_supported {
             if let Some(value) = self.cached_value(cell)? {
                 expr.release();
                 return Ok(StoredFormula::Kept(value));
             }
+        }
+        if !is_supported && expr.uncalculated_syntax().is_some() {
+            expr.release();
+            expr = Expr::Error("#VALUE!".to_string());
         }
         Ok(StoredFormula::Calculated(expr))
     }
@@ -1024,13 +1033,18 @@ fn resolve_sheet_names(expr: &mut Expr, sheets: &ProviderSheets<'_>) -> bool {
                 stack.extend(args);
                 continue;
             }
-            Expr::BinaryOp { left, right, .. } => {
+            Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
                 stack.push(left);
                 stack.push(right);
                 continue;
             }
             Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
                 stack.push(operand);
+                continue;
+            }
+            Expr::Call { callee, args } => {
+                stack.push(callee);
+                stack.extend(args);
                 continue;
             }
             _ => continue,

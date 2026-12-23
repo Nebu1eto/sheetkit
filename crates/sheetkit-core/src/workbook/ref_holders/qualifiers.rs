@@ -30,6 +30,10 @@ struct Qualifier<'t> {
     first: Cow<'t, str>,
     /// The second name of a 3-D reference.
     last: Option<Cow<'t, str>>,
+    /// Whether the name is quoted behind a colon, as Excel writes the sheet of
+    /// the second operand of a range: `Rate:'Data'!B2`. Without the quotes the
+    /// two words would name the sheets of a 3-D reference.
+    keeps_quotes: bool,
 }
 
 /// What starts at a quote or a name character.
@@ -107,6 +111,7 @@ fn token_at(text: &str, at: usize, follows_dollar: bool) -> Token<'_> {
                     range,
                     first: name.text,
                     last: None,
+                    keeps_quotes: false,
                 });
             }
             // `'[Book.xlsx]Sheet1'!` and `'C:\Book.xlsx'!Name` name other
@@ -121,7 +126,12 @@ fn token_at(text: &str, at: usize, follows_dollar: bool) -> Token<'_> {
                 ),
                 None => (name.text, None),
             };
-            Token::Qualifier(Qualifier { range, first, last })
+            Token::Qualifier(Qualifier {
+                range,
+                first,
+                last,
+                keeps_quotes: at > 0 && bytes[at - 1] == b':',
+            })
         }
         Some(b':') => {
             // Excel quotes a sheet name that reads like a cell or starts with a
@@ -134,11 +144,12 @@ fn token_at(text: &str, at: usize, follows_dollar: bool) -> Token<'_> {
                 return Token::Other(name.end);
             }
             match name_at(text, name.end + 1) {
-                Ok(Some(last)) if bytes.get(last.end) == Some(&b'!') => {
+                Ok(Some(last)) if !last.is_quoted && bytes.get(last.end) == Some(&b'!') => {
                     Token::Qualifier(Qualifier {
                         range: at..last.end + 1,
                         first: name.text,
                         last: Some(last.text),
+                        keeps_quotes: false,
                     })
                 }
                 _ => Token::Other(name.end),
@@ -260,13 +271,14 @@ fn operand_end(text: &str, at: usize) -> usize {
     end
 }
 
-/// The text that puts one sheet, or a range of them, in front of a reference.
-fn qualifier_text(first: &str, last: Option<&str>) -> String {
+/// The text that puts one sheet, or a range of them, in front of a reference,
+/// in quotes if `is_quoted` or the names need them.
+fn qualifier_text(first: &str, last: Option<&str>, is_quoted: bool) -> String {
     let names = match last {
         Some(last) => format!("{first}:{last}"),
         None => first.to_string(),
     };
-    if needs_quotes_in_formula(first) || last.is_some_and(needs_quotes_in_formula) {
+    if is_quoted || needs_quotes_in_formula(first) || last.is_some_and(needs_quotes_in_formula) {
         format!("'{}'!", names.replace('\'', "''"))
     } else {
         format!("{names}!")
@@ -307,10 +319,12 @@ impl SheetNameEdit {
                 }
                 let first = if is_first { new } else { first };
                 let last = if is_last { Some(new.as_str()) } else { last };
-                Change::Name(qualifier_text(first, last))
+                Change::Name(qualifier_text(first, last, qualifier.keeps_quotes))
             }
             Self::Copy { old, new } => match last {
-                None if sheet_names_equal(first, old) => Change::Name(qualifier_text(new, None)),
+                None if sheet_names_equal(first, old) => {
+                    Change::Name(qualifier_text(new, None, qualifier.keeps_quotes))
+                }
                 _ => Change::Keep,
             },
             Self::Delete { name, sheets } => match last {
@@ -408,7 +422,7 @@ fn without_sheet(name: &str, sheets: &[String], first: &str, last: &str) -> Chan
     let from_left = if is_first { toward(from, to) } else { from };
     let to_left = if is_last { toward(to, from) } else { to };
     let last = (from_left != to_left).then(|| sheets[to_left].as_str());
-    Change::Name(qualifier_text(&sheets[from_left], last))
+    Change::Name(qualifier_text(&sheets[from_left], last, false))
 }
 
 #[cfg(test)]
@@ -498,6 +512,39 @@ mod tests {
         );
     }
 
+    /// Excel stores the sheet behind a range operator in quotes. The word before
+    /// the colon is then a defined name and no sheet.
+    #[test]
+    fn a_quoted_sheet_behind_a_colon_stands_alone() {
+        for (new, expected) in [
+            ("Sales", "SUM(Rate:'Sales'!B3)"),
+            ("New Name", "SUM(Rate:'New Name'!B3)"),
+            ("O'Brien", "SUM(Rate:'O''Brien'!B3)"),
+        ] {
+            assert_eq!(renamed("SUM(Rate:'Data'!B3)", "Data", new), expected);
+        }
+        for (text, expected) in [
+            ("A1:'Data'!B3", "A1:'Sales'!B3"),
+            ("Data!A1:'Data'!B3", "Sales!A1:'Sales'!B3"),
+            ("F(Data!A1):'Data'!B3", "F(Sales!A1):'Sales'!B3"),
+            ("'Data':'Data'!A1", "'Data':'Sales'!A1"),
+            // These name the sheets of a 3-D reference.
+            ("Rate:Data!A1", "Rate:Sales!A1"),
+            ("'Rate':Data!A1", "Rate:Sales!A1"),
+            ("'Rate:Data'!A1", "Rate:Sales!A1"),
+        ] {
+            assert_eq!(renamed(text, "Data", "Sales"), expected);
+        }
+        // Rate is a defined name and a sheet.
+        for (text, expected) in [
+            ("Rate:'Data'!B3+Rate!A1", "Rate:'Data'!B3+Speed!A1"),
+            ("Rate:Data!B3", "Speed:Data!B3"),
+            ("'Rate:Data'!B3", "Speed:Data!B3"),
+        ] {
+            assert_eq!(renamed(text, "Rate", "Speed"), expected);
+        }
+    }
+
     #[test]
     fn a_deletion_replaces_whole_references() {
         for (text, expected) in [
@@ -509,6 +556,9 @@ mod tests {
             ("Data!A1:Data!B2+1", "#REF!+1"),
             ("Data!A1:Last!B2", "#REF!:Last!B2"),
             ("Last!A1:Data!B2", "Last!A1:#REF!"),
+            ("Rate:'Data'!B2", "Rate:#REF!"),
+            ("Data!A1:'Data'!B2", "#REF!"),
+            ("Data!A1:'Last'!B2", "#REF!:'Last'!B2"),
             ("Data!A1:INDEX(B:B,2)", "#REF!:INDEX(B:B,2)"),
             ("SUM(Data!A1#)", "SUM(#REF!)"),
             ("Data!#REF!+Data!Rate", "#REF!+#REF!"),
@@ -545,8 +595,8 @@ mod tests {
             old: "Data".into(),
             new: "Data (2)".into(),
         };
-        let text = "SUM(data!$A:$A,Data:Last!A1,Last!A1)";
-        let expected = "SUM('Data (2)'!$A:$A,Data:Last!A1,Last!A1)";
+        let text = "SUM(data!$A:$A,Data:Last!A1,Last!A1,Rate:'Data'!A1)";
+        let expected = "SUM('Data (2)'!$A:$A,Data:Last!A1,Last!A1,Rate:'Data (2)'!A1)";
         assert_eq!(edit.apply(text).unwrap(), expected);
         assert_eq!(edit.apply("Last!A1"), None);
     }

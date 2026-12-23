@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::error::{Error, Result};
+use crate::formula::functions::resolve_function;
 use crate::utils::cell_ref::{
     column_number_to_name, is_unquoted_sheet_name_char, reference_column, reference_row,
 };
@@ -293,15 +294,19 @@ fn skip_space(text: &str, at: usize) -> usize {
 }
 
 /// Whether a reference may end at `end`: no word, table column, call or sheet
-/// name goes on there. `LOG10(` and `LOG10 (` are calls, and in `A1:B2!C3` the
-/// word `B2` is a sheet.
+/// name goes on there. `LOG10(` is a call, and in `A1:B2!C3` the word `B2` is a
+/// sheet. A space before `(` is an intersection, as in `A1:B2 (B1:C3)`.
 fn is_ref_end(text: &str, end: usize) -> bool {
     let next = text[end..].chars().next();
-    !next.is_some_and(|ch| matches!(ch, '$' | '[') || is_word_char(ch))
-        && !matches!(
-            text.as_bytes().get(skip_space(text, end)),
-            Some(b'(' | b'!')
-        )
+    !next.is_some_and(|ch| matches!(ch, '$' | '[' | '(') || is_word_char(ch))
+        && text.as_bytes().get(skip_space(text, end)) != Some(&b'!')
+}
+
+/// Whether `word`, a cell that ends at `end`, is the function of a call with a
+/// space before its arguments: `LOG10 (A1)`.
+fn is_spaced_call(text: &str, word: &str, end: usize) -> bool {
+    text.as_bytes().get(skip_space(text, end)) == Some(&b'(')
+        && resolve_function(&word.to_ascii_uppercase()).is_some()
 }
 
 /// Parse a cell at `start`, which no word character precedes.
@@ -316,7 +321,11 @@ fn parse_cell_ref_at(s: &str, start: usize) -> Option<ParsedCellRef> {
     let abs_row = bytes.get(col_end) == Some(&b'$');
     let row_start = col_end + usize::from(abs_row);
     let end = run(row_start, u8::is_ascii_digit);
-    if col_end == col_start || end == row_start || !is_ref_end(s, end) {
+    if col_end == col_start
+        || end == row_start
+        || !is_ref_end(s, end)
+        || is_spaced_call(s, &s[start..end], end)
+    {
         return None;
     }
     Some(ParsedCellRef {
@@ -395,11 +404,13 @@ fn joint_at(s: &str, at: usize) -> Option<Range<usize>> {
 }
 
 /// Parse a whole-row (`1:3`) or whole-column (`A:C`) range at `start`.
+/// `A : C`, with spaces, joins two names.
 fn parse_line_range_at(s: &str, start: usize) -> Option<ParsedArea> {
     let parsers: [EndpointParser; 2] = [parse_col_endpoint_at, parse_row_endpoint_at];
     parsers.into_iter().find_map(|parse| {
         let (first_end, first) = parse(s, start)?;
-        let joint = joint_at(s, first_end)?;
+        s[first_end..].strip_prefix(':')?;
+        let joint = first_end..first_end + 1;
         let (end, second) = parse(s, joint.end)?;
         is_ref_end(s, end).then_some(ParsedArea {
             area: RefArea {
@@ -603,7 +614,10 @@ impl<'t> Scanner<'t> {
             }
             let may_be_first = has_bracket || name.is_quoted || !reads_as_cell(&name.text);
             if may_be_first && text[name.end..].starts_with(':') {
-                let second = name_at(text, name.end + 1).filter(|last| last.end > name.end + 1);
+                // Excel writes a sheet in quotes behind a colon where it is the
+                // sheet of the second operand of a range: `Rate:'Data'!B2`.
+                let second = name_at(text, name.end + 1)
+                    .filter(|last| !last.is_quoted && last.end > name.end + 1);
                 if let Some(at) = second.and_then(|last| qualified_at(text, last.end)) {
                     return self.qualified(at, || RefScope::Sheets);
                 }
@@ -1224,15 +1238,17 @@ mod tests {
     }
 
     #[test]
-    fn test_shift_cell_refs_skips_quoted_and_mixed_three_dimensional_references() {
+    fn a_quoted_sheet_behind_a_colon_belongs_to_the_second_operand() {
+        // Excel reads the word before the colon as a name here, and only
+        // sheets quoted together, or an unquoted second one, as a span.
         let shifted = shift_cell_references_with_abs(
-            "'Sheet One':'Sheet Three'!A1+Sheet1:'Sheet Three'!B2+'Sheet One:Sheet Three'!C3+A1",
+            "Rate:'Sheet Three'!B2+'Sheet One':Sheet3!B2+'Sheet One:Sheet Three'!C3+A1",
             |col, row, _, _| (col + 1, row + 1),
         )
         .unwrap();
         assert_eq!(
             shifted,
-            "'Sheet One':'Sheet Three'!A1+Sheet1:'Sheet Three'!B2+'Sheet One:Sheet Three'!C3+B2"
+            "Rate:'Sheet Three'!C3+'Sheet One':Sheet3!B2+'Sheet One:Sheet Three'!C3+B2"
         );
     }
 
@@ -1547,8 +1563,8 @@ mod tests {
             ("''Sheet'!A1", "''Sheet'!A1"),
             ("A1+'unterminated!A1", "A2+'unterminated!A1"),
             ("'a:b'!A1+B1", "'a:b'!A1+B2"),
-            ("'a':'b''c'!A1+B1", "'a':'b''c'!A1+B2"),
-            ("a:''''!A1+B1", "a:''''!A1+B2"),
+            ("'a':'b''c'!A1+B1", "'a':'b''c'!A2+B2"),
+            ("a:''''!A1+B1", "a:''''!A2+B2"),
             ("'a''':A1+B1", "'a''':A2+B2"),
             ("\"it's\"&'S'!A1&\"'!\"", "\"it's\"&'S'!A2&\"'!\""),
         ];
@@ -1642,7 +1658,7 @@ mod tests {
         ("'[Book A1.xlsx]Sales Q1'!", Named::Other),
         ("Jan:Dec!", Named::Several),
         ("'Sales Q1:Sales Q2'!", Named::Several),
-        ("'Sales Q1':'Sales Q2'!", Named::Several),
+        ("'Sales Q1':'Sales Q2'!", Named::Other),
         ("[1]Jan:Dec!", Named::Several),
         ("'C:\\A1\\[B1.xlsx]Sales Q1'!", Named::Several),
         ("#REF!", Named::Several),
@@ -1695,8 +1711,12 @@ mod tests {
                 let is_argument = self.below(3) == 0;
                 pieces.extend(is_argument.then_some(Piece::Text("ATAN2(1,")));
                 let (prefix, named) = PREFIXES[self.below(PREFIXES.len())];
-                let joint = JOINTS[self.below(JOINTS.len())];
-                pieces.push(Piece::Reference(prefix, named, self.area(), joint));
+                let mut joint = JOINTS[self.below(JOINTS.len())];
+                let area = self.area();
+                if area.start.col.is_none() || area.start.row.is_none() {
+                    joint = ":";
+                }
+                pieces.push(Piece::Reference(prefix, named, area, joint));
                 pieces.extend(is_argument.then_some(Piece::Text(")")));
             }
             pieces
@@ -1748,7 +1768,7 @@ mod tests {
                     shift_parsed(arg, shift);
                 }
             }
-            Expr::BinaryOp { left, right, .. } => {
+            Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
                 shift_parsed(left, shift);
                 shift_parsed(right, shift);
             }
@@ -1855,7 +1875,7 @@ mod tests {
             "'':".repeat(n / 3),
             format!("''':{}", "''a".repeat(n / 3)),
             format!("{}!{}", "'".repeat(n / 2), "A".repeat(n / 2)),
-            format!("{}!A1{}(", "'".repeat(n / 2), " ".repeat(n / 2)),
+            format!("{}!LOG10{}(", "'".repeat(n / 2), " ".repeat(n / 2)),
             ("''a".repeat(50) + "':''b").repeat(n / 160),
             "'a':".repeat(n / 4),
             "a:'b'".repeat(n / 5),

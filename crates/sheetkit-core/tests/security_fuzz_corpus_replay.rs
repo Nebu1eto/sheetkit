@@ -294,7 +294,8 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
             ),
             "column-out-of-range.seed" => assert_eq!(
                 outcomes,
-                [Outcome::Rejected, Outcome::Rejected],
+                // Names around a range operator, which nothing calculates.
+                [Outcome::Accepted, Outcome::Rejected],
                 "{}",
                 path.display()
             ),

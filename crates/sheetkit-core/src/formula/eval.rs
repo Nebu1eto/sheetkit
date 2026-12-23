@@ -1424,6 +1424,9 @@ impl<'a> Evaluator<'a> {
             Expr::BinaryOp { left, .. } => self.eval_operators(expr, left),
             Expr::UnaryOp { operand, .. } => self.eval_operators(expr, operand),
             Expr::Function { name, args } => self.eval_function(name, args),
+            Expr::Array(_) | Expr::ReferenceOp { .. } | Expr::Call { .. } => {
+                Err(uncalculated_error(expr.uncalculated_node()))
+            }
         }
     }
 
@@ -1905,6 +1908,18 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The failure of a formula that contains `node`, an
+/// [`Expr::uncalculated_node`]. It abandons the evaluation, so that no function
+/// takes it for an error value.
+#[cold]
+#[inline(never)]
+pub(crate) fn uncalculated_error(node: Option<&str>) -> Error {
+    Error::Internal(format!(
+        "SheetKit does not calculate formulas with {}",
+        node.unwrap_or("this syntax")
+    ))
+}
+
 /// Turns -0 into 0, the only zero that Excel stores. Within a formula -0 may
 /// occur: no operator or function tells it from 0. Adding 0 changes no other
 /// number.
@@ -1998,8 +2013,9 @@ enum Place {
 /// array expressions are, besides those of an array formula, the arguments
 /// that Excel calculates as an array in any formula, such as the lookup vector
 /// of LOOKUP, and a range that parentheses, IF, IFS, CHOOSE, or SWITCH pass on
-/// to a function that reads ranges. Array constants and structured references
-/// have no syntax tree: parsing them fails, so the caller classifies those.
+/// to a function that reads ranges. So is every [`Expr::uncalculated_node`].
+/// Structured references and references to several sheets have no syntax tree:
+/// parsing them fails, so the caller classifies those.
 pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static str> {
     const ARRAY: Option<&str> = Some("array evaluation");
     fn outside_grid(cell: &CellReference) -> bool {
@@ -2044,7 +2060,11 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
             }
             Expr::UnaryOp { operand, .. } => stack.push((operand, operand_place(place))),
             Expr::Paren(inner) => stack.push((inner, passed_place(place))),
-            _ => {}
+            expr => {
+                if let Some(node) = expr.uncalculated_node() {
+                    return Some(node);
+                }
+            }
         }
     }
     None
@@ -2780,12 +2800,16 @@ fn visit_precedents<'e>(
             Expr::Function { name, args } => {
                 functions::reads::push_argument_reads(name, args, stack);
             }
-            Expr::BinaryOp { left, right, .. } => {
+            Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
                 stack.push(ArgumentRead::Value(right));
                 stack.push(ArgumentRead::Value(left));
             }
             Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
                 stack.push(ArgumentRead::Value(operand));
+            }
+            Expr::Call { callee, args } => {
+                stack.extend(args.iter().rev().map(ArgumentRead::Value));
+                stack.push(ArgumentRead::Value(callee));
             }
             _ => {}
         }

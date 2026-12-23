@@ -273,3 +273,71 @@ fn evaluate_formula_parses_each_referenced_formula_once() {
             .is_err());
     }
 }
+
+/// Array constants, reference operators, and calls of expressions have a
+/// syntax tree that nothing calculates yet.
+#[test]
+fn syntax_without_a_calculation_never_gives_a_result() {
+    let formulas = [
+        "{1,2;3,4}",
+        "SUM({1,2,3})",
+        "SUM(LARGE(B1:B9,{1,2,3}))",
+        "ROWS({1;2})",
+        "SUM(B1:INDEX(B1:B9,3))",
+        "ROWS(B1:INDEX(B1:B9,3))",
+        "COLUMN((B1,C1))",
+        "SUM((B1:B2,B4))",
+        "B1,B2",
+        "SUM(A1:B2 B1:C3)",
+        "SUM(A1:B2 (B1:C3))",
+        "SUM(B1:B2:B4)",
+        "B1:B9 A2:C2",
+        "SUM(#REF!:B3)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)",
+        "Sheet1!Twice(2)",
+        // No function may take the failure for an error value or skip it.
+        "IFERROR(SUM({1,2}),0)",
+        "ISERROR(B1:B9 A2:C2)",
+        "IF(TRUE,1,{1,2})",
+        "COUNT({1,2},Missing!A1)",
+        "IF(FALSE,Twice(1)(2),3)",
+    ];
+    check_cached(&formulas.map(|formula| (formula, number(777.0))));
+
+    let mut wb = workbook();
+    for (row, formula) in (20..).zip(formulas) {
+        assert!(wb.evaluate_formula(SHEET, formula).is_err(), "{formula}");
+        wb.set_cell_formula(SHEET, &format!("D{row}"), formula)
+            .unwrap();
+    }
+    wb.calculate_all().unwrap();
+    for (row, formula) in (20..).zip(formulas) {
+        let value = cached(&wb, &format!("D{row}"));
+        assert_eq!(value, Some(error("#VALUE!")), "{formula}");
+    }
+
+    // The evaluator itself fails where a function asks for the value.
+    let cells = CellSnapshot::new(SHEET.to_string());
+    for formula in [
+        "{1,2}",
+        "IFERROR(SUM({1,2}),0)",
+        "ISERROR(B1:B9 A2:C2)",
+        "F(1)(2)",
+    ] {
+        let expr = parse_formula(formula).unwrap();
+        assert!(evaluate(&expr, &cells).is_err(), "{formula}");
+    }
+
+    // The operators @ and # are the functions that files hold for them, which
+    // are unknown.
+    for formula in [
+        "@B1:B9",
+        "_xlfn.SINGLE(B1:B9)",
+        "B1#",
+        "_xlfn.ANCHORARRAY(B1)",
+    ] {
+        check_cached(&[(formula, number(777.0))]);
+        let value = workbook().evaluate_formula(SHEET, formula).unwrap();
+        assert_eq!(value, error("#NAME?"), "{formula}");
+    }
+}
