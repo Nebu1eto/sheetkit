@@ -566,8 +566,8 @@ fn a_negative_zero_part_does_not_turn_a_complex_number() {
         Workbook::new(),
         &[
             ("IMARGUMENT(\"-1-0i\")", number(std::f64::consts::PI)),
-            ("IMSQRT(\"-4-0i\")", text("2i")),
-            ("IMPOWER(\"-4-0i\",0.5)", text("2i")),
+            ("IMSQRT(\"-4-0i\")", text("1.22464679914735E-16+2i")),
+            ("IMPOWER(\"-4-0i\",0.5)", text("1.22464679914735E-16+2i")),
         ],
     );
 }

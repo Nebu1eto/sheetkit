@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use sheetkit_core::workbook::Workbook;
+
 pub mod excel;
 pub mod heavy;
 pub mod package;
@@ -16,7 +18,10 @@ type Replacement<'a> = (&'a str, String);
 // Every test binary compiles this module but calls only some of its helpers.
 // These constants fix the signatures that the tests rely on, and they keep the
 // helpers in use, and therefore checked, in binaries that do not call them.
-const _: fn(excel::Data, &[excel::Case], &[&str], f64) = excel::check;
+const _: fn(&excel::DataFile, &str, f64) = excel::DataFile::check;
+const _: fn(&excel::DataFile, Workbook, &str, f64) = excel::DataFile::check_in;
+const _: fn(&excel::DataFile, &str, f64) = excel::DataFile::check_without_stored_results;
+const _: fn(&mut Workbook, &str, excel::Data) = excel::fill;
 const _: fn() = heavy::require_heavy;
 const _: fn(&[u8]) -> Parts = package::parts;
 const _: fn(&[u8], &str) -> String = package::part_text;

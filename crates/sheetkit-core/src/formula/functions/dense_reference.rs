@@ -28,9 +28,8 @@ use crate::formula::eval::{
     blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, compare_numbers, compare_text,
     range_area, reference_number, CellArea, Evaluator,
 };
-use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64, text_number};
-use crate::formula::functions::date_time::{is_serial_weekday, ToSerialDay};
-use crate::formula::functions::engineering::{format_complex, parse_complex};
+use crate::formula::functions::complex::{common_unit, complex, finished, Complex};
+use crate::formula::functions::conversion::{checked_trunc_count, text_number};
 use crate::formula::functions::{
     characters_match, check_arg_count, is_empty_text, prepare_criteria, strip_function_prefix,
     tokenize_wildcard_pattern, utf16, wildcard_pattern_token_count, Builtin, FunctionFn,
@@ -324,7 +323,6 @@ fn lookup(name: &str) -> Option<FunctionFn> {
         "COUNTIFS" => Some(fn_countifs),
         "LARGE" => Some(fn_large),
         "SMALL" => Some(fn_small),
-        "RANK" => Some(fn_rank),
         "XOR" => Some(fn_xor),
         "IMSUM" => Some(fn_imsum),
         "IMPRODUCT" => Some(fn_improduct),
@@ -663,12 +661,12 @@ pub(crate) fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
-    if k == 0 || k > nums.len() {
+    let k = ctx.eval_number(&args[1])?;
+    if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     nums.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k - 1]))
+    Ok(CellValue::Number(nums[k.ceil() as usize - 1]))
 }
 
 pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -677,41 +675,12 @@ pub(crate) fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
         .iter()
         .filter_map(reference_number)
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
-    if k == 0 || k > nums.len() {
+    let k = ctx.eval_number(&args[1])?;
+    if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k - 1]))
-}
-
-pub(crate) fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    check_arg_count("RANK", args, 2, 3)?;
-    let number = ctx.eval_number(&args[0])?;
-    let ref_vals = argument_values(&args[1], ctx)?;
-    let order = if args.len() > 2 {
-        let value = ctx.eval_number(&args[2])?;
-        let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        };
-        order
-    } else {
-        0
-    };
-    let nums: Vec<f64> = ref_vals.iter().filter_map(reference_number).collect();
-    let orderings: Vec<_> = nums.iter().map(|n| n.partial_cmp(&number)).collect();
-    // If the number is not in the list, return #N/A
-    if !orderings.contains(&Some(std::cmp::Ordering::Equal)) {
-        return Ok(CellValue::Error("#N/A".to_string()));
-    }
-    // Descending counts the greater numbers, ascending the lesser ones.
-    let before = if order == 0 {
-        std::cmp::Ordering::Greater
-    } else {
-        std::cmp::Ordering::Less
-    };
-    let rank = orderings.iter().filter(|&&o| o == Some(before)).count() + 1;
-    Ok(CellValue::Number(rank as f64))
+    Ok(CellValue::Number(nums[k as usize - 1]))
 }
 
 pub(crate) fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -727,51 +696,30 @@ pub(crate) fn fn_xor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 pub(crate) fn fn_imsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMSUM", args, 1, 255)?;
-    let mut real_sum = 0.0;
-    let mut imag_sum = 0.0;
-    let values = flat_values(ctx, args)?;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            continue;
-        }
-        let s = coerce_to_string(v);
-        match parse_complex(&s) {
-            Some((r, i)) => {
-                real_sum += r;
-                imag_sum += i;
-            }
-            None => return Ok(CellValue::Error("#NUM!".to_string())),
-        }
+    let mut result = Complex { re: 0.0, im: 0.0 };
+    let mut unit = None;
+    for value in &flat_values(ctx, args)? {
+        let (number, own_unit) = complex(value, ctx)?;
+        unit = common_unit(unit, own_unit, "#VALUE!")?;
+        result.re += number.re;
+        result.im += number.im;
     }
-    Ok(CellValue::String(format_complex(real_sum, imag_sum, "i")))
+    finished(result, unit, ctx)
 }
 
 pub(crate) fn fn_improduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IMPRODUCT", args, 1, 255)?;
-    let values = flat_values(ctx, args)?;
-    let mut real = 1.0;
-    let mut imag = 0.0;
-    let mut blank = false;
-    for v in &values {
-        if matches!(v, CellValue::Empty) {
-            blank = true;
-            continue;
-        }
-        let s = coerce_to_string(v);
-        match parse_complex(&s) {
-            Some((r, i)) => {
-                let new_real = real * r - imag * i;
-                let new_imag = real * i + imag * r;
-                real = new_real;
-                imag = new_imag;
-            }
-            None => return Ok(CellValue::Error("#NUM!".to_string())),
-        }
+    let mut result = Complex { re: 1.0, im: 0.0 };
+    let mut unit = None;
+    for value in &flat_values(ctx, args)? {
+        let (number, own_unit) = complex(value, ctx)?;
+        unit = common_unit(unit, own_unit, "#VALUE!")?;
+        result = Complex {
+            re: result.re * number.re - result.im * number.im,
+            im: result.re * number.im + result.im * number.re,
+        };
     }
-    if blank {
-        return Ok(CellValue::String(format_complex(0.0, 0.0, "i")));
-    }
-    Ok(CellValue::String(format_complex(real, imag, "i")))
+    finished(result, unit, ctx)
 }
 
 pub(crate) fn extract_range(expr: &Expr) -> Result<(&CellReference, &CellReference)> {
@@ -899,6 +847,7 @@ pub(crate) fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> 
     }
     let (row_num, col_num) = match numbers[..] {
         [col] if num_rows == 1 => (Some(1), col),
+        [_] if num_cols > 1 => (None, None),
         [row] => (row, Some(1)),
         [row, col, ..] => (row, col),
         [] => (None, None),
@@ -1033,30 +982,13 @@ pub(crate) fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue>
     Ok(ctx.expand_range(&cell, &cell)?.remove(0))
 }
 
-pub(crate) fn holiday_serials(
-    args: &[Expr],
-    ctx: &mut Evaluator,
-    to_day: ToSerialDay,
-) -> Result<std::result::Result<Vec<i64>, CellValue>> {
-    if args.len() < 3 {
-        return Ok(Ok(Vec::new()));
-    }
-    let values = argument_values(&args[2], ctx)?;
+/// The holidays among the values of `arg`, of which the shared code reads the
+/// dates.
+pub(crate) fn holiday_values(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
+    let mut values = argument_values(arg, ctx)?;
     ctx.charge_evaluation_work(u64::try_from(values.len()).unwrap_or(u64::MAX))?;
-    let mut holidays = Vec::new();
-    for value in values {
-        if value == CellValue::Empty {
-            continue;
-        }
-        match to_day(&value, ctx.date_system()) {
-            Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
-            Ok(_) => {}
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    holidays.sort_unstable();
-    holidays.dedup();
-    Ok(Ok(holidays))
+    values.retain(|value| *value != CellValue::Empty);
+    Ok(values)
 }
 
 /// The matcher before its costs and its run were split; it charges the

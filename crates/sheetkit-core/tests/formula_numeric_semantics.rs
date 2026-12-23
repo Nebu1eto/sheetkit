@@ -56,14 +56,15 @@ fn round_functions_ignore_binary_noise() {
 
 #[test]
 fn floor_and_ceiling_snap_the_quotient() {
+    // Excel leaves the noise of the product: FLOOR(0.3,0.1) is 0.30000000000000004.
     assert_exact(&[
-        ("FLOOR(0.3,0.1)", 0.3),
-        ("FLOOR(4.35,0.01)", 4.35),
-        ("FLOOR(-0.3,-0.1)", -0.3),
-        ("FLOOR(0.29,0.1)", 0.2),
-        ("CEILING(1.1,0.01)", 1.1),
-        ("CEILING(0.1+0.2,0.1)", 0.3),
-        ("CEILING(0.31,0.1)", 0.4),
+        ("FLOOR(0.3,0.1)", 3.0 * 0.1),
+        ("FLOOR(4.35,0.01)", 435.0 * 0.01),
+        ("FLOOR(-0.3,-0.1)", 3.0 * -0.1),
+        ("FLOOR(0.29,0.1)", 2.0 * 0.1),
+        ("CEILING(1.1,0.01)", 110.0 * 0.01),
+        ("CEILING(0.1+0.2,0.1)", 3.0 * 0.1),
+        ("CEILING(0.31,0.1)", 4.0 * 0.1),
         ("CEILING(-2.5,2)", -2.0),
     ]);
 }

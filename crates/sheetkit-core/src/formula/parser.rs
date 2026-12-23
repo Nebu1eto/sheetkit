@@ -27,7 +27,8 @@ use nom::{
 };
 
 use super::ast::{
-    ArrayConstant, BinaryOperator, CellReference, Expr, ReferenceOperator, UnaryOperator,
+    ArrayConstant, BinaryOperator, CellReference, Expr, ReferenceOperator, SheetSpan,
+    TableReference, TableRows, UnaryOperator,
 };
 use super::budget::{FormulaBudget, FormulaLimits};
 use super::functions;
@@ -299,6 +300,12 @@ fn lexical_metrics_chars(chars: impl Iterator<Item = char>) -> (u64, u64, u64) {
                 complete_primary!();
                 frames.at(frame).expects_operand = false;
             }
+            '[' => {
+                // So is a structured reference.
+                skip_brackets(&mut chars);
+                complete_primary!();
+                frames.at(frame).expects_operand = false;
+            }
             '#' => {
                 while chars.peek().is_some_and(|next| {
                     next.is_alphanumeric() || matches!(*next, '#' | '/' | '!' | '?')
@@ -388,6 +395,29 @@ fn array_constant_tokens(chars: &mut std::iter::Peekable<impl Iterator<Item = ch
         }
     }
     tokens
+}
+
+/// Reads the rest of a bracketed text after its `[`. An apostrophe escapes the
+/// next character. Not inlined: few formulas hold brackets.
+#[cold]
+#[inline(never)]
+fn skip_brackets(chars: &mut impl Iterator<Item = char>) {
+    let mut depth = 1_u64;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' => {
+                chars.next();
+            }
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `nom::multi::many0` without the eager `Vec::with_capacity(4)`.
@@ -974,6 +1004,8 @@ fn may_be_reference(expr: &Expr) -> bool {
             | Expr::Function { .. }
             | Expr::Call { .. }
             | Expr::ReferenceOp { .. }
+            | Expr::TableRef(_)
+            | Expr::SheetSpan(_)
     )
 }
 
@@ -1058,6 +1090,7 @@ fn parse_primary(input: &str) -> Primary<'_> {
     if tests::all_primary_alternatives() {
         return Primary::Parsed(alt((
             parse_array_constant,
+            parse_brackets,
             parse_paren_expr,
             parse_string_literal,
             parse_error_literal,
@@ -1093,6 +1126,7 @@ fn parse_primary(input: &str) -> Primary<'_> {
         '"' => attempt!(parse_string_literal),
         '#' => attempt!(parse_error_literal),
         '{' => attempt!(parse_array_constant),
+        '[' => attempt!(parse_brackets),
         _ => {}
     }
     if first.is_alphabetic() || first == '_' {
@@ -1143,6 +1177,8 @@ fn parse_primary_after_nested(input: &str) -> IResult<&str, Expr> {
     if matches!(first, '\'' | '$') {
         attempt!(parse_cell_ref_or_range);
         attempt!(parse_line_range);
+        attempt!(parse_name);
+    } else if first == '\\' {
         attempt!(parse_name);
     } else if is_unquoted_sheet_name_char(first) {
         // An unquoted sheet name, a whole-row reference and every reference
@@ -1495,9 +1531,11 @@ fn not_alnum_or_underscore(input: &str) -> IResult<&str, ()> {
     }
 }
 
-/// Parse an Excel error literal (#DIV/0!, #VALUE!, etc.).
+/// Parse an Excel error literal (#DIV/0!, #VALUE!, etc.). The cells, rows,
+/// columns, or name behind a `#REF!` that stands for a deleted sheet are part
+/// of it.
 fn parse_error_literal(input: &str) -> IResult<&str, Expr> {
-    let (input, err) = alt((
+    let (mut input, err) = alt((
         tag("#DIV/0!"),
         tag("#VALUE!"),
         tag("#REF!"),
@@ -1506,6 +1544,12 @@ fn parse_error_literal(input: &str) -> IResult<&str, Expr> {
         tag("#NULL!"),
         tag("#N/A"),
     ))(input)?;
+    if err == "#REF!" && input.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+        let on_deleted_sheet = alt((parse_cell_ref_or_range, parse_line_range, parse_name))(input);
+        if let Ok((rest, _)) = on_deleted_sheet {
+            input = rest;
+        }
+    }
     Ok((input, Expr::Error(err.to_string())))
 }
 
@@ -1514,15 +1558,28 @@ fn parse_cell_ref_or_range(input: &str) -> IResult<&str, Expr> {
     let (input, first) = parse_single_cell_ref(input)?;
     // A colon before anything but a cell is a range operator.
     if let Some(Ok((input, second))) = input.strip_prefix(':').map(parse_single_cell_ref) {
-        return Ok((
-            input,
-            Expr::Range {
-                start: first,
-                end: second,
-            },
-        ));
+        return Ok((input, range_on_sheets(first, second)));
+    }
+    if names_several_sheets(&first) {
+        let last = CellReference {
+            sheet: None,
+            ..first.clone()
+        };
+        return Ok((input, range_on_sheets(first, last)));
     }
     Ok((input, Expr::CellRef(first)))
+}
+
+/// Whether `input` may start with the name of a sheet, told by the character
+/// behind its first letters and digits. Most references have none.
+#[inline]
+fn may_have_sheet_prefix(input: &str) -> bool {
+    let end = input.bytes().find(|byte| !byte.is_ascii_alphanumeric());
+    !matches!(
+        end,
+        None | Some(b'$' | b':' | b',' | b')' | b' ' | b'+' | b'-' | b'*' | b'/' | b'^')
+            | Some(b'&' | b'=' | b'<' | b'>' | b'%' | b';' | b'}')
+    )
 }
 
 /// Parse a single cell reference, optionally prefixed with a sheet name.
@@ -1530,7 +1587,10 @@ fn parse_cell_ref_or_range(input: &str) -> IResult<&str, Expr> {
 /// `A1048577`, or that goes on as a name, such as `Q1_total`, is not a
 /// reference.
 fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
-    let (input, sheet) = opt(parse_sheet_prefix)(input)?;
+    let (input, sheet) = match may_have_sheet_prefix(input) {
+        true => opt(parse_sheet_prefix)(input)?,
+        false => (input, None),
+    };
     let (input, (abs_col, col)) = parse_column_part(input)?;
     let (input, (abs_row, row)) = parse_row_part(input)?;
     if input.starts_with(is_unquoted_sheet_name_char) {
@@ -1548,31 +1608,245 @@ fn parse_single_cell_ref(input: &str) -> IResult<&str, CellReference> {
     ))
 }
 
-/// Parse a defined name, optionally prefixed with a sheet name, or the
-/// `Sheet1!#REF!` that stands for a deleted cell of a sheet. A word that
-/// starts a call, a sheet prefix, the sheets of `Jan:Mar!A1` or a structured
-/// reference is not a name. The name of a function on a sheet is one, which
+/// Whether the sheet name of `cell` was written as `'Jan:Mar'`, which names the
+/// sheets from one to another. A name in brackets is that of a workbook, whose
+/// sheets have no tree.
+#[inline]
+fn names_several_sheets(cell: &CellReference) -> bool {
+    let sheet = cell.sheet.as_deref();
+    sheet.is_some_and(|name| name.contains(':') && !name.contains('['))
+}
+
+/// The range from `start` to `end` on the sheets that `start` names.
+fn range_on_sheets(mut start: CellReference, end: CellReference) -> Expr {
+    if end.sheet.is_none() && names_several_sheets(&start) {
+        let sheets = start.sheet.take().unwrap_or_default();
+        if let Some((first, last)) = sheets.split_once(':') {
+            return Expr::SheetSpan(Box::new(SheetSpan::new(
+                first.to_string(),
+                last.to_string(),
+                start,
+                end,
+            )));
+        }
+    }
+    Expr::Range { start, end }
+}
+
+/// Parse a reference to several sheets whose names need no quotes, such as
+/// `Jan:Mar!A1:B2`.
+fn parse_sheet_span(input: &str) -> IResult<&str, Expr> {
+    let (last, first) = take_while1(is_unquoted_sheet_name_char)(input)?;
+    let (cells, last) = parse_unquoted_sheet_prefix(last.strip_prefix(':').unwrap_or(last))?;
+    let (rest, reference) = alt((parse_cell_ref_or_range, parse_line_range))(cells)?;
+    let (start, end) = match reference {
+        Expr::CellRef(cell) => (cell.clone(), cell),
+        Expr::Range { start, end } => (start, end),
+        _ => return Err(reference_error(cells)),
+    };
+    if start.sheet.is_some() || end.sheet.is_some() {
+        return Err(reference_error(cells));
+    }
+    let span = SheetSpan::new(first.to_string(), last, start, end);
+    Ok((rest, Expr::SheetSpan(Box::new(span))))
+}
+
+/// Whether `text` is written like a defined name.
+pub(super) fn is_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\'))
+        && text.chars().all(is_name_char)
+}
+
+/// Whether `ch` may appear in a defined name behind its first character.
+fn is_name_char(ch: char) -> bool {
+    is_unquoted_sheet_name_char(ch) || matches!(ch, '\\' | '?')
+}
+
+/// Parse a defined name, optionally prefixed with a sheet name, the
+/// `Sheet1!#REF!` that stands for a deleted cell of a sheet, a structured
+/// reference that starts with the name of its table, or a reference to several
+/// sheets such as `Jan:Mar!A1`. A word that starts a call or a sheet prefix is
+/// not a name. The name of a function on a sheet is one, which
 /// [`opened_arguments`] calls.
 fn parse_name(input: &str) -> IResult<&str, Expr> {
     let (name, sheet) = opt(parse_sheet_prefix)(input)?;
     if sheet.is_some() && name.starts_with("#REF!") {
         return parse_error_literal(name);
     }
-    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+    if !name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\')) {
         return Err(reference_error(name));
     }
-    let rest = name.trim_start_matches(is_unquoted_sheet_name_char);
+    let rest = name.trim_start_matches(is_name_char);
     let is_call = sheet.is_none() && starts_arguments(&name[..name.len() - rest.len()], rest);
     let names_sheets = sheet.is_none()
         && rest.strip_prefix(':').is_some_and(|last| {
             let after = last.trim_start_matches(is_unquoted_sheet_name_char);
             after.len() < last.len() && after.starts_with('!')
         });
-    if rest.starts_with(['!', '[']) || is_call || names_sheets {
-        return Err(reference_error(name));
+    if names_sheets {
+        return parse_sheet_span(input);
     }
     let text = &input[..input.len() - rest.len()];
+    if rest.starts_with('[') && sheet.is_none() {
+        return parse_table_reference(Some(text), rest);
+    }
+    if rest.starts_with(['!', '[']) || is_call {
+        return Err(reference_error(name));
+    }
     Ok((rest, Expr::Name(text.to_string())))
+}
+
+/// Parse a primary that starts with `[`: a structured reference to the table
+/// around the formula, or a name behind the number of its workbook, as in
+/// `[0]!Rate`, where 0 is the workbook of the formula.
+fn parse_brackets(input: &str) -> IResult<&str, Expr> {
+    let after_number = input
+        .strip_prefix('[')
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .and_then(|rest| rest.strip_prefix("]!"));
+    if let Some(name) = after_number {
+        let rest = name.trim_start_matches(is_name_char);
+        let is_name = name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\'));
+        if !is_name || rest.starts_with(['!', '[']) {
+            return Err(reference_error(name));
+        }
+        let text = &input[..input.len() - rest.len()];
+        return Ok((rest, Expr::Name(text.to_string())));
+    }
+    parse_table_reference(None, input)
+}
+
+/// Parse the bracketed part of a structured reference to `table`, such as
+/// `[Qty]`, `[@Qty]`, `[#Totals]`, or `[[#Headers],[Qty]:[Price]]`.
+fn parse_table_reference<'a>(table: Option<&str>, input: &'a str) -> IResult<&'a str, Expr> {
+    let (inner, _) = char('[')(input)?;
+    // A space elsewhere is part of a column name.
+    let inner = match trim_multispace(inner) {
+        items if items.starts_with('[') => items,
+        _ => inner,
+    };
+    let (rest, rows, columns) = if let Some(rest) = inner.strip_prefix('@') {
+        let rest = trim_multispace(rest);
+        let (rest, columns) = match rest.as_bytes().first() {
+            Some(b']') => (rest, None),
+            Some(b'[') => parse_table_columns(rest)?,
+            _ => {
+                let (rest, column) = parse_column_name(rest)?;
+                (rest, Some((column.clone(), column)))
+            }
+        };
+        (rest, TableRows::ThisRow, columns)
+    } else if inner.starts_with('#') {
+        let (rest, rows) = parse_table_rows(inner)?;
+        (rest, rows, None)
+    } else if inner.starts_with('[') {
+        let (rest, (rows, columns)) = parse_table_items(inner)?;
+        (rest, rows, columns)
+    } else if inner.starts_with(']') {
+        (inner, TableRows::Data, None)
+    } else {
+        let (rest, column) = parse_column_name(inner)?;
+        (rest, TableRows::Data, Some((column.clone(), column)))
+    };
+    let (rest, _) = char(']')(trim_multispace(rest))?;
+    if rest.starts_with(|c: char| is_unquoted_sheet_name_char(c) || matches!(c, '!' | '\'' | '[')) {
+        return Err(reference_error(rest));
+    }
+    let reference = TableReference {
+        table: table.map(str::to_string),
+        rows,
+        columns,
+    };
+    Ok((rest, Expr::TableRef(Box::new(reference))))
+}
+
+type TableColumns = Option<(String, String)>;
+
+/// Parse the bracketed items of a structured reference: the names of rows and
+/// then the columns, separated by commas.
+fn parse_table_items(input: &str) -> IResult<&str, (TableRows, TableColumns)> {
+    let mut rest = input;
+    let mut rows: Option<TableRows> = None;
+    while let Some(item) = rest.strip_prefix('[').map(trim_multispace) {
+        if !item.starts_with('#') {
+            let (rest, columns) = parse_table_columns(rest)?;
+            return Ok((rest, (rows.unwrap_or(TableRows::Data), columns)));
+        }
+        let (after, item) = parse_table_rows(item)?;
+        rows = Some(match (rows, item) {
+            (None, item) => item,
+            (Some(TableRows::Headers), TableRows::Data) => TableRows::HeadersAndData,
+            (Some(TableRows::Data), TableRows::Totals) => TableRows::DataAndTotals,
+            _ => return Err(reference_error(rest)),
+        });
+        let (after, _) = char(']')(after)?;
+        rest = trim_multispace(after);
+        match rest.strip_prefix(',') {
+            Some(next) => rest = trim_multispace(next),
+            None => return Ok((rest, (rows.unwrap_or(TableRows::Data), None))),
+        }
+    }
+    Err(reference_error(rest))
+}
+
+/// Parse one bracketed column name, or two with a colon between them.
+fn parse_table_columns(input: &str) -> IResult<&str, TableColumns> {
+    let (rest, first) = parse_bracketed_column(input)?;
+    match trim_multispace(rest).strip_prefix(':') {
+        Some(rest) => {
+            let (rest, last) = parse_bracketed_column(trim_multispace(rest))?;
+            Ok((rest, Some((first, last))))
+        }
+        None => Ok((rest, Some((first.clone(), first)))),
+    }
+}
+
+fn parse_bracketed_column(input: &str) -> IResult<&str, String> {
+    let (rest, _) = char('[')(input)?;
+    let (rest, name) = parse_column_name(rest)?;
+    let (rest, _) = char(']')(rest)?;
+    Ok((rest, name))
+}
+
+/// Parse a column name up to the `]` behind it. An apostrophe stands before each
+/// character with a meaning of its own.
+fn parse_column_name(input: &str) -> IResult<&str, String> {
+    let mut name = String::new();
+    let mut chars = input.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            ']' if !name.is_empty() => return Ok((&input[at..], name)),
+            '[' | ']' => return Err(reference_error(input)),
+            '\'' => match chars.next() {
+                Some((_, escaped)) => name.push(escaped),
+                None => return Err(reference_error(input)),
+            },
+            _ => name.push(ch),
+        }
+    }
+    Err(reference_error(input))
+}
+
+/// Parse the name of the rows of a table, such as `#This Row`, in any case.
+fn parse_table_rows(input: &str) -> IResult<&str, TableRows> {
+    let end = input.find(']').unwrap_or(input.len());
+    let (name, rest) = input.split_at(end);
+    let name = name.trim_end_matches([' ', '\t', '\r', '\n']);
+    let known = [
+        ("#All", TableRows::All),
+        ("#Data", TableRows::Data),
+        ("#Headers", TableRows::Headers),
+        ("#Totals", TableRows::Totals),
+        ("#This Row", TableRows::ThisRow),
+    ];
+    let rows = known
+        .into_iter()
+        .find(|(text, _)| text.eq_ignore_ascii_case(name));
+    match rows {
+        Some((_, rows)) => Ok((rest, rows)),
+        None => Err(reference_error(input)),
+    }
 }
 
 fn reference_error(input: &str) -> nom::Err<nom::error::Error<&str>> {
@@ -1644,22 +1918,22 @@ fn parse_column_range(input: &str) -> IResult<&str, Expr> {
     let (input, ()) = reference_end(input)?;
     Ok((
         input,
-        Expr::Range {
-            start: CellReference {
+        range_on_sheets(
+            CellReference {
                 col: first,
                 row: 1,
                 abs_col: first_absolute,
                 abs_row: false,
                 sheet,
             },
-            end: CellReference {
+            CellReference {
                 col: second,
                 row: MAX_ROWS,
                 abs_col: second_absolute,
                 abs_row: false,
                 sheet: None,
             },
-        },
+        ),
     ))
 }
 
@@ -1673,22 +1947,22 @@ fn parse_row_range(input: &str) -> IResult<&str, Expr> {
     let (input, ()) = reference_end(input)?;
     Ok((
         input,
-        Expr::Range {
-            start: CellReference {
+        range_on_sheets(
+            CellReference {
                 col: "A".to_string(),
                 row: first,
                 abs_col: false,
                 abs_row: first_absolute,
                 sheet,
             },
-            end: CellReference {
+            CellReference {
                 col: "XFD".to_string(),
                 row: second,
                 abs_col: false,
                 abs_row: second_absolute,
                 sheet: None,
             },
-        },
+        ),
     ))
 }
 
@@ -1941,8 +2215,9 @@ mod tests {
     fn primary_dispatch_matches_every_alternative() {
         // Every first-character class that some alternative accepts or
         // rejects, including non-ASCII letters and whitespace.
-        const ALPHABET: [char; 16] = [
+        const ALPHABET: [char; 20] = [
             '(', ')', '"', '#', 'A', 't', 'F', '_', '$', '\'', '!', ':', '1', ',', ' ', '\u{e9}',
+            '[', ']', '@', '\\',
         ];
         let mut checked = 0_u64;
         let mut buffer = String::new();
@@ -1957,9 +2232,9 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 69_905);
+        assert_eq!(checked, 168_421);
 
-        const TOKENS: [&str; 44] = [
+        const TOKENS: [&str; 52] = [
             "SUM(",
             "TRUE",
             "false",
@@ -2004,6 +2279,14 @@ mod tests {
             ".5",
             "Rate1",
             "Data.1!",
+            "[",
+            "]",
+            "Jan:Mar!",
+            "'Jan:Mar'!",
+            "Sales[Qty]",
+            "[#Data]",
+            "[0]!",
+            "#REF!",
         ];
         let mut generator = FormulaGenerator(0xd15b_a7c4_u64);
         for _ in 0..50_000 {
@@ -3519,6 +3802,24 @@ mod tests {
                 format!("<{} {op} {}>", tree(left), tree(right))
             }
             Expr::Call { callee, args } => format!("{{{}}}({})", tree(callee), list(args)),
+            Expr::TableRef(table) => {
+                let columns = table.columns.as_ref();
+                let columns = columns.map(|(first, last)| format!(" {first}..{last}"));
+                format!(
+                    "{}[{:?}{}]",
+                    table.table.as_deref().unwrap_or_default(),
+                    table.rows,
+                    columns.unwrap_or_default()
+                )
+            }
+            Expr::NameValue(formula) => format!("name({})", tree(formula)),
+            Expr::SheetSpan(span) => {
+                let cells = Expr::Range {
+                    start: span.start.clone(),
+                    end: span.end.clone(),
+                };
+                format!("{}..{}!{}", span.first, span.last, tree(&cells))
+            }
         }
     }
 
@@ -3729,25 +4030,82 @@ mod tests {
             "F(1) (2)",
             "Name (4)",
             "@",
-            // References to several sheets, structured references, and other
-            // workbooks have no tree.
-            "Jan:Mar!A1",
+            // Cells of other workbooks have no tree.
             "'Jan':Mar!A1",
             "'Jan':'Mar'!A1",
-            "SUM(Jan:Mar!A1:B2)",
-            "Rate:D!B3",
             // Excel stores this as a reference to the workbook 1.
             "1:D!A1",
-            "Sales[Qty]",
-            "SUM(Sales[[#Data],[Qty]])",
-            "Sales[@Qty]",
-            "A1:Sales[Qty]",
             "[1]Sheet1!A1",
-            "[1]!Name(2)",
+            "[Book1.xlsx]Sheet1!A1",
+            "Jan:Mar!D!A1",
+            "Jan:Mar!Rate",
+            "Jan:Mar!A1:D!B2",
+            "Sales[",
+            "Sales[Qty",
+            "Sales[Qty]]",
+            "Sales[[Qty]",
+            "Sales[[Qty],[Price]]",
+            "Sales[[Qty],[#Data]]",
+            "Sales[#Nope]",
+            "Sales[[#Headers],[#Totals]]",
+            "Sales[[#This Row],[#Data]]",
+            "Sales[[#Data],]",
+            "Sales[a[b]]",
+            "Sales[Qty][Qty]",
+            "Sales[Qty]x",
+            "Sales[']",
+            "D!Sales[Qty]",
+            "[]!Rate",
+            "[0]!2",
+            "[0]!Sales[Qty]",
         ] {
             assert!(parse_formula(refused).is_err(), "{refused}");
             assert_primary_dispatch_matches(refused);
         }
+    }
+
+    #[test]
+    fn sheet_spans_and_structured_references_have_trees() {
+        assert_trees(&[
+            ("Jan:Mar!A1", "Jan..Mar!A1:A1"),
+            ("SUM(Jan:Mar!A1:$B2,1)", "SUM(Jan..Mar!A1:B2,1)"),
+            ("'Jan:My Sheet'!A1:B2", "Jan..My Sheet!A1:B2"),
+            ("'It''s:Q1'!A:A", "It's..Q1!A1:A1048576"),
+            ("Jan:Mar!2:3", "Jan..Mar!A2:XFD3"),
+            ("Rate:D!B3", "Rate..D!B3:B3"),
+            // The sheets of another workbook.
+            ("'[1]Jan:Mar'!A1", "[1]Jan:Mar!A1"),
+            ("Sales[]", "Sales[Data]"),
+            ("Sales[Qty]*2", "(Sales[Data Qty..Qty] Mul 2)"),
+            ("[Qty]", "[Data Qty..Qty]"),
+            (
+                "[@Qty]+[@[A b]]",
+                "([ThisRow Qty..Qty] Add [ThisRow A b..A b])",
+            ),
+            ("Sales[@]", "Sales[ThisRow]"),
+            ("Sales[@[Qty]:[Price]]", "Sales[ThisRow Qty..Price]"),
+            ("Sales[#all]", "Sales[All]"),
+            ("Sales[[#This Row],[Qty]]", "Sales[ThisRow Qty..Qty]"),
+            (
+                "Sales[ [#Headers] , [#Data] , [Qty] : [Price] ]",
+                "Sales[HeadersAndData Qty..Price]",
+            ),
+            ("Sales[[#Data],[#Totals]]", "Sales[DataAndTotals]"),
+            (
+                "SUM(T1.x[a'[b']'#''\"+(,c])",
+                "SUM(T1.x[Data a[b]#'\"+(,c..a[b]#'\"+(,c])",
+            ),
+            ("A1:Sales[Qty]", "<A1 : Sales[Data Qty..Qty]>"),
+            ("Sales[Qty] A2:C2", "<Sales[Data Qty..Qty] & A2:C2>"),
+            ("[0]!Rate*2", "([0]!Rate Mul 2)"),
+            ("[1]!Name(2)", "{[1]!Name}(2)"),
+            ("\\a?b.c+x\\y", "(\\a?b.c Add x\\y)"),
+            (
+                "#REF!$A$1+#REF!B2:C3+#REF!Rate",
+                "((#REF! Add #REF!) Add #REF!)",
+            ),
+            ("SUM(#REF!A:B,#REF!)", "SUM(#REF!,#REF!)"),
+        ]);
     }
 
     #[test]

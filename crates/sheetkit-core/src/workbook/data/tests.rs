@@ -1435,17 +1435,28 @@ fn test_one_shared_string_cannot_amplify_formula_reads() {
 fn test_large_range_is_rejected_before_it_is_materialized() {
     let mut wb = untrusted_workbook();
     wb.set_cell_value("Sheet1", "A1", 1.0).unwrap();
-    // 26 million slots fit the cumulative range limit but not the
-    // per-formula read window.
+    // The blank cells of a large range cost no memory.
+    assert_eq!(
+        wb.evaluate_formula("Sheet1", "SUM(A1:Z1000000)").unwrap(),
+        CellValue::Number(1.0)
+    );
+    let limits = crate::formula::budget::FormulaLimits {
+        per_formula_read_bytes: 1024,
+        ..crate::formula::budget::FormulaLimits::secure_default()
+    };
     let error = wb
-        .evaluate_formula("Sheet1", "SUM(A1:Z1000000)")
+        .evaluate_formula_with_limits("Sheet1", "SUM(A1:J10)", limits)
         .unwrap_err();
     assert_eq!(
         error.resource_metadata().unwrap().dimension_code(),
         "retained_bytes"
     );
+    let limits = crate::formula::budget::FormulaLimits {
+        operation_range_cells: 64,
+        ..crate::formula::budget::FormulaLimits::secure_default()
+    };
     let error = wb
-        .evaluate_formula("Sheet1", "SUM(A1:XFD1048576)")
+        .evaluate_formula_with_limits("Sheet1", "SUM(A1:XFD1048576)", limits)
         .unwrap_err();
     assert_eq!(
         error.resource_metadata().unwrap().dimension_code(),
@@ -1494,19 +1505,25 @@ fn test_formula_read_limits_are_exact() {
 #[test]
 fn test_one_text_result_is_capped_by_per_formula_output_bytes() {
     let wb = untrusted_workbook();
-    let cap = crate::formula::budget::FormulaLimits::secure_default().per_formula_output_bytes;
-    // 64 replacements of 16,384 bytes make exactly 1 MiB.
+    let cap = 16_384;
+    let limits = crate::formula::budget::FormulaLimits {
+        per_formula_output_bytes: cap,
+        ..crate::formula::budget::FormulaLimits::secure_default()
+    };
+    // 64 replacements of 256 bytes make exactly the limit.
     let exact = wb
-        .evaluate_formula(
+        .evaluate_formula_with_limits(
             "Sheet1",
-            "SUBSTITUTE(REPT(\"a\",64),\"a\",REPT(\"b\",16384))",
+            "SUBSTITUTE(REPT(\"a\",64),\"a\",REPT(\"b\",256))",
+            limits,
         )
         .unwrap();
     assert_eq!(exact, CellValue::String("b".repeat(cap as usize)));
     let error = wb
-        .evaluate_formula(
+        .evaluate_formula_with_limits(
             "Sheet1",
-            "SUBSTITUTE(REPT(\"a\",64)&\"c\",\"a\",REPT(\"b\",16384))",
+            "SUBSTITUTE(REPT(\"a\",64)&\"c\",\"a\",REPT(\"b\",256))",
+            limits,
         )
         .unwrap_err();
     let metadata = error.resource_metadata().unwrap();

@@ -5,7 +5,6 @@ use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{reference_number, Evaluator};
-use crate::formula::functions::conversion::{checked_trunc_count, checked_trunc_i64};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, is_empty_text, matches_prepared_criteria,
     prepare_criteria, range_arg, range_of_shape, value_range, EmptyGaps, Segment,
@@ -207,100 +206,34 @@ pub fn fn_median(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(median))
 }
 
-/// MODE(args...) - most frequently occurring value, or #N/A when none occurs
-/// twice; only numbers with the same `f64` value count as one.
-pub fn fn_mode(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    check_arg_count("MODE", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
-    if nums.is_empty() {
-        return Ok(CellValue::Error("#N/A".to_string()));
-    }
-    let mut counts: std::collections::HashMap<u64, (f64, usize)> = std::collections::HashMap::new();
-    // Adding 0 turns -0 into 0.
-    let key_of = |n: f64| (n + 0.0).to_bits();
-    for &n in &nums {
-        let key = key_of(n);
-        let entry = counts.entry(key).or_insert((n, 0));
-        entry.1 += 1;
-    }
-    let max_count = counts.values().map(|(_, c)| *c).max().unwrap_or(0);
-    if max_count <= 1 {
-        return Ok(CellValue::Error("#N/A".to_string()));
-    }
-    // Return the first value that has max_count occurrences (in order of appearance)
-    for &n in &nums {
-        let key = key_of(n);
-        if let Some((_, c)) = counts.get(&key) {
-            if *c == max_count {
-                return Ok(CellValue::Number(n));
-            }
-        }
-    }
-    Ok(CellValue::Error("#N/A".to_string()))
-}
-
-/// LARGE(array, k) - k-th largest value
+/// LARGE(array, k) - k-th largest value, k rounded up
 pub fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LARGE", args, 2, 2)?;
     let mut nums = range_arg(&args[0], ctx)?
         .non_empty()
         .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
-    if k == 0 || k > nums.len() {
+    let k = ctx.eval_number(&args[1])?;
+    if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     nums.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k - 1]))
+    Ok(CellValue::Number(nums[k.ceil() as usize - 1]))
 }
 
-/// SMALL(array, k) - k-th smallest value
+/// SMALL(array, k) - k-th smallest value, k rounded down
 pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SMALL", args, 2, 2)?;
     let mut nums = range_arg(&args[0], ctx)?
         .non_empty()
         .filter_map(|(_, value)| reference_number(value))
         .collect::<Vec<f64>>();
-    let k = checked_trunc_count(ctx.eval_number(&args[1])?).unwrap_or(0);
-    if k == 0 || k > nums.len() {
+    let k = ctx.eval_number(&args[1])?;
+    if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k - 1]))
-}
-
-/// RANK(number, ref, \[order\]) - rank of a number in a list.
-/// order=0 or omitted: descending (largest=1). order=nonzero: ascending (smallest=1).
-/// Numbers compare by their exact `f64` values.
-pub fn fn_rank(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    check_arg_count("RANK", args, 2, 3)?;
-    let number = ctx.eval_number(&args[0])?;
-    let ref_vals = range_arg(&args[1], ctx)?;
-    let order = if args.len() > 2 {
-        let value = ctx.eval_number(&args[2])?;
-        let Some(order) = checked_trunc_i64(value, i64::MIN, i64::MAX) else {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        };
-        order
-    } else {
-        0
-    };
-    let nums: Vec<f64> = ref_vals
-        .non_empty()
-        .filter_map(|(_, value)| reference_number(value))
-        .collect();
-    let rank = if order == 0 {
-        // Descending: count how many are greater than number, +1
-        nums.iter().filter(|&&n| n > number).count() + 1
-    } else {
-        // Ascending: count how many are less than number, +1
-        nums.iter().filter(|&&n| n < number).count() + 1
-    };
-    // If the number is not in the list, return #N/A
-    if !nums.contains(&number) {
-        return Ok(CellValue::Error("#N/A".to_string()));
-    }
-    Ok(CellValue::Number(rank as f64))
+    Ok(CellValue::Number(nums[k as usize - 1]))
 }
 
 #[cfg(test)]

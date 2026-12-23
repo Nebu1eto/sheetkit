@@ -4,6 +4,7 @@
 use crate::formula::ast::{CellReference, Expr, ReferenceOperator, UnaryOperator};
 use crate::formula::eval::{range_area, CellArea};
 use crate::formula::functions::lookup::{index_arguments, indexes_range, selected_positions};
+use crate::formula::functions::reference::moved_lines;
 use crate::formula::functions::{
     range_parameter, resized_area, strip_function_prefix, value_area, RangeParameter,
 };
@@ -26,8 +27,11 @@ pub(crate) enum ArgumentRead<'e> {
 /// Pushes on `stack` what the function `name` (uppercase) reads for `args`
 /// when it is called, the first thing on top.
 ///
-/// The cells of an INDEX call over a range are those that it selects. ROW,
-/// COLUMN, ROWS, and COLUMNS read no cell of a reference, and the last range of SUMIF and
+/// The cells of an INDEX call over a range are those that it selects, and so are
+/// those of an OFFSET call with constant numbers. An OFFSET call with others and
+/// INDIRECT read cells that are found when they are read. ROW,
+/// COLUMN, ROWS, COLUMNS, and the functions that tell about a reference or its
+/// formulas read no cell of a reference, and the last range of SUMIF and
 /// AVERAGEIF has the shape of the first one.
 ///
 /// A row or column number of INDEX that is no constant can select any row or
@@ -42,13 +46,18 @@ pub(crate) fn push_argument_reads<'e>(
     let name = strip_function_prefix(name);
     let first = stack.len();
     match (name, args) {
-        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", [arg]) => {
-            let arg = unwrapped(arg);
-            if Selection::of_index(arg).is_some() || Selection::of_reference(arg).is_some() {
-                push_index_numbers(arg, stack);
-            } else {
-                stack.push(ArgumentRead::Value(arg));
-            }
+        (
+            "AREAS" | "COLUMN" | "COLUMNS" | "FORMULATEXT" | "ISFORMULA" | "ISREF" | "ROW" | "ROWS"
+            | "SHEET" | "SHEETS",
+            [arg],
+        ) => {
+            push_position(arg, stack);
+        }
+        ("OFFSET", [reference, numbers @ ..]) if is_offset_call(args) => {
+            push_position(reference, stack);
+            stack.extend(numbers.iter().map(ArgumentRead::Value));
+            let selection = Selection::of_offset(args).flatten();
+            stack.extend(selection.map(|selection| selection.read(selection.cells())));
         }
         ("LOOKUP", [lookup, keys, results]) => {
             push_lookup_reads(lookup, keys, results, stack);
@@ -72,12 +81,44 @@ pub(crate) fn push_argument_reads<'e>(
     stack[first..].reverse();
 }
 
+/// The arguments of the OFFSET call `expr`, or `None` for any other expression.
+fn offset_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::Function { name, args } => {
+            (strip_function_prefix(name) == "OFFSET" && is_offset_call(args)).then_some(args)
+        }
+        _ => None,
+    }
+}
+
+fn is_offset_call(args: &[Expr]) -> bool {
+    (3..=5).contains(&args.len())
+}
+
+/// Pushes what finding the position of `arg` reads, when no cell of it is read.
+fn push_position<'e>(arg: &'e Expr, reads: &mut Vec<ArgumentRead<'e>>) {
+    let mut stack = vec![arg];
+    while let Some(arg) = stack.pop() {
+        let arg = unwrapped(arg);
+        if let Some(args) = offset_arguments(arg) {
+            reads.extend(args[1..].iter().map(ArgumentRead::Value));
+            stack.push(&args[0]);
+        } else if let Expr::ReferenceOp { left, right, .. } = arg {
+            stack.extend([&**right, &**left]);
+        } else if Selection::of_index(arg).is_some() || Selection::of_reference(arg).is_some() {
+            push_index_numbers(arg, reads);
+        } else {
+            reads.push(ArgumentRead::Value(arg));
+        }
+    }
+}
+
 /// Pushes on `stack` what the operator `op` between references reads.
 ///
 /// The cells of a range between calculated references are only those that the
 /// formula tells: the range that holds every cell which its ends may be. An
-/// end that is no reference and no INDEX call is read as a value, and the cells
-/// between are found when they are read.
+/// end that is no reference and no such call of INDEX or OFFSET is read as a
+/// value, and the cells between are found when they are read.
 pub(crate) fn push_reference_reads<'e>(
     op: ReferenceOperator,
     left: &'e Expr,
@@ -273,11 +314,48 @@ impl<'e> Selection<'e> {
         Some(calls.try_fold(selection, |selection, args| selection.index(args)))
     }
 
-    /// The cells of `arg` when it is a reference or an INDEX call that selects
-    /// some.
-    fn of(arg: &'e Expr) -> Option<Self> {
-        match Self::of_index(arg) {
+    /// What OFFSET called with `args` gives when its numbers are constants and so
+    /// are those of the calls that its reference is made of: `Some(None)` when it
+    /// is an error. `None` for any other `args`.
+    fn of_offset(args: &'e [Expr]) -> Option<Option<Self>> {
+        let mut calls = vec![args];
+        let mut reference = unwrapped(&args[0]);
+        while let Some(inner) = offset_arguments(reference) {
+            calls.push(inner);
+            reference = unwrapped(&inner[0]);
+        }
+        let mut selection = match Self::of_index(reference) {
             Some(selection) => selection,
+            None => Some(Self::of_reference(reference)?),
+        };
+        for args in calls.into_iter().rev() {
+            let mut numbers = [None; 4];
+            for (index, (number, arg)) in numbers.iter_mut().zip(&args[1..]).enumerate() {
+                if index < 2 || !matches!(arg, Expr::Missing) {
+                    *number = Some(constant(arg)?);
+                }
+            }
+            if selection.as_ref().is_some_and(|place| !place.is_constant) {
+                return None;
+            }
+            let [rows, cols, height, width] = numbers;
+            selection = selection.and_then(|mut place| {
+                place.rows = place.rows.moved(rows, height, MAX_ROWS)?;
+                place.cols = place.cols.moved(cols, width, MAX_COLUMNS)?;
+                Some(place)
+            });
+        }
+        Some(selection)
+    }
+
+    /// The cells of `arg` when it is a reference, or an INDEX or OFFSET call that
+    /// selects some.
+    fn of(arg: &'e Expr) -> Option<Self> {
+        if let Some(selection) = Self::of_index(arg) {
+            return selection;
+        }
+        match offset_arguments(arg) {
+            Some(args) => Self::of_offset(args)?,
             None => Self::of_reference(arg),
         }
     }
@@ -310,6 +388,10 @@ impl<'e> Selection<'e> {
         let (row, col) = match second {
             Some(second) => (first, second),
             None if self.rows.count == 1 => (Some(1.0), first),
+            // One number for a range with several rows and columns is an error.
+            None if first.is_some() && is_exact && self.cols.is_exact() && self.cols.count > 1 => {
+                return None;
+            }
             None => (first, Some(1.0)),
         };
         self.rows = self.rows.select(row, is_exact)?;
@@ -364,6 +446,12 @@ impl Lines {
             last,
             count: u64::from(last - first) + 1,
         }
+    }
+
+    /// What OFFSET gives for these lines; see [`moved_lines`].
+    fn moved(self, distance: Option<f64>, size: Option<f64>, limit: u32) -> Option<Self> {
+        let (first, last) = moved_lines(self.first, self.last, distance, size, limit)?;
+        Some(Self::whole(first, last))
     }
 
     /// Whether the selection is known to hold every row or column in question.

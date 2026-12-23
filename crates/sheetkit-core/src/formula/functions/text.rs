@@ -28,6 +28,16 @@ const REPLACE_MAX_ARGUMENT: usize = 32_767;
 pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONCAT", args, 1, 255)?;
     let mut result = String::new();
+    let mut length = 0_usize;
+    let mut add = |ctx: &Evaluator, text: &str| -> Result<()> {
+        length = length.saturating_add(utf16::units(text));
+        // The rest is only read for its errors.
+        if length <= utf16::MAX_UNITS {
+            check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
+            result.push_str(text);
+        }
+        Ok(())
+    };
     for arg in args {
         let resolved = ctx.resolve_index(arg)?;
         let arg = resolved.as_deref().unwrap_or(arg);
@@ -37,17 +47,18 @@ pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
                 if let Some(error) = error_value(value) {
                     return Ok(error);
                 }
-                let text = coerce_to_string(value);
-                check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
-                result.push_str(&text);
+                add(ctx, &coerce_to_string(value))?;
             }
             continue;
         }
         let text = text_arg!(arg, ctx);
-        check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
-        result.push_str(&text);
+        add(ctx, &text)?;
     }
-    Ok(CellValue::String(result))
+    Ok(if length > utf16::MAX_UNITS {
+        CellValue::Error("#VALUE!".to_string())
+    } else {
+        CellValue::String(result)
+    })
 }
 
 /// FIND(find_text, within_text, \[start_num\]) - case-sensitive search.
@@ -93,7 +104,7 @@ pub fn fn_search(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     // Not even an empty text is found after the last character.
-    if start_num < 1 || start_num > utf16::units(&within_text).max(1) {
+    if start_num < 1 || start_num > utf16::units(&within_text) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let start = utf16::position(&within_text, start_num - 1);
@@ -123,13 +134,8 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         }
         let occurrence = text.match_indices(&old_text).nth(instance_num - 1);
         let replacement_count = usize::from(occurrence.is_some());
-        let output_len = checked_substitute_output_len(
-            text.len(),
-            old_text.len(),
-            new_text.len(),
-            replacement_count,
-        );
-        let Some(output_len) = output_len else {
+        let Some(output_len) = substituted_len(&text, &old_text, &new_text, replacement_count)
+        else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
         ctx.check_output_bytes(u64::try_from(output_len).unwrap_or(u64::MAX))?;
@@ -146,12 +152,8 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(CellValue::String(result))
     } else {
         let replacement_count = text.match_indices(&old_text).count();
-        let Some(output_len) = checked_substitute_output_len(
-            text.len(),
-            old_text.len(),
-            new_text.len(),
-            replacement_count,
-        ) else {
+        let Some(output_len) = substituted_len(&text, &old_text, &new_text, replacement_count)
+        else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
         ctx.check_output_bytes(u64::try_from(output_len).unwrap_or(u64::MAX))?;
@@ -168,6 +170,28 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         result.push_str(&text[copied_until..]);
         Ok(CellValue::String(result))
     }
+}
+
+/// `text` as a value, or #VALUE! when it is longer than a value can be.
+fn text_value(text: String) -> CellValue {
+    if utf16::is_too_long(&text) {
+        CellValue::Error("#VALUE!".to_string())
+    } else {
+        CellValue::String(text)
+    }
+}
+
+/// The bytes of `text` after `count` replacements of `old` by `new`, or `None`
+/// when the result is too long for a value.
+fn substituted_len(text: &str, old: &str, new: &str, count: usize) -> Option<usize> {
+    let units = checked_substitute_output_len(
+        utf16::units(text),
+        utf16::units(old),
+        utf16::units(new),
+        count,
+    );
+    units.filter(|&units| units <= utf16::MAX_UNITS)?;
+    checked_substitute_output_len(text.len(), old.len(), new.len(), count)
 }
 
 fn checked_substitute_output_len(
@@ -201,11 +225,16 @@ pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let start = start_num - 1;
-    let prefix = utf16::slice(&old_text, 0, start);
-    let suffix = utf16::slice(&old_text, start.saturating_add(num_chars), usize::MAX);
+    let after = start.saturating_add(num_chars);
+    let (Some(prefix), Some(suffix)) = (
+        utf16::slice(&old_text, 0, start),
+        utf16::slice(&old_text, after, usize::MAX),
+    ) else {
+        return Err(ctx.cannot_calculate("a text cut inside a character"));
+    };
     let kept = prefix.len().saturating_add(suffix.len());
     check_text_bytes(ctx, kept.saturating_add(new_text.len()))?;
-    Ok(CellValue::String([prefix, &new_text, suffix].concat()))
+    Ok(text_value([prefix, &new_text, suffix].concat()))
 }
 
 /// REPT(text, number_times) - repeats text.
@@ -218,7 +247,7 @@ pub fn fn_rept(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     };
     if utf16::units(&text)
         .checked_mul(times)
-        .is_none_or(|length| length > 32_767)
+        .is_none_or(|length| length > utf16::MAX_UNITS)
     {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
@@ -319,10 +348,8 @@ mod tests {
     fn test_search_wildcard() {
         assert_eq!(eval(r#"SEARCH("A*C","ABCABC")"#), CellValue::Number(1.0));
         assert_eq!(eval(r#"SEARCH("*","ABC",3)"#), CellValue::Number(3.0));
-        assert_eq!(
-            eval(r#"SEARCH("*","ABC",4)"#),
-            CellValue::Error("#VALUE!".to_string())
-        );
+        let error = CellValue::Error("#VALUE!".to_string());
+        assert_eq!(eval(r#"SEARCH("*","ABC",4)"#), error);
     }
 
     #[test]

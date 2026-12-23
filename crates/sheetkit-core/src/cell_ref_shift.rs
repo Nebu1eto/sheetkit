@@ -1763,6 +1763,12 @@ mod tests {
                 moved(start, is_column, is_row);
                 moved(end, is_column, is_row);
             }
+            Expr::SheetSpan(span) => {
+                let is_column = (span.start.row, span.end.row) == (1, MAX_ROWS);
+                let is_row = span.start.col == "A" && span.end.col == "XFD";
+                moved(&mut span.start, is_column, is_row);
+                moved(&mut span.end, is_column, is_row);
+            }
             Expr::Function { args, .. } => {
                 for arg in args {
                     shift_parsed(arg, shift);

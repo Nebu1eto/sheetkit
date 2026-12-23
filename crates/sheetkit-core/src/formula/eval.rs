@@ -5,6 +5,7 @@
 //! concatenation, cell/range references, and built-in function calls.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
@@ -17,9 +18,15 @@ use crate::formula::ast::{
     ArrayConstant, BinaryOperator, CellReference, Expr, InlineStack, ReleaseOnDrop, UnaryOperator,
 };
 use crate::formula::budget::FormulaBudget;
+use crate::formula::filled_cells::FilledCells;
 use crate::formula::functions;
+use crate::formula::functions::lambda::Locals;
 use crate::formula::functions::reads::ArgumentRead;
-use crate::formula::value::{is_measured, passes_range, ArrayValue, Mode};
+use crate::formula::functions::utf16;
+pub(crate) use crate::formula::text_order::{
+    compare_text, equal_by_character, fold_simple, folded,
+};
+use crate::formula::value::{is_branch, is_measured, passes_range, ArrayValue, Mode, Operand};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::MAX_ROWS;
 use crate::utils::decimal::{general_text, snap15, MAX_PLAIN_TEXT_LEN};
@@ -164,13 +171,97 @@ pub trait CellDataProvider {
     }
 }
 
-/// Hands over the trees of stored formulas that a cell provider has parsed,
-/// so that evaluating them does not parse and charge their text again.
+/// The formula of a cell as the file stores it.
+pub(crate) struct CellFormulaText {
+    /// The text without the equals sign, or `None` when the file has none, as for a
+    /// data table.
+    pub(crate) text: Option<String>,
+    pub(crate) kind: CellFormulaKind,
+}
+
+/// How Excel calculates and shows the formula of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CellFormulaKind {
+    Ordinary,
+    /// An array formula, which Excel shows in braces.
+    Array,
+    /// A formula whose result fills as many cells as it needs.
+    Dynamic,
+}
+
+/// What an evaluation reads from a workbook besides cell values. Most of all
+/// the trees of stored formulas that a cell provider has parsed, so that
+/// evaluating them does not parse and charge their text again.
 pub(crate) trait ParsedFormulas {
     /// The tree of the formula that the last
     /// [`get_cell`](CellDataProvider::get_cell) call returned, or `None` when
     /// that call did not parse it.
     fn take_parsed(&self) -> Option<ParsedFormula>;
+
+    /// The column and row of the cell with the array formula that fills the cell
+    /// `(col, row)` too. `None` for that cell itself, and for one that reads as it
+    /// is stored: no array formula fills it, or
+    /// [`get_cell`](CellDataProvider::get_cell) has found that SheetKit cannot
+    /// calculate the formula. Asked when `get_cell` returns a formula without a
+    /// tree, which it does for a cell that waits for its array formula.
+    fn array_master(&self, sheet: &str, col: u32, row: u32) -> Option<(u32, u32)> {
+        let _ = (sheet, col, row);
+        None
+    }
+
+    /// The stored result of the formula in a cell, which the evaluation has found
+    /// impossible to calculate, or `None` when there is none. The cell reads as
+    /// that value from then on.
+    fn keep_stored(&self, sheet: &str, col: u32, row: u32) -> Result<Option<CellValue>> {
+        let _ = (sheet, col, row);
+        Ok(None)
+    }
+
+    /// The formula that calculates a cell: its own, or the array formula of another
+    /// cell that fills it. `None` when the cell holds none.
+    fn cell_formula(&self, sheet: &str, col: u32, row: u32) -> Result<Option<CellFormulaText>> {
+        let _ = (sheet, col, row);
+        Ok(None)
+    }
+
+    /// Whether `row` of `sheet` is hidden.
+    fn is_row_hidden(&self, sheet: &str, row: u32) -> bool {
+        let _ = (sheet, row);
+        false
+    }
+
+    /// Whether a filter with criteria is active on `sheet`. Excel then takes
+    /// every hidden row of the sheet for one that the filter hides.
+    fn is_filtered(&self, sheet: &str) -> bool {
+        let _ = sheet;
+        false
+    }
+
+    /// The names of all sheets in their order.
+    fn sheet_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The defined name `name`, given in any letter case, as the workbook writes it.
+    fn defined_name(&self, name: &str) -> Result<Option<String>> {
+        let _ = name;
+        Ok(None)
+    }
+
+    /// The cells that the defined name `name` stands for in a text that INDIRECT
+    /// reads for a formula on `sheet`, or `None` when it has no such name or the
+    /// name is not simply a reference.
+    fn cells_of_name(&self, name: &str, sheet: &str) -> Result<Option<Expr>> {
+        let _ = (name, sheet);
+        Ok(None)
+    }
+
+    /// Puts what they stand for in place of the names and structured references
+    /// in `expr`, for a formula at a cell. Returns whether there were any.
+    fn resolve_names(&self, expr: &mut Expr, sheet: &str, col: u32, row: u32) -> Result<bool> {
+        let _ = (expr, sheet, col, row);
+        Ok(false)
+    }
 }
 
 /// In-memory snapshot of cell data, decoupled from any Workbook borrow.
@@ -263,7 +354,7 @@ impl CellDataProvider for CellSnapshot {
 
 /// Evaluate a parsed formula expression against the given cell data provider.
 pub fn evaluate(expr: &Expr, provider: &dyn CellDataProvider) -> Result<CellValue> {
-    let calculation = Calculation::of(expr, false).unwrap_or(Calculation::Scalar);
+    let calculation = Calculation::without_result(expr, false).ok_or_else(unmeasured_error)?;
     Evaluator::new(provider).eval_formula(expr, calculation)
 }
 
@@ -271,7 +362,10 @@ pub fn evaluate(expr: &Expr, provider: &dyn CellDataProvider) -> Result<CellValu
 /// the provider's listing of occupied cells. A speed choice, not a limit:
 /// on filled ranges of a few thousand cells, walking is faster than listing
 /// and then reading each listed cell.
-const DENSE_WALK_MAX_AREA: u64 = 65_536;
+pub(crate) const DENSE_WALK_MAX_AREA: u64 = 65_536;
+
+/// What the read of a listed range costs besides its used cells, in cells.
+const LISTED_RANGE_CELLS: u64 = 64;
 
 /// The value of every position a [`RangeView`] does not hold.
 pub(crate) static EMPTY_CELL: CellValue = CellValue::Empty;
@@ -722,6 +816,9 @@ const RIGHT_OPERAND_FRAME_WEIGHT: u64 = 9;
 const CELL_REFERENCE_FRAME_WEIGHT: u64 = 9;
 /// Weight of a range read whose cell's formula is evaluated.
 pub(super) const RANGE_CELL_FRAME_WEIGHT: u64 = 20;
+/// Weight of the read of a cell that an array formula of another cell fills, on
+/// top of the read of that other cell; no less than a range read.
+const ARRAY_MEMBER_FRAME_WEIGHT: u64 = 20;
 
 /// What [`Evaluator::enter_cell`] replaced to evaluate a referenced formula.
 struct CellContext {
@@ -800,10 +897,16 @@ pub struct Evaluator<'a> {
     /// The results of the referenced formulas evaluated so far for the
     /// current top-level expression.
     memo: HashMap<CellKey, CellValue>,
+    /// The results of the array formulas over several cells evaluated so far for
+    /// the current top-level expression, that one included, by their first cell.
+    arrays: HashMap<CellKey, Operand>,
     /// Whether [`eval_root`](Self::eval_root) is running.
     rooted: bool,
+    /// What a function could not calculate, which ends the whole formula of the
+    /// cell; see [`cannot_calculate`](Self::cannot_calculate).
+    uncalculated: RefCell<Option<String>>,
     /// Whether the evaluation is unwinding because it passed a nesting limit.
-    too_deep: bool,
+    pub(super) too_deep: bool,
     /// The referenced formulas that unwinding left unfinished, innermost
     /// first.
     suspended: Vec<CellKey>,
@@ -846,6 +949,8 @@ pub struct Evaluator<'a> {
     pub(super) live_elements: Option<Arc<AtomicU64>>,
     /// The cells that the array formula being evaluated fills.
     pub(super) filled: CellArea,
+    /// The names that LET and LAMBDA declare around the expression being evaluated.
+    pub(super) locals: Locals,
 }
 
 impl<'a> Evaluator<'a> {
@@ -878,7 +983,9 @@ impl<'a> Evaluator<'a> {
             sheets: SheetNames::default(),
             eval_stack: HashSet::new(),
             memo: HashMap::new(),
+            arrays: HashMap::new(),
             rooted: false,
+            uncalculated: RefCell::default(),
             too_deep: false,
             suspended: Vec::new(),
             trees: HashMap::new(),
@@ -898,6 +1005,7 @@ impl<'a> Evaluator<'a> {
             budget,
             live_elements: None,
             filled: CellArea::SINGLE,
+            locals: Locals::default(),
         }
     }
 
@@ -931,6 +1039,12 @@ impl<'a> Evaluator<'a> {
             CellValue::Number(n) | CellValue::Date(n) => Ok(*n),
             _ => number_in(value, self.date_system),
         }
+    }
+
+    /// The workbook that the formula belongs to, or `None` when only cell values
+    /// are given.
+    pub(crate) fn workbook(&self) -> Option<&'a dyn ParsedFormulas> {
+        self.parsed
     }
 
     /// Evaluates the trees that `source`, the evaluator's provider, hands
@@ -1006,6 +1120,20 @@ impl<'a> Evaluator<'a> {
             })
     }
 
+    /// Hands over the results of the array formulas over several cells that the last
+    /// top-level expression evaluated, that one included, each with the sheet,
+    /// column, and row of its first cell.
+    pub(crate) fn take_arrays(&mut self) -> Vec<(String, u32, u32, Operand)> {
+        if self.arrays.is_empty() {
+            return Vec::new();
+        }
+        let names = &self.sheets.names;
+        self.arrays
+            .drain()
+            .map(|((sheet, col, row), result)| (names[sheet].clone(), col, row, result))
+            .collect()
+    }
+
     /// Evaluate an AST expression node.
     ///
     /// A failure that belongs in the cell is returned as an error value, not
@@ -1061,9 +1189,12 @@ impl<'a> Evaluator<'a> {
         mut eval: impl FnMut(&mut Self) -> Result<T>,
     ) -> Result<T> {
         self.memo.clear();
+        self.arrays.clear();
         self.suspended.clear();
         self.trees.clear();
+        self.uncalculated.take();
         self.too_deep = false;
+        self.locals = Locals::default();
         self.rooted = true;
         let result = loop {
             self.whole_sum = is_sum(expr);
@@ -1081,7 +1212,46 @@ impl<'a> Evaluator<'a> {
         self.suspended.clear();
         self.trees.clear();
         self.eval_stack.clear();
-        result
+        // Excel nests the calls of lambdas more deeply than the native stack allows.
+        if result.is_err() && self.too_deep && self.locals.is_too_deep {
+            self.uncalculated
+                .replace(Some("a recursion this deep".to_string()));
+        }
+        match self.uncalculated.borrow().as_deref() {
+            Some(what) => Err(uncalculated_error(Some(what))),
+            None => result,
+        }
+    }
+
+    /// The error with which a function ends the whole formula of the cell, because
+    /// SheetKit does not know Excel's result of `what`.
+    ///
+    /// It is no error value: nothing in the formula can catch it, and the formula
+    /// keeps its stored result, which formulas that refer to the cell read.
+    #[cold]
+    pub(crate) fn cannot_calculate(&self, what: &str) -> Error {
+        self.uncalculated.replace(Some(what.to_string()));
+        uncalculated_error(Some(what))
+    }
+
+    /// Whether the last top-level expression ended with
+    /// [`cannot_calculate`](Self::cannot_calculate).
+    pub(crate) fn take_uncalculated(&mut self) -> bool {
+        self.uncalculated.take().is_some()
+    }
+
+    /// The value of the cell `key`, whose formula ended with
+    /// [`cannot_calculate`](Self::cannot_calculate): its stored result, or #VALUE!
+    /// as for every formula that SheetKit does not calculate.
+    #[cold]
+    #[inline(never)]
+    fn stored_result(&mut self, (sheet, col, row): CellKey) -> Result<CellValue> {
+        self.uncalculated.take();
+        let stored = match self.parsed {
+            Some(source) => source.keep_stored(&self.sheets.names[sheet], col, row)?,
+            None => None,
+        };
+        Ok(stored.unwrap_or_else(|| CellValue::Error("#VALUE!".to_string())))
     }
 
     /// Whether the next expression is a top-level one.
@@ -1096,6 +1266,11 @@ impl<'a> Evaluator<'a> {
         std::mem::take(&mut self.whole_sum)
     }
 
+    /// Sets what the next [`take_whole_sum`](Self::take_whole_sum) tells.
+    pub(super) fn set_whole_sum(&mut self, whole_sum: bool) {
+        self.whole_sum = whole_sum;
+    }
+
     /// Evaluates the formula `expr` of a cell as `calculation` tells.
     #[inline(always)]
     pub(crate) fn eval_formula(
@@ -1107,7 +1282,29 @@ impl<'a> Evaluator<'a> {
             Calculation::Scalar => self.eval_expr(expr),
             Calculation::Ordinary => self.eval_array_formula(expr, Mode::Cell),
             Calculation::Array => self.eval_array_formula(expr, Mode::Formula),
+            Calculation::Cells(area) => self.eval_filled_cells(expr, area),
         }
+    }
+
+    /// Evaluates the array formula `expr` of the first cell of `area`, which it
+    /// fills, and keeps the result for the other cells. Returns the value of the
+    /// first cell.
+    #[inline(never)]
+    fn eval_filled_cells(&mut self, expr: &Expr, area: CellArea) -> Result<CellValue> {
+        let result = self.eval_elements(expr, area)?;
+        let key = match self.cell_contexts.last() {
+            Some(context) => context.key,
+            None => {
+                let sheet = self.sheets.index(self.provider.current_sheet());
+                (sheet, area.min_col, area.min_row)
+            }
+        };
+        let first = result.shown(0, 0);
+        self.arrays
+            .try_reserve(1)
+            .map_err(|_| range_allocation_error())?;
+        self.arrays.insert(key, result);
+        Ok(first)
     }
 
     /// Runs `eval` one level deeper, with a native stack frame of `weight`.
@@ -1323,7 +1520,8 @@ impl<'a> Evaluator<'a> {
 
     /// The expression that stands for `arg`, an argument that may be a range,
     /// when it is an INDEX call over a range: the range of the cells that
-    /// INDEX selects, also when it selects one, or the error it gives.
+    /// INDEX selects, also when it selects one, or the error it gives. A cell in
+    /// parentheses gives the cell, which Excel does not take as a value.
     /// `None` for any other argument, which the caller reads as it is.
     ///
     /// Evaluates the row and column numbers, and nothing else, as arguments
@@ -1333,6 +1531,7 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn resolve_index(&mut self, arg: &Expr) -> Result<Option<Box<Expr>>> {
         match arg {
             Expr::Function { name, args } if functions::is_index(name) => self.index_as_range(args),
+            Expr::Paren(inner) => Ok(cell_in_parentheses(inner)),
             _ => Ok(None),
         }
     }
@@ -1491,9 +1690,6 @@ impl<'a> Evaluator<'a> {
             .checked_add(1)
             .ok_or_else(|| Error::Internal("formula range height overflow".to_string()))?;
         let area = width.saturating_mul(height);
-        self.budget.charge_range_cells(area)?;
-        self.budget
-            .charge_formula_read_bytes(area.saturating_mul(CELL_VALUE_SLOT_BYTES))?;
         let cells = CellArea {
             min_col,
             min_row,
@@ -1516,6 +1712,16 @@ impl<'a> Evaluator<'a> {
                 Err(_) => return Err(range_allocation_error()),
             }
         }
+        // The blank cells of a large range are not visited and sinks do not hold
+        // them; the provider charges the rows that it walked in vain.
+        let held = if list && area > DENSE_WALK_MAX_AREA {
+            area.min((positions.len() as u64).saturating_add(LISTED_RANGE_CELLS))
+        } else {
+            area
+        };
+        self.budget.charge_range_cells(held)?;
+        self.budget
+            .charge_formula_read_bytes(held.saturating_mul(CELL_VALUE_SLOT_BYTES))?;
 
         if !list {
             // At most the dense-walk area, so a large unlisted range does not
@@ -1669,9 +1875,12 @@ impl<'a> Evaluator<'a> {
             Expr::BinaryOp { left, .. } => self.eval_operators(expr, left),
             Expr::UnaryOp { operand, .. } => self.eval_operators(expr, operand),
             Expr::Function { name, args } => self.eval_function(name, args),
-            Expr::Array(_) | Expr::ReferenceOp { .. } | Expr::Call { .. } => {
-                Err(uncalculated_error(expr.uncalculated_node()))
-            }
+            Expr::Array(_)
+            | Expr::ReferenceOp { .. }
+            | Expr::Call { .. }
+            | Expr::TableRef(_)
+            | Expr::SheetSpan(_)
+            | Expr::NameValue(_) => Err(uncalculated_error(expr.uncalculated_node())),
         }
     }
 
@@ -1812,6 +2021,17 @@ impl<'a> Evaluator<'a> {
         })
     }
 
+    /// The value of the direct argument `arg`, of a range the cell in the row or
+    /// column of the formula, in a function that rejects ranges in its other
+    /// arguments.
+    pub(crate) fn eval_intersected(&mut self, arg: &Expr) -> Result<CellValue> {
+        let ranges = self.direct_arguments.ranges;
+        self.direct_arguments.ranges = ScalarRange::Intersect;
+        let value = self.eval_expr(arg);
+        self.direct_arguments.ranges = ranges;
+        value
+    }
+
     /// The row-major offset in `area` of the cell that a range evaluated as
     /// one value reads, or `None` for #VALUE!. Without a formula cell this is
     /// the first cell; otherwise [`ScalarRange`] of the function whose direct
@@ -1909,6 +2129,11 @@ impl<'a> Evaluator<'a> {
             other => return Ok(CellEntry::Value(other)),
         };
         let mut tree = self.parsed.and_then(|source| source.take_parsed());
+        if let (None, Some(source)) = (&tree, self.parsed) {
+            if let Some(master) = source.array_master(sheet, col, row) {
+                return self.enter_array_member(sheet, (col, row), master, weight);
+            }
+        }
         let key = (self.sheets.index(sheet), col, row);
         if let Some(value) = self.memo.get(&key) {
             self.resuming = false;
@@ -1919,6 +2144,33 @@ impl<'a> Evaluator<'a> {
             tree = self.trees.remove(&key);
         }
         self.enter_formula(key, sheet, weight, tree.ok_or(text))
+    }
+
+    /// Reads the cell `(col, row)`, which the array formula of the cell `master`
+    /// fills, for [`enter_cell`](Self::enter_cell). The formula is evaluated
+    /// once for all its cells. When SheetKit cannot calculate it, the provider
+    /// knows after the read of `master`, and the cell reads as it is stored.
+    #[cold]
+    #[inline(never)]
+    fn enter_array_member(
+        &mut self,
+        sheet: &str,
+        (col, row): (u32, u32),
+        master: (u32, u32),
+        weight: u64,
+    ) -> Result<CellEntry> {
+        let key = (self.sheets.index(sheet), master.0, master.1);
+        if !self.arrays.contains_key(&key) {
+            let weight = weight.saturating_add(ARRAY_MEMBER_FRAME_WEIGHT);
+            self.resolve_cell(sheet, master.0, master.1, weight)?;
+        }
+        let Some(result) = self.arrays.get(&key) else {
+            return self.enter_cell(sheet, col, row, weight);
+        };
+        let (row, column) = (row.saturating_sub(master.1), col.saturating_sub(master.0));
+        let value = result.shown(row as usize, column as usize);
+        self.budget.charge_read_bytes(text_bytes(&value))?;
+        Ok(CellEntry::Value(value))
     }
 
     /// Starts the evaluation of the formula of the cell `key` on `sheet`,
@@ -1972,11 +2224,12 @@ impl<'a> Evaluator<'a> {
         };
         match crate::formula::parser::parse_formula_with_budget(&text, &self.budget) {
             Ok(parsed) => {
-                let calculation = Calculation::of(&parsed, false).unwrap_or(Calculation::Scalar);
-                Ok(CellEntry::Formula(ParsedFormula {
-                    tree: ReleaseOnDrop(parsed),
-                    calculation,
-                }))
+                let mut tree = ReleaseOnDrop(parsed);
+                let calculation = Calculation::without_result(&tree, false).unwrap_or_else(|| {
+                    tree = ReleaseOnDrop(Expr::Error("#VALUE!".to_string()));
+                    Calculation::Scalar
+                });
+                Ok(CellEntry::Formula(ParsedFormula { tree, calculation }))
             }
             Err(error) => self.leave_cell(Err(error), None).map(CellEntry::Value),
         }
@@ -2006,6 +2259,11 @@ impl<'a> Evaluator<'a> {
         self.direct_arguments = context.direct_arguments;
         self.eval_stack.remove(&context.key);
         self.leave_native(context.weight);
+        let result = if self.uncalculated.borrow().is_some() {
+            self.stored_result(context.key)
+        } else {
+            result
+        };
         match result {
             Ok(value) => {
                 let value = blank_as_zero(value);
@@ -2070,6 +2328,19 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// `text`, joined by `&` or CONCATENATE, as a value. Excel leaves out what is
+    /// too long for one.
+    pub(crate) fn joined_text(&self, mut text: String) -> Result<CellValue> {
+        if utf16::is_too_long(&text) {
+            let end = utf16::position(&text, utf16::MAX_UNITS);
+            if end.is_second {
+                return Err(self.cannot_calculate("a text cut inside a character"));
+            }
+            text.truncate(end.byte);
+        }
+        Ok(CellValue::String(text))
+    }
+
     /// The result of `lhs op rhs` for already evaluated operands, settled by
     /// [`settled_sum`] with `whole_sum`. Kept out of line so that its locals stay out
     /// of the frame of the operator walk.
@@ -2096,7 +2367,7 @@ impl<'a> Evaluator<'a> {
                 self.budget.check_output_bytes(
                     u64::try_from(ls.len().saturating_add(rs.len())).unwrap_or(u64::MAX),
                 )?;
-                Ok(CellValue::String(format!("{ls}{rs}")))
+                self.joined_text(format!("{ls}{rs}"))
             }
             BinaryOperator::Add
             | BinaryOperator::Sub
@@ -2168,6 +2439,14 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+/// The cell that `expr`, the inside of parentheses, stands for, if it is one.
+fn cell_in_parentheses(mut expr: &Expr) -> Option<Box<Expr>> {
+    while let Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    matches!(expr, Expr::CellRef(_)).then(|| Box::new(expr.clone()))
+}
+
 /// The failure of a formula that contains `node`, an
 /// [`Expr::uncalculated_node`]. It abandons the evaluation, so that no function
 /// takes it for an error value.
@@ -2178,6 +2457,13 @@ pub(crate) fn uncalculated_error(node: Option<&str>) -> Error {
         "SheetKit does not calculate formulas with {}",
         node.unwrap_or("this syntax")
     ))
+}
+
+/// The error for a formula whose result in Excel is not known, because nobody has
+/// measured this combination of functions, arrays, and references.
+#[cold]
+pub(crate) fn unmeasured_error() -> Error {
+    uncalculated_error(Some("this combination of arrays, ranges, and functions"))
 }
 
 /// Turns -0 into 0, the only zero that Excel stores. Within a formula -0 may
@@ -2249,6 +2535,17 @@ pub(super) fn error_into_value(error: Error) -> Result<CellValue> {
     }
 }
 
+/// What functions and names that nothing defines mean for the calculation of a
+/// formula.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unknown {
+    /// The formula is not calculated and keeps its stored result, which may come
+    /// from something that only Excel knows.
+    Reject,
+    /// They are #NAME?.
+    NameError,
+}
+
 /// How the evaluator calculates a formula that belongs to a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Calculation {
@@ -2256,8 +2553,10 @@ pub(crate) enum Calculation {
     Scalar,
     /// An ordinary formula in which arrays or calculated references occur.
     Ordinary,
-    /// An array formula.
+    /// An array formula in one cell.
     Array,
+    /// An array formula that fills these cells, more than one.
+    Cells(CellArea),
 }
 
 impl Calculation {
@@ -2265,15 +2564,44 @@ impl Calculation {
     /// or `None` when SheetKit cannot.
     ///
     /// SheetKit calculates only what Excel was measured to calculate the same
-    /// way; see [`unsupported_reason`] and [`is_measured`].
+    /// way; see [`scalar_support`] and [`is_measured`].
     pub(crate) fn of(expr: &Expr, array: bool) -> Option<Self> {
-        if unsupported_reason(expr, array).is_none() {
+        Self::with_unknown(expr, array, Unknown::Reject)
+    }
+
+    /// [`of`](Self::of) for a formula that has no stored result to keep: unknown
+    /// functions and names in it are #NAME?, as in Excel.
+    pub(crate) fn without_result(expr: &Expr, array: bool) -> Option<Self> {
+        Self::with_unknown(expr, array, Unknown::NameError)
+    }
+
+    fn with_unknown(expr: &Expr, array: bool, unknown: Unknown) -> Option<Self> {
+        let scalar = scalar_support(expr, array, unknown);
+        if scalar == Ok(Cells::Direct) {
             return Some(Self::Scalar);
         }
-        if array && is_measured(expr, Mode::Formula) {
-            return Some(Self::Array);
+        let (mode, other) = match array {
+            true => (Mode::Formula, Self::Array),
+            false => (Mode::Cell, Self::Ordinary),
+        };
+        if is_measured(expr, mode, unknown) {
+            return Some(other);
         }
-        (!array && is_measured(expr, Mode::Cell)).then_some(Self::Ordinary)
+        scalar.is_ok().then_some(Self::Scalar)
+    }
+
+    /// How to calculate the parsed array formula `expr`, which fills `area`, more
+    /// than one cell, or `None` when SheetKit cannot.
+    pub(crate) fn of_cells(expr: &Expr, area: CellArea, unknown: Unknown) -> Option<Self> {
+        is_measured(expr, Mode::Cells, unknown).then_some(Self::Cells(area))
+    }
+
+    /// The cells that the formula fills when they are more than one.
+    pub(crate) fn filled_area(self) -> Option<CellArea> {
+        match self {
+            Self::Cells(area) => Some(area),
+            _ => None,
+        }
     }
 }
 
@@ -2283,7 +2611,18 @@ pub(crate) struct ParsedFormula {
     pub(crate) calculation: Calculation,
 }
 
-/// Where [`unsupported_reason`] meets an expression.
+/// How the functions of a formula that reads ranges get single cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cells {
+    /// As they are written.
+    Direct,
+    /// Also from IF or a similar function. SUM and others skip a text or a logical
+    /// value there, as in a cell that they are given directly, which only the
+    /// calculation with references does.
+    Selected,
+}
+
+/// Where [`scalar_support`] meets an expression.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// One value is expected; a range gives one cell (implicit intersection).
@@ -2298,8 +2637,8 @@ enum Place {
     Array,
 }
 
-/// Why SheetKit cannot calculate the parsed formula `expr` with one value at a
-/// time, or `None` when it can. `array` tells that it is an array formula.
+/// Whether SheetKit can calculate the parsed formula `expr` with one value at a
+/// time, or as an error why it cannot. `array` tells that it is an array formula.
 ///
 /// Reports unknown functions, defined names, references outside the grid, and
 /// expressions that Excel calculates as an array where the evaluator would use
@@ -2308,14 +2647,18 @@ enum Place {
 /// that Excel calculates as an array in any formula, such as the lookup vector
 /// of LOOKUP, and a range that parentheses, IF, IFS, CHOOSE, or SWITCH pass on
 /// to a function that reads ranges. So is every [`Expr::uncalculated_node`].
-/// Structured references and references to several sheets have no syntax tree:
-/// parsing them fails, so the caller classifies those.
-pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static str> {
-    const ARRAY: Option<&str> = Some("array evaluation");
+/// `unknown` tells whether unknown functions and names are among them.
+fn scalar_support(
+    expr: &Expr,
+    array: bool,
+    unknown: Unknown,
+) -> std::result::Result<Cells, &'static str> {
+    const ARRAY: std::result::Result<Cells, &str> = Err("array evaluation");
     fn outside_grid(cell: &CellReference) -> bool {
         !(1..=MAX_ROWS).contains(&cell.row) || column_name_to_number(&cell.col).is_err()
     }
     let root = (expr, if array { Place::Array } else { Place::Value });
+    let mut cells = Cells::Direct;
     let mut stack = InlineStack::new(root);
     stack.push(root);
     while let Some((expr, place)) = stack.pop() {
@@ -2323,7 +2666,10 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
             Expr::Function { name, args } => {
                 let name = functions::plain_name(name);
                 let Some(builtin) = functions::builtin(&name) else {
-                    return Some("unknown function");
+                    if unknown == Unknown::NameError {
+                        continue;
+                    }
+                    return Err("unknown function");
                 };
                 if builtin.gives_array {
                     return ARRAY;
@@ -2338,6 +2684,12 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
                 {
                     return ARRAY;
                 }
+                if place != Place::Value
+                    && is_branch(expr)
+                    && args.iter().skip(1).any(is_single_cell)
+                {
+                    cells = Cells::Selected;
+                }
                 for (index, arg) in args.iter().enumerate() {
                     match argument_place(builtin.parameters.get(index), arg, place) {
                         Some(place) => stack.push((arg, place)),
@@ -2345,12 +2697,13 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
                     }
                 }
             }
-            Expr::Name(_) => return Some("defined name"),
+            Expr::Name(_) if unknown == Unknown::NameError => {}
+            Expr::Name(_) => return Err("defined name"),
             Expr::CellRef(cell) if outside_grid(cell) => {
-                return Some("defined name or reference outside the grid");
+                return Err("defined name or reference outside the grid");
             }
             Expr::Range { start, end } if outside_grid(start) || outside_grid(end) => {
-                return Some("defined name or reference outside the grid");
+                return Err("defined name or reference outside the grid");
             }
             Expr::Range { .. } if matches!(place, Place::PassedRange | Place::Array) => {
                 return ARRAY;
@@ -2364,12 +2717,20 @@ pub(crate) fn unsupported_reason(expr: &Expr, array: bool) -> Option<&'static st
             Expr::Paren(inner) => stack.push((inner, passed_place(place))),
             expr => {
                 if let Some(node) = expr.uncalculated_node() {
-                    return Some(node);
+                    return Err(node);
                 }
             }
         }
     }
-    None
+    Ok(cells)
+}
+
+/// Whether `expr` is a cell, also in parentheses.
+fn is_single_cell(mut expr: &Expr) -> bool {
+    while let Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    matches!(expr, Expr::CellRef(_))
 }
 
 /// The place of the operands of an operator at `place`.
@@ -2432,7 +2793,7 @@ fn selects_whole_line(number: &Expr) -> bool {
 
 /// Bytes of the text that `value` holds.
 #[inline]
-fn text_bytes(value: &CellValue) -> u64 {
+pub(super) fn text_bytes(value: &CellValue) -> u64 {
     match value {
         CellValue::String(text) | CellValue::Error(text) => text.len() as u64,
         CellValue::RichString(runs) => runs
@@ -2480,7 +2841,7 @@ fn is_odd_reciprocal(exponent: f64) -> bool {
 }
 
 /// Whether `expr` is an addition or subtraction, not one in parentheses.
-fn is_sum(expr: &Expr) -> bool {
+pub(super) fn is_sum(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::BinaryOp {
@@ -2784,241 +3145,6 @@ pub(crate) fn compare_numbers(a: f64, b: f64) -> Ordering {
     snap15(a).partial_cmp(&snap15(b)).unwrap_or(Ordering::Equal)
 }
 
-/// Orders `a` and `b` by their characters after the folding of
-/// [`fold_character`], as [`compare_values`] orders text. An accented Latin
-/// letter sorts with its base letter, and after it where nothing else differs.
-///
-/// Allocates nothing, so that a lookup range costs no copy per cell. Equal
-/// 8-byte words are skipped whole; characters are folded only from the first
-/// place where the texts differ in more than ASCII case.
-pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
-    match first_difference(a, b) {
-        Difference::Ascii(order) => order,
-        Difference::Characters(start) => compare_folded(&a[start..], &b[start..]),
-    }
-}
-
-/// Whether `a` and `b` hold the same characters after [`fold_simple`], as an
-/// exact lookup of Excel needs. Unlike for [`compare_text`], one character
-/// never equals two: the sharp s is not "ss".
-///
-/// Costs no more than [`compare_text`] and allocates nothing either.
-pub(crate) fn equal_by_character(a: &str, b: &str) -> bool {
-    match first_difference(a, b) {
-        Difference::Ascii(order) => order.is_eq(),
-        Difference::Characters(start) => a[start..]
-            .chars()
-            .map(fold_simple)
-            .eq(b[start..].chars().map(fold_simple)),
-    }
-}
-
-/// Where two texts differ in more than ASCII case.
-enum Difference {
-    /// In an ASCII character or in length, or not at all: the order of the
-    /// texts.
-    Ascii(Ordering),
-    /// In the character at this byte offset, which is not ASCII in both.
-    Characters(usize),
-}
-
-/// The first [`Difference`] of `a` and `b`.
-#[inline(always)]
-fn first_difference(a: &str, b: &str) -> Difference {
-    let (left, right) = (a.as_bytes(), b.as_bytes());
-    let common = left.len().min(right.len());
-    let mut at = 0;
-    while at < common {
-        let end = at + 8;
-        if end <= common && left[at..end] == right[at..end] {
-            at = end;
-            continue;
-        }
-        let end = end.min(common);
-        for index in at..end {
-            let (x, y) = (left[index], right[index]);
-            if x.eq_ignore_ascii_case(&y) {
-                continue;
-            }
-            if x.is_ascii() && y.is_ascii() {
-                return Difference::Ascii(x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()));
-            }
-            // The bytes before `index` have the same character boundaries in
-            // both texts.
-            let start = (0..=index).rev().find(|&at| a.is_char_boundary(at));
-            return Difference::Characters(start.unwrap_or(0));
-        }
-        at = end;
-    }
-    Difference::Ascii(left.len().cmp(&right.len()))
-}
-
-/// The order of [`compare_text`] for texts with characters outside ASCII.
-fn compare_folded(a: &str, b: &str) -> Ordering {
-    fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
-        folded(text).filter(|c| !is_kana_mark(*c)).map(base_letter)
-    }
-    /// The marks of kana become the largest characters, so that a kana sorts
-    /// before the same one with a mark whatever follows.
-    fn marks_last(text: &str) -> impl Iterator<Item = char> + '_ {
-        folded(text).map(|c| match c {
-            '\u{3099}' => '\u{10fffe}',
-            '\u{309a}' => char::MAX,
-            _ => c,
-        })
-    }
-    letters(a)
-        .cmp(letters(b))
-        .then_with(|| marks_last(a).cmp(marks_last(b)))
-}
-
-/// Whether `c` is the combining mark of a voiced or semi-voiced kana.
-fn is_kana_mark(c: char) -> bool {
-    matches!(c, '\u{3099}' | '\u{309a}')
-}
-
-/// The characters of `text` after [`fold_character`].
-fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars().flat_map(|c| {
-        let (first, rest) = fold_character(c);
-        std::iter::once(first).chain(rest.iter().copied())
-    })
-}
-
-/// What Excel compares `c` as: the first character and the rest.
-///
-/// Besides the differences that [`fold_simple`] ignores, the sharp s is "ss", a
-/// Latin ligature its letters, and a voiced kana its base and a combining mark,
-/// as in half-width text.
-fn fold_character(c: char) -> (char, &'static [char]) {
-    const VOICED: &[char] = &['\u{3099}'];
-    const SEMI_VOICED: &[char] = &['\u{309a}'];
-    let c = fold_simple(c);
-    match c {
-        '\u{df}' => ('s', &['s']),
-        '\u{fb00}' => ('f', &['f']),
-        '\u{fb01}' => ('f', &['i']),
-        '\u{fb02}' => ('f', &['l']),
-        '\u{fb03}' => ('f', &['f', 'i']),
-        '\u{fb04}' => ('f', &['f', 'l']),
-        '\u{fb05}' | '\u{fb06}' => ('s', &['t']),
-        // From カ to ヂ the voiced kana have the even code points, from ヅ to
-        // ド the odd ones, and from ハ to ポ every base has two of them.
-        '\u{30ac}'..='\u{30c2}' if u32::from(c).is_multiple_of(2) => (before(c, 1), VOICED),
-        '\u{30c5}' | '\u{30c7}' | '\u{30c9}' => (before(c, 1), VOICED),
-        '\u{30cf}'..='\u{30dd}' => match (u32::from(c) - 0x30cf) % 3 {
-            1 => (before(c, 1), VOICED),
-            2 => (before(c, 2), SEMI_VOICED),
-            _ => (c, &[]),
-        },
-        '\u{30f4}' => ('ウ', VOICED),
-        '\u{30f7}'..='\u{30fa}' => (before(c, 8), VOICED),
-        '\u{30fe}' => (before(c, 1), VOICED),
-        _ => (c, &[]),
-    }
-}
-
-/// The one character that Excel compares `c` as where characters are compared
-/// one by one, in exact lookups, wildcards, and SEARCH: without letter case,
-/// width, the difference between hiragana and katakana, and that between small
-/// and large kana.
-pub(crate) fn fold_simple(c: char) -> char {
-    /// The large full-width forms of U+FF61 to U+FF9F.
-    const WIDE: [char; 63] = [
-        '。', '「', '」', '、', '・', 'ヲ', 'ア', 'イ', 'ウ', 'エ', 'オ', 'ヤ', 'ユ', 'ヨ', 'ツ',
-        'ー', 'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ',
-        'ソ', 'タ', 'チ', 'ツ', 'テ', 'ト', 'ナ', 'ニ', 'ヌ', 'ネ', 'ノ', 'ハ', 'ヒ', 'フ', 'ヘ',
-        'ホ', 'マ', 'ミ', 'ム', 'メ', 'モ', 'ヤ', 'ユ', 'ヨ', 'ラ', 'リ', 'ル', 'レ', 'ロ', 'ワ',
-        'ン', '\u{3099}', '\u{309a}',
-    ];
-    /// The narrow forms of U+FFE0 to U+FFE6.
-    const SIGNS: [char; 7] = ['¢', '£', '¬', '¯', '¦', '¥', '₩'];
-    /// The large forms of U+31F0 to U+31FF.
-    const LARGE: [char; 16] = [
-        'ク', 'シ', 'ス', 'ト', 'ヌ', 'ハ', 'ヒ', 'フ', 'ヘ', 'ホ', 'ム', 'ラ', 'リ', 'ル', 'レ',
-        'ロ',
-    ];
-    let c = match c {
-        '\u{3041}'..='\u{3096}' => char::from_u32(u32::from(c) + 0x60).unwrap_or(c),
-        _ => c,
-    };
-    let from = |first: u32| (u32::from(c) - first) as usize;
-    match c {
-        '\u{3000}' => ' ',
-        'ァ' => 'ア',
-        'ィ' => 'イ',
-        'ゥ' => 'ウ',
-        'ェ' => 'エ',
-        'ォ' => 'オ',
-        'ッ' => 'ツ',
-        'ャ' => 'ヤ',
-        'ュ' => 'ユ',
-        'ョ' => 'ヨ',
-        'ヮ' => 'ワ',
-        'ヵ' => 'カ',
-        'ヶ' => 'ケ',
-        '\u{31f0}'..='\u{31ff}' => LARGE[from(0x31f0)],
-        '\u{ff01}'..='\u{ff5e}' => before(c, 0xfee0).to_ascii_lowercase(),
-        '\u{ff61}'..='\u{ff9f}' => WIDE[from(0xff61)],
-        '\u{ffe0}'..='\u{ffe6}' => SIGNS[from(0xffe0)],
-        _ => fold_case(c),
-    }
-}
-
-/// The character `offset` code points before `c`.
-fn before(c: char, offset: u32) -> char {
-    char::from_u32(u32::from(c) - offset).unwrap_or(c)
-}
-
-/// The unaccented letter of the folded `c` in Latin-1 and Latin Extended-A, or
-/// `c` itself.
-fn base_letter(c: char) -> char {
-    match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
-        'ď' => 'd',
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
-        'ĥ' => 'h',
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'İ' => 'i',
-        'ĵ' => 'j',
-        'ķ' => 'k',
-        'ĺ' | 'ļ' | 'ľ' => 'l',
-        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
-        'ò'..='ö' | 'ō' | 'ŏ' | 'ő' => 'o',
-        'ŕ' | 'ŗ' | 'ř' => 'r',
-        'ś' | 'ŝ' | 'ş' | 'š' => 's',
-        'ţ' | 'ť' => 't',
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-        'ŵ' => 'w',
-        'ý' | 'ÿ' | 'ŷ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        _ => c,
-    }
-}
-
-/// The Unicode simple case folding of `c`.
-///
-/// Lowercasing the uppercase form also joins characters that share only an
-/// uppercase form, such as the two lowercase sigmas and the long s.
-/// Characters whose case mapping is longer than one character fold to
-/// themselves or their lowercase form, as simple folding defines.
-fn fold_case(c: char) -> char {
-    fn single(mut mapped: impl Iterator<Item = char>) -> Option<char> {
-        let first = mapped.next()?;
-        mapped.next().is_none().then_some(first)
-    }
-    if c.is_ascii() {
-        return c.to_ascii_lowercase();
-    }
-    // The dotless i shares its uppercase form with i but does not fold to it.
-    if c == '\u{131}' {
-        return c;
-    }
-    let upper = single(c.to_uppercase()).unwrap_or(c);
-    single(upper.to_lowercase()).unwrap_or(c)
-}
-
 /// A cell coordinate used as a node in the dependency graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CellCoord {
@@ -3040,6 +3166,9 @@ struct SheetFormulaIndex {
     cells: Vec<(u32, u32, u32)>,
     /// `(col, start, end)` slice of `cells` for each column holding formulas.
     columns: Vec<(u32, usize, usize)>,
+    /// The cells of the array formulas over several cells, which are not in
+    /// `cells`, with the index of each formula.
+    arrays: FilledCells<u32>,
 }
 
 impl SheetFormulaIndex {
@@ -3048,6 +3177,29 @@ impl SheetFormulaIndex {
             .binary_search_by(|&(c, r, _)| (c, r).cmp(&(col, row)))
             .ok()
             .map(|pos| self.cells[pos].2)
+    }
+
+    /// Calls `visit` with every array formula over several cells that fills a cell
+    /// of `area`. Charges one unit each to `budget`, and one for every 64 areas that
+    /// the search compared.
+    fn visit_arrays(
+        &self,
+        area: CellArea,
+        budget: Option<&FormulaBudget>,
+        mut visit: impl FnMut(u32),
+    ) -> Result<()> {
+        if self.arrays.is_empty() {
+            return Ok(());
+        }
+        let mut found = 0_u64;
+        let compared = self.arrays.visit(area, |&(_, formula)| {
+            found += 1;
+            visit(formula);
+        });
+        match budget {
+            Some(budget) => budget.charge_dependency_edges(found + compared / 64),
+            None => Ok(()),
+        }
     }
 }
 
@@ -3103,6 +3255,13 @@ fn visit_precedents<'e>(
                     visit(Precedent::Range(start.sheet.as_deref(), area))?;
                 }
             }
+            Expr::SheetSpan(span) => {
+                if let Some(area) = range_area(&span.start, &span.end) {
+                    for sheet in span.sheets().unwrap_or_default() {
+                        visit(Precedent::Range(Some(sheet), area))?;
+                    }
+                }
+            }
             Expr::Function { name, args } => {
                 functions::reads::push_argument_reads(name, args, stack);
             }
@@ -3113,7 +3272,7 @@ fn visit_precedents<'e>(
                 stack.push(ArgumentRead::Value(right));
                 stack.push(ArgumentRead::Value(left));
             }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) | Expr::NameValue(operand) => {
                 stack.push(ArgumentRead::Value(operand));
             }
             Expr::Call { callee, args } => {
@@ -3171,8 +3330,19 @@ fn visit_formula_dependencies<'e>(
         }
         match precedent {
             Precedent::Cell(sheet, col, row) => {
-                if let Some(found) = sheet_index(sheet).and_then(|index| index.find(col, row)) {
+                let Some(sheet_index) = sheet_index(sheet) else {
+                    return Ok(());
+                };
+                if let Some(found) = sheet_index.find(col, row) {
                     visit(found);
+                } else {
+                    let cell = CellArea {
+                        min_col: col,
+                        min_row: row,
+                        max_col: col,
+                        max_row: row,
+                    };
+                    sheet_index.visit_arrays(cell, budget, &mut visit)?;
                 }
             }
             Precedent::Range(sheet, area) | Precedent::Selection(sheet, area) => {
@@ -3197,6 +3367,7 @@ fn visit_formula_dependencies<'e>(
                         visit(found);
                     }
                 }
+                sheet_index.visit_arrays(area, budget, &mut visit)?;
             }
         }
         Ok(())
@@ -3220,13 +3391,18 @@ fn visit_formula_dependencies<'e>(
 /// possible: when one reads a cell before its turn, the evaluator calculates
 /// that cell, or finds the cycle if there is one. Any other cycle and duplicate
 /// coordinates return [`Error::CircularReference`].
+///
+/// `filled_area` gives the cells of the formula at an index when it is an array
+/// formula over several cells. No two of these areas share a cell. Every formula that
+/// reads one of the cells follows the array formula.
 pub(crate) fn order_formula_cells(
     formula_cells: &[(CellCoord, Expr)],
+    filled_area: impl Fn(usize) -> Option<CellArea>,
     budget: &FormulaBudget,
 ) -> Result<Vec<usize>> {
     let count = formula_cells.len();
     let cell = |idx: usize| &formula_cells[idx];
-    let (mut order, selecting) = order_cells(count, cell, Follow::Possible, budget)?;
+    let (mut order, selecting) = order_cells(count, cell, &filled_area, Follow::Possible, budget)?;
     if order.len() == count {
         return Ok(order);
     }
@@ -3248,7 +3424,8 @@ pub(crate) fn order_formula_cells(
         .map_err(|_| ordering_allocation_error())?;
     rest.extend((0..count).filter(|&idx| !is_ordered[idx]));
     let cell = |position: usize| &formula_cells[rest[position]];
-    let (tail, _) = order_cells(rest.len(), cell, Follow::Certain, budget)?;
+    let filled_area = |position: usize| filled_area(rest[position]);
+    let (tail, _) = order_cells(rest.len(), cell, filled_area, Follow::Certain, budget)?;
     if tail.len() != rest.len() {
         return Err(ordering_cycle());
     }
@@ -3269,16 +3446,28 @@ fn ordering_cycle() -> Error {
 fn order_cells<'c>(
     count: usize,
     formula_cell: impl Fn(usize) -> &'c (CellCoord, Expr),
+    filled_area: impl Fn(usize) -> Option<CellArea>,
     follow: Follow,
     budget: &FormulaBudget,
 ) -> Result<(Vec<usize>, Vec<usize>)> {
     let formula_cells = || (0..count).map(&formula_cell).enumerate();
 
-    let mut by_sheet: HashMap<&str, Vec<(u32, u32, u32)>> = HashMap::new();
+    /// The formula cells of a sheet, and the array formulas over several cells.
+    type Formulas = (Vec<(u32, u32, u32)>, Vec<(CellArea, u32)>);
+
+    let mut by_sheet: HashMap<&str, Formulas> = HashMap::new();
     for (idx, (coord, _)) in formula_cells() {
+        let filled = filled_area(idx);
         let idx = u32::try_from(idx)
             .map_err(|_| Error::Internal("too many formula cells to order".to_string()))?;
-        let cells = by_sheet.entry(coord.sheet.as_str()).or_default();
+        let (cells, arrays) = by_sheet.entry(coord.sheet.as_str()).or_default();
+        if let Some(area) = filled {
+            arrays
+                .try_reserve(1)
+                .map_err(|_| ordering_allocation_error())?;
+            arrays.push((area, idx));
+            continue;
+        }
         cells
             .try_reserve(1)
             .map_err(|_| ordering_allocation_error())?;
@@ -3288,7 +3477,7 @@ fn order_cells<'c>(
     index
         .try_reserve(by_sheet.len())
         .map_err(|_| ordering_allocation_error())?;
-    for (sheet, mut cells) in by_sheet {
+    for (sheet, (mut cells, arrays)) in by_sheet {
         cells.sort_unstable();
         if cells
             .windows(2)
@@ -3307,7 +3496,12 @@ fn order_cells<'c>(
             columns.push((col, start, end));
             start = end;
         }
-        index.insert(sheet, SheetFormulaIndex { cells, columns });
+        let sheet_index = SheetFormulaIndex {
+            cells,
+            columns,
+            arrays: FilledCells::new(arrays),
+        };
+        index.insert(sheet, sheet_index);
     }
 
     // First pass: charge the work and count edges in both directions.
@@ -3538,6 +3732,14 @@ mod tests {
     use crate::formula::budget::{FormulaBudget, FormulaLimits};
     use crate::formula::parser::parse_formula;
 
+    /// [`super::order_formula_cells`] for formulas that fill one cell each.
+    fn order_formula_cells(
+        formula_cells: &[(CellCoord, Expr)],
+        budget: &FormulaBudget,
+    ) -> Result<Vec<usize>> {
+        super::order_formula_cells(formula_cells, |_| None, budget)
+    }
+
     fn make_snapshot() -> CellSnapshot {
         CellSnapshot::new("Sheet1".to_string())
     }
@@ -3556,7 +3758,7 @@ mod tests {
     }
 
     #[test]
-    fn string_comparison_matches_lowercased_copies() {
+    fn equal_texts_are_equal_in_lowercase() {
         let words = [
             "",
             "a",
@@ -3583,8 +3785,9 @@ mod tests {
                     compare_values(
                         &CellValue::String(left.to_string()),
                         &CellValue::String(right.to_string())
-                    ),
-                    left.to_lowercase().cmp(&right.to_lowercase()),
+                    )
+                    .is_eq(),
+                    left.to_lowercase() == right.to_lowercase(),
                     "{left:?} vs {right:?}"
                 );
             }
@@ -3592,7 +3795,7 @@ mod tests {
     }
 
     #[test]
-    fn long_string_comparison_matches_lowercased_copies() {
+    fn long_equal_texts_are_equal_in_lowercase() {
         const CHARS: [char; 10] = ['a', 'A', 'b', 'B', 'Z', '_', '[', '0', '\u{e9}', '\u{212a}'];
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = move |bound: u64| {
@@ -3625,15 +3828,13 @@ mod tests {
                 _ => {}
             }
             let right: String = right.into_iter().collect();
-            // The accent counts only where nothing else differs.
-            let key = |text: &str| {
-                let text = text.to_lowercase();
-                (text.replace('\u{e9}', "e"), text)
-            };
             for (a, b) in [(&left, &right), (&right, &left)] {
+                let (first, second) = (CellValue::String(a.clone()), CellValue::String(b.clone()));
+                let order = compare_values(&first, &second);
+                assert_eq!(order, compare_values(&second, &first).reverse());
                 assert_eq!(
-                    compare_values(&CellValue::String(a.clone()), &CellValue::String(b.clone())),
-                    key(a).cmp(&key(b)),
+                    order.is_eq(),
+                    a.to_lowercase() == b.to_lowercase(),
                     "{a:?} vs {b:?}"
                 );
             }
@@ -4597,10 +4798,14 @@ mod tests {
             "INDEX(A1,1)",
         ] {
             let expr = parse_formula(formula).unwrap();
-            assert_eq!(unsupported_reason(&expr, false), None, "{formula}");
+            assert_eq!(
+                scalar_support(&expr, false, Unknown::Reject),
+                Ok(Cells::Direct),
+                "{formula}"
+            );
         }
         for (formula, reason) in [
-            ("1+(-SUM(_xlfn.XLOOKUP(1,A1,B1)))", "unknown function"),
+            ("1+(-SUM(_xlfn.WEBSERVICE(A1)))", "unknown function"),
             ("SUM(1,Rate,#NAME?)", "defined name"),
             ("COUNTIF(Sheet1!Rate1,1)", "defined name"),
             ("MATCH(1,A1+0,0)", "array evaluation"),
@@ -4608,7 +4813,11 @@ mod tests {
             ("IRR(A1:A3+B1)", "array evaluation"),
         ] {
             let expr = parse_formula(formula).unwrap();
-            assert_eq!(unsupported_reason(&expr, false), Some(reason), "{formula}");
+            assert_eq!(
+                scalar_support(&expr, false, Unknown::Reject),
+                Err(reason),
+                "{formula}"
+            );
         }
         let outside = |col: &str, row| {
             Expr::CellRef(CellReference {
@@ -4621,8 +4830,8 @@ mod tests {
         };
         for expr in [outside("RATE", 1), outside("A", 0), outside("A", 1_048_577)] {
             assert_eq!(
-                unsupported_reason(&expr, false),
-                Some("defined name or reference outside the grid")
+                scalar_support(&expr, false, Unknown::Reject),
+                Err("defined name or reference outside the grid")
             );
         }
     }

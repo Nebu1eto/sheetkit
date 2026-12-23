@@ -303,14 +303,14 @@ fn output_limit_error(error: sheetkit_core::error::Error) -> (u64, u64) {
 #[test]
 fn excel_sized_text_results_fit_one_value() {
     let wb = untrusted_workbook();
-    // 32,767 characters is Excel's cell maximum; these take 3 and 4 bytes
-    // per character in UTF-8.
+    // 32,767 UTF-16 units is Excel's maximum; these characters take 3 bytes per
+    // unit and 4 bytes per two units in UTF-8.
     for (formula, bytes) in [
         ("REPT(\"x\",32767)", 32_767),
         ("REPT(\"\u{AC00}\",32767)", 3 * 32_767),
         (
-            "SUBSTITUTE(REPT(\"a\",32767),\"a\",\"\u{1F600}\")",
-            4 * 32_767,
+            "SUBSTITUTE(REPT(\"a\",16383),\"a\",\"\u{1F600}\")",
+            4 * 16_383,
         ),
     ] {
         match wb.evaluate_formula(SHEET, formula).unwrap() {
@@ -321,86 +321,99 @@ fn excel_sized_text_results_fit_one_value() {
 }
 
 #[test]
-fn one_text_value_is_capped_at_the_per_formula_output_default() {
-    let cap = FormulaLimits::secure_default().per_formula_output_bytes;
-    assert_eq!(cap, 1024 * 1024);
+fn one_text_value_is_capped_at_the_per_formula_output_limit() {
+    // No text value reaches the default: 32,767 units take at most 98,301 bytes.
+    let default = FormulaLimits::secure_default().per_formula_output_bytes;
+    assert_eq!(default, 1024 * 1024);
+    let cap = 60_000;
+    let limits = FormulaLimits {
+        per_formula_output_bytes: cap,
+        ..FormulaLimits::secure_default()
+    };
+    let exact = "SUBSTITUTE(REPT(\"a\",20000),\"a\",\"\u{AC00}\")";
+    let more = "SUBSTITUTE(REPT(\"a\",20000)&\"c\",\"a\",\"\u{AC00}\")";
     let wb = untrusted_workbook();
-    // 64 replacements of 16,384 bytes make exactly 1 MiB.
-    let exact = wb
-        .evaluate_formula(SHEET, "SUBSTITUTE(REPT(\"a\",64),\"a\",REPT(\"b\",16384))")
+    let text = wb
+        .evaluate_formula_with_limits(SHEET, exact, limits)
         .unwrap();
-    assert_eq!(exact, CellValue::String("b".repeat(cap as usize)));
+    assert_eq!(text, CellValue::String("\u{AC00}".repeat(20_000)));
     let error = wb
-        .evaluate_formula(
-            SHEET,
-            "SUBSTITUTE(REPT(\"a\",64)&\"c\",\"a\",REPT(\"b\",16384))",
-        )
+        .evaluate_formula_with_limits(SHEET, more, limits)
         .unwrap_err();
     assert_eq!(output_limit_error(error), (cap, cap + 1));
 
     // A calculation stops at the same value instead of caching it.
     let mut wb = untrusted_workbook();
-    formula(
-        &mut wb,
-        "A1",
-        "SUBSTITUTE(REPT(\"a\",64)&\"c\",\"a\",REPT(\"b\",16384))",
-    );
-    let error = wb.calculate_all().unwrap_err();
+    formula(&mut wb, "A1", more);
+    let error = wb.calculate_all_with_limits(limits).unwrap_err();
     assert_eq!(output_limit_error(error), (cap, cap + 1));
 }
 
 #[test]
-fn joining_text_is_capped_at_the_per_formula_output_default() {
-    let cap = FormulaLimits::secure_default().per_formula_output_bytes;
+fn joining_text_is_capped_at_the_per_formula_output_limit() {
+    let cap = 60_000;
+    let limits = FormulaLimits {
+        per_formula_output_bytes: cap,
+        ..FormulaLimits::secure_default()
+    };
     let mut wb = untrusted_workbook();
-    set(&mut wb, "A1", "x".repeat(32_767));
-    let args = |count: usize| vec!["A1"; count].join(",");
-    // 32 copies fit in 1 MiB; 33 do not.
+    set(&mut wb, "A1", "\u{AC00}".repeat(10_000));
     match wb
-        .evaluate_formula(SHEET, &format!("CONCAT({})", args(32)))
+        .evaluate_formula_with_limits(SHEET, "CONCAT(A1,A1)", limits)
         .unwrap()
     {
-        CellValue::String(text) => assert_eq!(text.len(), 32 * 32_767),
+        CellValue::String(text) => assert_eq!(text.len(), 60_000),
         value => panic!("CONCAT should return text, got {value:?}"),
     }
     for formula in [
-        format!("CONCAT({})", args(33)),
-        format!("CONCATENATE({})", args(33)),
-        format!("CONCAT({})&A1", args(32)),
+        "CONCAT(A1,A1,A1)",
+        "CONCATENATE(A1,A1,A1)",
+        "CONCAT(A1,A1)&A1",
     ] {
-        let error = wb.evaluate_formula(SHEET, &formula).unwrap_err();
-        assert_eq!(output_limit_error(error), (cap, 33 * 32_767), "{formula}");
+        let error = wb
+            .evaluate_formula_with_limits(SHEET, formula, limits)
+            .unwrap_err();
+        assert_eq!(output_limit_error(error), (cap, 90_000), "{formula}");
     }
 }
 
 #[test]
 fn self_substitution_is_refused_before_allocation() {
-    // 32,767 replacements of 32,767 bytes would build a 1 GiB string.
+    // 32,767 replacements of 32,767 bytes would build a 1 GiB string. Excel gives
+    // #VALUE!, and so does every one of many such formulas, soon.
     let mut wb = untrusted_workbook();
     set(&mut wb, "A1", "x".repeat(32_767));
-    let error = wb
-        .evaluate_formula(SHEET, "SUBSTITUTE(A1,\"x\",A1)")
-        .unwrap_err();
-    let (limit, observed) = output_limit_error(error);
-    assert_eq!(limit, 1024 * 1024);
-    assert_eq!(observed, 32_767 * 32_767);
+    for row in 1..=1_000 {
+        formula(&mut wb, &format!("B{row}"), "SUBSTITUTE(A1,\"x\",A1)");
+    }
+    let start = std::time::Instant::now();
+    wb.calculate_all().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+    assert_eq!(
+        result(&wb, "B1000"),
+        CellValue::Error("#VALUE!".to_string())
+    );
 }
 
 #[test]
-fn string_churn_stops_at_the_cumulative_output_default() {
-    // Each formula builds and discards a value just under 1 MiB, so it
-    // holds almost nothing, but 1,100 of them produce more than 1 GiB.
+fn string_churn_stops_at_the_cumulative_output_limit() {
+    // Each formula builds and discards a value, so it holds almost nothing, but
+    // all of them produce more than the limit.
+    let cap = 64 * 1024 * 1024;
+    let limits = FormulaLimits {
+        operation_output_bytes: cap,
+        ..FormulaLimits::secure_default()
+    };
+    let default = FormulaLimits::secure_default().operation_output_bytes;
+    assert_eq!(default, 1024 * 1024 * 1024);
     let mut wb = untrusted_workbook();
     for row in 1..=1_100 {
-        formula(
-            &mut wb,
-            &format!("A{row}"),
-            "LEN(SUBSTITUTE(REPT(\"a\",32),\"a\",REPT(\"b\",32767)))",
-        );
+        let text = "LEN(SUBSTITUTE(REPT(\"a\",32767),\"a\",\"\u{AC00}\"))";
+        formula(&mut wb, &format!("A{row}"), text);
     }
-    let error = wb.calculate_all().unwrap_err();
+    let error = wb.calculate_all_with_limits(limits).unwrap_err();
     let (limit, observed) = output_limit_error(error);
-    assert_eq!(limit, 1024 * 1024 * 1024);
+    assert_eq!(limit, cap);
     assert!(observed > limit);
     // Nothing was cached.
     assert!(matches!(

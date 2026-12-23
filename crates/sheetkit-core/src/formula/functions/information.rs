@@ -114,6 +114,7 @@ pub fn fn_error_type(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
                 "#NAME?" => 5.0,
                 "#NUM!" => 6.0,
                 "#N/A" => 7.0,
+                "#CALC!" => 14.0,
                 _ => return Ok(CellValue::Error("#N/A".to_string())),
             };
             Ok(CellValue::Number(code))

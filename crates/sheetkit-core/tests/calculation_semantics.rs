@@ -306,17 +306,21 @@ fn a_formula_without_a_cached_value_becomes_an_error() {
         r#"
 <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOSUCH(1)</f></c><c r="C1"><f>B1+1</f></c></row>
 <row r="2"><c r="B2"><f>Twice(1)(2)</f></c><c r="C2"><f>SUM(B2,A1)</f></c></row>
-<row r="3"><c r="B3"><f>IFERROR(NOSUCH(1),4)</f></c><c r="C3"><f>B3+1</f></c></row>"#,
+<row r="3"><c r="B3"><f>IFERROR(NOSUCH(1),4)</f></c><c r="C3"><f>B3+1</f></c></row>
+<row r="4"><c r="B4"><f>ISBLANK(IF({1;1},A1:A2))</f></c><c r="C4"><f>SUM(B4,A1)</f></c></row>"#,
     );
     check(
         &mut wb,
         &[
             ("B1", error("#NAME?")),
             ("C1", error("#NAME?")),
-            ("B2", error("#VALUE!")),
-            ("C2", error("#VALUE!")),
+            ("B2", error("#NAME?")),
+            ("C2", error("#NAME?")),
             ("B3", number(4.0)),
             ("C3", number(5.0)),
+            // Nobody knows Excel's result.
+            ("B4", error("#VALUE!")),
+            ("C4", error("#VALUE!")),
         ],
     );
 }

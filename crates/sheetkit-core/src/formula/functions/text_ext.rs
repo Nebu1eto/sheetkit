@@ -141,19 +141,23 @@ fn fn_char(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// CODE(text) - the code of the first character, the reverse of CHAR: in
 /// Windows-1252 on every computer, with the control characters U+0081, U+008D,
-/// U+008F, U+0090, and U+009D for the codes that are undefined there. A
-/// character that is not in the set gives 63, the code of the question mark.
+/// U+008F, U+0090, and U+009D for the codes that are undefined there. The result
+/// for a character that is not in the set is not known.
 fn fn_code(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CODE", args, 1, 1)?;
     let text = text_of(&args[0], ctx)?;
     let character = text.chars().next().ok_or_else(value_error)?;
     let code = match u32::from(character) {
-        code @ (0..=127 | 160..=255) => code,
+        code @ (0..=127 | 160..=255) => Some(code),
         _ => (128..)
             .zip(WINDOWS_1252)
             .find(|&(_, listed)| listed == character)
-            .map_or(63, |(code, _)| code),
+            .map(|(code, _)| code),
     };
+    // The code depends on the language of the computer that Excel runs on.
+    let code = code.ok_or_else(|| {
+        ctx.cannot_calculate("the CODE of a character that Windows-1252 does not have")
+    })?;
     Ok(CellValue::Number(f64::from(code)))
 }
 
@@ -845,17 +849,27 @@ impl Joined<'_> {
 
     /// Adds `count` blank cells.
     fn push_blanks(&mut self, count: u64, ctx: &Evaluator) -> Result<()> {
-        if self.delimiter_units == 0 {
-            self.count = self.count.saturating_add(count);
+        // The numbers of the delimiters in front of these texts; the first text of
+        // all has none.
+        let start = self.count.saturating_sub(1);
+        self.count = self.count.saturating_add(count);
+        let end = self.count.saturating_sub(1);
+        if self.delimiter_units == 0 || start >= end {
             return Ok(());
         }
-        let rounds = count.saturating_sub(1) / self.delimiters.len();
+        let delimiters = self.delimiters;
+        let length = delimiters.len();
+        let rounds = (end - start) / length;
         if rounds.saturating_mul(self.delimiter_units as u64) > MAX_TEXT_UNITS as u64 {
             return Err(value_error());
         }
-        ctx.charge_evaluation_work(count)?;
-        for _ in 0..count {
-            self.push("", ctx)?;
+        for round in start / length..=(end - 1) / length {
+            for (offset, delimiter) in delimiters.non_empty() {
+                ctx.charge_evaluation_work(1)?;
+                if (start..end).contains(&(round * length + offset)) {
+                    self.append(&coerce_to_string(delimiter), ctx)?;
+                }
+            }
         }
         Ok(())
     }
@@ -888,6 +902,9 @@ fn fn_textjoin(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let mut views = Vec::with_capacity(args.len() - 2);
     for arg in &args[2..] {
         views.push(joined_values(arg, ctx)?);
+    }
+    for view in views.iter().chain([&delimiters]) {
+        ctx.charge_evaluation_work(view.non_empty().count() as u64)?;
     }
     let mut delimiter_units = 0_usize;
     for (_, value) in delimiters.non_empty() {

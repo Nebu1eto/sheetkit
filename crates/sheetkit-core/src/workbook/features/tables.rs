@@ -104,47 +104,59 @@ impl Workbook {
     ///
     /// Returns metadata for each table associated with the given sheet.
     pub fn get_tables(&self, sheet: &str) -> Result<Vec<crate::table::TableInfo>> {
-        let _scope = self.aux_parse_scope();
-        use crate::workbook::aux::AuxCategory;
-
         let sheet_idx = self.sheet_index(sheet)?;
-        let mut tables = self.tables.clone();
+        let tables = self.all_tables()?;
+        let infos = tables
+            .iter()
+            .filter(|(_, idx)| *idx == sheet_idx)
+            .map(|(table_xml, _)| crate::table::table_xml_to_info(table_xml))
+            .collect();
+        Ok(infos)
+    }
 
-        let resolve_table_sheet_idx = |table_path: &str| -> Option<usize> {
-            for (idx, rels) in &self.worksheet_rels {
-                for rel in &rels.relationships {
-                    if rel.rel_type != rel_types::TABLE {
-                        continue;
-                    }
-                    let resolved =
-                        resolve_relationship_target(&self.sheet_part_path(*idx), &rel.target);
-                    if resolved == table_path {
-                        return Some(*idx);
-                    }
-                }
-            }
-            None
+    /// Every table of the workbook with the index of its sheet. Parts that a
+    /// deferred open has not read yet are parsed.
+    pub(crate) fn all_tables(
+        &self,
+    ) -> Result<Vec<(std::borrow::Cow<'_, sheetkit_xml::table::TableXml>, usize)>> {
+        use crate::workbook::aux::AuxCategory;
+        use std::borrow::Cow;
+
+        let _scope = self.aux_parse_scope();
+        let tables = self.tables.iter();
+        let mut tables: Vec<_> = tables
+            .map(|(_, table_xml, idx)| (Cow::Borrowed(table_xml), *idx))
+            .collect();
+        let Some(entries) = self.deferred_parts.entries(AuxCategory::Tables) else {
+            return Ok(tables);
         };
 
-        if let Some(entries) = self.deferred_parts.entries(AuxCategory::Tables) {
-            for (path, bytes) in entries {
-                if tables.iter().any(|(existing, _, _)| existing == path) {
-                    continue;
-                }
-                let table_xml: sheetkit_xml::table::TableXml =
-                    crate::workbook::aux::parse_aux_xml(path, bytes)?;
-                if let Some(idx) = resolve_table_sheet_idx(path) {
-                    tables.push((path.clone(), table_xml, idx));
+        let read: HashSet<&str> = self
+            .tables
+            .iter()
+            .map(|(path, _, _)| path.as_str())
+            .collect();
+        let mut sheet_by_path: HashMap<String, usize> = HashMap::new();
+        for (idx, rels) in &self.worksheet_rels {
+            for rel in &rels.relationships {
+                if rel.rel_type == rel_types::TABLE {
+                    let path =
+                        resolve_relationship_target(&self.sheet_part_path(*idx), &rel.target);
+                    sheet_by_path.entry(path).or_insert(*idx);
                 }
             }
         }
-
-        let infos = tables
-            .iter()
-            .filter(|(_, _, idx)| *idx == sheet_idx)
-            .map(|(_, table_xml, _)| crate::table::table_xml_to_info(table_xml))
-            .collect();
-        Ok(infos)
+        for (path, bytes) in entries {
+            if read.contains(path.as_str()) {
+                continue;
+            }
+            let parse = sheetkit_xml::table::parse_table_xml;
+            let table_xml = crate::workbook::aux::parse_aux_part(path, bytes, parse)?;
+            if let Some(&idx) = sheet_by_path.get(path.as_str()) {
+                tables.push((Cow::Owned(table_xml), idx));
+            }
+        }
+        Ok(tables)
     }
 
     /// Delete a table from a sheet by name.

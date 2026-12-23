@@ -1,6 +1,7 @@
 //! AST types for parsed Excel formulas.
 
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
+use std::sync::Arc;
 
 use crate::cell::CellValue;
 use crate::formula::value::ArrayValue;
@@ -56,6 +57,15 @@ pub enum Expr {
     /// Call of the function that an expression gives
     /// (e.g., LAMBDA(x,x+1)(2), Sheet1!Name(2))
     Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// Structured reference to the cells of a table
+    /// (e.g., `Sales[Qty]`, `[@Qty]`, `Sales[[#Totals],[Qty]:[Price]]`)
+    TableRef(Box<TableReference>),
+    /// Reference to the same cells of several sheets (e.g., Jan:Mar!A1:B2)
+    SheetSpan(Box<SheetSpan>),
+    /// The formula that a defined name stands for, unless that is a single
+    /// reference or constant. Excel calculates it as an array formula. The parser
+    /// does not make this node.
+    NameValue(Box<Expr>),
 }
 
 impl Expr {
@@ -97,7 +107,7 @@ impl Expr {
                     stack.push((right, depth, 0));
                     stack.push((left, depth, chain));
                 }
-                Self::UnaryOp { operand, .. } | Self::Paren(operand) => {
+                Self::UnaryOp { operand, .. } | Self::Paren(operand) | Self::NameValue(operand) => {
                     stack.push((operand, depth.saturating_add(1), 0));
                 }
                 Self::ReferenceOp { left, right, .. } => {
@@ -129,35 +139,11 @@ impl Expr {
             Self::Array(_) => Some("an array constant"),
             Self::ReferenceOp { .. } => Some("an operator between references"),
             Self::Call { .. } => Some("a call of an expression"),
+            Self::TableRef(_) => Some("a structured reference"),
+            Self::SheetSpan(_) => Some("a reference to several sheets"),
+            Self::NameValue(_) => Some("the formula of a defined name"),
             _ => None,
         }
-    }
-
-    /// The first [`uncalculated_node`](Self::uncalculated_node) of the
-    /// formula.
-    pub(crate) fn uncalculated_syntax(&self) -> Option<&'static str> {
-        let mut stack = InlineStack::new(self);
-        stack.push(self);
-        while let Some(expr) = stack.pop() {
-            match expr {
-                Self::Function { args, .. } => {
-                    for arg in args {
-                        stack.push(arg);
-                    }
-                }
-                Self::BinaryOp { left, right, .. } => {
-                    stack.push(left);
-                    stack.push(right);
-                }
-                Self::UnaryOp { operand, .. } | Self::Paren(operand) => stack.push(operand),
-                expr => {
-                    if let Some(node) = expr.uncalculated_node() {
-                        return Some(node);
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Drops the tree with a loop instead of the recursive drop glue.
@@ -178,7 +164,7 @@ impl Expr {
                     }
                     next = Some(take_boxed(left));
                 }
-                Self::UnaryOp { operand, .. } | Self::Paren(operand) => {
+                Self::UnaryOp { operand, .. } | Self::Paren(operand) | Self::NameValue(operand) => {
                     next = Some(take_boxed(operand));
                 }
                 Self::Function { args, .. } if args.iter().any(owns_subtrees) => {
@@ -201,7 +187,8 @@ fn owns_subtrees(expr: &Expr) -> bool {
         | Expr::UnaryOp { .. }
         | Expr::Paren(_)
         | Expr::ReferenceOp { .. }
-        | Expr::Call { .. } => true,
+        | Expr::Call { .. }
+        | Expr::NameValue(_) => true,
         Expr::Function { args, .. } => args.iter().any(|arg| {
             matches!(
                 arg,
@@ -211,6 +198,7 @@ fn owns_subtrees(expr: &Expr) -> bool {
                     | Expr::Function { .. }
                     | Expr::ReferenceOp { .. }
                     | Expr::Call { .. }
+                    | Expr::NameValue(_)
             )
         }),
         _ => false,
@@ -329,6 +317,85 @@ pub struct CellReference {
     pub abs_row: bool,
     /// Optional sheet name (e.g., Sheet1!A1)
     pub sheet: Option<String>,
+}
+
+/// A structured reference to the cells of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TableReference {
+    /// The name of the table, or `None` for the table that holds the formula.
+    pub table: Option<String>,
+    /// The rows of the table.
+    pub rows: TableRows,
+    /// The first and the last column, the same for one column, or `None` for
+    /// every column. The names are without the apostrophes that escape them.
+    pub columns: Option<(String, String)>,
+}
+
+/// The rows of a table that a [`TableReference`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TableRows {
+    /// The whole table (#All)
+    All,
+    /// The rows between the headers and the totals (#Data, or none named)
+    Data,
+    /// The header row (#Headers)
+    Headers,
+    /// The totals row (#Totals)
+    Totals,
+    /// The headers and the data
+    HeadersAndData,
+    /// The data and the totals
+    DataAndTotals,
+    /// The row of the formula (#This Row, @)
+    ThisRow,
+}
+
+/// A reference to the same cells of every sheet from one to another.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SheetSpan {
+    /// The sheet written first.
+    pub first: String,
+    /// The sheet written last.
+    pub last: String,
+    /// The first cell on each sheet. It names no sheet itself.
+    pub start: CellReference,
+    /// The last cell on each sheet, which is `start` for one cell.
+    pub end: CellReference,
+    /// The sheets of the workbook and which of them are in the span.
+    sheets: Option<(Arc<[String]>, Range<usize>)>,
+}
+
+impl SheetSpan {
+    pub(crate) fn new(
+        first: String,
+        last: String,
+        start: CellReference,
+        end: CellReference,
+    ) -> Self {
+        Self {
+            first,
+            last,
+            start,
+            end,
+            sheets: None,
+        }
+    }
+
+    /// Records that the span consists of `range` of `sheets`, the sheets of the
+    /// workbook in their order.
+    pub(crate) fn resolve(&mut self, sheets: Arc<[String]>, range: Range<usize>) {
+        self.sheets = Some((sheets, range));
+    }
+
+    /// The sheets of the span in the order of the workbook, or `None` before
+    /// they are looked up there.
+    pub(crate) fn sheets(&self) -> Option<&[String]> {
+        let (sheets, range) = self.sheets.as_ref()?;
+        sheets.get(range.clone())
+    }
 }
 
 /// Binary operators.

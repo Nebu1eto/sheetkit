@@ -33,12 +33,12 @@ pub struct FormulaLimits {
     /// 32,768.
     pub per_formula_ast_nodes: u64,
     /// Memory one formula evaluation may hold in values copied from cells:
-    /// `size_of::<CellValue>()` bytes for every cell in the area of each
-    /// range it reads, empty cells included, plus the text bytes of every
-    /// cell value it reads, including cells read by formulas it evaluates
-    /// through references. The area is charged before any cell of the range
-    /// is read, and text before it is copied; exceeding it reports dimension
-    /// `retained_bytes`. Default 256 MiB; ceiling 4 GiB.
+    /// `size_of::<CellValue>()` bytes for every cell of each range it reads,
+    /// counted as for [`operation_range_cells`](Self::operation_range_cells),
+    /// plus the text bytes of every cell value it reads, including cells read by
+    /// formulas it evaluates through references. Text is charged before it is
+    /// copied; exceeding it reports dimension `retained_bytes`. Default 256 MiB;
+    /// ceiling 4 GiB.
     pub per_formula_read_bytes: u64,
     /// UTF-8 bytes of one text value that a formula builds: the result of the
     /// `&` operator, CONCAT, CONCATENATE, REPLACE, REPT, SUBSTITUTE, ADDRESS,
@@ -71,10 +71,12 @@ pub struct FormulaLimits {
     /// formulas of 16 nodes in roughly 2 to 3 GiB. Default 16,777,216;
     /// ceiling 67,108,864.
     pub operation_ast_nodes: u64,
-    /// Cells in the area of every range reference read during evaluation,
-    /// empty cells included and charged before any cell is read, and cells
-    /// targeted by a formula mutation. Default 268,435,456; ceiling
-    /// 4,294,967,296.
+    /// Cells of every range reference read during evaluation, charged before
+    /// their values are read, and cells targeted by a formula mutation. A
+    /// range of up to 65,536 cells counts with its whole area, blank cells
+    /// included. A larger one, such as `A:D`, counts with its used cells, the
+    /// stored rows in which it has none, and 64 for the read itself. Default
+    /// 268,435,456; ceiling 4,294,967,296.
     pub operation_range_cells: u64,
     /// Dependency-graph work during calculation: one unit per single-cell
     /// reference, per range reference, per formula column a range covers,
@@ -558,6 +560,16 @@ impl FormulaBudget {
         )
     }
 
+    /// Checks the number of nodes of a formula tree that grew after parsing.
+    pub(crate) fn check_nodes(&self, observed: u64) -> Result<()> {
+        self.check_local(
+            ResourceDimension::NodeCount,
+            self.limits.per_formula_ast_nodes,
+            observed,
+            ResourceStage::Parse,
+        )
+    }
+
     /// Checks that `count`, elements of arrays or areas of a reference, is at
     /// most `limit`.
     pub(crate) fn check_array_elements(&self, limit: u64, count: u64) -> Result<()> {
@@ -739,6 +751,7 @@ impl FormulaBudget {
 
     /// Charge `amount` bytes of cell values the current formula is about to
     /// hold, such as the slots of an expanded range.
+    #[inline(always)]
     pub(crate) fn charge_formula_read_bytes(&self, amount: u64) -> Result<()> {
         self.charge_counter(
             ResourceDimension::RetainedBytes,

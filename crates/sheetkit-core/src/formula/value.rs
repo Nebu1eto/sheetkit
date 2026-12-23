@@ -8,14 +8,18 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{
     ArrayConstant, BinaryOperator, CellReference, Expr, ReferenceOperator, ReleaseOnDrop,
-    UnaryOperator,
+    SheetSpan, UnaryOperator,
 };
 use crate::formula::eval::{
-    coerce_to_string, error_into_value, finite_number, function_value, normalize_zero,
-    range_allocation_error, range_area, spans_sheets, uncalculated_error, CellArea, Evaluator,
-    OccupiedCells, CELL_VALUE_SLOT_BYTES, RANGE_CELL_FRAME_WEIGHT,
+    blank_as_zero, coerce_to_string, error_into_value, finite_number, function_value, is_sum,
+    normalize_zero, range_allocation_error, range_area, spans_sheets, text_bytes,
+    uncalculated_error, CellArea, Evaluator, OccupiedCells, Unknown, CELL_VALUE_SLOT_BYTES,
+    RANGE_CELL_FRAME_WEIGHT,
 };
+use crate::formula::functions::lambda::{self, LambdaValue};
 use crate::formula::functions::lookup::area_range;
+use crate::formula::functions::reads::unwrapped;
+use crate::formula::functions::reference::{referred, Referred};
 use crate::formula::functions::{self, ArrayBody, Builtin, Parameter, Unions};
 use crate::utils::cell_ref::column_name_to_number;
 use crate::utils::constants::MAX_ROWS;
@@ -31,12 +35,15 @@ const MAX_WALKED_ELEMENTS: u64 = 1 << 26;
 pub(crate) const MAX_REFERENCE_AREAS: u64 = 1 << 14;
 
 /// What a part of a formula gives.
+#[derive(Clone)]
 pub(crate) enum Value {
     /// A value that a cell can hold; never a formula or rich text.
     Scalar(CellValue),
     Array(ArrayValue),
     /// Cells that nothing has read yet.
     Reference(Reference),
+    /// A function that LAMBDA made. No cell and no array can hold it.
+    Lambda(LambdaValue),
 }
 
 impl Value {
@@ -85,7 +92,7 @@ impl Mode {
 
 /// Counts the elements of an array as alive until it is dropped.
 #[derive(Debug)]
-struct Lease {
+pub(crate) struct Lease {
     live: Arc<AtomicU64>,
     count: u64,
 }
@@ -110,18 +117,25 @@ impl Drop for Lease {
 ///
 /// The last row that is stored stands for all rows after it as well. That way
 /// the array of a whole column holds the used rows and one blank row.
+///
+/// Clones share the elements until one of them is changed.
 #[derive(Debug, Clone)]
 pub(crate) struct ArrayValue {
     rows: usize,
     columns: usize,
-    /// Whole rows, at least one and at most `rows`.
+    elements: Arc<Elements>,
+}
+
+#[derive(Debug, Clone)]
+struct Elements {
+    /// Whole rows, at least one and at most as many as the array has.
     values: Vec<CellValue>,
     lease: Option<Lease>,
 }
 
 impl PartialEq for ArrayValue {
     fn eq(&self, other: &Self) -> bool {
-        (self.rows, self.columns, &self.values) == (other.rows, other.columns, &other.values)
+        (self.rows, self.columns, self.values()) == (other.rows, other.columns, other.values())
     }
 }
 
@@ -133,16 +147,19 @@ impl ArrayValue {
         (is_whole && values.len() / columns <= rows).then_some(Self {
             rows,
             columns,
-            values,
-            lease: None,
+            elements: Arc::new(Elements {
+                values,
+                lease: None,
+            }),
         })
     }
 
     /// Counts the stored elements in `live` as long as the array exists.
     pub(crate) fn leased(mut self, live: &Arc<AtomicU64>) -> Self {
-        let count = self.values.len() as u64;
+        let elements = Arc::make_mut(&mut self.elements);
+        let count = elements.values.len() as u64;
         live.fetch_add(count, Ordering::Relaxed);
-        self.lease = Some(Lease {
+        elements.lease = Some(Lease {
             live: live.clone(),
             count,
         });
@@ -159,33 +176,64 @@ impl ArrayValue {
 
     /// The number of rows that are stored; the last one repeats.
     pub(crate) fn stored_rows(&self) -> usize {
-        self.values.len() / self.columns
+        self.values().len() / self.columns
     }
 
     /// The stored values, row by row.
     pub(crate) fn values(&self) -> &[CellValue] {
-        &self.values
+        &self.elements.values
     }
 
+    /// The stored values to change, copied first when another array shares them.
+    /// A loop should ask for them once.
     pub(crate) fn values_mut(&mut self) -> &mut [CellValue] {
-        &mut self.values
+        &mut Arc::make_mut(&mut self.elements).values
     }
 
     /// The value at the 0-based `row` and `column`, which must exist.
     pub(crate) fn get(&self, row: usize, column: usize) -> &CellValue {
-        &self.values[row.min(self.stored_rows() - 1) * self.columns + column]
+        &self.values()[row.min(self.stored_rows() - 1) * self.columns + column]
+    }
+
+    /// The first `rows` rows and `columns` columns, at least one of each, or all
+    /// that there are. Frees the memory of the rest.
+    fn cut(mut self, rows: usize, columns: usize) -> Self {
+        let kept_columns = self.columns.min(columns).max(1);
+        let kept_rows = self.rows.min(rows).max(1);
+        if (kept_rows, kept_columns) == (self.rows, self.columns) {
+            return self;
+        }
+        let stored_rows = self.stored_rows().min(kept_rows);
+        let elements = Arc::make_mut(&mut self.elements);
+        elements.values.truncate(stored_rows * self.columns);
+        let mut position = 0;
+        elements.values.retain(|_| {
+            let is_kept = position % self.columns < kept_columns;
+            position += 1;
+            is_kept
+        });
+        elements.values.shrink_to_fit();
+        (self.rows, self.columns) = (kept_rows, kept_columns);
+        match elements.lease.take() {
+            Some(lease) => self.leased(&lease.live),
+            None => self,
+        }
     }
 
     /// The top-left value.
-    pub(crate) fn into_first(mut self) -> CellValue {
-        std::mem::take(&mut self.values[0])
+    pub(crate) fn into_first(self) -> CellValue {
+        match Arc::try_unwrap(self.elements) {
+            Ok(mut elements) => std::mem::take(&mut elements.values[0]),
+            Err(shared) => shared.values[0].clone(),
+        }
     }
 
     /// Every value row by row, the repeated ones included.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &CellValue> {
-        let last_row = &self.values[self.values.len() - self.columns..];
+        let values = self.values();
+        let last_row = &values[values.len() - self.columns..];
         let repeated = self.rows - self.stored_rows();
-        self.values
+        values
             .iter()
             .chain(std::iter::repeat_n(last_row, repeated).flatten())
     }
@@ -203,6 +251,9 @@ pub(crate) struct ReferenceArea {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reference {
     areas: Vec<ReferenceArea>,
+    /// Whether the areas are the same cells of consecutive sheets, written as one
+    /// reference such as `Jan:Mar!A1`.
+    spans_sheets: bool,
 }
 
 impl Reference {
@@ -215,6 +266,25 @@ impl Reference {
             }
             _ => Value::error("#REF!"),
         }
+    }
+
+    /// The cells of `span` on each of its sheets.
+    fn of_span(span: &SheetSpan) -> Result<Value> {
+        let (Some(sheets), Some(area)) = (span.sheets(), range_area(&span.start, &span.end)) else {
+            return Ok(Value::error("#REF!"));
+        };
+        let mut areas = Vec::new();
+        areas
+            .try_reserve_exact(sheets.len())
+            .map_err(|_| range_allocation_error())?;
+        areas.extend(sheets.iter().map(|sheet| ReferenceArea {
+            sheet: Some(sheet.clone()),
+            area,
+        }));
+        Ok(Value::Reference(Self {
+            areas,
+            spans_sheets: true,
+        }))
     }
 
     /// The reference that [`to_expr`](Self::to_expr) made `expr` from, or
@@ -266,6 +336,7 @@ impl Reference {
     pub(crate) fn single(sheet: Option<String>, area: CellArea) -> Self {
         Self {
             areas: vec![ReferenceArea { sheet, area }],
+            spans_sheets: false,
         }
     }
 
@@ -292,7 +363,10 @@ impl Reference {
 
     /// The reference to `areas`, or `None` when there are none.
     pub(crate) fn from_areas(areas: Vec<ReferenceArea>) -> Option<Self> {
-        (!areas.is_empty()).then_some(Self { areas })
+        (!areas.is_empty()).then_some(Self {
+            areas,
+            spans_sheets: false,
+        })
     }
 }
 
@@ -370,6 +444,38 @@ impl Operand {
         (row < array.rows && column < array.columns).then(|| array.get(row, column))
     }
 
+    /// What the cell in the 0-based `row` and `column` of the cells that an array
+    /// formula fills shows: #N/A where the result has no element, and 0 for a blank.
+    pub(crate) fn shown(&self, row: usize, column: usize) -> CellValue {
+        self.get(row, column)
+            .cloned()
+            .map_or_else(not_available, blank_as_zero)
+    }
+
+    /// The number of values that the operand stores.
+    pub(crate) fn stored_len(&self) -> u64 {
+        match self {
+            Self::Scalar(_) => 1,
+            Self::Array(array) => array.values().len() as u64,
+        }
+    }
+
+    /// The operand without the elements after the first `rows` rows and `columns`
+    /// columns.
+    fn cut(self, rows: usize, columns: usize) -> Self {
+        match self {
+            Self::Array(array) => Self::Array(array.cut(rows, columns)),
+            scalar => scalar,
+        }
+    }
+
+    fn values_mut(&mut self) -> &mut [CellValue] {
+        match self {
+            Self::Scalar(value) => std::slice::from_mut(value),
+            Self::Array(array) => array.values_mut(),
+        }
+    }
+
     /// How many rows of a result with `rows` rows differ, as far as this
     /// operand decides: those after them equal the last one.
     fn distinct_rows(&self, rows: usize) -> usize {
@@ -426,13 +532,29 @@ const ELEMENT_WORK: u64 = 8;
 const WALKED_CELLS: u64 = 256;
 
 /// A function call whose arguments are evaluated.
-struct EvaluatedCall {
+pub(crate) struct EvaluatedCall {
     /// Values, arrays as [`Expr::Array`], and references.
     arguments: ReleaseOnDrop<Vec<Expr>>,
     /// The arrays among the arguments that take one value, by position.
     spread: Vec<(usize, Operand)>,
-    /// Whether a parameter that takes no reference to several cells got one.
-    is_rejected: bool,
+    /// What the elements of an array of references in `spread` count, by position.
+    references: Vec<(usize, Vec<ReferenceArea>)>,
+    /// The result, when an argument decides it: #VALUE! for a reference to several
+    /// cells where the parameter takes none, or what the function gives for a
+    /// lambda.
+    result: Option<CellValue>,
+}
+
+impl EvaluatedCall {
+    /// A call that gets `count` arguments.
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
+            arguments: ReleaseOnDrop(Vec::with_capacity(count)),
+            spread: Vec::new(),
+            references: Vec::new(),
+            result: None,
+        }
+    }
 }
 
 /// The expression that gives `value` again. A blank is `+` before nothing, so that
@@ -475,9 +597,9 @@ impl Evaluator<'_> {
     #[inline(never)]
     pub(crate) fn eval_array_formula(&mut self, expr: &Expr, mode: Mode) -> Result<CellValue> {
         if !self.at_root() {
-            return self.eval_operand(expr, mode).map(Operand::into_first);
+            return self.eval_result(expr, mode).map(Operand::into_first);
         }
-        let result = self.run_root(expr, |evaluator| evaluator.eval_operand(expr, mode));
+        let result = self.run_root(expr, |evaluator| evaluator.eval_result(expr, mode));
         result.map(|operand| {
             let mut value = operand.into_first();
             normalize_zero(&mut value);
@@ -485,9 +607,61 @@ impl Evaluator<'_> {
         })
     }
 
+    /// Every element of the result of `expr` as an array formula, one for a single
+    /// value. `mode` is one of an array formula.
+    fn eval_array_values(&mut self, expr: &Expr, mode: Mode) -> Result<ArrayValue> {
+        let operand = if self.at_root() {
+            self.run_root(expr, |evaluator| evaluator.eval_result(expr, mode))?
+        } else {
+            self.eval_result(expr, mode)?
+        };
+        let mut array = match operand {
+            Operand::Array(array) => array,
+            Operand::Scalar(value) => {
+                let mut array = self.new_array(1, 1, 1)?;
+                array.values_mut().fill(value);
+                array
+            }
+        };
+        array.values_mut().iter_mut().for_each(normalize_zero);
+        Ok(array)
+    }
+
+    /// The rows of the result of the array formula `expr`, which is one row with one
+    /// element for a single value.
+    pub(crate) fn eval_array_rows(
+        &mut self,
+        expr: &Expr,
+        mode: Mode,
+    ) -> Result<Vec<Vec<CellValue>>> {
+        let elements = self.eval_array_values(expr, mode)?;
+        let (rows, columns) = (elements.rows, elements.columns);
+        let count = (rows as u64).saturating_mul(columns as u64);
+        self.budget
+            .check_array_elements(MAX_ARRAY_ELEMENTS, count)?;
+        self.budget
+            .charge_output_bytes((count + rows as u64).saturating_mul(CELL_VALUE_SLOT_BYTES))?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(rows)
+            .map_err(|_| range_allocation_error())?;
+        for row in 0..rows {
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(columns)
+                .map_err(|_| range_allocation_error())?;
+            for column in 0..columns {
+                let value = elements.get(row, column);
+                self.budget.charge_output_bytes(text_bytes(value))?;
+                values.push(value.clone());
+            }
+            result.push(values);
+        }
+        Ok(result)
+    }
+
     /// Every element that the array formula `expr` gives when it fills the cells
-    /// of `area`.
-    #[cfg(test)]
+    /// of `area`, as far as they show it.
     pub(crate) fn eval_elements(&mut self, expr: &Expr, area: CellArea) -> Result<Operand> {
         let mode = if area.len() == 1 {
             Mode::Formula
@@ -495,9 +669,23 @@ impl Evaluator<'_> {
             Mode::Cells
         };
         let filled = std::mem::replace(&mut self.filled, area);
-        let result = self.run_root(expr, |evaluator| evaluator.eval_operand(expr, mode));
+        let result = if self.at_root() {
+            self.run_root(expr, |evaluator| evaluator.eval_result(expr, mode))
+        } else {
+            self.eval_result(expr, mode)
+        };
         self.filled = filled;
-        result
+        let mut elements = result?.cut(area.height() as usize, area.width() as usize);
+        elements.values_mut().iter_mut().for_each(normalize_zero);
+        Ok(elements)
+    }
+
+    /// Evaluates the formula `expr` of a cell, which shows #CALC! for a lambda.
+    fn eval_result(&mut self, expr: &Expr, mode: Mode) -> Result<Operand> {
+        match self.eval_value(expr, mode)? {
+            Value::Lambda(_) => Ok(Operand::Scalar(CellValue::Error("#CALC!".to_string()))),
+            value => self.settle_operand(expr, value, mode),
+        }
     }
 
     /// Evaluates `expr` where a value is expected.
@@ -509,7 +697,16 @@ impl Evaluator<'_> {
     /// [`settle`](Self::settle) for the value of `expr` where one value is
     /// expected. In an ordinary formula an array that IF, CHOOSE, or INDEX gives
     /// is its first element there, as Excel calculates it.
-    fn settle_operand(&mut self, expr: &Expr, value: Value, mode: Mode) -> Result<Operand> {
+    ///
+    /// The cells that DROP, TAKE, or XLOOKUP gives spread there inside an argument
+    /// and intersect elsewhere, which this does not tell apart.
+    pub(crate) fn settle_operand(
+        &mut self,
+        expr: &Expr,
+        value: Value,
+        mode: Mode,
+    ) -> Result<Operand> {
+        self.check_selected_cells(expr, &value, mode)?;
         let operand = self.settle(value, mode)?;
         Ok(match operand {
             Operand::Array(array) if mode == Mode::Cell && returns_argument(expr) => {
@@ -517,6 +714,25 @@ impl Evaluator<'_> {
             }
             operand => operand,
         })
+    }
+
+    /// Fails when `value` is several cells that `expr`, a call of DROP, TAKE, or
+    /// XLOOKUP in an ordinary formula, selected.
+    pub(crate) fn check_selected_cells(
+        &self,
+        expr: &Expr,
+        value: &Value,
+        mode: Mode,
+    ) -> Result<()> {
+        if let (Mode::Cell, Value::Reference(reference)) = (mode, value) {
+            let is_one_cell = reference
+                .only_area()
+                .is_some_and(|area| area.area.len() == 1);
+            if !is_one_cell && is_call_of(expr, &["DROP", "TAKE", "XLOOKUP"]) {
+                return Err(self.cannot_calculate("cells that a function selects"));
+            }
+        }
+        Ok(())
     }
 
     /// Evaluates `expr`. References stay as they are.
@@ -540,13 +756,28 @@ impl Evaluator<'_> {
             | Expr::BinaryOp { .. }
             | Expr::ReferenceOp { .. } => self.value_of_operators(expr, mode),
             Expr::Function { name, args } => self.value_of_call(name, args, mode),
-            expr => self.value_of_leaf(expr),
+            Expr::NameValue(formula) => self.value_of_name(formula, mode),
+            Expr::Call { callee, args } => lambda::call(callee, args, self, mode),
+            expr => self.value_of_leaf(expr, mode),
         }
+    }
+
+    /// The value of `formula`, which a name in a formula in `mode` stands for.
+    /// Excel calculates it as an array formula, of which the outermost operator
+    /// settles as that of a cell does.
+    #[inline(never)]
+    fn value_of_name(&mut self, formula: &Expr, mode: Mode) -> Result<Value> {
+        self.set_whole_sum(is_sum(formula));
+        let mode = match mode {
+            Mode::Cells => Mode::Cells,
+            _ => Mode::Formula,
+        };
+        self.eval_value(formula, mode)
     }
 
     /// The value of `expr`, which holds no other expression that is evaluated.
     #[inline(never)]
-    fn value_of_leaf(&mut self, expr: &Expr) -> Result<Value> {
+    fn value_of_leaf(&mut self, expr: &Expr, mode: Mode) -> Result<Value> {
         Ok(match expr {
             Expr::Number(number) => Value::Scalar(finite_number(*number)),
             Expr::String(text) => {
@@ -554,10 +785,14 @@ impl Evaluator<'_> {
             }
             Expr::Bool(truth) => Value::Scalar(CellValue::Bool(*truth)),
             Expr::Error(code) => Value::error(code),
-            Expr::Name(_) => Value::error("#NAME?"),
+            Expr::Name(name) => lambda::value_of_local(name, mode, self)?,
             Expr::Missing => Value::Scalar(CellValue::Empty),
             Expr::CellRef(cell) => Reference::between(cell, cell),
             Expr::Range { start, end } => Reference::between(start, end),
+            Expr::SheetSpan(span) => {
+                self.charge_evaluation_work(span.sheets().unwrap_or_default().len() as u64)?;
+                Reference::of_span(span)?
+            }
             Expr::Array(constant) => {
                 let (rows, columns) = (constant.rows(), constant.columns());
                 let mut array = self.new_array(rows, rows, columns)?;
@@ -612,7 +847,12 @@ impl Evaluator<'_> {
     /// `first`, the value of the first operand of `operator`, as the operator takes
     /// it: a value, or anything between references and in parentheses.
     #[inline(never)]
-    fn settle_first(&mut self, operator: &Expr, first: Value, mode: Mode) -> Result<Value> {
+    pub(crate) fn settle_first(
+        &mut self,
+        operator: &Expr,
+        first: Value,
+        mode: Mode,
+    ) -> Result<Value> {
         match operator {
             Expr::UnaryOp { operand, .. } => self.settle_operand(operand, first, mode),
             Expr::BinaryOp { left, .. } => self.settle_operand(left, first, mode),
@@ -624,7 +864,7 @@ impl Evaluator<'_> {
     /// The result of `operator` given its operands; `second` is `None` when it has
     /// one.
     #[inline(never)]
-    fn apply_to_values(
+    pub(crate) fn apply_to_values(
         &mut self,
         operator: &Expr,
         first: Value,
@@ -698,6 +938,7 @@ impl Evaluator<'_> {
     ) -> Result<Value> {
         let (rows, stored_rows, columns) = result_shape(operands);
         let mut array = self.new_array(rows, stored_rows, columns)?;
+        let values = array.values_mut();
         for row in 0..stored_rows {
             for column in 0..columns {
                 let value = element(self, row, column).or_else(error_into_value)?;
@@ -705,7 +946,7 @@ impl Evaluator<'_> {
                     CellValue::String(_) => self.charge_output(value)?,
                     value => value,
                 };
-                array.values_mut()[row * columns + column] = value;
+                values[row * columns + column] = value;
             }
         }
         Ok(Value::Array(array))
@@ -739,6 +980,18 @@ impl Evaluator<'_> {
             .ok_or_else(|| Error::Internal("formula array without elements".to_string()))
     }
 
+    /// Counts `count` more elements among those that the calculation holds, until the
+    /// result is dropped.
+    pub(crate) fn hold_elements(&mut self, count: u64) -> Result<Lease> {
+        let live = self.live_elements.get_or_insert_with(Arc::default).clone();
+        let all = live
+            .fetch_add(count, Ordering::Relaxed)
+            .saturating_add(count);
+        let lease = Lease { live, count };
+        self.budget.check_array_elements(MAX_LIVE_ELEMENTS, all)?;
+        Ok(lease)
+    }
+
     /// Charges the work of going through `count` elements.
     pub(crate) fn charge_elements(&self, count: u64) -> Result<()> {
         self.budget
@@ -751,20 +1004,27 @@ impl Evaluator<'_> {
         let count = (array.rows as u64).saturating_mul(array.columns as u64);
         self.budget
             .check_array_elements(MAX_WALKED_ELEMENTS, count)?;
-        let stored = array.values.len() as u64;
+        let stored = array.values().len() as u64;
         self.charge_elements(stored)?;
         self.budget.charge_match_work(count - stored)
     }
 
     /// `value` where a value is expected: a reference gives one cell or the
     /// array of its cells, as `mode` tells, and #VALUE! when it has several
-    /// areas or, for one cell, none in the row or column of the formula.
+    /// areas or, for one cell, none in the row or column of the formula. The same
+    /// cells of several sheets give #REF!, and a lambda #VALUE!.
     pub(crate) fn settle(&mut self, value: Value, mode: Mode) -> Result<Operand> {
         let reference = match value {
             Value::Scalar(value) => return Ok(Operand::Scalar(value)),
             Value::Array(array) => return Ok(Operand::Array(array)),
             Value::Reference(reference) => reference,
+            Value::Lambda(_) => {
+                return Ok(Operand::Scalar(CellValue::Error("#VALUE!".to_string())));
+            }
         };
+        if reference.spans_sheets {
+            return Ok(Operand::Scalar(CellValue::Error("#REF!".to_string())));
+        }
         let Some(area) = reference.only_area() else {
             return Ok(Operand::Scalar(CellValue::Error("#VALUE!".to_string())));
         };
@@ -822,10 +1082,11 @@ impl Evaluator<'_> {
         self.budget.charge_range_cells(count)?;
         self.budget
             .charge_formula_read_bytes(count.saturating_mul(CELL_VALUE_SLOT_BYTES))?;
+        let values = array.values_mut();
         let mut read = |evaluator: &mut Self, col: u32, row: u32| -> Result<()> {
             let value = evaluator.resolve_cell(&sheet, col, row, RANGE_CELL_FRAME_WEIGHT)?;
             let offset = (row - area.min_row) as usize * width + (col - area.min_col) as usize;
-            array.values_mut()[offset] = element(value);
+            values[offset] = element(value);
             Ok(())
         };
         if is_listed {
@@ -920,7 +1181,7 @@ impl Evaluator<'_> {
     #[inline(never)]
     fn value_of_call(&mut self, name: &str, args: &[Expr], mode: Mode) -> Result<Value> {
         let Some(builtin) = functions::resolve_function(name) else {
-            return Ok(Value::error("#NAME?"));
+            return lambda::call_local(name, args, self, mode);
         };
         if let ArrayBody::Lazy(body) = builtin.array_body {
             self.enter_native(LAZY_FRAME_WEIGHT)?;
@@ -928,15 +1189,20 @@ impl Evaluator<'_> {
             self.leave_native(LAZY_FRAME_WEIGHT);
             return result.or_else(|error| error_into_value(error).map(Value::Scalar));
         }
-        let call = self.eval_arguments(&builtin, args, mode)?;
+        let call = self.eval_arguments(name, &builtin, args, mode)?;
         self.finish_call(&builtin, call, mode)
     }
 
     /// The result of `call` of `builtin`.
     #[inline(never)]
-    fn finish_call(&mut self, builtin: &Builtin, call: EvaluatedCall, mode: Mode) -> Result<Value> {
-        if call.is_rejected {
-            return Ok(Value::error("#VALUE!"));
+    pub(crate) fn finish_call(
+        &mut self,
+        builtin: &Builtin,
+        call: EvaluatedCall,
+        mode: Mode,
+    ) -> Result<Value> {
+        if let Some(result) = call.result {
+            return Ok(Value::Scalar(result));
         }
         if call.spread.is_empty() {
             return self.call_evaluated(builtin, &call.arguments, mode);
@@ -967,13 +1233,36 @@ impl Evaluator<'_> {
         let EvaluatedCall {
             mut arguments,
             spread,
+            references,
             ..
         } = call;
-        let (positions, operands): (Vec<usize>, Vec<Operand>) = spread.into_iter().unzip();
+        let (positions, mut operands): (Vec<usize>, Vec<Operand>) = spread.into_iter().unzip();
+        if mode == Mode::Cells && !references.is_empty() {
+            // For these Excel calls the function in every cell, with #N/A for a missing
+            // criterion. An array of all cells gives the result their number.
+            let (height, width) = (self.filled.height(), self.filled.width());
+            let is_short = |length: usize, filled: u64| length > 1 && (length as u64) < filled;
+            let is_any_short = operands.iter().any(|operand| {
+                let (rows, columns) = operand.shape();
+                is_short(rows, height) || is_short(columns, width)
+            });
+            if is_any_short {
+                let cells = self.new_array(height as usize, height as usize, width as usize)?;
+                operands.push(Operand::Array(cells));
+            }
+        }
         self.fill_array(&operands, |evaluator, row, column| {
             for (&position, operand) in positions.iter().zip(&operands) {
                 let value = operand.get(row, column).cloned();
-                arguments[position] = literal(value.unwrap_or_else(not_available));
+                let value = value.unwrap_or_else(not_available);
+                let areas = references.iter().find(|(index, _)| *index == position);
+                arguments[position] = match areas {
+                    Some((_, areas)) => {
+                        let parameter = builtin.parameters.get(position);
+                        evaluator.element_reference(parameter, areas, value)?
+                    }
+                    None => literal(value),
+                };
             }
             let value = evaluator.call_evaluated(builtin, &arguments, mode)?;
             evaluator.settle(value, mode).map(Operand::into_first)
@@ -984,21 +1273,127 @@ impl Evaluator<'_> {
     /// parameter takes it.
     fn eval_arguments(
         &mut self,
+        name: &str,
         builtin: &Builtin,
         args: &[Expr],
         mode: Mode,
     ) -> Result<EvaluatedCall> {
-        let mut call = EvaluatedCall {
-            arguments: ReleaseOnDrop(Vec::with_capacity(args.len())),
-            spread: Vec::new(),
-            is_rejected: false,
-        };
+        let mut call = EvaluatedCall::new(args.len());
         for (index, arg) in args.iter().enumerate() {
             let parameter = builtin.parameters.get(index);
-            let value = self.eval_value(arg, parameter.mode(mode))?;
-            self.add_argument(&mut call, builtin, (index, arg), value, mode)?;
+            let references = match parameter {
+                Parameter::FirstCell | Parameter::Reference => {
+                    let name = functions::plain_name(name);
+                    if functions::spreads_references(&name) {
+                        self.eval_references(arg, parameter.mode(mode))?
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let value = match references {
+                Some(Referred::Several(array)) => {
+                    call.arguments.push(Expr::Missing);
+                    call.spread.push((index, array.elements));
+                    call.references.push((index, array.areas));
+                    continue;
+                }
+                Some(Referred::One(value)) => value,
+                None => self.eval_value(arg, parameter.mode(mode))?,
+            };
+            self.take_argument(&mut call, name, builtin, (index, arg), value, mode)?;
         }
         Ok(call)
+    }
+
+    /// Adds the argument `arg` at `index`, whose value is `value`, to `call` of the
+    /// function `name`. `outer` is the mode of the call.
+    pub(crate) fn take_argument(
+        &mut self,
+        call: &mut EvaluatedCall,
+        name: &str,
+        builtin: &Builtin,
+        (index, arg): (usize, &Expr),
+        value: Value,
+        outer: Mode,
+    ) -> Result<()> {
+        let parameter = builtin.parameters.get(index);
+        match value {
+            Value::Reference(reference)
+                if reference.spans_sheets
+                    && (parameter.takes_whole() || parameter == Parameter::FirstCell) =>
+            {
+                call.arguments.push(self.sheets_argument(name, &reference)?);
+                Ok(())
+            }
+            Value::Lambda(_) => {
+                match lambda::result_for_lambda(&functions::plain_name(name)) {
+                    Some(result) => call.result = Some(result),
+                    None if builtin.gives_array => {
+                        return Err(self.cannot_calculate("an array of functions"));
+                    }
+                    None => call.arguments.push(Expr::Error("#VALUE!".to_string())),
+                }
+                Ok(())
+            }
+            value => self.add_argument(call, builtin, (index, arg), value, outer),
+        }
+    }
+
+    /// Calls the function `name` with `values`, of which `None` is an omitted
+    /// argument.
+    pub(crate) fn call_with_values(
+        &mut self,
+        name: &str,
+        values: Vec<Option<Value>>,
+        mode: Mode,
+    ) -> Result<Value> {
+        let mut args = ReleaseOnDrop(Vec::with_capacity(values.len()));
+        for value in values {
+            args.push(match value {
+                Some(value) => self.whole(value)?,
+                None => Expr::Missing,
+            });
+        }
+        self.value_of_call(name, &args, mode)
+    }
+
+    /// The value of `expr`, a call of INDIRECT or OFFSET, where an array of references
+    /// can be used. `None` for any other expression.
+    #[inline(never)]
+    pub(crate) fn eval_references(&mut self, expr: &Expr, mode: Mode) -> Result<Option<Referred>> {
+        if !is_call_of(expr, &["INDIRECT", "OFFSET"]) {
+            return Ok(None);
+        }
+        self.nested(
+            VALUE_FRAME_WEIGHT + LAZY_FRAME_WEIGHT,
+            |evaluator| match referred(unwrapped(expr), evaluator, mode) {
+                Err(error) => {
+                    error_into_value(error).map(|value| Some(Referred::One(Value::Scalar(value))))
+                }
+                referred => referred,
+            },
+        )
+    }
+
+    /// The argument for `parameter` that `value`, the element of an array of
+    /// references, stands for: one of `areas`, or an error value.
+    fn element_reference(
+        &mut self,
+        parameter: Parameter,
+        areas: &[ReferenceArea],
+        value: CellValue,
+    ) -> Result<Expr> {
+        let area = match value {
+            CellValue::Number(index) => areas.get(index as usize),
+            _ => None,
+        };
+        match area {
+            None => Ok(literal(value)),
+            Some(area) if parameter == Parameter::FirstCell => self.read_cell(area, 0).map(literal),
+            Some(area) => area.to_expr(),
+        }
     }
 
     /// Adds the argument `arg` at `index`, whose value is `value`, to `call` in
@@ -1054,7 +1449,7 @@ impl Evaluator<'_> {
             (Parameter::NoReference, Value::Reference(reference))
                 if reference.only_area().is_none_or(|area| area.area.len() > 1) =>
             {
-                call.is_rejected = true;
+                call.result = Some(CellValue::Error("#VALUE!".to_string()));
                 Expr::Missing
             }
             (Parameter::Element | Parameter::Selector, value)
@@ -1098,15 +1493,30 @@ impl Evaluator<'_> {
     fn areas_argument(&mut self, unions: Unions, reference: Reference) -> Result<Expr> {
         match unions {
             Unions::Areas => reference.to_expr(),
-            Unions::Values => self.used_values(&reference),
+            Unions::Values => self.used_values(&reference, false),
             Unions::Error(code) => Ok(Expr::Error(code.to_string())),
             Unions::Unknown => Ok(Expr::Error("#VALUE!".to_string())),
         }
     }
 
+    /// The argument for a parameter of the function `name` that takes a reference
+    /// as a whole, given `reference` to several sheets.
+    #[cold]
+    #[inline(never)]
+    fn sheets_argument(&mut self, name: &str, reference: &Reference) -> Result<Expr> {
+        match functions::sheet_spans(&functions::plain_name(name)) {
+            Unions::Values => self.used_values(reference, functions::counts_text(name)),
+            Unions::Error(code) => Ok(Expr::Error(code.to_string())),
+            Unions::Areas | Unions::Unknown => Ok(Expr::Error("#VALUE!".to_string())),
+        }
+    }
+
     /// The values in the areas of `reference`, one after the other: an array
     /// without the blank cells, or a blank cell when there are no others.
-    fn used_values(&mut self, reference: &Reference) -> Result<Expr> {
+    ///
+    /// With `counts_text` a text is 0 and a logical value 0 or 1, as functions such
+    /// as AVERAGEA count them in cells but not in arrays.
+    fn used_values(&mut self, reference: &Reference, counts_text: bool) -> Result<Expr> {
         let mut areas = Vec::new();
         let mut count = 0;
         for area in reference.areas() {
@@ -1131,7 +1541,11 @@ impl Evaluator<'_> {
         let values = areas.iter_mut().flat_map(|area| area.values_mut());
         let used = values.filter(|value| is_used(value));
         for (slot, value) in result.values_mut().iter_mut().zip(used) {
-            *slot = std::mem::take(value);
+            *slot = match std::mem::take(value) {
+                CellValue::Bool(truth) if counts_text => CellValue::Number(f64::from(truth)),
+                CellValue::String(_) if counts_text => CellValue::Number(0.0),
+                value => value,
+            };
         }
         self.whole(Value::Array(result))
     }
@@ -1142,13 +1556,29 @@ impl Evaluator<'_> {
             Value::Scalar(value) => literal(value),
             Value::Array(array) => Expr::Array(ArrayConstant::of(array)),
             Value::Reference(reference) => reference.to_expr()?,
+            Value::Lambda(_) => Expr::Error("#VALUE!".to_string()),
         })
     }
 }
 
-/// Whether `expr` is a call of IF, CHOOSE, or INDEX, also in parentheses.
-fn returns_argument(expr: &Expr) -> bool {
-    is_call_of(expr, &["CHOOSE", "IF", "INDEX"])
+/// Whether `expr` is a call of IF, CHOOSE, INDEX, LET, or a lambda, a local name, or
+/// the formula of a name, also in parentheses.
+pub(crate) fn returns_argument(expr: &Expr) -> bool {
+    match unwrapped(expr) {
+        Expr::NameValue(_) | Expr::Name(_) | Expr::Call { .. } => true,
+        Expr::Function { name, .. } if lambda::is_local(name) => true,
+        expr => is_call_of(expr, &["CHOOSE", "IF", "INDEX", "LET"]),
+    }
+}
+
+/// Whether `expr` is a call of XLOOKUP with several lookup values or modes.
+fn looks_up_several(expr: &Expr) -> bool {
+    let Expr::Function { name, args } = expr else {
+        return false;
+    };
+    let values = [0, 4, 5].iter().filter_map(|&index| args.get(index));
+    functions::strip_function_prefix(name) == "XLOOKUP"
+        && values.into_iter().any(|arg| holds(arg, is_several_values))
 }
 
 fn is_used(value: &CellValue) -> bool {
@@ -1160,15 +1590,25 @@ fn is_used(value: &CellValue) -> bool {
 /// formula.
 ///
 /// Known are the operators and functions with arrays in the places that their
-/// [`Parameter`]s name. Not known are, besides names, calls of expressions, and
-/// unknown functions, the combinations that this function tests for.
-pub(crate) fn is_measured(expr: &Expr, mode: Mode) -> bool {
-    let mut stack = vec![(expr, mode)];
-    while let Some((expr, mode)) = stack.pop() {
+/// [`Parameter`]s name. Not known are, besides structured references that were
+/// not resolved, the combinations that this function tests for. `unknown` tells
+/// whether unknown functions and names are known to be #NAME?.
+pub(crate) fn is_measured(root: &Expr, mode: Mode, unknown: Unknown) -> bool {
+    let mut has_locals = false;
+    let mut stack = vec![(root, mode, false)];
+    while let Some((expr, mode, in_name)) = stack.pop() {
         match expr {
             Expr::Function { name, args } => {
+                if lambda::is_local(name) {
+                    has_locals = true;
+                    stack.extend(args.iter().map(|arg| (arg, mode.of_branch(), in_name)));
+                    continue;
+                }
                 let name = &*functions::plain_name(name);
                 let Some(builtin) = functions::builtin(name) else {
+                    if unknown == Unknown::NameError {
+                        continue;
+                    }
                     return false;
                 };
                 if has_unknown_spread(name, &builtin, args, mode) {
@@ -1179,28 +1619,58 @@ pub(crate) fn is_measured(expr: &Expr, mode: Mode) -> bool {
                     if !is_measured_argument(name, &builtin, parameter, arg, mode) {
                         return false;
                     }
-                    stack.push((arg, parameter.mode(mode)));
+                    // In a name that an ordinary formula uses, such a parameter
+                    // takes the cell of a range in the row of the formula.
+                    if in_name && parameter == Parameter::Element && may_give_cells(arg) {
+                        return false;
+                    }
+                    stack.push((arg, parameter.mode(mode), in_name));
                 }
             }
-            Expr::Name(_) | Expr::Call { .. } => return false,
+            Expr::Name(name) if lambda::is_local(name) => has_locals = true,
+            Expr::Name(_) if unknown == Unknown::NameError => {}
+            Expr::Name(_) | Expr::TableRef(_) => return false,
+            Expr::Call { callee, args } => {
+                stack.push((callee, mode.of_branch(), in_name));
+                stack.extend(args.iter().map(|arg| (arg, mode.of_branch(), in_name)));
+            }
+            Expr::SheetSpan(span) => {
+                if span.sheets().is_none() || !is_on_grid(&span.start) || !is_on_grid(&span.end) {
+                    return false;
+                }
+            }
+            Expr::NameValue(formula) => {
+                stack.push(match mode {
+                    Mode::Cells => (formula, Mode::Cells, in_name),
+                    Mode::Formula => (formula, Mode::Formula, in_name),
+                    Mode::Cell | Mode::Argument => (formula, Mode::Formula, true),
+                });
+            }
             Expr::CellRef(cell) if !is_on_grid(cell) => return false,
             Expr::Range { start, end } if !is_on_grid(start) || !is_on_grid(end) => return false,
             Expr::ReferenceOp { op, left, right } => {
                 if *op == ReferenceOperator::Intersection && names_several_sheets(expr) {
                     return false;
                 }
-                stack.push((left, mode));
-                stack.push((right, mode));
+                // Excel takes `Jan` in `(Jan:Mar!A1)` for a name.
+                if is_sheet_span(left) || is_sheet_span(right) {
+                    return false;
+                }
+                stack.push((left, mode, in_name));
+                stack.push((right, mode, in_name));
             }
             Expr::BinaryOp { left, right, .. } => {
-                stack.push((left, mode));
-                stack.push((right, mode));
+                stack.push((left, mode, in_name));
+                stack.push((right, mode, in_name));
             }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push((operand, mode)),
+            Expr::Paren(operand) if is_sheet_span(operand) => return false,
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
+                stack.push((operand, mode, in_name));
+            }
             _ => {}
         }
     }
-    true
+    !has_locals || lambda::declares_its_names(root) && !lambda::collects_line_numbers(root)
 }
 
 /// Whether Excel's treatment of `arg` by a `parameter` of the function `name`
@@ -1215,6 +1685,12 @@ fn is_measured_argument(
     if parameter.takes_whole() && builtin.unions == Unions::Unknown && has_union(arg) {
         return false;
     }
+    if parameter.takes_whole()
+        && functions::sheet_spans(name) == Unions::Unknown
+        && holds(arg, is_sheet_span)
+    {
+        return false;
+    }
     let returns_array = || returns_argument(arg) && holds(arg, is_several_values);
     let is_array = |expr: &Expr| matches!(expr, Expr::Array(_));
     let returns_constants = || returns_argument(arg) && holds(arg, is_array);
@@ -1226,19 +1702,29 @@ fn is_measured_argument(
             !(is_branch(arg) && holds(arg, is_array))
                 && !(is_branch(arg) && mode != Mode::Cell && holds(arg, is_several_values))
         }
+        // The array of a name spreads here, although it is one value elsewhere.
+        Parameter::NoReference if matches!(unwrapped(arg), Expr::NameValue(_)) => {
+            !holds(arg, is_several_values)
+        }
         Parameter::NoReference => mode != Mode::Cell || !returns_constants(),
         Parameter::Stops if matches!(name, "IFERROR" | "IFNA") => {
             mode != Mode::Argument || !returns_constants()
         }
+        // AGGREGATE spreads such an array inside SUM, but not on its own.
+        Parameter::Cells if name == "AGGREGATE" && mode == Mode::Cell => !returns_constants(),
         // An array of references, of which SUM reads each one on its own.
         Parameter::Cells if mode == Mode::Cells => {
             !(is_call_of(arg, &["INDEX"]) && returns_array())
+                && !(is_call_of(arg, &["XLOOKUP"]) && holds(arg, looks_up_several))
         }
         // Only N and T over some functions were measured.
         Parameter::Element | Parameter::Selector if is_call_of(arg, &["N", "T"]) => {
             gives_spread(arg)
                 || matches!(arg, Expr::Function { args, .. }
                     if !matches!(args.first(), Some(Expr::Function { .. })))
+        }
+        Parameter::FirstCell => {
+            !matches!(unwrapped(arg), Expr::NameValue(_)) || gives_reference(arg)
         }
         _ => true,
     }
@@ -1272,7 +1758,10 @@ fn has_unknown_spread(name: &str, builtin: &Builtin, args: &[Expr], mode: Mode) 
 /// Whether `expr` is no range but can give one: in parentheses, or as what IF,
 /// CHOOSE, or INDEX returns.
 pub(crate) fn passes_range(expr: &Expr) -> bool {
-    let is_wrapped = matches!(expr, Expr::Paren(_) | Expr::Function { .. });
+    let is_wrapped = matches!(
+        expr,
+        Expr::Paren(_) | Expr::Function { .. } | Expr::NameValue(_)
+    );
     is_wrapped
         && gives_reference(expr)
         && holds(expr, |expr| {
@@ -1289,23 +1778,61 @@ fn holds(expr: &Expr, test: impl Fn(&Expr) -> bool) -> bool {
         }
         match expr {
             Expr::Function { args, .. } => stack.extend(args),
+            Expr::Call { callee, args } => {
+                stack.push(callee);
+                stack.extend(args);
+            }
             Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
                 stack.push(left);
                 stack.push(right);
             }
-            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => stack.push(operand),
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) | Expr::NameValue(operand) => {
+                stack.push(operand)
+            }
             _ => {}
         }
     }
     false
 }
 
-/// Whether `expr` itself stands for more than one value.
+/// Whether `expr` may give the values of several cells, not one that a function
+/// has calculated from them.
+fn may_give_cells(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Array(_) => {}
+            expr if is_several_values(expr) => return true,
+            Expr::Function { name, args } => {
+                let Some(builtin) = functions::resolve_function(name) else {
+                    return true;
+                };
+                let is_calculated = matches!(builtin.array_body, ArrayBody::Same);
+                let passed = args.iter().enumerate().filter(|(index, _)| {
+                    !(is_calculated && builtin.parameters.get(*index).takes_whole())
+                });
+                stack.extend(passed.map(|(_, arg)| arg));
+            }
+            Expr::BinaryOp { left, right, .. } => stack.extend([&**left, &**right]),
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) | Expr::NameValue(operand) => {
+                stack.push(operand);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `expr` itself stands for more than one value, or may do so.
 fn is_several_values(expr: &Expr) -> bool {
     matches!(
         expr,
-        Expr::Array(_) | Expr::Range { .. } | Expr::ReferenceOp { .. }
-    )
+        Expr::Array(_) | Expr::Range { .. } | Expr::ReferenceOp { .. } | Expr::SheetSpan(_)
+    ) || is_call_of(expr, &["INDIRECT", "OFFSET"])
+}
+
+fn is_sheet_span(expr: &Expr) -> bool {
+    matches!(expr, Expr::SheetSpan(_))
 }
 
 fn has_union(expr: &Expr) -> bool {
@@ -1341,25 +1868,44 @@ fn is_call_of(mut expr: &Expr, names: &[&str]) -> bool {
 }
 
 /// Whether `expr` is a call of a function that returns one of its arguments.
-fn is_branch(expr: &Expr) -> bool {
+pub(crate) fn is_branch(expr: &Expr) -> bool {
     is_call_of(expr, &["CHOOSE", "IF", "IFS", "SWITCH"])
 }
 
+/// The functions that give a reference, besides those that return an argument.
+const REFERENCE_FUNCTIONS: &[&str] = &[
+    "DROP",
+    "INDEX",
+    "INDIRECT",
+    "OFFSET",
+    "TAKE",
+    "TRIMRANGE",
+    "XLOOKUP",
+];
+
 /// Whether `expr` can give a reference, or is an error value in its place.
 fn gives_reference(mut expr: &Expr) -> bool {
-    while let Expr::Paren(inner) = expr {
+    while let Expr::Paren(inner) | Expr::NameValue(inner) = expr {
         expr = inner;
     }
     match expr {
-        Expr::CellRef(_) | Expr::Range { .. } | Expr::ReferenceOp { .. } | Expr::Error(_) => true,
-        expr => is_branch(expr) || is_call_of(expr, &["INDEX"]),
+        Expr::CellRef(_)
+        | Expr::Range { .. }
+        | Expr::ReferenceOp { .. }
+        | Expr::SheetSpan(_)
+        | Expr::Error(_) => true,
+        expr => {
+            lambda::passes_reference(expr)
+                || is_branch(expr)
+                || is_call_of(expr, REFERENCE_FUNCTIONS)
+        }
     }
 }
 
 /// Whether an array that `arg` gives is spread by a parameter that otherwise
 /// takes one element of it: a call of N or T over one of IF, CHOOSE, or INDEX,
 /// as in `INDEX(A1:A9,N(IF(1,{1,3})))`.
-fn gives_spread(arg: &Expr) -> bool {
+pub(crate) fn gives_spread(arg: &Expr) -> bool {
     let Expr::Function { name, args } = arg else {
         return false;
     };

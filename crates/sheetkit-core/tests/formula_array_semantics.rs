@@ -361,9 +361,11 @@ fn dynamic_arrays_keep_their_cached_values() {
 
 #[test]
 fn references_to_several_sheets_never_read_one_of_them() {
+    check_cached(&[
+        ("SUM(Sheet1:Data!B1)", number(1.0)),
+        ("SUM('Q1:Q4'!A1)", number(100.0)),
+    ]);
     let unsupported = [
-        "SUM(Sheet1:Data!B1)",
-        "SUM('Q1:Q4'!A1)",
         "SUM(Q1:Q4!A1)",
         "SUM(Q1:Q4!A1:B2)",
         "SUM(B1:Data!B2)",
@@ -508,14 +510,13 @@ fn array_constants_and_reference_operators_are_calculated() {
 
 /// Calls of expressions have a syntax tree that nothing calculates yet.
 #[test]
-fn syntax_without_a_calculation_never_gives_a_result() {
+fn a_formula_without_a_known_result_never_gives_one() {
     let formulas = [
-        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)",
-        "Sheet1!Twice(2)",
+        "ISBLANK(IF({1;1},B1:B2))",
         // No function may take the failure for an error value or skip it.
-        "IFERROR(Twice(1)(2),0)",
-        "IF(FALSE,Twice(1)(2),3)",
-        "SUM({1,2},Twice(1)(2))",
+        "IFERROR(SUM(ISBLANK(IF({1;1},B1:B2))+0),0)",
+        "IF(FALSE,ISBLANK(IF({1;1},B1:B2)),3)",
+        "SUM({1,2},ISBLANK(IF({1;1},B1:B2)))",
     ];
     check_cached(&formulas.map(|formula| (formula, number(777.0))));
 
@@ -532,18 +533,22 @@ fn syntax_without_a_calculation_never_gives_a_result() {
     }
 
     let cells = CellSnapshot::new(SHEET.to_string());
-    let expr = parse_formula("F(1)(2)").unwrap();
+    let expr = parse_formula("ISBLANK(IF({1;1},B1:B2))").unwrap();
     assert!(evaluate(&expr, &cells).is_err());
+    let expr = parse_formula("F(1)(2)").unwrap();
+    assert_eq!(evaluate(&expr, &cells).unwrap(), error("#NAME?"));
     let expr = parse_formula("SUM({1,2})").unwrap();
     assert_eq!(evaluate(&expr, &cells).unwrap(), number(3.0));
 
     // The operators @ and # are the functions that files hold for them, which
-    // are unknown.
+    // are unknown, as is a name that nothing defines.
     for formula in [
         "@B1:B9",
         "_xlfn.SINGLE(B1:B9)",
         "B1#",
         "_xlfn.ANCHORARRAY(B1)",
+        "Sheet1!Twice(2)",
+        "Twice(1)(2)",
     ] {
         check_cached(&[(formula, number(777.0))]);
         let value = workbook().evaluate_formula(SHEET, formula).unwrap();

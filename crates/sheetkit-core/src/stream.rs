@@ -37,6 +37,7 @@ use crate::resource::{ResourceCategory, ResourceDimension, ResourceOperation, Re
 use crate::save::{resource_limit, StreamLimits};
 use crate::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_COLUMN_WIDTH, MAX_ROWS, MAX_ROW_HEIGHT};
+use crate::utils::stored_error_code;
 use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
 use sheetkit_xml::worksheet::{Col, Cols, MergeCell, MergeCells, Pane, SheetView, SheetViews};
@@ -1535,7 +1536,7 @@ fn write_row_xml<W: RowXmlSink>(
                         }
                         CellValue::Error(e) => {
                             xml.push_str("<v>");
-                            xml_escape_into(xml, e);
+                            xml.push_str(stored_error_code(e));
                             xml.push_str("</v>");
                         }
                         _ => {}
@@ -1545,7 +1546,7 @@ fn write_row_xml<W: RowXmlSink>(
             }
             CellValue::Error(e) => {
                 xml.push_str(" t=\"e\"><v>");
-                xml_escape_into(xml, e);
+                xml.push_str(stored_error_code(e));
                 xml.push_str("</v></c>");
             }
             CellValue::RichString(runs) => {

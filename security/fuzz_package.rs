@@ -1868,6 +1868,20 @@ fn read_workbook(wb: &mut Workbook, trace: &mut Trace) {
             "evaluate_formula_with_limits",
             wb.evaluate_formula_with_limits(&sheet, "SUM(C:C)", FormulaLimits::secure_default())
         );
+        let _ = call!(
+            trace,
+            "evaluate_formula_array",
+            wb.evaluate_formula_array(&sheet, "SORT(A1:C10*{1,2,3})")
+        );
+        let _ = call!(
+            trace,
+            "evaluate_formula_array_with_limits",
+            wb.evaluate_formula_array_with_limits(
+                &sheet,
+                "SORT(A1:C10*{1,2,3})",
+                FormulaLimits::secure_default()
+            )
+        );
     }
     let _ = call!(trace, "calculate_all", wb.calculate_all());
     let _ = call!(

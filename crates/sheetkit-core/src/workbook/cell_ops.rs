@@ -6,6 +6,7 @@ use crate::formula::shared::{
 };
 use crate::formula::stored_names::stored_formula;
 use crate::formula::FormulaBudget;
+use crate::utils::stored_error_code;
 use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
 
 impl Workbook {
@@ -83,6 +84,11 @@ impl Workbook {
     ///
     /// Replacing or clearing the cell that defines a shared formula turns the
     /// other cells of the group into ordinary formulas.
+    ///
+    /// The cells that an array formula in another cell fills cannot be changed one by
+    /// one: a value, a formula, and [`CellValue::Empty`] return
+    /// [`Error::InvalidArgument`]. A write to the first cell, which holds the formula,
+    /// replaces it, and the other cells keep their values.
     pub fn set_cell_value(
         &mut self,
         sheet: &str,
@@ -121,6 +127,7 @@ impl Workbook {
 
         let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
+        self.array_ranges.check_write(sheet_idx, ws, col, row_num)?;
         // Nothing below moves a row or a cell before the write.
         let position = CellPosition::find(ws, col, row_num);
         let current = position.cell(ws);
@@ -577,6 +584,9 @@ impl Workbook {
     /// are handled as in [`Self::set_cell_value`], but no style changes: a date
     /// written to a cell without a date number format reads back as a number. An
     /// error leaves the cells unchanged.
+    ///
+    /// Cells that an array formula fills can be written only together with the first
+    /// cell of its range, in any order; see [`Self::set_cell_value`].
     pub fn set_cell_values(
         &mut self,
         sheet: &str,
@@ -689,9 +699,11 @@ impl Workbook {
     {
         sort_and_dedup(&mut targets.rows);
         sort_and_dedup(&mut targets.filled);
+        sort_and_dedup(&mut targets.cleared);
 
         let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
+        self.array_ranges.check_writes(sheet_idx, ws, &targets)?;
         let sheet_rows = &ws.sheet_data.rows;
 
         let new_rows: Vec<Row> = targets
@@ -902,13 +914,13 @@ impl Workbook {
 /// The cells that a batch of writes touches, as `(row, column)` pairs in any
 /// order and with duplicates.
 #[derive(Default)]
-struct CellTargets {
+pub(super) struct CellTargets {
     /// Every row that must exist afterwards, also one that only gets `Empty`.
     rows: Vec<u32>,
     /// Cells that receive a value.
-    filled: Vec<(u32, u32)>,
+    pub(super) filled: Vec<(u32, u32)>,
     /// Cells that are removed.
-    cleared: Vec<(u32, u32)>,
+    pub(super) cleared: Vec<(u32, u32)>,
 }
 
 impl CellTargets {
@@ -989,7 +1001,7 @@ impl CellPosition {
 }
 
 /// The cell at `(col, row)`, if it exists.
-fn find_cell(ws: &WorksheetXml, col: u32, row: u32) -> Option<&Cell> {
+pub(super) fn find_cell(ws: &WorksheetXml, col: u32, row: u32) -> Option<&Cell> {
     CellPosition::find(ws, col, row).cell(ws)
 }
 
@@ -1197,7 +1209,7 @@ pub(crate) fn value_to_xml_cell(
         }
         CellValue::Error(e) => {
             xml_cell.t = CellTypeTag::Error;
-            xml_cell.v = Some(e);
+            xml_cell.v = Some(stored_error_code(&e).to_string());
         }
         CellValue::Empty => {
             // Already cleared above; the caller should have removed the cell.
@@ -1232,7 +1244,7 @@ fn write_formula_cached_result(xml_cell: &mut Cell, result: CellValue, date_syst
         }
         CellValue::Error(value) => {
             xml_cell.t = CellTypeTag::Error;
-            xml_cell.v = Some(value);
+            xml_cell.v = Some(stored_error_code(&value).to_string());
         }
     }
 }

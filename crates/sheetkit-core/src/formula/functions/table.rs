@@ -6,9 +6,10 @@ use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{ErrorArguments, Evaluator, ScalarRange};
 use crate::formula::functions::{
-    database, date_ext, date_time, engineering, engineering_ext, financial, financial_ext,
-    information, logical, lookup, math, math_trig, matrix, stat_basic, stat_dist, stat_regression,
-    statistical, text, text_ext, FunctionFn, RangeParameter,
+    aggregate, database, date_ext, date_time, dynamic_array, engineering, engineering_ext,
+    financial, financial_ext, information, lambda, logical, lookup, math, math_trig, matrix,
+    reference, reference_info, stat_basic, stat_dist, stat_regression, statistical, text, text_ext,
+    FunctionFn, RangeParameter,
 };
 use crate::formula::value::{Mode, Value as FormulaValue};
 
@@ -236,6 +237,60 @@ impl Builtin {
     }
 }
 
+/// Whether the function `name` (uppercase) counts a text in a cell as 0 and a
+/// logical value as 0 or 1.
+pub(crate) fn counts_text(name: &str) -> bool {
+    matches!(
+        super::strip_function_prefix(name),
+        "AVERAGEA" | "MAXA" | "MINA" | "STDEVA" | "STDEVPA" | "VARA" | "VARPA"
+    )
+}
+
+/// What the function `name`, given in uppercase and without a prefix, reads in a
+/// parameter that takes a whole reference for one to the same cells of several
+/// sheets, such as `Jan:Mar!A1`.
+pub(crate) fn sheet_spans(name: &str) -> Unions {
+    match name {
+        "AND" | "AVEDEV" | "AVERAGE" | "AVERAGEA" | "CONCAT" | "COUNT" | "COUNTA" | "DEVSQ"
+        | "FREQUENCY" | "GEOMEAN" | "HARMEAN" | "KURT" | "LARGE" | "MAX" | "MAXA" | "MEDIAN"
+        | "MIN" | "MINA" | "MIRR" | "NPV" | "OR" | "PERCENTILE" | "PERCENTILE.EXC"
+        | "PERCENTILE.INC" | "PERCENTRANK" | "PRODUCT" | "QUARTILE" | "QUARTILE.EXC" | "RANK"
+        | "RANK.AVG" | "RANK.EQ" | "SKEW" | "SKEW.P" | "SMALL" | "STDEV" | "STDEV.P"
+        | "STDEV.S" | "STDEVA" | "STDEVP" | "STDEVPA" | "SUM" | "SUMSQ" | "TRIMMEAN" | "VAR"
+        | "VAR.P" | "VAR.S" | "VARA" | "VARP" | "VARPA" | "XOR" | "ZTEST" => Unions::Values,
+        "CORREL" | "COVAR" | "ISREF" | "MDETERM" | "MODE" | "MODE.SNGL" | "PROB" | "SUMPRODUCT"
+        | "SUMX2MY2" | "TRANSPOSE" | "TTEST" => Unions::Error("#REF!"),
+        "AREAS" | "AVERAGEIF" | "COLUMN" | "COLUMNS" | "COUNTBLANK" | "COUNTIF" | "COUNTIFS"
+        | "FVSCHEDULE" | "GCD" | "GROWTH" | "HLOOKUP" | "INDEX" | "IRR" | "LCM" | "LOOKUP"
+        | "MATCH" | "MAXIFS" | "MULTINOMIAL" | "N" | "NETWORKDAYS" | "OFFSET" | "ROW" | "ROWS"
+        | "SUBTOTAL" | "SUMIF" | "SUMIFS" | "T" | "VLOOKUP" | "WORKDAY" | "XNPV" => {
+            Unions::Error("#VALUE!")
+        }
+        _ => Unions::Unknown,
+    }
+}
+
+/// Whether Excel calls the function `name`, given in uppercase and without a prefix,
+/// once for each reference in an array of references, such as
+/// `OFFSET(A1,{0;1},0)`, and gives the array of the results.
+pub(crate) fn spreads_references(name: &str) -> bool {
+    matches!(
+        name,
+        "AVERAGEIF"
+            | "AVERAGEIFS"
+            | "COUNTBLANK"
+            | "COUNTIF"
+            | "COUNTIFS"
+            | "MAXIFS"
+            | "MINIFS"
+            | "N"
+            | "SUBTOTAL"
+            | "SUMIF"
+            | "SUMIFS"
+            | "T"
+    )
+}
+
 /// The built-in function `name`, given in uppercase and without a prefix.
 pub(crate) fn builtin(name: &str) -> Option<Builtin> {
     use ErrorArguments::{PropagateRanges, Receive};
@@ -311,12 +366,8 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
             .errors(Receive)
             .unions(Unions::Unknown),
         "MEDIAN" => repeats(statistical::fn_median, &[], &[Cells]),
-        "MODE" => repeats(statistical::fn_mode, &[], &[Array]),
         "LARGE" => takes(statistical::fn_large, &[Cells, Value]).errors(PropagateRanges),
         "SMALL" => takes(statistical::fn_small, &[Cells, Value]).errors(PropagateRanges),
-        "RANK" => takes(statistical::fn_rank, &[Value, Reference, Value])
-            .errors(PropagateRanges)
-            .unions(Unions::Values),
         "ISERR" => repeats(information::fn_iserr, &[], &[Value]).errors(Receive),
         "ISNA" => repeats(information::fn_isna, &[], &[Value]).errors(Receive),
         "ISLOGICAL" => repeats(information::fn_islogical, &[], &[Value]).errors(Receive),
@@ -367,10 +418,9 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
             date_time::fn_networkdays,
             &[NoReference, NoReference, Cells],
         )
-        .unions(Unions::Unknown),
-        "WORKDAY" => {
-            takes(date_time::fn_workday, &[NoReference, NoReference, Cells]).unions(Unions::Unknown)
-        }
+        .unions(Unions::Error("#VALUE!")),
+        "WORKDAY" => takes(date_time::fn_workday, &[NoReference, NoReference, Cells])
+            .unions(Unions::Error("#VALUE!")),
         "VLOOKUP" => takes(lookup::fn_vlookup, &[Element, Table, Selector, Element]),
         "HLOOKUP" => {
             takes(lookup::fn_hlookup, &[Element, Table, Selector, Element]).unions(Unions::Unknown)
@@ -430,12 +480,12 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "IMARGUMENT" => repeats(engineering::fn_imargument, &[], &[NoReference]),
         "IMCONJUGATE" => repeats(engineering::fn_imconjugate, &[], &[NoReference]),
         "IMSUM" => repeats(engineering::fn_imsum, &[], &[Cells])
-            .errors(PropagateRanges)
+            .errors(Receive)
             .unions(Unions::Error("#VALUE!")),
         "IMSUB" => repeats(engineering::fn_imsub, &[], &[NoReference]),
         "IMPRODUCT" => repeats(engineering::fn_improduct, &[], &[Cells])
-            .errors(PropagateRanges)
-            .unions(Unions::Unknown),
+            .errors(Receive)
+            .unions(Unions::Error("#VALUE!")),
         "IMDIV" => repeats(engineering::fn_imdiv, &[], &[NoReference]),
         "IMPOWER" => repeats(engineering::fn_impower, &[], &[NoReference]),
         "IMSQRT" => repeats(engineering::fn_imsqrt, &[], &[NoReference]),
@@ -449,7 +499,7 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
 }
 
 /// The functions that are listed in files of their own.
-const FAMILIES: [fn(&str) -> Option<Builtin>; 10] = [
+const FAMILIES: [fn(&str) -> Option<Builtin>; 15] = [
     math_trig::lookup,
     matrix::lookup,
     stat_basic::lookup,
@@ -460,4 +510,9 @@ const FAMILIES: [fn(&str) -> Option<Builtin>; 10] = [
     financial_ext::lookup,
     engineering_ext::lookup,
     database::lookup,
+    dynamic_array::lookup,
+    aggregate::lookup,
+    reference_info::lookup,
+    reference::lookup,
+    lambda::lookup,
 ];

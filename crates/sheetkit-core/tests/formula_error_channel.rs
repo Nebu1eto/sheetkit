@@ -182,18 +182,25 @@ fn limits_and_cycles_abort_instead_of_reaching_iferror() {
     set(&mut wb, "A2", 2.0);
     set(&mut wb, "A3", 3.0);
     let mut wb = untrusted(&wb);
+    // The limit is below what the read of a large range costs.
+    let limits = FormulaLimits {
+        per_formula_read_bytes: 1_000,
+        ..FormulaLimits::secure_default()
+    };
     for formula_text in [
         "IFERROR(SUM(A:I),0)",
         "IFERROR(VLOOKUP(2,A:I,1,FALSE),\"missing\")",
         "IFNA(SUM(A:I),0)",
         "ISERROR(SUM(A:I))",
+        "AGGREGATE(9,6,A:I)",
+        "IFERROR(INDEX(A1:I100*1,1,1),0)",
     ] {
-        let result = wb.evaluate_formula(SHEET, formula_text);
+        let result = wb.evaluate_formula_with_limits(SHEET, formula_text, limits);
         assert!(is_resource_limit(&result), "{formula_text}: {result:?}");
     }
     formula(&mut wb, "K1", "IFERROR(SUM(A:I),0)");
     assert!(matches!(
-        wb.calculate_all(),
+        wb.calculate_all_with_limits(limits),
         Err(Error::ResourceLimitExceeded(_))
     ));
 

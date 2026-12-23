@@ -34,6 +34,11 @@ pub enum CellValue {
     /// [`DateSystem`].
     Date(f64),
     /// Error value (e.g. #DIV/0!, #N/A, #VALUE!).
+    ///
+    /// Excel opens no file with a cell that holds `#CALC!`, `#SPILL!`, `#FIELD!`,
+    /// `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, or `#PYTHON!`, so a write stores
+    /// `#VALUE!` for these codes. Any other text that is no error code of Excel is
+    /// refused. An evaluated formula returns the code itself.
     Error(String),
     /// Rich text: multiple formatted runs within a single cell.
     RichString(Vec<crate::rich_text::RichTextRun>),

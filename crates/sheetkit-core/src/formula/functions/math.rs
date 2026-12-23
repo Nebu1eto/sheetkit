@@ -86,26 +86,11 @@ pub(crate) fn round_to_digits(n: f64, digits: f64, mode: RoundMode) -> CellValue
 }
 
 /// Quotient of `n` and `significance`, snapped to 15 significant digits so
-/// that a multiple stored with binary noise still divides evenly.
+/// that a multiple stored with binary noise still divides evenly. Excel
+/// multiplies the rounded count with `significance` and leaves the noise of that
+/// product: CEILING(0.6,0.2) is 0.6000000000000001.
 fn multiple_count(n: f64, significance: f64) -> f64 {
-    let quotient = n / significance;
-    if quotient.abs() < 1e15 {
-        snap15(quotient)
-    } else {
-        quotient
-    }
-}
-
-/// `count * significance`. The product of an integer and a decimal
-/// significance is a decimal too, so its binary noise is removed; a
-/// significance such as 1/3 keeps the full `f64` product.
-fn multiple_of(count: f64, significance: f64) -> f64 {
-    let product = count * significance;
-    if product.abs() < 1e15 && snap15(significance) == significance {
-        snap15(product)
-    } else {
-        product
-    }
+    snap15(n / significance)
 }
 
 /// SUMIF(range, criteria, \[sum_range\])
@@ -224,7 +209,7 @@ pub fn fn_ceiling(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let count = multiple_count(n, sig).ceil();
-    Ok(CellValue::Number(multiple_of(count, sig)))
+    Ok(CellValue::Number(count * sig))
 }
 
 /// FLOOR(number, significance) - round down to nearest multiple of significance;
@@ -244,7 +229,7 @@ pub fn fn_floor(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let count = multiple_count(n, sig).floor();
-    Ok(CellValue::Number(multiple_of(count, sig)))
+    Ok(CellValue::Number(count * sig))
 }
 
 /// SIGN(number) - returns -1, 0, or 1

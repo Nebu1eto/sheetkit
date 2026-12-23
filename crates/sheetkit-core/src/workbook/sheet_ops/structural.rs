@@ -1,6 +1,7 @@
 use super::*;
 use crate::cell_ref_shift::StructuralShift;
 use crate::formula::budget::FormulaBudget;
+use crate::formula::filled_cells::array_range;
 use crate::utils::cell_ref::compact_cell_ref;
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::workbook::ref_holders::{Holder, Pass, RefKind, RefSite, RefVisitor, SiteOutcome};
@@ -127,20 +128,25 @@ fn names_sheet(formula: &str, name: &str) -> bool {
 /// The copy of `source` that `duplicate_row` puts into `target_row` of the sheet
 /// `sheet_name`. Shared formulas were materialized before.
 ///
-/// A data table stays with its original: its copy keeps the values only.
+/// A data table and an array formula over several rows stay with their original: the
+/// copy keeps the values only, because its range would share cells with that of the
+/// original.
 fn duplicated_row(source: &Row, target_row: u32, sheet_name: &str) -> Result<Row> {
     let mut copy = source.clone();
     copy.r = target_row;
     for cell in &mut copy.cells {
+        let spans_rows =
+            array_range(cell, source.r).is_some_and(|range| range.max_row > range.min_row);
         let (col, _) = cell_name_to_coordinates(cell.r.as_str())?;
         cell.r = compact_cell_ref(col, target_row)?;
         cell.col = col;
-        if cell
+        let is_data_table = cell
             .f
             .as_ref()
-            .is_some_and(|formula| formula.t.as_deref() == Some("dataTable"))
-        {
+            .is_some_and(|formula| formula.t.as_deref() == Some("dataTable"));
+        if spans_rows || is_data_table {
             cell.f = None;
+            cell.update_meta(|meta| meta.cm = 0);
         }
         let Some(formula) = &mut cell.f else {
             continue;
@@ -348,6 +354,7 @@ impl Workbook {
             edit,
         };
         self.visit_reference_holders(sheet_idx, Pass::Check, &mut visitor)?;
+        self.array_ranges.forget(sheet_idx);
         self.materialize_shared_formulas(sheet_idx)?;
         move_cells(self.worksheet_mut_by_index(sheet_idx)?)?;
         self.visit_reference_holders(sheet_idx, Pass::Apply, &mut visitor)?;

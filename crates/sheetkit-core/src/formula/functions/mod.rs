@@ -4,23 +4,29 @@
 //! treats its arguments, and provides helper utilities used by individual
 //! function implementations.
 
+mod aggregate;
+mod complex;
 pub(crate) mod conversion;
 mod database;
 mod date_ext;
 pub mod date_time;
 #[cfg(test)]
 pub(crate) mod dense_reference;
+mod dynamic_array;
 pub mod engineering;
 mod engineering_ext;
 pub mod financial;
 mod financial_ext;
 pub mod information;
+pub(crate) mod lambda;
 pub mod logical;
 pub mod lookup;
 pub mod math;
 mod math_trig;
 mod matrix;
 pub(crate) mod reads;
+pub(crate) mod reference;
+mod reference_info;
 mod stat_basic;
 mod stat_dist;
 mod stat_regression;
@@ -45,7 +51,9 @@ use crate::formula::eval::{
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::utils::decimal::snap15;
 
-pub(crate) use table::{builtin, ArrayBody, Builtin, Parameter, Unions};
+pub(crate) use table::{
+    builtin, counts_text, sheet_spans, spreads_references, ArrayBody, Builtin, Parameter, Unions,
+};
 
 /// Signature for a built-in function implementation.
 ///
@@ -174,6 +182,10 @@ pub(crate) struct PreparedCriteria<'a> {
     number: Option<f64>,
     /// The operand as a logical value.
     logical: Option<bool>,
+    /// The operand as the code of an error value: its place in [`ERROR_ORDER`].
+    error: Option<usize>,
+    /// Whether the operand spells the code of any error value.
+    spells_error: bool,
     /// `=` or `<>` with `*`, `?`, or `~` in the operand.
     wildcard: bool,
     ascii: bool,
@@ -200,9 +212,15 @@ impl<'a> PreparedCriteria<'a> {
         let operand = &text[operand_start..];
         // "NaN" and "inf" are text, although `f64` parses them.
         let number = conversion::text_number(operand, date_system);
+        // Without `*` and `?`, also escaped ones, `~` is an ordinary character.
         let wildcard =
-            matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?', '~']);
+            matches!(op, CriteriaOp::Eq | CriteriaOp::Ne) && operand.contains(['*', '?']);
         let logical = text_logical(operand);
+        let error = error_rank(operand);
+        let spells_error = error.is_some()
+            || ["#CALC!", "#SPILL!"]
+                .iter()
+                .any(|code| operand.eq_ignore_ascii_case(code));
         let ascii = operand.is_ascii();
         Self {
             text,
@@ -210,6 +228,8 @@ impl<'a> PreparedCriteria<'a> {
             operand_start,
             number,
             logical,
+            error,
+            spells_error,
             wildcard,
             ascii,
             prepaid_match_bytes,
@@ -233,14 +253,31 @@ pub(crate) fn prepare_criteria(
     ))
 }
 
+/// The error values in the order in which criteria such as `">#REF!"` compare
+/// them.
+const ERROR_ORDER: [&str; 7] = [
+    "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+];
+
+/// The place in [`ERROR_ORDER`] of the code that `text` spells in any case.
+fn error_rank(text: &str) -> Option<usize> {
+    if !text.starts_with('#') {
+        return None;
+    }
+    ERROR_ORDER
+        .iter()
+        .position(|code| text.eq_ignore_ascii_case(code))
+}
+
 /// Match one cell against prepared criteria.
 ///
 /// Blank cells follow Excel: the criterion `""` matches blank cells and
 /// empty text, `"="` only blank cells, `"<>"` every cell that is not
 /// blank, and a comparison without an operand nothing. With an operand, a
 /// blank cell matches `<>` and nothing else; a wildcard operand still
-/// charges its match work for it. An error cell equals only an operand that
-/// spells its code; it matches no comparison and no wildcard. Every other cell
+/// charges its match work for it. An error cell compares only to an operand that
+/// spells the code of an error value, and no other cell does: see
+/// [`ERROR_ORDER`]. It matches no wildcard. Every other cell
 /// compares only to an operand of its type and otherwise matches `<>` alone:
 /// numbers like [`compare_numbers`], logical values, and text, the empty one
 /// included, like [`compare_text`]. The one exception is that `=` with a
@@ -267,12 +304,18 @@ pub(crate) fn matches_prepared_criteria(
         return Ok(criteria.op == CriteriaOp::Ne);
     }
     if let Some(code) = error_code(cell_value) {
+        if let (Some(cell), Some(operand)) = (error_rank(code), criteria.error) {
+            return Ok(criteria.op.accepts(cell.cmp(&operand)));
+        }
         let equal = !criteria.wildcard && compare_text(code, criteria.operand()).is_eq();
         return Ok(match criteria.op {
             CriteriaOp::Eq => equal,
             CriteriaOp::Ne => !equal,
             _ => false,
         });
+    }
+    if criteria.spells_error {
+        return Ok(criteria.op == CriteriaOp::Ne);
     }
 
     if let Some(crn) = criteria.number {
@@ -1087,16 +1130,17 @@ fn apply_wildcard_search_epsilon(row: &mut [Option<usize>], tokens: &[WildcardTo
 fn wildcard_pattern_token_count(pattern: &str) -> u64 {
     let mut count = 0u64;
     let mut previous_was_star = false;
-    let mut chars = pattern.chars().peekable();
+    let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         let is_star = ch == '*';
-        if ch == '~' && matches!(chars.peek(), Some('*' | '?' | '~')) {
-            chars.next();
-        }
         if is_star && previous_was_star {
             continue;
         }
-        count = count.saturating_add(ch.len_utf16() as u64);
+        let literal = if ch == '~' { chars.next() } else { Some(ch) };
+        let Some(literal) = literal else {
+            break;
+        };
+        count = count.saturating_add(literal.len_utf16() as u64);
         previous_was_star = is_star;
     }
     count
@@ -1107,17 +1151,16 @@ fn tokenize_wildcard_pattern(pattern: &str) -> Result<Vec<WildcardToken>> {
     tokens
         .try_reserve_exact(pattern.len())
         .map_err(|_| Error::Internal("wildcard pattern allocation failed".to_string()))?;
-    let mut chars = pattern.chars().peekable();
+    let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         let token = match ch {
             '*' => WildcardToken::Star,
             '?' => WildcardToken::AnyOne,
-            '~' => match chars.peek().copied() {
-                Some(next @ ('*' | '?' | '~')) => {
-                    chars.next();
-                    WildcardToken::Literal(next)
-                }
-                _ => WildcardToken::Literal('~'),
+            // `~` takes the effect of the next character, and is nothing at the
+            // end.
+            '~' => match chars.next() {
+                Some(escaped) => WildcardToken::Literal(escaped),
+                None => break,
             },
             literal => WildcardToken::Literal(literal),
         };
@@ -1126,8 +1169,10 @@ fn tokenize_wildcard_pattern(pattern: &str) -> Result<Vec<WildcardToken>> {
         {
             continue;
         }
+        let has_second_unit =
+            matches!(token, WildcardToken::Literal(literal) if literal.len_utf16() == 2);
         tokens.push(token);
-        if ch.len_utf16() == 2 {
+        if has_second_unit {
             tokens.push(WildcardToken::SecondUnit);
         }
     }
@@ -1518,8 +1563,10 @@ fn fn_mid(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
     let end = (start - 1).saturating_add(count);
-    let result = utf16::slice(&s, start - 1, end).to_string();
-    finished_text(ctx, result)
+    match utf16::slice(&s, start - 1, end) {
+        Some(part) => finished_text(ctx, part.to_string()),
+        None => Err(ctx.cannot_calculate("a text cut inside a character")),
+    }
 }
 
 fn fn_concatenate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
@@ -1534,7 +1581,7 @@ fn fn_concatenate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             Err(error) => return Ok(error),
         }
     }
-    Ok(CellValue::String(result))
+    ctx.joined_text(result)
 }
 
 // -- Information functions --
@@ -2358,7 +2405,7 @@ mod tests {
     }
 
     #[test]
-    fn substitute_rejects_large_amplification_before_allocation() {
+    fn substitute_gives_an_error_before_it_builds_too_long_a_text() {
         let snapshot = CellSnapshot::new("Sheet1".to_string());
         let args = [
             Expr::String("a".repeat(32_767)),
@@ -2366,10 +2413,8 @@ mod tests {
             Expr::String("b".repeat(32_767)),
         ];
         let mut evaluator = Evaluator::new(&snapshot);
-        let error = text::fn_substitute(&args, &mut evaluator).unwrap_err();
-        let metadata = error.resource_metadata().unwrap();
-        assert_eq!(metadata.dimension_code(), "output_bytes");
-        assert!(metadata.observed() > metadata.limit());
+        let result = text::fn_substitute(&args, &mut evaluator).unwrap();
+        assert_eq!(result, CellValue::Error("#VALUE!".to_string()));
     }
 
     #[test]

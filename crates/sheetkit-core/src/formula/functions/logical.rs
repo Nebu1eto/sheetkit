@@ -95,12 +95,12 @@ pub fn fn_switch(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 /// A missing element of an array: #N/A.
-fn not_available() -> CellValue {
+pub(crate) fn not_available() -> CellValue {
     CellValue::Error("#N/A".to_string())
 }
 
 /// The element of `operand` for the 0-based `row` and `column` of a result.
-fn element(operand: &Operand, row: usize, column: usize) -> CellValue {
+pub(crate) fn element(operand: &Operand, row: usize, column: usize) -> CellValue {
     operand
         .get(row, column)
         .cloned()
@@ -111,7 +111,7 @@ fn element(operand: &Operand, row: usize, column: usize) -> CellValue {
 /// differs from element to element. `operands` are the arguments, and `choose`
 /// gives the index of the one to return for a row and column, or an error. A
 /// blank becomes 0.
-fn choose_elements(
+pub(crate) fn choose_elements(
     operands: &[Operand],
     ctx: &mut Evaluator,
     choose: impl Fn(&Evaluator, usize, usize) -> Result<usize>,
@@ -145,7 +145,7 @@ fn element_truth(operand: &Operand, row: usize, column: usize) -> Result<bool> {
 }
 
 /// The value of a condition or selector that is not an array, or its error.
-fn one_value(value: CellValue) -> Result<CellValue> {
+pub(crate) fn one_value(value: CellValue) -> Result<CellValue> {
     match value {
         CellValue::Error(code) => Err(Error::FormulaError(code)),
         value => Ok(value),
@@ -169,6 +169,12 @@ pub(crate) fn if_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result
     };
     let mut operands = vec![condition];
     operands.extend(spread_operands(&args[1..], ctx, mode)?);
+    if_elements(operands, ctx)
+}
+
+/// IF for each element. `operands` are the condition and the branches that the
+/// call has.
+pub(crate) fn if_elements(mut operands: Vec<Operand>, ctx: &mut Evaluator) -> Result<Value> {
     for truth in [true, false].iter().skip(operands.len() - 1) {
         operands.push(Operand::Scalar(CellValue::Bool(*truth)));
     }
@@ -291,7 +297,10 @@ fn replace_errors(
 ) -> Result<Value> {
     let spreads = mode != Mode::Cell;
     let mode = mode.of_branch();
-    let value = ctx.eval_operand(&args[0], mode)?;
+    let value = match ctx.eval_value(&args[0], mode)? {
+        Value::Lambda(lambda) => return Ok(Value::Lambda(lambda)),
+        value => ctx.settle_operand(&args[0], value, mode)?,
+    };
     if !spreads {
         let value = value.into_first();
         if !is_replaced(&value) {

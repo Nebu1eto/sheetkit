@@ -8,16 +8,16 @@ use jiff::tz::TimeZone;
 
 use crate::cell::CellValue;
 use crate::date_serial::{
-    carry_midnight, clock_time, datetime_to_serial, ymd_fields, CivilDate, CivilDateTime,
-    DateSystem, SerialDay,
+    carry_midnight, clock_time, datetime_to_serial, CivilDate, CivilDateTime, DateSystem, SerialDay,
 };
 use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{
-    checked_trunc_i32, checked_trunc_i64, plain_number, text_date_time, text_number,
+    checked_trunc_i32, checked_trunc_i64, text_date_time, text_number,
 };
-use crate::formula::functions::{cell_value_as_text, check_arg_count, range_arg};
+use crate::formula::functions::date_ext::{add_workdays, count_workdays, Weekend};
+use crate::formula::functions::{cell_value_as_text, check_arg_count};
 
 /// One past the largest Excel date serial (9999-12-31 23:59:59) in the 1900
 /// system.
@@ -78,35 +78,12 @@ fn to_serial(v: &CellValue, system: DateSystem) -> std::result::Result<f64, Cell
     }
 }
 
-/// The serial in `system` of the date that the text of a holiday spells, or
-/// `None` when it is not a date or one before a 1904 system.
-///
-/// 1900-02-29 is serial 60 of the 1900 system.
-fn date_text_serial(text: &str, system: DateSystem) -> Option<f64> {
-    if system == DateSystem::V1900 && ymd_fields(text) == Some((1900, 2, 29)) {
-        return Some(60.0);
-    }
-    let serial = system.serial_of(parse_date_string(text)?);
-    (system == DateSystem::V1900 || serial >= 0.0).then_some(serial)
-}
-
 /// The first day, counted from Monday = 0, of the week that the return types
 /// 11 (Monday) to 17 (Sunday) of WEEKDAY and WEEKNUM select.
 fn week_start(return_type: i32) -> Option<u32> {
     u32::try_from(return_type.checked_sub(11)?)
         .ok()
         .filter(|&start| start < 7)
-}
-
-/// Parse common date string formats: YYYY-MM-DD and MM/DD/YYYY.
-fn parse_date_string(s: &str) -> Option<CivilDate> {
-    if let Some(d) = CivilDate::parse_ymd(s) {
-        return Some(d);
-    }
-    if let Some(d) = CivilDate::parse_mdy(s) {
-        return Some(d);
-    }
-    None
 }
 
 /// Add months to a date, clamping to end of month if needed. Returns `None`
@@ -129,7 +106,7 @@ const FIRST_SHIFTED_YEAR: i32 = 1900;
 
 /// Shift a year and month by `months`, rejecting results before
 /// [`FIRST_SHIFTED_YEAR`] and after 9999.
-pub(super) fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
+fn shift_month(year: i32, month: u32, months: i64) -> Option<(i32, u32)> {
     let total = i64::from(year)
         .checked_mul(12)?
         .checked_add(i64::from(month) - 1)?
@@ -172,134 +149,6 @@ pub(super) fn last_day_of_month(year: i32, month: u32) -> u32 {
         }
         _ => 30,
     }
-}
-
-/// How WORKDAY or NETWORKDAYS converts a date argument or a holiday.
-pub(super) type ToSerialDay = fn(&CellValue, DateSystem) -> std::result::Result<i64, CellValue>;
-
-/// The day of the start or end argument `value` of WORKDAY or NETWORKDAYS, of
-/// which `to_day` converts the number. Text may have any form that
-/// [`text_number`] reads.
-fn start_or_end_serial(
-    value: &CellValue,
-    system: DateSystem,
-    to_day: ToSerialDay,
-) -> std::result::Result<i64, CellValue> {
-    match value {
-        CellValue::String(_) | CellValue::RichString(_) => {
-            to_day(&CellValue::Number(to_serial(value, system)?), system)
-        }
-        _ => to_day(value, system),
-    }
-}
-
-/// [`workday_serial`] with the errors of NETWORKDAYS: those of
-/// [`no_date_error`].
-fn networkday_serial(value: &CellValue, system: DateSystem) -> std::result::Result<i64, CellValue> {
-    workday_serial(value, system).map_err(|error| match value {
-        CellValue::Error(_) => error,
-        _ => no_date_error(value, system),
-    })
-}
-
-/// Number of weekdays from the serial day `start` to `end`, both included.
-fn weekday_count(start: i64, end: i64) -> i64 {
-    let days = end - start + 1;
-    let partial_week = start..start + days % 7;
-    days / 7 * 5 + partial_week.filter(|&day| is_serial_weekday(day)).count() as i64
-}
-
-/// Integer serial day for WORKDAY on Excel's serial calendar. It is a serial
-/// of the 1900 system, whose weekdays [`is_serial_weekday`] knows, also for a
-/// `value` of the 1904 system.
-///
-/// Text counts only as a plain number or a date, since holidays are read from
-/// cells; [`start_or_end_serial`] reads the other forms.
-///
-/// Error values propagate, unconvertible text returns `#VALUE!`, and
-/// negative, non-finite, or post-9999 serials return `#NUM!`.
-pub(super) fn workday_serial(
-    value: &CellValue,
-    system: DateSystem,
-) -> std::result::Result<i64, CellValue> {
-    if let CellValue::Error(error) = value {
-        return Err(CellValue::Error(error.clone()));
-    }
-    let serial = match value {
-        CellValue::String(text) => plain_number(text)
-            .or_else(|| date_text_serial(text, system))
-            .ok_or_else(|| CellValue::Error("#VALUE!".to_string()))?,
-        CellValue::RichString(_) => return Err(CellValue::Error("#VALUE!".to_string())),
-        _ => to_serial(value, system)?,
-    };
-    if !is_date_serial(serial, system) {
-        return Err(num_error());
-    }
-    Ok(system.api_serial(serial.floor()) as i64)
-}
-
-/// Whether a serial day is Monday..Friday. Excel's serial calendar is
-/// uniform, so serial 0 is a Saturday and serial 1 a Sunday.
-pub(super) fn is_serial_weekday(serial: i64) -> bool {
-    serial.rem_euclid(7) >= 2
-}
-
-fn add_serial_weekdays(mut serial: i64, mut days: u64, direction: i64) -> Option<i64> {
-    while days > 0 && !is_serial_weekday(serial) {
-        serial = serial.checked_add(direction)?;
-        if is_serial_weekday(serial) {
-            days -= 1;
-        }
-    }
-    if days == 0 {
-        return Some(serial);
-    }
-
-    let weeks = days / 5;
-    if weeks > 0 {
-        let calendar_days = i64::try_from(weeks).ok()?.checked_mul(7)?;
-        serial = serial.checked_add(direction.checked_mul(calendar_days)?)?;
-        days %= 5;
-    }
-    while days > 0 {
-        serial = serial.checked_add(direction)?;
-        if is_serial_weekday(serial) {
-            days -= 1;
-        }
-    }
-    Some(serial)
-}
-
-/// Collect the holidays of WORKDAY or NETWORKDAYS, converted by `to_day`, as
-/// sorted, deduplicated weekday serials.
-///
-/// Evaluation work proportional to the number of holiday values is charged
-/// before they are converted and sorted.
-fn holiday_serials(
-    args: &[Expr],
-    ctx: &mut Evaluator,
-    to_day: ToSerialDay,
-) -> Result<std::result::Result<Vec<i64>, CellValue>> {
-    #[cfg(test)]
-    if crate::formula::eval::range_read_mode() == crate::formula::eval::RangeReadMode::Reference {
-        return super::dense_reference::holiday_serials(args, ctx, to_day);
-    }
-    if args.len() < 3 {
-        return Ok(Ok(Vec::new()));
-    }
-    let values = range_arg(&args[2], ctx)?;
-    ctx.charge_evaluation_work(values.len())?;
-    let mut holidays = Vec::new();
-    for (_, value) in values.non_empty() {
-        match to_day(value, ctx.date_system()) {
-            Ok(serial) if is_serial_weekday(serial) => holidays.push(serial),
-            Ok(_) => {}
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    holidays.sort_unstable();
-    holidays.dedup();
-    Ok(Ok(holidays))
 }
 
 /// DATE(year, month, day) - constructs a date serial number.
@@ -726,102 +575,24 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(week.map_or_else(num_error, CellValue::Number))
 }
 
-/// NETWORKDAYS(start_date, end_date, \[holidays\]) - working days between two dates.
+/// NETWORKDAYS(start_date, end_date, \[holidays\]) - working days between two
+/// dates, both included, negative when the end comes first. Saturdays, Sundays,
+/// and holidays do not count.
 pub fn fn_networkdays(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NETWORKDAYS", args, 2, 3)?;
-    let system = ctx.date_system();
-    let d1 = match start_or_end_serial(&ctx.eval_expr(&args[0])?, system, networkday_serial) {
-        Ok(date) => date,
-        Err(error) => return Ok(error),
-    };
-    let d2 = match start_or_end_serial(&ctx.eval_expr(&args[1])?, system, networkday_serial) {
-        Ok(date) => date,
-        Err(error) => return Ok(error),
-    };
-    let holidays = match holiday_serials(args, ctx, networkday_serial)? {
-        Ok(holidays) => holidays,
-        Err(error) => return Ok(error),
-    };
-
-    let (start, end, sign) = if d1 <= d2 {
-        (d1, d2, 1i32)
-    } else {
-        (d2, d1, -1i32)
-    };
-
-    let first = holidays.partition_point(|date| *date < start);
-    let past_end = holidays.partition_point(|date| *date <= end);
-    let holiday_count = i64::try_from(past_end - first).unwrap_or(i64::MAX);
-    let count = weekday_count(start, end).saturating_sub(holiday_count);
-    Ok(CellValue::Number((count * i64::from(sign)) as f64))
+    let arguments = (&args[0], &args[1], args.get(2));
+    count_workdays(arguments, Weekend::DEFAULT, Weekend::DEFAULT, ctx)
 }
 
-/// WORKDAY(start_date, days, \[holidays\]) - date after N working days.
+/// WORKDAY(start_date, days, \[holidays\]) - the date that lies a number of
+/// working days, rounded down, after or before a date.
 ///
 /// Weekdays follow Excel's serial calendar, where serial 0 of the 1900 system
-/// is a Saturday and serial 60 (1900-02-29) is a Wednesday. `days` is
-/// truncated toward zero;
-/// a negative or post-9999 start or holiday, a non-finite day count, or a
-/// result outside the Excel date range returns `#NUM!`. Holidays are sorted
-/// once and walked with a monotone cursor, and the walk is charged as
-/// evaluation work before it runs.
+/// is a Saturday and serial 60 (1900-02-29) is a Wednesday. A date outside the
+/// calendar, also as the result, is #NUM!. Zero days give the start.
 pub fn fn_workday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WORKDAY", args, 2, 3)?;
-    let system = ctx.date_system();
-    let start = match start_or_end_serial(&ctx.eval_expr(&args[0])?, system, workday_serial) {
-        Ok(serial) => serial,
-        Err(error) => return Ok(error),
-    };
-    let days = ctx.eval_number(&args[1])?;
-    let Some(days) = checked_trunc_i64(days, i64::MIN, i64::MAX) else {
-        return Ok(num_error());
-    };
-    let holidays = match holiday_serials(args, ctx, workday_serial)? {
-        Ok(holidays) => holidays,
-        Err(error) => return Ok(error),
-    };
-    if days == 0 {
-        return Ok(CellValue::Date(system.stored_serial(start as f64)));
-    }
-    let direction = if days >= 0 { 1 } else { -1 };
-    let Some(mut current) = add_serial_weekdays(start, days.unsigned_abs(), direction) else {
-        return Ok(num_error());
-    };
-    // Each holiday between start and the running result pushes the result
-    // one working day further. Holidays are distinct weekdays, so a single
-    // ordered pass is exact.
-    let pending: Box<dyn Iterator<Item = &i64>> = if direction > 0 {
-        let first = holidays.partition_point(|serial| *serial <= start);
-        ctx.charge_evaluation_work(u64::try_from(holidays.len() - first).unwrap_or(u64::MAX))?;
-        Box::new(holidays[first..].iter())
-    } else {
-        let past_last = holidays.partition_point(|serial| *serial < start);
-        ctx.charge_evaluation_work(u64::try_from(past_last).unwrap_or(u64::MAX))?;
-        Box::new(holidays[..past_last].iter().rev())
-    };
-    for holiday in pending {
-        let reached = if direction > 0 {
-            *holiday <= current
-        } else {
-            *holiday >= current
-        };
-        if !reached {
-            break;
-        }
-        let Some(next) = add_serial_weekdays(current, 1, direction) else {
-            return Ok(num_error());
-        };
-        current = next;
-    }
-    let first = match system {
-        DateSystem::V1900 => 1,
-        DateSystem::V1904 => DateSystem::OFFSET_DAYS as i64,
-    };
-    if (first..MAX_DATE_SERIAL_EXCLUSIVE as i64).contains(&current) {
-        Ok(CellValue::Date(system.stored_serial(current as f64)))
-    } else {
-        Ok(num_error())
-    }
+    add_workdays((&args[0], &args[1]), None, args.get(2), ctx)
 }
 
 #[cfg(test)]

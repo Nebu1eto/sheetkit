@@ -82,7 +82,7 @@ const fn name_hash(name: &[u8]) -> usize {
 /// The prefix that a function has in a file, or `None` if Excel stores the
 /// name as it is. Any letter case is accepted.
 #[inline]
-fn function_prefix(name: &str) -> Option<&'static str> {
+pub(crate) fn function_prefix(name: &str) -> Option<&'static str> {
     if !(2..=MAX_NAME_LEN).contains(&name.len()) {
         return None;
     }

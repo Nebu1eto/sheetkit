@@ -302,15 +302,15 @@ fn line_index(number: f64, count: u64) -> Result<u64> {
 
 /// INDEX(array, row_num, \[col_num\])
 ///
-/// Without `col_num` the one number counts along an array of one row, and
-/// otherwise is the row in the first column. A number of 0 selects the whole
-/// row or column. A function that reads ranges receives the selected cells as
+/// Without `col_num` the one number counts along a range or an array of one row
+/// or one column. An array with more of both gives the whole row, and a range
+/// #REF!. A number of 0 selects the whole row or column. A function that reads ranges receives the selected cells as
 /// a range without calling this one; here they are a value, picked from more
 /// than one cell as from a range (implicit intersection).
 pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("INDEX", args, 2, 3)?;
     let (values, table) = read_table(&args[0], ctx)?;
-    let selected = selected_area(table, args, ctx)?;
+    let selected = selected_area(table, false, args, ctx)?;
     let Some(offset) = ctx.scalar_range_offset(selected) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
@@ -337,14 +337,23 @@ pub(crate) fn selected_positions(number: f64, first: u32, count: u64) -> Option<
 /// The cells of `table` that the row and column numbers of the INDEX
 /// arguments `args` select, #VALUE! when one of them is negative, or #REF! when
 /// they lie outside it.
-fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<CellArea> {
+fn selected_area(
+    table: CellArea,
+    is_array: bool,
+    args: &[Expr],
+    ctx: &mut Evaluator,
+) -> Result<CellArea> {
     let first = ctx.eval_number(&args[1])?;
     let (row, col) = if args.len() > 2 {
         (first, ctx.eval_number(&args[2])?)
     } else if table.height() == 1 {
         (1.0, first)
-    } else {
+    } else if table.width() == 1 || is_array {
+        (first, 0.0)
+    } else if first.trunc() < 0.0 {
         (first, 1.0)
+    } else {
+        return Err(Error::FormulaError("#REF!".to_string()));
     };
     if row.trunc() < 0.0 || col.trunc() < 0.0 {
         return Err(Error::FormulaError("#VALUE!".to_string()));
@@ -399,7 +408,7 @@ pub(crate) fn index_range(args: &[Expr], ctx: &mut Evaluator) -> Result<Expr> {
     let (start, end) = extract_range(table)?;
     let mut area = table_area(start, end)?;
     for args in calls.into_iter().rev() {
-        area = selected_area(area, args, ctx)?;
+        area = selected_area(area, false, args, ctx)?;
     }
     area_range(start, area)
 }
@@ -545,7 +554,7 @@ pub(crate) fn index_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result
     }
     if let Some(reference) = reference {
         let ReferenceArea { sheet, area } = reference.areas()[number - 1].clone();
-        let selected = selected_area(area, numbers, ctx)?;
+        let selected = selected_area(area, false, numbers, ctx)?;
         return Ok(Value::Reference(Reference::single(sheet, selected)));
     }
     let Expr::Array(array) = &args[0] else {
@@ -558,7 +567,7 @@ pub(crate) fn index_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result
         max_col: array.columns() as u32,
         max_row: array.rows() as u32,
     };
-    let selected = selected_area(whole, numbers, ctx)?;
+    let selected = selected_area(whole, true, numbers, ctx)?;
     let (row, column) = (selected.min_row as usize - 1, selected.min_col as usize - 1);
     if selected.len() == 1 {
         return Ok(Value::Scalar(array.get(row, column).clone()));

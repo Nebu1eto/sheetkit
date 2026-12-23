@@ -100,6 +100,7 @@ use crate::workbook_paths::{
     resolve_relationship_target, sheet_relationships, SheetKind,
 };
 
+mod array_members;
 #[path = "aux_parts.rs"]
 pub(crate) mod aux;
 pub(crate) mod budget;
@@ -349,6 +350,8 @@ pub struct Workbook {
     /// Shared formulas by sheet index, collected on demand. An entry exists
     /// only while the formulas of its sheet are unchanged.
     shared_formulas: Mutex<HashMap<usize, Arc<SharedFormulaIndex>>>,
+    /// The cells that array formulas fill, which no write may change one by one.
+    array_ranges: array_members::ArrayRanges,
     /// Backing storage for the xlsx package, retained for lazy part access.
     package_source: Option<PackageSource>,
     /// Read mode used when this workbook was opened.
@@ -566,6 +569,7 @@ impl Workbook {
             // reads and the save parse the complete sheet.
             self.worksheets[idx].1.take();
             self.forget_shared_formulas(idx);
+            self.array_ranges.forget(idx);
             self.worksheet_rels.forget_links(idx);
         }
         if idx < self.sheet_dirty.len() {
@@ -775,6 +779,7 @@ impl Workbook {
             "sheet_paths or sheet_kinds desync"
         );
         self.sheet_name_index.clear();
+        self.array_ranges.clear();
         self.shared_formulas
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
@@ -849,6 +854,7 @@ impl Workbook {
     /// Keep `ws`, which has all rows of the sheet at `idx`, as its model.
     fn hold_complete_sheet(&mut self, idx: usize, ws: WorksheetXml) {
         self.forget_shared_formulas(idx);
+        self.array_ranges.forget(idx);
         self.worksheet_rels.forget_links(idx);
         self.worksheets[idx].1 = initialized_lock(ws);
         self.sheet_materialized[idx] = true;

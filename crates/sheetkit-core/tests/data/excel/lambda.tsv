@@ -1,0 +1,873 @@
+[places]
+S	D
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+D	C1	100
+D	C2	200
+D	C3	300
+D	K1	'x
+D	K2	'y
+D	K3	'zz
+D	F1	=1/0
+D	F2	5
+D	G1	TRUE
+D	G2	'7
+D	M1	=D!A1*4
+D	Z1	=_xlfn.LAMBDA(_xlpm.x,_xlpm.x)
+D	Z2	=_xlfn.MAP(1,_xlfn.LAMBDA(_xlpm.x,{1,2}))
+NM	Inc	_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)
+NM	Fac	_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n<2,1,_xlpm.n*Fac(_xlpm.n-1)))
+NM	Cnt	_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n=0,0,1+Cnt(_xlpm.n-1)))
+NM	Kurs	D!$B$2
+NM	Rng	D!$A$1:$A$3
+NM	SumTwice	_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r*2))
+NM	Twice	_xlfn.LAMBDA(_xlpm.r,_xlpm.r*2)
+NM	Same	_xlfn.LAMBDA(_xlpm.r,_xlpm.r)
+NM	UsesKurs	_xlfn.LAMBDA(_xlpm.r,_xlpm.r+Kurs)
+NM	Opt	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))
+NM	LetName	_xlfn.LET(_xlpm.x,D!$A$1:$A$3,SUM(_xlpm.x*2))
+NM	IncAlias	Inc
+NM	IsEv	_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n=0,TRUE,IsOd(_xlpm.n-1)))
+NM	IsOd	_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n=0,FALSE,IsEv(_xlpm.n-1)))
+NM	Fib	_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n<2,_xlpm.n,Fib(_xlpm.n-1)+Fib(_xlpm.n-2)))
+NM	Safe	_xlfn.LAMBDA(_xlpm.n,IFERROR(IF(_xlpm.n<2,1,_xlpm.n*Safe(_xlpm.n-1)),0))
+NM	Rev	_xlfn.LAMBDA(_xlpm.t,IF(LEN(_xlpm.t)<2,_xlpm.t,Rev(MID(_xlpm.t,2,99))&LEFT(_xlpm.t,1)))
+NM	Tot	_xlfn.LAMBDA(_xlpm.r,_xlpm.i,IF(_xlpm.i>ROWS(_xlpm.r),0,INDEX(_xlpm.r,_xlpm.i,1)+Tot(_xlpm.r,_xlpm.i+1)))
+NM	Dbl	_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2)
+NM	Hyp	_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LET(_xlpm.s,_xlpm.a*_xlpm.a,_xlpm.t,_xlpm.b*_xlpm.b,SQRT(_xlpm.s+_xlpm.t)))
+NM	Free	_xlpm.x+1
+NM	Apply	_xlfn.LAMBDA(_xlpm.g,_xlpm.x,_xlpm.g(_xlpm.x))
+NM	Two	_xlfn.LAMBDA(_xlpm.n,_xlpm.k,IF(_xlpm.n=0,_xlpm.k,Two(_xlpm.n-1,_xlpm.k+1)))
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlpm.x*2))	4
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlpm.x*2))	12
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2))	4
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2))	12
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))(D!A1:A3)	4
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))(D!A1:A3)	12
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	4
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	12
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2)),SUMPRODUCT(_xlpm.f(D!A1:A3)))	4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2)),SUMPRODUCT(_xlpm.f(D!A1:A3)))	12
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2)),_xlpm.f(D!A1:A3)+SumTwice(D!A1:A3))	16
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2)),_xlpm.f(D!A1:A3)+SumTwice(D!A1:A3))	24
+
+[cases]
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.x+1)	2
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.x+1)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.y,_xlpm.x+1,_xlpm.y*2)	4
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.y,_xlpm.x+1,_xlpm.y*2)	4
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.X+1)	2
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.X+1)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlpm.x))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlpm.x))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,SUM(_xlpm.x))	4
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,SUM(_xlpm.x))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,SUMPRODUCT(_xlpm.x))	4
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,SUMPRODUCT(_xlpm.x))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMPRODUCT(_xlpm.x*2))	12
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMPRODUCT(_xlpm.x*2))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x)	4
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)	2
+a	2	3x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)	1 ; 2 ; 3
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2)	4
+a	2	3x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2)	2 ; 4 ; 6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,ABS(_xlpm.x))	2
+a	2	3x1	_xlfn.LET(_xlpm.x,D!A1:A3,ABS(_xlpm.x))	1 ; 2 ; 3
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x*2)	8
+a	2	1x3	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x*2)	8 , 10 , 12
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(_xlpm.x*2))	8
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(_xlpm.x*2))	30
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x))	4
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x))	12
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x))	15
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x))	15
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6}*2,_xlpm.x))	30
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6}*2,_xlpm.x))	30
+o	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	6
+a	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	6
+o	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2))	4
+a	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x*2))	12
+o	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x))	4
+a	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlpm.x))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x)+1	5
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x)+1	5
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)+1	3
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)+1	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)+1)	3
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x)+1)	9
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A2,ROW(_xlpm.x))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A2,ROW(_xlpm.x))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A2,ISREF(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A2,ISREF(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A2*1,ISREF(_xlpm.x))	FALSE
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A2*1,ISREF(_xlpm.x))	FALSE
+o	2	1x1	ISREF(_xlfn.LET(_xlpm.x,D!A2,_xlpm.x))	TRUE
+a	2	1x1	ISREF(_xlfn.LET(_xlpm.x,D!A2,_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,ROWS(_xlpm.x))	3
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,ROWS(_xlpm.x))	3
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,COUNTIF(_xlpm.x,">1"))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,COUNTIF(_xlpm.x,">1"))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMIF(_xlpm.x,">1",_xlpm.x))	5
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMIF(_xlpm.x,">1",_xlpm.x))	5
+o	2	1x1	_xlfn.LET(_xlpm.c,">1",COUNTIF(D!A1:A3,_xlpm.c))	2
+a	2	1x1	_xlfn.LET(_xlpm.c,">1",COUNTIF(D!A1:A3,_xlpm.c))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,2,SUMIF(D!A1:A3,">="&_xlpm.x,D!B1:B3))	50
+a	2	1x1	_xlfn.LET(_xlpm.x,2,SUMIF(D!A1:A3,">="&_xlpm.x,D!B1:B3))	50
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(IF(_xlpm.x>1,_xlpm.x,0)))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(IF(_xlpm.x>1,_xlpm.x,0)))	5
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3>1,SUM(IF(_xlpm.x,D!A1:A3,0)))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3>1,SUM(IF(_xlpm.x,D!A1:A3,0)))	5
+o	2	1x1	_xlfn.LET(_xlpm.x,2,SUM((D!A1:A3>=_xlpm.x)*D!B1:B3))	20
+a	2	1x1	_xlfn.LET(_xlpm.x,2,SUM((D!A1:A3>=_xlpm.x)*D!B1:B3))	50
+o	2	1x1	_xlfn.LET(_xlpm.x,2,SUMPRODUCT((D!A1:A3>=_xlpm.x)*D!B1:B3))	50
+a	2	1x1	_xlfn.LET(_xlpm.x,2,SUMPRODUCT((D!A1:A3>=_xlpm.x)*D!B1:B3))	50
+o	2	1x1	_xlfn.LET(_xlpm.x,1/0,5)	5
+a	2	1x1	_xlfn.LET(_xlpm.x,1/0,5)	5
+o	2	1x1	_xlfn.LET(_xlpm.x,1/0,IFERROR(_xlpm.x,7))	7
+a	2	1x1	_xlfn.LET(_xlpm.x,1/0,IFERROR(_xlpm.x,7))	7
+o	2	1x1	_xlfn.LET(_xlpm.x,1/0,_xlpm.x)	#DIV/0!
+a	2	1x1	_xlfn.LET(_xlpm.x,1/0,_xlpm.x)	#DIV/0!
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.LET(_xlpm.x,2,_xlpm.x)+_xlpm.x*10)	12
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.LET(_xlpm.x,2,_xlpm.x)+_xlpm.x*10)	12
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.y,_xlfn.LET(_xlpm.x,2,_xlpm.x),_xlpm.x*10+_xlpm.y)	12
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.y,_xlfn.LET(_xlpm.x,2,_xlpm.x),_xlpm.x*10+_xlpm.y)	12
+o	2	1x1	_xlfn.LET(_xlpm.x,D!L1,ISBLANK(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,D!L1,ISBLANK(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.x)	0
+a	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.x)	0
+o	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.x&"a")	'a
+a	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.x&"a")	'a
+o	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.y,_xlpm.x,ISBLANK(_xlpm.y))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,D!L1,_xlpm.y,_xlpm.x,ISBLANK(_xlpm.y))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,,ISBLANK(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,,ISBLANK(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,,_xlpm.x)	0
+a	2	1x1	_xlfn.LET(_xlpm.x,,_xlpm.x)	0
+o	2	1x1	_xlfn.LET(_xlpm.x,,_xlpm.x&"a")	'a
+a	2	1x1	_xlfn.LET(_xlpm.x,,_xlpm.x&"a")	'a
+o	2	1x1	_xlfn.LET(_xlpm.x,,_xlfn.ISOMITTED(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,,_xlfn.ISOMITTED(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,TRUE,IF(_xlpm.x,1,2))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,TRUE,IF(_xlpm.x,1,2))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,"5",SUM(_xlpm.x,1))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,"5",SUM(_xlpm.x,1))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!G2,SUM(_xlpm.x,1))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,D!G2,SUM(_xlpm.x,1))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,TRUE,SUM(_xlpm.x,1))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,TRUE,SUM(_xlpm.x,1))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!G1,SUM(_xlpm.x,1))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,D!G1,SUM(_xlpm.x,1))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,3,Kurs+_xlpm.x)	23
+a	2	1x1	_xlfn.LET(_xlpm.x,3,Kurs+_xlpm.x)	23
+o	2	1x1	_xlfn.LET(_xlpm.Kurs,3,_xlpm.Kurs+1)	4
+a	2	1x1	_xlfn.LET(_xlpm.Kurs,3,_xlpm.Kurs+1)	4
+o	2	1x1	_xlfn.LET(_xlpm.Kurs,3,_xlpm.Kurs+Kurs)	23
+a	2	1x1	_xlfn.LET(_xlpm.Kurs,3,_xlpm.Kurs+Kurs)	23
+o	2	1x1	_xlfn.LET(_xlpm.x,INDEX(D!A1:A3,2),ISREF(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,INDEX(D!A1:A3,2),ISREF(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,OFFSET(D!A1,1,0),ISREF(_xlpm.x))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.x,OFFSET(D!A1,1,0),ISREF(_xlpm.x))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,0.1+0.2-0.3,_xlpm.x)	5.5511151231257827E-17
+a	2	1x1	_xlfn.LET(_xlpm.x,0.1+0.2-0.3,_xlpm.x)	5.5511151231257827E-17
+o	2	1x1	_xlfn.LET(_xlpm.x,0.1+0.2,_xlpm.x-0.3)	5.5511151231257827E-17
+a	2	1x1	_xlfn.LET(_xlpm.x,0.1+0.2,_xlpm.x-0.3)	5.5511151231257827E-17
+o	2	1x1	_xlfn.LET(_xlpm.x,1,0.1+0.2-0.3)	5.5511151231257827E-17
+a	2	1x1	_xlfn.LET(_xlpm.x,1,0.1+0.2-0.3)	5.5511151231257827E-17
+o	2	1x1	_xlfn.LET(_xlpm.x,1,SUM(0.1,0.2,-0.3))*1E17	0
+a	2	1x1	_xlfn.LET(_xlpm.x,1,SUM(0.1,0.2,-0.3))*1E17	0
+o	2	1x1	LetName	12
+a	2	1x1	LetName	12
+o	2	1x1	SUM(LetName)	12
+a	2	1x1	SUM(LetName)	12
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)	3
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(2)	3
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x*_xlpm.y)(3,4)	12
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x*_xlpm.y)(3,4)	12
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(,)	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(,)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,ISBLANK(_xlpm.y))(1,)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,ISBLANK(_xlpm.y))(1,)	TRUE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlfn.ISOMITTED(_xlpm.y))(1,)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlfn.ISOMITTED(_xlpm.y))(1,)	TRUE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.y&"q")(1,)	'q
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.y&"q")(1,)	'q
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,2)	3
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,2)	3
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.x+_xlpm.y)(1)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.x+_xlpm.y)(1)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,ISBLANK(_xlpm.y))(1)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,ISBLANK(_xlpm.y))(1)	TRUE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.y&"q")(1)	'q
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.y&"q")(1)	'q
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.y)(1)	0
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.y)(1)	0
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,D!L1)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1,D!L1)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.LAMBDA(_xlpm.z,_xlfn.ISOMITTED(_xlpm.z))(_xlpm.y))(1)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.LAMBDA(_xlpm.z,_xlfn.ISOMITTED(_xlpm.z))(_xlpm.y))(1)	TRUE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x))(D!A1:A3)	6
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x))(D!A1:A3)	6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x))(D!A1:A3*2)	4
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x))(D!A1:A3*2)	12
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3))	6
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3))	6
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3*2))	4
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3*2))	12
+o	2	1x1	SUMPRODUCT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	4
+a	2	1x1	SUMPRODUCT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	12
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3)	4
+a	2	3x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3)	2 ; 4 ; 6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3)	2
+a	2	3x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3)	1 ; 2 ; 3
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)({4,5,6})	4
+a	2	1x3	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)({4,5,6})	4 , 5 , 6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,ISREF(_xlpm.x))(D!A1)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,ISREF(_xlpm.x))(D!A1)	TRUE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,1)(1/0)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,1)(1/0)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,IFERROR(_xlpm.x,8))(1/0)	8
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,IFERROR(_xlpm.x,8))(1/0)	8
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y))(1)(2)	3
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y))(1)(2)	3
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y))(1)	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,_xlpm.x+_xlpm.y))(1)	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(2))	3
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(2))	3
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(_xlpm.f(2)))	4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(_xlpm.f(2)))	4
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f)	#VALUE!
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f)	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.a,10,_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+_xlpm.a),_xlfn.LET(_xlpm.a,20,_xlpm.f(1)))	11
+a	2	1x1	_xlfn.LET(_xlpm.a,10,_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+_xlpm.a),_xlfn.LET(_xlpm.a,20,_xlpm.f(1)))	11
+o	2	1x1	_xlfn.LET(_xlpm.a,10,_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1),_xlpm.f(1)+_xlpm.a)	12
+a	2	1x1	_xlfn.LET(_xlpm.a,10,_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1),_xlpm.f(1)+_xlpm.a)	12
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,0,_xlpm.n+_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,10))	55
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,0,_xlpm.n+_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,10))	55
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.g(3)),_xlpm.f(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*7)))	21
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.g(3)),_xlpm.f(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*7)))	21
+o	2	1x1	_xlfn.LET(_xlpm.f,Inc,_xlpm.f(4))	5
+a	2	1x1	_xlfn.LET(_xlpm.f,Inc,_xlpm.f(4))	5
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.g(3)),_xlpm.f(Inc))	4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.g(3)),_xlpm.f(Inc))	4
+o	2	1x1	(_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1))(2)	3
+a	2	1x1	(_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1))(2)	3
+o	2	1x1	IF(TRUE,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2))(5)	6
+a	2	1x1	IF(TRUE,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2))(5)	6
+o	2	1x1	CHOOSE(2,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2))(5)	7
+a	2	1x1	CHOOSE(2,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2))(5)	7
+o	2	1x1	Inc(2)	3
+a	2	1x1	Inc(2)	3
+o	2	1x1	Inc(Inc(2))	4
+a	2	1x1	Inc(Inc(2))	4
+o	2	1x1	Inc	#VALUE!
+a	2	1x1	Inc	#VALUE!
+o	2	1x1	IncAlias(2)	3
+a	2	1x1	IncAlias(2)	3
+o	2	1x1	Fac(5)	120
+a	2	1x1	Fac(5)	120
+o	2	1x1	Fac(170)	7.257415615307994E+306
+a	2	1x1	Fac(170)	7.257415615307994E+306
+o	2	1x1	Fac(171)	#NUM!
+a	2	1x1	Fac(171)	#NUM!
+o	2	1x1	Cnt(100)	100
+a	2	1x1	Cnt(100)	100
+o	2	1x1	Opt(1)	1
+a	2	1x1	Opt(1)	1
+o	2	1x1	Opt(1,5)	6
+a	2	1x1	Opt(1,5)	6
+o	2	1x1	SumTwice(D!A1:A3)	12
+a	2	1x1	SumTwice(D!A1:A3)	12
+o	2	1x1	Twice(D!A1:A3)	2
+a	2	3x1	Twice(D!A1:A3)	2 ; 4 ; 6
+o	2	1x1	SUM(Twice(D!A1:A3))	12
+a	2	1x1	SUM(Twice(D!A1:A3))	12
+o	2	1x1	SUM(Same(D!A1:A3))	6
+a	2	1x1	SUM(Same(D!A1:A3))	6
+o	2	1x1	Same(D!A1:A3)	2
+a	2	3x1	Same(D!A1:A3)	1 ; 2 ; 3
+o	2	1x1	Twice({1,2,3})	2
+a	2	1x3	Twice({1,2,3})	2 , 4 , 6
+o	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#N/A
+a	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#N/A
+o	2	1x1	TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	128
+a	2	1x1	TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	128
+o	2	1x1	TYPE(Inc)	128
+a	2	1x1	TYPE(Inc)	128
+o	2	1x1	ISERROR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISERROR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	IFERROR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),3)	#VALUE!
+a	2	1x1	IFERROR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),3)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)+1	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)+1	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)&"a"	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)&"a"	#VALUE!
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	#VALUE!
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	#VALUE!
+o	2	1x1	COUNTA(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	2
+a	2	1x1	COUNTA(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	2
+o	2	1x1	COUNT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	1
+a	2	1x1	COUNT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1)	1
+o	2	1x1	IF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1,2)	#VALUE!
+a	2	1x1	IF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1,2)	#VALUE!
+o	2	1x1	ISBLANK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISBLANK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	ISNUMBER(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISNUMBER(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	ABS(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+a	2	1x1	ABS(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+o	2	1x1	ISLOGICAL(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISLOGICAL(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	ISERR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISERR(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	ISREF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+a	2	1x1	ISREF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	FALSE
+o	2	1x1	N(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+a	2	1x1	N(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+o	2	1x1	T(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+a	2	1x1	T(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))	#VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))	2
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))	2 ; 4 ; 6
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2)))	12
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2)))	12
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A3*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	12
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A3*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	12
+o	2	1x1	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))	2
+a	2	1x3	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))	2 , 4 , 6
+o	2	1x1	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))+1	3
+a	2	1x1	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2))+1	3
+o	2	1x1	_xlfn.MAP(D!A1:A3,D!B1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	11
+a	2	3x1	_xlfn.MAP(D!A1:A3,D!B1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	11 ; 22 ; #N/A
+o	2	1x1	_xlfn.MAP(D!A1:A3,D!A1:C1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	2
+a	2	3x3	_xlfn.MAP(D!A1:A3,D!A1:C1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	2 , #N/A , #N/A ; #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A
+o	2	1x1	_xlfn.MAP(D!A1:A3,5,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,5,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,D!B1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.a+_xlpm.b,-1)))	11
+a	2	3x1	_xlfn.MAP(D!A1:A3,D!B1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.a+_xlpm.b,-1)))	11 ; #N/A ; #N/A
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,D!A1:A2))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,D!A1:A2))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,{1,2}))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,{1,2}))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,D!B1))	10
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,D!B1))	10 ; 10 ; 10
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,IF(_xlpm.a=2,{1,2},_xlpm.a)))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,IF(_xlpm.a=2,{1,2},_xlpm.a)))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,1/(_xlpm.a-2)))	-1
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,1/(_xlpm.a-2)))	-1 ; #DIV/0! ; 1
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlop.b,_xlfn.ISOMITTED(_xlpm.b)))	TRUE
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlop.b,_xlfn.ISOMITTED(_xlpm.b)))	TRUE ; TRUE ; TRUE
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	TRUE
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	TRUE ; TRUE ; TRUE
+o	2	1x1	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	FALSE
+a	2	1x3	_xlfn.MAP({1,2,3},_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	FALSE , FALSE , FALSE
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:_xlpm.a)))	1
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:_xlpm.a)))	1 ; 3 ; 6
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,COUNTIF(D!A1:A3,">"&_xlpm.a)))	2
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,COUNTIF(D!A1:A3,">"&_xlpm.a)))	2 ; 1 ; 0
+o	2	1x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,ISBLANK(_xlpm.a)))	TRUE
+a	2	3x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,ISBLANK(_xlpm.a)))	TRUE ; TRUE ; TRUE
+o	2	1x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	0
+a	2	3x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	0 ; 0 ; 0
+o	2	1x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a&"a"))	'a
+a	2	3x1	_xlfn.MAP(D!L1:L3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a&"a"))	'a ; 'a ; 'a
+o	2	1x1	_xlfn.MAP(D!F1:F2,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	9
+a	2	2x1	_xlfn.MAP(D!F1:F2,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	9 ; 5
+o	2	1x1	_xlfn.MAP(D!F1:F2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#DIV/0!
+a	2	2x1	_xlfn.MAP(D!F1:F2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#DIV/0! ; 5
+o	2	1x1	_xlfn.MAP(1/0,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	#DIV/0!
+a	2	1x1	_xlfn.MAP(1/0,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	#DIV/0!
+o	2	1x1	_xlfn.MAP(5,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1))	6
+a	2	1x1	_xlfn.MAP(5,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1))	6
+o	2	1x1	_xlfn.MAP(D!A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1))	3
+a	2	1x1	_xlfn.MAP(D!A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1))	3
+o	2	1x1	_xlfn.MAP(D!A2,_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	TRUE
+a	2	1x1	_xlfn.MAP(D!A2,_xlfn.LAMBDA(_xlpm.a,ISREF(_xlpm.a)))	TRUE
+o	2	1x1	_xlfn.MAP(D!A1:A3,Inc)	2
+a	2	3x1	_xlfn.MAP(D!A1:A3,Inc)	2 ; 3 ; 4
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.MAP(D!A1:A3,_xlpm.f))	2
+a	2	3x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.MAP(D!A1:A3,_xlpm.f))	2 ; 3 ; 4
+o	2	1x1	_xlfn.LET(_xlpm.k,100,_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+_xlpm.k)))	101
+a	2	3x1	_xlfn.LET(_xlpm.k,100,_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+_xlpm.k)))	101 ; 102 ; 103
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:A3*2)))	4
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:A3*2)))	12 ; 12 ; 12
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:A3*_xlpm.a)))	2
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(D!A1:A3*_xlpm.a)))	6 ; 12 ; 18
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(_xlfn.MAP(D!B1:B3,_xlfn.LAMBDA(_xlpm.b,_xlpm.a*_xlpm.b)))))	60
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(_xlfn.MAP(D!B1:B3,_xlfn.LAMBDA(_xlpm.b,_xlpm.a*_xlpm.b)))))	60 ; 120 ; 180
+o	2	1x1	_xlfn.MAP((D!A1:A3),_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	1
+a	2	3x1	_xlfn.MAP((D!A1:A3),_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	1 ; 2 ; 3
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	12
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	12
+o	2	1x1	_xlfn.REDUCE(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6
+a	2	1x1	_xlfn.REDUCE(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6
+o	2	1x1	_xlfn.REDUCE(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	'1-2-3
+a	2	1x1	_xlfn.REDUCE(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	'1-2-3
+o	2	1x1	_xlfn.REDUCE(,D!A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	2
+a	2	1x1	_xlfn.REDUCE(,D!A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	2
+o	2	1x1	_xlfn.REDUCE(D!L1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	'-1-2-3
+a	2	1x1	_xlfn.REDUCE(D!L1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	'-1-2-3
+o	2	1x1	_xlfn.REDUCE("",D!A1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&_xlpm.b&";"))	'1;10;2;20;
+a	2	1x1	_xlfn.REDUCE("",D!A1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&_xlpm.b&";"))	'1;10;2;20;
+o	2	1x1	_xlfn.REDUCE(1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a*_xlpm.b))	6
+a	2	1x1	_xlfn.REDUCE(1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a*_xlpm.b))	6
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.VSTACK(_xlpm.a,_xlpm.b)))	0
+a	2	4x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.VSTACK(_xlpm.a,_xlpm.b)))	0 ; 1 ; 2 ; 3
+o	2	1x1	ROWS(_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.VSTACK(_xlpm.a,_xlpm.b))))	4
+a	2	1x1	ROWS(_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.VSTACK(_xlpm.a,_xlpm.b))))	4
+o	2	1x1	_xlfn.REDUCE(D!A1:A3,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	5
+a	2	3x1	_xlfn.REDUCE(D!A1:A3,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	4 ; 5 ; 6
+o	2	1x1	SUM(_xlfn.REDUCE(D!A1:A3,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b)))	5
+a	2	1x1	SUM(_xlfn.REDUCE(D!A1:A3,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b)))	15
+o	2	1x1	_xlfn.REDUCE(1/0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	3
+a	2	1x1	_xlfn.REDUCE(1/0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	3
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,ISREF(_xlpm.b)))	TRUE
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,ISREF(_xlpm.b)))	TRUE
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,ISREF(_xlpm.a)))	FALSE
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,ISREF(_xlpm.a)))	FALSE
+o	2	1x1	_xlfn.REDUCE(D!B1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(ISREF(_xlpm.a),_xlpm.a,-1)))	10
+a	2	1x1	_xlfn.REDUCE(D!B1,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(ISREF(_xlpm.a),_xlpm.a,-1)))	10
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE!
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE!
+o	2	1x1	_xlfn.REDUCE(0,5,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	5
+a	2	1x1	_xlfn.REDUCE(0,5,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	5
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,SUM(D!A1:A3*2)))	4
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,SUM(D!A1:A3*2)))	12
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,D!A1:A3))	2
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,D!A1:A3))	1
+a	2	3x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,D!A1:A3))	1 ; 2 ; 3
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	1
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	1 ; 3 ; 6
+o	2	1x1	_xlfn.SCAN(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	1
+a	2	3x1	_xlfn.SCAN(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	1 ; 3 ; 6
+o	2	1x1	_xlfn.SCAN(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	1
+a	2	3x1	_xlfn.SCAN(,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&"-"&_xlpm.b))	1 ; '1-2 ; '1-2-3
+o	2	1x1	_xlfn.SCAN("",D!A1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&_xlpm.b&";"))	'1;
+a	2	2x2	_xlfn.SCAN("",D!A1:B2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a&_xlpm.b&";"))	'1; , '1;10; ; '1;10;2; , '1;10;2;20;
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,{1,2}))	#VALUE!
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,{1,2}))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(_xlpm.b=2,{1,2},_xlpm.a+_xlpm.b)))	#VALUE!
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(_xlpm.b=2,{1,2},_xlpm.a+_xlpm.b)))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(_xlpm.b=2,1/0,IFERROR(_xlpm.a,50)+_xlpm.b)))	1
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IF(_xlpm.b=2,1/0,IFERROR(_xlpm.a,50)+_xlpm.b)))	1 ; #DIV/0! ; 53
+o	2	1x1	_xlfn.SCAN({1;2;3},D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,SUM(_xlpm.a)+_xlpm.b))	7
+a	2	3x1	_xlfn.SCAN({1;2;3},D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,SUM(_xlpm.a)+_xlpm.b))	7 ; 9 ; 12
+o	2	1x1	_xlfn.SCAN({1;2;3},D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	1
+a	2	3x1	_xlfn.SCAN({1;2;3},D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	1 ; 2 ; 3
+o	2	1x1	SUM(_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b)))	10
+a	2	1x1	SUM(_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b)))	10
+o	2	1x1	_xlfn.SCAN(1/0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	1
+a	2	3x1	_xlfn.SCAN(1/0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.b))	1 ; 2 ; 3
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	11
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	11 ; 22 ; 33
+o	2	1x1	_xlfn.BYROW(D!A1:B3*2,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	22
+a	2	3x1	_xlfn.BYROW(D!A1:B3*2,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	22 ; 44 ; 66
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r*2)))	#VALUE!
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r*2)))	22 ; 44 ; 66
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	#VALUE!
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.BYROW(D!A1:A3,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	1
+a	2	3x1	_xlfn.BYROW(D!A1:A3,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	1 ; 2 ; 3
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,ISREF(_xlpm.r)))	TRUE
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,ISREF(_xlpm.r)))	TRUE ; TRUE ; TRUE
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,COUNTIF(_xlpm.r,">2")))	1
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,COUNTIF(_xlpm.r,">2")))	1 ; 1 ; 2
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,INDEX(_xlpm.r,2)))	10
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,INDEX(_xlpm.r,2)))	10 ; 20 ; 30
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,COLUMNS(_xlpm.r)))	2
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,COLUMNS(_xlpm.r)))	2 ; 2 ; 2
+o	2	1x1	_xlfn.BYROW(D!F1:G2,_xlfn.LAMBDA(_xlpm.r,COUNT(_xlpm.r)))	0
+a	2	2x1	_xlfn.BYROW(D!F1:G2,_xlfn.LAMBDA(_xlpm.r,COUNT(_xlpm.r)))	0 ; 1
+o	2	1x1	SUM(_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,MAX(_xlpm.r))))	60
+a	2	1x1	SUM(_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,MAX(_xlpm.r))))	60
+o	2	1x1	_xlfn.BYROW(5,_xlfn.LAMBDA(_xlpm.r,_xlpm.r+1))	6
+a	2	1x1	_xlfn.BYROW(5,_xlfn.LAMBDA(_xlpm.r,_xlpm.r+1))	6
+o	2	1x1	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,SUM(_xlpm.c)))	6
+a	2	1x2	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,SUM(_xlpm.c)))	6 , 60
+o	2	1x1	_xlfn.BYCOL(D!A1:B3*2,_xlfn.LAMBDA(_xlpm.c,SUM(_xlpm.c)))	12
+a	2	1x2	_xlfn.BYCOL(D!A1:B3*2,_xlfn.LAMBDA(_xlpm.c,SUM(_xlpm.c)))	12 , 120
+o	2	1x1	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,_xlpm.c))	#VALUE!
+a	2	1x2	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,_xlpm.c))	#VALUE! , #VALUE!
+o	2	1x1	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,ROWS(_xlpm.c)))	3
+a	2	1x2	_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,ROWS(_xlpm.c)))	3 , 3
+o	2	1x1	_xlfn.BYCOL({1,2,3},_xlfn.LAMBDA(_xlpm.c,_xlpm.c*2))	2
+a	2	1x3	_xlfn.BYCOL({1,2,3},_xlfn.LAMBDA(_xlpm.c,_xlpm.c*2))	2 , 4 , 6
+o	2	1x1	SUM(_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,MAX(_xlpm.c))))	33
+a	2	1x1	SUM(_xlfn.BYCOL(D!A1:B3,_xlfn.LAMBDA(_xlpm.c,MAX(_xlpm.c))))	33
+o	2	1x1	_xlfn.MAKEARRAY(2,3,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11
+a	2	2x3	_xlfn.MAKEARRAY(2,3,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11 , 12 , 13 ; 21 , 22 , 23
+o	2	1x1	SUM(_xlfn.MAKEARRAY(2,3,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c)))	102
+a	2	1x1	SUM(_xlfn.MAKEARRAY(2,3,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c)))	102
+o	2	1x1	_xlfn.MAKEARRAY("2",1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	1
+a	2	2x1	_xlfn.MAKEARRAY("2",1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	1 ; 2
+o	2	1x1	_xlfn.MAKEARRAY(2.9,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#VALUE!
+a	2	3x1	_xlfn.MAKEARRAY(2.9,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAKEARRAY(TRUE,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	1
+a	2	2x1	_xlfn.MAKEARRAY(TRUE,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	1 ; 1
+o	2	1x1	_xlfn.MAKEARRAY("x",1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#VALUE!
+a	2	1x1	_xlfn.MAKEARRAY("x",1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#VALUE!
+o	2	1x1	_xlfn.MAKEARRAY(1/0,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#DIV/0!
+a	2	1x1	_xlfn.MAKEARRAY(1/0,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r))	#DIV/0!
+o	2	1x1	_xlfn.MAKEARRAY(D!A1:A2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,{1,2}))	#VALUE!
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,{1,2}))	#VALUE! , #VALUE! ; #VALUE! , #VALUE!
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,IF(_xlpm.c=2,"t",1/0)))	#DIV/0!
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,IF(_xlpm.c=2,"t",1/0)))	#DIV/0! , 't ; #DIV/0! , 't
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,ISREF(_xlpm.r)))	FALSE
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,ISREF(_xlpm.r)))	FALSE , FALSE ; FALSE , FALSE
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,D!L1))	0
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,D!L1))	0 , 0 ; 0 , 0
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,INDEX(D!A1:B3,_xlpm.r,_xlpm.c)))	1
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,INDEX(D!A1:B3,_xlpm.r,_xlpm.c)))	1 , 10 ; 2 , 20
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,0,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,0,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(-1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(-1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(0.9,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(0.9,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(D!L1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(D!L1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+o	2	1x1	SUM(_xlfn.MAP(,_xlfn.LAMBDA(_xlpm.a,IF(ISBLANK(_xlpm.a),1,2))))	#VALUE!
+a	2	1x1	SUM(_xlfn.MAP(,_xlfn.LAMBDA(_xlpm.a,IF(ISBLANK(_xlpm.a),1,2))))	#VALUE!
+o	2	1x1	SUM(_xlfn.MAP(,_xlfn.LAMBDA(_xlpm.a,IF(_xlfn.ISOMITTED(_xlpm.a),1,2))))	#VALUE!
+a	2	1x1	SUM(_xlfn.MAP(,_xlfn.LAMBDA(_xlpm.a,IF(_xlfn.ISOMITTED(_xlpm.a),1,2))))	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.REDUCE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.a(_xlpm.x)+_xlpm.b))),_xlpm.f(100))	106
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.REDUCE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.a(_xlpm.x)+_xlpm.b))),_xlpm.f(100))	106
+o	2	1x1	IF(TRUE,Inc,3)(1)	2
+a	2	1x1	IF(TRUE,Inc,3)(1)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn.MAP(_xlpm.x,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*10))))	60
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn.MAP(_xlpm.x,_xlfn.LAMBDA(_xlpm.a,_xlpm.a*10))))	60
+a	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,D!A1:A2))	#VALUE!
+o	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)+1)	3
+a	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)+1)	3
+o	2	1x1	ERROR.TYPE(SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+a	2	1x1	ERROR.TYPE(SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+o	2	1x1	ERROR.TYPE(ABS(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+a	2	1x1	ERROR.TYPE(ABS(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+o	2	1x1	ERROR.TYPE(IF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1,2))	3
+a	2	1x1	ERROR.TYPE(IF(_xlfn.LAMBDA(_xlpm.x,_xlpm.x),1,2))	3
+o	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1,2,3))	3
+a	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1,2,3))	3
+o	2	1x1	ERROR.TYPE(_xlfn.MAP(D!A1,_xlfn.LAMBDA(_xlpm.a,D!A1:A2)))	14
+a	2	1x1	ERROR.TYPE(_xlfn.MAP(D!A1,_xlfn.LAMBDA(_xlpm.a,D!A1:A2)))	14
+o	2	1x1	ERROR.TYPE(_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))))	#N/A
+a	2	1x1	ERROR.TYPE(_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))))	#N/A
+o	2	1x1	ERROR.TYPE(_xlfn.SCAN(0,D!A1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,{1,2})))	14
+a	2	1x1	ERROR.TYPE(_xlfn.SCAN(0,D!A1,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,{1,2})))	14
+o	2	1x1	ERROR.TYPE(_xlfn.BYROW(D!A1:B1,_xlfn.LAMBDA(_xlpm.r,_xlpm.r)))	14
+a	2	1x1	ERROR.TYPE(_xlfn.BYROW(D!A1:B1,_xlfn.LAMBDA(_xlpm.r,_xlpm.r)))	14
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(0,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(0,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	3
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,{1,2})))	14
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,{1,2})))	14
+o	2	1x1	ERROR.TYPE(N(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+a	2	1x1	ERROR.TYPE(N(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+o	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)=1)	3
+a	2	1x1	ERROR.TYPE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)=1)	3
+o	2	1x1	ERROR.TYPE(LEN(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+a	2	1x1	ERROR.TYPE(LEN(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	3
+o	2	1x1	SUMPRODUCT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3*2))	4
+a	2	1x1	SUMPRODUCT(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(D!A1:A3*2))	12
+o	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,1,D!A1:A3*2))	4
+a	2	1x1	SUMPRODUCT(_xlfn.LET(_xlpm.x,1,D!A1:A3*2))	12
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x)+1)	5
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.x)+1)	18
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUMPRODUCT(_xlpm.x*2))	30
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUMPRODUCT(_xlpm.x*2))	30
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(ABS(_xlpm.x)))	4
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(ABS(_xlpm.x)))	15
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)({4,5,6})+1)	5
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)({4,5,6})+1)	18
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(IF(_xlpm.x>4,1,0)))	0
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(IF(_xlpm.x>4,1,0)))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.y,_xlpm.x,SUM(_xlpm.y))	15
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},_xlpm.y,_xlpm.x,SUM(_xlpm.y))	15
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(COUNTIF(D!A1:A3,_xlpm.x-3)))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},SUM(COUNTIF(D!A1:A3,_xlpm.x-3)))	3
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.ISOMITTED(_xlpm.y))(1,D!L1)	FALSE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.ISOMITTED(_xlpm.y))(1,D!L1)	FALSE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))({4,5,6})	8
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))({4,5,6})	30
+o	2	1x1	_xlfn.LET(_xlpm.x,(D!A1:A2,D!B1),SUM(_xlpm.x))	13
+a	2	1x1	_xlfn.LET(_xlpm.x,(D!A1:A2,D!B1),SUM(_xlpm.x))	13
+o	2	1x1	_xlfn.LET(_xlpm.x,(D!A1:A2,D!B1),AREAS(_xlpm.x))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,(D!A1:A2,D!B1),AREAS(_xlpm.x))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,INDEX(_xlpm.x,2))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,INDEX(_xlpm.x,2))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},INDEX(_xlpm.x,2))	5
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},INDEX(_xlpm.x,2))	5
+o	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},MATCH(5,_xlpm.x,0))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,{4,5,6},MATCH(5,_xlpm.x,0))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:B3,VLOOKUP(2,_xlpm.x,2,FALSE))	20
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:B3,VLOOKUP(2,_xlpm.x,2,FALSE))	20
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,ISEVEN(_xlpm.x))	#VALUE!
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,ISEVEN(_xlpm.x))	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,N(_xlpm.x))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,N(_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,CHOOSE(1,_xlpm.x))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,CHOOSE(1,_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(CHOOSE(1,_xlpm.x)))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(CHOOSE(1,_xlpm.x)))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUBTOTAL(9,_xlpm.x))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUBTOTAL(9,_xlpm.x))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(OFFSET(_xlpm.x,0,1)))	60
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(OFFSET(_xlpm.x,0,1)))	60
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,RANK(2,_xlpm.x))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,RANK(2,_xlpm.x))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,CELL("row",_xlpm.x))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,CELL("row",_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,Inc,TYPE(_xlpm.x))	128
+a	2	1x1	_xlfn.LET(_xlpm.x,Inc,TYPE(_xlpm.x))	128
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(1,2)	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(1,2)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1)	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)()	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)()	#VALUE!
+o	2	1x1	Inc()	#VALUE!
+a	2	1x1	Inc()	#VALUE!
+o	2	1x1	Inc(1,2)	#VALUE!
+a	2	1x1	Inc(1,2)	#VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,D!B1:B3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE!
+a	2	3x1	_xlfn.MAP(D!A1:A3,D!B1:B3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	SUM(_xlfn.MAP((D!A1:A2,D!B1),_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	#VALUE!
+a	2	1x1	SUM(_xlfn.MAP((D!A1:A2,D!B1),_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	#VALUE!
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE!
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE!
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.c,_xlpm.a))	#VALUE!
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.c,_xlpm.a))	#VALUE!
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE!
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.a))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	#VALUE!
+a	2	2x2	_xlfn.MAKEARRAY(2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.r))	#VALUE! , #VALUE! ; #VALUE! , #VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,5)	#VALUE!
+a	2	1x1	_xlfn.MAP(D!A1:A3,5)	#VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,D!B1)	#VALUE!
+a	2	1x1	_xlfn.MAP(D!A1:A3,D!B1)	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.ISOMITTED(_xlpm.y))(,)	TRUE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlfn.ISOMITTED(_xlpm.y))(,)	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ISOMITTED(_xlpm.x))	FALSE
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ISOMITTED(_xlpm.x))	FALSE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(_xlpm.x*10))(2)	21
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(_xlpm.x*10))(2)	21
+o	2	1x1	_xlfn.LAMBDA(5)()	5
+o	2	1x1	UsesKurs(1)	21
+o	2	1x1	_xlfn.LET(_xlpm.Kurs,1,UsesKurs(1))	21
+o	2	1x1	Kurs(1)	#REF!
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlpm.x(2))	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.f=_xlpm.f)	#VALUE!
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(5))	#VALUE!
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlpm.s,1))	#VALUE!
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlpm.s,1))	#VALUE! ; #VALUE! ; #VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.A1,5,_xlpm.A1)	5
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xleta.ABS)	1
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xleta.ABS)	1 ; 2 ; 3
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xleta.SUM)	11
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xleta.SUM)	11 ; 22 ; 33
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xleta.SUM)	6
+o	2	1x1	_xlfn.LET(_xlpm.f,_xleta.ABS,_xlpm.f(-1))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1,SUM(_xlpm.x:D!A3))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1,_xlpm.y,D!A3,SUM(_xlpm.x:_xlpm.y))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*1,COUNTIF(_xlpm.x,">1"))	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*1,ROW(_xlpm.x))	#VALUE!
+o	2	1x1	_xlfn.LET(_xlpm.x,5,ROW(_xlpm.x))	#VALUE!
+o	2	1x1	COUNTIF(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x),">1")	2
+o	2	1x1	ROW(_xlfn.LET(_xlpm.x,D!A2,_xlpm.x))	2
+o	2	1x1	_xlfn.ISOMITTED(5)	FALSE
+o	2	1x1	_xlfn.ISOMITTED(D!L1)	FALSE
+o	2	1x1	_xlfn.BYROW(1/0,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	#DIV/0!
+a	2	1x1	_xlfn.BYROW(1/0,_xlfn.LAMBDA(_xlpm.a,IFERROR(_xlpm.a,9)))	#DIV/0!
+o	2	1x1	_xlfn.REDUCE(0,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.b,9)))	#DIV/0!
+a	2	1x1	_xlfn.REDUCE(0,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.b,9)))	#DIV/0!
+o	2	1x1	_xlfn.SCAN(0,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.b,9)))	#DIV/0!
+a	2	1x1	_xlfn.SCAN(0,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,IFERROR(_xlpm.b,9)))	#DIV/0!
+o	2	1x1	_xlfn.MAP(5,6,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	#VALUE!
+a	2	1x1	_xlfn.MAP(5,6,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	#VALUE!
+o	2	1x1	_xlfn.MAP({5},D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6
+a	2	2x1	_xlfn.MAP({5},D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	6 ; #N/A
+o	2	1x1	_xlfn.MAP(D!A1:A2,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,1))	#VALUE!
+a	2	2x1	_xlfn.MAP(D!A1:A2,1/0,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,1))	#VALUE! ; #VALUE!
+o	2	1x1	_xlfn.REDUCE(D!A1:A3*2,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	7
+a	2	3x1	_xlfn.REDUCE(D!A1:A3*2,{1,2},_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))	5 ; 7 ; 9
+o	2	1x1	COUNT(_xlfn.MAP(D!L1:L2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	0
+a	2	1x1	COUNT(_xlfn.MAP(D!L1:L2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	0
+o	2	1x1	_xlfn.TEXTJOIN("-",FALSE,_xlfn.MAP(D!L1:L2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	'-
+a	2	1x1	_xlfn.TEXTJOIN("-",FALSE,_xlfn.MAP(D!L1:L2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	'-
+o	2	1x1	ISBLANK(_xlfn.MAP(D!L1,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	TRUE
+a	2	1x1	ISBLANK(_xlfn.MAP(D!L1,_xlfn.LAMBDA(_xlpm.a,_xlpm.a)))	TRUE
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlfn.LET(_xlpm.y,_xlpm.a*2,_xlpm.y+1)))	3
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlfn.LET(_xlpm.y,_xlpm.a*2,_xlpm.y+1)))	3 ; 5 ; 7
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(IF(_xlpm.x>1,_xlpm.f(_xlpm.x),0)))(D!A1:A3))	4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(IF(_xlpm.x>1,_xlpm.f(_xlpm.x),0)))(D!A1:A3))	10
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(IF({TRUE,FALSE},_xlpm.f(_xlpm.x),1)))(D!A2))	5
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(IF({TRUE,FALSE},_xlpm.f(_xlpm.x),1)))(D!A2))	5
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x)+1))(D!A1:A3))	5
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x)+1))(D!A1:A3))	15
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x)+1))({4,5,6}))	5
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x)+1))({4,5,6}))	18
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x),1))({4,5,6}))	16
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.f(_xlpm.x),1))({4,5,6}))	16
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(ABS(_xlpm.f(_xlpm.x))))({4,5,6}))	4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUM(ABS(_xlpm.f(_xlpm.x))))({4,5,6}))	15
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUMPRODUCT(_xlpm.f(_xlpm.x)*2))(D!A1:A3))	12
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,SUMPRODUCT(_xlpm.f(_xlpm.x)*2))(D!A1:A3))	12
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,INDEX(_xlpm.f(_xlpm.x),2))(D!A1:A3))	2
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,INDEX(_xlpm.f(_xlpm.x),2))(D!A1:A3))	2
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,COUNTIF(_xlpm.f(_xlpm.x),">1"))(D!A1:A3))	2
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,COUNTIF(_xlpm.f(_xlpm.x),">1"))(D!A1:A3))	2
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,ISREF((_xlpm.f(_xlpm.x))))(D!A1:A3))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,ISREF((_xlpm.f(_xlpm.x))))(D!A1:A3))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(-_xlpm.f(_xlpm.x)))(D!A1:A3))	-4
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlfn.LAMBDA(_xlpm.x,SUM(-_xlpm.f(_xlpm.x)))(D!A1:A3))	-12
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,_xlpm.f(_xlpm.x)&"q")(D!L1))	'q
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,_xlpm.f(_xlpm.x)&"q")(D!L1))	'q
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,ISBLANK(_xlpm.f(_xlpm.x)))(D!L1))	TRUE
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v),_xlfn.LAMBDA(_xlpm.x,ISBLANK(_xlpm.f(_xlpm.x)))(D!L1))	TRUE
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlop.w,IF(_xlfn.ISOMITTED(_xlpm.w),1,2)),_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.f(_xlpm.x,_xlpm.y))(1))	1
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlop.w,IF(_xlfn.ISOMITTED(_xlpm.w),1,2)),_xlfn.LAMBDA(_xlpm.x,_xlop.y,_xlpm.f(_xlpm.x,_xlpm.y))(1))	1
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlop.w,IF(_xlfn.ISOMITTED(_xlpm.w),1,2)),_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(_xlpm.z,,_xlpm.f(_xlpm.x,_xlpm.z)))(1))	1
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlop.w,IF(_xlfn.ISOMITTED(_xlpm.w),1,2)),_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(_xlpm.z,,_xlpm.f(_xlpm.x,_xlpm.z)))(1))	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x>1,Inc(_xlpm.x)))(1)	FALSE
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x>1,Inc(_xlpm.x)))(1)	FALSE
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x,Inc(_xlpm.x),2))("a")	#VALUE!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x,Inc(_xlpm.x),2))("a")	#VALUE!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x,Inc(_xlpm.x),2))(1/0)	#DIV/0!
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,IF(_xlpm.x,Inc(_xlpm.x),2))(1/0)	#DIV/0!
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,0.1+0.2-Inc(_xlpm.x))(-0.7)	0
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,0.1+0.2-Inc(_xlpm.x))(-0.7)	0
+o	2	1x1	Fib(10)	55
+a	2	1x1	Fib(10)	55
+o	2	1x1	Safe(5)	120
+a	2	1x1	Safe(5)	120
+o	2	1x1	Rev("abcdef")	'fedcba
+a	2	1x1	Rev("abcdef")	'fedcba
+o	2	1x1	Tot(D!A1:A3,1)	6
+a	2	1x1	Tot(D!A1:A3,1)	6
+o	2	1x1	Tot(D!A1:A3*2,1)	4
+a	2	1x1	Tot(D!A1:A3*2,1)	12
+o	2	1x1	Hyp(3,4)	5
+a	2	1x1	Hyp(3,4)	5
+o	2	1x1	_xlfn.MAP(D!A1:A3,Dbl)	2
+a	2	3x1	_xlfn.MAP(D!A1:A3,Dbl)	2 ; 4 ; 6
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,Fac(_xlpm.a)))	1
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,Fac(_xlpm.a)))	1 ; 2 ; 6
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(ROW(_xlpm.a)))))	6
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,SUM(ROW(_xlpm.a)))))	6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,ROW(_xlpm.x)*2)(D!A2)	4
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,ROW(_xlpm.x)*2)(D!A2)	4
+o	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+ROW(_xlpm.b)))	6
+a	2	1x1	_xlfn.REDUCE(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+ROW(_xlpm.b)))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn._xlws.FILTER(_xlpm.x,_xlpm.x>1)))	5
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn._xlws.FILTER(_xlpm.x,_xlpm.x>1)))	5
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.y,_xlpm.x*2,SUM(_xlpm.y))	4
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.y,_xlpm.x*2,SUM(_xlpm.y))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,MAX(INDEX(_xlpm.x*2,0)))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,MAX(INDEX(_xlpm.x*2,0)))	6
+o	2	1x1	IFERROR(_xlfn.LET(_xlpm.x,1/0,_xlpm.x),4)	4
+a	2	1x1	IFERROR(_xlfn.LET(_xlpm.x,1/0,_xlpm.x),4)	4
+o	2	1x1	IFERROR(Inc("a"),4)	4
+a	2	1x1	IFERROR(Inc("a"),4)	4
+o	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,_xlfn.LAMBDA(_xlpm.v,_xlpm.v)(D!B1:B3))	20
+a	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,_xlfn.LAMBDA(_xlpm.v,_xlpm.v)(D!B1:B3))	20
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,{5})))	10
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,{5})))	10
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+ROW())))	7
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+ROW())))	7
+o	2	1x1	IsEv(10)	TRUE
+a	2	1x1	IsEv(10)	TRUE
+o	2	1x1	IsEv(7)	FALSE
+a	2	1x1	IsEv(7)	FALSE
+o	2	1x1	IsOd(7)	TRUE
+a	2	1x1	IsOd(7)	TRUE
+o	2	1x1	Apply(Inc,4)	5
+a	2	1x1	Apply(Inc,4)	5
+o	2	1x1	Apply(_xlfn.LAMBDA(_xlpm.v,_xlpm.v*3),4)	12
+a	2	1x1	Apply(_xlfn.LAMBDA(_xlpm.v,_xlpm.v*3),4)	12
+o	2	1x1	Apply(_xleta.ABS,-4)	4
+a	2	1x1	Apply(_xleta.ABS,-4)	4
+o	2	1x1	_xlfn.LET(_xlpm.x,5,Apply(_xlfn.LAMBDA(_xlpm.v,_xlpm.v+_xlpm.x),4))	9
+a	2	1x1	_xlfn.LET(_xlpm.x,5,Apply(_xlfn.LAMBDA(_xlpm.v,_xlpm.v+_xlpm.x),4))	9
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1,1/0)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x)(1,1/0)	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,IF(_xlpm.x>1,_xlpm.x,0))	2
+a	2	3x1	_xlfn.LET(_xlpm.x,D!A1:A3,IF(_xlpm.x>1,_xlpm.x,0))	0 ; 2 ; 3
+o	2	1x1	VLOOKUP(2,_xlfn.LAMBDA(_xlpm.v,_xlpm.v)(D!A1:B3),2,FALSE)	20
+a	2	1x1	VLOOKUP(2,_xlfn.LAMBDA(_xlpm.v,_xlpm.v)(D!A1:B3),2,FALSE)	20
+o	2	1x1	_xlfn.LET(_xlpm.t,D!A1:B3,_xlpm.k,3,VLOOKUP(_xlpm.k,_xlpm.t,2,FALSE))	30
+a	2	1x1	_xlfn.LET(_xlpm.t,D!A1:B3,_xlpm.k,3,VLOOKUP(_xlpm.k,_xlpm.t,2,FALSE))	30
+o	2	1x1	MATCH(2,_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x),0)	2
+a	2	1x1	MATCH(2,_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x),0)	2
+o	2	1x1	INDEX(_xlfn.LET(_xlpm.x,D!A1:B3,_xlpm.x),2,2)	20
+a	2	1x1	INDEX(_xlfn.LET(_xlpm.x,D!A1:B3,_xlpm.x),2,2)	20
+o	2	1x1	_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i))	20
+a	2	1x1	_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i))	10
+o	2	1x1	SUM(_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i)))	20
+a	2	1x1	SUM(_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i)))	10
+o	2	1x1	_xlfn.CONCAT(_xlfn.MAP(D!K1:K3,_xlfn.LAMBDA(_xlpm.t,_xlpm.t&LEN(_xlpm.t))))	'x1y1zz2
+a	2	1x1	_xlfn.CONCAT(_xlfn.MAP(D!K1:K3,_xlfn.LAMBDA(_xlpm.t,_xlpm.t&LEN(_xlpm.t))))	'x1y1zz2
+o	2	1x1	_xlfn.LET(_xlpm.d,DATE(2024,1,31),EDATE(_xlpm.d,1))	45351
+a	2	1x1	_xlfn.LET(_xlpm.d,DATE(2024,1,31),EDATE(_xlpm.d,1))	45351
+o	2	1x1	_xlfn.LET(_xlpm.x,"5",_xlpm.x+1)	6
+a	2	1x1	_xlfn.LET(_xlpm.x,"5",_xlpm.x+1)	6
+o	2	1x1	_xlfn.LET(_xlpm.x,D!G2,_xlpm.x+1)	8
+a	2	1x1	_xlfn.LET(_xlpm.x,D!G2,_xlpm.x+1)	8
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMIFS(D!B1:B3,_xlpm.x,">1"))	50
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUMIFS(D!B1:B3,_xlpm.x,">1"))	50
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,AVERAGE(_xlpm.x)&"/"&COUNT(_xlpm.x))	'2/3
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,AVERAGE(_xlpm.x)&"/"&COUNT(_xlpm.x))	'2/3
+o	2	1x1	Cnt(200)	200
+o	2	1x1	ERROR.TYPE(D!Z1)	14
+o	2	1x1	ERROR.TYPE(D!Z2)	14
+o	2	1x1	TYPE(D!Z1)	16
+o	2	1x1	Fac(150)	5.7133839564458505E+262
+o	2	1x1	Two(200,0)	200
+
+[kept]
+# A local name that nothing declares.
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlpm.x,_xlpm.x)	#NAME?	kept
+# The formula of a defined name does not see the names around it.
+o	2	1x1	_xlfn.LET(_xlpm.x,1,Free)	#NAME?	kept
+a	2	1x1	_xlfn.LET(_xlpm.x,1,Free)	#NAME?	kept
+# The program that wrote the file may know the function.
+o	2	1x1	NoSuchName(1)	#NAME?	kept
+# SheetKit has no arrays of functions.
+o	2	1x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE!	kept
+a	2	3x1	_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE! ; #VALUE! ; #VALUE!	kept
+o	2	1x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE!	kept
+a	2	3x1	_xlfn.SCAN(0,D!A1:A3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE! ; #VALUE! ; #VALUE!	kept
+o	2	1x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE!	kept
+a	2	3x1	_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#VALUE! ; #VALUE! ; #VALUE!	kept
+o	2	1x1	_xlfn.MAP(_xlfn.HSTACK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2)),_xlfn.LAMBDA(_xlpm.f,_xlpm.f(1)))	2	kept
+a	2	2x1	_xlfn.MAP(_xlfn.HSTACK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x+2)),_xlfn.LAMBDA(_xlpm.f,_xlpm.f(1)))	2 ; 2	kept
+o	2	1x1	ERROR.TYPE(_xlfn.MAP(D!A1,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))))	#N/A	kept
+a	2	1x1	ERROR.TYPE(_xlfn.MAP(D!A1,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))))	#N/A	kept
+o	2	1x1	ERROR.TYPE(SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))))	3	kept
+a	2	1x1	ERROR.TYPE(SUM(_xlfn.MAP(D!A1:A2,_xlfn.LAMBDA(_xlpm.a,_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))))	3	kept
+o	2	1x1	ERROR.TYPE(_xlfn.VSTACK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#N/A	kept
+a	2	1x1	ERROR.TYPE(_xlfn.VSTACK(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)))	#N/A	kept
+# Excel calls MAKEARRAY for each size and shows the first element of each.
+a	2	2x2	_xlfn.MAKEARRAY(D!A1:A2,2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11 , 11 ; 11 , 11	kept
+o	2	1x1	_xlfn.MAKEARRAY({2,1},2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11	kept
+a	2	2x2	_xlfn.MAKEARRAY({2,1},2,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*10+_xlpm.c))	11 , 11 ; 11 , 11	kept
+# An array larger than a sheet.
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1048577,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A	kept
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1048577,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A	kept
+o	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,16385,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A	kept
+a	2	1x1	ERROR.TYPE(_xlfn.MAKEARRAY(1,16385,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,1)))	#N/A	kept

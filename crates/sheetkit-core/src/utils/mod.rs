@@ -60,7 +60,7 @@ pub(crate) fn push_general_ref(
 }
 
 /// Reject an error cell value that is not one of Excel's error tokens
-/// (`#N/A`, `#DIV/0!`, ...), since Excel repairs any other `t="e"` value.
+/// (`#N/A`, `#DIV/0!`, ...). [`stored_error_code`] is what a file gets for it.
 pub(crate) fn validate_error_cell_value(value: &str) -> crate::error::Result<()> {
     if crate::output::is_excel_error_token(value) {
         Ok(())
@@ -68,5 +68,16 @@ pub(crate) fn validate_error_cell_value(value: &str) -> crate::error::Result<()>
         Err(crate::error::Error::InvalidArgument(
             "error cell value must be an Excel error token such as #N/A or #DIV/0!".to_string(),
         ))
+    }
+}
+
+/// The error code that a file stores for the error value `code`. Excel 16.118 does not
+/// open a file with a cell that holds another code, such as `#CALC!` or `#SPILL!`, and
+/// stores `#VALUE!` for them itself.
+pub(crate) fn stored_error_code(code: &str) -> &str {
+    match code {
+        "#NULL!" | "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A"
+        | "#GETTING_DATA" | "#BUSY!" => code,
+        _ => "#VALUE!",
     }
 }

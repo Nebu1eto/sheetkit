@@ -5,7 +5,7 @@
 use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::Evaluator;
+use crate::formula::eval::{cell_error_code, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_i32;
 use crate::formula::functions::{check_arg_count, finite_number_or_num_error};
 
@@ -77,11 +77,23 @@ pub fn fn_npv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// IRR(values, \[guess\])
 pub fn fn_irr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("IRR", args, 1, 2)?;
-    let values = ctx.collect_numbers(&args[0..1])?;
     let guess = if args.len() > 1 {
         ctx.eval_number(&args[1])?
     } else {
         0.1
+    };
+    let resolved = ctx.resolve_index(&args[0])?;
+    let argument = resolved.as_deref().unwrap_or(&args[0]);
+    let has_elements = matches!(
+        argument,
+        Expr::Array(_) | Expr::CellRef(_) | Expr::Range { .. } | Expr::ReferenceOp { .. }
+    );
+    let values = match ctx.collect_numbers(std::slice::from_ref(argument)) {
+        // Unlike an error value, an error in a cell or an array is always #VALUE!.
+        Err(error) if has_elements && cell_error_code(&error).is_some() => {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
+        values => values?,
     };
     match calc_irr(&values, guess, ctx)? {
         Some(irr) => Ok(CellValue::Number(irr)),
@@ -567,8 +579,9 @@ pub fn fn_xnpv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// XIRR(values, dates, \[guess\])
 pub fn fn_xirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XIRR", args, 2, 3)?;
-    let values = ctx.collect_numbers(&args[0..1])?;
+    // An error among the dates comes before one among the values.
     let dates = ctx.collect_numbers(&args[1..2])?;
+    let values = ctx.collect_numbers(&args[0..1])?;
     let guess = if args.len() > 2 {
         ctx.eval_number(&args[2])?
     } else {

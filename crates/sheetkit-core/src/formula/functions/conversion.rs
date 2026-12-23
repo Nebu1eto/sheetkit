@@ -166,7 +166,8 @@ fn simple_fraction(text: &str) -> Option<f64> {
 ///
 /// Dates are `2024-01-31`, `01/31/2024`, and `31 Jan 2024` from 1900 on and not
 /// before a 1904 system; 1900-02-29 is serial 60 of the 1900 system. Times are
-/// `12:30`, `12:30:15`, `12:30 PM`, and `25:00`.
+/// `12:30`, `12:30:15`, `12:30 PM`, `25:00`, and `12:`. The date and the time come
+/// in either order.
 pub(crate) fn text_date_time(text: &str, system: DateSystem) -> Option<f64> {
     let text = text.trim_matches(' ');
     if text.len() > MAX_DATE_TEXT_LEN {
@@ -176,13 +177,26 @@ pub(crate) fn text_date_time(text: &str, system: DateSystem) -> Option<f64> {
         return Some(serial);
     }
     text.match_indices(' ').find_map(|(at, _)| {
-        let time = time_of_day(text[at..].trim_start_matches(' '))?;
-        Some(date_serial(&text[..at], system)? + time)
+        let (first, second) = (&text[..at], text[at..].trim_start_matches(' '));
+        if let Some(time) = time_of_day(second) {
+            return Some(date_serial(first, system)? + time);
+        }
+        // Excel reads the year after `12:` as minutes.
+        let time = time_of_day(first).filter(|_| !first.trim_end_matches(' ').ends_with(':'))?;
+        Some(date_serial(second, system)? + time)
     })
 }
 
-/// The serial in `system` of the date that `text` spells.
+/// The serial in `system` of the date that `text` spells. Spaces may surround a
+/// hyphen.
 fn date_serial(text: &str, system: DateSystem) -> Option<f64> {
+    if text.contains(" -") || text.contains("- ") {
+        let fields: Vec<_> = text
+            .split('-')
+            .map(|field| field.trim_matches(' '))
+            .collect();
+        return date_serial(&fields.join("-"), system);
+    }
     if system == DateSystem::V1900 && ymd_fields(text) == Some((1900, 2, 29)) {
         return Some(60.0);
     }
@@ -213,27 +227,35 @@ fn date_with_month_name(text: &str) -> Option<CivilDate> {
     CivilDate::from_ymd_opt(i32::try_from(short_integer(year, 4)?).ok()?, month, day)
 }
 
-/// The part of a day that a time such as `12:30`, `1:02:03.5`, or `12 PM` is.
-/// Without AM or PM one of the hours, minutes, and whole seconds may pass 24 or
+/// The part of a day that a time such as `12:30`, `1:02:03.5`, `12:`, `12 : 30`,
+/// `12:30 P`, or `12 PM` is. Without AM or PM one of the hours, minutes, and whole seconds may pass 24 or
 /// 60.
 fn time_of_day(text: &str) -> Option<f64> {
-    let half = text.len().checked_sub(2).and_then(|at| text.get(at..));
-    let afternoon = match half {
-        Some(half) if half.eq_ignore_ascii_case("AM") => Some(false),
-        Some(half) if half.eq_ignore_ascii_case("PM") => Some(true),
-        _ => None,
+    let (clock, half) = match text.rsplit_once(' ') {
+        Some((clock, half)) if half.bytes().all(|byte| byte.is_ascii_alphabetic()) => (clock, half),
+        _ => (text, ""),
     };
-    let clock = match afternoon {
-        Some(_) => text[..text.len() - 2]
-            .strip_suffix(' ')?
-            .trim_end_matches(' '),
-        None => text,
+    let afternoon = match half.to_ascii_uppercase().as_str() {
+        "" => None,
+        "A" | "AM" => Some(false),
+        "P" | "PM" => Some(true),
+        _ => return None,
     };
-    let mut fields = clock.split(':');
+    // One letter is enough after minutes, and a final colon stands before nothing.
+    let has_colon = clock.contains(':');
+    if half.len() == 1 && !has_colon {
+        return None;
+    }
+    let clock = match clock.trim_end_matches(' ').strip_suffix(':') {
+        Some(_) if afternoon.is_some() => return None,
+        Some(clock) => clock,
+        None => clock,
+    };
+    let mut fields = clock.split(':').map(|field| field.trim_matches(' '));
     let mut hours = short_integer(fields.next()?, 4)?;
     let minutes = match fields.next() {
         Some(minutes) => short_integer(minutes, 4)?,
-        None if afternoon.is_some() => 0,
+        None if afternoon.is_some() || has_colon => 0,
         None => return None,
     };
     let seconds = fields.next().map_or(Some(0.0), seconds)?;
@@ -258,7 +280,9 @@ fn time_of_day(text: &str) -> Option<f64> {
 fn seconds(text: &str) -> Option<f64> {
     let (whole, decimals) = text.split_once('.').unwrap_or((text, "0"));
     short_integer(whole, 4)?;
-    short_integer(decimals, 9)?;
+    if !decimals.is_empty() {
+        short_integer(decimals, 9)?;
+    }
     plain_number(text)
 }
 
@@ -342,6 +366,16 @@ mod tests {
             ("1900-02-29 12:00", 60.5),
             ("12:30:15.5", 45_015.5 / 86_400.0),
             ("12 pm", 0.5),
+            ("12:", 0.5),
+            ("12 : 30 PM", 45_000.0 / 86_400.0),
+            ("12:30 p", 45_000.0 / 86_400.0),
+            ("12:30:", 45_000.0 / 86_400.0),
+            ("1:2:3.", 3_723.0 / 86_400.0),
+            ("25:", 25.0 / 24.0),
+            ("2024-01-02 12:", 45_293.5),
+            ("12:00  2024-01-02", 45_293.5),
+            ("6:00 PM 2 Jan 2024", 45_293.75),
+            ("2024 -01- 02", 45_293.0),
         ] {
             assert_eq!(text_number(text, DateSystem::V1900), Some(number), "{text}");
         }
@@ -405,12 +439,15 @@ mod tests {
             "12:30PM",
             "PM",
             " PM",
-            "12:",
+            "12::",
+            "12: PM",
+            "12: 2024-01-02",
+            "12:00 2024-01-02 12:00",
+            "12:00 45292",
             ":30",
             "1:2:3:4",
             "-1:00",
             "1:2.5",
-            "1:2:3.",
             "\t5",
             "5\u{a0}",
             "\u{e9}",

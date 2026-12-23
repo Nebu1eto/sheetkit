@@ -8,6 +8,19 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
+# The results measured in Excel and the tests that read them stay out of the crate.
+exclude = [
+    "/tests/data",
+    "/tests/formula_fn_*.rs",
+    "/tests/formula_cell_in_parentheses.rs",
+    "/tests/formula_error_criteria.rs",
+    "/tests/formula_multi_cell_arrays.rs",
+    "/tests/formula_names_semantics.rs",
+    "/tests/formula_text_and_multiple_limits.rs",
+    "/tests/formula_text_order.rs",
+    "/tests/formula_text_positions.rs",
+    "/tests/formula_wildcard_escapes.rs",
+]
 
 [dependencies]
 sheetkit-xml = { workspace = true }

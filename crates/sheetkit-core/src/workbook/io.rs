@@ -119,6 +119,7 @@ impl Workbook {
             sheet_controls_dirty: vec![false],
             streamed_sheets: HashMap::new(),
             shared_formulas: Default::default(),
+            array_ranges: Default::default(),
             package_source: None,
             read_mode: ReadMode::default(),
             sheet_rows_limit: None,

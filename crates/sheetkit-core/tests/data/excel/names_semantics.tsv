@@ -1,0 +1,1446 @@
+[names]
+S	D
+S	Jan
+S	Feb
+S	Mar
+S	Hid
+S	Apr
+S	My Sheet
+S	T
+S	U
+S	C
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+D	C1	100
+D	C2	200
+D	C3	300
+D	A5	5
+D	E1	'5
+D	E2	'x
+D	E3	TRUE
+D	H1	'Name
+D	Jan!A1	1
+D	Jan!A2	2
+D	Jan!B1	5
+D	Feb!A1	10
+D	Feb!A2	't
+D	Mar!A1	100
+D	Mar!A2	TRUE
+D	Hid!A1	1000
+D	Apr!A1	10000
+D	My Sheet!A1	7
+D	Jan!D1	3
+D	Feb!D1	3
+D	Mar!D1	4
+D	Jan!E1	=1/0
+D	Feb!E1	2
+D	Mar!E1	3
+D	Jan!F1	=D!A1*2
+D	Feb!F1	=D!A2*2
+D	Mar!F1	'5
+D	T!A2	'a
+D	T!A3	'b
+D	T!A4	'c
+D	T!B2	1
+D	T!B3	2
+D	T!B4	3
+D	T!C2	10
+D	T!C3	20
+D	T!C4	30
+D	T!F2	5
+D	T!F3	6
+D	T!G2	7
+D	T!G3	8
+D	T!I2	=SUM(Sales[[#This Row],[Qty]:[Price]])
+D	T!I3	=Sales[[#This Row],[Qty]]*2
+D	T!I7	=Sales[[#This Row],[Qty]]
+D	U!J3	4
+D	U!J4	6
+D	U!A2	1
+D	U!A3	10
+D	U!A4	100
+D	U!B2	2
+D	U!B3	20
+D	U!B4	200
+D	U!C2	3
+D	U!C3	30
+D	U!C4	300
+D	U!D2	4
+D	U!D3	40
+D	U!D4	400
+D	U!E2	5
+D	U!E3	50
+D	U!E4	500
+D	U!F2	6
+D	U!F3	60
+D	U!F4	600
+D	U!G2	7
+D	U!G3	70
+D	U!G4	700
+T	Sales	T!A1:C5	Name;Qty;Price	totals
+T	Plain	T!F1:G3	A b;It's #1
+T	One	U!J2:J4	V
+T	Odd	U!A1:G4	a[b]c;a#b;x@y;q"r;1 2;Ünit;+ sum(1,2)
+NM	Rate	D!$A$2
+NM	Const	0.2
+NM	Three	D!$A$1:$A$3
+NM	Arr	{1,2,3}
+NM	TxtNum	"5"
+NM	Txt	"hi"
+NM	Truth	TRUE
+NM	ErrN	#N/A
+NM	Neg	-2
+NM	ArrF	D!$A$1:$A$3*2
+NM	ArrG	D!$A$1:$A$3*D!$B$1:$B$3
+NM	SumF	SUM(D!$A$1:$A$3*2)
+NM	AbsF	ABS(D!$A$1:$A$3)
+NM	LenF	LEN(D!$B$1:$B$3)
+NM	IfF	IF(D!$A$1:$A$3>1,D!$B$1:$B$3)
+NM	IfRef	IF(TRUE,D!$A$1:$A$3)
+NM	OffF	OFFSET(D!$A$1,0,0,3,1)
+NM	IdxF	INDEX(D!$A$1:$A$3,2)
+NM	DynR	D!$A$1:INDEX(D!$A$1:$A$9,COUNT(D!$A$1:$A$3))
+NM	ParR	(D!$A$1:$A$3)
+NM	PlusR	+D!$A$1:$A$3
+NM	CntF	COUNTIF(D!$A$1:$A$3,D!$A$1:$A$3)
+NM	CntS	SUM(COUNTIF(D!$A$1:$A$3,D!$A$1:$A$3))
+NM	RowF	ROW(D!$A$1:$A$3)
+NM	RowI	ROW(INDIRECT("1:"&D!$A$3))
+NM	IfErrF	IFERROR(D!$A$1:$A$3,0)
+NM	MaxIf	MAX(IF(D!$A$1:$A$3<3,D!$A$1:$A$3))
+NM	Vl	VLOOKUP(D!$A$1:$A$3,D!$A$1:$B$3,2,0)
+NM	Chain2	Three*10
+NM	Chain3	Chain2+1
+NM	ChainR	Three
+NM	ChainS	SUM(Three)
+NM	Snap	0.1+0.2-0.3
+NM	Snap2	D!$A$1/10+D!$A$2/10-D!$A$3/10
+NM	Rel	D!A1
+NM	RelRow	D!$A1
+NM	RelR	D!$A1:$A2
+NM	RelSum	SUM(D!$A$1:$A1)
+NM	RelRel	RelRow+1
+NM	RelIn	RelRow
+NM	RelArr	D!$A1*{1,10}
+NM	WholeA	D!$A:$A
+NM	HereRow	ROW()
+NM	HereCol	COLUMN()
+NM	Multi	D!$A$1:$A$3,D!$C$1
+NM	Inter	D!$A$1:$C$3 D!$B$2:$B$9
+NM	InterNo	D!$A$1:$A$3 D!$B$1:$B$3
+NM	Empty_	D!$Z$1
+NM	EmptyR	D!$Z$1:$Z$3
+NM	EmptyT	""
+NM	a.b	D!$B$1
+NM	_x1	D!$B$3
+NM	Date1	DATE(2024,1,1)
+NM	Bool2	D!$A$1:$A$3>1
+NM	Cat	D!$A$1:$A$3&"x"
+NM	Pct	50%
+NM	LoopK	{1;2;3}
+NM	Two	{1,2;3,4}
+NM	Loc	D!$A$1
+NM	Loc	D!$A$3	C
+NM	Loc	D!$B$3	Jan
+NM	UseLoc	Loc
+NM	UseLoc2	Loc*10
+NM	JanOnly	D!$C$2	Jan
+NM	TabCol	Sales[Qty]
+NM	TabAll	Sales[]
+NM	TabF	Sales[Qty]*2
+NM	TabHead	Sales[#Headers]
+NM	Größe	D!$B$2
+NM	na\u{5C}me	D!$C$1
+NM	q?s	D!$C$2
+NM	\u{5C}back	D!$C$3
+NM	JanUse	Loc	Jan
+NM	_xlnm.Print_Area	D!$A$1:$A$3	D
+NM	TabRow	Sales[[#This Row],[Qty]]
+NM	TabBad	Sales[Nope]
+NM	SpanName	Jan:Mar!$A$1:$A$2
+NM	SpanSum	SUM(Jan:Mar!$A$1:$A$2)
+NM	SpanRel	Jan:Mar!$A1
+NM	RelUp	D!$A1048576
+NM	RelWrap	D!$A1048575:$A1048576
+NM	RelWrap2	D!$A1048576:$A1
+NM	RelLeft	C!XFD1
+NM	WholeRel	D!$1:$1
+NM	WholeRelR	D!1:1
+NM	HereAddr	ROW(C!A1)
+NM	CycA	CycB+1
+NM	CycB	CycA+1
+NM	CycC	CycD
+NM	CycD	CycC
+NM	SelfR	SelfR
+NM	SelfF	IF(D!$A$1=1,5,SelfF)
+o	A2	1x1	SUM(TxtNum)	5
+o	I2	1x1	SUM(TxtNum,1)	6
+o	Q2	1x1	COUNT(TxtNum)	1
+o	Y2	1x1	COUNTA(TxtNum)	1
+o	AG2	1x1	SUM(Truth)	1
+o	AO2	1x1	COUNT(Truth)	1
+o	AW2	1x1	AND(Truth)	TRUE
+o	BE2	1x1	AND(TxtNum)	#VALUE!
+o	BM2	1x1	OR(TxtNum,TRUE)	TRUE
+o	BU2	1x1	MAX(TxtNum)	5
+o	CC2	1x1	AVERAGE(TxtNum,1)	3
+o	CK2	1x1	SUM(Txt)	#VALUE!
+o	CS2	1x1	COUNT(Txt)	0
+o	DA2	1x1	PRODUCT(Truth,3)	3
+o	DI2	1x1	SUM(Arr)	6
+o	DQ2	1x1	SUM(Arr*2)	2
+o	DY2	1x1	SUM(Const,1)	1.2
+o	EG2	1x1	IFERROR(ErrN,3)	3
+o	EO2	1x1	ErrN	#N/A
+o	EW2	1x1	ISNA(ErrN)	TRUE
+o	FE2	1x1	Neg^2	4
+o	FM2	1x1	-Neg^2	4
+o	FU2	1x1	2^Neg	0.25
+o	GC2	1x1	Pct*2	1
+o	GK2	1x1	ISTEXT(Txt)	TRUE
+o	GS2	1x1	ISBLANK(EmptyT)	FALSE
+o	HA2	1x1	LEN(EmptyT)	0
+o	HI2	1x1	SUM(EmptyT)	#VALUE!
+o	HQ2	1x1	COUNTA(EmptyT)	1
+o	HY2	1x1	ISREF(Arr)	FALSE
+o	IG2	1x1	TYPE(Arr)	1
+o	IO2	1x1	ROWS(Two)	2
+o	IW2	1x1	COLUMNS(Two)	2
+o	JE2	1x1	INDEX(Two,2,1)	3
+o	JM2	1x1	SUMPRODUCT(Two)	10
+o	JU2	1x1	ROWS(Const)	1
+o	KC2	1x1	N(Truth)	1
+o	KK2	1x1	T(Txt)	'hi
+o	KS2	1x1	VLOOKUP(3,Two,2,0)	4
+o	LA2	1x1	MATCH(2,Arr,0)	2
+o	LI2	1x1	LARGE(Arr,{1,2})	3
+o	LQ2	1x1	SUM(LARGE(Arr,{1,2}))	5
+o	LY2	1x1	SUMPRODUCT(Arr,Arr)	14
+o	MG2	1x1	STDEV(TxtNum,1,2)	2.0816659994661331
+o	MO2	1x1	TEXT(Date1,"yyyy")	'2024
+o	MW2	1x1	Date1	45292
+o	NE2	1x1	Snap	0
+o	NM2	1x1	Snap*1E17	0
+o	NU2	1x1	Snap2	0
+o	OC2	1x1	Snap2*1E17	0
+o	OK2	1x1	(Snap)	0
+o	OS2	1x1	(Snap)*1E17	0
+o	PA2	1x1	ArrF	2
+o	PI2	1x1	SUM(ArrF)	12
+o	PQ2	1x1	ArrG	10
+o	PY2	1x1	SUM(ArrG)	140
+o	QG2	1x1	SumF	12
+o	QO2	1x1	SUM(SumF)	12
+o	QW2	1x1	AbsF	1
+o	RE2	1x1	SUM(AbsF)	6
+o	RM2	1x1	LenF	2
+o	RU2	1x1	SUM(LenF)	6
+o	SC2	1x1	IfF	FALSE
+o	SK2	1x1	SUM(IfF)	50
+o	SS2	1x1	IfRef	2
+o	TA2	1x1	SUM(IfRef)	6
+o	TI2	1x1	OffF	2
+o	TQ2	1x1	SUM(OffF)	6
+o	TY2	1x1	IdxF	2
+o	UG2	1x1	SUM(IdxF)	2
+o	UO2	1x1	DynR	2
+o	UW2	1x1	SUM(DynR)	6
+o	VE2	1x1	ParR	2
+o	VM2	1x1	SUM(ParR)	6
+o	VU2	1x1	PlusR	1
+o	WC2	1x1	SUM(PlusR)	6
+o	WK2	1x1	CntF	1
+o	WS2	1x1	SUM(CntF)	3
+o	XA2	1x1	CntS	3
+o	XI2	1x1	SUM(CntS)	3
+o	XQ2	1x1	RowF	1
+o	XY2	1x1	SUM(RowF)	6
+o	YG2	1x1	RowI	1
+o	YO2	1x1	SUM(RowI)	6
+o	YW2	1x1	IfErrF	1
+o	ZE2	1x1	SUM(IfErrF)	6
+o	ZM2	1x1	MaxIf	2
+o	ZU2	1x1	SUM(MaxIf)	2
+# In a name that an ordinary formula uses, Excel takes the cell of a range in
+# the row of the formula where these functions expect one value. As an array
+# formula they are calculated.
+o	AAC2	1x1	Vl	20	kept
+o	AAK2	1x1	SUM(Vl)	20	kept
+o	AAS2	1x1	Chain2	10
+o	ABA2	1x1	SUM(Chain2)	60
+o	ABI2	1x1	Chain3	11
+o	ABQ2	1x1	SUM(Chain3)	63
+o	ABY2	1x1	ChainR	2
+o	ACG2	1x1	SUM(ChainR)	6
+o	ACO2	1x1	ChainS	6
+o	ACW2	1x1	SUM(ChainS)	6
+o	ADE2	1x1	Bool2	FALSE
+o	ADM2	1x1	SUM(Bool2)	0
+o	ADU2	1x1	Cat	'1x
+o	AEC2	1x1	SUM(Cat)	0
+o	AEK2	1x1	LoopK	1
+o	AES2	1x1	SUM(LoopK)	6
+o	AFA2	1x1	Two	1
+o	AFI2	1x1	SUM(Two)	10
+o	AFQ2	1x1	RelArr	2
+o	AFY2	1x1	SUM(RelArr)	22
+o	AGG2	1x1	RelRow	2
+o	AGO2	1x1	SUM(RelRow)	2
+o	AGW2	1x1	RelR	2
+o	AHE2	1x1	SUM(RelR)	5
+o	AHM2	1x1	RelSum	3
+o	AHU2	1x1	SUM(RelSum)	3
+o	AIC2	1x1	RelRel	3
+o	AIK2	1x1	SUM(RelRel)	3
+o	AIS2	1x1	RelIn	2
+o	AJA2	1x1	SUM(RelIn)	2
+o	AJI2	1x1	WholeA	2
+o	AJQ2	1x1	SUM(WholeA)	11
+o	AJY2	1x1	HereRow	2
+o	AKG2	1x1	SUM(HereRow)	2
+o	AKO2	1x1	HereCol	977
+o	AKW2	1x1	SUM(HereCol)	985
+o	ALE2	1x1	Multi	#VALUE!
+o	ALM2	1x1	SUM(Multi)	106
+o	ALU2	1x1	Inter	20
+o	AMC2	1x1	SUM(Inter)	50
+o	AMK2	1x1	InterNo	#NULL!
+o	AMS2	1x1	SUM(InterNo)	#NULL!
+o	ANA2	1x1	EmptyR	0
+o	ANI2	1x1	SUM(EmptyR)	0
+o	ANQ9	1x1	ArrF	2
+o	ANY9	1x1	SUM(ArrF)	12
+o	AOG9	1x1	ArrF*1	2
+o	AOO9	1x1	IfF	FALSE
+o	AOW9	1x1	SUM(IfF)	50
+o	APE9	1x1	IfF*1	0
+o	APM9	1x1	IfRef	#VALUE!
+o	APU9	1x1	SUM(IfRef)	6
+o	AQC9	1x1	IfRef*1	#VALUE!
+o	AQK9	1x1	OffF	#VALUE!
+o	AQS9	1x1	SUM(OffF)	6
+o	ARA9	1x1	OffF*1	#VALUE!
+o	ARI9	1x1	DynR	#VALUE!
+o	ARQ9	1x1	SUM(DynR)	6
+o	ARY9	1x1	DynR*1	#VALUE!
+o	ASG9	1x1	ParR	#VALUE!
+o	ASO9	1x1	SUM(ParR)	6
+o	ASW9	1x1	ParR*1	#VALUE!
+o	ATE9	1x1	PlusR	1
+o	ATM9	1x1	SUM(PlusR)	6
+o	ATU9	1x1	PlusR*1	1
+o	AUC9	1x1	ChainR	#VALUE!
+o	AUK9	1x1	SUM(ChainR)	6
+o	AUS9	1x1	ChainR*1	#VALUE!
+o	AVA9	1x1	Chain2	10
+o	AVI9	1x1	SUM(Chain2)	60
+o	AVQ9	1x1	Chain2*1	10
+o	AVY9	1x1	RowF	1
+o	AWG9	1x1	SUM(RowF)	6
+o	AWO9	1x1	RowF*1	1
+o	AWW9	1x1	IfErrF	1
+o	AXE9	1x1	SUM(IfErrF)	6
+o	AXM9	1x1	IfErrF*1	1
+o	AXU9	1x1	LoopK	1
+o	AYC9	1x1	SUM(LoopK)	6
+o	AYK9	1x1	LoopK*1	1
+o	AYS9	1x1	Three	#VALUE!
+o	AZA9	1x1	SUM(Three)	6
+o	AZI9	1x1	Three*1	#VALUE!
+o	AZQ9	1x1	RelRow	0
+o	AZY9	1x1	SUM(RelRow)	0
+o	BAG9	1x1	RelRow*1	0
+o	BAO9	1x1	RelSum	11
+o	BAW9	1x1	SUM(RelSum)	11
+o	BBE9	1x1	RelSum*1	11
+o	BBM9	1x1	RelRel	1
+o	BBU9	1x1	SUM(RelRel)	1
+o	BCC9	1x1	RelRel*1	1
+o	BCK9	1x1	RelIn	0
+o	BCS9	1x1	SUM(RelIn)	0
+o	BDA9	1x1	RelIn*1	0
+o	BDI9	1x1	HereRow	9
+o	BDQ9	1x1	SUM(HereRow)	9
+o	BDY9	1x1	HereRow*1	9
+o	BEG9	1x1	Inter	#VALUE!
+o	BEO9	1x1	SUM(Inter)	50
+o	BEW9	1x1	Inter*1	#VALUE!
+o	BFE9	1x1	CntF	1
+o	BFM9	1x1	SUM(CntF)	3
+o	BFU9	1x1	CntF*1	1
+o	BGC1	1x1	RelRow	1
+o	BGK1	1x1	ROWS(RelRow)	1
+o	BGS1	1x1	ROW(RelRow)	1
+o	BHA1	1x1	RelR	1
+o	BHI1	1x1	ROWS(RelR)	2
+o	BHQ1	1x1	ROW(RelR)	1
+o	BHY2	1x1	ISREF(ArrF)	FALSE
+o	BIG2	1x1	ROWS(ArrF)	3
+o	BIO2	1x1	MAX(ArrF*1)	2
+o	BIW2	1x1	SUMPRODUCT(ArrF)	12
+o	BJE2	1x1	SUMPRODUCT(ArrF*1)	12
+o	BJM2	1x1	INDEX(ArrF,3)	6
+o	BJU2	1x1	SUM(IF(TRUE,ArrF))	12
+o	BKC2	1x1	SUM(IFERROR(ArrF,0))	2
+o	BKK2	1x1	ABS(ArrF)	2
+o	BKS2	1x1	SUM(ABS(ArrF))	2
+o	BLA2	1x1	SUM(ArrF*D!A1:A3)	4
+o	BLI2	1x1	ArrF+1	3
+o	BLQ2	1x1	-ArrF	-2
+o	BLY2	1x1	COUNT(ArrF)	3
+o	BMG2	1x1	LARGE(ArrF,2)	4
+o	BMO2	1x1	SUM(Three*ArrF)	4
+o	BMW2	1x1	ISREF(IfF)	FALSE
+o	BNE2	1x1	ROWS(IfF)	3
+o	BNM2	1x1	MAX(IfF*1)	0
+o	BNU2	1x1	SUMPRODUCT(IfF)	50
+o	BOC2	1x1	SUMPRODUCT(IfF*1)	50
+o	BOK2	1x1	INDEX(IfF,3)	30
+o	BOS2	1x1	SUM(IF(TRUE,IfF))	50
+o	BPA2	1x1	SUM(IFERROR(IfF,0))	0
+o	BPI2	1x1	ABS(IfF)	0
+o	BPQ2	1x1	SUM(ABS(IfF))	0
+o	BPY2	1x1	SUM(IfF*D!A1:A3)	0
+o	BQG2	1x1	IfF+1	1
+o	BQO2	1x1	-IfF	0
+o	BQW2	1x1	COUNT(IfF)	2
+o	BRE2	1x1	LARGE(IfF,2)	20
+o	BRM2	1x1	SUM(Three*IfF)	0
+o	BRU2	1x1	ISREF(IfRef)	TRUE
+o	BSC2	1x1	ROWS(IfRef)	3
+o	BSK2	1x1	MAX(IfRef*1)	2
+o	BSS2	1x1	SUMPRODUCT(IfRef)	6
+o	BTA2	1x1	SUMPRODUCT(IfRef*1)	6
+o	BTI2	1x1	INDEX(IfRef,3)	3
+o	BTQ2	1x1	SUM(IF(TRUE,IfRef))	6
+o	BTY2	1x1	SUM(IFERROR(IfRef,0))	2
+o	BUG2	1x1	ABS(IfRef)	2
+o	BUO2	1x1	SUM(ABS(IfRef))	2
+o	BUW2	1x1	SUM(IfRef*D!A1:A3)	4
+o	BVE2	1x1	IfRef+1	3
+o	BVM2	1x1	-IfRef	-2
+o	BVU2	1x1	COUNT(IfRef)	3
+o	BWC2	1x1	LARGE(IfRef,2)	2
+o	BWK2	1x1	SUM(Three*IfRef)	4
+o	BWS2	1x1	ISREF(OffF)	TRUE
+o	BXA2	1x1	ROWS(OffF)	3
+o	BXI2	1x1	MAX(OffF*1)	2
+o	BXQ2	1x1	SUMPRODUCT(OffF)	6
+o	BXY2	1x1	SUMPRODUCT(OffF*1)	6
+o	BYG2	1x1	INDEX(OffF,3)	3
+o	BYO2	1x1	SUM(IF(TRUE,OffF))	6
+o	BYW2	1x1	SUM(IFERROR(OffF,0))	2
+o	BZE2	1x1	ABS(OffF)	2
+o	BZM2	1x1	SUM(ABS(OffF))	2
+o	BZU2	1x1	SUM(OffF*D!A1:A3)	4
+o	CAC2	1x1	OffF+1	3
+o	CAK2	1x1	-OffF	-2
+o	CAS2	1x1	COUNT(OffF)	3
+o	CBA2	1x1	LARGE(OffF,2)	2
+o	CBI2	1x1	SUM(Three*OffF)	4
+o	CBQ2	1x1	ISREF(DynR)	TRUE
+o	CBY2	1x1	ROWS(DynR)	3
+o	CCG2	1x1	MAX(DynR*1)	2
+o	CCO2	1x1	SUMPRODUCT(DynR)	6
+o	CCW2	1x1	SUMPRODUCT(DynR*1)	6
+o	CDE2	1x1	INDEX(DynR,3)	3
+o	CDM2	1x1	SUM(IF(TRUE,DynR))	6
+o	CDU2	1x1	SUM(IFERROR(DynR,0))	2
+o	CEC2	1x1	ABS(DynR)	2
+o	CEK2	1x1	SUM(ABS(DynR))	2
+o	CES2	1x1	SUM(DynR*D!A1:A3)	4
+o	CFA2	1x1	DynR+1	3
+o	CFI2	1x1	-DynR	-2
+o	CFQ2	1x1	COUNT(DynR)	3
+o	CFY2	1x1	LARGE(DynR,2)	2
+o	CGG2	1x1	SUM(Three*DynR)	4
+o	CGO2	1x1	ISREF(ParR)	TRUE
+o	CGW2	1x1	ROWS(ParR)	3
+o	CHE2	1x1	MAX(ParR*1)	2
+o	CHM2	1x1	SUMPRODUCT(ParR)	6
+o	CHU2	1x1	SUMPRODUCT(ParR*1)	6
+o	CIC2	1x1	INDEX(ParR,3)	3
+o	CIK2	1x1	SUM(IF(TRUE,ParR))	6
+o	CIS2	1x1	SUM(IFERROR(ParR,0))	2
+o	CJA2	1x1	ABS(ParR)	2
+o	CJI2	1x1	SUM(ABS(ParR))	2
+o	CJQ2	1x1	SUM(ParR*D!A1:A3)	4
+o	CJY2	1x1	ParR+1	3
+o	CKG2	1x1	-ParR	-2
+o	CKO2	1x1	COUNT(ParR)	3
+o	CKW2	1x1	LARGE(ParR,2)	2
+o	CLE2	1x1	SUM(Three*ParR)	4
+o	CLM2	1x1	ISREF(PlusR)	FALSE
+o	CLU2	1x1	ROWS(PlusR)	3
+o	CMC2	1x1	MAX(PlusR*1)	1
+o	CMK2	1x1	SUMPRODUCT(PlusR)	6
+o	CMS2	1x1	SUMPRODUCT(PlusR*1)	6
+o	CNA2	1x1	INDEX(PlusR,3)	3
+o	CNI2	1x1	SUM(IF(TRUE,PlusR))	6
+o	CNQ2	1x1	SUM(IFERROR(PlusR,0))	1
+o	CNY2	1x1	ABS(PlusR)	1
+o	COG2	1x1	SUM(ABS(PlusR))	1
+o	COO2	1x1	SUM(PlusR*D!A1:A3)	2
+o	COW2	1x1	PlusR+1	2
+o	CPE2	1x1	-PlusR	-1
+o	CPM2	1x1	COUNT(PlusR)	3
+o	CPU2	1x1	LARGE(PlusR,2)	2
+o	CQC2	1x1	SUM(Three*PlusR)	2
+o	CQK2	1x1	ISREF(ChainR)	TRUE
+o	CQS2	1x1	ROWS(ChainR)	3
+o	CRA2	1x1	MAX(ChainR*1)	2
+o	CRI2	1x1	SUMPRODUCT(ChainR)	6
+o	CRQ2	1x1	SUMPRODUCT(ChainR*1)	6
+o	CRY2	1x1	INDEX(ChainR,3)	3
+o	CSG2	1x1	SUM(IF(TRUE,ChainR))	6
+o	CSO2	1x1	SUM(IFERROR(ChainR,0))	2
+o	CSW2	1x1	ABS(ChainR)	2
+o	CTE2	1x1	SUM(ABS(ChainR))	2
+o	CTM2	1x1	SUM(ChainR*D!A1:A3)	4
+o	CTU2	1x1	ChainR+1	3
+o	CUC2	1x1	-ChainR	-2
+o	CUK2	1x1	COUNT(ChainR)	3
+o	CUS2	1x1	LARGE(ChainR,2)	2
+o	CVA2	1x1	SUM(Three*ChainR)	4
+o	CVI2	1x1	ISREF(Chain2)	FALSE
+o	CVQ2	1x1	ROWS(Chain2)	3
+o	CVY2	1x1	MAX(Chain2*1)	10
+o	CWG2	1x1	SUMPRODUCT(Chain2)	60
+o	CWO2	1x1	SUMPRODUCT(Chain2*1)	60
+o	CWW2	1x1	INDEX(Chain2,3)	30
+o	CXE2	1x1	SUM(IF(TRUE,Chain2))	60
+o	CXM2	1x1	SUM(IFERROR(Chain2,0))	10
+o	CXU2	1x1	ABS(Chain2)	10
+o	CYC2	1x1	SUM(ABS(Chain2))	10
+o	CYK2	1x1	SUM(Chain2*D!A1:A3)	20
+o	CYS2	1x1	Chain2+1	11
+o	CZA2	1x1	-Chain2	-10
+o	CZI2	1x1	COUNT(Chain2)	3
+o	CZQ2	1x1	LARGE(Chain2,2)	20
+o	CZY2	1x1	SUM(Three*Chain2)	20
+o	DAG2	1x1	ISREF(AbsF)	FALSE
+o	DAO2	1x1	ROWS(AbsF)	3
+o	DAW2	1x1	MAX(AbsF*1)	1
+o	DBE2	1x1	SUMPRODUCT(AbsF)	6
+o	DBM2	1x1	SUMPRODUCT(AbsF*1)	6
+o	DBU2	1x1	INDEX(AbsF,3)	3
+o	DCC2	1x1	SUM(IF(TRUE,AbsF))	6
+o	DCK2	1x1	SUM(IFERROR(AbsF,0))	1
+o	DCS2	1x1	ABS(AbsF)	1
+o	DDA2	1x1	SUM(ABS(AbsF))	1
+o	DDI2	1x1	SUM(AbsF*D!A1:A3)	2
+o	DDQ2	1x1	AbsF+1	2
+o	DDY2	1x1	-AbsF	-1
+o	DEG2	1x1	COUNT(AbsF)	3
+o	DEO2	1x1	LARGE(AbsF,2)	2
+o	DEW2	1x1	SUM(Three*AbsF)	2
+o	DFE2	1x1	ISREF(IfErrF)	FALSE
+o	DFM2	1x1	ROWS(IfErrF)	3
+o	DFU2	1x1	MAX(IfErrF*1)	1
+o	DGC2	1x1	SUMPRODUCT(IfErrF)	6
+o	DGK2	1x1	SUMPRODUCT(IfErrF*1)	6
+o	DGS2	1x1	INDEX(IfErrF,3)	3
+o	DHA2	1x1	SUM(IF(TRUE,IfErrF))	6
+o	DHI2	1x1	SUM(IFERROR(IfErrF,0))	1
+o	DHQ2	1x1	ABS(IfErrF)	1
+o	DHY2	1x1	SUM(ABS(IfErrF))	1
+o	DIG2	1x1	SUM(IfErrF*D!A1:A3)	2
+o	DIO2	1x1	IfErrF+1	2
+o	DIW2	1x1	-IfErrF	-1
+o	DJE2	1x1	COUNT(IfErrF)	3
+o	DJM2	1x1	LARGE(IfErrF,2)	2
+o	DJU2	1x1	SUM(Three*IfErrF)	2
+o	DKC2	1x1	ISREF(IdxF)	TRUE
+o	DKK2	1x1	ROWS(IdxF)	1
+o	DKS2	1x1	MAX(IdxF*1)	2
+o	DLA2	1x1	SUMPRODUCT(IdxF)	2
+o	DLI2	1x1	SUMPRODUCT(IdxF*1)	2
+o	DLQ2	1x1	INDEX(IdxF,3)	#REF!
+o	DLY2	1x1	SUM(IF(TRUE,IdxF))	2
+o	DMG2	1x1	SUM(IFERROR(IdxF,0))	2
+o	DMO2	1x1	ABS(IdxF)	2
+o	DMW2	1x1	SUM(ABS(IdxF))	2
+o	DNE2	1x1	SUM(IdxF*D!A1:A3)	4
+o	DNM2	1x1	IdxF+1	3
+o	DNU2	1x1	-IdxF	-2
+o	DOC2	1x1	COUNT(IdxF)	1
+o	DOK2	1x1	LARGE(IdxF,2)	#NUM!
+o	DOS2	1x1	SUM(Three*IdxF)	4
+o	DPA2	1x1	ISREF(LoopK)	FALSE
+o	DPI2	1x1	ROWS(LoopK)	3
+o	DPQ2	1x1	MAX(LoopK*1)	1
+o	DPY2	1x1	SUMPRODUCT(LoopK)	6
+o	DQG2	1x1	SUMPRODUCT(LoopK*1)	6
+o	DQO2	1x1	INDEX(LoopK,3)	3
+o	DQW2	1x1	SUM(IF(TRUE,LoopK))	6
+o	DRE2	1x1	SUM(IFERROR(LoopK,0))	1
+o	DRM2	1x1	ABS(LoopK)	1
+o	DRU2	1x1	SUM(ABS(LoopK))	1
+o	DSC2	1x1	SUM(LoopK*D!A1:A3)	2
+o	DSK2	1x1	LoopK+1	2
+o	DSS2	1x1	-LoopK	-1
+o	DTA2	1x1	COUNT(LoopK)	3
+o	DTI2	1x1	LARGE(LoopK,2)	2
+o	DTQ2	1x1	SUM(Three*LoopK)	2
+o	DTY2	1x1	ISREF(Multi)	TRUE
+o	DUG2	1x1	ROWS(Multi)	#REF!
+o	DUO2	1x1	MAX(Multi*1)	#VALUE!
+o	DUW2	1x1	SUMPRODUCT(Multi)	#VALUE!
+o	DVE2	1x1	SUMPRODUCT(Multi*1)	#VALUE!
+o	DVM2	1x1	INDEX(Multi,3)	3
+o	DVU2	1x1	SUM(IF(TRUE,Multi))	106
+o	DWC2	1x1	SUM(IFERROR(Multi,0))	0
+o	DWK2	1x1	ABS(Multi)	#VALUE!
+o	DWS2	1x1	SUM(ABS(Multi))	#VALUE!
+o	DXA2	1x1	SUM(Multi*D!A1:A3)	#VALUE!
+o	DXI2	1x1	Multi+1	#VALUE!
+o	DXQ2	1x1	-Multi	#VALUE!
+o	DXY2	1x1	COUNT(Multi)	4
+o	DYG2	1x1	LARGE(Multi,2)	3
+o	DYO2	1x1	SUM(Three*Multi)	#VALUE!
+o	DYW2	1x1	ISREF(Inter)	TRUE
+o	DZE2	1x1	ROWS(Inter)	2
+o	DZM2	1x1	MAX(Inter*1)	20
+o	DZU2	1x1	SUMPRODUCT(Inter)	50
+o	EAC2	1x1	SUMPRODUCT(Inter*1)	50
+o	EAK2	1x1	INDEX(Inter,3)	#REF!
+o	EAS2	1x1	SUM(IF(TRUE,Inter))	50
+o	EBA2	1x1	SUM(IFERROR(Inter,0))	20
+o	EBI2	1x1	ABS(Inter)	20
+o	EBQ2	1x1	SUM(ABS(Inter))	20
+o	EBY2	1x1	SUM(Inter*D!A1:A3)	40
+o	ECG2	1x1	Inter+1	21
+o	ECO2	1x1	-Inter	-20
+o	ECW2	1x1	COUNT(Inter)	2
+o	EDE2	1x1	LARGE(Inter,2)	20
+o	EDM2	1x1	SUM(Three*Inter)	40
+o	EDU2	1x1	ROW(IfRef)	1
+o	EEC2	1x1	ROW(OffF)	1
+o	EEK2	1x1	ROW(DynR)	1
+o	EES2	1x1	ROW(ParR)	1
+o	EFA2	1x1	ROW(IdxF)	2
+o	EFI2	1x1	COUNTIF(OffF,2)	1
+o	EFQ2	1x1	COUNTIF(DynR,2)	1
+o	EFY2	1x1	COUNTIF(IfRef,2)	1
+o	EGG2	1x1	SUMIF(DynR,">1")	5
+o	EGO2	1x1	VLOOKUP(2,OffF,1,0)	2
+o	EGW2	1x1	MATCH(3,ArrF/2,0)	#N/A
+o	EHE2	1x1	MATCH(4,ArrF,0)	2
+o	EHM2	1x1	SUM(OffF:D!B3)	66
+o	EHU2	1x1	SUM(Rate:Const)	#VALUE!
+o	EIC2	1x1	SUM(D!A1:Rate)	3
+o	EIK2	1x1	SUM(Three D!A2:C2)	2
+o	EIS2	1x1	SUM((Three,Rate))	8
+o	EJA2	1x1	AREAS(Multi)	2
+o	EJI2	1x1	INDEX(Multi,1,1,2)	100
+o	EJQ2	1x1	AREAS(Inter)	1
+o	EJY2	1x1	SUM(Multi,1)	107
+o	EKG2	1x1	Multi*1	#VALUE!
+o	EKO2	1x1	RANK(2,Three)	2
+o	EKW2	1x1	RANK(2,DynR)	2
+o	ELE2	1x1	SUBTOTAL(9,Three)	6
+o	ELM2	1x1	SUBTOTAL(9,OffF)	6
+o	ELU2	1x1	ISBLANK(Empty_)	TRUE
+o	EMC2	1x1	ISBLANK(EmptyR)	TRUE
+o	EMK2	1x1	SUM(Three,ArrF)	18
+o	EMS2	1x1	SUM(ArrF,ArrF)	24
+o	ENA2	1x1	CntS+1	4
+o	ENI2	1x1	MaxIf*2	4
+o	ENQ2	1x1	SUM(IF(Three>1,Three))	6
+o	ENY2	1x1	SUM(IF(Bool2,Three))	0
+o	EOG2	1x1	SUMPRODUCT(--Bool2)	2
+o	EOO2	1x1	SUMPRODUCT(Bool2*Three)	5
+o	EOW2	1x1	SUMPRODUCT(IF(Bool2,Three))	0
+o	EPE2	1x1	SUM(LEN(Cat))	2
+o	EPM2	1x1	AND(Bool2)	FALSE
+o	EPU2	1x1	OR(Bool2)	TRUE
+o	EQC2	1x1	IF(Bool2,1,2)	2
+o	EQK2	1x1	NOT(Bool2)	TRUE
+o	EQS2	1x1	CHOOSE(ArrF,1,2,3,4,5,6)	2
+o	ERA2	1x1	CHOOSE(1,ArrF)	2
+o	ERI2	1x1	INDEX(Three,ArrF/2)	1
+o	ERY2	1x1	OFFSET(Rate,1,0)	3
+o	ESG2	1x1	OFFSET(Three,1,0)	2
+o	ESO2	1x1	INDIRECT("ArrF")	#REF!
+o	ESW2	1x1	INDIRECT("OffF")	#REF!
+o	ETE2	1x1	INDIRECT("DynR")	#REF!
+o	ETM2	1x1	INDIRECT("IfRef")	#REF!
+o	ETU2	1x1	INDIRECT("IdxF")	#REF!
+o	EUS2	1x1	INDIRECT("Multi")	#REF!
+o	EVA2	1x1	INDIRECT("JanOnly")	#REF!
+o	EVI2	1x1	INDIRECT("Jan!JanOnly")	200
+o	EVQ2	1x1	INDIRECT("Loc")	3
+o	EVY2	1x1	INDIRECT("Jan!Loc")	30
+o	EWG2	1x1	INDIRECT("D!Loc")	1
+o	EWO2	1x1	INDIRECT("ParR")	#REF!
+o	EWW2	1x1	INDIRECT("PlusR")	#REF!
+o	EXE2	1x1	SUM(INDIRECT("OffF"))	#REF!
+o	EXM2	1x1	Loc	3
+o	EYC2	1x1	Jan!JanOnly	200
+o	EZA2	1x1	UseLoc	1
+o	EZI2	1x1	UseLoc2	10
+o	EZQ2	1x1	Jan!UseLoc	1
+o	EZY2	1x1	'My Sheet'!Loc	1
+o	FAG2	1x1	SUM('My Sheet'!Three)	6
+o	FAO2	1x1	jan!janonly	200
+o	FAW2	1x1	Feb!Rate	2
+o	FBE2	1x1	SUM(Feb!Three)	6
+o	FBM2	1x1	[0]!Loc	1
+o	FBU2	1x1	SUM([0]!Three)	6
+o	FCC2	1x1	a.b	10
+o	FCK2	1x1	A.B	10
+o	FCS2	1x1	_X1	30
+o	FDA2	1x1	Three%	0.02
+o	FDI2	1x1	SUM(Three%)	0.02
+o	FDQ2	1x1	Three=2	TRUE
+o	FDY2	1x1	Three&"x"	'2x
+o	FEG2	1x1	TRUE*Rate	2
+o	FEO2	1x1	SUM(Rate,Rate,Rate)	6
+a	FFU2	3x1	ArrF	2 ; 4 ; 6
+a	FGC2	3x1	IfF	FALSE ; 20 ; 30
+a	FGK2	3x1	IfRef	1 ; 2 ; 3
+a	FGS2	3x1	OffF	1 ; 2 ; 3
+a	FHA2	3x1	DynR	1 ; 2 ; 3
+a	FHI2	3x1	CntF	1 ; 1 ; 1
+a	FHQ2	3x1	RowF	1 ; 2 ; 3
+a	FHY2	3x1	Chain2	10 ; 20 ; 30
+a	FIG2	3x1	LoopK	1 ; 2 ; 3
+a	FIO2	3x1	Multi	#VALUE! ; #VALUE! ; #VALUE!
+a	FIW2	3x1	IfErrF	1 ; 2 ; 3
+a	FJE2	3x1	SumF	12 ; 12 ; 12
+a	FJM2	3x1	RelRow	2 ; 2 ; 2
+a	FJU2	3x1	Vl	10 ; 20 ; 30
+a	FKC2	3x1	Bool2	FALSE ; TRUE ; TRUE
+a	FKK2	3x1	SUM(ArrF)	12 ; 12 ; 12
+a	FKS2	3x1	SUM(Three*2)	12 ; 12 ; 12
+a	FLA2	3x1	ArrF*Three	2 ; 8 ; 18
+a	FLI2	3x1	IF(Bool2,Three)	FALSE ; 2 ; 3
+a	FLQ2	3x1	SUM(IfF)	50 ; 50 ; 50
+a	FLY2	3x1	RelR	2 ; 3 ; #N/A
+a	FMG2	3x1	ROW(OffF)	1 ; 2 ; 3
+o	FMO2	1x1	SUM(TabCol)	6
+o	FMW2	1x1	TabCol	1
+o	FNE2	1x1	TabCol*2	2
+o	FNM2	1x1	SUM(TabAll)	66
+o	FNU2	1x1	ROWS(TabAll)	3
+o	FOC2	1x1	TabF	2
+o	FOK2	1x1	SUM(TabF)	12
+o	FOS2	1x1	COUNTA(TabHead)	3
+o	FPA2	1x1	T!I2	11
+o	FPI2	1x1	T!I3	4
+o	FPQ2	1x1	T!I7	#VALUE!
+o	FPY2	1x1	SUM(INDIRECT("TabCol"))	6
+o	FQG2	1x1	SUM(INDIRECT("TabF"))	#REF!
+o	FQO2	1x1	SUM(Sales[[Qty]])	6
+o	FQW2	1x1	SUM(Sales[[Price]:[Qty]])	66
+o	FRE2	1x1	ROWS(Sales[[#All],[Qty]:[Price]])	5
+o	FRM2	1x1	COLUMNS(Sales[[#All],[Qty]:[Price]])	2
+o	FRU2	1x1	COUNTA(Sales[[#Headers],[Qty]:[Price]])	2
+o	FSC2	1x1	Sales[[#Headers],[Qty]:[Price]]	#VALUE!
+o	FSK2	1x1	SUM(Sales[[#Totals],[Qty]:[Price]])	60
+o	FSS2	1x1	ROWS(Sales[[#Data],[Qty]])	3
+o	FTA2	1x1	SUM(Sales[[#Data],[Qty]])	6
+o	FTI2	1x1	ROWS(Sales[[#All]])	5
+o	FTQ2	1x1	ROWS(Sales[[#Headers],[#Data]])	4
+o	FTY2	1x1	ROWS(Sales[[#Data],[#Totals]])	4
+o	FUG2	1x1	COLUMNS(Sales[#This Row])	3
+o	FUO2	1x1	SUM(Sales[#This Row])	11
+o	FUW2	1x1	Sales[#This Row]	#VALUE!
+o	FVE2	1x1	ROW(Sales[#This Row])	2
+o	FVM2	1x1	ROW(Sales[#Totals])	5
+o	FVU2	1x1	ROW(Sales[#Data])	2
+o	FWC2	1x1	ROWS(Sales[])	3
+o	FWK2	1x1	COLUMNS(Sales[])	3
+o	FXQ2	1x1	ISREF(Sales[Qty])	TRUE
+o	FYO2	1x1	SUM(SALES[QTY])	6
+o	FYW2	1x1	SUM(Sales[[#all],[qty]])	6
+o	FZE2	1x1	ROWS(Sales[[#Headers], [#Data], [Qty]])	4
+o	FZM2	1x1	SUM(Sales[[#Data], [Qty]:[Price]])	66
+o	FZU2	1x1	SUM(One[V])	10
+o	GAC2	1x1	SUM(One[])	10
+o	GAK2	1x1	One[V]	#VALUE!
+o	GAS2	1x1	One[#Headers]	'V
+o	GBA2	1x1	ROWS(One[#All])	3
+o	GBI2	1x1	SUM(Sales[Qty],Plain[A b])	17
+o	GBQ2	1x1	SUM(Sales[Qty]:Sales[Price])	66
+o	GBY2	1x1	SUM(Sales[Qty]:T!C3)	66
+o	GCG2	1x1	SUM(Sales[] T!3:3)	22
+o	GCO2	1x1	SUM((Sales[Qty],Sales[Price]))	66
+o	GCW2	1x1	Sales[Qty]+Sales[Price]	11
+o	GDE2	1x1	-Sales[Qty]	-1
+o	GDM2	1x1	Sales[Qty]=1	TRUE
+o	GDU2	1x1	COUNTIF(Sales[Qty],">1")	2
+o	GEC2	1x1	SUMIFS(Sales[Price],Sales[Qty],">1")	50
+o	GEK2	1x1	SUBTOTAL(9,Sales[])	66
+o	GES2	1x1	MATCH("b",Sales[Name],0)	2
+o	GFA2	1x1	INDEX(Sales[],2,3)	20
+o	GFI2	1x1	VLOOKUP("b",Sales[],3,0)	20
+o	GFQ2	1x1	IF(TRUE,Sales[Qty])	1
+o	GFY2	1x1	SUM(IF(TRUE,Sales[Qty]))	6
+o	GGG2	1x1	SUM(OFFSET(Sales[[#Headers],[Qty]],1,0,2,1))	3
+o	GGO2	1x1	INDIRECT("Sales[[#This Row],[Qty]]")	1
+o	GGW2	1x1	INDIRECT("Sales[@Qty]")	1
+o	GHE2	1x1	SUM(INDIRECT("Sales"))	66
+o	GHM2	1x1	SUM(INDIRECT("Sales[]"))	66
+o	GHU2	1x1	SUM(INDIRECT("sales[[qty]:[price]]"))	66
+o	GIC2	1x1	INDIRECT("Sales[Nope]")	#REF!
+o	GIK2	1x1	SUMPRODUCT((Sales[Qty]>1)*Sales[Price])	50
+o	GIS1	1x1	Sales[Qty]	#VALUE!
+o	GJA1	1x1	Sales[[#This Row],[Qty]]	#VALUE!
+o	GJI1	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	#VALUE!
+o	GJQ1	1x1	Sales[#This Row]	#VALUE!
+o	GJY1	1x1	ROW(Sales[#This Row])	#VALUE!
+o	GKG1	1x1	TabCol	#VALUE!
+o	GKO1	1x1	Sales[[#All],[Qty]]	'Qty
+o	GKW3	1x1	Sales[Qty]	2
+o	GLE3	1x1	Sales[[#This Row],[Qty]]	2
+o	GLM3	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	22
+o	GLU3	1x1	Sales[#This Row]	#VALUE!
+o	GMC3	1x1	ROW(Sales[#This Row])	3
+o	GMK3	1x1	TabCol	2
+o	GMS3	1x1	Sales[[#All],[Qty]]	2
+o	GNA4	1x1	Sales[Qty]	3
+o	GNI4	1x1	Sales[[#This Row],[Qty]]	3
+o	GNQ4	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	33
+o	GNY4	1x1	Sales[#This Row]	#VALUE!
+o	GOG4	1x1	ROW(Sales[#This Row])	4
+o	GOO4	1x1	TabCol	3
+o	GOW4	1x1	Sales[[#All],[Qty]]	3
+o	GPE5	1x1	Sales[Qty]	#VALUE!
+o	GPM5	1x1	Sales[[#This Row],[Qty]]	#VALUE!
+o	GPU5	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	#VALUE!
+o	GQC5	1x1	Sales[#This Row]	#VALUE!
+o	GQK5	1x1	ROW(Sales[#This Row])	#VALUE!
+o	GQS5	1x1	TabCol	#VALUE!
+o	GRA5	1x1	Sales[[#All],[Qty]]	0
+o	GRI6	1x1	Sales[Qty]	#VALUE!
+o	GRQ6	1x1	Sales[[#This Row],[Qty]]	#VALUE!
+o	GRY6	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	#VALUE!
+o	GSG6	1x1	Sales[#This Row]	#VALUE!
+o	GSO6	1x1	ROW(Sales[#This Row])	#VALUE!
+o	GSW6	1x1	TabCol	#VALUE!
+o	GTE6	1x1	Sales[[#All],[Qty]]	#VALUE!
+o	GTM9	1x1	Sales[Qty]	#VALUE!
+o	GTU9	1x1	Sales[[#This Row],[Qty]]	#VALUE!
+o	GUC9	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	#VALUE!
+o	GUK9	1x1	Sales[#This Row]	#VALUE!
+o	GUS9	1x1	ROW(Sales[#This Row])	#VALUE!
+o	GVA9	1x1	TabCol	#VALUE!
+o	GVI9	1x1	Sales[[#All],[Qty]]	#VALUE!
+a	GVQ2	3x1	Sales[Qty]	1 ; 2 ; 3
+a	GVY2	3x1	Sales[[#This Row],[Qty]]	1 ; 1 ; 1
+a	GWG2	3x1	TabCol	1 ; 2 ; 3
+a	GWO2	3x1	TabF	2 ; 4 ; 6
+a	GWW2	3x1	Sales[[#All],[Qty]]	'Qty ; 1 ; 2
+o	GXE2	1x1	ROW(Jan:Mar!A1:A2)	#VALUE!
+o	GXM2	1x1	COLUMN(Jan:Mar!A1:A2)	#VALUE!
+o	GXU2	1x1	COLUMNS(Jan:Mar!A1:A2)	#VALUE!
+o	GYC2	1x1	AREAS(Jan:Mar!A1:A2)	#VALUE!
+o	GYK2	1x1	ISREF(Jan:Mar!A1:A2)	FALSE
+o	GYS2	1x1	ISERROR(Jan:Mar!A1:A2)	TRUE
+o	GZA2	1x1	ISBLANK(Jan:Mar!A1:A2)	FALSE
+o	GZI2	1x1	ISNUMBER(Jan:Mar!A1:A2)	FALSE
+o	GZQ2	1x1	TYPE(Jan:Mar!A1:A2)	16
+o	GZY2	1x1	N(Jan:Mar!A1:A2)	#VALUE!
+o	HAG2	1x1	T(Jan:Mar!A1:A2)	#VALUE!
+o	HAO2	1x1	ABS(Jan:Mar!A1:A2)	#REF!
+o	HAW2	1x1	LEN(Jan:Mar!A1:A2)	#REF!
+o	HBE2	1x1	NOT(Jan:Mar!A1:A2)	#REF!
+o	HBM2	1x1	GEOMEAN(Jan:Mar!A1:A2)	6.6874030497642201
+o	HBU2	1x1	HARMEAN(Jan:Mar!A1:A2)	2.4844720496894408
+o	HCC2	1x1	SKEW(Jan:Mar!A1:A2)	1.9586678333210064
+o	HCK2	1x1	KURT(Jan:Mar!A1:A2)	3.8521235643356064
+o	HCS2	1x1	VARP(Jan:Mar!A1:A2)	1728.1875
+o	HDA2	1x1	STDEVP(Jan:Mar!A1:A2)	41.571474594967157
+o	HDI2	1x1	VARA(Jan:Mar!A1:A2)	1588
+o	HDQ2	1x1	STDEVA(Jan:Mar!A1:A2)	39.849717690342551
+o	HDY2	1x1	VARPA(Jan:Mar!A1:A2)	1323.3333333333333
+o	HEG2	1x1	STDEVPA(Jan:Mar!A1:A2)	36.377648815355471
+o	HEO2	1x1	AVEDEV(Jan:Mar!A1:A2)	35.875
+o	HEW2	1x1	DEVSQ(Jan:Mar!A1:A2)	6912.75
+o	HFE2	1x1	MAXA(Jan:Mar!A1:A2)	100
+o	HFM2	1x1	MINA(Jan:Mar!A1:A2)	0
+o	HFU2	1x1	GCD(Jan:Mar!A1:A2)	#VALUE!
+o	HGC2	1x1	LCM(Jan:Mar!A1:A2)	#VALUE!
+o	HGK2	1x1	MULTINOMIAL(Jan:Mar!A1:A2)	#VALUE!
+o	HGS2	1x1	CONCATENATE(Jan:Mar!A1:A2)	#REF!
+o	HHA2	1x1	TRANSPOSE(Jan:Mar!A1:A2)	#REF!
+o	HHI2	1x1	MDETERM(Jan:Mar!A1:A2)	#REF!
+o	HHQ2	1x1	_xlfn.XOR(Jan:Mar!A1:A2)	TRUE
+o	HHY2	1x1	_xlfn.STDEV.S(Jan:Mar!A1:A2)	48.002604096027959
+o	HIG2	1x1	_xlfn.STDEV.P(Jan:Mar!A1:A2)	41.571474594967157
+o	HIO2	1x1	_xlfn.VAR.S(Jan:Mar!A1:A2)	2304.25
+o	HIW2	1x1	_xlfn.VAR.P(Jan:Mar!A1:A2)	1728.1875
+o	HJE2	1x1	_xlfn.MODE.SNGL(Jan:Mar!A1:A2)	#REF!
+o	HJM2	1x1	_xlfn.SKEW.P(Jan:Mar!A1:A2)	1.1308374008209443
+o	HJU2	1x1	ERROR.TYPE(Jan:Mar!A1:A2)	4
+o	HKC2	1x1	ISTEXT(Jan:Mar!A1:A2)	FALSE
+o	HKK2	1x1	SMALL(Jan:Mar!A1:A2,1)	1
+o	HKS2	1x1	PERCENTILE(Jan:Mar!A1:A2,0.5)	6
+o	HLA2	1x1	QUARTILE(Jan:Mar!A1:A2,1)	1.75
+o	HLI2	1x1	PERCENTRANK(Jan:Mar!A1:A2,10)	0.66600000000000004
+o	HLQ2	1x1	TRIMMEAN(Jan:Mar!A1:A2,0.2)	28.25
+o	HLY2	1x1	_xlfn.PERCENTILE.INC(Jan:Mar!A1:A2,0.5)	6
+o	HMG2	1x1	_xlfn.PERCENTILE.EXC(Jan:Mar!A1:A2,0.5)	6
+o	HMO2	1x1	_xlfn.QUARTILE.EXC(Jan:Mar!A1:A2,2)	6
+o	HMW2	1x1	_xlfn.RANK.EQ(10,Jan:Mar!A1:A2)	2
+o	HNE2	1x1	_xlfn.RANK.AVG(10,Jan:Mar!A1:A2)	2
+o	HNM2	1x1	RANK(10,Jan:Mar!A1:A2,1)	3
+o	HNU2	1x1	NPV(0.1,Jan:Mar!A1:A2)	78.376477016597192
+o	HOC2	1x1	IRR(Jan:Mar!A1:A2)	#VALUE!
+o	HOK2	1x1	MIRR(Jan:Mar!A1:A2,0.1,0.1)	#DIV/0!
+o	HOS2	1x1	FVSCHEDULE(1,Jan:Mar!A1:A2)	#VALUE!
+o	HPA2	1x1	SUMX2MY2(Jan:Mar!A1:A2,Jan:Mar!A1:A2)	#REF!
+o	HPI2	1x1	CORREL(Jan:Mar!A1:A2,Jan:Mar!A1:A2)	#REF!
+o	HPQ2	1x1	MATCH(10,Jan:Mar!A1:A2,0)	#VALUE!
+o	HPY2	1x1	VLOOKUP(10,Jan:Mar!A1:A2,1,0)	#VALUE!
+o	HQG2	1x1	HLOOKUP(10,Jan:Mar!A1:A2,1,0)	#VALUE!
+o	HQO2	1x1	LOOKUP(10,Jan:Mar!A1:A2)	#VALUE!
+o	HQW2	1x1	COUNTIFS(Jan:Mar!A1:A2,1)	#VALUE!
+o	HRE2	1x1	SUMIFS(Jan:Mar!A1:A2,Jan:Mar!A1:A2,1)	#VALUE!
+o	HRM2	1x1	AVERAGEIF(Jan:Mar!A1:A2,1)	#VALUE!
+o	HRU2	1x1	SUM(IF(TRUE,Jan:Mar!A1:A2))	113
+o	HSC2	1x1	IF(TRUE,Jan:Mar!A1:A2)	#REF!
+o	HSK2	1x1	IF(Jan:Mar!A1:A2,1,2)	#REF!
+o	HSS2	1x1	SUM(CHOOSE(1,Jan:Mar!A1:A2))	113
+o	HTA2	1x1	SUM(IFERROR(Jan:Mar!A1:A2,0))	0
+o	HTI2	1x1	IFERROR(Jan:Mar!A1:A2,1)	1
+o	HTQ2	1x1	SUM(Jan:Mar!A1:A2*2)	#REF!
+# In parentheses Excel reads a name before the colon, unless quotes stand
+# around the sheets.
+o	HTY2	1x1	SUM((Jan:Mar!A1:A2))	#NAME?	kept
+o	HUG2	1x1	(Jan:Mar!A1:A2)	#NAME?	kept
+o	HUO2	1x1	Jan:Mar!A1:A2+1	#REF!
+o	HUW2	1x1	-Jan:Mar!A1:A2	#REF!
+o	HVE2	1x1	Jan:Mar!A1:A2&"x"	#REF!
+o	HVM2	1x1	SUM(Jan:Mar!A1:A2,1)	114
+o	HVU2	1x1	SUM(1,Jan:Mar!A1:A2,D!A1)	115
+o	HWC2	1x1	SUM(Jan:Mar!A1:A2,Jan:Mar!A1:A2)	226
+o	HWK2	1x1	COUNT(Jan:Mar!A1:A2,1)	5
+o	HWS2	1x1	AND(Jan:Mar!A1:A2,TRUE)	TRUE
+o	HXA2	1x1	SUM(OFFSET(Jan:Mar!A1:A2,0,0))	#VALUE!
+o	HXI2	1x1	FREQUENCY(Jan:Mar!A1:A2,5)	2
+o	HXQ2	1x1	ZTEST(Jan:Mar!A1:A2,1)	0.1281132881726445
+o	HXY2	1x1	TTEST(Jan:Mar!A1:A2,Jan:Mar!A1:A2,2,2)	#REF!
+o	HYG2	1x1	PROB(Jan:Mar!A1:A2,Jan:Mar!A1:A2,1)	#REF!
+o	HYO2	1x1	GROWTH(Jan:Mar!A1:A2)	#VALUE!
+# Functions that take blank cells into account or are not calculated.
+o	HYW2	1x1	_xlfn.AGGREGATE(9,6,Jan:Mar!A1:A2)	#VALUE!	kept
+o	HZE2	1x1	TEXT(Jan:Mar!A1:A2,"0")	#REF!
+o	HZM2	1x1	ROUND(Jan:Mar!A1:A2,0)	#REF!
+o	HZU2	1x1	EDATE(Jan:Mar!A1:A2,1)	#VALUE!
+o	IAC2	1x1	WORKDAY(1,1,Jan:Mar!A1:A2)	#VALUE!
+o	IAK2	1x1	NETWORKDAYS(1,9,Jan:Mar!A1:A2)	#VALUE!
+o	IAS2	1x1	XNPV(0.1,Jan:Mar!A1:A2,Jan:Mar!A1:A2)	#VALUE!
+o	IBA2	1x1	SUBTOTAL(1,Jan:Mar!A1:A2)	#VALUE!
+o	IBI2	1x1	PHONETIC(Jan:Mar!A1:A2)	#VALUE!	kept
+o	IBQ2	1x1	_xlfn.IFNA(Jan:Mar!A1:A2,1)	#REF!
+o	IBY2	1x1	SUMPRODUCT(Jan:Mar!A1:A2,Jan:Mar!A1:A2)	#REF!
+o	ICG2	1x1	SUMPRODUCT(Jan:Mar!A1:A2*1)	#REF!
+o	ICO2	1x1	COVAR(Jan:Mar!A1:A2,Jan:Mar!A1:A2)	#REF!
+o	ICW2	1x1	_xlfn.MAXIFS(Jan:Mar!A1:A2,Jan:Mar!A1:A2,1)	#VALUE!
+o	IDE2	1x1	MODE(Jan:Mar!A1:A2,1)	#REF!
+o	IDM2	1x1	SUM(Jan:Mar!E1)	#DIV/0!
+o	IDU2	1x1	COUNT(Jan:Mar!E1)	2
+o	IEC2	1x1	COUNTA(Jan:Mar!E1)	3
+o	IEK2	1x1	MAX(Jan:Mar!E1)	#DIV/0!
+o	IES2	1x1	SUM(Jan:Mar!F1)	6
+o	IFA2	1x1	COUNT(Jan:Mar!F1)	2
+o	IFI2	1x1	AVERAGE(Jan:Mar!D1)	3.3333333333333335
+o	IFQ2	1x1	MODE(Jan:Mar!D1)	#REF!
+o	IFY2	1x1	SUM(jan:MAR!a1)	111
+o	IGG2	1x1	SUM(Jan:Mar!$A$1:A2)	113
+o	IGO2	1x1	SUM(Jan:Mar!A2:A1)	113
+o	IGW2	1x1	SUM(Jan:Mar!B2:A1)	118
+o	IHE2	1x1	COUNT(Jan:Mar!Z1:Z9)	0
+o	IHM2	1x1	MAX(Jan:Mar!Z1:Z9)	0
+o	IHU2	1x1	AVERAGE(Jan:Mar!Z1:Z9)	#DIV/0!
+o	IIC2	1x1	SUM('Jan:Mar'!A1)	111
+o	IIK2	1x1	SUM('My Sheet:Jan'!A1)	11118
+o	IIS2	1x1	SUM(Feb:Feb!A1:A2)	10
+o	IJA2	1x1	SUM(Hid:Apr!A1)	11000
+o	IJI2	1x1	SUM(Jan:Mar!1:1)	#DIV/0!
+o	IJQ2	1x1	SUM(Jan:Mar!A:A)	113
+o	IJY2	1x1	COUNT(Jan:Mar!A:B)	5
+o	IKG2	1x1	SUM(Jan:D!A1)	2
+o	IKO2	1x1	_xlfn.CONCAT(Mar:Jan!A1:B2)	'15210t100TRUE
+o	IKW2	1x1	_xlfn.TEXTJOIN("-",FALSE,Jan:Mar!A1:B2)	'1-5-2--10--t--100--TRUE-	kept
+o	ILE2	1x1	MEDIAN(Jan:Mar!A1,5)	7.5
+o	ILM2	1x1	LARGE(Jan:Mar!A1,2)	10
+o	ILU2	1x1	SMALL(Jan:Mar!A1,2)	10
+a	IMC2	1x1	Jan:Mar!A1:A2	#REF!
+a	IMK2	1x1	SUM(Jan:Mar!A1:A2)	113
+a	IMS2	1x1	SUM(Jan:Mar!A1:A2*2)	#REF!
+a	INA2	1x1	COUNT(Jan:Mar!A1:A2)	4
+a	INI2	1x1	SUM(IF(TRUE,Jan:Mar!A1:A2))	113
+a	INQ2	1x1	LARGE(Jan:Mar!A1:A2,1)	100
+a	INY2	1x1	SUMPRODUCT(Jan:Mar!A1:A2)	#REF!
+a	IOG2	1x1	TRANSPOSE(Jan:Mar!A1:A2)	#REF!
+
+[spelling]
+o	I2	1x1	Jan!JanUse	1
+o	Q2	1x1	SUM(D!_xlnm.Print_Area)	6
+o	Y2	1x1	D!_xlnm.Print_Area	2
+o	AO2	1x1	GRÖSSE	20
+o	AW2	1x1	GRÖßE	20
+o	BE2	1x1	GRÖSSE*1	20
+o	BM2	1x1	größe	20
+o	BU2	1x1	na\u{5C}me	100
+o	CC2	1x1	q?s	200
+o	CK2	1x1	\u{5C}back	300
+
+[odd_columns]
+o	A2	1x1	TabRow	1
+o	I2	1x1	TabRow*2	2
+o	Q2	1x1	SUM(TabRow)	1
+o	AO2	1x1	SUM(Odd[a'[b']c])	111
+o	AW2	1x1	SUM(Odd[a'#b])	222
+o	BE2	1x1	SUM(Odd[x'@y])	333
+o	BM2	1x1	SUM(Odd[Ünit])	666
+o	BU2	1x1	SUM(Odd[ünit])	666
+o	CC2	1x1	SUM(Odd[[a'[b']c]:[a'#b]])	333
+o	CK1	1x1	TabRow	#VALUE!
+o	CS3	1x1	TabRow	2
+o	DA4	1x1	TabRow	3
+o	DI5	1x1	TabRow	#VALUE!
+o	DQ6	1x1	TabRow	#VALUE!
+o	DY9	1x1	TabRow	#VALUE!
+a	EG2	3x1	TabRow	1 ; 1 ; 1
+
+[span_names]
+o	A2	1x1	SpanName	#REF!
+o	I2	1x1	SUM(SpanName)	113
+o	Q2	1x1	SpanSum	113
+o	Y2	1x1	SUM(SpanSum)	113
+o	AG2	1x1	SpanRel	#REF!
+o	AO2	1x1	SUM(SpanRel)	2
+o	AW2	1x1	ISREF(SpanName)	FALSE
+o	BE2	1x1	ROWS(SpanName)	#VALUE!
+o	BM2	1x1	MAX(SpanName*1)	#REF!
+o	BU2	1x1	SUMPRODUCT(SpanName)	#REF!
+o	CC2	1x1	SUMPRODUCT(SpanName*1)	#REF!
+o	CK2	1x1	INDEX(SpanName,3)	#VALUE!
+o	CS2	1x1	SUM(IF(TRUE,SpanName))	113
+o	DA2	1x1	SUM(IFERROR(SpanName,0))	0
+o	DI2	1x1	ABS(SpanName)	#REF!
+o	DQ2	1x1	SUM(ABS(SpanName))	#REF!
+o	DY2	1x1	SUM(SpanName*D!A1:A3)	#REF!
+o	EG2	1x1	SpanName+1	#REF!
+o	EO2	1x1	-SpanName	#REF!
+o	EW2	1x1	COUNT(SpanName)	4
+o	FE2	1x1	LARGE(SpanName,2)	10
+o	FM2	1x1	SUM(Three*SpanName)	#REF!
+o	FU2	1x1	INDIRECT("SpanName")	#REF!
+o	GC2	1x1	SUM(SpanName,1)	114
+o	GK2	1x1	MAX(SpanName)	100
+a	GS2	3x1	SpanName	#REF! ; #REF! ; #REF!
+o	HA2	1x1	AVERAGE(SpanName)	28.25
+a	HI2	1x1	SpanName	#REF!
+
+[moved]
+o	A2	1x1	RelUp	1
+o	I2	1x1	SUM(RelUp)	1
+o	Q2	1x1	RelWrap	2
+o	Y2	1x1	SUM(RelWrap)	11
+o	AG2	1x1	RelWrap2	2
+o	AO2	1x1	SUM(RelWrap2)	3
+o	AW2	1x1	RelLeft	0
+o	BE2	1x1	SUM(RelLeft)	0
+o	BM2	1x1	WholeRel	0
+o	BU2	1x1	SUM(WholeRel)	111
+o	CC2	1x1	WholeRelR	0
+o	CK2	1x1	SUM(WholeRelR)	222
+o	CS2	1x1	HereAddr	2
+o	DA2	1x1	SUM(HereAddr)	2
+o	DI9	1x1	RelUp	0
+o	DQ9	1x1	SUM(RelUp)	0
+o	DY9	1x1	RelUp*1	0
+o	EG9	1x1	RelWrap	#VALUE!
+o	EO9	1x1	SUM(RelWrap)	0
+o	EW9	1x1	RelWrap*1	#VALUE!
+o	FE1	1x1	RelUp	0
+o	FM1	1x1	ROWS(RelUp)	1
+o	FU1	1x1	ROW(RelUp)	1048576
+o	GC1	1x1	RelWrap	#VALUE!
+o	GK1	1x1	ROWS(RelWrap)	2
+o	GS1	1x1	ROW(RelWrap)	1048575
+o	HA1	1x1	RelWrap2	1
+o	HI1	1x1	ROWS(RelWrap2)	1048576
+o	HQ1	1x1	ROW(RelWrap2)	1
+o	HY1	1x1	RelLeft	0
+o	IG1	1x1	ROWS(RelLeft)	1
+o	IO1	1x1	ROW(RelLeft)	1
+
+[spans_and_tables]
+o	A2	1x1	Rate*2	4
+o	I2	1x1	rate	2
+o	Q2	1x1	Const*2	0.4
+o	Y2	1x1	Txt&"!"	'hi!
+o	AG2	1x1	Arr	1
+o	AO2	1x1	INDEX(Arr,2)	2
+o	AW2	1x1	D!Loc	1
+o	BE2	1x1	C!Loc	3
+o	BM2	1x1	ROWS(Three)	3
+o	BU2	1x1	SUMPRODUCT(Three*2)	12
+o	CC2	1x1	Three*2	4
+o	CK2	1x1	COUNTIF(Three,2)	1
+o	CS2	1x1	VLOOKUP(2,Three,1,0)	2
+o	DA2	1x1	SUM(Three,Rate)	8
+o	DI2	1x1	ISREF(Rate)	TRUE
+o	DQ2	1x1	ISREF(Const)	FALSE
+o	DY2	1x1	ROW(Rate)	2
+o	EG2	1x1	SUM(Rate:D!B3)	55
+o	EO2	1x1	SUM(Jan:Mar!A1)	111
+o	EW2	1x1	SUM(Jan:Apr!A1)	11111
+o	FE2	1x1	SUM(Mar:Jan!A1)	111
+o	FM2	1x1	SUM(Jan:Mar!A1:B2)	118
+o	FU2	1x1	Jan:Mar!A1	#REF!
+o	GC2	1x1	SUM(Jan:Jan!A1)	1
+o	GK2	1x1	SUM('Jan:My Sheet'!A1)	11118
+o	GS2	1x1	COUNTA(Jan:Mar!A1:A2)	6
+o	HA2	1x1	AVERAGE(Jan:Mar!A1:A2)	28.25
+o	HI2	1x1	AVERAGEA(Jan:Mar!A1:A2)	19
+o	HQ2	1x1	MAX(Jan:Mar!A1:A2)	100
+o	HY2	1x1	MIN(Jan:Mar!A1:A2)	1
+o	IG2	1x1	PRODUCT(Jan:Mar!A1:A2)	2000
+o	IO2	1x1	STDEV(Jan:Mar!A1:A2)	48.002604096027959
+o	IW2	1x1	VAR(Jan:Mar!A1:A2)	2304.25
+o	JE2	1x1	AND(Jan:Mar!A1:A2)	TRUE
+o	JM2	1x1	OR(Jan:Mar!A1:A2)	TRUE
+o	JU2	1x1	SUMSQ(Jan:Mar!A1:A2)	10105
+o	KC2	1x1	MEDIAN(Jan:Mar!A1:A2)	6
+o	KK2	1x1	ROWS(Jan:Mar!A1:A2)	#VALUE!
+o	KS2	1x1	MODE(Jan:Mar!A1:A2)	#REF!
+o	LA2	1x1	_xlfn.CONCAT(Jan:Mar!A1:A2)	'1210t100TRUE
+o	LI2	1x1	RANK(10,Jan:Mar!A1)	2
+o	LQ2	1x1	SUMIF(Jan:Mar!A1:A2,">0")	#VALUE!
+o	LY2	1x1	INDEX(Jan:Mar!A1:A2,1)	#VALUE!
+o	MG2	1x1	COUNTIF(Jan:Mar!A1:A2,">0")	#VALUE!
+o	MO2	1x1	NPV(0.1,Jan:Mar!A1)	84.305033809166034
+o	MW2	1x1	IRR(Jan:Mar!A1)	#VALUE!
+o	NE2	1x1	COUNTBLANK(Jan:Mar!A1:A2)	#VALUE!
+o	NM2	1x1	SUBTOTAL(9,Jan:Mar!A1)	#VALUE!
+# Functions that take blank cells into account or are not calculated.
+o	NU2	1x1	_xlfn.TEXTJOIN("-",TRUE,Jan:Mar!A1:A2)	'1-2-10-t-100-TRUE	kept
+o	OC9	1x1	Three*2	#VALUE!
+a	OK2	3x1	Arr	1 ; 1 ; 1
+a	OS2	3x1	Three*2	2 ; 4 ; 6
+o	PA2	1x1	SUM(Sales[Qty])	6
+o	PI2	1x1	Sales[[#Headers],[Qty]]	'Qty
+o	PQ2	1x1	ROWS(Sales[#All])	5
+o	PY2	1x1	ROWS(Sales[#Data])	3
+o	QG2	1x1	Sales[[#Totals],[Price]]	60
+o	QO2	1x1	ROWS(Sales[#Totals])	1
+o	QW2	1x1	ROWS(Plain[#Totals])	#REF!
+o	RE2	1x1	SUM(Plain[A b])	11
+o	RM2	1x1	SUM(Plain[It''s '#1])	15
+o	RU2	1x1	SUM(Sales[[Qty]:[Price]])	66
+o	SC2	1x1	SUM(Sales[[#All],[Qty]])	6
+o	SK2	1x1	ROWS(Sales[[#Headers],[#Data],[Qty]])	4
+o	SS2	1x1	ROWS(Sales[[#Data],[#Totals],[Qty]])	4
+o	TA2	1x1	SUM(Sales[])	66
+o	TI2	1x1	Sales[[#This Row],[Qty]]	1
+o	TQ2	1x1	SUM(Sales[[#This Row],[Qty]:[Price]])	11
+o	TY2	1x1	Sales[Qty]	1
+o	UG2	1x1	Sales[Qty]*2	2
+o	UO2	1x1	SUMPRODUCT(Sales[Qty],Sales[Price])	140
+o	UW2	1x1	SUM(sales[qty])	6
+o	VE2	1x1	INDEX(Sales[Price],2)	20
+o	VM2	1x1	SUMIF(Sales[Name],"b",Sales[Price])	20
+o	VU2	1x1	ROW(Sales[Qty])	2
+o	WC2	1x1	SUM(INDIRECT("Sales[Qty]"))	6
+o	WK2	1x1	SUM(OFFSET(Sales[Qty],0,1))	60
+o	WS2	1x1	COUNTA(Sales[#Headers])	3
+o	XA2	1x1	SUBTOTAL(109,Sales[Price])	60
+o	XI2	1x1	_xlfn.XLOOKUP("b",Sales[Name],Sales[Price])	20
+a	XQ2	3x1	Sales[Qty]*2	2 ; 4 ; 6
+
+[unknown]
+o	A2	1x1	JanOnly	#NAME?	kept
+o	I2	1x1	IFERROR(JanOnly,1)	1	kept
+o	Q2	1x1	Feb!JanOnly	#NAME?	kept
+o	Y2	1x1	IF(FALSE,NoSuch,1)	1	kept
+o	AG2	1x1	IF(TRUE,Rate,NoSuch)	2	kept
+o	AO2	1x1	CHOOSE(2,NoSuch,5)	5	kept
+o	AW2	1x1	SUM(Sales[Nope],1)	#REF!	kept
+o	BE2	1x1	IFERROR(Sales[Nope],7)	7	kept
+o	BM2	1x1	IFERROR(NoTable[Qty],7)	7	kept
+o	BU2	1x1	ISREF(Sales[Nope])	FALSE	kept
+o	CC2	1x1	SUM(Sales[[Qty]:[Nope]])	#REF!	kept
+o	CK2	1x1	JanUse	#NAME?	kept
+o	CS2	1x1	_xlnm.Print_Area	#NAME?	kept
+o	DA2	1x1	TabBad	#REF!	kept
+o	DI2	1x1	IFERROR(TabBad,1)	1	kept
+o	DQ2	1x1	NoSuch	#NAME?	kept
+o	DY2	1x1	SUM(NoSuch)	#NAME?	kept
+o	EG2	1x1	IFERROR(NoSuch,1)	1	kept
+o	EO2	1x1	ROWS(Sales)	#NAME?	kept
+o	EW2	1x1	SUM(Sales[Nope])	#REF!	kept
+o	FE2	1x1	SUM(NoTable[Qty])	#REF!	kept
+o	FM2	1x1	COLUMNS(Sales)	#NAME?	kept
+o	FU2	1x1	CycA	#NAME?	kept
+o	GC2	1x1	SUM(CycA)	#NAME?	kept
+o	GK2	1x1	IFERROR(CycA,1)	1	kept
+o	GS2	1x1	ISNA(CycA)	FALSE	kept
+o	HA2	1x1	IF(FALSE,CycA,1)	1	kept
+o	HI2	1x1	CycC	#NAME?	kept
+o	HQ2	1x1	SelfR	#NAME?	kept
+o	HY2	1x1	SUM(SelfR)	#NAME?	kept
+o	IG2	1x1	SelfF	5	kept
+o	IO2	1x1	SUM(D!A1:Nope1)	#NAME?	kept
+o	IW2	1x1	Nope1:D!A5	#NAME?	kept
+o	JE2	1x1	IFERROR(D!A1:Nope1,7)	7	kept
+o	JM2	1x1	ERROR.TYPE(D!A1:Nope1)	5	kept
+
+[other_workbook]
+S	D
+S	Jan
+S	Feb
+S	Mar
+S	Q1
+S	Q2
+S	Data Set
+S	C
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+D	C1	100
+D	C2	200
+D	C3	300
+D	Jan!A1	1
+D	Jan!A2	2
+D	Feb!A1	10
+D	Mar!A1	100
+D	Q1!A1	7
+D	Q2!A1	8
+D	Data Set!A1	9
+D	Jan!H1	=JanUse2
+D	Jan!H2	=UseJO
+D	Jan!H3	=JanQ
+D	Jan!H4	=Loc
+D	Jan!H5	=JanUse
+D	Jan!H6	=JanQ2
+D	Jan!H7	=UseThree
+D	Jan!H8	=HereN
+NM	Three	D!$A$1:$A$3
+NM	Loc	D!$A$1
+NM	Loc	D!$B$3	Jan
+NM	JanOnly	D!$C$2	Jan
+NM	JanUse2	JanOnly	Jan
+NM	UseJO	JanOnly
+NM	JanQ	Jan!Loc
+NM	JanQ2	Jan!JanOnly*1	Jan
+NM	FromC	C!Loc
+NM	Loc	D!$A$3	C
+NM	UseThree	Three	Jan
+NM	カナ	D!$A$1
+NM	Ｗide	D!$A$2
+NM	ﬁx	D!$A$3
+NM	Straße	D!$B$1
+NM	Éa	D!$B$2
+NM	ıx	D!$B$3
+NM	Σας	D!$C$1
+NM	VlN	VLOOKUP(D!$A$1:$A$3,D!$A$1:$B$3,2,0)
+NM	IxN	INDEX(D!$B$1:$B$3,D!$A$1:$A$3)
+NM	MatN	MATCH(D!$A$1:$A$3,D!$A$1:$A$3,0)
+NM	SumIfN	SUMIF(D!$A$1:$A$3,D!$A$1:$A$3,D!$B$1:$B$3)
+NM	ChN	CHOOSE(D!$A$1:$A$3,10,20,30)
+NM	HereN	D!$A1
+NM	HereAbs	ABS(D!$A1)
+NM	LkN	LOOKUP(D!$A$1:$A$3,D!$A$1:$A$3,D!$B$1:$B$3)
+NM	TxN	TEXT(D!$A$1:$A$3,"0")
+NM	ArrN	{1,2,3}
+NM	VlC	VLOOKUP({2,3},D!$A$1:$B$3,2,0)
+NM	IxC	INDEX(D!$B$1:$B$3,{2,3})
+NM	RowsN	ROWS(D!$A$1:$A$3)*{1,2}
+NM	AndN	AND(D!$A$1:$A$3>0)
+NM	OfsN	SUM(OFFSET(D!$A$1,0,0,D!$A$1:$A$3,1))
+NM	NN	N(D!$A$1:$A$3)
+NM	EdN	EDATE(D!$A$1:$A$3,1)
+NM	JanUse	Loc	Jan
+o	A2	1x1	Jan!H1	#NAME?
+o	Q2	1x1	Jan!H3	30
+o	Y2	1x1	Jan!H4	30
+o	AG2	1x1	Jan!H5	1
+o	AO2	1x1	Jan!H6	200
+o	AW2	1x1	Jan!H7	#VALUE!
+o	BE2	1x1	Jan!H8	0
+# Unknown names.
+o	BM2	1x1	Jan!JanUse2	#NAME?	kept
+# Excel finds the name of the sheet Jan behind this name of the workbook.
+o	BU2	1x1	UseJO	200	kept
+o	CC2	1x1	JanQ	30
+o	CK2	1x1	Jan!JanQ2	200
+o	DA2	1x1	Jan!UseThree	2
+o	DI2	1x1	SUM(Jan!UseThree)	6
+o	DQ2	1x1	ｶﾅ	1
+o	DY2	1x1	かな	1
+o	EG2	1x1	ＷIDE	2
+o	EO2	1x1	wide	2
+o	EW2	1x1	fix	3
+o	FE2	1x1	strasse	10
+o	FM2	1x1	STRAßE	10
+o	FU2	1x1	éA	20
+# Unknown names.
+o	GC2	1x1	ea	#NAME?	kept
+o	GK2	1x1	Ix	#NAME?	kept
+o	GS2	1x1	ix	#NAME?	kept
+o	HA2	1x1	σΑΣ	100
+# The array of a name spreads here, but not in the place of other values.
+o	HI2	1x1	N(ArrN)	#VALUE!	kept
+o	HQ2	1x1	SUM(N(ArrN))	6	kept
+o	HY2	1x1	SUM(N(Three))	1
+o	IG2	1x1	VLOOKUP(ArrN,D!A1:B3,2,0)	10
+o	IO2	1x1	SUM(VLOOKUP(ArrN,D!A1:B3,2,0))	10
+o	IW2	1x1	SUM(INDEX(D!B1:B3,ArrN))	10
+o	JE2	1x1	SUM(SUMIF(Three,ArrN,Three))	1
+o	JM2	1x1	SUM(COUNTIF(Three,ArrN))	1
+o	JU2	1x1	EDATE(ArrN,1)	#VALUE!	kept
+o	KC2	1x1	SUM(EDATE(ArrN,1))	99	kept
+o	KK2	1x1	EDATE(Three,1)	#VALUE!
+o	KS2	1x1	SUM(LEN(ArrN))	1
+o	LA2	1x1	SUM(ArrN*{1,2,3})	6
+o	LI2	1x1	SUM({1,2,3}*ArrN)	6
+o	LQ2	1x1	SUM(ArrN*D!A1:C1)	#VALUE!
+o	LY2	1x1	SUM((ArrN))	6
+o	MG2	1x1	SUM((ArrN)*1)	1
+o	MO2	1x1	SUM(-ArrN)	-1
+o	MW2	1x1	SUM(IF(ArrN>1,1,0))	0
+o	NE2	1x1	SUM(IF({1,1,1},ArrN))	6
+o	NM2	1x1	CONCATENATE(ArrN,1)	'11
+o	NU2	1x1	SUMPRODUCT(ArrN*{1,2,3})	14
+o	OC2	1x1	SUMPRODUCT(LEN(ArrN))	3
+o	OK2	1x1	SUMPRODUCT(N(ArrN))	6	kept
+o	OS2	1x1	MATCH(ArrN,Three,0)	1
+o	PA2	1x1	ISNUMBER(ArrN)	TRUE
+# Excel refuses a constant written here.
+o	PI2	1x1	ROW(ArrN)	#VALUE!	kept
+o	PQ2	1x1	MOD(ArrN,2)	1
+o	PY2	1x1	SUM(MOD(ArrN,2))	1
+o	QG2	1x1	TYPE(Three)	1
+o	QO2	1x1	TYPE(ArrN*1)	1
+o	QW2	1x1	MIN(IF(ArrN>1,ArrN))	0
+o	RE2	1x1	SUM('Q1:Q2'!A1)	15
+o	RM2	1x1	SUM(Jan:Mar!A1)	111
+o	RU2	1x1	SUM('Jan:Data Set'!A1)	135
+# In parentheses Excel reads a name before the colon, unless quotes stand
+# around the sheets.
+o	SC2	1x1	SUM(('Jan:Mar'!A1))	#REF!	kept
+o	SK2	1x1	SUM(('Q1:Q2'!A1))	#REF!	kept
+o	SS2	1x1	SUM(('Jan:Data Set'!A1))	#REF!	kept
+o	TA2	1x1	SUM(IF(TRUE,('Q1:Q2'!A1)))	#REF!	kept
+o	TI2	1x1	INDEX('Q1:Q2'!A1,1)	#VALUE!
+o	TQ2	1x1	ISREF('Q1:Q2'!A1)	FALSE
+o	TY2	1x1	SUM(INDEX('Q1:Q2'!A1,1),1)	#VALUE!
+o	UG2	1x1	FREQUENCY(Jan:Mar!A1,Jan:Mar!A1)	1
+o	UO2	1x1	LARGE(Three,Jan:Mar!A1)	#REF!
+o	UW2	1x1	NPV(Jan:Mar!A1,1)	#REF!
+# In a name that an ordinary formula uses, Excel takes the cell of a range in
+# the row of the formula where these functions expect one value. As an array
+# formula they are calculated.
+o	VE2	1x1	VlN	20	kept
+o	VM2	1x1	SUM(VlN)	20	kept
+o	VU9	1x1	VlN	#VALUE!	kept
+o	WC2	1x1	SUMPRODUCT(VlN*1)	20	kept
+a	WK2	1x1	VlN	10
+a	WS2	3x1	VlN	10 ; 20 ; 30
+o	XA2	1x1	IxN	20	kept
+o	XI2	1x1	SUM(IxN)	20	kept
+o	XQ9	1x1	IxN	#VALUE!	kept
+o	XY2	1x1	SUMPRODUCT(IxN*1)	20	kept
+a	YG2	1x1	IxN	10
+a	YO2	3x1	IxN	10 ; 20 ; 30
+o	YW2	1x1	MatN	1
+o	ZE2	1x1	SUM(MatN)	6
+o	ZM9	1x1	MatN	1
+o	ZU2	1x1	SUMPRODUCT(MatN*1)	6
+a	AAC2	1x1	MatN	1
+a	AAK2	3x1	MatN	1 ; 2 ; 3
+o	AAS2	1x1	SumIfN	10
+o	ABA2	1x1	SUM(SumIfN)	60
+o	ABI9	1x1	SumIfN	10
+o	ABQ2	1x1	SUMPRODUCT(SumIfN*1)	60
+a	ABY2	1x1	SumIfN	10
+a	ACG2	3x1	SumIfN	10 ; 20 ; 30
+o	ACO2	1x1	ChN	10
+o	ACW2	1x1	SUM(ChN)	60
+o	ADE9	1x1	ChN	10
+o	ADM2	1x1	SUMPRODUCT(ChN*1)	60
+a	ADU2	1x1	ChN	10
+a	AEC2	3x1	ChN	10 ; 20 ; 30
+o	AEK2	1x1	LkN	10
+o	AES2	1x1	SUM(LkN)	60
+o	AFA9	1x1	LkN	10
+o	AFI2	1x1	SUMPRODUCT(LkN*1)	60
+a	AFQ2	1x1	LkN	10
+a	AFY2	3x1	LkN	10 ; 20 ; 30
+o	AGG2	1x1	TxN	'1
+o	AGO2	1x1	SUM(TxN)	0
+o	AGW9	1x1	TxN	'1
+o	AHE2	1x1	SUMPRODUCT(TxN*1)	6
+a	AHM2	1x1	TxN	'1
+a	AHU2	3x1	TxN	'1 ; '2 ; '3
+o	AIC2	1x1	VlC	20
+o	AIK2	1x1	SUM(VlC)	20
+o	AIS9	1x1	VlC	20
+o	AJA2	1x1	SUMPRODUCT(VlC*1)	20
+a	AJI2	1x1	VlC	20
+a	AJQ2	3x1	VlC	20 ; 20 ; 20
+o	AJY2	1x1	IxC	20
+o	AKG2	1x1	SUM(IxC)	20
+o	AKO9	1x1	IxC	20
+o	AKW2	1x1	SUMPRODUCT(IxC*1)	20
+a	ALE2	1x1	IxC	20
+a	ALM2	3x1	IxC	20 ; 20 ; 20
+o	ALU2	1x1	RowsN	3
+o	AMC2	1x1	SUM(RowsN)	9
+o	AMK9	1x1	RowsN	3
+o	AMS2	1x1	SUMPRODUCT(RowsN*1)	9
+a	ANA2	1x1	RowsN	3
+a	ANI2	3x1	RowsN	3 ; 3 ; 3
+o	ANQ2	1x1	AndN	TRUE
+o	ANY2	1x1	SUM(AndN)	1
+o	AOG9	1x1	AndN	TRUE
+o	AOO2	1x1	SUMPRODUCT(AndN*1)	1
+a	AOW2	1x1	AndN	TRUE
+a	APE2	3x1	AndN	TRUE ; TRUE ; TRUE
+# An array of references.
+o	APM2	1x1	OfsN	5	kept
+o	APU2	1x1	SUM(OfsN)	5	kept
+o	AQC9	1x1	OfsN	#VALUE!	kept
+o	AQK2	1x1	SUMPRODUCT(OfsN*1)	5	kept
+a	AQS2	1x1	OfsN	3	kept
+a	ARA2	3x1	OfsN	3 ; 5 ; #N/A	kept
+o	ARI2	1x1	NN	1
+o	ARQ2	1x1	SUM(NN)	1
+o	ARY9	1x1	NN	1
+o	ASG2	1x1	SUMPRODUCT(NN*1)	1
+a	ASO2	1x1	NN	1
+a	ASW2	3x1	NN	1 ; 1 ; 1
+o	ATE2	1x1	EdN	#VALUE!
+o	ATM2	1x1	SUM(EdN)	#VALUE!
+o	ATU9	1x1	EdN	#VALUE!
+o	AUC2	1x1	SUMPRODUCT(EdN*1)	#VALUE!
+a	AUK2	1x1	EdN	#VALUE!
+a	AUS2	3x1	EdN	#VALUE! ; #VALUE! ; #VALUE!
+o	AVA2	1x1	HereAbs	2
+o	AVI2	1x1	SUM(HereAbs)	2
+o	AVQ9	1x1	HereAbs	0
+o	AVY2	1x1	SUMPRODUCT(HereAbs*1)	2
+a	AWG2	1x1	HereAbs	2
+a	AWO2	3x1	HereAbs	2 ; 2 ; 2
+
+[different]
+# Excel gives 1, the name Loc of the workbook: it does not take the C of
+# C!Loc in the formula of a name for a sheet. Excel itself writes 'C'!Loc.
+o	A2	1x1	FromC	1	known	3
+# Excel gives 200: it finds the name JanOnly of the sheet Jan from a name of
+# the workbook, but not from another name of the sheet.
+o	I2	1x1	Jan!H2	200	known	#NAME?

@@ -1,0 +1,777 @@
+[cases]
+D	A1	'abc
+D	A2	'a~bc
+D	A3	'abc~
+D	A4	'a~
+D	A5	'a
+D	A6	'~
+D	A7	'a*c
+D	A8	'a?c
+D	A9	'xabcx
+D	A10	'a~~bc
+D	B1	1
+D	B2	2
+D	B3	4
+D	B4	8
+D	B5	16
+D	B6	32
+D	B7	64
+D	B8	128
+D	B9	256
+D	B10	512
+D	C1	'abc
+D	D1	'a~bc
+D	E1	'abc~
+D	F1	'a~
+D	G1	'a
+D	H1	'~
+D	I1	'a*c
+D	J1	'a?c
+D	K1	'xabcx
+D	L1	'a~~bc
+D	C2	1
+D	D2	2
+D	E2	4
+D	F2	8
+D	G2	16
+D	H2	32
+D	I2	64
+D	J2	128
+D	K2	256
+D	L2	512
+D	N1	'k
+D	N2	'a~bc
+D	P1	'k
+D	P2	'=a~bc
+D	N3	'k
+D	N4	'abc~
+D	P3	'k
+D	P4	'=abc~
+D	N5	'k
+D	N6	'~abc
+D	P5	'k
+D	P6	'=~abc
+D	N7	'k
+D	N8	'a~
+D	P7	'k
+D	P8	'=a~
+D	N9	'k
+D	N10	'~
+D	P9	'k
+D	P10	'=~
+D	N11	'k
+D	N12	'~~
+D	P11	'k
+D	P12	'=~~
+D	N13	'k
+D	N14	'a~~bc
+D	P13	'k
+D	P14	'=a~~bc
+D	N15	'k
+D	N16	'a~*c
+D	P15	'k
+D	P16	'=a~*c
+D	N17	'k
+D	N18	'a~?c
+D	P17	'k
+D	P18	'=a~?c
+D	N19	'k
+D	N20	'a~bc*
+D	P19	'k
+D	P20	'=a~bc*
+D	N21	'k
+D	N22	'*~
+D	P21	'k
+D	P22	'=*~
+D	N23	'k
+D	N24	'a~b?
+D	P23	'k
+D	P24	'=a~b?
+D	N25	'k
+D	N26	'~a~b~c
+D	P25	'k
+D	P26	'=~a~b~c
+D	N27	'k
+D	N28	'x~abcx
+D	P27	'k
+D	P28	'=x~abcx
+D	N29	'k
+D	N30	'a~~~bc
+D	P29	'k
+D	P30	'=a~~~bc
+D	N31	'k
+D	N32	'a*~
+D	P31	'k
+D	P32	'=a*~
+D	N33	'k
+D	N34	'*b~c*
+D	P33	'k
+D	P34	'=*b~c*
+D	R1	'k
+D	S1	'n
+D	R2	'abc
+D	R3	'a~bc
+D	R4	'abc~
+D	R5	'a~
+D	R6	'a
+D	R7	'~
+D	R8	'a*c
+D	R9	'a?c
+D	R10	'xabcx
+D	R11	'a~~bc
+D	S2	1
+D	S3	2
+D	S4	4
+D	S5	8
+D	S6	16
+D	S7	32
+D	S8	64
+D	S9	128
+D	S10	256
+D	S11	512
+o	2	1x1	MATCH("a~bc",D!A1:A10,0)	1
+a	2	1x1	MATCH("a~bc",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("a~bc",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("a~bc",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("a~bc",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("a~bc",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"a~bc")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~bc")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~bc",D!B1:B10)	2
+a	2	1x1	SUMIF(D!A1:A10,"a~bc",D!B1:B10)	2
+o	2	1x1	SUMIF(D!A1:A10,"<>a~bc",D!B1:B10)	1021
+a	2	1x1	SUMIF(D!A1:A10,"<>a~bc",D!B1:B10)	1021
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~bc")	2
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~bc")	2
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~bc",D!B1:B10)	2
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~bc",D!B1:B10)	2
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~bc")	2
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~bc")	2
+o	2	1x1	DSUM(D!R1:S11,"n",D!N1:N2)	2
+a	2	1x1	DSUM(D!R1:S11,"n",D!N1:N2)	2
+o	2	1x1	DSUM(D!R1:S11,"n",D!P1:P2)	2
+a	2	1x1	DSUM(D!R1:S11,"n",D!P1:P2)	2
+o	2	1x1	_xlfn.XMATCH("a~bc",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("a~bc",D!A1:A10,2)	1
+o	2	1x1	SEARCH("a~bc","xabcx")	2
+a	2	1x1	SEARCH("a~bc","xabcx")	2
+o	2	1x1	SEARCH("a~bc","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("a~bc","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("a~bc","abc~")	1
+a	2	1x1	SEARCH("a~bc","abc~")	1
+o	2	1x1	SEARCH("a~bc","a~")	#VALUE!
+a	2	1x1	SEARCH("a~bc","a~")	#VALUE!
+o	2	1x1	SEARCH("a~bc","a")	#VALUE!
+a	2	1x1	SEARCH("a~bc","a")	#VALUE!
+o	2	1x1	SEARCH("a~bc","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~bc","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~bc","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~bc","a?c")	#VALUE!
+o	2	1x1	MATCH("abc~",D!A1:A10,0)	1
+a	2	1x1	MATCH("abc~",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("abc~",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("abc~",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("abc~",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("abc~",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"abc~")	1
+a	2	1x1	COUNTIF(D!A1:A10,"abc~")	1
+o	2	1x1	SUMIF(D!A1:A10,"abc~",D!B1:B10)	4
+a	2	1x1	SUMIF(D!A1:A10,"abc~",D!B1:B10)	4
+o	2	1x1	SUMIF(D!A1:A10,"<>abc~",D!B1:B10)	1019
+a	2	1x1	SUMIF(D!A1:A10,"<>abc~",D!B1:B10)	1019
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=abc~")	4
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=abc~")	4
+o	2	1x1	AVERAGEIF(D!A1:A10,"abc~",D!B1:B10)	4
+a	2	1x1	AVERAGEIF(D!A1:A10,"abc~",D!B1:B10)	4
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"abc~")	4
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"abc~")	4
+o	2	1x1	DSUM(D!R1:S11,"n",D!N3:N4)	4
+a	2	1x1	DSUM(D!R1:S11,"n",D!N3:N4)	4
+o	2	1x1	DSUM(D!R1:S11,"n",D!P3:P4)	4
+a	2	1x1	DSUM(D!R1:S11,"n",D!P3:P4)	4
+o	2	1x1	_xlfn.XMATCH("abc~",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("abc~",D!A1:A10,2)	1
+o	2	1x1	SEARCH("abc~","xabcx")	2
+a	2	1x1	SEARCH("abc~","xabcx")	2
+o	2	1x1	SEARCH("abc~","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("abc~","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("abc~","abc~")	1
+a	2	1x1	SEARCH("abc~","abc~")	1
+o	2	1x1	SEARCH("abc~","a~")	#VALUE!
+a	2	1x1	SEARCH("abc~","a~")	#VALUE!
+o	2	1x1	SEARCH("abc~","a")	#VALUE!
+a	2	1x1	SEARCH("abc~","a")	#VALUE!
+o	2	1x1	SEARCH("abc~","a*c")	#VALUE!
+a	2	1x1	SEARCH("abc~","a*c")	#VALUE!
+o	2	1x1	SEARCH("abc~","a?c")	#VALUE!
+a	2	1x1	SEARCH("abc~","a?c")	#VALUE!
+o	2	1x1	MATCH("~abc",D!A1:A10,0)	1
+a	2	1x1	MATCH("~abc",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("~abc",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("~abc",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("~abc",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("~abc",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"~abc")	0
+a	2	1x1	COUNTIF(D!A1:A10,"~abc")	0
+o	2	1x1	SUMIF(D!A1:A10,"~abc",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"~abc",D!B1:B10)	0
+o	2	1x1	SUMIF(D!A1:A10,"<>~abc",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"<>~abc",D!B1:B10)	1023
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~abc")	0
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~abc")	0
+o	2	1x1	AVERAGEIF(D!A1:A10,"~abc",D!B1:B10)	#DIV/0!
+a	2	1x1	AVERAGEIF(D!A1:A10,"~abc",D!B1:B10)	#DIV/0!
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~abc")	0
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~abc")	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!N5:N6)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!N5:N6)	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!P5:P6)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!P5:P6)	0
+o	2	1x1	_xlfn.XMATCH("~abc",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("~abc",D!A1:A10,2)	1
+o	2	1x1	SEARCH("~abc","xabcx")	2
+a	2	1x1	SEARCH("~abc","xabcx")	2
+o	2	1x1	SEARCH("~abc","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("~abc","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("~abc","abc~")	1
+a	2	1x1	SEARCH("~abc","abc~")	1
+o	2	1x1	SEARCH("~abc","a~")	#VALUE!
+a	2	1x1	SEARCH("~abc","a~")	#VALUE!
+o	2	1x1	SEARCH("~abc","a")	#VALUE!
+a	2	1x1	SEARCH("~abc","a")	#VALUE!
+o	2	1x1	SEARCH("~abc","a*c")	#VALUE!
+a	2	1x1	SEARCH("~abc","a*c")	#VALUE!
+o	2	1x1	SEARCH("~abc","a?c")	#VALUE!
+a	2	1x1	SEARCH("~abc","a?c")	#VALUE!
+o	2	1x1	MATCH("a~",D!A1:A10,0)	5
+a	2	1x1	MATCH("a~",D!A1:A10,0)	5
+o	2	1x1	VLOOKUP("a~",D!A1:B10,2,FALSE)	16
+a	2	1x1	VLOOKUP("a~",D!A1:B10,2,FALSE)	16
+o	2	1x1	HLOOKUP("a~",D!C1:L2,2,FALSE)	16
+a	2	1x1	HLOOKUP("a~",D!C1:L2,2,FALSE)	16
+o	2	1x1	COUNTIF(D!A1:A10,"a~")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~",D!B1:B10)	8
+a	2	1x1	SUMIF(D!A1:A10,"a~",D!B1:B10)	8
+o	2	1x1	SUMIF(D!A1:A10,"<>a~",D!B1:B10)	1015
+a	2	1x1	SUMIF(D!A1:A10,"<>a~",D!B1:B10)	1015
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~")	8
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~")	8
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~",D!B1:B10)	8
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~",D!B1:B10)	8
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~")	8
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~")	8
+o	2	1x1	DSUM(D!R1:S11,"n",D!N7:N8)	522
+a	2	1x1	DSUM(D!R1:S11,"n",D!N7:N8)	522
+o	2	1x1	DSUM(D!R1:S11,"n",D!P7:P8)	8
+a	2	1x1	DSUM(D!R1:S11,"n",D!P7:P8)	8
+o	2	1x1	_xlfn.XMATCH("a~",D!A1:A10,2)	5
+a	2	1x1	_xlfn.XMATCH("a~",D!A1:A10,2)	5
+o	2	1x1	SEARCH("a~","xabcx")	2
+a	2	1x1	SEARCH("a~","xabcx")	2
+o	2	1x1	SEARCH("a~","xa~bcx")	2
+a	2	1x1	SEARCH("a~","xa~bcx")	2
+o	2	1x1	SEARCH("a~","abc~")	1
+a	2	1x1	SEARCH("a~","abc~")	1
+o	2	1x1	SEARCH("a~","a~")	1
+a	2	1x1	SEARCH("a~","a~")	1
+o	2	1x1	SEARCH("a~","a")	1
+a	2	1x1	SEARCH("a~","a")	1
+o	2	1x1	SEARCH("a~","a*c")	1
+a	2	1x1	SEARCH("a~","a*c")	1
+o	2	1x1	SEARCH("a~","a?c")	1
+a	2	1x1	SEARCH("a~","a?c")	1
+o	2	1x1	MATCH("~",D!A1:A10,0)	#N/A
+a	2	1x1	MATCH("~",D!A1:A10,0)	#N/A
+o	2	1x1	VLOOKUP("~",D!A1:B10,2,FALSE)	#N/A
+a	2	1x1	VLOOKUP("~",D!A1:B10,2,FALSE)	#N/A
+o	2	1x1	HLOOKUP("~",D!C1:L2,2,FALSE)	#N/A
+a	2	1x1	HLOOKUP("~",D!C1:L2,2,FALSE)	#N/A
+o	2	1x1	COUNTIF(D!A1:A10,"~")	1
+a	2	1x1	COUNTIF(D!A1:A10,"~")	1
+o	2	1x1	SUMIF(D!A1:A10,"~",D!B1:B10)	32
+a	2	1x1	SUMIF(D!A1:A10,"~",D!B1:B10)	32
+o	2	1x1	SUMIF(D!A1:A10,"<>~",D!B1:B10)	991
+a	2	1x1	SUMIF(D!A1:A10,"<>~",D!B1:B10)	991
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~")	32
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~")	32
+o	2	1x1	AVERAGEIF(D!A1:A10,"~",D!B1:B10)	32
+a	2	1x1	AVERAGEIF(D!A1:A10,"~",D!B1:B10)	32
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~")	32
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~")	32
+o	2	1x1	DSUM(D!R1:S11,"n",D!N9:N10)	32
+a	2	1x1	DSUM(D!R1:S11,"n",D!N9:N10)	32
+o	2	1x1	DSUM(D!R1:S11,"n",D!P9:P10)	32
+a	2	1x1	DSUM(D!R1:S11,"n",D!P9:P10)	32
+o	2	1x1	_xlfn.XMATCH("~",D!A1:A10,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("~",D!A1:A10,2)	#N/A
+o	2	1x1	SEARCH("~","xabcx")	1
+a	2	1x1	SEARCH("~","xabcx")	1
+o	2	1x1	SEARCH("~","xa~bcx")	1
+a	2	1x1	SEARCH("~","xa~bcx")	1
+o	2	1x1	SEARCH("~","abc~")	1
+a	2	1x1	SEARCH("~","abc~")	1
+o	2	1x1	SEARCH("~","a~")	1
+a	2	1x1	SEARCH("~","a~")	1
+o	2	1x1	SEARCH("~","a")	1
+a	2	1x1	SEARCH("~","a")	1
+o	2	1x1	SEARCH("~","a*c")	1
+a	2	1x1	SEARCH("~","a*c")	1
+o	2	1x1	SEARCH("~","a?c")	1
+a	2	1x1	SEARCH("~","a?c")	1
+o	2	1x1	MATCH("~~",D!A1:A10,0)	6
+a	2	1x1	MATCH("~~",D!A1:A10,0)	6
+o	2	1x1	VLOOKUP("~~",D!A1:B10,2,FALSE)	32
+a	2	1x1	VLOOKUP("~~",D!A1:B10,2,FALSE)	32
+o	2	1x1	HLOOKUP("~~",D!C1:L2,2,FALSE)	32
+a	2	1x1	HLOOKUP("~~",D!C1:L2,2,FALSE)	32
+o	2	1x1	COUNTIF(D!A1:A10,"~~")	0
+a	2	1x1	COUNTIF(D!A1:A10,"~~")	0
+o	2	1x1	SUMIF(D!A1:A10,"~~",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"~~",D!B1:B10)	0
+o	2	1x1	SUMIF(D!A1:A10,"<>~~",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"<>~~",D!B1:B10)	1023
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~~")	0
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~~")	0
+o	2	1x1	AVERAGEIF(D!A1:A10,"~~",D!B1:B10)	#DIV/0!
+a	2	1x1	AVERAGEIF(D!A1:A10,"~~",D!B1:B10)	#DIV/0!
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~~")	0
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~~")	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!N11:N12)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!N11:N12)	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!P11:P12)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!P11:P12)	0
+o	2	1x1	_xlfn.XMATCH("~~",D!A1:A10,2)	6
+a	2	1x1	_xlfn.XMATCH("~~",D!A1:A10,2)	6
+o	2	1x1	SEARCH("~~","xabcx")	#VALUE!
+a	2	1x1	SEARCH("~~","xabcx")	#VALUE!
+o	2	1x1	SEARCH("~~","xa~bcx")	3
+a	2	1x1	SEARCH("~~","xa~bcx")	3
+o	2	1x1	SEARCH("~~","abc~")	4
+a	2	1x1	SEARCH("~~","abc~")	4
+o	2	1x1	SEARCH("~~","a~")	2
+a	2	1x1	SEARCH("~~","a~")	2
+o	2	1x1	SEARCH("~~","a")	#VALUE!
+a	2	1x1	SEARCH("~~","a")	#VALUE!
+o	2	1x1	SEARCH("~~","a*c")	#VALUE!
+a	2	1x1	SEARCH("~~","a*c")	#VALUE!
+o	2	1x1	SEARCH("~~","a?c")	#VALUE!
+a	2	1x1	SEARCH("~~","a?c")	#VALUE!
+o	2	1x1	MATCH("a~~bc",D!A1:A10,0)	2
+a	2	1x1	MATCH("a~~bc",D!A1:A10,0)	2
+o	2	1x1	VLOOKUP("a~~bc",D!A1:B10,2,FALSE)	2
+a	2	1x1	VLOOKUP("a~~bc",D!A1:B10,2,FALSE)	2
+o	2	1x1	HLOOKUP("a~~bc",D!C1:L2,2,FALSE)	2
+a	2	1x1	HLOOKUP("a~~bc",D!C1:L2,2,FALSE)	2
+o	2	1x1	COUNTIF(D!A1:A10,"a~~bc")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~~bc")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~~bc",D!B1:B10)	512
+a	2	1x1	SUMIF(D!A1:A10,"a~~bc",D!B1:B10)	512
+o	2	1x1	SUMIF(D!A1:A10,"<>a~~bc",D!B1:B10)	511
+a	2	1x1	SUMIF(D!A1:A10,"<>a~~bc",D!B1:B10)	511
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~~bc")	512
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~~bc")	512
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~~bc",D!B1:B10)	512
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~~bc",D!B1:B10)	512
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~~bc")	512
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~~bc")	512
+o	2	1x1	DSUM(D!R1:S11,"n",D!N13:N14)	512
+a	2	1x1	DSUM(D!R1:S11,"n",D!N13:N14)	512
+o	2	1x1	DSUM(D!R1:S11,"n",D!P13:P14)	512
+a	2	1x1	DSUM(D!R1:S11,"n",D!P13:P14)	512
+o	2	1x1	_xlfn.XMATCH("a~~bc",D!A1:A10,2)	2
+a	2	1x1	_xlfn.XMATCH("a~~bc",D!A1:A10,2)	2
+o	2	1x1	SEARCH("a~~bc","xabcx")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","xabcx")	#VALUE!
+o	2	1x1	SEARCH("a~~bc","xa~bcx")	2
+a	2	1x1	SEARCH("a~~bc","xa~bcx")	2
+o	2	1x1	SEARCH("a~~bc","abc~")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","abc~")	#VALUE!
+o	2	1x1	SEARCH("a~~bc","a~")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","a~")	#VALUE!
+o	2	1x1	SEARCH("a~~bc","a")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","a")	#VALUE!
+o	2	1x1	SEARCH("a~~bc","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~~bc","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~~bc","a?c")	#VALUE!
+o	2	1x1	MATCH("a~*c",D!A1:A10,0)	7
+a	2	1x1	MATCH("a~*c",D!A1:A10,0)	7
+o	2	1x1	VLOOKUP("a~*c",D!A1:B10,2,FALSE)	64
+a	2	1x1	VLOOKUP("a~*c",D!A1:B10,2,FALSE)	64
+o	2	1x1	HLOOKUP("a~*c",D!C1:L2,2,FALSE)	64
+a	2	1x1	HLOOKUP("a~*c",D!C1:L2,2,FALSE)	64
+o	2	1x1	COUNTIF(D!A1:A10,"a~*c")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~*c")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~*c",D!B1:B10)	64
+a	2	1x1	SUMIF(D!A1:A10,"a~*c",D!B1:B10)	64
+o	2	1x1	SUMIF(D!A1:A10,"<>a~*c",D!B1:B10)	959
+a	2	1x1	SUMIF(D!A1:A10,"<>a~*c",D!B1:B10)	959
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~*c")	64
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~*c")	64
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~*c",D!B1:B10)	64
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~*c",D!B1:B10)	64
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~*c")	64
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~*c")	64
+o	2	1x1	DSUM(D!R1:S11,"n",D!N15:N16)	64
+a	2	1x1	DSUM(D!R1:S11,"n",D!N15:N16)	64
+o	2	1x1	DSUM(D!R1:S11,"n",D!P15:P16)	64
+a	2	1x1	DSUM(D!R1:S11,"n",D!P15:P16)	64
+o	2	1x1	_xlfn.XMATCH("a~*c",D!A1:A10,2)	7
+a	2	1x1	_xlfn.XMATCH("a~*c",D!A1:A10,2)	7
+o	2	1x1	SEARCH("a~*c","xabcx")	#VALUE!
+a	2	1x1	SEARCH("a~*c","xabcx")	#VALUE!
+o	2	1x1	SEARCH("a~*c","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("a~*c","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("a~*c","abc~")	#VALUE!
+a	2	1x1	SEARCH("a~*c","abc~")	#VALUE!
+o	2	1x1	SEARCH("a~*c","a~")	#VALUE!
+a	2	1x1	SEARCH("a~*c","a~")	#VALUE!
+o	2	1x1	SEARCH("a~*c","a")	#VALUE!
+a	2	1x1	SEARCH("a~*c","a")	#VALUE!
+o	2	1x1	SEARCH("a~*c","a*c")	1
+a	2	1x1	SEARCH("a~*c","a*c")	1
+o	2	1x1	SEARCH("a~*c","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~*c","a?c")	#VALUE!
+o	2	1x1	MATCH("a~?c",D!A1:A10,0)	8
+a	2	1x1	MATCH("a~?c",D!A1:A10,0)	8
+o	2	1x1	VLOOKUP("a~?c",D!A1:B10,2,FALSE)	128
+a	2	1x1	VLOOKUP("a~?c",D!A1:B10,2,FALSE)	128
+o	2	1x1	HLOOKUP("a~?c",D!C1:L2,2,FALSE)	128
+a	2	1x1	HLOOKUP("a~?c",D!C1:L2,2,FALSE)	128
+o	2	1x1	COUNTIF(D!A1:A10,"a~?c")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~?c")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~?c",D!B1:B10)	128
+a	2	1x1	SUMIF(D!A1:A10,"a~?c",D!B1:B10)	128
+o	2	1x1	SUMIF(D!A1:A10,"<>a~?c",D!B1:B10)	895
+a	2	1x1	SUMIF(D!A1:A10,"<>a~?c",D!B1:B10)	895
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~?c")	128
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~?c")	128
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~?c",D!B1:B10)	128
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~?c",D!B1:B10)	128
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~?c")	128
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~?c")	128
+o	2	1x1	DSUM(D!R1:S11,"n",D!N17:N18)	128
+a	2	1x1	DSUM(D!R1:S11,"n",D!N17:N18)	128
+o	2	1x1	DSUM(D!R1:S11,"n",D!P17:P18)	128
+a	2	1x1	DSUM(D!R1:S11,"n",D!P17:P18)	128
+o	2	1x1	_xlfn.XMATCH("a~?c",D!A1:A10,2)	8
+a	2	1x1	_xlfn.XMATCH("a~?c",D!A1:A10,2)	8
+o	2	1x1	SEARCH("a~?c","xabcx")	#VALUE!
+a	2	1x1	SEARCH("a~?c","xabcx")	#VALUE!
+o	2	1x1	SEARCH("a~?c","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("a~?c","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("a~?c","abc~")	#VALUE!
+a	2	1x1	SEARCH("a~?c","abc~")	#VALUE!
+o	2	1x1	SEARCH("a~?c","a~")	#VALUE!
+a	2	1x1	SEARCH("a~?c","a~")	#VALUE!
+o	2	1x1	SEARCH("a~?c","a")	#VALUE!
+a	2	1x1	SEARCH("a~?c","a")	#VALUE!
+o	2	1x1	SEARCH("a~?c","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~?c","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~?c","a?c")	1
+a	2	1x1	SEARCH("a~?c","a?c")	1
+o	2	1x1	MATCH("a~bc*",D!A1:A10,0)	1
+a	2	1x1	MATCH("a~bc*",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("a~bc*",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("a~bc*",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("a~bc*",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("a~bc*",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"a~bc*")	2
+a	2	1x1	COUNTIF(D!A1:A10,"a~bc*")	2
+o	2	1x1	SUMIF(D!A1:A10,"a~bc*",D!B1:B10)	5
+a	2	1x1	SUMIF(D!A1:A10,"a~bc*",D!B1:B10)	5
+o	2	1x1	SUMIF(D!A1:A10,"<>a~bc*",D!B1:B10)	1018
+a	2	1x1	SUMIF(D!A1:A10,"<>a~bc*",D!B1:B10)	1018
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~bc*")	5
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~bc*")	5
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~bc*",D!B1:B10)	2.5
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~bc*",D!B1:B10)	2.5
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~bc*")	4
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~bc*")	4
+o	2	1x1	DSUM(D!R1:S11,"n",D!N19:N20)	5
+a	2	1x1	DSUM(D!R1:S11,"n",D!N19:N20)	5
+o	2	1x1	DSUM(D!R1:S11,"n",D!P19:P20)	5
+a	2	1x1	DSUM(D!R1:S11,"n",D!P19:P20)	5
+o	2	1x1	_xlfn.XMATCH("a~bc*",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("a~bc*",D!A1:A10,2)	1
+o	2	1x1	SEARCH("a~bc*","xabcx")	2
+a	2	1x1	SEARCH("a~bc*","xabcx")	2
+o	2	1x1	SEARCH("a~bc*","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("a~bc*","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("a~bc*","abc~")	1
+a	2	1x1	SEARCH("a~bc*","abc~")	1
+o	2	1x1	SEARCH("a~bc*","a~")	#VALUE!
+a	2	1x1	SEARCH("a~bc*","a~")	#VALUE!
+o	2	1x1	SEARCH("a~bc*","a")	#VALUE!
+a	2	1x1	SEARCH("a~bc*","a")	#VALUE!
+o	2	1x1	SEARCH("a~bc*","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~bc*","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~bc*","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~bc*","a?c")	#VALUE!
+o	2	1x1	MATCH("*~",D!A1:A10,0)	1
+a	2	1x1	MATCH("*~",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("*~",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("*~",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("*~",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("*~",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"*~")	10
+a	2	1x1	COUNTIF(D!A1:A10,"*~")	10
+o	2	1x1	SUMIF(D!A1:A10,"*~",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"*~",D!B1:B10)	1023
+o	2	1x1	SUMIF(D!A1:A10,"<>*~",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"<>*~",D!B1:B10)	0
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=*~")	1023
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=*~")	1023
+o	2	1x1	AVERAGEIF(D!A1:A10,"*~",D!B1:B10)	102.3
+a	2	1x1	AVERAGEIF(D!A1:A10,"*~",D!B1:B10)	102.3
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"*~")	512
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"*~")	512
+o	2	1x1	DSUM(D!R1:S11,"n",D!N21:N22)	1023
+a	2	1x1	DSUM(D!R1:S11,"n",D!N21:N22)	1023
+o	2	1x1	DSUM(D!R1:S11,"n",D!P21:P22)	1023
+a	2	1x1	DSUM(D!R1:S11,"n",D!P21:P22)	1023
+o	2	1x1	_xlfn.XMATCH("*~",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("*~",D!A1:A10,2)	1
+o	2	1x1	SEARCH("*~","xabcx")	1
+a	2	1x1	SEARCH("*~","xabcx")	1
+o	2	1x1	SEARCH("*~","xa~bcx")	1
+a	2	1x1	SEARCH("*~","xa~bcx")	1
+o	2	1x1	SEARCH("*~","abc~")	1
+a	2	1x1	SEARCH("*~","abc~")	1
+o	2	1x1	SEARCH("*~","a~")	1
+a	2	1x1	SEARCH("*~","a~")	1
+o	2	1x1	SEARCH("*~","a")	1
+a	2	1x1	SEARCH("*~","a")	1
+o	2	1x1	SEARCH("*~","a*c")	1
+a	2	1x1	SEARCH("*~","a*c")	1
+o	2	1x1	SEARCH("*~","a?c")	1
+a	2	1x1	SEARCH("*~","a?c")	1
+o	2	1x1	MATCH("a~b?",D!A1:A10,0)	1
+a	2	1x1	MATCH("a~b?",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("a~b?",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("a~b?",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("a~b?",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("a~b?",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"a~b?")	1
+a	2	1x1	COUNTIF(D!A1:A10,"a~b?")	1
+o	2	1x1	SUMIF(D!A1:A10,"a~b?",D!B1:B10)	1
+a	2	1x1	SUMIF(D!A1:A10,"a~b?",D!B1:B10)	1
+o	2	1x1	SUMIF(D!A1:A10,"<>a~b?",D!B1:B10)	1022
+a	2	1x1	SUMIF(D!A1:A10,"<>a~b?",D!B1:B10)	1022
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~b?")	1
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~b?")	1
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~b?",D!B1:B10)	1
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~b?",D!B1:B10)	1
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~b?")	1
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~b?")	1
+o	2	1x1	DSUM(D!R1:S11,"n",D!N23:N24)	5
+a	2	1x1	DSUM(D!R1:S11,"n",D!N23:N24)	5
+o	2	1x1	DSUM(D!R1:S11,"n",D!P23:P24)	1
+a	2	1x1	DSUM(D!R1:S11,"n",D!P23:P24)	1
+o	2	1x1	_xlfn.XMATCH("a~b?",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("a~b?",D!A1:A10,2)	1
+o	2	1x1	SEARCH("a~b?","xabcx")	2
+a	2	1x1	SEARCH("a~b?","xabcx")	2
+o	2	1x1	SEARCH("a~b?","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("a~b?","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("a~b?","abc~")	1
+a	2	1x1	SEARCH("a~b?","abc~")	1
+o	2	1x1	SEARCH("a~b?","a~")	#VALUE!
+a	2	1x1	SEARCH("a~b?","a~")	#VALUE!
+o	2	1x1	SEARCH("a~b?","a")	#VALUE!
+a	2	1x1	SEARCH("a~b?","a")	#VALUE!
+o	2	1x1	SEARCH("a~b?","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~b?","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~b?","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~b?","a?c")	#VALUE!
+o	2	1x1	MATCH("~a~b~c",D!A1:A10,0)	1
+a	2	1x1	MATCH("~a~b~c",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("~a~b~c",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("~a~b~c",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("~a~b~c",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("~a~b~c",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"~a~b~c")	0
+a	2	1x1	COUNTIF(D!A1:A10,"~a~b~c")	0
+o	2	1x1	SUMIF(D!A1:A10,"~a~b~c",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"~a~b~c",D!B1:B10)	0
+o	2	1x1	SUMIF(D!A1:A10,"<>~a~b~c",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"<>~a~b~c",D!B1:B10)	1023
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~a~b~c")	0
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=~a~b~c")	0
+o	2	1x1	AVERAGEIF(D!A1:A10,"~a~b~c",D!B1:B10)	#DIV/0!
+a	2	1x1	AVERAGEIF(D!A1:A10,"~a~b~c",D!B1:B10)	#DIV/0!
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~a~b~c")	0
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"~a~b~c")	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!N25:N26)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!N25:N26)	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!P25:P26)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!P25:P26)	0
+o	2	1x1	_xlfn.XMATCH("~a~b~c",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("~a~b~c",D!A1:A10,2)	1
+o	2	1x1	SEARCH("~a~b~c","xabcx")	2
+a	2	1x1	SEARCH("~a~b~c","xabcx")	2
+o	2	1x1	SEARCH("~a~b~c","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("~a~b~c","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("~a~b~c","abc~")	1
+a	2	1x1	SEARCH("~a~b~c","abc~")	1
+o	2	1x1	SEARCH("~a~b~c","a~")	#VALUE!
+a	2	1x1	SEARCH("~a~b~c","a~")	#VALUE!
+o	2	1x1	SEARCH("~a~b~c","a")	#VALUE!
+a	2	1x1	SEARCH("~a~b~c","a")	#VALUE!
+o	2	1x1	SEARCH("~a~b~c","a*c")	#VALUE!
+a	2	1x1	SEARCH("~a~b~c","a*c")	#VALUE!
+o	2	1x1	SEARCH("~a~b~c","a?c")	#VALUE!
+a	2	1x1	SEARCH("~a~b~c","a?c")	#VALUE!
+o	2	1x1	MATCH("x~abcx",D!A1:A10,0)	9
+a	2	1x1	MATCH("x~abcx",D!A1:A10,0)	9
+o	2	1x1	VLOOKUP("x~abcx",D!A1:B10,2,FALSE)	256
+a	2	1x1	VLOOKUP("x~abcx",D!A1:B10,2,FALSE)	256
+o	2	1x1	HLOOKUP("x~abcx",D!C1:L2,2,FALSE)	256
+a	2	1x1	HLOOKUP("x~abcx",D!C1:L2,2,FALSE)	256
+o	2	1x1	COUNTIF(D!A1:A10,"x~abcx")	0
+a	2	1x1	COUNTIF(D!A1:A10,"x~abcx")	0
+o	2	1x1	SUMIF(D!A1:A10,"x~abcx",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"x~abcx",D!B1:B10)	0
+o	2	1x1	SUMIF(D!A1:A10,"<>x~abcx",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"<>x~abcx",D!B1:B10)	1023
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=x~abcx")	0
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=x~abcx")	0
+o	2	1x1	AVERAGEIF(D!A1:A10,"x~abcx",D!B1:B10)	#DIV/0!
+a	2	1x1	AVERAGEIF(D!A1:A10,"x~abcx",D!B1:B10)	#DIV/0!
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"x~abcx")	0
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"x~abcx")	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!N27:N28)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!N27:N28)	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!P27:P28)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!P27:P28)	0
+o	2	1x1	_xlfn.XMATCH("x~abcx",D!A1:A10,2)	9
+a	2	1x1	_xlfn.XMATCH("x~abcx",D!A1:A10,2)	9
+o	2	1x1	SEARCH("x~abcx","xabcx")	1
+a	2	1x1	SEARCH("x~abcx","xabcx")	1
+o	2	1x1	SEARCH("x~abcx","xa~bcx")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","xa~bcx")	#VALUE!
+o	2	1x1	SEARCH("x~abcx","abc~")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","abc~")	#VALUE!
+o	2	1x1	SEARCH("x~abcx","a~")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","a~")	#VALUE!
+o	2	1x1	SEARCH("x~abcx","a")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","a")	#VALUE!
+o	2	1x1	SEARCH("x~abcx","a*c")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","a*c")	#VALUE!
+o	2	1x1	SEARCH("x~abcx","a?c")	#VALUE!
+a	2	1x1	SEARCH("x~abcx","a?c")	#VALUE!
+o	2	1x1	MATCH("a~~~bc",D!A1:A10,0)	2
+a	2	1x1	MATCH("a~~~bc",D!A1:A10,0)	2
+o	2	1x1	VLOOKUP("a~~~bc",D!A1:B10,2,FALSE)	2
+a	2	1x1	VLOOKUP("a~~~bc",D!A1:B10,2,FALSE)	2
+o	2	1x1	HLOOKUP("a~~~bc",D!C1:L2,2,FALSE)	2
+a	2	1x1	HLOOKUP("a~~~bc",D!C1:L2,2,FALSE)	2
+o	2	1x1	COUNTIF(D!A1:A10,"a~~~bc")	0
+a	2	1x1	COUNTIF(D!A1:A10,"a~~~bc")	0
+o	2	1x1	SUMIF(D!A1:A10,"a~~~bc",D!B1:B10)	0
+a	2	1x1	SUMIF(D!A1:A10,"a~~~bc",D!B1:B10)	0
+o	2	1x1	SUMIF(D!A1:A10,"<>a~~~bc",D!B1:B10)	1023
+a	2	1x1	SUMIF(D!A1:A10,"<>a~~~bc",D!B1:B10)	1023
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~~~bc")	0
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a~~~bc")	0
+o	2	1x1	AVERAGEIF(D!A1:A10,"a~~~bc",D!B1:B10)	#DIV/0!
+a	2	1x1	AVERAGEIF(D!A1:A10,"a~~~bc",D!B1:B10)	#DIV/0!
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~~~bc")	0
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a~~~bc")	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!N29:N30)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!N29:N30)	0
+o	2	1x1	DSUM(D!R1:S11,"n",D!P29:P30)	0
+a	2	1x1	DSUM(D!R1:S11,"n",D!P29:P30)	0
+o	2	1x1	_xlfn.XMATCH("a~~~bc",D!A1:A10,2)	2
+a	2	1x1	_xlfn.XMATCH("a~~~bc",D!A1:A10,2)	2
+o	2	1x1	SEARCH("a~~~bc","xabcx")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","xabcx")	#VALUE!
+o	2	1x1	SEARCH("a~~~bc","xa~bcx")	2
+a	2	1x1	SEARCH("a~~~bc","xa~bcx")	2
+o	2	1x1	SEARCH("a~~~bc","abc~")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","abc~")	#VALUE!
+o	2	1x1	SEARCH("a~~~bc","a~")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","a~")	#VALUE!
+o	2	1x1	SEARCH("a~~~bc","a")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","a")	#VALUE!
+o	2	1x1	SEARCH("a~~~bc","a*c")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","a*c")	#VALUE!
+o	2	1x1	SEARCH("a~~~bc","a?c")	#VALUE!
+a	2	1x1	SEARCH("a~~~bc","a?c")	#VALUE!
+o	2	1x1	MATCH("a*~",D!A1:A10,0)	1
+a	2	1x1	MATCH("a*~",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("a*~",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("a*~",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("a*~",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("a*~",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"a*~")	8
+a	2	1x1	COUNTIF(D!A1:A10,"a*~")	8
+o	2	1x1	SUMIF(D!A1:A10,"a*~",D!B1:B10)	735
+a	2	1x1	SUMIF(D!A1:A10,"a*~",D!B1:B10)	735
+o	2	1x1	SUMIF(D!A1:A10,"<>a*~",D!B1:B10)	288
+a	2	1x1	SUMIF(D!A1:A10,"<>a*~",D!B1:B10)	288
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a*~")	735
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=a*~")	735
+o	2	1x1	AVERAGEIF(D!A1:A10,"a*~",D!B1:B10)	91.875
+a	2	1x1	AVERAGEIF(D!A1:A10,"a*~",D!B1:B10)	91.875
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a*~")	512
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"a*~")	512
+o	2	1x1	DSUM(D!R1:S11,"n",D!N31:N32)	735
+a	2	1x1	DSUM(D!R1:S11,"n",D!N31:N32)	735
+o	2	1x1	DSUM(D!R1:S11,"n",D!P31:P32)	735
+a	2	1x1	DSUM(D!R1:S11,"n",D!P31:P32)	735
+o	2	1x1	_xlfn.XMATCH("a*~",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("a*~",D!A1:A10,2)	1
+o	2	1x1	SEARCH("a*~","xabcx")	2
+a	2	1x1	SEARCH("a*~","xabcx")	2
+o	2	1x1	SEARCH("a*~","xa~bcx")	2
+a	2	1x1	SEARCH("a*~","xa~bcx")	2
+o	2	1x1	SEARCH("a*~","abc~")	1
+a	2	1x1	SEARCH("a*~","abc~")	1
+o	2	1x1	SEARCH("a*~","a~")	1
+a	2	1x1	SEARCH("a*~","a~")	1
+o	2	1x1	SEARCH("a*~","a")	1
+a	2	1x1	SEARCH("a*~","a")	1
+o	2	1x1	SEARCH("a*~","a*c")	1
+a	2	1x1	SEARCH("a*~","a*c")	1
+o	2	1x1	SEARCH("a*~","a?c")	1
+a	2	1x1	SEARCH("a*~","a?c")	1
+o	2	1x1	MATCH("*b~c*",D!A1:A10,0)	1
+a	2	1x1	MATCH("*b~c*",D!A1:A10,0)	1
+o	2	1x1	VLOOKUP("*b~c*",D!A1:B10,2,FALSE)	1
+a	2	1x1	VLOOKUP("*b~c*",D!A1:B10,2,FALSE)	1
+o	2	1x1	HLOOKUP("*b~c*",D!C1:L2,2,FALSE)	1
+a	2	1x1	HLOOKUP("*b~c*",D!C1:L2,2,FALSE)	1
+o	2	1x1	COUNTIF(D!A1:A10,"*b~c*")	5
+a	2	1x1	COUNTIF(D!A1:A10,"*b~c*")	5
+o	2	1x1	SUMIF(D!A1:A10,"*b~c*",D!B1:B10)	775
+a	2	1x1	SUMIF(D!A1:A10,"*b~c*",D!B1:B10)	775
+o	2	1x1	SUMIF(D!A1:A10,"<>*b~c*",D!B1:B10)	248
+a	2	1x1	SUMIF(D!A1:A10,"<>*b~c*",D!B1:B10)	248
+o	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=*b~c*")	775
+a	2	1x1	SUMIFS(D!B1:B10,D!A1:A10,"=*b~c*")	775
+o	2	1x1	AVERAGEIF(D!A1:A10,"*b~c*",D!B1:B10)	155
+a	2	1x1	AVERAGEIF(D!A1:A10,"*b~c*",D!B1:B10)	155
+o	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"*b~c*")	512
+a	2	1x1	_xlfn.MAXIFS(D!B1:B10,D!A1:A10,"*b~c*")	512
+o	2	1x1	DSUM(D!R1:S11,"n",D!N33:N34)	775
+a	2	1x1	DSUM(D!R1:S11,"n",D!N33:N34)	775
+o	2	1x1	DSUM(D!R1:S11,"n",D!P33:P34)	775
+a	2	1x1	DSUM(D!R1:S11,"n",D!P33:P34)	775
+o	2	1x1	_xlfn.XMATCH("*b~c*",D!A1:A10,2)	1
+a	2	1x1	_xlfn.XMATCH("*b~c*",D!A1:A10,2)	1
+o	2	1x1	SEARCH("*b~c*","xabcx")	1
+a	2	1x1	SEARCH("*b~c*","xabcx")	1
+o	2	1x1	SEARCH("*b~c*","xa~bcx")	1
+a	2	1x1	SEARCH("*b~c*","xa~bcx")	1
+o	2	1x1	SEARCH("*b~c*","abc~")	1
+a	2	1x1	SEARCH("*b~c*","abc~")	1
+o	2	1x1	SEARCH("*b~c*","a~")	#VALUE!
+a	2	1x1	SEARCH("*b~c*","a~")	#VALUE!
+o	2	1x1	SEARCH("*b~c*","a")	#VALUE!
+a	2	1x1	SEARCH("*b~c*","a")	#VALUE!
+o	2	1x1	SEARCH("*b~c*","a*c")	#VALUE!
+a	2	1x1	SEARCH("*b~c*","a*c")	#VALUE!
+o	2	1x1	SEARCH("*b~c*","a?c")	#VALUE!
+a	2	1x1	SEARCH("*b~c*","a?c")	#VALUE!

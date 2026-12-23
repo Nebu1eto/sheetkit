@@ -1,9 +1,8 @@
 //! Text positions as Excel counts them: in UTF-16 code units, of which a
 //! character outside the Basic Multilingual Plane, such as an emoji, has two.
 //!
-//! A string cannot hold one unit of such a character. Where Excel gives one, a
-//! character goes with its first unit: MID("😀",1,1) is the whole character and
-//! MID("😀",2,1) is empty, so that the parts of a text still join to the text.
+//! A string cannot hold one unit of such a character. SheetKit does not calculate
+//! a formula where Excel gives one, such as MID("😀",1,1).
 
 /// The number of units of `text`.
 pub(crate) fn units(text: &str) -> usize {
@@ -11,6 +10,15 @@ pub(crate) fn units(text: &str) -> usize {
         return text.len();
     }
     text.chars().map(char::len_utf16).sum()
+}
+
+/// The most units that a text value has.
+pub(crate) const MAX_UNITS: usize = 32_767;
+
+/// Whether `text` has more units than a text value can.
+pub(crate) fn is_too_long(text: &str) -> bool {
+    // A unit takes at least one byte.
+    text.len() > MAX_UNITS && units(text) > MAX_UNITS
 }
 
 /// The place of a unit in a text.
@@ -41,11 +49,17 @@ pub(crate) fn position(text: &str, units: usize) -> Position {
     at(text.len(), false)
 }
 
-/// The characters of `text` whose first unit is one of those from `start`
-/// (0-based) up to but without `end`.
-pub(crate) fn slice(text: &str, start: usize, end: usize) -> &str {
-    let range = position(text, start).byte..position(text, end).byte;
-    text.get(range).unwrap_or_default()
+/// The units of `text` from `start` (0-based) up to but without `end`, or `None`
+/// when that cuts a character.
+pub(crate) fn slice(text: &str, start: usize, end: usize) -> Option<&str> {
+    if start >= end {
+        return Some("");
+    }
+    let (from, to) = (position(text, start), position(text, end));
+    if from.is_second || to.is_second {
+        return None;
+    }
+    text.get(from.byte..to.byte)
 }
 
 /// Whether `text` has a character of two units.
@@ -66,26 +80,20 @@ pub(crate) fn characters(text: &str) -> impl Iterator<Item = Option<char>> + '_ 
 mod tests {
     use super::*;
 
-    /// The slice by definition, one unit after the other.
-    fn slice_of_units(text: &str, start: usize, end: usize) -> String {
-        let units = characters(text).enumerate();
-        units
-            .filter(|(index, _)| (start..end).contains(index))
-            .filter_map(|(_, character)| character)
-            .collect()
-    }
-
     #[test]
     fn positions_count_utf_16_units() {
         for text in ["", "abc", "é나x", "😀ab", "a😀b😀", "😀😀"] {
-            let count = text.encode_utf16().count();
+            let all: Vec<u16> = text.encode_utf16().collect();
+            let count = all.len();
             assert_eq!(units(text), count);
             assert_eq!(characters(text).count(), count);
             assert_eq!(has_pairs(text), text.contains('😀'));
             for start in 0..count + 2 {
                 for end in 0..count + 2 {
-                    let expected = slice_of_units(text, start, end);
-                    assert_eq!(slice(text, start, end), expected, "{text} {start} {end}");
+                    let part = all.get(start..end.min(count)).unwrap_or_default();
+                    let expected = String::from_utf16(part).ok();
+                    let given = slice(text, start, end).map(str::to_string);
+                    assert_eq!(given, expected, "{text} {start} {end}");
                 }
             }
         }

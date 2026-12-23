@@ -133,6 +133,7 @@ pub(super) fn assemble_workbook<A: ArchiveAccess>(
         sheet_controls_dirty: vec![false; sheet_count],
         streamed_sheets: HashMap::new(),
         shared_formulas: Default::default(),
+        array_ranges: Default::default(),
         package_source: None,
         read_mode: options.read_mode,
         sheet_rows_limit: options.sheet_rows,

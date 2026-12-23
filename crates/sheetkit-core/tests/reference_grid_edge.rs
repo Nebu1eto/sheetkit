@@ -194,8 +194,14 @@ fn tokens_outside_the_grid_are_names() {
             "{token}"
         );
     }
-    for text in ["$A$0", "Table1[Qty]", "Sheet1:Sheet3!A1"] {
-        assert!(parse_formula(text).is_err(), "{text}");
+    assert!(parse_formula("$A$0").is_err());
+    // Not names either: a table and a sheet that the workbook does not have.
+    for text in ["Table1[Qty]", "Sheet1:Sheet3!A1"] {
+        assert_eq!(
+            wb.evaluate_formula("Sheet1", text).unwrap(),
+            CellValue::Error("#REF!".to_string()),
+            "{text}"
+        );
     }
     assert!(matches!(
         parse_formula("LOG10(1)").unwrap(),
@@ -262,7 +268,12 @@ fn a_range_between_a_cell_and_a_name_keeps_its_result() {
     for (text, moved) in [("A1:Rate1", "A2:Rate1"), ("Rate1:A5", "Rate1:A6")] {
         assert!(parse_formula(text).is_ok(), "{text}");
         let mut wb = Workbook::new();
-        assert!(wb.evaluate_formula("Sheet1", text).is_err(), "{text}");
+        // The workbook has no such name. Without a stored result that is an error.
+        assert_eq!(
+            wb.evaluate_formula("Sheet1", text).unwrap(),
+            CellValue::Error("#NAME?".to_string()),
+            "{text}"
+        );
         let stored = |expr: &str| CellValue::Formula {
             expr: expr.to_string(),
             result: Some(Box::new(CellValue::Number(777.0))),

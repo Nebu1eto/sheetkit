@@ -208,7 +208,7 @@ fn whole_column_untrusted_accounting() {
     );
 
     let limits = FormulaLimits {
-        operation_range_cells: 1_048_575,
+        operation_range_cells: 65,
         ..FormulaLimits::secure_default()
     };
     let (dimension, limit, observed, hinted, _) = resource_error(
@@ -216,21 +216,14 @@ fn whole_column_untrusted_accounting() {
             .unwrap_err(),
     );
     assert_eq!(dimension, "range_cell_count");
-    assert_eq!((limit, observed), (1_048_575, 1_048_576));
+    // The two used cells, and 64 for the read of a large range.
+    assert_eq!((limit, observed), (65, 66));
     assert!(!hinted);
 
     for formula in ["SUM(A:XFD)", "SUM(A1:XFD1048576)", "SUM(1:1048576)"] {
-        let (dimension, limit, observed, hinted, text) =
-            resource_error(wb.evaluate_formula("Sheet1", formula).unwrap_err());
-        assert_eq!(dimension, "range_cell_count", "{formula}");
-        assert_eq!((limit, observed), (1 << 28, ROWS * COLUMNS), "{formula}");
-        assert!(hinted, "{formula}");
         assert_eq!(
-            text,
-            "resource limit exceeded: operation=formula_calculate category=formula \
-             dimension=range_cell_count limit=268435456 observed=17179869184 stage=calculate\
-             ; this is the default limit for untrusted workbooks: if the file comes from \
-             a trusted source, open it as trusted",
+            wb.evaluate_formula("Sheet1", formula).unwrap(),
+            CellValue::Number(5.0),
             "{formula}"
         );
     }

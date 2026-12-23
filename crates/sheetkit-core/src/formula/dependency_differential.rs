@@ -100,6 +100,30 @@ impl Rng {
         }
     }
 
+    /// An OFFSET call with constants, alone or as the end of a range.
+    fn fixed_offset(&mut self) -> String {
+        let base = match self.below(4) {
+            0 => self.range(),
+            1 => self.fixed_selection(),
+            _ => format!("B{}", 1 + self.below(6)),
+        };
+        let number = |rng: &mut Self| {
+            ["0", "1", "-1", "1.9", "-0.5", "TRUE", ""][rng.below(7) as usize].to_string()
+        };
+        let (rows, cols) = (number(self), number(self));
+        let size = |rng: &mut Self| ["", "1", "2", "-2", "0.5", "0"][rng.below(6) as usize];
+        let offset = match self.below(3) {
+            0 => format!("OFFSET({base},{rows},{cols})"),
+            1 => format!("OFFSET({base},{rows},{cols},{})", size(self)),
+            _ => format!("OFFSET({base},{rows},{cols},{},{})", size(self), size(self)),
+        };
+        match self.below(4) {
+            0 => format!("(A1:OFFSET(B2,{rows},{cols}))"),
+            1 => format!("OFFSET({offset},1,0)"),
+            _ => offset,
+        }
+    }
+
     /// An INDEX call over `table` with any numbers.
     fn selection(&mut self, table: &str) -> String {
         let first = self.index_number();
@@ -146,7 +170,7 @@ impl Rng {
 
     /// An argument that only the array calculation evaluates.
     fn array_argument(&mut self, names: &[&str], depth: u32) -> String {
-        match self.below(if depth == 0 { 9 } else { 12 }) {
+        match self.below(if depth == 0 { 10 } else { 13 }) {
             0 => "{1,2;3,1}".to_string(),
             1 => format!("({},{})", self.range(), self.reference()),
             2 => format!("({} {})", self.range(), self.range()),
@@ -157,6 +181,7 @@ impl Rng {
             6 => format!("IF({}>1,{})", self.range(), self.reference()),
             7 => format!("({})", self.range()),
             8 => self.reference(),
+            9 => self.fixed_offset(),
             _ => {
                 let name = names[self.below(names.len() as u64) as usize];
                 let count = 1 + self.below(4);
@@ -383,6 +408,25 @@ fn array_calculations_follow_every_cell_that_they_read() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(arrays > 100 * seeds(), "{arrays}");
     assert!(whole_lines < 5 * seeds(), "{whole_lines}");
+}
+
+/// OFFSET with constants names its cells, and its first argument is not read.
+#[test]
+fn constant_offsets_follow_the_cells_that_they_give() {
+    for case in 0..40 * seeds() {
+        let mut rng = Rng(case);
+        let offset = rng.fixed_offset();
+        for name in ["SUM", "ROWS"] {
+            let formula = format!("{name}({offset})");
+            let expr = parse_formula(&formula).unwrap();
+            let calculation = Calculation::of(&expr, false).unwrap();
+            let mut read = BTreeSet::new();
+            for seed in 0..10 {
+                read.extend(evaluate_as(&expr, calculation, seed).1);
+            }
+            assert_eq!(read, ordered_cells(&expr), "{formula}");
+        }
+    }
 }
 
 /// A cell that is never read would only make cycles of formulas without one.
