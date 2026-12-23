@@ -9,12 +9,17 @@ use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::doc_props::{AppProperties, CustomPropertyValue, DocProperties};
 use sheetkit_core::error::Error;
 use sheetkit_core::hyperlink::HyperlinkType;
+use sheetkit_core::raw_transfer::{sheet_formula_cells, sheet_to_raw_buffer};
+use sheetkit_core::raw_transfer_v2::sheet_to_raw_buffer_v2;
 use sheetkit_core::rich_text::RichTextRun;
 use sheetkit_core::shape::{ShapeConfig, ShapeType};
+use sheetkit_core::sst::SharedStringTable;
 use sheetkit_core::style::{FontStyle, NumFmtStyle, Style};
 use sheetkit_core::threaded_comment::{PersonInput, ThreadedCommentInput};
+use sheetkit_core::traversal::TraversalOptions;
 use sheetkit_core::validation::{DataValidationConfig, ValidationType};
 use sheetkit_core::workbook::Workbook;
+use sheetkit_xml::worksheet::WorksheetXml;
 use support::package::{part_text, parts, with_part};
 
 /// XML 1.0 `Char` production.
@@ -405,6 +410,131 @@ fn escapes_written_by_excel_are_decoded_on_every_read_path() {
         rows[0].cells[0].1,
         CellValue::String("D_x0045_".to_string())
     );
+}
+
+/// Sheet XML as Excel 16.118 writes it for text results that hold control
+/// characters. A4 follows the form Excel uses for the same text in shared strings.
+const EXCEL_TEXT_RESULTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="str"><f>"x"&amp;CHAR(13)&amp;"y"</f><v>x_x000D_y</v></c></row><row r="2"><c r="A2" t="str"><f>IFERROR(_xlfn.UNICHAR(2),"ERR")</f><v>_x0002_</v></c></row><row r="3"><c r="A3" t="str"><f>"plain"&amp;"_x"</f><v>plain_x</v></c></row><row r="4"><c r="A4" t="str"><f>"a_"&amp;"x000D_b"</f><v>a_x005F_x000D_b</v></c></row></sheetData></worksheet>"#;
+
+/// The texts of [`EXCEL_TEXT_RESULTS`], from A1 down.
+const TEXT_RESULTS: [&str; 4] = ["x\ry", "\u{2}", "plain_x", "a_x000D_b"];
+
+/// The text of a formula cell's result.
+fn result_text(value: &CellValue) -> &str {
+    match value {
+        CellValue::Formula {
+            result: Some(result),
+            ..
+        } => match result.as_ref() {
+            CellValue::String(text) => text,
+            other => panic!("not a text result: {other:?}"),
+        },
+        other => panic!("not a formula with a result: {other:?}"),
+    }
+}
+
+/// Assert that both readers give [`TEXT_RESULTS`] for column A of `sheet`.
+fn assert_text_results(wb: &Workbook, sheet: &str) {
+    let rows = wb.get_rows(sheet).unwrap();
+    let mut reader = wb.open_sheet_reader(sheet).unwrap();
+    let streamed = reader.next_batch(10).unwrap();
+    for (index, text) in TEXT_RESULTS.iter().enumerate() {
+        let cell = wb
+            .get_cell_value(sheet, &format!("A{}", index + 1))
+            .unwrap();
+        assert_eq!(result_text(&cell), *text);
+        assert_eq!(result_text(&rows[index].1[0].1), *text);
+        assert_eq!(result_text(&streamed[index].cells[0].1), *text);
+    }
+}
+
+#[test]
+fn text_results_of_formulas_are_decoded_and_encoded() {
+    let saved = Workbook::new().save_to_buffer().unwrap();
+    let saved = with_part(
+        &saved,
+        "xl/worksheets/sheet1.xml",
+        EXCEL_TEXT_RESULTS.to_string(),
+    );
+    let mut wb = Workbook::open_from_buffer(&saved).unwrap();
+    assert_text_results(&wb, "Sheet1");
+
+    // The edit makes SheetKit write the sheet again.
+    wb.set_cell_value("Sheet1", "C1", "edit").unwrap();
+    let resaved = wb.save_to_buffer().unwrap();
+    let xml = part_text(&resaved, "xl/worksheets/sheet1.xml");
+    assert_strict_xml("sheet1.xml", &xml);
+    for value in ["_x0002_", "plain_x", "a_x005F_x000D_b"] {
+        assert!(xml.contains(&format!("<v>{value}</v>")), "{xml}");
+    }
+    let mut reopened = Workbook::open_from_buffer(&resaved).unwrap();
+    assert_text_results(&reopened, "Sheet1");
+
+    // Calculated results are the same texts and are stored in the same way.
+    reopened
+        .set_cell_formula("Sheet1", "A2", "CHAR(2)")
+        .unwrap();
+    reopened.calculate_all().unwrap();
+    assert_text_results(&reopened, "Sheet1");
+    let calculated = reopened.save_to_buffer().unwrap();
+    let xml = part_text(&calculated, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("<v>_x0002_</v>"), "{xml}");
+    assert_text_results(&Workbook::open_from_buffer(&calculated).unwrap(), "Sheet1");
+}
+
+#[test]
+fn streamed_text_results_of_formulas_are_encoded() {
+    let mut wb = Workbook::new();
+    let mut sw = wb.new_stream_writer("Streamed").unwrap();
+    for (index, text) in TEXT_RESULTS.iter().enumerate() {
+        let formula = CellValue::Formula {
+            expr: "B1".to_string(),
+            result: Some(Box::new(CellValue::String(text.to_string()))),
+        };
+        sw.write_row(index as u32 + 1, &[formula]).unwrap();
+    }
+    wb.apply_stream_writer(sw).unwrap();
+    let saved = wb.save_to_buffer().unwrap();
+    let xml = part_text(&saved, "xl/worksheets/sheet2.xml");
+    assert_strict_xml("sheet2.xml", &xml);
+    assert!(xml.contains("<v>_x0002_</v>"), "{xml}");
+    assert!(xml.contains("<v>a_x005F_x000D_b</v>"), "{xml}");
+    assert_text_results(&Workbook::open_from_buffer(&saved).unwrap(), "Streamed");
+}
+
+#[test]
+fn raw_transfer_gives_decoded_text_results() {
+    let mut sheet: WorksheetXml = quick_xml::de::from_str(EXCEL_TEXT_RESULTS).unwrap();
+    for row in &mut sheet.sheet_data.rows {
+        row.cells[0].col = 1;
+    }
+    let sst = SharedStringTable::new();
+    let formulas = sheet_formula_cells(&sheet, &sst, &[], TraversalOptions::default(), 0).unwrap();
+    let results: Vec<&str> = formulas
+        .iter()
+        .map(|cell| result_text(&cell.value))
+        .collect();
+    assert_eq!(results, TEXT_RESULTS);
+
+    // A buffer holds the text of a cell with t="str" only if it has no formula.
+    for row in &mut sheet.sheet_data.rows {
+        row.cells[0].f = None;
+    }
+    for buffer in [
+        sheet_to_raw_buffer(&sheet, &sst).unwrap(),
+        sheet_to_raw_buffer_v2(&sheet, &sst).unwrap(),
+    ] {
+        let holds = |text: &str| {
+            buffer
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        for text in TEXT_RESULTS {
+            assert!(holds(text), "{text:?}");
+        }
+        assert!(!holds("x_x000D_y") && !holds("_x005F_"));
+    }
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! ECMA-376 `ST_Xstring` escaping for SpreadsheetML text.
 //!
-//! Cell text (shared and inline strings) and comment text are `ST_Xstring`
-//! values: a character that XML 1.0 cannot carry is stored as `_xHHHH_`,
-//! where `HHHH` is a UTF-16 code unit in hexadecimal, and a literal
-//! `_xHHHH_` sequence is protected by escaping its leading underscore as
-//! `_x005F_`. [`encode`] applies these rules on write and [`decode`]
-//! reverses them on read, so text round-trips through SheetKit and Excel.
+//! Cell text (shared strings, inline strings and text results of formulas)
+//! and comment text are `ST_Xstring` values: a character that XML 1.0 cannot
+//! carry is stored as `_xHHHH_`, where `HHHH` is a UTF-16 code unit in
+//! hexadecimal, and a literal `_xHHHH_` sequence is protected by escaping its
+//! leading underscore as `_x005F_`. [`encode`] applies these rules on write
+//! and [`decode`] reverses them on read, so text round-trips through SheetKit
+//! and Excel.
 
 use std::borrow::Cow;
 

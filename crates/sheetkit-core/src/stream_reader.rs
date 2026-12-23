@@ -495,10 +495,14 @@ impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
         }
 
         restore_buffer(&mut self.buffers.cell, buf);
+        let value = value_text.as_deref().map(|text| match cell_type {
+            CellTypeTag::FormulaString => sheetkit_xml::xstring::decode(text),
+            _ => Cow::Borrowed(text),
+        });
         let value = resolve_cell_value(
             self.sst.borrow(),
             cell_type,
-            value_text.as_deref(),
+            value.as_deref(),
             formula_text,
             inline_string,
             promote_to_date,

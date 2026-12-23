@@ -168,7 +168,7 @@ fn pin_p4_processing_instruction_inside_value() {
 #[test]
 fn pin_p5_references_inside_value() {
     check_pins(
-        &[pin(string_cell("<v>&amp;&#65;&#x42;_x0041_</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, rare: None, f: None, v: Some(\"&AB_x0041_\"), is: None }], ext_lst: None }]")],
+        &[pin(string_cell("<v>&amp;&#65;&#x42;_x0041_</v>"), None, "Ok [Row { r: 1, s: None, custom_format: None, ht: None, hidden: None, custom_height: None, outline_level: None, collapsed: None, thick_top: None, thick_bot: None, ph: None, cells: [Cell { r: CompactCellRef(\"A1\"), col: 1, s: None, t: FormulaString, rare: None, f: None, v: Some(\"&ABA\"), is: None }], ext_lst: None }]")],
         rows_outcome,
     );
 }

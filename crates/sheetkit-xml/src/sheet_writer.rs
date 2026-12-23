@@ -17,8 +17,8 @@ use crate::raw::{
     capture_fragment, CaptureOptions, XmlFragment, XmlFragmentChild, MAX_FRAGMENT_DEPTH,
 };
 use crate::worksheet::{
-    needs_space_preserved, Cell, CellFormula, CellMeta, InlineString, LegacyDrawingRef, Row,
-    SheetData, TableParts, WorksheetXml,
+    needs_space_preserved, stored_cell_value, Cell, CellFormula, CellMeta, InlineString,
+    LegacyDrawingRef, Row, SheetData, TableParts, WorksheetXml,
 };
 use crate::worksheet_capture::{
     alternative_name, typed_children, OpaqueChild, WorksheetSlot, ALTERNATE_CONTENT,
@@ -514,7 +514,7 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             self.write_formula(formula);
         }
         if let Some(value) = v {
-            self.push_text_element("v", value);
+            self.push_text_element("v", &stored_cell_value(*t, value));
         }
         if let Some(inline) = is {
             self.write_inline_string(inline);
@@ -1367,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn pin_w11_xstring_only_in_inline_text() {
+    fn pin_w11_xstring_in_inline_text_and_text_results_only() {
         let mut with_inline = cell("A1");
         with_inline.is = Some(inline(Some("_x0041_\u{1}")));
         assert_cell_pin(
@@ -1377,6 +1377,13 @@ mod tests {
         let mut value = cell("A1");
         value.v = Some("_x0041_\u{1}".to_string());
         assert_cell_pin(value, "<c r=\"A1\"><v>_x0041_\u{1}</v></c>");
+        let mut result = cell("A1");
+        result.t = CellTypeTag::FormulaString;
+        result.v = Some("_x0041_\u{1}".to_string());
+        assert_cell_pin(
+            result,
+            "<c r=\"A1\" t=\"str\"><v>_x005F_x0041__x0001_</v></c>",
+        );
     }
 
     #[test]

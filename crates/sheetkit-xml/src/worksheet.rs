@@ -1288,7 +1288,8 @@ impl Serialize for Cell {
             cell.serialize_field("f", f)?;
         }
         if v.is_some() {
-            cell.serialize_field("v", v)?;
+            let text = v.as_deref().map(|text| stored_cell_value(*t, text));
+            cell.serialize_field("v", &text)?;
         }
         if is.is_some() {
             cell.serialize_field("is", is)?;
@@ -1414,19 +1415,31 @@ fn is_xml_space(ch: char) -> bool {
 }
 
 /// Bring the text of a `<v>` element into the form [`Cell::v`] holds for a
-/// cell of type `t`: surrounding XML white space is removed, so that a padded
-/// number such as `<v> 10 </v>` parses, except from the text result of a
-/// formula (`t="str"`), where it belongs to the value. A value with nothing to
-/// remove is left as it is, without copying.
+/// cell of type `t`. The text result of a formula (`t="str"`) is `ST_Xstring`
+/// text and is decoded (see [`crate::xstring`]). From any other value,
+/// surrounding XML white space is removed, so that a padded number such as
+/// `<v> 10 </v>` parses. A value with nothing to change is not copied.
 pub fn normalize_cell_value(t: CellTypeTag, v: &mut Option<String>) {
-    if t == CellTypeTag::FormulaString {
-        return;
-    }
     if let Some(value) = v {
+        if t == CellTypeTag::FormulaString {
+            *value = crate::xstring::decode_owned(std::mem::take(value));
+            return;
+        }
         let trimmed = value.trim_matches(is_xml_space);
         if trimmed.len() != value.len() {
             *value = trimmed.to_owned();
         }
+    }
+}
+
+/// The text of the `<v>` element that stores the value `v` of a cell of type
+/// `t`: the reverse of [`normalize_cell_value`], which encodes the text result
+/// of a formula as `ST_Xstring` text.
+pub(crate) fn stored_cell_value(t: CellTypeTag, v: &str) -> std::borrow::Cow<'_, str> {
+    if t == CellTypeTag::FormulaString {
+        crate::xstring::encode(v)
+    } else {
+        std::borrow::Cow::Borrowed(v)
     }
 }
 

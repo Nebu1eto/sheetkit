@@ -1510,7 +1510,7 @@ fn write_row_xml<W: RowXmlSink>(
                     match res.as_ref() {
                         CellValue::String(s) => {
                             xml.push_str("<v>");
-                            xml_escape_into(xml, s);
+                            xml_escape_into(xml, &sheetkit_xml::xstring::encode(s));
                             xml.push_str("</v>");
                         }
                         CellValue::Number(n) => {
