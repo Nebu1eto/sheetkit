@@ -108,7 +108,9 @@ pub(crate) fn is_r1c1_reference(name: &str) -> bool {
         && (col.is_empty() || r1c1_component_is_valid(col))
 }
 
-fn defined_names_equal(left: &str, right: &str) -> bool {
+/// Whether two defined names, built-in ones such as `_xlnm.Print_Area` among
+/// them, are the same name.
+pub(crate) fn defined_names_equal(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 

@@ -14,8 +14,8 @@ use crate::formula::functions::conversion::{
     checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
 };
 use crate::formula::functions::{
-    cell_value_as_wildcard_text, check_arg_count, check_text_bytes, finished_text, is_text,
-    wildcard_match_with_prepaid, wildcard_pattern,
+    cell_value_as_wildcard_text, check_arg_count, check_text_bytes, finished_text, is_index,
+    is_text, wildcard_match_with_prepaid, wildcard_pattern,
 };
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
@@ -198,24 +198,25 @@ pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(values.get(row * table.width() + col).clone())
 }
 
+/// The first and last position that the row or column `number` of an INDEX call
+/// selects among `count` positions from `first`; 0 selects all of them. `None`
+/// for a negative number and one beyond them.
+pub(crate) fn selected_positions(number: f64, first: u32, count: u64) -> Option<(u32, u32)> {
+    let count = u32::try_from(count).ok()?;
+    match u32::try_from(checked_trunc_count(number)?).ok()? {
+        0 => Some((first, first + (count - 1))),
+        number if number <= count => {
+            let position = first + (number - 1);
+            Some((position, position))
+        }
+        _ => None,
+    }
+}
+
 /// The cells of `table` that the row and column numbers of the INDEX
 /// arguments `args` select, #VALUE! when one of them is negative, or #REF! when
 /// they lie outside it.
 fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<CellArea> {
-    /// The first and last position that `number` selects among `count`
-    /// positions from `first`; 0 selects all of them.
-    fn select(number: f64, first: u32, count: u64) -> Option<(u32, u32)> {
-        let count = u32::try_from(count).ok()?;
-        match u32::try_from(checked_trunc_count(number)?).ok()? {
-            0 => Some((first, first + (count - 1))),
-            number if number <= count => {
-                let position = first + (number - 1);
-                Some((position, position))
-            }
-            _ => None,
-        }
-    }
-
     let first = coerce_to_number(&ctx.eval_expr(&args[1])?)?;
     let (row, col) = if args.len() > 2 {
         (first, coerce_to_number(&ctx.eval_expr(&args[2])?)?)
@@ -227,8 +228,8 @@ fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<
     if row.trunc() < 0.0 || col.trunc() < 0.0 {
         return Err(Error::FormulaError("#VALUE!".to_string()));
     }
-    let rows = select(row, table.min_row, table.height());
-    let cols = select(col, table.min_col, table.width());
+    let rows = selected_positions(row, table.min_row, table.height());
+    let cols = selected_positions(col, table.min_col, table.width());
     let (Some((min_row, max_row)), Some((min_col, max_col))) = (rows, cols) else {
         return Err(Error::FormulaError("#REF!".to_string()));
     };
@@ -242,11 +243,9 @@ fn selected_area(table: CellArea, args: &[Expr], ctx: &mut Evaluator) -> Result<
 
 /// The arguments of the INDEX call `expr`, or `None` for any other
 /// expression and a wrong argument count.
-fn index_arguments(expr: &Expr) -> Option<&[Expr]> {
+pub(crate) fn index_arguments(expr: &Expr) -> Option<&[Expr]> {
     match expr {
-        Expr::Function { name, args }
-            if name.eq_ignore_ascii_case("INDEX") && (2..=3).contains(&args.len()) =>
-        {
+        Expr::Function { name, args } if is_index(name) && (2..=3).contains(&args.len()) => {
             Some(args)
         }
         _ => None,
@@ -282,24 +281,6 @@ pub(crate) fn index_range(args: &[Expr], ctx: &mut Evaluator) -> Result<Expr> {
         area = selected_area(area, args, ctx)?;
     }
     area_range(start, area)
-}
-
-/// Calls `visit` with every row and column number of `arg`, an INDEX call over
-/// a range, and of the INDEX calls nested as its array. Finding the position of
-/// `arg` with [`index_range`] evaluates these and nothing else. Any other `arg`
-/// has none.
-pub(crate) fn index_numbers<'e>(arg: &'e Expr, mut visit: impl FnMut(&'e Expr)) {
-    let mut call = index_arguments(arg).filter(|args| indexes_range(args));
-    while let Some(args) = call {
-        args[1..].iter().for_each(&mut visit);
-        call = index_arguments(&args[0]);
-    }
-}
-
-/// Whether `arg` is an INDEX call over a range, so that the cells it stands for
-/// are known only after its row and column numbers are.
-pub(crate) fn is_selected_range(arg: &Expr) -> bool {
-    index_arguments(arg).is_some_and(indexes_range)
 }
 
 /// The reference to `area` on the sheet of `origin`.

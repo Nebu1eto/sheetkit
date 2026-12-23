@@ -133,6 +133,19 @@ fn a_reversed_column_range_is_rejected() {
     assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
 }
 
+/// Sheet names are compared in any letter case, before a row is written.
+#[test]
+fn a_writer_for_a_sheet_name_in_use_is_refused() {
+    let workbook = Workbook::new();
+    for name in ["Sheet1", "sheet1", "SHEET1"] {
+        let result = workbook.new_stream_writer(name).map(|_| ());
+        assert!(
+            matches!(&result, Err(Error::SheetAlreadyExists { name: used }) if used == name),
+            "{name}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn frozen_panes_do_not_select_the_sheet() {
     let saved = save_streamed(|writer| {

@@ -56,8 +56,10 @@ impl Workbook {
     /// Recalculate every formula cell across all sheets and store the
     /// computed result back into each cell. Uses a dependency graph and
     /// topological sort so formulas are evaluated after their dependencies.
-    /// A formula that is read before its turn, because an INDEX call selects
-    /// the cells that SUMIF or AVERAGEIF adds, is calculated then, once.
+    /// A range that INDEX selects with constants counts as if it were written.
+    /// Where the values of other cells select it, only the cells that are
+    /// read can make a cycle, and a formula that is read before its turn is
+    /// calculated then, once.
     ///
     /// A formula that SheetKit cannot calculate keeps its cached value, and
     /// formulas that refer to it read that value: one with an unknown

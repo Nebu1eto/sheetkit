@@ -745,17 +745,14 @@ fn an_insertion_never_cuts_stored_ranges() {
         assert_off_grid(content, &input, count);
     }
 
+    let area = "Sheet1!$A$1:$B$2,Sheet1!$A$1:$XFC$1048575";
+    let titles = "Sheet1!$XFD:$XFD,Sheet1!$1048576:$1048576";
     for (count, name, value) in [
-        (
-            2,
-            "_xlnm.Print_Area",
-            "Sheet1!$A$1:$B$2,Sheet1!$A$1:$XFC$1048575",
-        ),
-        (
-            1,
-            "_xlnm.Print_Titles",
-            "Sheet1!$XFD:$XFD,Sheet1!$1048576:$1048576",
-        ),
+        (2, "_xlnm.Print_Area", area),
+        (1, "_xlnm.Print_Titles", titles),
+        // Names match in any letter case.
+        (2, "_xlnm.print_area", area),
+        (1, "_XLNM.PRINT_TITLES", titles),
     ] {
         let mut wb = Workbook::new();
         wb.set_defined_name(name, value, Some("Sheet1"), None)

@@ -103,6 +103,38 @@ fn a_table_with_a_slicer_cannot_be_deleted() {
     }
 }
 
+/// The cache of a slicer has a defined name, which is compared like any other
+/// one. The defect: a slicer took over the name of the user.
+#[test]
+fn a_slicer_leaves_a_defined_name_in_other_letters_alone() {
+    let mut wb = Workbook::new();
+    wb.add_table("Sheet1", &table("Sales", "A1:B4", &["Region", "Units"]))
+        .unwrap();
+    let config = slicer("\u{c9}tat", "Sales", "Region");
+    wb.set_defined_name("Slicer_\u{e9}tat", "Sheet1!$A$1", None, None)
+        .unwrap();
+    assert_eq!(
+        message(wb.add_slicer("Sheet1", &config)),
+        "slicer cache name already exists: Slicer_\u{c9}tat"
+    );
+    let names = wb.get_all_defined_names();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].value, "Sheet1!$A$1");
+
+    // A deletion takes the name of the cache along, whatever its letters.
+    wb.delete_defined_name(&names[0].name, None).unwrap();
+    wb.add_slicer("Sheet1", &config).unwrap();
+    let bytes = wb.save_to_buffer().unwrap();
+    let part = "xl/workbook.xml";
+    let xml = part_text(&bytes, part);
+    let renamed = xml.replace("name=\"Slicer_\u{c9}tat\"", "name=\"Slicer_\u{e9}tat\"");
+    assert_ne!(renamed, xml);
+    for mut wb in open_in_every_mode(&with_part(&bytes, part, renamed)) {
+        wb.delete_slicer("Sheet1", "\u{c9}tat").unwrap();
+        assert_eq!(wb.get_all_defined_names().len(), 0);
+    }
+}
+
 #[test]
 fn tables_with_empty_or_repeated_column_names_are_rejected() {
     for (columns, expected) in [

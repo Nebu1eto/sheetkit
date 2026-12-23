@@ -1,0 +1,319 @@
+//! The cells that a function call reads for its arguments, as far as the
+//! formula tells them before anything is calculated.
+
+use crate::formula::ast::{CellReference, Expr, UnaryOperator};
+use crate::formula::eval::{range_area, CellArea};
+use crate::formula::functions::lookup::{index_arguments, indexes_range, selected_positions};
+use crate::formula::functions::{
+    range_parameter, resized_area, strip_function_prefix, value_area, RangeParameter,
+};
+use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
+
+/// One thing that a function call reads.
+pub(crate) enum ArgumentRead<'e> {
+    /// The value of an expression.
+    Value(&'e Expr),
+    /// Cells on the sheet of a reference.
+    Cells {
+        origin: &'e CellReference,
+        area: CellArea,
+        /// Whether the function reads all of the cells. Otherwise the values
+        /// of other cells decide which ones it reads.
+        certain: bool,
+    },
+}
+
+/// Pushes on `stack` what the function `name` (uppercase) reads for `args`
+/// when it is called, the first thing on top.
+///
+/// The cells of an INDEX call over a range are those that it selects. ROW and
+/// COLUMN read no cell of a reference, and the last range of SUMIF and
+/// AVERAGEIF has the shape of the first one.
+///
+/// A row or column number of INDEX that is no constant can select any row or
+/// column. It is taken to select one: when it is 0 and selects them all, SUMIF
+/// and AVERAGEIF may read cells that are not listed.
+pub(crate) fn push_argument_reads<'e>(
+    name: &str,
+    args: &'e [Expr],
+    stack: &mut Vec<ArgumentRead<'e>>,
+) {
+    let name = strip_function_prefix(name);
+    let first = stack.len();
+    match (name, args) {
+        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", _) => {
+            // Any other argument count is an error.
+            if let [arg] = args {
+                push_index_numbers(arg, stack);
+            }
+        }
+        ("AVERAGEIF" | "SUMIF", [range, criterion, values]) => {
+            push_conditional_reads(range, criterion, values, stack);
+        }
+        _ if args.iter().any(|arg| index_arguments(arg).is_some()) => {
+            for (index, arg) in args.iter().enumerate() {
+                match range_parameter(name, index) {
+                    Some(kind) if kind != RangeParameter::Position => push_range(arg, stack),
+                    _ => stack.push(ArgumentRead::Value(arg)),
+                }
+            }
+        }
+        _ => {
+            stack.extend(args.iter().rev().map(ArgumentRead::Value));
+            return;
+        }
+    }
+    stack[first..].reverse();
+}
+
+/// Pushes what a function reads for `arg`, an argument that may be a range.
+fn push_range<'e>(arg: &'e Expr, reads: &mut Vec<ArgumentRead<'e>>) {
+    let Some(selection) = Selection::of_index(arg) else {
+        reads.push(ArgumentRead::Value(arg));
+        return;
+    };
+    push_index_numbers(arg, reads);
+    reads.extend(selection.map(|selection| selection.read(selection.cells())));
+}
+
+/// Pushes what SUMIF and AVERAGEIF read when they are called with three
+/// arguments.
+fn push_conditional_reads<'e>(
+    range: &'e Expr,
+    criterion: &'e Expr,
+    values: &'e Expr,
+    reads: &mut Vec<ArgumentRead<'e>>,
+) {
+    push_range(range, reads);
+    let shape = match Selection::of_index(range) {
+        // The error of the first argument is the result.
+        Some(None) => return,
+        Some(Some(selection)) => Some(selection),
+        None => None,
+    };
+    reads.push(ArgumentRead::Value(criterion));
+
+    let selected = Selection::of_index(values);
+    let (width, height, is_certain) = match (&shape, &selected) {
+        (None, None) => {
+            reads.extend(match value_area(values, range) {
+                Ok(None) => Some(ArgumentRead::Value(values)),
+                Ok(Some((origin, area))) => Some(ArgumentRead::Cells {
+                    origin,
+                    area,
+                    certain: true,
+                }),
+                Err(_) => None,
+            });
+            return;
+        }
+        (Some(shape), _) => (shape.cols.count, shape.rows.count, shape.is_constant),
+        (None, Some(_)) => {
+            let area = match range {
+                Expr::Range { start, end } => range_area(start, end),
+                _ => None,
+            };
+            let (width, height) = area.map_or((1, 1), |area| (area.width(), area.height()));
+            (width, height, true)
+        }
+    };
+    let place = match selected {
+        Some(selection) => {
+            push_index_numbers(values, reads);
+            selection
+        }
+        None => match Selection::of_reference(values) {
+            Some(selection) => Some(selection),
+            None => {
+                reads.push(ArgumentRead::Value(values));
+                return;
+            }
+        },
+    };
+    let Some(mut place) = place else {
+        return;
+    };
+    place.is_constant &= is_certain;
+    let area = if place.is_constant {
+        // Columns beyond the grid are an error.
+        resized_area(place.cells(), width, height).ok()
+    } else {
+        Some(place.resized_cells(width, height))
+    };
+    reads.extend(area.map(|area| place.read(area)));
+}
+
+/// Pushes the row and column numbers of `arg`, an INDEX call over a range, and
+/// of the INDEX calls nested as its array. Finding the position of `arg`
+/// evaluates these and nothing else. Any other `arg` has none.
+fn push_index_numbers<'e>(arg: &'e Expr, reads: &mut Vec<ArgumentRead<'e>>) {
+    let mut call = index_arguments(arg).filter(|args| indexes_range(args));
+    while let Some(args) = call {
+        reads.extend(args[1..].iter().map(ArgumentRead::Value));
+        call = index_arguments(&args[0]);
+    }
+}
+
+/// The cells that INDEX calls over a range select.
+struct Selection<'e> {
+    /// The first reference of the range, which names its sheet.
+    origin: &'e CellReference,
+    rows: Lines,
+    cols: Lines,
+    /// Whether all row and column numbers are constants.
+    is_constant: bool,
+}
+
+impl<'e> Selection<'e> {
+    /// What `arg` selects when it is an INDEX call over a range: `Some(None)`
+    /// when its constants select nothing, which is an error. `None` for any
+    /// other `arg`.
+    fn of_index(arg: &'e Expr) -> Option<Option<Self>> {
+        let args = index_arguments(arg).filter(|args| indexes_range(args))?;
+        let mut calls = vec![args];
+        let mut table = &args[0];
+        while let Some(inner) = index_arguments(table) {
+            calls.push(inner);
+            table = &inner[0];
+        }
+        let selection = Self::of_reference(table)?;
+        let mut calls = calls.into_iter().rev();
+        Some(calls.try_fold(selection, |selection, args| selection.index(args)))
+    }
+
+    /// The whole of `arg` when it is a range or a cell on the grid.
+    fn of_reference(arg: &'e Expr) -> Option<Self> {
+        let (start, end) = match arg {
+            Expr::Range { start, end } => (start, end),
+            Expr::CellRef(cell) => (cell, cell),
+            _ => return None,
+        };
+        let area = range_area(start, end).filter(|area| area.max_row <= MAX_ROWS)?;
+        Some(Self {
+            origin: start,
+            rows: Lines::whole(area.min_row, area.max_row),
+            cols: Lines::whole(area.min_col, area.max_col),
+            is_constant: true,
+        })
+    }
+
+    /// What INDEX called with `args` selects from the cells, or `None` when a
+    /// constant lies outside them.
+    fn index(mut self, args: &[Expr]) -> Option<Self> {
+        let first = constant(&args[1]);
+        let second = args.get(2).map(constant);
+        self.is_constant &= first.is_some() && second != Some(None);
+        // One number counts along a single row. When the height is a guess,
+        // the number may count rows after all.
+        let is_exact = second.is_some() || self.rows.is_exact();
+        let (row, col) = match second {
+            Some(second) => (first, second),
+            None if self.rows.count == 1 => (Some(1.0), first),
+            None => (first, Some(1.0)),
+        };
+        self.rows = self.rows.select(row, is_exact)?;
+        self.cols = self.cols.select(col, is_exact)?;
+        Some(self)
+    }
+
+    /// Every cell that may be selected.
+    fn cells(&self) -> CellArea {
+        CellArea {
+            min_col: self.cols.first,
+            min_row: self.rows.first,
+            max_col: self.cols.last,
+            max_row: self.rows.last,
+        }
+    }
+
+    /// Every cell of the shape `width` by `height` whose top-left cell is that
+    /// of the selection, wherever the selection is. Cells beyond the grid are
+    /// left out.
+    fn resized_cells(&self, width: u64, height: u64) -> CellArea {
+        CellArea {
+            max_col: self.cols.resized_end(width, MAX_COLUMNS),
+            max_row: self.rows.resized_end(height, MAX_ROWS),
+            ..self.cells()
+        }
+    }
+
+    /// The read of `area` on the sheet of the selection.
+    fn read(&self, area: CellArea) -> ArgumentRead<'e> {
+        ArgumentRead::Cells {
+            origin: self.origin,
+            area,
+            certain: self.is_constant,
+        }
+    }
+}
+
+/// The rows or the columns of a [`Selection`]: `count` adjacent ones among
+/// those from `first` to `last`.
+#[derive(Clone, Copy)]
+struct Lines {
+    first: u32,
+    last: u32,
+    count: u64,
+}
+
+impl Lines {
+    fn whole(first: u32, last: u32) -> Self {
+        Self {
+            first,
+            last,
+            count: u64::from(last - first) + 1,
+        }
+    }
+
+    /// Whether the selection is known to hold every row or column in question.
+    fn is_exact(self) -> bool {
+        self.count == Self::whole(self.first, self.last).count
+    }
+
+    /// What `number` selects, or `None` when it lies outside. A `number` that is
+    /// not known selects one row or column. The selection is narrowed only when
+    /// `is_exact` tells that the number counts these rows or columns.
+    fn select(self, number: Option<f64>, is_exact: bool) -> Option<Self> {
+        match number {
+            Some(number) if is_exact && self.is_exact() => {
+                let (first, last) = selected_positions(number, self.first, self.count)?;
+                Some(Self::whole(first, last))
+            }
+            Some(number) if number.trunc() == 0.0 => Some(self),
+            _ => Some(Self { count: 1, ..self }),
+        }
+    }
+
+    /// The last row or column of `size` ones that start where the selection
+    /// may start, at most `limit`.
+    fn resized_end(self, size: u64, limit: u32) -> u32 {
+        let last = u64::from(self.last) + 1 - self.count + size.saturating_sub(1);
+        u32::try_from(last).map_or(limit, |last| last.min(limit))
+    }
+}
+
+/// The number that `expr` stands for when it is a literal, with signs and
+/// parentheses around it, or an omitted argument.
+pub(crate) fn constant(mut expr: &Expr) -> Option<f64> {
+    let mut sign = 1.0;
+    loop {
+        expr = match expr {
+            Expr::Number(number) => return Some(number * sign),
+            Expr::Bool(value) => return Some(f64::from(u8::from(*value)) * sign),
+            Expr::Missing => return Some(0.0),
+            Expr::Paren(inner) => inner,
+            Expr::UnaryOp {
+                op: UnaryOperator::Pos,
+                operand,
+            } => operand,
+            Expr::UnaryOp {
+                op: UnaryOperator::Neg,
+                operand,
+            } => {
+                sign = -sign;
+                operand
+            }
+            _ => return None,
+        };
+    }
+}

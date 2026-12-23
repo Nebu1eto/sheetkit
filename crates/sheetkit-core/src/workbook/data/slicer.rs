@@ -48,10 +48,9 @@ impl Workbook {
             .defined_names
             .as_ref()
             .is_some_and(|names| {
-                names
-                    .defined_names
-                    .iter()
-                    .any(|defined| defined.name.eq_ignore_ascii_case(&cache_name))
+                names.defined_names.iter().any(|defined| {
+                    crate::defined_names::defined_names_equal(&defined.name, &cache_name)
+                })
             })
         {
             return Err(Error::InvalidArgument(format!(
@@ -455,9 +454,9 @@ impl Workbook {
                 });
             }
             if let Some(defined_names) = self.workbook_xml.defined_names.as_mut() {
-                defined_names
-                    .defined_names
-                    .retain(|defined| !defined.name.eq_ignore_ascii_case(&cache_name));
+                defined_names.defined_names.retain(|defined| {
+                    !crate::defined_names::defined_names_equal(&defined.name, &cache_name)
+                });
                 if defined_names.defined_names.is_empty() {
                     self.workbook_xml.defined_names = None;
                 }

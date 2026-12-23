@@ -10,7 +10,7 @@ use sheetkit_core::comment::CommentConfig;
 use sheetkit_core::doc_props::DocProperties;
 use sheetkit_core::error::Error;
 use sheetkit_core::style::{FontStyle, Style};
-use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook};
+use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook, WorkbookFormat};
 use support::package::{entry_names, part_text, parts, rezip};
 
 const ALL_MODES: [ReadMode; 3] = [ReadMode::Eager, ReadMode::Lazy, ReadMode::Stream];
@@ -557,5 +557,33 @@ fn vml_target_aliasing_the_comments_part_is_rejected_at_open() {
             error.to_string().contains("shared by multiple owners"),
             "{mode:?}: {error}"
         );
+    }
+}
+
+/// The content type list may spell a part name in other letters than the part.
+#[test]
+fn content_types_apply_to_part_names_in_any_case() {
+    const TYPES: &str = "[Content_Types].xml";
+    let mut parts = parts(&commented_workbook());
+    replace_in_part(&mut parts, TYPES, "/xl/comments1.xml", "/xl/Comments1.xml");
+    replace_in_part(&mut parts, TYPES, "/xl/workbook.xml", "/xl/Workbook.xml");
+    let buffer = rezip(&parts);
+    for mode in ALL_MODES {
+        let mut workbook = open(&buffer, mode).unwrap();
+        if mode != ReadMode::Stream {
+            workbook.copy_sheet("Sheet1", "Copy").unwrap();
+        }
+        for (format, content_type) in [
+            (WorkbookFormat::Xlsm, "ms-excel.sheet.macroEnabled.main+xml"),
+            (WorkbookFormat::Xlsx, "spreadsheetml.sheet.main+xml"),
+        ] {
+            workbook.set_format(format);
+            let saved = workbook.save_to_buffer().unwrap();
+            let types = part_text(&saved, TYPES);
+            assert_eq!(types.matches("orkbook.xml\"").count(), 1, "{mode:?}");
+            let (_, entry) = types.split_once("PartName=\"/xl/workbook.xml\"").unwrap();
+            let (entry, _) = entry.split_once("/>").unwrap();
+            assert!(entry.contains(content_type), "{mode:?}: {entry}");
+        }
     }
 }

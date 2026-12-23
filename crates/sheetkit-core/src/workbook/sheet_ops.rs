@@ -1252,7 +1252,10 @@ impl Workbook {
     fn has_content_type(&self, path: &str, content_type: &str) -> bool {
         let overrides = self.content_types.overrides.iter();
         let mut declared = overrides
-            .filter(|entry| entry.part_name.trim_start_matches('/') == path)
+            .filter(|entry| {
+                let name = entry.part_name.trim_start_matches('/');
+                name.eq_ignore_ascii_case(path)
+            })
             .peekable();
         if declared.peek().is_some() {
             return declared.any(|entry| entry.content_type == content_type);
@@ -1644,7 +1647,8 @@ impl Workbook {
     ) -> Result<crate::stream::StreamWriter> {
         let limits = limits.validate_for(self.trust())?;
         crate::sheet::validate_sheet_name(sheet_name)?;
-        if self.worksheets.iter().any(|(n, _)| n == sheet_name) {
+        let mut names = self.worksheets.iter().map(|(name, _)| name);
+        if names.any(|name| crate::sheet::sheet_names_equal(name, sheet_name)) {
             return Err(Error::SheetAlreadyExists {
                 name: sheet_name.to_string(),
             });

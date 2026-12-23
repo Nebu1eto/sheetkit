@@ -16,6 +16,7 @@ use crate::formula::ast::{
 };
 use crate::formula::budget::FormulaBudget;
 use crate::formula::functions;
+use crate::formula::functions::reads::ArgumentRead;
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::MAX_ROWS;
 use crate::utils::decimal::{general_text, snap15};
@@ -1089,9 +1090,7 @@ impl<'a> Evaluator<'a> {
     #[inline(always)]
     pub(crate) fn resolve_index(&mut self, arg: &Expr) -> Result<Option<Box<Expr>>> {
         match arg {
-            Expr::Function { name, args } if name.eq_ignore_ascii_case("INDEX") => {
-                self.index_as_range(args)
-            }
+            Expr::Function { name, args } if functions::is_index(name) => self.index_as_range(args),
             _ => Ok(None),
         }
     }
@@ -2026,7 +2025,7 @@ fn argument_place(name: &str, index: usize, arg: &Expr, place: Place) -> Option<
             operand_place(place)
         });
     };
-    let is_index = matches!(arg, Expr::Function { name, .. } if name.eq_ignore_ascii_case("INDEX"));
+    let is_index = matches!(arg, Expr::Function { name, .. } if functions::is_index(name));
     let is_range = match arg {
         Expr::Range { .. } | Expr::Error(_) | Expr::Name(_) => true,
         _ => is_index && place != Place::Array,
@@ -2447,34 +2446,38 @@ impl SheetFormulaIndex {
 enum Precedent<'e> {
     Cell(Option<&'e str>, u32, u32),
     Range(Option<&'e str>, CellArea),
-}
-
-/// A part of a formula that [`visit_precedents`] has still to look at.
-enum Unvisited<'e> {
-    Expr(&'e Expr),
-    Precedent(Precedent<'e>),
+    /// The cells among which the values of other cells select those that the
+    /// formula reads.
+    Selection(Option<&'e str>, CellArea),
 }
 
 /// Calls `visit` with every reference that `expr` reads, from left to right,
 /// whichever branches the evaluation takes. The cells are those that the
-/// functions read: the value range of SUMIF has the shape of the first one,
-/// and ROW needs no cell at all. Only a value range whose place or shape an
-/// INDEX call selects counts as written.
+/// functions read, as [`push_argument_reads`] tells.
 ///
 /// `stack` is scratch space, empty on entry and after success.
+///
+/// [`push_argument_reads`]: functions::reads::push_argument_reads
 fn visit_precedents<'e>(
     expr: &'e Expr,
-    stack: &mut Vec<Unvisited<'e>>,
+    stack: &mut Vec<ArgumentRead<'e>>,
     mut visit: impl FnMut(Precedent<'e>) -> Result<()>,
 ) -> Result<()> {
-    use functions::ArgumentReads;
-
-    stack.push(Unvisited::Expr(expr));
+    stack.push(ArgumentRead::Value(expr));
     while let Some(next) = stack.pop() {
         let expr = match next {
-            Unvisited::Expr(expr) => expr,
-            Unvisited::Precedent(precedent) => {
-                visit(precedent)?;
+            ArgumentRead::Value(expr) => expr,
+            ArgumentRead::Cells {
+                origin,
+                area,
+                certain,
+            } => {
+                let sheet = origin.sheet.as_deref();
+                visit(if certain {
+                    Precedent::Range(sheet, area)
+                } else {
+                    Precedent::Selection(sheet, area)
+                })?;
                 continue;
             }
         };
@@ -2489,31 +2492,15 @@ fn visit_precedents<'e>(
                     visit(Precedent::Range(start.sheet.as_deref(), area))?;
                 }
             }
-            Expr::Function { name, args } => match functions::argument_reads(name, args) {
-                ArgumentReads::Values => stack.extend(args.iter().rev().map(Unvisited::Expr)),
-                ArgumentReads::Position => {
-                    let first = stack.len();
-                    if let [arg] = args.as_slice() {
-                        functions::lookup::index_numbers(arg, |number| {
-                            stack.push(Unvisited::Expr(number));
-                        });
-                    }
-                    stack[first..].reverse();
-                }
-                ArgumentReads::Resized(area) => {
-                    if let Some((origin, area)) = area {
-                        let values = Precedent::Range(origin.sheet.as_deref(), area);
-                        stack.push(Unvisited::Precedent(values));
-                    }
-                    stack.extend(args[..2].iter().rev().map(Unvisited::Expr));
-                }
-            },
+            Expr::Function { name, args } => {
+                functions::reads::push_argument_reads(name, args, stack);
+            }
             Expr::BinaryOp { left, right, .. } => {
-                stack.push(Unvisited::Expr(right));
-                stack.push(Unvisited::Expr(left));
+                stack.push(ArgumentRead::Value(right));
+                stack.push(ArgumentRead::Value(left));
             }
             Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
-                stack.push(Unvisited::Expr(operand));
+                stack.push(ArgumentRead::Value(operand));
             }
             _ => {}
         }
@@ -2521,7 +2508,18 @@ fn visit_precedents<'e>(
     Ok(())
 }
 
-/// Call `visit` with the index of every formula cell whose value `expr` needs.
+/// Which formula cells a formula has to follow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// Every one that it may read.
+    Possible,
+    /// Those that it names. It reads the cells of a [`Precedent::Selection`]
+    /// whether they are calculated or not.
+    Certain,
+}
+
+/// Call `visit` with the index of every formula cell that `expr` has to
+/// follow, and return whether it holds a [`Precedent::Selection`].
 ///
 /// When `budget` is set, dependency work is charged before it is done: one
 /// unit per single-cell reference and per range, plus one per formula column
@@ -2531,17 +2529,25 @@ fn visit_precedents<'e>(
 /// `current_index` is the entry of `index` for the sheet of the formula.
 fn visit_formula_dependencies<'e>(
     expr: &'e Expr,
-    stack: &mut Vec<Unvisited<'e>>,
+    stack: &mut Vec<ArgumentRead<'e>>,
+    follow: Follow,
     current_index: Option<&SheetFormulaIndex>,
     index: &HashMap<&str, SheetFormulaIndex>,
     budget: Option<&FormulaBudget>,
     mut visit: impl FnMut(u32),
-) -> Result<()> {
+) -> Result<bool> {
     let sheet_index = |sheet: Option<&str>| match sheet {
         Some(sheet) => index.get(sheet),
         None => current_index,
     };
+    let mut selects = false;
     visit_precedents(expr, stack, |precedent| {
+        if matches!(precedent, Precedent::Selection(..)) {
+            selects = true;
+            if follow == Follow::Certain {
+                return Ok(());
+            }
+        }
         if let Some(budget) = budget {
             budget.charge_dependency_edges(1)?;
         }
@@ -2551,7 +2557,7 @@ fn visit_formula_dependencies<'e>(
                     visit(found);
                 }
             }
-            Precedent::Range(sheet, area) => {
+            Precedent::Range(sheet, area) | Precedent::Selection(sheet, area) => {
                 let Some(sheet_index) = sheet_index(sheet) else {
                     return Ok(());
                 };
@@ -2576,7 +2582,8 @@ fn visit_formula_dependencies<'e>(
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(selects)
 }
 
 /// Order workbook formula cells so that each one follows every formula cell
@@ -2588,18 +2595,68 @@ fn visit_formula_dependencies<'e>(
 /// [`FormulaLimits::operation_dependency_edges`](crate::formula::FormulaLimits::operation_dependency_edges),
 /// and each push to and pop from the ready queue as one queue operation.
 /// Formulas ready at the same time come out by `(sheet name, row, column)`.
-/// Cycles and duplicate coordinates return [`Error::CircularReference`].
+///
+/// A formula follows every cell among which an INDEX call selects during the
+/// calculation. Where that alone makes a cycle, the formulas without a place in
+/// the order follow the cells that they name, those with such a call as late as
+/// possible: when one reads a cell before its turn, the evaluator calculates
+/// that cell, or finds the cycle if there is one. Any other cycle and duplicate
+/// coordinates return [`Error::CircularReference`].
 pub(crate) fn order_formula_cells(
     formula_cells: &[(CellCoord, Expr)],
     budget: &FormulaBudget,
 ) -> Result<Vec<usize>> {
     let count = formula_cells.len();
-    let cycle = || Error::CircularReference {
+    let cell = |idx: usize| &formula_cells[idx];
+    let (mut order, selects) = order_cells(count, cell, Follow::Possible, budget)?;
+    if order.len() == count {
+        return Ok(order);
+    }
+    if !selects {
+        return Err(ordering_cycle());
+    }
+
+    let mut is_ordered: Vec<bool> = Vec::new();
+    is_ordered
+        .try_reserve_exact(count)
+        .map_err(|_| ordering_allocation_error())?;
+    is_ordered.resize(count, false);
+    for &idx in &order {
+        is_ordered[idx] = true;
+    }
+    let mut rest: Vec<usize> = Vec::new();
+    rest.try_reserve_exact(count - order.len())
+        .map_err(|_| ordering_allocation_error())?;
+    rest.extend((0..count).filter(|&idx| !is_ordered[idx]));
+    let cell = |position: usize| &formula_cells[rest[position]];
+    let (tail, _) = order_cells(rest.len(), cell, Follow::Certain, budget)?;
+    if tail.len() != rest.len() {
+        return Err(ordering_cycle());
+    }
+    order.extend(tail.into_iter().map(|position| rest[position]));
+    Ok(order)
+}
+
+fn ordering_cycle() -> Error {
+    Error::CircularReference {
         cell: "multiple cells".to_string(),
-    };
+    }
+}
+
+/// One run of [`order_formula_cells`] over the `count` formula cells that
+/// `formula_cell` returns by position. Returns the positions of the cells that
+/// have a place in the order, and whether a formula holds a
+/// [`Precedent::Selection`]. Cells on and behind a cycle have no place.
+fn order_cells<'c>(
+    count: usize,
+    formula_cell: impl Fn(usize) -> &'c (CellCoord, Expr),
+    follow: Follow,
+    budget: &FormulaBudget,
+) -> Result<(Vec<usize>, bool)> {
+    let formula_cells = || (0..count).map(&formula_cell).enumerate();
 
     let mut by_sheet: HashMap<&str, Vec<(u32, u32, u32)>> = HashMap::new();
-    for (idx, (coord, _)) in formula_cells.iter().enumerate() {
+    for (idx, (coord, _)) in formula_cells() {
         let idx = u32::try_from(idx)
             .map_err(|_| Error::Internal("too many formula cells to order".to_string()))?;
         let cells = by_sheet.entry(coord.sheet.as_str()).or_default();
@@ -2618,7 +2675,7 @@ pub(crate) fn order_formula_cells(
             .windows(2)
             .any(|pair| (pair[0].0, pair[0].1) == (pair[1].0, pair[1].1))
         {
-            return Err(cycle());
+            return Err(ordering_cycle());
         }
         let mut columns = Vec::new();
         let mut start = 0;
@@ -2646,11 +2703,19 @@ pub(crate) fn order_formula_cells(
         .map_err(|_| ordering_allocation_error())?;
     offsets.resize(count + 1, 0);
     let mut stack = Vec::new();
+    // The formulas that skip a selection, when they have to come late.
+    let mut is_late: Vec<bool> = Vec::new();
+    if follow == Follow::Certain {
+        is_late
+            .try_reserve_exact(count)
+            .map_err(|_| ordering_allocation_error())?;
+    }
+    let mut any_selects = false;
     // The formulas of a sheet are listed together, so its index is looked up
     // once.
     let mut sheet = "";
     let mut sheet_index = None;
-    for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+    for (idx, (coord, expr)) in formula_cells() {
         let mut found = 0usize;
         if idx == 0 || coord.sheet != sheet {
             sheet = &coord.sheet;
@@ -2660,7 +2725,19 @@ pub(crate) fn order_formula_cells(
             offsets[dependency as usize + 1] += 1;
             found += 1;
         };
-        visit_formula_dependencies(expr, &mut stack, sheet_index, &index, Some(budget), visit)?;
+        let selects = visit_formula_dependencies(
+            expr,
+            &mut stack,
+            follow,
+            sheet_index,
+            &index,
+            Some(budget),
+            visit,
+        )?;
+        any_selects |= selects;
+        if follow == Follow::Certain {
+            is_late.push(selects);
+        }
         in_degree[idx] = found;
     }
     for idx in 0..count {
@@ -2675,7 +2752,7 @@ pub(crate) fn order_formula_cells(
         .map_err(|_| ordering_allocation_error())?;
     dependents.resize(edge_count, 0);
     let mut cursor = offsets.clone();
-    for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+    for (idx, (coord, expr)) in formula_cells() {
         // The first pass found no reference to a formula cell.
         if in_degree[idx] == 0 {
             continue;
@@ -2690,7 +2767,7 @@ pub(crate) fn order_formula_cells(
             dependents[*slot] = dependent;
             *slot += 1;
         };
-        visit_formula_dependencies(expr, &mut stack, sheet_index, &index, None, visit)?;
+        visit_formula_dependencies(expr, &mut stack, follow, sheet_index, &index, None, visit)?;
     }
     drop(cursor);
     drop(index);
@@ -2702,8 +2779,12 @@ pub(crate) fn order_formula_cells(
         .map_err(|_| ordering_allocation_error())?;
     by_rank.extend(0..count as u32);
     by_rank.sort_unstable_by(|&a, &b| {
-        let (a, b) = (&formula_cells[a as usize].0, &formula_cells[b as usize].0);
-        (a.sheet.as_str(), a.row, a.col).cmp(&(b.sheet.as_str(), b.row, b.col))
+        let key = |idx: u32| {
+            let coord = &formula_cell(idx as usize).0;
+            (coord.sheet.as_str(), coord.row, coord.col)
+        };
+        let late = |idx: u32| is_late.get(idx as usize);
+        late(a).cmp(&late(b)).then_with(|| key(a).cmp(&key(b)))
     });
     let mut rank: Vec<u32> = Vec::new();
     rank.try_reserve_exact(count)
@@ -2741,10 +2822,7 @@ pub(crate) fn order_formula_cells(
             }
         }
     }
-    if sorted.len() != count {
-        return Err(cycle());
-    }
-    Ok(sorted)
+    Ok((sorted, any_selects))
 }
 
 /// Build a dependency graph from formula cells.
@@ -2807,7 +2885,7 @@ fn extract_cell_refs(
                 };
                 (sheet, area)
             }
-            Precedent::Range(sheet, area) => (sheet, area),
+            Precedent::Range(sheet, area) | Precedent::Selection(sheet, area) => (sheet, area),
         };
         let sheet = sheet.unwrap_or(current_sheet);
         budget.charge_dependency_edges(area.len())?;
@@ -3178,6 +3256,27 @@ mod tests {
         let error = order_formula_cells(&cells, &edge_limits(5)).unwrap_err();
         let metadata = error.resource_metadata().unwrap();
         assert_eq!((metadata.limit(), metadata.observed()), (5, 6));
+    }
+
+    #[test]
+    fn formulas_with_a_selection_on_a_cycle_come_as_late_as_possible() {
+        // A1 and B1 are among the cells that INDEX selects from, so nothing can
+        // be first. B2 has to follow A1 but not B1.
+        let cells = parsed_formula_cells(&[
+            (1, 1, "SUM(INDEX(A1:B9,C1))"),
+            (2, 1, "SUM(INDEX(A1:B9,C2))+C3"),
+            (2, 2, "A1*2"),
+            (3, 3, "1"),
+        ]);
+        // Two operations for each formula, as in an order without a cycle.
+        let order = order_formula_cells(&cells, &queue_limits(8)).unwrap();
+        assert_eq!(order, [3, 0, 2, 1]);
+        assert!(order_formula_cells(&cells, &queue_limits(7)).is_err());
+
+        // The numbers of INDEX are certain.
+        let cells = parsed_formula_cells(&[(1, 1, "SUM(INDEX(A1:B9,B1))"), (2, 1, "A1")]);
+        let result = order_formula_cells(&cells, &FormulaBudget::secure_calculation());
+        assert!(matches!(result, Err(Error::CircularReference { .. })));
     }
 
     #[test]

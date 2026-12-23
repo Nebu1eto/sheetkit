@@ -30,8 +30,9 @@ impl Workbook {
             .content_types
             .overrides
             .iter_mut()
-            .find(|entry| entry.part_name == "/xl/workbook.xml")
+            .find(|entry| entry.part_name.eq_ignore_ascii_case("/xl/workbook.xml"))
         {
+            entry.part_name = "/xl/workbook.xml".to_string();
             entry.content_type = format.content_type().to_string();
         }
         let body = self.workbook_part_body(plan, slicers)?;

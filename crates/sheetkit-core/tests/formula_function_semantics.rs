@@ -115,6 +115,8 @@ fn index_counts_along_a_row_vector_and_selects_whole_rows_and_columns() {
             ("SUM(INDEX(A1:B5,2,))", number(22.0)),
             ("SUM(INDEX(A1:B5,0,0))", number(165.0)),
             ("SUM(INDEX(A1:A5,0))", number(15.0)),
+            ("SUM(_xlfn.INDEX(A1:B5,0,2))", number(150.0)),
+            ("ROW(_xlfn._xlws.index(A1:B5,4,1))", number(4.0)),
             ("SUM(index(INDEX(A1:B5,0,2),3))", number(30.0)),
             ("SUM(INDEX(INDEX(A1:B5,0,2),0,1),1)", number(151.0)),
             // Cells reached through INDEX are references, not typed values.

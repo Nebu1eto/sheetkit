@@ -872,10 +872,13 @@ impl Workbook {
 
         if let Some(names) = &mut self.workbook_xml.defined_names {
             for name in &mut names.defined_names {
-                let holder = match name.name.as_str() {
-                    "_xlnm.Print_Area" => Holder::PrintArea,
-                    "_xlnm.Print_Titles" => Holder::PrintTitles,
-                    _ => Holder::DefinedName,
+                let is = |builtin| crate::defined_names::defined_names_equal(&name.name, builtin);
+                let holder = if is("_xlnm.Print_Area") {
+                    Holder::PrintArea
+                } else if is("_xlnm.Print_Titles") {
+                    Holder::PrintTitles
+                } else {
+                    Holder::DefinedName
                 };
                 let owner = name.local_sheet_id.map(|id| id as usize);
                 walk.visit(holder, RefKind::Formula, owner, &mut name.value)?;

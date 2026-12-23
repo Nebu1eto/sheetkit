@@ -9,7 +9,8 @@ use crate::error::Error;
 use crate::formula::ast::Expr;
 use crate::formula::budget::FormulaBudget;
 use crate::formula::eval::{
-    build_dependency_graph_from_parsed_with_budget, CellCoord, CellDataProvider, Evaluator,
+    build_dependency_graph_from_parsed_with_budget, coerce_to_number, CellCoord, CellDataProvider,
+    Evaluator,
 };
 use crate::formula::functions;
 use crate::formula::parser::parse_formula;
@@ -69,18 +70,53 @@ impl Rng {
         format!("{}:{}{}", self.cell(), self.column(), 1 + self.below(6))
     }
 
-    /// An argument that is a reference: a cell, a range or an INDEX call.
+    /// An argument that is a reference: a cell, a range or an INDEX call, whose
+    /// row and column numbers are constants or come from cells.
     fn reference(&mut self) -> String {
-        match self.below(6) {
+        match self.below(7) {
             0 | 1 => self.cell(),
             2 | 3 => self.range(),
-            4 => format!(
-                "INDEX({},{},{})",
-                self.range(),
-                self.below(3),
-                self.below(3)
-            ),
-            _ => format!("INDEX(INDEX({},0,1),{})", self.range(), self.cell()),
+            4 => self.fixed_selection(),
+            5 => {
+                let table = self.range();
+                self.selection(&table)
+            }
+            _ => {
+                let table = self.range();
+                let inner = self.selection(&table);
+                self.selection(&inner)
+            }
+        }
+    }
+
+    /// An INDEX call with constants.
+    fn fixed_selection(&mut self) -> String {
+        let table = self.range();
+        let (row, col) = (self.below(3), self.below(3));
+        match self.below(4) {
+            0 => format!("INDEX({table},{row})"),
+            1 => format!("INDEX(INDEX({table},0,{col}),{row},)"),
+            _ => format!("INDEX({table},{row},{col})"),
+        }
+    }
+
+    /// An INDEX call over `table` with any numbers.
+    fn selection(&mut self, table: &str) -> String {
+        let first = self.index_number();
+        match self.below(3) {
+            0 => format!("INDEX({table},{first})"),
+            _ => format!("INDEX({table},{first},{})", self.index_number()),
+        }
+    }
+
+    fn index_number(&mut self) -> String {
+        match self.below(9) {
+            0..=2 => self.below(4).to_string(),
+            3 => ["", "-1", "-0.5", "(+2)", "TRUE", "\"1\""][self.below(6) as usize].to_string(),
+            4 | 5 => self.cell(),
+            6 => format!("{}+1", self.cell()),
+            7 => "ROW(A2)".to_string(),
+            _ => format!("ROWS({})-1", self.range()),
         }
     }
 
@@ -158,36 +194,55 @@ fn ordered_cells(expr: &Expr) -> BTreeSet<Cell> {
         .collect()
 }
 
-/// The cells that evaluating `expr` reads, over the values of `seed`.
-fn read_cells(expr: &Expr, seed: u64) -> BTreeSet<Cell> {
+/// The value of `expr` over the values of `seed`, or `None` past a limit, and
+/// the cells that evaluating it reads.
+fn evaluate(expr: &Expr, seed: u64) -> (Option<CellValue>, BTreeSet<Cell>) {
     let provider = Recorder {
         seed,
         reads: RefCell::default(),
     };
     let mut evaluator = Evaluator::new(&provider);
     evaluator.set_position(3, 3);
-    match evaluator.eval_expr(expr) {
-        Ok(_) | Err(Error::ResourceLimitExceeded(_)) => {}
+    let value = match evaluator.eval_expr(expr) {
+        Ok(value) => Some(value),
+        Err(Error::ResourceLimitExceeded(_)) => None,
         Err(error) => panic!("{expr:?}: {error}"),
-    }
-    provider.reads.into_inner()
+    };
+    (value, provider.reads.into_inner())
 }
 
-/// Whether `expr` holds a SUMIF or AVERAGEIF call whose value range depends on
-/// the numbers of an INDEX call.
-fn selects_a_value_range(expr: &Expr) -> bool {
+/// Whether `expr` holds a SUMIF or AVERAGEIF call with an INDEX call of which a
+/// row or column number is no constant and 0 over the values of `seed`. Only
+/// such a number may select a larger shape than the order expects.
+fn computes_a_whole_line(expr: &Expr, seed: u64) -> bool {
+    let is_computed_zero = |number: &Expr| {
+        functions::reads::constant(number).is_none()
+            && evaluate(number, seed).0.is_some_and(|value| {
+                coerce_to_number(&value).is_ok_and(|number| number.trunc() == 0.0)
+            })
+    };
+    let selects = |mut arg: &Expr| {
+        while let Some(args) = functions::lookup::index_arguments(arg) {
+            if args[1..].iter().any(is_computed_zero) {
+                return true;
+            }
+            arg = &args[0];
+        }
+        false
+    };
     match expr {
         Expr::Function { name, args } => {
-            let selected = |index| functions::lookup::is_selected_range(&args[index]);
             matches!(name.as_str(), "AVERAGEIF" | "SUMIF")
                 && args.len() == 3
-                && (selected(0) || selected(2))
-                || args.iter().any(selects_a_value_range)
+                && (selects(&args[0]) || selects(&args[2]))
+                || args.iter().any(|arg| computes_a_whole_line(arg, seed))
         }
         Expr::BinaryOp { left, right, .. } => {
-            selects_a_value_range(left) || selects_a_value_range(right)
+            computes_a_whole_line(left, seed) || computes_a_whole_line(right, seed)
         }
-        Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => selects_a_value_range(operand),
+        Expr::UnaryOp { operand, .. } | Expr::Paren(operand) => {
+            computes_a_whole_line(operand, seed)
+        }
         _ => false,
     }
 }
@@ -204,6 +259,7 @@ fn formulas_follow_every_cell_that_a_function_reads() {
     let names = function_names();
     let mut failures = Vec::new();
     let mut reads = 0;
+    let mut whole_lines = 0;
     for seed in 0..seeds() {
         for (index, name) in names.iter().enumerate() {
             for count in 0..=6 {
@@ -213,10 +269,15 @@ fn formulas_follow_every_cell_that_a_function_reads() {
                     _ => rng.argument(&names, 1),
                 });
                 let expr = parse_formula(&formula).unwrap();
-                let read = read_cells(&expr, seed);
+                let read = evaluate(&expr, seed).1;
                 reads += read.len() as u64;
                 let ordered = ordered_cells(&expr);
-                if !read.is_subset(&ordered) && !selects_a_value_range(&expr) {
+                if !read.is_subset(&ordered) {
+                    // `calculate_all` calculates those cells when they are read.
+                    if computes_a_whole_line(&expr, seed) {
+                        whole_lines += 1;
+                        continue;
+                    }
                     let missed: Vec<_> = read.difference(&ordered).collect();
                     failures.push(format!("{formula} reads {missed:?}"));
                 }
@@ -225,6 +286,7 @@ fn formulas_follow_every_cell_that_a_function_reads() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(reads > 100 * seeds(), "{reads}");
+    assert!(whole_lines < seeds(), "{whole_lines}");
 }
 
 /// A cell that is never read would only make cycles of formulas without one.
@@ -267,18 +329,25 @@ fn functions_over_ranges_follow_no_other_cells() {
         for case in 0..seeds() {
             let mut rng = Rng(case * 1_000 + index as u64);
             let position = matches!(name, "COLUMN" | "COLUMNS" | "ROW" | "ROWS");
-            let formula = rng.call_of(name, count, |rng| match rng.below(2) {
+            let formula = rng.call_of(name, count, |rng| match rng.below(3) {
                 _ if position => rng.reference(),
                 0 => rng.cell(),
+                1 => rng.fixed_selection(),
                 _ => rng.range(),
             });
             let expr = parse_formula(&formula).unwrap();
             let mut unread = ordered_cells(&expr);
+            let mut fails = true;
             for seed in 0..20 {
-                let read = read_cells(&expr, seed);
+                let (value, read) = evaluate(&expr, seed);
+                fails &= matches!(value, Some(CellValue::Error(code)) if code != "#DIV/0!");
                 unread.retain(|cell| !read.contains(cell));
             }
-            assert!(unread.is_empty(), "{formula} does not read {unread:?}");
+            // A constant outside the table of INDEX ends the call early.
+            assert!(
+                unread.is_empty() || fails,
+                "{formula} does not read {unread:?}"
+            );
         }
     }
 }

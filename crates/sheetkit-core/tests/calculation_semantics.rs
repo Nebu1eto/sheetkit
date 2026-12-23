@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
 use sheetkit_core::formula::FormulaLimits;
@@ -236,7 +238,8 @@ fn a_cycle_beside_a_position_function_is_reported() {
         "ROWS(A1:A5)+SUM(A1:A5)",
         "ROW(INDEX(A1:A5,A5))",
         "COLUMNS(INDEX(INDEX(A1:B5,0,A5),1))",
-        "SUM(INDEX(A1:A5,2))",
+        "SUM(INDEX(A1:A5,5))",
+        "INDEX(A1:A5,2)",
         "ADDRESS(A5,1)",
         "ROW(A1)+B5",
     ] {
@@ -392,14 +395,18 @@ fn sheet_names_match_in_any_case_and_missing_sheets_are_ref_errors() {
 /// cells that this adds are precedents like the written ones.
 #[test]
 fn conditional_sums_follow_the_cells_that_they_read() {
-    // Each reads B2, most of them without naming it. The INDEX calls select the shape or the place only while
-    // the formula is evaluated.
+    // Each reads B2, most of them without naming it. E1 is blank: the calls that use it select the shape or the
+    // place only while the formula is evaluated.
     for call in [
         "(C1:C2,1,B1)",
         "(C1:C2,1,Sheet1!B1)",
         "(INDEX(C1:D2,0,1),1,B1)",
         "(INDEX(INDEX(C1:D2,0,1),0,1),1,B1:B1)",
         "(C1:C2,1,INDEX(B1:B1,1))",
+        "(INDEX(C1:D2,0,E1+1),1,B1)",
+        "(INDEX(C1:C2,E1,1),1,B1)",
+        "(C1:C2,1,INDEX(A1:B1,E1+2))",
+        "(INDEX(A1:C2,0,E1+3),1,INDEX(A1:B2,E1,E1+2))",
         "(D2:D3,1,B2:B9)",
     ] {
         for function in ["SUMIF", "AVERAGEIF"] {
@@ -448,6 +455,13 @@ fn conditional_sums_are_cycles_only_over_the_cells_that_they_read() {
         "AVERAGEIF(C1:C2,1,B1)",
         "SUMIF(INDEX(C1:C2,0,1),1,B1)",
         "SUMIF(C1:C2,1,INDEX(A1:B1,2))",
+        // The branch that is not taken counts, as without INDEX.
+        "IF(FALSE,SUMIF(C1:C2,1,INDEX(B1:B1,1)),0)",
+        // They read B2 only because of what the cells hold.
+        "SUMIF(INDEX(C1:D2,0,C1),1,B1)",
+        "SUMIF(INDEX(C1:C2,A1,1),1,B1)",
+        "SUMIF(C1:C2,1,INDEX(A1:B1,C1+1))",
+        "SUM(INDEX(A1:B2,C1+1,2))",
     ] {
         let result = calculate("B2", formula);
         assert!(
@@ -455,8 +469,170 @@ fn conditional_sums_are_cycles_only_over_the_cells_that_they_read() {
             "{formula}: {result:?}"
         );
     }
-    let sum = calculate("D4", "SUMIF(C1:C2,1,D1:D9)").unwrap();
-    assert_eq!(sum, Some(number(7.0)));
+    // None of them reads D4, which all of them name.
+    for formula in [
+        "SUMIF(C1:C2,1,D1:D9)",
+        "SUMIF(INDEX(C1:C2,0,1),1,D1:D9)",
+        "AVERAGEIF(INDEX(INDEX(C1:D2,0,0),,TRUE),1,D1:D9)",
+        "SUMIF(C1:C2,1,INDEX(D1:D9,1))",
+        "SUMIF(INDEX(C1:C9,-(-1)),1,INDEX(C1:D9,1,2))",
+        "SUMIF(INDEX(C1:C2,0,C1),1,D1:D9)",
+        "SUMIF(C1:C2,1,INDEX(D1:D9,C1))",
+        "SUM(INDEX(D1:D9,1))",
+        "SUM(INDEX(D1:D9,C1))",
+        "MAX(INDEX(C1:D9,C1,0))",
+        "VLOOKUP(1,INDEX(C1:D9,1,0),2,FALSE)",
+        "SUM(_xlfn.INDEX(D1:D9,1))",
+        "SUM(INDEX(D1:D9,1),IFERROR(SUM(INDEX(D1:D9,10)),0))",
+        "IF(C1=1,SUM(INDEX(D1:D9,C1)),SUM(INDEX(D1:D9,C1+3)))",
+        // The first argument is an error, so nothing is added.
+        "IFERROR(SUMIF(INDEX(C1:D4,0,C1+8),1,D1),7)",
+    ] {
+        let sum = calculate("D4", formula);
+        assert_eq!(sum.unwrap(), Some(number(7.0)), "{formula}");
+    }
+}
+
+/// Whether `edges`, which list what each node reads, hold a cycle.
+fn has_cycle(edges: &BTreeMap<(u32, u32), Vec<(u32, u32)>>) -> bool {
+    let mut open = edges.clone();
+    loop {
+        let before = open.len();
+        let nodes: Vec<_> = open.keys().copied().collect();
+        open.retain(|_, reads| reads.iter().any(|read| nodes.contains(read)));
+        if open.is_empty() || open.len() == before {
+            return !open.is_empty();
+        }
+    }
+}
+
+/// INDEX calls over the whole block of formulas, the calling one included. The
+/// calculation must fail exactly when the cells that the formulas read make a
+/// cycle, and otherwise store values that follow from each other.
+#[test]
+fn index_calls_are_cycles_only_over_the_cells_that_they_select() {
+    const SIZE: u32 = 4;
+    /// xorshift64.
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, bound: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 32) % u64::from(bound)) as u32
+        }
+
+        /// `value` as a constant, a cell with a number or a cell with a formula.
+        fn number(&mut self, value: u32) -> String {
+            match self.below(3) {
+                0 => value.to_string(),
+                1 => format!("F{}", value + 1),
+                _ => format!("G{}", value + 1),
+            }
+        }
+
+        /// A formula and the cells of the block that it reads.
+        fn formula(&mut self) -> (String, Vec<(u32, u32)>) {
+            let (col, row) = (1 + self.below(SIZE), 1 + self.below(SIZE));
+            let (other_col, other_row) = (1 + self.below(SIZE), 1 + self.below(SIZE));
+            let (c, r) = (self.number(col), self.number(row));
+            let (c2, r2) = (self.number(other_col), self.number(other_row));
+            let all = self.number(0);
+            let one = self.number(1);
+            let other = name((other_col, other_row));
+            let lines = 1..=SIZE;
+            match self.below(8) {
+                0 | 1 => (format!("SUM(INDEX(A1:D4,{r},{c}))"), vec![(col, row)]),
+                2 => (
+                    format!("SUMIF(INDEX(A1:D4,{r},{c}),\">-1\",INDEX(A1:D4,{r2},{c2}))"),
+                    vec![(col, row), (other_col, other_row)],
+                ),
+                3 => (
+                    format!("SUMIF(INDEX(A1:D4,{all},{c}),\">-1\",INDEX(A1:D4,{one},{c2}))"),
+                    lines
+                        .flat_map(|row| [(col, row), (other_col, row)])
+                        .collect(),
+                ),
+                4 => (
+                    format!("SUMIF(INDEX(A1:D4,{r},{all}),\">-1\",INDEX(A1:D4,{r2},{one}))"),
+                    lines
+                        .flat_map(|col| [(col, row), (col, other_row)])
+                        .collect(),
+                ),
+                5 => (
+                    format!("SUMIF(INDEX(A1:D4,{all},{c}),\">-1\",{other})"),
+                    lines
+                        .flat_map(|line| [(col, line), (other_col, other_row + line - 1)])
+                        .collect(),
+                ),
+                6 => (format!("ROW(INDEX(A1:D4,{r},{c}))"), Vec::new()),
+                _ => (other, vec![(other_col, other_row)]),
+            }
+        }
+    }
+    fn name((col, row): (u32, u32)) -> String {
+        format!("{}{row}", ["A", "B", "C", "D"][col as usize - 1])
+    }
+
+    let cases = std::env::var("SHEETKIT_DIFF_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(25_u32);
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut cycles, mut calculated) = (0, 0);
+    for _ in 0..cases * 10 {
+        let mut wb = Workbook::new();
+        // F1:F5 hold 0 to 4 and G1:G5 the same as formulas.
+        for number in 0..=SIZE {
+            let row = number + 1;
+            wb.set_cell_value(SHEET, &format!("F{row}"), f64::from(number))
+                .unwrap();
+            wb.set_cell_formula(SHEET, &format!("G{row}"), "ROW()-1")
+                .unwrap();
+        }
+        let mut edges = BTreeMap::new();
+        let mut formulas = Vec::new();
+        for position in 0..SIZE * SIZE {
+            let position = (1 + position % SIZE, 1 + position / SIZE);
+            let cell = name(position);
+            if rng.below(3) > 0 {
+                let value = f64::from(rng.below(4));
+                wb.set_cell_value(SHEET, &cell, value).unwrap();
+                continue;
+            }
+            let (formula, reads) = rng.formula();
+            wb.set_cell_formula(SHEET, &cell, &formula).unwrap();
+            formulas.push((cell, formula));
+            edges.insert(position, reads);
+        }
+
+        let result = wb.calculate_all();
+        if has_cycle(&edges) {
+            cycles += 1;
+            assert!(
+                matches!(result, Err(Error::CircularReference { .. })),
+                "{formulas:?}: {result:?}"
+            );
+            continue;
+        }
+        calculated += 1;
+        assert!(result.is_ok(), "{formulas:?}: {result:?}");
+        let values: Vec<CellValue> = formulas
+            .iter()
+            .map(|(cell, _)| cached(&wb, cell).unwrap())
+            .collect();
+        for ((cell, _), value) in formulas.iter().zip(&values) {
+            wb.set_cell_value(SHEET, cell, value.clone()).unwrap();
+        }
+        for ((cell, formula), value) in formulas.iter().zip(&values) {
+            let result = wb.evaluate_formula(SHEET, formula).unwrap();
+            assert_eq!(result, *value, "{cell}: {formula} in {formulas:?}");
+        }
+    }
+    assert!(
+        cycles > cases && calculated > cases,
+        "{cycles} {calculated}"
+    );
 }
 
 /// `#NAME?` typed into a formula is an error value like any other; only a name

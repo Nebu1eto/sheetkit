@@ -14,6 +14,7 @@ pub mod information;
 pub mod logical;
 pub mod lookup;
 pub mod math;
+pub(crate) mod reads;
 pub mod statistical;
 pub mod text;
 
@@ -68,6 +69,19 @@ pub(crate) fn resolve_function(name: &str) -> Option<Builtin> {
         return builtin(strip_function_prefix(&name.to_ascii_uppercase()));
     }
     builtin(strip_function_prefix(name))
+}
+
+/// Whether `name` is INDEX, whose call stands for a range, in every spelling
+/// that [`resolve_function`] accepts.
+#[inline]
+pub(crate) fn is_index(name: &str) -> bool {
+    /// Kept out of line for the frames of the evaluator.
+    #[cold]
+    #[inline(never)]
+    fn is_prefixed_index(name: &str) -> bool {
+        strip_function_prefix(&name.to_ascii_uppercase()) == "INDEX"
+    }
+    name.eq_ignore_ascii_case("INDEX") || name.starts_with('_') && is_prefixed_index(name)
 }
 
 /// The built-in function `name`, given in uppercase and without a prefix.
@@ -324,39 +338,6 @@ pub(crate) fn range_parameter(name: &str, index: usize) -> Option<RangeParameter
         _ => return None,
     };
     reads_range.then_some(kind)
-}
-
-/// What a call of a function reads for its arguments.
-pub(crate) enum ArgumentReads<'e> {
-    /// The value of every argument, each on its own.
-    Values,
-    /// Nothing but the row and column numbers of an INDEX call: the function
-    /// uses the position and size of a reference. The cells need not be
-    /// calculated first and may include the cell of the formula.
-    Position,
-    /// The values of the first two arguments and, for the third one, the given
-    /// cells on the sheet of the given reference, or nothing.
-    Resized(Option<(&'e CellReference, CellArea)>),
-}
-
-/// How the function `name` (uppercase) reads `args` when it is called.
-pub(crate) fn argument_reads<'e>(name: &str, args: &'e [Expr]) -> ArgumentReads<'e> {
-    match (strip_function_prefix(name), args) {
-        ("COLUMN" | "COLUMNS" | "ROW" | "ROWS", _) => ArgumentReads::Position,
-        // The cells that an INDEX call selects are not known yet: the arguments
-        // count as written, and `calculate_all` calculates any other cell when
-        // the function reads it.
-        ("AVERAGEIF" | "SUMIF", [range, _, values])
-            if !lookup::is_selected_range(range) && !lookup::is_selected_range(values) =>
-        {
-            match value_area(values, range) {
-                Ok(None) => ArgumentReads::Values,
-                Ok(area) => ArgumentReads::Resized(area),
-                Err(_) => ArgumentReads::Resized(None),
-            }
-        }
-        _ => ArgumentReads::Values,
-    }
 }
 
 /// Whether the function `name` (uppercase) may return its argument `index` as
@@ -686,8 +667,7 @@ pub(crate) fn range_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
 ///
 /// Excel uses only the top-left cell of a reference there and gives it the
 /// shape of `criteria_range`, the first argument; INDEX calls in both must be
-/// resolved. Rows below the grid are left out, and so are columns beyond it
-/// when the shape has one row; otherwise such columns give #REF!.
+/// resolved.
 pub(crate) fn value_area<'e>(
     arg: &'e Expr,
     criteria_range: &Expr,
@@ -706,18 +686,25 @@ pub(crate) fn value_area<'e>(
         }
         _ => (1, 1),
     };
+    let area = resized_area(given, width, height)?;
+    Ok((area != given).then_some((start, area)))
+}
+
+/// The area of `width` by `height` cells from the top-left cell of `given`.
+/// Rows below the grid are left out, and so are columns beyond it when the area
+/// has one row; otherwise such columns give #REF!.
+pub(crate) fn resized_area(given: CellArea, width: u64, height: u64) -> Result<CellArea> {
     // Both ends stay far below the `u64` limit, and below `u32` once clamped.
     let last = |first: u32, count: u64| u64::from(first) + count.saturating_sub(1);
     let max_col = last(given.min_col, width);
     if max_col > u64::from(MAX_COLUMNS) && height > 1 {
         return Err(Error::FormulaError("#REF!".to_string()));
     }
-    let area = CellArea {
+    Ok(CellArea {
         max_col: max_col.min(u64::from(MAX_COLUMNS)) as u32,
         max_row: last(given.min_row, height).min(u64::from(MAX_ROWS)) as u32,
         ..given
-    };
-    Ok((area != given).then_some((start, area)))
+    })
 }
 
 /// The expression that SUMIF and AVERAGEIF read in place of `arg`, their
