@@ -2,9 +2,10 @@
 
 #![allow(dead_code)] // Each cargo-fuzz binary intentionally selects one shared entry point.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Write};
 
 use quick_xml::events::Event;
+use sheetkit_core::cell::CellValue;
 use sheetkit_core::formula::{
     parse_formula, CellSnapshot, Evaluator, FormulaBudget, FormulaLimits,
 };
@@ -50,11 +51,37 @@ pub fn exercise_zip_input(data: &[u8]) -> (Outcome, Outcome, Outcome) {
     );
     let eager = OpenOptions::new().read_mode(ReadMode::Eager);
     let lazy = OpenOptions::new().read_mode(ReadMode::Lazy);
+    let _ = exercise_calculation(data);
     (
         outcome(metadata),
         outcome(Workbook::open_from_buffer_with_options(data, &eager)),
         outcome(Workbook::open_from_buffer_with_options(data, &lazy)),
     )
+}
+
+/// The most work of one calculation of a mutated workbook.
+const CALCULATION_LIMITS: FormulaLimits = FormulaLimits {
+    operation_range_cells: 1 << 20,
+    operation_evaluation_steps: 1 << 20,
+    operation_output_bytes: 1 << 24,
+    ..FormulaLimits::secure_default()
+};
+
+/// Calculates every formula of a workbook that opens, saves it, and opens the result.
+pub fn exercise_calculation(data: &[u8]) -> Outcome {
+    let Ok(mut workbook) = Workbook::open_from_buffer(data) else {
+        return Outcome::Rejected;
+    };
+    if workbook
+        .calculate_all_with_limits(CALCULATION_LIMITS)
+        .is_err()
+    {
+        return Outcome::Rejected;
+    }
+    let Ok(saved) = workbook.save_to_buffer() else {
+        return Outcome::Rejected;
+    };
+    outcome(Workbook::open_from_buffer(&saved))
 }
 
 /// Exercises direct A1 parsing and worksheet XML deserialization.
@@ -146,6 +173,7 @@ pub fn exercise_formula_input(data: &[u8]) -> (Outcome, Outcome) {
     let Ok(text) = std::str::from_utf8(data) else {
         return (Outcome::Rejected, Outcome::Rejected);
     };
+    let _ = exercise_workbook_formula(text);
     let parsed = parse_formula(text);
     let parse_outcome = if parsed.is_ok() {
         Outcome::Accepted
@@ -161,6 +189,23 @@ pub fn exercise_formula_input(data: &[u8]) -> (Outcome, Outcome) {
     let provider = CellSnapshot::new("Sheet1".to_string());
     let mut evaluator = Evaluator::with_budget(&provider, budget);
     (parse_outcome, outcome(evaluator.eval_expr(&expression)))
+}
+
+/// Calculates a formula as a workbook does: as one value, as an array, and in a cell.
+/// Returns the value of evaluate_formula, or `None` for a failure.
+pub fn exercise_workbook_formula(text: &str) -> Option<CellValue> {
+    let mut workbook = Workbook::new();
+    for (cell, value) in [("A1", 1.5), ("A2", -2.0), ("B1", 45_000.0), ("C3", 1e300)] {
+        workbook
+            .set_cell_value("Sheet1", cell, value)
+            .expect("a number must be writable");
+    }
+    let value = workbook.evaluate_formula_with_limits("Sheet1", text, CALCULATION_LIMITS);
+    let _ = workbook.evaluate_formula_array_with_limits("Sheet1", text, CALCULATION_LIMITS);
+    if workbook.set_cell_formula("Sheet1", "E5", text).is_ok() {
+        let _ = workbook.calculate_all_with_limits(CALCULATION_LIMITS);
+    }
+    value.ok()
 }
 
 /// Exercises both transfer versions through the shared Rust decoder.
@@ -204,6 +249,11 @@ pub fn materialize_seed(seed: &[u8]) -> Vec<u8> {
     if text == "recipe:zip:misleading-declared-size" {
         return zip_with_misleading_declared_size();
     }
+    if let Some(kind) = text.strip_prefix("recipe:zip:formulas:") {
+        if let Some(package) = workbook_with_formulas(kind) {
+            return package;
+        }
+    }
     if let Some(value) = text.strip_prefix("recipe:xml:cell-ref:") {
         return worksheet_with_cell_ref(value).into_bytes();
     }
@@ -225,6 +275,30 @@ pub fn materialize_seed(seed: &[u8]) -> Vec<u8> {
                 .collect::<Vec<_>>()
                 .join("+")
                 .into_bytes();
+        }
+    }
+    if let Some(value) = text.strip_prefix("recipe:formula:arguments:") {
+        if let Ok(count) = value.parse::<usize>() {
+            let arguments = vec!["1"; count.min(257)];
+            return format!("SUM({})", arguments.join(",")).into_bytes();
+        }
+    }
+    if let Some(value) = text.strip_prefix("recipe:formula:lambdas:") {
+        // Functions inside each other, each one called.
+        if let Ok(count) = value.parse::<usize>() {
+            let count = count.min(129);
+            return format!("{}1{}", "LAMBDA(x,x+".repeat(count), ")(1)".repeat(count))
+                .into_bytes();
+        }
+    }
+    if let Some(value) = text.strip_prefix("recipe:formula:doubling-let:") {
+        // The text doubles with every name.
+        if let Ok(count) = value.parse::<usize>() {
+            let count = count.min(100);
+            let names: String = (1..=count)
+                .map(|index| format!("t{index}_,t{0}_&t{0}_,", index - 1))
+                .collect();
+            return format!("LET(t0_,\"x\",{names}LEN(t{count}_))").into_bytes();
         }
     }
     if text == "recipe:transfer:v1-max-cell-count" {
@@ -312,6 +386,121 @@ fn zip_with_misleading_declared_size() -> Vec<u8> {
         .expect("workbook ZIP must contain a central-directory entry");
     bytes[offset + 24..offset + 28].copy_from_slice(&u32::MAX.to_le_bytes());
     bytes
+}
+
+/// The cells of the workbook that a seed "recipe:zip:formulas:" names, or `None` for an
+/// unknown one.
+fn hostile_formula_cells(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "array-ranges-overlap" => {
+            r#"<row r="1"><c r="C1"><f t="array" ref="C1:C3">A1:A3*2</f></c><c r="D1"><f t="array" ref="C1:D9">1+1</f></c></row><row r="2"><c r="C2"><f t="array" ref="C2:C4">C1:C3+1</f></c></row>"#
+        }
+        "array-range-reversed" => {
+            r#"<row r="1"><c r="C1"><f t="array" ref="D3:C1">ROW()</f></c></row><row r="5"><c r="E5"><f t="array" ref="E5:A1">1+1</f></c></row>"#
+        }
+        "array-range-outside-grid" => {
+            r#"<row r="1"><c r="C1"><f t="array" ref="C1:XFE1048577">1+1</f></c><c r="D1"><f t="array" ref="A0:B-1">1+1</f></c><c r="E1"><f t="array" ref="">1+1</f></c></row>"#
+        }
+        "dynamic-array-without-metadata" => {
+            r#"<row r="1"><c r="C1" cm="1"><f t="array" ref="C1:C3">_xlfn.SEQUENCE(3)</f></c><c r="D1" cm="4294967295" vm="4294967295"><f t="array" ref="D1">_xlfn.SEQUENCE(3)</f></c></row>"#
+        }
+        "names-in-a-cycle" => {
+            r#"<row r="1"><c r="C1"><f>LoopA</f></c><c r="D1"><f>Itself</f></c><c r="E1"><f>Grow8</f></c><c r="F1"><f>Endless(1)</f></c></row>"#
+        }
+        "table-with-broken-range" => {
+            r#"<row r="5"><c r="C5"><f>SUM(Broken[Qty])</f></c><c r="D5"><f>ROWS(Broken[#All])</f></c><c r="E5"><f>Broken[[#Totals],[Item]]</f></c></row>"#
+        }
+        _ => return None,
+    })
+}
+
+/// Names that lead back to themselves, or whose text doubles with every name.
+const HOSTILE_NAMES: [(&str, &str); 12] = [
+    ("Endless", "_xlfn.LAMBDA(_xlpm.n,Endless(_xlpm.n+1))"),
+    ("Grow1", "1+1"),
+    ("Grow2", "Grow1+Grow1"),
+    ("Grow3", "Grow2+Grow2"),
+    ("Grow4", "Grow3+Grow3"),
+    ("Grow5", "Grow4+Grow4"),
+    ("Grow6", "Grow5+Grow5"),
+    ("Grow7", "Grow6+Grow6"),
+    ("Grow8", "Grow7+Grow7"),
+    ("Itself", "Itself"),
+    ("LoopA", "LoopB+1"),
+    ("LoopB", "LoopA+1"),
+];
+
+/// A workbook with the cells of [`hostile_formula_cells`], and with the names or the
+/// table that they use.
+fn workbook_with_formulas(kind: &str) -> Option<Vec<u8>> {
+    use sheetkit_core::table::{TableColumn, TableConfig};
+
+    let cells = hostile_formula_cells(kind)?;
+    let mut workbook = Workbook::new();
+    if kind == "table-with-broken-range" {
+        let column = |name: &str| TableColumn {
+            name: name.to_string(),
+            totals_row_function: None,
+            totals_row_label: None,
+        };
+        let table = TableConfig {
+            name: "Broken".to_string(),
+            display_name: "Broken".to_string(),
+            range: "A1:B3".to_string(),
+            columns: vec![column("Item"), column("Qty")],
+            ..TableConfig::default()
+        };
+        workbook
+            .add_table("Sheet1", &table)
+            .expect("the corpus table must be valid");
+    }
+    let package = workbook
+        .save_to_buffer()
+        .expect("the corpus workbook must serialize");
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(package)).expect("the corpus workbook must be a ZIP");
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .expect("corpus ZIP entry must be readable");
+        let mut text = String::new();
+        entry
+            .read_to_string(&mut text)
+            .expect("corpus parts must be UTF-8");
+        match entry.name() {
+            "xl/worksheets/sheet1.xml" => {
+                let start = text.find("<sheetData").expect("a worksheet has cells");
+                let end = ["</sheetData>", "<sheetData/>"]
+                    .into_iter()
+                    .find_map(|end| Some(text.find(end)? + end.len()))
+                    .expect("sheetData must end");
+                text.replace_range(start..end, &format!("<sheetData>{cells}</sheetData>"));
+            }
+            "xl/workbook.xml" if kind == "names-in-a-cycle" => {
+                let names: String = HOSTILE_NAMES
+                    .iter()
+                    .map(|(name, text)| {
+                        format!("<definedName name=\"{name}\">{text}</definedName>")
+                    })
+                    .collect();
+                let names = format!("</sheets><definedNames>{names}</definedNames>");
+                text = text.replace("</sheets>", &names);
+            }
+            name if name.starts_with("xl/tables/") => {
+                text = text.replace("ref=\"A1:B3\"", "ref=\"B9:A0\"");
+            }
+            _ => {}
+        }
+        writer
+            .start_file(entry.name(), SimpleFileOptions::default())
+            .expect("bounded corpus ZIP entry must serialize");
+        writer
+            .write_all(text.as_bytes())
+            .expect("bounded corpus ZIP entry must serialize");
+    }
+    let package = writer.finish().expect("bounded corpus ZIP must finish");
+    Some(package.into_inner())
 }
 
 fn worksheet_with_cell_ref(cell_ref: &str) -> String {

@@ -1,0 +1,1 @@
+SUM(MAP(EXPAND(1,900,2,1),LAMBDA(x,x+1)))

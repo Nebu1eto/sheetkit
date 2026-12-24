@@ -21,6 +21,9 @@ use std::sync::OnceLock;
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::workbook::{AuxParts, OpenOptions, ReadMode, Workbook, WorkbookFormat};
 
+#[path = "fuzz_formula.rs"]
+mod fuzz_formula;
+
 /// Size limits that turn the mutation operators into hostile shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
@@ -2102,6 +2105,44 @@ fn text_argument(plan: &mut Plan<'_>, profile: &Profile) -> String {
     }
 }
 
+/// Writes formulas of the grammar in "fuzz_formula.rs" to the sheet and calculates
+/// them, on their own and with the workbook.
+fn write_random_formulas(wb: &mut Workbook, sheet: &str, plan: &mut Plan<'_>, trace: &mut Trace) {
+    use sheetkit_core::formula::FormulaLimits;
+
+    let limits = FormulaLimits {
+        operation_range_cells: 1 << 20,
+        operation_evaluation_steps: 1 << 20,
+        operation_output_bytes: 1 << 24,
+        ..FormulaLimits::secure_default()
+    };
+    for cell in ["W1", "W2", "W3"] {
+        let is_local = plan.flag();
+        let mut below = |bound: usize| plan.below(bound);
+        let formula = fuzz_formula::Formulas::new(&mut below, 40, is_local).expression(4);
+        let _ = call!(
+            trace,
+            "evaluate_formula_with_limits",
+            wb.evaluate_formula_with_limits(sheet, &formula, limits)
+        );
+        let _ = call!(
+            trace,
+            "evaluate_formula_array_with_limits",
+            wb.evaluate_formula_array_with_limits(sheet, &formula, limits)
+        );
+        let _ = call!(
+            trace,
+            "set_cell_formula",
+            wb.set_cell_formula(sheet, cell, &formula)
+        );
+    }
+    let _ = call!(
+        trace,
+        "calculate_all_with_limits",
+        wb.calculate_all_with_limits(limits)
+    );
+}
+
 /// Runs mutator step on sheet. Steps beyond MUTATOR_COUNT do nothing.
 fn mutate_step(
     wb: &mut Workbook,
@@ -2235,6 +2276,7 @@ fn mutate_step(
                     FormulaLimits::secure_default()
                 )
             );
+            write_random_formulas(wb, sheet, plan, trace);
         }
         12 => {
             let code = SEED_FORMATS[plan.below(SEED_FORMATS.len())].to_string();

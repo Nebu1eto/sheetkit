@@ -18,6 +18,10 @@ The directory contains the following drivers and corpora:
     choose a seed workbook, the mutations applied to the XML inside its parts,
     the open mode, and the API calls made on the result. Run on every change by
     `crates/sheetkit-core/tests/security_structured_fuzz.rs` with bounded sizes.
+ -  `fuzz_formula.rs`: a generator of random formulas. It reads the names and
+    parameters of all functions from the function tables. Used by
+    `fuzz_package.rs` and by
+    `crates/sheetkit-core/tests/formula_hostile_differential.rs`.
  -  `fuzz-corpus/<target>/`: the live corpus. Every file must replay without a
     panic on the current tree; otherwise the stable tests fail.
 

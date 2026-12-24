@@ -1,0 +1,1 @@
+LET(x,EXPAND(1,900,2,3),y,x*2,SUM(INDEX(y,0,2)))

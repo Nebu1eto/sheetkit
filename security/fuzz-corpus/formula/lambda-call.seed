@@ -1,0 +1,1 @@
+LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(2)

@@ -1,0 +1,1 @@
+REDUCE(0,EXPAND(1,900,2,1),LAMBDA(a,x,a+x))

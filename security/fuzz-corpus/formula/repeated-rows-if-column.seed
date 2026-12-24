@@ -1,0 +1,1 @@
+SUM(LET(x,IF(A:A>0,A:A,1),x*2))

@@ -1,0 +1,1 @@
+SUM(Sales[[#This Row],[Qty]:[Pri'[ce]])

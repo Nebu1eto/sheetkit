@@ -1,0 +1,1 @@
+SUM(INDIRECT("A1#"))
