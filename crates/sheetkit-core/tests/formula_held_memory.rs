@@ -368,3 +368,22 @@ fn the_largest_distances_of_indirect_are_no_references() {
         }
     }
 }
+
+/// A name that stands for a reference shares its areas with the names it is given to.
+#[test]
+fn names_share_the_areas_of_a_reference() {
+    let mut formula = with_many_areas("");
+    formula.pop();
+    formula.push_str("_xlpm.v0,_xlpm.u13,");
+    for index in 1..100 {
+        formula.push_str(&format!("_xlpm.v{index},_xlpm.v{},", index - 1));
+    }
+    formula.push_str("AREAS(_xlpm.v99))");
+    // A copy for each name would take 1.6 million steps.
+    let limits = FormulaLimits {
+        operation_evaluation_steps: 1 << 18,
+        ..FormulaLimits::secure_default()
+    };
+    let rows = Workbook::new().evaluate_formula_array_with_limits(SHEET, &formula, limits);
+    assert_eq!(rows.unwrap(), [[CellValue::Number(16_384.0)]]);
+}

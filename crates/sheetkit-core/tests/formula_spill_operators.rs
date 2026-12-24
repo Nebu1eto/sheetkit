@@ -6,6 +6,7 @@ mod support;
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
+use sheetkit_core::formula::parser::parse_formula;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::workbook::Workbook;
 
@@ -342,5 +343,17 @@ fn deep_and_large_uses_give_a_result_or_a_limit() {
             // Whatever it gives, it ends without a panic.
             let _ = workbook.evaluate_formula("D", &formula);
         }
+    }
+}
+
+/// `A1#` stands for a spilled range, which has no spilled range of its own.
+#[test]
+fn a_spilled_range_cannot_spill_again() {
+    let workbook = with_dynamic_array(&[], "SEQUENCE(3)");
+    assert!(parse_formula("A1#").is_ok());
+    for formula in ["A1##", "SUM(A1##)", "A1###"] {
+        assert!(parse_formula(formula).is_err(), "{formula}");
+        let result = workbook.evaluate_formula("Sheet1", formula);
+        assert!(result.is_err(), "{formula}: {result:?}");
     }
 }

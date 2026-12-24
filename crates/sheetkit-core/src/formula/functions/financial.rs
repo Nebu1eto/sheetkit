@@ -258,7 +258,7 @@ pub fn fn_db(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !rate.is_finite() {
         return num_error();
     }
-    ctx.charge_evaluation_work(u64::try_from(period.saturating_sub(2).max(0)).unwrap_or(u64::MAX))?;
+    charge_periods(f64::from(period.saturating_sub(2).max(0)), ctx)?;
     let first_year_dep = cost * rate * month as f64 / 12.0;
     if !first_year_dep.is_finite() {
         return num_error();

@@ -1993,7 +1993,7 @@ mod tests {
             Expr::Number(1_000.0),
             Expr::Number(100.0),
             Expr::Number(f64::from(i32::MAX - 1)),
-            Expr::Number(f64::from(i32::MAX - 1)),
+            Expr::Number(90_000_000.0),
         ];
         let mut evaluator = Evaluator::new(&snapshot);
         let error = financial::fn_db(&args, &mut evaluator).unwrap_err();

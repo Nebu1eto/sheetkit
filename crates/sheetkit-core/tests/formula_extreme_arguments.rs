@@ -504,6 +504,7 @@ fn depreciation_over_too_many_periods_is_not_calculated() {
         "VDB(100,0,1E17,1E16,2E16,2,TRUE)",
         "VDB(100,0,1E17,1E16,2E16)",
         "AMORDEGRC(100,1,1,0,1E17,1E-18)",
+        "DB(100,1,1E9,3E8)",
     ] {
         let result = workbook.evaluate_formula(SHEET, formula);
         assert!(result.is_err(), "{formula}: {result:?}");

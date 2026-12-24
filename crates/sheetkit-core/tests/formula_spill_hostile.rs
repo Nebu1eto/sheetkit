@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::error::Error;
+use sheetkit_core::formula::FormulaLimits;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::utils::cell_ref::{cell_name_to_coordinates, coordinates_to_cell_name};
 use sheetkit_core::workbook::{OpenOptions, ReadMode, Workbook};
@@ -695,4 +696,38 @@ fn an_array_fills_the_cells_that_its_evaluation_gives() {
         });
         assert_eq!(evaluated.unwrap(), filled, "{formula} {reference}");
     }
+}
+
+/// Every array of a file is compared with the rows it covers, also when it keeps its
+/// stored result, and these rows count.
+#[test]
+fn rows_under_many_kept_arrays_count() {
+    const ARRAYS: u32 = 300;
+    const ROWS: u32 = 5_000;
+    let mut cells: Vec<(String, String)> = (1..=ARRAYS)
+        .map(|col| {
+            let first = name(col, 1);
+            let range = format!("{first}:{}", name(col, ROWS));
+            (first, format!("^{range}=WEBSERVICE(\"x\")"))
+        })
+        .collect();
+    cells.extend((2..=ROWS).map(|row| (format!("XFD{row}"), "1".to_string())));
+    let bytes = file(&[cells]);
+    let calculate = |operation_evaluation_steps: u64| {
+        let mut workbook = Workbook::open_from_buffer(&bytes).unwrap();
+        let result = workbook.calculate_all_with_limits(FormulaLimits {
+            operation_evaluation_steps,
+            ..FormulaLimits::secure_default()
+        });
+        (result, shown(&workbook, "A1"))
+    };
+    let (result, value) = calculate(1 << 30);
+    result.unwrap();
+    assert_eq!(value, CellValue::Number(7.0));
+    let (result, value) = calculate(100_000);
+    assert!(
+        matches!(result, Err(Error::ResourceLimitExceeded(_))),
+        "{result:?}"
+    );
+    assert_eq!(value, CellValue::Number(7.0));
 }
