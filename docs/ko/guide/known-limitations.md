@@ -5,30 +5,12 @@
 항목에는 영향, 가능한 경우 우회 방법, 상태를 함께 적습니다. 수정 계획이 없는
 항목은 **예정된 작업이 없습니다**, 의도적으로 유지하는 제한은 **설계대로
 동작합니다**로 표시합니다. Excel과 결과가 다른 수식은
-[Excel 호환성](./excel-compatibility.md)에 정리되어 있으며, 여기에는 수식 엔진
-전반에 걸친 제한만 다룹니다.
+[Excel 호환성](./excel-compatibility.md#excel-16-118과-비교해-확인한-차이)에
+정리되어 있으며, SheetKit이 계산하지 않는 수식은 이 문서에서 다룹니다.
 
 
 수식 엔진
 ---------
-
-### untrusted 워크북에서는 열 전체 참조를 범위 넓이로 제한합니다
-
-`SUM(A:A)`, `SUM(1:1)` 같은 열 전체와 행 전체 참조를 평가할 때 실제로 읽는 값은
-값이 들어 있는 셀뿐이지만, 수식 제한은 범위의 전체 넓이를 기준으로 사용량을
-계산합니다. 범위의 셀 한 칸은
-`per_formula_read_bytes`(`perFormulaReadBytes`)에서 32바이트(열 전체 참조
-하나당 32 MiB)로, `operation_range_cells`(`operationRangeCells`)에서 1칸(열
-전체 참조 하나당 1,048,576칸)으로 셉니다. untrusted 기본값에서는 수식 하나에 열
-전체 참조 약 8개, 계산 한 번 전체에 약 256개까지 허용되며 시트 전체 범위는
-거부됩니다.
-
- -  **영향**: 열 전체 참조가 많은 큰 untrusted 워크북을 계산하면 신뢰 수준 안내
-    문구가 포함된 리소스 제한 오류가 발생합니다.
- -  **우회 방법**: 신뢰할 수 있는 파일은 [trusted로 열고](./trust-levels.md),
-    untrusted 환경에서는 `operation_range_cells`(`operationRangeCells`)와
-    `per_formula_read_bytes`(`perFormulaReadBytes`)를 높이세요.
- -  **상태**: 설계대로 동작합니다.
 
 ### 큰 범위를 읽는 수식이 많으면 계산이 오래 걸립니다
 
@@ -37,43 +19,19 @@
 10,000개 행에서 정확히 일치하는 값을 찾는 `VLOOKUP` 수식 10,000개는 셀을 약 1억
 번 읽으며, 수식과 행이 모두 두 배가 되면 시간은 약 네 배가 됩니다.
 
+untrusted 워크북에서는 모든 수식이 읽는 셀을
+`operation_range_cells`(`operationRangeCells`)에 더하며, 기본값은
+268,435,456입니다. `A:D`처럼 셀이 65,536개를 넘는 범위는 사용 중인 셀로, 더
+작은 범위는 전체 넓이로 셉니다.
+
  -  **영향**: 수천 개 행에 대한 조회나 합계가 수천 개 있으면 `calculate_all` /
-    `calculateAll` 시간의 대부분을 차지할 수 있습니다.
- -  **우회 방법**: 범위를 줄이거나 Excel에서 워크북을 계산하세요.
- -  **상태**: 예정된 작업이 없습니다.
-
-### 빈 셀이 아닌 값에 대한 조건, 조회, 논리 함수 차이
-
-빈 셀 처리는 Excel과
-같습니다([1.1 마이그레이션](./migration-v1-1.md#빈-셀-처리)). Microsoft Excel
-16.118 for Mac과 비교했을 때, 빈 셀이 아닌 값에서는 다음 차이가 남아 있습니다.
-
- -  `"<>5"` 조건이 텍스트 `"5"`를 세지 않습니다.
-
- -  근사 조회가 서로 다른 타입끼리도 비교하지만, Excel은 조회 값과 같은 타입만
-    비교합니다. 또한 SheetKit은 이진 탐색 대신 순서대로 스캔하므로 정렬된
-    데이터에서만 Excel과 같은 결과를 냅니다.
-
- -  `LOOKUP`에서 결과 벡터가 일치한 위치보다 짧으면 `#N/A`를 반환하지만,
-    Excel은 벡터를 확장해 읽습니다.
-
- -  `SUMIFS`와 `COUNTIFS`는 범위 모양이 달라도 계산하지만, Excel은 `#VALUE!`를
-    반환합니다.
-
- -  범위에 대한 `INDEX`만 바깥 함수에 범위를 전달합니다. `IF`, `CHOOSE`,
-    `SWITCH`, `IFERROR`는 전달하지 않으므로, 저장된 결과가 없으면
-    `SUM(IF(TRUE,B1:B9))`는 셀 하나의 값을 반환합니다.
-
- -  `evaluate_formula`는 `SUM(A1:A3+1)` 같은 배열 식을 평가하지 않습니다.
-    스칼라 값이 필요한 자리에 범위가 오면 원소별로 계산하지 않고 첫 번째 셀만
-    사용합니다.
-
- -  **영향**: Excel에서 워크북을 다시 계산하기 전까지 이 수식들의 캐시된 값이
-    Excel과 다릅니다.
-
- -  **우회 방법**: SheetKit에는 없습니다. SheetKit이 계산한 캐시 값이
-    중요하다면 이 패턴을 피하세요.
-
+    `calculateAll` 시간의 대부분을 차지할 수 있습니다. 기본 제한에서는 계산 한
+    번에
+    [약 30초](../api-reference/formula.md#계산-한-번에-걸리는-시간)가 걸릴 수
+    있습니다. untrusted 워크북에서는 신뢰 수준 안내 문구가 포함된 리소스 제한
+    오류로 실패할 수도 있습니다.
+ -  **우회 방법**: 범위를 줄이거나 Excel에서 워크북을 계산하세요. 신뢰할 수
+    있는 출처의 파일은 [trusted](./trust-levels.md)로 열거나 제한을 높이세요.
  -  **상태**: 예정된 작업이 없습니다.
 
 ### `occupied_cells`를 구현하지 않은 프로바이더는 모든 셀을 읽습니다
@@ -95,49 +53,98 @@
 
 ### 일부 수식은 파일에 저장된 결과를 그대로 유지합니다
 
-`calculate_all` / `calculateAll`은 평가할 수 없는 수식을 재계산하지 않습니다.
-이런 수식은 저장된 결과를 유지하며, 이 수식을 참조하는 수식은
-`evaluate_formula` / `evaluateFormula`에서도 그 결과를 읽습니다. 다음 중 하나를
-포함하거나 그 자체인 수식이 해당합니다.
+`calculate_all` / `calculateAll`은 Excel과 같은 방식으로 계산할 수 없는 수식을
+재계산하지 않습니다. 이런 수식은 저장된 결과를 유지하며, 이 수식을 참조하는
+수식은 `evaluate_formula` / `evaluateFormula`에서도 그 결과를 읽습니다. 저장된
+결과가 없으면 SheetKit에 없는 함수나 알 수 없는 이름이 있는 수식은 `#NAME?`,
+그 밖의 이런 수식은 `#VALUE!`가 됩니다. `#VALUE!`가 되는 이런 수식을
+`evaluate_formula`로 평가하면 오류를 반환합니다.
 
- -  알 수 없는 함수(예: `SUMPRODUCT`)나 정의된 이름. 수식에 직접 쓴 오류 값
-    `#NAME?`은 해당하지 않습니다.
- -  구조적 참조(`Sales[Qty]`)나 배열 상수(`{1,2;3,4}`)
- -  다른 워크북(`[1]Sheet1!A1`), 여러 시트(`Jan:Feb!A1`), 시트 범위를 벗어난
-    위치에 대한 참조
- -  데이터 표
- -  배열 수식. 단, 셀 하나만 채우고 모든 범위가 `SUM`이나 `VLOOKUP`처럼 범위를
-    읽는 함수의 직접 인수이면 제외합니다.
- -  Excel이 배열로 계산하는 일반 수식:
-     -  `LOOKUP(2,1/(A1:A9="x"),B1:B9)`처럼 `LOOKUP`, `MATCH`, `VLOOKUP`,
-        `HLOOKUP`, `INDEX`의 테이블 자리에 식을 넣은 수식
-     -  식을 인수로 받는 `IRR`, `MODE`, `ROWS`, `COLUMNS`
-     -  `SUM(IF(C1,B1:B9,C1:C9))`처럼 범위를 읽는 함수의 인수로 쓰인 괄호,
-        `IF`, `IFS`, `CHOOSE`, `SWITCH` 안의 범위
+다음 함수는 SheetKit에 없거나 계산하지 않습니다.
 
-저장된 결과가 없으면 수식을 평가해 나온 오류, 파싱할 수 없을 때의 `#VALUE!`,
-또는 위에서 설명한 암시적 교차 값이 결과가 됩니다. 이 결과는 셀에 저장되고 이후
-계산에서도 유지됩니다. `SUM({1,2;3,4})`처럼 파싱할 수 없는 수식 텍스트로
-`evaluate_formula`를 호출하면 오류를 반환합니다.
+ -  워크북 밖의 데이터를 읽는 함수: `CUBE` 함수, `WEBSERVICE`, `IMAGE`,
+    `STOCKHISTORY`, `TRANSLATE`, `DETECTLANGUAGE`, `COPILOT`, `RTD`, `CALL`,
+    `REGISTER.ID`, `SQL.REQUEST`, `EUROCONVERT`, `PY`, VBA로 작성한 함수
+ -  `GETPIVOTDATA`, `GROUPBY`, `PIVOTBY`, `FIELDVALUE`
+ -  `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`, 그리고 `XMATCH`와 `XLOOKUP`의
+    일치 모드 3
+ -  `FORECAST.ETS`와 관련 함수 세 개
+ -  `FILTERXML`, `ENCODEURL`
+ -  바이트 수를 세거나 문자 너비를 바꾸는 함수: `LENB`, `LEFTB`, `RIGHTB`,
+    `MIDB`, `FINDB`, `SEARCHB`, `REPLACEB`, `ASC`, `DBCS`, `JIS`, `PHONETIC`
+ -  `DOLLAR`, `INFO`. `CELL`은 유형이 `address`, `col`, `row`, `contents`,
+    `type`이 아니거나, 다른 시트의 셀에 `address`를 사용한 경우
 
- -  **영향**: 유지된 결과는 바뀐 입력을 반영하지 않으며, SheetKit은 어떤 셀의
-    결과를 유지했는지 알려 주지 않습니다.
- -  **우회 방법**: Excel에서 워크북을 다시 계산하거나 수식을 바꾸세요. 배열
-    상수는 셀로 옮기고, 정의된 이름은 해당 범위로 바꿀 수 있습니다.
+다음 형태는 계산하지 않습니다.
+
+ -  `[1]Sheet1!A1`이나 `[1]!Rate`처럼 다른 워크북에 있는 셀, 이름, 테이블에 대한
+    참조와 데이터 표
+
+ -  `RAND`, `RANDBETWEEN`, `RANDARRAY`로 크기가 정해지는 동적 배열
+
+ -  `SUMPRODUCT(OFFSET(A1,{0;1},0)*1)`처럼 각 요소가 참조인 배열을 쓰는 수식.
+    단, `SUBTOTAL`, `SUMIF`, `SUMIFS`, `COUNTIF`, `COUNTIFS`, `COUNTBLANK`,
+    `AVERAGEIF`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `N`, `T`의 인수로 쓰면
+    계산합니다. `OFFSET`이나 `INDIRECT`의 인수로 쓴 `TAKE`, `DROP`, `XLOOKUP`이
+    여러 셀을 반환하는 경우도 마찬가지입니다.
+
+ -  `MID("😀ab",1,1)`처럼 이모지 중간에서 잘리는 텍스트와, Windows-1252에 없는
+    문자의 `CODE`
+
+ -  `IF`, `CHOOSE`, `SWITCH`, `LET`이 계산한 배열에 대한 일부 함수.
+    `ISBLANK(IF({1;1},A1:A2))`와, 일반 수식에서 이런 배열에 사용한 `N`, `T`,
+    `EDATE`, `WEEKNUM`이 해당합니다.
+
+ -  정의된 이름 안에 있는 조회 함수, `INDEX`, `OFFSET` 가운데 수식이 있는 행에
+    따라 결과가 달라지는 것과, 정의된 이름 안에서 배열 상수에 사용한 `N`,
+    `EDATE`, `ROW`
+
+ -  여러 셀에 걸친 배열 수식의 `SUM(INDEX(A1:B3,{1,2},1))`과, 기간이 1억 개를
+    넘는 `VDB`, `AMORDEGRC` 및 비슷한 함수
+
+ -  `LET`, `LAMBDA`, 여러 시트에 걸친 참조, 수식을 가리키는 이름, SheetKit에
+    없는 함수가 있는 수식의 `FORMULATEXT`. 데이터 표와, `@`나 `#`이 있는 일부
+    수식의 `FORMULATEXT`도 해당합니다.
+
+ -  괄호 안이나 `AGGREGATE`, `TEXTJOIN`에서 사용한 여러 시트에 걸친 참조, 함수
+    배열, `MAP`이나 비슷한 함수에서 요소의 위치를 구하는 `ROW`나 `COLUMN`, 그
+    밖에 Excel의 결과가 알려지지 않은 조합
+
+SheetKit은 어떤 셀의 결과를 유지했는지 알려 주지 않습니다.
+
+ -  **영향**: 유지된 결과는 바뀐 입력을 반영하지 않습니다.
+
+ -  **우회 방법**: Excel에서 워크북을 다시 계산하거나 수식을 바꾸세요.
+
  -  **상태**: 예정된 작업이 없습니다.
 
-### 숫자 텍스트
+### 배열 수식과 중첩 호출에는 고정된 제한이 있습니다
 
-`COUNT`와 `SUM`은 SheetKit의 기본 숫자 표기만 숫자 텍스트로 인식하므로, Excel이
-세는 `" 3 "`, `"50%"`, `"1,000"`, `"(5)"`, `"12:00"`은 세지 않습니다.
-같은 이유로 `VALUE("12%")`, `"1,234"+0`, `HOUR("12:30")`은 `#VALUE!`입니다.
-Excel 결과를 포함한 전체 목록은 [Excel 호환성](./excel-compatibility.md)을
+trusted 워크북에서도 배열 하나의 요소는 최대 2,097,152개이고, 함수 하나가
+배열에서 받는 숫자는 최대 16,777,216개입니다. 2,097,152개는 열 전체 두 개에
+해당합니다. `LAMBDA` 호출은 5,001단계까지 중첩할 수 있습니다. Excel은
+5,000단계와 10,000단계 사이에서 멈춥니다. WebAssembly에서는 `MAP`, `REDUCE` 및
+비슷한 함수를 거쳐 중첩된 호출이 훨씬 일찍 중단됩니다.
+
+ -  **영향**: 제한을 넘는 수식이 있으면 오류 값이 나오는 대신
+    `evaluate_formula`나 `calculate_all` 호출 전체가 실패합니다. 파일에 있는
+    동적 배열도 마찬가지입니다.
+ -  **우회 방법**: 범위를 줄이세요. 예를 들어 배열 수식에서 `A:D` 대신
+    `A1:D5000`을 사용하세요.
+ -  **상태**: 설계대로 동작합니다.
+
+### 동적 배열 수식은 만들 수 없습니다
+
+`set_cell_formula` / `setCellFormula`로 설정한 `SORT(A1:A9)` 같은 수식은 일반
+수식입니다. 수식이 있는 셀에 값 하나만 들어가며, 결과가 다른 셀까지
+채워지지(spill) 않습니다. Excel이 파일에 저장한 동적 배열은 재계산합니다.
+[`calculate_all`](../api-reference/formula.md#calculate-all-calculateall-limits)을
 참고하세요.
 
- -  **영향**: Excel에서 워크북을 다시 계산하기 전까지 이 입력들의 캐시된 값이
-    Excel과 다릅니다.
- -  **우회 방법**: SheetKit에는 없습니다. SheetKit이 계산한 캐시 값이
-    중요하다면 이 입력을 피하세요.
+ -  **영향**: SheetKit으로는 결과가 여러 셀을 채우는 수식을 쓸 수 없습니다.
+ -  **우회 방법**: `evaluate_formula_array` / `evaluateFormulaArray`로 값을
+    계산해 셀에 쓰거나, 각 셀에 `INDEX(SORT(A$1:A$9),ROWS(A$1:A1))` 같은 수식을
+    사용하세요.
  -  **상태**: 예정된 작업이 없습니다.
 
 ### `TODAY`와 `NOW`의 시간대 캐시와 UTC 폴백

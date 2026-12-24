@@ -60,7 +60,7 @@ API 레퍼런스는 기능 영역별로 묶인 17개 문서로 구성됩니다.
  -  **[데이터 기능](./data-features.md)**: 셀 병합, 하이퍼링크, 데이터 유효성
     검사, 조건부 서식, 메모, 자동 필터, Excel 테이블과 JSON·CSV·HTML 데이터
     변환을 다룹니다.
- -  **[수식](./formula.md)**: 164개 내장 함수의 수식 평가, `FormulaLimits`와
+ -  **[수식](./formula.md)**: 480개 내장 함수의 수식 평가, `FormulaLimits`와
     `CellDataProvider` 구성, 전체 열/행 참조 및 빈 셀 처리 방식을 설명합니다.
 
 ### 스트리밍 및 대용량 파일

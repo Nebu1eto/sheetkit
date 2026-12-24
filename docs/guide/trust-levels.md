@@ -136,6 +136,8 @@ limits remain active in both modes:
     and formula evaluation recursion (`1,024`). On WebAssembly, evaluation also
     enforces a weighted cap on native recursion; see
     [Known Limitations](./known-limitations.md#formula-evaluation-depth-is-capped-on-webassembly).
+ -  **Formula arrays**: one array in a formula has at most `2,097,152`
+    elements.
  -  **Formula input**: `per_formula_input_bytes` defaults to `32,768` bytes in
     both modes (enough for Excel's `8,192`-character limit in UTF-8). Pass an
     explicit `FormulaLimits` value when you need longer formula text.

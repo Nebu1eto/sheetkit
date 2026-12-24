@@ -2,8 +2,8 @@ Formula evaluation
 ==================
 
 SheetKit parses formulas with a nom-based parser and evaluates them against
-workbook data or a custom `CellDataProvider`. The evaluator supports 164 Excel
-functions across nine categories.
+workbook data or a custom `CellDataProvider`. The evaluator supports
+480 Excel functions, defined names, tables, and arrays.
 
 
 Evaluating formulas
@@ -74,23 +74,29 @@ workbook data without modifying any cell. In Rust, use
 A failure that Excel shows in a cell is the result, not an error:
 `Ok(CellValue::Error(code))` in Rust, and the code as a string in TypeScript.
 
-| Result    | Cause                                                                                                            |
-| --------- | ---------------------------------------------------------------------------------------------------------------- |
-| `#NAME?`  | Unknown function or name. Defined names are not resolved, and neither is text such as `Rate1` that names no cell |
-| `#VALUE!` | Wrong number of arguments, or text where a number is needed                                                      |
-| `#REF!`   | Reference to a sheet that does not exist, or to cells outside the grid                                           |
-| `#NUM!`   | Result that is not a finite number, or an argument outside the function's domain                                 |
-| Any code  | An error cell or error argument that the formula reads                                                           |
+| Result    | Cause                                                                            |
+| --------- | -------------------------------------------------------------------------------- |
+| `#NAME?`  | Unknown function or name                                                         |
+| `#VALUE!` | Wrong number of arguments, or text where a number is needed                      |
+| `#REF!`   | Reference to a sheet that does not exist, or to cells outside the grid           |
+| `#NUM!`   | Result that is not a finite number, or an argument outside the function's domain |
+| `#CALC!`  | Empty array, such as `FILTER` without a match, or a function as the result       |
+| Any code  | An error cell or error argument that the formula reads                           |
 
-Syntax errors, circular references, and exceeded limits return `Err` in Rust and
-throw in TypeScript. `IFERROR` and `IFNA` handle the results in the table but
-not these failures.
+Syntax errors, circular references, exceeded limits, and formulas that SheetKit
+[does not calculate](../guide/known-limitations.md#some-formulas-keep-the-result-stored-in-the-file)
+return `Err` in Rust and throw in TypeScript. `IFERROR` and `IFNA` handle the
+results in the table but not these failures.
 
-Each formula that the evaluated one refers to is evaluated once, except for
-those that [`calculate_all`](#calculate-all-calculateall-limits) does not
-recalculate, which read as their stored result. In a 1904 workbook, a date
-result is a 1900 serial like every date value of the API, while a number
-computed from a date, such as `A1+0`, is the stored 1904 number.
+The text is calculated as an ordinary formula and gives one value. For an array
+it is the first element; use
+[`evaluate_formula_array`](#evaluate-formula-array-sheet-formula-evaluateformulaarray-sheet-formula-limits)
+to get all of them. Each formula that the evaluated one refers to is evaluated
+once, except for those that
+[`calculate_all`](#calculate-all-calculateall-limits) does not recalculate,
+which read as their stored result. In a 1904 workbook, a date result is a 1900
+serial like every date value of the API, while a number computed from a date,
+such as `A1+0`, is the stored 1904 number.
 
 **Rust:**
 
@@ -117,6 +123,47 @@ const result = wb.evaluateFormula("Sheet1", "SUM(A1:A2)");
 // returns: string | number | boolean | DateValue | null
 ~~~~
 
+### `evaluate_formula_array(sheet, formula)` / `evaluateFormulaArray(sheet, formula, limits?)`
+
+Evaluate a formula as an array formula and return every element of its result,
+row by row: `Vec<Vec<CellValue>>` in Rust and `CellValue[][]` in TypeScript. A
+single value is one row with one element. A blank element is `CellValue::Empty`
+or `null`. Errors are those of `evaluate_formula`, and a result with more than
+2,097,152 elements is an error. In Rust, use
+`evaluate_formula_array_with_limits` to pass explicit `FormulaLimits`.
+
+The same text can give different values as an ordinary and as an array formula,
+in Excel as well. With 1, 2, 3 in `A1:A3`, `SUM(A1:A3*2)` is 12 here. An
+ordinary formula multiplies only the cell in its own row, and
+`evaluate_formula`, which has no row, uses the first cell and returns 2.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
+
+let mut wb = Workbook::new();
+for (row, value) in [(1, 1), (2, 2), (3, 3)] {
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::from(value))?;
+}
+
+let doubled = wb.evaluate_formula_array("Sheet1", "A1:A3*2")?;
+assert_eq!(doubled.len(), 3);
+assert_eq!(doubled[2][0], CellValue::Number(6.0));
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = new Workbook();
+wb.setSheetData("Sheet1", [[1], [2], [3]]);
+
+const doubled = wb.evaluateFormulaArray("Sheet1", "A1:A3*2");
+// [[2], [4], [6]]
+~~~~
+
 ### `calculate_all()` / `calculateAll(limits?)`
 
 Recalculate all formula cells across every sheet and write the computed results
@@ -125,13 +172,45 @@ in topological order using Kahn's algorithm. In Rust, use
 `calculate_all_with_limits` to pass explicit `FormulaLimits`.
 
 A formula that SheetKit cannot calculate keeps the result stored in the file,
-and other formulas read that result. Examples are unknown functions, defined
-names, structured references, array constants, references to other workbooks,
-and formulas that need array evaluation. The result can be out of date, and
-SheetKit does not report which cells were kept. See
+and other formulas read that result. Examples are unknown functions, references
+to other workbooks, and data tables. The result can be out of date, and SheetKit
+does not report which cells were kept. Without a stored result, an unknown
+function or name gives `#NAME?` and any other formula of this kind `#VALUE!`.
+See
 [Known Limitations](../guide/known-limitations.md#some-formulas-keep-the-result-stored-in-the-file)
 for the full list. Cells that share a filled-down formula are calculated like
 any other formula.
+
+An array formula over several cells is calculated once and gives all of them
+their values. A result of one row or one column repeats, a cell without an
+element is `#N/A`, and further elements are dropped. A cell that belongs to such
+a formula, entered in Excel with Ctrl+Shift+Enter, cannot be written on its
+own: `set_cell_value` / `setCellValue` and the other setters return
+`InvalidArgument` unless they also write the first cell, which replaces the
+formula.
+
+Excel does not open a file with a cell that holds `#CALC!`, `#SPILL!`,
+`#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`, or `#PYTHON!`. A formula cell
+stores `#VALUE!` for these results, while other formulas still read the real
+code.
+
+A dynamic array that Excel stored, such as `FILTER` or `SORT` with its spilled
+cells, is recalculated with its current size: new cells get values, and cells
+that the result left become blank. Formulas that read these cells follow in the
+same call. A cell with content, also an empty text, blocks a result of several
+cells, and so do a table, another array, the edge of the sheet, and merged
+cells outside the range that the file stores for the array. A cell that only
+has a style does not. Formulas that read the first cell then see `#SPILL!`, and
+the cell stores `#VALUE!`. An array whose size is random, as in
+`SEQUENCE(RANDBETWEEN(2,60))`, keeps its stored cells. A write into a cell that
+a dynamic array fills is accepted, as in Excel, and blocks the array until that
+cell is cleared and the workbook calculated again. Clearing a filled cell
+changes nothing. A write into the first cell replaces the formula and clears
+the other cells. A dynamic array that reads its own cells is a circular
+reference. When arrays that depend on each other do not settle within 16
+passes, all dynamic arrays of the workbook keep their stored results. In rare
+cases such arrays end the calculation with a circular reference error, although
+their final sizes have no cycle.
 
 **Rust:**
 
@@ -165,13 +244,33 @@ Comparison and conversion rules
     This applies to comparison operators, `SWITCH`, and criteria. Lookups,
     `MODE`, and `RANK` compare the exact value, so `MATCH(0.1+0.2,A1:A9,0)`
     does not find a cell that holds 0.3.
- -  Text is compared without regard to letter case in any script.
+ -  When the last `+` or `-` of a formula leaves only a rounding error, the
+    result is 0: `0.1+0.2-0.3` is 0, but `(0.1+0.2-0.3)` is 5.55E-17. `SUM` and
+    `AVERAGE` do the same with their last addition.
+ -  Digits after the 15th of a number written in a formula count as 0.
+ -  Text is compared without regard to letter case in any script, and `"ß"`
+    equals `"ss"`.
+ -  Where a number is expected, text such as `"12%"`, `"1,234"`, `"(5)"`,
+    `"$5"`, `"12:30"`, `"2024-01-02"`, `"1/2/2024"` (January 2), and
+    `"2 Jan 2024"` is converted. The same forms are read on every computer; see
+    [Results that depend on the region](../guide/excel-compatibility.md#results-that-depend-on-the-region).
+    Text in a cell of a range, as in `SUM(A1:A9)`, is not converted. Text such
+    as `"nan"` or `"inf"` is not a number.
+ -  Text positions and lengths count UTF-16 code units: `LEN("😀")` is 2.
+    `LEFT` and `RIGHT` count such a character as 1.
  -  A number joined to text uses at most 15 significant digits: `1E20&""` is
-    `1E+20`. Numbers are written out up to a length of 20 characters.
- -  Text such as `"nan"` or `"inf"` is not a number.
- -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEILING`, and `INT` work on the
-    value at 15 significant digits, so `ROUND(1.005,2)` is `1.01` and
-    `INT(4.1*100)` is `410`. `MOD` uses the exact values.
+    `1E+20`. Numbers are written out up to a length of 20 characters. `&`
+    and `CONCATENATE` cut their result at 32,767 code units, while functions
+    such as `CONCAT` and `REPT` return `#VALUE!` for longer text.
+ -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, and `INT` work on the value at 15
+    significant digits, so `ROUND(1.005,2)` is `1.01` and `INT(4.1*100)` is
+    `410`. `MOD` uses the exact values.
+ -  Where an argument must be an integer, the fraction is cut off. `LEFT`,
+    `RIGHT`, `INDEX`, `VLOOKUP`, `ROUND`, `DATE`, and many others first take a
+    number at most 2.4E-7 below an integer as that integer, so
+    `LEFT("abcdef",3-1E-9)` is `abc`. `MID`, `CHOOSE`, `OFFSET`, `ROUNDUP`,
+    `TRUNC`, and `EDATE` do not: `CHOOSE(3-1E-9,"a","b","c")` is `b`. `LARGE`
+    rounds its position up and `SMALL` down.
  -  A function returns the first error among its arguments. Branches that `IF`,
     `IFS`, `CHOOSE`, `SWITCH`, or `IFERROR` does not take are not evaluated.
  -  `AND`, `OR`, and `XOR` ignore blank cells and text other than `"TRUE"` and
@@ -179,22 +278,88 @@ Comparison and conversion rules
     argument is evaluated, so `OR(TRUE,1/0)` is `#DIV/0!`.
  -  Criteria with `<`, `<=`, `>`, or `>=` match only cells of the same type as
     the operand: `"<5"` matches numbers and `"<b"` matches text. `"*"` matches
-    only text.
+    only text. Criteria such as `">=2/1/2024"` compare dates.
  -  Dates follow Excel's 1900 calendar: `DAY(0)` is `0` and `DATE(1900,2,29)`
     is `60`. A number outside the date system is `#NUM!`. Date functions round
-    to the nearest second before they separate the day from the time.
+    to the nearest second before they separate the day from the time. Date
+    functions and criteria use the date system of the workbook.
  -  Exact `MATCH`, `VLOOKUP`, and `HLOOKUP` of a text value accept the wildcards
     `*` and `?`. Write `~*`, `~?`, or `~~` for the characters themselves.
+ -  Approximate lookups search in halves and compare only values of the same
+    type, so the list must be sorted.
  -  `SUMIF` and `AVERAGEIF` give the last range the shape of the first one,
     starting from its top-left cell. `calculate_all` / `calculateAll` counts
     every formula cell of that shape towards `operation_dependency_edges`, also
     for a call in a branch that is not taken. A short last range such as `B1`
-    in `SUMIF(C1:C10000,1,B1)` therefore costs as much as `B1:B10000`.
- -  Criteria such as `">=2/1/2024"` compare dates. `YYYY-MM-DD` and `MM/DD/YYYY`
-    are recognized.
- -  Sheet names match in any letter case. The function prefixes `_xlfn.` and
-    `_xlws.` are ignored.
- -  Date functions and criteria use the date system of the workbook.
+    in `SUMIF(C1:C10000,1,B1)` therefore costs as much as `B1:B10000`. The
+    ranges of `SUMIFS`, `COUNTIFS`, and `AVERAGEIFS` must have the same shape.
+ -  Sheet names match in any letter case.
+
+
+Names, tables, and array syntax
+-------------------------------
+
+Formulas can use the following besides functions, cells, and ranges:
+
+| Syntax                                      | Example                                  |
+| ------------------------------------------- | ---------------------------------------- |
+| Array constant                              | `SUM({1,2;3,4})`                         |
+| Defined name, of the workbook or of a sheet | `Rate*2`, `Jan!Rate`                     |
+| Structured reference                        | `SUM(Sales[Qty])`, `[@Qty]*2`            |
+| Reference over several sheets               | `SUM(Jan:Mar!A1)`                        |
+| Intersection and union                      | `SUM(A1:B2 B2:C3)`, `SUM((A1:A2,C1:C2))` |
+| Range from a calculated reference           | `SUM(A1:INDEX(A:A,5))`                   |
+| Call of a function value                    | `LAMBDA(x,x+1)(4)`                       |
+| One value of a range or an array            | `@A1:A3`                                 |
+| Cells that the array in D1 fills            | `SUM(D1#)`                               |
+
+An ordinary formula in a cell treats a range where one value is expected as
+Excel did before dynamic arrays: it takes the cell in the formula's row or
+column. `SUM(A1:A3*2)` in row 2 is therefore `A2*2`. Functions such as
+`SUMPRODUCT`, `LOOKUP`, `INDEX`, and `MMULT` calculate every element of their
+array arguments also in an ordinary formula, and array constants always spread.
+
+`TAKE`, `DROP`, `XLOOKUP`, `IFS`, `SWITCH`, and `A1#` can select several cells.
+As the whole of an ordinary formula, they give the cell in the formula's row or
+column. Inside an argument that accepts several values, all cells count:
+`SUM(SWITCH(1,1,A1:A2)*2)` uses both.
+
+`@` takes the cell in the formula's row or column from a range, and the first
+element from an array. It is `#VALUE!` when no cell is in line, for a range with
+several rows and columns, and for a union.
+
+`A1#` stands for the cells that the dynamic array in `A1` fills now. For an
+array formula entered with Ctrl+Shift+Enter it is the whole range if `A1` is
+its first cell, and for an ordinary formula the cell itself. It is `#REF!` for
+a constant, a blank cell, another cell of an array, a range, and a union.
+`INDIRECT("A1#")` works for dynamic arrays only. You can write both
+operators in a formula. As in a file from Excel, `@A1:A3` is stored and read
+back as `_xlfn.SINGLE(A1:A3)`, and `A1#` as `_xlfn.ANCHORARRAY(A1)`.
+
+References to the current row of a table also get the form that Excel stores:
+`Sales[@Qty]` becomes `Sales[[#This Row],[Qty]]`. `[@Qty]` and `[Qty]`, which
+are valid in cells of the table only, get the name of the table as well. Stream
+writers do not know the tables of the workbook and store `[@Qty]` as typed, so
+write the table name there.
+
+### Function names in the file
+
+Excel stores functions newer than Excel 2007 with a prefix, as in `_xlfn.IFS`,
+and shows `#NAME?` for the plain name. SheetKit adds the prefix when you write a
+formula to a cell, a stream, a defined name, a data validation, or a conditional
+format, so `get_cell_value` / `getCellValue` returns `_xlfn.IFS(1,2)` after you
+set `IFS(1,2)`. Both forms calculate the same. Formulas of opened files are not
+changed.
+
+White space between the name of a function and its parenthesis is removed at the
+same time, because Excel reads `SUM (A1:A2)` in a file as `#NAME?` and does not
+open a file with `SUBTOTAL (9,A1:A2)`. Between references it stays, as in
+`A1:B2 (B1:C3)`, where it is the intersection. `LOG10 (A1)` stays as well,
+because `LOG10` is also a cell.
+
+A formula with a number whose exponent is outside -309 to 307, such as `1E308`,
+is refused with `InvalidArgument`, because Excel reports a file that contains it
+as damaged. `evaluate_formula` / `evaluateFormula` accepts such a number.
 
 
 Whole-column and whole-row references
@@ -224,8 +389,8 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
 ~~~~
 
 Regardless of trust level, range evaluation visits only cells that hold values.
-However, `FormulaLimits` still charges each range by its rectangular area
-before reading any cell, as described in [Formula limits](#formula-limits).
+`FormulaLimits` counts a range of more than 65,536 cells by its used cells, as
+described in [Formula limits](#formula-limits).
 
 
 Blank cells in formulas
@@ -261,16 +426,18 @@ Every formula parse, mutation, and calculation runs under a `FormulaLimits`
 budget.
 
  -  **Rust**: `set_cell_formula_with_limits`, `fill_formula_with_limits`,
-    `evaluate_formula_with_limits`, and `calculate_all_with_limits` accept
+    `evaluate_formula_with_limits`, `evaluate_formula_array_with_limits`, and
+    `calculate_all_with_limits` accept
     `FormulaLimits` as their last argument. Methods without `_with_limits` use
     `wb.default_formula_limits()`, which selects defaults for the workbook's
     [trust level](../guide/trust-levels.md). `FormulaLimits::secure_default()`
     and `FormulaLimits::default()` return the untrusted defaults, and
     `FormulaLimits::for_trust(trust)` returns the profile for a given `Trust`.
- -  **TypeScript**: `setCellFormula`, `fillFormula`, `evaluateFormula`, and
-    `calculateAll` accept an optional `FormulaLimits` object as their last
-    argument. Omitted fields fall back to the workbook's defaults. Every
-    provided value must be a non-negative safe integer.
+ -  **TypeScript**: `setCellFormula`, `fillFormula`, `evaluateFormula`,
+    `evaluateFormulaArray`, and `calculateAll` accept an optional
+    `FormulaLimits` object as their last argument. Omitted fields fall back to
+    the workbook's defaults. Every provided value must be a non-negative safe
+    integer.
 
 `per_formula_*` limits bound a single formula. `operation_*` limits accumulate
 over one operation: a full `calculate_all` / `calculateAll`, a single
@@ -286,25 +453,25 @@ trusted workbook, explicit values apply without ceilings except
 The table below lists all `FormulaLimits` fields and their Rust and TypeScript
 types.
 
-| Field (Rust / TS)                                               | Rust Type | TS Type   | Description                                                                      |
-| --------------------------------------------------------------- | --------- | --------- | -------------------------------------------------------------------------------- |
-| `per_formula_input_bytes` / `perFormulaInputBytes`              | `u64`     | `number?` | UTF-8 bytes of one formula's text                                                |
-| `per_formula_nesting_depth` / `perFormulaNestingDepth`          | `u64`     | `number?` | Nested functions, parentheses, and unary operators in one formula                |
-| `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | `u64`     | `number?` | Binary operators chained in one formula                                          |
-| `per_formula_tokens` / `perFormulaTokens`                       | `u64`     | `number?` | Lexical tokens in one formula                                                    |
-| `per_formula_ast_nodes` / `perFormulaAstNodes`                  | `u64`     | `number?` | Parsed syntax-tree nodes in one formula                                          |
-| `per_formula_read_bytes` / `perFormulaReadBytes`                | `u64`     | `number?` | Memory one formula may hold from cell reads, charged by range area               |
-| `per_formula_output_bytes` / `perFormulaOutputBytes`            | `u64`     | `number?` | UTF-8 bytes of one string value built by a formula                               |
-| `operation_input_bytes` / `operationInputBytes`                 | `u64`     | `number?` | Total formula text bytes parsed or scanned                                       |
-| `operation_tokens` / `operationTokens`                          | `u64`     | `number?` | Total lexical tokens across all parsed formulas                                  |
-| `operation_ast_nodes` / `operationAstNodes`                     | `u64`     | `number?` | Total syntax-tree nodes retained during one calculation                          |
-| `operation_range_cells` / `operationRangeCells`                 | `u64`     | `number?` | Total cells in read range areas or targeted by a mutation                        |
-| `operation_dependency_edges` / `operationDependencyEdges`       | `u64`     | `number?` | Dependency-graph work between formula cells during calculation                   |
-| `operation_ready_queue_ops` / `operationReadyQueueOps`          | `u64`     | `number?` | Ready-queue pushes and pops while ordering formulas (two per formula)            |
-| `operation_evaluation_steps` / `operationEvaluationSteps`       | `u64`     | `number?` | Evaluated syntax-tree nodes plus loop steps inside functions                     |
-| `operation_match_work` / `operationMatchWork`                   | `u64`     | `number?` | Wildcard and criteria matching work                                              |
-| `operation_output_bytes` / `operationOutputBytes`               | `u64`     | `number?` | Total string bytes produced by evaluation or written by mutations                |
-| `operation_read_bytes` / `operationReadBytes`                   | `u64`     | `number?` | Total text bytes copied from cells (counted apart from `operation_output_bytes`) |
+| Field (Rust / TS)                                               | Rust Type | TS Type   | Description                                                                         |
+| --------------------------------------------------------------- | --------- | --------- | ----------------------------------------------------------------------------------- |
+| `per_formula_input_bytes` / `perFormulaInputBytes`              | `u64`     | `number?` | UTF-8 bytes of one formula's text                                                   |
+| `per_formula_nesting_depth` / `perFormulaNestingDepth`          | `u64`     | `number?` | Nested functions, parentheses, and unary operators in one formula                   |
+| `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | `u64`     | `number?` | Binary operators chained in one formula                                             |
+| `per_formula_tokens` / `perFormulaTokens`                       | `u64`     | `number?` | Lexical tokens in one formula                                                       |
+| `per_formula_ast_nodes` / `perFormulaAstNodes`                  | `u64`     | `number?` | Parsed syntax-tree nodes in one formula                                             |
+| `per_formula_read_bytes` / `perFormulaReadBytes`                | `u64`     | `number?` | Memory one formula may hold from cell reads                                         |
+| `per_formula_output_bytes` / `perFormulaOutputBytes`            | `u64`     | `number?` | UTF-8 bytes of one string value built by a formula                                  |
+| `operation_input_bytes` / `operationInputBytes`                 | `u64`     | `number?` | Total formula text bytes parsed or scanned                                          |
+| `operation_tokens` / `operationTokens`                          | `u64`     | `number?` | Total lexical tokens across all parsed formulas                                     |
+| `operation_ast_nodes` / `operationAstNodes`                     | `u64`     | `number?` | Total syntax-tree nodes retained during one calculation                             |
+| `operation_range_cells` / `operationRangeCells`                 | `u64`     | `number?` | Total cells of read ranges or targeted by a mutation                                |
+| `operation_dependency_edges` / `operationDependencyEdges`       | `u64`     | `number?` | Dependency-graph work between formula cells during calculation                      |
+| `operation_ready_queue_ops` / `operationReadyQueueOps`          | `u64`     | `number?` | Ready-queue pushes and pops while ordering formulas (two per formula)               |
+| `operation_evaluation_steps` / `operationEvaluationSteps`       | `u64`     | `number?` | Evaluated syntax-tree nodes plus loop steps inside functions                        |
+| `operation_match_work` / `operationMatchWork`                   | `u64`     | `number?` | Comparisons, elements that array functions make, and steps of statistical functions |
+| `operation_output_bytes` / `operationOutputBytes`               | `u64`     | `number?` | Total string bytes produced by evaluation or written by mutations                   |
+| `operation_read_bytes` / `operationReadBytes`                   | `u64`     | `number?` | Total text bytes copied from cells (counted apart from `operation_output_bytes`)    |
 
 ### Defaults, trusted profiles, and ceilings
 
@@ -340,15 +507,22 @@ Key accounting rules govern formula budgets:
     parsing any formula and checks two `operation_ready_queue_ops` per formula.
     Under the untrusted default, one calculation holds at most 4,194,304
     formulas.
- -  **Range area charging**: before reading any cell in a range, SheetKit
-    charges one unit of `operation_range_cells` and one `CellValue` slot (32
-    bytes on 64-bit targets) of `per_formula_read_bytes` per cell in the
-    rectangle, including empty cells. On an untrusted workbook, one whole
-    column (`1,048,576` cells) costs `1,048,576` range cells and `32 MiB` of
-    `per_formula_read_bytes`. At untrusted defaults, one formula can read about
-    8 whole columns, one calculation can read about 256, and a whole-sheet
-    range (`A1:XFD1048576`) is rejected before any cell is read. A whole row
-    costs `16,384` cells.
+ -  **Range cell charging**: before reading a range, SheetKit charges
+    `operation_range_cells` and, for each counted cell, one `CellValue` slot (32
+    bytes on 64-bit targets) of `per_formula_read_bytes`. A range of up to
+    65,536 cells counts with its whole area, blank cells included. A larger
+    range, such as `A:D`, counts with its used cells, the stored rows in which
+    it has none, and 64 for the read itself. At untrusted defaults, one
+    calculation can therefore read a table of 1,000 rows and four columns about
+    65,000 times through `A:D`.
+ -  **Arrays**: one array has at most 2,097,152 elements, on trusted workbooks
+    too. The elements that a calculation produces count towards
+    `operation_output_bytes`, and texts in arrays can take a quarter of that
+    limit at a time. A function takes at most 16,777,216 numbers from arrays;
+    cell ranges do not count.
+ -  **Defined names**: every use of a name counts the text of its formula
+    towards `operation_input_bytes` and its nodes towards
+    `per_formula_ast_nodes`.
  -  **Recursion depth**: evaluation recursion within one formula is capped at
     `1,024` levels on native Rust and Node.js. On WebAssembly, active recursive
     frames also accumulate stack-cost weights against a `2,600` cap to stop
@@ -363,6 +537,16 @@ Key accounting rules govern formula budgets:
     changes no cell.
  -  **Trust hint**: when an exceeded limit equals an untrusted default, the
     message ends with the [trust hint](../guide/trust-levels.md#the-error-hint).
+
+### Time of one calculation
+
+The limits count work, not time. At the untrusted defaults, one calculation can
+take up to about half a minute of CPU time. The slowest formulas found are exact
+lookups over arrays: `XMATCH` with 4,000 values in 1,000,000 elements ended
+with a limit error after about 25 seconds on an Apple M-series computer. To
+stop earlier, lower `operation_match_work` / `operationMatchWork`, and for sums
+over many ranges also `operation_range_cells` / `operationRangeCells`. Trusted
+workbooks have neither limit.
 
 Because the untrusted defaults allow large workbooks, pass tighter limits when
 evaluating untrusted files. See
@@ -437,146 +621,136 @@ A custom provider evaluates in the 1900 date system. Call
 name different sheets is `#REF!`.
 
 
-Supported functions (164)
--------------------------
+Supported functions
+-------------------
 
-Function names are case-insensitive, and unsupported function names evaluate to
-`#NAME?`. Alongside function calls, the evaluator supports cell references
-(`A1`, `$B$2`), range references (`A1:C10`), whole-column and whole-row
-references (`A:A`, `1:1`), cross-sheet references (`Sheet2!A1`), and standard
-operators (`+`, `-`, `*`, `/`, `^`, `&`, and comparison operators).
+SheetKit calculates 480 functions. Function names are case-insensitive, and
+an unknown name evaluates to `#NAME?`. Arguments and results are those of Excel;
+[Excel Compatibility](../guide/excel-compatibility.md#differences-found-with-excel-16-118)
+lists the results that differ, and
+[Known Limitations](../guide/known-limitations.md#some-formulas-keep-the-result-stored-in-the-file)
+the functions of Excel that are missing.
 
-### Math (24)
+### Math and trigonometry
 
-| Function      | Description                              |
-| ------------- | ---------------------------------------- |
-| `SUM`         | Sum of values                            |
-| `ABS`         | Absolute value                           |
-| `INT`         | Round down to nearest integer            |
-| `ROUND`       | Round to a specified number of digits    |
-| `MOD`         | Remainder after division                 |
-| `POWER`       | Number raised to a power                 |
-| `SQRT`        | Positive square root                     |
-| `SUMIF`       | Conditional sum                          |
-| `SUMIFS`      | Multi-criteria conditional sum           |
-| `ROUNDUP`     | Round away from zero                     |
-| `ROUNDDOWN`   | Round toward zero                        |
-| `CEILING`     | Round up to nearest multiple             |
-| `FLOOR`       | Round down to nearest multiple           |
-| `SIGN`        | Sign of a number (`-1`, `0`, or `1`)     |
-| `RAND`        | Random number between `0` and `1`        |
-| `RANDBETWEEN` | Random integer between two bounds        |
-| `PI`          | Value of pi                              |
-| `LOG`         | Logarithm to a specified base            |
-| `LOG10`       | Base-10 logarithm                        |
-| `LN`          | Natural logarithm                        |
-| `EXP`         | `e` raised to a power                    |
-| `PRODUCT`     | Product of values                        |
-| `QUOTIENT`    | Integer portion of division              |
-| `FACT`        | Factorial of a number (`#NUM!` from 171) |
+`ABS`, `ACOS`, `ACOSH`, `ACOT`, `ACOTH`, `AGGREGATE`, `ARABIC`, `ASIN`, `ASINH`,
+`ATAN`, `ATAN2`, `ATANH`, `BASE`, `CEILING`, `CEILING.MATH`, `CEILING.PRECISE`,
+`COMBIN`, `COMBINA`, `COS`, `COSH`, `COT`, `COTH`, `CSC`, `CSCH`, `DECIMAL`,
+`DEGREES`, `EVEN`, `EXP`, `FACT`, `FACTDOUBLE`, `FLOOR`, `FLOOR.MATH`,
+`FLOOR.PRECISE`, `GCD`, `INT`, `ISO.CEILING`, `LCM`, `LN`, `LOG`, `LOG10`,
+`MDETERM`, `MINVERSE`, `MMULT`, `MOD`, `MROUND`, `MULTINOMIAL`, `MUNIT`, `ODD`,
+`PERCENTOF`, `PI`, `POWER`, `PRODUCT`, `QUOTIENT`, `RADIANS`, `RAND`,
+`RANDARRAY`, `RANDBETWEEN`, `ROMAN`, `ROUND`, `ROUNDDOWN`, `ROUNDUP`, `SEC`,
+`SECH`, `SEQUENCE`, `SERIESSUM`, `SIGN`, `SIN`, `SINH`, `SQRT`, `SQRTPI`,
+`SUBTOTAL`, `SUM`, `SUMIF`, `SUMIFS`, `SUMPRODUCT`, `SUMSQ`, `SUMX2MY2`,
+`SUMX2PY2`, `SUMXMY2`, `TAN`, `TANH`, `TRUNC`
 
-### Statistical (15)
+### Statistical
 
-| Function     | Description                                |
-| ------------ | ------------------------------------------ |
-| `AVERAGE`    | Arithmetic mean                            |
-| `COUNT`      | Count of numeric cells                     |
-| `COUNTA`     | Count of non-empty cells                   |
-| `MIN`        | Minimum value                              |
-| `MAX`        | Maximum value                              |
-| `AVERAGEIF`  | Conditional arithmetic mean                |
-| `AVERAGEIFS` | Multi-criteria conditional arithmetic mean |
-| `COUNTBLANK` | Count of empty cells                       |
-| `COUNTIF`    | Conditional cell count                     |
-| `COUNTIFS`   | Multi-criteria conditional cell count      |
-| `MEDIAN`     | Median value                               |
-| `MODE`       | Most frequently occurring value            |
-| `LARGE`      | N-th largest value                         |
-| `SMALL`      | N-th smallest value                        |
-| `RANK`       | Rank of a number in a list                 |
+`AVEDEV`, `AVERAGE`, `AVERAGEA`, `AVERAGEIF`, `AVERAGEIFS`, `BETA.DIST`,
+`BETA.INV`, `BETADIST`, `BETAINV`, `BINOM.DIST`, `BINOM.DIST.RANGE`,
+`BINOM.INV`, `BINOMDIST`, `CHIDIST`, `CHIINV`, `CHISQ.DIST`, `CHISQ.DIST.RT`,
+`CHISQ.INV`, `CHISQ.INV.RT`, `CHISQ.TEST`, `CHITEST`, `CONFIDENCE`,
+`CONFIDENCE.NORM`, `CONFIDENCE.T`, `CORREL`, `COUNT`, `COUNTA`, `COUNTBLANK`,
+`COUNTIF`, `COUNTIFS`, `COVAR`, `COVARIANCE.P`, `COVARIANCE.S`, `CRITBINOM`,
+`DEVSQ`, `EXPON.DIST`, `EXPONDIST`, `F.DIST`, `F.DIST.RT`, `F.INV`, `F.INV.RT`,
+`F.TEST`, `FDIST`, `FINV`, `FISHER`, `FISHERINV`, `FORECAST`, `FORECAST.LINEAR`,
+`FREQUENCY`, `FTEST`, `GAMMA`, `GAMMA.DIST`, `GAMMA.INV`, `GAMMADIST`,
+`GAMMAINV`, `GAMMALN`, `GAMMALN.PRECISE`, `GAUSS`, `GEOMEAN`, `GROWTH`,
+`HARMEAN`, `HYPGEOM.DIST`, `HYPGEOMDIST`, `INTERCEPT`, `KURT`, `LARGE`,
+`LINEST`, `LOGEST`, `LOGINV`, `LOGNORM.DIST`, `LOGNORM.INV`, `LOGNORMDIST`,
+`MAX`, `MAXA`, `MAXIFS`, `MEDIAN`, `MIN`, `MINA`, `MINIFS`, `MODE`, `MODE.MULT`,
+`MODE.SNGL`, `NEGBINOM.DIST`, `NEGBINOMDIST`, `NORM.DIST`, `NORM.INV`,
+`NORM.S.DIST`, `NORM.S.INV`, `NORMDIST`, `NORMINV`, `NORMSDIST`, `NORMSINV`,
+`PEARSON`, `PERCENTILE`, `PERCENTILE.EXC`, `PERCENTILE.INC`, `PERCENTRANK`,
+`PERCENTRANK.EXC`, `PERCENTRANK.INC`, `PERMUT`, `PERMUTATIONA`, `PHI`,
+`POISSON`, `POISSON.DIST`, `PROB`, `QUARTILE`, `QUARTILE.EXC`, `QUARTILE.INC`,
+`RANK`, `RANK.AVG`, `RANK.EQ`, `RSQ`, `SKEW`, `SKEW.P`, `SLOPE`, `SMALL`,
+`STANDARDIZE`, `STDEV`, `STDEV.P`, `STDEV.S`, `STDEVA`, `STDEVP`, `STDEVPA`,
+`STEYX`, `T.DIST`, `T.DIST.2T`, `T.DIST.RT`, `T.INV`, `T.INV.2T`, `T.TEST`,
+`TDIST`, `TINV`, `TREND`, `TRIMMEAN`, `TTEST`, `VAR`, `VAR.P`, `VAR.S`, `VARA`,
+`VARP`, `VARPA`, `WEIBULL`, `WEIBULL.DIST`, `Z.TEST`, `ZTEST`
 
-### Logical (11)
+### Logical and LAMBDA
 
-| Function  | Description                                           |
-| --------- | ----------------------------------------------------- |
-| `IF`      | Conditional branch                                    |
-| `AND`     | Logical conjunction                                   |
-| `OR`      | Logical disjunction                                   |
-| `NOT`     | Logical negation                                      |
-| `TRUE`    | Logical `TRUE` constant                               |
-| `FALSE`   | Logical `FALSE` constant                              |
-| `IFERROR` | Fallback value when an expression errors              |
-| `IFNA`    | Fallback value when an expression evaluates to `#N/A` |
-| `IFS`     | Multi-condition branch                                |
-| `SWITCH`  | Value-matched multi-branch selection                  |
-| `XOR`     | Exclusive logical disjunction                         |
+`AND`, `BYCOL`, `BYROW`, `FALSE`, `IF`, `IFERROR`, `IFNA`, `IFS`, `LAMBDA`,
+`LET`, `MAKEARRAY`, `MAP`, `NOT`, `OR`, `REDUCE`, `SCAN`, `SWITCH`, `TRUE`,
+`XOR`
 
-### Text and conversion (19)
+### Lookup, reference, and arrays
 
-| Function      | Description                                                                                                 |
-| ------------- | ----------------------------------------------------------------------------------------------------------- |
-| `LEN`         | Character length of text                                                                                    |
-| `LOWER`       | Convert text to lowercase                                                                                   |
-| `UPPER`       | Convert text to uppercase                                                                                   |
-| `TRIM`        | Remove leading, trailing, and repeated spaces (only the space character)                                    |
-| `LEFT`        | Leftmost characters                                                                                         |
-| `RIGHT`       | Rightmost characters                                                                                        |
-| `MID`         | Substring from a starting position                                                                          |
-| `CONCATENATE` | Join text strings                                                                                           |
-| `CONCAT`      | Join text strings and ranges                                                                                |
-| `FIND`        | Case-sensitive substring search                                                                             |
-| `SEARCH`      | Case-insensitive substring search                                                                           |
-| `SUBSTITUTE`  | Replace matching text occurrences                                                                           |
-| `REPLACE`     | Replace characters by position                                                                              |
-| `REPT`        | Repeat text a given number of times                                                                         |
-| `EXACT`       | Case-sensitive exact comparison                                                                             |
-| `T`           | Return text value or empty string                                                                           |
-| `PROPER`      | Capitalize the first letter of each word                                                                    |
-| `VALUE`       | Convert numeric text to a number                                                                            |
-| `TEXT`        | Format a number with a format string; text uses the text section, and logical values give `TRUE` or `FALSE` |
+`ADDRESS`, `AREAS`, `CHOOSE`, `CHOOSECOLS`, `CHOOSEROWS`, `COLUMN`, `COLUMNS`,
+`DROP`, `EXPAND`, `FILTER`, `FORMULATEXT`, `HLOOKUP`, `HSTACK`, `HYPERLINK`,
+`INDEX`, `INDIRECT`, `LOOKUP`, `MATCH`, `OFFSET`, `ROW`, `ROWS`, `SORT`,
+`SORTBY`, `TAKE`, `TOCOL`, `TOROW`, `TRANSPOSE`, `TRIMRANGE`, `UNIQUE`,
+`VLOOKUP`, `VSTACK`, `WRAPCOLS`, `WRAPROWS`, `XLOOKUP`, `XMATCH`
 
-### Information (13)
+### Text
 
-| Function     | Description                                         |
-| ------------ | --------------------------------------------------- |
-| `ISNUMBER`   | Test whether a value is a number                    |
-| `ISTEXT`     | Test whether a value is text                        |
-| `ISBLANK`    | Test whether a cell is blank                        |
-| `ISERROR`    | Test whether a value is any error, including `#N/A` |
-| `ISERR`      | Test whether a value is an error other than `#N/A`  |
-| `ISNA`       | Test whether a value is `#N/A`                      |
-| `ISLOGICAL`  | Test whether a value is boolean                     |
-| `ISEVEN`     | Test whether a number is even                       |
-| `ISODD`      | Test whether a number is odd                        |
-| `TYPE`       | Numeric code for a value's data type                |
-| `N`          | Convert a value to a number                         |
-| `NA`         | Return the `#N/A` error                             |
-| `ERROR.TYPE` | Numeric code corresponding to an error value        |
+`ARRAYTOTEXT`, `BAHTTEXT`, `CHAR`, `CLEAN`, `CODE`, `CONCAT`, `CONCATENATE`,
+`EXACT`, `FIND`, `FIXED`, `LEFT`, `LEN`, `LOWER`, `MID`, `NUMBERVALUE`,
+`PROPER`, `REPLACE`, `REPT`, `RIGHT`, `SEARCH`, `SUBSTITUTE`, `T`, `TEXT`,
+`TEXTAFTER`, `TEXTBEFORE`, `TEXTJOIN`, `TEXTSPLIT`, `TRIM`, `UNICHAR`,
+`UNICODE`, `UPPER`, `VALUE`, `VALUETOTEXT`
 
-### Date and time (17)
+### Date and time
 
-| Function      | Description                                                   |
-| ------------- | ------------------------------------------------------------- |
-| `DATE`        | Serial date from year, month, and day                         |
-| `TODAY`       | Current local date                                            |
-| `NOW`         | Current local date and time                                   |
-| `YEAR`        | Year component of a date                                      |
-| `MONTH`       | Month component of a date                                     |
-| `DAY`         | Day of month component of a date                              |
-| `HOUR`        | Hour component of a time                                      |
-| `MINUTE`      | Minute component of a time                                    |
-| `SECOND`      | Second component of a time                                    |
-| `DATEDIF`     | Difference between two dates                                  |
-| `EDATE`       | Date offset by a number of months                             |
-| `EOMONTH`     | Last day of the month after an offset                         |
-| `DATEVALUE`   | Parse a date string into a serial number                      |
-| `WEEKDAY`     | Day of the week index (return types 1 to 3 and 11 to 17)      |
-| `WEEKNUM`     | Week number in the year (return types 1, 2, 11 to 17, and 21) |
-| `NETWORKDAYS` | Working days between two dates                                |
-| `WORKDAY`     | Date offset by working days                                   |
+`DATE`, `DATEDIF`, `DATEVALUE`, `DAY`, `DAYS`, `DAYS360`, `EDATE`, `EOMONTH`,
+`HOUR`, `ISOWEEKNUM`, `MINUTE`, `MONTH`, `NETWORKDAYS`, `NETWORKDAYS.INTL`,
+`NOW`, `SECOND`, `TIME`, `TIMEVALUE`, `TODAY`, `WEEKDAY`, `WEEKNUM`, `WORKDAY`,
+`WORKDAY.INTL`, `YEAR`, `YEARFRAC`
 
-`DATE` returns `#NUM!` when the resulting date is before `1899-12-31` (serial
-`0`) or after `9999-12-31`; `DATE(1900, 1, 0)` returns `0`.
+### Information
+
+`CELL`, `ERROR.TYPE`, `ISBLANK`, `ISERR`, `ISERROR`, `ISEVEN`, `ISFORMULA`,
+`ISLOGICAL`, `ISNA`, `ISNONTEXT`, `ISNUMBER`, `ISODD`, `ISOMITTED`, `ISREF`,
+`ISTEXT`, `N`, `NA`, `SHEET`, `SHEETS`, `TYPE`
+
+### Financial
+
+`ACCRINT`, `ACCRINTM`, `AMORDEGRC`, `AMORLINC`, `COUPDAYBS`, `COUPDAYS`,
+`COUPDAYSNC`, `COUPNCD`, `COUPNUM`, `COUPPCD`, `CUMIPMT`, `CUMPRINC`, `DB`,
+`DDB`, `DISC`, `DOLLARDE`, `DOLLARFR`, `DURATION`, `EFFECT`, `FV`, `FVSCHEDULE`,
+`INTRATE`, `IPMT`, `IRR`, `ISPMT`, `MDURATION`, `MIRR`, `NOMINAL`, `NPER`,
+`NPV`, `ODDFPRICE`, `ODDFYIELD`, `ODDLPRICE`, `ODDLYIELD`, `PDURATION`, `PMT`,
+`PPMT`, `PRICE`, `PRICEDISC`, `PRICEMAT`, `PV`, `RATE`, `RECEIVED`, `RRI`,
+`SLN`, `SYD`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`, `VDB`, `XIRR`, `XNPV`,
+`YIELD`, `YIELDDISC`, `YIELDMAT`
+
+### Engineering
+
+`BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`, `BIN2DEC`, `BIN2HEX`, `BIN2OCT`,
+`BITAND`, `BITLSHIFT`, `BITOR`, `BITRSHIFT`, `BITXOR`, `COMPLEX`, `CONVERT`,
+`DEC2BIN`, `DEC2HEX`, `DEC2OCT`, `DELTA`, `ERF`, `ERF.PRECISE`, `ERFC`,
+`ERFC.PRECISE`, `GESTEP`, `HEX2BIN`, `HEX2DEC`, `HEX2OCT`, `IMABS`, `IMAGINARY`,
+`IMARGUMENT`, `IMCONJUGATE`, `IMCOS`, `IMCOSH`, `IMCOT`, `IMCSC`, `IMCSCH`,
+`IMDIV`, `IMEXP`, `IMLN`, `IMLOG10`, `IMLOG2`, `IMPOWER`, `IMPRODUCT`, `IMREAL`,
+`IMSEC`, `IMSECH`, `IMSIN`, `IMSINH`, `IMSQRT`, `IMSUB`, `IMSUM`, `IMTAN`,
+`OCT2BIN`, `OCT2DEC`, `OCT2HEX`
+
+### Database
+
+`DAVERAGE`, `DCOUNT`, `DCOUNTA`, `DGET`, `DMAX`, `DMIN`, `DPRODUCT`, `DSTDEV`,
+`DSTDEVP`, `DSUM`, `DVAR`, `DVARP`
+
+### Notes on single functions
+
+ -  `CELL` knows the types `address`, `col`, `row`, `contents`, and `type`;
+    `address` works only for a cell of the same sheet.
+ -  `DATE` returns `#NUM!` when the resulting date is before `1899-12-31`
+    (serial `0`) or after `9999-12-31`, and for a month before January 1900.
+    `DATE(1900, 1, 0)` returns `0`. A negative month or day with a fraction is
+    rounded down. As in
+    Excel, a day outside -32768 to 32767 counts as 32767.
+ -  `LAMBDA` can call itself through a defined name, at most 5,001 calls deep.
+ -  `RAND`, `RANDBETWEEN`, and `RANDARRAY` give new values in every calculation.
+ -  In `PMT`, `PV`, `FV`, `NPER`, `RATE`, `IPMT`, and `PPMT`, every payment type
+    except 0 means payments at the beginning of the period.
+ -  `TEXT` returns `#VALUE!` for a format code of more than 255 UTF-16 code
+    units.
+ -  `XMATCH` and `XLOOKUP` do not support match mode 3 (regular expressions).
+
+### `TODAY` and `NOW`
 
 `TODAY()` and `NOW()` resolve the local time zone through
 `jiff::tz::TimeZone::system()`:
@@ -595,83 +769,3 @@ operators (`+`, `-`, `*`, `/`, `^`, `&`, and comparison operators).
  -  **Clock bounds**: system clocks before 1970 or outside `jiff`'s instant
     range (`-009999-01-02T01:59:59Z` through `9999-12-30T22:00:00.999999999Z`)
     return `#NUM!`.
-
-### Lookup (11)
-
-| Function  | Description                                                                      |
-| --------- | -------------------------------------------------------------------------------- |
-| `VLOOKUP` | Vertical table lookup                                                            |
-| `HLOOKUP` | Horizontal table lookup                                                          |
-| `INDEX`   | Value at a row and column offset; an offset of 0 selects the whole column or row |
-| `MATCH`   | Relative position of a matching item                                             |
-| `LOOKUP`  | Vector or array lookup                                                           |
-| `ROW`     | Row number of a reference                                                        |
-| `COLUMN`  | Column number of a reference                                                     |
-| `ROWS`    | Number of rows in a reference                                                    |
-| `COLUMNS` | Number of columns in a reference                                                 |
-| `CHOOSE`  | Select a value from arguments by index                                           |
-| `ADDRESS` | Cell address string from row and column numbers                                  |
-
-### Financial (21)
-
-| Function   | Description                                      |
-| ---------- | ------------------------------------------------ |
-| `FV`       | Future value of an investment                    |
-| `PV`       | Present value of an investment                   |
-| `NPV`      | Net present value with periodic cash flows       |
-| `IRR`      | Internal rate of return with periodic cash flows |
-| `PMT`      | Periodic loan payment                            |
-| `IPMT`     | Interest portion of a periodic payment           |
-| `PPMT`     | Principal portion of a periodic payment          |
-| `RATE`     | Interest rate per period                         |
-| `NPER`     | Number of payment periods                        |
-| `DB`       | Fixed-declining balance depreciation             |
-| `DDB`      | Double-declining balance depreciation            |
-| `SLN`      | Straight-line depreciation                       |
-| `SYD`      | Sum-of-years' digits depreciation                |
-| `EFFECT`   | Effective annual interest rate                   |
-| `NOMINAL`  | Nominal annual interest rate                     |
-| `DOLLARDE` | Convert fractional dollar price to decimal       |
-| `DOLLARFR` | Convert decimal dollar price to fractional       |
-| `CUMIPMT`  | Cumulative interest paid between two periods     |
-| `CUMPRINC` | Cumulative principal paid between two periods    |
-| `XNPV`     | Net present value for irregular cash flows       |
-| `XIRR`     | Internal rate of return for irregular cash flows |
-
-### Engineering (33)
-
-| Function      | Description                                           |
-| ------------- | ----------------------------------------------------- |
-| `BIN2DEC`     | Convert binary to decimal                             |
-| `BIN2HEX`     | Convert binary to hexadecimal                         |
-| `BIN2OCT`     | Convert binary to octal                               |
-| `DEC2BIN`     | Convert decimal to binary                             |
-| `DEC2HEX`     | Convert decimal to hexadecimal                        |
-| `DEC2OCT`     | Convert decimal to octal                              |
-| `HEX2BIN`     | Convert hexadecimal to binary                         |
-| `HEX2DEC`     | Convert hexadecimal to decimal                        |
-| `HEX2OCT`     | Convert hexadecimal to octal                          |
-| `OCT2BIN`     | Convert octal to binary                               |
-| `OCT2DEC`     | Convert octal to decimal                              |
-| `OCT2HEX`     | Convert octal to hexadecimal                          |
-| `DELTA`       | Test whether two values are equal                     |
-| `GESTEP`      | Test whether a number meets a threshold               |
-| `ERF`         | Error function                                        |
-| `ERFC`        | Complementary error function                          |
-| `COMPLEX`     | Create a complex number from real and imaginary parts |
-| `IMREAL`      | Real coefficient of a complex number                  |
-| `IMAGINARY`   | Imaginary coefficient of a complex number             |
-| `IMABS`       | Absolute value (modulus) of a complex number          |
-| `IMARGUMENT`  | Argument (theta angle) of a complex number            |
-| `IMCONJUGATE` | Complex conjugate                                     |
-| `IMSUM`       | Sum of complex numbers                                |
-| `IMSUB`       | Difference of two complex numbers                     |
-| `IMPRODUCT`   | Product of complex numbers                            |
-| `IMDIV`       | Quotient of two complex numbers                       |
-| `IMPOWER`     | Complex number raised to a power                      |
-| `IMSQRT`      | Square root of a complex number                       |
-| `CONVERT`     | Convert a number between measurement units            |
-| `BESSELI`     | Modified Bessel function `In(x)`                      |
-| `BESSELJ`     | Bessel function `Jn(x)`                               |
-| `BESSELK`     | Modified Bessel function `Kn(x)`                      |
-| `BESSELY`     | Bessel function `Yn(x)`                               |

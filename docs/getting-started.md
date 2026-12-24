@@ -17,7 +17,7 @@ SheetKit shares one Rust core across every supported runtime:
     and JavaScript without per-cell FFI calls.
  -  **Typed APIs**: Rust types and TypeScript definitions mirror each other
     with matching defaults and errors.
- -  **Broad SpreadsheetML coverage**: Supports 164 formula functions, 57 chart
+ -  **Broad SpreadsheetML coverage**: Supports 480 formula functions, 57 chart
     types, styles, pivot tables, encryption, and streaming I/O.
 
 

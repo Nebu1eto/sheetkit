@@ -21,10 +21,20 @@ What to check first
  -  **Formula failures are values.** `evaluate_formula` / `evaluateFormula`
     returns `#NAME?`, `#VALUE!`, and similar results instead of failing; see
     [Formula errors are values](#formula-errors-are-values).
- -  **`calculate_all` / `calculateAll` keeps results it cannot recompute.**
-    Formulas with unsupported syntax or functions keep the value stored in the
-    file; see
+ -  **More formulas are calculated, and some results differ from 1.2.** Lookups
+    in unsorted lists, `SUMIFS` with ranges of different shapes, text such as
+    `"12%"`, and positions in text with emoji now follow Excel; see
+    [Formulas that are calculated now](#formulas-that-are-calculated-now),
+    [Text in formulas](#text-in-formulas), and
+    [Function results](#function-results).
+ -  **`calculate_all` / `calculateAll` keeps results it cannot recompute**
+    instead of writing an error over them; see
     [Cached results that SheetKit cannot recalculate](#cached-results-that-sheetkit-cannot-recalculate).
+ -  **Formulas read back in the form that Excel stores, and some writes are
+    refused.** `IFS` is stored as `_xlfn.IFS`. Number formats and numbers that
+    Excel cannot open, and single cells of an array formula, return an error;
+    see [Function names in stored formulas](#function-names-in-stored-formulas)
+    and [Writes that are refused](#writes-that-are-refused).
  -  **Colors and option strings are checked.** Text that is not a hex color is
     rejected everywhere, and unknown option strings throw in Node.js; see
     [Colors](#colors) and [Unknown option strings](#unknown-option-strings).
@@ -80,6 +90,12 @@ wb.protectSheet('Sheet1', { selectLockedCells: false, selectUnlockedCells: false
 Formulas
 --------
 
+SheetKit 1.3 calculates formulas that 1.2 could not, and it changes results that
+differed from Excel. Recalculate a copy of your files with `calculate_all` /
+`calculateAll` and compare the results that your application depends on. The
+sections below cover how failures are reported, which results are fresh, which
+writes are refused, and which values change.
+
 ### Formula errors are values
 
 A failure that Excel shows in a cell is now the result of the evaluation. In
@@ -89,17 +105,17 @@ Rust, `evaluate_formula` returns `Ok(CellValue::Error(code))`. In Node.js,
 
 | Failure                                        | 1.2                 | 1.3                    |
 | ---------------------------------------------- | ------------------- | ---------------------- |
-| Unknown function, defined name                 | Error               | `#NAME?`               |
+| Unknown function or name                       | Error               | `#NAME?`               |
 | Wrong number of arguments                      | Error               | `#VALUE!`              |
 | Text that is not a number, such as `SUM("x")`  | Error               | `#VALUE!`              |
 | Aggregate over an error cell                   | Error               | The error of that cell |
 | Reference to a missing sheet                   | Read as blank cells | `#REF!`                |
 | Result that is not finite, such as `EXP(1000)` | `inf` in the file   | `#NUM!`                |
 
-Resource limits, circular references, and syntax errors such as `1+` still
-return `Err` or throw. `IFERROR` and `IFNA` no longer hide them: under
-untrusted limits, `IFERROR(SUM(A1:XFD1048576),0)` now fails instead of
-returning `0`.
+Resource limits, circular references, syntax errors such as `1+`, and forms that
+SheetKit does not calculate, such as `[1]Sheet1!A1`, still return `Err` or
+throw. `IFERROR` and `IFNA` no longer hide them: an `IFERROR` around a formula
+that exceeds a limit now fails instead of returning its second argument.
 
 **Impact:** Code that detects formula errors by catching exceptions or matching
 `Error::UnknownFunction`, `Error::WrongArgCount`, or `Error::FormulaError`.
@@ -119,30 +135,81 @@ match wb.evaluate_formula("Sheet1", "1/0")? {
 In Node.js, wrap the formula when its result can be ordinary text that looks
 like an error code: `ISERROR(...)` evaluates to a boolean.
 
+### Formulas that are calculated now
+
+SheetKit 1.2 knew 164 functions and wrote `#NAME?` or `#VALUE!` over the stored
+result of everything else. SheetKit 1.3 knows 480 functions. The examples
+have 1, 2, 3 in `A1:A3` and 10, 20, 30 in `B1:B3`, and stand in row 2:
+
+| Formula                                           | 1.2                        | 1.3                        |
+| ------------------------------------------------- | -------------------------- | -------------------------- |
+| `SUMPRODUCT(A1:A3,B1:B3)`                         | `#NAME?`                   | 140                        |
+| `XLOOKUP(2,A1:A3,B1:B3)`                          | `#NAME?`                   | 20                         |
+| `SUM(OFFSET(A1,0,0,3))`, `SUM(INDIRECT("A1:A3"))` | `#NAME?`                   | 6                          |
+| `SUM({1,2;3,4})`                                  | `#VALUE!`                  | 10                         |
+| `LOOKUP(2,1/(A1:A3<3),B1:B3)`                     | `#VALUE!`                  | 20                         |
+| `LET(x,5,x*2)`, `LAMBDA(x,x+1)(4)`                | `#VALUE!`                  | 10, 5                      |
+| `SUM(IF(TRUE,B1:B3))`                             | 20, from the cell in row 2 | 60                         |
+| Defined names, `Sales[Qty]`, `Jan:Mar!A1`         | `#VALUE!`                  | The value that Excel gives |
+
+An array formula over several cells is calculated once and fills all of its
+cells. The new `evaluate_formula_array` / `evaluateFormulaArray` returns every
+element of a result, while `evaluate_formula` / `evaluateFormula` gives one
+value.
+
+**Impact:** Cells that held an error after `calculate_all` / `calculateAll` hold
+results. A calculation does work that 1.2 skipped, so it can take longer and
+can reach a limit that it did not reach before. It also finds circular
+references through defined names, `INDIRECT`, and `OFFSET`, and ends with an
+error for them.
+
+**Action:** Remove workarounds for missing functions. The
+[formula reference](../api-reference/formula.md#supported-functions) lists the
+supported ones.
+
 ### Cached results that SheetKit cannot recalculate
 
 In 1.2, `calculate_all` / `calculateAll` replaced the stored result of a formula
 it did not understand with `#NAME?`, `#VALUE!`, or `0`. It now keeps the stored
-result, and other formulas read it. This applies to:
-
- -  unknown functions, defined names, structured references, and array
-    constants;
- -  references to another workbook, to several sheets, or outside the grid;
- -  data tables, and array formulas unless they fill one cell and pass their
-    ranges directly to functions that read ranges;
- -  ordinary formulas that Excel calculates as arrays, such as
-    `LOOKUP(2,1/(A1:A9="x"),B1:B9)`.
-
-A formula of this kind without a stored result still gets the error it
-evaluates to, or `#VALUE!` when it does not parse.
+result, and other formulas read it. This applies to unknown functions and names,
+references to cells or names of another workbook, data tables, and the
+functions and argument forms listed in
+[Known Limitations](./known-limitations.md#some-formulas-keep-the-result-stored-in-the-file).
+Without a stored result, a formula with a function or name that SheetKit does
+not know gives `#NAME?`, and any other formula of this kind gives `#VALUE!`.
 
 **Impact:** A kept result does not follow changed inputs, and SheetKit does not
 report which cells were kept.
 
 **Action:** If your code changes the inputs of such formulas, let Excel
-recalculate the workbook before anyone relies on the results. The full list is
-in
-[Known Limitations](./known-limitations.md#some-formulas-keep-the-result-stored-in-the-file).
+recalculate the workbook before anyone relies on the results.
+
+### Dynamic arrays in opened files
+
+A formula such as `FILTER(A2:A9,B2:B9>0)` that Excel stored as a dynamic array
+is now recalculated with all of its cells. When the result grows, cells below
+or beside it get values. When it shrinks, cells that it left become blank. In
+1.2, `calculate_all` / `calculateAll` wrote `#NAME?` into the first cell of
+`FILTER` and did not change the others.
+
+A cell with content, a table, another array, the edge of the sheet, or merged
+cells that the array did not fill before block a result of several cells.
+Formulas that read the first cell see `#SPILL!` during the calculation. The
+cell itself stores `#VALUE!`, because Excel does not open a file that contains
+`#SPILL!`. Writing into a cell that a dynamic array fills blocks it in the same
+way and makes its other cells blank at once. Removing the row or column of the
+first cell clears all of them. An array whose size is random, as in
+`SEQUENCE(RANDBETWEEN(2,60))`, keeps its stored cells.
+
+**Impact:** The number of filled rows or columns of a sheet can change in
+`calculate_all` / `calculateAll`.
+
+**Action:** Do not write into cells that a dynamic array fills. To make a
+blocked formula work again, clear the cell and recalculate.
+
+The operators `@` and `#` are calculated as well. With 1, 2, 3 in `A1:A3`,
+`@A1:A3` in row 2 is 2, and `SUM(D1#)` adds the cells that the dynamic array in
+`D1` fills. In 1.2 both were `#VALUE!`.
 
 ### Shared formulas
 
@@ -160,15 +227,71 @@ So do references over several sheets, such as `Jan:Dec!A1`. In 1.2 they stayed
 as in the first cell. `fill_formula` returns `InvalidRowNumber` when such a
 reference would leave the grid.
 
+### Function names in stored formulas
+
+Excel stores some formulas in another form than the one you type, and cannot
+read the typed form in a file. SheetKit now converts a formula when you write it
+to a cell, a stream, a defined name, a data validation, or a conditional format,
+and the text that you read back has the stored form. In 1.2 it was stored as
+typed:
+
+| Formula that you write                               | 1.2, in Excel                | Stored by 1.3                |
+| ---------------------------------------------------- | ---------------------------- | ---------------------------- |
+| `IFS(1,2)` and other functions newer than Excel 2007 | `#NAME?`                     | `_xlfn.IFS(1,2)`             |
+| `SUM (A1:A2)`, with a space before the parenthesis   | `#NAME?`                     | `SUM(A1:A2)`                 |
+| `SUBTOTAL (9,A1:A2)`                                 | Excel does not open the file | `SUBTOTAL(9,A1:A2)`          |
+| `Sales[@Qty]*2`                                      | `#REF!*2`                    | `Sales[[#This Row],[Qty]]*2` |
+| `SUM(D1#)`                                           | Excel does not open the file | `SUM(_xlfn.ANCHORARRAY(D1))` |
+
+A space between two references, as in `A1:B2 (B1:C3)`, is an intersection and
+stays. Formulas of opened files stay as they are, and SheetKit calculates both
+forms alike. Write such formulas again in files that an earlier version saved.
+Stream writers do not know the tables of the workbook, so write the name of the
+table there instead of `[@Qty]`.
+
+The missing prefix also kept `WEBSERVICE` from working. A formula such as
+`WEBSERVICE("https://example.com")` that reaches a file from untrusted data now
+has the name under which Excel stores the function. It follows that Excel for
+Windows, which has `WEBSERVICE`, can run it and send a request. This was not
+tried in Excel for Windows.
+
+**Impact:** Code that compares the formula it wrote with the formula it reads,
+and code that stores formulas from untrusted sources.
+
+**Action:** Compare with the stored form, or remove `_xlfn.`, `_xlws.`, and
+`_xlpm.` first. Import untrusted JSON with `formulas: 'reject'` or
+`formulas: 'text'`, which keep blocking such formulas, and validate values that
+you pass to the cell setters.
+
+### Writes that are refused
+
+| Write                                                                                    | 1.2                                         | 1.3                 |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------- |
+| One cell of an array formula (Ctrl+Shift+Enter) over several cells, other than the first | Accepted                                    | `InvalidArgument`   |
+| A formula with a number that Excel cannot open, such as `1E308`                          | Accepted; Excel reports the file as damaged | `InvalidArgument`   |
+| An error value such as `#SPILL!` or `#CALC!` in a cell                                   | Stored; Excel does not open the file        | Stored as `#VALUE!` |
+
+The first cell of an array formula holds the formula. Writing it replaces the
+formula, and so does a batch that includes it. A number in a formula needs an
+exponent from -309 to 307 in scientific notation; `evaluate_formula` /
+`evaluateFormula` also accepts others. An evaluated formula still returns the
+real error code: `FILTER(A1:A3,A1:A3>9)` evaluates to `#CALC!`, and a cell with
+this formula stores `#VALUE!`.
+
+Custom number formats are checked as well; see
+[Number formats that Excel cannot open](#number-formats-that-excel-cannot-open).
+
+**Action:** To change a cell inside an array formula, write the first cell or
+the whole range. Use `9.99999999999999E307` where a formula needs a number
+larger than any other.
+
 ### References and names
 
  -  Sheet names in formulas match in any letter case. `Data.2024!A1` needs no
     quotes.
  -  Text that names no cell of the grid is a name, not a reference: `Rate1`,
-    `A1048577`, and `Tax_Rate` evaluate to `#NAME?`. In 1.2 they gave `#REF!`
-    or a syntax error.
- -  `A1:Other!B2` and `Jan:Feb!A1` are not calculated. In 1.2, a range whose
-    two ends name different sheets read only the first sheet.
+    `A1048577`, and `Tax_Rate`. In 1.2 they gave `#REF!` or a syntax error. Now
+    they give the value of the defined name, or `#NAME?` when there is none.
  -  `ROW`, `ROWS`, `COLUMN`, and `COLUMNS` use only the position of a
     reference, so `=ROWS(A$1:A5)` in `A5` is 5. In 1.2, `calculate_all` /
     `calculateAll` reported a circular reference and calculated nothing. The
@@ -177,46 +300,112 @@ reference would leave the grid.
  -  A range that `INDEX` selects for another function no longer depends on the
     rest of its table: `SUM(INDEX(D1:D9,1))` in `D4` is calculated. In 1.2,
     `calculate_all` / `calculateAll` reported a circular reference.
- -  Function prefixes `_xlfn.` and `_xlws.` are ignored.
  -  `evaluate_formula` evaluates every referenced formula once, and a chain of
     formula cells can have any length, also on WebAssembly.
 
+### Text in formulas
+
+Positions and lengths count UTF-16 code units, as in Excel and in JavaScript, so
+an emoji counts as 2. `LEFT` and `RIGHT` count it as 1 and never cut it, as
+Excel does. Text that Excel reads as a number, a percentage, a date, or a time
+is converted.
+
+| Formula                                                 | 1.2       | 1.3                    |
+| ------------------------------------------------------- | --------- | ---------------------- |
+| `LEN("😀")`                                             | 1         | 2                      |
+| `FIND("a","😀ab")`                                      | 2         | 3                      |
+| `MID("😀ab",3,1)`                                       | `b`       | `a`                    |
+| `LEN(REPT("a",32767)&"b")`                              | 32768     | 32767; the text is cut |
+| `"ß"="SS"`                                              | `FALSE`   | `TRUE`                 |
+| `"12%"+0`                                               | `#VALUE!` | 0.12                   |
+| `VALUE("1,234")`, `VALUE("(5)")`, `VALUE("1 1/2")`      | `#VALUE!` | 1234, -5, 1.5          |
+| `HOUR("12:30")`                                         | `#VALUE!` | 12                     |
+| `COUNT("12%","1,234","12:30")`                          | 0         | 3                      |
+| `COUNTIF(A1:A3,"12%")` with 0.12, the text `12%`, and 5 | 1         | 2                      |
+
+SheetKit reads English forms on every computer; see
+[Results that depend on the region](./excel-compatibility.md#results-that-depend-on-the-region).
+
+**Action:** Check formulas that calculate positions in text with emoji or rare
+Han characters. Use `ISTEXT` instead of a `#VALUE!` result to find numbers that
+are stored as text.
+
 ### Function results
 
-| Function                                            | 1.2                                                                                                | 1.3                                                                                                                                                         |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ROUND`, `ROUNDUP`, `ROUNDDOWN`                     | Rounded the binary value: `ROUND(1.005,2)` is 1                                                    | Rounds the value at 15 digits: 1.01                                                                                                                         |
-| `FLOOR`, `CEILING`, `LOG`                           | `FLOOR(0.3,0.1)` is 0.2; `FLOOR(0,0)` is `#DIV/0!`; `LOG(2,1)` is `#NUM!`                          | 0.3; 0; `LOG(1000)` is exactly 3; `LOG(2,1)` is `#DIV/0!`                                                                                                   |
-| `INT`, `MOD`                                        | `INT(4.1*100)` is 409; `MOD(1,0.1)` is 0                                                           | 410; 0.09999999999999995; `MOD` is `#NUM!` from a quotient of about 1.126E+12                                                                               |
-| `FACT`                                              | Panic or limit error for huge arguments                                                            | `#NUM!` from 171                                                                                                                                            |
-| `ERF`, `ERFC`                                       | Accurate to about 1E-7                                                                             | Accurate to about 1E-15                                                                                                                                     |
-| `INDEX`                                             | `#REF!` for a row vector, a 0 index, or a negative index                                           | Counts along the row; 0 selects the whole row or column; a negative index is `#VALUE!`                                                                      |
-| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`                 | `*`, `?`, and `~` were literal                                                                     | Wildcards in text lookups; escape them with `~`                                                                                                             |
-| `SUMIF`, `AVERAGEIF`                                | Used the sum range as given                                                                        | The sum range takes the shape of the first range                                                                                                            |
-| `SUMIF(S)`, `AVERAGEIF(S)`                          | Skipped error cells                                                                                | Return the first error among the matching cells                                                                                                             |
-| `COUNTIF` and other criteria                        | `"*"` counted numbers, logical values, and errors; `"<b"` and `"<0"` compared cells of other types | `"*"` counts only text; `<`, `<=`, `>`, and `>=` match only cells of the operand's type; `">=2/1/2024"` compares dates                                      |
-| `AND`, `OR`, `XOR`                                  | Text gave `#VALUE!`; `OR(TRUE,1/0)` is `TRUE`                                                      | Text and blank cells are ignored, so `OR(TRUE,"x")` is `TRUE`; `#VALUE!` without any logical value; errors are always returned                              |
-| `TRIM`                                              | Also removed tabs, line breaks, and no-break spaces                                                | Removes only the space character                                                                                                                            |
-| `TEXT`                                              | `#VALUE!` for text; `TEXT(TRUE,"0")` is `1`; `TEXT(-1,"h:mm")` is `0:00`; `TEXT(0.5,"")` is `0.5`  | Formats text and logical values with the text section of the code; `#VALUE!` for a date outside the date system; an empty code gives empty text for numbers |
-| `WEEKDAY`, `WEEKNUM`                                | `#NUM!` for types 11 to 17                                                                         | Supported, and type 21 for `WEEKNUM`                                                                                                                        |
-| Date parts of a time without a date                 | `HOUR(0.5)` and `YEAR(0)` are `#VALUE!`                                                            | 12 and 1900                                                                                                                                                 |
-| Date parts at midnight                              | `HOUR(45000.9999999)` is `#VALUE!`; `DAY` gives 15                                                 | 0; 16, the day that the rounded time belongs to                                                                                                             |
-| Dates before March 1900                             | `DAY(60)` is 28; `WEEKDAY(1)` is 2; `DATE(1900,2,29)` is 61                                        | 29; 1; 60                                                                                                                                                   |
-| Numbers outside the date system, such as `YEAR(-1)` | `#VALUE!`                                                                                          | `#NUM!`                                                                                                                                                     |
-| `ADDRESS`                                           | Sheet name without quotes                                                                          | Quoted when the name needs it; `#VALUE!` outside the grid                                                                                                   |
-| `0^0`, `POWER(0,0)`                                 | 1                                                                                                  | `#NUM!`                                                                                                                                                     |
-| Results of -0, such as `ROUND(-0.4,0)`              | -0                                                                                                 | 0                                                                                                                                                           |
-| Error arguments, such as `YEAR(1/0)`                | Often `#VALUE!`                                                                                    | The error itself, `#DIV/0!`                                                                                                                                 |
+| Function                                              | 1.2                                                                                                                              | 1.3                                                                                                                                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Last `+` or `-` of a formula, `SUM`, `AVERAGE`        | `0.1+0.2-0.3` and `SUM(0.1,0.2,-0.3)` are 5.55E-17                                                                               | 0. In parentheses or inside another function, `0.1+0.2-0.3` is still 5.55E-17, as in Excel                                                                                                                           |
+| `^`, `POWER`                                          | `(-8)^(1/3)` is `#NUM!`; `0^0` is 1                                                                                              | -2; `#NUM!`                                                                                                                                                                                                          |
+| `ROUND`, `ROUNDUP`, `ROUNDDOWN`                       | Rounded the binary value: `ROUND(1.005,2)` is 1                                                                                  | Rounds the value at 15 digits: 1.01                                                                                                                                                                                  |
+| `FLOOR`, `CEILING`                                    | `FLOOR(0.3,0.1)` is 0.2; `CEILING(8.4,0.7)` is 9.1; `FLOOR(0,0)` is `#DIV/0!`                                                    | 0.30000000000000004; 8.399999999999999; 0                                                                                                                                                                            |
+| `LOG`                                                 | `LOG(1000)` is 2.9999999999999996; `LOG(2,1)` is `#NUM!`                                                                         | 3; `#DIV/0!`                                                                                                                                                                                                         |
+| `INT`, `MOD`                                          | `INT(4.1*100)` is 409; `MOD(1,0.1)` is 0                                                                                         | 410; 0.09999999999999995; `MOD` is `#NUM!` from a quotient of about 1.126E+12                                                                                                                                        |
+| `FACT`                                                | Panic or limit error for huge arguments                                                                                          | `#NUM!` from 171                                                                                                                                                                                                     |
+| `ERF`, `ERFC`                                         | Accurate to about 1E-7                                                                                                           | Accurate to about 1E-15                                                                                                                                                                                              |
+| `LARGE` with a fraction as position                   | `LARGE(A1:A3,1.5)` is the largest value                                                                                          | The second largest: the position is rounded up                                                                                                                                                                       |
+| `INDEX`                                               | `#REF!` for a row vector, a 0 index, or a negative index; `INDEX(A1:B3,2)` read the first column                                 | Counts along the row; 0 selects the whole row or column; a negative index is `#VALUE!`; one index for several rows and columns is `#REF!`                                                                            |
+| Exact `MATCH`, `VLOOKUP`, `HLOOKUP`                   | `*`, `?`, and `~` were literal                                                                                                   | Wildcards in text lookups; escape them with `~`                                                                                                                                                                      |
+| Approximate lookups                                   | Compared numbers with text and read the list in order                                                                            | Compare only values of the same type and search in halves, so the result differs when a list is not sorted                                                                                                           |
+| `LOOKUP` with a short result range                    | `#N/A` past its end                                                                                                              | Reads on past the end of the range                                                                                                                                                                                   |
+| `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`                    | Calculated with ranges of different shapes                                                                                       | `#VALUE!`                                                                                                                                                                                                            |
+| `SUMIF`, `AVERAGEIF`                                  | Used the sum range as given                                                                                                      | The sum range takes the shape of the first range                                                                                                                                                                     |
+| `SUMIF(S)`, `AVERAGEIF(S)`                            | Skipped error cells                                                                                                              | Return the first error among the matching cells                                                                                                                                                                      |
+| `COUNTIF` and other criteria                          | `"*"` counted numbers, logical values, and errors; `"<b"` and `"<0"` compared cells of other types; `"<>5"` skipped the text `5` | `"*"` counts only text; `<`, `<=`, `>`, and `>=` match only cells of the operand's type; `"<>5"` counts the text `5`; `">=2/1/2024"` compares dates                                                                  |
+| `AND`, `OR`, `XOR`                                    | Text gave `#VALUE!`; `OR(TRUE,1/0)` is `TRUE`                                                                                    | Text and blank cells are ignored, so `OR(TRUE,"x")` is `TRUE`; `#VALUE!` without any logical value; errors are always returned                                                                                       |
+| `TRIM`                                                | Also removed tabs, line breaks, and no-break spaces                                                                              | Removes only the space character                                                                                                                                                                                     |
+| Arguments that must be integers                       | The fraction was cut off: `LEFT("abcdef",3-1E-9)` is `ab`, and `INDEX(A1:A3,2.9999999)` is the second cell                       | `abc` and the third cell: a number at most 2.4E-7 below an integer counts as that integer. Not in every function; see [Comparison and conversion rules](../api-reference/formula.md#comparison-and-conversion-rules) |
+| `LEFT`, `RIGHT`, `MID` with a length between -1 and 0 | `LEFT("abc",-0.5)` is empty text                                                                                                 | `#VALUE!`                                                                                                                                                                                                            |
+| `COUNTA` with omitted arguments                       | `COUNTA(,,)` is 0                                                                                                                | 3                                                                                                                                                                                                                    |
+| `SEARCH`                                              | `SEARCH("","")` is 1                                                                                                             | `#VALUE!`                                                                                                                                                                                                            |
+| `TEXT`                                                | `#VALUE!` for text; `TEXT(TRUE,"0")` is `1`; `TEXT(-1,"h:mm")` is `0:00`; `TEXT(0.5,"")` is `0.5`                                | Formats text and logical values with the text section of the code; `#VALUE!` for a date outside the date system; an empty code gives empty text for numbers; `#VALUE!` for a code longer than 255 UTF-16 code units  |
+| `DATE` with a day outside -32768 to 32767             | `DATE(2024,1,40000)` is 85291                                                                                                    | 78058, the result for day 32767. A month outside this range is `#NUM!`                                                                                                                                               |
+| `DATE` with a negative fraction                       | `DATE(2020,-0.5,1)` is 43800                                                                                                     | 43770: the month and the day are rounded down                                                                                                                                                                        |
+| `DATE` before 1900                                    | `DATE(1900,0,31)` is 0                                                                                                           | `#NUM!`; `DATE(1900,1,0)` is still 0                                                                                                                                                                                 |
+| `WORKDAY`, `NETWORKDAYS`                              | `WORKDAY(45292,-0.5)` is 45292; `NETWORKDAYS(0,1)` is `#VALUE!`                                                                  | 45289; 0                                                                                                                                                                                                             |
+| `WEEKDAY`, `WEEKNUM`                                  | `#NUM!` for types 11 to 17                                                                                                       | Supported, and type 21 for `WEEKNUM`                                                                                                                                                                                 |
+| `WEEKNUM` of a serial between 0 and 1                 | `WEEKNUM(0.9999999)` is `#VALUE!`                                                                                                | 0                                                                                                                                                                                                                    |
+| Date parts of a time without a date                   | `HOUR(0.5)` and `YEAR(0)` are `#VALUE!`                                                                                          | 12 and 1900                                                                                                                                                                                                          |
+| Date parts at midnight                                | `HOUR(45000.9999999)` is `#VALUE!`; `DAY` gives 15                                                                               | 0; 16, the day that the rounded time belongs to                                                                                                                                                                      |
+| Dates before March 1900                               | `DAY(60)` is 28; `WEEKDAY(1)` is 2; `DATE(1900,2,29)` is 61                                                                      | 29; 1; 60                                                                                                                                                                                                            |
+| Numbers outside the date system, such as `YEAR(-1)`   | `#VALUE!`                                                                                                                        | `#NUM!`                                                                                                                                                                                                              |
+| `ADDRESS`                                             | Sheet name without quotes                                                                                                        | Quoted when the name needs it; `#VALUE!` outside the grid                                                                                                                                                            |
+| Payment type of `PMT`, `PV`, and similar              | A fraction was cut off: `PMT(0.05,12,1000,0,0.5)` is -112.83                                                                     | -107.45: every type except 0 means payments at the beginning                                                                                                                                                         |
+| Loans with many periods                               | `CUMPRINC(0.1,360,125000,1,360,1)` is -141137.11; `PMT(0.1,10000,1000)` is not a number                                          | -125000; -100                                                                                                                                                                                                        |
+| `IRR`, `XIRR` of a loss                               | `IRR(D1:D2)` with -100 and 50 is `#NUM!`                                                                                         | -0.5                                                                                                                                                                                                                 |
+| `XNPV` with a negative rate                           | Calculated                                                                                                                       | `#NUM!`                                                                                                                                                                                                              |
+| `DDB` with a fraction of a period                     | `DDB(1000,100,5,1.5)` is 400                                                                                                     | 309.84                                                                                                                                                                                                               |
+| `CONVERT`                                             | `#N/A` for units such as `c` and `hWh`                                                                                           | Knows them: `CONVERT(1,"hWh","J")` is 360000                                                                                                                                                                         |
+| Complex numbers                                       | `IMSUM("3+4j","1+j")` is `4+5i`; `IMSQRT(2)` is `1.4142135623730951`                                                             | `4+5j`; `1.4142135623731`, with 15 digits                                                                                                                                                                            |
+| Results of -0, such as `ROUND(-0.4,0)`                | -0                                                                                                                               | 0                                                                                                                                                                                                                    |
+| Error arguments, such as `YEAR(1/0)`                  | Often `#VALUE!`                                                                                                                  | The error itself, `#DIV/0!`                                                                                                                                                                                          |
 
-Comparison operators and criteria compare numbers at 15 significant digits
-(`0.1+0.2=0.3` is `TRUE`). Lookups, `MODE`, and `RANK` compare the exact value.
-Text is compared without regard to letter case in any script.
-A number joined to text uses at most 15 digits, so `(1/3)&""` is
-`0.333333333333333` and `1E20&""` is `1E+20`.
+Comparison operators and criteria compare numbers at 15 significant digits, so
+`0.1+0.2=0.3` is `TRUE`, which was `FALSE` in 1.2. Lookups, `MODE`, and `RANK`
+compare the exact value. Text is compared without regard to letter case in any
+script. A number written in a formula is cut after 15 digits, and a number
+joined to text uses at most 15, so `(1/3)&""` is `0.333333333333333` and
+`1E20&""` is `1E+20`.
 
-**Action:** Recalculate with `calculate_all` / `calculateAll` and compare the
-results your application depends on. Escape `*` and `?` in lookup values that
-are meant literally.
+**Action:** Escape `*` and `?` in lookup values that are meant literally. Sort
+the lists that approximate lookups read, and give all ranges of `SUMIFS` and
+`COUNTIFS` the same shape.
+
+### Limits of large ranges
+
+A range of more than 65,536 cells, such as `A:D`, now counts with its used cells
+towards `operation_range_cells` / `operationRangeCells` and
+`per_formula_read_bytes` / `perFormulaReadBytes`. In 1.2 it counted with its
+whole area, so in a file opened with the default limits the 65th
+`VLOOKUP(5,A:D,2,FALSE)` stopped the calculation with a resource limit error,
+even over a small table. Smaller ranges still count with their area.
+
+With the functions that 1.3 adds, one calculation of an opened file can take up
+to about half a minute of CPU time at the default limits. See
+[Time of one calculation](../api-reference/formula.md#time-of-one-calculation).
+
+**Action:** Remove limits that you raised only for whole columns. If you
+calculate files from unknown sources in a service, lower `operation_match_work`
+/ `operationMatchWork`.
 
 
 Cells, dates, and number formats
@@ -228,33 +417,65 @@ Cells, dates, and number formats
 `getCellFormattedValue`, and `TEXT` share a new formatter that follows the
 placeholder rules of the file format standard.
 
-| Value and code                          | 1.2              | 1.3                                     |
-| --------------------------------------- | ---------------- | --------------------------------------- |
-| 1234, `00000`                           | `1234`           | `01234`                                 |
-| 5551234567, `(000) 000-0000`            | `(5551234567) -` | `(555) 123-4567`                        |
-| 0, `#,###`                              | `0`              | Empty text                              |
-| 1, `0.##`                               | `1`              | `1.`                                    |
-| 0.5, `.00`                              | `0.50`           | `.50`                                   |
-| 0.333, `# ??/??`                        | `1/3`            | `1/3` with two spaces before, one after |
-| 1234.5, `[$$-409]#,##0.00`              | `1,234.50`       | `$1,234.50`                             |
-| -5, `$0.00`                             | `$-5.00`         | `-$5.00`                                |
-| 0.285, `0%`                             | `28%`            | `29%`                                   |
-| 123456789012, `General`                 | `123456789012`   | `1.23457E+11`                           |
-| 0.00001, `General`                      | `1.000000E-5`    | `0.00001`                               |
-| -0.001, `0.00`                          | `-0.00`          | `0.00`                                  |
-| 2, `0 0/8`                              | `2 /8`           | `2 0/8`                                 |
-| 0, `yyyy-mm-dd`                         | `1900-01-01`     | `1900-01-00`                            |
-| 60, `yyyy-mm-dd`                        | `1900-02-28`     | `1900-02-29`                            |
-| `TRUE`, `0;0;0;"yes"`                   | `TRUE`           | `yes`                                   |
-| 16:30 as a time, `h"h"mm`               | `16h01`          | `16h30`                                 |
-| 1.5 hours, `[hh]:mm`                    | `1:30`           | `01:30`                                 |
-| Any January date, `mmmmm`               | `01`             | `J`                                     |
-| Text `abc`, `0.00;;;`                   | `abc`            | Empty text                              |
-| Text `abc`, `"x: "@`                    | `abc`            | `x: abc`                                |
-| Text `abc`, accounting formats 41 to 44 | `abc`            | `abc` with a space on each side         |
+| Value and code                          | 1.2              | 1.3                                               |
+| --------------------------------------- | ---------------- | ------------------------------------------------- |
+| 1234, `00000`                           | `1234`           | `01234`                                           |
+| 5551234567, `(000) 000-0000`            | `(5551234567) -` | `(555) 123-4567`                                  |
+| 0, `#,###`                              | `0`              | Empty text                                        |
+| 1, `0.##`                               | `1`              | `1.`                                              |
+| 0.5, `.00`                              | `0.50`           | `.50`                                             |
+| 0.333, `# ??/??`                        | `1/3`            | `1/3` with two spaces before, one after           |
+| 3.14159265358979, `# ??/??`             | `3 14/99`        | `3 1/7` with two spaces before `1`, one after `7` |
+| 0.7, `# ?/?`                            | `5/7`            | `2/3` with one space before                       |
+| 0.1, `# ?/?`                            | `1/9`            | `0` with four spaces after                        |
+| 1234.5, `[$$-409]#,##0.00`              | `1,234.50`       | `$1,234.50`                                       |
+| -5, `$0.00`                             | `$-5.00`         | `-$5.00`                                          |
+| 0.285, `0%`                             | `28%`            | `29%`                                             |
+| 123456789012, `General`                 | `123456789012`   | `1.23457E+11`                                     |
+| 0.00001, `General`                      | `1.000000E-5`    | `0.00001`                                         |
+| -0.001, `0.00`                          | `-0.00`          | `0.00`                                            |
+| 2, `0 0/8`                              | `2 /8`           | `2 0/8`                                           |
+| 1.5, `0 1/2`                            | `2 1/2`          | `1 1/2`                                           |
+| 1.5, `0 5/10`                           | `2 5/1`          | `1 5/10`                                          |
+| 5, `"x: "@`                             | `x: @`           | `5`                                               |
+| 5, `@@`                                 | `@@`             | `5`                                               |
+| 0, `yyyy-mm-dd`                         | `1900-01-01`     | `1900-01-00`                                      |
+| 60, `yyyy-mm-dd`                        | `1900-02-28`     | `1900-02-29`                                      |
+| `TRUE`, `0;0;0;"yes"`                   | `TRUE`           | `yes`                                             |
+| 16:30 as a time, `h"h"mm`               | `16h01`          | `16h30`                                           |
+| 1.5 hours, `[hh]:mm`                    | `1:30`           | `01:30`                                           |
+| Any January date, `mmmmm`               | `01`             | `J`                                               |
+| Text `abc`, `0.00;;;`                   | `abc`            | Empty text                                        |
+| Text `abc`, `"x: "@`                    | `abc`            | `x: abc`                                          |
+| Text `abc`, accounting formats 41 to 44 | `abc`            | `abc` with a space on each side                   |
+
+Fraction formats now show the fraction that Excel shows, which is not always the
+closest one that fits the placeholders.
 
 **Action:** Update snapshots of formatted text. Trim the result where fraction
 or `?` padding is unwanted.
+
+### Number formats that Excel cannot open
+
+`add_style` / `addStyle` and conditional formats return `InvalidArgument` for a
+custom format code with which Excel reports the workbook as damaged. In 1.2 the
+code was written. The error names the reason. Examples:
+
+| Refused code | Reason                                  |
+| ------------ | --------------------------------------- |
+| `0;0;0;0@`   | Digit placeholder in the fourth section |
+| `0@`         | `@` and digits in one section           |
+| `yyyy0`      | Date and digits in one section          |
+| `[Foo]0`     | Unknown name in brackets                |
+| `0;0;0;0;0`  | More than four sections                 |
+| `"abc`       | Quotation mark that is not closed       |
+
+Files that already contain such a code still open, show their values, and save.
+Passing the code that you read from such a file to `add_style` / `addStyle` is
+an error.
+
+**Action:** Correct the code, for example `0;-0;0;@` instead of `0;0;0;0@`. See
+[Codes that Excel cannot open](../api-reference/cell.md#codes-that-excel-cannot-open).
 
 ### Date detection
 
@@ -296,6 +517,11 @@ that calls the row buffer functions or builds a `SheetStreamReader` or
     `string.length` does. SheetKit 1.2 counted UTF-8 bytes and rejected
     non-ASCII text far below the limit. `StreamWriter` now checks the limit too.
  -  Leading and trailing spaces in a cached formula text are kept.
+ -  Excel stores a control character in the text result of a formula as an
+    escape such as `_x000D_`. Reading such a result returns the character, as
+    for other text cells. In 1.2 it returned the escape. The same applies to the
+    text of a formula: Excel reads `LEN("a_x000D_b")` in a file as the length of
+    three characters, and so does SheetKit now. In 1.2 the result was 9.
  -  A leading U+FEFF character is kept by every Node.js reader.
  -  Rows and cells without an `r` attribute are read by position. In 1.2 such a
     sheet failed to open.
@@ -665,8 +891,10 @@ Two types changed:
     value `BoldFlag` is `BoldFlag { val: None }`.
  -  `worksheet::Row.spans` is gone. It was never read or written.
 
-`sheetkit_core::formula::ast::Expr` has a new variant `Name` for defined names.
-A `match` over all variants needs an arm for it.
+`sheetkit_core::formula::ast::Expr` has new variants, among them `Name`,
+`Array`, and `TableRef`, and is `#[non_exhaustive]`. A `match` over its
+variants needs a wildcard arm. `parse_formula` refuses a formula whose operators
+and parentheses nest more than 1,024 levels.
 
 ### Deprecated items
 
@@ -707,24 +935,28 @@ These public items of `sheetkit-core` and `sheetkit-xml` were not exported by
 New APIs
 --------
 
-| Rust                                                                                           | Node.js                    | Purpose                                                                    |
-| ---------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
-| `Workbook::remove_rows`, `Workbook::remove_cols`                                               | `removeRows`, `removeCols` | [Remove a band](../api-reference/row-column.md)                            |
-| `Workbook::set_cell_hyperlinks`                                                                | `setCellHyperlinks`        | [Set many links in one call](../api-reference/data-features.md#hyperlinks) |
-| `Workbook::date_system`, `DateSystem`                                                          | `dateSystem`               | [Date system of the workbook](../api-reference/workbook.md)                |
-| `Workbook::try_set_custom_property`                                                            | `setCustomProperty`        | Reports a value that cannot be stored                                      |
-| `Workbook::try_add_person`                                                                     | `addPerson`                | Reports an unreadable person list                                          |
-| Already available: `format`, `set_format`                                                      | `format` (read and write)  | [Workbook format](../api-reference/workbook.md)                            |
-| `sheetkit_core::save::write_file_atomic`                                                       | Not available              | Writes any file the way path saves do                                      |
-| `sheetkit_core::color::parse_argb`                                                             | Not available              | Checks and normalizes a hex color                                          |
-| `with_date_system` on `TraversalOptions` and `Evaluator`; `date_system` on `SheetStreamReader` | Applied by the binding     | Date system for low-level reads                                            |
+| Rust                                                                                           | Node.js                    | Purpose                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Workbook::remove_rows`, `Workbook::remove_cols`                                               | `removeRows`, `removeCols` | [Remove a band](../api-reference/row-column.md)                                                                                                |
+| `Workbook::evaluate_formula_array`, `evaluate_formula_array_with_limits`                       | `evaluateFormulaArray`     | [Every element of an array result](../api-reference/formula.md#evaluate-formula-array-sheet-formula-evaluateformulaarray-sheet-formula-limits) |
+| `Workbook::set_cell_hyperlinks`                                                                | `setCellHyperlinks`        | [Set many links in one call](../api-reference/data-features.md#hyperlinks)                                                                     |
+| `Workbook::date_system`, `DateSystem`                                                          | `dateSystem`               | [Date system of the workbook](../api-reference/workbook.md)                                                                                    |
+| `Workbook::try_set_custom_property`                                                            | `setCustomProperty`        | Reports a value that cannot be stored                                                                                                          |
+| `Workbook::try_add_person`                                                                     | `addPerson`                | Reports an unreadable person list                                                                                                              |
+| Already available: `format`, `set_format`                                                      | `format` (read and write)  | [Workbook format](../api-reference/workbook.md)                                                                                                |
+| `sheetkit_core::save::write_file_atomic`                                                       | Not available              | Writes any file the way path saves do                                                                                                          |
+| `sheetkit_core::color::parse_argb`                                                             | Not available              | Checks and normalizes a hex color                                                                                                              |
+| `with_date_system` on `TraversalOptions` and `Evaluator`; `date_system` on `SheetStreamReader` | Applied by the binding     | Date system for low-level reads                                                                                                                |
 
 
 Verification in Excel
 ---------------------
 
 The formula functions, number formats, and charts that 1.3 changed were compared
-with Excel 16.118 for Mac. Excel Compatibility lists
+with Excel 16.118 for Mac, set to the region United Kingdom. Excel Compatibility
+explains
+[how the results were compared](./excel-compatibility.md#how-this-was-verified)
+and lists
 [the differences that remain](./excel-compatibility.md#differences-found-with-excel-16-118)
 and
 [the behavior that was not compared](./excel-compatibility.md#assumptions-not-checked-in-excel).

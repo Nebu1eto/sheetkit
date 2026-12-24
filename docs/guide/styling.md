@@ -242,7 +242,9 @@ modifying the stored cell value.
 ### Rust
 
 Use `NumFmtStyle::Builtin` for standard Excel format IDs or
-`NumFmtStyle::Custom` for format strings.
+`NumFmtStyle::Custom` for format strings. A custom code that Excel cannot open
+is an error; see
+[Codes that Excel cannot open](../api-reference/cell.md#codes-that-excel-cannot-open).
 
 ~~~~ rust
 use sheetkit::style::NumFmtStyle;

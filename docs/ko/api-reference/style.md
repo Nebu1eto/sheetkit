@@ -326,10 +326,10 @@ const styleId = wb.addStyle({
 
 숫자 서식은 셀에서 숫자와 날짜 값을 화면에 표시하는 방식을 결정합니다.
 
-| 필드 (Rust / TS)           | Rust 타입             | TS 타입   | 설명                                                                  |
-| -------------------------- | --------------------- | --------- | --------------------------------------------------------------------- |
-| `num_fmt` / `numFmtId`     | `Option<NumFmtStyle>` | `number?` | Rust `NumFmtStyle` 열거형 또는 TypeScript 내장 서식 ID                |
-| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?` | 사용자 지정 서식 코드 문자열(TypeScript에서 `numFmtId`보다 우선 적용) |
+| 필드 (Rust / TS)           | Rust 타입             | TS 타입   | 설명                                                                                                      |
+| -------------------------- | --------------------- | --------- | --------------------------------------------------------------------------------------------------------- |
+| `num_fmt` / `numFmtId`     | `Option<NumFmtStyle>` | `number?` | Rust `NumFmtStyle` 열거형 또는 TypeScript 내장 서식 ID                                                    |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?` | 사용자 지정 서식 코드 문자열. Excel이 열 수 없는 코드는 거부하며, TypeScript에서 `numFmtId`보다 우선 적용 |
 
 **Rust:**
 

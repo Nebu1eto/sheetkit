@@ -41,7 +41,7 @@ SheetKit supports core SpreadsheetML operations and workbook features:
     WMZ)
  -  Conditional formatting (17 rule types)
  -  Data validation, comments, and auto-filter
- -  Formula evaluation (164 functions)
+ -  Formula evaluation (480 functions)
  -  Streaming writer and reader for large datasets
  -  Merged cells, hyperlinks, and freeze or split panes
  -  Page layout and print settings

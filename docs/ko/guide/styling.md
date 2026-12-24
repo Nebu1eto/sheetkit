@@ -242,7 +242,10 @@ fn main() -> sheetkit::Result<()> {
 ### Rust
 
 표준 Excel 서식 ID를 쓸 때는 `NumFmtStyle::Builtin`, 사용자 지정 서식 문자열을
-쓸 때는 `NumFmtStyle::Custom`을 사용합니다.
+쓸 때는 `NumFmtStyle::Custom`을 사용합니다. Excel이 열 수 없는 사용자 지정
+코드는 오류입니다.
+[Excel에서 열 수 없는 서식 코드](../api-reference/cell.md#excel에서-열-수-없는-서식-코드)를
+참고하세요.
 
 ~~~~ rust
 use sheetkit::style::NumFmtStyle;

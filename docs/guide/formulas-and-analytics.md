@@ -10,12 +10,12 @@ Formula evaluation
 
 SheetKit evaluates single formulas with `evaluate_formula` / `evaluateFormula`
 and recalculates every formula cell in topological dependency order with
-`calculate_all` / `calculateAll`. The engine supports 164 Excel functions
-across nine categories: math, statistical, logical, text and conversion,
-information, date and time, lookup, financial, and engineering. Function names
-are case-insensitive.
+`calculate_all` / `calculateAll`. The engine supports 480 Excel functions,
+defined names, table references, array constants, and array formulas. Results
+are compared with Excel; [Excel Compatibility](./excel-compatibility.md)
+describes how, and what differs.
 
-For the full list of 164 supported functions, custom `CellDataProvider`
+For the list of supported functions, custom `CellDataProvider`
 integration, and `FormulaLimits` configuration, see the
 [Formula API reference](../api-reference/formula.md).
 
@@ -23,7 +23,8 @@ A failure that Excel shows in a cell, such as `#DIV/0!` or `#NAME?`, is the
 result of the evaluation: `CellValue::Error` in Rust and the error text in
 TypeScript. Syntax errors, circular references, and exceeded limits are returned
 as errors or thrown. `calculate_all` / `calculateAll` keeps the stored result of
-formulas that SheetKit cannot calculate; see
+formulas that SheetKit cannot calculate, such as references to other workbooks;
+see
 [Known Limitations](./known-limitations.md#some-formulas-keep-the-result-stored-in-the-file).
 
 ### Rust
@@ -78,6 +79,49 @@ wb.calculateAll();
 ~~~~
 
 
+Array results
+-------------
+
+`evaluate_formula` / `evaluateFormula` gives one value.
+`evaluate_formula_array` / `evaluateFormulaArray` returns every element, for
+functions such as `FILTER`, `SORT`, and `MMULT`.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
+
+let mut wb = Workbook::new();
+for (row, value) in [(1, 30), (2, 10), (3, 20)] {
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::from(value))?;
+}
+
+let sorted = wb.evaluate_formula_array("Sheet1", "SORT(A1:A3)")?;
+assert_eq!(sorted[0][0], CellValue::Number(10.0));
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+wb.setSheetData('Sheet1', [[30], [10], [20]]);
+
+const sorted = wb.evaluateFormulaArray('Sheet1', 'SORT(A1:A3)');
+// [[10], [20], [30]]
+~~~~
+
+A formula set with `set_cell_formula` / `setCellFormula` is an ordinary formula
+and fills only its own cell; see
+[Known Limitations](./known-limitations.md#dynamic-array-formulas-cannot-be-created).
+Array formulas that a file already holds are calculated with all of their
+cells. A dynamic array grows and shrinks with its result, and `SUM(D1#)` adds
+the cells that the one in `D1` fills. A cell with content in the way blocks it;
+see
+[`calculate_all`](../api-reference/formula.md#calculate-all-calculateall-limits).
+
+
 Whole-column and whole-row references
 -------------------------------------
 
@@ -85,12 +129,11 @@ Formulas can reference whole columns (`A:A`, `$B:$D`, `Sheet2!C:C`) and whole
 rows (`1:1`, `Sheet2!2:5`). Regardless of workbook trust level, range
 evaluation visits only cells that hold values.
 
-However, `FormulaLimits` charges each range by its full rectangle area before
-reading cells. Under untrusted defaults, one calculation can read about 256
-whole columns and a single formula can read about 8 whole columns before
-hitting a resource limit. Trusted workbooks, including every newly created
-workbook, lift these range-cell and read-byte limits. Open large files from
-trusted sources as trusted when their formulas use whole-column references.
+`FormulaLimits` counts a range of more than 65,536 cells by its used cells, so a
+whole column over a small table costs little. Under untrusted defaults, one
+calculation can read about 268 million cells. Trusted workbooks, including every
+newly created workbook, have no such limit. Open large files from trusted
+sources as trusted when many formulas read long ranges.
 
 ### Rust
 

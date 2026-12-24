@@ -1163,12 +1163,14 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 
 > **Security:** `{ type: "formula", formula }` objects become live formulas,
 > and `JSON.parse` output can contain them. A sender can plant `DDE`,
-> `WEBSERVICE`, or `HYPERLINK` formulas alongside a benign cached result. For
-> untrusted JSON, pass `formulas: "reject"` (throws a `TypeError` before
-> writing) or `formulas: "text"` (stores the formula source as plain text).
-> Plain strings such as `"=1+1"` are always stored as text. `setCellValue`,
-> `setCellValues`, `setRowValues`, and `setSheetData` also write formula
-> objects as live formulas, so validate untrusted values before passing them.
+> `WEBSERVICE`, or `HYPERLINK` formulas alongside a benign cached result.
+> SheetKit stores `WEBSERVICE` under the name that Excel uses in files, so
+> assume that Excel for Windows runs it. For untrusted JSON, pass
+> `formulas: "reject"` (throws a `TypeError` before writing) or
+> `formulas: "text"` (stores the formula source as plain text). Plain strings
+> such as `"=1+1"` are always stored as text. `setCellValue`, `setCellValues`,
+> `setRowValues`, and `setSheetData` also write formula objects as live
+> formulas, so validate untrusted values before passing them.
 
 ### Rust CSV serialization
 

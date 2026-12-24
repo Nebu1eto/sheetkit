@@ -168,17 +168,29 @@ Text and XML serialization enforce the following limits and escaping rules:
     `#GETTING_DATA`, `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`,
     `#CONNECT!`, `#BUSY!`, or `#PYTHON!`. Any other value is rejected with
     `InvalidArgument` across `set_cell_value`, `set_cell_values`,
-    `set_sheet_data`, raw buffer transfer, and `StreamWriter`.
+    `set_sheet_data`, raw buffer transfer, and `StreamWriter`. Excel does not
+    open a file that contains `#SPILL!`, `#CALC!`, `#FIELD!`, `#BLOCKED!`,
+    `#UNKNOWN!`, `#CONNECT!`, or `#PYTHON!`, so these are stored as
+    `#VALUE!`.
+ -  **Cells of array formulas**: a cell that an array formula
+    (Ctrl+Shift+Enter) in another cell fills cannot be written on its own
+    (`InvalidArgument`). Write the first cell, which replaces the formula, or a
+    batch that includes it. A write into a cell that a dynamic array fills is
+    accepted and blocks the array.
+ -  **Formula text**: a formula gets the form in which Excel stores it, so
+    `IFS(1,2)` reads back as `_xlfn.IFS(1,2)` and `SUM (A1:A2)` as
+    `SUM(A1:A2)`. See
+    [Function names in the file](./formula.md#function-names-in-the-file).
  -  **Forbidden XML 1.0 characters**: XML 1.0 forbids `U+0000` through `U+001F`
     (except TAB, LF, and CR), `U+FFFE`, `U+FFFF`, and lone surrogates (which
-    cannot occur in Rust strings). In spreadsheet cell strings and legacy note
-    (comment) text, SheetKit escapes these characters using Excel's `_xHHHH_`
-    notation (such as `_x0001_`) on save and decodes them on open. A literal
-    `_xHHHH_` sequence in those fields is saved as `_x005F_xHHHH_`, matching
-    Excel, and Excel's `_xHHHH_` escapes are decoded on open. In all other
-    generated XML fields (threaded comments, defined names, hyperlinks,
-    document properties, styles, charts), disallowed characters are stripped on
-    save.
+    cannot occur in Rust strings). In cell strings, text results of formulas,
+    and legacy note (comment) text, SheetKit escapes these characters using
+    Excel's `_xHHHH_` notation (such as `_x0001_`) on save and decodes them on
+    open. A literal `_xHHHH_` sequence in those fields is saved as
+    `_x005F_xHHHH_`, matching Excel, and Excel's `_xHHHH_` escapes are decoded
+    on open. In all other generated XML fields (threaded comments, defined
+    names, hyperlinks, document properties, styles, charts), disallowed
+    characters are stripped on save.
  -  **Whitespace preservation**: In generated XML, a carriage return in
     character data is written as `&#13;`, and a tab, line feed, or carriage
     return inside an attribute value is written as a numeric character
@@ -422,7 +434,9 @@ The table below lists the Excel format features supported by `format_number` /
 
 The text section is the fourth section, or the last one when it contains `@`.
 `@` stands for the text: `"x: "@` shows `abc` as `x: abc`, and `0.00;;;` hides
-it. The built-in accounting formats 41 to 44 put a space on each side of text.
+it. A number under a code with only a text section is shown alone: 5 with
+`"x: "@` is `5`. The built-in accounting formats 41 to 44 put a space on each
+side of text.
 
 Digits fill their placeholders from the right, `0` pads with zeros, `?` pads
 with spaces, and `#` drops insignificant zeros. The decimal point of the code
@@ -432,10 +446,30 @@ digits, and `General` uses at most 11 characters. East Asian digit shapes
 English.
 
 A format code longer than `4,096 bytes` is not interpreted and falls back to
-`General`. Because Excel limits custom format codes to 255 characters, this cap
-affects only malformed or hostile inputs. The same limit applies to
-`get_cell_formatted_value` / `getCellFormattedValue` and the `TEXT` formula
-function.
+`General`. The same limit applies to `get_cell_formatted_value` /
+`getCellFormattedValue`. The `TEXT` function returns `#VALUE!` for a code of
+more than 255 UTF-16 code units, as in Excel.
+
+#### Codes that Excel cannot open
+
+Excel reports a workbook as damaged when it contains a code that it cannot read.
+`add_style` / `addStyle` and the styles of conditional formats return
+`InvalidArgument` for such a code. `format_number`, `TEXT`, and opened files
+accept it. Only the first 255 UTF-16 code units of a code are checked, because
+Excel drops the rest. The check covers the codes that Excel 16.118 refused:
+
+ -  more than four sections, digit or date placeholders in the fourth section,
+    or a condition after the second section;
+ -  `@` before the last section or together with other placeholders, digits
+    together with date parts or `General`, and more than 32 `@`;
+ -  a `/` that is not between two numbers, a fraction with a decimal point, an
+    exponent without digits on both sides, more than three decimals of a second,
+    or two elapsed times in one section;
+ -  a quotation mark or bracket that is not closed, an unknown name in brackets,
+    two colors in one section, or an unquoted `n`;
+ -  too much literal text. Excel limits the text and not the length of the code:
+    a code can hold 122 quoted characters or 82 characters escaped with `\`, and
+    1,000 digit placeholders are accepted.
 
 ### `builtin_format_code(id)` / `builtinFormatCode(id)`
 

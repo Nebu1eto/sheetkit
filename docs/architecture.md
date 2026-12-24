@@ -80,14 +80,17 @@ The table below summarizes the module directories and key module groups:
 The `formula/` directory implements parsing, budgeting, and evaluation across
 these modules:
 
-| File / Directory                     | Role                                                                                                                                                                                                                   |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parser.rs`                          | `nom`-based formula parser producing an AST; keeps nested expressions on explicit heap stacks instead of native recursion                                                                                              |
-| `ast.rs`                             | AST node types (`BinaryOp`, `UnaryOp`, `FunctionCall`, `CellRef`, `RangeRef`, `Literal`, and related variants)                                                                                                         |
-| `eval.rs`                            | Formula evaluator using the `CellDataProvider` trait; `calculate_all()` builds a dependency graph and evaluates cells in topological order via Kahn's algorithm                                                        |
-| `shared.rs`                          | Shared formulas: index of the groups on a sheet, text of each member, and conversion to ordinary formulas                                                                                                              |
-| `budget.rs`, `range_differential.rs` | Formula range read limits and differential tests comparing sparse and dense evaluations                                                                                                                                |
-| `functions/`                         | Dispatch table (`mod.rs`), dense reference helpers, and 11 function modules implementing 164 functions across math, statistical, logical, text, conversion, information, date/time, lookup, financial, and engineering |
+| File / Directory                     | Role                                                                                                                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parser.rs`                          | `nom`-based formula parser producing an AST; keeps nested expressions on explicit heap stacks instead of native recursion                                           |
+| `ast.rs`                             | AST node types (`BinaryOp`, `UnaryOp`, `FunctionCall`, `CellRef`, `RangeRef`, `Literal`, and related variants)                                                      |
+| `eval.rs`                            | Formula evaluator using the `CellDataProvider` trait; `calculate_all()` builds a dependency graph and evaluates cells in topological order via Kahn's algorithm     |
+| `value.rs`                           | Array values, and the modes in which a formula reads a range: one cell, or every element                                                                            |
+| `names.rs`                           | Defined names, tables, and references over several sheets                                                                                                           |
+| `stored_names.rs`                    | The form in which Excel stores a formula, such as `_xlfn.` prefixes, for formulas that a caller writes                                                              |
+| `shared.rs`                          | Shared formulas: index of the groups on a sheet, text of each member, and conversion to ordinary formulas                                                           |
+| `budget.rs`, `range_differential.rs` | Formula range read limits and differential tests comparing sparse and dense evaluations                                                                             |
+| `functions/`                         | One table entry per function (`table.rs` and one `lookup` per family), which says how each argument takes ranges and arrays, and the function bodies: 480 functions |
 
 ### sheetkit (facade)
 
@@ -470,16 +473,17 @@ plaintext. Untrusted workbooks run the same code with finite in-memory buffers.
 
 ### Formula range reads
 
-A range read first charges formula limits by the range area: one
-`operation_range_cells` unit and one `CellValue` slot of
-`per_formula_read_bytes` per cell, empty cells included. It then requests
-occupied cells via `CellDataProvider::occupied_cells`, which the workbook
-satisfies by binary-searching its sorted rows and cells (small ranges walk cell
-by cell). Returned values feed a function-specific sink: a sparse view for
-criteria and lookup functions, a number list for `SUM`-family functions, a
-counter for `COUNT`, or a single cell for scalar arguments. Because omitted
-positions are defined to be empty with no formulas and limits are charged
-upfront, results and errors match a full dense walk.
+A range read first charges formula limits: one `operation_range_cells` unit and
+one `CellValue` slot of `per_formula_read_bytes` for each counted cell. A range
+of up to 65,536 cells counts with its area, empty cells included, and a larger
+one with its used cells. The read then requests occupied cells via
+`CellDataProvider::occupied_cells`, which the workbook satisfies by
+binary-searching its sorted rows and cells (small ranges walk cell by cell).
+Returned values feed a function-specific sink: a sparse view for criteria and
+lookup functions, a number list for `SUM`-family functions, a counter for
+`COUNT`, or a single cell for scalar arguments. Because omitted positions are
+defined to be empty with no formulas and limits are charged upfront, results
+and errors match a full dense walk.
 
 
 Data flow

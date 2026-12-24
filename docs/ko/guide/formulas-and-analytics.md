@@ -10,18 +10,18 @@
 
 단일 수식을 즉시 계산할 때는 `evaluate_formula` / `evaluateFormula`를 사용하고,
 워크북의 모든 수식 셀을 의존성 순서에 따라 재계산할 때는 `calculate_all` /
-`calculateAll`을 사용합니다. 수식 엔진은 수학, 통계, 논리, 텍스트 및 변환,
-정보, 날짜/시각, 찾기/참조, 재무, 공학의 9개 범주에 걸쳐 총 164개 Excel 함수를
-지원하며, 함수 이름은 대소문자를 구분하지 않습니다.
+`calculateAll`을 사용합니다. 수식 엔진은 480개 Excel 함수, 정의된 이름, 테이블
+참조, 배열 상수, 배열 수식을 지원합니다. 계산 결과는 Excel과 비교하며, 비교
+방법과 차이는 [Excel 호환성](./excel-compatibility.md)에서 설명합니다.
 
-164개 지원 함수의 전체 목록, 사용자 정의 `CellDataProvider` 구현,
-`FormulaLimits` 설정 방법은 [수식 API 레퍼런스](../api-reference/formula.md)를
-참고하세요.
+지원 함수 목록, 사용자 정의 `CellDataProvider` 구현, `FormulaLimits` 설정 방법은
+[수식 API 레퍼런스](../api-reference/formula.md)를 참고하세요.
 
 `#DIV/0!`나 `#NAME?`처럼 Excel이 셀에 표시하는 실패는 평가 결과입니다.
 Rust에서는 `CellValue::Error`, TypeScript에서는 오류 텍스트로 반환됩니다. 구문
 오류, 순환 참조, 제한 초과는 오류로 반환하거나 던집니다. `calculate_all` /
-`calculateAll`은 SheetKit이 계산할 수 없는 수식의 저장된 결과를 유지합니다.
+`calculateAll`은 다른 워크북에 대한 참조처럼 SheetKit이 계산할 수 없는 수식의
+저장된 결과를 유지합니다.
 [알려진 제한 사항](./known-limitations.md#일부-수식은-파일에-저장된-결과를-그대로-유지합니다)을
 참고하세요.
 
@@ -76,6 +76,49 @@ wb.calculateAll();
 ~~~~
 
 
+배열 결과
+---------
+
+`evaluate_formula` / `evaluateFormula`는 값 하나를 반환합니다.
+`evaluate_formula_array` / `evaluateFormulaArray`는 `FILTER`, `SORT`, `MMULT`
+같은 함수의 모든 요소를 반환합니다.
+
+### Rust
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
+
+let mut wb = Workbook::new();
+for (row, value) in [(1, 30), (2, 10), (3, 20)] {
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::from(value))?;
+}
+
+let sorted = wb.evaluate_formula_array("Sheet1", "SORT(A1:A3)")?;
+assert_eq!(sorted[0][0], CellValue::Number(10.0));
+~~~~
+
+### TypeScript
+
+~~~~ typescript
+import { Workbook } from '@sheetkit/node';
+
+const wb = new Workbook();
+wb.setSheetData('Sheet1', [[30], [10], [20]]);
+
+const sorted = wb.evaluateFormulaArray('Sheet1', 'SORT(A1:A3)');
+// [[10], [20], [30]]
+~~~~
+
+`set_cell_formula` / `setCellFormula`로 설정한 수식은 일반 수식이며 자기 셀만
+채웁니다.
+[알려진 제한 사항](./known-limitations.md#동적-배열-수식은-만들-수-없습니다)을
+참고하세요. 파일에 이미 있는 배열 수식은 모든 셀을 함께 계산합니다. 동적 배열은
+결과에 따라 커지고 작아지며, `SUM(D1#)`은 `D1`의 동적 배열이 채우는 셀을
+더합니다. 채울 자리에 내용이 있는 셀이 있으면 배열이 막힙니다.
+[`calculate_all`](../api-reference/formula.md#calculate-all-calculateall-limits)을
+참고하세요.
+
+
 열 전체와 행 전체 참조
 ----------------------
 
@@ -83,12 +126,11 @@ wb.calculateAll();
 참조를 사용할 수 있습니다. 워크북의 신뢰 수준과 관계없이 평가기는 범위 안에서
 실제로 값이 있는 셀만 방문합니다.
 
-다만 `FormulaLimits`는 셀을 읽기 전에 사각형 범위의 전체 셀 수로 사용량을
-계산합니다. 신뢰하지 않는(`untrusted`) 기본 제한에서는 계산 한 번에 열 전체
-참조를 약 256개, 수식 하나에는 약 8개까지 사용할 수 있으며 그 이상은 리소스
-제한 오류로 중단됩니다. 새로 만든 워크북을 비롯한 신뢰할 수 있는(`trusted`)
-워크북에서는 범위 셀 수와 읽기 바이트 제한이 해제되므로, 신뢰할 수 있는 출처의
-대용량 파일이 열 전체 참조를 사용한다면 `trusted` 모드로 여세요.
+`FormulaLimits`는 셀이 65,536개를 넘는 범위를 사용 중인 셀로 세므로, 작은 표에
+열 전체 참조를 써도 비용이 적습니다. `untrusted` 기본값에서는 계산 한 번에 셀을
+약 2억 6,800만 개까지 읽을 수 있습니다. 새로 만든 워크북을 비롯한 `trusted`
+워크북에는 이 제한이 없습니다. 많은 수식이 긴 범위를 읽는다면, 신뢰할 수 있는
+출처의 대용량 파일은 `trusted`로 여세요.
 
 ### Rust
 

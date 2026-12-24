@@ -818,6 +818,9 @@ formula limits still charge ranges by total area (including blank cells):
  -  **Trusted:** Area and read-byte limits are lifted, so whole-column and
     whole-sheet references calculate without hitting resource limits.
 
+Since 1.3, a range of more than 65,536 cells counts with its used cells only;
+see [Limits of large ranges](./migration-v1-3.md#limits-of-large-ranges).
+
 In Rust, custom `sheetkit_core::formula::CellDataProvider` implementations
 should implement `occupied_cells` to avoid scanning blank cells in large
 ranges; the default returns `OccupiedCells::Unsupported` and falls back to
@@ -887,8 +890,8 @@ Underlying rules:
 blank cells.
 
 **Action:** Recalculate cached results stored with 1.0 and update test
-expectations. Remaining non-blank differences from Excel are listed in
-[Known Limitations](./known-limitations.md#criteria-lookups-and-logical-functions-on-non-blank-cells).
+expectations. Remaining differences from Excel are listed in
+[Excel Compatibility](./excel-compatibility.md#differences-found-with-excel-16-118).
 
 ### `DATE` before serial 0                               {#date-before-serial-0}
 

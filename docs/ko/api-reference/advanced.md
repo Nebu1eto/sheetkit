@@ -8,7 +8,7 @@
 이 문서에 포함되어 있던 일부 주제는 전용 레퍼런스 페이지로 분리되었습니다.
 
  -  **[수식](./formula.md)**: 수식 평가, 전체 열/행 참조, 빈 셀 처리,
-    `FormulaLimits`, `CellDataProvider`, 지원 함수 164개를 다룹니다.
+    `FormulaLimits`, `CellDataProvider`, 지원 함수 전체를 다룹니다.
  -  **[스트리밍 및 대량 전송](./streaming-and-transfer.md)**: `StreamWriter`,
     `SheetStreamReader`, 대량 행 버퍼 전송, `SheetData`를 다룹니다.
  -  **[보안 및 보호](./security-and-protection.md)**: 암호 기반 파일 암호화 및

@@ -65,7 +65,7 @@ formula evaluation.
     apply data validation and conditional formatting, add legacy comments,
     configure auto-filters and Excel tables, and convert data to or from JSON,
     CSV, and HTML.
- -  **[Formulas](./formula.md)**: Evaluate formulas across 164 built-in
+ -  **[Formulas](./formula.md)**: Evaluate formulas across 480 built-in
     functions, configure `FormulaLimits` and `CellDataProvider`, and control
     whole-column/row references and blank-cell handling.
 

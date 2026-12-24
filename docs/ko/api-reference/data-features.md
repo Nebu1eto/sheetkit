@@ -1156,11 +1156,13 @@ wb.fromJSON("Sheet1", data, { startCell: "B2", header: false });
 > **보안:** 데이터에 포함된 `{ type: "formula", formula }` 객체는 실제 수식으로
 > 기록되며, `JSON.parse` 결과에도 이런 객체가 들어 있을 수 있습니다. 전송자가
 > 무해해 보이는 캐시 결과와 함께 `DDE`, `WEBSERVICE`, `HYPERLINK` 수식을 심을
-> 수 있습니다. 신뢰할 수 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에
-> `TypeError` 발생) 또는 `formulas: "text"`(수식 원문을 일반 텍스트로 저장)를
-> 전달하세요. `"=1+1"` 같은 일반 문자열은 항상 텍스트로 저장됩니다.
-> `setCellValue`, `setCellValues`, `setRowValues`, `setSheetData`도 수식 객체를
-> 실제 수식으로 기록하므로 신뢰할 수 없는 값은 전달 전에 검증하세요.
+> 수 있습니다. SheetKit은 `WEBSERVICE`를 Excel이 파일에 쓰는 이름으로
+> 저장하므로, Windows용 Excel이 이 수식을 실행한다고 가정하세요. 신뢰할 수
+> 없는 JSON에는 `formulas: "reject"`(아무것도 쓰기 전에 `TypeError` 발생) 또는
+> `formulas: "text"`(수식 원문을 일반 텍스트로 저장)를 전달하세요. `"=1+1"` 같은
+> 일반 문자열은 항상 텍스트로 저장됩니다. `setCellValue`, `setCellValues`,
+> `setRowValues`, `setSheetData`도 수식 객체를 실제 수식으로 기록하므로 신뢰할
+> 수 없는 값은 전달 전에 검증하세요.
 
 ### Rust CSV 직렬화
 

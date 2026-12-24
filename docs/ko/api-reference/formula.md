@@ -2,8 +2,8 @@
 =========
 
 SheetKit은 nom 기반 파서로 수식을 구문 트리로 변환한 뒤, 워크북 데이터나 사용자
-정의 `CellDataProvider`를 기준으로 수식을 평가합니다. 수식 엔진은 9개 범주에
-걸쳐 164개 Excel 함수를 지원합니다.
+정의 `CellDataProvider`를 기준으로 수식을 평가합니다. 수식 엔진은 480개 Excel
+함수, 정의된 이름, 테이블, 배열을 지원합니다.
 
 
 수식 평가
@@ -74,19 +74,24 @@ wb.fillFormula("Sheet1", "E2:E4", "$A$1*B2");
 Excel이 셀에 표시하는 실패는 오류가 아니라 결과로 반환됩니다. Rust에서는
 `Ok(CellValue::Error(code))`를, TypeScript에서는 오류 코드 문자열을 반환합니다.
 
-| 결과      | 원인                                                                                                    |
-| --------- | ------------------------------------------------------------------------------------------------------- |
-| `#NAME?`  | 알 수 없는 함수나 이름. 정의된 이름은 해석하지 않으며, `Rate1`처럼 셀을 가리키지 않는 텍스트도 마찬가지 |
-| `#VALUE!` | 잘못된 인수 개수, 또는 숫자가 필요한 자리에 있는 텍스트                                                 |
-| `#REF!`   | 존재하지 않는 시트나 시트 범위를 벗어난 셀에 대한 참조                                                  |
-| `#NUM!`   | 유한한 숫자가 아닌 결과, 또는 함수의 정의역을 벗어난 인수                                               |
-| 모든 코드 | 수식이 읽은 오류 셀이나 오류 인수                                                                       |
+| 결과      | 원인                                                         |
+| --------- | ------------------------------------------------------------ |
+| `#NAME?`  | 알 수 없는 함수나 이름                                       |
+| `#VALUE!` | 잘못된 인수 개수, 또는 숫자가 필요한 자리에 있는 텍스트      |
+| `#REF!`   | 존재하지 않는 시트나 시트 범위를 벗어난 셀에 대한 참조       |
+| `#NUM!`   | 유한한 숫자가 아닌 결과, 또는 함수의 정의역을 벗어난 인수    |
+| `#CALC!`  | 일치하는 항목이 없는 `FILTER` 같은 빈 배열, 또는 함수인 결과 |
+| 모든 코드 | 수식이 읽은 오류 셀이나 오류 인수                            |
 
-구문 오류, 순환 참조, 제한 초과는 Rust에서 `Err`를 반환하고 TypeScript에서
-오류를 던집니다. `IFERROR`와 `IFNA`는 표의 결과를 처리하지만 이러한 실패는
-처리하지 않습니다.
+구문 오류, 순환 참조, 제한 초과, 그리고 SheetKit이
+[계산하지 않는](../guide/known-limitations.md#일부-수식은-파일에-저장된-결과를-그대로-유지합니다)
+수식은 Rust에서 `Err`를 반환하고 TypeScript에서 오류를 던집니다. `IFERROR`와
+`IFNA`는 표의 결과를 처리하지만 이러한 실패는 처리하지 않습니다.
 
-평가 대상이 참조하는 각 수식은 한 번씩 평가됩니다. 단,
+수식 문자열은 일반 수식으로 계산되며 값 하나를 반환합니다. 결과가 배열이면 첫
+번째 요소를 반환합니다. 모든 요소가 필요하면
+[`evaluate_formula_array`](#evaluate-formula-array-sheet-formula-evaluateformulaarray-sheet-formula-limits)를
+사용하세요. 평가 대상이 참조하는 각 수식은 한 번씩 평가됩니다. 단,
 [`calculate_all`](#calculate-all-calculateall-limits)이 재계산하지 않는 수식은
 저장된 결과로 읽습니다. 1904 워크북에서 날짜 결과는 API의 다른 날짜 값과
 마찬가지로 1900 시리얼이지만, `A1+0`처럼 날짜로 계산한 숫자는 저장된 1904
@@ -117,6 +122,47 @@ const result = wb.evaluateFormula("Sheet1", "SUM(A1:A2)");
 // 반환값: string | number | boolean | DateValue | null
 ~~~~
 
+### `evaluate_formula_array(sheet, formula)` / `evaluateFormulaArray(sheet, formula, limits?)`
+
+수식을 배열 수식으로 평가하고 결과의 모든 요소를 행 단위로 반환합니다. 반환
+타입은 Rust에서 `Vec<Vec<CellValue>>`, TypeScript에서 `CellValue[][]`입니다.
+값이 하나이면 요소가 하나인 행 하나를 반환합니다. 빈 요소는 `CellValue::Empty`
+또는 `null`입니다. 오류는 `evaluate_formula`와 같으며, 결과의 요소가
+2,097,152개를 넘어도 오류입니다. Rust에서 `FormulaLimits`를 직접 지정하려면
+`evaluate_formula_array_with_limits`를 사용하세요.
+
+같은 수식이라도 일반 수식일 때와 배열 수식일 때 값이 다를 수 있으며, 이는
+Excel에서도 마찬가지입니다. `A1:A3`에 1, 2, 3이 있으면 여기에서
+`SUM(A1:A3*2)`는 12입니다. 일반 수식은 자기 행에 있는 셀만 곱합니다. 행이 없는
+`evaluate_formula`는 첫 번째 셀을 사용해 2를 반환합니다.
+
+**Rust:**
+
+~~~~ rust
+use sheetkit::{CellValue, Workbook};
+
+let mut wb = Workbook::new();
+for (row, value) in [(1, 1), (2, 2), (3, 3)] {
+    wb.set_cell_value("Sheet1", &format!("A{row}"), CellValue::from(value))?;
+}
+
+let doubled = wb.evaluate_formula_array("Sheet1", "A1:A3*2")?;
+assert_eq!(doubled.len(), 3);
+assert_eq!(doubled[2][0], CellValue::Number(6.0));
+~~~~
+
+**TypeScript:**
+
+~~~~ typescript
+import { Workbook } from "@sheetkit/node";
+
+const wb = new Workbook();
+wb.setSheetData("Sheet1", [[1], [2], [3]]);
+
+const doubled = wb.evaluateFormulaArray("Sheet1", "A1:A3*2");
+// [[2], [4], [6]]
+~~~~
+
 ### `calculate_all()` / `calculateAll(limits?)`
 
 모든 시트의 수식 셀을 재계산하고 계산된 결과를 각 셀에 기록합니다. 의존성
@@ -125,12 +171,39 @@ Rust에서 `FormulaLimits`를 직접 지정하려면 `calculate_all_with_limits`
 사용하세요.
 
 SheetKit이 계산할 수 없는 수식은 파일에 저장된 결과를 유지하고, 다른 수식은 그
-결과를 읽습니다. 알 수 없는 함수, 정의된 이름, 구조적 참조, 배열 상수, 다른
-워크북 참조, 배열 평가가 필요한 수식이 여기에 해당합니다. 유지된 결과는 최신이
-아닐 수 있으며, SheetKit은 어떤 셀의 결과를 유지했는지 알려 주지 않습니다. 전체
-목록은
+결과를 읽습니다. 알 수 없는 함수, 다른 워크북에 대한 참조, 데이터 표가 여기에
+해당합니다. 유지된 결과는 최신이 아닐 수 있으며, SheetKit은 어떤 셀의 결과를
+유지했는지 알려 주지 않습니다. 저장된 결과가 없으면 알 수 없는 함수나 이름은
+`#NAME?`, 그 밖의 이런 수식은 `#VALUE!`가 됩니다. 전체 목록은
 [알려진 제한 사항](../guide/known-limitations.md#일부-수식은-파일에-저장된-결과를-그대로-유지합니다)을
 참고하세요. 채우기로 공유된 수식을 사용하는 셀은 다른 수식과 똑같이 계산됩니다.
+
+여러 셀에 걸친 배열 수식은 한 번 계산하여 모든 셀에 값을 채웁니다. 결과가 행
+하나나 열 하나이면 반복하고, 대응하는 요소가 없는 셀은 `#N/A`가 되며, 남는
+요소는 버립니다. Excel에서 Ctrl+Shift+Enter로 입력한 이런 수식에 속한 셀은 따로
+쓸 수 없습니다. `set_cell_value` / `setCellValue`를 비롯한 setter는 첫 번째 셀도
+함께 쓰지 않으면 `InvalidArgument`를 반환합니다. 첫 번째 셀에 쓰면 수식이
+교체됩니다.
+
+Excel은 `#CALC!`, `#SPILL!`, `#FIELD!`, `#BLOCKED!`, `#UNKNOWN!`, `#CONNECT!`,
+`#PYTHON!`이 있는 셀이 들어 있는 파일을 열지 못합니다. 이런 결과가 나온 수식
+셀에는 `#VALUE!`를 저장하지만, 다른 수식은 여전히 실제 코드를 읽습니다.
+
+`FILTER`나 `SORT`처럼 Excel이 결과를 채운 셀(spill)과 함께 저장한 동적 배열은
+현재 크기로 재계산합니다. 새로 포함된 셀에는 값이 들어가고, 결과에서 빠진 셀은
+빈 셀이 됩니다. 이 셀들을 읽는 수식도 같은 호출에서 계산됩니다. 결과가 여러
+셀일 때 채울 자리에 내용이 있는 셀(빈 텍스트 포함), 테이블, 다른 배열이 있거나
+결과가 시트 가장자리를 넘으면 배열이 막힙니다. 파일에 저장된 배열 범위 밖에
+병합된 셀이 있어도 막힙니다. 스타일만 있는 셀은 막지 않습니다. 배열이 막히면 첫
+번째 셀을 읽는 수식은 `#SPILL!`을 읽고, 셀에는 `#VALUE!`가 저장됩니다.
+`SEQUENCE(RANDBETWEEN(2,60))`처럼 크기가 난수로 정해지는 배열은 저장된 셀을
+유지합니다. 동적 배열이 채우는 셀에는 Excel과 마찬가지로 쓸 수 있습니다. 그러면
+그 셀을 비우고 워크북을 다시 계산할 때까지 배열이 막힙니다. 배열이 채운 셀을
+비워도 아무것도 바뀌지 않습니다. 첫 번째 셀에 쓰면 수식이 교체되고 나머지 셀은
+비워집니다. 자기가 채우는 셀을 읽는 동적 배열은 순환 참조입니다. 서로 의존하는
+배열의 결과가 16번 안에 안정되지 않으면, 워크북의 모든 동적 배열이 저장된
+결과를 유지합니다. 드물게는 최종 크기에서 순환이 없는데도 이런 배열 때문에
+계산이 순환 참조 오류로 끝납니다.
 
 **Rust:**
 
@@ -165,13 +238,34 @@ wb.calculateAll();
     연산자, `SWITCH`, 조건식이 이 규칙을 사용합니다. 조회 함수, `MODE`,
     `RANK`는 값을 그대로 비교하므로 `MATCH(0.1+0.2,A1:A9,0)`은 0.3이 있는 셀을
     찾지 못합니다.
- -  텍스트는 모든 문자 체계에서 대소문자를 구분하지 않고 비교합니다.
+ -  수식의 마지막 `+`나 `-`에서 반올림 오차만 남으면 결과는 0입니다.
+    `0.1+0.2-0.3`은 0이지만 `(0.1+0.2-0.3)`은 5.55E-17입니다. `SUM`과
+    `AVERAGE`도 마지막 덧셈을 같은 방식으로 처리합니다.
+ -  수식에 쓴 숫자에서 15번째 자리 뒤의 숫자는 0으로 취급합니다.
+ -  텍스트는 모든 문자 체계에서 대소문자를 구분하지 않고 비교하며, `"ß"`는
+    `"ss"`와 같습니다.
+ -  숫자가 필요한 자리에서는 `"12%"`, `"1,234"`, `"(5)"`, `"$5"`, `"12:30"`,
+    `"2024-01-02"`, `"1/2/2024"`(1월 2일), `"2 Jan 2024"` 같은 텍스트를
+    변환합니다. 모든 컴퓨터에서 같은 형식을 읽습니다.
+    [지역 설정에 따라 달라지는 결과](../guide/excel-compatibility.md#지역-설정에-따라-달라지는-결과)를
+    참고하세요. `SUM(A1:A9)`처럼 범위에 있는 셀의 텍스트는 변환하지 않습니다.
+    `"nan"`이나 `"inf"` 같은 텍스트는 숫자가 아닙니다.
+ -  텍스트의 위치와 길이는 UTF-16 코드 유닛 단위로 셉니다. `LEN("😀")`은
+    2입니다. `LEFT`와 `RIGHT`는 이런 문자를 1로 셉니다.
  -  텍스트에 연결한 숫자는 유효 숫자를 최대 15자리까지 사용합니다. `1E20&""`는
-    `1E+20`입니다. 길이가 20자 이하인 숫자는 지수 표기 없이 씁니다.
- -  `"nan"`이나 `"inf"` 같은 텍스트는 숫자가 아닙니다.
- -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEILING`, `INT`는 유효 숫자
-    15자리의 값을 기준으로 계산하므로 `ROUND(1.005,2)`는 `1.01`,
-    `INT(4.1*100)`은 `410`입니다. `MOD`는 원래 값을 그대로 사용합니다.
+    `1E+20`입니다. 길이가 20자 이하인 숫자는 지수 표기 없이 씁니다. `&`와
+    `CONCATENATE`는 결과를 32,767 코드 유닛에서 자르며, `CONCAT`과 `REPT` 같은
+    함수는 더 긴 텍스트에 `#VALUE!`를 반환합니다.
+ -  `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `INT`는 유효 숫자 15자리의 값을 기준으로
+    계산하므로 `ROUND(1.005,2)`는 `1.01`, `INT(4.1*100)`은 `410`입니다. `MOD`는
+    원래 값을 그대로 사용합니다.
+ -  인수가 정수여야 하는 자리에서는 소수부를 버립니다. `LEFT`, `RIGHT`,
+    `INDEX`, `VLOOKUP`, `ROUND`, `DATE`를 비롯한 많은 함수는 그 전에, 정수보다
+    작지만 차이가 2.4E-7 이하인 숫자를 그 정수로 취급합니다. 따라서
+    `LEFT("abcdef",3-1E-9)`는 `abc`입니다. `MID`, `CHOOSE`, `OFFSET`,
+    `ROUNDUP`, `TRUNC`, `EDATE`는 그렇게 하지 않으므로
+    `CHOOSE(3-1E-9,"a","b","c")`는 `b`입니다. `LARGE`는 위치를 올림하고
+    `SMALL`은 내림합니다.
  -  함수는 인수 중 첫 번째 오류를 반환합니다. `IF`, `IFS`, `CHOOSE`, `SWITCH`,
     `IFERROR`가 선택하지 않은 분기는 평가하지 않습니다.
  -  `AND`, `OR`, `XOR`는 빈 셀과, `"TRUE"`나 `"FALSE"`가 아닌 텍스트를
@@ -179,22 +273,86 @@ wb.calculateAll();
     평가하므로 `OR(TRUE,1/0)`은 `#DIV/0!`입니다.
  -  `<`, `<=`, `>`, `>=`를 사용한 조건식은 피연산자와 타입이 같은 셀에만
     일치합니다. `"<5"`는 숫자에, `"<b"`는 텍스트에 일치합니다. `"*"`는
-    텍스트에만 일치합니다.
+    텍스트에만 일치합니다. `">=2/1/2024"` 같은 조건식은 날짜를 비교합니다.
  -  날짜는 Excel의 1900 달력을 따릅니다. `DAY(0)`은 `0`이고
     `DATE(1900,2,29)`는 `60`입니다. 날짜 체계를 벗어난 숫자는 `#NUM!`입니다.
-    날짜 함수는 값을 가장 가까운 초로 반올림한 뒤 날짜와 시각을 나눕니다.
+    날짜 함수는 값을 가장 가까운 초로 반올림한 뒤 날짜와 시각을 나눕니다. 날짜
+    함수와 조건식은 워크북의 날짜 체계를 사용합니다.
  -  텍스트 값을 정확히 일치로 찾는 `MATCH`, `VLOOKUP`, `HLOOKUP`은 와일드카드
     `*`와 `?`를 지원합니다. 이 문자 자체를 찾으려면 `~*`, `~?`, `~~`로 쓰세요.
+ -  근사 조회는 이진 탐색으로 찾고 타입이 같은 값만 비교하므로, 목록이 정렬되어
+    있어야 합니다.
  -  `SUMIF`와 `AVERAGEIF`는 마지막 범위의 왼쪽 위 셀부터 첫 번째 범위와 같은
     모양을 적용합니다. `calculate_all` / `calculateAll`은 선택되지 않은 분기의
     호출도 포함해 그 모양 안의 모든 수식 셀을 `operation_dependency_edges`에
     더합니다. 따라서 `SUMIF(C1:C10000,1,B1)`의 `B1`처럼 마지막 범위를 짧게 써도
-    비용은 `B1:B10000`과 같습니다.
- -  `">=2/1/2024"` 같은 조건식은 날짜를 비교합니다. `YYYY-MM-DD`와 `MM/DD/YYYY`
-    형식을 인식합니다.
- -  시트 이름은 대소문자를 구분하지 않습니다. 함수 접두사 `_xlfn.`과 `_xlws.`는
-    무시합니다.
- -  날짜 함수와 조건식은 워크북의 날짜 체계를 사용합니다.
+    비용은 `B1:B10000`과 같습니다. `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`의 범위는
+    모양이 모두 같아야 합니다.
+ -  시트 이름은 대소문자를 구분하지 않습니다.
+
+
+이름, 테이블, 배열 구문
+-----------------------
+
+수식에서는 함수, 셀, 범위 외에 다음 구문을 사용할 수 있습니다.
+
+| 구문                           | 예시                                     |
+| ------------------------------ | ---------------------------------------- |
+| 배열 상수                      | `SUM({1,2;3,4})`                         |
+| 워크북 또는 시트에 정의된 이름 | `Rate*2`, `Jan!Rate`                     |
+| 구조적 참조                    | `SUM(Sales[Qty])`, `[@Qty]*2`            |
+| 여러 시트에 걸친 참조          | `SUM(Jan:Mar!A1)`                        |
+| 교집합과 합집합                | `SUM(A1:B2 B2:C3)`, `SUM((A1:A2,C1:C2))` |
+| 계산된 참조로 만든 범위        | `SUM(A1:INDEX(A:A,5))`                   |
+| 함수 값 호출                   | `LAMBDA(x,x+1)(4)`                       |
+| 범위나 배열의 값 하나          | `@A1:A3`                                 |
+| D1의 배열이 채우는 셀          | `SUM(D1#)`                               |
+
+값 하나가 필요한 자리에 범위가 있으면, 셀에 있는 일반 수식은 동적 배열이
+도입되기 전의 Excel처럼 수식의 행이나 열에 있는 셀을 사용합니다. 따라서 2행의
+`SUM(A1:A3*2)`는 `A2*2`입니다. `SUMPRODUCT`, `LOOKUP`, `INDEX`, `MMULT` 같은
+함수는 일반 수식에서도 배열 인수의 모든 요소를 계산하며, 배열 상수는 항상 모든
+요소를 계산합니다.
+
+`TAKE`, `DROP`, `XLOOKUP`, `IFS`, `SWITCH`, `A1#`은 여러 셀을 선택할 수
+있습니다. 일반 수식 전체가 이 중 하나이면 수식의 행이나 열에 있는 셀을
+반환합니다. 여러 값을 받는 인수 안에서는 모든 셀을 사용합니다.
+`SUM(SWITCH(1,1,A1:A2)*2)`는 셀 두 개를 모두 사용합니다.
+
+`@`는 범위에서는 수식의 행이나 열에 있는 셀을, 배열에서는 첫 번째 요소를
+선택합니다. 같은 행이나 열에 셀이 없거나, 범위에 행과 열이 여러 개이거나,
+합집합이면 `#VALUE!`입니다.
+
+`A1#`은 `A1`의 동적 배열이 현재 채우는 셀을 가리킵니다. Ctrl+Shift+Enter로
+입력한 배열 수식에서는 `A1`이 첫 번째 셀이면 전체 범위를, 일반 수식에서는 셀
+자체를 가리킵니다. 상수, 빈 셀, 배열의 다른 셀, 범위, 합집합에 사용하면
+`#REF!`입니다. `INDIRECT("A1#")`은 동적 배열에서만 동작합니다. 수식에 두
+연산자를 모두 쓸 수 있습니다. Excel에서 저장한 파일과 마찬가지로 `@A1:A3`은
+`_xlfn.SINGLE(A1:A3)`으로, `A1#`은 `_xlfn.ANCHORARRAY(A1)`로 저장되고 읽힙니다.
+
+테이블의 현재 행을 가리키는 참조도 Excel이 저장하는 형태로 바뀝니다.
+`Sales[@Qty]`는 `Sales[[#This Row],[Qty]]`가 됩니다. 테이블 안의 셀에서만 쓸 수
+있는 `[@Qty]`와 `[Qty]`에는 테이블 이름도 붙습니다. 스트림 라이터는 워크북의
+테이블을 알지 못해 `[@Qty]`를 입력한 그대로 저장하므로, 스트림에는 테이블
+이름을 함께 쓰세요.
+
+### 파일에 저장되는 함수 이름
+
+Excel은 Excel 2007 이후에 추가된 함수에 `_xlfn.IFS`처럼 접두사를 붙여 저장하며,
+접두사가 없는 이름은 `#NAME?`으로 표시합니다. SheetKit은 셀, 스트림, 정의된
+이름, 데이터 유효성 검사, 조건부 서식에 수식을 쓸 때 접두사를 붙입니다. 따라서
+`IFS(1,2)`를 설정하면 `get_cell_value` / `getCellValue`는 `_xlfn.IFS(1,2)`를
+반환합니다. 두 형태의 계산 결과는 같습니다. 파일에 원래 있던 수식은 바꾸지
+않습니다.
+
+함수 이름과 괄호 사이의 공백도 이때 제거합니다. Excel은 파일에 있는
+`SUM (A1:A2)`를 `#NAME?`으로 읽고, `SUBTOTAL (9,A1:A2)`가 있는 파일은 열지
+못하기 때문입니다. 참조 사이의 공백은 `A1:B2 (B1:C3)`에서처럼 교집합을 뜻하므로
+유지합니다. `LOG10`은 셀 주소이기도 하므로 `LOG10 (A1)`도 그대로 둡니다.
+
+`1E308`처럼 지수가 -309~307을 벗어난 숫자가 있는 수식은 `InvalidArgument`로
+거부합니다. Excel이 이런 수식이 있는 파일을 손상된 파일로 표시하기 때문입니다.
+`evaluate_formula` / `evaluateFormula`는 이런 숫자를 허용합니다.
 
 
 열 전체와 행 전체 참조
@@ -223,9 +381,8 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
 ~~~~
 
 신뢰 수준과 관계없이 평가기는 범위 안에서 실제로 값이 들어 있는 셀만
-방문합니다. 다만 `FormulaLimits`는 셀을 읽기 전에 사각형 범위의 전체 셀 수로
-사용량을 계산합니다. 자세한 규칙은
-[수식 리소스 제한](#수식-리소스-제한-formulalimits)을 참고하세요.
+방문합니다. `FormulaLimits`는 셀이 65,536개를 넘는 범위를 사용 중인 셀로 셉니다.
+자세한 규칙은 [수식 리소스 제한](#수식-리소스-제한-formulalimits)을 참고하세요.
 
 
 수식의 빈 셀 처리
@@ -259,7 +416,8 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
 모든 수식 파싱, 편집, 계산 작업은 `FormulaLimits` 예산 안에서 실행됩니다.
 
  -  **Rust**: `set_cell_formula_with_limits`, `fill_formula_with_limits`,
-    `evaluate_formula_with_limits`, `calculate_all_with_limits`는 마지막 인수로
+    `evaluate_formula_with_limits`, `evaluate_formula_array_with_limits`,
+    `calculate_all_with_limits`는 마지막 인수로
     `FormulaLimits`를 받습니다. `_with_limits`가 없는 메서드는 워크북의
     [신뢰 수준](../guide/trust-levels.md)에 맞는
     `wb.default_formula_limits()`를 사용합니다.
@@ -267,7 +425,8 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
     `untrusted` 기본값을, `FormulaLimits::for_trust(trust)`는 지정한 `Trust`에
     해당하는 프로필을 반환합니다.
  -  **TypeScript**: `setCellFormula`, `fillFormula`, `evaluateFormula`,
-    `calculateAll`은 마지막 인수로 선택적 `FormulaLimits` 객체를 받으며, 생략한
+    `evaluateFormulaArray`, `calculateAll`은 마지막 인수로 선택적
+    `FormulaLimits` 객체를 받으며, 생략한
     필드는 워크북의 기본값을 따릅니다. 지정하는 모든 값은 음수가 아닌 안전한
     정수여야 합니다.
 
@@ -290,16 +449,16 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
 | `per_formula_binary_chain_depth` / `perFormulaBinaryChainDepth` | `u64`     | `number?` | 수식 하나에 연쇄된 이항 연산자 수                                           |
 | `per_formula_tokens` / `perFormulaTokens`                       | `u64`     | `number?` | 수식 하나의 토큰 수                                                         |
 | `per_formula_ast_nodes` / `perFormulaAstNodes`                  | `u64`     | `number?` | 수식 하나의 파싱된 구문 트리 노드 수                                        |
-| `per_formula_read_bytes` / `perFormulaReadBytes`                | `u64`     | `number?` | 수식 하나가 셀 읽기에서 보관하는 메모리(범위 넓이 기준)                     |
+| `per_formula_read_bytes` / `perFormulaReadBytes`                | `u64`     | `number?` | 수식 하나가 셀 읽기에서 보관할 수 있는 메모리                               |
 | `per_formula_output_bytes` / `perFormulaOutputBytes`            | `u64`     | `number?` | 수식 하나가 생성하는 문자열 값 하나의 UTF-8 바이트 수                       |
 | `operation_input_bytes` / `operationInputBytes`                 | `u64`     | `number?` | 파싱하거나 검사하는 전체 수식 텍스트 바이트 수                              |
 | `operation_tokens` / `operationTokens`                          | `u64`     | `number?` | 파싱된 모든 수식의 전체 토큰 수                                             |
 | `operation_ast_nodes` / `operationAstNodes`                     | `u64`     | `number?` | 한 번의 계산 동안 유지하는 전체 구문 트리 노드 수                           |
-| `operation_range_cells` / `operationRangeCells`                 | `u64`     | `number?` | 읽은 범위 넓이의 전체 셀 수 또는 수식 편집 대상 셀 수                       |
+| `operation_range_cells` / `operationRangeCells`                 | `u64`     | `number?` | 읽은 범위의 전체 셀 수 또는 수식 편집 대상 셀 수                            |
 | `operation_dependency_edges` / `operationDependencyEdges`       | `u64`     | `number?` | 계산 순서 정렬 시 수식 셀 간 의존성 그래프 작업량                           |
 | `operation_ready_queue_ops` / `operationReadyQueueOps`          | `u64`     | `number?` | 수식 정렬 중 준비 큐 push/pop 횟수(수식당 2회)                              |
 | `operation_evaluation_steps` / `operationEvaluationSteps`       | `u64`     | `number?` | 평가한 구문 트리 노드와 함수 내부 반복 단계 수                              |
-| `operation_match_work` / `operationMatchWork`                   | `u64`     | `number?` | 와일드카드와 조건 비교 작업량                                               |
+| `operation_match_work` / `operationMatchWork`                   | `u64`     | `number?` | 비교 횟수, 배열 함수가 만드는 요소 수, 통계 함수의 계산 단계 수             |
 | `operation_output_bytes` / `operationOutputBytes`               | `u64`     | `number?` | 평가가 생성하거나 수식 편집이 쓰는 전체 문자열 바이트 수                    |
 | `operation_read_bytes` / `operationReadBytes`                   | `u64`     | `number?` | 셀에서 복사하는 전체 텍스트 바이트 수(`operation_output_bytes`와 별도 집계) |
 
@@ -336,14 +495,20 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
  -  **수식 개수 사전 검사**: `calculate_all`은 수식을 파싱하기 전에 수식 셀
     개수를 세고 수식마다 `operation_ready_queue_ops` 2회를 검사합니다.
     `untrusted` 기본값에서는 계산 한 번에 최대 4,194,304개의 수식을 처리합니다.
- -  **범위 넓이 기준 계산**: 범위를 읽기 전에 빈 셀을 포함하여 사각형 안의
-    셀마다 `operation_range_cells` 1칸과 `per_formula_read_bytes`의 `CellValue`
-    슬롯 1개(64비트 빌드 기준 32바이트)를 차감합니다. `untrusted` 워크북에서 열
-    전체 참조 하나(`1,048,576`개 셀)는 `1,048,576` 범위 셀과 `32 MiB`의
-    `per_formula_read_bytes`를 사용합니다. 기본값에서는 수식 하나당 열 전체
-    참조 약 8개, 계산 한 번당 약 256개를 읽을 수 있으며, 시트 전체
-    범위(`A1:XFD1048576`)는 셀을 읽기 전에 거부됩니다. 행 전체 참조 하나는
-    `16,384`칸을 사용합니다.
+ -  **범위 셀 수 기준 계산**: 범위를 읽기 전에 `operation_range_cells`를
+    차감하고, 집계 대상 셀마다 `per_formula_read_bytes`에서 `CellValue` 슬롯
+    1개(64비트 빌드 기준 32바이트)를 차감합니다. 셀이 65,536개 이하인 범위는 빈
+    셀을 포함한 전체 넓이로 셉니다. `A:D`처럼 더 큰 범위는 사용 중인 셀 수에, 이
+    범위에 사용 중인 셀이 없는 저장된 행의 수와 읽기 자체에 대한 64를 더해
+    셉니다. 따라서 `untrusted` 기본값에서는 계산 한 번에 행이 1,000개이고 열이
+    네 개인 표를 `A:D`로 약 65,000번 읽을 수 있습니다.
+ -  **배열**: 배열 하나의 요소는 `trusted` 워크북에서도 최대 2,097,152개입니다.
+    계산이 생성하는 요소는 `operation_output_bytes`에 더하며, 배열에 있는
+    텍스트는 한 번에 이 제한의 4분의 1까지 사용할 수 있습니다. 함수 하나는
+    배열에서 숫자를 최대 16,777,216개까지 받습니다. 셀 범위는 이 개수에
+    포함하지 않습니다.
+ -  **정의된 이름**: 이름을 사용할 때마다 그 이름의 수식 텍스트를
+    `operation_input_bytes`에, 노드를 `per_formula_ast_nodes`에 더합니다.
  -  **재귀 깊이 제한**: 네이티브 Rust와 Node.js에서는 수식 하나 안의 평가 재귀
     깊이가 `1,024`단계로 제한됩니다. WebAssembly에서는 JavaScript 엔진 스택을
     넘기기 전에 중단되도록 활성 재귀 프레임에 가중치 합계 `2,600` 상한이 추가로
@@ -358,6 +523,16 @@ const hits = wb.evaluateFormula("Sheet1", 'COUNTIF(Data!B:B,">100")');
     실패한 작업은 어떤 셀도 변경하지 않습니다.
  -  **신뢰 안내 문구**: 초과한 제한이 `untrusted` 기본값과 같으면 오류 메시지
     끝에 [안내 문구](../guide/trust-levels.md#제한-오류의-안내-문구)가 붙습니다.
+
+### 계산 한 번에 걸리는 시간
+
+제한은 시간이 아니라 작업량을 셉니다. `untrusted` 기본값에서는 계산 한 번에 CPU
+시간이 약 30초까지 걸릴 수 있습니다. 확인한 수식 가운데 가장 느린 것은 배열에
+대한 정확히 일치 조회입니다. 요소 1,000,000개에서 값 4,000개를 찾는 `XMATCH`는
+Apple M 시리즈 컴퓨터에서 약 25초 뒤에 제한 오류로 끝났습니다. 더 일찍
+중단하려면 `operation_match_work` / `operationMatchWork`를 낮추세요. 많은
+범위를 더하는 계산이라면 `operation_range_cells` / `operationRangeCells`도
+낮추세요. `trusted` 워크북에는 두 제한이 모두 없습니다.
 
 `untrusted` 기본값은 대용량 워크북을 허용하도록 설정되어 있으므로, 신뢰할 수
 없는 파일을 평가할 때는 더 낮은 제한을 전달하세요. 보수적인 제한 예시는
@@ -431,145 +606,137 @@ fn occupied_cells(
 범위는 `#REF!`입니다.
 
 
-지원 함수 (164개)
------------------
+지원 함수
+---------
 
-함수 이름은 대소문자를 구분하지 않으며, 지원하지 않는 함수 이름은 `#NAME?`으로
-평가됩니다. 함수 호출 외에도 셀 참조(`A1`, `$B$2`), 범위 참조(`A1:C10`), 열
-전체 및 행 전체 참조(`A:A`, `1:1`), 다른 시트 참조(`Sheet2!A1`), 표준
-연산자(`+`, `-`, `*`, `/`, `^`, `&`, 비교 연산자)를 지원합니다.
+SheetKit은 480개 함수를 계산합니다. 함수 이름은 대소문자를 구분하지 않으며, 알
+수 없는 이름은 `#NAME?`으로 평가됩니다. 인수와 결과는 Excel과 같습니다. 결과가
+다른 경우는
+[Excel 호환성](../guide/excel-compatibility.md#excel-16-118과-비교해-확인한-차이)에,
+SheetKit에 없는 Excel 함수는
+[알려진 제한 사항](../guide/known-limitations.md#일부-수식은-파일에-저장된-결과를-그대로-유지합니다)에
+정리되어 있습니다.
 
-### 수학 함수 (24개)
+### 수학 및 삼각 함수
 
-| 함수          | 설명                        |
-| ------------- | --------------------------- |
-| `SUM`         | 값의 합계                   |
-| `ABS`         | 절댓값                      |
-| `INT`         | 가장 가까운 정수로 내림     |
-| `ROUND`       | 지정한 자릿수로 반올림      |
-| `MOD`         | 나눗셈의 나머지             |
-| `POWER`       | 거듭제곱                    |
-| `SQRT`        | 양의 제곱근                 |
-| `SUMIF`       | 조건부 합계                 |
-| `SUMIFS`      | 다중 조건부 합계            |
-| `ROUNDUP`     | 0에서 먼 방향으로 올림      |
-| `ROUNDDOWN`   | 0에 가까운 방향으로 내림    |
-| `CEILING`     | 지정한 배수로 올림          |
-| `FLOOR`       | 지정한 배수로 내림          |
-| `SIGN`        | 숫자의 부호(`-1`, `0`, `1`) |
-| `RAND`        | `0`과 `1` 사이의 난수       |
-| `RANDBETWEEN` | 두 경계 사이의 정수 난수    |
-| `PI`          | 원주율                      |
-| `LOG`         | 지정한 밑의 로그            |
-| `LOG10`       | 상용 로그                   |
-| `LN`          | 자연 로그                   |
-| `EXP`         | `e`의 거듭제곱              |
-| `PRODUCT`     | 값의 곱                     |
-| `QUOTIENT`    | 나눗셈의 정수 몫            |
-| `FACT`        | 팩토리얼(`171`부터 `#NUM!`) |
+`ABS`, `ACOS`, `ACOSH`, `ACOT`, `ACOTH`, `AGGREGATE`, `ARABIC`, `ASIN`, `ASINH`,
+`ATAN`, `ATAN2`, `ATANH`, `BASE`, `CEILING`, `CEILING.MATH`, `CEILING.PRECISE`,
+`COMBIN`, `COMBINA`, `COS`, `COSH`, `COT`, `COTH`, `CSC`, `CSCH`, `DECIMAL`,
+`DEGREES`, `EVEN`, `EXP`, `FACT`, `FACTDOUBLE`, `FLOOR`, `FLOOR.MATH`,
+`FLOOR.PRECISE`, `GCD`, `INT`, `ISO.CEILING`, `LCM`, `LN`, `LOG`, `LOG10`,
+`MDETERM`, `MINVERSE`, `MMULT`, `MOD`, `MROUND`, `MULTINOMIAL`, `MUNIT`, `ODD`,
+`PERCENTOF`, `PI`, `POWER`, `PRODUCT`, `QUOTIENT`, `RADIANS`, `RAND`,
+`RANDARRAY`, `RANDBETWEEN`, `ROMAN`, `ROUND`, `ROUNDDOWN`, `ROUNDUP`, `SEC`,
+`SECH`, `SEQUENCE`, `SERIESSUM`, `SIGN`, `SIN`, `SINH`, `SQRT`, `SQRTPI`,
+`SUBTOTAL`, `SUM`, `SUMIF`, `SUMIFS`, `SUMPRODUCT`, `SUMSQ`, `SUMX2MY2`,
+`SUMX2PY2`, `SUMXMY2`, `TAN`, `TANH`, `TRUNC`
 
-### 통계 함수 (15개)
+### 통계 함수
 
-| 함수         | 설명                   |
-| ------------ | ---------------------- |
-| `AVERAGE`    | 산술 평균              |
-| `COUNT`      | 숫자 셀 개수           |
-| `COUNTA`     | 비어 있지 않은 셀 개수 |
-| `MIN`        | 최솟값                 |
-| `MAX`        | 최댓값                 |
-| `AVERAGEIF`  | 조건부 산술 평균       |
-| `AVERAGEIFS` | 다중 조건부 산술 평균  |
-| `COUNTBLANK` | 빈 셀 개수             |
-| `COUNTIF`    | 조건부 셀 개수         |
-| `COUNTIFS`   | 다중 조건부 셀 개수    |
-| `MEDIAN`     | 중앙값                 |
-| `MODE`       | 최빈값                 |
-| `LARGE`      | N번째 큰 값            |
-| `SMALL`      | N번째 작은 값          |
-| `RANK`       | 목록에서의 순위        |
+`AVEDEV`, `AVERAGE`, `AVERAGEA`, `AVERAGEIF`, `AVERAGEIFS`, `BETA.DIST`,
+`BETA.INV`, `BETADIST`, `BETAINV`, `BINOM.DIST`, `BINOM.DIST.RANGE`,
+`BINOM.INV`, `BINOMDIST`, `CHIDIST`, `CHIINV`, `CHISQ.DIST`, `CHISQ.DIST.RT`,
+`CHISQ.INV`, `CHISQ.INV.RT`, `CHISQ.TEST`, `CHITEST`, `CONFIDENCE`,
+`CONFIDENCE.NORM`, `CONFIDENCE.T`, `CORREL`, `COUNT`, `COUNTA`, `COUNTBLANK`,
+`COUNTIF`, `COUNTIFS`, `COVAR`, `COVARIANCE.P`, `COVARIANCE.S`, `CRITBINOM`,
+`DEVSQ`, `EXPON.DIST`, `EXPONDIST`, `F.DIST`, `F.DIST.RT`, `F.INV`, `F.INV.RT`,
+`F.TEST`, `FDIST`, `FINV`, `FISHER`, `FISHERINV`, `FORECAST`, `FORECAST.LINEAR`,
+`FREQUENCY`, `FTEST`, `GAMMA`, `GAMMA.DIST`, `GAMMA.INV`, `GAMMADIST`,
+`GAMMAINV`, `GAMMALN`, `GAMMALN.PRECISE`, `GAUSS`, `GEOMEAN`, `GROWTH`,
+`HARMEAN`, `HYPGEOM.DIST`, `HYPGEOMDIST`, `INTERCEPT`, `KURT`, `LARGE`,
+`LINEST`, `LOGEST`, `LOGINV`, `LOGNORM.DIST`, `LOGNORM.INV`, `LOGNORMDIST`,
+`MAX`, `MAXA`, `MAXIFS`, `MEDIAN`, `MIN`, `MINA`, `MINIFS`, `MODE`, `MODE.MULT`,
+`MODE.SNGL`, `NEGBINOM.DIST`, `NEGBINOMDIST`, `NORM.DIST`, `NORM.INV`,
+`NORM.S.DIST`, `NORM.S.INV`, `NORMDIST`, `NORMINV`, `NORMSDIST`, `NORMSINV`,
+`PEARSON`, `PERCENTILE`, `PERCENTILE.EXC`, `PERCENTILE.INC`, `PERCENTRANK`,
+`PERCENTRANK.EXC`, `PERCENTRANK.INC`, `PERMUT`, `PERMUTATIONA`, `PHI`,
+`POISSON`, `POISSON.DIST`, `PROB`, `QUARTILE`, `QUARTILE.EXC`, `QUARTILE.INC`,
+`RANK`, `RANK.AVG`, `RANK.EQ`, `RSQ`, `SKEW`, `SKEW.P`, `SLOPE`, `SMALL`,
+`STANDARDIZE`, `STDEV`, `STDEV.P`, `STDEV.S`, `STDEVA`, `STDEVP`, `STDEVPA`,
+`STEYX`, `T.DIST`, `T.DIST.2T`, `T.DIST.RT`, `T.INV`, `T.INV.2T`, `T.TEST`,
+`TDIST`, `TINV`, `TREND`, `TRIMMEAN`, `TTEST`, `VAR`, `VAR.P`, `VAR.S`, `VARA`,
+`VARP`, `VARPA`, `WEIBULL`, `WEIBULL.DIST`, `Z.TEST`, `ZTEST`
 
-### 논리 함수 (11개)
+### 논리 함수와 LAMBDA
 
-| 함수      | 설명                        |
-| --------- | --------------------------- |
-| `IF`      | 조건 분기                   |
-| `AND`     | 논리곱                      |
-| `OR`      | 논리합                      |
-| `NOT`     | 논리 부정                   |
-| `TRUE`    | `TRUE` 논리 상수            |
-| `FALSE`   | `FALSE` 논리 상수           |
-| `IFERROR` | 수식 오류 시 대체값 반환    |
-| `IFNA`    | `#N/A` 오류 시 대체값 반환  |
-| `IFS`     | 다중 조건 분기              |
-| `SWITCH`  | 값 일치 기반 다중 분기 선택 |
-| `XOR`     | 배타적 논리합               |
+`AND`, `BYCOL`, `BYROW`, `FALSE`, `IF`, `IFERROR`, `IFNA`, `IFS`, `LAMBDA`,
+`LET`, `MAKEARRAY`, `MAP`, `NOT`, `OR`, `REDUCE`, `SCAN`, `SWITCH`, `TRUE`,
+`XOR`
 
-### 텍스트 및 변환 함수 (19개)
+### 찾기, 참조, 배열 함수
 
-| 함수          | 설명                                                                                          |
-| ------------- | --------------------------------------------------------------------------------------------- |
-| `LEN`         | 문자열 길이                                                                                   |
-| `LOWER`       | 소문자 변환                                                                                   |
-| `UPPER`       | 대문자 변환                                                                                   |
-| `TRIM`        | 앞뒤 공백과 반복된 공백 제거(공백 문자만 해당)                                                |
-| `LEFT`        | 왼쪽에서 지정한 수만큼 문자 추출                                                              |
-| `RIGHT`       | 오른쪽에서 지정한 수만큼 문자 추출                                                            |
-| `MID`         | 지정한 위치에서 부분 문자열 추출                                                              |
-| `CONCATENATE` | 문자열 연결                                                                                   |
-| `CONCAT`      | 문자열 및 범위 연결                                                                           |
-| `FIND`        | 대소문자를 구분해 부분 문자열 찾기                                                            |
-| `SEARCH`      | 대소문자를 구분하지 않고 부분 문자열 찾기                                                     |
-| `SUBSTITUTE`  | 일치하는 문자열 치환                                                                          |
-| `REPLACE`     | 위치 기반 문자 교체                                                                           |
-| `REPT`        | 문자열 지정 횟수만큼 반복                                                                     |
-| `EXACT`       | 대소문자 구분 완전 일치 비교                                                                  |
-| `T`           | 텍스트 값 또는 빈 문자열 반환                                                                 |
-| `PROPER`      | 각 단어의 첫 글자를 대문자로 변환                                                             |
-| `VALUE`       | 숫자 형식 텍스트를 숫자로 변환                                                                |
-| `TEXT`        | 서식 문자열로 숫자를 표시. 텍스트에는 텍스트 섹션을 적용하고 논리값은 `TRUE`나 `FALSE`로 반환 |
+`ADDRESS`, `AREAS`, `CHOOSE`, `CHOOSECOLS`, `CHOOSEROWS`, `COLUMN`, `COLUMNS`,
+`DROP`, `EXPAND`, `FILTER`, `FORMULATEXT`, `HLOOKUP`, `HSTACK`, `HYPERLINK`,
+`INDEX`, `INDIRECT`, `LOOKUP`, `MATCH`, `OFFSET`, `ROW`, `ROWS`, `SORT`,
+`SORTBY`, `TAKE`, `TOCOL`, `TOROW`, `TRANSPOSE`, `TRIMRANGE`, `UNIQUE`,
+`VLOOKUP`, `VSTACK`, `WRAPCOLS`, `WRAPROWS`, `XLOOKUP`, `XMATCH`
 
-### 정보 함수 (13개)
+### 텍스트 함수
 
-| 함수         | 설명                                |
-| ------------ | ----------------------------------- |
-| `ISNUMBER`   | 숫자 여부 확인                      |
-| `ISTEXT`     | 텍스트 여부 확인                    |
-| `ISBLANK`    | 빈 셀 여부 확인                     |
-| `ISERROR`    | `#N/A`를 포함한 모든 오류 여부 확인 |
-| `ISERR`      | `#N/A`를 제외한 오류 여부 확인      |
-| `ISNA`       | `#N/A` 여부 확인                    |
-| `ISLOGICAL`  | 불리언 값 여부 확인                 |
-| `ISEVEN`     | 짝수 여부 확인                      |
-| `ISODD`      | 홀수 여부 확인                      |
-| `TYPE`       | 값 유형의 숫자 코드 반환            |
-| `N`          | 값을 숫자로 변환                    |
-| `NA`         | `#N/A` 오류 반환                    |
-| `ERROR.TYPE` | 오류 값에 해당하는 숫자 코드 반환   |
+`ARRAYTOTEXT`, `BAHTTEXT`, `CHAR`, `CLEAN`, `CODE`, `CONCAT`, `CONCATENATE`,
+`EXACT`, `FIND`, `FIXED`, `LEFT`, `LEN`, `LOWER`, `MID`, `NUMBERVALUE`,
+`PROPER`, `REPLACE`, `REPT`, `RIGHT`, `SEARCH`, `SUBSTITUTE`, `T`, `TEXT`,
+`TEXTAFTER`, `TEXTBEFORE`, `TEXTJOIN`, `TEXTSPLIT`, `TRIM`, `UNICHAR`,
+`UNICODE`, `UPPER`, `VALUE`, `VALUETOTEXT`
 
-### 날짜 및 시각 함수 (17개)
+### 날짜 및 시각 함수
 
-| 함수          | 설명                                      |
-| ------------- | ----------------------------------------- |
-| `DATE`        | 연, 월, 일로 날짜 시리얼 번호 생성        |
-| `TODAY`       | 현재 로컬 날짜                            |
-| `NOW`         | 현재 로컬 날짜 및 시각                    |
-| `YEAR`        | 날짜의 연도 추출                          |
-| `MONTH`       | 날짜의 월 추출                            |
-| `DAY`         | 날짜의 일 추출                            |
-| `HOUR`        | 시각의 시 추출                            |
-| `MINUTE`      | 시각의 분 추출                            |
-| `SECOND`      | 시각의 초 추출                            |
-| `DATEDIF`     | 두 날짜 사이의 차이 계산                  |
-| `EDATE`       | 지정한 개월 수만큼 이동한 날짜            |
-| `EOMONTH`     | 지정한 개월 수만큼 이동한 달의 말일       |
-| `DATEVALUE`   | 날짜 문자열을 날짜 시리얼 번호로 변환     |
-| `WEEKDAY`     | 요일 번호(반환 유형 1~3 및 11~17)         |
-| `WEEKNUM`     | 연중 주차 번호(반환 유형 1, 2, 11~17, 21) |
-| `NETWORKDAYS` | 두 날짜 사이의 근무일 수 계산             |
-| `WORKDAY`     | 근무일 기준 이동한 날짜                   |
+`DATE`, `DATEDIF`, `DATEVALUE`, `DAY`, `DAYS`, `DAYS360`, `EDATE`, `EOMONTH`,
+`HOUR`, `ISOWEEKNUM`, `MINUTE`, `MONTH`, `NETWORKDAYS`, `NETWORKDAYS.INTL`,
+`NOW`, `SECOND`, `TIME`, `TIMEVALUE`, `TODAY`, `WEEKDAY`, `WEEKNUM`, `WORKDAY`,
+`WORKDAY.INTL`, `YEAR`, `YEARFRAC`
 
-`DATE`는 결과 날짜가 `1899-12-31`(시리얼 `0`) 이전이거나 `9999-12-31` 이후이면
-`#NUM!`을 반환하며, `DATE(1900, 1, 0)`은 `0`을 반환합니다.
+### 정보 함수
+
+`CELL`, `ERROR.TYPE`, `ISBLANK`, `ISERR`, `ISERROR`, `ISEVEN`, `ISFORMULA`,
+`ISLOGICAL`, `ISNA`, `ISNONTEXT`, `ISNUMBER`, `ISODD`, `ISOMITTED`, `ISREF`,
+`ISTEXT`, `N`, `NA`, `SHEET`, `SHEETS`, `TYPE`
+
+### 재무 함수
+
+`ACCRINT`, `ACCRINTM`, `AMORDEGRC`, `AMORLINC`, `COUPDAYBS`, `COUPDAYS`,
+`COUPDAYSNC`, `COUPNCD`, `COUPNUM`, `COUPPCD`, `CUMIPMT`, `CUMPRINC`, `DB`,
+`DDB`, `DISC`, `DOLLARDE`, `DOLLARFR`, `DURATION`, `EFFECT`, `FV`, `FVSCHEDULE`,
+`INTRATE`, `IPMT`, `IRR`, `ISPMT`, `MDURATION`, `MIRR`, `NOMINAL`, `NPER`,
+`NPV`, `ODDFPRICE`, `ODDFYIELD`, `ODDLPRICE`, `ODDLYIELD`, `PDURATION`, `PMT`,
+`PPMT`, `PRICE`, `PRICEDISC`, `PRICEMAT`, `PV`, `RATE`, `RECEIVED`, `RRI`,
+`SLN`, `SYD`, `TBILLEQ`, `TBILLPRICE`, `TBILLYIELD`, `VDB`, `XIRR`, `XNPV`,
+`YIELD`, `YIELDDISC`, `YIELDMAT`
+
+### 공학 함수
+
+`BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`, `BIN2DEC`, `BIN2HEX`, `BIN2OCT`,
+`BITAND`, `BITLSHIFT`, `BITOR`, `BITRSHIFT`, `BITXOR`, `COMPLEX`, `CONVERT`,
+`DEC2BIN`, `DEC2HEX`, `DEC2OCT`, `DELTA`, `ERF`, `ERF.PRECISE`, `ERFC`,
+`ERFC.PRECISE`, `GESTEP`, `HEX2BIN`, `HEX2DEC`, `HEX2OCT`, `IMABS`, `IMAGINARY`,
+`IMARGUMENT`, `IMCONJUGATE`, `IMCOS`, `IMCOSH`, `IMCOT`, `IMCSC`, `IMCSCH`,
+`IMDIV`, `IMEXP`, `IMLN`, `IMLOG10`, `IMLOG2`, `IMPOWER`, `IMPRODUCT`, `IMREAL`,
+`IMSEC`, `IMSECH`, `IMSIN`, `IMSINH`, `IMSQRT`, `IMSUB`, `IMSUM`, `IMTAN`,
+`OCT2BIN`, `OCT2DEC`, `OCT2HEX`
+
+### 데이터베이스 함수
+
+`DAVERAGE`, `DCOUNT`, `DCOUNTA`, `DGET`, `DMAX`, `DMIN`, `DPRODUCT`, `DSTDEV`,
+`DSTDEVP`, `DSUM`, `DVAR`, `DVARP`
+
+### 개별 함수 참고 사항
+
+ -  `CELL`은 `address`, `col`, `row`, `contents`, `type` 유형을 지원합니다.
+    `address`는 같은 시트의 셀에만 사용할 수 있습니다.
+ -  `DATE`는 결과 날짜가 `1899-12-31`(시리얼 `0`) 이전이거나 `9999-12-31`
+    이후일 때, 그리고 월이 1900년 1월보다 앞설 때 `#NUM!`을 반환합니다.
+    `DATE(1900, 1, 0)`은 `0`을 반환합니다. 소수부가 있는 음수 월과 일은 작은
+    쪽 정수로 내림합니다. Excel과 마찬가지로 -32768~32767을 벗어난 일(day)은
+    32767로 취급합니다.
+ -  `LAMBDA`는 정의된 이름을 통해 자기 자신을 최대 5,001단계까지 호출할 수
+    있습니다.
+ -  `RAND`, `RANDBETWEEN`, `RANDARRAY`는 계산할 때마다 새 값을 반환합니다.
+ -  `PMT`, `PV`, `FV`, `NPER`, `RATE`, `IPMT`, `PPMT`에서 0이 아닌 납입 시점
+    유형은 모두 기간 초 납입을 뜻합니다.
+ -  `TEXT`는 255 UTF-16 코드 유닛보다 긴 서식 코드에 `#VALUE!`를 반환합니다.
+ -  `XMATCH`와 `XLOOKUP`은 일치 모드 3(정규식)을 지원하지 않습니다.
+
+### `TODAY`와 `NOW`
 
 `TODAY()`와 `NOW()`는 `jiff::tz::TimeZone::system()`으로 로컬 시간대를
 조회합니다.
@@ -588,83 +755,3 @@ fn occupied_cells(
  -  **시계 범위**: 1970년 이전이거나 `jiff`의 instant
     범위(`-009999-01-02T01:59:59Z`~`9999-12-30T22:00:00.999999999Z`)를 벗어난
     시스템 시계는 `#NUM!`을 반환합니다.
-
-### 찾기 및 참조 함수 (11개)
-
-| 함수      | 설명                                                            |
-| --------- | --------------------------------------------------------------- |
-| `VLOOKUP` | 세로 방향 테이블 조회                                           |
-| `HLOOKUP` | 가로 방향 테이블 조회                                           |
-| `INDEX`   | 행과 열 오프셋으로 값 추출. 오프셋이 0이면 열 또는 행 전체 선택 |
-| `MATCH`   | 일치하는 항목의 상대 위치 찾기                                  |
-| `LOOKUP`  | 벡터 또는 배열 조회                                             |
-| `ROW`     | 참조의 행 번호                                                  |
-| `COLUMN`  | 참조의 열 번호                                                  |
-| `ROWS`    | 참조의 행 수                                                    |
-| `COLUMNS` | 참조의 열 수                                                    |
-| `CHOOSE`  | 인덱스로 인수 목록에서 값 선택                                  |
-| `ADDRESS` | 행과 열 번호로 셀 주소 문자열 생성                              |
-
-### 재무 함수 (21개)
-
-| 함수       | 설명                          |
-| ---------- | ----------------------------- |
-| `FV`       | 투자의 미래 가치              |
-| `PV`       | 투자의 현재 가치              |
-| `NPV`      | 정기 현금 흐름의 순현재가치   |
-| `IRR`      | 정기 현금 흐름의 내부수익률   |
-| `PMT`      | 정기 대출 상환액              |
-| `IPMT`     | 정기 상환액의 이자 부분       |
-| `PPMT`     | 정기 상환액의 원금 부분       |
-| `RATE`     | 기간당 이자율                 |
-| `NPER`     | 납입 기간 횟수                |
-| `DB`       | 정률법 감가상각               |
-| `DDB`      | 이중 체감법 감가상각          |
-| `SLN`      | 정액법 감가상각               |
-| `SYD`      | 연수합계법 감가상각           |
-| `EFFECT`   | 연간 실효 이자율              |
-| `NOMINAL`  | 연간 명목 이자율              |
-| `DOLLARDE` | 분수 표기 가격을 소수로 변환  |
-| `DOLLARFR` | 소수 표기 가격을 분수로 변환  |
-| `CUMIPMT`  | 두 기간 사이의 누적 이자      |
-| `CUMPRINC` | 두 기간 사이의 누적 원금      |
-| `XNPV`     | 비정기 현금 흐름의 순현재가치 |
-| `XIRR`     | 비정기 현금 흐름의 내부수익률 |
-
-### 공학 함수 (33개)
-
-| 함수          | 설명                          |
-| ------------- | ----------------------------- |
-| `BIN2DEC`     | 2진수를 10진수로 변환         |
-| `BIN2HEX`     | 2진수를 16진수로 변환         |
-| `BIN2OCT`     | 2진수를 8진수로 변환          |
-| `DEC2BIN`     | 10진수를 2진수로 변환         |
-| `DEC2HEX`     | 10진수를 16진수로 변환        |
-| `DEC2OCT`     | 10진수를 8진수로 변환         |
-| `HEX2BIN`     | 16진수를 2진수로 변환         |
-| `HEX2DEC`     | 16진수를 10진수로 변환        |
-| `HEX2OCT`     | 16진수를 8진수로 변환         |
-| `OCT2BIN`     | 8진수를 2진수로 변환          |
-| `OCT2DEC`     | 8진수를 10진수로 변환         |
-| `OCT2HEX`     | 8진수를 16진수로 변환         |
-| `DELTA`       | 두 값이 같은지 확인           |
-| `GESTEP`      | 숫자가 임계값 이상인지 확인   |
-| `ERF`         | 오차 함수                     |
-| `ERFC`        | 여오차 함수                   |
-| `COMPLEX`     | 실수부와 허수부로 복소수 생성 |
-| `IMREAL`      | 복소수의 실수 계수            |
-| `IMAGINARY`   | 복소수의 허수 계수            |
-| `IMABS`       | 복소수의 절댓값               |
-| `IMARGUMENT`  | 복소수의 편각                 |
-| `IMCONJUGATE` | 켤레 복소수                   |
-| `IMSUM`       | 복소수의 합                   |
-| `IMSUB`       | 두 복소수의 차                |
-| `IMPRODUCT`   | 복소수의 곱                   |
-| `IMDIV`       | 두 복소수의 나눗셈            |
-| `IMPOWER`     | 복소수의 거듭제곱             |
-| `IMSQRT`      | 복소수의 제곱근               |
-| `CONVERT`     | 측정 단위 변환                |
-| `BESSELI`     | 수정 Bessel 함수 `In(x)`      |
-| `BESSELJ`     | Bessel 함수 `Jn(x)`           |
-| `BESSELK`     | 수정 Bessel 함수 `Kn(x)`      |
-| `BESSELY`     | Bessel 함수 `Yn(x)`           |

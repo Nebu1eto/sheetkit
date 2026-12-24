@@ -66,6 +66,21 @@ Values are written like this:
  -  In `reference_info.tsv`, a value that begins with `<c ` is the XML of the
     whole cell.
 
+`spill.tsv` holds dynamic arrays, whose cells depend on the size of the result.
+Its rows of the kind `d` are dynamic arrays that the file stores with one cell;
+`-` is a cell that stays blank. The other sections compare whole sheets and have
+these rows as well:
+
+ -  `Y`, cell, range, formula, number: a dynamic array that the file stores with
+    this range. The number, which can be missing, is its stored result.
+ -  `L`, cell, range, formula: an array formula entered with Ctrl+Shift+Enter.
+ -  `M`, sheet, range: a merged range.
+ -  `E`, cell, value: a value that is written after the first calculation. `-`
+    clears the cell.
+ -  `P`, range: cells that are compared. All that have no `R` row are blank.
+ -  `R`, cell, range, value: what Excel stores for a cell: the range of its
+    dynamic array, or `-` when it has none, and its value.
+
 `\u{9}` stands for the character with the hexadecimal code 9, a tab.
 Backslashes, control characters, line breaks, invisible characters, and a space
 at the end of a column are always written this way. There are no other escapes.

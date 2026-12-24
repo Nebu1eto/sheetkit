@@ -329,10 +329,10 @@ The `VerticalAlign` enum (`vertical` in TypeScript) accepts these values:
 
 Number formats control how numeric and date values are rendered in cells.
 
-| Field (Rust / TS)          | Rust Type             | TS Type   | Description                                                               |
-| -------------------------- | --------------------- | --------- | ------------------------------------------------------------------------- |
-| `num_fmt` / `numFmtId`     | `Option<NumFmtStyle>` | `number?` | Rust `NumFmtStyle` enum, or built-in format ID in TypeScript              |
-| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?` | Custom format code string; takes precedence over `numFmtId` in TypeScript |
+| Field (Rust / TS)          | Rust Type             | TS Type   | Description                                                                                                  |
+| -------------------------- | --------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| `num_fmt` / `numFmtId`     | `Option<NumFmtStyle>` | `number?` | Rust `NumFmtStyle` enum, or built-in format ID in TypeScript                                                 |
+| `num_fmt` / `customNumFmt` | `Option<NumFmtStyle>` | `string?` | Custom format code string, refused when Excel cannot open it; takes precedence over `numFmtId` in TypeScript |
 
 **Rust:**
 

@@ -4,32 +4,13 @@ Known Limitations
 This page lists known gaps in SheetKit that affect observable results. Each
 entry states the impact, a workaround if one exists, and its status: **Not
 scheduled** for gaps with no planned fix, or **Behaves as designed** for
-intentional limits. Formula differences from Excel are cataloged in
-[Excel Compatibility](./excel-compatibility.md); only broader formula engine
-limits appear here.
+intentional limits. Formula results that differ from Excel are listed in
+[Excel Compatibility](./excel-compatibility.md#differences-found-with-excel-16-118);
+formulas that SheetKit does not calculate are listed here.
 
 
 Formula engine
 --------------
-
-### Whole-column references on untrusted workbooks are bounded by area
-
-`SUM(A:A)`, `SUM(1:1)`, and other whole-column or whole-row references evaluate
-against occupied cells only, but formula limits charge each range by its full
-rectangular area. Each cell in a range counts as 32 bytes toward
-`per_formula_read_bytes` (`perFormulaReadBytes`, or 32 MiB per whole column)
-and 1 cell toward `operation_range_cells` (`operationRangeCells`, or 1,048,576
-cells per whole column). At untrusted defaults, one formula can read about 8
-whole columns and one calculation can read about 256; a whole-sheet range is
-rejected.
-
- -  **Impact**: a large untrusted workbook with many whole-column references
-    fails with a resource-limit error carrying the trust hint.
- -  **Workaround**: open files from trusted sources as
-    [trusted](./trust-levels.md), or raise `operation_range_cells`
-    (`operationRangeCells`) and `per_formula_read_bytes`
-    (`perFormulaReadBytes`).
- -  **Status**: Behaves as designed.
 
 ### Many formulas over large ranges take long to calculate
 
@@ -39,45 +20,20 @@ number of rows: 10,000 exact `VLOOKUP` formulas over 10,000 rows read about 100
 million cells, and twice as many formulas over twice as many rows take about
 four times as long.
 
- -  **Impact**: thousands of lookups or sums over thousands of rows can dominate
-    the time of `calculate_all` / `calculateAll`.
+On untrusted workbooks, the cells that all formulas read count towards
+`operation_range_cells` (`operationRangeCells`), 268,435,456 by default. A range
+of more than 65,536 cells, such as `A:D`, counts with its used cells, a smaller
+one with its whole area.
+
+ -  **Impact**: thousands of lookups or sums over thousands of rows can
+    dominate the time of `calculate_all` / `calculateAll`. At the default
+    limits, one calculation can take
+    [about half a minute](../api-reference/formula.md#time-of-one-calculation).
+    On an untrusted workbook they can fail with a resource-limit error carrying
+    the trust hint.
  -  **Workaround**: shorten the ranges, or let Excel calculate the workbook.
- -  **Status**: Not scheduled.
-
-### Criteria, lookups, and logical functions on non-blank cells
-
-Blank cells match Excel (see
-[Migrating to 1.1](./migration-v1-1.md#blank-cells-in-formulas)). When
-comparing against Microsoft Excel 16.118 for Mac, the following differences
-remain for non-blank cells:
-
- -  `"<>5"` does not count the text `"5"`.
-
- -  Approximate lookups compare values across different types, whereas Excel
-    compares only values matching the lookup value's type. SheetKit also scans
-    ranges in order rather than binary searching, so results match Excel only
-    on sorted data.
-
- -  `LOOKUP` returns `#N/A` when the result vector is shorter than the matched
-    position; Excel extends the vector.
-
- -  `SUMIFS` and `COUNTIFS` evaluate even when ranges have mismatched shapes;
-    Excel returns `#VALUE!`.
-
- -  Only `INDEX` over a range passes a range on to the function around it.
-    `IF`, `CHOOSE`, `SWITCH`, and `IFERROR` do not, so without a stored result
-    `SUM(IF(TRUE,B1:B9))` gives the value of one cell.
-
- -  `evaluate_formula` does not evaluate array expressions such as
-    `SUM(A1:A3+1)`. A range passed where a scalar is expected resolves to its
-    first cell rather than evaluating element-wise.
-
- -  **Impact**: cached results for these formulas differ from Excel until Excel
-    recalculates the workbook.
-
- -  **Workaround**: none in SheetKit. Avoid these patterns when SheetKit's
-    cached values matter.
-
+    Open files from trusted sources as [trusted](./trust-levels.md), or raise
+    the limit.
  -  **Status**: Not scheduled.
 
 ### Custom data providers without `occupied_cells` read every cell
@@ -100,51 +56,100 @@ an error.
 ### Some formulas keep the result stored in the file
 
 `calculate_all` / `calculateAll` does not recalculate a formula that it cannot
-evaluate. The formula keeps its stored result, and formulas that refer to it
-read that result, also in `evaluate_formula` / `evaluateFormula`. This applies
-to a formula that contains or is one of the following:
+calculate as Excel does. The formula keeps its stored result, and formulas that
+refer to it read that result, also in `evaluate_formula` / `evaluateFormula`.
+Without a stored result, a formula with a missing function or an unknown name
+gives `#NAME?`, and any other formula of this kind gives `#VALUE!`. For the
+latter, `evaluate_formula` returns an error.
 
- -  an unknown function (such as `SUMPRODUCT`) or a defined name, but not the
-    error value `#NAME?` written in a formula;
- -  a structured reference (`Sales[Qty]`) or an array constant (`{1,2;3,4}`);
- -  a reference to another workbook (`[1]Sheet1!A1`), to several sheets
-    (`Jan:Feb!A1`), or outside the grid;
- -  a data table;
- -  an array formula, unless it fills one cell and every range is a direct
-    argument of a function that reads ranges, such as `SUM` or `VLOOKUP`;
- -  an ordinary formula that Excel calculates as an array:
-     -  `LOOKUP(2,1/(A1:A9="x"),B1:B9)` and other expressions in place of the
-        table of `LOOKUP`, `MATCH`, `VLOOKUP`, `HLOOKUP`, or `INDEX`;
-     -  `IRR`, `MODE`, `ROWS`, and `COLUMNS` over an expression;
-     -  a range inside parentheses, `IF`, `IFS`, `CHOOSE`, or `SWITCH` that is
-        an argument of a function that reads ranges, as in
-        `SUM(IF(C1,B1:B9,C1:C9))`.
+These functions are missing or not calculated:
 
-Without a stored result, the formula gets the error it evaluates to, `#VALUE!`
-when it does not parse, or the implicit-intersection value described above.
-That result is stored and kept by later calculations. Calling
-`evaluate_formula` on formula text that does not parse, such as
-`SUM({1,2;3,4})`, returns an error.
+ -  functions that read data outside the workbook: the `CUBE` functions,
+    `WEBSERVICE`, `IMAGE`, `STOCKHISTORY`, `TRANSLATE`, `DETECTLANGUAGE`,
+    `COPILOT`, `RTD`, `CALL`, `REGISTER.ID`, `SQL.REQUEST`, `EUROCONVERT`,
+    `PY`, and functions written in VBA;
+ -  `GETPIVOTDATA`, `GROUPBY`, `PIVOTBY`, and `FIELDVALUE`;
+ -  `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`, and match mode 3 of `XMATCH`
+    and `XLOOKUP`;
+ -  `FORECAST.ETS` and its three relatives;
+ -  `FILTERXML` and `ENCODEURL`;
+ -  functions that count bytes or change the width of characters: `LENB`,
+    `LEFTB`, `RIGHTB`, `MIDB`, `FINDB`, `SEARCHB`, `REPLACEB`, `ASC`, `DBCS`,
+    `JIS`, and `PHONETIC`;
+ -  `DOLLAR`, `INFO`, and `CELL` with another type than `address`, `col`,
+    `row`, `contents`, or `type`, or with `address` for a cell of another sheet.
 
- -  **Impact**: a kept result does not follow changed inputs, and SheetKit does
-    not report which cells were kept.
+These forms are not calculated:
+
+ -  a cell, name, or table of another workbook, such as `[1]Sheet1!A1` or
+    `[1]!Rate`, and a data table;
+
+ -  a dynamic array whose size comes from `RAND`, `RANDBETWEEN`, or `RANDARRAY`;
+
+ -  an array of references, as in `SUMPRODUCT(OFFSET(A1,{0;1},0)*1)`. It works
+    as an argument of `SUBTOTAL`, `SUMIF`, `SUMIFS`, `COUNTIF`, `COUNTIFS`,
+    `COUNTBLANK`, `AVERAGEIF`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `N`, and `T`.
+    The same holds for `OFFSET` and `INDIRECT` with an argument from `TAKE`,
+    `DROP`, or `XLOOKUP` that gives several cells;
+
+ -  text that is cut inside an emoji, as in `MID("😀ab",1,1)`, and `CODE` of a
+    character outside Windows-1252;
+
+ -  some functions over an array that `IF`, `CHOOSE`, `SWITCH`, or `LET`
+    calculated: `ISBLANK(IF({1;1},A1:A2))`, and `N`, `T`, `EDATE`, and `WEEKNUM`
+    over such an array in an ordinary formula;
+
+ -  in a defined name: a lookup, `INDEX`, or `OFFSET` whose result depends on
+    the row of the formula, and `N`, `EDATE`, or `ROW` of an array constant;
+
+ -  `SUM(INDEX(A1:B3,{1,2},1))` in an array formula over several cells, and
+    `VDB`, `AMORDEGRC`, and similar functions over more than 100 million
+    periods;
+
+ -  `FORMULATEXT` of a formula with `LET`, `LAMBDA`, a reference over several
+    sheets, a name for a formula, or a function that SheetKit does not have, of
+    a data table, and of some formulas with `@` or `#`;
+
+ -  a reference over several sheets in parentheses or in `AGGREGATE` or
+    `TEXTJOIN`, arrays of functions, `ROW` or `COLUMN` of an
+    element in `MAP` and similar functions, and other combinations whose result
+    in Excel is not known.
+
+SheetKit does not report which cells were kept.
+
+ -  **Impact**: a kept result does not follow changed inputs.
+
  -  **Workaround**: recalculate the workbook in Excel, or replace the formula.
-    Array constants can be moved to cells and defined names replaced by their
-    ranges.
+
  -  **Status**: Not scheduled.
 
-### Numeric text
+### Array formulas and nested calls have fixed limits
 
-`COUNT` and `SUM` recognize numeric text only in SheetKit's plain number syntax,
-so `" 3 "`, `"50%"`, `"1,000"`, `"(5)"`, and `"12:00"` are not counted where
-Excel counts them. For the same reason, `VALUE("12%")`, `"1,234"+0`, and
-`HOUR("12:30")` are `#VALUE!`. The full list with Excel's results is in
-[Excel Compatibility](./excel-compatibility.md).
+One array has at most 2,097,152 elements, two whole columns, and one function
+takes at most 16,777,216 numbers from arrays, on trusted workbooks too. `LAMBDA`
+calls can be nested 5,001 deep, and Excel stops between 5,000 and 10,000. On
+WebAssembly, calls nested through `MAP`, `REDUCE`, and similar functions end
+much earlier.
 
- -  **Impact**: cached values differ from Excel for these inputs until Excel
-    recalculates the workbook.
- -  **Workaround**: none in SheetKit. Avoid these inputs when SheetKit's cached
-    values matter.
+ -  **Impact**: a formula that exceeds a limit fails the whole call of
+    `evaluate_formula` or `calculate_all` instead of giving an error value. This
+    includes a dynamic array that the file holds.
+ -  **Workaround**: shorten the ranges, for example `A1:D5000` instead of
+    `A:D` in an array formula.
+ -  **Status**: Behaves as designed.
+
+### Dynamic array formulas cannot be created
+
+A formula such as `SORT(A1:A9)` that you set with `set_cell_formula` /
+`setCellFormula` is an ordinary formula. It gives one value in its cell and
+does not spill. Dynamic arrays that Excel stored in the file are recalculated;
+see
+[`calculate_all`](../api-reference/formula.md#calculate-all-calculateall-limits).
+
+ -  **Impact**: SheetKit cannot write formulas whose result fills several cells.
+ -  **Workaround**: calculate the values with `evaluate_formula_array` /
+    `evaluateFormulaArray` and write them to cells, or use a function such as
+    `INDEX(SORT(A$1:A$9),ROWS(A$1:A1))` in each cell.
  -  **Status**: Not scheduled.
 
 ### `TODAY` and `NOW` time-zone caching and UTC fallback

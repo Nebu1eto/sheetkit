@@ -801,6 +801,9 @@ wb.calculateAll(); // 1.0: #VALUE!, 1.1: A열 합계
  -  **`trusted`:** 넓이와 읽기 바이트 제한이 해제되어 열 전체 참조와 시트 전체
     참조를 제한 오류 없이 계산합니다.
 
+1.3부터 셀이 65,536개를 넘는 범위는 사용 중인 셀만 셉니다.
+[큰 범위의 제한](./migration-v1-3.md#큰-범위의-제한)을 참고하세요.
+
 Rust에서 커스텀 `sheetkit_core::formula::CellDataProvider`를 구현했다면 큰
 범위에서 빈 셀을 순회하지 않도록 `occupied_cells`를 구현하세요(기본 구현은
 `OccupiedCells::Unsupported`를 반환해 모든 좌표를 조회합니다).
@@ -868,8 +871,8 @@ Excel 결과를 비교합니다.
 **영향 범위:** 빈 셀을 참조하는 수식의 계산 결과와 테스트 기대값입니다.
 
 **대응:** 1.0에서 저장한 캐시 결과를 다시 계산하고 테스트 기대값을 갱신하세요.
-비어 있지 않은 셀에서 Excel과 남은 차이는
-[알려진 제한 사항](./known-limitations.md#빈-셀이-아닌-값에-대한-조건-조회-논리-함수-차이)을
+Excel과 남아 있는 차이는
+[Excel 호환성](./excel-compatibility.md#excel-16-118과-비교해-확인한-차이)을
 참고하세요.
 
 ### 시리얼 0 이전의 `DATE`                               {#date-before-serial-0}

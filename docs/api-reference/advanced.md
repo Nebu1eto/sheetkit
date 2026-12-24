@@ -8,7 +8,7 @@ Several topics previously documented on this page now have dedicated reference
 pages:
 
  -  **[Formulas](./formula.md)**: Formula evaluation, whole-column/row
-    references, blank cells, `FormulaLimits`, `CellDataProvider`, and all 164
+    references, blank cells, `FormulaLimits`, `CellDataProvider`, and all
     supported functions.
  -  **[Streaming and bulk transfer](./streaming-and-transfer.md)**:
     `StreamWriter`, `SheetStreamReader`, bulk row buffer transfers, and

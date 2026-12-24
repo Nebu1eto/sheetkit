@@ -21,7 +21,7 @@ features:
   - title: Rust Core and Streaming I/O
     details: Built in Rust with a streaming writer, forward XML reader, and raw buffer transfer to keep memory bounded on large workbooks.
   - title: Broad SpreadsheetML Coverage
-    details: Supports 164 formula functions, 57 chart types, styles, images, shapes, pivot tables, data validation, conditional formatting, and file encryption.
+    details: Supports 480 formula functions, 57 chart types, styles, images, shapes, pivot tables, data validation, conditional formatting, and file encryption.
   - title: Rust, Node.js, and WebAssembly
     details: Exposes typed APIs in Rust and TypeScript. Node.js bindings wrap the Rust core with napi-rs, and browser builds compile to WebAssembly.
 ---
