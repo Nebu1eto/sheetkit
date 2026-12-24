@@ -48,7 +48,7 @@ fn array_and_lookup_functions_match_excel() {
 
 #[test]
 fn engineering_functions_match_excel() {
-    EXCEL.check("engineering", EXACT);
+    EXCEL.check_complex("engineering", EXACT);
 }
 
 #[test]
