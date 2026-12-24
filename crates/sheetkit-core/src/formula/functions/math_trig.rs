@@ -10,6 +10,7 @@ use crate::formula::eval::{
 };
 use crate::formula::functions::conversion::checked_trunc_i64;
 use crate::formula::functions::math::{round_to_digits, RoundMode};
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::table::{gives_array, repeats, takes, Builtin, Parameter, Unions};
 use crate::formula::functions::{
     check_arg_count, check_text_bytes, finished_text, is_text, range_arg, total,
@@ -537,46 +538,36 @@ fn fn_combina(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// A blank cell and an omitted argument do not count, but blank cells among
 /// several cells are a 0, and an omitted first argument is #N/A. #VALUE! when
 /// nothing counts; #NUM! for a number below 0.
-fn whole_numbers(args: &[Expr], ctx: &mut Evaluator) -> Result<Vec<f64>> {
+fn whole_numbers(args: &[Expr], ctx: &mut Evaluator) -> Result<Numbers> {
     if matches!(args.first(), Some(Expr::Missing)) {
         return Err(formula_error("#N/A"));
     }
-    let mut numbers = Vec::new();
+    let mut numbers = Numbers::default();
     for arg in args {
         let view = range_arg(arg, ctx)?;
-        numbers
-            .try_reserve(
-                usize::try_from(view.non_empty_count())
-                    .unwrap_or(usize::MAX)
-                    .max(1),
-            )
-            .map_err(|_| range_allocation_error())?;
         if view.len() > 1 && view.non_empty_count() < view.len() {
-            numbers.push(0.0);
+            numbers.push(0.0)?;
         }
-        for (_, value) in view.non_empty() {
-            numbers.push(toolpak_number(value, ctx)?);
-        }
+        numbers.push_view(&view, |value| toolpak_number(value, ctx).map(Some))?;
     }
     if numbers.is_empty() {
         return Err(formula_error("#VALUE!"));
     }
-    if numbers.iter().any(|number| *number < 0.0) {
+    if numbers.stored().iter().any(|number| *number < 0.0) {
         return Err(formula_error("#NUM!"));
-    }
-    for number in &mut numbers {
-        *number = number.trunc();
     }
     Ok(numbers)
 }
 
-/// The numbers of [`whole_numbers`] for GCD and LCM, which take at most 2^53.
+/// The numbers of [`whole_numbers`] for GCD and LCM, which take at most 2^53, without
+/// repeating those that an array holds once.
 fn integers(args: &[Expr], ctx: &mut Evaluator) -> Result<Vec<u64>> {
     let numbers = whole_numbers(args, ctx)?;
-    if numbers.iter().any(|number| *number > MAX_INTEGER) {
+    let numbers = numbers.stored().iter().map(|number| number.trunc());
+    if numbers.clone().any(|number| number > MAX_INTEGER) {
         return Err(formula_error("#NUM!"));
     }
-    Ok(numbers.into_iter().map(|number| number as u64).collect())
+    Ok(numbers.map(|number| number as u64).collect())
 }
 
 /// Greatest common divisor; that of a number and 0 is the number.
@@ -594,7 +585,8 @@ fn fn_gcd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(divisor as f64))
 }
 
-/// LCM(number1, \[number2\], ...) - least common multiple; #NUM! above 2^53
+/// LCM(number1, \[number2\], ...) - least common multiple; #NUM! when its nearest `f64`
+/// is above 2^53, which that of 2^53 + 1 is not
 fn fn_lcm(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LCM", args, 1, 255)?;
     let numbers = integers(args, ctx)?;
@@ -617,14 +609,15 @@ fn fn_lcm(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_multinomial(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MULTINOMIAL", args, 1, 255)?;
     let numbers = whole_numbers(args, ctx)?;
-    let sum = numbers.iter().sum::<f64>();
+    let numbers = || numbers.iter().map(f64::trunc);
+    let sum = numbers().sum::<f64>();
     if sum > MAX_MULTINOMIAL_SUM {
         return error_result("#NUM!");
     }
     ctx.charge_evaluation_work(sum as u64)?;
     let mut result = 1.0;
     let mut total = 0.0;
-    for number in numbers {
+    for number in numbers() {
         let mut step = 1.0;
         while step <= number {
             total += 1.0;
@@ -643,6 +636,7 @@ fn coefficients(arg: &Expr, ctx: &mut Evaluator) -> Result<Vec<f64>> {
     }
     let view = range_arg(arg, ctx)?;
     let is_list = view.len() > 1 || matches!(arg, Expr::Array(_));
+    ctx.charge_written_out(view.repeated_count())?;
     let mut numbers = Vec::new();
     numbers
         .try_reserve(
@@ -692,8 +686,8 @@ fn fn_seriessum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// SUMSQ(number1, \[number2\], ...) - sum of the squares
 fn fn_sumsq(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUMSQ", args, 1, 255)?;
-    let squares = ctx.collect_numbers(args)?.into_iter().map(|n| n * n);
-    Ok(finite_number(squares.sum()))
+    let numbers = ctx.numbers(args)?;
+    Ok(finite_number(numbers.iter().map(|n| n * n).sum()))
 }
 
 /// The sum of an argument of PERCENTOF; `None` for an error value in a
@@ -703,7 +697,7 @@ fn part_sum(arg: &Expr, ctx: &mut Evaluator) -> Result<Option<f64>> {
         let value = ctx.eval_expr(arg)?;
         return ctx.number(&value).map(Some);
     }
-    match ctx.collect_numbers(std::slice::from_ref(arg)) {
+    match ctx.numbers(std::slice::from_ref(arg)) {
         Ok(numbers) => Ok(Some(total(&numbers))),
         Err(Error::FormulaError(_)) => Ok(None),
         Err(error) => Err(error),

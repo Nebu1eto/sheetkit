@@ -314,20 +314,35 @@ pub(crate) fn checked_trunc_i32_in(value: f64, min: i32, max: i32) -> Option<i32
         .and_then(|integer| i32::try_from(integer).ok())
 }
 
+/// Round `value` down, or up when it is just below an integer: at most 2^-22, or
+/// 2^-23 for a negative one. So 3 - 1E-7 is 3 and 3 - 1E-6 is 2.
+///
+/// Only some functions of Excel do this. `integer_arguments.tsv` among the results
+/// of Excel has rows for the integer arguments of all functions.
+pub(crate) fn snapped_floor(value: f64) -> f64 {
+    const SNAP: f64 = 1.0 / 4_194_304.0;
+    let snap = if value < 0.0 { SNAP / 2.0 } else { SNAP };
+    (value + snap).floor()
+}
+
+/// Like [`snapped_floor`], but a negative `value` gives the same as a positive one,
+/// with its sign.
+pub(crate) fn snapped_trunc(value: f64) -> f64 {
+    snapped_floor(value.abs()).copysign(value)
+}
+
 /// Truncate a non-negative character count or position toward zero.
 ///
-/// Returns `None` for non-finite or negative input. Finite values beyond
+/// Returns `None` for non-finite or negative input, also between -1 and 0, since
+/// Excel checks the sign before it cuts the fraction off. Finite values beyond
 /// `usize::MAX` saturate, because every such count already exceeds any
 /// string length; callers must still combine counts with checked or
 /// saturating arithmetic.
 pub(crate) fn checked_trunc_count(value: f64) -> Option<usize> {
-    if !value.is_finite() {
+    if !value.is_finite() || value < 0.0 {
         return None;
     }
     let truncated = value.trunc();
-    if truncated < 0.0 {
-        return None;
-    }
     if truncated >= usize::MAX as f64 {
         return Some(usize::MAX);
     }
@@ -499,7 +514,8 @@ mod tests {
     #[test]
     fn trunc_count_saturates_large_and_rejects_negative() {
         assert_eq!(checked_trunc_count(-1.0), None);
-        assert_eq!(checked_trunc_count(-0.5), Some(0));
+        assert_eq!(checked_trunc_count(-0.5), None);
+        assert_eq!(checked_trunc_count(-0.0), Some(0));
         assert_eq!(checked_trunc_count(f64::NAN), None);
         assert_eq!(checked_trunc_count(1e30), Some(usize::MAX));
         assert_eq!(checked_trunc_count(3.7), Some(3));

@@ -108,7 +108,7 @@ fn index_counts_along_a_row_vector_and_selects_whole_rows_and_columns() {
             ("INDEX(A1:A5,-1)", error("#VALUE!")),
             ("INDEX(H1:J1,-1)", error("#VALUE!")),
             ("SUM(INDEX(A1:B5,0,-1))", error("#VALUE!")),
-            ("SUM(INDEX(A1:A5,-0.5))", number(15.0)),
+            ("SUM(INDEX(A1:A5,-0.5))", error("#VALUE!")),
             ("INDEX(A1:A5,6)", error("#REF!")),
             ("SUM(INDEX(A1:B5,0,2))", number(150.0)),
             ("SUM(INDEX(A1:B5,2,0))", number(22.0)),
@@ -156,7 +156,8 @@ fn index_ranges_reach_the_financial_functions() {
     set(&mut wb, "A1", "year");
     set(&mut wb, "B1", "flow");
     for (row, flow) in [-100.0, 60.0, 60.0].into_iter().enumerate() {
-        set(&mut wb, &format!("A{}", row + 2), row as f64);
+        // XNPV does not take serial 0 as a date.
+        set(&mut wb, &format!("A{}", row + 2), row as f64 + 1.0);
         set(&mut wb, &format!("B{}", row + 2), flow);
     }
     for (selected, literal) in [

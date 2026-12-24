@@ -81,7 +81,8 @@ impl Deviations {
         Ok(deviations)
     }
 
-    /// The slope of the line, or #DIV/0! when all x values are equal.
+    /// The slope of the line, or #DIV/0! when no x value differs from their mean. The
+    /// mean of equal x values can be rounded, and then they have a slope, as in Excel.
     fn slope(&self) -> Result<f64> {
         if self.count < 1.0 || self.xx == 0.0 {
             return Err(failure("#DIV/0!"));
@@ -182,7 +183,7 @@ fn flag(
     };
     let value = match arg {
         Expr::ReferenceOp { .. } => return Err(failure("#VALUE!")),
-        Expr::Range { .. } if mode == Mode::Cell => ctx.eval_expr(arg)?,
+        Expr::Range { .. } if mode.intersects() => ctx.eval_expr(arg)?,
         arg => range_arg(arg, ctx)?.get(0).clone(),
     };
     coerce_to_bool(&value).map_err(|_| failure("#VALUE!"))
@@ -197,8 +198,8 @@ fn block(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
 }
 
 /// The numbers of `view`, or #VALUE! when one of its values is none.
-fn numbers(view: &RangeView) -> Result<Matrix> {
-    Matrix::of_view(view).map_err(|error| match error {
+fn numbers(view: &RangeView, ctx: &Evaluator) -> Result<Matrix> {
+    Matrix::of_view(view, ctx).map_err(|error| match error {
         Error::FormulaError(_) => failure("#VALUE!"),
         error => error,
     })
@@ -270,10 +271,10 @@ impl PointArguments {
     }
 
     /// The points, whose x values are 1, 2, 3, ... when they are left out.
-    fn points(&self) -> Result<Points> {
-        let y = numbers(&self.y)?;
+    fn points(&self, ctx: &Evaluator) -> Result<Points> {
+        let y = numbers(&self.y, ctx)?;
         let x = match &self.x {
-            Some(x) => variables(numbers(x)?, self.layout),
+            Some(x) => variables(numbers(x, ctx)?, self.layout),
             None => vec![(1..=y.values.len()).map(|number| number as f64).collect()],
         };
         Ok(Points { y, variables: x })
@@ -533,7 +534,7 @@ fn estimates(
     direct_error(args)?;
     let has_constant = flag(args, 2, true, ctx, mode)?;
     let has_statistics = flag(args, 3, false, ctx, mode)?;
-    let mut points = PointArguments::of_args(args, false, ctx)?.points()?;
+    let mut points = PointArguments::of_args(args, false, ctx)?.points(ctx)?;
     if is_exponential {
         points.take_logarithms()?;
     }
@@ -573,10 +574,8 @@ fn estimates(
     }
     let rows = values.len() / columns;
     let mut array = ctx.new_array(rows, rows, columns)?;
-    for (slot, value) in array.values_mut().iter_mut().zip(values) {
-        *slot = value;
-    }
-    Ok(FormulaValue::Array(array))
+    array.extend(values)?;
+    array.finish().map(FormulaValue::Array)
 }
 
 /// LINEST(known_y, [known_x], [const], [stats]): the coefficients of the linear
@@ -606,12 +605,12 @@ fn predictions(
     let has_constant = flag(args, 3, true, ctx, mode)?;
     let arguments = PointArguments::of_args(args, true, ctx)?;
     let layout = arguments.layout;
-    let mut points = arguments.points()?;
+    let mut points = arguments.points(ctx)?;
     let width = points.variables.len();
     let (at, rows, columns) = match &arguments.new_x {
         None => (points.variables.clone(), points.y.rows, points.y.columns),
         Some(new_x) => {
-            let new_x = numbers(new_x)?;
+            let new_x = numbers(new_x, ctx)?;
             let (rows, columns) = match layout {
                 Layout::Single => (new_x.rows, new_x.columns),
                 Layout::Columns => (new_x.rows, 1),
@@ -626,12 +625,12 @@ fn predictions(
     let fit = points.fit(has_constant, ctx)?;
     charge_steps(rows, columns, width, ctx)?;
     let mut array = ctx.new_array(rows, rows, columns)?;
-    for (place, slot) in array.values_mut().iter_mut().enumerate() {
+    for place in 0..rows * columns {
         let point = at.iter().map(|x| x.get(place).copied().unwrap_or(f64::NAN));
         let y = fit.at(point);
-        *slot = finite_number(if is_exponential { y.exp() } else { y });
+        array.push(finite_number(if is_exponential { y.exp() } else { y }))?;
     }
-    Ok(FormulaValue::Array(array))
+    array.finish().map(FormulaValue::Array)
 }
 
 /// TREND(known_y, [known_x], [new_x], [const]): the values of the linear

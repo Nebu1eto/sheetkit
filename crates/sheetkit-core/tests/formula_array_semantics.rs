@@ -540,18 +540,25 @@ fn a_formula_without_a_known_result_never_gives_one() {
     let expr = parse_formula("SUM({1,2})").unwrap();
     assert_eq!(evaluate(&expr, &cells).unwrap(), number(3.0));
 
-    // The operators @ and # are the functions that files hold for them, which
-    // are unknown, as is a name that nothing defines.
-    for formula in [
-        "@B1:B9",
-        "_xlfn.SINGLE(B1:B9)",
-        "B1#",
-        "_xlfn.ANCHORARRAY(B1)",
-        "Sheet1!Twice(2)",
-        "Twice(1)(2)",
-    ] {
+    // A name that nothing defines.
+    for formula in ["Sheet1!Twice(2)", "Twice(1)(2)"] {
         check_cached(&[(formula, number(777.0))]);
         let value = workbook().evaluate_formula(SHEET, formula).unwrap();
         assert_eq!(value, error("#NAME?"), "{formula}");
+    }
+}
+
+/// The operators @ and # are the functions that files hold for them.
+#[test]
+fn intersection_and_spill_operators_are_calculated() {
+    for (formula, stored, typed) in [
+        ("@B1:B9", error("#VALUE!"), number(1.0)),
+        ("_xlfn.SINGLE(B1:B9)", error("#VALUE!"), number(1.0)),
+        ("B1#", error("#REF!"), error("#REF!")),
+        ("_xlfn.ANCHORARRAY(B1)", error("#REF!"), error("#REF!")),
+    ] {
+        check_cached(&[(formula, stored)]);
+        let value = workbook().evaluate_formula(SHEET, formula).unwrap();
+        assert_eq!(value, typed, "{formula}");
     }
 }

@@ -201,6 +201,34 @@ fn many_reads_of_a_filled_sheet_end_at_a_limit() {
     );
 }
 
+/// The array of a range without values has one row, but its rows are looked at.
+#[test]
+fn rows_without_a_value_count_in_arrays_of_ranges() {
+    let mut workbook = Workbook::new();
+    let row = vec![CellValue::Empty, CellValue::Number(1.0)];
+    workbook
+        .set_sheet_data(SHEET, vec![row; 60_000], 1, 1)
+        .unwrap();
+    let limits = FormulaLimits {
+        operation_range_cells: 1 << 22,
+        ..FormulaLimits::secure_default()
+    };
+    for range in ["A1:A60000", "A:A"] {
+        let once = format!("SUMPRODUCT({range}*1)");
+        let value = workbook.evaluate_formula_with_limits(SHEET, &once, limits);
+        assert_eq!(value.unwrap(), CellValue::Number(0.0), "{range}");
+        let formula = format!("SUM(_xlfn.MAP({{1,2,3}},_xlfn.LAMBDA(_xlpm.x,{once})))");
+        let value = workbook.evaluate_formula_with_limits(SHEET, &formula, limits);
+        assert_eq!(value.unwrap(), CellValue::Number(0.0), "{range}");
+        let formula = formula.replace("{1,2,3}", "_xlfn.SEQUENCE(120)");
+        let value = workbook.evaluate_formula_with_limits(SHEET, &formula, limits);
+        assert!(
+            matches!(value, Err(Error::ResourceLimitExceeded(_))),
+            "{range}: {value:?}"
+        );
+    }
+}
+
 /// Formulas over whole columns are common, so that the default limits of an opened
 /// file have to allow thousands of them.
 #[test]

@@ -1,6 +1,7 @@
 use super::calc::{FormulaCellSlot, WorkbookCellProvider};
 use super::*;
 use crate::traversal::TraversalLimits;
+use crate::utils::stored_error_code;
 use crate::workbook::open_options::{AuxParts, OpenOptions, ReadMode};
 use tempfile::TempDir;
 
@@ -2643,4 +2644,303 @@ fn occupied_cells_contract_holds() {
         evaluate.take_error().unwrap();
         calculate.take_error().unwrap();
     }
+}
+
+/// A reference to a sheet that does not exist is #REF! also where SheetKit calculates
+/// only references that Excel was measured with.
+#[test]
+fn evaluate_formula_and_calculate_all_agree_on_sheets_that_do_not_exist() {
+    let mut wb = Workbook::new();
+    wb.new_sheet("Jan").unwrap();
+    wb.set_cell_value("Jan", "A1", 5.0).unwrap();
+    for formula in ["(Jan!A1 Gone!A1)", "SUM(Gone!A1:A2)", "Gone!A1+Jan!A1"] {
+        let evaluated = wb.evaluate_formula("Sheet1", formula).unwrap();
+        assert_eq!(
+            evaluated,
+            CellValue::Error("#REF!".to_string()),
+            "{formula}"
+        );
+        wb.set_cell_formula("Sheet1", "B1", formula).unwrap();
+        wb.calculate_all().unwrap();
+        match wb.get_cell_value("Sheet1", "B1").unwrap() {
+            CellValue::Formula { result, .. } => assert_eq!(result, Some(Box::new(evaluated))),
+            other => panic!("{formula}: {other:?}"),
+        }
+    }
+}
+
+/// Dynamic arrays, values, and formulas at random places of one sheet.
+struct RandomSpills {
+    workbook: Workbook,
+    /// The first cell and the formula of every dynamic array.
+    arrays: Vec<(u32, u32, String)>,
+    formulas: Vec<(String, String)>,
+    /// The cells with a number.
+    numbers: std::collections::BTreeMap<String, f64>,
+}
+
+const SPILL_COLUMNS: u32 = 8;
+const SPILL_ROWS: u32 = 9;
+
+fn random_cell(rng: &mut crate::test_random::Rng) -> (u32, u32) {
+    let col = 1 + rng.below(SPILL_COLUMNS as usize) as u32;
+    (col, 1 + rng.below(SPILL_ROWS as usize) as u32)
+}
+
+fn cell_name(col: u32, row: u32) -> String {
+    crate::utils::cell_ref::coordinates_to_cell_name(col, row).unwrap()
+}
+
+fn random_range(rng: &mut crate::test_random::Rng) -> String {
+    let (col, row) = random_cell(rng);
+    let (width, height) = (rng.below(3) as u32, rng.below(4) as u32);
+    format!(
+        "{}:{}",
+        cell_name(col, row),
+        cell_name(col + width, row + height)
+    )
+}
+
+impl RandomSpills {
+    /// The inputs of the sizes are in T1:T3, which nothing else reaches.
+    fn new(rng: &mut crate::test_random::Rng) -> Self {
+        const METADATA: &str = r#"<metadata xmlns:x="urn:x"><metadataTypes><metadataType name="XLDAPR"/></metadataTypes><futureMetadata name="XLDAPR"><bk><extLst><ext><x:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>"#;
+
+        let mut workbook = Workbook::new();
+        workbook.workbook_rels.relationships.push(Relationship {
+            id: "rIdMetadata".to_string(),
+            rel_type: format!(
+                "{}/sheetMetadata",
+                rel_types::WORKSHEET.trim_end_matches("/worksheet")
+            ),
+            target: "metadata.xml".to_string(),
+            target_mode: None,
+        });
+        let part = ("xl/metadata.xml".to_string(), METADATA.as_bytes().to_vec());
+        workbook.unknown_parts.push(part);
+        for input in ["T1", "T2", "T3"] {
+            let size = 1.0 + rng.below(4) as f64;
+            workbook.set_cell_value("Sheet1", input, size).unwrap();
+        }
+        let mut taken = std::collections::BTreeSet::new();
+        let mut arrays = Vec::new();
+        let mut formulas = Vec::new();
+        for _ in 0..rng.below(5) + 2 {
+            let (col, row) = random_cell(rng);
+            if !taken.insert((col, row)) {
+                continue;
+            }
+            let (one, two) = (1 + rng.below(3), 1 + rng.below(3));
+            let formula = match rng.below(7) {
+                0 | 1 => format!("_xlfn.SEQUENCE(T{one})"),
+                2 => format!("_xlfn.SEQUENCE(1,T{one})"),
+                3 => format!("_xlfn.SEQUENCE(T{one},T{two})"),
+                4 => format!("{}*2", random_range(rng)),
+                5 => format!("_xlfn.SEQUENCE(1+COUNT({}))", random_range(rng)),
+                _ => format!("_xlfn._xlws.SORT({},,-1)", random_range(rng)),
+            };
+            let name = cell_name(col, row);
+            workbook
+                .set_cell_formula("Sheet1", &name, &formula)
+                .unwrap();
+            let sheet = workbook.worksheet_mut("Sheet1").unwrap();
+            let rows = sheet.sheet_data.rows.iter_mut();
+            let mut cells = rows.flat_map(|row| row.cells.iter_mut());
+            let cell = cells.find(|cell| cell.r.as_str() == name).unwrap();
+            cell.update_meta(|meta| meta.cm = 1);
+            let stored = cell.f.as_mut().unwrap();
+            stored.t = Some("array".to_string());
+            stored.reference = Some(name);
+            arrays.push((col, row, formula));
+        }
+        for _ in 0..4 {
+            let (col, row) = random_cell(rng);
+            if taken.insert((col, row)) {
+                let formula = match rng.below(3) {
+                    0 => format!("SUM({})", random_range(rng)),
+                    1 => format!("COUNT(INDIRECT(\"{}\"))", random_range(rng)),
+                    _ => {
+                        let (col, row) = random_cell(rng);
+                        format!("{}+1", cell_name(col, row))
+                    }
+                };
+                let name = cell_name(col, row);
+                workbook
+                    .set_cell_formula("Sheet1", &name, &formula)
+                    .unwrap();
+                formulas.push((name, formula));
+            }
+        }
+        if rng.below(4) == 0 {
+            let (col, row) = random_cell(rng);
+            workbook
+                .merge_cells("Sheet1", &cell_name(col, row), &cell_name(col + 1, row))
+                .unwrap();
+        }
+        Self {
+            workbook,
+            arrays,
+            formulas,
+            numbers: Default::default(),
+        }
+    }
+
+    /// Changes a size, or writes or clears a cell that has no formula.
+    fn edit(&mut self, rng: &mut crate::test_random::Rng) {
+        if rng.below(2) == 0 {
+            let input = format!("T{}", 1 + rng.below(3));
+            let size = 1.0 + rng.below(5) as f64;
+            self.workbook
+                .set_cell_value("Sheet1", &input, size)
+                .unwrap();
+            return;
+        }
+        let (col, row) = random_cell(rng);
+        let name = cell_name(col, row);
+        let is_array = self
+            .arrays
+            .iter()
+            .any(|array| (array.0, array.1) == (col, row));
+        if is_array || self.formulas.iter().any(|formula| formula.0 == name) {
+            return;
+        }
+        let number = 100.0 + rng.below(9) as f64;
+        if rng.below(2) == 0 {
+            self.workbook
+                .set_cell_value("Sheet1", &name, number)
+                .unwrap();
+            self.numbers.insert(name, number);
+        } else {
+            self.workbook
+                .set_cell_value("Sheet1", &name, CellValue::Empty)
+                .unwrap();
+            self.numbers.remove(&name);
+        }
+    }
+
+    fn shown(&self, name: &str) -> CellValue {
+        match self.workbook.get_cell_value("Sheet1", name).unwrap() {
+            CellValue::Formula { result, .. } => result.map_or(CellValue::Empty, |value| *value),
+            value => value,
+        }
+    }
+
+    /// The formulas and the cells, for the message of a failure.
+    fn state(&self) -> String {
+        let sheet = self.workbook.worksheet_ref("Sheet1").unwrap();
+        let cells = sheet.sheet_data.rows.iter().flat_map(|row| &row.cells);
+        let cells = cells.map(|cell| {
+            let range = cell
+                .f
+                .as_ref()
+                .and_then(|formula| formula.reference.clone());
+            format!("{} {:?} {range:?}", cell.r.as_str(), cell.v)
+        });
+        let cells: Vec<String> = cells.collect();
+        let merged = self.workbook.get_merge_cells("Sheet1").unwrap();
+        let (arrays, formulas) = (&self.arrays, &self.formulas);
+        format!("{arrays:?}\n{formulas:?}\n{merged:?}\n{}", cells.join("\n"))
+    }
+
+    /// Compares every cell with what its formula gives alone, and every blocked array with
+    /// what is in its way. Returns how many arrays spill.
+    fn check(&self, context: &str) -> usize {
+        let context = &format!("{context}\n{}", self.state());
+        for (name, number) in &self.numbers {
+            assert_eq!(
+                self.shown(name),
+                CellValue::Number(*number),
+                "{context}: {name}"
+            );
+        }
+        let stored = |value: CellValue| match value {
+            CellValue::Error(code) => CellValue::Error(stored_error_code(&code).to_string()),
+            CellValue::Empty => CellValue::Number(0.0),
+            value => value,
+        };
+        for (name, formula) in &self.formulas {
+            let value = self.workbook.evaluate_formula("Sheet1", formula).unwrap();
+            assert_eq!(
+                self.shown(name),
+                stored(value),
+                "{context}: {name} {formula}"
+            );
+        }
+        let merged = self.workbook.get_merge_cells("Sheet1").unwrap();
+        let mut spilled = 0;
+        for (col, row, formula) in &self.arrays {
+            let result = self
+                .workbook
+                .evaluate_formula_array("Sheet1", formula)
+                .unwrap();
+            let cells: Vec<(String, &CellValue)> = (*row..)
+                .zip(&result)
+                .flat_map(|(row, values)| {
+                    let cells = (*col..).zip(values);
+                    cells.map(move |(col, value)| (cell_name(col, row), value))
+                })
+                .collect();
+            let is_spilled = cells
+                .iter()
+                .all(|(name, value)| self.shown(name) == stored((*value).clone()));
+            if is_spilled {
+                spilled += usize::from(cells.len() > 1);
+                continue;
+            }
+            let names: Vec<&str> = cells.iter().map(|cell| cell.0.as_str()).collect();
+            let is_merged = merged.iter().any(|range| {
+                let (first, last) = range.split_once(':').unwrap();
+                names.contains(&first) || names.contains(&last)
+            });
+            let is_filled = names[1..]
+                .iter()
+                .any(|name| self.shown(name) != CellValue::Empty);
+            assert!(
+                self.shown(names[0]) == CellValue::Error("#VALUE!".to_string())
+                    && (is_merged || is_filled),
+                "{context}: {} {formula} shows {:?}, not {result:?}",
+                names[0],
+                self.shown(names[0])
+            );
+        }
+        spilled
+    }
+}
+
+/// After any edits, every cell shows what its formula gives for the other cells, numbers
+/// that were written stay, and a second calculation changes nothing.
+#[test]
+fn random_dynamic_arrays_agree_with_their_cells() {
+    use crate::test_random::{case_count, Rng};
+
+    let (mut calculated, mut spilled) = (0, 0);
+    let cases = case_count(400);
+    for seed in 0..cases {
+        let rng = &mut Rng::new(seed);
+        let mut random = RandomSpills::new(rng);
+        for step in 0..6 {
+            let context = format!("seed {seed}, step {step}");
+            let xml = |workbook: &Workbook| {
+                let sheet = workbook.worksheet_ref("Sheet1").unwrap();
+                format!("{:?}", sheet.sheet_data)
+            };
+            let before = xml(&random.workbook);
+            match random.workbook.calculate_all() {
+                Ok(()) => {
+                    calculated += 1;
+                    spilled += random.check(&context);
+                    let once = xml(&random.workbook);
+                    random.workbook.calculate_all().unwrap();
+                    assert_eq!(xml(&random.workbook), once, "{context}");
+                }
+                Err(Error::CircularReference { .. }) => {
+                    assert_eq!(xml(&random.workbook), before, "{context}");
+                }
+                Err(error) => panic!("{context}: {error}"),
+            }
+            random.edit(rng);
+        }
+    }
+    assert!(calculated > cases * 2, "{calculated} of {cases} cases");
+    assert!(spilled as u64 > cases * 3, "{spilled} of {cases} cases");
 }

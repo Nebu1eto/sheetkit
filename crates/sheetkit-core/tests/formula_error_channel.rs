@@ -198,6 +198,15 @@ fn limits_and_cycles_abort_instead_of_reaching_iferror() {
         let result = wb.evaluate_formula_with_limits(SHEET, formula_text, limits);
         assert!(is_resource_limit(&result), "{formula_text}: {result:?}");
     }
+    // The default limits of an opened file: 1 GiB of texts, and the elements of an
+    // array.
+    for formula_text in [
+        "IFERROR(SUM(MAP(SEQUENCE(33000),LAMBDA(n,--ISTEXT(REPT(\"x\",32767))))),0)",
+        "IFERROR(SUM(SEQUENCE(5000,1000)),0)",
+    ] {
+        let result = wb.evaluate_formula(SHEET, formula_text);
+        assert!(is_resource_limit(&result), "{formula_text}: {result:?}");
+    }
     formula(&mut wb, "K1", "IFERROR(SUM(A:I),0)");
     assert!(matches!(
         wb.calculate_all_with_limits(limits),

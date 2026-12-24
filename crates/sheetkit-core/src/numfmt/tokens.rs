@@ -400,7 +400,7 @@ impl<'a> ParsedFormat<'a> {
 pub(crate) enum Denominator {
     /// Spelled out, as in `?/16`.
     Fixed(u64),
-    /// The closest fraction with a denominator up to this one.
+    /// A fraction with a denominator up to this one.
     UpTo(u64),
 }
 
@@ -514,6 +514,11 @@ pub(crate) fn parse_format(code: &str) -> Result<ParsedFormat<'_>> {
             code.len()
         )));
     }
+    Ok(parse_sections(code))
+}
+
+/// [`parse_format`] for a code of any length, whose tokens nobody renders.
+pub(super) fn parse_sections(code: &str) -> ParsedFormat<'_> {
     let unused = SectionHeader {
         color: None,
         condition: None,
@@ -533,7 +538,7 @@ pub(crate) fn parse_format(code: &str) -> Result<ParsedFormat<'_>> {
         (*header, rest) = scan_section(text, &mut format.tokens);
         format.count += 1;
     }
-    Ok(format)
+    format
 }
 
 /// Scans one section, appends its tokens to `tokens`, and returns its header
@@ -547,6 +552,8 @@ fn scan_section<'a>(
     let mut condition = None;
     let mut rest = code;
     let mut remaining = None;
+    // Whether a `]` can follow, so that many a `[` does not search the text again.
+    let mut may_close = true;
     // Whether the last token is a second or an elapsed second.
     let mut after_seconds = false;
     while let Some((ch, symbol, after)) = split_first_char(rest) {
@@ -576,8 +583,11 @@ fn scan_section<'a>(
                     _ => Token::Literal(target_text),
                 }
             }
-            '[' => match after.split_once(']') {
-                None => Token::Literal(symbol),
+            '[' => match may_close.then(|| after.split_once(']')).flatten() {
+                None => {
+                    may_close = false;
+                    Token::Literal(symbol)
+                }
                 Some((group, after_group)) => {
                     rest = after_group;
                     match BracketGroup::parse(group) {

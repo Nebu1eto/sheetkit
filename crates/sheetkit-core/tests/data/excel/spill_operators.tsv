@@ -1,0 +1,3187 @@
+[single]
+S	D
+S	Jan
+S	Feb
+S	Mar
+D	A1	3
+D	A2	1
+D	A3	2
+D	A4	5
+D	A5	4
+D	V1	10
+D	V2	20
+D	V3	30
+D	V4	40
+D	V5	50
+D	V6	60
+D	W1	7
+D	W2	8
+D	W3	9
+D	H1	1
+D	H2	3
+D	H3	3
+D	H4	5
+D	H5	7
+D	H6	9
+D	I1	9
+D	I2	7
+D	I3	5
+D	I4	3
+D	I5	3
+D	I6	1
+D	Jan!A1	1
+D	Feb!A1	2
+D	Mar!A1	3
+D	D!AA2	100
+D	D!AA3	200
+D	D!AA4	300
+NM	Rng	D!$A$1:$A$3
+NM	Tk	_xlfn.TAKE(D!$A$1:$A$3,2)
+NM	Tk2	_xlfn.TAKE(D!$A$1:$A$3,2)*2
+NM	Uni	D!$A$1:$A$3,D!$V$1:$V$3
+NM	Arr	{3;1;2}
+NM	Sgl	_xlfn.SINGLE(D!$A$1:$A$3)
+T	Sales	D!AC1:AD4	Item;Qty
+D	D!AC2	'i1
+D	D!AD2	11
+D	D!AC3	'i2
+D	D!AD3	22
+D	D!AC4	'i3
+D	D!AD4	33
+o	2	1x1	_xlfn.SINGLE(D!A1:A3)	1
+a	2	1x1	_xlfn.SINGLE(D!A1:A3)	1
+o	2	1x1	_xlfn.SINGLE(D!A1:A3*2)	2
+a	2	1x1	_xlfn.SINGLE(D!A1:A3*2)	6
+o	2	1x1	_xlfn.SINGLE(D!A1:A3)*2	2
+a	2	1x1	_xlfn.SINGLE(D!A1:A3)*2	2
+o	2	1x1	_xlfn.SINGLE({3;1;2})	3
+a	2	1x1	_xlfn.SINGLE({3;1;2})	3
+o	2	1x1	_xlfn.SINGLE({3;1;2}*D!A1:A3)	3
+a	2	1x1	_xlfn.SINGLE({3;1;2}*D!A1:A3)	9
+o	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	1
+a	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2)	6
+a	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	_xlfn.SINGLE(_xlfn._xlws.SORT(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(_xlfn._xlws.SORT(D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(_xlfn.SEQUENCE(3))	1
+a	2	1x1	_xlfn.SINGLE(_xlfn.SEQUENCE(3))	1
+o	2	1x1	_xlfn.SINGLE(_xlfn.SEQUENCE(3))+1	2
+a	2	1x1	_xlfn.SINGLE(_xlfn.SEQUENCE(3))+1	2
+o	2	1x1	_xlfn.SINGLE(INDEX(D!A1:A3,0))	1
+a	2	1x1	_xlfn.SINGLE(INDEX(D!A1:A3,0))	1
+o	2	1x1	_xlfn.SINGLE(INDEX(D!A1:A3*2,0))	6
+a	2	1x1	_xlfn.SINGLE(INDEX(D!A1:A3*2,0))	6
+o	2	1x1	_xlfn.SINGLE(OFFSET(D!A1,0,0,3))	1
+a	2	1x1	_xlfn.SINGLE(OFFSET(D!A1,0,0,3))	1
+o	2	1x1	_xlfn.SINGLE(INDIRECT("D!A1:A3"))	1
+a	2	1x1	_xlfn.SINGLE(INDIRECT("D!A1:A3"))	1
+o	2	1x1	_xlfn.SINGLE((D!A1:A3,D!V1:V3))	#VALUE!
+a	2	1x1	_xlfn.SINGLE((D!A1:A3,D!V1:V3))	#VALUE!
+o	2	1x1	_xlfn.SINGLE((D!A1:A2,D!A3))	#VALUE!
+a	2	1x1	_xlfn.SINGLE((D!A1:A2,D!A3))	#VALUE!
+o	2	1x1	_xlfn.SINGLE(D!A1:A3 D!A2:A5)	1
+a	2	1x1	_xlfn.SINGLE(D!A1:A3 D!A2:A5)	1
+o	2	1x1	_xlfn.SINGLE(D!A1:A3 D!V1:V3)	#NULL!
+a	2	1x1	_xlfn.SINGLE(D!A1:A3 D!V1:V3)	#NULL!
+o	2	1x1	_xlfn.SINGLE(D!V1:W3)	#VALUE!
+a	2	1x1	_xlfn.SINGLE(D!V1:W3)	#VALUE!
+o	2	1x1	_xlfn.SINGLE(D!A1)	3
+a	2	1x1	_xlfn.SINGLE(D!A1)	3
+o	2	1x1	_xlfn.SINGLE(D!X9)	0
+a	2	1x1	_xlfn.SINGLE(D!X9)	0
+o	2	1x1	ISBLANK(_xlfn.SINGLE(D!X9))	TRUE
+a	2	1x1	ISBLANK(_xlfn.SINGLE(D!X9))	TRUE
+o	2	1x1	ISBLANK(_xlfn.SINGLE(D!X1:X3))	TRUE
+a	2	1x1	ISBLANK(_xlfn.SINGLE(D!X1:X3))	TRUE
+o	2	1x1	_xlfn.SINGLE("x")	'x
+a	2	1x1	_xlfn.SINGLE("x")	'x
+o	2	1x1	_xlfn.SINGLE(TRUE)	TRUE
+a	2	1x1	_xlfn.SINGLE(TRUE)	TRUE
+o	2	1x1	_xlfn.SINGLE(#N/A)	#N/A
+a	2	1x1	_xlfn.SINGLE(#N/A)	#N/A
+o	2	1x1	IFERROR(_xlfn.SINGLE(D!V9:W9),"e")	'e
+a	2	1x1	IFERROR(_xlfn.SINGLE(D!V9:W9),"e")	'e
+o	2	1x1	_xlfn.SINGLE(Rng)	1
+a	2	1x1	_xlfn.SINGLE(Rng)	1
+o	2	1x1	_xlfn.SINGLE(Rng*2)	2
+a	2	1x1	_xlfn.SINGLE(Rng*2)	6
+o	2	1x1	_xlfn.SINGLE(Tk)	1
+a	2	1x1	_xlfn.SINGLE(Tk)	1
+o	2	1x1	_xlfn.SINGLE(Uni)	#VALUE!
+a	2	1x1	_xlfn.SINGLE(Uni)	#VALUE!
+o	2	1x1	_xlfn.SINGLE(Arr)	3
+a	2	1x1	_xlfn.SINGLE(Arr)	3
+o	2	1x1	_xlfn.SINGLE(Sgl)	1
+a	2	1x1	_xlfn.SINGLE(Sgl)	1
+o	2	1x1	Sgl	1
+a	2	1x1	Sgl	1
+o	2	1x1	Sgl*2	2
+a	2	1x1	Sgl*2	2
+o	2	1x1	SUM(Sgl)	1
+a	2	1x1	SUM(Sgl)	1
+o	2	1x1	SUM(Sgl*2)	2
+a	2	1x1	SUM(Sgl*2)	2
+o	2	1x1	_xlfn.SINGLE(Sales[Qty])	11
+a	2	1x1	_xlfn.SINGLE(Sales[Qty])	11
+o	2	1x1	_xlfn.SINGLE(Sales[Qty])*2	22
+a	2	1x1	_xlfn.SINGLE(Sales[Qty])*2	22
+o	2	1x1	SUM(_xlfn.SINGLE(Sales[Qty]))	11
+a	2	1x1	SUM(_xlfn.SINGLE(Sales[Qty]))	11
+o	2	1x1	SUM(_xlfn.SINGLE(Sales[]))	#VALUE!
+a	2	1x1	SUM(_xlfn.SINGLE(Sales[]))	#VALUE!
+o	2	1x1	_xlfn.SINGLE(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(_xlfn.SINGLE(D!A1:A3)*2)	2
+a	2	1x1	_xlfn.SINGLE(_xlfn.SINGLE(D!A1:A3)*2)	2
+o	2	1x1	_xlfn.SINGLE(-_xlfn.SINGLE(D!A1:A3))	-1
+a	2	1x1	_xlfn.SINGLE(-_xlfn.SINGLE(D!A1:A3))	-1
+o	2	1x1	_xlfn.SINGLE(IF(1,D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(IF(1,D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(IF(D!A1:A3>1,D!V1:V3))	FALSE
+a	2	1x1	_xlfn.SINGLE(IF(D!A1:A3>1,D!V1:V3))	10
+o	2	1x1	_xlfn.SINGLE(CHOOSE(1,D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(CHOOSE(1,D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(ABS(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(ABS(D!A1:A3))	3
+o	2	1x1	_xlfn.SINGLE(LEN(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(LEN(D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(SUM(D!A1:A3))	6
+a	2	1x1	_xlfn.SINGLE(SUM(D!A1:A3))	6
+o	2	1x1	_xlfn.SINGLE(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3))	#VALUE!
+a	2	1x1	_xlfn.SINGLE(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3))	#VALUE!
+o	2	1x1	_xlfn.SINGLE(_xlfn.XLOOKUP(D!A1:A3,D!A1:A5,D!V1:V5))	20
+a	2	1x1	_xlfn.SINGLE(_xlfn.XLOOKUP(D!A1:A3,D!A1:A5,D!V1:V5))	10
+o	2	1x1	_xlfn.SINGLE(ROW(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(ROW(D!A1:A3))	1
+o	2	1x1	_xlfn.SINGLE(TRANSPOSE(D!A1:A3))	1
+a	2	1x1	_xlfn.SINGLE(TRANSPOSE(D!A1:A3))	3
+o	2	1x1	_xlfn.SINGLE(MMULT(D!A1:A3,{1}))	3
+a	2	1x1	_xlfn.SINGLE(MMULT(D!A1:A3,{1}))	3
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3),_xlfn.SINGLE(D!V1:V3))	21
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3),_xlfn.SINGLE(D!V1:V3))	21
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3)*2)	2
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3)*2)	2
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	20
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	60
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3*2))	2
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3*2))	6
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)))	1
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2))	6
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*2)	2
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*2)	2
+o	2	1x1	SUM(_xlfn.SINGLE({3;1;2}))	3
+a	2	1x1	SUM(_xlfn.SINGLE({3;1;2}))	3
+o	2	1x1	SUM(_xlfn.SINGLE({3;1;2}*2))	6
+a	2	1x1	SUM(_xlfn.SINGLE({3;1;2}*2))	6
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.SEQUENCE(3)))	1
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.SEQUENCE(3)))	1
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.SEQUENCE(3)*2))	2
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.SEQUENCE(3)*2))	2
+o	2	1x1	SUM(IF(1,_xlfn.SINGLE(D!A1:A3)))	1
+a	2	1x1	SUM(IF(1,_xlfn.SINGLE(D!A1:A3)))	1
+o	2	1x1	IF(_xlfn.SINGLE(D!A1:A3)>1,1,0)	0
+a	2	1x1	IF(_xlfn.SINGLE(D!A1:A3)>1,1,0)	0
+o	2	1x1	SUM(IF(_xlfn.SINGLE(D!A1:A3)>0,D!V1:V3))	60
+a	2	1x1	SUM(IF(_xlfn.SINGLE(D!A1:A3)>0,D!V1:V3))	60
+o	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	60
+a	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	60
+o	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3*2))	6
+a	2	1x1	SUMPRODUCT(_xlfn.SINGLE(D!A1:A3*2))	6
+o	2	1x1	SUMPRODUCT(_xlfn.SINGLE({3;1;2}*2))	6
+a	2	1x1	SUMPRODUCT(_xlfn.SINGLE({3;1;2}*2))	6
+o	2	1x1	SUMPRODUCT(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2))	6
+a	2	1x1	SUMPRODUCT(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	ROWS(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	ROWS(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	ROWS(_xlfn.SINGLE(D!A1:A3*2))	1
+a	2	1x1	ROWS(_xlfn.SINGLE(D!A1:A3*2))	1
+o	2	1x1	ROW(_xlfn.SINGLE(D!A1:A3))	2
+a	2	1x1	ROW(_xlfn.SINGLE(D!A1:A3))	2
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3):D!A3)	3
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3):D!A3)	3
+o	2	1x1	SUM(D!A1:_xlfn.SINGLE(D!A1:A3))	4
+a	2	1x1	SUM(D!A1:_xlfn.SINGLE(D!A1:A3))	4
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3):_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3):_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3 D!A1:C3))	1
+a	2	1x1	SUM(_xlfn.SINGLE(D!A1:A3 D!A1:C3))	1
+o	2	1x1	ISREF(_xlfn.SINGLE(D!A1:A3))	TRUE
+a	2	1x1	ISREF(_xlfn.SINGLE(D!A1:A3))	TRUE
+o	2	1x1	ISREF(_xlfn.SINGLE(D!A1:A3*2))	FALSE
+a	2	1x1	ISREF(_xlfn.SINGLE(D!A1:A3*2))	FALSE
+o	2	1x1	ISREF(_xlfn.SINGLE({3;1}))	FALSE
+a	2	1x1	ISREF(_xlfn.SINGLE({3;1}))	FALSE
+o	2	1x1	ISREF(_xlfn.SINGLE(IF(1,D!A1:A3)))	TRUE
+a	2	1x1	ISREF(_xlfn.SINGLE(IF(1,D!A1:A3)))	TRUE
+o	2	1x1	ISREF(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)))	TRUE
+a	2	1x1	ISREF(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)))	TRUE
+o	2	1x1	COUNTIF(_xlfn.SINGLE(D!A1:A3),">0")	1
+a	2	1x1	COUNTIF(_xlfn.SINGLE(D!A1:A3),">0")	1
+o	2	1x1	COUNTIF(D!A1:A5,_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	COUNTIF(D!A1:A5,_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.SINGLE(D!A1:A3))	4
+a	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.SINGLE(D!A1:A3))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,_xlfn.SINGLE(D!A1:A3)))	1
+a	2	1x1	SUM(COUNTIF(D!A1:A5,_xlfn.SINGLE(D!A1:A3)))	1
+o	2	1x1	MATCH(_xlfn.SINGLE(D!A1:A3),D!A1:A5,0)	2
+a	2	1x1	MATCH(_xlfn.SINGLE(D!A1:A3),D!A1:A5,0)	2
+o	2	1x1	MATCH(1,_xlfn.SINGLE(D!A1:A3),0)	1
+a	2	1x1	MATCH(1,_xlfn.SINGLE(D!A1:A3),0)	1
+o	2	1x1	INDEX(D!V1:V6,_xlfn.SINGLE(D!A1:A3))	10
+a	2	1x1	INDEX(D!V1:V6,_xlfn.SINGLE(D!A1:A3))	10
+o	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.SINGLE(D!A1:A3)))	10
+a	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.SINGLE(D!A1:A3)))	10
+o	2	1x1	INDEX(_xlfn.SINGLE(D!A1:A3),1)	1
+a	2	1x1	INDEX(_xlfn.SINGLE(D!A1:A3),1)	1
+o	2	1x1	VLOOKUP(_xlfn.SINGLE(D!H1:H3),D!H1:I6,2)	5
+a	2	1x1	VLOOKUP(_xlfn.SINGLE(D!H1:H3),D!H1:I6,2)	5
+o	2	1x1	OFFSET(D!A1,_xlfn.SINGLE(D!A1:A3),0)	1
+a	2	1x1	OFFSET(D!A1,_xlfn.SINGLE(D!A1:A3),0)	1
+o	2	1x1	OFFSET(_xlfn.SINGLE(D!A1:A3),1,0)	2
+a	2	1x1	OFFSET(_xlfn.SINGLE(D!A1:A3),1,0)	2
+o	2	1x1	N(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	N(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	N(_xlfn.SINGLE(D!A1:A3*2))	2
+a	2	1x1	N(_xlfn.SINGLE(D!A1:A3*2))	6
+o	2	1x1	T(_xlfn.SINGLE(D!A1:A3)&"")	'1
+a	2	1x1	T(_xlfn.SINGLE(D!A1:A3)&"")	'1
+o	2	1x1	TYPE(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	TYPE(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	TYPE(_xlfn.SINGLE({3;1}))	1
+a	2	1x1	TYPE(_xlfn.SINGLE({3;1}))	1
+o	2	1x1	EDATE(_xlfn.SINGLE(D!A1:A3),1)	32
+a	2	1x1	EDATE(_xlfn.SINGLE(D!A1:A3),1)	32
+o	2	1x1	EDATE(_xlfn.SINGLE(D!A1:A3*2),1)	33
+a	2	1x1	EDATE(_xlfn.SINGLE(D!A1:A3*2),1)	37
+o	2	1x1	WEEKNUM(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	WEEKNUM(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	SUBTOTAL(9,_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	SUBTOTAL(9,_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	AND(_xlfn.SINGLE(D!A1:A3)>1)	FALSE
+a	2	1x1	AND(_xlfn.SINGLE(D!A1:A3)>1)	FALSE
+o	2	1x1	_xlfn.CONCAT(_xlfn.SINGLE(D!A1:A3),"-",D!A1:A3)	'1-312
+a	2	1x1	_xlfn.CONCAT(_xlfn.SINGLE(D!A1:A3),"-",D!A1:A3)	'1-312
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlfn.SINGLE(_xlpm.x))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,_xlfn.SINGLE(_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlfn.SINGLE(_xlpm.x))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3*2,_xlfn.SINGLE(_xlpm.x))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.SINGLE(D!A1:A3),_xlpm.x*2)	2
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.SINGLE(D!A1:A3),_xlpm.x*2)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn.SINGLE(_xlpm.x)*2))	2
+a	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A3,SUM(_xlfn.SINGLE(_xlpm.x)*2))	2
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x))(D!A1:A3)	1
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x))(D!A1:A3)	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x))(D!A1:A3*2)	2
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x))(D!A1:A3*2)	6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.SINGLE(D!A1:A3))	2
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.SINGLE(D!A1:A3))	2
+o	2	1x1	_xlfn.SINGLE(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	1
+a	2	1x1	_xlfn.SINGLE(_xlfn.LET(_xlpm.x,D!A1:A3,_xlpm.x))	1
+o	2	1x1	_xlfn.SINGLE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	2
+a	2	1x1	_xlfn.SINGLE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(D!A1:A3))	6
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(D!A1:A3))))	3
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(D!A1:A3))))	3
+o	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x)*2)))	12
+a	2	1x1	SUM(_xlfn.MAP(D!A1:A3,_xlfn.LAMBDA(_xlpm.x,_xlfn.SINGLE(_xlpm.x)*2)))	12
+o	2	1x1	_xlfn.TAKE(_xlfn.SINGLE(D!A1:A3),1)	1
+a	2	1x1	_xlfn.TAKE(_xlfn.SINGLE(D!A1:A3),1)	1
+o	2	1x1	SUM(_xlfn.VSTACK(_xlfn.SINGLE(D!A1:A3),D!A1:A3))	7
+a	2	1x1	SUM(_xlfn.VSTACK(_xlfn.SINGLE(D!A1:A3),D!A1:A3))	7
+o	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.SINGLE(D!A1:A3)))	1
+a	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.SINGLE(D!A1:A3)))	1
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.SINGLE(D!A1:A3)))	3
+a	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.SINGLE(D!A1:A3)))	3
+o	2	1x1	_xlfn.XLOOKUP(_xlfn.SINGLE(D!A1:A3),D!A1:A5,D!V1:V5)	20
+a	2	1x1	_xlfn.XLOOKUP(_xlfn.SINGLE(D!A1:A3),D!A1:A5,D!V1:V5)	20
+o	2	1x1	_xlfn.SINGLE(D!A:A)	1
+a	2	1x1	_xlfn.SINGLE(D!A:A)	1
+o	2	1x1	_xlfn.SINGLE(D!2:2)	0
+a	2	1x1	_xlfn.SINGLE(D!2:2)	0
+o	2	1x1	SUM(_xlfn.SINGLE(D!A:A)*2)	2
+a	2	1x1	SUM(_xlfn.SINGLE(D!A:A)*2)	2
+o	2	1x1	_xlfn.SINGLE(D!A1:A3)&_xlfn.SINGLE(D!V1:V3)	'120
+a	2	1x1	_xlfn.SINGLE(D!A1:A3)&_xlfn.SINGLE(D!V1:V3)	'120
+o	2	1x1	D!A1:A3*_xlfn.SINGLE(D!A1:A3)	1
+a	2	1x1	D!A1:A3*_xlfn.SINGLE(D!A1:A3)	3
+o	2	1x1	SUM(D!A1:A3*_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	SUM(D!A1:A3*_xlfn.SINGLE(D!A1:A3))	6
+o	2	1x1	ERROR.TYPE(_xlfn.SINGLE(D!V9:W9))	3
+a	2	1x1	ERROR.TYPE(_xlfn.SINGLE(D!V9:W9))	3
+o	2	1x1	_xlfn.SINGLE(Jan:Mar!A1)	#REF!
+a	2	1x1	_xlfn.SINGLE(Jan:Mar!A1)	#REF!
+o	2	1x1	SUM(_xlfn.SINGLE(Jan:Mar!A1))	#REF!
+a	2	1x1	SUM(_xlfn.SINGLE(Jan:Mar!A1))	#REF!
+o	2	1x1	_xlfn.SINGLE(D!A1:INDEX(D!A1:A5,3))	1
+a	2	1x1	_xlfn.SINGLE(D!A1:INDEX(D!A1:A5,3))	1
+o	2	1x1	_xlfn.SINGLE(FREQUENCY(D!A1:A3,2))	2
+a	2	1x1	_xlfn.SINGLE(FREQUENCY(D!A1:A3,2))	2
+o	2	1x1	_xlfn.ISFORMULA(_xlfn.SINGLE(D!A1:A3))	FALSE
+a	2	1x1	_xlfn.ISFORMULA(_xlfn.SINGLE(D!A1:A3))	FALSE
+o	2	1x1	AREAS(_xlfn.SINGLE(D!A1:A3))	1
+a	2	1x1	AREAS(_xlfn.SINGLE(D!A1:A3))	1
+o	2	1x1	HYPERLINK(_xlfn.SINGLE(D!A1:A3),_xlfn.SINGLE(D!V1:V3))	20
+a	2	1x1	HYPERLINK(_xlfn.SINGLE(D!A1:A3),_xlfn.SINGLE(D!V1:V3))	20
+a	2	3x2	_xlfn.SINGLE(D!A1:A3)	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(D!A1:A3*2)	6 , 6 ; 6 , 6 ; 6 , 6
+a	2	3x2	_xlfn.SINGLE(D!A1:A3)*2	2 , 2 ; 2 , 2 ; 2 , 2
+a	2	3x2	_xlfn.SINGLE({3;1;2})	3 , 3 ; 3 , 3 ; 3 , 3
+a	2	3x2	_xlfn.SINGLE({3;1;2}*D!A1:A3)	9 , 9 ; 9 , 9 ; 9 , 9
+a	2	3x2	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2)	6 , 6 ; 6 , 6 ; 6 , 6
+a	2	3x2	_xlfn.SINGLE(_xlfn._xlws.SORT(D!A1:A3))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(_xlfn.SEQUENCE(3))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(_xlfn.SEQUENCE(3))+1	2 , 2 ; 2 , 2 ; 2 , 2
+a	2	3x2	_xlfn.SINGLE(INDEX(D!A1:A3,0))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(INDEX(D!A1:A3*2,0))	6 , 6 ; 6 , 6 ; 6 , 6
+a	2	3x2	_xlfn.SINGLE(OFFSET(D!A1,0,0,3))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(INDIRECT("D!A1:A3"))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE((D!A1:A3,D!V1:V3))	#VALUE! , #VALUE! ; #VALUE! , #VALUE! ; #VALUE! , #VALUE!
+a	2	3x2	_xlfn.SINGLE((D!A1:A2,D!A3))	#VALUE! , #VALUE! ; #VALUE! , #VALUE! ; #VALUE! , #VALUE!
+a	2	3x2	_xlfn.SINGLE(D!A1:A3 D!A2:A5)	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(D!A1:A3 D!V1:V3)	#NULL! , #NULL! ; #NULL! , #NULL! ; #NULL! , #NULL!
+a	2	3x2	_xlfn.SINGLE(D!V1:W3)	#VALUE! , #VALUE! ; #VALUE! , #VALUE! ; #VALUE! , #VALUE!
+a	2	3x2	_xlfn.SINGLE(D!A1)	3 , 3 ; 3 , 3 ; 3 , 3
+a	2	3x2	SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	60 , 60 ; 60 , 60 ; 60 , 60
+a	2	3x2	_xlfn.SINGLE(D!A1:A3)*D!V1:V3	10 , 10 ; 20 , 20 ; 30 , 30
+a	2	3x2	ABS(_xlfn.SINGLE(D!A1:A3))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	SUM(_xlfn.SINGLE(D!A1:A3))	1 , 1 ; 1 , 1 ; 1 , 1
+a	2	3x2	_xlfn.SINGLE(ABS(D!A1:A3))	3 , 3 ; 3 , 3 ; 3 , 3
+o	9	1x1	_xlfn.SINGLE(D!A1:A3)	#VALUE!
+a	9	1x1	_xlfn.SINGLE(D!A1:A3)	#VALUE!
+o	9	1x1	_xlfn.SINGLE(D!A1:A3*2)	#VALUE!
+a	9	1x1	_xlfn.SINGLE(D!A1:A3*2)	6
+o	9	1x1	_xlfn.SINGLE(D!A1:A3)*2	#VALUE!
+a	9	1x1	_xlfn.SINGLE(D!A1:A3)*2	#VALUE!
+o	9	1x1	_xlfn.SINGLE({3;1;2})	3
+a	9	1x1	_xlfn.SINGLE({3;1;2})	3
+o	9	1x1	_xlfn.SINGLE({3;1;2}*D!A1:A3)	#VALUE!
+a	9	1x1	_xlfn.SINGLE({3;1;2}*D!A1:A3)	9
+o	9	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+a	9	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	9	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2)	6
+a	9	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	9	1x1	SUM(_xlfn.SINGLE(D!A1:A3))	#VALUE!
+a	9	1x1	SUM(_xlfn.SINGLE(D!A1:A3))	#VALUE!
+o	9	1x1	SUM(_xlfn.SINGLE(D!A1:A3*2))	#VALUE!
+a	9	1x1	SUM(_xlfn.SINGLE(D!A1:A3*2))	6
+o	9	1x1	_xlfn.SINGLE(D!A:A)	0
+a	9	1x1	_xlfn.SINGLE(D!A:A)	0
+
+[selected]
+S	D
+S	P
+D	A1	3
+D	A2	1
+D	A3	2
+D	A4	5
+D	A5	4
+D	V1	10
+D	V2	20
+D	V3	30
+D	V4	40
+D	V5	50
+D	V6	60
+D	W1	7
+D	W2	8
+D	W3	9
+D	H1	1
+D	H2	3
+D	H3	3
+D	H4	5
+D	H5	7
+D	H6	9
+D	I1	9
+D	I2	7
+D	I3	5
+D	I4	3
+D	I5	3
+D	I6	1
+NM	Tk	_xlfn.TAKE(D!$A$1:$A$3,2)
+NM	TkDbl	_xlfn.TAKE(D!$A$1:$A$3,2)*2
+NM	Ab	ABS(_xlfn.TAKE(D!$A$1:$A$3,2))
+NM	Sp	_xlfn.ANCHORARRAY(P!$A$1)
+NM	SpAnchor	P!$A$1
+NM	SpDbl	_xlfn.ANCHORARRAY(P!$A$1)*2
+D	P!E3	5
+D	P!K1	=1+1
+D	P!K2	7
+Y	P!A1	A1:A3	D!A1:A3*1	3
+D	P!A2	1
+D	P!A3	2
+Y	P!C1	C1	_xlfn.SEQUENCE(4)	1
+Y	P!E1	E1	_xlfn.SEQUENCE(3)	1
+L	P!G1	G1:G3	D!A1:A3	3
+D	P!G2	1
+D	P!G3	2
+Y	P!I1	I1	SUM(D!A1:A3)	6
+Y	P!M1	M1:O2	_xlfn.SEQUENCE(2,3)	1
+D	P!N1	2
+D	P!O1	3
+D	P!M2	4
+D	P!N2	5
+D	P!O2	6
+Y	P!Q1	Q1	1/0
+Y	P!S1	S1	_xlfn._xlws.FILTER(D!A1:A3,D!A1:A3>9)
+D	P!U1	=_xlfn.SEQUENCE(3)
+Y	P!W1	W1:W3	D!X1:X3	0
+D	P!W2	0
+D	P!W3	0
+Y	P!Y1	Y1:Y3	_xlfn.ANCHORARRAY(A1)*10	30
+D	P!Y2	10
+D	P!Y3	20
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)	1
+o	2	1x1	(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*2	2
+o	2	1x1	-_xlfn.TAKE(D!A1:A3,2)	-1
+o	2	1x1	+_xlfn.TAKE(D!A1:A3,2)	1
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)%	0.01
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)&""	'1
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)>1	FALSE
+o	2	1x1	1+_xlfn.TAKE(D!A1:A3,2)	2
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*_xlfn.TAKE(D!A1:A3,2)	1
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*D!A1:A3	1
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*D!A1:A3)	4
+o	2	1x1	SUM(D!A1:A3*_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*{1;2})	5
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*{1;2}	1
+o	2	1x1	ABS(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	ABS(_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	ABS(ABS(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	ABS((_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	ROUND(_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	ROUND(_xlfn.TAKE(D!A1:A3,2)*1,0)	1
+o	2	1x1	MOD(_xlfn.TAKE(D!A1:A3,2),_xlfn.TAKE(D!A1:A3,2)+1)	1
+o	2	1x1	TEXT(_xlfn.TAKE(D!A1:A3,2),"0")	'1
+o	2	1x1	MID("abcd",_xlfn.TAKE(D!A1:A3,2),1)	'a
+o	2	1x1	CODE(MID("abcd",_xlfn.TAKE(D!A1:A3,2),1))	97
+o	2	1x1	DATE(2020,_xlfn.TAKE(D!A1:A3,2),1)	43831
+o	2	1x1	CHAR(64+_xlfn.TAKE(D!A1:A3,2))	'A
+o	2	1x1	IFERROR(_xlfn.TAKE(D!A1:A3,2)*1,0)	3
+o	2	1x1	IFERROR(ABS(_xlfn.TAKE(D!A1:A3,2)),0)	3
+o	2	1x1	_xlfn.IFNA(_xlfn.TAKE(D!A1:A3,2),0)	3
+o	2	1x1	SUM(_xlfn.IFNA(_xlfn.TAKE(D!A1:A3,2)*1,0))	3
+o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!A1:A3,2)*1,0))	3
+o	2	1x1	IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)*1)	3
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)*1))	3
+o	2	1x1	ISERROR(_xlfn.TAKE(D!A1:A3,2))	FALSE
+o	2	1x1	ISERROR(1/(_xlfn.TAKE(D!A1:A3,2)-3))	FALSE
+o	2	1x1	ISERROR(1/(_xlfn.TAKE(D!A1:A3,2)-1))	TRUE
+o	2	1x1	IF(1,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	IF(1,_xlfn.TAKE(D!A1:A3,2))*2	2
+o	2	1x1	IF(1,_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	IF(1,ABS(_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!A1:A3,2))*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	SUM(IF(1,ABS(_xlfn.TAKE(D!A1:A3,2))))	4
+o	2	1x1	ABS(IF(1,_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	ABS(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	SUM(ABS(IF(1,_xlfn.TAKE(D!A1:A3,2))))	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0)	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)-3,1,0)	0
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V3,0)	20
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V3,0))	#N/A
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),0))	3
+o	2	1x1	ABS(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0))	1
+o	2	1x1	IF(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0),5,6)	5
+o	2	1x1	IF(AND(_xlfn.TAKE(D!A1:A3,2)>0),1,0)	1
+o	2	1x1	CHOOSE(1,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	CHOOSE(1,_xlfn.TAKE(D!A1:A3,2))*2	2
+o	2	1x1	CHOOSE(1,_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	SUM(CHOOSE(1,_xlfn.TAKE(D!A1:A3,2))*2)	2
+o	2	1x1	SUM(CHOOSE(1,_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	CHOOSE(_xlfn.TAKE(D!A1:A3,2),10,20,30)	30
+o	2	1x1	SUM(CHOOSE(_xlfn.TAKE(D!A1:A3,2),10,20,30))	40
+o	2	1x1	_xlfn.IFS(1,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.IFS(1,_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	SUM(_xlfn.IFS(1,_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,1,1,2)	1
+o	2	1x1	SUM(_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,1,1,2))	3
+o	2	1x1	_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),3,30,1,10)	30
+o	2	1x1	SUM(_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),3,30,1,10))	40
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	8
+o	2	1x1	SUM(SUM(_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	SUM(ABS(_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	MAX(-_xlfn.TAKE(D!A1:A3,2))	-1
+o	2	1x1	COUNT(_xlfn.TAKE(D!A1:A3,2)*1)	2
+o	2	1x1	SUMPRODUCT(_xlfn.TAKE(D!A1:A3,2)*2)	8
+o	2	1x1	STDEV(_xlfn.TAKE(D!A1:A3,2)*1)	1.4142135623730951
+o	2	1x1	LARGE(_xlfn.TAKE(D!A1:A3,2)*1,1)	3
+o	2	1x1	LARGE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	5
+o	2	1x1	SUM(LARGE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	8
+o	2	1x1	SMALL(_xlfn.TAKE(D!A1:A3,2)*1,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	OR(_xlfn.TAKE(D!A1:A3,2)>2)	TRUE
+o	2	1x1	NOT(_xlfn.TAKE(D!A1:A3,2)>2)	TRUE
+o	2	1x1	SUM(--NOT(_xlfn.TAKE(D!A1:A3,2)-3))	1
+o	2	1x1	_xlfn.XOR(_xlfn.TAKE(D!A1:A3,2)>2)	TRUE
+o	2	1x1	_xlfn.CONCAT(_xlfn.TAKE(D!A1:A3,2)*1)	'31
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,_xlfn.TAKE(D!A1:A3,2)*1)	'3,1
+o	2	1x1	_xlfn.TEXTJOIN(_xlfn.TAKE(D!A1:A3,2),TRUE,"a","b","c")	'a3b1c
+o	2	1x1	CONCATENATE(_xlfn.TAKE(D!A1:A3,2),"x")	'1x
+o	2	1x1	NPV(0.1,_xlfn.TAKE(D!A1:A3,2)*1)	3.5537190082644625
+o	2	1x1	NPV(_xlfn.TAKE(D!A1:A3,2)/10,1,2)	2.5619834710743801
+o	2	1x1	GCD(_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	GCD(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	COUNTIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	SUM(COUNTIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2)))	6
+o	2	1x1	SUMIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2),D!V1:V5)	20
+o	2	1x1	SUM(SUMIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2),D!V1:V5))	30
+o	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	20
+o	2	1x1	SUMPRODUCT(COUNTIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	ABS(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	RANK(_xlfn.TAKE(D!A1:A3,2),D!A1:A5)	5
+o	2	1x1	SUM(RANK(_xlfn.TAKE(D!A1:A3,2),D!A1:A5))	8
+o	2	1x1	MATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,0)	2
+o	2	1x1	SUM(MATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,0))	3
+o	2	1x1	MATCH(3,_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	MATCH(_xlfn.TAKE(D!A1:A3,2)*1,D!A1:A5,0)	2
+o	2	1x1	VLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:I6,2)	9
+o	2	1x1	SUM(VLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:I6,2))	9
+o	2	1x1	VLOOKUP(3,_xlfn.TAKE(D!A1:A3,2),1)	3
+o	2	1x1	VLOOKUP(1,_xlfn.TAKE(D!A1:A3,2)*1,1,FALSE)	1
+o	2	1x1	LOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:H6,D!I1:I6)	9
+o	2	1x1	SUM(LOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:H6,D!I1:I6))	14
+o	2	1x1	LOOKUP(1,_xlfn.TAKE(D!A1:A3,2)*0+1,_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2))	10
+o	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)))	10
+o	2	1x1	INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)*1)	10
+o	2	1x1	INDEX(_xlfn.TAKE(D!A1:A3,2),2)	1
+o	2	1x1	INDEX(_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	INDEX(_xlfn.TAKE(D!A1:A3,2)*2,2)	2
+o	2	1x1	SUM(INDEX(_xlfn.TAKE(D!A1:A3,2),0)*2)	2
+o	2	1x1	INDEX(_xlfn.TAKE(D!A1:A3,2),0)*2	2
+o	2	1x1	SUM(INDEX(_xlfn.TAKE(D!A1:A3,2)*2,0))	8
+o	2	1x1	OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	SUM(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+o	2	1x1	INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,D!V1:V5)	20
+o	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,D!V1:V5))	20
+o	2	1x1	_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2)*1,D!A1:A5,D!V1:V5)	20
+o	2	1x1	_xlfn.XMATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5)	2
+o	2	1x1	SUM(_xlfn.XMATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5))	3
+o	2	1x1	_xlfn.XMATCH(1,_xlfn.TAKE(D!A1:A3,2)*1)	2
+o	2	1x1	_xlfn.XLOOKUP(1,_xlfn.TAKE(D!A1:A3,2)*1,_xlfn.TAKE(D!A1:A3,2)*5)	5
+o	2	1x1	_xlfn.TAKE(_xlfn.TAKE(D!A1:A3,2),-1)	1
+o	2	1x1	_xlfn.TAKE(_xlfn.TAKE(D!A1:A3,2)*2,1)	6
+o	2	1x1	_xlfn.TAKE(_xlfn.TAKE(D!A1:A3,2)*2,-1)	2
+o	2	1x1	_xlfn.DROP(_xlfn.TAKE(D!A1:A3,2),1)	1
+o	2	1x1	_xlfn.TAKE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	SUM(_xlfn.VSTACK(_xlfn.TAKE(D!A1:A3,2),_xlfn.TAKE(D!A1:A3,2)*2))	12
+o	2	1x1	_xlfn.VSTACK(_xlfn.TAKE(D!A1:A3,2),1)	3
+o	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	SUM(_xlfn._xlws.FILTER(_xlfn.TAKE(D!A1:A3,2),_xlfn.TAKE(D!A1:A3,2)>1))	3
+o	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	_xlfn.SEQUENCE(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	SUM(_xlfn.EXPAND(_xlfn.TAKE(D!A1:A3,2),3,1,_xlfn.TAKE(D!A1:A3,2)))	#VALUE!
+o	2	1x1	SUM(_xlfn.CHOOSEROWS(_xlfn.TAKE(D!A1:A3,2)*2,1,2))	8
+o	2	1x1	SUM(_xlfn.CHOOSEROWS(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	5
+o	2	1x1	ROWS(_xlfn.TAKE(D!A1:A3,2))	2
+o	2	1x1	ROWS(_xlfn.TAKE(D!A1:A3,2)*2)	2
+o	2	1x1	ISREF(_xlfn.TAKE(D!A1:A3,2))	TRUE
+o	2	1x1	ISBLANK(_xlfn.TAKE(D!A1:A3,2))	FALSE
+o	2	1x1	N(_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(N(_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	N(_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	SUM(N(_xlfn.TAKE(D!A1:A3,2)*1))	4
+o	2	1x1	T(_xlfn.TAKE(D!A1:A3,2)&"")	'1
+o	2	1x1	TYPE(_xlfn.TAKE(D!A1:A3,2))	64
+o	2	1x1	TYPE(_xlfn.TAKE(D!A1:A3,2)*1)	64
+o	2	1x1	EDATE(_xlfn.TAKE(D!A1:A3,2),1)	#VALUE!
+o	2	1x1	EDATE(_xlfn.TAKE(D!A1:A3,2)*1,1)	32
+o	2	1x1	WEEKNUM(_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	SUM(WEEKNUM(_xlfn.TAKE(D!A1:A3,2)*1))	2
+o	2	1x1	ISEVEN(_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	2	1x1	SUM(--ISEVEN(_xlfn.TAKE(D!A1:A3,2)+1))	2
+o	2	1x1	SUBTOTAL(_xlfn.TAKE(D!A1:A3,2),D!A1:A5)	3
+o	2	1x1	SUM(TRANSPOSE(_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	TRANSPOSE(_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(TRANSPOSE(_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	SUM(MMULT(TRANSPOSE(_xlfn.TAKE(D!A1:A3,2)*1),_xlfn.TAKE(D!A1:A3,2)*1))	10
+o	2	1x1	MMULT(_xlfn.TAKE(D!A1:A3,2)*1,{1})	3
+o	2	1x1	FREQUENCY(_xlfn.TAKE(D!A1:A3,2)*1,2)	1
+o	2	1x1	CORREL(_xlfn.TAKE(D!A1:A3,2)*1,{1;2})	-1
+o	2	1x1	IRR(_xlfn.TAKE(D!A1:A3,2)*{-1;5})	0.66666666666666652
+o	2	1x1	MODE(_xlfn.TAKE(D!A1:A3,2)*0,1)	0
+o	2	1x1	PERCENTILE(_xlfn.TAKE(D!A1:A3,2)*1,1)	3
+o	2	1x1	SUM(PERCENTILE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)/10))	3.6
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),_xlpm.x)	1
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),_xlpm.x*2)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)*2,_xlpm.x)	6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),_xlpm.x*2))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),SUM(_xlpm.x*2))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),ABS(_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	_xlfn.LET(_xlpm.x,1,ABS(_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)*2,SUM(_xlpm.x))	8
+o	2	1x1	ABS(_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),_xlpm.x))	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.TAKE(D!A1:A3,2))	2
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))(_xlfn.TAKE(D!A1:A3,2))	2
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.TAKE(D!A1:A3,2)*2)	6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)*2)(1)	6
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)*2)(1))	8
+o	2	1x1	SUM(_xlfn.MAP(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)))	8
+o	2	1x1	_xlfn.REDUCE(0,_xlfn.TAKE(D!A1:A3,2)*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	8
+o	2	1x1	_xlfn.REDUCE(0,{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlfn.TAKE(D!A1:A3,2)*2)))	8
+o	2	1x1	SUM(D!A1:_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2):D!A3)	6
+o	2	1x1	SUM((_xlfn.TAKE(D!A1:A3,2),D!A3))	6
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2) D!A2:A5)	1
+o	2	1x1	(_xlfn.TAKE(D!A1:A3,2) D!A1:A5)*2	2
+o	2	1x1	SUM((_xlfn.TAKE(D!A1:A3,2) D!A1:A5)*2)	2
+o	2	1x1	SUM((D!A1:_xlfn.TAKE(D!A1:A3,2))*2)	2
+o	2	1x1	(D!A1:_xlfn.TAKE(D!A1:A3,2))*2	2
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)	#VALUE!
+o	9	1x1	(_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)*2	#VALUE!
+o	9	1x1	-_xlfn.TAKE(D!A1:A3,2)	#VALUE!
+o	9	1x1	+_xlfn.TAKE(D!A1:A3,2)	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)%	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)&""	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)>1	#VALUE!
+o	9	1x1	1+_xlfn.TAKE(D!A1:A3,2)	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)*_xlfn.TAKE(D!A1:A3,2)	#VALUE!
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)*D!A1:A3	#VALUE!
+o	9	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*D!A1:A3)	#VALUE!
+o	9	1x1	SUM(D!A1:A3*_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	9	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*{1;2})	5
+o	9	1x1	_xlfn.TAKE(D!A1:A3,2)*{1;2}	#VALUE!
+o	9	1x1	ABS(_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	9	1x1	ABS(_xlfn.TAKE(D!A1:A3,2)*1)	#VALUE!
+o	9	1x1	ABS(ABS(_xlfn.TAKE(D!A1:A3,2)))	#VALUE!
+o	9	1x1	ABS((_xlfn.TAKE(D!A1:A3,2)))	#VALUE!
+o	9	1x1	ROUND(_xlfn.TAKE(D!A1:A3,2),0)	#VALUE!
+o	9	1x1	ROUND(_xlfn.TAKE(D!A1:A3,2)*1,0)	#VALUE!
+o	9	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	8
+o	9	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0)	1
+o	9	1x1	IFERROR(_xlfn.TAKE(D!A1:A3,2),0)	3
+o	9	1x1	ABS(IF(1,_xlfn.TAKE(D!A1:A3,2)))	#VALUE!
+o	9	1x1	INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2))	#VALUE!
+o	9	1x1	COUNTIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	0
+o	2	1x1	_xlfn.TRIMRANGE(D!A1:A6)	1
+o	2	1x1	_xlfn.TRIMRANGE(D!A1:A6)*2	2
+o	2	1x1	ABS(_xlfn.TRIMRANGE(D!A1:A6))	1
+o	2	1x1	ABS(_xlfn.TRIMRANGE(D!A1:A6)*2)	2
+o	2	1x1	SUM(_xlfn.TRIMRANGE(D!A1:A6)*2)	2
+o	2	1x1	SUM(ABS(_xlfn.TRIMRANGE(D!A1:A6)))	1
+o	2	1x1	IFERROR(_xlfn.TRIMRANGE(D!A1:A6),0)	1
+o	2	1x1	SUM(IFERROR(_xlfn.TRIMRANGE(D!A1:A6),0))	1
+o	2	1x1	IF(1,_xlfn.TRIMRANGE(D!A1:A6)*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.TRIMRANGE(D!A1:A6)*2))	2
+o	2	1x1	INDEX(D!V1:V6,_xlfn.TRIMRANGE(D!A1:A6))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.TRIMRANGE(D!A1:A6))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.TRIMRANGE(D!A1:A6)))	4
+o	2	1x1	IF(_xlfn.TRIMRANGE(D!A1:A6)>1,1,0)	0
+o	2	1x1	_xlfn.TAKE(D!V1:W3,2)	#VALUE!
+o	2	1x1	_xlfn.TAKE(D!V1:W3,2)*2	#VALUE!
+o	2	1x1	ABS(_xlfn.TAKE(D!V1:W3,2))	#VALUE!
+o	2	1x1	ABS(_xlfn.TAKE(D!V1:W3,2)*2)	#VALUE!
+o	2	1x1	SUM(_xlfn.TAKE(D!V1:W3,2)*2)	90
+o	2	1x1	SUM(ABS(_xlfn.TAKE(D!V1:W3,2)))	45
+o	2	1x1	IFERROR(_xlfn.TAKE(D!V1:W3,2),0)	10
+o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!V1:W3,2),0))	10
+o	2	1x1	IF(1,_xlfn.TAKE(D!V1:W3,2)*2)	20
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!V1:W3,2)*2))	90
+o	2	1x1	INDEX(D!V1:V6,_xlfn.TAKE(D!V1:W3,2))	#VALUE!
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!V1:W3,2))	0
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!V1:W3,2)))	0
+o	2	1x1	IF(_xlfn.TAKE(D!V1:W3,2)>1,1,0)	1
+o	2	1x1	_xlfn.TAKE(D!V1:W3,2,1)	20
+o	2	1x1	_xlfn.TAKE(D!V1:W3,2,1)*2	40
+o	2	1x1	ABS(_xlfn.TAKE(D!V1:W3,2,1))	20
+o	2	1x1	ABS(_xlfn.TAKE(D!V1:W3,2,1)*2)	40
+o	2	1x1	SUM(_xlfn.TAKE(D!V1:W3,2,1)*2)	60
+o	2	1x1	SUM(ABS(_xlfn.TAKE(D!V1:W3,2,1)))	30
+o	2	1x1	IFERROR(_xlfn.TAKE(D!V1:W3,2,1),0)	10
+o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!V1:W3,2,1),0))	10
+o	2	1x1	IF(1,_xlfn.TAKE(D!V1:W3,2,1)*2)	20
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!V1:W3,2,1)*2))	60
+o	2	1x1	INDEX(D!V1:V6,_xlfn.TAKE(D!V1:W3,2,1))	#REF!
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!V1:W3,2,1))	0
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!V1:W3,2,1)))	0
+o	2	1x1	IF(_xlfn.TAKE(D!V1:W3,2,1)>1,1,0)	1
+o	2	1x1	_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)	#VALUE!
+o	2	1x1	_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)*2	#VALUE!
+o	2	1x1	ABS(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3))	#VALUE!
+o	2	1x1	ABS(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)*2)	#VALUE!
+o	2	1x1	SUM(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)*2)	56
+o	2	1x1	SUM(ABS(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)))	28
+o	2	1x1	IFERROR(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3),0)	20
+o	2	1x1	SUM(IFERROR(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3),0))	20
+o	2	1x1	IF(1,_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)*2)	40
+o	2	1x1	SUM(IF(1,_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)*2))	56
+o	2	1x1	INDEX(D!V1:V6,_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3))	#VALUE!
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3))	0
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)))	0
+o	2	1x1	IF(_xlfn.XLOOKUP(20,D!V1:V3,D!V1:W3)>1,1,0)	1
+o	2	1x1	_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)	1
+o	2	1x1	_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)*2	2
+o	2	1x1	ABS(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3))	1
+o	2	1x1	ABS(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)*2)	2
+o	2	1x1	SUM(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)*2)	12
+o	2	1x1	SUM(ABS(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)))	6
+o	2	1x1	IFERROR(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3),0)	3
+o	2	1x1	SUM(IFERROR(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3),0))	3
+o	2	1x1	IF(1,_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)*2)	6
+o	2	1x1	SUM(IF(1,_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)*2))	12
+o	2	1x1	INDEX(D!V1:V6,_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)))	9
+o	2	1x1	IF(_xlfn.XLOOKUP(9,D!V1:V3,D!V1:W3,D!A1:A3)>1,1,0)	1
+o	2	1x1	INDEX(D!V1:W3,0,2)	8
+o	2	1x1	INDEX(D!V1:W3,0,2)*2	16
+o	2	1x1	ABS(INDEX(D!V1:W3,0,2))	8
+o	2	1x1	ABS(INDEX(D!V1:W3,0,2)*2)	16
+o	2	1x1	SUM(INDEX(D!V1:W3,0,2)*2)	16
+o	2	1x1	SUM(ABS(INDEX(D!V1:W3,0,2)))	8
+o	2	1x1	IFERROR(INDEX(D!V1:W3,0,2),0)	8
+o	2	1x1	SUM(IFERROR(INDEX(D!V1:W3,0,2),0))	8
+o	2	1x1	IF(1,INDEX(D!V1:W3,0,2)*2)	16
+o	2	1x1	SUM(IF(1,INDEX(D!V1:W3,0,2)*2))	16
+o	2	1x1	INDEX(D!V1:V6,INDEX(D!V1:W3,0,2))	#REF!
+o	2	1x1	COUNTIF(D!A1:A5,">"&INDEX(D!V1:W3,0,2))	0
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&INDEX(D!V1:W3,0,2)))	0
+o	2	1x1	IF(INDEX(D!V1:W3,0,2)>1,1,0)	1
+o	2	1x1	OFFSET(D!A1,0,0,2)	1
+o	2	1x1	OFFSET(D!A1,0,0,2)*2	2
+o	2	1x1	ABS(OFFSET(D!A1,0,0,2))	1
+o	2	1x1	ABS(OFFSET(D!A1,0,0,2)*2)	2
+o	2	1x1	SUM(OFFSET(D!A1,0,0,2)*2)	2
+o	2	1x1	SUM(ABS(OFFSET(D!A1,0,0,2)))	1
+o	2	1x1	IFERROR(OFFSET(D!A1,0,0,2),0)	1
+o	2	1x1	SUM(IFERROR(OFFSET(D!A1,0,0,2),0))	1
+o	2	1x1	IF(1,OFFSET(D!A1,0,0,2)*2)	2
+o	2	1x1	SUM(IF(1,OFFSET(D!A1,0,0,2)*2))	2
+o	2	1x1	INDEX(D!V1:V6,OFFSET(D!A1,0,0,2))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&OFFSET(D!A1,0,0,2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&OFFSET(D!A1,0,0,2)))	4
+o	2	1x1	IF(OFFSET(D!A1,0,0,2)>1,1,0)	0
+o	2	1x1	INDIRECT("D!A1:A2")	1
+o	2	1x1	INDIRECT("D!A1:A2")*2	2
+o	2	1x1	ABS(INDIRECT("D!A1:A2"))	1
+o	2	1x1	ABS(INDIRECT("D!A1:A2")*2)	2
+o	2	1x1	SUM(INDIRECT("D!A1:A2")*2)	2
+o	2	1x1	SUM(ABS(INDIRECT("D!A1:A2")))	1
+o	2	1x1	IFERROR(INDIRECT("D!A1:A2"),0)	1
+o	2	1x1	SUM(IFERROR(INDIRECT("D!A1:A2"),0))	1
+o	2	1x1	IF(1,INDIRECT("D!A1:A2")*2)	2
+o	2	1x1	SUM(IF(1,INDIRECT("D!A1:A2")*2))	2
+o	2	1x1	INDEX(D!V1:V6,INDIRECT("D!A1:A2"))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&INDIRECT("D!A1:A2"))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&INDIRECT("D!A1:A2")))	4
+o	2	1x1	IF(INDIRECT("D!A1:A2")>1,1,0)	0
+o	2	1x1	CHOOSE(1,D!A1:A2)	1
+o	2	1x1	CHOOSE(1,D!A1:A2)*2	2
+o	2	1x1	ABS(CHOOSE(1,D!A1:A2))	1
+o	2	1x1	ABS(CHOOSE(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(CHOOSE(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(ABS(CHOOSE(1,D!A1:A2)))	1
+o	2	1x1	IFERROR(CHOOSE(1,D!A1:A2),0)	1
+o	2	1x1	SUM(IFERROR(CHOOSE(1,D!A1:A2),0))	1
+o	2	1x1	IF(1,CHOOSE(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(IF(1,CHOOSE(1,D!A1:A2)*2))	2
+o	2	1x1	INDEX(D!V1:V6,CHOOSE(1,D!A1:A2))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&CHOOSE(1,D!A1:A2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&CHOOSE(1,D!A1:A2)))	4
+o	2	1x1	IF(CHOOSE(1,D!A1:A2)>1,1,0)	0
+o	2	1x1	IF(1,D!A1:A2)	1
+o	2	1x1	IF(1,D!A1:A2)*2	2
+o	2	1x1	ABS(IF(1,D!A1:A2))	1
+o	2	1x1	ABS(IF(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(IF(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(ABS(IF(1,D!A1:A2)))	1
+o	2	1x1	IFERROR(IF(1,D!A1:A2),0)	1
+o	2	1x1	SUM(IFERROR(IF(1,D!A1:A2),0))	1
+o	2	1x1	IF(1,IF(1,D!A1:A2)*2)	2
+o	2	1x1	SUM(IF(1,IF(1,D!A1:A2)*2))	2
+o	2	1x1	INDEX(D!V1:V6,IF(1,D!A1:A2))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&IF(1,D!A1:A2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&IF(1,D!A1:A2)))	4
+o	2	1x1	IF(IF(1,D!A1:A2)>1,1,0)	0
+o	2	1x1	_xlfn._xlws.SORT(D!A1:A3)	1
+o	2	1x1	_xlfn._xlws.SORT(D!A1:A3)*2	2
+o	2	1x1	ABS(_xlfn._xlws.SORT(D!A1:A3))	1
+o	2	1x1	ABS(_xlfn._xlws.SORT(D!A1:A3)*2)	2
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3)*2)	12
+o	2	1x1	SUM(ABS(_xlfn._xlws.SORT(D!A1:A3)))	6
+o	2	1x1	IFERROR(_xlfn._xlws.SORT(D!A1:A3),0)	1
+o	2	1x1	SUM(IFERROR(_xlfn._xlws.SORT(D!A1:A3),0))	1
+o	2	1x1	IF(1,_xlfn._xlws.SORT(D!A1:A3)*2)	2
+o	2	1x1	SUM(IF(1,_xlfn._xlws.SORT(D!A1:A3)*2))	12
+o	2	1x1	INDEX(D!V1:V6,_xlfn._xlws.SORT(D!A1:A3))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn._xlws.SORT(D!A1:A3))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn._xlws.SORT(D!A1:A3)))	9
+o	2	1x1	IF(_xlfn._xlws.SORT(D!A1:A3)>1,1,0)	0
+o	2	1x1	_xlfn.CHOOSEROWS(D!A1:A3,2,1)	1
+o	2	1x1	_xlfn.CHOOSEROWS(D!A1:A3,2,1)*2	2
+o	2	1x1	ABS(_xlfn.CHOOSEROWS(D!A1:A3,2,1))	1
+o	2	1x1	ABS(_xlfn.CHOOSEROWS(D!A1:A3,2,1)*2)	2
+o	2	1x1	SUM(_xlfn.CHOOSEROWS(D!A1:A3,2,1)*2)	8
+o	2	1x1	SUM(ABS(_xlfn.CHOOSEROWS(D!A1:A3,2,1)))	4
+o	2	1x1	IFERROR(_xlfn.CHOOSEROWS(D!A1:A3,2,1),0)	1
+o	2	1x1	SUM(IFERROR(_xlfn.CHOOSEROWS(D!A1:A3,2,1),0))	1
+o	2	1x1	IF(1,_xlfn.CHOOSEROWS(D!A1:A3,2,1)*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.CHOOSEROWS(D!A1:A3,2,1)*2))	8
+o	2	1x1	INDEX(D!V1:V6,_xlfn.CHOOSEROWS(D!A1:A3,2,1))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.CHOOSEROWS(D!A1:A3,2,1))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.CHOOSEROWS(D!A1:A3,2,1)))	6
+o	2	1x1	IF(_xlfn.CHOOSEROWS(D!A1:A3,2,1)>1,1,0)	0
+o	2	1x1	_xlfn.SWITCH(1,1,D!A1:A2)	1
+o	2	1x1	_xlfn.SWITCH(1,1,D!A1:A2)*2	2
+o	2	1x1	ABS(_xlfn.SWITCH(1,1,D!A1:A2))	1
+o	2	1x1	ABS(_xlfn.SWITCH(1,1,D!A1:A2)*2)	2
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,D!A1:A2)*2)	8
+o	2	1x1	SUM(ABS(_xlfn.SWITCH(1,1,D!A1:A2)))	4
+o	2	1x1	IFERROR(_xlfn.SWITCH(1,1,D!A1:A2),0)	3
+o	2	1x1	SUM(IFERROR(_xlfn.SWITCH(1,1,D!A1:A2),0))	3
+o	2	1x1	IF(1,_xlfn.SWITCH(1,1,D!A1:A2)*2)	6
+o	2	1x1	SUM(IF(1,_xlfn.SWITCH(1,1,D!A1:A2)*2))	8
+o	2	1x1	INDEX(D!V1:V6,_xlfn.SWITCH(1,1,D!A1:A2))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.SWITCH(1,1,D!A1:A2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.SWITCH(1,1,D!A1:A2)))	6
+o	2	1x1	IF(_xlfn.SWITCH(1,1,D!A1:A2)>1,1,0)	1
+o	2	1x1	Tk	1
+o	2	1x1	Tk*2	2
+o	2	1x1	ABS(Tk)	1
+o	2	1x1	ABS(Tk*2)	2
+o	2	1x1	SUM(Tk*2)	2
+o	2	1x1	SUM(ABS(Tk))	1
+o	2	1x1	IFERROR(Tk,0)	1
+o	2	1x1	SUM(IFERROR(Tk,0))	1
+o	2	1x1	IF(1,Tk*2)	2
+o	2	1x1	SUM(IF(1,Tk*2))	2
+o	2	1x1	INDEX(D!V1:V6,Tk)	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&Tk)	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&Tk))	4
+o	2	1x1	IF(Tk>1,1,0)	0
+o	2	1x1	Ab	3
+o	2	1x1	Ab*2	6
+o	2	1x1	ABS(Ab)	3
+o	2	1x1	ABS(Ab*2)	6
+o	2	1x1	SUM(Ab*2)	6
+o	2	1x1	SUM(ABS(Ab))	3
+o	2	1x1	IFERROR(Ab,0)	3
+o	2	1x1	SUM(IFERROR(Ab,0))	3
+o	2	1x1	IF(1,Ab*2)	6
+o	2	1x1	SUM(IF(1,Ab*2))	6
+o	2	1x1	INDEX(D!V1:V6,Ab)	30
+o	2	1x1	COUNTIF(D!A1:A5,">"&Ab)	2
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&Ab))	2
+o	2	1x1	IF(Ab>1,1,0)	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)	1
+o	2	1x1	_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)*2	2
+o	2	1x1	ABS(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x))	1
+o	2	1x1	ABS(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)*2)	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)*2)	2
+o	2	1x1	SUM(ABS(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)))	1
+o	2	1x1	IFERROR(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x),0)	1
+o	2	1x1	SUM(IFERROR(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x),0))	1
+o	2	1x1	IF(1,_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)*2))	2
+o	2	1x1	INDEX(D!V1:V6,_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)))	4
+o	2	1x1	IF(_xlfn.LET(_xlpm.x,D!A1:A2,_xlpm.x)>1,1,0)	0
+o	2	1x1	(D!A1:INDEX(D!A1:A5,2))	1
+o	2	1x1	(D!A1:INDEX(D!A1:A5,2))*2	2
+o	2	1x1	ABS((D!A1:INDEX(D!A1:A5,2)))	1
+o	2	1x1	ABS((D!A1:INDEX(D!A1:A5,2))*2)	2
+o	2	1x1	SUM((D!A1:INDEX(D!A1:A5,2))*2)	2
+o	2	1x1	SUM(ABS((D!A1:INDEX(D!A1:A5,2))))	1
+o	2	1x1	IFERROR((D!A1:INDEX(D!A1:A5,2)),0)	1
+o	2	1x1	SUM(IFERROR((D!A1:INDEX(D!A1:A5,2)),0))	1
+o	2	1x1	IF(1,(D!A1:INDEX(D!A1:A5,2))*2)	2
+o	2	1x1	SUM(IF(1,(D!A1:INDEX(D!A1:A5,2))*2))	2
+o	2	1x1	INDEX(D!V1:V6,(D!A1:INDEX(D!A1:A5,2)))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&(D!A1:INDEX(D!A1:A5,2)))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&(D!A1:INDEX(D!A1:A5,2))))	4
+o	2	1x1	IF((D!A1:INDEX(D!A1:A5,2))>1,1,0)	0
+o	2	1x1	D!A1:INDEX(D!A1:A5,2)	1
+o	2	1x1	D!A1:INDEX(D!A1:A5,2)*2	2
+o	2	1x1	ABS(D!A1:INDEX(D!A1:A5,2))	1
+o	2	1x1	ABS(D!A1:INDEX(D!A1:A5,2)*2)	2
+o	2	1x1	SUM(D!A1:INDEX(D!A1:A5,2)*2)	2
+o	2	1x1	SUM(ABS(D!A1:INDEX(D!A1:A5,2)))	1
+o	2	1x1	IFERROR(D!A1:INDEX(D!A1:A5,2),0)	1
+o	2	1x1	SUM(IFERROR(D!A1:INDEX(D!A1:A5,2),0))	1
+o	2	1x1	IF(1,D!A1:INDEX(D!A1:A5,2)*2)	2
+o	2	1x1	SUM(IF(1,D!A1:INDEX(D!A1:A5,2)*2))	2
+o	2	1x1	INDEX(D!V1:V6,D!A1:INDEX(D!A1:A5,2))	10
+o	2	1x1	COUNTIF(D!A1:A5,">"&D!A1:INDEX(D!A1:A5,2))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&D!A1:INDEX(D!A1:A5,2)))	4
+o	2	1x1	IF(D!A1:INDEX(D!A1:A5,2)>1,1,0)	0
+o	2	1x1	IF({1;0},D!V1:V3,0)	20
+o	2	1x1	IF({1;0},D!V1:V3,0)*2	40
+o	2	1x1	ABS(IF({1;0},D!V1:V3,0))	20
+o	2	1x1	IF({1,0},D!A1:A3,D!V1:V3)	1
+o	2	1x1	IF({0;1},D!V1:V3,D!A1:A3)	1
+o	2	1x1	IF({1;0},(D!V1:V3),0)	20
+o	2	1x1	IF({1;0},INDEX(D!V1:V3,0),0)	20
+o	2	1x1	IF({1;0},OFFSET(D!V1,0,0,3),0)	20
+o	2	1x1	IF({1;0},D!V1:V3*2,0)	40
+o	2	1x1	IF({1;0},_xlfn.TAKE(D!A1:A3,2),0)	1
+o	2	1x1	IF({1;0},_xlfn.TAKE(D!A1:A3,2)*2,0)	6
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,INDEX(D!V1:V3,0),0)	20
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V3*2,0)	40
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1,0)	10
+o	2	1x1	SUM(IF({1;0},D!V1:V3,0)*2)	40
+o	2	1x1	SUM(ABS(IF({1;0},D!V1:V3,0)))	20
+o	2	1x1	IFERROR(IF({1;0},D!V1:V3,0),0)	20
+o	2	1x1	IF(1,IF({1;0},D!V1:V3,0))	10
+o	2	1x1	SUM(IF(1,IF({1;0;1},D!V1:V3,0)))	40
+o	2	1x1	_xlfn.LET(_xlpm.x,IF({1;0},D!V1:V3,0),_xlpm.x)	10
+o	2	1x1	_xlfn.LET(_xlpm.x,1,IF({1;0},D!V1:V3,0))	10
+o	2	1x1	VLOOKUP(IF({1;0},D!H1:H3,0),D!H1:I6,2)	5
+o	2	1x1	CHOOSE({1,2},D!A1:A3,D!V1:V3)	1
+o	2	1x1	CHOOSE({2;1},D!A1:A3,D!V1:V3)	20
+o	2	1x1	CHOOSE({1;2},D!V1:V3,0)*2	40
+o	2	1x1	_xlfn.IFS({TRUE;FALSE},D!V1:V3,TRUE,0)	10
+o	2	1x1	_xlfn.IFS({TRUE;FALSE},D!V1:V3,TRUE,0)*2	20
+o	2	1x1	_xlfn.SWITCH({1;2},1,D!V1:V3,0)	10
+o	2	1x1	_xlfn.SWITCH({1;2},1,D!V1:V3,0)*2	20
+o	2	1x1	IFERROR({#N/A;1},D!V1:V3)	20
+o	2	1x1	SUM(IFERROR({#N/A;#N/A;1},D!V1:V3))	20
+o	2	1x1	IFERROR(1/(_xlfn.TAKE(D!A1:A3,2)-3),D!V1:V3)	20
+o	2	1x1	_xlfn.IFNA({#N/A;1},D!V1:V3)	20
+o	2	1x1	_xlfn.IFS(1,D!A1:A3)	1
+o	2	1x1	_xlfn.IFS(1,D!A1:A3)*2	2
+o	2	1x1	SUM(_xlfn.IFS(1,D!A1:A3)*2)	12
+o	2	1x1	SUM(ABS(_xlfn.IFS(1,D!A1:A3)))	6
+o	2	1x1	IFERROR(_xlfn.IFS(1,D!A1:A3),0)	3
+o	2	1x1	SUM(_xlfn.IFS(1,_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	SUM(_xlfn.SWITCH(1,2,0,D!A1:A3)*2)	12
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,INDEX(D!A1:A3,0))*2)	12
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,IF(1,D!A1:A3))*2)	12
+o	2	1x1	IF(1,_xlfn.SWITCH(1,1,D!A1:A3))	1
+o	2	1x1	SUM(IF(1,_xlfn.SWITCH(1,1,D!A1:A3))*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.TAKE(D!A1:A3,2)*2)*3)	18
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0)*2)	2
+o	2	1x1	SUM(CHOOSE(1,_xlfn.TAKE(D!A1:A3,2)*2)*3)	18
+o	2	1x1	SUM(INDEX(_xlfn.TAKE(D!A1:A3,2)*2,0)*3)	18
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)*2)*3)	24
+o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!A1:A3,2)*2,0)*3)	18
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)*2)*3)	18
+o	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)*1))	10
+o	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)))	10
+o	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)*1))	10
+o	2	1x1	SUM(VLOOKUP(_xlfn.TAKE(D!A1:A3,2)*1,D!H1:I6,2))	9
+o	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:I6,2))	9
+o	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.TAKE(D!A1:A3,2)*1,D!H1:I6,2))	9
+o	2	1x1	SUM(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2)*1,0))	1
+o	2	1x1	SUM(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2)*1))	3
+o	2	1x1	SUM(SUBTOTAL(9,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	6
+o	2	1x1	SUMPRODUCT(SUBTOTAL(9,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	6
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)*1))	3
+o	2	1x1	SUM(_xlfn.DROP(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)*1))	12
+o	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.TAKE(D!A1:A3,2)*1))	1
+o	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2)*1,D!A1:A5,D!V1:V5))	20
+o	2	1x1	SUMPRODUCT(_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,D!V1:V5))	20
+o	2	1x1	SUM(EDATE(_xlfn.TAKE(D!A1:A3,2)*1,1))	66
+o	2	1x1	SUM(EDATE(_xlfn.TAKE(D!A1:A3,2),1))	#VALUE!
+o	2	1x1	SUM(--ISEVEN(_xlfn.TAKE(D!A1:A3,2)))	#VALUE!
+o	2	1x1	HYPERLINK(_xlfn.TAKE(D!A1:A3,2)*1,_xlfn.TAKE(D!A1:A3,2)*1)	3
+o	2	1x1	SUM(HYPERLINK("x",_xlfn.TAKE(D!A1:A3,2)*1))	3
+o	2	1x1	HYPERLINK("x",_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(_xlfn.EXPAND(_xlfn.TAKE(D!A1:A3,2),3,1,0))	4
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,_xlfn.TAKE(D!A1:A3,2)*0+1))	6
+o	2	1x1	SUM(SUM(_xlfn.TAKE(D!A1:A3,2))*_xlfn.TAKE(D!A1:A3,2))	16
+o	2	1x1	SUM(--NOT(_xlfn.TAKE(D!A1:A3,2)))	0
+o	2	1x1	SUM(--(_xlfn.TAKE(D!A1:A3,2)=1))	1
+o	2	1x1	SUM(ROUND(_xlfn.TAKE(D!A1:A3,2),_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	SUM(MOD(_xlfn.TAKE(D!A1:A3,2)*2,_xlfn.TAKE(D!A1:A3,2)+1))	2
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)^2)	10
+o	2	1x1	SUM((_xlfn.TAKE(D!A1:A3,2)*2))	8
+o	2	1x1	SUM(-(_xlfn.TAKE(D!A1:A3,2)))	-4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*_xlfn.SWITCH(1,1,D!V1:V2))	50
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)%)	0.04
+o	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.TAKE(D!A1:A3,2)*1,1)	3
+o	2	1x1	_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.TAKE(D!A1:A3,2))	5
+o	2	1x1	SUM(_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.TAKE(D!A1:A3,2)))	5
+o	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.TAKE(D!A1:A3,2)/(_xlfn.TAKE(D!A1:A3,2)>1),1)	3
+o	2	1x1	COUNT(_xlfn.TAKE(D!A1:A3,2)>1)	0
+o	2	1x1	COUNTA(_xlfn.TAKE(D!A1:A3,2)&"")	2
+o	2	1x1	SUMPRODUCT(--(_xlfn.TAKE(D!A1:A3,2)>1),_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUMPRODUCT(ABS(_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	SUMPRODUCT(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0))	1
+o	2	1x1	SUMPRODUCT(IF(1,_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	SUMPRODUCT(D!A1:A2*_xlfn.TAKE(D!A1:A3,2))	10
+o	2	1x1	MATCH(TRUE,_xlfn.TAKE(D!A1:A3,2)>2,0)	1
+o	2	1x1	MATCH(1,(_xlfn.TAKE(D!A1:A3,2)=1)*(D!V1:V2=20),0)	2
+o	2	1x1	_xlfn.XMATCH(1,(_xlfn.TAKE(D!A1:A3,2)=1)*1)	2
+o	2	1x1	_xlfn.XLOOKUP(1,(_xlfn.TAKE(D!A1:A3,2)=1)*1,D!V1:V2)	20
+o	2	1x1	LOOKUP(2,1/(_xlfn.TAKE(D!A1:A3,2)=1),_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	LOOKUP(2,1/(_xlfn.TAKE(D!A1:A3,2)>0),D!V1:V2)	20
+o	2	1x1	SUM(_xlfn._xlws.FILTER(D!V1:V2,_xlfn.TAKE(D!A1:A3,2)>1))	10
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),""))	'3
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,ABS(_xlfn.TAKE(D!A1:A3,2)))	'3,1
+o	2	1x1	_xlfn.CONCAT(_xlfn.TAKE(D!A1:A3,2)&"-")	'3-1-
+o	2	1x1	ROWS(IF(1,_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	ROWS(ABS(_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	TYPE(ABS(_xlfn.TAKE(D!A1:A3,2)))	64
+o	2	1x1	TYPE(-_xlfn.TAKE(D!A1:A3,2))	64
+o	2	1x1	TYPE(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))	1
+o	2	1x1	ISREF(IF(1,_xlfn.TAKE(D!A1:A3,2)))	TRUE
+o	2	1x1	N(-_xlfn.TAKE(D!A1:A3,2))	-1
+o	2	1x1	N(ABS(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))	#VALUE!	kept
+o	2	1x1	SUM(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2)))	8
+o	2	1x1	N(IF(1,_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	ISERROR(MATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,0))	FALSE
+o	2	1x1	SUM(--ISNUMBER(MATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,0)))	2
+o	2	1x1	IF(ISNUMBER(MATCH(_xlfn.TAKE(D!A1:A3,2),D!H1:H6,0)),1,0)	1
+o	2	1x1	IFERROR(MATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,0),0)	1
+o	2	1x1	IFERROR(VLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:I6,2),0)	9
+o	2	1x1	IFERROR(VLOOKUP(_xlfn.TAKE(D!A1:A3,2)*1,D!H1:I6,2),0)	9
+o	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)),0)	10
+o	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.TAKE(D!A1:A3,2)*1),0)	10
+o	2	1x1	IFERROR(_xlfn.XLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!A1:A5,D!V1:V5),0)	20
+o	2	1x1	IFERROR(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0),0)	5	kept
+o	2	1x1	_xlfn.IFNA(_xlfn.XMATCH(_xlfn.TAKE(D!A1:A3,2),D!A1:A5),0)	1
+o	2	1x1	IFERROR(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2)),0)	2
+o	2	1x1	IF(COUNTIF(D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2))=4,1,0)	0
+o	2	1x1	IF(VLOOKUP(_xlfn.TAKE(D!A1:A3,2),D!H1:I6,2)=9,1,0)	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)=1,"a","b")	'b
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)=3,"a","b")	'a
+o	2	1x1	IF(NOT(_xlfn.TAKE(D!A1:A3,2)=3),"a","b")	'b
+o	2	1x1	IF(OR(_xlfn.TAKE(D!A1:A3,2)=1),1,0)	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2),1,0)	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)*0,1,0)	0
+o	2	1x1	IF(SUM(_xlfn.TAKE(D!A1:A3,2))>3,1,0)	1
+o	2	1x1	IF(IF(1,_xlfn.TAKE(D!A1:A3,2))>1,1,0)	0
+o	2	1x1	IF(IFERROR(_xlfn.TAKE(D!A1:A3,2),0)>1,1,0)	1
+o	2	1x1	IF(D!A1:A3>1,_xlfn.TAKE(D!A1:A3,2),0)	0
+o	2	1x1	IF(D!A1:A3>1,_xlfn.TAKE(D!A1:A3,2)*2,_xlfn.TAKE(D!A1:A3,2)*3)	9
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),IF(_xlpm.x>1,1,0))	0
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),SUM(_xlpm.x))	4
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),ROWS(_xlpm.x))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2),_xlpm.x+_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.TAKE(D!A1:A3,2),_xlpm.x*2)	-6
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.TAKE(D!A1:A3,2),SUM(_xlpm.x))	-4
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.TAKE(D!A1:A3,2),_xlpm.x*2))	-6
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.TAKE(D!A1:A3,2),ABS(_xlpm.x))	3
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.TAKE(D!A1:A3,2),ABS(_xlpm.x)))	3
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)>1,IF(_xlpm.x,1,0))	1
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.TAKE(D!A1:A3,2)>1,IF(_xlpm.x,1,0)))	1
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.TAKE(D!A1:A3,2))))	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.TAKE(D!A1:A3,2)*1)))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,ABS(_xlfn.TAKE(D!A1:A3,2)),_xlpm.x)	3
+o	2	1x1	_xlfn.LET(_xlpm.x,IF(1,_xlfn.TAKE(D!A1:A3,2)),_xlpm.x*2)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,1,IF(1,_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2))*2	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2))*2)	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2)*2)*3)	18
+o	2	1x1	_xlfn.LET(_xlpm.x,1,SUM(_xlfn.TAKE(D!A1:A3,2)*2)+1)	9
+o	2	1x1	SUM(_xlfn.BYROW(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r))))	4
+o	2	1x1	_xlfn.BYROW(_xlfn.TAKE(D!A1:A3,2)*2,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	6
+o	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,SUM(_xlfn.TAKE(D!A1:A3,2)*2))))	16
+o	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,INDEX(_xlfn.TAKE(D!A1:A3,2)*2,_xlpm.r))))	8
+o	2	1x1	_xlfn.SCAN(0,_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	3
+o	2	1x1	SUM(_xlfn.MAP({1;2},_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,SUM(_xlfn.TAKE(D!A1:A3,2)*_xlpm.y))(_xlpm.x))))	12
+o	2	1x1	SUM(ROW(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	SUM(ROW(_xlfn.TAKE(D!A1:A3,2))*1)	1
+o	2	1x1	ROW(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	AREAS(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	COUNTIF(_xlfn.TAKE(D!A1:A3,2),">1")	1
+o	2	1x1	COUNTBLANK(_xlfn.TAKE(D!A1:A3,2))	0
+o	2	1x1	SUBTOTAL(9,_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	RANK(1,_xlfn.TAKE(D!A1:A3,2))	2
+o	2	1x1	SUM(TRANSPOSE(_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	SUM(MMULT(_xlfn.TAKE(D!A1:A3,2)*1,{1})*2)	8
+o	2	1x1	SUM(FREQUENCY(_xlfn.TAKE(D!A1:A3,2)*1,2)*2)	4
+o	2	1x1	COUNTIF(D!A1:A5,_xlfn.TAKE(D!A1:A3,2)*1)	1
+o	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2))	130
+o	2	1x1	SUM(SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.TAKE(D!A1:A3,2)))	220
+o	2	1x1	SUM(_xlfn.TAKE(_xlfn.TAKE(D!A1:A3,2)*2,1)*3)	18
+o	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.TAKE(D!A1:A3,2))*2)	8
+o	2	1x1	_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2)*2)	2
+o	2	1x1	_xlfn.UNIQUE(_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*_xlfn.TAKE(D!A1:A3,2):_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	TkDbl	6
+o	2	1x1	TkDbl*2	12
+o	2	1x1	ABS(TkDbl)	6
+o	2	1x1	SUM(TkDbl*2)	12
+o	2	1x1	IFERROR(TkDbl,0)	6
+o	2	1x1	SUM(IFERROR(TkDbl,0))	6
+o	2	1x1	IF(1,TkDbl)	6
+o	2	1x1	IF(1,TkDbl*2)	12
+o	2	1x1	SUM(IF(1,TkDbl*2))	12
+o	2	1x1	SUM(TkDbl)	8
+o	9	1x1	IF({1;0},D!V1:V3,0)	#VALUE!
+o	9	1x1	CHOOSE({1;2},D!V1:V3,0)	#VALUE!
+o	9	1x1	_xlfn.IFS({TRUE;FALSE},D!V1:V3,TRUE,0)	10
+o	9	1x1	_xlfn.SWITCH({1;2},1,D!V1:V3,0)	10
+o	9	1x1	_xlfn.SWITCH(1,1,D!V1:V3)	#VALUE!
+o	2	1x1	IF(1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	IF(1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	5	kept
+o	2	1x1	SUM(IF(1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	1
+a	2	1x1	SUM(IF(1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	5	kept
+o	2	1x1	SUM(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)*1)	5	kept
+a	2	1x1	SUM(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)*1)	#VALUE!	kept
+o	2	1x1	SUM(ABS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	5	kept
+a	2	1x1	SUM(ABS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	#VALUE!	kept
+o	2	1x1	ABS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	ABS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	5	kept
+o	2	1x1	SUBTOTAL(9,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	SUBTOTAL(9,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	5
+o	2	1x1	SUM(N(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	6
+a	2	1x1	SUM(N(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	6
+o	2	1x1	N(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	N(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	5
+o	2	1x1	IFERROR(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2)),0)	2	kept
+a	2	1x1	IFERROR(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2)),0)	2	kept
+o	2	1x1	SUM(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2))*1)	2	kept
+a	2	1x1	SUM(INDIRECT("D!A"&_xlfn.TAKE(D!A1:A3,2))*1)	#VALUE!	kept
+o	2	1x1	ROWS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1	kept
+a	2	1x1	ROWS(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1	kept
+o	2	1x1	SUM(COUNTIF(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0),">0"))	2
+a	2	1x1	SUM(COUNTIF(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0),">0"))	2
+o	2	1x1	COUNTIF(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0),">1")	0
+a	2	1x1	COUNTIF(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0),">1")	1
+o	2	1x1	_xlfn.LET(_xlpm.x,1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,1,OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	5	kept
+o	2	1x1	SUMPRODUCT(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	0	kept
+a	2	1x1	SUMPRODUCT(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0))	0	kept
+o	2	1x1	MAX(OFFSET(D!A1,0,0,_xlfn.TAKE(D!A1:A3,2)))	3
+a	2	1x1	MAX(OFFSET(D!A1,0,0,_xlfn.TAKE(D!A1:A3,2)))	3	kept
+o	2	1x1	SUM(OFFSET(D!A1,0,0,_xlfn.TAKE(D!A1:A3,2)))	3
+a	2	1x1	SUM(OFFSET(D!A1,0,0,_xlfn.TAKE(D!A1:A3,2)))	6	kept
+o	2	1x1	SUM(_xlfn.VSTACK(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	1	kept
+a	2	1x1	SUM(_xlfn.VSTACK(OFFSET(D!A1,_xlfn.TAKE(D!A1:A3,2),0)))	5	kept
+o	2	1x1	_xlfn.SINGLE(IF({1;0},D!V1:V3,0))	10
+a	2	1x1	_xlfn.SINGLE(IF({1;0},D!V1:V3,0))	10
+o	2	1x1	SUM(_xlfn.SINGLE(IF({1;0},D!V1:V3,0)))	10
+a	2	1x1	SUM(_xlfn.SINGLE(IF({1;0},D!V1:V3,0)))	10
+o	2	1x1	_xlfn.SINGLE(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V3,0))	10
+a	2	1x1	_xlfn.SINGLE(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V3,0))	10
+o	2	1x1	_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2)&"",",")	'1
+a	2	1x1	_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2)&"",",")	'3
+o	2	1x1	_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2),",")	'1
+a	2	1x1	_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2),",")	'3
+o	2	1x1	SUM(--_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2)&"",","))	1
+a	2	1x1	SUM(--_xlfn.TEXTSPLIT(_xlfn.TAKE(D!A1:A3,2)&"",","))	3
+o	2	1x1	_xlfn.CONCAT(_xlfn.TEXTSPLIT("a1b3c",_xlfn.TAKE(D!A1:A3,2)&""))	'abc
+a	2	1x1	_xlfn.CONCAT(_xlfn.TEXTSPLIT("a1b3c",_xlfn.TAKE(D!A1:A3,2)&""))	'abc
+o	2	1x1	_xlfn.CONCAT(_xlfn.TEXTSPLIT("a1b3c",_xlfn.TAKE(D!A1:A3,2))&"-")	'a-b-c-
+a	2	1x1	_xlfn.CONCAT(_xlfn.TEXTSPLIT("a1b3c",_xlfn.TAKE(D!A1:A3,2))&"-")	'a-b-c-
+o	2	1x1	SUMPRODUCT(IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)))	4
+a	2	1x1	SUMPRODUCT(IFERROR(1/0,_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	SUMPRODUCT(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	4
+a	2	1x1	SUMPRODUCT(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	4
+o	2	1x1	SUMPRODUCT(IFERROR(_xlfn.TAKE(D!A1:A3,2)*1,0))	4
+a	2	1x1	SUMPRODUCT(IFERROR(_xlfn.TAKE(D!A1:A3,2)*1,0))	4
+o	2	1x1	SUMPRODUCT(IF({1;0;1},D!V1:V3)*2)	80
+a	2	1x1	SUMPRODUCT(IF({1;0;1},D!V1:V3)*2)	80
+o	2	1x1	SUMPRODUCT(IF({1;0;1},D!V1:V3))	40
+a	2	1x1	SUMPRODUCT(IF({1;0;1},D!V1:V3))	40
+o	2	1x1	SUMPRODUCT(ABS(IF({1;0;1},D!V1:V3,0)))	40
+a	2	1x1	SUMPRODUCT(ABS(IF({1;0;1},D!V1:V3,0)))	40
+o	2	1x1	SUMPRODUCT(_xlfn.SWITCH(1,1,D!A1:A3)*2)	12
+a	2	1x1	SUMPRODUCT(_xlfn.SWITCH(1,1,D!A1:A3)*2)	12
+o	2	1x1	SUMPRODUCT(_xlfn.IFS(1,D!A1:A3)*2)	12
+a	2	1x1	SUMPRODUCT(_xlfn.IFS(1,D!A1:A3)*2)	12
+o	2	1x1	SUMPRODUCT(CHOOSE(_xlfn.TAKE(D!A1:A3,2),1,2,3))	4
+a	2	1x1	SUMPRODUCT(CHOOSE(_xlfn.TAKE(D!A1:A3,2),1,2,3))	4
+o	2	1x1	SUMPRODUCT(IF(1,D!A1:A3)*2)	12
+a	2	1x1	SUMPRODUCT(IF(1,D!A1:A3)*2)	12
+o	2	1x1	SUM(IF({1;0},_xlfn.TAKE(D!A1:A3,2),0)*2)	2
+a	2	1x1	SUM(IF({1;0},_xlfn.TAKE(D!A1:A3,2),0)*2)	6
+o	2	1x1	SUM(IF({1;0},_xlfn.TAKE(D!A1:A3,2),0))	3
+a	2	1x1	SUM(IF({1;0},_xlfn.TAKE(D!A1:A3,2),0))	3
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),0)*2)	2
+a	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),0)*2)	6
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V2,0)*2)	40
+a	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V2,0)*2)	20
+o	2	1x1	SUM(ABS(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V2,0)))	20
+a	2	1x1	SUM(ABS(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!V1:V2,0)))	10
+o	2	1x1	SUM(CHOOSE({1;2;1},D!V1:V3,0)*2)	40
+a	2	1x1	SUM(CHOOSE({1;2;1},D!V1:V3,0)*2)	80
+o	2	1x1	SUM(CHOOSE({1;2;1},D!V1:V3,0))	40
+a	2	1x1	SUM(CHOOSE({1;2;1},D!V1:V3,0))	40
+o	2	1x1	SUM(_xlfn.IFS({TRUE;FALSE;TRUE},D!V1:V3,TRUE,0)*2)	80
+a	2	1x1	SUM(_xlfn.IFS({TRUE;FALSE;TRUE},D!V1:V3,TRUE,0)*2)	80
+o	2	1x1	SUM(_xlfn.SWITCH({1;2;1},1,D!V1:V3,0)*2)	80
+a	2	1x1	SUM(_xlfn.SWITCH({1;2;1},1,D!V1:V3,0)*2)	80
+o	2	1x1	TYPE(IF({1;0},D!V1:V3,0))	1
+a	2	1x1	TYPE(IF({1;0},D!V1:V3,0))	64
+o	2	1x1	ROWS(IF({1;0},D!V1:V3,0))	3
+a	2	1x1	ROWS(IF({1;0},D!V1:V3,0))	3
+o	2	1x1	SUM(TRANSPOSE(IF({1;0},D!V1:V3,0)))	20
+a	2	1x1	SUM(TRANSPOSE(IF({1;0},D!V1:V3,0)))	#N/A
+o	2	1x1	COUNTIF(D!A1:A5,IF({1;0},D!A1:A3,0))	1
+a	2	1x1	COUNTIF(D!A1:A5,IF({1;0},D!A1:A3,0))	1
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&IF({1;0;1},D!A1:A3,0)))	4
+a	2	1x1	SUM(COUNTIF(D!A1:A5,">"&IF({1;0;1},D!A1:A3,0)))	10
+o	2	1x1	INDEX(IF({1;0},D!V1:V3,0),1)	10
+a	2	1x1	INDEX(IF({1;0},D!V1:V3,0),1)	10
+o	2	1x1	MATCH(10,IF({1;0;1},D!V1:V3,0),0)	1
+a	2	1x1	MATCH(10,IF({1;0;1},D!V1:V3,0),0)	1
+o	2	1x1	MATCH(IF({1;0},D!A1:A3,0),D!A1:A5,0)	2
+a	2	1x1	MATCH(IF({1;0},D!A1:A3,0),D!A1:A5,0)	1
+o	2	1x1	SUM(MATCH(IF({1;0;1},D!A1:A3,1),D!A1:A5,0))	2
+a	2	1x1	SUM(MATCH(IF({1;0;1},D!A1:A3,1),D!A1:A5,0))	6
+o	2	1x1	LARGE(IF({1;0;1},D!V1:V3),1)	30
+a	2	1x1	LARGE(IF({1;0;1},D!V1:V3),1)	30
+o	2	1x1	VLOOKUP(20,IF({1,0},D!V1:V3,D!W1:W3),2,0)	8
+a	2	1x1	VLOOKUP(20,IF({1,0},D!V1:V3,D!W1:W3),2,0)	8
+o	2	1x1	AND(IF({1;0;1},D!V1:V3)>15)	TRUE
+a	2	1x1	AND(IF({1;0;1},D!V1:V3)>15)	FALSE
+o	2	1x1	EDATE(IF(1,_xlfn.TAKE(D!A1:A3,2)*1),1)	#VALUE!	kept
+a	2	1x1	EDATE(IF(1,_xlfn.TAKE(D!A1:A3,2)*1),1)	34
+o	2	1x1	SUM(EDATE(IF(1,_xlfn.TAKE(D!A1:A3,2)*1),1))	66	kept
+a	2	1x1	SUM(EDATE(IF(1,_xlfn.TAKE(D!A1:A3,2)*1),1))	66
+o	2	1x1	WEEKNUM(IF(1,_xlfn.TAKE(D!A1:A3,2)*1))	#VALUE!	kept
+a	2	1x1	WEEKNUM(IF(1,_xlfn.TAKE(D!A1:A3,2)*1))	1
+o	2	1x1	EDATE(_xlfn.TAKE(D!A1:A3,2),{1,2})	#VALUE!	kept
+a	2	1x1	EDATE(_xlfn.TAKE(D!A1:A3,2),{1,2})	#VALUE!	kept
+o	2	1x1	SUM(EDATE(_xlfn.TAKE(D!A1:A3,2),{1,2}))	#VALUE!	kept
+a	2	1x1	SUM(EDATE(_xlfn.TAKE(D!A1:A3,2),{1,2}))	#VALUE!	kept
+o	2	1x1	N(IF(1,{6;2}))	#VALUE!	kept
+a	2	1x1	N(IF(1,{6;2}))	6
+o	2	1x1	SUM(N(IF(1,{6;2})))	8
+a	2	1x1	SUM(N(IF(1,{6;2})))	8
+o	2	1x1	N(IF({1;0},5,6))	#VALUE!	kept
+a	2	1x1	N(IF({1;0},5,6))	5
+o	2	1x1	T(IF(1,{"a","b"}))	#VALUE!	kept
+a	2	1x1	T(IF(1,{"a","b"}))	'a
+o	2	1x1	N(IF(_xlfn.TAKE(D!A1:A3,2)>1,5,6))	#VALUE!	kept
+a	2	1x1	N(IF(_xlfn.TAKE(D!A1:A3,2)>1,5,6))	5
+o	2	1x1	N(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	3
+a	2	1x1	N(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	3
+o	2	1x1	N(CHOOSE(1,_xlfn.TAKE(D!A1:A3,2)*2))	#VALUE!	kept
+a	2	1x1	N(CHOOSE(1,_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	N(_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2)*2))	#VALUE!	kept
+a	2	1x1	N(_xlfn.LET(_xlpm.x,1,_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	N(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)*2))	#VALUE!	kept
+a	2	1x1	N(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)*2))	6
+o	2	1x1	N(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)))	3
+a	2	1x1	N(_xlfn.SWITCH(1,1,_xlfn.TAKE(D!A1:A3,2)))	3
+o	2	1x1	T(_xlfn.TAKE(D!A1:A3,2))	EMPTY
+a	2	1x1	T(_xlfn.TAKE(D!A1:A3,2))	EMPTY
+o	2	1x1	N(_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2)))	1
+a	2	1x1	N(_xlfn._xlws.SORT(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	ABS(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2)))	#VALUE!	kept
+a	2	1x1	ABS(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2)))	6
+o	2	1x1	SUM(ABS(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))))	8
+a	2	1x1	SUM(ABS(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*2))))	8
+o	2	1x1	INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2))))	30
+a	2	1x1	INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2))))	30
+o	2	1x1	SUM(INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)))))	30
+a	2	1x1	SUM(INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)))))	30
+o	2	1x1	SUM(INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1))))	40
+a	2	1x1	SUM(INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1))))	40
+o	2	1x1	INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1)))	30
+a	2	1x1	INDEX(D!V1:V6,N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1)))	30
+o	2	1x1	SUM(VLOOKUP(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1)),D!H1:I6,2))	14
+a	2	1x1	SUM(VLOOKUP(N(IF(1,_xlfn.TAKE(D!A1:A3,2)*1)),D!H1:I6,2))	14
+o	2	1x1	SUM(INDEX(D!V1:V6,N(_xlfn.TAKE(D!A1:A3,2))))	30	kept
+a	2	1x1	SUM(INDEX(D!V1:V6,N(_xlfn.TAKE(D!A1:A3,2))))	30	kept
+o	2	1x1	SUM(INDEX(D!V1:V6,N(_xlfn.TAKE(D!A1:A3,2)*1)))	10
+a	2	1x1	SUM(INDEX(D!V1:V6,N(_xlfn.TAKE(D!A1:A3,2)*1)))	30
+o	2	1x1	SUM(_xlfn.XMATCH(IF({1;0;1},D!A1:A3,1),D!A1:A5))	2
+a	2	1x1	SUM(_xlfn.XMATCH(IF({1;0;1},D!A1:A3,1),D!A1:A5))	6
+o	2	1x1	ISBLANK(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!X1,1))	FALSE	kept
+a	2	1x1	ISBLANK(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!X1,1))	TRUE	kept
+o	2	1x1	SUM(--ISBLANK(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!X1,1)))	0	kept
+a	2	1x1	SUM(--ISBLANK(IF(_xlfn.TAKE(D!A1:A3,2)>1,D!X1,1)))	0	kept
+o	2	1x1	SUMIF(D!V1:V3,">10",_xlfn.TAKE(D!A1:A3,2))	3
+a	2	1x1	SUMIF(D!V1:V3,">10",_xlfn.TAKE(D!A1:A3,2))	3
+o	2	1x1	SUMIF(_xlfn.TAKE(D!A1:A3,2),">1",D!V1:V2)	10
+a	2	1x1	SUMIF(_xlfn.TAKE(D!A1:A3,2),">1",D!V1:V2)	10
+o	2	1x1	SUMIF(_xlfn.TAKE(D!A1:A3,2),">1")	3
+a	2	1x1	SUMIF(_xlfn.TAKE(D!A1:A3,2),">1")	3
+o	2	1x1	_xlfn.REDUCE(_xlfn.TAKE(D!A1:A3,2)*1,{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlpm.a)))	4
+a	2	1x1	_xlfn.REDUCE(_xlfn.TAKE(D!A1:A3,2)*1,{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlpm.a)))	4
+o	2	1x1	_xlfn.REDUCE(_xlfn.TAKE(D!A1:A3,2),{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlpm.a)))	4
+a	2	1x1	_xlfn.REDUCE(_xlfn.TAKE(D!A1:A3,2),{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlpm.a)))	4
+o	2	1x1	_xlfn.BYROW(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.r,_xlpm.r*2))	6
+a	2	1x1	_xlfn.BYROW(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.r,_xlpm.r*2))	6
+o	2	1x1	SUM(_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlfn.SWITCH(1,1,_xlpm.r)*2))))	12
+a	2	1x1	SUM(_xlfn.BYROW(D!A1:B3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlfn.SWITCH(1,1,_xlpm.r)*2))))	12
+o	2	1x1	SUM(_xlfn.BYCOL(D!V1:W3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlfn.TAKE(_xlpm.r,2)*2))))	90
+a	2	1x1	SUM(_xlfn.BYCOL(D!V1:W3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlfn.TAKE(_xlpm.r,2)*2))))	90
+o	2	1x1	SUM(_xlfn.MAP(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.x,_xlfn.TAKE(_xlpm.x,1)*2)))	8
+a	2	1x1	SUM(_xlfn.MAP(_xlfn.TAKE(D!A1:A3,2),_xlfn.LAMBDA(_xlpm.x,_xlfn.TAKE(_xlpm.x,1)*2)))	8
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,SUM(_xlfn.TAKE(D!A1:A3,2)*2),_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,2))	8
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,SUM(_xlfn.TAKE(D!A1:A3,2)*2),_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,2))	8
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,_xlfn.TAKE(D!A1:A3,2)*2,_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,2)))	8
+a	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,_xlfn.TAKE(D!A1:A3,2)*2,_xlpm.g(_xlpm.g,_xlpm.n-1))),_xlpm.f(_xlpm.f,2)))	8
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,1,SUM(_xlfn.TAKE(D!A1:A3,2)*_xlpm.g(_xlpm.g,_xlpm.n-1)))),_xlpm.f(_xlpm.f,2))	16
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,1,SUM(_xlfn.TAKE(D!A1:A3,2)*_xlpm.g(_xlpm.g,_xlpm.n-1)))),_xlpm.f(_xlpm.f,2))	16
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,1,SUM(_xlpm.g(_xlpm.g,_xlpm.n-1)*_xlfn.TAKE(D!A1:A3,2)))),_xlpm.f(_xlpm.f,2))	16
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,1,SUM(_xlpm.g(_xlpm.g,_xlpm.n-1)*_xlfn.TAKE(D!A1:A3,2)))),_xlpm.f(_xlpm.f,2))	16
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,_xlfn.TAKE(D!A1:A3,2),IFERROR(1/0,_xlpm.g(_xlpm.g,_xlpm.n-1)))),_xlpm.f(_xlpm.f,1))	3	kept
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,_xlfn.TAKE(D!A1:A3,2),IFERROR(1/0,_xlpm.g(_xlpm.g,_xlpm.n-1)))),_xlpm.f(_xlpm.f,1))	3
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,5,IFERROR(_xlfn.TAKE(D!A1:A3,2)*_xlpm.g(_xlpm.g,_xlpm.n-1),0))),_xlpm.f(_xlpm.f,1)))	15
+a	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,5,IFERROR(_xlfn.TAKE(D!A1:A3,2)*_xlpm.g(_xlpm.g,_xlpm.n-1),0))),_xlpm.f(_xlpm.f,1)))	20
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,5,_xlfn.SWITCH(_xlpm.g(_xlpm.g,_xlpm.n-1),5,_xlfn.TAKE(D!A1:A3,2),9))),_xlpm.f(_xlpm.f,1))*2)	2
+a	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.g,_xlpm.n,IF(_xlpm.n=0,5,_xlfn.SWITCH(_xlpm.g(_xlpm.g,_xlpm.n-1),5,_xlfn.TAKE(D!A1:A3,2),9))),_xlpm.f(_xlpm.f,1))*2)	8
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2):_xlfn.TAKE(D!A1:A3,2)*2	2
+a	2	1x1	_xlfn.TAKE(D!A1:A3,2):_xlfn.TAKE(D!A1:A3,2)*2	6
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2):_xlfn.TAKE(D!A1:A3,2)*2)	2
+a	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2):_xlfn.TAKE(D!A1:A3,2)*2)	8
+o	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*2	2
+a	2	1x1	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*2	2
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*_xlfn.TAKE(D!A1:A3,2))	4
+a	2	1x1	SUM(_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))*_xlfn.TAKE(D!A1:A3,2))	4
+o	2	1x1	SUM(_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),TRUE,0))	3
+a	2	1x1	SUM(_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),TRUE,0))	3
+o	2	1x1	_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),TRUE,0)	3
+a	2	1x1	_xlfn.IFS(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.TAKE(D!A1:A3,2),TRUE,0)	3
+o	2	1x1	_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),1,_xlfn.TAKE(D!A1:A3,2),0)	0
+a	2	1x1	_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),1,_xlfn.TAKE(D!A1:A3,2),0)	0
+o	2	1x1	SUM(_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),1,_xlfn.TAKE(D!A1:A3,2),0))	1
+a	2	1x1	SUM(_xlfn.SWITCH(_xlfn.TAKE(D!A1:A3,2),1,_xlfn.TAKE(D!A1:A3,2),0))	1
+o	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.SWITCH(1,1,D!V1:V3),0)	20
+a	2	1x1	IF(_xlfn.TAKE(D!A1:A3,2)>1,_xlfn.SWITCH(1,1,D!V1:V3),0)	10
+o	2	1x1	SUM(MAX(_xlfn.TAKE(D!A1:A3,2)*{1,2}))	6
+a	2	1x1	SUM(MAX(_xlfn.TAKE(D!A1:A3,2)*{1,2}))	6
+o	2	1x1	SUM(LEN(_xlfn.IFS(1,D!A1:A3)))	3
+a	2	1x1	SUM(LEN(_xlfn.IFS(1,D!A1:A3)))	3
+o	2	1x1	MATCH(3,_xlfn.IFS(1,D!A1:A3),0)	1
+a	2	1x1	MATCH(3,_xlfn.IFS(1,D!A1:A3),0)	1
+o	2	1x1	VLOOKUP(3,_xlfn.SWITCH(1,1,D!H1:I6),2,0)	7
+a	2	1x1	VLOOKUP(3,_xlfn.SWITCH(1,1,D!H1:I6),2,0)	7
+o	2	1x1	ROWS(_xlfn.SWITCH(1,1,D!H1:I6))	6
+a	2	1x1	ROWS(_xlfn.SWITCH(1,1,D!H1:I6))	6
+o	2	1x1	_xlfn.SWITCH(1,1,D!A1:A3)+_xlfn.IFS(1,D!V1:V3)	21
+a	2	1x1	_xlfn.SWITCH(1,1,D!A1:A3)+_xlfn.IFS(1,D!V1:V3)	13
+o	2	1x1	SUM(_xlfn.SWITCH(2,1,D!A1:A3,D!V1:V3)*2)	120
+a	2	1x1	SUM(_xlfn.SWITCH(2,1,D!A1:A3,D!V1:V3)*2)	120
+o	2	1x1	SUM(IF(_xlfn.IFS(1,D!A1:A3)>1,1,0))	2
+a	2	1x1	SUM(IF(_xlfn.IFS(1,D!A1:A3)>1,1,0))	2
+o	2	1x1	SUMPRODUCT((D!A1:A3>1)*_xlfn.IFS(1,D!V1:V3))	40
+a	2	1x1	SUMPRODUCT((D!A1:A3>1)*_xlfn.IFS(1,D!V1:V3))	40
+o	2	1x1	SUM((D!A1:A3>1)*_xlfn.IFS(1,D!V1:V3))	0
+a	2	1x1	SUM((D!A1:A3>1)*_xlfn.IFS(1,D!V1:V3))	40
+o	2	1x1	SUM(INDIRECT("P!A2#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!A2#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!A2#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("P!A1:A1#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!A1:A1#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!A1:A1#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("SpAnchor#"))	6
+o	2	1x1	ROWS(INDIRECT("SpAnchor#"))	3
+o	2	1x1	SUM(INDIRECT("SpAnchor#")*2)	2
+o	2	1x1	SUM(INDIRECT("P!K1#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!K1#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!K1#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT(" P!A1#"))	#REF!
+o	2	1x1	ROWS(INDIRECT(" P!A1#"))	#REF!
+o	2	1x1	SUM(INDIRECT(" P!A1#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("P!A1# "))	6
+o	2	1x1	ROWS(INDIRECT("P!A1# "))	3
+o	2	1x1	SUM(INDIRECT("P!A1# ")*2)	2
+o	2	1x1	SUM(INDIRECT("P!$A$1#"))	6
+o	2	1x1	ROWS(INDIRECT("P!$A$1#"))	3
+o	2	1x1	SUM(INDIRECT("P!$A$1#")*2)	2
+o	2	1x1	SUM(INDIRECT("P!A1 #"))	6
+o	2	1x1	ROWS(INDIRECT("P!A1 #"))	3
+o	2	1x1	SUM(INDIRECT("P!A1 #")*2)	2
+o	2	1x1	SUM(INDIRECT("P!A1##"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!A1##"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!A1##")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("Sp"))	6
+o	2	1x1	ROWS(INDIRECT("Sp"))	3
+o	2	1x1	SUM(INDIRECT("Sp")*2)	2
+o	2	1x1	SUM(INDIRECT("P!E1#"))	#VALUE!
+o	2	1x1	ROWS(INDIRECT("P!E1#"))	1
+o	2	1x1	SUM(INDIRECT("P!E1#")*2)	#VALUE!
+o	2	1x1	SUM(INDIRECT("P!G1#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!G1#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!G1#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("P!K2#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!K2#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!K2#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("(P!A1)#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("(P!A1)#"))	#REF!
+o	2	1x1	SUM(INDIRECT("(P!A1)#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("P!C1#"))	10
+o	2	1x1	ROWS(INDIRECT("P!C1#"))	4
+o	2	1x1	SUM(INDIRECT("P!C1#")*2)	4
+o	2	1x1	SUM(INDIRECT("P!A1:C1#"))	#REF!
+o	2	1x1	ROWS(INDIRECT("P!A1:C1#"))	#REF!
+o	2	1x1	SUM(INDIRECT("P!A1:C1#")*2)	#REF!
+o	2	1x1	SUM(INDIRECT("P!R1C1#",FALSE))	6
+o	2	1x1	ROWS(INDIRECT("P!R1C1#",FALSE))	3
+o	2	1x1	ROWS(INDIRECT("P!R[-1]C1#",FALSE))	3
+o	2	1x1	SUM(INDIRECT({"P!A1#","P!C1#"}))	6	kept
+o	2	1x1	SUM(SUBTOTAL(9,INDIRECT({"P!A1#","P!C1#"})))	16
+
+[anchor]
+S	D
+S	P
+D	A1	3
+D	A2	1
+D	A3	2
+D	A4	5
+D	A5	4
+D	V1	10
+D	V2	20
+D	V3	30
+D	V4	40
+D	V5	50
+D	V6	60
+D	W1	7
+D	W2	8
+D	W3	9
+D	H1	1
+D	H2	3
+D	H3	3
+D	H4	5
+D	H5	7
+D	H6	9
+D	I1	9
+D	I2	7
+D	I3	5
+D	I4	3
+D	I5	3
+D	I6	1
+NM	Tk	_xlfn.TAKE(D!$A$1:$A$3,2)
+NM	TkDbl	_xlfn.TAKE(D!$A$1:$A$3,2)*2
+NM	Ab	ABS(_xlfn.TAKE(D!$A$1:$A$3,2))
+NM	Sp	_xlfn.ANCHORARRAY(P!$A$1)
+NM	SpAnchor	P!$A$1
+NM	SpDbl	_xlfn.ANCHORARRAY(P!$A$1)*2
+D	P!E3	5
+D	P!K1	=1+1
+D	P!K2	7
+Y	P!A1	A1:A3	D!A1:A3*1	3
+D	P!A2	1
+D	P!A3	2
+Y	P!C1	C1	_xlfn.SEQUENCE(4)	1
+Y	P!E1	E1	_xlfn.SEQUENCE(3)	1
+L	P!G1	G1:G3	D!A1:A3	3
+D	P!G2	1
+D	P!G3	2
+Y	P!I1	I1	SUM(D!A1:A3)	6
+Y	P!M1	M1:O2	_xlfn.SEQUENCE(2,3)	1
+D	P!N1	2
+D	P!O1	3
+D	P!M2	4
+D	P!N2	5
+D	P!O2	6
+Y	P!Q1	Q1	1/0
+Y	P!S1	S1	_xlfn._xlws.FILTER(D!A1:A3,D!A1:A3>9)
+D	P!U1	=_xlfn.SEQUENCE(3)
+Y	P!W1	W1:W3	D!X1:X3	0
+D	P!W2	0
+D	P!W3	0
+Y	P!Y1	Y1:Y3	_xlfn.ANCHORARRAY(A1)*10	30
+D	P!Y2	10
+D	P!Y3	20
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)	1
+o	2	1x1	(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)*2	2
+o	2	1x1	-_xlfn.ANCHORARRAY(P!A1)	-1
+o	2	1x1	+_xlfn.ANCHORARRAY(P!A1)	1
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)%	0.01
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)&""	'1
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)>1	FALSE
+o	2	1x1	1+_xlfn.ANCHORARRAY(P!A1)	2
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)*_xlfn.ANCHORARRAY(P!A1)	1
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)*D!A1:A3	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*D!A1:A3)	6
+o	2	1x1	SUM(D!A1:A3*_xlfn.ANCHORARRAY(P!A1))	6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*{1;2})	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1)*{1;2}	1
+o	2	1x1	ABS(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	ABS(_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	ABS(ABS(_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	ABS((_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1)*1,0)	1
+o	2	1x1	MOD(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)+1)	1
+o	2	1x1	TEXT(_xlfn.ANCHORARRAY(P!A1),"0")	'1
+o	2	1x1	MID("abcd",_xlfn.ANCHORARRAY(P!A1),1)	'a
+o	2	1x1	CODE(MID("abcd",_xlfn.ANCHORARRAY(P!A1),1))	97
+o	2	1x1	DATE(2020,_xlfn.ANCHORARRAY(P!A1),1)	43831
+o	2	1x1	CHAR(64+_xlfn.ANCHORARRAY(P!A1))	'A
+o	2	1x1	IFERROR(_xlfn.ANCHORARRAY(P!A1)*1,0)	3
+o	2	1x1	IFERROR(ABS(_xlfn.ANCHORARRAY(P!A1)),0)	3
+o	2	1x1	_xlfn.IFNA(_xlfn.ANCHORARRAY(P!A1),0)	3
+o	2	1x1	SUM(_xlfn.IFNA(_xlfn.ANCHORARRAY(P!A1)*1,0))	3
+o	2	1x1	SUM(IFERROR(_xlfn.ANCHORARRAY(P!A1)*1,0))	3
+o	2	1x1	IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*1)	3
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*1))	3
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A1))	FALSE
+o	2	1x1	ISERROR(1/(_xlfn.ANCHORARRAY(P!A1)-3))	FALSE
+o	2	1x1	ISERROR(1/(_xlfn.ANCHORARRAY(P!A1)-1))	TRUE
+o	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1))*2	2
+o	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	IF(1,ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)))	6
+o	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1))*2)	2
+o	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	SUM(IF(1,ABS(_xlfn.ANCHORARRAY(P!A1))))	6
+o	2	1x1	ABS(IF(1,_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	ABS(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	6
+o	2	1x1	SUM(ABS(IF(1,_xlfn.ANCHORARRAY(P!A1))))	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)-3,1,0)	0
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3,0)	20
+o	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3,0))	40
+o	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),0))	5
+o	2	1x1	ABS(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0))	1
+o	2	1x1	IF(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0),5,6)	5
+o	2	1x1	IF(AND(_xlfn.ANCHORARRAY(P!A1)>0),1,0)	1
+o	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))*2	2
+o	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))*2)	2
+o	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	CHOOSE(_xlfn.ANCHORARRAY(P!A1),10,20,30)	30
+o	2	1x1	SUM(CHOOSE(_xlfn.ANCHORARRAY(P!A1),10,20,30))	60
+o	2	1x1	_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	SUM(_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	_xlfn.IFS(_xlfn.ANCHORARRAY(P!A1)>1,1,1,2)	1
+o	2	1x1	SUM(_xlfn.IFS(_xlfn.ANCHORARRAY(P!A1)>1,1,1,2))	4
+o	2	1x1	_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	_xlfn.SWITCH(_xlfn.ANCHORARRAY(P!A1),3,30,1,10)	30
+o	2	1x1	SUM(_xlfn.SWITCH(_xlfn.ANCHORARRAY(P!A1),3,30,1,10))	#N/A
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1))	6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*2)	12
+o	2	1x1	SUM(SUM(_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	SUM(ABS(_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	MAX(-_xlfn.ANCHORARRAY(P!A1))	-1
+o	2	1x1	COUNT(_xlfn.ANCHORARRAY(P!A1)*1)	3
+o	2	1x1	SUMPRODUCT(_xlfn.ANCHORARRAY(P!A1)*2)	12
+o	2	1x1	STDEV(_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	LARGE(_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+o	2	1x1	LARGE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	5
+o	2	1x1	SUM(LARGE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	12
+o	2	1x1	SMALL(_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	OR(_xlfn.ANCHORARRAY(P!A1)>2)	TRUE
+o	2	1x1	NOT(_xlfn.ANCHORARRAY(P!A1)>2)	TRUE
+o	2	1x1	SUM(--NOT(_xlfn.ANCHORARRAY(P!A1)-3))	1
+o	2	1x1	_xlfn.XOR(_xlfn.ANCHORARRAY(P!A1)>2)	TRUE
+o	2	1x1	_xlfn.CONCAT(_xlfn.ANCHORARRAY(P!A1)*1)	'312
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,_xlfn.ANCHORARRAY(P!A1)*1)	'3,1,2
+o	2	1x1	_xlfn.TEXTJOIN(_xlfn.ANCHORARRAY(P!A1),TRUE,"a","b","c")	'a3b1c
+o	2	1x1	CONCATENATE(_xlfn.ANCHORARRAY(P!A1),"x")	'1x
+o	2	1x1	NPV(0.1,_xlfn.ANCHORARRAY(P!A1)*1)	5.0563486100676176
+o	2	1x1	NPV(_xlfn.ANCHORARRAY(P!A1)/10,1,2)	2.5619834710743801
+o	2	1x1	GCD(_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	GCD(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	SUM(COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))	4
+o	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	9
+o	2	1x1	SUMIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1),D!V1:V5)	20
+o	2	1x1	SUM(SUMIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1),D!V1:V5))	60
+o	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	20
+o	2	1x1	SUMPRODUCT(COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	ABS(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	4
+o	2	1x1	RANK(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	5
+o	2	1x1	SUM(RANK(_xlfn.ANCHORARRAY(P!A1),D!A1:A5))	12
+o	2	1x1	MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0)	2
+o	2	1x1	SUM(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0))	6
+o	2	1x1	MATCH(3,_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	MATCH(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,0)	2
+o	2	1x1	VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)	9
+o	2	1x1	SUM(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2))	9
+o	2	1x1	VLOOKUP(3,_xlfn.ANCHORARRAY(P!A1),1)	2
+o	2	1x1	VLOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*1,1,FALSE)	1
+o	2	1x1	LOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,D!I1:I6)	9
+o	2	1x1	SUM(LOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,D!I1:I6))	23
+o	2	1x1	LOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*0+1,_xlfn.ANCHORARRAY(P!A1)*1)	2
+o	2	1x1	INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1))	10
+o	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)))	10
+o	2	1x1	INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1)	10
+o	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),2)	1
+o	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1)*2,2)	2
+o	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1),0)*2)	2
+o	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),0)*2	2
+o	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1)*2,0))	12
+o	2	1x1	OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	SUM(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0))	1
+o	2	1x1	INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5)	20
+o	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5))	20
+o	2	1x1	_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,D!V1:V5)	20
+o	2	1x1	_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	2
+o	2	1x1	SUM(_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5))	6
+o	2	1x1	_xlfn.XMATCH(1,_xlfn.ANCHORARRAY(P!A1)*1)	2
+o	2	1x1	_xlfn.XLOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1)*5)	5
+o	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),-1)	2
+o	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,1)	6
+o	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,-1)	4
+o	2	1x1	_xlfn.DROP(_xlfn.ANCHORARRAY(P!A1),1)	1
+o	2	1x1	_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	SUM(_xlfn.VSTACK(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)*2))	18
+o	2	1x1	_xlfn.VSTACK(_xlfn.ANCHORARRAY(P!A1),1)	3
+o	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	SUM(_xlfn._xlws.FILTER(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)>1))	5
+o	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	SUM(_xlfn.EXPAND(_xlfn.ANCHORARRAY(P!A1),3,1,_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+o	2	1x1	SUM(_xlfn.CHOOSEROWS(_xlfn.ANCHORARRAY(P!A1)*2,1,2))	8
+o	2	1x1	SUM(_xlfn.CHOOSEROWS(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1)*2)	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A1))	TRUE
+o	2	1x1	ISBLANK(_xlfn.ANCHORARRAY(P!A1))	FALSE
+o	2	1x1	N(_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(N(_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	N(_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	SUM(N(_xlfn.ANCHORARRAY(P!A1)*1))	6
+o	2	1x1	T(_xlfn.ANCHORARRAY(P!A1)&"")	'1
+o	2	1x1	TYPE(_xlfn.ANCHORARRAY(P!A1))	64
+o	2	1x1	TYPE(_xlfn.ANCHORARRAY(P!A1)*1)	64
+o	2	1x1	EDATE(_xlfn.ANCHORARRAY(P!A1),1)	#VALUE!
+o	2	1x1	EDATE(_xlfn.ANCHORARRAY(P!A1)*1,1)	32
+o	2	1x1	WEEKNUM(_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	SUM(WEEKNUM(_xlfn.ANCHORARRAY(P!A1)*1))	3
+o	2	1x1	ISEVEN(_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+o	2	1x1	SUM(--ISEVEN(_xlfn.ANCHORARRAY(P!A1)+1))	2
+o	2	1x1	SUBTOTAL(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	3
+o	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)))	6
+o	2	1x1	TRANSPOSE(_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	SUM(MMULT(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)*1),_xlfn.ANCHORARRAY(P!A1)*1))	14
+o	2	1x1	MMULT(_xlfn.ANCHORARRAY(P!A1)*1,{1})	3
+o	2	1x1	FREQUENCY(_xlfn.ANCHORARRAY(P!A1)*1,2)	2
+o	2	1x1	CORREL(_xlfn.ANCHORARRAY(P!A1)*1,{1;2})	#N/A
+o	2	1x1	IRR(_xlfn.ANCHORARRAY(P!A1)*{-1;5})	#VALUE!
+o	2	1x1	MODE(_xlfn.ANCHORARRAY(P!A1)*0,1)	0
+o	2	1x1	PERCENTILE(_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+o	2	1x1	SUM(PERCENTILE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)/10))	5.4
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x)	1
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2,_xlpm.x)	6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x*2))	2
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	_xlfn.LET(_xlpm.x,1,ABS(_xlfn.ANCHORARRAY(P!A1)*2))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2,SUM(_xlpm.x))	12
+o	2	1x1	ABS(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x))	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.ANCHORARRAY(P!A1))	2
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.ANCHORARRAY(P!A1)))	2
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))(_xlfn.ANCHORARRAY(P!A1))	2
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.ANCHORARRAY(P!A1)*2)	6
+o	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2)(1)	6
+o	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2)(1))	12
+o	2	1x1	SUM(_xlfn.MAP(_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)))	12
+o	2	1x1	_xlfn.REDUCE(0,_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	12
+o	2	1x1	_xlfn.REDUCE(0,{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlfn.ANCHORARRAY(P!A1)*2)))	12
+o	2	1x1	SUM(P!A1:_xlfn.ANCHORARRAY(P!A1))	6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1):P!A3)	6
+o	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1),P!A3))	8
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1) P!A2:A5)	3
+o	2	1x1	(_xlfn.ANCHORARRAY(P!A1) P!A1:A5)*2	2
+o	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1) P!A1:A5)*2)	2
+o	2	1x1	SUM((P!A1:_xlfn.ANCHORARRAY(P!A1))*2)	2
+o	2	1x1	(P!A1:_xlfn.ANCHORARRAY(P!A1))*2	2
+o	2	1x1	IF({1;0},_xlfn.ANCHORARRAY(P!A1),0)	1
+o	2	1x1	IF({1;0},_xlfn.ANCHORARRAY(P!A1)*2,0)	6
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,INDEX(D!V1:V3,0),0)	20
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3*2,0)	40
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1,0)	10
+o	2	1x1	IFERROR(1/(_xlfn.ANCHORARRAY(P!A1)-3),D!V1:V3)	20
+o	2	1x1	SUM(_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	18
+o	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)*2)	2
+o	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	18
+o	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1)*2,0)*3)	18
+o	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+o	2	1x1	SUM(IFERROR(_xlfn.ANCHORARRAY(P!A1)*2,0)*3)	18
+o	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*2)*3)	18
+o	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1))	10
+o	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)))	10
+o	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1))	10
+o	2	1x1	SUM(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2))	9
+o	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2))	9
+o	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2))	9
+o	2	1x1	SUM(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1)*1,0))	1
+o	2	1x1	SUM(INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1)*1))	3
+o	2	1x1	SUM(SUBTOTAL(9,OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)))	8
+o	2	1x1	SUMPRODUCT(SUBTOTAL(9,OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)))	8
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1))	3
+o	2	1x1	SUM(_xlfn.DROP(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1))	12
+o	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1)*1))	1
+o	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,D!V1:V5))	20
+o	2	1x1	SUMPRODUCT(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5))	20
+o	2	1x1	SUM(EDATE(_xlfn.ANCHORARRAY(P!A1)*1,1))	99
+o	2	1x1	SUM(EDATE(_xlfn.ANCHORARRAY(P!A1),1))	#VALUE!
+o	2	1x1	SUM(--ISEVEN(_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+o	2	1x1	HYPERLINK(_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1)*1)	3
+o	2	1x1	SUM(HYPERLINK("x",_xlfn.ANCHORARRAY(P!A1)*1))	3
+o	2	1x1	HYPERLINK("x",_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(_xlfn.EXPAND(_xlfn.ANCHORARRAY(P!A1),3,1,0))	6
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,_xlfn.ANCHORARRAY(P!A1)*0+1))	#VALUE!
+o	2	1x1	SUM(SUM(_xlfn.ANCHORARRAY(P!A1))*_xlfn.ANCHORARRAY(P!A1))	36
+o	2	1x1	SUM(--NOT(_xlfn.ANCHORARRAY(P!A1)))	0
+o	2	1x1	SUM(--(_xlfn.ANCHORARRAY(P!A1)=1))	1
+o	2	1x1	SUM(ROUND(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)))	6
+o	2	1x1	SUM(MOD(_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.ANCHORARRAY(P!A1)+1))	3
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)^2)	14
+o	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1)*2))	12
+o	2	1x1	SUM(-(_xlfn.ANCHORARRAY(P!A1)))	-6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*_xlfn.SWITCH(1,1,D!V1:V2))	#N/A
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)%)	0.06
+o	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+o	2	1x1	_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	5
+o	2	1x1	SUM(_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	5
+o	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.ANCHORARRAY(P!A1)/(_xlfn.ANCHORARRAY(P!A1)>1),1)	3
+o	2	1x1	COUNT(_xlfn.ANCHORARRAY(P!A1)>1)	0
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A1)&"")	3
+o	2	1x1	SUMPRODUCT(--(_xlfn.ANCHORARRAY(P!A1)>1),_xlfn.ANCHORARRAY(P!A1))	5
+o	2	1x1	SUMPRODUCT(ABS(_xlfn.ANCHORARRAY(P!A1)))	6
+o	2	1x1	SUMPRODUCT(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0))	2
+o	2	1x1	SUMPRODUCT(IF(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	SUMPRODUCT(D!A1:A2*_xlfn.ANCHORARRAY(P!A1))	#N/A
+o	2	1x1	MATCH(TRUE,_xlfn.ANCHORARRAY(P!A1)>2,0)	1
+o	2	1x1	MATCH(1,(_xlfn.ANCHORARRAY(P!A1)=1)*(D!V1:V2=20),0)	2
+o	2	1x1	_xlfn.XMATCH(1,(_xlfn.ANCHORARRAY(P!A1)=1)*1)	2
+o	2	1x1	_xlfn.XLOOKUP(1,(_xlfn.ANCHORARRAY(P!A1)=1)*1,D!V1:V2)	#VALUE!
+o	2	1x1	LOOKUP(2,1/(_xlfn.ANCHORARRAY(P!A1)=1),_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	LOOKUP(2,1/(_xlfn.ANCHORARRAY(P!A1)>0),D!V1:V2)	30
+o	2	1x1	SUM(_xlfn._xlws.FILTER(D!V1:V2,_xlfn.ANCHORARRAY(P!A1)>1))	#VALUE!
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),""))	'3,2
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,ABS(_xlfn.ANCHORARRAY(P!A1)))	'3,1,2
+o	2	1x1	_xlfn.CONCAT(_xlfn.ANCHORARRAY(P!A1)&"-")	'3-1-2-
+o	2	1x1	ROWS(IF(1,_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	ROWS(ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	TYPE(ABS(_xlfn.ANCHORARRAY(P!A1)))	64
+o	2	1x1	TYPE(-_xlfn.ANCHORARRAY(P!A1))	64
+o	2	1x1	TYPE(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	1
+o	2	1x1	ISREF(IF(1,_xlfn.ANCHORARRAY(P!A1)))	TRUE
+o	2	1x1	N(-_xlfn.ANCHORARRAY(P!A1))	-1
+o	2	1x1	N(ABS(_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	N(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	#VALUE!	kept
+o	2	1x1	SUM(N(IF(1,_xlfn.ANCHORARRAY(P!A1)*2)))	12
+o	2	1x1	N(IF(1,_xlfn.ANCHORARRAY(P!A1)))	3
+o	2	1x1	ISERROR(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0))	FALSE
+o	2	1x1	SUM(--ISNUMBER(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0)))	3
+o	2	1x1	IF(ISNUMBER(MATCH(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,0)),1,0)	1
+o	2	1x1	IFERROR(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0),0)	1
+o	2	1x1	IFERROR(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2),0)	9
+o	2	1x1	IFERROR(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2),0)	9
+o	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)),0)	10
+o	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1),0)	10
+o	2	1x1	IFERROR(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5),0)	20
+o	2	1x1	IFERROR(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0),0)	5	kept
+o	2	1x1	_xlfn.IFNA(_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5),0)	1
+o	2	1x1	IFERROR(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)),0)	2
+o	2	1x1	IF(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))=4,1,0)	0
+o	2	1x1	IF(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)=9,1,0)	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)=1,"a","b")	'b
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)=3,"a","b")	'a
+o	2	1x1	IF(NOT(_xlfn.ANCHORARRAY(P!A1)=3),"a","b")	'b
+o	2	1x1	IF(OR(_xlfn.ANCHORARRAY(P!A1)=1),1,0)	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1),1,0)	1
+o	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)*0,1,0)	0
+o	2	1x1	IF(SUM(_xlfn.ANCHORARRAY(P!A1))>3,1,0)	1
+o	2	1x1	IF(IF(1,_xlfn.ANCHORARRAY(P!A1))>1,1,0)	0
+o	2	1x1	IF(IFERROR(_xlfn.ANCHORARRAY(P!A1),0)>1,1,0)	1
+o	2	1x1	IF(D!A1:A3>1,_xlfn.ANCHORARRAY(P!A1),0)	0
+o	2	1x1	IF(D!A1:A3>1,_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.ANCHORARRAY(P!A1)*3)	9
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),IF(_xlpm.x>1,1,0))	0
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),ROWS(_xlpm.x))	3
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x+_xlfn.ANCHORARRAY(P!A1))	4
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2)	-6
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x))	-6
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2))	-6
+o	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x))	3
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x)))	3
+o	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)>1,IF(_xlpm.x,1,0))	1
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)>1,IF(_xlpm.x,1,0)))	1
+o	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1)))	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1))))	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1)*1)))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,ABS(_xlfn.ANCHORARRAY(P!A1)),_xlpm.x)	3
+o	2	1x1	_xlfn.LET(_xlpm.x,IF(1,_xlfn.ANCHORARRAY(P!A1)),_xlpm.x*2)	2
+o	2	1x1	_xlfn.LET(_xlpm.x,1,IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	6
+o	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))*2	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))*2)	2
+o	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	18
+o	2	1x1	_xlfn.LET(_xlpm.x,1,SUM(_xlfn.ANCHORARRAY(P!A1)*2)+1)	13
+o	2	1x1	SUM(_xlfn.BYROW(_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r))))	6
+o	2	1x1	_xlfn.BYROW(_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	6
+o	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,SUM(_xlfn.ANCHORARRAY(P!A1)*2))))	24
+o	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,INDEX(_xlfn.ANCHORARRAY(P!A1)*2,_xlpm.r))))	8
+o	2	1x1	_xlfn.SCAN(0,_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	3
+o	2	1x1	SUM(_xlfn.MAP({1;2},_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,SUM(_xlfn.ANCHORARRAY(P!A1)*_xlpm.y))(_xlpm.x))))	18
+o	2	1x1	SUM(ROW(_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	SUM(ROW(_xlfn.ANCHORARRAY(P!A1))*1)	1
+o	2	1x1	ROW(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	AREAS(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	COUNTIF(_xlfn.ANCHORARRAY(P!A1),">1")	2
+o	2	1x1	COUNTBLANK(_xlfn.ANCHORARRAY(P!A1))	0
+o	2	1x1	SUBTOTAL(9,_xlfn.ANCHORARRAY(P!A1))	6
+o	2	1x1	RANK(1,_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	SUM(MMULT(_xlfn.ANCHORARRAY(P!A1)*1,{1})*2)	12
+o	2	1x1	SUM(FREQUENCY(_xlfn.ANCHORARRAY(P!A1)*1,2)*2)	6
+o	2	1x1	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1)	1
+o	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))	130
+o	2	1x1	SUM(SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	320
+o	2	1x1	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,1)*3)	18
+o	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))*2)	12
+o	2	1x1	_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1)*2)	2
+o	2	1x1	_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*_xlfn.ANCHORARRAY(P!A1):_xlfn.ANCHORARRAY(P!A1))	6
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)	#VALUE!
+o	9	1x1	(_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)*2	#VALUE!
+o	9	1x1	-_xlfn.ANCHORARRAY(P!A1)	#VALUE!
+o	9	1x1	+_xlfn.ANCHORARRAY(P!A1)	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)%	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)&""	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)>1	#VALUE!
+o	9	1x1	1+_xlfn.ANCHORARRAY(P!A1)	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)*_xlfn.ANCHORARRAY(P!A1)	#VALUE!
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)*D!A1:A3	#VALUE!
+o	9	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*D!A1:A3)	#VALUE!
+o	9	1x1	SUM(D!A1:A3*_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+o	9	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*{1;2})	#N/A
+o	9	1x1	_xlfn.ANCHORARRAY(P!A1)*{1;2}	#VALUE!
+o	9	1x1	ABS(_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+o	9	1x1	ABS(_xlfn.ANCHORARRAY(P!A1)*1)	#VALUE!
+o	9	1x1	ABS(ABS(_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+o	9	1x1	ABS((_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+o	9	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1),0)	#VALUE!
+o	9	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1)*1,0)	#VALUE!
+o	9	1x1	MOD(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)+1)	#VALUE!
+o	9	1x1	TEXT(_xlfn.ANCHORARRAY(P!A1),"0")	#VALUE!
+o	9	1x1	MID("abcd",_xlfn.ANCHORARRAY(P!A1),1)	#VALUE!
+o	9	1x1	CODE(MID("abcd",_xlfn.ANCHORARRAY(P!A1),1))	#VALUE!
+o	9	1x1	DATE(2020,_xlfn.ANCHORARRAY(P!A1),1)	#VALUE!
+o	9	1x1	CHAR(64+_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+o	9	1x1	IFERROR(_xlfn.ANCHORARRAY(P!A1)*1,0)	3
+o	9	1x1	IFERROR(ABS(_xlfn.ANCHORARRAY(P!A1)),0)	3
+o	9	1x1	_xlfn.IFNA(_xlfn.ANCHORARRAY(P!A1),0)	3
+o	2	1x1	Sp	1
+a	2	1x1	Sp	3
+o	2	1x1	SpDbl	6
+a	2	1x1	SpDbl	6
+o	2	1x1	Sp*2	2
+a	2	1x1	Sp*2	6
+o	2	1x1	SpDbl*2	12
+a	2	1x1	SpDbl*2	12
+o	2	1x1	SUM(Sp*2)	2
+a	2	1x1	SUM(Sp*2)	12
+o	2	1x1	SUM(SpDbl*2)	12
+a	2	1x1	SUM(SpDbl*2)	24
+o	2	1x1	SUM(Sp)	6
+a	2	1x1	SUM(Sp)	6
+o	2	1x1	SUM(SpDbl)	12
+a	2	1x1	SUM(SpDbl)	12
+o	2	1x1	ROWS(Sp)	3
+a	2	1x1	ROWS(Sp)	3
+o	2	1x1	ROWS(SpDbl)	3
+a	2	1x1	ROWS(SpDbl)	3
+o	2	1x1	ABS(Sp)	1
+a	2	1x1	ABS(Sp)	3
+o	2	1x1	ABS(SpDbl)	6
+a	2	1x1	ABS(SpDbl)	6
+o	2	1x1	IF(1,Sp*2)	2
+a	2	1x1	IF(1,Sp*2)	6
+o	2	1x1	IF(1,SpDbl*2)	12
+a	2	1x1	IF(1,SpDbl*2)	12
+o	2	1x1	SUM(ABS(Sp))	1
+a	2	1x1	SUM(ABS(Sp))	6
+o	2	1x1	SUM(ABS(SpDbl))	6
+a	2	1x1	SUM(ABS(SpDbl))	12
+o	2	1x1	ISREF(Sp)	TRUE
+a	2	1x1	ISREF(Sp)	TRUE
+o	2	1x1	ISREF(SpDbl)	FALSE
+a	2	1x1	ISREF(SpDbl)	FALSE
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)	3
+a	2	1x1	(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)*2	6
+a	2	1x1	-_xlfn.ANCHORARRAY(P!A1)	-3
+a	2	1x1	+_xlfn.ANCHORARRAY(P!A1)	3
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)%	0.03
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)&""	'3
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)>1	TRUE
+a	2	1x1	1+_xlfn.ANCHORARRAY(P!A1)	4
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)*_xlfn.ANCHORARRAY(P!A1)	9
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)*D!A1:A3	9
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*D!A1:A3)	14
+a	2	1x1	SUM(D!A1:A3*_xlfn.ANCHORARRAY(P!A1))	14
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*{1;2})	#N/A
+a	2	1x1	_xlfn.ANCHORARRAY(P!A1)*{1;2}	3
+a	2	1x1	ABS(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	ABS(_xlfn.ANCHORARRAY(P!A1)*1)	3
+a	2	1x1	ABS(ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ABS((_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	ROUND(_xlfn.ANCHORARRAY(P!A1)*1,0)	3
+a	2	1x1	MOD(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)+1)	3
+a	2	1x1	TEXT(_xlfn.ANCHORARRAY(P!A1),"0")	'3
+a	2	1x1	MID("abcd",_xlfn.ANCHORARRAY(P!A1),1)	'c
+a	2	1x1	CODE(MID("abcd",_xlfn.ANCHORARRAY(P!A1),1))	99
+a	2	1x1	DATE(2020,_xlfn.ANCHORARRAY(P!A1),1)	43891
+a	2	1x1	CHAR(64+_xlfn.ANCHORARRAY(P!A1))	'C
+a	2	1x1	IFERROR(_xlfn.ANCHORARRAY(P!A1)*1,0)	3
+a	2	1x1	IFERROR(ABS(_xlfn.ANCHORARRAY(P!A1)),0)	3
+a	2	1x1	_xlfn.IFNA(_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	SUM(_xlfn.IFNA(_xlfn.ANCHORARRAY(P!A1)*1,0))	6
+a	2	1x1	SUM(IFERROR(_xlfn.ANCHORARRAY(P!A1)*1,0))	6
+a	2	1x1	IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*1)	3
+a	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*1))	6
+a	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A1))	FALSE
+a	2	1x1	ISERROR(1/(_xlfn.ANCHORARRAY(P!A1)-3))	TRUE
+a	2	1x1	ISERROR(1/(_xlfn.ANCHORARRAY(P!A1)-1))	FALSE
+a	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1))*2	6
+a	2	1x1	IF(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	IF(1,ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	SUM(IF(1,ABS(_xlfn.ANCHORARRAY(P!A1))))	6
+a	2	1x1	ABS(IF(1,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ABS(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	6
+a	2	1x1	SUM(ABS(IF(1,_xlfn.ANCHORARRAY(P!A1))))	6
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)	1
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)-3,1,0)	0
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3,0)	10
+a	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3,0))	40
+a	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),0))	5
+a	2	1x1	ABS(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0))	1
+a	2	1x1	IF(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0),5,6)	5
+a	2	1x1	IF(AND(_xlfn.ANCHORARRAY(P!A1)>0),1,0)	1
+a	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))*2	6
+a	2	1x1	CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	CHOOSE(_xlfn.ANCHORARRAY(P!A1),10,20,30)	30
+a	2	1x1	SUM(CHOOSE(_xlfn.ANCHORARRAY(P!A1),10,20,30))	60
+a	2	1x1	_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	SUM(_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	_xlfn.IFS(_xlfn.ANCHORARRAY(P!A1)>1,1,1,2)	1
+a	2	1x1	SUM(_xlfn.IFS(_xlfn.ANCHORARRAY(P!A1)>1,1,1,2))	4
+a	2	1x1	_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	_xlfn.SWITCH(_xlfn.ANCHORARRAY(P!A1),3,30,1,10)	30
+a	2	1x1	SUM(_xlfn.SWITCH(_xlfn.ANCHORARRAY(P!A1),3,30,1,10))	#N/A
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1))	6
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*2)	12
+a	2	1x1	SUM(SUM(_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	SUM(ABS(_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	MAX(-_xlfn.ANCHORARRAY(P!A1))	-1
+a	2	1x1	COUNT(_xlfn.ANCHORARRAY(P!A1)*1)	3
+a	2	1x1	SUMPRODUCT(_xlfn.ANCHORARRAY(P!A1)*2)	12
+a	2	1x1	STDEV(_xlfn.ANCHORARRAY(P!A1)*1)	1
+a	2	1x1	LARGE(_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+a	2	1x1	LARGE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(LARGE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	12
+a	2	1x1	SMALL(_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	OR(_xlfn.ANCHORARRAY(P!A1)>2)	TRUE
+a	2	1x1	NOT(_xlfn.ANCHORARRAY(P!A1)>2)	FALSE
+a	2	1x1	SUM(--NOT(_xlfn.ANCHORARRAY(P!A1)-3))	1
+a	2	1x1	_xlfn.XOR(_xlfn.ANCHORARRAY(P!A1)>2)	TRUE
+a	2	1x1	_xlfn.CONCAT(_xlfn.ANCHORARRAY(P!A1)*1)	'312
+a	2	1x1	_xlfn.TEXTJOIN(",",TRUE,_xlfn.ANCHORARRAY(P!A1)*1)	'3,1,2
+a	2	1x1	_xlfn.TEXTJOIN(_xlfn.ANCHORARRAY(P!A1),TRUE,"a","b","c")	'a3b1c
+a	2	1x1	CONCATENATE(_xlfn.ANCHORARRAY(P!A1),"x")	'3x
+a	2	1x1	NPV(0.1,_xlfn.ANCHORARRAY(P!A1)*1)	5.0563486100676176
+a	2	1x1	NPV(_xlfn.ANCHORARRAY(P!A1)/10,1,2)	1.9526627218934909
+a	2	1x1	GCD(_xlfn.ANCHORARRAY(P!A1)*1)	1
+a	2	1x1	GCD(_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	SUM(COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))	2
+a	2	1x1	SUM(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	9
+a	2	1x1	SUMIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1),D!V1:V5)	10
+a	2	1x1	SUM(SUMIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1),D!V1:V5))	60
+a	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	10
+a	2	1x1	SUMPRODUCT(COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ABS(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	2
+a	2	1x1	RANK(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	3
+a	2	1x1	SUM(RANK(_xlfn.ANCHORARRAY(P!A1),D!A1:A5))	12
+a	2	1x1	MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0)	1
+a	2	1x1	SUM(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0))	6
+a	2	1x1	MATCH(3,_xlfn.ANCHORARRAY(P!A1),0)	1
+a	2	1x1	MATCH(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,0)	1
+a	2	1x1	VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)	5
+a	2	1x1	SUM(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2))	5
+a	2	1x1	VLOOKUP(3,_xlfn.ANCHORARRAY(P!A1),1)	2
+a	2	1x1	VLOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*1,1,FALSE)	1
+a	2	1x1	LOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,D!I1:I6)	5
+a	2	1x1	SUM(LOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,D!I1:I6))	23
+a	2	1x1	LOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*0+1,_xlfn.ANCHORARRAY(P!A1)*1)	2
+a	2	1x1	INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1))	30
+a	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)))	30
+a	2	1x1	INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1)	30
+a	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),2)	1
+a	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1)*2,2)	2
+a	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1),0)*2)	12
+a	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!A1),0)*2	6
+a	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1)*2,0))	12
+a	2	1x1	OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)	5	kept
+a	2	1x1	SUM(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0))	5	kept
+a	2	1x1	INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1))	2	kept
+a	2	1x1	SUM(INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1)))	2	kept
+a	2	1x1	_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5)	10
+a	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5))	10
+a	2	1x1	_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,D!V1:V5)	10
+a	2	1x1	_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	1
+a	2	1x1	SUM(_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5))	6
+a	2	1x1	_xlfn.XMATCH(1,_xlfn.ANCHORARRAY(P!A1)*1)	2
+a	2	1x1	_xlfn.XLOOKUP(1,_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1)*5)	5
+a	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),-1)	2
+a	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,1)	6
+a	2	1x1	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,-1)	4
+a	2	1x1	_xlfn.DROP(_xlfn.ANCHORARRAY(P!A1),1)	1
+a	2	1x1	_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(_xlfn.VSTACK(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)*2))	18
+a	2	1x1	_xlfn.VSTACK(_xlfn.ANCHORARRAY(P!A1),1)	3
+a	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	SUM(_xlfn._xlws.FILTER(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)>1))	5
+a	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(_xlfn.EXPAND(_xlfn.ANCHORARRAY(P!A1),3,1,_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+a	2	1x1	SUM(_xlfn.CHOOSEROWS(_xlfn.ANCHORARRAY(P!A1)*2,1,2))	8
+a	2	1x1	SUM(_xlfn.CHOOSEROWS(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1)*2)	3
+a	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A1))	TRUE
+a	2	1x1	ISBLANK(_xlfn.ANCHORARRAY(P!A1))	FALSE
+a	2	1x1	N(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(N(_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	N(_xlfn.ANCHORARRAY(P!A1)*1)	3
+a	2	1x1	SUM(N(_xlfn.ANCHORARRAY(P!A1)*1))	6
+a	2	1x1	T(_xlfn.ANCHORARRAY(P!A1)&"")	'3
+a	2	1x1	TYPE(_xlfn.ANCHORARRAY(P!A1))	64
+a	2	1x1	TYPE(_xlfn.ANCHORARRAY(P!A1)*1)	64
+a	2	1x1	EDATE(_xlfn.ANCHORARRAY(P!A1),1)	#VALUE!
+a	2	1x1	EDATE(_xlfn.ANCHORARRAY(P!A1)*1,1)	34
+a	2	1x1	WEEKNUM(_xlfn.ANCHORARRAY(P!A1)*1)	1
+a	2	1x1	SUM(WEEKNUM(_xlfn.ANCHORARRAY(P!A1)*1))	3
+a	2	1x1	ISEVEN(_xlfn.ANCHORARRAY(P!A1))	#VALUE!
+a	2	1x1	SUM(--ISEVEN(_xlfn.ANCHORARRAY(P!A1)+1))	2
+a	2	1x1	SUBTOTAL(_xlfn.ANCHORARRAY(P!A1),D!A1:A5)	5
+a	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	TRANSPOSE(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	SUM(MMULT(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1)*1),_xlfn.ANCHORARRAY(P!A1)*1))	14
+a	2	1x1	MMULT(_xlfn.ANCHORARRAY(P!A1)*1,{1})	3
+a	2	1x1	FREQUENCY(_xlfn.ANCHORARRAY(P!A1)*1,2)	2
+a	2	1x1	CORREL(_xlfn.ANCHORARRAY(P!A1)*1,{1;2})	#N/A
+a	2	1x1	IRR(_xlfn.ANCHORARRAY(P!A1)*{-1;5})	#VALUE!
+a	2	1x1	MODE(_xlfn.ANCHORARRAY(P!A1)*0,1)	0
+a	2	1x1	PERCENTILE(_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+a	2	1x1	SUM(PERCENTILE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)/10))	5.4
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x)	3
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2)	6
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2,_xlpm.x)	6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2))	12
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x*2))	12
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x))	3
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	_xlfn.LET(_xlpm.x,1,ABS(_xlfn.ANCHORARRAY(P!A1)*2))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2,SUM(_xlpm.x))	12
+a	2	1x1	ABS(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x))	3
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.ANCHORARRAY(P!A1))	6
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(_xlfn.ANCHORARRAY(P!A1)))	12
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x*2))(_xlfn.ANCHORARRAY(P!A1))	12
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xlfn.ANCHORARRAY(P!A1)*2)	6
+a	2	1x1	_xlfn.LAMBDA(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2)(1)	6
+a	2	1x1	SUM(_xlfn.LAMBDA(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)*2)(1))	12
+a	2	1x1	SUM(_xlfn.MAP(_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)))	12
+a	2	1x1	_xlfn.REDUCE(0,_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	12
+a	2	1x1	_xlfn.REDUCE(0,{1},_xlfn.LAMBDA(_xlpm.a,_xlpm.x,SUM(_xlfn.ANCHORARRAY(P!A1)*2)))	12
+a	2	1x1	SUM(P!A1:_xlfn.ANCHORARRAY(P!A1))	6
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1):P!A3)	6
+a	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1),P!A3))	8
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1) P!A2:A5)	3
+a	2	1x1	(_xlfn.ANCHORARRAY(P!A1) P!A1:A5)*2	6
+a	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1) P!A1:A5)*2)	12
+a	2	1x1	SUM((P!A1:_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	(P!A1:_xlfn.ANCHORARRAY(P!A1))*2	6
+a	2	1x1	IF({1;0},_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	IF({1;0},_xlfn.ANCHORARRAY(P!A1)*2,0)	6
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,INDEX(D!V1:V3,0),0)	10
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1:V3*2,0)	20
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)>1,D!V1,0)	10
+a	2	1x1	IFERROR(1/(_xlfn.ANCHORARRAY(P!A1)-3),D!V1:V3)	10
+a	2	1x1	SUM(_xlfn.IFS(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+a	2	1x1	SUM(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)*2)	4
+a	2	1x1	SUM(CHOOSE(1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+a	2	1x1	SUM(INDEX(_xlfn.ANCHORARRAY(P!A1)*2,0)*3)	36
+a	2	1x1	SUM(_xlfn.SWITCH(1,1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+a	2	1x1	SUM(IFERROR(_xlfn.ANCHORARRAY(P!A1)*2,0)*3)	36
+a	2	1x1	SUM(IFERROR(1/0,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+a	2	1x1	SUM(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1))	30
+a	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)))	30
+a	2	1x1	SUMPRODUCT(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1))	30
+a	2	1x1	SUM(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2))	5
+a	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2))	5
+a	2	1x1	SUMPRODUCT(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2))	5
+a	2	1x1	SUM(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1)*1,0))	5	kept
+a	2	1x1	SUM(INDIRECT("D!A"&_xlfn.ANCHORARRAY(P!A1)*1))	2	kept
+a	2	1x1	SUM(SUBTOTAL(9,OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)))	8
+a	2	1x1	SUMPRODUCT(SUBTOTAL(9,OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0)))	8
+a	2	1x1	SUM(_xlfn.TAKE(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1))	6
+a	2	1x1	SUM(_xlfn.DROP(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1))	9
+a	2	1x1	SUM(_xlfn.SEQUENCE(_xlfn.ANCHORARRAY(P!A1)*1))	6
+a	2	1x1	SUM(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!A1:A5,D!V1:V5))	10
+a	2	1x1	SUMPRODUCT(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5))	10
+a	2	1x1	SUM(EDATE(_xlfn.ANCHORARRAY(P!A1)*1,1))	99
+a	2	1x1	SUM(EDATE(_xlfn.ANCHORARRAY(P!A1),1))	#VALUE!
+a	2	1x1	SUM(--ISEVEN(_xlfn.ANCHORARRAY(P!A1)))	#VALUE!
+a	2	1x1	HYPERLINK(_xlfn.ANCHORARRAY(P!A1)*1,_xlfn.ANCHORARRAY(P!A1)*1)	3
+a	2	1x1	SUM(HYPERLINK("x",_xlfn.ANCHORARRAY(P!A1)*1))	6
+a	2	1x1	HYPERLINK("x",_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(_xlfn.EXPAND(_xlfn.ANCHORARRAY(P!A1),3,1,0))	6
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,_xlfn.ANCHORARRAY(P!A1)*0+1))	#VALUE!
+a	2	1x1	SUM(SUM(_xlfn.ANCHORARRAY(P!A1))*_xlfn.ANCHORARRAY(P!A1))	36
+a	2	1x1	SUM(--NOT(_xlfn.ANCHORARRAY(P!A1)))	0
+a	2	1x1	SUM(--(_xlfn.ANCHORARRAY(P!A1)=1))	1
+a	2	1x1	SUM(ROUND(_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(MOD(_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.ANCHORARRAY(P!A1)+1))	3
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)^2)	14
+a	2	1x1	SUM((_xlfn.ANCHORARRAY(P!A1)*2))	12
+a	2	1x1	SUM(-(_xlfn.ANCHORARRAY(P!A1)))	-6
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*_xlfn.SWITCH(1,1,D!V1:V2))	#N/A
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)%)	0.06
+a	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.ANCHORARRAY(P!A1)*1,1)	3
+a	2	1x1	_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(_xlfn.AGGREGATE(14,6,D!A1:A5,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	_xlfn.AGGREGATE(14,6,_xlfn.ANCHORARRAY(P!A1)/(_xlfn.ANCHORARRAY(P!A1)>1),1)	3
+a	2	1x1	COUNT(_xlfn.ANCHORARRAY(P!A1)>1)	0
+a	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A1)&"")	3
+a	2	1x1	SUMPRODUCT(--(_xlfn.ANCHORARRAY(P!A1)>1),_xlfn.ANCHORARRAY(P!A1))	5
+a	2	1x1	SUMPRODUCT(ABS(_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUMPRODUCT(IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0))	2
+a	2	1x1	SUMPRODUCT(IF(1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUMPRODUCT(D!A1:A2*_xlfn.ANCHORARRAY(P!A1))	#N/A
+a	2	1x1	MATCH(TRUE,_xlfn.ANCHORARRAY(P!A1)>2,0)	1
+a	2	1x1	MATCH(1,(_xlfn.ANCHORARRAY(P!A1)=1)*(D!V1:V2=20),0)	2
+a	2	1x1	_xlfn.XMATCH(1,(_xlfn.ANCHORARRAY(P!A1)=1)*1)	2
+a	2	1x1	_xlfn.XLOOKUP(1,(_xlfn.ANCHORARRAY(P!A1)=1)*1,D!V1:V2)	#VALUE!
+a	2	1x1	LOOKUP(2,1/(_xlfn.ANCHORARRAY(P!A1)=1),_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	LOOKUP(2,1/(_xlfn.ANCHORARRAY(P!A1)>0),D!V1:V2)	30
+a	2	1x1	SUM(_xlfn._xlws.FILTER(D!V1:V2,_xlfn.ANCHORARRAY(P!A1)>1))	#VALUE!
+a	2	1x1	_xlfn.TEXTJOIN(",",TRUE,IF(_xlfn.ANCHORARRAY(P!A1)>1,_xlfn.ANCHORARRAY(P!A1),""))	'3,2
+a	2	1x1	_xlfn.TEXTJOIN(",",TRUE,ABS(_xlfn.ANCHORARRAY(P!A1)))	'3,1,2
+a	2	1x1	_xlfn.CONCAT(_xlfn.ANCHORARRAY(P!A1)&"-")	'3-1-2-
+a	2	1x1	ROWS(IF(1,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ROWS(ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	TYPE(ABS(_xlfn.ANCHORARRAY(P!A1)))	64
+a	2	1x1	TYPE(-_xlfn.ANCHORARRAY(P!A1))	64
+a	2	1x1	TYPE(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	64
+a	2	1x1	ISREF(IF(1,_xlfn.ANCHORARRAY(P!A1)))	TRUE
+a	2	1x1	N(-_xlfn.ANCHORARRAY(P!A1))	-3
+a	2	1x1	N(ABS(_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	N(IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	6
+a	2	1x1	SUM(N(IF(1,_xlfn.ANCHORARRAY(P!A1)*2)))	12
+a	2	1x1	N(IF(1,_xlfn.ANCHORARRAY(P!A1)))	3
+a	2	1x1	ISERROR(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0))	FALSE
+a	2	1x1	SUM(--ISNUMBER(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0)))	3
+a	2	1x1	IF(ISNUMBER(MATCH(_xlfn.ANCHORARRAY(P!A1),D!H1:H6,0)),1,0)	1
+a	2	1x1	IFERROR(MATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,0),0)	1
+a	2	1x1	IFERROR(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2),0)	5
+a	2	1x1	IFERROR(VLOOKUP(_xlfn.ANCHORARRAY(P!A1)*1,D!H1:I6,2),0)	5
+a	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)),0)	30
+a	2	1x1	IFERROR(INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1)*1),0)	30
+a	2	1x1	IFERROR(_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5),0)	10
+a	2	1x1	IFERROR(OFFSET(D!A1,_xlfn.ANCHORARRAY(P!A1),0),0)	5	kept
+a	2	1x1	_xlfn.IFNA(_xlfn.XMATCH(_xlfn.ANCHORARRAY(P!A1),D!A1:A5),0)	1
+a	2	1x1	IFERROR(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)),0)	2
+a	2	1x1	IF(COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))=4,1,0)	0
+a	2	1x1	IF(VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)=9,1,0)	0
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)=1,"a","b")	'b
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)=3,"a","b")	'a
+a	2	1x1	IF(NOT(_xlfn.ANCHORARRAY(P!A1)=3),"a","b")	'b
+a	2	1x1	IF(OR(_xlfn.ANCHORARRAY(P!A1)=1),1,0)	1
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1),1,0)	1
+a	2	1x1	IF(_xlfn.ANCHORARRAY(P!A1)*0,1,0)	0
+a	2	1x1	IF(SUM(_xlfn.ANCHORARRAY(P!A1))>3,1,0)	1
+a	2	1x1	IF(IF(1,_xlfn.ANCHORARRAY(P!A1))>1,1,0)	1
+a	2	1x1	IF(IFERROR(_xlfn.ANCHORARRAY(P!A1),0)>1,1,0)	1
+a	2	1x1	IF(D!A1:A3>1,_xlfn.ANCHORARRAY(P!A1),0)	3
+a	2	1x1	IF(D!A1:A3>1,_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.ANCHORARRAY(P!A1)*3)	6
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),IF(_xlpm.x>1,1,0))	1
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),ROWS(_xlpm.x))	3
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x+_xlfn.ANCHORARRAY(P!A1))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2)	-6
+a	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x))	-6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),_xlpm.x*2))	-12
+a	2	1x1	_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x))	3
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,-_xlfn.ANCHORARRAY(P!A1),ABS(_xlpm.x)))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)>1,IF(_xlpm.x,1,0))	1
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1)>1,IF(_xlpm.x,1,0)))	2
+a	2	1x1	_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1))))	12
+a	2	1x1	SUM(_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(_xlfn.ANCHORARRAY(P!A1)*1)))	12
+a	2	1x1	_xlfn.LET(_xlpm.x,ABS(_xlfn.ANCHORARRAY(P!A1)),_xlpm.x)	3
+a	2	1x1	_xlfn.LET(_xlpm.x,IF(1,_xlfn.ANCHORARRAY(P!A1)),_xlpm.x*2)	6
+a	2	1x1	_xlfn.LET(_xlpm.x,1,IF(1,_xlfn.ANCHORARRAY(P!A1)*2))	6
+a	2	1x1	_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))*2	6
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(_xlfn.LET(_xlpm.x,1,_xlfn.ANCHORARRAY(P!A1)*2)*3)	36
+a	2	1x1	_xlfn.LET(_xlpm.x,1,SUM(_xlfn.ANCHORARRAY(P!A1)*2)+1)	13
+a	2	1x1	SUM(_xlfn.BYROW(_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r))))	6
+a	2	1x1	_xlfn.BYROW(_xlfn.ANCHORARRAY(P!A1)*2,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	6
+a	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,SUM(_xlfn.ANCHORARRAY(P!A1)*2))))	24
+a	2	1x1	SUM(_xlfn.MAKEARRAY(2,1,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,INDEX(_xlfn.ANCHORARRAY(P!A1)*2,_xlpm.r))))	8
+a	2	1x1	_xlfn.SCAN(0,_xlfn.ANCHORARRAY(P!A1),_xlfn.LAMBDA(_xlpm.a,_xlpm.x,_xlpm.a+_xlpm.x))	3
+a	2	1x1	SUM(_xlfn.MAP({1;2},_xlfn.LAMBDA(_xlpm.x,_xlfn.LAMBDA(_xlpm.y,SUM(_xlfn.ANCHORARRAY(P!A1)*_xlpm.y))(_xlpm.x))))	18
+a	2	1x1	SUM(ROW(_xlfn.ANCHORARRAY(P!A1)))	6
+a	2	1x1	SUM(ROW(_xlfn.ANCHORARRAY(P!A1))*1)	6
+a	2	1x1	ROW(_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	AREAS(_xlfn.ANCHORARRAY(P!A1))	1
+a	2	1x1	COUNTIF(_xlfn.ANCHORARRAY(P!A1),">1")	2
+a	2	1x1	COUNTBLANK(_xlfn.ANCHORARRAY(P!A1))	0
+a	2	1x1	SUBTOTAL(9,_xlfn.ANCHORARRAY(P!A1))	6
+a	2	1x1	RANK(1,_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(TRANSPOSE(_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(MMULT(_xlfn.ANCHORARRAY(P!A1)*1,{1})*2)	12
+a	2	1x1	SUM(FREQUENCY(_xlfn.ANCHORARRAY(P!A1)*1,2)*2)	6
+a	2	1x1	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1)*1)	1
+a	2	1x1	SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))	90
+a	2	1x1	SUM(SUMIFS(D!V1:V5,D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1)))	320
+a	2	1x1	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1)*2,1)*3)	18
+a	2	1x1	SUM(_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	SUM(_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))*2)	12
+a	2	1x1	_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(P!A1)*2)	2
+a	2	1x1	_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))	3
+a	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1)*_xlfn.ANCHORARRAY(P!A1):_xlfn.ANCHORARRAY(P!A1))	14
+a	2	4x2	_xlfn.ANCHORARRAY(P!A1)	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+a	2	4x2	_xlfn.ANCHORARRAY(P!A1)*2	6 , 6 ; 2 , 2 ; 4 , 4 ; #N/A , #N/A
+a	2	4x2	ABS(_xlfn.ANCHORARRAY(P!A1))	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+a	2	4x2	SUM(_xlfn.ANCHORARRAY(P!A1)*2)	12 , 12 ; 12 , 12 ; 12 , 12 ; 12 , 12
+a	2	4x2	IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)	1 , 1 ; 0 , 0 ; 1 , 1 ; #N/A , #N/A
+a	2	4x2	INDEX(D!V1:V6,_xlfn.ANCHORARRAY(P!A1))	30 , 30 ; 10 , 10 ; 20 , 20 ; #N/A , #N/A
+a	2	4x2	VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)	5 , 5 ; 9 , 9 ; 9 , 9 ; #N/A , #N/A
+a	2	4x2	_xlfn.XLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!A1:A5,D!V1:V5)	10 , 10 ; 20 , 20 ; 30 , 30 ; #N/A , #N/A
+a	2	4x2	COUNTIF(D!A1:A5,">"&_xlfn.ANCHORARRAY(P!A1))	2 , 2 ; 4 , 4 ; 3 , 3 ; #N/A , #N/A
+a	2	4x2	P!A1:_xlfn.ANCHORARRAY(P!A1)	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+a	2	4x2	OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0)	1 , 1 ; 2 , 2 ; 0 , 0 ; #N/A , #N/A
+a	2	4x2	INDEX(_xlfn.ANCHORARRAY(P!A1),2)	1 , 1 ; 1 , 1 ; 1 , 1 ; 1 , 1
+a	2	4x2	INDEX(_xlfn.ANCHORARRAY(P!A1),0)	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+a	2	4x2	IFERROR(_xlfn.ANCHORARRAY(P!A1),0)	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+a	2	4x2	(_xlfn.ANCHORARRAY(P!A1))	3 , 3 ; 1 , 1 ; 2 , 2 ; #N/A , #N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!A2)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A2))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A2))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!A2))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A2))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A2))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A2))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A2)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!A2))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!C1)	2
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!C1))	10
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!C1))	4
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!C1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!C1))	4
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!C1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!C1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!C1)*2)	20
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!C1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!C3)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!C3))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!C3))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!C3))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!C3))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!C3))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!C3))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!C3)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!C3))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!E1)	#VALUE!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!E1))	#VALUE!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!E1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!E1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!E1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!E1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!E1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!E1)*2)	#VALUE!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!E1))	9
+o	2	1x1	_xlfn.ANCHORARRAY(P!E2)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!E2))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!E2))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!E2))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!E2))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!E2))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!E2))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!E2)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!E2))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!G1)	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!G1))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!G1))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!G1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!G1))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!G1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!G1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!G1)*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!G1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!G2)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!G2))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!G2))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!G2))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!G2))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!G2))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!G2))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!G2)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!G2))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!I1)	6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!I1))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!I1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!I1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!I1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!I1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!I1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!I1)*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!I1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!K1)	2
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K1))	2
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!K1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!K1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!K1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!K1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!K1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K1)*2)	4
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!K1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!K2)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K2))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!K2))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!K2))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!K2))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!K2))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!K2))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K2)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!K2))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!K3)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K3))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!K3))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!K3))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!K3))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!K3))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!K3))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!K3)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!K3))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!M1)	#VALUE!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!M1))	21
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!M1))	2
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!M1))	3
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!M1))	6
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!M1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!M1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!M1)*2)	42
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!M1))	3
+o	2	1x1	_xlfn.ANCHORARRAY(P!N1)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!N1))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!N1))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!N1))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!N1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!N1))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!N1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!N1)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!N1))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!Q1)	#DIV/0!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Q1))	#DIV/0!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!Q1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!Q1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!Q1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!Q1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!Q1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Q1)*2)	#DIV/0!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!Q1))	2
+o	2	1x1	_xlfn.ANCHORARRAY(P!S1)	#VALUE!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!S1))	#VALUE!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!S1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!S1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!S1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!S1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!S1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!S1)*2)	#VALUE!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!S1))	14
+o	2	1x1	_xlfn.ANCHORARRAY(P!U1)	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!U1))	1
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!U1))	1
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!U1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!U1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!U1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!U1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!U1)*2)	2
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!U1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!W1)	0
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!W1))	0
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!W1))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!W1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!W1))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!W1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!W1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!W1)*2)	0
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!W1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!Y1)	10
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Y1))	60
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!Y1))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!Y1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!Y1))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!Y1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!Y1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Y1)*2)	120
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!Y1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!Y2)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Y2))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!Y2))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!Y2))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!Y2))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!Y2))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!Y2))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!Y2)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!Y2))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1:A1)	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:A1))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1:A1))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!A1:A1))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A1:A1))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A1:A1))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A1:A1))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:A1)*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!A1:A1))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1:A3)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:A3))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1:A3))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!A1:A3))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A1:A3))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A1:A3))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A1:A3))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:A3)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!A1:A3))	4
+o	2	1x1	_xlfn.ANCHORARRAY(P!A1:C1)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:C1))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!A1:C1))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(P!A1:C1))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(P!A1:C1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(P!A1:C1))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(P!A1:C1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1:C1)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(P!A1:C1))	4
+o	2	1x1	_xlfn.ANCHORARRAY((P!A1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY((P!A1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY((P!A1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY((P!A1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY((P!A1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY((P!A1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY((P!A1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY((P!A1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY((P!A1)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(SpAnchor)	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(SpAnchor))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(SpAnchor))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(SpAnchor))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(SpAnchor))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(SpAnchor))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(SpAnchor))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(SpAnchor)*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(SpAnchor))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(INDIRECT("P!A1"))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(INDIRECT("P!A1"))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(INDIRECT("P!A1")))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(IF(1,P!A1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(IF(1,P!A1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(IF(1,P!A1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(IF(1,P!A1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(IF(1,P!A1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(IF(1,P!A1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(IF(1,P!A1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(IF(1,P!A1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(IF(1,P!A1)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(CHOOSE(1,P!A1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(CHOOSE(1,P!A1)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(Sp)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(Sp))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(Sp))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(Sp))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(Sp))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(Sp))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(Sp))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(Sp)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(Sp))	4
+o	2	1x1	_xlfn.ANCHORARRAY((P!A1,P!C1))	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY((P!A1,P!C1)))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY((P!A1,P!C1)))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY((P!A1,P!C1)))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY((P!A1,P!C1)))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY((P!A1,P!C1)))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY((P!A1,P!C1)))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY((P!A1,P!C1))*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY((P!A1,P!C1)))	4
+o	2	1x1	_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(_xlfn.SINGLE(P!A1)))	#N/A
+o	2	1x1	_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1))	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1))*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(_xlfn.ANCHORARRAY(P!A1)))	4
+o	2	1x1	_xlfn.ANCHORARRAY(D!A1:A3 D!A1)	#REF!
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	#REF!
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	#REF!
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	#REF!
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	1
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	FALSE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	TRUE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(D!A1:A3 D!A1)*2)	#REF!
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(D!A1:A3 D!A1))	4
+o	2	1x1	_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1))	1
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	6
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	3
+o	2	1x1	COLUMNS(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	1
+o	2	1x1	COUNTA(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	3
+o	2	1x1	ISREF(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	TRUE
+o	2	1x1	ISERROR(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	FALSE
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1))*2)	12
+o	2	1x1	ERROR.TYPE(_xlfn.ANCHORARRAY(_xlfn.TAKE(P!A1:A3,1)))	#N/A
+o	2	1x1	ROWS(INDIRECT("P!A1#"))	3
+o	2	1x1	SUM(INDIRECT("P!A1#"))	6
+o	2	1x1	SUM(OFFSET(_xlfn.ANCHORARRAY(P!A1),0,0,2))	4
+o	2	1x1	OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0,1)	1
+o	2	1x1	SUM(OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0))	3
+o	2	1x1	_xlfn.FORMULATEXT(_xlfn.ANCHORARRAY(P!A1))	'=D!A1:A3*1
+o	2	1x1	SUMIF(_xlfn.ANCHORARRAY(P!A1),">1",D!V1:V3)	40
+o	2	1x1	SUMIF(_xlfn.ANCHORARRAY(P!A1),">1",D!V1)	40
+o	2	1x1	SUMIF(D!V1:V3,">10",_xlfn.ANCHORARRAY(P!A1))	3
+o	2	1x1	SUMIF(D!V1:V3,">10",_xlfn.ANCHORARRAY(P!A2))	#REF!
+o	2	1x1	RANK(3,_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	COUNTBLANK(_xlfn.ANCHORARRAY(P!W1))	0
+o	2	1x1	_xlfn.SINGLE(_xlfn.ANCHORARRAY(P!A1))	1
+o	2	1x1	SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(P!A1)*2))	6
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!A1):_xlfn.ANCHORARRAY(P!C1))	16
+o	2	1x1	SUM(P!B1:_xlfn.ANCHORARRAY(P!C1))	10
+o	2	1x1	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2))	4
+o	2	1x1	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2)*2)	8
+o	2	1x1	_xlfn.TEXTJOIN(",",TRUE,_xlfn.ANCHORARRAY(P!M1))	'1,2,3,4,5,6
+o	2	1x1	INDEX(_xlfn.ANCHORARRAY(P!M1),2,3)	6
+o	2	1x1	VLOOKUP(4,_xlfn.ANCHORARRAY(P!M1),2,FALSE)	5
+o	2	1x1	SUM(_xlfn.ANCHORARRAY(P!E1),1)	#VALUE!
+o	2	1x1	IFERROR(_xlfn.ANCHORARRAY(P!E1),9)	9
+o	2	1x1	COUNT(_xlfn.ANCHORARRAY(P!E1))	0
+o	2	1x1	ROWS(_xlfn.ANCHORARRAY(P!E1):P!E3)	3
+o	2	1x1	_xlfn.ISFORMULA(_xlfn.ANCHORARRAY(P!A1))	TRUE
+o	2	1x1	_xlfn.SHEET(_xlfn.ANCHORARRAY(P!A1))	2
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1;1;1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1;1;1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1}))	6
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1}))	6
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3,{1,1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3,{1,1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3,{1}))	6
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3,{1}))	6
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,2,1},{1,1,1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,2,1},{1,1,1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1},1,TRUE))	6
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1},1,TRUE))	6
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1,1},1,TRUE))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1,1},1,TRUE))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1},{1,1,1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,{1,1,1},{1,1,1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:C3,{1,1,1}))	6
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:C3,{1,1,1}))	6
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A2,{1,1},1,TRUE))	4
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A2,{1,1},1,TRUE))	4
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A2,{1,1,1},1,TRUE))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A2,{1,1,1},1,TRUE))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(5,{1,1}))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(5,{1,1}))	#VALUE!
+o	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,P!A1:A3*0+1))	#VALUE!
+a	2	1x1	SUM(_xlfn._xlws.SORT(D!A1:B3,P!A1:A3*0+1))	#VALUE!
+
+[texts]
+S	D
+S	P
+S	T
+S	My Sheet
+D	A1	3
+D	A2	1
+D	A3	2
+D	A4	5
+D	A5	4
+D	V1	10
+D	V2	20
+D	V3	30
+D	V4	40
+D	V5	50
+D	V6	60
+D	W1	7
+D	W2	8
+D	W3	9
+D	H1	1
+D	H2	3
+D	H3	3
+D	H4	5
+D	H5	7
+D	H6	9
+D	I1	9
+D	I2	7
+D	I3	5
+D	I4	3
+D	I5	3
+D	I6	1
+NM	Tk	_xlfn.TAKE(D!$A$1:$A$3,2)
+NM	TkDbl	_xlfn.TAKE(D!$A$1:$A$3,2)*2
+NM	Ab	ABS(_xlfn.TAKE(D!$A$1:$A$3,2))
+NM	Sp	_xlfn.ANCHORARRAY(P!$A$1)
+NM	SpAnchor	P!$A$1
+NM	SpDbl	_xlfn.ANCHORARRAY(P!$A$1)*2
+D	P!E3	5
+D	P!K1	=1+1
+D	P!K2	7
+Y	P!A1	A1:A3	D!A1:A3*1	3
+D	P!A2	1
+D	P!A3	2
+Y	P!C1	C1	_xlfn.SEQUENCE(4)	1
+Y	P!E1	E1	_xlfn.SEQUENCE(3)	1
+L	P!G1	G1:G3	D!A1:A3	3
+D	P!G2	1
+D	P!G3	2
+Y	P!I1	I1	SUM(D!A1:A3)	6
+Y	P!M1	M1:O2	_xlfn.SEQUENCE(2,3)	1
+D	P!N1	2
+D	P!O1	3
+D	P!M2	4
+D	P!N2	5
+D	P!O2	6
+Y	P!Q1	Q1	1/0
+Y	P!S1	S1	_xlfn._xlws.FILTER(D!A1:A3,D!A1:A3>9)
+D	P!U1	=_xlfn.SEQUENCE(3)
+Y	P!W1	W1:W3	D!X1:X3	0
+D	P!W2	0
+D	P!W3	0
+Y	P!Y1	Y1:Y3	_xlfn.ANCHORARRAY(A1)*10	30
+D	P!Y2	10
+D	P!Y3	20
+Y	My Sheet!A1	A1	D!A1:A3	1
+D	T!E1	=_xlfn.ANCHORARRAY(P!A1)
+Y	T!J1	J1	_xlfn.ANCHORARRAY(P!A1)	1
+L	T!Q1	Q1	_xlfn.ANCHORARRAY(P!A1)	0
+D	T!E6	=SUM(_xlfn.ANCHORARRAY(P!A1))
+Y	T!J6	J6	SUM(_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q6	Q6	SUM(_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E11	=_xlfn.ANCHORARRAY(P!A1)*2
+Y	T!J11	J11	_xlfn.ANCHORARRAY(P!A1)*2	1
+L	T!Q11	Q11	_xlfn.ANCHORARRAY(P!A1)*2	0
+D	T!E16	=SUM(_xlfn.ANCHORARRAY(P!A1)*2)
+Y	T!J16	J16	SUM(_xlfn.ANCHORARRAY(P!A1)*2)	1
+L	T!Q16	Q16	SUM(_xlfn.ANCHORARRAY(P!A1)*2)	0
+D	T!E21	=_xlfn.SINGLE(_xlfn.ANCHORARRAY(P!A1))
+Y	T!J21	J21	_xlfn.SINGLE(_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q21	Q21	_xlfn.SINGLE(_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E26	=ABS(_xlfn.ANCHORARRAY(P!A1))
+Y	T!J26	J26	ABS(_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q26	Q26	ABS(_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E31	=SUM(ABS(_xlfn.ANCHORARRAY(P!A1)))
+Y	T!J31	J31	SUM(ABS(_xlfn.ANCHORARRAY(P!A1)))	1
+L	T!Q31	Q31	SUM(ABS(_xlfn.ANCHORARRAY(P!A1)))	0
+D	T!E36	=INDEX(_xlfn.ANCHORARRAY(P!A1),2)
+Y	T!J36	J36	INDEX(_xlfn.ANCHORARRAY(P!A1),2)	1
+L	T!Q36	Q36	INDEX(_xlfn.ANCHORARRAY(P!A1),2)	0
+D	T!E41	=INDEX(_xlfn.ANCHORARRAY(P!A1),0)
+Y	T!J41	J41	INDEX(_xlfn.ANCHORARRAY(P!A1),0)	1
+L	T!Q41	Q41	INDEX(_xlfn.ANCHORARRAY(P!A1),0)	0
+D	T!E46	=OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0)
+Y	T!J46	J46	OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0)	1
+L	T!Q46	Q46	OFFSET(_xlfn.ANCHORARRAY(P!A1),1,0)	0
+D	T!E51	=P!B1:_xlfn.ANCHORARRAY(P!A1)
+Y	T!J51	J51	P!B1:_xlfn.ANCHORARRAY(P!A1)	1
+L	T!Q51	Q51	P!B1:_xlfn.ANCHORARRAY(P!A1)	0
+D	T!E56	=SUM(P!B1:_xlfn.ANCHORARRAY(P!A1))
+Y	T!J56	J56	SUM(P!B1:_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q56	Q56	SUM(P!B1:_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E61	=_xlfn.ANCHORARRAY(P!$A$1)
+Y	T!J61	J61	_xlfn.ANCHORARRAY(P!$A$1)	1
+L	T!Q61	Q61	_xlfn.ANCHORARRAY(P!$A$1)	0
+D	T!E66	=_xlfn.ANCHORARRAY(SpAnchor)
+Y	T!J66	J66	_xlfn.ANCHORARRAY(SpAnchor)	1
+L	T!Q66	Q66	_xlfn.ANCHORARRAY(SpAnchor)	0
+D	T!E71	=SUM(_xlfn.ANCHORARRAY(SpAnchor))
+Y	T!J71	J71	SUM(_xlfn.ANCHORARRAY(SpAnchor))	1
+L	T!Q71	Q71	SUM(_xlfn.ANCHORARRAY(SpAnchor))	0
+D	T!E76	=_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1))
+Y	T!J76	J76	_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1))	1
+L	T!Q76	Q76	_xlfn.ANCHORARRAY(INDEX(P!A1:A3,1))	0
+D	T!E81	=SUM(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))
+Y	T!J81	J81	SUM(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	1
+L	T!Q81	Q81	SUM(_xlfn.ANCHORARRAY(OFFSET(P!A2,-1,0)))	0
+D	T!E86	=_xlfn.ANCHORARRAY((P!A1))
+Y	T!J86	J86	_xlfn.ANCHORARRAY((P!A1))	1
+L	T!Q86	Q86	_xlfn.ANCHORARRAY((P!A1))	0
+D	T!E91	=_xlfn.ANCHORARRAY(P!A1:A1)
+Y	T!J91	J91	_xlfn.ANCHORARRAY(P!A1:A1)	1
+L	T!Q91	Q91	_xlfn.ANCHORARRAY(P!A1:A1)	0
+D	T!E96	=SUM(_xlfn.ANCHORARRAY(P!A1:A3))
+Y	T!J96	J96	SUM(_xlfn.ANCHORARRAY(P!A1:A3))	1
+L	T!Q96	Q96	SUM(_xlfn.ANCHORARRAY(P!A1:A3))	0
+D	T!E101	=-_xlfn.ANCHORARRAY(P!A1)
+Y	T!J101	J101	-_xlfn.ANCHORARRAY(P!A1)	1
+L	T!Q101	Q101	-_xlfn.ANCHORARRAY(P!A1)	0
+D	T!E106	=_xlfn.ANCHORARRAY(P!A1)%
+Y	T!J106	J106	_xlfn.ANCHORARRAY(P!A1)%	1
+L	T!Q106	Q106	_xlfn.ANCHORARRAY(P!A1)%	0
+D	T!E111	=1+_xlfn.ANCHORARRAY(P!A1)
+Y	T!J111	J111	1+_xlfn.ANCHORARRAY(P!A1)	1
+L	T!Q111	Q111	1+_xlfn.ANCHORARRAY(P!A1)	0
+D	T!E116	=_xlfn.ANCHORARRAY(P!A1)&""
+Y	T!J116	J116	_xlfn.ANCHORARRAY(P!A1)&""	1
+L	T!Q116	Q116	_xlfn.ANCHORARRAY(P!A1)&""	0
+D	T!E121	=ROWS(_xlfn.ANCHORARRAY(P!A1))
+Y	T!J121	J121	ROWS(_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q121	Q121	ROWS(_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E126	=IF(1,_xlfn.ANCHORARRAY(P!A1))
+Y	T!J126	J126	IF(1,_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q126	Q126	IF(1,_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E131	=SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)))
+Y	T!J131	J131	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)))	1
+L	T!Q131	Q131	SUM(IF(1,_xlfn.ANCHORARRAY(P!A1)))	0
+D	T!E136	=IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)
+Y	T!J136	J136	IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)	1
+L	T!Q136	Q136	IF(_xlfn.ANCHORARRAY(P!A1)>1,1,0)	0
+D	T!E141	=VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)
+Y	T!J141	J141	VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)	1
+L	T!Q141	Q141	VLOOKUP(_xlfn.ANCHORARRAY(P!A1),D!H1:I6,2)	0
+D	T!E146	=COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))
+Y	T!J146	J146	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q146	Q146	COUNTIF(D!A1:A5,_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E151	=COUNTIF(_xlfn.ANCHORARRAY(P!A1),1)
+Y	T!J151	J151	COUNTIF(_xlfn.ANCHORARRAY(P!A1),1)	1
+L	T!Q151	Q151	COUNTIF(_xlfn.ANCHORARRAY(P!A1),1)	0
+D	T!E156	=MATCH(3,_xlfn.ANCHORARRAY(P!A1),0)
+Y	T!J156	J156	MATCH(3,_xlfn.ANCHORARRAY(P!A1),0)	1
+L	T!Q156	Q156	MATCH(3,_xlfn.ANCHORARRAY(P!A1),0)	0
+D	T!E161	=SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2))
+Y	T!J161	J161	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2))	1
+L	T!Q161	Q161	SUM(_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2))	0
+D	T!E166	=_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2)
+Y	T!J166	J166	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2)	1
+L	T!Q166	Q166	_xlfn.TAKE(_xlfn.ANCHORARRAY(P!A1),2)	0
+D	T!E171	=_xlfn.TAKE(D!A1:A3,2)
+Y	T!J171	J171	_xlfn.TAKE(D!A1:A3,2)	1
+L	T!Q171	Q171	_xlfn.TAKE(D!A1:A3,2)	0
+D	T!E176	=_xlfn.TAKE(D!A1:A3,2)*2
+Y	T!J176	J176	_xlfn.TAKE(D!A1:A3,2)*2	1
+L	T!Q176	Q176	_xlfn.TAKE(D!A1:A3,2)*2	0
+D	T!E181	=SUM(_xlfn.TAKE(D!A1:A3,2)*2)
+Y	T!J181	J181	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	1
+L	T!Q181	Q181	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	0
+D	T!E186	=_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))
+Y	T!J186	J186	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	1
+L	T!Q186	Q186	_xlfn.SINGLE(_xlfn.TAKE(D!A1:A3,2))	0
+D	T!E191	=_xlfn.SWITCH(1,1,D!A1:A3)
+Y	T!J191	J191	_xlfn.SWITCH(1,1,D!A1:A3)	1
+L	T!Q191	Q191	_xlfn.SWITCH(1,1,D!A1:A3)	0
+D	T!E196	=SUM(_xlfn.SWITCH(1,1,D!A1:A3)*2)
+Y	T!J196	J196	SUM(_xlfn.SWITCH(1,1,D!A1:A3)*2)	1
+L	T!Q196	Q196	SUM(_xlfn.SWITCH(1,1,D!A1:A3)*2)	0
+D	T!E201	=_xlfn.IFS(1,D!A1:A3)*2
+Y	T!J201	J201	_xlfn.IFS(1,D!A1:A3)*2	1
+L	T!Q201	Q201	_xlfn.IFS(1,D!A1:A3)*2	0
+D	T!E206	=_xlfn.ANCHORARRAY('My Sheet'!A1)
+Y	T!J206	J206	_xlfn.ANCHORARRAY('My Sheet'!A1)	1
+L	T!Q206	Q206	_xlfn.ANCHORARRAY('My Sheet'!A1)	0
+D	T!E211	=SUM(_xlfn.ANCHORARRAY('My Sheet'!A1))
+Y	T!J211	J211	SUM(_xlfn.ANCHORARRAY('My Sheet'!A1))	1
+L	T!Q211	Q211	SUM(_xlfn.ANCHORARRAY('My Sheet'!A1))	0
+D	T!E216	=_xlfn.ANCHORARRAY(A1)
+Y	T!J216	J216	_xlfn.ANCHORARRAY(A1)	1
+L	T!Q216	Q216	_xlfn.ANCHORARRAY(A1)	0
+D	T!E221	=SUM(_xlfn.ANCHORARRAY($B$2))
+Y	T!J221	J221	SUM(_xlfn.ANCHORARRAY($B$2))	1
+L	T!Q221	Q221	SUM(_xlfn.ANCHORARRAY($B$2))	0
+D	T!E226	=_xlfn.SINGLE(D!A1:A3)*2
+Y	T!J226	J226	_xlfn.SINGLE(D!A1:A3)*2	1
+L	T!Q226	Q226	_xlfn.SINGLE(D!A1:A3)*2	0
+D	T!E231	=_xlfn.SINGLE(D!A1:A3*2)
+Y	T!J231	J231	_xlfn.SINGLE(D!A1:A3*2)	1
+L	T!Q231	Q231	_xlfn.SINGLE(D!A1:A3*2)	0
+D	T!E236	=SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)
+Y	T!J236	J236	SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	1
+L	T!Q236	Q236	SUM(_xlfn.SINGLE(D!A1:A3)*D!V1:V3)	0
+D	T!E241	=SUM(_xlfn.ANCHORARRAY(P!A1) P!A1:A5)
+Y	T!J241	J241	SUM(_xlfn.ANCHORARRAY(P!A1) P!A1:A5)	1
+L	T!Q241	Q241	SUM(_xlfn.ANCHORARRAY(P!A1) P!A1:A5)	0
+D	T!E246	=SUM((_xlfn.ANCHORARRAY(P!A1),D!A1))
+Y	T!J246	J246	SUM((_xlfn.ANCHORARRAY(P!A1),D!A1))	1
+L	T!Q246	Q246	SUM((_xlfn.ANCHORARRAY(P!A1),D!A1))	0
+D	T!E251	=_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x*2))
+Y	T!J251	J251	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x*2))	1
+L	T!Q251	Q251	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),SUM(_xlpm.x*2))	0
+D	T!E256	=_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x)
+Y	T!J256	J256	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x)	1
+L	T!Q256	Q256	_xlfn.LET(_xlpm.x,_xlfn.ANCHORARRAY(P!A1),_xlpm.x)	0
+D	T!E261	=_xlfn.XLOOKUP(1,_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1))
+Y	T!J261	J261	_xlfn.XLOOKUP(1,_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q261	Q261	_xlfn.XLOOKUP(1,_xlfn.ANCHORARRAY(P!A1),_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E266	=_xlfn.XLOOKUP(1,D!A1:A3,D!V1:V3)
+Y	T!J266	J266	_xlfn.XLOOKUP(1,D!A1:A3,D!V1:V3)	1
+L	T!Q266	Q266	_xlfn.XLOOKUP(1,D!A1:A3,D!V1:V3)	0
+D	T!E271	=_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))
+Y	T!J271	J271	_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))	1
+L	T!Q271	Q271	_xlfn.UNIQUE(_xlfn.ANCHORARRAY(P!A1))	0
+D	T!E276	=SUM(_xlfn.ANCHORARRAY(P!A1),1)
+Y	T!J276	J276	SUM(_xlfn.ANCHORARRAY(P!A1),1)	1
+L	T!Q276	Q276	SUM(_xlfn.ANCHORARRAY(P!A1),1)	0
+D	T!E281	=Sp
+Y	T!J281	J281	Sp	1
+L	T!Q281	Q281	Sp	0
+D	T!E286	=SUM(Sp)
+Y	T!J286	J286	SUM(Sp)	1
+L	T!Q286	Q286	SUM(Sp)	0
+D	T!E291	=Sp*2
+Y	T!J291	J291	Sp*2	1
+L	T!Q291	Q291	Sp*2	0
+D	T!E296	=SUM(_xlfn.ANCHORARRAY(P!A1:C1))
+Y	T!J296	J296	SUM(_xlfn.ANCHORARRAY(P!A1:C1))	1
+L	T!Q296	Q296	SUM(_xlfn.ANCHORARRAY(P!A1:C1))	0
+D	T!E301	=_xlfn.ANCHORARRAY( P!A1 )
+Y	T!J301	J301	_xlfn.ANCHORARRAY( P!A1 )	1
+L	T!Q301	Q301	_xlfn.ANCHORARRAY( P!A1 )	0
+D	T!E306	=_xlfn.ANCHORARRAY(P!A1) + 1
+Y	T!J306	J306	_xlfn.ANCHORARRAY(P!A1) + 1	1
+L	T!Q306	Q306	_xlfn.ANCHORARRAY(P!A1) + 1	0
+D	T!E311	=_xlfn.ANCHORARRAY(#REF!)
+Y	T!J311	J311	_xlfn.ANCHORARRAY(#REF!)	1
+L	T!Q311	Q311	_xlfn.ANCHORARRAY(#REF!)	0
+D	T!E316	=INDIRECT("P!A1#")
+Y	T!J316	J316	INDIRECT("P!A1#")	1
+L	T!Q316	Q316	INDIRECT("P!A1#")	0
+D	T!E321	=SUM(INDIRECT("P!A1#"))
+Y	T!J321	J321	SUM(INDIRECT("P!A1#"))	1
+L	T!Q321	Q321	SUM(INDIRECT("P!A1#"))	0
+o	2	1x1	_xlfn.FORMULATEXT(T!E1)	'=@P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J1)	'=P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q1)	'{=P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E6)	'=SUM(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J6)	'=SUM(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q6)	'{=SUM(P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E11)	'=@P!A1#*2
+o	2	1x1	_xlfn.FORMULATEXT(T!J11)	'=P!A1#*2
+o	2	1x1	_xlfn.FORMULATEXT(T!Q11)	'{=P!A1#*2}
+o	2	1x1	_xlfn.FORMULATEXT(T!E16)	'=SUM(P!A1#*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J16)	'=SUM(P!A1#*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q16)	'{=SUM(P!A1#*2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E21)	'=@P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J21)	'=@P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q21)	'{=@P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E26)	'=ABS(@P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J26)	'=ABS(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q26)	'{=ABS(P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E31)	'=SUM(ABS(P!A1#))
+o	2	1x1	_xlfn.FORMULATEXT(T!J31)	'=SUM(ABS(P!A1#))
+o	2	1x1	_xlfn.FORMULATEXT(T!Q31)	'{=SUM(ABS(P!A1#))}
+o	2	1x1	_xlfn.FORMULATEXT(T!E36)	'=INDEX(P!A1#,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J36)	'=INDEX(P!A1#,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q36)	'{=INDEX(P!A1#,2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E41)	'=@INDEX(P!A1#,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!J41)	'=INDEX(P!A1#,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q41)	'{=INDEX(P!A1#,0)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E46)	'=@OFFSET(P!A1#,1,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!J46)	'=OFFSET(P!A1#,1,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q46)	'{=OFFSET(P!A1#,1,0)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E51)	'=@P!B1:P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J51)	'=P!B1:P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q51)	'{=P!B1:P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E56)	'=SUM(P!B1:P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J56)	'=SUM(P!B1:P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q56)	'{=SUM(P!B1:P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E61)	'=@P!$A$1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J61)	'=P!$A$1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q61)	'{=P!$A$1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E66)	'=@SpAnchor#
+o	2	1x1	_xlfn.FORMULATEXT(T!J66)	'=SpAnchor#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q66)	'{=SpAnchor#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E71)	'=SUM(SpAnchor#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J71)	'=SUM(SpAnchor#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q71)	'{=SUM(SpAnchor#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E76)	'=@INDEX(P!A1:A3,1)#
+o	2	1x1	_xlfn.FORMULATEXT(T!J76)	'=INDEX(P!A1:A3,1)#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q76)	'{=INDEX(P!A1:A3,1)#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E81)	'=SUM(OFFSET(P!A2,-1,0)#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J81)	'=SUM(OFFSET(P!A2,-1,0)#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q81)	'{=SUM(OFFSET(P!A2,-1,0)#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E86)	'=@(P!A1)#
+o	2	1x1	_xlfn.FORMULATEXT(T!J86)	'=(P!A1)#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q86)	'{=(P!A1)#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E91)	'=@P!A1:A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J91)	'=P!A1:A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q91)	'{=P!A1:A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E96)	'=SUM(P!A1:A3#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J96)	'=SUM(P!A1:A3#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q96)	'{=SUM(P!A1:A3#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E101)	'=-@P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J101)	'=-P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q101)	'{=-P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E106)	'=@P!A1#%
+o	2	1x1	_xlfn.FORMULATEXT(T!J106)	'=P!A1#%
+o	2	1x1	_xlfn.FORMULATEXT(T!Q106)	'{=P!A1#%}
+o	2	1x1	_xlfn.FORMULATEXT(T!E111)	'=1+@P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J111)	'=1+P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q111)	'{=1+P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E116)	'=@P!A1#&""
+o	2	1x1	_xlfn.FORMULATEXT(T!J116)	'=P!A1#&""
+o	2	1x1	_xlfn.FORMULATEXT(T!Q116)	'{=P!A1#&""}
+o	2	1x1	_xlfn.FORMULATEXT(T!E121)	'=ROWS(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J121)	'=ROWS(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q121)	'{=ROWS(P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E126)	'=@IF(1,P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J126)	'=IF(1,P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q126)	'{=IF(1,P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E131)	'=SUM(IF(1,P!A1#))
+o	2	1x1	_xlfn.FORMULATEXT(T!J131)	'=SUM(IF(1,P!A1#))
+o	2	1x1	_xlfn.FORMULATEXT(T!Q131)	'{=SUM(IF(1,P!A1#))}
+o	2	1x1	_xlfn.FORMULATEXT(T!E136)	'=@IF(P!A1#>1,1,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!J136)	'=IF(P!A1#>1,1,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q136)	'{=IF(P!A1#>1,1,0)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E141)	'=VLOOKUP(@P!A1#,D!H1:I6,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J141)	'=VLOOKUP(P!A1#,D!H1:I6,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q141)	'{=VLOOKUP(P!A1#,D!H1:I6,2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E146)	'=COUNTIF(D!A1:A5,@P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J146)	'=COUNTIF(D!A1:A5,P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q146)	'{=COUNTIF(D!A1:A5,P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E151)	'=COUNTIF(P!A1#,1)
+o	2	1x1	_xlfn.FORMULATEXT(T!J151)	'=COUNTIF(P!A1#,1)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q151)	'{=COUNTIF(P!A1#,1)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E156)	'=MATCH(3,P!A1#,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!J156)	'=MATCH(3,P!A1#,0)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q156)	'{=MATCH(3,P!A1#,0)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E161)	'=SUM(TAKE(P!A1#,2))
+o	2	1x1	_xlfn.FORMULATEXT(T!J161)	'=SUM(TAKE(P!A1#,2))
+o	2	1x1	_xlfn.FORMULATEXT(T!Q161)	'{=SUM(TAKE(P!A1#,2))}
+o	2	1x1	_xlfn.FORMULATEXT(T!E166)	'=@TAKE(P!A1#,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J166)	'=TAKE(P!A1#,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q166)	'{=TAKE(P!A1#,2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E171)	'=@TAKE(D!A1:A3,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J171)	'=TAKE(D!A1:A3,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q171)	'{=TAKE(D!A1:A3,2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E176)	'=@TAKE(D!A1:A3,2)*2
+o	2	1x1	_xlfn.FORMULATEXT(T!J176)	'=TAKE(D!A1:A3,2)*2
+o	2	1x1	_xlfn.FORMULATEXT(T!Q176)	'{=TAKE(D!A1:A3,2)*2}
+o	2	1x1	_xlfn.FORMULATEXT(T!E181)	'=SUM(TAKE(D!A1:A3,2)*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J181)	'=SUM(TAKE(D!A1:A3,2)*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q181)	'{=SUM(TAKE(D!A1:A3,2)*2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E186)	'=@TAKE(D!A1:A3,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J186)	'=@TAKE(D!A1:A3,2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q186)	'{=@TAKE(D!A1:A3,2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E191)	'=@SWITCH(1,1,D!A1:A3)
+o	2	1x1	_xlfn.FORMULATEXT(T!J191)	'=SWITCH(1,1,D!A1:A3)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q191)	'{=SWITCH(1,1,D!A1:A3)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E196)	'=SUM(SWITCH(1,1,D!A1:A3)*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!J196)	'=SUM(SWITCH(1,1,D!A1:A3)*2)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q196)	'{=SUM(SWITCH(1,1,D!A1:A3)*2)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E201)	'=@IFS(1,D!A1:A3)*2
+o	2	1x1	_xlfn.FORMULATEXT(T!J201)	'=IFS(1,D!A1:A3)*2
+o	2	1x1	_xlfn.FORMULATEXT(T!Q201)	'{=IFS(1,D!A1:A3)*2}
+o	2	1x1	_xlfn.FORMULATEXT(T!E206)	'=@'My Sheet'!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J206)	'='My Sheet'!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q206)	'{='My Sheet'!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E211)	'=SUM('My Sheet'!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J211)	'=SUM('My Sheet'!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q211)	'{=SUM('My Sheet'!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E216)	'=@A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J216)	'=A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q216)	'{=A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E221)	'=SUM($B$2#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J221)	'=SUM($B$2#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q221)	'{=SUM($B$2#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E226)	'=@D!A1:A3*2
+o	2	1x1	_xlfn.FORMULATEXT(T!J226)	'=@D!A1:A3*2
+o	2	1x1	_xlfn.FORMULATEXT(T!Q226)	'{=@D!A1:A3*2}
+o	2	1x1	_xlfn.FORMULATEXT(T!E231)	'=@@D!A1:A3*2	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J231)	'=@D!A1:A3*2	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q231)	'{=@D!A1:A3*2}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E236)	'=SUM(@D!A1:A3*@D!V1:V3)
+o	2	1x1	_xlfn.FORMULATEXT(T!J236)	'=SUM(@D!A1:A3*D!V1:V3)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q236)	'{=SUM(@D!A1:A3*D!V1:V3)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E241)	'=SUM(P!A1# P!A1:A5)
+o	2	1x1	_xlfn.FORMULATEXT(T!J241)	'=SUM(P!A1# P!A1:A5)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q241)	'{=SUM(P!A1# P!A1:A5)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E246)	'=SUM((P!A1#,D!A1))
+o	2	1x1	_xlfn.FORMULATEXT(T!J246)	'=SUM((P!A1#,D!A1))
+o	2	1x1	_xlfn.FORMULATEXT(T!Q246)	'{=SUM((P!A1#,D!A1))}
+o	2	1x1	_xlfn.FORMULATEXT(T!E251)	'=LET(x,P!A1#,SUM(@x*2))	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J251)	'=LET(x,P!A1#,SUM(x*2))	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q251)	'{=LET(x,P!A1#,SUM(x*2))}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E256)	'=@LET(x,P!A1#,x)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J256)	'=LET(x,P!A1#,x)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q256)	'{=LET(x,P!A1#,x)}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E261)	'=@XLOOKUP(1,P!A1#,P!A1#)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J261)	'=XLOOKUP(1,P!A1#,P!A1#)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q261)	'{=XLOOKUP(1,P!A1#,P!A1#)}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E266)	'=XLOOKUP(1,D!A1:A3,D!V1:V3)
+o	2	1x1	_xlfn.FORMULATEXT(T!J266)	'=XLOOKUP(1,D!A1:A3,D!V1:V3)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q266)	'{=XLOOKUP(1,D!A1:A3,D!V1:V3)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E271)	'=@UNIQUE(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J271)	'=UNIQUE(P!A1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q271)	'{=UNIQUE(P!A1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E276)	'=SUM(P!A1#,1)
+o	2	1x1	_xlfn.FORMULATEXT(T!J276)	'=SUM(P!A1#,1)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q276)	'{=SUM(P!A1#,1)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E281)	'=@Sp	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J281)	'=Sp	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q281)	'{=Sp}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E286)	'=SUM(Sp)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J286)	'=SUM(Sp)	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q286)	'{=SUM(Sp)}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E291)	'=@Sp*2	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J291)	'=Sp*2	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q291)	'{=Sp*2}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E296)	'=SUM(P!A1:C1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!J296)	'=SUM(P!A1:C1#)
+o	2	1x1	_xlfn.FORMULATEXT(T!Q296)	'{=SUM(P!A1:C1#)}
+o	2	1x1	_xlfn.FORMULATEXT(T!E301)	'=@ P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!J301)	'= P!A1#
+o	2	1x1	_xlfn.FORMULATEXT(T!Q301)	'{= P!A1#}
+o	2	1x1	_xlfn.FORMULATEXT(T!E306)	'=@P!A1# + 1
+o	2	1x1	_xlfn.FORMULATEXT(T!J306)	'=P!A1# + 1
+o	2	1x1	_xlfn.FORMULATEXT(T!Q306)	'{=P!A1# + 1}
+o	2	1x1	_xlfn.FORMULATEXT(T!E311)	'=@#REF!#	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!J311)	'=#REF!#	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!Q311)	'{=#REF!#}	kept
+o	2	1x1	_xlfn.FORMULATEXT(T!E316)	'=@INDIRECT("P!A1#")
+o	2	1x1	_xlfn.FORMULATEXT(T!J316)	'=INDIRECT("P!A1#")
+o	2	1x1	_xlfn.FORMULATEXT(T!Q316)	'{=INDIRECT("P!A1#")}
+o	2	1x1	_xlfn.FORMULATEXT(T!E321)	'=SUM(INDIRECT("P!A1#"))
+o	2	1x1	_xlfn.FORMULATEXT(T!J321)	'=SUM(INDIRECT("P!A1#"))
+o	2	1x1	_xlfn.FORMULATEXT(T!Q321)	'{=SUM(INDIRECT("P!A1#"))}
+[unions_of_sheets]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+S	D
+S	P
+D	P!A1	4
+D	P!A2	5
+D	P!A3	6
+L	P!C1	C1:C3	{1;2;3}*1	1
+D	P!C2	2
+D	P!C3	3
+o	2	1x1	SUM((P!A1,D!A1))	#VALUE!
+o	2	1x1	SUM((D!A1,P!A1,P!A2))	#VALUE!
+o	2	1x1	SUM((_xlfn.ANCHORARRAY(P!C1),D!A1))	#VALUE!
+o	2	1x1	SUM((_xlfn.ANCHORARRAY(P!C1),P!A1))	10
+o	2	1x1	SUM((OFFSET(P!A1,0,0),D!A1))	#VALUE!
+o	2	1x1	SUM((INDIRECT("P!A1"),D!A1))	#VALUE!
+o	2	1x1	SUM((INDEX(P!A1:A3,1),D!A1))	#VALUE!
+o	2	1x1	SUM((D!A1,INDIRECT("P!A1"),D!A2))	#VALUE!
+o	2	1x1	SUM((INDIRECT("P!A1"),P!A2))	9
+o	2	1x1	COUNT((INDIRECT("P!A1"),D!A1))	0
+o	2	1x1	AREAS((INDIRECT("P!A1"),D!A1))	#VALUE!
+o	2	1x1	IFERROR(SUM((INDIRECT("P!A1"),D!A1)),99)	99
+o	2	1x1	SUM((IF(TRUE,P!A1),D!A1))	#VALUE!
+o	2	1x1	INDEX((INDIRECT("P!A1:A2"),D!A1:A2),1,1,2)	#VALUE!
+o	2	1x1	LARGE((INDIRECT("P!A1:A2"),D!A1:A2),1)	#VALUE!
+o	2	1x1	SMALL((OFFSET(P!A1,0,0,2),D!A1:A2),1)	#VALUE!
+o	2	1x1	RANK(1,(INDIRECT("P!A1:A2"),D!A1:A2))	#VALUE!
+a	2	1x1	SUM((P!A1,D!A1))	#VALUE!
+a	2	1x1	SUM((D!A1,P!A1,P!A2))	#VALUE!
+a	2	1x1	SUM((_xlfn.ANCHORARRAY(P!C1),D!A1))	#VALUE!
+a	2	1x1	SUM((_xlfn.ANCHORARRAY(P!C1),P!A1))	10
+a	2	1x1	SUM((OFFSET(P!A1,0,0),D!A1))	#VALUE!
+a	2	1x1	SUM((INDIRECT("P!A1"),D!A1))	#VALUE!
+a	2	1x1	SUM((INDEX(P!A1:A3,1),D!A1))	#VALUE!
+a	2	1x1	SUM((D!A1,INDIRECT("P!A1"),D!A2))	#VALUE!
+a	2	1x1	SUM((INDIRECT("P!A1"),P!A2))	9
+a	2	1x1	COUNT((INDIRECT("P!A1"),D!A1))	0
+a	2	1x1	AREAS((INDIRECT("P!A1"),D!A1))	#VALUE!
+a	2	1x1	IFERROR(SUM((INDIRECT("P!A1"),D!A1)),99)	99
+a	2	1x1	SUM((IF(TRUE,P!A1),D!A1))	#VALUE!
+a	2	1x1	INDEX((INDIRECT("P!A1:A2"),D!A1:A2),1,1,2)	#VALUE!
+a	2	1x1	LARGE((INDIRECT("P!A1:A2"),D!A1:A2),1)	#VALUE!
+a	2	1x1	SMALL((OFFSET(P!A1,0,0,2),D!A1:A2),1)	#VALUE!
+a	2	1x1	RANK(1,(INDIRECT("P!A1:A2"),D!A1:A2))	#VALUE!

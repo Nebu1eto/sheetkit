@@ -10,9 +10,12 @@ use std::f64::consts::PI;
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{coerce_to_bool, reference_number, Evaluator, RangeView};
+use crate::formula::eval::{coerce_to_bool, Evaluator, RangeView};
+use crate::formula::functions::conversion::snapped_floor;
+use crate::formula::functions::matrix::number_pairs;
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::table::{repeats, takes, Builtin, Parameter};
-use crate::formula::functions::{check_arg_count, error_value, range_arg};
+use crate::formula::functions::{check_arg_count, error_code, range_arg};
 
 /// The function `name` of this family, given in uppercase and without a
 /// prefix.
@@ -122,6 +125,7 @@ fn number(value: f64) -> Result<CellValue> {
 
 /// The first `N` arguments as numbers.
 fn numbers<const N: usize>(args: &[Expr], ctx: &mut Evaluator) -> Result<[f64; N]> {
+    ctx.charge_evaluation_work(kernel_work(0.0))?;
     let mut numbers = [0.0; N];
     for (number, arg) in numbers.iter_mut().zip(args) {
         *number = ctx.eval_number(arg)?;
@@ -534,17 +538,23 @@ fn gamma_tails(shape: f64, x: f64) -> Tails {
     }
     let term = poisson_term(shape, x);
     if x < shape + 1.0 {
+        if term == 0.0 {
+            return Tails::of_lower(0.0);
+        }
         // Abramowitz and Stegun 6.5.29.
         let mut addend = 1.0;
         let mut sum = 1.0;
         for step in 1..=MAX_STEPS {
             addend *= x / (shape + f64::from(step));
             sum += addend;
-            if addend <= sum * NEGLIGIBLE {
+            if addend <= sum * NEGLIGIBLE || addend.is_nan() {
                 break;
             }
         }
-        return Tails::of_lower((term * sum).min(1.0));
+        return Tails::of_lower(at_most_one(term * sum));
+    }
+    if term == 0.0 {
+        return Tails::of_upper(0.0);
     }
     // Abramowitz and Stegun 6.5.31 with the method of Lentz.
     let mut denominator = x + 1.0 - shape;
@@ -562,11 +572,21 @@ fn gamma_tails(shape: f64, x: f64) -> Tails {
         }
         let change = d * c;
         fraction *= change;
-        if (change - 1.0).abs() <= f64::EPSILON {
+        if (change - 1.0).abs() <= f64::EPSILON || change.is_nan() {
             break;
         }
     }
-    Tails::of_upper((term * shape * fraction).min(1.0))
+    Tails::of_upper(at_most_one(term * shape * fraction))
+}
+
+/// `probability`, which rounding may lift above 1. NaN stays, so that arguments
+/// beyond the reach of a kernel are #NUM!.
+fn at_most_one(probability: f64) -> f64 {
+    if probability > 1.0 {
+        1.0
+    } else {
+        probability
+    }
 }
 
 /// The regularized incomplete beta function I(x; a, b) and its complement,
@@ -641,6 +661,10 @@ fn beta_lower(a: f64, b: f64, x: f64, y: f64) -> f64 {
 /// I(x; a, b) for `x` up to about the mean (Abramowitz and Stegun 26.5.8 with
 /// the method of Lentz).
 fn beta_fraction(a: f64, b: f64, x: f64, y: f64) -> f64 {
+    let factor = binomial_term(a, b, x, y) * (b / (a + b));
+    if factor == 0.0 {
+        return 0.0;
+    }
     let mut c = 1.0;
     let mut d = reciprocal(1.0 - (a + b) * x / (a + 1.0));
     let mut fraction = d;
@@ -657,11 +681,11 @@ fn beta_fraction(a: f64, b: f64, x: f64, y: f64) -> f64 {
         let m = f64::from(step);
         advance(m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m)));
         let change = advance(-(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0)));
-        if (change - 1.0).abs() <= f64::EPSILON {
+        if (change - 1.0).abs() <= f64::EPSILON || change.is_nan() {
             break;
         }
     }
-    (binomial_term(a, b, x, y) * (b / (a + b)) * fraction).min(1.0)
+    at_most_one(factor * fraction)
 }
 
 /// The density of the standard normal distribution.
@@ -748,13 +772,25 @@ fn f_shares(f: f64, freedom1: f64, freedom2: f64) -> (f64, f64) {
 const MAX_ITERATIONS: u32 = 200;
 
 /// The work of one evaluation of a kernel with `shape`, in steps of the
-/// evaluation budget.
+/// evaluation budget. A step is about half a microsecond in a release build, so
+/// that the default limits end a calculation of inverses within a minute.
 fn kernel_work(shape: f64) -> u64 {
     if shape > FRACTION_SHAPE {
-        10
+        40
     } else {
-        1
+        4
     }
+}
+
+/// Charges one evaluation of a kernel with a large `shape`. That of a small one is
+/// charged where the [`numbers`] are read.
+fn charge_shape(ctx: &Evaluator, shape: f64) -> Result<()> {
+    /// The most work is about 10 microseconds.
+    const LARGE_SHAPE_WORK: u64 = 12;
+    if shape > FRACTION_SHAPE {
+        ctx.charge_evaluation_work(LARGE_SHAPE_WORK)?;
+    }
+    Ok(())
 }
 
 /// Finds the positive value with the probabilities `target`. `evaluate` gives
@@ -920,14 +956,18 @@ fn fn_beta_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BETA.DIST", args, 4, 6)?;
     let values = numbers(args, ctx)?;
     let is_cumulative = cumulative(args, 3, ctx)?;
-    beta_dist(values, is_cumulative, bounds(args, 4, ctx)?)
+    let bounds = bounds(args, 4, ctx)?;
+    charge_shape(ctx, values[1].max(values[2]))?;
+    beta_dist(values, is_cumulative, bounds)
 }
 
 /// BETADIST(x, alpha, beta, \[A\], \[B\])
 fn fn_betadist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("BETADIST", args, 3, 5)?;
     let values = numbers(args, ctx)?;
-    beta_dist(values, true, bounds(args, 3, ctx)?)
+    let bounds = bounds(args, 3, ctx)?;
+    charge_shape(ctx, values[1].max(values[2]))?;
+    beta_dist(values, true, bounds)
 }
 
 /// BETA.INV(probability, alpha, beta, \[A\], \[B\]) and BETAINV
@@ -962,7 +1002,7 @@ fn sum_of_terms(
         ctx.charge_evaluation_work(1)?;
         term *= ratio(index);
         sum += term;
-        if term <= sum * NEGLIGIBLE {
+        if term <= sum * NEGLIGIBLE || term.is_nan() {
             break;
         }
         index += 1.0;
@@ -1041,6 +1081,7 @@ fn fn_binom_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let (successes, trials) = (successes.floor(), trials.floor());
     require(successes >= 0.0 && successes <= trials && trials < MAX_COUNT)?;
     require((0.0..=1.0).contains(&p))?;
+    charge_shape(ctx, trials)?;
     number(if is_cumulative {
         binomial_lower(successes, trials, p)
     } else {
@@ -1114,6 +1155,7 @@ fn negative_binomial([failures, successes, p]: [f64; 3], is_cumulative: bool) ->
 /// NEGBINOM.DIST(failures, successes, probability, cumulative)
 fn fn_negbinom_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let (values, is_cumulative) = with_cumulative("NEGBINOM.DIST", args, ctx)?;
+    charge_shape(ctx, values[0].max(values[1]))?;
     negative_binomial(values, is_cumulative)
 }
 
@@ -1185,6 +1227,7 @@ fn fn_poisson_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let ([x, mean], is_cumulative) = with_cumulative("POISSON.DIST", args, ctx)?;
     let x = x.floor();
     require(x >= 0.0 && mean >= 0.0)?;
+    charge_shape(ctx, x)?;
     number(if is_cumulative {
         gamma_tails(x + 1.0, mean).upper
     } else {
@@ -1205,6 +1248,7 @@ fn fn_chisq_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let ([x, degrees], is_cumulative) = with_cumulative("CHISQ.DIST", args, ctx)?;
     require(x >= 0.0)?;
     let degrees = freedom(degrees)?;
+    charge_shape(ctx, degrees)?;
     if is_cumulative {
         return number(gamma_tails(degrees / 2.0, x / 2.0).lower);
     }
@@ -1219,6 +1263,7 @@ fn fn_chisq_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_chisq_dist_rt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let [x, degrees] = all_numbers("CHISQ.DIST.RT", args, ctx)?;
     require(x >= 0.0)?;
+    charge_shape(ctx, degrees)?;
     number(gamma_tails(freedom(degrees)? / 2.0, x / 2.0).upper)
 }
 
@@ -1262,6 +1307,7 @@ fn fn_gammaln(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_gamma_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let ([x, shape, scale], is_cumulative) = with_cumulative("GAMMA.DIST", args, ctx)?;
     require(x >= 0.0 && shape > 0.0 && scale > 0.0)?;
+    charge_shape(ctx, shape)?;
     if is_cumulative {
         return number(gamma_tails(shape, x / scale).lower);
     }
@@ -1435,6 +1481,7 @@ fn fn_f_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let ([f, degrees1, degrees2], is_cumulative) = with_cumulative("F.DIST", args, ctx)?;
     require(f >= 0.0)?;
     let (degrees1, degrees2) = (freedom(degrees1)?, freedom(degrees2)?);
+    charge_shape(ctx, degrees1.max(degrees2))?;
     if is_cumulative {
         return number(f_tails(f, degrees1, degrees2).lower);
     }
@@ -1450,6 +1497,7 @@ fn fn_f_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_f_dist_rt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let [f, degrees1, degrees2] = all_numbers("F.DIST.RT", args, ctx)?;
     require(f >= 0.0)?;
+    charge_shape(ctx, degrees1.max(degrees2))?;
     number(f_tails(f, freedom(degrees1)?, freedom(degrees2)?).upper)
 }
 
@@ -1492,6 +1540,7 @@ fn t_upper(t: f64, freedom: f64) -> f64 {
 /// T.DIST(x, freedom, cumulative)
 fn fn_t_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let ([t, degrees], is_cumulative) = with_cumulative("T.DIST", args, ctx)?;
+    charge_shape(ctx, degrees)?;
     if is_cumulative {
         return number(t_upper(-t, freedom(degrees)?));
     }
@@ -1511,18 +1560,20 @@ fn fn_t_dist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_t_dist_2t(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let [t, degrees] = all_numbers("T.DIST.2T", args, ctx)?;
     require(t >= 0.0)?;
+    charge_shape(ctx, degrees)?;
     number(t_two_tailed(t, freedom(degrees)?))
 }
 
 /// T.DIST.RT(x, freedom)
 fn fn_t_dist_rt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let [t, degrees] = all_numbers("T.DIST.RT", args, ctx)?;
+    charge_shape(ctx, degrees)?;
     number(t_upper(t, freedom(degrees)?))
 }
 
 /// The number of tails that an argument asks for, 1 or 2.
 fn tail_count(value: f64) -> Result<f64> {
-    let tails = value.floor();
+    let tails = snapped_floor(value);
     require(tails == 1.0 || tails == 2.0)?;
     Ok(tails)
 }
@@ -1532,6 +1583,7 @@ fn fn_tdist(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let [t, degrees, tails] = all_numbers("TDIST", args, ctx)?;
     require(t >= 0.0)?;
     let share = tail_count(tails)? / 2.0;
+    charge_shape(ctx, degrees)?;
     number(t_two_tailed(t, freedom(degrees)?) * share)
 }
 
@@ -1569,29 +1621,10 @@ fn fn_t_inv_2t(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// The first error value in `view` as an error.
 fn check_errors(view: &RangeView) -> Result<()> {
-    match view.non_empty().find_map(|(_, value)| error_value(value)) {
-        Some(CellValue::Error(code)) => Err(Error::FormulaError(code)),
-        _ => Ok(()),
+    match view.distinct_values().find_map(error_code) {
+        Some(code) => error(code),
+        None => Ok(()),
     }
-}
-
-/// The pairs of numbers at the same positions, which is #N/A for ranges of
-/// different size. Pairs with a text, logical, or blank do not count.
-fn pairs(first: &RangeView, second: &RangeView) -> Result<Vec<(f64, f64)>> {
-    if first.len() != second.len() {
-        return error("#N/A");
-    }
-    check_errors(first)?;
-    check_errors(second)?;
-    Ok(first
-        .non_empty()
-        .filter_map(|(offset, value)| {
-            Some((
-                reference_number(value)?,
-                reference_number(second.get(offset))?,
-            ))
-        })
-        .collect())
 }
 
 /// CHISQ.TEST(actual, expected) and CHITEST
@@ -1599,7 +1632,7 @@ fn fn_chisq_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CHISQ.TEST", args, 2, 2)?;
     let actual = range_arg(&args[0], ctx)?;
     let expected = range_arg(&args[1], ctx)?;
-    let pairs = pairs(&actual, &expected)?;
+    let pairs = number_pairs(&actual, &expected, ctx)?;
     let columns = actual.area().width();
     let rows = actual.area().height();
     let degrees = match (rows, columns) {
@@ -1618,6 +1651,7 @@ fn fn_chisq_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         statistic += (actual - expected) * (actual - expected) / expected;
     }
     require(statistic >= 0.0)?;
+    charge_shape(ctx, degrees as f64)?;
     number(gamma_tails(degrees as f64 / 2.0, statistic / 2.0).upper)
 }
 
@@ -1630,7 +1664,7 @@ struct Sample {
 
 impl Sample {
     /// #DIV/0! for fewer than two numbers.
-    fn new(numbers: &[f64]) -> Result<Self> {
+    fn new(numbers: &Numbers) -> Result<Self> {
         if numbers.len() < 2 {
             return error("#DIV/0!");
         }
@@ -1647,11 +1681,7 @@ impl Sample {
     /// The sample of the numbers in `view`.
     fn of(view: &RangeView) -> Result<Self> {
         check_errors(view)?;
-        let numbers: Vec<f64> = view
-            .non_empty()
-            .filter_map(|(_, value)| reference_number(value))
-            .collect();
-        Self::new(&numbers)
+        Self::new(&Numbers::of_view(view)?)
     }
 
     /// The square of the standard error of the mean.
@@ -1670,6 +1700,7 @@ fn fn_f_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return error("#DIV/0!");
     }
     let f = first.variance / second.variance;
+    charge_shape(ctx, first.size.max(second.size))?;
     number(2.0 * f_tails(f, first.size - 1.0, second.size - 1.0).smaller())
 }
 
@@ -1679,15 +1710,15 @@ fn fn_t_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let first = range_arg(&args[0], ctx)?;
     let second = range_arg(&args[1], ctx)?;
     let tails = ctx.eval_number(&args[2])?;
-    let kind = ctx.eval_number(&args[3])?.floor();
+    let kind = snapped_floor(ctx.eval_number(&args[3])?);
     let share = tail_count(tails)? / 2.0;
     require((1.0..=3.0).contains(&kind))?;
     let (difference, error_square, degrees) = if kind == 1.0 {
-        let differences: Vec<f64> = pairs(&first, &second)?
+        let differences: Vec<f64> = number_pairs(&first, &second, ctx)?
             .into_iter()
             .map(|(first, second)| first - second)
             .collect();
-        let sample = Sample::new(&differences)?;
+        let sample = Sample::new(&differences.into())?;
         (sample.mean, sample.error(), sample.size - 1.0)
     } else {
         let first = Sample::of(&first)?;
@@ -1715,13 +1746,14 @@ fn fn_t_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if error_square == 0.0 {
         return error("#DIV/0!");
     }
+    charge_shape(ctx, degrees)?;
     number(t_two_tailed(difference / error_square.sqrt(), degrees) * share)
 }
 
 /// Z.TEST(array, x, \[deviation\]) and ZTEST
 fn fn_z_test(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("Z.TEST", args, 2, 3)?;
-    let numbers = ctx.collect_numbers(&args[..1])?;
+    let numbers = ctx.numbers(&args[..1])?;
     let x = ctx.eval_number(&args[1])?;
     let deviation = match args.get(2) {
         Some(arg) => Some(ctx.eval_number(arg)?),

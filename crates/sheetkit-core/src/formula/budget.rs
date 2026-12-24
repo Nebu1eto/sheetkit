@@ -55,7 +55,8 @@ pub struct FormulaLimits {
     /// Formula text bytes parsed or scanned. A calculation keeps every parsed
     /// tree, including the string literals and names copied from this text,
     /// until it finishes. Every token and syntax-tree node takes at least one
-    /// byte, so this also bounds the formula count of one calculation. A
+    /// byte, so this also bounds the formula count of one calculation. The text
+    /// of a defined name counts each time a formula uses the name. A
     /// mutation charges each pass over a formula; `fill_formula` scans every
     /// target cell's formula up to three times. Default 256 MiB; ceiling
     /// 4 GiB.
@@ -726,6 +727,11 @@ impl FormulaBudget {
         ))
     }
 
+    /// The most output bytes of the operation.
+    pub(crate) fn max_output_bytes(&self) -> u64 {
+        self.limits.operation_output_bytes
+    }
+
     pub(crate) fn charge_output_bytes(&self, amount: u64) -> Result<()> {
         self.charge_counter(
             ResourceDimension::OutputBytes,
@@ -896,6 +902,32 @@ impl FormulaBudget {
         *counter = observed;
         Ok(())
     }
+}
+
+/// The error of a calculation whose arrays hold `observed` elements at a time.
+pub(crate) fn live_elements_error(limit: u64, observed: u64) -> Error {
+    let dimension = ResourceDimension::RangeCellCount;
+    let operation = ResourceOperation::FormulaCalculate;
+    resource_error(
+        operation,
+        dimension,
+        limit,
+        observed,
+        ResourceStage::Calculate,
+    )
+}
+
+/// The error of a calculation whose arrays hold `observed` bytes of text at a time.
+pub(crate) fn live_text_error(limit: u64, observed: u64) -> Error {
+    let dimension = ResourceDimension::OutputBytes;
+    let operation = ResourceOperation::FormulaCalculate;
+    resource_error(
+        operation,
+        dimension,
+        limit,
+        observed,
+        ResourceStage::Calculate,
+    )
 }
 
 fn resource_error(

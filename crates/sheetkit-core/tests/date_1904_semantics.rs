@@ -294,9 +294,15 @@ fn date_parts_need_a_serial_of_the_date_system() {
             assert_eq!(result(&last), CellValue::Number(part), "{function}({last})");
             // Rounded to the second, this is midnight after the last day.
             let past_end = format!("{}.9999999", end - 1);
-            for serial in ["-1", "-0.5", "\"-1\"", "1E300", &end.to_string(), &past_end] {
+            for serial in ["-1", "-0.5", "\"-1\"", "1E300", &end.to_string()] {
                 assert_eq!(result(serial), num_error, "{function}({serial})");
             }
+            // WEEKNUM cuts the time off.
+            let expected = match function {
+                "WEEKNUM" => CellValue::Number(part),
+                _ => num_error.clone(),
+            };
+            assert_eq!(result(&past_end), expected, "{function}({past_end})");
             assert_eq!(result("\"x\""), no_date, "{function}");
         }
     }

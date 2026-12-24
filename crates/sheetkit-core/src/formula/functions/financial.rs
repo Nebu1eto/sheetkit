@@ -3,27 +3,23 @@
 //! XNPV, XIRR.
 
 use crate::cell::CellValue;
+use crate::date_serial::DateSystem;
 use crate::error::Result;
 use crate::formula::ast::Expr;
-use crate::formula::eval::{cell_error_code, Evaluator};
-use crate::formula::functions::conversion::checked_trunc_i32;
+use crate::formula::eval::{cell_error_code, range_allocation_error, Evaluator};
+use crate::formula::functions::conversion::{checked_trunc_i32, snapped_floor};
+use crate::formula::functions::date_ext::tool_pak_number;
+use crate::formula::functions::date_time::serial_day;
+use crate::formula::functions::financial_ext::charge_periods;
 use crate::formula::functions::{check_arg_count, finite_number_or_num_error};
 
-/// Evaluate the optional integer argument at `index`, truncated toward zero.
-///
-/// Returns `default` when the argument is omitted and `None` when the value is
-/// non-finite or outside the `i32` range.
-fn optional_i32_arg(
-    args: &[Expr],
-    index: usize,
-    default: i32,
-    ctx: &mut Evaluator,
-) -> Result<Option<i32>> {
-    if args.len() <= index {
-        return Ok(Some(default));
+/// The payment type at `index`: 1, payments at the beginning of a period, for
+/// every number except 0, also for a fraction.
+fn payment_type(args: &[Expr], index: usize, ctx: &mut Evaluator) -> Result<i32> {
+    match args.get(index) {
+        Some(arg) => Ok(i32::from(ctx.eval_number(arg)? != 0.0)),
+        None => Ok(0),
     }
-    let value = ctx.eval_number(&args[index])?;
-    Ok(checked_trunc_i32(value))
 }
 
 /// FV(rate, nper, pmt, \[pv\], \[type\])
@@ -37,9 +33,7 @@ pub fn fn_fv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 4, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
+    let pmt_type = payment_type(args, 4, ctx)?;
     let fv = calc_fv(rate, nper, pmt, pv, pmt_type);
     Ok(CellValue::Number(fv))
 }
@@ -55,9 +49,10 @@ pub fn fn_pv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 4, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
+    let pmt_type = payment_type(args, 4, ctx)?;
+    if rate == -1.0 && nper > 0.0 {
+        return Ok(CellValue::Error("#DIV/0!".to_string()));
+    }
     let pv = calc_pv(rate, nper, pmt, fv, pmt_type);
     Ok(CellValue::Number(pv))
 }
@@ -95,10 +90,14 @@ pub fn fn_irr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         }
         values => values?,
     };
-    match calc_irr(&values, guess, ctx)? {
-        Some(irr) => Ok(CellValue::Number(irr)),
-        None => Ok(CellValue::Error("#NUM!".to_string())),
-    }
+    let irr = match calc_irr(&values, guess, ctx)? {
+        None if guess > -1.0 => bisect_irr(&values, guess, ctx)?,
+        irr => irr,
+    };
+    Ok(match irr {
+        Some(irr) => CellValue::Number(irr),
+        None => CellValue::Error("#NUM!".to_string()),
+    })
 }
 
 /// PMT(rate, nper, pv, \[fv\], \[type\])
@@ -112,9 +111,7 @@ pub fn fn_pmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 4, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
+    let pmt_type = payment_type(args, 4, ctx)?;
     let pmt = calc_pmt(rate, nper, pv, fv, pmt_type);
     Ok(CellValue::Number(pmt))
 }
@@ -131,10 +128,8 @@ pub fn fn_ipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 5, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
-    if per < 1.0 || per > nper {
+    let pmt_type = payment_type(args, 5, ctx)?;
+    if per < 1.0 || per >= nper + 1.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let ipmt = calc_ipmt(rate, per, nper, pv, fv, pmt_type);
@@ -153,15 +148,13 @@ pub fn fn_ppmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 5, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
-    if per < 1.0 || per > nper {
+    let pmt_type = payment_type(args, 5, ctx)?;
+    if per < 1.0 || per >= nper + 1.0 {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let pmt = calc_pmt(rate, nper, pv, fv, pmt_type);
-    let ipmt = calc_ipmt(rate, per, nper, pv, fv, pmt_type);
-    Ok(CellValue::Number(pmt - ipmt))
+    Ok(CellValue::Number(calc_ppmt(
+        rate, per, nper, pv, fv, pmt_type,
+    )))
 }
 
 /// RATE(nper, pmt, pv, \[fv\], \[type\], \[guess\])
@@ -175,9 +168,7 @@ pub fn fn_rate(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 4, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
+    let pmt_type = payment_type(args, 4, ctx)?;
     let guess = if args.len() > 5 {
         ctx.eval_number(&args[5])?
     } else {
@@ -200,12 +191,10 @@ pub fn fn_nper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         0.0
     };
-    let Some(pmt_type) = optional_i32_arg(args, 4, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
+    let pmt_type = payment_type(args, 4, ctx)?;
     if rate == 0.0 {
         if pmt == 0.0 {
-            return Ok(CellValue::Error("#NUM!".to_string()));
+            return Ok(CellValue::Error("#DIV/0!".to_string()));
         }
         return Ok(CellValue::Number(-(pv + fv) / pmt));
     }
@@ -222,75 +211,80 @@ pub fn fn_nper(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 /// DB(cost, salvage, life, period, \[month\])
+///
+/// The rate comes from the whole `life`, which may have a fraction. A period
+/// below 1 is the first one, and the period after the last whole year exists
+/// only when the first year has less than 12 months.
 pub fn fn_db(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DB", args, 4, 5)?;
+    let num_error = || Ok(CellValue::Error("#NUM!".to_string()));
     let cost = ctx.eval_number(&args[0])?;
     let salvage = ctx.eval_number(&args[1])?;
-    let life_value = ctx.eval_number(&args[2])?;
+    let life = ctx.eval_number(&args[2])?;
     let period_value = ctx.eval_number(&args[3])?;
     let month_value = if args.len() > 4 {
         ctx.eval_number(&args[4])?
     } else {
         12.0
     };
-    let (Some(life), Some(period), Some(month)) = (
-        checked_trunc_i32(life_value),
+    let (Some(whole_years), Some(period), Some(month)) = (
+        checked_trunc_i32(life),
         checked_trunc_i32(period_value),
-        checked_trunc_i32(month_value),
+        checked_trunc_i32(snapped_floor(month_value)),
     ) else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+        return num_error();
     };
-    let Some(last_period) = life.checked_add(1) else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+    let last_period = if month == 12 {
+        Some(whole_years)
+    } else {
+        whole_years.checked_add(1)
     };
-    if life <= 0
-        || period <= 0
-        || period > last_period
+    if life <= 0.0
+        || period_value <= 0.0
+        || last_period.is_none_or(|last| period > last)
         || !cost.is_finite()
         || !salvage.is_finite()
         || cost < 0.0
         || salvage < 0.0
         || !(1..=12).contains(&month)
     {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+        return num_error();
     }
     if cost == 0.0 {
         return Ok(CellValue::Number(0.0));
     }
-    let rate = (1.0 - (salvage / cost).powf(1.0 / life as f64)) * 1000.0;
+    let rate = (1.0 - (salvage / cost).powf(1.0 / life)) * 1000.0;
     let rate = rate.round() / 1000.0;
     if !rate.is_finite() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+        return num_error();
     }
     ctx.charge_evaluation_work(u64::try_from(period.saturating_sub(2).max(0)).unwrap_or(u64::MAX))?;
-    let mut total_depreciation = 0.0;
     let first_year_dep = cost * rate * month as f64 / 12.0;
     if !first_year_dep.is_finite() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+        return num_error();
     }
-    if period == 1 {
+    let is_after_whole_years = period > whole_years;
+    if period_value < 1.0 || period == 1 && !is_after_whole_years {
         return Ok(CellValue::Number(first_year_dep));
     }
-    total_depreciation += first_year_dep;
-    for p in 2..period {
+    let mut total_depreciation = first_year_dep;
+    for _ in 2..period {
         let dep = (cost - total_depreciation) * rate;
         total_depreciation += dep;
         if !dep.is_finite() || !total_depreciation.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
+            return num_error();
         }
-        if p > life {
-            break;
-        }
-    }
-    if period == last_period {
-        let dep = (cost - total_depreciation) * rate * (12 - month) as f64 / 12.0;
-        return finite_number_or_num_error(dep);
     }
     let dep = (cost - total_depreciation) * rate;
+    if is_after_whole_years {
+        return finite_number_or_num_error(dep * (12 - month) as f64 / 12.0);
+    }
     finite_number_or_num_error(dep)
 }
 
 /// DDB(cost, salvage, life, period, \[factor\])
+///
+/// The period may have a fraction, and one below 1 is the first one.
 pub fn fn_ddb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DDB", args, 4, 5)?;
     let cost = ctx.eval_number(&args[0])?;
@@ -301,9 +295,6 @@ pub fn fn_ddb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         ctx.eval_number(&args[4])?
     } else {
         2.0
-    };
-    let Some(period_count) = checked_trunc_i32(period) else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
     };
     if !cost.is_finite()
         || !salvage.is_finite()
@@ -318,31 +309,9 @@ pub fn fn_ddb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let rate = factor / life;
-    let rate = rate.min(1.0);
-    if !rate.is_finite() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    ctx.charge_evaluation_work(u64::try_from(period_count).unwrap_or(u64::MAX))?;
-    let mut total_dep = 0.0;
-    for p in 1..=period_count {
-        let current_value = cost - total_dep;
-        let mut dep = current_value * rate;
-        if current_value - dep < salvage {
-            dep = (current_value - salvage).max(0.0);
-        }
-        if !dep.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        }
-        if p == period_count {
-            return Ok(CellValue::Number(dep));
-        }
-        total_dep += dep;
-        if !total_dep.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        }
-    }
-    Ok(CellValue::Number(0.0))
+    let rate = (factor / life).min(1.0);
+    let value = cost * (1.0 - rate).powf(period.max(1.0) - 1.0);
+    finite_number_or_num_error((value * rate).min(value - salvage).max(0.0))
 }
 
 /// SLN(cost, salvage, life)
@@ -375,8 +344,8 @@ pub fn fn_syd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// EFFECT(nominal_rate, npery)
 pub fn fn_effect(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("EFFECT", args, 2, 2)?;
-    let nominal = ctx.eval_number(&args[0])?;
-    let Some(npery) = optional_i32_arg(args, 1, 0, ctx)? else {
+    let nominal = tool_pak_number(&args[0], ctx)?;
+    let Some(npery) = checked_trunc_i32(tool_pak_number(&args[1], ctx)?) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
     if nominal <= 0.0 || npery < 1 {
@@ -389,8 +358,8 @@ pub fn fn_effect(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// NOMINAL(effect_rate, npery)
 pub fn fn_nominal(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("NOMINAL", args, 2, 2)?;
-    let effect = ctx.eval_number(&args[0])?;
-    let Some(npery) = optional_i32_arg(args, 1, 0, ctx)? else {
+    let effect = tool_pak_number(&args[0], ctx)?;
+    let Some(npery) = checked_trunc_i32(tool_pak_number(&args[1], ctx)?) else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
     if effect <= 0.0 || npery < 1 {
@@ -400,21 +369,32 @@ pub fn fn_nominal(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(result))
 }
 
+/// The denominator of DOLLARDE and DOLLARFR, or the error value for a negative
+/// number and for one below 1.
+fn denominator(arg: &Expr, ctx: &mut Evaluator) -> Result<std::result::Result<i32, CellValue>> {
+    let error = |code: &str| Err(CellValue::Error(code.to_string()));
+    let value = tool_pak_number(arg, ctx)?;
+    Ok(match checked_trunc_i32(value) {
+        Some(_) if value < 0.0 => error("#NUM!"),
+        Some(0) => error("#DIV/0!"),
+        Some(fraction) => Ok(fraction),
+        None => error("#NUM!"),
+    })
+}
+
 /// DOLLARDE(fractional_dollar, fraction)
 pub fn fn_dollarde(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DOLLARDE", args, 2, 2)?;
-    let fractional = ctx.eval_number(&args[0])?;
-    let Some(fraction) = optional_i32_arg(args, 1, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+    let fractional = tool_pak_number(&args[0], ctx)?;
+    let fraction = match denominator(&args[1], ctx)? {
+        Ok(fraction) => fraction,
+        Err(error) => return Ok(error),
     };
-    if fraction < 1 {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     let sign = if fractional < 0.0 { -1.0 } else { 1.0 };
     let abs_val = fractional.abs();
     let int_part = abs_val.floor();
     let frac_part = abs_val - int_part;
-    let digits = (fraction as f64).log10().ceil().max(1.0) as u32;
+    let digits = (fraction as f64).log10().ceil() as u32;
     let power = 10f64.powi(digits as i32);
     let frac_decimal = frac_part * power / fraction as f64;
     Ok(CellValue::Number(sign * (int_part + frac_decimal)))
@@ -423,68 +403,89 @@ pub fn fn_dollarde(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// DOLLARFR(decimal_dollar, fraction)
 pub fn fn_dollarfr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DOLLARFR", args, 2, 2)?;
-    let decimal = ctx.eval_number(&args[0])?;
-    let Some(fraction) = optional_i32_arg(args, 1, 0, ctx)? else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
+    let decimal = tool_pak_number(&args[0], ctx)?;
+    let fraction = match denominator(&args[1], ctx)? {
+        Ok(fraction) => fraction,
+        Err(error) => return Ok(error),
     };
-    if fraction < 1 {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     let sign = if decimal < 0.0 { -1.0 } else { 1.0 };
     let abs_val = decimal.abs();
     let int_part = abs_val.floor();
     let frac_part = abs_val - int_part;
-    let digits = (fraction as f64).log10().ceil().max(1.0) as u32;
+    let digits = (fraction as f64).log10().ceil() as u32;
     let power = 10f64.powi(digits as i32);
     let frac_result = frac_part * fraction as f64 / power;
     Ok(CellValue::Number(sign * (int_part + frac_result)))
 }
 
+/// A loan and the periods that CUMIPMT and CUMPRINC add up.
+struct LoanPeriods {
+    rate: f64,
+    nper: f64,
+    pv: f64,
+    /// The first and the last whole period. There is none when the first one is
+    /// larger.
+    first: i32,
+    last: i32,
+    pmt_type: i32,
+}
+
+impl LoanPeriods {
+    /// Reads the six arguments and charges the loop over the periods; `None`
+    /// stands for #NUM!. The start and the end are compared with their fractions,
+    /// and the type must be exactly 0 or 1.
+    fn read(args: &[Expr], ctx: &mut Evaluator) -> Result<Option<Self>> {
+        let mut numbers = [0.0; 6];
+        for (number, arg) in numbers.iter_mut().zip(args) {
+            *number = tool_pak_number(arg, ctx)?;
+        }
+        let [rate, nper, pv, start, end, pmt_type] = numbers;
+        let is_valid = numbers.iter().all(|number| number.is_finite())
+            && rate > 0.0
+            && nper > 0.0
+            && pv > 0.0
+            && start >= 1.0
+            && start <= end
+            && end <= nper
+            && (pmt_type == 0.0 || pmt_type == 1.0);
+        let (true, Some(first), Some(last)) = (
+            is_valid,
+            checked_trunc_i32(start.ceil()),
+            checked_trunc_i32(end),
+        ) else {
+            return Ok(None);
+        };
+        charge_periods((f64::from(last) - f64::from(first) + 1.0).max(0.0), ctx)?;
+        Ok(Some(Self {
+            rate,
+            nper,
+            pv,
+            first,
+            last,
+            pmt_type: i32::from(pmt_type != 0.0),
+        }))
+    }
+
+    fn interest(&self, period: i32) -> f64 {
+        let period = f64::from(period);
+        calc_ipmt(self.rate, period, self.nper, self.pv, 0.0, self.pmt_type)
+    }
+
+    fn principal(&self, period: i32) -> f64 {
+        let period = f64::from(period);
+        calc_ppmt(self.rate, period, self.nper, self.pv, 0.0, self.pmt_type)
+    }
+}
+
 /// CUMIPMT(rate, nper, pv, start_period, end_period, type)
 pub fn fn_cumipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CUMIPMT", args, 6, 6)?;
-    let rate = ctx.eval_number(&args[0])?;
-    let nper = ctx.eval_number(&args[1])?;
-    let pv = ctx.eval_number(&args[2])?;
-    let start_value = ctx.eval_number(&args[3])?;
-    let end_value = ctx.eval_number(&args[4])?;
-    let pmt_type_value = ctx.eval_number(&args[5])?;
-    let (Some(start), Some(end), Some(pmt_type)) = (
-        checked_trunc_i32(start_value),
-        checked_trunc_i32(end_value),
-        checked_trunc_i32(pmt_type_value),
-    ) else {
+    let Some(loan) = LoanPeriods::read(args, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
-    if !rate.is_finite()
-        || !nper.is_finite()
-        || !pv.is_finite()
-        || rate <= 0.0
-        || nper <= 0.0
-        || pv <= 0.0
-        || start < 1
-        || end < 1
-        || start > end
-        || f64::from(end) > nper
-        || (pmt_type != 0 && pmt_type != 1)
-    {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    let Some(period_count) = i64::from(end)
-        .checked_sub(i64::from(start))
-        .and_then(|distance| distance.checked_add(1))
-        .and_then(|count| u64::try_from(count).ok())
-    else {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    };
-    ctx.charge_evaluation_work(period_count)?;
     let mut total = 0.0;
-    for per in start..=end {
-        let interest = calc_ipmt(rate, per as f64, nper, pv, 0.0, pmt_type);
-        if !interest.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        }
-        total += interest;
+    for period in loan.first..=loan.last {
+        total += loan.interest(period);
         if !total.is_finite() {
             return Ok(CellValue::Error("#NUM!".to_string()));
         }
@@ -495,59 +496,12 @@ pub fn fn_cumipmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// CUMPRINC(rate, nper, pv, start_period, end_period, type)
 pub fn fn_cumprinc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CUMPRINC", args, 6, 6)?;
-    let rate = ctx.eval_number(&args[0])?;
-    let nper = ctx.eval_number(&args[1])?;
-    let pv = ctx.eval_number(&args[2])?;
-    let start_value = ctx.eval_number(&args[3])?;
-    let end_value = ctx.eval_number(&args[4])?;
-    let pmt_type_value = ctx.eval_number(&args[5])?;
-    let period_values_are_valid = start_value.is_finite()
-        && end_value.is_finite()
-        && start_value >= 1.0
-        && end_value >= 1.0
-        && start_value <= f64::from(i32::MAX)
-        && end_value <= f64::from(i32::MAX);
-    let payment_type_is_valid = pmt_type_value.is_finite()
-        && pmt_type_value >= f64::from(i32::MIN)
-        && pmt_type_value <= f64::from(i32::MAX);
-    if !period_values_are_valid || !payment_type_is_valid {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    let start = start_value as i32;
-    let end = end_value as i32;
-    let pmt_type = pmt_type_value as i32;
-    if rate <= 0.0
-        || !rate.is_finite()
-        || nper <= 0.0
-        || !nper.is_finite()
-        || pv <= 0.0
-        || !pv.is_finite()
-        || start > end
-        || f64::from(end) > nper
-        || (pmt_type != 0 && pmt_type != 1)
-    {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    let Some(period_count) = i64::from(end)
-        .checked_sub(i64::from(start))
-        .and_then(|distance| distance.checked_add(1))
-        .and_then(|count| u64::try_from(count).ok())
-    else {
+    let Some(loan) = LoanPeriods::read(args, ctx)? else {
         return Ok(CellValue::Error("#NUM!".to_string()));
     };
-    ctx.charge_evaluation_work(period_count)?;
-    let pmt = calc_pmt(rate, nper, pv, 0.0, pmt_type);
-    if !pmt.is_finite() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
     let mut total = 0.0;
-    for per in start..=end {
-        let ipmt = calc_ipmt(rate, per as f64, nper, pv, 0.0, pmt_type);
-        let principal = pmt - ipmt;
-        if !ipmt.is_finite() || !principal.is_finite() {
-            return Ok(CellValue::Error("#NUM!".to_string()));
-        }
-        total += principal;
+    for period in loan.first..=loan.last {
+        total += loan.principal(period);
         if !total.is_finite() {
             return Ok(CellValue::Error("#NUM!".to_string()));
         }
@@ -555,23 +509,43 @@ pub fn fn_cumprinc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(total))
 }
 
+/// Replaces the `dates` of cash flows by the days from the first one; times do
+/// not count. `None` when a date is outside the calendar of `system` or before
+/// the first one.
+fn count_from_first(dates: &mut [f64], system: DateSystem) -> Option<()> {
+    let first = dates.first()?.floor();
+    for date in dates {
+        serial_day(*date, system)?;
+        *date = date.floor() - first;
+        if *date < 0.0 {
+            return None;
+        }
+    }
+    Some(())
+}
+
 /// XNPV(rate, values, dates)
 pub fn fn_xnpv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XNPV", args, 3, 3)?;
-    let rate = ctx.eval_number(&args[0])?;
+    let rate = tool_pak_number(&args[0], ctx)?;
     let values = ctx.collect_numbers(&args[1..2])?;
-    let dates = ctx.collect_numbers(&args[2..3])?;
+    let mut dates = ctx.collect_numbers(&args[2..3])?;
     if values.len() != dates.len() || values.is_empty() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    if rate <= -1.0 {
+    // The first date is after serial 0, unlike in XIRR.
+    let system = ctx.date_system();
+    let is_after_zero = system.api_serial(dates[0].floor()) >= 1.0;
+    if rate <= 0.0 || !is_after_zero || count_from_first(&mut dates, system).is_none() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    let d0 = dates[0];
     let mut npv = 0.0;
-    for (i, v) in values.iter().enumerate() {
-        let days = dates[i] - d0;
-        npv += v / (1.0 + rate).powf(days / 365.0);
+    for (value, days) in values.iter().zip(dates.iter()) {
+        let growth = (1.0 + rate).powf(days / 365.0);
+        if !growth.is_finite() {
+            return Ok(CellValue::Error("#NUM!".to_string()));
+        }
+        npv += value / growth;
     }
     Ok(CellValue::Number(npv))
 }
@@ -580,7 +554,7 @@ pub fn fn_xnpv(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_xirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("XIRR", args, 2, 3)?;
     // An error among the dates comes before one among the values.
-    let dates = ctx.collect_numbers(&args[1..2])?;
+    let mut dates = ctx.collect_numbers(&args[1..2])?;
     let values = ctx.collect_numbers(&args[0..1])?;
     let guess = if args.len() > 2 {
         ctx.eval_number(&args[2])?
@@ -595,10 +569,22 @@ pub fn fn_xirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !has_positive || !has_negative {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    match calc_xirr(&values, &dates, guess, ctx)? {
-        Some(irr) => Ok(CellValue::Number(irr)),
-        None => Ok(CellValue::Error("#NUM!".to_string())),
+    if count_from_first(&mut dates, ctx.date_system()).is_none() {
+        return Ok(CellValue::Error("#NUM!".to_string()));
     }
+    if guess <= -1.0 {
+        return Ok(CellValue::Error("#NUM!".to_string()));
+    }
+    let irr = match calc_xirr(&values, &dates, guess, ctx)? {
+        Some(irr) => Some(irr),
+        None => bisect_xirr(&values, &dates, guess, ctx)?,
+    };
+    // Excel finds no gain from a guess below 0 and no loss from one of 1 or more.
+    let is_in_reach = |irr: &f64| !(guess < 0.0 && *irr > 0.0 || guess >= 1.0 && *irr < 0.0);
+    Ok(match irr.filter(is_in_reach) {
+        Some(irr) => CellValue::Number(irr),
+        None => CellValue::Error("#NUM!".to_string()),
+    })
 }
 
 fn calc_fv(rate: f64, nper: f64, pmt: f64, pv: f64, pmt_type: i32) -> f64 {
@@ -623,22 +609,59 @@ fn calc_pmt(rate: f64, nper: f64, pv: f64, fv: f64, pmt_type: i32) -> f64 {
     if rate == 0.0 {
         return -(pv + fv) / nper;
     }
-    let pow = (1.0 + rate).powf(nper);
     let factor = if pmt_type != 0 { 1.0 + rate } else { 1.0 };
-    -(pv * pow + fv) / (factor * (pow - 1.0) / rate)
+    if rate <= -1.0 {
+        if rate == -1.0 {
+            return f64::NAN;
+        }
+        let pow = (1.0 + rate).powf(nper);
+        return -(pv * pow + fv) / (factor * (pow - 1.0) / rate);
+    }
+    // Without a loss of digits for a small rate. For a loan so long that the growth is no
+    // number the payment is the interest.
+    -(pv + (pv + fv) / (nper * rate.ln_1p()).exp_m1()) * rate / factor
+}
+
+/// The part of the payment for `per` that pays back the loan. It grows with the rate from
+/// period to period; the difference of the payment and the interest would lose all digits
+/// at the start of a long loan.
+fn calc_ppmt(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, pmt_type: i32) -> f64 {
+    let is_all_principal = rate == 0.0 || pmt_type != 0 && per == 1.0;
+    if is_all_principal || rate <= -1.0 {
+        let interest = calc_ipmt(rate, per, nper, pv, fv, pmt_type);
+        return calc_pmt(rate, nper, pv, fv, pmt_type) - interest;
+    }
+    let factor = if pmt_type != 0 { 1.0 + rate } else { 1.0 };
+    let first = (pv + fv) * rate / factor;
+    let log = rate.ln_1p();
+    let growth = nper * log;
+    if growth < 0.0 {
+        -first * ((per - 1.0) * log).exp() / growth.exp_m1()
+    } else {
+        first * ((per - 1.0 - nper) * log).exp() / (-growth).exp_m1()
+    }
 }
 
 fn calc_ipmt(rate: f64, per: f64, nper: f64, pv: f64, fv: f64, pmt_type: i32) -> f64 {
-    let pmt = calc_pmt(rate, nper, pv, fv, pmt_type);
-    if pmt_type != 0 {
-        if per == 1.0 {
-            return 0.0;
-        }
-        let fv_prev = calc_fv(rate, per - 1.0, pmt, pv, pmt_type);
-        fv_prev * rate / (1.0 + rate)
+    if rate == 0.0 || pmt_type != 0 && per == 1.0 {
+        return 0.0;
+    }
+    let factor = if pmt_type != 0 { 1.0 + rate } else { 1.0 };
+    if rate <= -1.0 {
+        let pmt = calc_pmt(rate, nper, pv, fv, pmt_type);
+        return calc_fv(rate, per - 1.0, pmt, pv, pmt_type) * rate / factor;
+    }
+    let log = rate.ln_1p();
+    let growth = nper * log;
+    let passed = (per - 1.0) * log;
+    let left = (per - 1.0 - nper) * log;
+    if growth < 0.0 {
+        let interest = fv * passed.exp_m1() - pv * passed.exp() * (-left).exp_m1();
+        interest * rate / factor / growth.exp_m1()
     } else {
-        let fv_prev = calc_fv(rate, per - 1.0, pmt, pv, pmt_type);
-        fv_prev * rate
+        // Both terms are divided by e^growth.
+        let interest = fv * left.exp() * (-passed).exp_m1() - pv * left.exp_m1();
+        interest * rate / factor / (-growth).exp_m1()
     }
 }
 
@@ -674,7 +697,7 @@ fn calc_irr(values: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> 
         }
         let new_rate = rate - npv / dnpv;
         if (new_rate - rate).abs() < 1e-10 {
-            return Ok(Some(new_rate));
+            return Ok((new_rate > -1.0).then_some(new_rate));
         }
         rate = new_rate;
     }
@@ -700,40 +723,118 @@ fn calc_rate(
         }
         let pow = (1.0 + rate).powf(nper);
         let factor = if pmt_type != 0 { 1.0 + rate } else { 1.0 };
-        let y = pv * pow + pmt * factor * (pow - 1.0) / rate + fv;
-        let dy = pv * nper * (1.0 + rate).powf(nper - 1.0)
-            + pmt
-                * (factor * nper * (1.0 + rate).powf(nper - 1.0) / rate
-                    - factor * (pow - 1.0) / (rate * rate)
-                    + if pmt_type != 0 {
-                        (pow - 1.0) / rate
-                    } else {
-                        0.0
-                    });
+        let (y, dy) = if rate == 0.0 {
+            // The limits of the terms below.
+            let payments = nper * (nper - 1.0) / 2.0 + if pmt_type != 0 { nper } else { 0.0 };
+            (pv + pmt * nper + fv, pv * nper + pmt * payments)
+        } else {
+            let y = pv * pow + pmt * factor * (pow - 1.0) / rate + fv;
+            let dy = pv * nper * (1.0 + rate).powf(nper - 1.0)
+                + pmt
+                    * (factor * nper * (1.0 + rate).powf(nper - 1.0) / rate
+                        - factor * (pow - 1.0) / (rate * rate)
+                        + if pmt_type != 0 {
+                            (pow - 1.0) / rate
+                        } else {
+                            0.0
+                        });
+            (y, dy)
+        };
         if dy.abs() < 1e-15 {
             return Ok(None);
         }
         let new_rate = rate - y / dy;
         if (new_rate - rate).abs() < 1e-10 {
-            return Ok(Some(new_rate));
+            return Ok((new_rate > -1.0).then_some(new_rate));
         }
         rate = new_rate;
     }
     Ok(None)
 }
 
+/// Finds the rate of [`calc_irr`] where Newton's method leaves the possible rates, as for
+/// most losses. `None` for a loss that Excel does not find either: over more than two
+/// periods one that leaves less than a thousandth of the money, as measured.
+fn bisect_irr(values: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
+    const SMALLEST_REST: f64 = 1e-3;
+    let mut days = Vec::new();
+    days.try_reserve_exact(values.len())
+        .map_err(|_| range_allocation_error())?;
+    days.extend((0..values.len()).map(|period| period as f64 * 365.0));
+    let periods = values.len().saturating_sub(1) as f64;
+    let is_found = |rate: &f64| {
+        // The rest is rounded: a rate of -90 % leaves exactly a thousandth in three periods.
+        periods <= 2.0 || (1.0 + rate).powf(periods) > SMALLEST_REST * 0.99
+    };
+    Ok(bisect_xirr(values, &days, guess, ctx)?.filter(is_found))
+}
+
+/// Finds the rate of [`calc_xirr`] by halving an interval of logarithms of the growth
+/// in a year, where Newton's method leaves the possible rates. `None` when the earliest
+/// and the latest flow have the same sign, and for a rate of -1 or above 1E11, which is
+/// #NUM! in Excel.
+fn bisect_xirr(values: &[f64], days: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
+    const MAX_RATE: f64 = 1e11;
+    /// Growths beyond e to the power of this number are outside the possible rates.
+    const MAX_LOG: f64 = 40.0;
+    /// Halvings of the interval, after which it is as narrow as a number allows.
+    const HALVINGS: u32 = 64;
+    let last = days.iter().copied().fold(0.0, f64::max);
+    // Excel gives up where the growth from the guess is no number, as over 8000 years.
+    if !(1.0 + guess).powf(last / 365.0).is_finite() {
+        return Ok(None);
+    }
+    // The sum of the flows, discounted to the first day or, for a loss, to the last one,
+    // so that no factor is above 1.
+    let sum_at = |log: f64| -> f64 {
+        let from = if log < 0.0 { last } else { 0.0 };
+        let flows = values.iter().zip(days);
+        flows
+            .map(|(value, day)| value * (-log * (day - from) / 365.0).exp())
+            .sum()
+    };
+    let work = newton_iteration_work(values).saturating_mul(u64::from(HALVINGS) + 2);
+    ctx.charge_evaluation_work(work)?;
+    let (mut low, mut high) = (-MAX_LOG, MAX_LOG);
+    let is_positive = sum_at(low) > 0.0;
+    if is_positive == (sum_at(high) > 0.0) {
+        // Without a rate that fits there is none for Excel either. It finds one of several
+        // rates or none, by a rule that is not known.
+        ctx.charge_evaluation_work(newton_iteration_work(values).saturating_mul(100))?;
+        let mut logs = (-50..50).map(|step| f64::from(step) / 10.0);
+        return if logs.any(|log| (sum_at(log) > 0.0) != is_positive) {
+            Err(ctx.cannot_calculate("the rate of flows that have several"))
+        } else {
+            Ok(None)
+        };
+    }
+    for _ in 0..HALVINGS {
+        let middle = low + (high - low) / 2.0;
+        if (sum_at(middle) > 0.0) == is_positive {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let rate = high.exp_m1();
+    Ok((rate > -1.0 && rate <= MAX_RATE).then_some(rate))
+}
+
 /// Solve XIRR by Newton iteration, charging each iteration's pass over
 /// `values` before it runs. Returns `None` when there is no solution.
-fn calc_xirr(values: &[f64], dates: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
-    let d0 = dates[0];
+/// `days` are counted from the first cash flow.
+fn calc_xirr(values: &[f64], days: &[f64], guess: f64, ctx: &Evaluator) -> Result<Option<f64>> {
     let iteration_work = newton_iteration_work(values);
     let mut rate = guess;
     for _ in 0..100 {
         ctx.charge_evaluation_work(iteration_work)?;
+        if rate <= -1.0 {
+            return Ok(None);
+        }
         let mut npv = 0.0;
         let mut dnpv = 0.0;
-        for (i, v) in values.iter().enumerate() {
-            let days = (dates[i] - d0) / 365.0;
+        for (v, days) in values.iter().zip(days) {
+            let days = days / 365.0;
             let denom = (1.0 + rate).powf(days);
             if denom == 0.0 || !denom.is_finite() {
                 return Ok(None);
@@ -756,6 +857,7 @@ fn calc_xirr(values: &[f64], dates: &[f64], guess: f64, ctx: &Evaluator) -> Resu
 #[cfg(test)]
 mod tests {
     use crate::cell::CellValue;
+    use crate::error::Error;
     use crate::formula::eval::{evaluate, CellSnapshot};
     use crate::formula::parser::parse_formula;
 
@@ -784,6 +886,41 @@ mod tests {
     #[test]
     fn fv_basic() {
         assert_approx(eval("FV(0.06/12,10,-200,-500,1)"), 2581.4033740601, 0.01);
+    }
+
+    /// Losses from 1 % to 99.99 % over 1 to 30 equal flows, in years and in months.
+    #[test]
+    fn xirr_finds_every_plain_loss() {
+        for (count, days) in (1..=30).flat_map(|count| [(count, 365.0), (count, 30.0)]) {
+            for step in 0..=100 {
+                let rate = -1.0 + 0.99_f64 * (0.0001_f64 / 0.99).powf(f64::from(step) / 100.0);
+                let growth = |day: f64| (1.0 + rate).powf(day / 365.0);
+                let dates = (0..=count).map(|index| f64::from(index) * days);
+                let cost: f64 = dates.clone().skip(1).map(|day| 100.0 / growth(day)).sum();
+                let mut data = Vec::new();
+                for (row, day) in (1..).zip(dates) {
+                    let value = if row == 1 { -cost } else { 100.0 };
+                    data.push(("Sheet1", 1, row, CellValue::Number(value)));
+                    data.push(("Sheet1", 2, row, CellValue::Number(40000.0 + day)));
+                }
+                let last = count + 1;
+                let result = eval_with_data(&format!("XIRR(A1:A{last},B1:B{last})"), &data);
+                assert_approx(result, rate, 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn loops_over_billions_of_periods_do_not_start() {
+        let snapshot = CellSnapshot::new("Sheet1".to_string());
+        for formula in [
+            "CUMIPMT(0.000000001,2000000000,1000,1,2000000000,0)",
+            "CUMPRINC(0.000000001,2000000000,1000,1,2000000000,0)",
+        ] {
+            let result = evaluate(&parse_formula(formula).unwrap(), &snapshot);
+            let is_error = result.is_err_and(|error| !matches!(error, Error::FormulaError(_)));
+            assert!(is_error, "{formula}");
+        }
     }
 
     #[test]

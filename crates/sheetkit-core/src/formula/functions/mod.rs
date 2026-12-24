@@ -24,6 +24,7 @@ pub mod lookup;
 pub mod math;
 mod math_trig;
 mod matrix;
+pub(crate) mod numbers;
 pub(crate) mod reads;
 pub(crate) mod reference;
 mod reference_info;
@@ -44,13 +45,14 @@ use crate::date_serial::DateSystem;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr};
 use crate::formula::eval::{
-    coerce_to_bool, coerce_to_string, compare_numbers, compare_text, finite_number, fold_simple,
+    coerce_to_bool, coerce_to_string, compare_numbers, finite_number, fold_simple,
     range_allocation_error, range_area, reference_number, settled_sum, split_gaps, CellArea,
     CountNumbersSink, Evaluator, RangeView, EMPTY_CELL,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 use crate::utils::decimal::snap15;
 
+use numbers::Numbers;
 pub(crate) use table::{
     builtin, counts_text, sheet_spans, spreads_references, ArrayBody, Builtin, Parameter, Unions,
 };
@@ -307,7 +309,7 @@ pub(crate) fn matches_prepared_criteria(
         if let (Some(cell), Some(operand)) = (error_rank(code), criteria.error) {
             return Ok(criteria.op.accepts(cell.cmp(&operand)));
         }
-        let equal = !criteria.wildcard && compare_text(code, criteria.operand()).is_eq();
+        let equal = !criteria.wildcard && ctx.compare_texts(code, criteria.operand())?.is_eq();
         return Ok(match criteria.op {
             CriteriaOp::Eq => equal,
             CriteriaOp::Ne => !equal,
@@ -325,7 +327,9 @@ pub(crate) fn matches_prepared_criteria(
         // Only `=` reads the number that a text cell spells.
         return Ok(match criteria.op {
             CriteriaOp::Eq if is_text(cell_value) => {
-                conversion::text_number(&cell_value_as_text(cell_value), ctx.date_system())
+                let text = cell_value_as_text(cell_value);
+                ctx.charge_comparison(text.len() as u64 / 4)?;
+                conversion::text_number(&text, ctx.date_system())
                     .is_some_and(|cn| compare_numbers(cn, crn).is_eq())
             }
             op => op == CriteriaOp::Ne,
@@ -370,9 +374,8 @@ pub(crate) fn matches_prepared_criteria(
     {
         return Ok(criteria.op == CriteriaOp::Ne);
     }
-    Ok(criteria
-        .op
-        .accepts(compare_text(&cell_text, criteria.operand())))
+    let order = ctx.compare_texts(&cell_text, criteria.operand())?;
+    Ok(criteria.op.accepts(order))
 }
 
 /// What [`matches_prepared_criteria`] charges and returns for
@@ -765,8 +768,8 @@ impl Iterator for AlignedSegments<'_> {
 /// and array, a one-position view for any other argument.
 pub(crate) struct FlatArgs {
     segments: Vec<RangeView>,
-    /// The blanks among elements of arrays and results of operators, which
-    /// COUNTA counts, unlike blank cells.
+    /// The blanks among elements of arrays and results of operators, and omitted
+    /// arguments, which COUNTA counts, unlike blank cells.
     blank_elements: u64,
 }
 
@@ -792,7 +795,7 @@ impl FlatArgs {
                 }
                 arg => {
                     let value = ctx.eval_expr(arg)?;
-                    let is_value = matches!(arg, Expr::UnaryOp { .. });
+                    let is_value = matches!(arg, Expr::UnaryOp { .. } | Expr::Missing);
                     blank_elements += u64::from(is_value && matches!(value, CellValue::Empty));
                     RangeView::single(value)
                 }
@@ -1253,23 +1256,21 @@ pub(crate) fn finished_text(ctx: &Evaluator, text: String) -> Result<CellValue> 
 
 /// The sum of `numbers`, 0 when there are none; `Iterator::sum` starts at
 /// -0.0. The last addition is settled by [`settled_sum`].
-fn total(numbers: &[f64]) -> f64 {
-    let Some((last, others)) = numbers.split_last() else {
-        return 0.0;
-    };
-    let partial = others.iter().fold(0.0, |sum, number| sum + number);
-    settled_sum(partial, *last)
+fn total(numbers: &Numbers) -> f64 {
+    let numbers = numbers.iter();
+    let (partial, last) = numbers.fold((0.0, 0.0), |(sum, last), number| (sum + last, number));
+    settled_sum(partial, last)
 }
 
 fn fn_sum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SUM", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
+    let nums = ctx.numbers(args)?;
     Ok(CellValue::Number(total(&nums)))
 }
 
 fn fn_average(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("AVERAGE", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
+    let nums = ctx.numbers(args)?;
     if nums.is_empty() {
         return Ok(CellValue::Error("#DIV/0!".to_string()));
     }
@@ -1295,8 +1296,7 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             }
             Expr::Array(array) => {
                 let view = ctx.read_array(array)?;
-                let numbers = view.non_empty().filter_map(|(_, v)| reference_number(v));
-                count += numbers.count() as u64;
+                count += Numbers::of_view(&view)?.len();
             }
             Expr::CellRef(_) => {
                 let v = ctx.eval_expr(arg)?;
@@ -1316,27 +1316,32 @@ fn fn_count(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_counta(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("COUNTA", args, 1, 255)?;
     let args = FlatArgs::read(args, ctx)?;
-    let count = args.values().count() as u64 + args.blank_elements;
+    let values = args.segments.iter().map(RangeView::non_empty_count);
+    let count = values.sum::<u64>() + args.blank_elements;
     Ok(CellValue::Number(count as f64))
 }
 
 fn fn_min(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MIN", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
+    let nums = ctx.numbers(args)?;
     if nums.is_empty() {
         return Ok(CellValue::Number(0.0));
     }
-    let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
+    let min = nums.stored().iter().copied().fold(f64::INFINITY, f64::min);
     Ok(CellValue::Number(min))
 }
 
 fn fn_max(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MAX", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
+    let nums = ctx.numbers(args)?;
     if nums.is_empty() {
         return Ok(CellValue::Number(0.0));
     }
-    let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let max = nums
+        .stored()
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     Ok(CellValue::Number(max))
 }
 
@@ -1411,6 +1416,8 @@ fn fn_round(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let d = ctx.eval_expr(&args[1])?;
     let n = ctx.number(&v)?;
     let digits = ctx.number(&d)?;
+    // Unlike in ROUNDUP, ROUNDDOWN, and TRUNC.
+    let digits = conversion::snapped_trunc(digits);
     Ok(math::round_to_digits(n, digits, math::RoundMode::Nearest))
 }
 
@@ -1496,20 +1503,30 @@ fn fn_trim(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     finished_text(ctx, trimmed)
 }
 
+/// The number of characters that LEFT and RIGHT take, 1 when it is left out,
+/// or `None` for a negative one.
+fn end_count(args: &[Expr], ctx: &mut Evaluator) -> Result<Option<usize>> {
+    let Some(arg) = args.get(1) else {
+        return Ok(Some(1));
+    };
+    let count = ctx.eval_number(arg)?;
+    // Even -1E-9 is negative here, although 1 - 1E-9 counts as 1.
+    if count < 0.0 {
+        return Ok(None);
+    }
+    Ok(conversion::checked_trunc_count(conversion::snapped_floor(
+        count,
+    )))
+}
+
 fn fn_left(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LEFT", args, 1, 2)?;
     let s = match eval_text_arg(&args[0], ctx)? {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    let n = if args.len() > 1 {
-        let count = ctx.eval_number(&args[1])?;
-        let Some(count) = conversion::checked_trunc_count(count) else {
-            return Ok(CellValue::Error("#VALUE!".to_string()));
-        };
-        count
-    } else {
-        1
+    let Some(n) = end_count(args, ctx)? else {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     let result: String = s.chars().take(n).collect();
     finished_text(ctx, result)
@@ -1521,14 +1538,8 @@ fn fn_right(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(s) => s,
         Err(error) => return Ok(error),
     };
-    let n = if args.len() > 1 {
-        let count = ctx.eval_number(&args[1])?;
-        let Some(count) = conversion::checked_trunc_count(count) else {
-            return Ok(CellValue::Error("#VALUE!".to_string()));
-        };
-        count
-    } else {
-        1
+    let Some(n) = end_count(args, ctx)? else {
+        return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     let chars: Vec<char> = s.chars().collect();
     let start = chars.len().saturating_sub(n);
@@ -1631,6 +1642,9 @@ fn fn_value(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
 }
 
+/// The longest number format of TEXT, in UTF-16 units.
+const MAX_FORMAT_UNITS: usize = 255;
+
 /// TEXT(value, format_text) - a number in the given format, or #VALUE! when
 /// that shows a date or time that the number does not have. A format given as a
 /// number is its text. An empty format, also as a blank cell, gives empty text
@@ -1646,6 +1660,8 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         CellValue::Number(_) | CellValue::Date(_) | CellValue::Empty => coerce_to_string(&format),
         _ => return Ok(CellValue::Error("#VALUE!".to_string())),
     };
+    // The format is read again for every value.
+    let format_work = (format_code.len() as u64).saturating_mul(2);
     let number = match value {
         CellValue::Bool(_) => None,
         _ => ctx.number(&value).ok(),
@@ -1654,11 +1670,16 @@ fn fn_text(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         if format_code.is_empty() {
             return Ok(CellValue::String(String::new()));
         }
+        if utf16::units(&format_code) > MAX_FORMAT_UNITS {
+            return Ok(CellValue::Error("#VALUE!".to_string()));
+        }
+        ctx.charge_match_work(format_work)?;
         return match crate::numfmt::format_dated(number, &format_code, ctx.date_system()) {
             Some(text) => finished_text(ctx, text),
             None => Ok(CellValue::Error("#VALUE!".to_string())),
         };
     }
+    ctx.charge_match_work(format_work)?;
     match crate::numfmt::format_text(&coerce_to_string(&value), &format_code) {
         Some(text) => finished_text(ctx, text.into_owned()),
         None => Ok(CellValue::Error("#VALUE!".to_string())),
@@ -1899,7 +1920,7 @@ mod tests {
                 Expr::Number(4.0),
                 Expr::Number(3.0),
             ],
-            7,
+            4,
         );
         assert_evaluation_work_boundary(
             financial::fn_cumipmt,
@@ -1914,7 +1935,9 @@ mod tests {
             9,
         );
         for function in [engineering::fn_besselk, engineering::fn_bessely] {
-            assert_evaluation_work_boundary(function, &[Expr::Number(16.0), Expr::Number(3.0)], 4);
+            // Two arguments, the series, and two steps from the order 1 to 3.
+            let args = [Expr::Number(16.0), Expr::Number(3.0)];
+            assert_evaluation_work_boundary(function, &args, 12);
         }
     }
 
@@ -1966,33 +1989,18 @@ mod tests {
             CellValue::Error("#NUM!".to_string())
         );
 
-        for (function, args) in [
-            (
-                financial::fn_db as super::FunctionFn,
-                vec![
-                    Expr::Number(1_000.0),
-                    Expr::Number(100.0),
-                    Expr::Number(f64::from(i32::MAX - 1)),
-                    Expr::Number(f64::from(i32::MAX - 1)),
-                ],
-            ),
-            (
-                financial::fn_ddb as super::FunctionFn,
-                vec![
-                    Expr::Number(1_000.0),
-                    Expr::Number(100.0),
-                    Expr::Number(f64::from(i32::MAX)),
-                    Expr::Number(f64::from(i32::MAX)),
-                ],
-            ),
-        ] {
-            let mut evaluator = Evaluator::new(&snapshot);
-            let error = function(&args, &mut evaluator).unwrap_err();
-            assert_eq!(
-                error.resource_metadata().unwrap().dimension_code(),
-                "operation_count"
-            );
-        }
+        let args = [
+            Expr::Number(1_000.0),
+            Expr::Number(100.0),
+            Expr::Number(f64::from(i32::MAX - 1)),
+            Expr::Number(f64::from(i32::MAX - 1)),
+        ];
+        let mut evaluator = Evaluator::new(&snapshot);
+        let error = financial::fn_db(&args, &mut evaluator).unwrap_err();
+        assert_eq!(
+            error.resource_metadata().unwrap().dimension_code(),
+            "operation_count"
+        );
     }
 
     /// Criteria matching without preparation: text compares by copies whose

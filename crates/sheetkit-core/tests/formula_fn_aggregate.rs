@@ -2,6 +2,7 @@
 
 mod support;
 
+use sheetkit_core::cell::CellValue;
 use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::workbook::Workbook;
 use support::excel::{fill, DataFile};
@@ -297,4 +298,48 @@ fn filters_match_excel() {
     }
     let workbook = Workbook::open_from_buffer(&bytes).unwrap();
     EXCEL.check_in(workbook, "filters", TOLERANCE);
+}
+
+/// A nested total does not count, however its formula is written.
+#[test]
+fn a_nested_total_is_left_out_by_what_it_calls() {
+    let mut workbook = Workbook::new();
+    for (cell, value) in [("A1", 1.0), ("A2", 2.0)] {
+        workbook.set_cell_value("Sheet1", cell, value).unwrap();
+    }
+    for (cell, formula) in [
+        ("A3", "SUBTOTAL(9,A1:A2)"),
+        ("A4", "IF(FALSE,subtotal(9,A1:A2),0)+3"),
+        ("A5", "LEN(\"SUBTOTAL(9,A1)\")"),
+        ("B1", "SUBTOTAL(9,A1:A5)"),
+        ("B2", "AGGREGATE(9,0,A1:A5)"),
+    ] {
+        workbook.set_cell_formula("Sheet1", cell, formula).unwrap();
+    }
+    workbook.calculate_all().unwrap();
+    for cell in ["B1", "B2"] {
+        let value = workbook.get_cell_value("Sheet1", cell).unwrap();
+        let CellValue::Formula { result, .. } = value else {
+            panic!("{cell}: {value:?}");
+        };
+        assert_eq!(result.as_deref(), Some(&CellValue::Number(17.0)), "{cell}");
+    }
+}
+
+/// A formula that cannot be read may hold a nested total. The result is not calculated
+/// then, as adding its stored value could count cells twice.
+#[test]
+fn a_total_over_an_unreadable_total_is_not_calculated() {
+    let mut workbook = Workbook::new();
+    workbook.set_cell_value("Sheet1", "A1", 1.0).unwrap();
+    let stored = |expr: &str| CellValue::Formula {
+        expr: expr.to_string(),
+        result: Some(Box::new(CellValue::Number(1.0))),
+    };
+    let nested = stored("SUBTOTAL(9,A1)+A1.:.A5");
+    workbook.set_cell_value("Sheet1", "A2", nested).unwrap();
+    for formula in ["SUBTOTAL(9,A1:A2)", "AGGREGATE(9,0,A1:A2)"] {
+        let result = workbook.evaluate_formula("Sheet1", formula);
+        assert!(result.is_err(), "{formula}: {result:?}");
+    }
 }

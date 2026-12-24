@@ -4823,83 +4823,83 @@ a	2	3x3	SUM(_xlfn.XLOOKUP({1;2;3},D!A1:A3,D!V1:V3))	20 , 20 , 20 ; 30 , 30 , 30 
 a	2	3x3	SUM(_xlfn.XLOOKUP(D!A1:A3,D!A1:A3,D!V1:V3))	10 , 10 , 10 ; 20 , 20 , 20 ; 30 , 30 , 30	kept
 a	2	3x3	_xlfn.TRIMRANGE(D!O1:P5,{0;1;2})	#VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE!	kept
 
-[kept_references]
-o	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)	#VALUE!	kept
-o	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)\u{20}	#VALUE!	kept
-o	2	1x1	_xlfn.DROP(D!A1:A3,1)	1	kept
-o	2	1x1	SUM(_xlfn.DROP(D!A1:A3,1)*2)	6	kept
-o	2	1x1	_xlfn.TAKE(D!A1:A3,2)	1	kept
-o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	8	kept
-o	2	1x1	SUM(_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)*2)	48	kept
-o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*2	2	kept
-o	2	1x1	SUM(-_xlfn.TAKE(D!A1:A3,2))	-4	kept
-o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)+0)	4	kept
-o	2	1x1	SUM(1*(_xlfn.TAKE(D!A1:A3,2)))	4	kept
-o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*_xlfn.TAKE(D!A1:A3,2))	10	kept
-o	2	1x1	SUM(LEN(_xlfn.TAKE(D!A1:A3,2)))	2	kept
-o	2	1x1	SUM(ABS(_xlfn.TAKE(D!A1:A3,2)&""=""))	0	kept
-o	2	1x1	ABS(LEN(_xlfn.TAKE(D!A1:A3,2)))	1	kept
-o	2	1x1	LEN(_xlfn.TAKE(D!A1:A3,2))	1	kept
-o	2	1x1	_xlfn.TAKE(D!A1:A3,2)&""	'1	kept
-o	2	1x1	SUM(--(_xlfn.TAKE(D!A1:A3,2)>1))	1	kept
-o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0))	1	kept
-o	2	1x1	IFERROR(_xlfn.TAKE(D!A1:A3,2),0)	3	kept
-o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	3	kept
-o	2	1x1	(_xlfn.TAKE(D!A1:A3,2))	1	kept
-o	2	1x1	+_xlfn.TAKE(D!A1:A3,2)	1	kept
-o	2	1x1	MATCH(1,_xlfn.TAKE(D!A1:A3,2)*1,0)	2	kept
-o	2	1x1	ISBLANK(_xlfn.TAKE(D!A1:A3,2))	FALSE	kept
-o	2	1x1	ISNUMBER(_xlfn.TAKE(D!A1:A3,2))	TRUE	kept
-o	2	1x1	SUM(--ISNUMBER(_xlfn.TAKE(D!A1:A3,2)))	2	kept
-o	2	1x1	MAX(_xlfn.TAKE(D!A1:A3,2)*1)	3	kept
-o	2	1x1	AND(_xlfn.TAKE(D!A1:A3,2)>0)	TRUE	kept
-o	2	1x1	SUM(ROUND(_xlfn.TAKE(D!A1:A3,2)*1,0))	4	kept
-o	2	1x1	_xlfn.DROP(D!A1:A4,1)*2	2	kept
-o	2	1x1	SUM(-_xlfn.DROP(D!A1:A4,1))	-8	kept
-o	2	1x1	SUM(_xlfn.DROP(D!A1:A4,1)+0)	8	kept
-o	2	1x1	SUM(1*(_xlfn.DROP(D!A1:A4,1)))	8	kept
-o	2	1x1	SUM(_xlfn.DROP(D!A1:A4,1)*_xlfn.DROP(D!A1:A4,1))	30	kept
-o	2	1x1	SUM(LEN(_xlfn.DROP(D!A1:A4,1)))	3	kept
-o	2	1x1	SUM(ABS(_xlfn.DROP(D!A1:A4,1)&""=""))	0	kept
-o	2	1x1	ABS(LEN(_xlfn.DROP(D!A1:A4,1)))	1	kept
-o	2	1x1	LEN(_xlfn.DROP(D!A1:A4,1))	1	kept
-o	2	1x1	_xlfn.DROP(D!A1:A4,1)&""	'1	kept
-o	2	1x1	SUM(--(_xlfn.DROP(D!A1:A4,1)>1))	2	kept
-o	2	1x1	SUM(IF(_xlfn.DROP(D!A1:A4,1)>1,1,0))	2	kept
-o	2	1x1	IFERROR(_xlfn.DROP(D!A1:A4,1),0)	1	kept
-o	2	1x1	SUM(IFERROR(_xlfn.DROP(D!A1:A4,1),0))	1	kept
-o	2	1x1	(_xlfn.DROP(D!A1:A4,1))	1	kept
-o	2	1x1	+_xlfn.DROP(D!A1:A4,1)	1	kept
-o	2	1x1	MATCH(1,_xlfn.DROP(D!A1:A4,1)*1,0)	1	kept
-o	2	1x1	ISBLANK(_xlfn.DROP(D!A1:A4,1))	FALSE	kept
-o	2	1x1	ISNUMBER(_xlfn.DROP(D!A1:A4,1))	TRUE	kept
-o	2	1x1	SUM(--ISNUMBER(_xlfn.DROP(D!A1:A4,1)))	3	kept
-o	2	1x1	MAX(_xlfn.DROP(D!A1:A4,1)*1)	5	kept
-o	2	1x1	AND(_xlfn.DROP(D!A1:A4,1)>0)	TRUE	kept
-o	2	1x1	SUM(ROUND(_xlfn.DROP(D!A1:A4,1)*1,0))	8	kept
-o	2	1x1	_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*2	40	kept
-o	2	1x1	SUM(-_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	-60	kept
-o	2	1x1	SUM(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)+0)	60	kept
-o	2	1x1	SUM(1*(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	60	kept
-o	2	1x1	SUM(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	1400	kept
-o	2	1x1	SUM(LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	6	kept
-o	2	1x1	SUM(ABS(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)&""=""))	0	kept
-o	2	1x1	ABS(LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	2	kept
-o	2	1x1	LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	2	kept
-o	2	1x1	_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)&""	'20	kept
-o	2	1x1	SUM(--(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>1))	3	kept
-o	2	1x1	SUM(IF(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>1,1,0))	3	kept
-o	2	1x1	IFERROR(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3),0)	10	kept
-o	2	1x1	SUM(IFERROR(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3),0))	10	kept
-o	2	1x1	(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	20	kept
-o	2	1x1	+_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)	20	kept
-o	2	1x1	MATCH(1,_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1,0)	#N/A	kept
-o	2	1x1	ISBLANK(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	FALSE	kept
-o	2	1x1	ISNUMBER(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	TRUE	kept
-o	2	1x1	SUM(--ISNUMBER(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	3	kept
-o	2	1x1	MAX(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1)	30	kept
-o	2	1x1	AND(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>0)	TRUE	kept
-o	2	1x1	SUM(ROUND(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1,0))	60	kept
+[selected_cells]
+o	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)	#VALUE!
+o	2	1x1	_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)\u{20}	#VALUE!
+o	2	1x1	_xlfn.DROP(D!A1:A3,1)	1
+o	2	1x1	SUM(_xlfn.DROP(D!A1:A3,1)*2)	6
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)	1
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*2)	8
+o	2	1x1	SUM(_xlfn.XLOOKUP(2,D!A1:A3,D!E1:G3)*2)	48
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)*2	2
+o	2	1x1	SUM(-_xlfn.TAKE(D!A1:A3,2))	-4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)+0)	4
+o	2	1x1	SUM(1*(_xlfn.TAKE(D!A1:A3,2)))	4
+o	2	1x1	SUM(_xlfn.TAKE(D!A1:A3,2)*_xlfn.TAKE(D!A1:A3,2))	10
+o	2	1x1	SUM(LEN(_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	SUM(ABS(_xlfn.TAKE(D!A1:A3,2)&""=""))	0
+o	2	1x1	ABS(LEN(_xlfn.TAKE(D!A1:A3,2)))	1
+o	2	1x1	LEN(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	_xlfn.TAKE(D!A1:A3,2)&""	'1
+o	2	1x1	SUM(--(_xlfn.TAKE(D!A1:A3,2)>1))	1
+o	2	1x1	SUM(IF(_xlfn.TAKE(D!A1:A3,2)>1,1,0))	1
+o	2	1x1	IFERROR(_xlfn.TAKE(D!A1:A3,2),0)	3
+o	2	1x1	SUM(IFERROR(_xlfn.TAKE(D!A1:A3,2),0))	3
+o	2	1x1	(_xlfn.TAKE(D!A1:A3,2))	1
+o	2	1x1	+_xlfn.TAKE(D!A1:A3,2)	1
+o	2	1x1	MATCH(1,_xlfn.TAKE(D!A1:A3,2)*1,0)	2
+o	2	1x1	ISBLANK(_xlfn.TAKE(D!A1:A3,2))	FALSE
+o	2	1x1	ISNUMBER(_xlfn.TAKE(D!A1:A3,2))	TRUE
+o	2	1x1	SUM(--ISNUMBER(_xlfn.TAKE(D!A1:A3,2)))	2
+o	2	1x1	MAX(_xlfn.TAKE(D!A1:A3,2)*1)	3
+o	2	1x1	AND(_xlfn.TAKE(D!A1:A3,2)>0)	TRUE
+o	2	1x1	SUM(ROUND(_xlfn.TAKE(D!A1:A3,2)*1,0))	4
+o	2	1x1	_xlfn.DROP(D!A1:A4,1)*2	2
+o	2	1x1	SUM(-_xlfn.DROP(D!A1:A4,1))	-8
+o	2	1x1	SUM(_xlfn.DROP(D!A1:A4,1)+0)	8
+o	2	1x1	SUM(1*(_xlfn.DROP(D!A1:A4,1)))	8
+o	2	1x1	SUM(_xlfn.DROP(D!A1:A4,1)*_xlfn.DROP(D!A1:A4,1))	30
+o	2	1x1	SUM(LEN(_xlfn.DROP(D!A1:A4,1)))	3
+o	2	1x1	SUM(ABS(_xlfn.DROP(D!A1:A4,1)&""=""))	0
+o	2	1x1	ABS(LEN(_xlfn.DROP(D!A1:A4,1)))	1
+o	2	1x1	LEN(_xlfn.DROP(D!A1:A4,1))	1
+o	2	1x1	_xlfn.DROP(D!A1:A4,1)&""	'1
+o	2	1x1	SUM(--(_xlfn.DROP(D!A1:A4,1)>1))	2
+o	2	1x1	SUM(IF(_xlfn.DROP(D!A1:A4,1)>1,1,0))	2
+o	2	1x1	IFERROR(_xlfn.DROP(D!A1:A4,1),0)	1
+o	2	1x1	SUM(IFERROR(_xlfn.DROP(D!A1:A4,1),0))	1
+o	2	1x1	(_xlfn.DROP(D!A1:A4,1))	1
+o	2	1x1	+_xlfn.DROP(D!A1:A4,1)	1
+o	2	1x1	MATCH(1,_xlfn.DROP(D!A1:A4,1)*1,0)	1
+o	2	1x1	ISBLANK(_xlfn.DROP(D!A1:A4,1))	FALSE
+o	2	1x1	ISNUMBER(_xlfn.DROP(D!A1:A4,1))	TRUE
+o	2	1x1	SUM(--ISNUMBER(_xlfn.DROP(D!A1:A4,1)))	3
+o	2	1x1	MAX(_xlfn.DROP(D!A1:A4,1)*1)	5
+o	2	1x1	AND(_xlfn.DROP(D!A1:A4,1)>0)	TRUE
+o	2	1x1	SUM(ROUND(_xlfn.DROP(D!A1:A4,1)*1,0))	8
+o	2	1x1	_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*2	40
+o	2	1x1	SUM(-_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	-60
+o	2	1x1	SUM(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)+0)	60
+o	2	1x1	SUM(1*(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	60
+o	2	1x1	SUM(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	1400
+o	2	1x1	SUM(LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	6
+o	2	1x1	SUM(ABS(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)&""=""))	0
+o	2	1x1	ABS(LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	2
+o	2	1x1	LEN(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	2
+o	2	1x1	_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)&""	'20
+o	2	1x1	SUM(--(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>1))	3
+o	2	1x1	SUM(IF(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>1,1,0))	3
+o	2	1x1	IFERROR(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3),0)	10
+o	2	1x1	SUM(IFERROR(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3),0))	10
+o	2	1x1	(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	20
+o	2	1x1	+_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)	20
+o	2	1x1	MATCH(1,_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1,0)	#N/A
+o	2	1x1	ISBLANK(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	FALSE
+o	2	1x1	ISNUMBER(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3))	TRUE
+o	2	1x1	SUM(--ISNUMBER(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)))	3
+o	2	1x1	MAX(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1)	30
+o	2	1x1	AND(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)>0)	TRUE
+o	2	1x1	SUM(ROUND(_xlfn.XLOOKUP(10,D!T1:V1,D!T1:V3)*1,0))	60
 
 [different_text]
 a	2	1x1	_xlfn.ARRAYTOTEXT(_xlfn._xlws.SORT({"あ";"ア";"ｱ";"い";"가";"漢"}),1)	'{"가";"あ";"ア";"ｱ";"い";"漢"}	known	'{"あ";"ア";"ｱ";"い";"漢";"가"}
@@ -4918,3 +4918,1388 @@ a	2	1x1	ROWS(_xlfn.UNIQUE(D!AD1:AD123))	103	known	104
 o	2	1x1	_xlfn.ARRAYTOTEXT(_xlfn._xlws.SORT(D!AE1:AE82),1)	'{"-";"--";"--a";"-a";"1";"1-1";"10";"11";"1a";"2";"a";"a b";"a_b";"a-";"a- a";"a--";"a-a";"A-A";"A-a";"ａ-ａ";"a,b";"a.b";"a1";"a10";"a2";"aa";"ab";"ae";"æ";"af";"co op";"co-op";"CO-OP";"co-op s";"co-ops";"coop";"coops";"cot";"cote";"coté";"côte";"côté";"e-a";"é-a";"ea";"EA";"éa";"Éa";"eb";"it's";"its";"itsa";"naive";"naïve";"naives";"o'neil";"oe";"œ";"of";"oneil";"oneila";"re sign";"re-sign";"resign";"resigns";"ss";"ß";"ss-";"ß-";"sz";"가-나";"가나";"가다";"あい";"アイ";"あイ";"ｱｲ";"はは";"ハハ";"はば";"ばは";"ばば"}	known	'{"-";"--";"--a";"-a";"1";"1-1";"10";"11";"1a";"2";"a";"a b";"a_b";"a-";"a- a";"a--";"a-a";"A-A";"A-a";"ａ-ａ";"a,b";"a.b";"a1";"a10";"a2";"aa";"ab";"ae";"æ";"af";"co op";"co-op";"CO-OP";"co-op s";"co-ops";"coop";"coops";"cot";"cote";"coté";"côte";"côté";"e-a";"é-a";"ea";"EA";"éa";"Éa";"eb";"it's";"its";"itsa";"naive";"naïve";"naives";"o'neil";"oe";"œ";"of";"oneil";"oneila";"re sign";"re-sign";"resign";"resigns";"ss";"ß";"ss-";"ß-";"sz";"あい";"アイ";"あイ";"ｱｲ";"はは";"ハハ";"はば";"ばは";"ばば";"가-나";"가나";"가다"}
 a	2	1x1	_xlfn.ARRAYTOTEXT(_xlfn._xlws.SORT(D!AE1:AE82),1)	'{"-";"--";"--a";"-a";"1";"1-1";"10";"11";"1a";"2";"a";"a b";"a_b";"a-";"a- a";"a--";"a-a";"A-A";"A-a";"ａ-ａ";"a,b";"a.b";"a1";"a10";"a2";"aa";"ab";"ae";"æ";"af";"co op";"co-op";"CO-OP";"co-op s";"co-ops";"coop";"coops";"cot";"cote";"coté";"côte";"côté";"e-a";"é-a";"ea";"EA";"éa";"Éa";"eb";"it's";"its";"itsa";"naive";"naïve";"naives";"o'neil";"oe";"œ";"of";"oneil";"oneila";"re sign";"re-sign";"resign";"resigns";"ss";"ß";"ss-";"ß-";"sz";"가-나";"가나";"가다";"あい";"アイ";"あイ";"ｱｲ";"はは";"ハハ";"はば";"ばは";"ばば"}	known	'{"-";"--";"--a";"-a";"1";"1-1";"10";"11";"1a";"2";"a";"a b";"a_b";"a-";"a- a";"a--";"a-a";"A-A";"A-a";"ａ-ａ";"a,b";"a.b";"a1";"a10";"a2";"aa";"ab";"ae";"æ";"af";"co op";"co-op";"CO-OP";"co-op s";"co-ops";"coop";"coops";"cot";"cote";"coté";"côte";"côté";"e-a";"é-a";"ea";"EA";"éa";"Éa";"eb";"it's";"its";"itsa";"naive";"naïve";"naives";"o'neil";"oe";"œ";"of";"oneil";"oneila";"re sign";"re-sign";"resign";"resigns";"ss";"ß";"ss-";"ß-";"sz";"あい";"アイ";"あイ";"ｱｲ";"はは";"ハハ";"はば";"ばは";"ばば";"가-나";"가나";"가다"}
 a	2	1x1	_xlfn.ARRAYTOTEXT(_xlfn.TOROW(MMULT(--(D!AE1:AE82>TRANSPOSE(D!AE1:AE82)),_xlfn.SEQUENCE(82)^0)),1)	'{31,35,30,31,34,36,33,62,63,64,61,49,50,51,55,59,60,13,10,3,2,15,16,25,14,16,16,22,23,24,8,4,6,9,5,7,43,42,46,44,48,46,44,16,0,1,21,26,20,11,12,53,52,54,38,40,39,41,37,27,28,29,56,57,58,65,65,69,67,67,71,70,72,73,73,73,73,81,79,80,77,77}	known	'{31,35,30,31,34,36,33,62,63,64,61,49,50,51,55,59,60,13,10,3,2,15,16,25,14,16,16,22,23,24,8,4,6,9,5,7,43,42,46,44,48,46,44,16,0,1,21,26,20,11,12,53,52,54,38,40,39,41,37,27,28,29,56,57,58,65,65,69,67,67,80,79,81,70,70,70,70,78,76,77,74,74}
+
+[mixed_types]
+D	A1	5
+D	A2	2.5
+D	A3	4
+D	A4	4
+D	A5	4
+D	A6	2
+D	A7	5
+D	A8	0
+D	A9	4
+D	B1	3
+D	B2	1
+D	B3	5
+D	B4	1
+D	B5	0
+D	B6	3
+D	B7	4
+D	B8	-1
+D	B9	3
+D	C1	2.5
+D	C2	2.5
+D	C3	2
+D	C4	2
+D	C5	5
+D	C6	0
+D	C7	4
+D	C8	4
+D	C9	4
+D	D1	'B
+D	D2	'B
+D	D3	'c
+D	D4	'é
+D	D5	'a-b
+D	D6	'é
+D	D7	'B
+D	D8	'B
+D	D9	'c
+D	E1	'ab
+D	E2	'B
+D	E3	'B
+D	E4	'a-b
+D	E5	'B
+D	E6	'é
+D	E7	'B
+D	E8	'A
+D	E9	'a-b
+D	F4	2
+D	F5	2.5
+D	F7	1
+D	F9	-1
+D	G5	4
+D	G6	4
+D	G8	0
+D	G9	-1
+D	H2	'b
+D	H5	'10
+D	H6	'a
+D	H7	'a
+D	H8	'a
+D	H9	'a-b
+D	I2	'a
+D	I4	'ab
+D	I6	'10
+D	I7	'B
+D	I8	'A
+D	I9	'é
+D	J1	FALSE
+D	J3	'a-b
+D	J4	2
+D	J5	FALSE
+D	J6	'a-b
+D	J8	FALSE
+D	J9	4
+D	K1	5
+D	K2	'B
+D	K3	'é
+D	K4	3
+D	K5	1
+D	K6	'a-b
+D	K7	'c
+D	K8	'ab
+D	K9	FALSE
+D	L1	1
+D	L2	2
+D	L3	'a-b
+D	L4	5
+D	L5	1
+D	L7	1
+D	L8	0
+D	L9	3
+D	M1	=_xlfn._xlws.FILTER(Z1:Z2,Z1:Z2>99)
+D	M2	TRUE
+D	M3	4
+D	M4	=SQRT(-1)
+D	M5	'b
+D	M6	FALSE
+D	M7	4
+D	M8	=""
+D	M9	=SQRT(-1)
+D	N1	5
+D	N2	3
+D	N3	4
+D	N4	2
+D	N5	=1/0
+D	N6	=_xlfn._xlws.FILTER(Z1:Z2,Z1:Z2>99)
+D	N7	3
+D	N8	1
+D	N9	1
+D	O1	5
+D	O2	1
+D	O3	2
+D	O4	=SQRT(-1)
+D	O5	3
+D	O6	=_xlfn._xlws.FILTER(Z1:Z2,Z1:Z2>99)
+D	O8	=1/0
+D	O9	'b
+D	P2	=SQRT(-1)
+D	P3	=""
+D	P4	=1/0
+D	P5	'c
+D	P6	FALSE
+D	P8	4
+D	P9	=1/0
+D	Q1	=NA()
+D	Q2	1
+D	Q3	TRUE
+D	Q4	=""
+D	Q5	=""
+D	Q6	=""
+D	Q7	1
+D	Q8	=SQRT(-1)
+D	Q9	=1/0
+D	R1	1
+D	R2	=NA()
+D	R3	=1/0
+D	R4	=1/0
+D	R5	=_xlfn._xlws.FILTER(Z1:Z2,Z1:Z2>99)
+D	R6	=1/0
+D	R7	=NA()
+D	R8	=NA()
+D	R9	=SQRT(-1)
+D	S1	2
+D	S2	-1
+D	S3	3
+D	S4	2
+D	S5	-1
+D	S6	5
+D	S7	0
+D	S8	0
+D	S9	-1
+D	T1	-1
+D	T2	FALSE
+D	T3	'ab
+D	T4	'a
+D	T5	'B
+D	T6	3
+D	T7	'é
+D	T8	'b
+D	T9	'b
+a	2	1x1	_xlfn.XMATCH("10",D!G4:G9,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!I1:I8,0,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH("",D!D1:D7,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!S1:S6,1,1)	1
+a	2	1x1	_xlfn.XMATCH("zz",D!E1:E9,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2.2,D!C3:C9,1,2)	5
+a	2	1x1	_xlfn.XMATCH(2,D!T4:T7,1,2)	1
+a	2	1x1	_xlfn.XMATCH(2.2,D!P4:P6,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!D1:D8,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!T1:T6,0,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(TRUE,D!B1:B7,1,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!P3:P9,-1,1)	3
+a	2	1x1	_xlfn.XMATCH(FALSE,D!H4:H7,-1,-2)	2
+a	2	1x1	_xlfn.XMATCH(0,D!M3:M8,1,2)	1
+a	2	1x1	_xlfn.XMATCH(0,D!K3:K7,1,-2)	5
+a	2	1x1	_xlfn.XMATCH(-3,D!I3:I7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!I3:I9,1,-2)	1
+a	2	1x1	_xlfn.XMATCH("10",D!H1:H8,1,2)	1
+a	2	1x1	_xlfn.XMATCH("C",D!J4:J9,-1,2)	3
+a	2	1x1	_xlfn.XMATCH(FALSE,D!Q4:Q6,1,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("10",D!O4:O9,1,2)	1
+a	2	1x1	_xlfn.XMATCH(FALSE,D!F3:F6,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!T4:T6,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!S3:S8,-1,-2)	1
+a	2	1x1	_xlfn.XMATCH("",D!T2:T6,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!O1:O9,1,-2)	9
+a	2	1x1	_xlfn.XMATCH("",D!S1:S8,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(FALSE,D!E1:E9,-1,2)	9
+a	2	1x1	_xlfn.XMATCH(FALSE,D!S2:S7,-1,1)	5
+a	2	1x1	_xlfn.XMATCH(3,D!S4:S6,-1,-2)	1
+a	2	1x1	_xlfn.XMATCH("",D!C4:C9,-1,2)	6
+a	2	1x1	_xlfn.XMATCH(2.2,D!I2:I8,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!Q2:Q7,-1,1)	1
+a	2	1x1	_xlfn.XMATCH("",D!R3:R6,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("aa",D!R2:R8,1,2)	1
+a	2	1x1	_xlfn.XMATCH("10",D!O2:O6,1,-1)	3
+a	2	1x1	_xlfn.XMATCH(TRUE,D!R4:R9,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(3,D!D4:D7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("b",D!J3:J9,1,2)	5
+a	2	1x1	_xlfn.XMATCH("a",D!L1:L6,1,2)	3
+a	2	1x1	_xlfn.XMATCH(1,D!A4:A6,1,-2)	3
+a	2	1x1	_xlfn.XMATCH(FALSE,D!G2:G9,1,-1)	6
+a	2	1x1	_xlfn.XMATCH("a",D!H1:H8,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("10",D!P2:P9,1,1)	4
+a	2	1x1	_xlfn.XMATCH(-3,D!P1:P6,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("",D!B4:B8,-1,2)	5
+a	2	1x1	_xlfn.XMATCH(2.2,D!R3:R9,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!R1:R7,-1,1)	5
+a	2	1x1	_xlfn.XMATCH(3,D!L2:L8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("",D!J3:J6,-1,-1)	2
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!F2:F9,0,2)	7
+a	2	1x1	_xlfn.XMATCH(-3,D!I1:I9,1,2)	1
+a	2	1x1	_xlfn.XMATCH(2,D!F1:F9,1,-1)	4
+a	2	1x1	_xlfn.XMATCH(6,D!M1:M8,-1,-2)	7
+a	2	1x1	_xlfn.XMATCH(0,D!D4:D7,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(TRUE,D!R1:R7,0,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(1,D!A2:A8,-1,1)	7
+a	2	1x1	_xlfn.XMATCH("b",D!N2:N7,-1,-2)	1
+a	2	1x1	_xlfn.XMATCH(2.2,D!Q3:Q7,-1,-2)	5
+a	2	1x1	_xlfn.XMATCH(TRUE,D!N1:N7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(0,D!G4:G9,-1,1)	5
+a	2	1x1	_xlfn.XMATCH(6,D!D3:D7,-1,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!F1:F6,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("b",D!C4:C8,-1,-2)	1
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!E1:E9,1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("b",D!O3:O6,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!D1:D8,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(FALSE,D!J2:J9,-1,-2)	7
+a	2	1x1	_xlfn.XMATCH("C",D!K4:K8,-1,2)	4
+a	2	1x1	_xlfn.XMATCH("C",D!J3:J8,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(1,D!C4:C9,-1,-1)	3
+a	2	1x1	_xlfn.XMATCH(TRUE,D!D1:D9,1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!J2:J6,-1,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(FALSE,D!M4:M8,0,2)	3
+a	2	1x1	_xlfn.XMATCH(2,D!T1:T7,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(1,D!M2:M9,1,2)	1
+a	2	1x1	_xlfn.XMATCH("aa",D!L3:L9,0,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(FALSE,D!Q4:Q9,1,2)	5
+a	2	1x1	_xlfn.XMATCH(2,D!G1:G6,-1,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!P3:P8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!H3:H7,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!R2:R9,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(TRUE,D!E2:E6,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("aa",D!S4:S7,1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!G2:G9,1,1)	8
+a	2	1x1	_xlfn.XMATCH("aa",D!D1:D8,1,-2)	8
+a	2	1x1	_xlfn.XMATCH(TRUE,D!G1:G6,1,-2)	4
+a	2	1x1	_xlfn.XMATCH("10",D!T4:T9,1,-2)	2
+a	2	1x1	_xlfn.XMATCH("C",D!D2:D9,-1,1)	2
+a	2	1x1	_xlfn.XMATCH(3,D!I2:I9,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2.2,D!D4:D6,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!Q1:Q6,1,-2)	6
+a	2	1x1	_xlfn.XMATCH(3,D!P3:P8,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!N1:N9,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!O1:O8,1,2)	4
+a	2	1x1	_xlfn.XMATCH("zz",D!D4:D9,-1,2)	6
+a	2	1x1	_xlfn.XMATCH("a",D!C2:C8,1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!O1:O6,1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!R2:R9,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2.2,D!Q2:Q8,1,-2)	5
+a	2	1x1	_xlfn.XMATCH("C",D!G1:G9,-1,2)	6
+a	2	1x1	_xlfn.XMATCH("",D!B2:B6,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("a",D!S1:S8,1,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(2.2,D!N3:N8,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(1,D!B1:B7,-1,1)	2
+a	2	1x1	_xlfn.XMATCH(2,D!R4:R7,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!M1:M8,1,2)	1
+a	2	1x1	_xlfn.XMATCH("10",D!P2:P6,-1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(3,D!O2:O9,0,1)	4
+a	2	1x1	_xlfn.XMATCH("10",D!C3:C8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!L4:L9,-1,1)	3
+a	2	1x1	_xlfn.XMATCH("aa",D!Q2:Q9,0,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!M4:M8,1,2)	1
+a	2	1x1	_xlfn.XMATCH(-3,D!H4:H8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(3,D!T3:T9,1,2)	4
+a	2	1x1	_xlfn.XMATCH(FALSE,D!H1:H9,1,-2)	1
+a	2	1x1	_xlfn.XMATCH(6,D!F1:F8,-1,-2)	4
+a	2	1x1	_xlfn.XMATCH(TRUE,D!H3:H7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(6,D!T4:T9,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!M1:M9,-1,-1)	5
+a	2	1x1	_xlfn.XMATCH("b",D!R3:R7,1,2)	1
+a	2	1x1	_xlfn.XMATCH(2.2,D!P1:P7,1,-2)	7
+a	2	1x1	_xlfn.XMATCH(3,D!N4:N6,-1,-1)	1
+a	2	1x1	_xlfn.XMATCH("b",D!H4:H7,-1,2)	4
+a	2	1x1	_xlfn.XMATCH(2.2,D!C4:C6,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("b",D!F3:F6,1,1)	1
+a	2	1x1	_xlfn.XMATCH("aa",D!K2:K8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("10",D!K1:K8,-1,-2)	4
+a	2	1x1	_xlfn.XMATCH("C",D!N3:N6,-1,-1)	1
+a	2	1x1	_xlfn.XMATCH(1,D!K1:K7,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("10",D!B4:B8,1,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH(3,D!O3:O9,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!K2:K8,1,-2)	2
+a	2	1x1	_xlfn.XMATCH(6,D!H2:H9,1,2)	1
+a	2	1x1	_xlfn.XMATCH("10",D!D2:D9,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!E3:E6,1,-1)	4
+a	2	1x1	_xlfn.XMATCH(1,D!T3:T6,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!B2:B7,-1,1)	2
+a	2	1x1	_xlfn.XMATCH(-3,D!E1:E6,-1,-1)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!J3:J7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("a",D!T1:T9,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("aa",D!K2:K7,-1,-1)	5
+a	2	1x1	_xlfn.XMATCH("a",D!A2:A6,1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(TRUE,D!I2:I8,-1,-1)	6
+a	2	1x1	_xlfn.XMATCH(3,D!L4:L8,1,-1)	1
+a	2	1x1	_xlfn.XMATCH("C",D!S4:S6,-1,2)	3
+a	2	1x1	_xlfn.XMATCH(TRUE,D!I3:I9,-1,2)	7
+a	2	1x1	_xlfn.XMATCH("aa",D!N1:N6,-1,-1)	1
+a	2	1x1	_xlfn.XMATCH(1,D!P1:P6,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!E2:E7,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(2,D!P3:P7,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!I1:I6,0,-2)	5
+a	2	1x1	_xlfn.XMATCH(2.2,D!C3:C8,1,-2)	6
+a	2	1x1	_xlfn.XMATCH(6,D!C1:C6,1,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!G4:G8,1,2)	1
+a	2	1x1	_xlfn.XMATCH(2,D!I1:I6,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("aa",D!C2:C9,-1,2)	8
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!I4:I9,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(1,D!I3:I9,1,-2)	7
+a	2	1x1	_xlfn.XMATCH(0,D!A4:A8,-1,1)	5
+a	2	1x1	_xlfn.XMATCH(2.2,D!L3:L8,1,1)	2
+a	2	1x1	_xlfn.XMATCH("zz",D!S4:S7,1,2)	#N/A
+a	2	1x1	_xlfn.XMATCH("",D!O2:O9,1,2)	5
+a	2	1x1	_xlfn.XMATCH("",D!T1:T9,1,-2)	9
+a	2	1x1	_xlfn.XMATCH(2,D!S4:S9,0,2)	1
+a	2	1x1	_xlfn.XMATCH(3,D!B3:B8,-1,2)	4
+a	2	1x1	_xlfn.XMATCH("",D!L2:L6,0,2)	#N/A
+a	2	1x1	_xlfn.XMATCH(3,D!D1:D8,1,1)	5
+a	2	1x1	_xlfn.XMATCH("",D!F3:F7,-1,2)	3
+a	2	1x1	_xlfn.XMATCH(6,D!M3:M8,1,2)	2
+a	2	1x1	_xlfn.XMATCH("zz",D!M4:M6,1,1)	3
+a	2	1x1	_xlfn.XMATCH(2.2,D!A3:A8,-1,1)	4
+a	2	1x1	_xlfn.XMATCH(2,D!I4:I7,1,2)	1
+a	2	1x1	_xlfn.XMATCH(D!Z9,D!F2:F9,-1,1)	1
+a	2	1x1	_xlfn.XMATCH("zz",D!O1:O8,-1,1)	1
+a	2	1x1	_xlfn.XMATCH("10",D!E1:E6,1,-1)	4
+a	2	1x1	_xlfn.XMATCH("C",D!T4:T9,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("C",D!B3:B7,-1,-1)	1
+a	2	1x1	_xlfn.XMATCH(2.2,D!G2:G7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!N1:N8,-1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!M4:M8,1,2)	1
+a	2	1x1	_xlfn.XMATCH("b",D!J3:J9,1,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("a",D!S1:S8,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("10",D!J2:J6,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!A4:A8,-1,-2)	1
+a	2	1x1	_xlfn.XMATCH("10",D!G2:G9,-1,2)	5
+a	2	1x1	_xlfn.XMATCH(TRUE,D!B3:B7,0,1)	#N/A
+a	2	1x1	_xlfn.XMATCH(-3,D!A1:A7,0,-2)	#N/A
+a	2	1x1	_xlfn.XMATCH("zz",D!N1:N8,1,-1)	5
+a	2	1x1	_xlfn.XMATCH("",D!S4:S9,-1,1)	3
+a	2	2x2	_xlfn.XLOOKUP("?",D!S1:S9,D!D1:E9,D!Z9,0,-2)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP(2.2,D!T1:T9,D!I1:J9,,2,-1)	#N/A , #N/A ; #N/A , #N/A
+a	2	2x2	_xlfn.XLOOKUP(1,D!S1:S9,D!C1:D9,,-1,1)	4 , 'B ; 4 , 'B
+a	2	2x2	_xlfn.XLOOKUP(TRUE,D!F1:F9,D!K1:L9,"none",0,-1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP(2.2,D!Q1:Q9,D!C1:D9,D!A1:B1,-1,2)	2.5 , 'B ; 2.5 , 'B
+a	2	2x2	_xlfn.XLOOKUP(D!Z9,D!L1:L9,D!B1:C9,D!A1:B1,2,1)	3 , 0 ; 3 , 0
+a	2	2x2	_xlfn.XLOOKUP("C",D!F1:F9,D!J1:K9,"none",2,-1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("",D!F1:F9,D!C1:D9,,2,-1)	#N/A , #N/A ; #N/A , #N/A
+a	2	2x2	_xlfn.XLOOKUP(0,D!D1:D9,D!B1:C9,"none",-1,-2)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("*b",D!O1:O9,D!C1:D9,,1,1)	4 , 'c ; 4 , 'c
+a	2	2x2	_xlfn.XLOOKUP(0,D!K1:K9,D!B1:C9,D!Z9,1,-2)	3 , 4 ; 3 , 4
+a	2	2x2	_xlfn.XLOOKUP("aa",D!C1:C9,D!F1:G9,"none",1,2)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("b",D!O1:O9,D!F1:G9,D!Z9,1,-1)	-1 , -1 ; -1 , -1
+a	2	2x2	_xlfn.XLOOKUP(3,D!Q1:Q9,D!L1:M9,"none",0,1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("C",D!P1:P9,D!Q1:R9,D!Z9,1,1)	EMPTY , #VALUE! ; EMPTY , #VALUE!
+a	2	2x2	_xlfn.XLOOKUP("",D!S1:S9,D!J1:K9,,2,1)	#N/A , #N/A ; #N/A , #N/A
+a	2	2x2	_xlfn.XLOOKUP(2,D!K1:K9,D!L1:M9,,1,-2)	5 , #NUM! ; 5 , #NUM!
+a	2	2x2	_xlfn.XLOOKUP("zz",D!I1:I9,D!B1:C9,,-1,2)	1 , 2.5 ; 1 , 2.5
+a	2	2x2	_xlfn.XLOOKUP("10",D!R1:R9,D!J1:K9,D!Z9,2,1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP("10",D!D1:D9,D!B1:C9,D!Z9,2,1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP(3,D!J1:J9,D!F1:G9,"none",-1,2)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("*b",D!B1:B9,D!F1:G9,D!Z9,0,-1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP(FALSE,D!D1:D9,D!F1:G9,"none",0,1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP(3,D!F1:F9,D!P1:Q9,,1,2)	4 , #NUM! ; 4 , #NUM!
+a	2	2x2	_xlfn.XLOOKUP(6,D!T1:T9,D!O1:P9,D!A1:B1,1,1)	#NUM! , #DIV/0! ; #NUM! , #DIV/0!
+a	2	2x2	_xlfn.XLOOKUP(0,D!N1:N9,D!B1:C9,"none",2,1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP("C",D!R1:R9,D!G1:H9,,-1,-1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP("?",D!J1:J9,D!B1:C9,D!A1:B1,1,2)	3 , 2.5 ; 3 , 2.5
+a	2	2x2	_xlfn.XLOOKUP("10",D!S1:S9,D!N1:O9,D!A1:B1,-1,1)	#VALUE! , #VALUE! ; #VALUE! , #VALUE!
+a	2	2x2	_xlfn.XLOOKUP(2.2,D!P1:P9,D!E1:F9,,2,1)	#N/A , #N/A ; #N/A , #N/A
+a	2	2x2	_xlfn.XLOOKUP(TRUE,D!B1:B9,D!R1:S9,D!Z9,1,1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP(0,D!B1:B9,D!B1:C9,D!A1:B1,1,1)	0 , 5 ; 0 , 5
+a	2	2x2	_xlfn.XLOOKUP(2.2,D!T1:T9,D!F1:G9,D!Z9,0,-1)	0 , 0 ; 0 , 0
+a	2	2x2	_xlfn.XLOOKUP(0,D!O1:O9,D!B1:C9,"none",2,-1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP(D!Z9,D!B1:B9,D!I1:J9,"none",2,1)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP(-3,D!N1:N9,D!J1:K9,"none",0,2)	'none , 'none ; 'none , 'none
+a	2	2x2	_xlfn.XLOOKUP(6,D!S1:S9,D!G1:H9,D!A1:B1,0,1)	5 , 3 ; 5 , 3
+a	2	2x2	_xlfn.XLOOKUP("10",D!H1:H9,D!D1:E9,D!A1:B1,-1,-1)	'a-b , 'B ; 'a-b , 'B
+a	2	2x2	_xlfn.XLOOKUP(2,D!B1:B9,D!D1:E9,"none",1,-2)	'B , 'ab ; 'B , 'ab
+a	2	2x2	_xlfn.XLOOKUP(-3,D!Q1:Q9,D!O1:P9,"none",2,-1)	'none , 'none ; 'none , 'none
+o	2	1x1	MATCH("?",D!P2:P8,1)	2
+o	2	1x1	MATCH("C",D!B3:B9,1)	#N/A
+o	2	1x1	MATCH("a",D!H2:H7,1)	6
+o	2	1x1	MATCH(1,D!R3:R9,-1)	#N/A
+o	2	1x1	MATCH(D!Z9,D!L3:L8,0)	6
+o	2	1x1	MATCH(1,D!Q1:Q7,-1)	2
+o	2	1x1	MATCH(0,D!F2:F8,-1)	6
+o	2	1x1	MATCH(-3,D!O3:O8,1)	#N/A
+o	2	1x1	MATCH("?",D!N4:N9,1)	#N/A
+o	2	1x1	MATCH(3,D!J2:J6,0)	#N/A
+o	2	1x1	MATCH(FALSE,D!T4:T8,1)	#N/A
+o	2	1x1	MATCH("?",D!M4:M7,1)	#N/A
+o	2	1x1	MATCH(D!Z9,D!J4:J9,1)	#N/A
+o	2	1x1	MATCH("10",D!P4:P7,0)	#N/A
+o	2	1x1	MATCH("aa",D!G3:G7,1)	#N/A
+o	2	1x1	MATCH("zz",D!E2:E8,-1)	#N/A
+o	2	1x1	MATCH(1,D!Q2:Q8,1)	6
+o	2	1x1	MATCH(2,D!L2:L6,1)	1
+o	2	1x1	MATCH(2.2,D!E4:E8,1)	#N/A
+o	2	1x1	MATCH(TRUE,D!B4:B7,-1)	#N/A
+o	2	1x1	MATCH(2,D!O4:O7,-1)	2
+o	2	1x1	MATCH(2.2,D!L1:L6,-1)	#N/A
+o	2	1x1	MATCH(FALSE,D!Q3:Q9,1)	#N/A
+o	2	1x1	MATCH(1,D!H3:H9,1)	#N/A
+o	2	1x1	MATCH(FALSE,D!O2:O8,0)	#N/A
+o	2	1x1	MATCH("?",D!L3:L8,1)	#N/A
+o	2	1x1	MATCH("?",D!I1:I6,1)	#N/A
+o	2	1x1	MATCH("zz",D!D3:D6,1)	4
+o	2	1x1	MATCH(0,D!R2:R7,1)	#N/A
+o	2	1x1	MATCH("?",D!S2:S8,1)	#N/A
+o	2	1x1	MATCH(1,D!E2:E7,-1)	#N/A
+o	2	1x1	MATCH(TRUE,D!O3:O7,1)	#N/A
+o	2	1x1	MATCH(2.2,D!A4:A6,1)	#N/A
+o	2	1x1	MATCH("",D!P4:P6,0)	#N/A
+o	2	1x1	MATCH(1,D!N4:N8,-1)	5
+o	2	1x1	MATCH(FALSE,D!K4:K7,1)	#N/A
+o	2	1x1	MATCH("C",D!N3:N9,1)	#N/A
+o	2	1x1	MATCH(1,D!I4:I9,0)	#N/A
+o	2	1x1	MATCH("?",D!D3:D8,1)	#N/A
+o	2	1x1	MATCH("?",D!G2:G8,0)	#N/A
+o	2	1x1	MATCH("10",D!I2:I8,-1)	5
+o	2	1x1	MATCH(2,D!R3:R9,1)	#N/A
+o	2	1x1	MATCH("zz",D!M1:M9,0)	#N/A
+o	2	1x1	MATCH(TRUE,D!Q1:Q8,0)	3
+o	2	1x1	MATCH("10",D!I4:I7,1)	3
+o	2	1x1	MATCH("b",D!N4:N7,1)	#N/A
+o	2	1x1	MATCH(TRUE,D!I4:I9,1)	#N/A
+o	2	1x1	MATCH(TRUE,D!G4:G8,-1)	#N/A
+o	2	1x1	MATCH(2,D!A2:A8,1)	#N/A
+o	2	1x1	MATCH(6,D!K4:K7,0)	#N/A
+o	2	1x1	MATCH("C",D!R1:R7,1)	#N/A
+o	2	1x1	MATCH(FALSE,D!A2:A7,1)	#N/A
+o	2	1x1	MATCH(3,D!M4:M6,-1)	#N/A
+o	2	1x1	MATCH(3,D!K2:K8,1)	4
+o	2	1x1	MATCH(-3,D!R1:R7,-1)	1
+o	2	1x1	MATCH(1,D!D1:D9,-1)	#N/A
+o	2	1x1	MATCH(-3,D!F3:F7,0)	#N/A
+o	2	1x1	MATCH(2,D!P3:P8,0)	#N/A
+o	2	1x1	MATCH("aa",D!L2:L9,1)	2
+o	2	1x1	MATCH(D!Z9,D!C3:C9,1)	4
+o	2	1x1	MATCH(3,D!M3:M9,-1)	5
+o	2	1x1	MATCH("C",D!L1:L9,1)	3
+o	2	1x1	MATCH("10",D!K4:K7,1)	#N/A
+o	2	1x1	MATCH("zz",D!S3:S6,0)	#N/A
+o	2	1x1	MATCH(2,D!G4:G8,0)	#N/A
+o	2	1x1	MATCH(6,D!N1:N6,0)	#N/A
+o	2	1x1	MATCH("",D!F4:F8,1)	#N/A
+o	2	1x1	MATCH(1,D!T1:T7,-1)	#N/A
+o	2	1x1	MATCH("aa",D!C2:C9,0)	#N/A
+o	2	1x1	MATCH(3,D!N1:N8,0)	2
+o	2	1x1	MATCH(2.2,D!I2:I6,1)	#N/A
+o	2	1x1	MATCH("aa",D!J2:J6,1)	5
+o	2	1x1	MATCH(1,D!M3:M7,1)	#N/A
+o	2	1x1	MATCH("",D!G2:G7,1)	#N/A
+o	2	1x1	MATCH("?",D!M3:M8,1)	#N/A
+o	2	1x1	MATCH(0,D!E4:E7,1)	#N/A
+o	2	1x1	MATCH(1,D!C1:C7,1)	#N/A
+o	2	1x1	MATCH(2.2,D!H1:H7,1)	#N/A
+o	2	1x1	MATCH("a",D!F4:F8,-1)	#N/A
+o	2	1x1	MATCH(1,D!D3:D8,0)	#N/A
+o	2	1x1	MATCH(2,D!H2:H6,1)	#N/A
+o	2	1x1	MATCH(TRUE,D!B3:B8,0)	#N/A
+o	2	1x1	MATCH("zz",D!P1:P9,1)	5
+o	2	1x1	MATCH(1,D!O2:O7,-1)	1
+o	2	1x1	MATCH("10",D!G2:G8,-1)	#N/A
+o	2	1x1	MATCH(2.2,D!P3:P6,1)	#N/A
+o	2	1x1	MATCH(2.2,D!J1:J8,0)	#N/A
+o	2	1x1	MATCH(FALSE,D!R1:R8,1)	#N/A
+o	2	1x1	MATCH(6,D!O3:O6,1)	3
+o	2	1x1	MATCH(3,D!Q1:Q6,1)	2
+o	2	1x1	MATCH("10",D!E1:E6,1)	#N/A
+o	2	1x1	MATCH(2.2,D!M3:M7,1)	#N/A
+o	2	1x1	MATCH(D!Z9,D!R3:R6,-1)	#N/A
+o	2	1x1	MATCH(2.2,D!F2:F9,1)	3
+o	2	1x1	MATCH(1,D!F1:F8,-1)	7
+o	2	1x1	MATCH(1,D!A4:A7,1)	#N/A
+o	2	1x1	MATCH(1,D!H3:H9,-1)	#N/A
+o	2	1x1	MATCH("aa",D!L4:L8,0)	#N/A
+o	2	1x1	MATCH(TRUE,D!B4:B9,1)	#N/A
+o	2	1x1	MATCH("C",D!O2:O6,-1)	#N/A
+o	2	1x1	MATCH("?",D!C2:C7,0)	#N/A
+o	2	1x1	MATCH("zz",D!M4:M8,0)	#N/A
+o	2	1x1	MATCH("C",D!R1:R8,1)	#N/A
+o	2	1x1	MATCH(-3,D!H1:H7,1)	#N/A
+o	2	1x1	MATCH(2.2,D!R4:R8,-1)	#N/A
+o	2	1x1	MATCH("",D!Q4:Q6,1)	3
+o	2	1x1	MATCH("b",D!O2:O9,0)	8
+o	2	1x1	MATCH("",D!E1:E7,0)	#N/A
+o	2	1x1	MATCH(2,D!M4:M7,-1)	4
+o	2	1x1	MATCH("10",D!H4:H6,0)	2
+o	2	1x1	VLOOKUP(D!Z9,D!G1:J9,2,FALSE)	'a
+o	2	1x1	LOOKUP(0,D!M1:P9)	#N/A
+o	2	1x1	LOOKUP(FALSE,D!E1:H9)	#N/A
+o	2	1x1	LOOKUP(D!Z9,D!B1:B9,D!E1:E9)	'B
+o	2	1x1	LOOKUP("zz",D!K1:K9,D!N1:N9)	1
+o	2	1x1	HLOOKUP("10",D!G2:J5,3)	#N/A
+o	2	1x1	LOOKUP(-3,D!L1:O9)	#N/A
+o	2	1x1	VLOOKUP(2,D!K1:N9,2)	1
+o	2	1x1	VLOOKUP(2.2,D!A1:D9,2)	#N/A
+o	2	1x1	HLOOKUP(-3,D!O2:R5,4)	#N/A
+o	2	1x1	LOOKUP("zz",D!N1:Q9)	#N/A
+o	2	1x1	VLOOKUP(0,D!J1:M9,2,FALSE)	#N/A
+o	2	1x1	HLOOKUP(0,D!H2:K5,1)	#N/A
+o	2	1x1	HLOOKUP("C",D!H2:K5,1)	'B
+o	2	1x1	VLOOKUP(0,D!F1:I9,2,FALSE)	#N/A
+o	2	1x1	HLOOKUP(-3,D!G2:J5,2)	#N/A
+o	2	1x1	LOOKUP(0,D!H1:H9,D!K1:K9)	#N/A
+o	2	1x1	LOOKUP("",D!N1:Q9)	#N/A
+o	2	1x1	LOOKUP("aa",D!G1:J9)	#N/A
+o	2	1x1	HLOOKUP("a",D!C2:F5,3)	#N/A
+o	2	1x1	LOOKUP("10",D!F1:I9)	#N/A
+o	2	1x1	LOOKUP("b",D!G1:G9,D!J1:J9)	#N/A
+o	2	1x1	HLOOKUP(-3,D!E2:H5,2)	#N/A
+o	2	1x1	VLOOKUP(3,D!C1:F9,2,FALSE)	#N/A
+o	2	1x1	LOOKUP(3,D!D1:G9)	#N/A
+o	2	1x1	HLOOKUP(3,D!J2:M5,2)	'a-b
+o	2	1x1	LOOKUP("10",D!D1:G9)	#N/A
+o	2	1x1	LOOKUP(-3,D!K1:N9)	#N/A
+o	2	1x1	HLOOKUP("zz",D!O2:R5,2)	#N/A
+o	2	1x1	VLOOKUP(1,D!D1:G9,1)	#N/A
+o	2	1x1	HLOOKUP("b",D!O2:R5,4)	#N/A
+o	2	1x1	VLOOKUP("aa",D!Q1:T9,1)	EMPTY
+o	2	1x1	LOOKUP(6,D!M1:P9)	0
+o	2	1x1	VLOOKUP(-3,D!J1:M9,2,FALSE)	#N/A
+o	2	1x1	HLOOKUP("b",D!I2:L5,1)	'B
+o	2	1x1	LOOKUP("",D!Q1:T9)	3
+o	2	1x1	LOOKUP(0,D!N1:N9,D!Q1:Q9)	#N/A
+o	2	1x1	LOOKUP(TRUE,D!K1:K9,D!N1:N9)	1
+a	2	9x3	_xlfn._xlws.SORT(D!I1:K9,{1,2},{1,1})	'10 , 'a-b , 'a-b ; 'A , FALSE , 'ab ; 'a , 0 , 'B ; 'ab , 2 , 3 ; 'B , 0 , 'c ; 'é , 4 , FALSE ; 0 , 'a-b , 'é ; 0 , FALSE , 5 ; 0 , FALSE , 1
+a	2	9x3	_xlfn._xlws.SORT(D!I1:K9,{3,1},{1,1})	0 , FALSE , 1 ; 'ab , 2 , 3 ; 0 , FALSE , 5 ; '10 , 'a-b , 'a-b ; 'A , FALSE , 'ab ; 'a , 0 , 'B ; 'B , 0 , 'c ; 0 , 'a-b , 'é ; 'é , 4 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!K1:M9,{2,2},{-1,-1})	'é , 'a-b , 4 ; 3 , 5 , #NUM! ; FALSE , 3 , #NUM! ; 'B , 2 , TRUE ; 5 , 1 , #VALUE! ; 1 , 1 , 'b ; 'c , 1 , 4 ; 'ab , 0 , EMPTY ; 'a-b , 0 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!A1:C9,3,1)	2 , 3 , 0 ; 4 , 5 , 2 ; 4 , 1 , 2 ; 5 , 3 , 2.5 ; 2.5 , 1 , 2.5 ; 5 , 4 , 4 ; 0 , -1 , 4 ; 4 , 3 , 4 ; 4 , 0 , 5
+a	2	9x3	_xlfn._xlws.SORT(D!R1:T9,{3,1},{-1,1})	#N/A , -1 , FALSE ; #N/A , 0 , 'é ; #NUM! , -1 , 'b ; #N/A , 0 , 'b ; #VALUE! , -1 , 'B ; #DIV/0! , 3 , 'ab ; #DIV/0! , 2 , 'a ; #DIV/0! , 5 , 3 ; 1 , 2 , -1
+a	2	9x3	_xlfn._xlws.SORT(D!F1:H9,{2,1},{-1,-1})	2.5 , 4 , '10 ; 0 , 4 , 'a ; 0 , 0 , 'a ; -1 , -1 , 'a-b ; 2 , 0 , 0 ; 1 , 0 , 'a ; 0 , 0 , 0 ; 0 , 0 , 'b ; 0 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!J1:L9,1,-1)	FALSE , 5 , 1 ; FALSE , 1 , 1 ; FALSE , 'ab , 0 ; 'a-b , 'é , 'a-b ; 'a-b , 'a-b , 0 ; 4 , FALSE , 3 ; 2 , 3 , 5 ; 0 , 'B , 2 ; 0 , 'c , 1
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,{3,1,3},{-1,1,1})	3 , 1 , #NUM! ; 1 , 'b , #DIV/0! ; 2 , #NUM! , #DIV/0! ; #VALUE! , #VALUE! , FALSE ; #DIV/0! , 3 , 'c ; 4 , 2 , EMPTY ; 1 , #DIV/0! , 4 ; 3 , 0 , 0 ; 5 , 5 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!F1:H9,2,-1)	2.5 , 4 , '10 ; 0 , 4 , 'a ; 0 , 0 , 'a ; -1 , -1 , 'a-b ; 0 , 0 , 0 ; 0 , 0 , 'b ; 0 , 0 , 0 ; 2 , 0 , 0 ; 1 , 0 , 'a
+a	2	9x3	_xlfn._xlws.SORT(D!R1:T9,{2,2,2},{1,-1,-1})	#N/A , -1 , FALSE ; #VALUE! , -1 , 'B ; #NUM! , -1 , 'b ; #N/A , 0 , 'é ; #N/A , 0 , 'b ; 1 , 2 , -1 ; #DIV/0! , 2 , 'a ; #DIV/0! , 3 , 'ab ; #DIV/0! , 5 , 3
+a	2	9x3	_xlfn._xlws.SORT(D!M1:O9,3,-1)	FALSE , #VALUE! , #VALUE! ; #NUM! , 2 , #NUM! ; EMPTY , 1 , #DIV/0! ; #NUM! , 1 , 'b ; #VALUE! , 5 , 5 ; 'b , #DIV/0! , 3 ; 4 , 4 , 2 ; TRUE , 3 , 1 ; 4 , 3 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!G1:I9,3,-1)	-1 , 'a-b , 'é ; 0 , 'a , 'B ; 0 , 0 , 'ab ; 0 , 'b , 'a ; 0 , 'a , 'A ; 4 , 'a , '10 ; 0 , 0 , 0 ; 0 , 0 , 0 ; 4 , '10 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{3,2},{-1,-1})	5 , 0 , #N/A ; #DIV/0! , 4 , #NUM! ; 'b , #DIV/0! , #DIV/0! ; 2 , EMPTY , TRUE ; #NUM! , #DIV/0! , EMPTY ; #VALUE! , FALSE , EMPTY ; 3 , 'c , EMPTY ; 1 , #NUM! , 1 ; 0 , 0 , 1
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,{1,3,2},-1)	#NUM! , 1 , #N/A ; #DIV/0! , #DIV/0! , #NUM! ; #DIV/0! , EMPTY , #DIV/0! ; FALSE , EMPTY , #DIV/0! ; 'c , EMPTY , #VALUE! ; EMPTY , TRUE , #DIV/0! ; 4 , #NUM! , #N/A ; 0 , 1 , #N/A ; 0 , #N/A , 1
+a	2	9x3	_xlfn._xlws.SORT(D!L1:N9,{2,1,2},{-1,1,-1})	1 , #VALUE! , 5 ; 3 , #NUM! , 1 ; 5 , #NUM! , 2 ; 2 , TRUE , 3 ; 0 , FALSE , #VALUE! ; 1 , 'b , #DIV/0! ; 0 , EMPTY , 1 ; 1 , 4 , 3 ; 'a-b , 4 , 4
+a	2	9x3	_xlfn._xlws.SORT(D!A1:C9,2,-1)	4 , 5 , 2 ; 5 , 4 , 4 ; 5 , 3 , 2.5 ; 2 , 3 , 0 ; 4 , 3 , 4 ; 2.5 , 1 , 2.5 ; 4 , 1 , 2 ; 4 , 0 , 5 ; 0 , -1 , 4
+a	2	9x3	_xlfn._xlws.SORT(D!E1:G9,1,1)	'A , 0 , 0 ; 'a-b , 2 , 0 ; 'a-b , -1 , -1 ; 'ab , 0 , 0 ; 'B , 0 , 0 ; 'B , 0 , 0 ; 'B , 2.5 , 4 ; 'B , 1 , 0 ; 'é , 0 , 4
+a	2	9x3	_xlfn._xlws.SORT(D!J1:L9,2,-1)	4 , FALSE , 3 ; 'a-b , 'é , 'a-b ; 0 , 'c , 1 ; 0 , 'B , 2 ; FALSE , 'ab , 0 ; 'a-b , 'a-b , 0 ; FALSE , 5 , 1 ; 2 , 3 , 5 ; FALSE , 1 , 1
+a	2	9x3	_xlfn._xlws.SORT(D!R1:T9,{2,3},{-1,1})	#DIV/0! , 5 , 3 ; #DIV/0! , 3 , 'ab ; 1 , 2 , -1 ; #DIV/0! , 2 , 'a ; #N/A , 0 , 'b ; #N/A , 0 , 'é ; #VALUE! , -1 , 'B ; #NUM! , -1 , 'b ; #N/A , -1 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!H1:J9,2,-1)	'a-b , 'é , 4 ; 'a , 'B , 0 ; 0 , 'ab , 2 ; 'b , 'a , 0 ; 'a , 'A , FALSE ; 'a , '10 , 'a-b ; 0 , 0 , FALSE ; 0 , 0 , 'a-b ; '10 , 0 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,1,1)	1 , #DIV/0! , 4 ; 1 , 'b , #DIV/0! ; 2 , #NUM! , #DIV/0! ; 3 , 1 , #NUM! ; 3 , 0 , 0 ; 4 , 2 , EMPTY ; 5 , 5 , 0 ; #DIV/0! , 3 , 'c ; #VALUE! , #VALUE! , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!H1:J9,{3,3},{-1,1})	0 , 0 , FALSE ; '10 , 0 , FALSE ; 'a , 'A , FALSE ; 0 , 0 , 'a-b ; 'a , '10 , 'a-b ; 'a-b , 'é , 4 ; 0 , 'ab , 2 ; 'b , 'a , 0 ; 'a , 'B , 0
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,{3,2},-1)	'c , EMPTY , #VALUE! ; 4 , #NUM! , #N/A ; #NUM! , 1 , #N/A ; 0 , 1 , #N/A ; #DIV/0! , #DIV/0! , #NUM! ; EMPTY , TRUE , #DIV/0! ; #DIV/0! , EMPTY , #DIV/0! ; FALSE , EMPTY , #DIV/0! ; 0 , #N/A , 1
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,{2,1,2},-1)	#VALUE! , #VALUE! , FALSE ; 2 , #NUM! , #DIV/0! ; 1 , #DIV/0! , 4 ; 1 , 'b , #DIV/0! ; 5 , 5 , 0 ; #DIV/0! , 3 , 'c ; 4 , 2 , EMPTY ; 3 , 1 , #NUM! ; 3 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{1,3,3},{1,1,1})	1 , #NUM! , 1 ; 2 , EMPTY , TRUE ; 3 , 'c , EMPTY ; 5 , 0 , #N/A ; 'b , #DIV/0! , #DIV/0! ; #DIV/0! , 4 , #NUM! ; #NUM! , #DIV/0! , EMPTY ; #VALUE! , FALSE , EMPTY ; 0 , 0 , 1
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,{2,3,1},{-1,-1,-1})	#VALUE! , #VALUE! , FALSE ; 2 , #NUM! , #DIV/0! ; 1 , #DIV/0! , 4 ; 1 , 'b , #DIV/0! ; 5 , 5 , 0 ; #DIV/0! , 3 , 'c ; 4 , 2 , EMPTY ; 3 , 1 , #NUM! ; 3 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!G1:I9,{3,3,1},1)	4 , 'a , '10 ; 0 , 'a , 'A ; 0 , 'b , 'a ; 0 , 0 , 'ab ; 0 , 'a , 'B ; -1 , 'a-b , 'é ; 4 , '10 , 0 ; 0 , 0 , 0 ; 0 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{3,2,2},{1,-1,-1})	1 , #NUM! , 1 ; 0 , 0 , 1 ; #NUM! , #DIV/0! , EMPTY ; #VALUE! , FALSE , EMPTY ; 3 , 'c , EMPTY ; 2 , EMPTY , TRUE ; 'b , #DIV/0! , #DIV/0! ; #DIV/0! , 4 , #NUM! ; 5 , 0 , #N/A
+a	2	9x3	_xlfn._xlws.SORT(D!I1:K9,{3,3,3},{1,1,1})	0 , FALSE , 1 ; 'ab , 2 , 3 ; 0 , FALSE , 5 ; '10 , 'a-b , 'a-b ; 'A , FALSE , 'ab ; 'a , 0 , 'B ; 'B , 0 , 'c ; 0 , 'a-b , 'é ; 'é , 4 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!E1:G9,{2,1,3},{1,-1,1})	'a-b , -1 , -1 ; 'B , 1 , 0 ; 'a-b , 2 , 0 ; 'B , 2.5 , 4 ; 'é , 0 , 4 ; 'B , 0 , 0 ; 'B , 0 , 0 ; 'ab , 0 , 0 ; 'A , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!F1:H9,{3,2,2},{1,1,1})	2.5 , 4 , '10 ; 0 , 0 , 'a ; 0 , 4 , 'a ; 1 , 0 , 'a ; -1 , -1 , 'a-b ; 0 , 0 , 'b ; 0 , 0 , 0 ; 0 , 0 , 0 ; 2 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!F1:H9,{1,3},1)	-1 , -1 , 'a-b ; 1 , 0 , 'a ; 2 , 0 , 0 ; 2.5 , 4 , '10 ; 0 , 4 , 'a ; 0 , 0 , 'a ; 0 , 0 , 'b ; 0 , 0 , 0 ; 0 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!C1:E9,{1,2,1},{-1,-1,-1})	5 , 'a-b , 'B ; 4 , 'c , 'a-b ; 4 , 'B , 'B ; 4 , 'B , 'A ; 2.5 , 'B , 'ab ; 2.5 , 'B , 'B ; 2 , 'é , 'a-b ; 2 , 'c , 'B ; 0 , 'é , 'é
+a	2	9x3	_xlfn._xlws.SORT(D!F1:H9,2,1)	-1 , -1 , 'a-b ; 0 , 0 , 'a ; 2.5 , 4 , '10 ; 0 , 4 , 'a ; 0 , 0 , 0 ; 0 , 0 , 'b ; 0 , 0 , 0 ; 2 , 0 , 0 ; 1 , 0 , 'a
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,{1,2},{-1,1})	#NUM! , 1 , #N/A ; #DIV/0! , EMPTY , #DIV/0! ; #DIV/0! , #DIV/0! , #NUM! ; FALSE , EMPTY , #DIV/0! ; 'c , EMPTY , #VALUE! ; EMPTY , TRUE , #DIV/0! ; 4 , #NUM! , #N/A ; 0 , 1 , #N/A ; 0 , #N/A , 1
+a	2	9x3	_xlfn._xlws.SORT(D!K1:M9,{2,3},{-1,-1})	'é , 'a-b , 4 ; 3 , 5 , #NUM! ; FALSE , 3 , #NUM! ; 'B , 2 , TRUE ; 5 , 1 , #VALUE! ; 1 , 1 , 'b ; 'c , 1 , 4 ; 'ab , 0 , EMPTY ; 'a-b , 0 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,{2,1,1},{1,1,1})	#NUM! , 1 , #N/A ; 0 , 1 , #N/A ; 'c , EMPTY , #VALUE! ; FALSE , EMPTY , #DIV/0! ; #DIV/0! , EMPTY , #DIV/0! ; EMPTY , TRUE , #DIV/0! ; #DIV/0! , #DIV/0! , #NUM! ; 4 , #NUM! , #N/A ; 0 , #N/A , 1
+a	2	9x3	_xlfn._xlws.SORT(D!Q1:S9,{3,1,3},{-1,-1,-1})	EMPTY , #DIV/0! , 5 ; TRUE , #DIV/0! , 3 ; #N/A , 1 , 2 ; EMPTY , #DIV/0! , 2 ; #NUM! , #N/A , 0 ; 1 , #N/A , 0 ; #DIV/0! , #NUM! , -1 ; EMPTY , #VALUE! , -1 ; 1 , #N/A , -1
+a	2	9x3	_xlfn._xlws.SORT(D!H1:J9,{3,2,1},{-1,-1,1})	'a , 'A , FALSE ; '10 , 0 , FALSE ; 0 , 0 , FALSE ; 'a , '10 , 'a-b ; 0 , 0 , 'a-b ; 'a-b , 'é , 4 ; 0 , 'ab , 2 ; 'a , 'B , 0 ; 'b , 'a , 0
+a	2	9x3	_xlfn._xlws.SORT(D!E1:G9,2,-1)	'B , 2.5 , 4 ; 'a-b , 2 , 0 ; 'B , 1 , 0 ; 'a-b , -1 , -1 ; 'ab , 0 , 0 ; 'B , 0 , 0 ; 'B , 0 , 0 ; 'é , 0 , 4 ; 'A , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!G1:I9,{2,3,3},-1)	0 , 'b , 'a ; -1 , 'a-b , 'é ; 0 , 'a , 'B ; 0 , 'a , 'A ; 4 , 'a , '10 ; 4 , '10 , 0 ; 0 , 0 , 'ab ; 0 , 0 , 0 ; 0 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!R1:T9,{3,2,2},{1,-1,-1})	1 , 2 , -1 ; #DIV/0! , 5 , 3 ; #DIV/0! , 2 , 'a ; #DIV/0! , 3 , 'ab ; #N/A , 0 , 'b ; #VALUE! , -1 , 'B ; #NUM! , -1 , 'b ; #N/A , 0 , 'é ; #N/A , -1 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!Q1:S9,1,1)	1 , #N/A , -1 ; 1 , #N/A , 0 ; EMPTY , #DIV/0! , 2 ; EMPTY , #VALUE! , -1 ; EMPTY , #DIV/0! , 5 ; TRUE , #DIV/0! , 3 ; #DIV/0! , #NUM! , -1 ; #NUM! , #N/A , 0 ; #N/A , 1 , 2
+a	2	9x3	_xlfn._xlws.SORT(D!G1:I9,{2,2,3},{-1,1,-1})	0 , 'b , 'a ; -1 , 'a-b , 'é ; 0 , 'a , 'B ; 0 , 'a , 'A ; 4 , 'a , '10 ; 4 , '10 , 0 ; 0 , 0 , 'ab ; 0 , 0 , 0 ; 0 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!I1:K9,1,-1)	'é , 4 , FALSE ; 'B , 0 , 'c ; 'ab , 2 , 3 ; 'a , 0 , 'B ; 'A , FALSE , 'ab ; '10 , 'a-b , 'a-b ; 0 , FALSE , 5 ; 0 , 'a-b , 'é ; 0 , FALSE , 1
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,3,1)	0 , #N/A , 1 ; EMPTY , TRUE , #DIV/0! ; #DIV/0! , EMPTY , #DIV/0! ; FALSE , EMPTY , #DIV/0! ; #DIV/0! , #DIV/0! , #NUM! ; #NUM! , 1 , #N/A ; 0 , 1 , #N/A ; 4 , #NUM! , #N/A ; 'c , EMPTY , #VALUE!
+a	2	9x3	_xlfn._xlws.SORT(D!Q1:S9,{1,1,3},{-1,-1,-1})	#N/A , 1 , 2 ; #NUM! , #N/A , 0 ; #DIV/0! , #NUM! , -1 ; TRUE , #DIV/0! , 3 ; EMPTY , #DIV/0! , 5 ; EMPTY , #DIV/0! , 2 ; EMPTY , #VALUE! , -1 ; 1 , #N/A , 0 ; 1 , #N/A , -1
+a	2	9x3	_xlfn._xlws.SORT(D!P1:R9,{3,1,2},{-1,-1,-1})	'c , EMPTY , #VALUE! ; #NUM! , 1 , #N/A ; 4 , #NUM! , #N/A ; 0 , 1 , #N/A ; #DIV/0! , #DIV/0! , #NUM! ; #DIV/0! , EMPTY , #DIV/0! ; FALSE , EMPTY , #DIV/0! ; EMPTY , TRUE , #DIV/0! ; 0 , #N/A , 1
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,{1,2,2},{-1,1,1})	#VALUE! , #VALUE! , FALSE ; #DIV/0! , 3 , 'c ; 5 , 5 , 0 ; 4 , 2 , EMPTY ; 3 , 1 , #NUM! ; 3 , 0 , 0 ; 2 , #NUM! , #DIV/0! ; 1 , 'b , #DIV/0! ; 1 , #DIV/0! , 4
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{1,3,3},1)	1 , #NUM! , 1 ; 2 , EMPTY , TRUE ; 3 , 'c , EMPTY ; 5 , 0 , #N/A ; 'b , #DIV/0! , #DIV/0! ; #DIV/0! , 4 , #NUM! ; #NUM! , #DIV/0! , EMPTY ; #VALUE! , FALSE , EMPTY ; 0 , 0 , 1
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{3,1,3},1)	1 , #NUM! , 1 ; 0 , 0 , 1 ; 3 , 'c , EMPTY ; #NUM! , #DIV/0! , EMPTY ; #VALUE! , FALSE , EMPTY ; 2 , EMPTY , TRUE ; 'b , #DIV/0! , #DIV/0! ; #DIV/0! , 4 , #NUM! ; 5 , 0 , #N/A
+a	2	9x3	_xlfn._xlws.SORT(D!K1:M9,{2,1},{-1,-1})	'é , 'a-b , 4 ; 3 , 5 , #NUM! ; FALSE , 3 , #NUM! ; 'B , 2 , TRUE ; 'c , 1 , 4 ; 5 , 1 , #VALUE! ; 1 , 1 , 'b ; 'ab , 0 , EMPTY ; 'a-b , 0 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!C1:E9,{1,1},-1)	5 , 'a-b , 'B ; 4 , 'B , 'B ; 4 , 'B , 'A ; 4 , 'c , 'a-b ; 2.5 , 'B , 'ab ; 2.5 , 'B , 'B ; 2 , 'c , 'B ; 2 , 'é , 'a-b ; 0 , 'é , 'é
+a	2	9x3	_xlfn._xlws.SORT(D!J1:L9,3,-1)	'a-b , 'é , 'a-b ; 2 , 3 , 5 ; 4 , FALSE , 3 ; 0 , 'B , 2 ; FALSE , 5 , 1 ; FALSE , 1 , 1 ; 0 , 'c , 1 ; FALSE , 'ab , 0 ; 'a-b , 'a-b , 0
+a	2	9x3	_xlfn._xlws.SORT(D!L1:N9,{1,1,3},{-1,1,-1})	'a-b , 4 , 4 ; 5 , #NUM! , 2 ; 3 , #NUM! , 1 ; 2 , TRUE , 3 ; 1 , 'b , #DIV/0! ; 1 , #VALUE! , 5 ; 1 , 4 , 3 ; 0 , EMPTY , 1 ; 0 , FALSE , #VALUE!
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,{2,1,2},{1,1,1})	3 , 1 , #NUM! ; 4 , 2 , EMPTY ; #DIV/0! , 3 , 'c ; 5 , 5 , 0 ; 1 , 'b , #DIV/0! ; 1 , #DIV/0! , 4 ; 2 , #NUM! , #DIV/0! ; #VALUE! , #VALUE! , FALSE ; 3 , 0 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!M1:O9,3,1)	TRUE , 3 , 1 ; 4 , 4 , 2 ; 'b , #DIV/0! , 3 ; #VALUE! , 5 , 5 ; #NUM! , 1 , 'b ; EMPTY , 1 , #DIV/0! ; #NUM! , 2 , #NUM! ; FALSE , #VALUE! , #VALUE! ; 4 , 3 , 0
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{2,3,2},{1,1,1})	#DIV/0! , 4 , #NUM! ; 2 , EMPTY , TRUE ; 3 , 'c , EMPTY ; #VALUE! , FALSE , EMPTY ; #NUM! , #DIV/0! , EMPTY ; 'b , #DIV/0! , #DIV/0! ; 1 , #NUM! , 1 ; 0 , 0 , 1 ; 5 , 0 , #N/A
+a	2	9x3	_xlfn._xlws.SORT(D!N1:P9,1,-1)	#VALUE! , #VALUE! , FALSE ; #DIV/0! , 3 , 'c ; 5 , 5 , 0 ; 4 , 2 , EMPTY ; 3 , 1 , #NUM! ; 3 , 0 , 0 ; 2 , #NUM! , #DIV/0! ; 1 , #DIV/0! , 4 ; 1 , 'b , #DIV/0!
+a	2	9x3	_xlfn._xlws.SORT(D!I1:K9,{1,3,3},{-1,1,1})	'é , 4 , FALSE ; 'B , 0 , 'c ; 'ab , 2 , 3 ; 'A , FALSE , 'ab ; 'a , 0 , 'B ; '10 , 'a-b , 'a-b ; 0 , FALSE , 1 ; 0 , FALSE , 5 ; 0 , 'a-b , 'é
+a	2	9x3	_xlfn._xlws.SORT(D!K1:M9,{3,2,2},{-1,-1,-1})	5 , 1 , #VALUE! ; 3 , 5 , #NUM! ; FALSE , 3 , #NUM! ; 'B , 2 , TRUE ; 'a-b , 0 , FALSE ; 1 , 1 , 'b ; 'ab , 0 , EMPTY ; 'é , 'a-b , 4 ; 'c , 1 , 4
+a	2	9x3	_xlfn._xlws.SORT(D!D1:F9,1,-1)	'é , 'a-b , 2 ; 'é , 'é , 0 ; 'c , 'B , 0 ; 'c , 'a-b , -1 ; 'B , 'ab , 0 ; 'B , 'B , 0 ; 'B , 'B , 1 ; 'B , 'A , 0 ; 'a-b , 'B , 2.5
+a	2	9x3	_xlfn._xlws.SORT(D!R1:T9,{3,3,2},{1,1,-1})	1 , 2 , -1 ; #DIV/0! , 5 , 3 ; #DIV/0! , 2 , 'a ; #DIV/0! , 3 , 'ab ; #N/A , 0 , 'b ; #VALUE! , -1 , 'B ; #NUM! , -1 , 'b ; #N/A , 0 , 'é ; #N/A , -1 , FALSE
+a	2	9x3	_xlfn._xlws.SORT(D!L1:N9,{3,3},{1,1})	0 , EMPTY , 1 ; 3 , #NUM! , 1 ; 5 , #NUM! , 2 ; 2 , TRUE , 3 ; 1 , 4 , 3 ; 'a-b , 4 , 4 ; 1 , #VALUE! , 5 ; 1 , 'b , #DIV/0! ; 0 , FALSE , #VALUE!
+a	2	9x3	_xlfn._xlws.SORT(D!J1:L9,{1,3},{-1,-1})	FALSE , 5 , 1 ; FALSE , 1 , 1 ; FALSE , 'ab , 0 ; 'a-b , 'é , 'a-b ; 'a-b , 'a-b , 0 ; 4 , FALSE , 3 ; 2 , 3 , 5 ; 0 , 'B , 2 ; 0 , 'c , 1
+a	2	9x3	_xlfn._xlws.SORT(D!O1:Q9,{1,2},{-1,-1})	#VALUE! , FALSE , EMPTY ; #NUM! , #DIV/0! , EMPTY ; #DIV/0! , 4 , #NUM! ; 'b , #DIV/0! , #DIV/0! ; 5 , 0 , #N/A ; 3 , 'c , EMPTY ; 2 , EMPTY , TRUE ; 1 , #NUM! , 1 ; 0 , 0 , 1
+a	2	3x6	_xlfn._xlws.SORT(D!N1:S3,{1,2},1,TRUE)	1 , 2 , 5 , 5 , #N/A , 0 ; #N/A , -1 , 1 , 3 , 1 , #NUM! ; #DIV/0! , 3 , 2 , 4 , TRUE , EMPTY
+a	2	3x6	_xlfn._xlws.SORT(D!D2:I4,{1,2},1,TRUE)	'a , 'B , 'B , 'b , 0 , 0 ; 0 , 'B , 'c , 0 , 0 , 0 ; 'ab , 'a-b , 'é , 0 , 2 , 0
+a	2	3x6	_xlfn._xlws.SORT(D!A2:F4,{2;1},-1,TRUE)	'B , 'B , 1 , 2.5 , 2.5 , 0 ; 'c , 'B , 5 , 4 , 2 , 0 ; 'é , 'a-b , 1 , 4 , 2 , 2
+a	2	3x6	_xlfn._xlws.SORT(D!C3:H5,1,-1,TRUE)	'c , 'B , 2 , 0 , 0 , 0 ; 'é , 'a-b , 2 , 2 , 0 , 0 ; 'a-b , 'B , 5 , 2.5 , 4 , '10
+a	2	3x6	_xlfn._xlws.SORT(D!N6:S8,{2;1},1,TRUE)	5 , EMPTY , #VALUE! , #DIV/0! , FALSE , #VALUE! ; 0 , 1 , 3 , #N/A , 0 , 0 ; 0 , #NUM! , 1 , #N/A , 4 , #DIV/0!
+a	2	3x6	_xlfn._xlws.SORT(D!I3:N5,{2;1},1,TRUE)	4 , 'a-b , 'é , 'a-b , 0 , 4 ; 2 , 2 , 3 , 5 , 'ab , #NUM! ; #DIV/0! , FALSE , 1 , 1 , 0 , 'b
+a	2	3x6	_xlfn._xlws.SORT(D!K6:P8,1,1,TRUE)	'a-b , FALSE , FALSE , #VALUE! , #VALUE! , 0 ; 'c , 4 , 0 , 3 , 0 , 1 ; 'ab , EMPTY , 4 , 1 , #DIV/0! , 0
+a	2	3x6	_xlfn._xlws.SORT(D!I3:N5,{3,1,2},1,TRUE)	'a-b , 'é , 4 , 'a-b , 4 , 0 ; 5 , 3 , #NUM! , 2 , 2 , 'ab ; 1 , 1 , 'b , FALSE , #DIV/0! , 0
+a	2	3x6	_xlfn._xlws.SORT(D!I6:N8,1,-1,TRUE)	#VALUE! , FALSE , 'a-b , 'a-b , '10 , 0 ; 3 , 4 , 0 , 'c , 'B , 1 ; 1 , EMPTY , FALSE , 'ab , 'A , 0
+a	2	3x6	_xlfn._xlws.SORT(D!E1:J3,1,-1,TRUE)	FALSE , 'ab , 0 , 0 , 0 , 0 ; 0 , 'B , 0 , 0 , 'b , 'a ; 'a-b , 'B , 0 , 0 , 0 , 0
+a	2	3x6	_xlfn._xlws.SORT(D!E2:J4,1,-1,TRUE)	'B , 'b , 'a , 0 , 0 , 0 ; 'B , 0 , 0 , 0 , 0 , 'a-b ; 'a-b , 0 , 'ab , 2 , 0 , 2
+a	2	3x6	_xlfn._xlws.SORT(D!N1:S3,3,-1,TRUE)	1 , #N/A , 0 , 5 , 2 , 5 ; #N/A , 1 , #NUM! , 3 , -1 , 1 ; #DIV/0! , TRUE , EMPTY , 4 , 3 , 2
+a	2	3x6	_xlfn._xlws.SORT(D!G5:L7,1,1,TRUE)	1 , 1 , 4 , '10 , FALSE , 0 ; 'a-b , 0 , 4 , 'a , 'a-b , '10 ; 'c , 1 , 0 , 'a , 0 , 'B
+a	2	3x6	_xlfn._xlws.SORT(D!J1:O3,{2;1},1,TRUE)	5 , 1 , 5 , 5 , #VALUE! , FALSE ; 1 , 2 , 3 , 'B , TRUE , 0 ; 2 , 'a-b , 4 , 'é , 4 , 'a-b
+a	2	3x6	_xlfn._xlws.SORT(D!B1:G3,2,1,TRUE)	3 , 2.5 , 'B , 'ab , 0 , 0 ; 1 , 2.5 , 'B , 'B , 0 , 0 ; 5 , 2 , 'c , 'B , 0 , 0
+a	2	3x6	_xlfn._xlws.SORT(D!B5:G7,{1,2},-1,TRUE)	'B , 'a-b , 5 , 4 , 2.5 , 0 ; 'é , 'é , 0 , 4 , 0 , 3 ; 'B , 'B , 4 , 0 , 1 , 4
+a	2	3x6	_xlfn._xlws.SORT(D!J6:O8,{1,2},1,TRUE)	'a-b , 'a-b , FALSE , #VALUE! , #VALUE! , 0 ; 'c , 0 , 4 , 3 , 0 , 1 ; 'ab , FALSE , EMPTY , 1 , #DIV/0! , 0
+a	2	3x6	_xlfn._xlws.SORT(D!J4:O6,{3,1,2},1,TRUE)	2 , 3 , #NUM! , 2 , #NUM! , 5 ; FALSE , 1 , 'b , #DIV/0! , 3 , 1 ; 'a-b , 'a-b , FALSE , #VALUE! , #VALUE! , 0
+a	2	3x6	_xlfn._xlws.SORT(D!F1:K3,2,-1,TRUE)	0 , 5 , 0 , 0 , 0 , FALSE ; 'b , 'B , 'a , 0 , 0 , 0 ; 0 , 'é , 0 , 0 , 0 , 'a-b
+a	2	3x6	_xlfn._xlws.SORT(D!I4:N6,2,1,TRUE)	3 , 5 , #NUM! , 2 , 2 , 'ab ; 1 , 1 , 'b , FALSE , #DIV/0! , 0 ; 'a-b , 0 , FALSE , 'a-b , #VALUE! , '10
+a	2	3x6	_xlfn._xlws.SORT(D!E2:J4,{2;1},1,TRUE)	0 , 'B , 'a , 'b , 0 , 0 ; 'a-b , 'B , 0 , 0 , 0 , 0 ; 2 , 'a-b , 'ab , 0 , 2 , 0
+a	2	3x6	_xlfn._xlws.SORT(D!L6:Q8,{3,1,2},1,TRUE)	0 , #VALUE! , FALSE , FALSE , #VALUE! , EMPTY ; 1 , 3 , 0 , 4 , 0 , 1 ; 0 , 1 , 4 , EMPTY , #DIV/0! , #NUM!
+a	2	3x6	_xlfn._xlws.SORT(D!M6:R8,3,-1,TRUE)	#DIV/0! , EMPTY , #VALUE! , FALSE , FALSE , #VALUE! ; #N/A , 1 , 0 , 4 , 0 , 3 ; #N/A , #NUM! , #DIV/0! , EMPTY , 4 , 1
+a	2	3x6	_xlfn._xlws.SORT(D!H1:M3,{3,1,2},-1,TRUE)	5 , FALSE , 1 , #VALUE! , 0 , 0 ; 'B , 0 , 2 , TRUE , 'b , 'a ; 'é , 'a-b , 'a-b , 4 , 0 , 0
+a	2	3x6	_xlfn._xlws.SORT(D!D3:I5,{2;1},1,TRUE)	0 , 'B , 0 , 'c , 0 , 0 ; 2 , 'a-b , 'ab , 'é , 0 , 0 ; 2.5 , 'B , 0 , 'a-b , 4 , '10
+a	2	9x2	_xlfn.SORTBY(D!B1:C9,D!P1:P9,-1,D!P1:P9,-1)	1 , 2.5 ; 1 , 2 ; 3 , 4 ; 3 , 0 ; 0 , 5 ; 5 , 2 ; -1 , 4 ; 3 , 2.5 ; 4 , 4
+a	2	9x2	_xlfn.SORTBY(D!Q1:R9,D!M1:M9,-1,D!I1:I9,-1)	#N/A , 1 ; #DIV/0! , #NUM! ; EMPTY , #DIV/0! ; 1 , #N/A ; EMPTY , #DIV/0! ; EMPTY , #VALUE! ; #NUM! , #N/A ; 1 , #N/A ; TRUE , #DIV/0!
+a	2	9x2	_xlfn.SORTBY(D!J1:K9,D!P1:P9,1,D!P1:P9,1)	FALSE , 'ab ; 'a-b , 'é ; FALSE , 1 ; 'a-b , 'a-b ; 2 , 3 ; 4 , FALSE ; 0 , 'B ; FALSE , 5 ; 0 , 'c
+a	2	9x2	_xlfn.SORTBY(D!R1:S9,D!L1:L9,1,D!M1:M9,-1)	#N/A , 0 ; 1 , 2 ; #VALUE! , -1 ; #N/A , 0 ; #N/A , -1 ; #NUM! , -1 ; #DIV/0! , 2 ; #DIV/0! , 3 ; #DIV/0! , 5
+a	2	9x2	_xlfn.SORTBY(D!H1:I9,D!H1:H9,1,D!N1:N9,-1)	'10 , 0 ; 'a , '10 ; 'a , 'B ; 'a , 'A ; 'a-b , 'é ; 'b , 'a ; 0 , 0 ; 0 , 0 ; 0 , 'ab
+a	2	9x2	_xlfn.SORTBY(D!N1:O9,D!R1:R9,1,D!I1:I9,1)	5 , 5 ; #VALUE! , #VALUE! ; 2 , #NUM! ; 4 , 2 ; 1 , 'b ; 3 , 1 ; 1 , #DIV/0! ; 3 , 0 ; #DIV/0! , 3
+a	2	9x2	_xlfn.SORTBY(D!J1:K9,D!T1:T9,1,D!D1:D9,-1)	FALSE , 5 ; 'a-b , 'a-b ; 2 , 3 ; 'a-b , 'é ; 4 , FALSE ; FALSE , 'ab ; FALSE , 1 ; 0 , 'c ; 0 , 'B
+a	2	9x2	_xlfn.SORTBY(D!D1:E9,D!K1:K9,-1,D!R1:R9,1)	'c , 'a-b ; 'c , 'B ; 'B , 'B ; 'B , 'B ; 'B , 'A ; 'é , 'é ; 'B , 'ab ; 'é , 'a-b ; 'a-b , 'B
+a	2	9x2	_xlfn.SORTBY(D!D1:E9,D!K1:K9,1,D!K1:K9,1)	'a-b , 'B ; 'é , 'a-b ; 'B , 'ab ; 'é , 'é ; 'B , 'A ; 'B , 'B ; 'B , 'B ; 'c , 'B ; 'c , 'a-b
+a	2	9x2	_xlfn.SORTBY(D!K1:L9,D!F1:F9,1,D!D1:D9,1)	FALSE , 3 ; 'c , 1 ; 3 , 5 ; 1 , 1 ; 5 , 1 ; 'B , 2 ; 'ab , 0 ; 'é , 'a-b ; 'a-b , 0
+a	2	9x2	_xlfn.SORTBY(D!G1:H9,D!S1:S9,1,D!C1:C9,1)	0 , 'b ; -1 , 'a-b ; 4 , '10 ; 0 , 'a ; 0 , 'a ; 0 , 0 ; 0 , 0 ; 0 , 0 ; 4 , 'a
+a	2	9x2	_xlfn.SORTBY(D!G1:H9,D!N1:N9,1,D!H1:H9,1)	0 , 'a ; -1 , 'a-b ; 0 , 0 ; 0 , 'a ; 0 , 'b ; 0 , 0 ; 0 , 0 ; 4 , '10 ; 4 , 'a
+a	2	9x2	_xlfn.SORTBY(D!K1:L9,D!D1:D9,-1,D!A1:A9,1)	'a-b , 0 ; 3 , 5 ; 'é , 'a-b ; FALSE , 3 ; 'ab , 0 ; 'B , 2 ; 5 , 1 ; 'c , 1 ; 1 , 1
+a	2	9x2	_xlfn.SORTBY(D!B1:C9,D!G1:G9,1,D!N1:N9,-1)	3 , 4 ; -1 , 4 ; 3 , 0 ; 0 , 5 ; 3 , 2.5 ; 5 , 2 ; 1 , 2.5 ; 4 , 4 ; 1 , 2
+a	2	9x2	_xlfn.SORTBY(D!Q1:R9,D!Q1:Q9,-1,D!F1:F9,1)	#N/A , 1 ; #NUM! , #N/A ; #DIV/0! , #NUM! ; TRUE , #DIV/0! ; EMPTY , #DIV/0! ; EMPTY , #VALUE! ; EMPTY , #DIV/0! ; 1 , #N/A ; 1 , #N/A
+a	2	9x2	_xlfn.SORTBY(D!O1:P9,D!J1:J9,1,D!A1:A9,-1)	#NUM! , #DIV/0! ; 'b , #DIV/0! ; 2 , EMPTY ; #VALUE! , FALSE ; 5 , 0 ; 3 , 'c ; #DIV/0! , 4 ; 0 , 0 ; 1 , #NUM!
+a	2	9x2	_xlfn.SORTBY(D!F1:G9,D!K1:K9,1,D!J1:J9,-1)	2.5 , 4 ; 2 , 0 ; 0 , 0 ; 0 , 4 ; 0 , 0 ; 0 , 0 ; 1 , 0 ; 0 , 0 ; -1 , -1
+a	2	9x2	_xlfn.SORTBY(D!P1:Q9,D!P1:P9,-1,D!J1:J9,1)	#NUM! , 1 ; #DIV/0! , EMPTY ; #DIV/0! , #DIV/0! ; FALSE , EMPTY ; 'c , EMPTY ; EMPTY , TRUE ; 4 , #NUM! ; 0 , #N/A ; 0 , 1
+a	2	9x2	_xlfn.SORTBY(D!I1:J9,D!L1:L9,-1,D!T1:T9,1)	0 , 'a-b ; 'ab , 2 ; 'é , 4 ; 'a , 0 ; 0 , FALSE ; 0 , FALSE ; 'B , 0 ; 'A , FALSE ; '10 , 'a-b
+a	2	9x2	_xlfn.SORTBY(D!H1:I9,D!O1:O9,1,D!H1:H9,-1)	'b , 'a ; 0 , 0 ; '10 , 0 ; 0 , 0 ; 'a-b , 'é ; 'a , 'A ; 0 , 'ab ; 'a , '10 ; 'a , 'B
+a	2	9x2	_xlfn.SORTBY(D!Q1:R9,D!Q1:Q9,-1,D!K1:K9,-1)	#N/A , 1 ; #NUM! , #N/A ; #DIV/0! , #NUM! ; TRUE , #DIV/0! ; EMPTY , #DIV/0! ; EMPTY , #DIV/0! ; EMPTY , #VALUE! ; 1 , #N/A ; 1 , #N/A
+a	2	9x2	_xlfn.SORTBY(D!M1:N9,D!G1:G9,-1,D!D1:D9,-1)	FALSE , #VALUE! ; 'b , #DIV/0! ; EMPTY , 1 ; #NUM! , 1 ; #NUM! , 2 ; 4 , 4 ; #VALUE! , 5 ; TRUE , 3 ; 4 , 3
+a	2	9x2	_xlfn.SORTBY(D!B1:C9,D!H1:H9,1,D!M1:M9,1)	0 , 5 ; 4 , 4 ; -1 , 4 ; 3 , 0 ; 3 , 4 ; 1 , 2.5 ; 5 , 2 ; 1 , 2 ; 3 , 2.5
+a	2	9x2	_xlfn.SORTBY(D!E1:F9,D!N1:N9,-1,D!T1:T9,1)	'é , 0 ; 'B , 2.5 ; 'ab , 0 ; 'B , 0 ; 'B , 1 ; 'B , 0 ; 'a-b , 2 ; 'A , 0 ; 'a-b , -1
+a	2	9x2	_xlfn.SORTBY(D!P1:Q9,D!F1:F9,-1,D!N1:N9,-1)	'c , EMPTY ; #DIV/0! , EMPTY ; 0 , 1 ; #DIV/0! , #DIV/0! ; FALSE , EMPTY ; 0 , #N/A ; EMPTY , TRUE ; #NUM! , 1 ; 4 , #NUM!
+a	2	9x2	_xlfn.SORTBY(D!P1:Q9,D!J1:J9,1,D!L1:L9,1)	#DIV/0! , EMPTY ; #DIV/0! , #DIV/0! ; EMPTY , TRUE ; FALSE , EMPTY ; 4 , #NUM! ; 0 , #N/A ; 'c , EMPTY ; 0 , 1 ; #NUM! , 1
+a	2	9x2	_xlfn.SORTBY(D!M1:N9,D!E1:E9,-1,D!R1:R9,1)	FALSE , #VALUE! ; 4 , 4 ; TRUE , 3 ; 4 , 3 ; 'b , #DIV/0! ; #VALUE! , 5 ; #NUM! , 2 ; #NUM! , 1 ; EMPTY , 1
+a	2	9x2	_xlfn.SORTBY(D!B1:C9,D!D1:D9,1,D!I1:I9,-1)	0 , 5 ; 4 , 4 ; 1 , 2.5 ; -1 , 4 ; 3 , 2.5 ; 3 , 4 ; 5 , 2 ; 1 , 2 ; 3 , 0
+a	2	9x2	_xlfn.SORTBY(D!I1:J9,D!O1:O9,-1,D!L1:L9,-1)	'10 , 'a-b ; 'ab , 2 ; 'A , FALSE ; 'é , 4 ; 0 , FALSE ; 0 , FALSE ; 0 , 'a-b ; 'a , 0 ; 'B , 0
+a	2	9x2	_xlfn.SORTBY(D!D1:E9,D!S1:S9,-1,D!F1:F9,1)	'é , 'é ; 'c , 'B ; 'é , 'a-b ; 'B , 'ab ; 'B , 'B ; 'B , 'A ; 'c , 'a-b ; 'a-b , 'B ; 'B , 'B
+a	2	9x2	_xlfn.SORTBY(D!R1:S9,D!O1:O9,1,D!S1:S9,1)	#N/A , -1 ; #DIV/0! , 3 ; #VALUE! , -1 ; 1 , 2 ; #NUM! , -1 ; #N/A , 0 ; #DIV/0! , 2 ; #DIV/0! , 5 ; #N/A , 0
+a	2	9x2	_xlfn.SORTBY(D!N1:O9,D!C1:C9,1,D!H1:H9,1)	#VALUE! , #VALUE! ; 4 , 2 ; 2 , #NUM! ; 3 , 1 ; 5 , 5 ; 3 , 0 ; 1 , #DIV/0! ; 1 , 'b ; #DIV/0! , 3
+a	2	9x2	_xlfn.SORTBY(D!I1:J9,D!S1:S9,-1,D!G1:G9,1)	'10 , 'a-b ; 0 , 'a-b ; 0 , FALSE ; 'ab , 2 ; 'A , FALSE ; 'B , 0 ; 'é , 4 ; 0 , FALSE ; 'a , 0
+a	2	9x2	_xlfn.SORTBY(D!E1:F9,D!O1:O9,-1,D!J1:J9,-1)	'é , 0 ; 'a-b , 2 ; 'A , 0 ; 'a-b , -1 ; 'ab , 0 ; 'B , 2.5 ; 'B , 0 ; 'B , 0 ; 'B , 1
+a	2	9x2	_xlfn.SORTBY(D!M1:N9,D!O1:O9,-1,D!A1:A9,-1)	FALSE , #VALUE! ; #NUM! , 2 ; EMPTY , 1 ; #NUM! , 1 ; #VALUE! , 5 ; 'b , #DIV/0! ; 4 , 4 ; TRUE , 3 ; 4 , 3
+a	2	9x1	_xlfn.UNIQUE(D!N1:N9)	5 ; 3 ; 4 ; 2 ; #DIV/0! ; #VALUE! ; 1 ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!G1:H9,FALSE,TRUE)	0 , 'b ; 4 , '10 ; 4 , 'a ; 0 , 'a ; 0 , 'a ; -1 , 'a-b ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x1	_xlfn.UNIQUE(D!N1:N9,FALSE,TRUE)	5 ; 4 ; 2 ; #DIV/0! ; #VALUE! ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!B1:C9,FALSE,TRUE)	3 , 2.5 ; 1 , 2.5 ; 5 , 2 ; 1 , 2 ; 0 , 5 ; 3 , 0 ; 4 , 4 ; -1 , 4 ; 3 , 4
+a	2	9x1	_xlfn.UNIQUE(D!J1:J9,,TRUE)	2 ; 4 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!I1:I9)	0 ; 'a ; 'ab ; '10 ; 'B ; 'é ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!M1:N9,,TRUE)	#VALUE! , 5 ; TRUE , 3 ; 4 , 4 ; #NUM! , 2 ; 'b , #DIV/0! ; FALSE , #VALUE! ; 4 , 3 ; EMPTY , 1 ; #NUM! , 1
+a	2	9x1	_xlfn.UNIQUE(D!J1:J9,FALSE,TRUE)	2 ; 4 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!P1:Q9,,TRUE)	0 , #N/A ; #NUM! , 1 ; EMPTY , TRUE ; #DIV/0! , EMPTY ; 'c , EMPTY ; FALSE , EMPTY ; 0 , 1 ; 4 , #NUM! ; #DIV/0! , #DIV/0!
+a	2	9x1	_xlfn.UNIQUE(D!E1:E9,,TRUE)	'ab ; 'é ; 'A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!G1:H9)	0 , 0 ; 0 , 'b ; 4 , '10 ; 4 , 'a ; 0 , 'a ; 0 , 'a ; -1 , 'a-b ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x1	_xlfn.UNIQUE(D!H1:H9)	0 ; 'b ; '10 ; 'a ; 'a-b ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!K1:K9)	5 ; 'B ; 'é ; 3 ; 1 ; 'a-b ; 'c ; 'ab ; FALSE
+a	2	9x1	_xlfn.UNIQUE(D!J1:J9)	FALSE ; 0 ; 'a-b ; 2 ; 4 ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!G1:G9,FALSE,TRUE)	0 ; -1 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!B1:B9,,TRUE)	5 ; 0 ; 4 ; -1 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!Q1:R9,,TRUE)	#N/A , 1 ; TRUE , #DIV/0! ; EMPTY , #VALUE! ; #NUM! , #N/A ; #DIV/0! , #NUM! ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x2	_xlfn.UNIQUE(D!Q1:R9,FALSE,TRUE)	#N/A , 1 ; TRUE , #DIV/0! ; EMPTY , #VALUE! ; #NUM! , #N/A ; #DIV/0! , #NUM! ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x2	_xlfn.UNIQUE(D!N1:O9)	5 , 5 ; 3 , 1 ; 4 , 2 ; 2 , #NUM! ; #DIV/0! , 3 ; #VALUE! , #VALUE! ; 3 , 0 ; 1 , #DIV/0! ; 1 , 'b
+a	2	9x2	_xlfn.UNIQUE(D!F1:G9,,TRUE)	2 , 0 ; 2.5 , 4 ; 0 , 4 ; 1 , 0 ; 0 , 0 ; -1 , -1 ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x1	_xlfn.UNIQUE(D!D1:D9,,TRUE)	'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b
+a	2	9x1	_xlfn.UNIQUE(D!C1:C9,,TRUE)	5 ; 0 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!E1:F9,,TRUE)	'ab , 0 ; 'a-b , 2 ; 'B , 2.5 ; 'é , 0 ; 'B , 1 ; 'A , 0 ; 'a-b , -1 ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x2	_xlfn.UNIQUE(D!I1:J9)	0 , FALSE ; 'a , 0 ; 0 , 'a-b ; 'ab , 2 ; '10 , 'a-b ; 'B , 0 ; 'A , FALSE ; 'é , 4 ; #N/A , #N/A
+a	2	9x1	_xlfn.UNIQUE(D!D1:D9,FALSE,TRUE)	'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b ; 'a-b
+a	2	9x1	_xlfn.UNIQUE(D!A1:A9,FALSE,TRUE)	2.5 ; 2 ; 0 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!F1:F9,FALSE,TRUE)	2 ; 2.5 ; 1 ; -1 ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!L1:L9,,TRUE)	2 ; 'a-b ; 5 ; 0 ; 0 ; 3 ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!P1:P9,FALSE,TRUE)	#NUM! ; EMPTY ; 'c ; FALSE ; 4 ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!F1:G9,FALSE,TRUE)	2 , 0 ; 2.5 , 4 ; 0 , 4 ; 1 , 0 ; 0 , 0 ; -1 , -1 ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x1	_xlfn.UNIQUE(D!L1:L9)	1 ; 2 ; 'a-b ; 5 ; 0 ; 0 ; 3 ; #N/A ; #N/A
+a	2	9x2	_xlfn.UNIQUE(D!G1:H9,,TRUE)	0 , 'b ; 4 , '10 ; 4 , 'a ; 0 , 'a ; 0 , 'a ; -1 , 'a-b ; #N/A , #N/A ; #N/A , #N/A ; #N/A , #N/A
+a	2	9x2	_xlfn.UNIQUE(D!N1:O9,,TRUE)	5 , 5 ; 3 , 1 ; 4 , 2 ; 2 , #NUM! ; #DIV/0! , 3 ; #VALUE! , #VALUE! ; 3 , 0 ; 1 , #DIV/0! ; 1 , 'b
+a	2	9x2	_xlfn.UNIQUE(D!H1:I9)	0 , 0 ; 'b , 'a ; 0 , 'ab ; '10 , 0 ; 'a , '10 ; 'a , 'B ; 'a , 'A ; 'a-b , 'é ; #N/A , #N/A
+a	2	9x2	_xlfn.UNIQUE(D!A1:B9,,TRUE)	5 , 3 ; 2.5 , 1 ; 4 , 5 ; 4 , 1 ; 4 , 0 ; 2 , 3 ; 5 , 4 ; 0 , -1 ; 4 , 3
+a	2	9x1	_xlfn.UNIQUE(D!I1:I9,,TRUE)	'ab ; '10 ; 'B ; 'é ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	9x1	_xlfn.UNIQUE(D!Q1:Q9,FALSE,TRUE)	#N/A ; TRUE ; #NUM! ; #DIV/0! ; #N/A ; #N/A ; #N/A ; #N/A ; #N/A
+a	2	2x6	_xlfn.UNIQUE(D!M4:R5,TRUE)	#NUM! , 2 , #NUM! , #DIV/0! , EMPTY , #DIV/0! ; 'b , #DIV/0! , 3 , 'c , EMPTY , #VALUE!
+a	2	2x6	_xlfn.UNIQUE(D!E2:J3,TRUE)	'B , 0 , 'b , 'a , 0 , #N/A ; 'B , 0 , 0 , 0 , 'a-b , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!L7:Q7,TRUE,TRUE)	4 , 3 , #N/A , #N/A , #N/A , #N/A ; 4 , 3 , #N/A , #N/A , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!B7:G8,TRUE)	4 , 4 , 'B , 'B , 1 , 0 ; -1 , 4 , 'B , 'A , 0 , 0
+a	2	2x6	_xlfn.UNIQUE(D!D4:I5,TRUE,TRUE)	'é , 'a-b , 2 , 0 , 0 , 'ab ; 'a-b , 'B , 2.5 , 4 , '10 , 0
+a	2	2x6	_xlfn.UNIQUE(D!C7:H7,TRUE,TRUE)	4 , 1 , 0 , 'a , #N/A , #N/A ; 4 , 1 , 0 , 'a , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!I1:N1,TRUE)	0 , FALSE , 5 , 1 , #VALUE! , #N/A ; 0 , FALSE , 5 , 1 , #VALUE! , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!E4:J4,TRUE)	'a-b , 2 , 0 , 'ab , #N/A , #N/A ; 'a-b , 2 , 0 , 'ab , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!D2:I3,TRUE)	'B , 'B , 0 , 'b , 'a , #N/A ; 'c , 'B , 0 , 0 , 0 , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!H8:M8,TRUE,TRUE)	FALSE , 'ab , 0 , EMPTY , #N/A , #N/A ; FALSE , 'ab , 0 , EMPTY , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!B6:G6,TRUE)	3 , 0 , 'é , 0 , 4 , #N/A ; 3 , 0 , 'é , 0 , 4 , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!I2:N3,TRUE,TRUE)	'a , 0 , 'B , 2 , TRUE , 3 ; 0 , 'a-b , 'é , 'a-b , 4 , 4
+a	2	2x6	_xlfn.UNIQUE(D!J3:O4,TRUE,TRUE)	'a-b , 'é , 'a-b , 4 , 4 , 2 ; 2 , 3 , 5 , #NUM! , 2 , #NUM!
+a	2	2x6	_xlfn.UNIQUE(D!C6:H7,TRUE,TRUE)	0 , 0 , 4 , 'a , #N/A , #N/A ; 4 , 1 , 0 , 'a , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!C2:H3,TRUE)	2.5 , 'B , 'B , 0 , 'b , #N/A ; 2 , 'c , 'B , 0 , 0 , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!N6:S7,TRUE,TRUE)	#VALUE! , #VALUE! , FALSE , EMPTY , #DIV/0! , 5 ; 3 , 0 , 0 , 1 , #N/A , 0
+a	2	2x6	_xlfn.UNIQUE(D!I5:N6,TRUE,TRUE)	0 , FALSE , 1 , 1 , 'b , #DIV/0! ; '10 , 'a-b , 'a-b , 0 , FALSE , #VALUE!
+a	2	2x6	_xlfn.UNIQUE(D!G3:L3,TRUE)	0 , 'a-b , 'é , #N/A , #N/A , #N/A ; 0 , 'a-b , 'é , #N/A , #N/A , #N/A
+a	2	2x6	_xlfn.UNIQUE(D!C7:H8,TRUE,TRUE)	4 , 'B , 'B , 1 , 0 , 'a ; 4 , 'B , 'A , 0 , 0 , 'a
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:A4,TRUE,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.DROP(5,-1,{1,2})	#VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.DROP(D!Z9,-2)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOCOL({1,2;3,4},1,FALSE)	1 , 1 , 1 , 1 , 1 ; 2 , 2 , 2 , 2 , 2 ; 3 , 3 , 3 , 3 , 3 ; 4 , 4 , 4 , 4 , 4 ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.EXPAND(D!A1:C3,-0.5,TRUE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.DROP(D!F1:H1,"x")	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPROWS(D!Z9,9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPCOLS(D!M1:M7,-2)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.DROP(D!M1:O3,-3,)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPROWS(D!M1:M4&"",-3,D!Z9)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.DROP(D!Z9,-3)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.EXPAND(D!M1:O3,,-3,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.EXPAND(D!Z9,"x",-1.9,D!Z9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(D!A1:A4,-1,FALSE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPCOLS(D!Z9,-1.9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!F1:H1,4)	0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A
+a	2	5x5	_xlfn.WRAPROWS(D!F1:J1,"x")	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!A1:A4,-1,-4)	4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4
+a	2	5x5	_xlfn.EXPAND(D!A1:A4,D!Z9,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE({1,2;3,4},4,"2")	1 , 2 , #N/A , #N/A , #N/A ; 3 , 4 , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.DROP(D!A1:A4,-1.9)	5 , 5 , 5 , 5 , 5 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 4 , 4 , 4 , 4 , 4 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.WRAPROWS(D!A1:A5,-9,0)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.TOROW({1,2;3,4},1,0.1)	1 , 3 , 2 , 4 , #N/A ; 1 , 3 , 2 , 4 , #N/A ; 1 , 3 , 2 , 4 , #N/A ; 1 , 3 , 2 , 4 , #N/A ; 1 , 3 , 2 , 4 , #N/A
+a	2	5x5	_xlfn.WRAPCOLS(D!M1:M4&"",-4,0)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.CHOOSEROWS(D!M1:O3,{1,2},"x")	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!A1:A4,D!A1:A2,-3)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.WRAPCOLS(D!A1:A5,"x",0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.EXPAND({1,2;3,4},TRUE,-2,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!A1:A4,0.5,4)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(D!M1:O3,,FALSE)	#VALUE! , 5 , 5 , TRUE , 3 ; #VALUE! , 5 , 5 , TRUE , 3 ; #VALUE! , 5 , 5 , TRUE , 3 ; #VALUE! , 5 , 5 , TRUE , 3 ; #VALUE! , 5 , 5 , TRUE , 3
+a	2	5x5	_xlfn.DROP(5,"2",1.9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOCOL(D!M1:O3,-0.5,TRUE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; TRUE , TRUE , TRUE , TRUE , TRUE ; 4 , 4 , 4 , 4 , 4 ; 5 , 5 , 5 , 5 , 5 ; 3 , 3 , 3 , 3 , 3
+a	2	5x5	_xlfn.WRAPROWS(D!F1:J1,9,D!Z9)	0 , 0 , 0 , 0 , FALSE ; 0 , 0 , 0 , 0 , FALSE ; 0 , 0 , 0 , 0 , FALSE ; 0 , 0 , 0 , 0 , FALSE ; 0 , 0 , 0 , 0 , FALSE
+a	2	5x5	_xlfn.DROP(D!A1:C3&"x",,TRUE)	'3x , '2.5x , #N/A , #N/A , #N/A ; '1x , '2.5x , #N/A , #N/A , #N/A ; '5x , '2x , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TAKE(D!Z9,0.5,9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.DROP(5,-9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.EXPAND(D!A1:C3&"x",,9)	'5x , '3x , '2.5x , #N/A , #N/A ; '2.5x , '1x , '2.5x , #N/A , #N/A ; '4x , '5x , '2x , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.EXPAND(D!Z9,0,D!Z9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.DROP(D!A1:A4,1.9,0)	2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.WRAPROWS(D!Z9,4,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSECOLS(D!A1:C3&"x",1.9,-0.5)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(D!M1:O3,1,TRUE)	#VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3
+a	2	5x5	_xlfn.WRAPCOLS(D!F1:J1,-1.9,D!Z9)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.WRAPCOLS(D!M1:M4&"",4,1/0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; 'TRUE , 'TRUE , 'TRUE , 'TRUE , 'TRUE ; '4 , '4 , '4 , '4 , '4 ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TOCOL(D!A1:C3&"x",1.9,D!Z9)	'5x , '5x , '5x , '5x , '5x ; '3x , '3x , '3x , '3x , '3x ; '2.5x , '2.5x , '2.5x , '2.5x , '2.5x ; '2.5x , '2.5x , '2.5x , '2.5x , '2.5x ; '1x , '1x , '1x , '1x , '1x
+a	2	5x5	_xlfn.TOCOL(D!A1:C3,0.9,FALSE)	5 , 5 , 5 , 5 , 5 ; 3 , 3 , 3 , 3 , 3 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 1 , 1 , 1 , 1 , 1
+a	2	5x5	_xlfn.DROP(D!A1:C3,D!A1:A2)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.DROP(D!Z9,0)	0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0
+a	2	5x5	_xlfn.EXPAND(D!A1:C3,1,-4,D!Z9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOCOL(D!A1:A4,0.9,FALSE)	5 , 5 , 5 , 5 , 5 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TOROW(D!F1:H1,3,)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOCOL(D!F1:H1,0.9,D!Z9)	0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.CHOOSEROWS(D!F1:H1,9,0.5)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:A4,"2",-0.5)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPROWS(D!A1:A5,1)	5 , 5 , 5 , 5 , 5 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4
+a	2	5x5	_xlfn.TOCOL(D!F1:H1,2,0.1)	0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TOROW({1,2;3,4},3,FALSE)	1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A
+a	2	5x5	_xlfn.EXPAND(D!M1:O3,-1.9,9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(D!A1:C3&"x",-1,0.1)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:C3&"x",3,3)	'4x , '5x , '2x , #N/A , #N/A ; '4x , '5x , '2x , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TOROW({1,2;3,4},3,D!Z9)	1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A ; 1 , 2 , 3 , 4 , #N/A
+a	2	5x5	_xlfn.EXPAND(5,-3,,NA())	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:A4,"x",2)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(5,,0.1)	5 , 5 , 5 , 5 , 5 ; 5 , 5 , 5 , 5 , 5 ; 5 , 5 , 5 , 5 , 5 ; 5 , 5 , 5 , 5 , 5 ; 5 , 5 , 5 , 5 , 5
+a	2	5x5	_xlfn.TOROW(5,-1,TRUE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!A1:C3,0,{1,2})	#VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.TOCOL(D!A1:A4,2,0.1)	5 , 5 , 5 , 5 , 5 ; 2.5 , 2.5 , 2.5 , 2.5 , 2.5 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TAKE(D!M1:O3,D!A1:A2,TRUE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.CHOOSECOLS(D!A1:C3,"2",-2)	3 , 3 , #N/A , #N/A , #N/A ; 1 , 1 , #N/A , #N/A , #N/A ; 5 , 5 , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.CHOOSEROWS(D!F1:H1,0.5,"x")	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:A4,-1.9,D!A1:A2)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOROW(D!M1:O3,1,0.1)	#VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3 ; #VALUE! , TRUE , 4 , 5 , 3
+a	2	5x5	_xlfn.CHOOSECOLS(D!A1:A4,-2,9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPCOLS(D!A1:A5,1)	5 , 2.5 , 4 , 4 , 4 ; 5 , 2.5 , 4 , 4 , 4 ; 5 , 2.5 , 4 , 4 , 4 ; 5 , 2.5 , 4 , 4 , 4 ; 5 , 2.5 , 4 , 4 , 4
+a	2	5x5	_xlfn.CHOOSECOLS(D!A1:C3&"x","2",0.5)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPROWS({1,2,3,4},-3,0)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.EXPAND({1,2;3,4},-1.9,3,NA())	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPCOLS({1,2,3,4},0,0)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.WRAPCOLS(D!A1:A5,4,1/0)	5 , 4 , #N/A , #N/A , #N/A ; 2.5 , #DIV/0! , #N/A , #N/A , #N/A ; 4 , #DIV/0! , #N/A , #N/A , #N/A ; 4 , #DIV/0! , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:C3,-0.5,1)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TOCOL(D!M1:O3,0.9,TRUE)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; TRUE , TRUE , TRUE , TRUE , TRUE ; 4 , 4 , 4 , 4 , 4 ; 5 , 5 , 5 , 5 , 5 ; 3 , 3 , 3 , 3 , 3
+a	2	5x5	_xlfn.EXPAND(D!A1:A4,TRUE,4,NA())	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.TAKE(D!A1:A4,-4,{1,2})	#VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A	kept
+a	2	5x5	_xlfn.DROP(D!A1:A4,3)	4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4 ; 4 , 4 , 4 , 4 , 4
+a	2	5x5	_xlfn.TOROW(D!Z9,4,D!Z9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!F1:H1,1,1)	0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TOCOL(D!M1:O3,2,TRUE)	TRUE , TRUE , TRUE , TRUE , TRUE ; 4 , 4 , 4 , 4 , 4 ; 5 , 5 , 5 , 5 , 5 ; 3 , 3 , 3 , 3 , 3 ; 4 , 4 , 4 , 4 , 4
+a	2	5x5	_xlfn.TOCOL(D!F1:H1,3.5,)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.EXPAND(D!Z9,0.5,1.9,0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPROWS(D!F1:J1,-2,1/0)	#NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM!
+a	2	5x5	_xlfn.TOROW(D!F1:H1,-0.5,FALSE)	0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A ; 0 , 0 , 0 , #N/A , #N/A
+a	2	5x5	_xlfn.EXPAND(D!A1:A4,{1,2},{-1;2})	#VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #VALUE! , #VALUE! , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.TAKE(D!A1:C3&"x",2,"2")	'5x , '3x , #N/A , #N/A , #N/A ; '2.5x , '1x , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.CHOOSEROWS(D!A1:A4,-2,TRUE)	4 , 4 , 4 , 4 , 4 ; 5 , 5 , 5 , 5 , 5 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.WRAPROWS(D!M1:M4&"",TRUE,1/0)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; 'TRUE , 'TRUE , 'TRUE , 'TRUE , 'TRUE ; '4 , '4 , '4 , '4 , '4 ; #NUM! , #NUM! , #NUM! , #NUM! , #NUM! ; #N/A , #N/A , #N/A , #N/A , #N/A
+a	2	5x5	_xlfn.WRAPROWS(D!Z9,1.9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!F1:H1,0,{-1;2})	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.CHOOSEROWS(D!M1:O3,D!A1:A2,1.9)	#VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE! ; #VALUE! , #VALUE! , #VALUE! , #VALUE! , #VALUE!
+a	2	5x5	_xlfn.WRAPCOLS(7,2,0)	7 , 7 , 7 , 7 , 7 ; 7 , 7 , 7 , 7 , 7 ; 7 , 7 , 7 , 7 , 7 ; 7 , 7 , 7 , 7 , 7 ; 7 , 7 , 7 , 7 , 7
+a	2	5x5	_xlfn.TOCOL(D!F1:H1,2,)	0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; 0 , 0 , 0 , 0 , 0 ; #N/A , #N/A , #N/A , #N/A , #N/A ; #N/A , #N/A , #N/A , #N/A , #N/A
+
+[stored_texts_a]
+S	D
+S	My Sheet
+S	It's
+S	2020
+S	A1
+S	R1C1
+S	TRUE
+S	a.b
+S	a-b
+S	x_1
+S	été
+S	R
+S	RC
+S	r2
+S	1a
+S	_x
+S	XFE1
+S	XFD1
+S	A.1
+S	E5
+D	A1	3
+D	A2	1
+D	A3	2
+D	B1	1
+D	B2	5
+D	B3	0
+D	C1	7
+D	C2	8
+NM	Rate	D!$A$1
+NM	RATE1	D!$A$1
+NM	Rng	D!$A$1:$A$3
+NM	Cons	5
+NM	Arr	{1,2}
+NM	One	D!$B$1
+NM	Frm	D!$A$1*2
+o	A2	1x1	D!A1:D!A3	1
+o	I3	1x1	_xlfn.FORMULATEXT(C!A2)	'=@D!A1:D!A3
+o	Q2	1x1	SUM(D!A1:D!B2)	10
+o	Y3	1x1	_xlfn.FORMULATEXT(C!Q2)	'=SUM(D!A1:D!B2)
+o	AG2	1x1	SUM(D!$B$2:A1)	10
+o	AO3	1x1	_xlfn.FORMULATEXT(C!AG2)	'=SUM(D!A1:$B$2)
+o	AW2	1x1	SUM(D!B1:$A$2)	10
+o	BE3	1x1	_xlfn.FORMULATEXT(C!AW2)	'=SUM(D!$A1:B$2)
+o	BM2	1x1	SUM(D!A$3:$B1)	12
+o	BU3	1x1	_xlfn.FORMULATEXT(C!BM2)	'=SUM(D!A1:$B$3)
+o	CC2	1x1	SUM(D!B:$A)	12
+o	CK3	1x1	_xlfn.FORMULATEXT(C!CC2)	'=SUM(D!$A:B)
+o	CS2	1x1	SUM((D!A1:A3,D!B1:B3) D!A2:B2)	6
+o	DA3	1x1	_xlfn.FORMULATEXT(C!CS2)	'=SUM((D!A1:A3,D!B1:B3) D!A2:B2)	kept
+o	DI2	1x1	SUM((D!A1,D!B1):D!C3)	27
+o	DQ3	1x1	_xlfn.FORMULATEXT(C!DI2)	'=SUM((D!A1,D!B1):D!C3)	kept
+o	DY2	1x1	SUM(D!A1:INDEX(D!A1:A3,2))	4
+o	EG3	1x1	_xlfn.FORMULATEXT(C!DY2)	'=SUM(D!A1:INDEX(D!A1:A3,2))
+o	EO2	1x1	SUM(INDEX(D!A1:A3,1):INDEX(D!A1:A3,3))	6
+o	EW3	1x1	_xlfn.FORMULATEXT(C!EO2)	'=SUM(INDEX(D!A1:A3,1):INDEX(D!A1:A3,3))
+o	FE2	1x1	SUM(D!A1:OFFSET(D!A1,1,0))	4
+o	FM3	1x1	_xlfn.FORMULATEXT(C!FE2)	'=SUM(D!A1:OFFSET(D!A1,1,0))
+o	FU2	1x1	D!A1:INDEX(D!A1:A3,2)	1
+o	GC3	1x1	_xlfn.FORMULATEXT(C!FU2)	'=@D!A1:INDEX(D!A1:A3,2)
+o	GK2	1x1	ABS(D!A1:INDEX(D!A1:A3,2))	1
+o	GS3	1x1	_xlfn.FORMULATEXT(C!GK2)	'=ABS(@D!A1:INDEX(D!A1:A3,2))
+o	HA2	1x1	D!A1:B3 D!B2:C2	5
+o	HI3	1x1	_xlfn.FORMULATEXT(C!HA2)	'=@D!A1:B3 D!B2:C2
+o	HQ2	1x1	ABS(D!A1:B3 D!B2)	5
+o	HY3	1x1	_xlfn.FORMULATEXT(C!HQ2)	'=ABS(D!A1:B3 D!B2)
+o	IG2	1x1	SUM(D!A1:A3  D!A2:B2)	1
+o	IO3	1x1	_xlfn.FORMULATEXT(C!IG2)	'=SUM(D!A1:A3  D!A2:B2)
+o	IW2	1x1	1.	1	kept
+o	JE3	1x1	_xlfn.FORMULATEXT(C!IW2)	'=1
+o	JM2	1x1	00012	12
+o	JU3	1x1	_xlfn.FORMULATEXT(C!JM2)	'=12
+o	KC2	1x1	0.10	0.1
+o	KK3	1x1	_xlfn.FORMULATEXT(C!KC2)	'=0.1
+o	KS2	1x1	1E-7	9.9999999999999995E-8
+o	LA3	1x1	_xlfn.FORMULATEXT(C!KS2)	'=0.0000001
+o	LI2	1x1	1.5E-10	1.5E-10
+o	LQ3	1x1	_xlfn.FORMULATEXT(C!LI2)	'=0.00000000015
+o	LY2	1x1	123456789.123456789	123456789.123456
+o	MG3	1x1	_xlfn.FORMULATEXT(C!LY2)	'=123456789.123456
+o	MO2	1x1	0.1234567890123456789	0.123456789012345
+o	MW3	1x1	_xlfn.FORMULATEXT(C!MO2)	'=0.123456789012345
+o	NE2	1x1	1E+21	1E+21
+o	NM3	1x1	_xlfn.FORMULATEXT(C!NE2)	'=1E+21
+o	NU2	1x1	9.99999999999999E+307	9.9999999999999901E+307
+o	OC3	1x1	_xlfn.FORMULATEXT(C!NU2)	'=9.99999999999999E+307
+o	OK2	1x1	1E-307	9.9999999999999991E-308
+o	OS3	1x1	_xlfn.FORMULATEXT(C!OK2)	'=1E-307
+o	PA2	1x1	12345678901234567	1.23456789012345E+16
+o	PI3	1x1	_xlfn.FORMULATEXT(C!PA2)	'=12345678901234500
+o	PQ2	1x1	0.000000000000000000001	9.9999999999999991E-22
+o	PY3	1x1	_xlfn.FORMULATEXT(C!PQ2)	'=1E-21
+o	QG2	1x1	1E-20	9.9999999999999995E-21
+o	QO3	1x1	_xlfn.FORMULATEXT(C!QG2)	'=1E-20
+o	QW2	1x1	1E-21	9.9999999999999991E-22
+o	RE3	1x1	_xlfn.FORMULATEXT(C!QW2)	'=1E-21
+o	RM2	1x1	1.23E-19	1.2299999999999999E-19
+o	RU3	1x1	_xlfn.FORMULATEXT(C!RM2)	'=1.23E-19
+o	SC2	1x1	123E+18	1.23E+20
+o	SK3	1x1	_xlfn.FORMULATEXT(C!SC2)	'=123000000000000000000
+o	SS2	1x1	0E5	0
+o	TA3	1x1	_xlfn.FORMULATEXT(C!SS2)	'=0
+o	TI2	1x1	1e5	100000
+o	TQ3	1x1	_xlfn.FORMULATEXT(C!TI2)	'=100000
+o	TY2	1x1	--1	1
+o	UG3	1x1	_xlfn.FORMULATEXT(C!TY2)	'=--1
+o	UO2	1x1	- -1	1
+o	UW3	1x1	_xlfn.FORMULATEXT(C!UO2)	'=- -1
+o	VE2	1x1	+-+1	-1
+o	VM3	1x1	_xlfn.FORMULATEXT(C!VE2)	'=+-1
+o	VU2	1x1	1--1	2
+o	WC3	1x1	_xlfn.FORMULATEXT(C!VU2)	'=1--1
+o	WK2	1x1	1 - -1	2
+o	WS3	1x1	_xlfn.FORMULATEXT(C!WK2)	'=1 - -1
+o	XA2	1x1	-2^2	4
+o	XI3	1x1	_xlfn.FORMULATEXT(C!XA2)	'=-2^2
+o	XQ2	1x1	(-2)^2	4
+o	XY3	1x1	_xlfn.FORMULATEXT(C!XQ2)	'=(-2)^2
+o	YG2	1x1	2^-1	0.5
+o	YO3	1x1	_xlfn.FORMULATEXT(C!YG2)	'=2^-1
+o	YW2	1x1	5%%	5.0000000000000001E-4
+o	ZE3	1x1	_xlfn.FORMULATEXT(C!YW2)	'=5%%
+o	ZM2	1x1	5 %	0.05
+o	ZU3	1x1	_xlfn.FORMULATEXT(C!ZM2)	'=5 %
+o	AAC2	1x1	2^3%	1.0210121257071934
+o	AAK3	1x1	_xlfn.FORMULATEXT(C!AAC2)	'=2^3%
+o	AAS2	1x1	(5)%	0.05
+o	ABA3	1x1	_xlfn.FORMULATEXT(C!AAS2)	'=(5)%
+o	ABI2	1x1	""""	'"
+o	ABQ3	1x1	_xlfn.FORMULATEXT(C!ABI2)	'=""""
+o	ABY2	1x1	"a"""&""	'a"
+o	ACG3	1x1	_xlfn.FORMULATEXT(C!ABY2)	'="a"""&""
+o	ACO2	1x1	"@{x}"	'@{x}
+o	ACW3	1x1	_xlfn.FORMULATEXT(C!ACO2)	'="@{x}"
+o	ADE2	1x1	"a,b)"&1	'a,b)1
+o	ADM3	1x1	_xlfn.FORMULATEXT(C!ADE2)	'="a,b)"&1
+o	ADU2	1x1	"_xlfn.SUM("	'_xlfn.SUM(
+o	AEC3	1x1	_xlfn.FORMULATEXT(C!ADU2)	'="_xlfn.SUM("
+o	AEK2	1x1	{1;2}	1
+o	AES3	1x1	_xlfn.FORMULATEXT(C!AEK2)	'=@{1;2}
+o	AFA2	1x1	{-1,2.50}	-1
+o	AFI3	1x1	_xlfn.FORMULATEXT(C!AFA2)	'=@{-1,2.5}
+o	AFQ2	1x1	{"a","b""c"}	'a
+o	AFY3	1x1	_xlfn.FORMULATEXT(C!AFQ2)	'=@{"a","b""c"}
+o	AGG2	1x1	{TRUE,false}	TRUE
+o	AGO3	1x1	_xlfn.FORMULATEXT(C!AGG2)	'=@{TRUE,FALSE}
+o	AGW2	1x1	{#N/A,1}	#N/A
+o	AHE3	1x1	_xlfn.FORMULATEXT(C!AGW2)	'=@{#N/A,1}
+o	AHM2	1x1	{1E+3,1}	1000
+o	AHU3	1x1	_xlfn.FORMULATEXT(C!AHM2)	'=@{1000,1}
+o	AIC2	1x1	SUM({1,2}*{3;4})	21
+o	AIK3	1x1	_xlfn.FORMULATEXT(C!AIC2)	'=SUM({1,2}*{3;4})
+o	AIS2	1x1	SUM({1,2}%)	0.03
+o	AJA3	1x1	_xlfn.FORMULATEXT(C!AIS2)	'=SUM({1,2}%)
+o	AJI2	1x1	-{1,2}	-1
+o	AJQ3	1x1	_xlfn.FORMULATEXT(C!AJI2)	'=-@{1,2}
+o	AJY2	1x1	{1,2}&"x"	'1x
+o	AKG3	1x1	_xlfn.FORMULATEXT(C!AJY2)	'=@{1,2}&"x"
+o	AKO2	1x1	({1,2})	1
+o	AKW3	1x1	_xlfn.FORMULATEXT(C!AKO2)	'=(@{1,2})
+o	ALE2	1x1	true	TRUE
+o	ALM3	1x1	_xlfn.FORMULATEXT(C!ALE2)	'=TRUE
+o	ALU2	1x1	TRUE()	TRUE
+o	AMC3	1x1	_xlfn.FORMULATEXT(C!ALU2)	'=TRUE()
+o	AMK2	1x1	true+1	2
+o	AMS3	1x1	_xlfn.FORMULATEXT(C!AMK2)	'=TRUE+1
+o	ANA2	1x1	#n/a	#N/A	kept
+o	ANI3	1x1	_xlfn.FORMULATEXT(C!ANA2)	'=#N/A
+o	ANQ2	1x1	#DIV/0!+1	#DIV/0!
+o	ANY3	1x1	_xlfn.FORMULATEXT(C!ANQ2)	'=#DIV/0!+1
+o	AOG2	1x1	IF(#REF!,1,2)	#REF!
+o	AOO3	1x1	_xlfn.FORMULATEXT(C!AOG2)	'=IF(#REF!,1,2)
+o	AOW2	1x1	#NUM!	#NUM!
+o	APE3	1x1	_xlfn.FORMULATEXT(C!AOW2)	'=#NUM!
+o	APM2	1x1	IF(1,,)	0
+o	APU3	1x1	_xlfn.FORMULATEXT(C!APM2)	'=IF(1,,)
+o	AQC2	1x1	SUM(,)	0
+o	AQK3	1x1	_xlfn.FORMULATEXT(C!AQC2)	'=SUM(,)
+o	AQS2	1x1	SUM(,1,)	1
+o	ARA3	1x1	_xlfn.FORMULATEXT(C!AQS2)	'=SUM(,1,)
+o	ARI2	1x1	COUNTA(,,)	3
+o	ARQ3	1x1	_xlfn.FORMULATEXT(C!ARI2)	'=COUNTA(,,)
+o	ARY2	1x1	IF( D!A1 , 1 , 2 )	1
+o	ASG3	1x1	_xlfn.FORMULATEXT(C!ARY2)	'=IF( D!A1, 1, 2 )
+o	ASO2	1x1	IF(D!A1>0 ,1,2)	1
+o	ASW3	1x1	_xlfn.FORMULATEXT(C!ASO2)	'=IF(D!A1>0,1,2)
+o	ATE2	1x1	 1 + 2\u{20}	3
+o	ATM3	1x1	_xlfn.FORMULATEXT(C!ATE2)	'=1 + 2	kept
+o	ATU2	1x1	  1+2	3
+o	AUC3	1x1	_xlfn.FORMULATEXT(C!ATU2)	'=1+2
+o	AUK2	1x1	( 1 + 2 )	3
+o	AUS3	1x1	_xlfn.FORMULATEXT(C!AUK2)	'=( 1 + 2 )
+o	AVA2	1x1	SUM( (1) , (2) )	3
+o	AVI3	1x1	_xlfn.FORMULATEXT(C!AVA2)	'=SUM( (1), (2) )
+o	AVQ2	1x1	SUM((((1))))	1
+o	AVY3	1x1	_xlfn.FORMULATEXT(C!AVQ2)	'=SUM((((1))))
+o	AWG2	1x1	SUM('my sheet'!a1:b2)	0
+o	AWO3	1x1	_xlfn.FORMULATEXT(C!AWG2)	'=SUM('My Sheet'!A1:B2)
+o	AWW2	1x1	'It''s'!A1	0
+o	AXE3	1x1	_xlfn.FORMULATEXT(C!AWW2)	'='It''s'!A1
+o	AXM2	1x1	'2020'!A1	0
+o	AXU3	1x1	_xlfn.FORMULATEXT(C!AXM2)	'='2020'!A1
+o	AYC2	1x1	'A1'!A1	0
+o	AYK3	1x1	_xlfn.FORMULATEXT(C!AYC2)	'='A1'!A1
+o	AYS2	1x1	'R1C1'!B2	0
+o	AZA3	1x1	_xlfn.FORMULATEXT(C!AYS2)	'='R1C1'!B2
+o	AZI2	1x1	'TRUE'!A1	0
+o	AZQ3	1x1	_xlfn.FORMULATEXT(C!AZI2)	'='TRUE'!A1
+o	AZY2	1x1	'a.b'!A1	0
+o	BAG3	1x1	_xlfn.FORMULATEXT(C!AZY2)	'=a.b!A1
+o	BAO2	1x1	'a-b'!A1	0
+o	BAW3	1x1	_xlfn.FORMULATEXT(C!BAO2)	'='a-b'!A1
+o	BBE2	1x1	'x_1'!A1	0
+o	BBM3	1x1	_xlfn.FORMULATEXT(C!BBE2)	'=x_1!A1
+o	BBU2	1x1	'été'!A1	0
+o	BCC3	1x1	_xlfn.FORMULATEXT(C!BBU2)	'=été!A1
+o	BCK2	1x1	'R'!A1	0
+o	BCS3	1x1	_xlfn.FORMULATEXT(C!BCK2)	'='R'!A1
+o	BDA2	1x1	'RC'!A1	0
+o	BDI3	1x1	_xlfn.FORMULATEXT(C!BDA2)	'='RC'!A1
+o	BDQ2	1x1	'r2'!A1	0
+o	BDY3	1x1	_xlfn.FORMULATEXT(C!BDQ2)	'='r2'!A1
+o	BEG2	1x1	'1a'!A1	0
+o	BEO3	1x1	_xlfn.FORMULATEXT(C!BEG2)	'='1a'!A1
+o	BEW2	1x1	'_x'!A1	0
+o	BFE3	1x1	_xlfn.FORMULATEXT(C!BEW2)	'=_x!A1
+
+[stored_texts_b]
+S	D
+S	My Sheet
+S	It's
+S	2020
+S	A1
+S	R1C1
+S	TRUE
+S	a.b
+S	a-b
+S	x_1
+S	été
+S	R
+S	RC
+S	r2
+S	1a
+S	_x
+S	XFE1
+S	XFD1
+S	A.1
+S	E5
+D	A1	3
+D	A2	1
+D	A3	2
+D	B1	1
+D	B2	5
+D	B3	0
+D	C1	7
+D	C2	8
+NM	Rate	D!$A$1
+NM	RATE1	D!$A$1
+NM	Rng	D!$A$1:$A$3
+NM	Cons	5
+NM	Arr	{1,2}
+NM	One	D!$B$1
+NM	Frm	D!$A$1*2
+o	A2	1x1	'XFE1'!A1	0
+o	I3	1x1	_xlfn.FORMULATEXT(C!A2)	'=XFE1!A1
+o	Q2	1x1	'XFD1'!A1	0
+o	Y3	1x1	_xlfn.FORMULATEXT(C!Q2)	'='XFD1'!A1
+o	AG2	1x1	'A.1'!A1	0
+o	AO3	1x1	_xlfn.FORMULATEXT(C!AG2)	'=A.1!A1
+o	AW2	1x1	'E5'!A1	0
+o	BE3	1x1	_xlfn.FORMULATEXT(C!AW2)	'='E5'!A1
+o	BM2	1x1	rate*2	6
+o	BU3	1x1	_xlfn.FORMULATEXT(C!BM2)	'=Rate*2
+o	CC2	1x1	RATE1+1	4
+o	CK3	1x1	_xlfn.FORMULATEXT(C!CC2)	'=RATE1+1
+o	CS2	1x1	Rng	1
+o	DA3	1x1	_xlfn.FORMULATEXT(C!CS2)	'=@Rng
+o	DI2	1x1	SUM(Rng)	6
+o	DQ3	1x1	_xlfn.FORMULATEXT(C!DI2)	'=SUM(Rng)
+o	DY2	1x1	Rng*2	2
+o	EG3	1x1	_xlfn.FORMULATEXT(C!DY2)	'=@Rng*2
+o	EO2	1x1	SUM(Rng*2)	2
+o	EW3	1x1	_xlfn.FORMULATEXT(C!EO2)	'=SUM(@Rng*2)
+o	FE2	1x1	Cons	5
+o	FM3	1x1	_xlfn.FORMULATEXT(C!FE2)	'=Cons
+o	FU2	1x1	-Cons	-5
+o	GC3	1x1	_xlfn.FORMULATEXT(C!FU2)	'=-Cons
+o	GK2	1x1	Arr	1
+o	GS3	1x1	_xlfn.FORMULATEXT(C!GK2)	'=@Arr	kept
+o	HA2	1x1	SUM(Arr)	3
+o	HI3	1x1	_xlfn.FORMULATEXT(C!HA2)	'=SUM(Arr)	kept
+o	HQ2	1x1	One+1	2
+o	HY3	1x1	_xlfn.FORMULATEXT(C!HQ2)	'=One+1
+o	IG2	1x1	Frm	6
+o	IO3	1x1	_xlfn.FORMULATEXT(C!IG2)	'=@Frm	kept
+o	IW2	1x1	Frm+1	7
+o	JE3	1x1	_xlfn.FORMULATEXT(C!IW2)	'=@Frm+1	kept
+o	JM2	1x1	D!A1:A3=D!B1:B3	FALSE
+o	JU3	1x1	_xlfn.FORMULATEXT(C!JM2)	'=@D!A1:A3=@D!B1:B3
+o	KC2	1x1	D!A1:A3^2%	1
+o	KK3	1x1	_xlfn.FORMULATEXT(C!KC2)	'=@D!A1:A3^2%
+o	KS2	1x1	-D!A1:A3%	-0.01
+o	LA3	1x1	_xlfn.FORMULATEXT(C!KS2)	'=-@D!A1:A3%
+o	LI2	1x1	SUM(-D!A1:A3)	-1
+o	LQ3	1x1	_xlfn.FORMULATEXT(C!LI2)	'=SUM(-@D!A1:A3)
+o	LY2	1x1	SUM((D!A1:A3)*(D!B1:B3))	5
+o	MG3	1x1	_xlfn.FORMULATEXT(C!LY2)	'=SUM((@D!A1:A3)*(@D!B1:B3))
+o	MO2	1x1	SUM(--D!A1:A3)	1
+o	MW3	1x1	_xlfn.FORMULATEXT(C!MO2)	'=SUM(--@D!A1:A3)
+o	NE2	1x1	SUMPRODUCT((D!A1:A3)*(D!B1:B3))	8
+o	NM3	1x1	_xlfn.FORMULATEXT(C!NE2)	'=SUMPRODUCT((D!A1:A3)*(D!B1:B3))
+o	NU2	1x1	SUMPRODUCT(ABS(D!A1:A3))	6
+o	OC3	1x1	_xlfn.FORMULATEXT(C!NU2)	'=SUMPRODUCT(ABS(D!A1:A3))
+o	OK2	1x1	MAX(IF(D!A1:A3>1,D!A1:A3))	0
+o	OS3	1x1	_xlfn.FORMULATEXT(C!OK2)	'=MAX(IF(@D!A1:A3>1,D!A1:A3))
+o	PA2	1x1	INDEX(D!A1:A3*2,2)	2
+o	PI3	1x1	_xlfn.FORMULATEXT(C!PA2)	'=@INDEX(D!A1:A3*2,2)
+o	PQ2	1x1	INDEX(ABS(D!A1:A3),2)	1
+o	PY3	1x1	_xlfn.FORMULATEXT(C!PQ2)	'=@INDEX(ABS(D!A1:A3),2)	kept
+o	QG2	1x1	MATCH(1,D!A1:A3*1,0)	#N/A
+o	QO3	1x1	_xlfn.FORMULATEXT(C!QG2)	'=MATCH(1,@D!A1:A3*1,0)
+o	QW2	1x1	MATCH(D!A1:A3,D!B1:B3,0)	1
+o	RE3	1x1	_xlfn.FORMULATEXT(C!QW2)	'=MATCH(@D!A1:A3,D!B1:B3,0)
+o	RM2	1x1	MATCH(1,(D!A1:A3=1)*(D!B1:B3>0),0)	#N/A
+o	RU3	1x1	_xlfn.FORMULATEXT(C!RM2)	'=MATCH(1,(@D!A1:A3=1)*(@D!B1:B3>0),0)
+o	SC2	1x1	INDEX(D!A1:A3,MATCH(1,(D!A1:A3=1)*1,0))	#N/A
+o	SK3	1x1	_xlfn.FORMULATEXT(C!SC2)	'=INDEX(D!A1:A3,MATCH(1,(@D!A1:A3=1)*1,0))
+o	SS2	1x1	IF(D!A1:A3,1,2)	1
+o	TA3	1x1	_xlfn.FORMULATEXT(C!SS2)	'=IF(@D!A1:A3,1,2)
+o	TI2	1x1	IF(TRUE,D!A1:A3,D!B1:B3)	1
+o	TQ3	1x1	_xlfn.FORMULATEXT(C!TI2)	'=@IF(TRUE,D!A1:A3,D!B1:B3)
+o	TY2	1x1	IF(D!A1:A3>1,D!B1:B3)	FALSE
+o	UG3	1x1	_xlfn.FORMULATEXT(C!TY2)	'=@IF(@D!A1:A3>1,D!B1:B3)
+o	UO2	1x1	CHOOSE(D!A1:A3,1,2,3)	1
+o	UW3	1x1	_xlfn.FORMULATEXT(C!UO2)	'=CHOOSE(@D!A1:A3,1,2,3)
+o	VE2	1x1	CHOOSE({1,2},D!A1,D!B1)	3
+o	VM3	1x1	_xlfn.FORMULATEXT(C!VE2)	'=@CHOOSE({1,2},D!A1,D!B1)
+o	VU2	1x1	VLOOKUP(1,CHOOSE({1,2},D!A1:A3,D!B1:B3),2,0)	5
+o	WC3	1x1	_xlfn.FORMULATEXT(C!VU2)	'=VLOOKUP(1,CHOOSE({1,2},D!A1:A3,D!B1:B3),2,0)
+o	WK2	1x1	IF({1,0},D!A1:A3,D!B1:B3)	1
+o	WS3	1x1	_xlfn.FORMULATEXT(C!WK2)	'=@IF(@{1,0},D!A1:A3,D!B1:B3)	known	'=@IF({1,0},D!A1:A3,D!B1:B3)
+o	XA2	1x1	OFFSET(D!A1,0,0,2,1)	1
+o	XI3	1x1	_xlfn.FORMULATEXT(C!XA2)	'=@OFFSET(D!A1,0,0,2,1)
+o	XQ2	1x1	SUM(OFFSET(D!A1,0,0,2,1))	4
+o	XY3	1x1	_xlfn.FORMULATEXT(C!XQ2)	'=SUM(OFFSET(D!A1,0,0,2,1))
+o	YG2	1x1	OFFSET(D!A1:A3,0,0)	1
+o	YO3	1x1	_xlfn.FORMULATEXT(C!YG2)	'=@OFFSET(D!A1:A3,0,0)
+o	YW2	1x1	OFFSET(D!A1,D!A1:A3,0)	1
+o	ZE3	1x1	_xlfn.FORMULATEXT(C!YW2)	'=OFFSET(D!A1,@D!A1:A3,0)
+o	ZM2	1x1	INDIRECT("D!A1:A3")	1
+o	ZU3	1x1	_xlfn.FORMULATEXT(C!ZM2)	'=@INDIRECT("D!A1:A3")
+o	AAC2	1x1	SUM(INDIRECT("D!A1:A3"))	6
+o	AAK3	1x1	_xlfn.FORMULATEXT(C!AAC2)	'=SUM(INDIRECT("D!A1:A3"))
+o	AAS2	1x1	ABS(INDIRECT("D!A1"))	3
+o	ABA3	1x1	_xlfn.FORMULATEXT(C!AAS2)	'=ABS(@INDIRECT("D!A1"))
+o	ABI2	1x1	INDIRECT("D!A1")+1	4
+o	ABQ3	1x1	_xlfn.FORMULATEXT(C!ABI2)	'=@INDIRECT("D!A1")+1
+o	ABY2	1x1	ROW(INDIRECT("1:3"))	1
+o	ACG3	1x1	_xlfn.FORMULATEXT(C!ABY2)	'=@ROW(INDIRECT("1:3"))
+o	ACO2	1x1	SUM(ROW(INDIRECT("1:3")))	1
+o	ACW3	1x1	_xlfn.FORMULATEXT(C!ACO2)	'=SUM(@ROW(INDIRECT("1:3")))
+o	ADE2	1x1	SUMPRODUCT(ROW(INDIRECT("1:3")))	6
+o	ADM3	1x1	_xlfn.FORMULATEXT(C!ADE2)	'=SUMPRODUCT(ROW(INDIRECT("1:3")))
+o	ADU2	1x1	SMALL(D!A1:A3,ROW(D!A1:A2))	1
+o	AEC3	1x1	_xlfn.FORMULATEXT(C!ADU2)	'=SMALL(D!A1:A3,@ROW(D!A1:A2))
+o	AEK2	1x1	LARGE(D!A1:A3,{1,2})	3
+o	AES3	1x1	_xlfn.FORMULATEXT(C!AEK2)	'=LARGE(D!A1:A3,@{1,2})
+o	AFA2	1x1	SUM(LARGE(D!A1:A3,{1,2}))	5
+o	AFI3	1x1	_xlfn.FORMULATEXT(C!AFA2)	'=SUM(LARGE(D!A1:A3,{1,2}))
+o	AFQ2	1x1	_xlfn.IFS(D!A1:A3>1,1,TRUE,2)	2
+o	AFY3	1x1	_xlfn.FORMULATEXT(C!AFQ2)	'=@IFS(@D!A1:A3>1,1,TRUE,2)
+o	AGG2	1x1	_xlfn.CONCAT(D!A1:A3&"x")	'1x
+o	AGO3	1x1	_xlfn.FORMULATEXT(C!AGG2)	'=CONCAT(@D!A1:A3&"x")
+o	AGW2	1x1	_xlfn.TEXTJOIN(",",TRUE,D!A1:A3*2)	'2
+o	AHE3	1x1	_xlfn.FORMULATEXT(C!AGW2)	'=TEXTJOIN(",",TRUE,@D!A1:A3*2)
+o	AHM2	1x1	_xlfn.MAXIFS(D!A1:A3,D!B1:B3,D!A1:A3)	3
+o	AHU3	1x1	_xlfn.FORMULATEXT(C!AHM2)	'=MAXIFS(D!A1:A3,D!B1:B3,@D!A1:A3)
+o	AIC2	1x1	SUM(SUMIF(D!A1:A3,D!B1:B3,D!A1:A3))	0
+o	AIK3	1x1	_xlfn.FORMULATEXT(C!AIC2)	'=SUM(SUMIF(D!A1:A3,@D!B1:B3,D!A1:A3))
+o	AIS2	1x1	SUM(COUNTIF(D!A1:A3,{1,2}))	2
+o	AJA3	1x1	_xlfn.FORMULATEXT(C!AIS2)	'=SUM(COUNTIF(D!A1:A3,{1,2}))
+o	AJI2	1x1	SUM(_xlfn._xlws.SORT(D!A1:A3))	6
+o	AJQ3	1x1	_xlfn.FORMULATEXT(C!AJI2)	'=SUM(SORT(D!A1:A3))
+o	AJY2	1x1	_xlfn.UNIQUE(D!A1:A3*2)	6
+o	AKG3	1x1	_xlfn.FORMULATEXT(C!AJY2)	'=@UNIQUE(D!A1:A3*2)
+o	AKO2	1x1	INDEX(_xlfn._xlws.SORT(D!A1:A3),1)	1
+o	AKW3	1x1	_xlfn.FORMULATEXT(C!AKO2)	'=@INDEX(SORT(D!A1:A3),1)
+o	ALE2	1x1	INDEX(_xlfn.UNIQUE(D!A1:A3),1,1)	3
+o	ALM3	1x1	_xlfn.FORMULATEXT(C!ALE2)	'=INDEX(UNIQUE(D!A1:A3),1,1)
+o	ALU2	1x1	_xlfn.XMATCH(D!A1:A3,D!A1:A3)	2
+o	AMC3	1x1	_xlfn.FORMULATEXT(C!ALU2)	'=XMATCH(@D!A1:A3,D!A1:A3)
+o	AMK2	1x1	_xlfn.XLOOKUP(D!A1:A3,D!A1:A3,D!B1:B3)	5
+o	AMS3	1x1	_xlfn.FORMULATEXT(C!AMK2)	'=XLOOKUP(@D!A1:A3,D!A1:A3,D!B1:B3)
+o	ANA2	1x1	_xlfn.XLOOKUP(1,D!A1:A3,D!B1:B3,D!B1:B3)	5
+o	ANI3	1x1	_xlfn.FORMULATEXT(C!ANA2)	'=@XLOOKUP(1,D!A1:A3,D!B1:B3,D!B1:B3)
+o	ANQ2	1x1	SUM(_xlfn.TAKE(D!A1:A3,1))	3
+o	ANY3	1x1	_xlfn.FORMULATEXT(C!ANQ2)	'=SUM(TAKE(D!A1:A3,1))
+o	AOG2	1x1	ROWS(_xlfn.UNIQUE(D!A1:A3))	3
+o	AOO3	1x1	_xlfn.FORMULATEXT(C!AOG2)	'=ROWS(UNIQUE(D!A1:A3))
+o	AOW2	1x1	_xlfn.SINGLE(D!A1:A3)+1	2
+o	APE3	1x1	_xlfn.FORMULATEXT(C!AOW2)	'=@D!A1:A3+1
+o	APM2	1x1	_xlfn.SINGLE(Rng)	1
+o	APU3	1x1	_xlfn.FORMULATEXT(C!APM2)	'=@Rng
+o	AQC2	1x1	_xlfn.SINGLE((D!A1:A3))	1
+o	AQK3	1x1	_xlfn.FORMULATEXT(C!AQC2)	'=@(D!A1:A3)
+o	AQS2	1x1	_xlfn.SINGLE(INDEX(D!A1:A3,2))	1
+o	ARA3	1x1	_xlfn.FORMULATEXT(C!AQS2)	'=@INDEX(D!A1:A3,2)
+o	ARI2	1x1	AND(D!A1:A3>0)	TRUE
+o	ARQ3	1x1	_xlfn.FORMULATEXT(C!ARI2)	'=AND(@D!A1:A3>0)
+o	ARY2	1x1	OR(D!A1:A3)	TRUE
+o	ASG3	1x1	_xlfn.FORMULATEXT(C!ARY2)	'=OR(D!A1:A3)
+o	ASO2	1x1	SUM(1*ISNUMBER(D!A1:A3))	1
+o	ASW3	1x1	_xlfn.FORMULATEXT(C!ASO2)	'=SUM(1*ISNUMBER(@D!A1:A3))
+o	ATE2	1x1	SUMPRODUCT(--ISNUMBER(D!A1:A3))	3
+o	ATM3	1x1	_xlfn.FORMULATEXT(C!ATE2)	'=SUMPRODUCT(--ISNUMBER(D!A1:A3))
+o	ATU2	1x1	TEXT(D!A1:A3,"0")	'1
+o	AUC3	1x1	_xlfn.FORMULATEXT(C!ATU2)	'=TEXT(@D!A1:A3,"0")
+o	AUK2	1x1	SUM(TRANSPOSE(D!A1:A3)*D!A1:C1)	#VALUE!
+o	AUS3	1x1	_xlfn.FORMULATEXT(C!AUK2)	'=SUM(TRANSPOSE(@D!A1:A3)*@D!A1:C1)
+o	AVA2	1x1	MMULT(TRANSPOSE(D!A1:A3),D!A1:A3)	#VALUE!
+o	AVI3	1x1	_xlfn.FORMULATEXT(C!AVA2)	'=@MMULT(TRANSPOSE(@D!A1:A3),D!A1:A3)
+o	AVQ2	1x1	TRANSPOSE(D!A1:A3)*2	2
+o	AVY3	1x1	_xlfn.FORMULATEXT(C!AVQ2)	'=@TRANSPOSE(@D!A1:A3)*2
+o	AWG2	1x1	T(D!A1:A3)	EMPTY
+o	AWO3	1x1	_xlfn.FORMULATEXT(C!AWG2)	'=T(D!A1:A3)
+o	AWW2	1x1	SUM(N(D!A1:A3))	3
+o	AXE3	1x1	_xlfn.FORMULATEXT(C!AWW2)	'=SUM(N(D!A1:A3))
+o	AXM2	1x1	AREAS((D!A1:A3,D!B1:B3))	2
+o	AXU3	1x1	_xlfn.FORMULATEXT(C!AXM2)	'=AREAS((D!A1:A3,D!B1:B3))
+o	AYC2	1x1	LOOKUP(2,1/(D!A1:A3>0),D!B1:B3)	0
+o	AYK3	1x1	_xlfn.FORMULATEXT(C!AYC2)	'=LOOKUP(2,1/(D!A1:A3>0),D!B1:B3)
+o	AYS2	1x1	LOOKUP(D!A1:A3,D!B1:B3)	1
+o	AZA3	1x1	_xlfn.FORMULATEXT(C!AYS2)	'=LOOKUP(@D!A1:A3,D!B1:B3)
+o	AZI2	1x1	1 &2	'12
+o	AZQ3	1x1	_xlfn.FORMULATEXT(C!AZI2)	'=1 &2
+o	AZY2	1x1	1=2=3	FALSE
+o	BAG3	1x1	_xlfn.FORMULATEXT(C!AZY2)	'=1=2=3
+o	BAO2	1x1	D!A1:A3&D!B1:B3	'15
+o	BAW3	1x1	_xlfn.FORMULATEXT(C!BAO2)	'=@D!A1:A3&@D!B1:B3
+o	BBE2	1x1	D!A:A+1	2
+o	BBM3	1x1	_xlfn.FORMULATEXT(C!BBE2)	'=@D!A:A+1
+o	BBU2	1x1	D!$A$1048576	0
+o	BCC3	1x1	_xlfn.FORMULATEXT(C!BBU2)	'=D!$A$1048576
+o	BCK2	1x1	SUM(D!a1:xfd1)	11
+o	BCS3	1x1	_xlfn.FORMULATEXT(C!BCK2)	'=SUM(D!1:1)
+o	BDA2	1x1	SUM(D!A1:A1048576)	6
+o	BDI3	1x1	_xlfn.FORMULATEXT(C!BDA2)	'=SUM(D!A:A)
+o	BDQ2	1x1	SUM(D!A1:XFD3)	27
+o	BDY3	1x1	_xlfn.FORMULATEXT(C!BDQ2)	'=SUM(D!1:3)
+
+[error_order]
+D	A1	#GETTING_DATA
+D	A2	=_xlfn._xlws.FILTER(Z1:Z2,Z1:Z2>99)
+D	A3	=NA()
+D	A4	=1/0
+D	A5	=SQRT(-1)
+o	2	1x1	ERROR.TYPE(D!A1)	8
+o	2	1x1	ERROR.TYPE(D!A2)	14
+o	2	1x1	ROWS(_xlfn.UNIQUE(D!A1:A2))	2
+o	2	1x1	ROWS(_xlfn.UNIQUE(D!A1:A5))	5
+a	2	1x1	_xlfn.TEXTJOIN(",",TRUE,ERROR.TYPE(_xlfn._xlws.SORT(D!A1:A5)))	'2,6,7,8,14
+a	2	1x1	_xlfn.TEXTJOIN(",",TRUE,ERROR.TYPE(_xlfn._xlws.SORT(D!A1:A5,1,-1)))	'14,8,7,6,2
+a	2	1x1	_xlfn.XMATCH(D!Z1,D!A1:A5,1)	#N/A
+o	2	1x1	ISERR(D!A1)	TRUE
+o	2	1x1	ISNA(D!A1)	FALSE
+o	2	1x1	TYPE(D!A1)	16
+
+[stored_texts_c]
+D	A1	3
+D	A2	1
+D	A3	2
+NM	Rate	D!$A$1
+o	A2	1x1	+1	1
+o	I3	1x1	_xlfn.FORMULATEXT(C!A2)	'=1
+o	Q2	1x1	-+1	-1
+o	Y3	1x1	_xlfn.FORMULATEXT(C!Q2)	'=-1
+o	AG2	1x1	++1	1
+o	AO3	1x1	_xlfn.FORMULATEXT(C!AG2)	'=+1
+o	AW2	1x1	+-+1	-1
+o	BE3	1x1	_xlfn.FORMULATEXT(C!AW2)	'=+-1
+o	BM2	1x1	-+D!A1	-3
+o	BU3	1x1	_xlfn.FORMULATEXT(C!BM2)	'=-+D!A1
+o	CC2	1x1	++D!A1	3
+o	CK3	1x1	_xlfn.FORMULATEXT(C!CC2)	'=++D!A1
+o	CS2	1x1	+-+D!A1	-3
+o	DA3	1x1	_xlfn.FORMULATEXT(C!CS2)	'=+-+D!A1
+o	DI2	1x1	1++1	2
+o	DQ3	1x1	_xlfn.FORMULATEXT(C!DI2)	'=1+1
+o	DY2	1x1	1-+1	0
+o	EG3	1x1	_xlfn.FORMULATEXT(C!DY2)	'=1-1
+o	EO2	1x1	1+ +1	2
+o	EW3	1x1	_xlfn.FORMULATEXT(C!EO2)	'=1+ 1
+o	FE2	1x1	2*+1	2
+o	FM3	1x1	_xlfn.FORMULATEXT(C!FE2)	'=2*1
+o	FU2	1x1	-+-1	1
+o	GC3	1x1	_xlfn.FORMULATEXT(C!FU2)	'=-+-1
+o	GK2	1x1	+(1)	1
+o	GS3	1x1	_xlfn.FORMULATEXT(C!GK2)	'=+(1)
+o	HA2	1x1	-+(1)	-1
+o	HI3	1x1	_xlfn.FORMULATEXT(C!HA2)	'=-+(1)
+o	HQ2	1x1	(+1)	1
+o	HY3	1x1	_xlfn.FORMULATEXT(C!HQ2)	'=(1)
+o	IG2	1x1	SUM(+1)	1
+o	IO3	1x1	_xlfn.FORMULATEXT(C!IG2)	'=SUM(1)
+o	IW2	1x1	SUM(1,-+2)	-1
+o	JE3	1x1	_xlfn.FORMULATEXT(C!IW2)	'=SUM(1,-2)
+o	JM2	1x1	+"a"	'a
+o	JU3	1x1	_xlfn.FORMULATEXT(C!JM2)	'=+"a"
+o	KC2	1x1	-+1%	-0.01
+o	KK3	1x1	_xlfn.FORMULATEXT(C!KC2)	'=-1%
+o	KS2	1x1	-+1^2	1
+o	LA3	1x1	_xlfn.FORMULATEXT(C!KS2)	'=-1^2
+o	LI2	1x1	-+1.5	-1.5
+o	LQ3	1x1	_xlfn.FORMULATEXT(C!LI2)	'=-1.5
+o	LY2	1x1	-+D!A1:A3	-1
+o	MG3	1x1	_xlfn.FORMULATEXT(C!LY2)	'=-+@D!A1:A3
+o	MO2	1x1	SUM(-+D!A1:A3)	-1
+o	MW3	1x1	_xlfn.FORMULATEXT(C!MO2)	'=SUM(-+@D!A1:A3)
+o	NE2	1x1	- +1	-1
+o	NM3	1x1	_xlfn.FORMULATEXT(C!NE2)	'=- 1
+o	NU2	1x1	-+SUM(1)	-1
+o	OC3	1x1	_xlfn.FORMULATEXT(C!NU2)	'=-+SUM(1)
+o	OK2	1x1	-++1	-1
+o	OS3	1x1	_xlfn.FORMULATEXT(C!OK2)	'=-+1
+o	PA2	1x1	--+1	1
+o	PI3	1x1	_xlfn.FORMULATEXT(C!PA2)	'=--1
+o	PQ2	1x1	-+TRUE	-1
+o	PY3	1x1	_xlfn.FORMULATEXT(C!PQ2)	'=-+TRUE
+o	QG2	1x1	1=+1	TRUE
+o	QO3	1x1	_xlfn.FORMULATEXT(C!QG2)	'=1=1
+o	QW2	1x1	-+Rate	-3
+o	RE3	1x1	_xlfn.FORMULATEXT(C!QW2)	'=-+Rate
+
+[stored_texts_d]
+D	A1	3
+D	A2	1
+D	A3	2
+D	B1	4
+o	A2	1x1	SUM(D!$A$1:$XFD$1)	7
+o	I3	1x1	_xlfn.FORMULATEXT(C!A2)	'=SUM(D!$1:$1)
+o	Q2	1x1	SUM(D!$A1:XFD$2)	8
+o	Y3	1x1	_xlfn.FORMULATEXT(C!Q2)	'=SUM(D!$A1:XFD$2)
+o	AG2	1x1	SUM(D!A$1:A$1048576)	6
+o	AO3	1x1	_xlfn.FORMULATEXT(C!AG2)	'=SUM(D!A:A)
+o	AW2	1x1	SUM(D!$A$1:B$1048576)	10
+o	BE3	1x1	_xlfn.FORMULATEXT(C!AW2)	'=SUM(D!$A:B)
+o	BM2	1x1	SUM(D!A1:XFD1048576)	10
+o	BU3	1x1	_xlfn.FORMULATEXT(C!BM2)	'=SUM(D!1:1048576)
+o	CC2	1x1	SUM(D!$A$1:$XFD$1048576)	10
+o	CK3	1x1	_xlfn.FORMULATEXT(C!CC2)	'=SUM(D!$1:$1048576)
+o	CS2	1x1	SUM(D!XFD2:A1)	8
+o	DA3	1x1	_xlfn.FORMULATEXT(C!CS2)	'=SUM(D!1:2)
+o	DI2	1x1	D!A1:XFD1	0
+o	DQ3	1x1	_xlfn.FORMULATEXT(C!DI2)	'=@D!1:1
+o	DY2	1x1	D!A1:A1048576	1
+o	EG3	1x1	_xlfn.FORMULATEXT(C!DY2)	'=@D!A:A
+o	EO2	1x1	SUM(D!A2:XFD2)	1
+o	EW3	1x1	_xlfn.FORMULATEXT(C!EO2)	'=SUM(D!2:2)
+o	FE2	1x1	SUM(D!A2:A1048576)	3
+o	FM3	1x1	_xlfn.FORMULATEXT(C!FE2)	'=SUM(D!A2:A1048576)
+o	FU2	1x1	SUM(D!B1:XFD1)	4
+o	GC3	1x1	_xlfn.FORMULATEXT(C!FU2)	'=SUM(D!B1:XFD1)
+o	GK2	1x1	ROWS(D!A1:A1048576)	1048576
+o	GS3	1x1	_xlfn.FORMULATEXT(C!GK2)	'=ROWS(D!A:A)

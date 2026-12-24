@@ -14,7 +14,7 @@ use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_string, Evaluator};
 use crate::formula::functions::conversion::{
-    checked_trunc_i32, checked_trunc_i64, text_date_time, text_number,
+    checked_trunc_i32, checked_trunc_i64, snapped_floor, text_date_time, text_number,
 };
 use crate::formula::functions::date_ext::{add_workdays, count_workdays, Weekend};
 use crate::formula::functions::{cell_value_as_text, check_arg_count};
@@ -153,17 +153,18 @@ pub(super) fn last_day_of_month(year: i32, month: u32) -> u32 {
 
 /// DATE(year, month, day) - constructs a date serial number.
 ///
-/// Arguments are truncated toward zero. Years below 1900 are offset by 1900;
+/// Arguments are rounded down by `snapped_floor`. Years below 1900 are offset by 1900;
 /// month and day overflow roll into later or earlier periods. Returns
 /// `#NUM!` for a non-finite argument, an argument outside the `i32` range
-/// after truncation, a year outside 0..=9999 after truncation, and a
+/// after rounding, a year outside 0..=9999 after rounding, and a
 /// resulting date before serial 0 (1899-12-31, or 1904-01-01 in the 1904
-/// system) or after 9999-12-31.
+/// system) or after 9999-12-31. In the 1900 system a month before January 1900 is
+/// `#NUM!` as well, whatever the day is.
 pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("DATE", args, 3, 3)?;
-    let year = ctx.eval_number(&args[0])?;
-    let month = ctx.eval_number(&args[1])?;
-    let day = ctx.eval_number(&args[2])?;
+    let year = snapped_floor(ctx.eval_number(&args[0])?);
+    let month = snapped_floor(ctx.eval_number(&args[1])?);
+    let day = snapped_floor(ctx.eval_number(&args[2])?);
     let (Some(year), Some(month)) = (checked_trunc_i32(year), checked_trunc_i32(month)) else {
         return Ok(num_error());
     };
@@ -179,7 +180,10 @@ pub fn fn_date(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let result = CivilDate::from_ymd_opt(adj_year, 1, 1)
         .and_then(|base| add_months_to_date(base, i64::from(month) - 1))
         .and_then(|first| {
-            if system == DateSystem::V1900 && first.year() >= 1900 {
+            if system == DateSystem::V1900 {
+                if first.year() < 1900 {
+                    return None;
+                }
                 // Counting in serials passes over 1900-02-29.
                 return Some(system.serial_of(first) + (day - 1) as f64);
             }
@@ -336,14 +340,16 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    if s1 > s2 {
+    // The times count neither here nor for the unit D. The other units round them to
+    // the second first, so a start just before midnight can lie after the end.
+    if s1.floor() > s2.floor() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
 
-    let Some(d1) = serial_day(s1, system) else {
+    let Some(d1) = rounded_serial_day(s1, system) else {
         return Ok(no_date_error(&v1, system));
     };
-    let Some(d2) = serial_day(s2, system) else {
+    let Some(d2) = rounded_serial_day(s2, system) else {
         return Ok(no_date_error(&v2, system));
     };
 
@@ -375,7 +381,7 @@ pub fn fn_datedif(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         }
         "YD" => {
             // The latest anniversary of the start that is not after the end.
-            let end = s2.floor();
+            let end = carry_midnight(s2).floor();
             let anniversary = |year| {
                 let day = d1.day.min(last_serial_day(year, d1.month, system));
                 month_day_serial(year, d1.month, day, system).filter(|serial| *serial <= end)
@@ -491,7 +497,7 @@ pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let v = ctx.eval_expr(&args[0])?;
     let return_type = if args.len() > 1 {
         let value = ctx.eval_number(&args[1])?;
-        let Some(return_type) = checked_trunc_i32(value) else {
+        let Some(return_type) = checked_trunc_i32(snapped_floor(value)) else {
             return Ok(num_error());
         };
         return_type
@@ -521,15 +527,16 @@ pub fn fn_weekday(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// WEEKNUM(serial_number, \[return_type\]) - week number of the year.
 ///
 /// Week 1 holds January 1. Weeks begin on Sunday for return type 1 (or
-/// omitted), on Monday for 2, and on Monday to Sunday for 11 to 17. Return
+/// omitted, also between commas), on Monday for 2, and on Monday to Sunday for 11 to 17. Return
 /// type 21 gives the ISO 8601 week, where week 1 holds the year's first
 /// Thursday.
 pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("WEEKNUM", args, 1, 2)?;
     let v = ctx.eval_expr(&args[0])?;
-    let return_type = if args.len() > 1 {
-        let value = ctx.eval_number(&args[1])?;
-        let Some(return_type) = checked_trunc_i32(value) else {
+    let given = args.get(1).filter(|arg| !matches!(arg, Expr::Missing));
+    let return_type = if let Some(arg) = given {
+        let value = ctx.eval_number(arg)?;
+        let Some(return_type) = checked_trunc_i32(snapped_floor(value)) else {
             return Ok(num_error());
         };
         return_type
@@ -540,7 +547,7 @@ pub fn fn_weeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         Ok(n) => n,
         Err(e) => return Ok(e),
     };
-    let serial = carry_midnight(serial);
+    // Unlike in WEEKDAY, the time is cut off.
     let Some(day) = serial_day(serial, ctx.date_system()) else {
         return Ok(no_date_error(&v, ctx.date_system()));
     };
@@ -643,10 +650,10 @@ mod tests {
             ("DATE(0,1,0)", CellValue::Date(0.0)),
             ("DATE(1900,1,1)", CellValue::Date(1.0)),
             ("DATE(1900,1,0.9)", CellValue::Date(0.0)),
-            ("DATE(1900,1,-0.9)", CellValue::Date(0.0)),
+            ("DATE(1900,1,-0.9)", num.clone()),
             ("DATE(1900,1,-1)", num.clone()),
             ("DATE(1900,1,-5)", num.clone()),
-            ("DATE(1900,0,31)", CellValue::Date(0.0)),
+            ("DATE(1900,0,31)", num.clone()),
             ("DATE(1900,0,30)", num.clone()),
             ("DATE(1900,2,28)", CellValue::Date(59.0)),
             ("DATE(1900,3,1)", CellValue::Date(61.0)),

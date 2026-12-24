@@ -1,17 +1,21 @@
 //! Database functions: DSUM, DGET, and others.
 
+use std::borrow::Cow;
+use std::collections::hash_map::{Entry, HashMap};
+
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{CellReference, Expr, InlineStack, ReleaseOnDrop, TableRows};
 use crate::formula::eval::{
     coerce_to_bool, coerce_to_string, compare_text, finite_number, range_allocation_error,
-    reference_number, ErrorArguments, Evaluator, RangeView,
+    reference_number, text_bytes, ErrorArguments, Evaluator, RangeView,
 };
+use crate::formula::functions::conversion::snapped_floor;
 use crate::formula::functions::reads::unwrapped;
 use crate::formula::functions::table::{takes, Builtin, Parameter};
 use crate::formula::functions::{
     check_arg_count, error_code, is_text, matches_prepared_criteria, prepare_criteria, range_arg,
-    FunctionFn, PreparedCriteria,
+    stat_basic, FunctionFn, PreparedCriteria,
 };
 use crate::formula::parser::parse_formula;
 use crate::formula::value::{Reference, ReferenceArea};
@@ -51,16 +55,34 @@ fn error<T>(code: &str) -> Result<T> {
 
 /// The column, counted from 0, whose name in the first row of `database` is
 /// `name` in any case, or `None`. An empty name is that of a blank cell.
-fn column_of(database: &RangeView, name: &str) -> Option<u64> {
+///
+/// Charges the comparisons with their texts before they run.
+fn column_of(database: &RangeView, name: &str, ctx: &Evaluator) -> Result<Option<u64>> {
     let width = database.area().width();
+    ctx.charge_evaluation_work(width)?;
     if name.is_empty() {
-        return (0..width).find(|offset| coerce_to_string(database.get(*offset)).is_empty());
+        return Ok((0..width).find(|offset| name_in(database.get(*offset)).is_empty()));
     }
-    database
-        .non_empty()
-        .take_while(|(offset, _)| *offset < width)
-        .find(|(_, header)| compare_text(&coerce_to_string(header), name).is_eq())
-        .map(|(offset, _)| offset)
+    let headers = || {
+        database
+            .non_empty()
+            .take_while(|(offset, _)| *offset < width)
+    };
+    let work = headers().fold(0_u64, |work, (_, header)| {
+        work.saturating_add(text_bytes(header).min(name.len() as u64))
+    });
+    ctx.charge_match_work(work)?;
+    Ok(headers()
+        .find(|(_, header)| compare_text(&name_in(header), name).is_eq())
+        .map(|(offset, _)| offset))
+}
+
+/// The name of a column in the cell `header`.
+fn name_in(header: &CellValue) -> Cow<'_, str> {
+    match header {
+        CellValue::String(text) => Cow::Borrowed(text),
+        header => Cow::Owned(coerce_to_string(header)),
+    }
 }
 
 /// The column that the argument `field` selects, by its name or its number
@@ -77,9 +99,9 @@ fn field_column(field: &Expr, database: &RangeView, ctx: &mut Evaluator) -> Resu
         return error(if is_cell { "#VALUE!" } else { code });
     }
     let column = if is_text(&field) {
-        column_of(database, &coerce_to_string(&field))
+        column_of(database, &coerce_to_string(&field), ctx)?
     } else {
-        let number = ctx.number(&field)?.trunc();
+        let number = snapped_floor(ctx.number(&field)?);
         (number >= 1.0 && number <= database.area().width() as f64).then(|| number as u64 - 1)
     };
     match column {
@@ -97,23 +119,16 @@ enum Condition {
 }
 
 impl Condition {
-    /// Reads the criteria cell `value` below the header `header`, or `None`
-    /// when it asks nothing. Without a field of that name the value itself
-    /// tells whether every record is selected or none; `formula` gives the
-    /// formula of the cell then.
+    /// Reads the criteria cell `value` below the name of the field `column`, or
+    /// `None` when it asks nothing. Without such a field the value itself tells
+    /// whether every record is selected or none; `formula` gives the formula of the
+    /// cell then.
     fn read(
-        header: &CellValue,
+        column: Option<u64>,
         value: &CellValue,
-        database: &RangeView,
         ctx: &Evaluator,
         formula: impl FnOnce() -> Result<Option<String>>,
     ) -> Result<Option<Self>> {
-        let name = coerce_to_string(header);
-        let column = if name.is_empty() {
-            None
-        } else {
-            column_of(database, &name)
-        };
         if let Some(column) = column {
             return Ok(Some(Self::Column(column, criterion(value, ctx)?)));
         }
@@ -246,6 +261,8 @@ impl Conditions {
     /// names columns of `database`.
     fn read(arg: &Expr, view: &RangeView, database: &RangeView, ctx: &Evaluator) -> Result<Self> {
         let width = view.area().width();
+        // The field of each column of the criteria that has a condition.
+        let mut fields: HashMap<u64, Option<u64>> = HashMap::new();
         let mut rows: Vec<Vec<Condition>> = Vec::new();
         let mut current = 0;
         for (offset, value) in view.non_empty().skip_while(|(offset, _)| *offset < width) {
@@ -254,11 +271,20 @@ impl Conditions {
                 rows.try_reserve(1).map_err(|_| range_allocation_error())?;
                 rows.push(Vec::new());
             }
-            ctx.charge_evaluation_work(database.area().width())?;
-            let header = view.get(offset % width);
-            let condition = Condition::read(header, value, database, ctx, || {
-                formula_at(arg, offset, ctx)
-            })?;
+            ctx.charge_evaluation_work(1)?;
+            let field = match fields.entry(offset % width) {
+                Entry::Occupied(field) => *field.get(),
+                Entry::Vacant(field) => {
+                    let name = name_in(view.get(offset % width));
+                    let column = if name.is_empty() {
+                        None
+                    } else {
+                        column_of(database, &name, ctx)?
+                    };
+                    *field.insert(column)
+                }
+            };
+            let condition = Condition::read(field, value, ctx, || formula_at(arg, offset, ctx))?;
             if let Some(row) = rows.last_mut() {
                 row.extend(condition);
             }
@@ -499,34 +525,29 @@ fn fn_dsum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     ))
 }
 
-/// The variance of the selected numbers of `args`, of a sample when `lost` is
-/// 1 and of a population when it is 0. #DIV/0! for no more than `lost` numbers.
-fn variance(name: &str, args: &[Expr], ctx: &mut Evaluator, lost: usize) -> Result<f64> {
-    let numbers = numbers(name, args, ctx)?;
-    if numbers.len() <= lost {
-        return error("#DIV/0!");
-    }
-    let mean = numbers.iter().sum::<f64>() / numbers.len() as f64;
-    let squares: f64 = numbers.iter().map(|number| (number - mean).powi(2)).sum();
-    Ok(squares / (numbers.len() - lost) as f64)
+/// The variance of the selected numbers of `args`, of a sample or a population.
+/// #DIV/0! for too few numbers.
+fn variance(name: &str, args: &[Expr], ctx: &mut Evaluator, is_sample: bool) -> Result<f64> {
+    stat_basic::variance(&numbers(name, args, ctx)?.into(), is_sample)
+        .ok_or_else(|| Error::FormulaError("#DIV/0!".to_string()))
 }
 
 /// DSTDEV(database, field, criteria) - standard deviation of a sample
 fn fn_dstdev(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    Ok(finite_number(variance("DSTDEV", args, ctx, 1)?.sqrt()))
+    Ok(finite_number(variance("DSTDEV", args, ctx, true)?.sqrt()))
 }
 
 /// DSTDEVP(database, field, criteria) - standard deviation of a population
 fn fn_dstdevp(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    Ok(finite_number(variance("DSTDEVP", args, ctx, 0)?.sqrt()))
+    Ok(finite_number(variance("DSTDEVP", args, ctx, false)?.sqrt()))
 }
 
 /// DVAR(database, field, criteria) - variance of a sample
 fn fn_dvar(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    Ok(finite_number(variance("DVAR", args, ctx, 1)?))
+    Ok(finite_number(variance("DVAR", args, ctx, true)?))
 }
 
 /// DVARP(database, field, criteria) - variance of a population
 fn fn_dvarp(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
-    Ok(finite_number(variance("DVARP", args, ctx, 0)?))
+    Ok(finite_number(variance("DVARP", args, ctx, false)?))
 }

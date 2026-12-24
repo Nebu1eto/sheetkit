@@ -3,6 +3,7 @@
 //! The order of the additions and divisions is the one that reproduces Excel's
 //! last digits, also for large numbers that differ little.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::cell::CellValue;
@@ -11,6 +12,7 @@ use crate::formula::ast::Expr;
 use crate::formula::eval::{
     finite_number, range_allocation_error, reference_number, ErrorArguments, Evaluator, RangeView,
 };
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::table::{gives_array, repeats, takes, Builtin, Parameter, Unions};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_code, error_value, is_text, prepare_criteria,
@@ -114,18 +116,14 @@ fn sum(numbers: impl Iterator<Item = f64>) -> f64 {
     numbers.fold(0.0, |sum, number| sum + number)
 }
 
-fn mean(numbers: &[f64]) -> f64 {
-    sum(numbers.iter().copied()) / numbers.len() as f64
+fn mean(numbers: &Numbers) -> f64 {
+    sum(numbers.iter()) / numbers.len() as f64
 }
 
 /// The sum of the squared deviations of `numbers` from their mean.
-fn squared_deviations(numbers: &[f64]) -> f64 {
+fn squared_deviations(numbers: &Numbers) -> f64 {
     let mean = mean(numbers);
     sum(numbers.iter().map(|x| (x - mean) * (x - mean)))
-}
-
-fn sort(numbers: &mut [f64]) {
-    numbers.sort_unstable_by(f64::total_cmp);
 }
 
 /// Whether `arg` is a reference or an array, whose text and logical values do
@@ -135,7 +133,14 @@ fn is_list(arg: &Expr) -> bool {
 }
 
 /// What a function does with the numbers of its arguments.
-type Statistic = fn(&[f64]) -> Result<CellValue>;
+type Statistic = fn(&Numbers) -> Result<CellValue>;
+
+/// The result of `statistic`, which goes through the `numbers` up to four times. Charges
+/// that for the repeated ones, which cost little when they are read.
+fn apply(statistic: Statistic, numbers: &Numbers, ctx: &Evaluator) -> Result<CellValue> {
+    ctx.charge_match_work(numbers.repeated_count().saturating_mul(3))?;
+    statistic(numbers)
+}
 
 /// Applies `statistic` to the numbers among the arguments of `name`.
 fn of_numbers(
@@ -145,7 +150,7 @@ fn of_numbers(
     statistic: Statistic,
 ) -> Result<CellValue> {
     check_arg_count(name, args, 1, 255)?;
-    statistic(&ctx.collect_numbers(args)?)
+    apply(statistic, &ctx.numbers(args)?, ctx)
 }
 
 /// The number that a cell counts as in AVERAGEA and its relatives: text is 0.
@@ -172,37 +177,30 @@ fn of_values(
     statistic: Statistic,
 ) -> Result<CellValue> {
     check_arg_count(name, args, 1, 255)?;
-    let mut numbers = Vec::new();
+    let mut numbers = Numbers::default();
     for arg in args {
         let resolved = ctx.resolve_index(arg)?;
         let arg = resolved.as_deref().unwrap_or(arg);
         if !is_list(arg) {
-            numbers.push(ctx.eval_number(arg)?);
+            numbers.push(ctx.eval_number(arg)?)?;
             continue;
         }
         let is_array = matches!(arg, Expr::Array(_));
         let view = range_arg(arg, ctx)?;
-        reserve(&mut numbers, &view)?;
-        for (_, value) in view.non_empty() {
-            if let Some(code) = error_code(value) {
-                return Err(formula_error(code));
-            }
-            let number = match is_array {
-                true if counts_array_text && is_text(value) => Some(0.0),
-                true => reference_number(value),
-                false => cell_number(value),
-            };
-            numbers.extend(number);
-        }
+        numbers.push_view(&view, |value| match (error_code(value), is_array) {
+            (Some(code), _) => Err(formula_error(code)),
+            (None, true) if counts_array_text && is_text(value) => Ok(Some(0.0)),
+            (None, true) => Ok(reference_number(value)),
+            (None, false) => Ok(cell_number(value)),
+        })?;
     }
-    statistic(&numbers)
+    apply(statistic, &numbers, ctx)
 }
 
-/// Makes room in `numbers` for the values of `view`.
-fn reserve(numbers: &mut Vec<f64>, view: &RangeView) -> Result<()> {
-    let count = usize::try_from(view.non_empty_count()).unwrap_or(usize::MAX);
+/// Makes room in `numbers` for `count` more.
+fn reserve(numbers: &mut Vec<f64>, count: u64) -> Result<()> {
     numbers
-        .try_reserve(count)
+        .try_reserve(usize::try_from(count).unwrap_or(usize::MAX))
         .map_err(|_| range_allocation_error())
 }
 
@@ -231,7 +229,7 @@ fn fn_devsq(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// GEOMEAN(number1, \[number2\], ...) - geometric mean of numbers above 0
 fn fn_geomean(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     of_numbers("GEOMEAN", args, ctx, |numbers| {
-        if numbers.is_empty() || numbers.iter().any(|&x| x <= 0.0) {
+        if numbers.is_empty() || numbers.stored().iter().any(|&x| x <= 0.0) {
             return error_result("#NUM!");
         }
         let count = numbers.len() as f64;
@@ -256,7 +254,7 @@ fn fn_harmean(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         if numbers.is_empty() {
             return error_result("#N/A");
         }
-        if numbers.iter().any(|&x| x <= 0.0) {
+        if numbers.stored().iter().any(|&x| x <= 0.0) {
             return error_result("#NUM!");
         }
         let reciprocals = sum(numbers.iter().map(|x| 1.0 / x));
@@ -266,7 +264,7 @@ fn fn_harmean(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// The sum of the `power`s of the distances from the mean in units of the
 /// standard deviation, or `None` when that is 0 or no finite number.
-fn standardized(numbers: &[f64], divisor: f64, power: fn(f64) -> f64) -> Option<f64> {
+fn standardized(numbers: &Numbers, divisor: f64, power: fn(f64) -> f64) -> Option<f64> {
     let mean = mean(numbers);
     let deviation = (squared_deviations(numbers) / divisor).sqrt();
     let is_usable = deviation > 0.0 && deviation.is_finite();
@@ -335,7 +333,7 @@ fn fn_averagea(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// MAXA(value1, \[value2\], ...) - largest value, 0 without any
 fn fn_maxa(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     of_values("MAXA", args, ctx, false, |numbers| {
-        let largest = numbers.iter().copied().reduce(f64::max);
+        let largest = numbers.stored().iter().copied().reduce(f64::max);
         Ok(CellValue::Number(largest.unwrap_or(0.0)))
     })
 }
@@ -343,7 +341,7 @@ fn fn_maxa(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// MINA(value1, \[value2\], ...) - smallest value, 0 without any
 fn fn_mina(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     of_values("MINA", args, ctx, false, |numbers| {
-        let smallest = numbers.iter().copied().reduce(f64::min);
+        let smallest = numbers.stored().iter().copied().reduce(f64::min);
         Ok(CellValue::Number(smallest.unwrap_or(0.0)))
     })
 }
@@ -351,7 +349,7 @@ fn fn_mina(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// The variance of a sample, or of a population. Excel subtracts the squared sum
 /// from the sum of squares, and takes the deviations from the mean when they are
 /// small. Both limits are derived from measured results.
-fn variance(numbers: &[f64], is_sample: bool) -> Option<f64> {
+pub(super) fn variance(numbers: &Numbers, is_sample: bool) -> Option<f64> {
     let n = numbers.len() as f64;
     let divisor = if is_sample { n - 1.0 } else { n };
     if divisor < 1.0 {
@@ -359,7 +357,11 @@ fn variance(numbers: &[f64], is_sample: bool) -> Option<f64> {
     }
     let deviations = squared_deviations(numbers);
     let squares = sum(numbers.iter().map(|x| x * x));
-    let total = sum(numbers.iter().copied());
+    if !squares.is_finite() {
+        // Excel adds the squares also where the deviations are small.
+        return Some(squares);
+    }
+    let total = sum(numbers.iter());
     let is_small = deviations <= MIN_DEVIATIONS * squares
         || deviations / divisor <= MIN_VARIANCE * (total / n).abs();
     if is_small {
@@ -372,26 +374,30 @@ fn variance(numbers: &[f64], is_sample: bool) -> Option<f64> {
     })
 }
 
-fn variance_result(numbers: &[f64], is_sample: bool, finish: fn(f64) -> f64) -> Result<CellValue> {
+fn variance_result(
+    numbers: &Numbers,
+    is_sample: bool,
+    finish: fn(f64) -> f64,
+) -> Result<CellValue> {
     match variance(numbers, is_sample) {
         Some(variance) => Ok(finite_number(finish(variance))),
         None => error_result("#DIV/0!"),
     }
 }
 
-fn var_of(numbers: &[f64]) -> Result<CellValue> {
+fn var_of(numbers: &Numbers) -> Result<CellValue> {
     variance_result(numbers, true, |variance| variance)
 }
 
-fn varp_of(numbers: &[f64]) -> Result<CellValue> {
+fn varp_of(numbers: &Numbers) -> Result<CellValue> {
     variance_result(numbers, false, |variance| variance)
 }
 
-fn stdev_of(numbers: &[f64]) -> Result<CellValue> {
+fn stdev_of(numbers: &Numbers) -> Result<CellValue> {
     variance_result(numbers, true, f64::sqrt)
 }
 
-fn stdevp_of(numbers: &[f64]) -> Result<CellValue> {
+fn stdevp_of(numbers: &Numbers) -> Result<CellValue> {
     variance_result(numbers, false, f64::sqrt)
 }
 
@@ -458,10 +464,16 @@ fn list_arg(arg: &Expr, ctx: &mut Evaluator) -> Result<RangeView> {
 
 /// The numbers at the same places of `first` and `second`, without the places
 /// where one of them has none. The first error value is returned as `Err`.
-fn number_pairs(first: &RangeView, second: &RangeView) -> Result<(Vec<f64>, Vec<f64>)> {
+fn number_pairs(
+    first: &RangeView,
+    second: &RangeView,
+    ctx: &Evaluator,
+) -> Result<(Numbers, Numbers)> {
+    ctx.charge_written_out(first.repeated_count().min(second.repeated_count()))?;
+    let count = first.non_empty_count().min(second.non_empty_count());
     let mut pairs = (Vec::new(), Vec::new());
-    reserve(&mut pairs.0, first)?;
-    reserve(&mut pairs.1, first)?;
+    reserve(&mut pairs.0, count)?;
+    reserve(&mut pairs.1, count)?;
     let mut left = first.non_empty().peekable();
     let mut right = second.non_empty().peekable();
     loop {
@@ -469,7 +481,7 @@ fn number_pairs(first: &RangeView, second: &RangeView) -> Result<(Vec<f64>, Vec<
             (Some((a, _)), Some((b, _))) => *a.min(b),
             (Some((a, _)), None) => *a,
             (None, Some((b, _))) => *b,
-            (None, None) => return Ok(pairs),
+            (None, None) => return Ok((pairs.0.into(), pairs.1.into())),
         };
         let x = left
             .next_if(|(at, _)| *at == offset)
@@ -488,25 +500,28 @@ fn number_pairs(first: &RangeView, second: &RangeView) -> Result<(Vec<f64>, Vec<
 }
 
 /// The two lists of CORREL and its relatives, of the same length.
-fn paired_args(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<(Vec<f64>, Vec<f64>)> {
+fn paired_args(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<(Numbers, Numbers)> {
     check_arg_count(name, args, 2, 2)?;
     let first = list_arg(&args[0], ctx)?;
     let second = list_arg(&args[1], ctx)?;
     if first.len() != second.len() {
         return Err(formula_error("#N/A"));
     }
-    number_pairs(&first, &second)
+    number_pairs(&first, &second, ctx)
 }
 
 /// The sum of the products of the deviations of `x` and `y` from their means.
-fn deviation_products(x: &[f64], y: &[f64]) -> f64 {
+fn deviation_products(x: &Numbers, y: &Numbers) -> f64 {
     let (mean_x, mean_y) = (mean(x), mean(y));
-    sum(x.iter().zip(y).map(|(x, y)| (x - mean_x) * (y - mean_y)))
+    sum(x
+        .iter()
+        .zip(y.iter())
+        .map(|(x, y)| (x - mean_x) * (y - mean_y)))
 }
 
 /// The correlation of `x` and `y` from sums that are divided by `divisor`:
 /// `None` without variation, and no number when a sum is not finite.
-fn correlation(x: &[f64], y: &[f64], divisor: f64) -> Option<f64> {
+fn correlation(x: &Numbers, y: &Numbers, divisor: f64) -> Option<f64> {
     let deviation = |numbers| (squared_deviations(numbers) / divisor).sqrt();
     let scale = deviation(x) * deviation(y);
     if scale.is_infinite() {
@@ -560,45 +575,43 @@ fn fn_covariance_s(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(finite_number(deviation_products(&x, &y) / (n - 1.0)))
 }
 
-/// The number at the 1-based `position` of the `sorted` numbers, between two of
-/// them in proportion; #NUM! before the first and after the last one.
-fn at_position(sorted: &[f64], position: f64) -> Result<CellValue> {
-    let last = sorted.len() as f64;
+/// The number at the 1-based `position` of the `numbers` in ascending order, between
+/// two of them in proportion; #NUM! before the first and after the last one.
+fn at_position(numbers: Numbers, position: f64) -> Result<CellValue> {
+    let last = numbers.len() as f64;
     if !(position >= 1.0 && position <= last) {
         return error_result("#NUM!");
     }
     let whole = position.trunc();
-    let index = whole as usize - 1;
-    let Some(&low) = sorted.get(index) else {
+    let Some((low, high)) = numbers.into_ranked(whole as u64 - 1)? else {
         return error_result("#NUM!");
     };
-    let high = sorted.get(index + 1).copied().unwrap_or(low);
+    let high = high.unwrap_or(low);
     Ok(finite_number(low + (position - whole) * (high - low)))
 }
 
 /// The number below which the part `k` of `numbers` lies. The parts 0 and 1 are
 /// the smallest and the largest number, or lie outside the numbers when
 /// `is_exclusive` is set.
-fn percentile(mut numbers: Vec<f64>, k: f64, is_exclusive: bool) -> Result<CellValue> {
+fn percentile(numbers: Numbers, k: f64, is_exclusive: bool) -> Result<CellValue> {
     if numbers.is_empty() || !(0.0..=1.0).contains(&k) {
         return error_result("#NUM!");
     }
-    sort(&mut numbers);
     let n = numbers.len() as f64;
     let position = if is_exclusive {
         k * (n + 1.0)
     } else {
         k * (n - 1.0) + 1.0
     };
-    at_position(&numbers, position)
+    at_position(numbers, position)
 }
 
 /// The last argument of PERCENTILE, QUARTILE, or TRIMMEAN, which is evaluated
 /// first, and the numbers of the first one.
-fn numbers_and_part(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<(Vec<f64>, f64)> {
+fn numbers_and_part(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<(Numbers, f64)> {
     check_arg_count(name, args, 2, 2)?;
     let part = ctx.eval_number(&args[1])?;
-    Ok((ctx.collect_numbers(&args[..1])?, part))
+    Ok((ctx.numbers(&args[..1])?, part))
 }
 
 /// PERCENTILE(array, k) - number below which the part k lies, from the smallest
@@ -637,21 +650,44 @@ fn fn_trimmean(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if numbers.is_empty() || !(0.0..1.0).contains(&percent) {
         return error_result("#NUM!");
     }
-    let excluded = (numbers.len() as f64 * percent / 2.0) as usize;
-    let mut order: Vec<usize> = Vec::new();
-    order
-        .try_reserve_exact(numbers.len())
-        .map_err(|_| range_allocation_error())?;
-    order.extend(0..numbers.len());
-    order.sort_unstable_by(|&a, &b| numbers[a].total_cmp(&numbers[b]).then(a.cmp(&b)));
-    let mut kept = order
-        .get(excluded..numbers.len().saturating_sub(excluded))
-        .unwrap_or_default()
-        .to_vec();
+    let count = numbers.len();
+    let excluded = (count as f64 * percent / 2.0) as u64;
+    let kept = count.saturating_sub(excluded.saturating_mul(2));
+    let mut limits = [0.0; 2];
+    for (limit, index) in limits.iter_mut().zip([excluded, excluded + kept - 1]) {
+        match numbers.try_clone()?.into_ranked(index)? {
+            Some((number, _)) => *limit = number,
+            None => return error_result("#NUM!"),
+        }
+    }
+    let [smallest, largest] = limits;
+    let count_below = |limit: f64| {
+        let numbers = numbers.occurrences();
+        let below = numbers.filter(|(number, _)| number.total_cmp(&limit).is_lt());
+        below.map(|(_, times)| times).sum::<u64>()
+    };
+    // Of the numbers equal to a limit the first ones count as smaller.
+    let mut excluded_equal = excluded.saturating_sub(count_below(smallest));
+    let mut kept_equal = (excluded + kept).saturating_sub(count_below(largest));
     // The numbers are added in the order of the argument.
-    kept.sort_unstable();
-    let total = sum(kept.iter().map(|&index| numbers[index]));
-    Ok(finite_number(total / kept.len() as f64))
+    let total = sum(numbers.iter().filter(|number| {
+        let is_after = match number.total_cmp(&smallest) {
+            Ordering::Equal if excluded_equal > 0 => {
+                excluded_equal -= 1;
+                false
+            }
+            order => order.is_ge(),
+        };
+        let is_before = match number.total_cmp(&largest) {
+            Ordering::Equal if kept_equal > 0 => {
+                kept_equal -= 1;
+                true
+            }
+            order => order.is_lt(),
+        };
+        is_after && is_before
+    }));
+    Ok(finite_number(total / kept as f64))
 }
 
 /// The part of the numbers below the second argument, cut after the digits that
@@ -668,10 +704,11 @@ fn percent_rank(
         None | Some(Expr::Missing) => DEFAULT_SIGNIFICANCE,
         Some(arg) => ctx.eval_number(arg)?.trunc(),
     };
-    let mut numbers = ctx.collect_numbers(&args[..1])?;
-    sort(&mut numbers);
-    let below = numbers.partition_point(|&number| number < x);
-    let Some(&next) = numbers.get(below) else {
+    let numbers = ctx.numbers(&args[..1])?;
+    let smaller = || numbers.occurrences().filter(|(number, _)| *number < x);
+    let below: u64 = smaller().map(|(_, times)| times).sum();
+    let others = numbers.stored().iter().filter(|number| **number >= x);
+    let Some(next) = others.copied().min_by(f64::total_cmp) else {
         return error_result("#N/A");
     };
     if below == 0 && next != x {
@@ -694,8 +731,9 @@ fn percent_rank(
         (0.0, n - 1.0)
     };
     let rank = below as f64 + first;
-    let part = match below.checked_sub(1).and_then(|index| numbers.get(index)) {
-        Some(&previous) if next != x => {
+    let previous = smaller().map(|(number, _)| number).max_by(f64::total_cmp);
+    let part = match previous {
+        Some(previous) if next != x => {
             let distance = (x - previous) / (next - previous);
             (rank - 1.0 + distance) / divisor
         }
@@ -731,11 +769,11 @@ fn rank(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<Option<(u64, u
         }
     };
     let (mut before, mut equal) = (0, 0);
-    for other in ctx.collect_numbers(&args[1..2])? {
+    for (other, times) in ctx.numbers(&args[1..2])?.occurrences() {
         if other == number {
-            equal += 1;
+            equal += times;
         } else if (other < number) == is_ascending {
-            before += 1;
+            before += times;
         }
     }
     Ok((equal > 0).then_some((before + 1, equal)))
@@ -838,37 +876,34 @@ fn modes(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<Vec<f64>> {
         }
         views.push(view);
     }
-    let mut numbers = Vec::new();
+    let mut numbers = Numbers::default();
     for view in &views {
-        reserve(&mut numbers, view)?;
-        for (_, value) in view.non_empty() {
-            if let Some(code) = error_code(value) {
-                return Err(formula_error(code));
-            }
-            numbers.extend(reference_number(value));
-        }
+        numbers.push_view(view, |value| match error_code(value) {
+            Some(code) => Err(formula_error(code)),
+            None => Ok(reference_number(value)),
+        })?;
     }
     // Adding 0 turns -0 into 0.
     let key_of = |number: f64| (number + 0.0).to_bits();
     let mut counts: HashMap<u64, u64> = HashMap::new();
-    counts
-        .try_reserve(numbers.len())
-        .map_err(|_| range_allocation_error())?;
-    for &number in &numbers {
-        *counts.entry(key_of(number)).or_default() += 1;
+    for (number, times) in numbers.occurrences() {
+        counts
+            .try_reserve(1)
+            .map_err(|_| range_allocation_error())?;
+        *counts.entry(key_of(number)).or_default() += times;
     }
     let most = counts.values().copied().max().unwrap_or(0);
     if most < 2 {
         return Err(formula_error("#N/A"));
     }
     // Removing the count keeps every number once.
-    numbers.retain(|&number| {
+    let first_places = numbers.stored().iter().copied().filter(|&number| {
         counts.get(&key_of(number)) == Some(&most) && {
             counts.remove(&key_of(number));
             true
         }
     });
-    Ok(numbers)
+    Ok(first_places.collect())
 }
 
 /// MODE.SNGL(number1, \[number2\], ...) - first of the most frequent numbers;
@@ -884,10 +919,8 @@ fn fn_mode_sngl(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn mode_mult(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<FormulaValue> {
     let modes = modes("MODE.MULT", args, ctx)?;
     let mut array = ctx.new_array(modes.len(), modes.len(), 1)?;
-    for (value, mode) in array.values_mut().iter_mut().zip(modes) {
-        *value = CellValue::Number(mode);
-    }
-    Ok(FormulaValue::Array(array))
+    array.extend(modes.into_iter().map(CellValue::Number))?;
+    array.finish().map(FormulaValue::Array)
 }
 
 /// PERMUT(number, number_chosen) - ordered selections without repetition
@@ -981,17 +1014,17 @@ fn fn_prob(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             return Ok(error);
         }
     }
-    let (values, probabilities) = number_pairs(&first, &second)?;
+    let (values, probabilities) = number_pairs(&first, &second, ctx)?;
     if values.is_empty() {
         return error_result("#DIV/0!");
     }
     // Excel does not check the single numbers, only their sum with 15 digits.
-    if snap15(sum(probabilities.iter().copied())) != 1.0 {
+    if snap15(sum(probabilities.iter())) != 1.0 {
         return error_result("#NUM!");
     }
     let chosen = values
         .iter()
-        .zip(&probabilities)
-        .filter(|(value, _)| (lower..=upper).contains(*value));
-    Ok(finite_number(sum(chosen.map(|(_, p)| *p))))
+        .zip(probabilities.iter())
+        .filter(|(value, _)| (lower..=upper).contains(value));
+    Ok(finite_number(sum(chosen.map(|(_, p)| p))))
 }

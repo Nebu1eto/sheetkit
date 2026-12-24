@@ -12,6 +12,7 @@
 mod support;
 
 use sheetkit_core::cell::CellValue;
+use sheetkit_core::formula::FormulaLimits;
 use sheetkit_core::workbook::Workbook;
 
 use support::excel::DataFile;
@@ -57,5 +58,48 @@ fn char_and_code_use_windows_1252() {
         let formula = format!("IFERROR(CODE(\"{other}\"),0)");
         let result = Workbook::new().evaluate_formula("Sheet1", &formula);
         assert!(result.is_err(), "{other:?} gave {result:?}");
+    }
+}
+
+/// Blank cells take the delimiters in turn, of which only the ones with characters cost
+/// work. Going through all of them at every blank cell takes 9 million steps here.
+#[test]
+fn textjoin_skips_empty_delimiters_between_blank_cells() {
+    let mut workbook = Workbook::new();
+    let mut delimiters = vec![""; 3_000];
+    delimiters[1_234] = "-";
+    delimiters[2_999] = "+";
+    for (row, delimiter) in delimiters.iter().enumerate() {
+        let (delimiter_cell, value_cell) = (format!("A{}", row + 1), format!("B{}", row * 2 + 1));
+        workbook
+            .set_cell_value("Sheet1", &delimiter_cell, *delimiter)
+            .unwrap();
+        workbook.set_cell_value("Sheet1", &value_cell, "x").unwrap();
+    }
+    for (rows, blank_rows) in [
+        (1_234, 0),
+        (1_235, 0),
+        (1_236, 7),
+        (6_000, 0),
+        (6_000, 9_000),
+    ] {
+        let mut expected = String::new();
+        for row in 0..rows + blank_rows {
+            if row > 0 {
+                expected.push_str(delimiters[(row - 1) % delimiters.len()]);
+            }
+            if row < 6_000 && row % 2 == 0 {
+                expected.push('x');
+            }
+        }
+        let formula = format!("TEXTJOIN(A1:A3000,FALSE,B1:B{})", rows + blank_rows);
+        let limits = FormulaLimits {
+            operation_evaluation_steps: 100_000,
+            ..FormulaLimits::default()
+        };
+        let result = workbook
+            .evaluate_formula_with_limits("Sheet1", &formula, limits)
+            .unwrap();
+        assert_eq!(result, CellValue::String(expected), "{formula}");
     }
 }

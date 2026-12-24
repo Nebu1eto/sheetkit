@@ -227,7 +227,7 @@ fn the_text_of_a_too_long_formula_is_not_available() {
 
 /// Excel shows it without braces, but how it shows such a formula was not measured.
 #[test]
-fn the_text_of_a_dynamic_array_is_kept() {
+fn the_text_of_a_dynamic_array_has_no_braces() {
     let dynamic = "<c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1\">SUM(1,2)</f><v>3</v></c>";
     let text = "<c r=\"B1\"><f>_xlfn.FORMULATEXT(A1)</f><v>8.5</v></c>";
     let cells = [
@@ -235,7 +235,8 @@ fn the_text_of_a_dynamic_array_is_kept() {
         ("D", "B1", text),
         ("D", "C1", "=_xlfn.ISFORMULA(A1)"),
     ];
-    assert_eq!(value_of(&cells, "B1"), CellValue::Number(8.5));
+    let shown = CellValue::String("=SUM(1,2)".to_string());
+    assert_eq!(value_of(&cells, "B1"), shown);
     assert_eq!(value_of(&cells, "C1"), CellValue::Bool(true));
 }
 

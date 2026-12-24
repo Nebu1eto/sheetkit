@@ -5,8 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fuzz_support::{
-    exercise_formula_input, exercise_transfer_input, exercise_worksheet_write_input,
-    exercise_xml_input, exercise_zip_input, materialize_seed, Outcome,
+    exercise_calculation, exercise_formula_input, exercise_transfer_input,
+    exercise_workbook_formula, exercise_worksheet_write_input, exercise_xml_input,
+    exercise_zip_input, materialize_seed, Outcome,
 };
 use sheetkit_core::cell::CellValue;
 use sheetkit_core::raw_transfer_write::{cells_to_raw_buffer, raw_buffer_to_cells};
@@ -32,6 +33,89 @@ fn canonical_security_corpus_replays_deterministically_without_panics() {
         );
         assert_canonical_outcome(target, &path, &first);
     }
+}
+
+/// The seeds of workbooks with broken formulas open, calculate, save, and open again.
+#[test]
+fn workbooks_with_broken_formulas_can_be_calculated() {
+    let recipes = corpus_files().into_iter().filter_map(|(_, path)| {
+        let recipe = fs::read_to_string(path).ok()?;
+        recipe.starts_with("recipe:zip:formulas:").then_some(recipe)
+    });
+    let recipes: Vec<_> = recipes.collect();
+    assert_eq!(recipes.len(), 6);
+    for recipe in recipes {
+        let package = materialize_seed(recipe.as_bytes());
+        assert!(package.starts_with(b"PK"), "{recipe}");
+        assert_eq!(
+            exercise_calculation(&package),
+            Outcome::Accepted,
+            "{recipe}"
+        );
+    }
+}
+
+/// What the seeds give in a workbook; `None` is a formula that is refused.
+#[test]
+fn hostile_formulas_give_errors_or_stop_at_a_limit() {
+    let number = |number: f64| Some(CellValue::Number(number));
+    let error = |code: &str| Some(CellValue::Error(code.to_string()));
+    let mut different = Vec::new();
+    for (name, expected) in [
+        ("arguments-255", number(255.0)),
+        ("arguments-256", error("#VALUE!")),
+        ("array-constant", number(-2499.0)),
+        ("array-constant-error", error("#N/A")),
+        ("array-constant-ragged", None),
+        ("expand-huge", error("#VALUE!")),
+        ("indirect-itself", error("#REF!")),
+        ("indirect-whole-sheet", number(1e300)),
+        ("lambda-as-value", error("#VALUE!")),
+        ("lambda-call", number(2.0)),
+        ("lambda-calls-itself", None),
+        ("lambda-nesting", number(31.0)),
+        ("let", number(2.0)),
+        ("let-doubling-text", number(32767.0)),
+        ("let-without-value", None),
+        ("makearray-huge", None),
+        ("mmult-huge", None),
+        ("names", error("#NAME?")),
+        ("offset-negative-size", error("#REF!")),
+        ("offset-overflow", error("#REF!")),
+        ("range-of-functions", number(44999.5)),
+        ("reduce-growing-array", error("#VALUE!")),
+        // Rows that an array holds once although it shows them many times.
+        ("repeated-rows-aggregate", error("#VALUE!")),
+        ("repeated-rows-aggregate-number", number(-30.0)),
+        ("repeated-rows-byrow", number(1800.0)),
+        // In an ordinary formula an operator inside LET takes one value.
+        ("repeated-rows-if-column", number(3.0)),
+        ("repeated-rows-index", number(7.0)),
+        ("repeated-rows-let", error("#REF!")),
+        ("repeated-rows-map", number(3600.0)),
+        ("repeated-rows-reduce", number(1800.0)),
+        ("repeated-rows-subtotal", number(-30.0)),
+        ("sequence-huge", None),
+        ("sheet-span", error("#REF!")),
+        ("single-chain", None),
+        ("spill-chain", None),
+        ("spill-indirect", error("#REF!")),
+        ("spill-reference", error("#REF!")),
+        ("surrogate-pair-cut", None),
+        ("table-reference", error("#REF!")),
+        ("union-and-intersection", number(45000.0)),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../security/fuzz-corpus/formula")
+            .join(format!("{name}.seed"));
+        let formula = materialize_seed(&fs::read(path).unwrap());
+        let formula = String::from_utf8(formula).unwrap();
+        let found = exercise_workbook_formula(&formula);
+        if found != expected {
+            different.push(format!("{name}: {found:?} instead of {expected:?}"));
+        }
+    }
+    assert!(different.is_empty(), "{}", different.join("\n"));
 }
 
 #[test]
@@ -102,11 +186,17 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
             0,
             "workbook_open",
             &[
+                "array-range-outside-grid.seed",
+                "array-range-reversed.seed",
+                "array-ranges-overlap.seed",
+                "dynamic-array-without-metadata.seed",
                 "entry-count-exact.seed",
                 "entry-count-over.seed",
                 "eocd-flood-64k.seed",
                 "minimal-workbook.seed",
                 "misleading-declared-size.seed",
+                "names-in-a-cycle.seed",
+                "table-with-broken-range.seed",
                 "zip64-sector-exact.seed",
                 "zip64-sector-over.seed",
             ][..],
@@ -132,21 +222,73 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
             2,
             "formula",
             &[
+                "arguments-255.seed",
+                "arguments-256.seed",
+                "array-constant-error.seed",
+                "array-constant-formula.seed",
+                "array-constant-nested.seed",
+                "array-constant-ragged.seed",
+                "array-constant-unclosed.seed",
+                "array-constant.seed",
                 "binary-chain-exact.seed",
                 "binary-chain-over.seed",
                 "column-out-of-range.seed",
+                "combining-characters.seed",
                 "countif-wildcard-column.seed",
                 "date-day-overflow.seed",
                 "depth-exact.seed",
                 "depth-over.seed",
                 "edate-month-overflow.seed",
+                "expand-huge.seed",
+                "indirect-itself.seed",
+                "indirect-whole-sheet.seed",
+                "lambda-as-value.seed",
+                "lambda-call.seed",
+                "lambda-calls-itself.seed",
+                "lambda-nesting-over.seed",
+                "lambda-nesting.seed",
+                "let-doubling-text.seed",
+                "let-without-value.seed",
+                "let.seed",
+                "makearray-huge.seed",
+                "mmult-huge.seed",
+                "names.seed",
                 "networkdays-holidays.seed",
                 "normal.seed",
+                "offset-negative-size.seed",
+                "offset-overflow.seed",
+                "randarray-huge.seed",
+                "range-of-functions.seed",
+                "reduce-growing-array.seed",
+                "repeated-rows-aggregate-number.seed",
+                "repeated-rows-aggregate.seed",
+                "repeated-rows-byrow.seed",
+                "repeated-rows-if-column.seed",
+                "repeated-rows-index.seed",
+                "repeated-rows-let.seed",
+                "repeated-rows-map.seed",
+                "repeated-rows-reduce.seed",
+                "repeated-rows-stack.seed",
+                "repeated-rows-subtotal.seed",
                 "replace-huge-count.seed",
                 "round-huge-digits.seed",
+                "sequence-huge.seed",
+                "sequence-nan-like.seed",
+                "sheet-span-quoted.seed",
+                "sheet-span.seed",
+                "single-chain.seed",
+                "spill-chain.seed",
+                "spill-indirect.seed",
+                "spill-reference.seed",
+                "spread-huge.seed",
+                "surrogate-pair-cut.seed",
+                "table-reference-unclosed.seed",
+                "table-reference.seed",
                 "text-fraction-huge-denominator.seed",
                 "text-fraction-huge-value.seed",
                 "text-multibyte-exponent.seed",
+                "textsplit-huge.seed",
+                "union-and-intersection.seed",
                 "whole-column-sum.seed",
                 "whole-row.seed",
                 "whole-sheet.seed",
@@ -215,7 +357,7 @@ fn corpus_files() -> Vec<(usize, PathBuf)> {
         files.extend(target_files.into_iter().map(|path| (target, path)));
     }
     let formula_seeds = files.iter().filter(|(target, _)| *target == 2).count();
-    assert_eq!(formula_seeds, 21, "formula corpus must include regressions");
+    assert_eq!(formula_seeds, 73, "formula corpus must include regressions");
     files
 }
 
@@ -295,7 +437,16 @@ fn assert_canonical_outcome(target: usize, path: &Path, outcomes: &[Outcome]) {
                 "{}",
                 path.display()
             ),
-            "depth-over.seed" | "binary-chain-over.seed" => {
+            "array-constant-formula.seed"
+            | "array-constant-nested.seed"
+            | "array-constant-ragged.seed"
+            | "array-constant-unclosed.seed"
+            | "binary-chain-over.seed"
+            | "depth-over.seed"
+            | "lambda-nesting-over.seed"
+            | "single-chain.seed"
+            | "spill-chain.seed"
+            | "table-reference-unclosed.seed" => {
                 assert_eq!(outcomes[0], Outcome::Rejected, "{}", path.display());
             }
             _ => assert_eq!(outcomes[0], Outcome::Accepted, "{}", path.display()),

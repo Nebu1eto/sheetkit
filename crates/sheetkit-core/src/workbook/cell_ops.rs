@@ -1,10 +1,12 @@
+use super::array_members::{MetadataSource, SpillWrites};
 use super::*;
 use crate::date_serial::{DateSerials, DateSystem};
+use crate::formula::filled_cells::{named_area, FilledCells};
 use crate::formula::parser::check_literal_exponents;
 use crate::formula::shared::{
     check_materialization, follower_group, follower_text, materialize_groups,
 };
-use crate::formula::stored_names::stored_formula;
+use crate::formula::stored_names::{has_nameless_reference, stored_formula, with_table_name};
 use crate::formula::FormulaBudget;
 use crate::utils::stored_error_code;
 use crate::utils::text_limits::{check_cell_text, check_cell_text_parts};
@@ -89,6 +91,13 @@ impl Workbook {
     /// one: a value, a formula, and [`CellValue::Empty`] return
     /// [`Error::InvalidArgument`]. A write to the first cell, which holds the formula,
     /// replaces it, and the other cells keep their values.
+    ///
+    /// The cells of a dynamic array can be written, as in Excel. A write to the first
+    /// one replaces the formula and clears the others. A write to another one stands in
+    /// the way of the result: the formula shows `#SPILL!`, which a file stores as
+    /// `#VALUE!`, and the rest is cleared, until [`calculate_all`](Self::calculate_all) finds
+    /// the cells empty again. Clearing such a cell while the formula fills it changes
+    /// nothing.
     pub fn set_cell_value(
         &mut self,
         sheet: &str,
@@ -118,16 +127,31 @@ impl Workbook {
         sheet_idx: usize,
         col: u32,
         row_num: u32,
-        value: CellValue,
+        mut value: CellValue,
     ) -> Result<()> {
         validate_stored_string(&value)?;
         validate_run_colors(&value, col, row_num)?;
         self.reject_streamed_mutation(sheet_idx)?;
+        if matches!(&value, CellValue::Formula { expr, .. } if has_nameless_reference(expr)) {
+            TableNames::new(self, sheet_idx).complete(col, row_num, &mut value)?;
+        }
         self.ensure_hydrated(sheet_idx)?;
 
         let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-        self.array_ranges.check_write(sheet_idx, ws, col, row_num)?;
+        let metadata = MetadataSource {
+            relationships: &self.workbook_rels,
+            parts: &self.unknown_parts,
+        };
+        let is_cleared = matches!(value, CellValue::Empty);
+        let spills =
+            self.array_ranges
+                .check_write(sheet_idx, ws, (col, row_num), is_cleared, &metadata)?;
+        let ignores_clearing =
+            |spills: &SpillWrites| is_cleared && spills.ignores_clearing(col, row_num);
+        if spills.as_deref().is_some_and(ignores_clearing) {
+            return Ok(());
+        }
         // Nothing below moves a row or a cell before the write.
         let position = CellPosition::find(ws, col, row_num);
         let current = position.cell(ws);
@@ -154,13 +178,19 @@ impl Workbook {
             }
         }
 
+        if let Some(spills) = spills.as_deref().filter(|spills| !spills.is_empty()) {
+            self.end_spills(sheet_idx, spills)?;
+        }
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-        if value == CellValue::Empty {
+        if is_cleared {
             let rows = &mut ws.sheet_data.rows;
             match (position.row, position.cell) {
                 (Err(idx), _) => rows.insert(idx, new_row(row_num)),
                 (Ok(row), Ok(idx)) => drop(rows[row].cells.remove(idx)),
                 (Ok(_), Err(_)) => {}
+            }
+            if let Some(spills) = spills {
+                spills.remove_blank_cells(ws);
             }
             return Ok(());
         }
@@ -169,7 +199,32 @@ impl Workbook {
         if let Some(style_id) = date_style {
             xml_cell.s = Some(style_id);
         }
+        if let Some(spills) = spills {
+            spills.remove_blank_cells(ws);
+        }
         Ok(())
+    }
+
+    /// The table that has the cell `(col, row)` if `formula` needs its name.
+    fn table_around(
+        &mut self,
+        sheet_idx: usize,
+        (col, row): (u32, u32),
+        formula: &str,
+    ) -> Result<Option<String>> {
+        if !has_nameless_reference(formula) {
+            return Ok(None);
+        }
+        TableNames::new(self, sheet_idx).around(col, row, formula)
+    }
+
+    /// Takes the values of the dynamic arrays that `spills` ends out of the sheet at
+    /// `sheet_idx`. No cell moves. The ranges of the sheet stay listed, because a search
+    /// in them looks at the formula, which has another range or is gone.
+    #[cold]
+    fn end_spills(&mut self, sheet_idx: usize, spills: &SpillWrites) -> Result<()> {
+        let ws = self.worksheet_mut_by_index(sheet_idx)?;
+        spills.end_arrays(ws)
     }
 
     /// The date system of the workbook, from `date1904` in its properties.
@@ -395,7 +450,11 @@ impl Workbook {
         budget.charge_mutation_cells(1)?;
         let formula_bytes = u64::try_from(formula.len()).unwrap_or(u64::MAX);
         budget.charge_mutation_input(formula_bytes)?;
-        let formula = match stored_formula(formula) {
+        let stored = match self.table_around(sheet_idx, (col, row_num), formula)? {
+            Some(table) => with_table_name(formula, &table),
+            None => stored_formula(formula),
+        };
+        let formula = match stored {
             Some(stored) => stored,
             None => fallible_formula_copy(formula)?,
         };
@@ -467,7 +526,10 @@ impl Workbook {
         let cumulative_input = input_bytes.saturating_mul(scan_count);
         budget.charge_mutation_input_total(cumulative_input)?;
         check_literal_exponents(formula)?;
-        let stored = stored_formula(formula);
+        let stored = match self.table_around(sheet_idx, (start_col, start_row), formula)? {
+            Some(table) => with_table_name(formula, &table),
+            None => stored_formula(formula),
+        };
         let formula = stored.as_deref().unwrap_or(formula);
 
         let mut cumulative_output = 0u64;
@@ -659,15 +721,17 @@ impl Workbook {
     fn set_cell_values_prevalidated(
         &mut self,
         sheet_idx: usize,
-        entries: Vec<(String, CellValue)>,
+        mut entries: Vec<(String, CellValue)>,
     ) -> Result<()> {
         self.ensure_hydrated(sheet_idx)?;
 
+        let mut tables = TableNames::new(self, sheet_idx);
         let mut coordinates = Vec::with_capacity(entries.len());
         let mut targets = CellTargets::with_capacity(entries.len());
-        for (cell, value) in &entries {
+        for (cell, value) in &mut entries {
             let (col, row_num) = cell_name_to_coordinates(cell)?;
             validate_run_colors(value, col, row_num)?;
+            tables.complete(col, row_num, value)?;
             coordinates.push((row_num, col));
             targets.add(row_num, col, value);
         }
@@ -703,7 +767,13 @@ impl Workbook {
 
         let date_system = self.date_system();
         let ws = self.worksheets[sheet_idx].1.get_mut().unwrap();
-        self.array_ranges.check_writes(sheet_idx, ws, &targets)?;
+        let metadata = MetadataSource {
+            relationships: &self.workbook_rels,
+            parts: &self.unknown_parts,
+        };
+        let spills = self
+            .array_ranges
+            .check_writes(sheet_idx, ws, &targets, &metadata)?;
         let sheet_rows = &ws.sheet_data.rows;
 
         let new_rows: Vec<Row> = targets
@@ -751,6 +821,9 @@ impl Workbook {
         }
         self.invalidate_streamed(sheet_idx);
         self.mark_sheet_dirty_keeping_groups(sheet_idx);
+        if !spills.is_empty() {
+            self.end_spills(sheet_idx, &spills)?;
+        }
 
         let sheet_rows = &mut self.worksheets[sheet_idx]
             .1
@@ -777,7 +850,7 @@ impl Workbook {
             let row = &mut sheet_rows[row_idx];
             let found = row.cells.binary_search_by_key(&col, |cell| cell.col);
             if value == CellValue::Empty {
-                if found.is_ok() {
+                if found.is_ok() && !spills.ignores_clearing(col, row_num) {
                     removed.insert((row_num, col));
                 }
                 continue;
@@ -812,6 +885,9 @@ impl Workbook {
                     pending.next_if_eq(&cell.col).is_none()
                 });
             }
+        }
+        if let Some(ws) = self.worksheets[sheet_idx].1.get_mut() {
+            spills.remove_blank_cells(ws);
         }
 
         self.note_written_formula(sheet_idx, names_a_sheet);
@@ -866,10 +942,12 @@ impl Workbook {
             limits.trust,
             true,
         )?;
-        for (row_num, row_values) in (start_row..).zip(&data) {
+        let mut tables = TableNames::new(self, sheet_idx);
+        for (row_num, row_values) in (start_row..).zip(&mut data) {
             for (col, value) in (start_col..).zip(row_values) {
                 validate_stored_string(value)?;
                 validate_run_colors(value, col, row_num)?;
+                tables.complete(col, row_num, value)?;
             }
         }
 
@@ -1087,6 +1165,78 @@ fn validate_finite_cell_value(value: &CellValue) -> Result<()> {
     }
 }
 
+/// The tables of a sheet, read when a formula has a reference without the name of one,
+/// such as `[@Qty]`.
+struct TableNames<'w> {
+    workbook: &'w mut Workbook,
+    sheet_idx: usize,
+    /// Whether a table was looked for. The names are listed for the second time, because
+    /// most writes ask only once.
+    was_asked: bool,
+    /// The names of the tables by their cells.
+    tables: Option<FilledCells<String>>,
+    /// Counts the formulas that [`complete`](Self::complete) makes longer.
+    budget: Option<FormulaBudget>,
+}
+
+impl<'w> TableNames<'w> {
+    fn new(workbook: &'w mut Workbook, sheet_idx: usize) -> Self {
+        TableNames {
+            workbook,
+            sheet_idx,
+            was_asked: false,
+            tables: None,
+            budget: None,
+        }
+    }
+
+    /// The table that has the cell `(col, row)` if `formula` needs its name.
+    fn around(&mut self, col: u32, row: u32, formula: &str) -> Result<Option<String>> {
+        if !has_nameless_reference(formula) {
+            return Ok(None);
+        }
+        if let Some(tables) = &self.tables {
+            return Ok(tables.find(col, row).map(|(_, name)| name.clone()));
+        }
+        // Kept by the workbook, so that the next write does not parse them again.
+        self.workbook.hydrate_tables()?;
+        let tables = self.workbook.tables.iter();
+        let mut tables = tables
+            .filter(|table| table.2 == self.sheet_idx)
+            .filter_map(|(_, table, _)| Some((named_area(&table.reference)?, table)));
+        if !std::mem::replace(&mut self.was_asked, true) {
+            let around = tables.find(|(area, _)| area.contains(col, row));
+            return Ok(around.map(|(_, table)| table.display_name.clone()));
+        }
+        let tables = tables.map(|(area, table)| (area, table.display_name.clone()));
+        let tables = self.tables.insert(FilledCells::new(tables.collect()));
+        Ok(tables.find(col, row).map(|(_, name)| name.clone()))
+    }
+
+    /// Writes the name of its table into the formula `value` of the cell `(col, row)`,
+    /// as Excel does.
+    fn complete(&mut self, col: u32, row: u32, value: &mut CellValue) -> Result<()> {
+        if let CellValue::Formula { expr, .. } = value {
+            if let Some(table) = self.around(col, row, expr)? {
+                if let Some(stored) = with_table_name(expr, &table) {
+                    let budget = match &self.budget {
+                        Some(budget) => budget,
+                        None => {
+                            let limits = self.workbook.default_formula_limits();
+                            let trust = self.workbook.trust();
+                            let budget = FormulaBudget::for_mutation_with_trust(limits, trust)?;
+                            self.budget.insert(budget)
+                        }
+                    };
+                    budget.charge_mutation_output(stored.len() as u64)?;
+                    *expr = stored;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Gives the functions in the formula of a caller the names that Excel stores.
 fn store_function_names(formula: &mut String) {
     if let Some(stored) = stored_formula(formula) {
@@ -1172,10 +1322,12 @@ pub(crate) fn value_to_xml_cell(
     // Clear previous values. The metadata records describe the old content (a
     // dynamic array formula, a rich value), so they go with it.
     xml_cell.t = CellTypeTag::None;
-    xml_cell.update_meta(|meta| {
-        meta.cm = 0;
-        meta.vm = 0;
-    });
+    if xml_cell.rare.is_some() {
+        xml_cell.update_meta(|meta| {
+            meta.cm = 0;
+            meta.vm = 0;
+        });
+    }
     xml_cell.v = None;
     xml_cell.f = None;
     xml_cell.is = None;

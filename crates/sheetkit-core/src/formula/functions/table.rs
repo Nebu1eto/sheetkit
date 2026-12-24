@@ -62,9 +62,16 @@ impl Parameter {
     /// The mode in which the argument is calculated in a call in `mode`.
     pub(crate) fn mode(self, mode: Mode) -> Mode {
         match self {
-            Self::Element | Self::Selector | Self::Passes | Self::Stops => mode.of_branch(),
+            Self::Element | Self::Selector => mode.of_element(),
+            Self::Passes => mode.of_branch(),
+            Self::Stops => mode.of_condition(),
             Self::Array | Self::ArrayTable => mode.of_array(),
-            _ => mode,
+            Self::Cells | Self::Table | Self::Whole => mode.of_several(),
+            Self::Value
+            | Self::FirstCell
+            | Self::NoReference
+            | Self::Reference
+            | Self::Position => mode.of_operand(),
         }
     }
 
@@ -148,6 +155,8 @@ pub(crate) struct Builtin {
     pub(crate) ranges: ScalarRange,
     /// Whether an error among the arguments is the result.
     pub(crate) errors: ErrorArguments,
+    /// Whether every call gives another result.
+    pub(crate) is_random: bool,
 }
 
 /// A function with the parameters `first`, and then `rest` again and again.
@@ -184,6 +193,7 @@ pub(super) const fn repeats(
         unions,
         ranges,
         errors: ErrorArguments::Propagate,
+        is_random: false,
     }
 }
 
@@ -216,6 +226,13 @@ fn no_single_value(_: &[Expr], _: &mut Evaluator) -> Result<CellValue> {
 impl Builtin {
     pub(super) const fn errors(self, errors: ErrorArguments) -> Self {
         Self { errors, ..self }
+    }
+
+    pub(super) const fn random(self) -> Self {
+        Self {
+            is_random: true,
+            ..self
+        }
     }
 
     pub(super) const fn unions(self, unions: Unions) -> Self {
@@ -340,7 +357,7 @@ pub(crate) fn builtin(name: &str) -> Option<Builtin> {
         "FLOOR" => repeats(math::fn_floor, &[], &[Value]),
         "SIGN" => repeats(math::fn_sign, &[], &[Value]),
         "RAND" => repeats(math::fn_rand, &[], &[Value]),
-        "RANDBETWEEN" => repeats(math::fn_randbetween, &[], &[NoReference]),
+        "RANDBETWEEN" => repeats(math::fn_randbetween, &[], &[NoReference]).random(),
         "PI" => repeats(math::fn_pi, &[], &[Value]),
         "LOG" => repeats(math::fn_log, &[], &[Value]),
         "LOG10" => repeats(math::fn_log10, &[], &[Value]),

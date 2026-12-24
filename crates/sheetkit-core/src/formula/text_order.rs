@@ -10,6 +10,7 @@
 //! characters among themselves, depends on the language of Excel, so they are
 //! ordered by code point after all other scripts.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 
 /// The characters with places of their own, in order. The rows of [`ACCENTED`]
@@ -327,9 +328,20 @@ const fn entry_index(c: u32) -> Option<usize> {
 /// 8-byte words are skipped whole; characters are folded only from the first
 /// place where the texts differ in more than ASCII case.
 pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
-    match first_difference(a, b) {
-        Difference::Ascii(order) => order,
-        Difference::Characters(start) => compare_folded(&a[start..], &b[start..]),
+    compare_text_counted(a, b).0
+}
+
+/// [`compare_text`] and the work that it took, in units of matching work.
+#[inline]
+pub(crate) fn compare_text_counted(a: &str, b: &str) -> (Ordering, u64) {
+    let (difference, equal_bytes) = first_difference(a, b);
+    let work = equal_bytes as u64 / BYTES_PER_UNIT;
+    match difference {
+        Difference::Ascii(order) => (order, work),
+        Difference::Characters(start) => {
+            let (order, steps) = compare_folded(&a[start..], &b[start..]);
+            (order, work.saturating_add(steps))
+        }
     }
 }
 
@@ -337,15 +349,34 @@ pub(crate) fn compare_text(a: &str, b: &str) -> Ordering {
 /// exact lookup of Excel needs. Unlike for [`compare_text`], one character
 /// never equals two: the sharp s is not "ss".
 ///
-/// Costs no more than [`compare_text`] and allocates nothing either.
-pub(crate) fn equal_by_character(a: &str, b: &str) -> bool {
-    match first_difference(a, b) {
-        Difference::Ascii(order) => order.is_eq(),
-        Difference::Characters(start) => a[start..]
-            .chars()
-            .map(fold_simple)
-            .eq(b[start..].chars().map(fold_simple)),
+/// Costs no more than [`compare_text`] and allocates nothing either. The work that it
+/// took is the second value.
+pub(crate) fn equal_by_character(a: &str, b: &str) -> (bool, u64) {
+    let (difference, equal_bytes) = first_difference(a, b);
+    let work = equal_bytes as u64 / BYTES_PER_UNIT;
+    match difference {
+        Difference::Ascii(order) => (order.is_eq(), work),
+        Difference::Characters(start) => {
+            let steps = Cell::new(0);
+            let is_equal = counted(a[start..].chars(), &steps)
+                .map(fold_simple)
+                .eq(b[start..].chars().map(fold_simple));
+            (is_equal, work.saturating_add(steps.get() * CHARACTER_WORK))
+        }
     }
+}
+
+/// The bytes of ASCII text that are compared for one unit of matching work.
+const BYTES_PER_UNIT: u64 = 8;
+/// The matching work of folding a character and finding its place, about 50 ns.
+const CHARACTER_WORK: u64 = 16;
+
+/// `characters`, which adds each one that is taken to `count`.
+fn counted<'c>(
+    characters: impl Iterator<Item = char> + 'c,
+    count: &'c Cell<u64>,
+) -> impl Iterator<Item = char> + 'c {
+    characters.inspect(|_| count.set(count.get() + 1))
 }
 
 /// Where two texts differ in more than ASCII case.
@@ -358,9 +389,9 @@ enum Difference {
     Characters(usize),
 }
 
-/// The first [`Difference`] of `a` and `b`.
+/// The first [`Difference`] of `a` and `b` and about how many bytes come before it.
 #[inline(always)]
-fn first_difference(a: &str, b: &str) -> Difference {
+fn first_difference(a: &str, b: &str) -> (Difference, usize) {
     let (left, right) = (a.as_bytes(), b.as_bytes());
     let common = left.len().min(right.len());
     let mut at = 0;
@@ -378,35 +409,48 @@ fn first_difference(a: &str, b: &str) -> Difference {
             }
             let (x, y) = (ASCII_SLOTS[usize::from(x)], ASCII_SLOTS[usize::from(y)]);
             if x != 0 && y != 0 {
-                return Difference::Ascii(x.cmp(&y));
+                return (Difference::Ascii(x.cmp(&y)), at);
             }
             // The bytes before `index` have the same character boundaries in
             // both texts.
             let start = (0..=index).rev().find(|&at| a.is_char_boundary(at));
-            return Difference::Characters(start.unwrap_or(0));
+            return (Difference::Characters(start.unwrap_or(0)), at);
         }
         at = end;
     }
-    Difference::Ascii(left.len().cmp(&right.len()))
+    (Difference::Ascii(left.len().cmp(&right.len())), common)
 }
 
 /// The order of [`compare_text`] for texts with characters outside ASCII: by the
 /// places of the characters, then by the accents, and then by code points, so that
-/// only equal texts are equal.
-fn compare_folded(a: &str, b: &str) -> Ordering {
-    fn elements(text: &str) -> impl Iterator<Item = u32> + '_ {
-        folded(text).flat_map(elements_of).filter(|&e| e != 0)
+/// only equal texts are equal. The second value is the matching work that it took.
+fn compare_folded(a: &str, b: &str) -> (Ordering, u64) {
+    fn elements<'t>(text: &'t str, steps: &'t Cell<u64>) -> impl Iterator<Item = u32> + 't {
+        let elements = counted(folded(text), steps).flat_map(elements_of);
+        elements.filter(|&e| e != 0)
     }
-    fn places(text: &str) -> impl Iterator<Item = u32> + '_ {
-        elements(text).filter(|&e| e >= FIRST_PLACE)
+    fn places<'t>(text: &'t str, steps: &'t Cell<u64>) -> impl Iterator<Item = u32> + 't {
+        elements(text, steps).filter(|&e| e >= FIRST_PLACE)
     }
-    fn accents(text: &str) -> impl Iterator<Item = u32> + '_ {
-        elements(text).map(|e| if e >= FIRST_PLACE { 0 } else { e })
+    fn accents<'t>(text: &'t str, steps: &'t Cell<u64>) -> impl Iterator<Item = u32> + 't {
+        elements(text, steps).map(|e| if e >= FIRST_PLACE { 0 } else { e })
     }
-    places(a)
-        .cmp(places(b))
-        .then_with(|| accents(a).cmp(accents(b)))
-        .then_with(|| folded(a).cmp(folded(b)))
+    // Characters that are equal in every respect decide nothing.
+    let mut characters = (a.chars(), b.chars());
+    let mut equal = 0;
+    let (a, b) = loop {
+        let rest = (characters.0.as_str(), characters.1.as_str());
+        match (characters.0.next(), characters.1.next()) {
+            (Some(x), Some(y)) if x == y || fold_character(x) == fold_character(y) => equal += 1,
+            _ => break rest,
+        }
+    };
+    let steps = &Cell::new(equal);
+    let order = places(a, steps)
+        .cmp(places(b, steps))
+        .then_with(|| accents(a, steps).cmp(accents(b, steps)))
+        .then_with(|| counted(folded(a), steps).cmp(counted(folded(b), steps)));
+    (order, steps.get().saturating_mul(CHARACTER_WORK))
 }
 
 /// The places and accents of a folded character in order; zeros do not count.
@@ -813,7 +857,7 @@ mod tests {
             let order = compare_text(&a, &b);
             assert_eq!(order, compare_text(&b, &a).reverse(), "{a:?} {b:?}");
             assert_eq!(order.is_eq(), folded(&a).eq(folded(&b)), "{a:?} {b:?}");
-            assert_eq!(order, compare_folded(&a, &b), "{a:?} {b:?}");
+            assert_eq!(order, compare_folded(&a, &b).0, "{a:?} {b:?}");
             if order.is_le() && compare_text(&b, &c).is_le() {
                 assert!(compare_text(&a, &c).is_le(), "{a:?} {b:?} {c:?}");
             }

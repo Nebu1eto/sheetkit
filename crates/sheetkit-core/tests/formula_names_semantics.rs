@@ -9,7 +9,7 @@ use sheetkit_core::formula::FormulaLimits;
 use sheetkit_core::workbook::Workbook;
 
 use support::excel::DataFile;
-use support::package::{part_text, with_parts};
+use support::package::{part_text, replaced_once, with_parts};
 
 /// The results of Excel.
 const EXCEL: DataFile = DataFile {
@@ -111,6 +111,77 @@ fn formula(text: &str) -> CellValue {
     }
 }
 
+/// SheetKit does not read other workbooks: a stored result stays, also inside IFERROR, and
+/// without one the formula has no result.
+#[test]
+fn names_of_other_workbooks_keep_a_stored_result() {
+    let formulas = [
+        "IFERROR([1]!Rate,123)",
+        "IFERROR('[1]D'!Rate,123)",
+        "IFERROR([Book.xlsx]!Rate,123)",
+        "IFERROR([1]Sheet1!A1,123)",
+        "IFERROR(SUM([1]!Sales[Qty]),123)",
+        "IFERROR(Other,123)",
+        "IFERROR(Cell*2,123)",
+        "IFERROR(SUM(Table),123)",
+        "IFERROR(Chain,123)",
+        "IFERROR(Other(1),123)",
+    ];
+    let names = [
+        ("Other", "[1]!Rate"),
+        ("Cell", "[1]Sheet1!$A$1"),
+        ("Table", "[1]!Sales[Qty]"),
+        ("Chain", "Other+1"),
+    ];
+    let mut book = Workbook::new();
+    for (text, row) in formulas.iter().zip(1..) {
+        let stored = CellValue::Formula {
+            expr: text.to_string(),
+            result: Some(Box::new(CellValue::Number(7.0))),
+        };
+        book.set_cell_value("Sheet1", &format!("A{row}"), stored)
+            .unwrap();
+        book.set_cell_value("Sheet1", &format!("B{row}"), formula(text))
+            .unwrap();
+    }
+    let mut book = with_names(&book, &names);
+    book.calculate_all().unwrap();
+    for (text, row) in formulas.iter().zip(1..) {
+        let kept = result(&book, "Sheet1", &format!("A{row}"));
+        assert_eq!(kept, CellValue::Number(7.0), "{text}");
+        let unknown = result(&book, "Sheet1", &format!("B{row}"));
+        assert_eq!(unknown, CellValue::Error("#VALUE!".to_string()), "{text}");
+        assert!(book.evaluate_formula("Sheet1", text).is_err(), "{text}");
+    }
+}
+
+/// Excel refuses such a file, so that only another program can have written it.
+#[test]
+fn a_subtotal_with_a_space_before_its_arguments_is_left_out_of_another_one() {
+    let mut book = Workbook::new();
+    for (cell, value) in [
+        ("A1", CellValue::Number(1.0)),
+        ("A2", CellValue::Number(2.0)),
+        ("A3", formula("SUBTOTAL(9,A1:A2)")),
+        ("A4", formula("SUBTOTAL(9,A1:A3)")),
+        ("A5", formula("AGGREGATE(9,0,A1:A3)")),
+    ] {
+        book.set_cell_value("Sheet1", cell, value).unwrap();
+    }
+    let part = "xl/worksheets/sheet1.xml";
+    let bytes = book.save_to_buffer().unwrap();
+    let bytes = replaced_once(&bytes, part, "(9,A1:A2)", " (9,A1:A2)");
+    let mut book = Workbook::open_from_buffer(&bytes).unwrap();
+    book.calculate_all().unwrap();
+    for cell in ["A3", "A4", "A5"] {
+        assert_eq!(
+            result(&book, "Sheet1", cell),
+            CellValue::Number(3.0),
+            "{cell}"
+        );
+    }
+}
+
 #[test]
 fn formulas_follow_the_cells_behind_names_and_sheet_spans() {
     let mut book = Workbook::new();
@@ -199,8 +270,9 @@ fn spans_over_many_sheets_stay_within_the_limits() {
     }
 }
 
+/// A limit is an error also for a formula with a stored result, which stays in the cell.
 #[test]
-fn a_formula_that_names_make_too_large_keeps_its_result() {
+fn a_formula_that_names_make_too_large_is_an_error() {
     let mut book = Workbook::new();
     book.set_cell_value("Sheet1", "A1", formula("Grow0"))
         .unwrap();
@@ -224,7 +296,7 @@ fn a_formula_that_names_make_too_large_keeps_its_result() {
     let sheet = "xl/worksheets/sheet1.xml";
     let xml = part_text(&bytes, sheet).replace("<f>Grow0</f>", "<f>Grow0</f><v>7</v>");
     let mut stored = Workbook::open_from_buffer(&with_parts(&bytes, &[(sheet, xml)])).unwrap();
-    stored.calculate_all().unwrap();
+    let error = stored.calculate_all().unwrap_err();
+    assert!(matches!(error, Error::ResourceLimitExceeded(_)), "{error}");
     assert_eq!(result(&stored, "Sheet1", "A1"), CellValue::Number(7.0));
-    assert_eq!(result(&stored, "Sheet1", "A2"), CellValue::Number(2.0));
 }

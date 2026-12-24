@@ -43,10 +43,27 @@ use crate::utils::constants::MAX_ROWS;
 ///
 /// # Errors
 ///
-/// Returns an error if the formula string cannot be parsed.
+/// Returns an error if the formula string cannot be parsed, or if operators and
+/// parentheses nest more than 1,024 levels in the expression, which is more than
+/// [`evaluate`](super::evaluate) calculates.
 pub fn parse_formula(input: &str) -> Result<Expr> {
-    let budget = FormulaBudget::for_parse(FormulaLimits::secure_default())?;
-    parse_formula_with_budget(input, &budget)
+    /// The caller copies, compares, and drops the tree with one call for each level.
+    const MAX_LEVELS: u64 = 1_024;
+    let limits = FormulaLimits::secure_default();
+    let expr = parse_formula_with_budget(input, &FormulaBudget::for_parse(limits)?)?;
+    // Each level takes at least one byte.
+    if input.len() as u64 > MAX_LEVELS {
+        let limits = FormulaLimits {
+            per_formula_binary_chain_depth: MAX_LEVELS,
+            ..limits
+        };
+        let budget = FormulaBudget::for_parse(limits)?;
+        if let Err(error) = budget.check_binary_chain(expr.levels()) {
+            expr.release();
+            return Err(error);
+        }
+    }
+    Ok(expr)
 }
 
 /// Parse a formula while charging an existing operation budget.
@@ -734,14 +751,7 @@ impl<'a> ExprState<'a> {
     /// binds tighter than `%` next to the primary.
     fn finish_operand<'i>(&self, input: &'i str, primary: Expr) -> (&'i str, Expr) {
         let mut input = input;
-        let mut result = primary;
-        let mut prefixes = self.prefixes;
-        if !prefixes.is_empty() {
-            while let Some(rest) = prefixes.trim_end().strip_suffix('@') {
-                prefixes = rest;
-                result = stored_call(SINGLE, result);
-            }
-        }
+        let (prefixes, mut result) = apply_single(self.prefixes, primary);
         while let Some(rest) = trim_multispace(input).strip_prefix('%') {
             input = trim_multispace(rest);
             result = Expr::UnaryOp {
@@ -800,6 +810,16 @@ impl<'a> ExprState<'a> {
             None => (input, primary),
         };
         if let Some((after_op, op)) = parse_reference_op(rest, self.is_argument) {
+            let mut primary = primary;
+            // Excel reads (@A1:B2,C3) as ((@A1:B2),C3).
+            if op == ReferenceOperator::Union && self.prefixes.contains('@') {
+                while pending.len() > self.base
+                    && matches!(pending.last(), Some((_, Operator::Reference(_))))
+                {
+                    primary = reduce_top(pending, primary);
+                }
+                (self.prefixes, primary) = apply_single(self.prefixes, primary);
+            }
             self.push_operator(pending, primary, Operator::Reference(op), rest);
             self.joins_reference = true;
             return Reference::Open(Step::Operand(after_op));
@@ -856,6 +876,19 @@ impl<'a> ExprState<'a> {
         }
         value
     }
+}
+
+/// Applies the `@` at the end of `prefixes` to `operand`, and returns the prefixes
+/// before them.
+#[inline]
+fn apply_single(mut prefixes: &str, mut operand: Expr) -> (&str, Expr) {
+    if !prefixes.is_empty() {
+        while let Some(rest) = prefixes.trim_end().strip_suffix('@') {
+            prefixes = rest;
+            operand = stored_call(SINGLE, operand);
+        }
+    }
+    (prefixes, operand)
 }
 
 /// What [`ExprState::read_reference`] found.
@@ -1535,7 +1568,7 @@ fn not_alnum_or_underscore(input: &str) -> IResult<&str, ()> {
 /// columns, or name behind a `#REF!` that stands for a deleted sheet are part
 /// of it.
 fn parse_error_literal(input: &str) -> IResult<&str, Expr> {
-    let (mut input, err) = alt((
+    let (input, err) = alt((
         tag("#DIV/0!"),
         tag("#VALUE!"),
         tag("#REF!"),
@@ -1544,13 +1577,29 @@ fn parse_error_literal(input: &str) -> IResult<&str, Expr> {
         tag("#NULL!"),
         tag("#N/A"),
     ))(input)?;
-    if err == "#REF!" && input.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
-        let on_deleted_sheet = alt((parse_cell_ref_or_range, parse_line_range, parse_name))(input);
-        if let Ok((rest, _)) = on_deleted_sheet {
+    let rest = match err {
+        "#REF!" => after_deleted_sheet(input),
+        _ => input,
+    };
+    Ok((rest, Expr::Error(err.to_string())))
+}
+
+/// The input behind the cells, rows, columns, or name with which `input`, the
+/// text after `#REF!`, goes on, or `input` when none of them follows.
+fn after_deleted_sheet(mut input: &str) -> &str {
+    while input.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) {
+        // `Sheet1!#REF!` goes on in the same way. [`parse_name`] reads it by
+        // calling this function, which text that repeats it would nest thousands
+        // of times.
+        let after_word = input.trim_start_matches(is_unquoted_sheet_name_char);
+        if let Some(rest) = after_word.strip_prefix("!#REF!") {
             input = rest;
+            continue;
         }
+        let reference = alt((parse_cell_ref_or_range, parse_line_range, parse_name))(input);
+        return reference.map_or(input, |(rest, _)| rest);
     }
-    Ok((input, Expr::Error(err.to_string())))
+    input
 }
 
 /// Parse a cell reference (possibly with a sheet prefix) or a range (A1:B10).
@@ -1558,7 +1607,10 @@ fn parse_cell_ref_or_range(input: &str) -> IResult<&str, Expr> {
     let (input, first) = parse_single_cell_ref(input)?;
     // A colon before anything but a cell is a range operator.
     if let Some(Ok((input, second))) = input.strip_prefix(':').map(parse_single_cell_ref) {
-        return Ok((input, range_on_sheets(first, second)));
+        // Excel reads P!A1:C1# as (P!A1:C1)#, but P!A1:P!C1# as P!A1:(P!C1#).
+        if second.sheet.is_none() || !input.starts_with('#') {
+            return Ok((input, range_on_sheets(first, second)));
+        }
     }
     if names_several_sheets(&first) {
         let last = CellReference {
@@ -1670,6 +1722,11 @@ fn is_name_char(ch: char) -> bool {
 /// [`opened_arguments`] calls.
 fn parse_name(input: &str) -> IResult<&str, Expr> {
     let (name, sheet) = opt(parse_sheet_prefix)(input)?;
+    // What a name such as `'[1]Sheet1'!Rate` of another workbook stands for is not
+    // known, and no error value may take its place.
+    if sheet.as_ref().is_some_and(|sheet| sheet.contains('[')) {
+        return Err(reference_error(name));
+    }
     if sheet.is_some() && name.starts_with("#REF!") {
         return parse_error_literal(name);
     }
@@ -1697,15 +1754,10 @@ fn parse_name(input: &str) -> IResult<&str, Expr> {
 }
 
 /// Parse a primary that starts with `[`: a structured reference to the table
-/// around the formula, or a name behind the number of its workbook, as in
-/// `[0]!Rate`, where 0 is the workbook of the formula.
+/// around the formula, or a name behind `[0]!`, which is the workbook of the
+/// formula. A name of another workbook, as in `[1]!Rate`, has no tree.
 fn parse_brackets(input: &str) -> IResult<&str, Expr> {
-    let after_number = input
-        .strip_prefix('[')
-        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
-        .and_then(|rest| rest.strip_prefix("]!"));
-    if let Some(name) = after_number {
+    if let Some(name) = input.strip_prefix("[0]!") {
         let rest = name.trim_start_matches(is_name_char);
         let is_name = name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\\'));
         if !is_name || rest.starts_with(['!', '[']) {
@@ -4058,6 +4110,14 @@ mod tests {
             "[]!Rate",
             "[0]!2",
             "[0]!Sales[Qty]",
+            "[1]!Rate",
+            "[1]!Name(2)",
+            "[1]!Sales[Qty]",
+            "[Book.xlsx]!Rate",
+            "IFERROR([1]!Rate,1)",
+            "'[1]D'!Rate",
+            "'[1]D'!Name(2)",
+            "'[Book.xlsx]D'!#REF!",
         ] {
             assert!(parse_formula(refused).is_err(), "{refused}");
             assert_primary_dispatch_matches(refused);
@@ -4098,7 +4158,7 @@ mod tests {
             ("A1:Sales[Qty]", "<A1 : Sales[Data Qty..Qty]>"),
             ("Sales[Qty] A2:C2", "<Sales[Data Qty..Qty] & A2:C2>"),
             ("[0]!Rate*2", "([0]!Rate Mul 2)"),
-            ("[1]!Name(2)", "{[1]!Name}(2)"),
+            ("[0]!Name(2)", "{[0]!Name}(2)"),
             ("\\a?b.c+x\\y", "(\\a?b.c Add x\\y)"),
             (
                 "#REF!$A$1+#REF!B2:C3+#REF!Rate",

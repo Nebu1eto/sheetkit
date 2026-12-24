@@ -82,7 +82,7 @@ fn over_long_code_from_a_file_formats_as_general() {
 }
 
 #[test]
-fn text_function_with_concatenated_over_long_code_formats_as_general() {
+fn text_function_with_concatenated_over_long_code_is_a_value_error() {
     let mut wb = Workbook::new();
     wb.set_cell_formula(
         "Sheet1",
@@ -97,7 +97,7 @@ fn text_function_with_concatenated_over_long_code_formats_as_general() {
         CellValue::Formula {
             result: Some(result),
             ..
-        } => assert_eq!(*result, CellValue::String("1.5".to_string())),
+        } => assert_eq!(*result, CellValue::Error("#VALUE!".to_string())),
         other => panic!("expected a calculated formula, got {other:?}"),
     }
 }

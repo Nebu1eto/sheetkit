@@ -569,7 +569,7 @@ impl<'s, S: WorksheetSink> Writer<'s, S> {
             None | Some("") => self.buffer.push_str("/>"),
             Some(value) => {
                 self.buffer.push('>');
-                push_escaped(&mut self.buffer, value, self.text);
+                push_escaped(&mut self.buffer, &crate::xstring::encode(value), self.text);
                 self.buffer.push_str("</f>");
             }
         }

@@ -8,7 +8,7 @@ use sheetkit_core::table::{TableColumn, TableConfig};
 use sheetkit_core::utils::cell_ref::{cell_name_to_coordinates, column_number_to_name};
 use sheetkit_core::workbook::Workbook;
 
-use super::package::{part_text, with_part};
+use super::package::{part_text, with_part, with_parts};
 
 /// Pairs of a cell and the text of its value, written as in a data file; a formula
 /// begins with an equals sign.
@@ -33,9 +33,22 @@ pub struct Section {
     pub names: Vec<(String, String, Option<String>)>,
     /// Tables: the sheet, and the table.
     pub tables: Vec<(String, TableConfig)>,
+    pub arrays: Vec<StoredArray>,
     /// Rows that are hidden: the sheet, and the row.
     pub hidden_rows: Vec<(String, u32)>,
     pub cases: Vec<Case>,
+}
+
+/// An array formula among the cells that a section lists.
+pub struct StoredArray {
+    pub sheet: String,
+    pub cell: String,
+    pub range: String,
+    pub formula: String,
+    /// The stored result of the first cell.
+    pub value: String,
+    /// Whether Excel fits the range to the result.
+    pub is_dynamic: bool,
 }
 
 /// A formula and Excel's result.
@@ -66,6 +79,22 @@ pub enum Expected {
 /// The stored result that a formula has before the calculation.
 const STORED: &str = "987654.321";
 
+/// The number that a cell holds until its array formula takes the place.
+const PLACEHOLDER: &str = "987654";
+
+/// The cell metadata that Excel stores for dynamic arrays.
+const METADATA: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+    r#"xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">"#,
+    r#"<metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" "#,
+    r#"cellMeta="1"/></metadataTypes><futureMetadata name="XLDAPR" count="1"><bk><extLst>"#,
+    r#"<ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}">"#,
+    r#"<xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk>"#,
+    r#"</futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata>"#,
+    r#"</metadata>"#
+);
+
 /// The value that `text` stands for in a data file.
 fn value(text: &str) -> CellValue {
     match text {
@@ -93,6 +122,53 @@ fn is_same(ours: &CellValue, text: &str, tolerance: f64) -> bool {
         }
         (ours, excel) => *ours == excel,
     }
+}
+
+/// Whether `ours` is the text of the complex number `text` but for the last digits, which
+/// depend on the mathematical functions of the platform.
+fn is_same_complex(ours: &CellValue, text: &str) -> bool {
+    let (CellValue::String(ours), CellValue::String(excel)) = (ours, value(text)) else {
+        return false;
+    };
+    let ((ours, our_rest), (excel, rest)) = (numbers_and_rest(ours), numbers_and_rest(&excel));
+    let is_near = |(ours, excel): (&f64, &f64)| (ours - excel).abs() <= 4e-14 * excel + 4e-16;
+    our_rest == rest && ours.iter().zip(&excel).all(is_near)
+}
+
+/// What an array formula with `formula` leaves in one cell of the sheet C, from
+/// `evaluate_formula_array`.
+fn array_element(workbook: &Workbook, formula: &str) -> CellValue {
+    let rows = workbook.evaluate_formula_array("C", formula);
+    let rows = rows.unwrap_or_else(|error| panic!("{formula}: {error}"));
+    match &rows[0][0] {
+        CellValue::Empty => CellValue::Number(0.0),
+        // A file cannot hold these codes.
+        CellValue::Error(code) if ["#CALC!", "#SPILL!"].contains(&code.as_str()) => {
+            CellValue::Error("#VALUE!".to_string())
+        }
+        value => value.clone(),
+    }
+}
+
+/// The numbers without a sign in `text`, and the text with `#` in the place of each.
+fn numbers_and_rest(text: &str) -> (Vec<f64>, String) {
+    let (mut numbers, mut rest, mut number) = (Vec::new(), String::new(), String::new());
+    for ch in text.chars().chain(['\n']) {
+        let is_exponent = !number.is_empty() && (ch == 'E' || number.ends_with('E'));
+        if is_exponent || ch.is_ascii_digit() || ch == '.' {
+            number.push(ch);
+            continue;
+        }
+        if let Ok(parsed) = number.parse() {
+            numbers.push(parsed);
+            rest.push('#');
+        } else {
+            rest.push_str(&number);
+        }
+        number.clear();
+        rest.push(ch);
+    }
+    (numbers, rest)
 }
 
 fn escaped(text: &str) -> String {
@@ -137,6 +213,19 @@ fn table(fields: &[String]) -> (String, TableConfig) {
         ..TableConfig::default()
     };
     (sheet, config)
+}
+
+/// The array formula of a row `Y`, a dynamic array, or `L`, any other one.
+fn stored_array(fields: &[String]) -> StoredArray {
+    let (sheet, cell) = sheet_and_cell(&fields[1]);
+    StoredArray {
+        sheet,
+        cell,
+        range: fields[2].clone(),
+        formula: fields[3].clone(),
+        value: fields.get(4).map_or("0", String::as_str).to_string(),
+        is_dynamic: fields[0] == "Y",
+    }
 }
 
 fn case(line: usize, fields: &[String]) -> Case {
@@ -200,6 +289,7 @@ impl DataFile {
                     section.names.push((name, text, fields.get(3).cloned()));
                 }
                 "T" => section.tables.push(table(&fields)),
+                "L" | "Y" => section.arrays.push(stored_array(&fields)),
                 _ if is_wanted => section.cases.push(case(index + 1, &fields)),
                 _ => {}
             }
@@ -217,23 +307,72 @@ impl DataFile {
 
     /// [`DataFile::check`] with the formulas on the sheet C of `workbook`.
     pub fn check_in(&self, workbook: Workbook, section: &str, tolerance: f64) {
-        self.compare(workbook, section, tolerance, Some(STORED));
+        self.compare(workbook, section, Some(STORED), |ours, excel| {
+            is_same(ours, excel, tolerance)
+        });
     }
 
     /// [`DataFile::check`] for formulas without a stored result. Those that would keep
     /// it have to give Excel's result.
     pub fn check_without_stored_results(&self, section: &str, tolerance: f64) {
         let workbook = self.section(section).workbook();
-        self.compare(workbook, section, tolerance, None);
+        self.compare(workbook, section, None, |ours, excel| {
+            is_same(ours, excel, tolerance)
+        });
     }
 
-    fn compare(&self, workbook: Workbook, section: &str, tolerance: f64, stored: Option<&str>) {
+    /// [`DataFile::check`] for functions that give complex numbers as texts, which may
+    /// differ in their last digits.
+    pub fn check_complex(&self, section: &str, tolerance: f64) {
+        let workbook = self.section(section).workbook();
+        self.compare(workbook, section, Some(STORED), |ours, excel| {
+            is_same(ours, excel, tolerance) || is_same_complex(ours, excel)
+        });
+    }
+
+    /// Whether `case` is a calculated array formula in one cell that gives the same in
+    /// every cell, so that `evaluate_formula_array` has to give it too.
+    fn is_for_one_cell(&self, case: &Case) -> bool {
+        const ABOUT_CELLS: [&str; 4] = [
+            "names_semantics.tsv",
+            "reference.tsv",
+            "reference_info.tsv",
+            "spill_operators.tsv",
+        ];
+        let is_calculated = !matches!(case.expected, Expected::Kept);
+        let is_about_cell = ABOUT_CELLS.contains(&self.name)
+            || ["ROW()", "COLUMN()"]
+                .iter()
+                .any(|call| case.formula.contains(call));
+        case.mode == 'a' && (case.height, case.width) == (1, 1) && is_calculated && !is_about_cell
+    }
+
+    fn compare(
+        &self,
+        workbook: Workbook,
+        section: &str,
+        stored: Option<&str>,
+        is_same: impl Fn(&CellValue, &str) -> bool,
+    ) {
         let cases = self.section(section).cases;
         assert!(!cases.is_empty(), "{section} of {} is empty", self.name);
         let (mut workbook, first_cells) = with_cases(workbook, &cases, stored);
         workbook.calculate_all().unwrap();
 
         let mut different = Vec::new();
+        for case in cases.iter().filter(|case| self.is_for_one_cell(case)) {
+            let result = array_element(&workbook, &case.formula);
+            let expected = match &case.expected {
+                Expected::Known(ours) => ours,
+                _ => &case.excel,
+            };
+            if !is_same(&result, expected) {
+                different.push(format!(
+                    "{}:{}: evaluate_formula_array of {} | expected {expected} | SheetKit {result:?}",
+                    self.name, case.line, case.formula
+                ));
+            }
+        }
         for (case, (first_col, first_row)) in cases.iter().zip(first_cells) {
             let expected = match (&case.expected, stored) {
                 (Expected::Known(ours), _) => results(case, ours),
@@ -249,7 +388,7 @@ impl DataFile {
                     value => value,
                 };
                 let expected = expected[row][col];
-                if !is_same(&result, expected, tolerance) {
+                if !is_same(&result, expected) {
                     different.push(format!(
                         "{}:{}: {} {} at {row},{col} | expected {expected} | SheetKit {result:?}",
                         self.name, case.line, case.mode, case.formula
@@ -280,6 +419,13 @@ impl Section {
         for (sheet, config) in &self.tables {
             workbook.add_table(sheet, config).unwrap();
         }
+        for array in &self.arrays {
+            let number = value(PLACEHOLDER);
+            workbook
+                .set_cell_value(&array.sheet, &array.cell, number)
+                .unwrap();
+        }
+        let workbook = self.with_arrays(workbook);
         if self.names.is_empty() {
             return workbook;
         }
@@ -293,6 +439,54 @@ impl Section {
         );
         assert_ne!(named, xml, "the workbook lists no sheets");
         Workbook::open_from_buffer(&with_part(&bytes, part, named)).unwrap()
+    }
+
+    /// `workbook` with the array formulas in the cells that hold [`PLACEHOLDER`].
+    fn with_arrays(&self, workbook: Workbook) -> Workbook {
+        if self.arrays.is_empty() {
+            return workbook;
+        }
+        let bytes = workbook.save_to_buffer().unwrap();
+        let end = |part: &str, tag: &str, added: &str| {
+            let text = part_text(&bytes, part).replace(tag, &format!("{added}{tag}"));
+            (part.to_string(), text)
+        };
+        let mut replaced = vec![
+            ("xl/metadata.xml".to_string(), METADATA.to_string()),
+            end(
+                "xl/_rels/workbook.xml.rels",
+                "</Relationships>",
+                r#"<Relationship Id="rIdMetadata" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>"#,
+            ),
+            end(
+                "[Content_Types].xml",
+                "</Types>",
+                r#"<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/>"#,
+            ),
+        ];
+        for (index, sheet) in workbook.sheet_names().iter().enumerate() {
+            let part = format!("xl/worksheets/sheet{}.xml", index + 1);
+            let mut xml = part_text(&bytes, &part);
+            for array in self.arrays.iter().filter(|array| array.sheet == *sheet) {
+                let cell = &array.cell;
+                let number = format!("<c r=\"{cell}\"><v>{PLACEHOLDER}</v></c>");
+                let metadata = if array.is_dynamic { " cm=\"1\"" } else { "" };
+                let formula = format!(
+                    "<c r=\"{cell}\"{metadata}><f t=\"array\" ref=\"{}\">{}</f><v>{}</v></c>",
+                    array.range,
+                    escaped(&array.formula),
+                    array.value
+                );
+                assert!(xml.contains(&number), "{cell} is not in {xml}");
+                xml = xml.replace(&number, &formula);
+            }
+            replaced.push((part, xml));
+        }
+        let replaced: Vec<_> = replaced
+            .iter()
+            .map(|(part, text)| (part.as_str(), text.clone()))
+            .collect();
+        Workbook::open_from_buffer(&with_parts(&bytes, &replaced)).unwrap()
     }
 
     fn name_xml(&self, (name, text, sheet): &(String, String, Option<String>)) -> String {

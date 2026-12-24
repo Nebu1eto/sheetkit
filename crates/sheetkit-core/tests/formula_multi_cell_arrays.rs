@@ -709,6 +709,7 @@ fn results_beyond_the_array_limit_of_one_formula_live_until_they_are_written() {
 #[test]
 fn every_cell_shows_what_excel_shows() {
     EXCEL.check("cases", 0.0);
+    EXCEL.check("index_numbers", 0.0);
 }
 
 /// Gives a text that Excel cuts in the middle of a character. SheetKit has no value for

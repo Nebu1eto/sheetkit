@@ -277,7 +277,7 @@ pub(crate) fn table_xml_to_info(table_xml: &TableXml) -> TableInfo {
     }
 }
 
-fn table_range_bounds(range: &str) -> Result<(u32, u32, u32, u32)> {
+pub(crate) fn table_range_bounds(range: &str) -> Result<(u32, u32, u32, u32)> {
     let mut cells = range.split(':');
     let start = cells.next().unwrap_or_default();
     let end = cells.next().unwrap_or(start);

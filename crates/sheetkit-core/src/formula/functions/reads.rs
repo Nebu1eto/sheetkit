@@ -3,6 +3,7 @@
 
 use crate::formula::ast::{CellReference, Expr, ReferenceOperator, UnaryOperator};
 use crate::formula::eval::{range_area, CellArea};
+use crate::formula::filled_cells::intersection;
 use crate::formula::functions::lookup::{index_arguments, indexes_range, selected_positions};
 use crate::formula::functions::reference::moved_lines;
 use crate::formula::functions::{
@@ -107,6 +108,9 @@ fn push_position<'e>(arg: &'e Expr, reads: &mut Vec<ArgumentRead<'e>>) {
             stack.extend([&**right, &**left]);
         } else if Selection::of_index(arg).is_some() || Selection::of_reference(arg).is_some() {
             push_index_numbers(arg, reads);
+        } else if let Some(args) = index_arguments(arg) {
+            reads.extend(args[1..].iter().map(ArgumentRead::Value));
+            stack.push(&args[0]);
         } else {
             reads.push(ArgumentRead::Value(arg));
         }
@@ -118,7 +122,9 @@ fn push_position<'e>(arg: &'e Expr, reads: &mut Vec<ArgumentRead<'e>>) {
 /// The cells of a range between calculated references are only those that the
 /// formula tells: the range that holds every cell which its ends may be. An
 /// end that is no reference and no such call of INDEX or OFFSET is read as a
-/// value, and the cells between are found when they are read.
+/// value, and the cells between are found when they are read. An intersection
+/// reads the shared cells only. When the formula does not tell them, they are found
+/// when they are read as well.
 pub(crate) fn push_reference_reads<'e>(
     op: ReferenceOperator,
     left: &'e Expr,
@@ -145,6 +151,26 @@ pub(crate) fn push_reference_reads<'e>(
                 },
                 certain: start.is_constant && end.is_constant,
             });
+        }
+        (ReferenceOperator::Intersection, Some(start), Some(end)) => {
+            push_position(left, stack);
+            push_position(right, stack);
+            let shared = intersection(start.cells(), end.cells());
+            let certain = start.is_constant && end.is_constant;
+            // One of them may name the sheet of the formula, and the other one no sheet.
+            let is_one_sheet = start.origin.sheet == end.origin.sheet;
+            let origins = [Some(start.origin), (!is_one_sheet).then_some(end.origin)];
+            for origin in origins.into_iter().flatten() {
+                stack.extend(shared.map(|area| ArgumentRead::Cells {
+                    origin,
+                    area,
+                    certain,
+                }));
+            }
+        }
+        (ReferenceOperator::Intersection, ..) => {
+            push_position(left, stack);
+            push_position(right, stack);
         }
         _ => stack.extend([ArgumentRead::Value(left), ArgumentRead::Value(right)]),
     }

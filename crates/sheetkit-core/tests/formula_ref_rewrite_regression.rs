@@ -133,10 +133,10 @@ const EDITED: [[&str; 4]; 24] = [
         "SUM(Data!3:3 (Data!A:D))",
     ],
     [
-        "Rate (Data!A2:C2)",
-        "Rate (Data!A3:C3)",
-        "Rate (Data!#REF!)",
-        "Rate (Data!A2:D2)",
+        "Tariff (Data!A2:C2)",
+        "Tariff (Data!A3:C3)",
+        "Tariff (Data!#REF!)",
+        "Tariff (Data!A2:D2)",
     ],
     [
         "SUM(Data!A2:INDEX(Data!A:B,3,2))",
@@ -175,10 +175,10 @@ const EDITED: [[&str; 4]; 24] = [
         "_xlfn.SINGLE(Data!C1:C3)",
     ],
     [
-        "-@Data!B1:B3",
-        "-@Data!B1:B4",
-        "-@Data!B1:B2",
-        "-@Data!C1:C3",
+        "-_xlfn.SINGLE(Data!B1:B3)",
+        "-_xlfn.SINGLE(Data!B1:B4)",
+        "-_xlfn.SINGLE(Data!B1:B2)",
+        "-_xlfn.SINGLE(Data!C1:C3)",
     ],
     [
         "SUM(_xlfn.ANCHORARRAY(Data!B2))",
@@ -187,10 +187,10 @@ const EDITED: [[&str; 4]; 24] = [
         "SUM(_xlfn.ANCHORARRAY(Data!C2))",
     ],
     [
-        "SUM(Data!B3#)",
-        "SUM(Data!B4#)",
-        "SUM(Data!B2#)",
-        "SUM(Data!C3#)",
+        "SUM(_xlfn.ANCHORARRAY(Data!B3)*2)",
+        "SUM(_xlfn.ANCHORARRAY(Data!B4)*2)",
+        "SUM(_xlfn.ANCHORARRAY(Data!B2)*2)",
+        "SUM(_xlfn.ANCHORARRAY(Data!C3)*2)",
     ],
     [
         "_xlfn.LAMBDA(_xlpm.x,_xlop.y1,_xlpm.x+Data!B3)(Data!B1,2)",

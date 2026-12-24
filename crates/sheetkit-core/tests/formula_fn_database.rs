@@ -16,10 +16,9 @@ fn selected_values_match_excel() {
     EXCEL.check("records", 1e-14);
 }
 
-/// Variances of the numbers 1E200, 1E200, and 1E200, for which Excel gives #NUM!
-/// and SheetKit 0.
+/// Variances of the numbers 1E200, 1E200, and 1E200, whose squares overflow.
 #[test]
-fn variance_of_large_equal_numbers_is_zero() {
+fn variances_of_large_equal_numbers_match_excel() {
     EXCEL.check("equal_values", 1e-14);
 }
 

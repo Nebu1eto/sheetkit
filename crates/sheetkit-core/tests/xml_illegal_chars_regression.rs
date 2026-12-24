@@ -503,6 +503,69 @@ fn streamed_text_results_of_formulas_are_encoded() {
     assert_text_results(&Workbook::open_from_buffer(&saved).unwrap(), "Streamed");
 }
 
+/// Excel reads LEN("a_x000D_b") in a file as 3, and writes a carriage return in a
+/// formula like that.
+#[test]
+fn formula_texts_are_decoded_and_encoded() {
+    const LENGTHS: [(&str, &str, f64); 3] = [
+        ("LEN(\"a_x000D_b\")", "LEN(\"a\rb\")", 3.0),
+        ("LEN(\"a_x0002_b\")", "LEN(\"a\u{2}b\")", 3.0),
+        ("LEN(\"a_x005F_x000D_b\")", "LEN(\"a_x000D_b\")", 9.0),
+    ];
+    let check = |wb: &Workbook, sheet: &str| {
+        for (row, (_, text, length)) in (1..).zip(LENGTHS) {
+            let cell = format!("A{row}");
+            let CellValue::Formula { expr, .. } = wb.get_cell_value(sheet, &cell).unwrap() else {
+                panic!("{cell} holds no formula");
+            };
+            assert_eq!(expr, text, "{sheet}!{cell}");
+            let value = wb.evaluate_formula(sheet, &cell).unwrap();
+            assert_eq!(value, CellValue::Number(length), "{sheet}!{cell}");
+        }
+    };
+    let rows: String = (1..)
+        .zip(LENGTHS)
+        .map(|(row, (stored, ..))| {
+            format!(r#"<row r="{row}"><c r="A{row}"><f>{stored}</f></c></row>"#)
+        })
+        .collect();
+    let saved = Workbook::new().save_to_buffer().unwrap();
+    let part = "xl/worksheets/sheet1.xml";
+    let xml = part_text(&saved, part);
+    let (head, rest) = xml.split_once("<sheetData").unwrap();
+    let tail = rest
+        .split_once("</sheetData>")
+        .map_or_else(|| rest.split_once("/>").unwrap().1, |(_, tail)| tail);
+    let xml = format!("{head}<sheetData>{rows}</sheetData>{tail}");
+    let mut wb = Workbook::open_from_buffer(&with_part(&saved, part, xml)).unwrap();
+    check(&wb, "Sheet1");
+
+    // SheetKit writes the sheet again, and another one row by row.
+    let mut writer = wb.new_stream_writer("Streamed").unwrap();
+    for (row, (_, text, _)) in (1..).zip(LENGTHS) {
+        let formula = CellValue::Formula {
+            expr: text.to_string(),
+            result: None,
+        };
+        writer.write_row(row, &[formula]).unwrap();
+    }
+    wb.apply_stream_writer(writer).unwrap();
+    wb.set_cell_value("Sheet1", "C1", "edit").unwrap();
+    let saved = wb.save_to_buffer().unwrap();
+    for part in [part, "xl/worksheets/sheet2.xml"] {
+        let xml = part_text(&saved, part);
+        assert_strict_xml(part, &xml);
+        for (stored, ..) in &LENGTHS[1..] {
+            let stored = stored.replace('"', "&quot;");
+            let plain = xml.replace("&quot;", "\"").replace('"', "&quot;");
+            assert!(plain.contains(&stored), "{stored} in {xml}");
+        }
+    }
+    let wb = Workbook::open_from_buffer(&saved).unwrap();
+    check(&wb, "Sheet1");
+    check(&wb, "Streamed");
+}
+
 #[test]
 fn raw_transfer_gives_decoded_text_results() {
     let mut sheet: WorksheetXml = quick_xml::de::from_str(EXCEL_TEXT_RESULTS).unwrap();

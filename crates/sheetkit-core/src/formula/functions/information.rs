@@ -34,6 +34,13 @@ pub fn fn_islogical(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Bool(matches!(v, CellValue::Bool(_))))
 }
 
+/// Whether the integer part of `number` is odd. A number at most 1E-10 below an
+/// integer counts as that integer.
+fn is_odd(number: f64) -> bool {
+    // Exact for every finite f64; magnitudes of 2^53 and above are even.
+    (number.abs() + 1e-10).floor() % 2.0 != 0.0
+}
+
 /// ISEVEN(number) - TRUE if the integer part of number is even
 pub fn fn_iseven(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ISEVEN", args, 1, 1)?;
@@ -42,8 +49,7 @@ pub fn fn_iseven(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !n.is_finite() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    // Exact for every finite f64; magnitudes of 2^53 and above are even.
-    Ok(CellValue::Bool(n.trunc() % 2.0 == 0.0))
+    Ok(CellValue::Bool(!is_odd(n)))
 }
 
 /// ISODD(number) - TRUE if the integer part of number is odd
@@ -54,7 +60,7 @@ pub fn fn_isodd(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if !n.is_finite() {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    Ok(CellValue::Bool(n.trunc() % 2.0 != 0.0))
+    Ok(CellValue::Bool(is_odd(n)))
 }
 
 /// TYPE(value) - returns type code: 1=number, 2=text, 4=boolean, 16=error, 64=array
@@ -99,7 +105,8 @@ pub fn fn_na(args: &[Expr], _ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 /// ERROR.TYPE(value) - returns error type code.
-/// 1=#NULL!, 2=#DIV/0!, 3=#VALUE!, 4=#REF!, 5=#NAME?, 6=#NUM!, 7=#N/A.
+/// 1=#NULL!, 2=#DIV/0!, 3=#VALUE!, 4=#REF!, 5=#NAME?, 6=#NUM!, 7=#N/A,
+/// 8=#GETTING_DATA, 9=#SPILL!, 14=#CALC!.
 /// Returns #N/A if value is not an error.
 pub fn fn_error_type(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERROR.TYPE", args, 1, 1)?;
@@ -114,6 +121,8 @@ pub fn fn_error_type(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
                 "#NAME?" => 5.0,
                 "#NUM!" => 6.0,
                 "#N/A" => 7.0,
+                "#GETTING_DATA" => 8.0,
+                "#SPILL!" => 9.0,
                 "#CALC!" => 14.0,
                 _ => return Ok(CellValue::Error("#N/A".to_string())),
             };

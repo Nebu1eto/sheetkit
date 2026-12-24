@@ -5,7 +5,9 @@ use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{reference_number, Evaluator, RangeView};
-use crate::formula::functions::conversion::{checked_trunc_i32_in, checked_trunc_i64};
+use crate::formula::functions::conversion::{
+    checked_trunc_i32_in, checked_trunc_i64, snapped_floor,
+};
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, matches_prepared_criteria, prepare_criteria,
     range_arg, range_of_shape, value_range, EmptyGaps, Segment,
@@ -352,7 +354,7 @@ pub fn fn_exp(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// PRODUCT(args...) - product of all numbers
 pub fn fn_product(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("PRODUCT", args, 1, 255)?;
-    let nums = ctx.collect_numbers(args)?;
+    let nums = ctx.numbers(args)?;
     if nums.is_empty() {
         return Ok(CellValue::Number(0.0));
     }
@@ -391,6 +393,13 @@ pub fn fn_sumproduct(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if others.iter().any(|view| shape(view) != shape(first)) {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     }
+    if others.iter().any(|view| view.non_empty().next().is_none()) {
+        return Ok(CellValue::Number(0.0));
+    }
+    if !others.is_empty() {
+        let steps = first.non_empty_count();
+        ctx.charge_match_work(steps.saturating_mul(others.len() as u64))?;
+    }
     let mut others: Vec<_> = others
         .iter()
         .map(|view| view.non_empty().peekable())
@@ -426,8 +435,8 @@ pub fn fn_quotient(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 pub fn fn_fact(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FACT", args, 1, 1)?;
     let n = ctx.eval_number(&args[0])?;
-    let truncated = n.floor();
-    if !(0.0..=MAX_FACTORIAL).contains(&truncated) {
+    let truncated = snapped_floor(n);
+    if n < 0.0 || !(0.0..=MAX_FACTORIAL).contains(&truncated) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
     let n_int = truncated as u64;

@@ -383,3 +383,15 @@ fn a_local_name_used_often_does_not_copy_its_array() {
 fn a_text_that_a_recursion_builds() {
     assert_eq!(evaluate(&workbook(), "Rev(\"abc\")"), text("cba"));
 }
+
+/// White space before the parentheses of a call, as Excel takes it when it is typed.
+#[test]
+fn a_call_with_white_space_is_a_call() {
+    for formula in ["LET(f,LAMBDA(a,a+1),f (1))", "SUM (1,1)", "LET(a,1,a+1)"] {
+        assert_eq!(
+            evaluate(&workbook(), formula),
+            CellValue::Number(2.0),
+            "{formula}"
+        );
+    }
+}

@@ -1,4 +1,5 @@
 import { type CellValue, isResourceLimitError, Workbook } from '../../dist/index.js';
+import { defineLambdas, TOO_DEEP_CALLS } from '../../../sheetkit/__test__/helpers/lambdas.js';
 import {
   additionChain,
   CHAIN_LINKS,
@@ -43,11 +44,24 @@ function limitErrorOf(call: () => void) {
 
 /**
  * Answer bytes with what the workbook they hold reads back as, `nesting`
- * with the values of the deepest accepted formulas, and `cells` with the
- * error of one formula past the recursion ceiling and then the value of a
- * long chain of formula cells.
+ * with the values of the deepest accepted formulas, `cells` with the error
+ * of one formula past the recursion ceiling and then the value of a long chain
+ * of formula cells, and `lambdas` with what lambdas give that call themselves
+ * too often and then the value of the deepest recursion that is calculated.
  */
-self.onmessage = (event: MessageEvent<Uint8Array | 'nesting' | 'cells'>) => {
+self.onmessage = (event: MessageEvent<Uint8Array | 'nesting' | 'cells' | 'lambdas'>) => {
+  if (event.data === 'lambdas') {
+    const workbook = new Workbook();
+
+    defineLambdas(workbook);
+    self.postMessage({
+      tooDeep: TOO_DEEP_CALLS.map((formula) => evaluate(workbook, formula)),
+      deepest: evaluate(workbook, 'Count1(5000)'),
+    });
+
+    return;
+  }
+
   if (event.data === 'cells') {
     const workbook = new Workbook();
 

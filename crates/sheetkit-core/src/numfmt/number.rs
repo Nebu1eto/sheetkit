@@ -1,5 +1,7 @@
 //! Rendering of numeric, scientific, fraction, General, and text sections.
 
+use std::ops::Range;
+
 use super::digits::{decimal_exponent, Digits, SIGNIFICANT_DIGITS};
 use super::tokens::{
     spelled_digit, Denominator, DigitKind, FractionLayout, Section, SectionKind, Token,
@@ -418,22 +420,10 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     if value >= 1e15 {
         return push_general_number(out, signed);
     }
-    if signed < 0.0 {
-        out.push('-');
-    }
     let mut whole = value.trunc() as u64;
     let (mut numerator, denominator) = match layout.denominator {
         Denominator::Fixed(fixed) => ((value.fract() * fixed as f64).round() as u64, fixed),
-        Denominator::UpTo(limit) if layout.spelled_numerator => {
-            let digits = tokens[layout.numerator.clone()].iter();
-            let spelled = digits
-                .filter_map(spelled_digit)
-                .fold(0u64, |number, digit| {
-                    number.saturating_mul(10).saturating_add(digit)
-                });
-            best_denominator(value.fract(), spelled, limit)
-        }
-        Denominator::UpTo(limit) => best_fraction(value.fract(), limit),
+        Denominator::UpTo(limit) => last_convergent(value.fract(), limit),
     };
     if numerator == denominator {
         whole += 1;
@@ -448,14 +438,27 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     if !mixed {
         numerator += u128::from(whole) * u128::from(denominator);
     }
+    // A zero without a whole part, such as 0/8, has no sign.
+    if signed < 0.0 && (mixed || numerator > 0) {
+        out.push('-');
+    }
     // A proper fraction has no whole part to show, not even a zero.
     let whole_text = Digits::integer(u128::from(whole));
     let hidden = usize::from(whole == 0 && numerator > 0);
     let grouped = is_grouped(whole_tokens);
     let mut placer = IntegerPlacer::new(&whole_text, hidden, whole_digits, grouped);
     // A whole number leaves the width of the fraction blank, unless a `0`
-    // asks for the numerator. A spelled-out numerator leaves no width.
+    // asks for the numerator. A fraction that is spelled out or has only `#` leaves
+    // no width.
     let spelled = layout.spelled_numerator;
+    let has_only = |range: &Range<usize>, wanted: fn(&Token<'_>) -> bool| {
+        tokens[range.clone()].iter().all(wanted)
+    };
+    let is_hash = |token: &Token<'_>| matches!(token, Token::Digit(DigitKind::Hash));
+    let only_hashes =
+        has_only(&layout.numerator, is_hash) && has_only(&layout.denominator_tokens, is_hash);
+    let is_fixed = matches!(layout.denominator, Denominator::Fixed(_));
+    let leaves_width = !only_hashes && !(spelled && is_fixed);
     let shows_zero =
         !spelled && tokens[layout.numerator.clone()].contains(&Token::Digit(DigitKind::Zero));
     let blanks_fraction = mixed && numerator == 0 && !shows_zero;
@@ -470,13 +473,15 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     } else {
         0..0
     };
-    // Text with a spelled-out digit is left out instead of blanked.
+    // Text with a spelled-out digit, or before a fraction with only `#`, is left out
+    // instead of blanked.
     let drops_blanks = if blanks_fraction {
-        spelled
+        !leaves_width
     } else {
-        whole_tokens[blank.clone()]
-            .iter()
-            .any(|token| spelled_digit(token).is_some())
+        only_hashes
+            || whole_tokens[blank.clone()]
+                .iter()
+                .any(|token| spelled_digit(token).is_some())
     };
     for (i, token) in whole_tokens.iter().enumerate() {
         match token {
@@ -493,7 +498,7 @@ fn push_fraction(out: &mut String, signed: f64, tokens: &[Token<'_>]) {
     let fraction = layout.numerator.start..layout.denominator_tokens.end;
     if !blanks_fraction {
         push_ratio(out, numerator, denominator, tokens, &layout);
-    } else if !spelled {
+    } else if leaves_width {
         for token in &tokens[fraction.clone()] {
             push_blank(out, token);
         }
@@ -551,36 +556,26 @@ fn push_blank(out: &mut String, token: &Token<'_>) {
     out.extend(token.literal_text().chars().map(|_| ' '));
 }
 
-/// Closest fraction to `value`, which is in `0.0..1.0`, with the given
-/// `numerator` and a denominator up to `limit`, or zero if that is closer.
-fn best_denominator(value: f64, numerator: u64, limit: u64) -> (u64, u64) {
-    let mut best = (0, 1);
-    let mut best_error = value;
-    for denominator in numerator..=limit {
-        let error = (value - numerator as f64 / denominator as f64).abs();
-        if error < best_error {
-            best_error = error;
-            best = (numerator, denominator);
-        }
-    }
-    best
-}
-
-/// Closest fraction to `value`, which is in `0.0..1.0`, with a denominator up
-/// to `limit`; among equally close ones, the smallest denominator.
-fn best_fraction(value: f64, limit: u64) -> (u64, u64) {
-    let mut best = (0, 1);
-    let mut best_error = value;
-    for denominator in 1..=limit {
-        if best_error < 1e-10 {
+/// The fraction that Excel shows for `value`, which is in `0.0..1.0`: the last
+/// convergent of its continued fraction with a denominator up to `limit`. A
+/// fraction between two convergents can be closer, but Excel does not use it, so
+/// 0.14159 with two digits is 1/7 and not 14/99.
+fn last_convergent(value: f64, limit: u64) -> (u64, u64) {
+    /// A rest from which only rounding errors would follow.
+    const NO_REST: f64 = 1e-10;
+    let (mut before, mut last) = ((1, 0), (0, 1));
+    let mut rest = value;
+    // The denominators grow at least like the Fibonacci numbers, so a limit of
+    // 9,999 takes at most 20 rounds. The numerators are never larger.
+    while rest > NO_REST {
+        let inverse = 1.0 / rest;
+        let steps = inverse as u64;
+        if steps > (limit - before.1) / last.1 {
             break;
         }
-        let numerator = (value * denominator as f64).round();
-        let error = (value - numerator / denominator as f64).abs();
-        if error < best_error {
-            best_error = error;
-            best = (numerator as u64, denominator);
-        }
+        let next = (before.0 + steps * last.0, before.1 + steps * last.1);
+        (before, last) = (last, next);
+        rest = inverse.fract();
     }
-    best
+    last
 }

@@ -2,11 +2,17 @@
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
-use crate::formula::ast::{ArrayConstant, Expr};
-use crate::formula::eval::{range_allocation_error, reference_number, ErrorArguments, Evaluator};
+use crate::formula::ast::{ArrayConstant, Expr, ReleaseOnDrop};
+use crate::formula::eval::{
+    finite_number, range_allocation_error, reference_number, ErrorArguments, Evaluator,
+};
+use crate::formula::functions::conversion::snapped_floor;
 use crate::formula::functions::table::{builtin, gives_array, Builtin, Parameter, Unions};
-use crate::formula::functions::{check_arg_count, error_code, range_arg, strip_function_prefix};
-use crate::formula::value::{Mode, Operand, Reference, ReferenceArea, Value as FormulaValue};
+use crate::formula::functions::{check_arg_count, error_code, range_arg};
+use crate::formula::parser::parse_formula_with_budget;
+use crate::formula::value::{
+    calls_one_of, Lease, Mode, Operand, Reference, ReferenceArea, Value as FormulaValue,
+};
 
 /// The function `name` of this family, given in uppercase and without a
 /// prefix.
@@ -205,18 +211,18 @@ fn aggregate_element(
         return Err(failure(code));
     }
     let k = ctx.number(&k)?;
-    let values = array_values(array, left_out, ctx)?;
+    let (values, _lease) = array_values(array, left_out, ctx)?;
     total(number, values, Some(k), ctx)
 }
 
-/// The next whole number down from the one that `value` stands for. One outside
+/// The number that `value` stands for, rounded down by [`snapped_floor`]. One outside
 /// the range of the type becomes the nearest number inside, which is no function
 /// number or option either.
 fn whole_number(value: &CellValue, ctx: &Evaluator) -> Result<i16> {
     if let Some(code) = error_code(value) {
         return Err(failure(code));
     }
-    Ok(ctx.number(value)?.floor() as i16)
+    Ok(snapped_floor(ctx.number(value)?) as i16)
 }
 
 /// The result of the function `number` for `values`, which are not blank, and
@@ -256,7 +262,11 @@ fn total(
     };
     let mut arguments = vec![Expr::Array(array)];
     arguments.extend(k.map(Expr::Number));
-    (function.func)(&arguments, ctx)
+    // Nothing checks the elements of an array result afterwards.
+    Ok(match (function.func)(&arguments, ctx)? {
+        CellValue::Number(number) => finite_number(number),
+        value => value,
+    })
 }
 
 /// The values of the cells in `args`, which are references, without blank ones
@@ -279,17 +289,25 @@ fn referenced_values(
 }
 
 /// The values of `arg`, a reference, an array, or one value, without blank ones
-/// and those in `left_out`. An error value that is no element of an array is
-/// the result.
-fn array_values(arg: &Expr, left_out: LeftOut, ctx: &mut Evaluator) -> Result<Vec<CellValue>> {
+/// and those in `left_out`, with what counts them as alive. An error value that is no
+/// element of an array is the result.
+fn array_values(
+    arg: &Expr,
+    left_out: LeftOut,
+    ctx: &mut Evaluator,
+) -> Result<(Vec<CellValue>, Option<Lease>)> {
     if Reference::of_argument(arg).is_some() {
-        return referenced_values(std::slice::from_ref(arg), left_out, ctx);
+        let values = referenced_values(std::slice::from_ref(arg), left_out, ctx)?;
+        return Ok((values, None));
     }
     if let Some(code) = arg.error_code() {
         return Err(failure(code));
     }
     let view = range_arg(arg, ctx)?;
-    let count = usize::try_from(view.non_empty_count()).unwrap_or(usize::MAX);
+    // The rows that the array holds once are written out here.
+    let count = view.non_empty_count();
+    let lease = ctx.hold_elements(count)?;
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
     let mut values = Vec::new();
     values
         .try_reserve(count)
@@ -298,8 +316,8 @@ fn array_values(arg: &Expr, left_out: LeftOut, ctx: &mut Evaluator) -> Result<Ve
         .non_empty()
         .map(|(_, value)| value)
         .filter(|value| !(left_out.errors && error_code(value).is_some()));
-    values.extend(kept.cloned());
-    Ok(values)
+    values.extend(kept.map(without_text));
+    Ok((values, Some(lease)))
 }
 
 /// Adds the values of the cells in `area` to `values`, without blank ones and
@@ -343,79 +361,42 @@ fn add_cells(
             let col = area.area.min_col + (offset % width) as u32;
             let formula = workbook.cell_formula(&sheet, col, row)?;
             let text = formula.and_then(|formula| formula.text);
-            if text.is_some_and(|text| calls_total(&text)) {
-                continue;
+            if let Some(text) = text {
+                if calls_total(&text, ctx)? {
+                    continue;
+                }
             }
         }
-        values.push(value.clone());
+        values.push(without_text(value));
     }
     Ok(())
 }
 
+/// `value` as a total takes it. COUNTA counts a text and no other function uses one, as
+/// with a logical value, which stands for it without a copy.
+fn without_text(value: &CellValue) -> CellValue {
+    match value {
+        CellValue::String(_) | CellValue::RichString(_) => CellValue::Bool(false),
+        value => value.clone(),
+    }
+}
+
 /// Whether `formula` contains a call of SUBTOTAL or AGGREGATE, also in a part
-/// that is not calculated. Text, quoted sheet names, and the brackets of
-/// structured references do not count.
-fn calls_total(formula: &str) -> bool {
-    let mut rest = formula;
-    while let Some(first) = rest.chars().next() {
-        rest = match first {
-            '"' | '\'' => after_quoted(rest, first),
-            '[' => after_brackets(rest),
-            first if is_name_character(first) => {
-                let end = rest
-                    .find(|character| !is_name_character(character))
-                    .unwrap_or(rest.len());
-                let (name, after) = rest.split_at(end);
-                if after.starts_with('(') && is_total(name) {
-                    return true;
-                }
-                after
-            }
-            first => rest.get(first.len_utf8()..).unwrap_or_default(),
-        };
+/// that is not calculated. The stored result stays when a formula with one of the names
+/// cannot be read.
+fn calls_total(formula: &str, ctx: &Evaluator) -> Result<bool> {
+    const TOTALS: &[&str] = &["AGGREGATE", "SUBTOTAL"];
+    // Few formulas have one of the names, so that only those are parsed.
+    let holds = |name: &&str| {
+        let mut words = formula.as_bytes().windows(name.len());
+        words.any(|word| word.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    if !TOTALS.iter().any(holds) {
+        return Ok(false);
     }
-    false
-}
-
-fn is_name_character(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '_' | '.' | '\\')
-}
-
-/// Whether `name` is SUBTOTAL or AGGREGATE as a file stores it.
-fn is_total(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    matches!(strip_function_prefix(&name), "AGGREGATE" | "SUBTOTAL")
-}
-
-/// What follows the text or name in `quote` characters at the start of `rest`.
-/// A doubled quote inside it starts another one, which gives the same end.
-fn after_quoted(rest: &str, quote: char) -> &str {
-    let inside = rest.get(1..).unwrap_or_default();
-    match inside.find(quote) {
-        Some(end) => inside.get(end + 1..).unwrap_or_default(),
-        None => "",
+    match parse_formula_with_budget(formula, &ctx.budget) {
+        Ok(expr) => Ok(calls_one_of(&ReleaseOnDrop(expr), TOTALS)),
+        Err(error @ Error::ResourceLimitExceeded(_)) => Err(error),
+        Err(_) => Err(ctx.cannot_calculate("a total over a formula that cannot be read")),
     }
-}
-
-/// What follows the brackets at the start of `rest`. An apostrophe inside
-/// escapes the next character.
-fn after_brackets(rest: &str) -> &str {
-    let mut depth = 0_usize;
-    let mut characters = rest.char_indices();
-    while let Some((index, character)) = characters.next() {
-        match character {
-            '\'' => {
-                characters.next();
-            }
-            '[' => depth += 1,
-            ']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return rest.get(index + 1..).unwrap_or_default();
-                }
-            }
-            _ => {}
-        }
-    }
-    ""
 }

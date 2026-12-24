@@ -46,6 +46,17 @@ fn small_variances_match_excel() {
     EXCEL.check("small_variances", 1e-14);
 }
 
+#[test]
+fn variances_of_overflowing_squares_match_excel() {
+    EXCEL.check("overflowing_squares", 1e-14);
+}
+
+/// Equal numbers, whose mean is rounded, so that they seem to vary.
+#[test]
+fn equal_values_match_excel() {
+    EXCEL.check("equal_values", 1e-14);
+}
+
 /// References that IF passes on.
 #[test]
 fn references_match_excel() {

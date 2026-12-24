@@ -191,7 +191,8 @@ fn criterion_accepts(
     };
     let equality = matches!(operator, "" | "=" | "<>");
     let order = match cell {
-        _ if equality && operand.contains(['*', '?', '~']) => {
+        // A criterion that is only an escape character stands for itself.
+        _ if equality && operand != "~" && operand.contains(['*', '?', '~']) => {
             let mut matched = false;
             if blank || is_text {
                 let cell_text = coerce_to_string(cell);
@@ -213,11 +214,23 @@ fn criterion_accepts(
         _ if !is_text || truth.is_some() => None,
         _ => match number {
             Some(number) if matches!(operator, "" | "=") => {
-                text_number(&coerce_to_string(cell), ctx.date_system())
-                    .map(|value| compare_numbers(value, number))
+                let text = coerce_to_string(cell);
+                ctx.charge_comparison(text.len() as u64 / 4)?;
+                text_number(&text, ctx.date_system()).map(|value| compare_numbers(value, number))
             }
             Some(_) => None,
-            None => Some(compare_text(&coerce_to_string(cell), operand)),
+            None => {
+                let text = coerce_to_string(cell);
+                // Other lengths settle equality without a comparison.
+                let is_compared = !equality
+                    || text.len() == operand.len()
+                    || !text.is_ascii()
+                    || !operand.is_ascii();
+                Some(match is_compared {
+                    true => ctx.compare_texts(&text, operand)?,
+                    false => Ordering::Less,
+                })
+            }
         },
     };
     Ok(match operator {

@@ -7,6 +7,7 @@ use crate::formula::eval::{
     blank_as_zero, finite_number, range_allocation_error, reference_number, ErrorArguments,
     Evaluator, RangeView,
 };
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::table::{gives_array, takes, Builtin, Parameter, Unions};
 use crate::formula::functions::{check_arg_count, error_code, range_arg};
 use crate::formula::value::{Mode, Operand, Value as FormulaValue};
@@ -46,7 +47,7 @@ pub(super) struct Matrix {
 impl Matrix {
     /// The numbers of `view`. The first value that is no number gives its error,
     /// or #VALUE!.
-    pub(super) fn of_view(view: &RangeView) -> Result<Self> {
+    pub(super) fn of_view(view: &RangeView, ctx: &Evaluator) -> Result<Self> {
         let mut count = 0;
         for (offset, value) in view.non_empty() {
             if offset != count || reference_number(value).is_none() {
@@ -58,6 +59,7 @@ impl Matrix {
         if count != view.len() {
             return Err(failure("#VALUE!"));
         }
+        ctx.charge_written_out(view.repeated_count())?;
         let side = |length: u64| usize::try_from(length).map_err(|_| range_allocation_error());
         let mut values = Vec::new();
         values
@@ -120,6 +122,7 @@ pub(super) fn number_pairs(
     if let Some(code) = values.find_map(error_code) {
         return Err(failure(code));
     }
+    ctx.charge_written_out(left.repeated_count().min(right.repeated_count()))?;
     let count = left.non_empty_count().min(right.non_empty_count());
     ctx.charge_evaluation_work(count)?;
     let mut pairs = Vec::new();
@@ -181,27 +184,24 @@ fn mmult_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<FormulaVal
     check_arg_count("MMULT", args, 2, 2)?;
     let left = values_arg(&args[0], ctx)?;
     let right = values_arg(&args[1], ctx)?;
-    let left = Matrix::of_view(&left)?;
-    let right = Matrix::of_view(&right)?;
+    let left = Matrix::of_view(&left, ctx)?;
+    let right = Matrix::of_view(&right, ctx)?;
     if left.columns != right.rows {
         return Err(failure("#VALUE!"));
     }
     charge_steps(left.rows, left.columns, right.columns, ctx)?;
     let mut product = ctx.new_array(left.rows, left.rows, right.columns)?;
     let mut sums = vec![0.0; right.columns];
-    let lines = product.values_mut().chunks_exact_mut(right.columns);
-    for (slots, factors) in lines.zip(left.lines()) {
+    for factors in left.lines() {
         sums.fill(0.0);
         for (factor, others) in factors.iter().zip(right.lines()) {
             for (sum, other) in sums.iter_mut().zip(others) {
                 *sum += factor * other;
             }
         }
-        for (slot, sum) in slots.iter_mut().zip(&sums) {
-            *slot = finite_number(*sum);
-        }
+        product.extend(sums.iter().map(|sum| finite_number(*sum)))?;
     }
-    Ok(FormulaValue::Array(product))
+    product.finish().map(FormulaValue::Array)
 }
 
 /// MUNIT(dimension): the unit matrix with `dimension` rows, without decimals.
@@ -213,11 +213,11 @@ fn munit_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<FormulaVal
     }
     let size = size as usize;
     let mut array = ctx.new_array(size, size, size)?;
-    array.values_mut().fill(CellValue::Number(0.0));
-    for value in array.values_mut().iter_mut().step_by(size + 1) {
-        *value = CellValue::Number(1.0);
+    for offset in 0..size * size {
+        let is_diagonal = offset % (size + 1) == 0;
+        array.push(CellValue::Number(if is_diagonal { 1.0 } else { 0.0 }))?;
     }
-    Ok(FormulaValue::Array(array))
+    array.finish().map(FormulaValue::Array)
 }
 
 /// TRANSPOSE(array): the values with rows and columns exchanged. Blank cells of
@@ -225,19 +225,18 @@ fn munit_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<FormulaVal
 /// gives one cell, also below a parameter that takes arrays.
 fn transpose_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<FormulaValue> {
     check_arg_count("TRANSPOSE", args, 1, 1)?;
-    let array = match ctx.eval_operand(&args[0], mode.of_branch())? {
+    let array = match ctx.eval_operand(&args[0], mode.of_condition())? {
         Operand::Array(array) => array,
         Operand::Scalar(value) => return Ok(FormulaValue::Scalar(blank_as_zero(value))),
     };
     let (rows, columns) = (array.rows(), array.columns());
     let mut result = ctx.new_array(columns, columns, rows)?;
-    for (offset, value) in array.iter().enumerate() {
-        let place = (offset % columns) * rows + offset / columns;
-        if let Some(slot) = result.values_mut().get_mut(place) {
-            *slot = value.clone();
+    for column in 0..columns {
+        for row in 0..rows {
+            result.push(ctx.charge_output(array.get(row, column).clone())?)?;
         }
     }
-    Ok(FormulaValue::Array(result))
+    result.finish().map(FormulaValue::Array)
 }
 
 // -- Determinants and inverses --
@@ -246,7 +245,7 @@ fn transpose_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<For
 fn square_arg(name: &str, args: &[Expr], ctx: &mut Evaluator) -> Result<Matrix> {
     check_arg_count(name, args, 1, 1)?;
     let view = values_arg(&args[0], ctx)?;
-    let matrix = Matrix::of_view(&view)?;
+    let matrix = Matrix::of_view(&view, ctx)?;
     if matrix.rows != matrix.columns {
         return Err(failure("#VALUE!"));
     }
@@ -334,10 +333,8 @@ fn minverse_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<Formula
     }
     let mut inverse = ctx.new_array(size, size, size)?;
     let numbers = below.into_iter().rev().flatten();
-    for (slot, number) in inverse.values_mut().iter_mut().zip(numbers) {
-        *slot = finite_number(number);
-    }
-    Ok(FormulaValue::Array(inverse))
+    inverse.extend(numbers.map(finite_number))?;
+    inverse.finish().map(FormulaValue::Array)
 }
 
 // -- Frequencies --
@@ -363,6 +360,7 @@ fn frequency_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<Formul
         return Err(failure(code));
     }
     let bins = range_arg(&args[1], ctx)?;
+    ctx.charge_written_out(bins.repeated_count())?;
     let mut bins: Vec<(usize, f64)> = bins
         .non_empty()
         .filter_map(|(_, value)| reference_number(value))
@@ -372,23 +370,20 @@ fn frequency_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result<Formul
         bins.push((0, 0.0));
     }
     let steps = u64::from(bins.len().checked_ilog2().unwrap_or(0)) + 1;
-    let values = data.non_empty_count().saturating_add(bins.len() as u64);
+    let data = Numbers::of_view(&data)?;
+    let values = (data.stored().len() as u64).saturating_add(bins.len() as u64);
     ctx.charge_evaluation_work(values.saturating_mul(steps))?;
     bins.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut counts = vec![0_u64; bins.len() + 1];
-    for number in data
-        .non_empty()
-        .filter_map(|(_, value)| reference_number(value))
-    {
+    for (number, times) in data.occurrences() {
         let place = bins.partition_point(|bin| bin.1 < number);
         let index = bins.get(place).map_or(bins.len(), |bin| bin.0);
         if let Some(count) = counts.get_mut(index) {
-            *count += 1;
+            *count += times;
         }
     }
     let mut array = ctx.new_array(counts.len(), counts.len(), 1)?;
-    for (slot, count) in array.values_mut().iter_mut().zip(counts) {
-        *slot = CellValue::Number(count as f64);
-    }
-    Ok(FormulaValue::Array(array))
+    let counts = counts.into_iter();
+    array.extend(counts.map(|count| CellValue::Number(count as f64)))?;
+    array.finish().map(FormulaValue::Array)
 }

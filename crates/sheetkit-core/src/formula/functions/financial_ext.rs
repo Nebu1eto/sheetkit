@@ -1006,7 +1006,11 @@ fn fn_accrint(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
             start = next;
         }
     }
-    require(!regular.is_before_calendar())?;
+    // Serial 0 is no date here. Only the real days of a period depend on where it
+    // starts.
+    require(first.serial >= 1)?;
+    require(!start.is_before_calendar())?;
+    require(basis != Basis::Actual || !regular.is_before_calendar())?;
     let mut periods =
         basis.days(issue.later(start), settlement) / basis.period(regular, first, frequency);
     while start.serial > issue.serial {
@@ -1076,6 +1080,20 @@ fn fn_tbillyield(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 }
 
 // Depreciation
+
+/// Charges a loop over the periods up to `last`, which is not below 0.
+///
+/// # Errors
+///
+/// Beyond 100 million periods the stored result stays: Excel takes a minute for
+/// them, and it never ends above 2^53, where adding 1 changes nothing.
+pub(super) fn charge_periods(last: f64, ctx: &Evaluator) -> Result<()> {
+    const MAX_PERIODS: f64 = 1e8;
+    if last > MAX_PERIODS {
+        return Err(ctx.cannot_calculate("a loop over more than 100 million periods"));
+    }
+    ctx.charge_evaluation_work(last.ceil() as u64)
+}
 
 /// An asset in the French accounting system.
 struct FrenchAsset {
@@ -1183,7 +1201,7 @@ fn fn_amordegrc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if period < 1.0 || period > last {
         return Ok(CellValue::Number(0.0));
     }
-    ctx.charge_evaluation_work(period as u64)?;
+    charge_periods(period, ctx)?;
     let mut book = asset.cost - first;
     let mut index = 1.0;
     loop {
@@ -1225,7 +1243,7 @@ fn fn_vdb(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     if life == 0.0 {
         return Err(failure("#DIV/0!"));
     }
-    ctx.charge_evaluation_work(end.ceil() as u64)?;
+    charge_periods(end, ctx)?;
     let share = (factor / life).min(1.0);
     let total = if no_switch {
         declining_balance(cost, salvage, share, start, end)
@@ -1324,6 +1342,7 @@ fn fn_ispmt(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 fn fn_mirr(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MIRR", args, 3, 3)?;
     let view = range_arg(&args[0], ctx)?;
+    ctx.charge_written_out(view.repeated_count())?;
     let mut flows = Vec::new();
     for (_, value) in view.non_empty() {
         if let CellValue::Error(code) = value {

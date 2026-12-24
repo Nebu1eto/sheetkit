@@ -1364,7 +1364,8 @@ fn collect_formula_usage(
         check_literal_exponents(expr)?;
         *formula_cells = formula_cells.saturating_add(1);
         *formula_input_bytes = formula_input_bytes.saturating_add(bytes);
-        *formula_output_bytes = formula_output_bytes.saturating_add(bytes);
+        let stored = stored_formula(expr).map_or(bytes, |stored| stored.len() as u64);
+        *formula_output_bytes = formula_output_bytes.saturating_add(stored);
         if let Some(result) = result {
             *formula_output_bytes =
                 formula_output_bytes.saturating_add(cached_formula_payload_bytes(result)?);
@@ -1505,7 +1506,9 @@ fn write_row_xml<W: RowXmlSink>(
                     }
                 }
                 xml.push_str("><f>");
-                xml_escape_into(xml, stored_formula(expr).as_deref().unwrap_or(expr));
+                let stored = stored_formula(expr);
+                let text = sheetkit_xml::xstring::encode(stored.as_deref().unwrap_or(expr));
+                xml_escape_into(xml, &text);
                 xml.push_str("</f>");
                 if let Some(res) = result {
                     match res.as_ref() {
@@ -3015,9 +3018,9 @@ mod tests {
         assert!(!xml.contains('\u{0002}'));
         assert!(!xml.contains('\u{0003}'));
         assert!(!xml.contains('\r'));
-        // Cell text is ST_Xstring: the control character is kept as an escape.
+        // Texts and formulas are ST_Xstring: control characters are kept as escapes.
         assert!(xml.contains("a_x0001_b\t\n&#13;c"));
-        assert!(xml.contains("A1&amp;&quot;x&quot;"));
+        assert!(xml.contains("A1&amp;&quot;_x0002_x&quot;"));
         let parsed: WorksheetXml = quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(parsed.sheet_data.rows.len(), 1);
         let inline = parsed.sheet_data.rows[0].cells[0].is.as_ref().unwrap();

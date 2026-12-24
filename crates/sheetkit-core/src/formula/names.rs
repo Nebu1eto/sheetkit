@@ -4,7 +4,7 @@
 //! formula, so that the evaluator, the order of the calculation, and the
 //! classification of formulas see references, constants, and operators only.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use super::budget::FormulaBudget;
 use super::eval::CellArea;
 use super::functions::{resolve_function, strip_function_prefix};
 use super::parser::{is_name, parse_formula_with_budget};
+use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::utils::cell_ref::{
     cell_name_to_coordinates, column_name_to_number, column_number_to_name,
@@ -26,7 +27,7 @@ use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// The cell whose formula is resolved. Its sheet decides which names of a sheet
 /// it sees, and the cell where relative references in a name lead.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Position {
     /// The index of the sheet in the workbook.
     pub(crate) sheet: usize,
@@ -41,7 +42,8 @@ pub(crate) struct TableArea {
     area: CellArea,
     header_rows: u32,
     totals_rows: u32,
-    columns: Vec<String>,
+    /// The columns by their folded names, counted from 0.
+    columns: HashMap<String, u32>,
 }
 
 impl TableArea {
@@ -54,7 +56,10 @@ impl TableArea {
             .unwrap_or((&xml.reference, &xml.reference));
         let (start_col, start_row) = cell_name_to_coordinates(start).ok()?;
         let (end_col, end_row) = cell_name_to_coordinates(end).ok()?;
-        let columns = xml.table_columns.columns.iter();
+        let mut columns = HashMap::new();
+        for (column, index) in xml.table_columns.columns.iter().zip(0..) {
+            columns.entry(name_key(&column.name)).or_insert(index);
+        }
         Some(Self {
             name: name_key(&xml.display_name),
             sheet,
@@ -66,7 +71,7 @@ impl TableArea {
             },
             header_rows: xml.header_row_count.unwrap_or(1),
             totals_rows: xml.totals_row_count.unwrap_or(0),
-            columns: columns.map(|column| name_key(&column.name)).collect(),
+            columns,
         })
     }
 
@@ -103,9 +108,8 @@ impl TableArea {
 
     /// The number of the column `name`, or `None` when the table has none.
     fn column(&self, name: &str) -> Option<u32> {
-        let name = name_key(name);
-        let index = self.columns.iter().position(|column| *column == name)?;
-        self.area.min_col.checked_add(u32::try_from(index).ok()?)
+        let index = self.columns.get(&name_key(name))?;
+        self.area.min_col.checked_add(*index)
     }
 }
 
@@ -121,6 +125,8 @@ struct DefinitionTree {
     nodes: u64,
     depth: u64,
     binary_chain: u64,
+    /// Bytes of the texts and names that a copy of the tree holds.
+    text_bytes: u64,
 }
 
 /// The names, tables, and sheets of a workbook.
@@ -132,6 +138,8 @@ pub(crate) struct Names<'a> {
     names: HashMap<(Option<usize>, String), usize>,
     tables: Vec<TableArea>,
     table_indexes: HashMap<String, usize>,
+    /// The last cell that was looked for in `tables`, and the table around it.
+    around: Cell<Option<(Position, Option<usize>)>>,
 }
 
 /// Where [`Names::resolve`] meets an expression.
@@ -204,6 +212,7 @@ impl<'a> Names<'a> {
             names: by_name,
             tables,
             table_indexes,
+            around: Cell::new(None),
         }
     }
 
@@ -212,8 +221,9 @@ impl<'a> Names<'a> {
     /// returns whether there was any.
     ///
     /// A name gives its formula, in which names are resolved again. What the
-    /// workbook does not have, a name in its own formula, and a name whose formula
-    /// cannot be parsed stay as they are; see [`unresolved_as_errors`].
+    /// workbook does not have and a name in its own formula stay as they are; see
+    /// [`unresolved_as_errors`]. A name whose formula cannot be parsed, as with a
+    /// reference to another workbook, gives a node that is never calculated.
     ///
     /// A call of a function that Excel does not have but that is a name becomes a
     /// call of what the name stands for. A name whose formula is a LAMBDA may occur
@@ -222,7 +232,8 @@ impl<'a> Names<'a> {
     /// becomes that parameter.
     ///
     /// The formulas put in count as nodes of the formula and of the calculation
-    /// that `budget` limits. After an error `expr` is of no use.
+    /// that `budget` limits, and their texts as text that it parsed. After an error
+    /// `expr` is of no use.
     pub(crate) fn resolve(
         &self,
         expr: &mut Expr,
@@ -267,6 +278,8 @@ impl<'a> Names<'a> {
                     continue;
                 }
                 let Some(tree) = self.tree(index, budget)? else {
+                    *expr = uncalculable(name);
+                    is_changed = true;
                     continue;
                 };
                 nodes = nodes.saturating_add(tree.nodes);
@@ -276,6 +289,7 @@ impl<'a> Names<'a> {
                     place.depth.saturating_add(tree.depth),
                     place.binary_chain.saturating_add(tree.binary_chain),
                 )?;
+                budget.charge_lexical(tree.text_bytes, 0)?;
                 *expr = match &*tree.expr {
                     // One reference or value is the same in every place.
                     Expr::Number(_)
@@ -404,7 +418,7 @@ impl<'a> Names<'a> {
                 let index = self.table_indexes.get(&name_key(name))?;
                 self.tables.get(*index)?
             }
-            None => self.tables.iter().find(|table| table.contains(at))?,
+            None => self.table_around(at)?,
         };
         let (first_col, last_col) = match &reference.columns {
             None => (table.area.min_col, table.area.max_col),
@@ -438,6 +452,19 @@ impl<'a> Names<'a> {
         self.sheet_indexes.get(&folded(name)).copied()
     }
 
+    /// The table that holds the cell `at`.
+    fn table_around(&self, at: Position) -> Option<&TableArea> {
+        let index = match self.around.get() {
+            Some((last, index)) if last == at => index,
+            _ => {
+                let index = self.tables.iter().position(|table| table.contains(at));
+                self.around.set(Some((at, index)));
+                index
+            }
+        };
+        self.tables.get(index?)
+    }
+
     /// Looks up `name` as it is written in a formula, where the names of the sheet
     /// `scope` come before those of the workbook. Returns the index of the
     /// definition.
@@ -467,13 +494,15 @@ impl<'a> Names<'a> {
             return Ok(tree.as_ref());
         }
         let tree = match parse_formula_with_budget(definition.text, budget) {
-            Ok(expr) => {
+            Ok(mut expr) => {
                 let (nodes, depth, binary_chain) = expr.structural_metrics();
+                let text_bytes = text_bytes(&mut expr);
                 Some(DefinitionTree {
                     expr: ReleaseOnDrop(expr),
                     nodes,
                     depth,
                     binary_chain,
+                    text_bytes,
                 })
             }
             Err(error @ Error::ResourceLimitExceeded(_)) => return Err(error),
@@ -498,6 +527,7 @@ pub(crate) fn unresolved_as_errors(expr: &mut Expr) -> bool {
             Expr::Name(_) => "#NAME?",
             Expr::TableRef(_) => "#REF!",
             Expr::SheetSpan(span) if span.sheets().is_none() => "#REF!",
+            Expr::NameValue(value) if matches!(**value, Expr::TableRef(_)) => continue,
             Expr::Function { name, args } => {
                 let has_parameters =
                     has_parameters || matches!(strip_function_prefix(name), "LAMBDA" | "LET");
@@ -528,6 +558,57 @@ pub(crate) fn unresolved_as_errors(expr: &mut Expr) -> bool {
 
 fn error(code: &str) -> Expr {
     Expr::Error(code.to_string())
+}
+
+/// The node for the name `name`, whose formula cannot be parsed: a structured reference
+/// that stands for a whole formula, which no name that is resolved gives. A formula with
+/// it keeps its stored result.
+fn uncalculable(name: &str) -> Expr {
+    Expr::NameValue(Box::new(Expr::TableRef(Box::new(TableReference {
+        table: Some(name.to_string()),
+        rows: TableRows::Data,
+        columns: None,
+    }))))
+}
+
+/// Bytes of the name of the sheet of `cell`.
+fn sheet_bytes(cell: &CellReference) -> usize {
+    cell.sheet.as_ref().map_or(0, String::len)
+}
+
+/// Bytes of the texts and names in `expr`, which [`moved_copy`] copies.
+fn text_bytes(expr: &mut Expr) -> u64 {
+    let root = Place {
+        scope: None,
+        depth: 0,
+        binary_chain: 0,
+    };
+    let mut bytes = 0;
+    let mut stack = vec![Step::Enter(expr, root)];
+    while let Some(Step::Enter(expr, place)) = stack.pop() {
+        bytes += match expr {
+            Expr::String(text) | Expr::Name(text) => text.len(),
+            Expr::Function { name, .. } => name.len(),
+            Expr::CellRef(cell) => sheet_bytes(cell),
+            Expr::Range { start, end } => sheet_bytes(start) + sheet_bytes(end),
+            Expr::SheetSpan(span) => span.first.len() + span.last.len(),
+            Expr::TableRef(reference) => {
+                let columns = reference.columns.as_ref();
+                let columns = columns.map_or(0, |(first, last)| first.len() + last.len());
+                columns + reference.table.as_ref().map_or(0, String::len)
+            }
+            Expr::Array(array) => {
+                let texts = array.values().iter().map(|value| match value {
+                    CellValue::String(text) => text.len(),
+                    _ => 0,
+                });
+                texts.sum()
+            }
+            _ => 0,
+        };
+        push_operands(expr, place, &mut stack);
+    }
+    bytes as u64
 }
 
 /// The form in which sheet names are compared.
@@ -737,7 +818,6 @@ fn moved(cell: &CellReference, at: Position, moves_col: bool, moves_row: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::CellValue;
     use crate::formula::budget::FormulaLimits;
     use crate::formula::eval::{CellSnapshot, Evaluator};
     use crate::formula::parser::parse_formula;
@@ -827,6 +907,10 @@ mod tests {
         let names = defined(&[
             ("Rate", None, "D!$A$1"),
             ("Broken", None, "1 2"),
+            ("Other", None, "[1]!Rate"),
+            ("Quoted", None, "'[1]D'!Rate"),
+            ("Cell", None, "[1]D!A1"),
+            ("Table", None, "[1]!T[Qty]"),
             ("Local", Some(0), "2"),
             ("Uses", None, "Local"),
         ]);
@@ -836,9 +920,6 @@ mod tests {
             ("Local", "#NAME?"),
             // A name of the workbook does not see those of a sheet.
             ("Uses", "#NAME?"),
-            ("Broken*2", "#NAME?*2"),
-            ("[1]!Rate", "#NAME?"),
-            ("'[1]D'!Rate", "#NAME?"),
             ("Nowhere!Rate", "#NAME?"),
             ("Jan:Mar!A1", "#REF!"),
             ("SUM([Qty],-Sales[Qty])", "SUM(#REF!,-#REF!)"),
@@ -863,6 +944,12 @@ mod tests {
             let expected = parse_formula(expected).unwrap();
             assert_eq!(resolved(&names, name).unwrap(), expected, "{name}");
         }
+        // Nobody knows what these are, so no error value takes their place.
+        for name in ["Broken", "Other", "Quoted", "Cell", "Table"] {
+            let mut expr = resolved(&names, name).unwrap();
+            assert_eq!(expr, uncalculable(name));
+            assert!(!unresolved_as_errors(&mut expr), "{name}");
+        }
     }
 
     #[test]
@@ -878,7 +965,11 @@ mod tests {
             },
             header_rows,
             totals_rows,
-            columns: ["Name", "Qty", "a#b"].map(name_key).to_vec(),
+            columns: ["Name", "Qty", "a#b"]
+                .map(name_key)
+                .into_iter()
+                .zip(0..)
+                .collect(),
         };
         let full = Names::new(sheets(), &[], vec![table(1, 1)]);
         for (reference, expected) in [
@@ -1005,6 +1096,45 @@ mod tests {
             let long = format!("1{}", "+1".repeat(500));
             resolve(&chain(1, &|_| long.clone())).unwrap().release();
         });
+    }
+
+    /// The texts of a name are copied into every formula that uses it.
+    #[test]
+    fn texts_of_names_count_each_time_they_are_copied() {
+        let text = "x".repeat(1_000);
+        let quoted = format!("\"{text}\"");
+        let array = format!("{{1,\"{text}\"}}");
+        let sheet = format!("'{text}'!$A$1");
+        let function = format!("{text}(1)");
+        let column = format!("Sales[{text}]*1");
+        let names = defined(&[
+            ("Text", None, &quoted),
+            ("Array", None, &array),
+            ("Sheet", None, &sheet),
+            ("Function", None, &function),
+            ("Column", None, &column),
+            ("Plain", None, "D!$A$1+1"),
+        ]);
+        let names = Names::new(sheets(), &names, Vec::new());
+        let limits = FormulaLimits {
+            operation_input_bytes: 20_000,
+            ..FormulaLimits::secure_default()
+        };
+        let count = |name: &str| {
+            let budget = FormulaBudget::for_calculation(limits).unwrap();
+            let resolve = |_: &usize| {
+                let mut expr = Expr::Name(name.to_string());
+                names.resolve(&mut expr, AT, &budget).is_ok()
+            };
+            (0..1_000).take_while(resolve).count()
+        };
+        // The formula of the name, which is parsed once, counts too.
+        for name in ["Text", "Array", "Sheet", "Function"] {
+            assert!((18..=20).contains(&count(name)), "{name}: {}", count(name));
+        }
+        // The tree holds the first and the last column.
+        assert!((9..=10).contains(&count("Column")));
+        assert_eq!(count("Plain"), 1_000);
     }
 
     #[test]

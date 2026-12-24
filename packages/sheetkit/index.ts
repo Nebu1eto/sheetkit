@@ -1392,6 +1392,9 @@ class Workbook {
    *
    * The cells that an array formula in another cell fills cannot be changed one by one; write
    * the first cell, or a batch that includes it.
+   * The cells of a dynamic array can be written, as in Excel: the first one replaces the formula
+   * and clears the others, and a value in another one makes the formula show #SPILL!, stored as
+   * #VALUE!, until the cell is empty again when `calculateAll` runs.
    */
   setCellValue(sheet: string, cell: string, value: CellValueInput): void {
     this.#native.setCellValue(sheet, cell, toNativeCellValue(value));
@@ -1402,6 +1405,9 @@ class Workbook {
    *
    * The cells that an array formula in another cell fills cannot be changed one by one; write
    * the first cell, or a batch that includes it.
+   * The cells of a dynamic array can be written, as in Excel: the first one replaces the formula
+   * and clears the others, and a value in another one makes the formula show #SPILL!, stored as
+   * #VALUE!, until the cell is empty again when `calculateAll` runs.
    */
   setCellValues(sheet: string, cells: JsCellEntry[]): void {
     this.#native.setCellValues(

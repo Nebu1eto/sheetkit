@@ -44,3 +44,9 @@ fn numerals_matches_excel() {
 fn multinomials_match_excel() {
     EXCEL.check("multinomials", 1e-12);
 }
+
+/// Multiples near 2^53.
+#[test]
+fn large_multiples_match_excel() {
+    EXCEL.check("large_multiples", 0.0);
+}

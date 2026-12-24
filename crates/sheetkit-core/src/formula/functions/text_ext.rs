@@ -7,10 +7,11 @@ use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_bool, coerce_to_string, Evaluator, RangeView};
 use crate::formula::eval::{ErrorArguments, EMPTY_CELL};
-use crate::formula::functions::conversion::text_number;
+use crate::formula::functions::conversion::{snapped_floor, snapped_trunc, text_number};
 use crate::formula::functions::table::{gives_array, repeats, takes, Builtin, Parameter, Unions};
 use crate::formula::functions::{
-    check_arg_count, check_text_bytes, error_value, finished_text, is_empty_text, range_arg,
+    check_arg_count, check_text_bytes, error_code, error_value, finished_text, is_empty_text,
+    range_arg,
 };
 use crate::formula::value::{Mode, Operand, Value as FormulaValue};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
@@ -126,7 +127,7 @@ const WINDOWS_1252: [char; 32] = [
 /// U+008F, U+0090, and U+009D, as Windows converts them.
 fn fn_char(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CHAR", args, 1, 1)?;
-    let code = ctx.eval_number(&args[0])?.trunc();
+    let code = snapped_floor(ctx.eval_number(&args[0])?);
     if !(1.0..=255.0).contains(&code) {
         return Err(value_error());
     }
@@ -250,7 +251,7 @@ fn rounded_digits(number: f64, decimals: i32) -> (Vec<u8>, Vec<u8>) {
 fn fn_fixed(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("FIXED", args, 1, 3)?;
     let number = ctx.eval_number(&args[0])?;
-    let decimals = number_or(args, 1, 2.0, ctx)?.trunc();
+    let decimals = snapped_trunc(number_or(args, 1, 2.0, ctx)?);
     let has_commas = match given(args, 2) {
         Some(arg) => !coerce_to_bool(&ctx.eval_expr(arg)?)?,
         None => true,
@@ -505,14 +506,16 @@ struct Delimiters {
 }
 
 impl Delimiters {
-    /// The delimiters in `view`, or the first error value in it.
-    fn of(view: &RangeView) -> Result<Self> {
+    /// The delimiters in `view`, or the first error value in it. Charges their texts,
+    /// which are copied.
+    fn of(view: &RangeView, ctx: &Evaluator) -> Result<Self> {
         let mut delimiters = Self {
             texts: Vec::new(),
             has_empty: view.non_empty_count() < view.len(),
         };
-        for (_, value) in view.non_empty() {
-            let text = coerce_to_string(&checked(value.clone())?);
+        // The same delimiter another time changes nothing.
+        for value in view.distinct_values() {
+            let text = coerce_to_string(&checked(ctx.charge_output(value.clone())?)?);
             if text.is_empty() {
                 delimiters.has_empty = true;
             } else {
@@ -526,26 +529,29 @@ impl Delimiters {
     /// and one cell of a range.
     fn of_argument(arg: &Expr, ctx: &mut Evaluator) -> Result<Self> {
         match arg {
-            Expr::Array(array) => Self::of(&ctx.read_array(array)?),
-            arg => Self::of(&RangeView::single(ctx.eval_expr(arg)?)),
+            Expr::Array(array) => {
+                let view = ctx.read_array(array)?;
+                Self::of(&view, ctx)
+            }
+            arg => {
+                let view = RangeView::single(ctx.eval_expr(arg)?);
+                Self::of(&view, ctx)
+            }
         }
     }
 
     /// The characters to compare, the longest delimiter first. Charges the work
     /// of looking for each one at every place of `text`.
     fn prepared(&self, text: &str, ignores_case: bool, ctx: &Evaluator) -> Result<Vec<Vec<char>>> {
-        let bytes = self
-            .texts
-            .iter()
-            .fold(self.texts.len() as u64, |sum, text| {
-                sum.saturating_add(text.len() as u64)
-            });
+        // A character of the text has up to four bytes, and one of another length can
+        // be equal to it. Longer delimiters are found nowhere.
+        let longest = text.len().saturating_mul(4);
+        let texts = || self.texts.iter().filter(|text| text.len() <= longest);
+        let bytes = texts().fold(self.texts.len() as u64, |sum, text| {
+            sum.saturating_add(text.len() as u64)
+        });
         ctx.charge_match_work(bytes.saturating_mul(text.len() as u64 + 1))?;
-        let mut prepared: Vec<_> = self
-            .texts
-            .iter()
-            .map(|text| compared(text, ignores_case))
-            .collect();
+        let mut prepared: Vec<_> = texts().map(|text| compared(text, ignores_case)).collect();
         prepared.sort_by_key(|delimiter| std::cmp::Reverse(delimiter.len()));
         Ok(prepared)
     }
@@ -627,7 +633,7 @@ fn text_around(name: &str, args: &[Expr], ctx: &mut Evaluator, part: Part) -> Re
     check_arg_count(name, args, 2, 6)?;
     let text = text_of(&args[0], ctx)?;
     let delimiters = Delimiters::of_argument(&args[1], ctx)?;
-    let instance = number_or(args, 2, 1.0, ctx)?.floor();
+    let instance = snapped_floor(number_or(args, 2, 1.0, ctx)?);
     let match_mode = number_or(args, 3, 0.0, ctx)?.trunc();
     let match_end = number_or(args, 4, 0.0, ctx)?.trunc();
     let (ignores_case, match_end) = (zero_or_one(match_mode)?, zero_or_one(match_end)?);
@@ -679,12 +685,13 @@ struct Split {
 /// empty delimiter, and a result without parts are #VALUE! as well.
 ///
 /// In an ordinary formula each argument gives one cell of a range, also inside
-/// functions that take arrays. Of an array of texts the first one is divided; an
-/// array formula over several cells gives the first part of each.
+/// functions that take arrays, and only the delimiters use all cells that a function
+/// selects. Of an array of texts the first one is divided; an array formula over
+/// several cells gives the first part of each.
 fn textsplit_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<FormulaValue> {
     check_arg_count("TEXTSPLIT", args, 2, 6)?;
     let inner = mode.of_branch();
-    let text = match ctx.eval_operand(&args[0], inner)? {
+    let text = match ctx.eval_operand(&args[0], mode.of_element())? {
         text @ Operand::Array(_) if mode == Mode::Cells => text,
         text => Operand::Scalar(checked(text.into_first())?),
     };
@@ -752,8 +759,8 @@ fn split_delimiters(
         });
     };
     match ctx.eval_operand(arg, mode)? {
-        Operand::Array(array) => Delimiters::of(&RangeView::of_array(&array)?),
-        Operand::Scalar(value) => Delimiters::of(&RangeView::single(value)),
+        Operand::Array(array) => Delimiters::of(&RangeView::of_array(&array)?, ctx),
+        Operand::Scalar(value) => Delimiters::of(&RangeView::single(value), ctx),
     }
 }
 
@@ -800,16 +807,16 @@ fn split_text(text: &str, split: &Split, ctx: &mut Evaluator) -> Result<FormulaV
         return Err(value_error());
     }
     let mut array = ctx.new_array(parts.len(), parts.len(), width)?;
-    for (slots, row) in array.values_mut().chunks_exact_mut(width).zip(parts) {
+    for row in parts {
         let mut row = row.into_iter();
-        for slot in slots {
-            *slot = ctx.charge_output(match row.next() {
+        for _ in 0..width {
+            array.push(ctx.charge_output(match row.next() {
                 Some(part) => CellValue::String(part),
                 None => pad.clone(),
-            })?;
+            })?)?;
         }
     }
-    Ok(FormulaValue::Array(array))
+    array.finish().map(FormulaValue::Array)
 }
 
 // -- Several values as one text --
@@ -821,6 +828,8 @@ struct Joined<'v> {
     /// The values that were added.
     count: u64,
     delimiters: &'v RangeView,
+    /// The delimiters with characters and their offsets, as many as fit into one text.
+    filled: Vec<(u64, &'v CellValue)>,
     /// The length of all delimiters together.
     delimiter_units: usize,
 }
@@ -857,19 +866,25 @@ impl Joined<'_> {
         if self.delimiter_units == 0 || start >= end {
             return Ok(());
         }
-        let delimiters = self.delimiters;
-        let length = delimiters.len();
+        let length = self.delimiters.len();
         let rounds = (end - start) / length;
         if rounds.saturating_mul(self.delimiter_units as u64) > MAX_TEXT_UNITS as u64 {
             return Err(value_error());
         }
+        // The first round begins at the delimiter in front of the first blank cell.
+        let mut index = self
+            .filled
+            .partition_point(|&(offset, _)| offset < start % length);
         for round in start / length..=(end - 1) / length {
-            for (offset, delimiter) in delimiters.non_empty() {
-                ctx.charge_evaluation_work(1)?;
-                if (start..end).contains(&(round * length + offset)) {
-                    self.append(&coerce_to_string(delimiter), ctx)?;
+            while let Some(&(offset, delimiter)) = self.filled.get(index) {
+                if round * length + offset >= end {
+                    return Ok(());
                 }
+                ctx.charge_evaluation_work(1)?;
+                self.append(&coerce_to_string(delimiter), ctx)?;
+                index += 1;
             }
+            index = 0;
         }
         Ok(())
     }
@@ -904,17 +919,28 @@ fn fn_textjoin(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         views.push(joined_values(arg, ctx)?);
     }
     for view in views.iter().chain([&delimiters]) {
-        ctx.charge_evaluation_work(view.non_empty().count() as u64)?;
+        ctx.charge_evaluation_work(view.non_empty_count())?;
+    }
+    if let Some(code) = delimiters.distinct_values().find_map(error_code) {
+        return Err(failure(code));
     }
     let mut delimiter_units = 0_usize;
-    for (_, value) in delimiters.non_empty() {
-        let text = coerce_to_string(&checked(value.clone())?);
-        delimiter_units = delimiter_units.saturating_add(units(&text));
+    let mut filled = Vec::new();
+    for (offset, value) in delimiters.non_empty() {
+        let length = units(&coerce_to_string(value));
+        if length > 0 {
+            filled.push((offset, value));
+            delimiter_units = delimiter_units.saturating_add(length);
+        }
+        // Every use of all delimiters is too long then.
+        if delimiter_units > MAX_TEXT_UNITS {
+            break;
+        }
     }
     let first_error = views
         .iter()
-        .flat_map(RangeView::non_empty)
-        .find_map(|(_, value)| error_value(value));
+        .flat_map(RangeView::distinct_values)
+        .find_map(error_value);
     if let Some(error) = first_error {
         return Ok(error);
     }
@@ -923,6 +949,7 @@ fn fn_textjoin(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         units: 0,
         count: 0,
         delimiters: &delimiters,
+        filled,
         delimiter_units,
     };
     for view in &views {
@@ -957,7 +984,7 @@ fn written(value: &CellValue, strict: bool) -> String {
 /// Whether the argument at `index` asks for the strict format: 1, not 0, after
 /// rounding down. Other numbers are #VALUE!.
 fn is_strict(args: &[Expr], index: usize, ctx: &mut Evaluator) -> Result<bool> {
-    zero_or_one(number_or(args, index, 0.0, ctx)?.floor())
+    zero_or_one(snapped_floor(number_or(args, index, 0.0, ctx)?))
 }
 
 /// VALUETOTEXT(value, \[format\]) - the text of the value, also of an error
@@ -1000,6 +1027,8 @@ fn fn_arraytotext(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let mut push = |part: &str| {
         length = length.saturating_add(units(part));
         if length > MAX_TEXT_UNITS {
+            let bytes = text.len().saturating_add(part.len());
+            ctx.budget.charge_output_bytes(bytes as u64)?;
             return Err(value_error());
         }
         check_text_bytes(ctx, text.len().saturating_add(part.len()))?;

@@ -9,7 +9,7 @@ use crate::date_serial::{carry_midnight, DateSystem, SerialDay};
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_bool, coerce_to_string, ErrorArguments, Evaluator};
-use crate::formula::functions::conversion::{checked_trunc_i32, text_date_time};
+use crate::formula::functions::conversion::{checked_trunc_i32, snapped_floor, text_date_time};
 use crate::formula::functions::date_time::{last_day_of_month, month_day_serial, serial_day};
 use crate::formula::functions::table::{gives_array, takes, Builtin, Parameter, Unions};
 use crate::formula::functions::{check_arg_count, range_arg};
@@ -98,7 +98,7 @@ impl Day {
 
 /// The number of the argument `arg` of an Analysis ToolPak function, which takes
 /// no logical value and gives #N/A for an omitted one.
-fn tool_pak_number(arg: &Expr, ctx: &mut Evaluator) -> Result<f64> {
+pub(super) fn tool_pak_number(arg: &Expr, ctx: &mut Evaluator) -> Result<f64> {
     if matches!(arg, Expr::Missing) {
         return Err(failure("#N/A"));
     }
@@ -274,14 +274,14 @@ fn fn_isoweeknum(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 
 /// TIME(hour, minute, second) - the part of a day that a time is.
 ///
-/// The arguments are rounded down and may be from -32768 to 32767. Whole days
+/// The arguments are rounded down by [`snapped_floor`] and may be from -32768 to 32767. Whole days
 /// are left out of the result. Other arguments and a time before midnight are
 /// #NUM!.
 fn fn_time(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("TIME", args, 3, 3)?;
     let mut fields = [0.0; 3];
     for (field, arg) in fields.iter_mut().zip(args) {
-        *field = ctx.eval_number(arg)?.floor();
+        *field = snapped_floor(ctx.eval_number(arg)?);
     }
     let [hours, minutes, seconds] = fields;
     let time = hours * 3600.0 + minutes * 60.0 + seconds;
@@ -433,7 +433,7 @@ fn read_holidays(arg: Option<&Expr>, ctx: &mut Evaluator) -> Result<Vec<i64>> {
     }
     let values = range_arg(arg, ctx)?;
     ctx.charge_evaluation_work(values.len())?;
-    holiday_serials(values.non_empty().map(|(_, value)| value), ctx)
+    holiday_serials(values.distinct_values(), ctx)
 }
 
 /// The days of `values`, as [`read_holidays`] gives them.

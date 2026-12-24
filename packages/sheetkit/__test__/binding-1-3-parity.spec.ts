@@ -449,6 +449,39 @@ describe('format and dateSystem', () => {
   });
 });
 
+describe('formulas with the operators @ and #', () => {
+  it('are read back in the form that Excel stores, also from a saved file', () => {
+    const workbook = new Workbook();
+
+    workbook.setSheetData('Sheet1', [
+      ['Qty', 'InTable', 'Short'],
+      [1, null, null],
+      [2, null, null],
+    ]);
+    workbook.addTable('Sheet1', {
+      name: 'Sales',
+      displayName: 'Sales',
+      range: 'A1:C3',
+      columns: [{ name: 'Qty' }, { name: 'InTable' }, { name: 'Short' }],
+    });
+
+    const formulas = [
+      ['E1', '@A1:A3', '_xlfn.SINGLE(A1:A3)'],
+      ['E2', 'A1#', '_xlfn.ANCHORARRAY(A1)'],
+      ['B2', 'Sales[@Qty]', 'Sales[[#This Row],[Qty]]'],
+      ['C2', '[@Qty]', 'Sales[[#This Row],[Qty]]'],
+    ] as const;
+
+    for (const [cell, formula] of formulas) workbook.setCellFormula('Sheet1', cell, formula);
+
+    for (const source of [workbook, Workbook.openBufferSync(workbook.writeBufferSync())]) {
+      for (const [cell, , stored] of formulas) {
+        expect(source.getCellValue('Sheet1', cell)).toMatchObject({ formula: stored });
+      }
+    }
+  });
+});
+
 describe('removeRows and removeCols', () => {
   /** A sheet whose cells hold their own names, with a formula over them. */
   function named(): Workbook {

@@ -9,11 +9,11 @@ use std::rc::Rc;
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
-use crate::formula::ast::{Expr, ReleaseOnDrop};
-use crate::formula::eval::{coerce_to_bool, compare_values, error_into_value, CellArea, Evaluator};
+use crate::formula::ast::{CellReference, Expr, ReleaseOnDrop};
+use crate::formula::eval::{coerce_to_bool, error_into_value, CellArea, Evaluator};
 use crate::formula::functions::conversion::checked_trunc_count;
 use crate::formula::functions::logical::{
-    choose_elements, element, if_elements, not_available, one_value,
+    choose_elements, element, if_elements, not_available, one_value, replacement,
 };
 use crate::formula::functions::table::{gives_array, ValueFn};
 use crate::formula::functions::{
@@ -22,8 +22,8 @@ use crate::formula::functions::{
 };
 use crate::formula::names::{moved_copy, Position, OWN_NAME};
 use crate::formula::value::{
-    common_shape, returns_argument, EvaluatedCall, Lease, Mode, Operand, Reference, ReferenceArea,
-    Value,
+    argument_mode, common_shape, operand_mode, returns_argument, EvaluatedCall, Lease, Mode,
+    Operand, Reference, ReferenceArea, Value,
 };
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
@@ -56,7 +56,12 @@ const fn evaluates(
 
 /// Weight of the frames of a call of a lambda in units of the native recursion
 /// ceiling.
-const CALL_FRAME_WEIGHT: u64 = 100;
+///
+/// Measured with lambdas that call themselves without an end in MAP, REDUCE, SCAN,
+/// BYROW, BYCOL, and MAKEARRAY, inside other functions and expressions of 100 levels.
+/// With this weight the error comes before 40% of the stack of a WebKit module worker
+/// is used, the smallest one, and before 25% in Chromium and Firefox.
+const CALL_FRAME_WEIGHT: u64 = 20;
 /// The calls of lambdas inside one another that a formula may have. Excel was
 /// measured to calculate this many, and to give #NUM! for 10,001.
 const MAX_CALLS: u64 = 5_001;
@@ -466,9 +471,7 @@ fn argument(expr: &Expr, ctx: &mut Evaluator, mode: Mode) -> Result<Option<Value
     if is_omitted(expr, ctx)? {
         return Ok(None);
     }
-    let value = ctx.eval_value(expr, mode)?;
-    ctx.check_selected_cells(expr, &value, mode)?;
-    Ok(Some(value))
+    ctx.eval_value(expr, mode).map(Some)
 }
 
 /// LAMBDA(parameter, ..., body).
@@ -667,6 +670,10 @@ impl Branch {
         is_complete.then_some(branch)
     }
 
+    fn replaces_errors(self) -> bool {
+        matches!(self, Self::IfError | Self::IfNa)
+    }
+
     /// Whether IFERROR or IFNA puts its second argument in the place of `value`.
     fn replaces(self, value: &CellValue) -> bool {
         matches!(value, CellValue::Error(code) if self == Self::IfError || code == "#N/A")
@@ -715,7 +722,10 @@ impl Body {
     fn of(expr: &Expr, ctx: &mut Evaluator) -> Result<Self> {
         let (count, _, _) = expr.structural_metrics();
         ctx.charge_evaluation_work(count)?;
-        let lease = ctx.hold_elements(count)?;
+        let text = text_of(expr);
+        ctx.budget.charge_output_bytes(text)?;
+        let mut lease = ctx.hold_elements(count)?;
+        lease.add_text(text)?;
         let parts = parts_of(expr);
         let mut nodes = Vec::new();
         let mut order = vec![0];
@@ -736,6 +746,41 @@ impl Body {
             _lease: lease,
         })
     }
+}
+
+/// The bytes of the texts and names in `root` that a copy has of its own.
+fn text_of(root: &Expr) -> u64 {
+    let sheet = |cell: &CellReference| cell.sheet.as_ref().map_or(0, String::len);
+    let mut bytes = 0;
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        bytes += match expr {
+            Expr::String(text) | Expr::Name(text) | Expr::Error(text) => text.len(),
+            Expr::CellRef(cell) => sheet(cell),
+            Expr::Range { start, end } => sheet(start) + sheet(end),
+            Expr::SheetSpan(span) => span.first.len() + span.last.len(),
+            Expr::Function { name, args } => {
+                stack.extend(args);
+                name.len()
+            }
+            Expr::Call { callee, args } => {
+                stack.push(callee);
+                stack.extend(args);
+                0
+            }
+            Expr::BinaryOp { left, right, .. } | Expr::ReferenceOp { left, right, .. } => {
+                stack.extend([&**left, &**right]);
+                0
+            }
+            Expr::UnaryOp { operand, .. } | Expr::Paren(operand) | Expr::NameValue(operand) => {
+                stack.push(operand);
+                0
+            }
+            // The copy shares the values of an array.
+            _ => 0,
+        };
+    }
+    bytes as u64
 }
 
 /// The expressions in `root` that a [`Node`] could be made of, each one before its
@@ -1027,13 +1072,17 @@ fn resume(
     };
     match (lambda.body.nodes.get(place.node), progress) {
         (Some(Node::Operator { shape, operands }), Progress::Operator(first)) => {
+            let operands_mode = operand_mode(shape, mode);
             match (first, value) {
-                (None, None) => wait(ctx, Progress::Operator(None), operands.first, mode),
+                (None, None) => {
+                    let progress = Progress::Operator(None);
+                    wait(ctx, progress, operands.first, operands_mode)
+                }
                 (None, Some(value)) => {
                     let first = ctx.settle_first(shape, value, mode)?;
                     if operands.count > 1 {
                         let progress = Progress::Operator(Some(first));
-                        return wait(ctx, progress, operands.first + 1, mode);
+                        return wait(ctx, progress, operands.first + 1, operands_mode);
                     }
                     let result = ctx.apply_to_values(shape, first, None, mode, false);
                     result.map(Step::Give)
@@ -1051,11 +1100,13 @@ fn resume(
             }),
             Progress::If(mut arrays),
         ) => {
+            let reads = mode.of_choice();
+            let condition_mode = mode.of_condition();
             let mode = mode.of_branch();
             match value {
-                None => return wait(ctx, Progress::If(arrays), operands.first, mode),
+                None => return wait(ctx, Progress::If(arrays), operands.first, condition_mode),
                 Some(value) if arrays.is_empty() => {
-                    match ctx.settle_operand(condition, value, mode)? {
+                    match ctx.settle_operand(condition, value, condition_mode)? {
                         Operand::Scalar(value) => {
                             let truth =
                                 match one_value(value).and_then(|value| coerce_to_bool(&value)) {
@@ -1076,7 +1127,7 @@ fn resume(
                         condition => arrays.push(condition),
                     }
                 }
-                Some(value) => arrays.push(ctx.settle(value, Mode::Formula)?),
+                Some(value) => arrays.push(ctx.settle(value, reads)?),
             }
             if arrays.len() < operands.count {
                 let next = operands.first + arrays.len();
@@ -1092,13 +1143,13 @@ fn resume(
             }),
             Progress::Branch(index, kept),
         ) => {
-            let branch_mode = mode.of_branch();
+            let condition_mode = mode.of_condition();
             let (Some(value), Some(shape)) = (value, shapes.get(index)) else {
                 return wait(
                     ctx,
                     Progress::Branch(index, kept),
                     operands.first,
-                    branch_mode,
+                    condition_mode,
                 );
             };
             let choice = match (branch, value) {
@@ -1106,17 +1157,22 @@ fn resume(
                     return Ok(Step::Give(Value::Lambda(lambda)));
                 }
                 (_, value) => {
-                    let value = ctx.settle_operand(shape, value, branch_mode)?;
+                    let value = if index == 1 && branch.replaces_errors() {
+                        replacement(shape, value, ctx, mode)?
+                    } else {
+                        ctx.settle_operand(shape, value, condition_mode)?
+                    };
                     choose(*branch, (index, operands.count), value, kept, ctx, mode)
                 }
             };
             match choice {
                 Ok(Choice::Wait(index, kept)) => {
                     let progress = Progress::Branch(index, kept);
-                    wait(ctx, progress, operands.first + index, branch_mode)
+                    wait(ctx, progress, operands.first + index, condition_mode)
                 }
                 Ok(Choice::Enter(index)) => {
-                    Ok(Step::Enter(place.at(operands.first + index, branch_mode)))
+                    let mode = mode.of_branch();
+                    Ok(Step::Enter(place.at(operands.first + index, mode)))
                 }
                 Ok(Choice::Give(value)) => Ok(Step::Give(value)),
                 Err(error) => error_into_value(error).map(Value::Scalar).map(Step::Give),
@@ -1152,9 +1208,13 @@ fn resume(
                 count += 1;
             }
             if count < operands.count {
-                let argument_mode = builtin.parameters.get(count).mode(mode);
+                let parameter = builtin.parameters.get(count);
+                let mode = match shapes.get(count) {
+                    Some(shape) => argument_mode(parameter, shape, mode),
+                    None => parameter.mode(mode),
+                };
                 let progress = Progress::Function(call, count);
-                return wait(ctx, progress, operands.first + count, argument_mode);
+                return wait(ctx, progress, operands.first + count, mode);
             }
             ctx.finish_call(builtin, call, mode).map(Step::Give)
         }
@@ -1212,9 +1272,9 @@ fn choose(
     ctx: &mut Evaluator,
     mode: Mode,
 ) -> Result<Choice> {
-    if matches!(branch, Branch::IfError | Branch::IfNa) {
+    if branch.replaces_errors() {
         let value = match value {
-            Operand::Array(array) if mode == Mode::Cell => Operand::Scalar(array.into_first()),
+            Operand::Array(array) if mode.intersects() => Operand::Scalar(array.into_first()),
             value => value,
         };
         return match (kept, value) {
@@ -1246,7 +1306,7 @@ fn choose(
             };
         }
         (Branch::Switch, Some(Operand::Scalar(selector))) => {
-            if compare_values(&selector, &value).is_eq() {
+            if ctx.compare_values(&selector, &value)?.is_eq() {
                 return Ok(Choice::Enter(index + 1));
             }
             Choice::Wait(index + 2, Some(Operand::Scalar(selector)))
@@ -1327,18 +1387,20 @@ impl Source {
                     area,
                 )))
             }
-            Self::Values(Operand::Scalar(value)) => Ok(Value::Scalar(value.clone())),
+            Self::Values(Operand::Scalar(value)) => {
+                ctx.charge_output(value.clone()).map(Value::Scalar)
+            }
             Self::Values(Operand::Array(array)) if (rows, columns) == (1, 1) => {
-                Ok(Value::Scalar(array.get(row, column).clone()))
+                let value = array.get(row, column).clone();
+                ctx.charge_output(value).map(Value::Scalar)
             }
             Self::Values(Operand::Array(array)) => {
                 let mut part = ctx.new_array(rows, rows, columns)?;
-                for (index, value) in part.values_mut().iter_mut().enumerate() {
-                    *value = array
-                        .get(row + index / columns, column + index % columns)
-                        .clone();
+                for index in 0..rows * columns {
+                    let value = array.get(row + index / columns, column + index % columns);
+                    part.push(ctx.charge_output(value.clone())?)?;
                 }
-                Ok(Value::Array(part))
+                part.finish().map(Value::Array)
             }
         }
     }
@@ -1369,19 +1431,16 @@ fn collected(
     mut element: impl FnMut(&mut Evaluator, usize, usize) -> Result<Value>,
 ) -> Result<Value> {
     let mut array = ctx.new_array(rows, rows, columns)?;
-    let mut position = (0, 0);
-    for slot in array.values_mut() {
-        let value = element(ctx, position.0, position.1)?;
-        let Some(value) = single_value(value, ctx)? else {
-            return Ok(Value::error("#CALC!"));
-        };
-        *slot = ctx.charge_output(value)?;
-        position.1 += 1;
-        if position.1 == columns {
-            position = (position.0 + 1, 0);
+    for row in 0..rows {
+        for column in 0..columns {
+            let value = element(ctx, row, column)?;
+            let Some(value) = single_value(value, ctx)? else {
+                return Ok(Value::error("#CALC!"));
+            };
+            array.push(ctx.charge_output(value)?)?;
         }
     }
-    Ok(Value::Array(array))
+    array.finish().map(Value::Array)
 }
 
 /// The value of an element that a lambda gave, or `None` when it is several values or

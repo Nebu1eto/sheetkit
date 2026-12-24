@@ -1,14 +1,15 @@
-//! INDIRECT and OFFSET, which give references that depend on values.
+//! INDIRECT and OFFSET, which give references that depend on values, and the functions
+//! that a file holds for the operators `@` and `#`.
 
 use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::{Expr, ReleaseOnDrop, TableReference, TableRows};
 use crate::formula::eval::{
     coerce_to_bool, coerce_to_string, folded, range_allocation_error, range_area, spans_sheets,
-    CellArea, Evaluator, ParsedFormulas,
+    CellArea, CellFormulaKind, Evaluator, ParsedFormulas,
 };
 use crate::formula::functions::conversion::checked_trunc_i64;
-use crate::formula::functions::table::{gives_array, Builtin, Parameter};
+use crate::formula::functions::table::{gives_array, Builtin, Parameter, Unions};
 use crate::formula::functions::{check_arg_count, resolve_function, strip_function_prefix};
 use crate::formula::parser::parse_formula_with_budget;
 use crate::formula::value::{
@@ -23,6 +24,9 @@ use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 pub(super) fn lookup(name: &str) -> Option<Builtin> {
     use Parameter::Value;
     Some(match name {
+        "ANCHORARRAY" => gives_array(anchorarray_value, &[Parameter::Reference], &[])
+            .lazy(anchorarray_value)
+            .unions(Unions::Areas),
         "INDIRECT" => gives_array(indirect_value, &[Value, Value], &[]).lazy(indirect_value),
         "OFFSET" => gives_array(
             offset_value,
@@ -30,12 +34,79 @@ pub(super) fn lookup(name: &str) -> Option<Builtin> {
             &[],
         )
         .lazy(offset_value),
+        "SINGLE" => gives_array(single_value, &[Parameter::Whole], &[]).lazy(single_value),
         _ => return None,
     })
 }
 
 fn failure(code: &str) -> Error {
     Error::FormulaError(code.to_string())
+}
+
+/// SINGLE(value), which `@value` is in a file: the cell of a reference in the row or
+/// column of the formula, as a reference, or the first element of an array.
+fn single_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<FormulaValue> {
+    check_arg_count("SINGLE", args, 1, 1)?;
+    let reference = match ctx.eval_value(&args[0], mode.of_several())? {
+        FormulaValue::Reference(reference) => reference,
+        FormulaValue::Array(array) => return Ok(FormulaValue::Scalar(array.into_first())),
+        value => return Ok(value),
+    };
+    if reference.spans_sheets() {
+        return Err(failure("#REF!"));
+    }
+    let ReferenceArea { sheet, area } = reference
+        .only_area()
+        .cloned()
+        .ok_or_else(|| failure("#VALUE!"))?;
+    let offset = match area.len() {
+        1 => 0,
+        _ => ctx
+            .intersected_offset(area)
+            .ok_or_else(|| failure("#VALUE!"))?,
+    };
+    let col = area.min_col + (offset % area.width()) as u32;
+    let row = area.min_row + (offset / area.width()) as u32;
+    let cell = CellArea {
+        min_col: col,
+        min_row: row,
+        max_col: col,
+        max_row: row,
+    };
+    Ok(FormulaValue::Reference(Reference::single(sheet, cell)))
+}
+
+/// ANCHORARRAY(cell), which `cell#` is in a file: the cells that the formula in `cell`
+/// fills, or #REF! when it holds none.
+fn anchorarray_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<FormulaValue> {
+    check_arg_count("ANCHORARRAY", args, 1, 1)?;
+    let reference = match ctx.eval_value(&args[0], mode.of_operand())? {
+        FormulaValue::Reference(reference) => reference,
+        FormulaValue::Scalar(CellValue::Error(code)) => return Err(failure(&code)),
+        _ => return Err(failure("#REF!")),
+    };
+    let cell = reference.only_area().ok_or_else(|| failure("#REF!"))?;
+    let ReferenceArea { sheet, area } = filled_cells(cell, ctx)?;
+    Ok(FormulaValue::Reference(Reference::single(sheet, area)))
+}
+
+/// The cells that the formula in `cell` fills, after its calculation, or #REF! when
+/// `cell` is not the one cell with a formula.
+fn filled_cells(cell: &ReferenceArea, ctx: &mut Evaluator) -> Result<ReferenceArea> {
+    if cell.area.len() != 1 {
+        return Err(failure("#REF!"));
+    }
+    let Some(workbook) = ctx.workbook() else {
+        return Err(ctx.cannot_calculate("the cells that a formula fills"));
+    };
+    ctx.read_cell(cell, 0)?;
+    let (col, row) = (cell.area.min_col, cell.area.min_row);
+    let sheet = cell.sheet.as_deref().unwrap_or(ctx.current_sheet());
+    let area = workbook.spill_area(sheet, col, row)?;
+    Ok(ReferenceArea {
+        sheet: cell.sheet.clone(),
+        area: area.ok_or_else(|| failure("#REF!"))?,
+    })
 }
 
 /// What INDIRECT or OFFSET gives.
@@ -92,7 +163,7 @@ fn offset_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Formul
 /// Whether Excel takes the one value of `arg` for an array of one element, because
 /// it comes from ROW or COLUMN and arrays are calculated in `mode`.
 fn is_line_array(arg: &Expr, mode: Mode) -> bool {
-    if mode == Mode::Cell {
+    if mode.intersects() {
         return false;
     }
     let mut stack = vec![arg];
@@ -172,6 +243,15 @@ fn no_error(value: &CellValue) -> Result<&CellValue> {
     }
 }
 
+/// The mode of the numbers of OFFSET and the text of INDIRECT. Directly in an argument
+/// such as that of SUM they are one value.
+fn number_mode(mode: Mode) -> Mode {
+    match mode {
+        Mode::Passed => Mode::Cell,
+        mode => mode,
+    }
+}
+
 /// OFFSET(reference, rows, cols, \[height\], \[width\]) - returns the cells of the
 /// size `height` by `width` that lie `rows` and `cols` away from the first cell of
 /// `reference`, or #REF! when they are not all on the sheet. An omitted size is that
@@ -193,6 +273,7 @@ fn offset(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Referred> {
     };
     let mut is_array = false;
     let mut operands = vec![first];
+    let mode = number_mode(mode);
     // The operand of each number, or none for an omitted size.
     let mut places = [None; 4];
     for (index, (place, arg)) in places.iter_mut().zip(&args[1..]).enumerate() {
@@ -271,6 +352,7 @@ pub(crate) fn moved_lines(
 /// keeps its stored result for a reference to another workbook.
 fn indirect(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Referred> {
     check_arg_count("INDIRECT", args, 1, 2)?;
+    let mode = number_mode(mode);
     let mut is_array = false;
     let mut operands = Vec::with_capacity(args.len());
     for arg in args {
@@ -292,13 +374,41 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\n')
 }
 
-/// The area that `text` names, for [`indirect`].
+/// The area that `text` names, for [`indirect`]: with `#` at the end the cells that the
+/// dynamic array in the named cell fills.
 fn named_area(text: &str, is_a1: bool, ctx: &mut Evaluator) -> Result<ReferenceArea> {
     ctx.charge_evaluation_work(text.len() as u64)?;
     if text.starts_with(is_space) {
         return Err(failure("#REF!"));
     }
     let text = text.trim_end_matches(is_space);
+    if let Some(cell) = text.strip_suffix('#') {
+        if cell.contains(':') {
+            return Err(failure("#REF!"));
+        }
+        let cell = plain_area(cell.trim_end_matches(is_space), is_a1, ctx)?;
+        return dynamic_area(&cell, ctx);
+    }
+    plain_area(text, is_a1, ctx)
+}
+
+/// The cells that the dynamic array in `cell` fills. Unlike the operator `#`, INDIRECT
+/// takes no other formula.
+fn dynamic_area(cell: &ReferenceArea, ctx: &mut Evaluator) -> Result<ReferenceArea> {
+    let (col, row) = (cell.area.min_col, cell.area.min_row);
+    let sheet = cell.sheet.as_deref().unwrap_or(ctx.current_sheet());
+    let formula = match ctx.workbook() {
+        Some(workbook) if cell.area.len() == 1 => workbook.cell_formula(sheet, col, row)?,
+        _ => None,
+    };
+    match formula {
+        Some(formula) if formula.kind == CellFormulaKind::Dynamic => filled_cells(cell, ctx),
+        _ => Err(failure("#REF!")),
+    }
+}
+
+/// The area that `text` names, which does not end with `#`.
+fn plain_area(text: &str, is_a1: bool, ctx: &mut Evaluator) -> Result<ReferenceArea> {
     let Some((sheet, cells)) = split_sheet(text, ctx)? else {
         return Err(failure("#REF!"));
     };
@@ -496,7 +606,7 @@ fn r1c1_distance(text: &str, limit: i64) -> Option<i64> {
         return None;
     }
     let distance = text.parse::<i64>().ok()?;
-    (distance.abs() < limit).then_some(distance)
+    (distance.checked_abs()? < limit).then_some(distance)
 }
 
 /// The cells that `cells` stands for as a defined name, the name of a table, or a
@@ -518,6 +628,9 @@ fn named_reference(
         };
         if let Some(definition) = workbook(ctx)?.cells_of_name(&name, ctx.current_sheet())? {
             return area_of(&definition).ok_or_else(|| failure("#REF!"));
+        }
+        if let Some(cell) = anchor_of_name(name, ctx)? {
+            return filled_cells(&cell, ctx);
         }
         let table = Expr::TableRef(Box::new(TableReference {
             table: Some(cells.to_string()),
@@ -541,6 +654,23 @@ fn named_reference(
     }
     let table = std::mem::replace(&mut *parsed, Expr::Missing);
     resolved(table, ctx)?.ok_or_else(|| failure("#REF!"))
+}
+
+/// The cell before the `#` when the whole formula of the defined name `name` is such a
+/// reference.
+fn anchor_of_name(name: String, ctx: &Evaluator) -> Result<Option<ReferenceArea>> {
+    let mut expr = ReleaseOnDrop(Expr::Name(name));
+    let (col, row) = ctx.position();
+    workbook(ctx)?.resolve_names(&mut expr, ctx.current_sheet(), col, row)?;
+    let Expr::NameValue(formula) = &*expr else {
+        return Ok(None);
+    };
+    Ok(match &**formula {
+        Expr::Function { name, args } if strip_function_prefix(name) == "ANCHORARRAY" => {
+            args.first().and_then(area_of)
+        }
+        _ => None,
+    })
 }
 
 /// The workbook of the formula, whose names INDIRECT needs.

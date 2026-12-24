@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use crate::cell::CellValue;
@@ -21,12 +20,16 @@ use crate::formula::budget::FormulaBudget;
 use crate::formula::filled_cells::FilledCells;
 use crate::formula::functions;
 use crate::formula::functions::lambda::Locals;
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::reads::ArgumentRead;
 use crate::formula::functions::utf16;
 pub(crate) use crate::formula::text_order::{
-    compare_text, equal_by_character, fold_simple, folded,
+    compare_text, compare_text_counted, equal_by_character, fold_simple, folded,
 };
-use crate::formula::value::{is_branch, is_measured, passes_range, ArrayValue, Mode, Operand};
+use crate::formula::value::{
+    is_branch, is_measured, may_read_other_cells, passes_range, reads_spread_index, ArrayValue,
+    Live, Mode, Operand, MAX_ARRAY_ELEMENTS,
+};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
 use crate::utils::constants::MAX_ROWS;
 use crate::utils::decimal::{general_text, snap15, MAX_PLAIN_TEXT_LEN};
@@ -262,6 +265,37 @@ pub(crate) trait ParsedFormulas {
         let _ = (expr, sheet, col, row);
         Ok(false)
     }
+
+    /// Gives the cells their values that `result`, that of the dynamic array formula in
+    /// a cell, spills into, and returns the value of that cell: #SPILL! when other
+    /// content is in the way. `None` when the result has more cells than SheetKit
+    /// fills.
+    fn place_spill(
+        &self,
+        sheet: &str,
+        col: u32,
+        row: u32,
+        result: Operand,
+    ) -> Result<Option<CellValue>> {
+        let _ = (sheet, col, row);
+        Ok(Some(result.shown(0, 0)))
+    }
+
+    /// The column and row of the dynamic array formulas in `area` that have no result
+    /// yet, so that it is not known which cells they fill.
+    fn waiting_spills(&self, sheet: &str, area: CellArea) -> Result<Vec<(u32, u32)>> {
+        let _ = (sheet, area);
+        Ok(Vec::new())
+    }
+
+    /// The cells that `A1#` names for a cell with a formula of its own: those that its
+    /// array formula fills now, or the cell alone. A dynamic array that has no result yet
+    /// has the cells of its last one, so read the value of the cell first. `None` for a cell
+    /// without a formula, also when an array formula fills it.
+    fn spill_area(&self, sheet: &str, col: u32, row: u32) -> Result<Option<CellArea>> {
+        let _ = (sheet, col, row);
+        Ok(None)
+    }
 }
 
 /// In-memory snapshot of cell data, decoupled from any Workbook borrow.
@@ -365,7 +399,7 @@ pub fn evaluate(expr: &Expr, provider: &dyn CellDataProvider) -> Result<CellValu
 pub(crate) const DENSE_WALK_MAX_AREA: u64 = 65_536;
 
 /// What the read of a listed range costs besides its used cells, in cells.
-const LISTED_RANGE_CELLS: u64 = 64;
+pub(crate) const LISTED_RANGE_CELLS: u64 = 64;
 
 /// The value of every position a [`RangeView`] does not hold.
 pub(crate) static EMPTY_CELL: CellValue = CellValue::Empty;
@@ -406,23 +440,50 @@ pub(crate) struct RangeView {
     /// Row-major offsets, strictly increasing, with values that are never
     /// `Empty`.
     entries: Vec<(u64, CellValue)>,
-    /// The rows after the entries, when they are not empty.
-    repeated: Option<RepeatedRow>,
+    /// The values in place of the entries when they come from an array.
+    elements: Option<Elements>,
 }
 
-/// A row that fills the end of a [`RangeView`], as the blank rows of a whole
-/// column do in an array that is calculated from it.
-struct RepeatedRow {
-    /// The offset of the first row.
-    from: u64,
-    values: Vec<CellValue>,
+/// The elements of an array in a [`RangeView`], which shares them.
+struct Elements {
+    array: ArrayValue,
+    /// How many elements come before the repeated row, or all that are stored when
+    /// none repeats.
+    unrepeated: usize,
+    /// Whether the last row repeats and is read. The blank rows of a whole column
+    /// are such a row in an array that is calculated from it.
+    repeats: bool,
 }
 
-impl RepeatedRow {
-    /// The value at `offset`, which is not before the first row.
-    fn get(&self, offset: u64) -> &CellValue {
-        &self.values[((offset - self.from) % self.values.len() as u64) as usize]
+impl Elements {
+    fn unrepeated(&self) -> &[CellValue] {
+        self.array
+            .values()
+            .get(..self.unrepeated)
+            .unwrap_or_default()
     }
+
+    /// The repeated row, or nothing.
+    fn repeated(&self) -> &[CellValue] {
+        let values = self.array.values().get(self.unrepeated..);
+        values.filter(|_| self.repeats).unwrap_or_default()
+    }
+
+    /// The value at `offset`.
+    fn get(&self, offset: u64) -> &CellValue {
+        let row = self.repeated();
+        let value = match offset.checked_sub(self.unrepeated as u64) {
+            None => self.array.values().get(offset as usize),
+            Some(offset) => offset
+                .checked_rem(row.len() as u64)
+                .and_then(|index| row.get(index as usize)),
+        };
+        value.unwrap_or(&EMPTY_CELL)
+    }
+}
+
+fn is_filled(value: &&CellValue) -> bool {
+    !matches!(value, CellValue::Empty)
 }
 
 /// One step of a walk over a [`RangeView`]. Indices count the positions
@@ -439,11 +500,12 @@ impl RangeView {
         Self {
             area,
             entries: Vec::new(),
-            repeated: None,
+            elements: None,
         }
     }
 
-    /// The elements of `array`, as if they were cells from A1 on.
+    /// The elements of `array`, as if they were cells from A1 on. They are shared, not
+    /// copied.
     pub(crate) fn of_array(array: &ArrayValue) -> Result<Self> {
         let columns = array.columns();
         let mut view = Self::new(CellArea {
@@ -452,26 +514,19 @@ impl RangeView {
             max_col: u32::try_from(columns).map_err(|_| range_allocation_error())?,
             max_row: u32::try_from(array.rows()).map_err(|_| range_allocation_error())?,
         });
-        let mut stored = array.values();
-        if array.rows() > array.stored_rows() {
-            let (before, last_row) = stored.split_at(stored.len() - columns);
-            stored = before;
-            if last_row
-                .iter()
-                .any(|value| !matches!(value, CellValue::Empty))
-            {
-                view.repeated = Some(RepeatedRow {
-                    from: before.len() as u64,
-                    values: last_row.to_vec(),
-                });
-            }
-        }
-        RangeSink::reserve(&mut view, stored.len())?;
-        for (offset, value) in stored.iter().enumerate() {
-            if !matches!(value, CellValue::Empty) {
-                view.entries.push((offset as u64, value.clone()));
-            }
-        }
+        let stored = array.values().len();
+        let has_repeated = array.rows() > array.stored_rows();
+        let mut elements = Elements {
+            array: array.clone(),
+            unrepeated: if has_repeated {
+                stored.saturating_sub(columns)
+            } else {
+                stored
+            },
+            repeats: has_repeated,
+        };
+        elements.repeats = elements.repeated().iter().any(|value| is_filled(&value));
+        view.elements = Some(elements);
         Ok(view)
     }
 
@@ -502,41 +557,84 @@ impl RangeView {
 
     /// Number of non-empty positions.
     pub(crate) fn non_empty_count(&self) -> u64 {
-        self.entries.len() as u64 + self.repeated_values().count() as u64
+        self.entry_count() as u64 + self.repeated_count()
     }
 
-    /// The non-empty values of the repeated row, with their offsets.
-    fn repeated_values(&self) -> impl Iterator<Item = (u64, &CellValue)> {
-        self.repeated.iter().flat_map(|row| {
-            (row.from..self.len())
-                .map(|offset| (offset, row.get(offset)))
-                .filter(|(_, value)| !matches!(value, CellValue::Empty))
-        })
+    /// Number of non-empty positions before the repeated row.
+    pub(crate) fn entry_count(&self) -> usize {
+        self.entries.len() + self.unrepeated().iter().filter(is_filled).count()
+    }
+
+    /// Number of non-empty positions in the rows that are held once.
+    pub(crate) fn repeated_count(&self) -> u64 {
+        let (row, times) = self.repeated_row();
+        (row.count() as u64).saturating_mul(times)
+    }
+
+    /// The elements before the repeated row, blank ones included.
+    fn unrepeated(&self) -> &[CellValue] {
+        self.elements
+            .as_ref()
+            .map(Elements::unrepeated)
+            .unwrap_or_default()
+    }
+
+    /// Number of elements that an array holds for the view, 0 for one of cells.
+    pub(crate) fn stored_elements(&self) -> usize {
+        self.elements
+            .as_ref()
+            .map_or(0, |elements| elements.array.values().len())
+    }
+
+    /// The non-empty values before the repeated row, in row-major order.
+    pub(crate) fn values_before_repeated(&self) -> impl Iterator<Item = &CellValue> {
+        let entries = self.entries.iter().map(|(_, value)| value);
+        entries.chain(self.unrepeated().iter().filter(is_filled))
+    }
+
+    /// The non-empty values of the row that is held once, and how often it occurs; none
+    /// and 0 without such a row.
+    pub(crate) fn repeated_row(&self) -> (impl Iterator<Item = &CellValue>, u64) {
+        let row = self
+            .elements
+            .as_ref()
+            .map(Elements::repeated)
+            .unwrap_or_default();
+        let places = self.len().saturating_sub(self.unrepeated().len() as u64);
+        let times = places.checked_div(row.len() as u64).unwrap_or(0);
+        (row.iter().filter(is_filled), times)
     }
 
     /// The non-empty values in row-major order, those of the repeated row once.
     pub(crate) fn distinct_values(&self) -> impl Iterator<Item = &CellValue> {
-        let repeated = self.repeated.iter().flat_map(|row| &row.values);
-        self.entries.iter().map(|(_, value)| value).chain(repeated)
+        self.values_before_repeated().chain(self.repeated_row().0)
     }
 
     /// The value at `offset`, or `Empty` when the view holds none.
     pub(crate) fn get(&self, offset: u64) -> &CellValue {
+        if let Some(elements) = &self.elements {
+            return elements.get(offset);
+        }
         match self.entries.binary_search_by_key(&offset, |entry| entry.0) {
             Ok(index) => &self.entries[index].1,
-            Err(_) => match &self.repeated {
-                Some(row) if offset >= row.from => row.get(offset),
-                _ => &EMPTY_CELL,
-            },
+            Err(_) => &EMPTY_CELL,
         }
     }
 
     /// The non-empty values with their offsets, in row-major order.
     pub(crate) fn non_empty(&self) -> impl Iterator<Item = (u64, &CellValue)> {
-        self.entries
-            .iter()
-            .map(|(offset, value)| (*offset, value))
-            .chain(self.repeated_values())
+        let entries = self.entries.iter().map(|(offset, value)| (*offset, value));
+        let elements = self.elements.iter().flat_map(|elements| {
+            let row = elements.repeated();
+            let more = match row {
+                [] => 0,
+                _ => self.len().saturating_sub(elements.unrepeated as u64),
+            };
+            let more = usize::try_from(more).unwrap_or(usize::MAX);
+            let values = elements.unrepeated().iter();
+            (0..).zip(values.chain(row.iter().cycle().take(more)))
+        });
+        entries.chain(elements.filter(|(_, value)| is_filled(value)))
     }
 
     /// The non-empty cells of a range with their offsets, in row-major order.
@@ -562,7 +660,7 @@ impl RangeView {
         let cursor = self.entries.partition_point(|entry| entry.0 < from);
         StridedRuns {
             entries: &self.entries,
-            repeated: self.repeated.as_ref(),
+            elements: self.elements.as_ref(),
             cursor,
             from,
             step,
@@ -595,7 +693,7 @@ impl RangeSink for RangeView {
 /// Iterator of [`RangeView::runs_in`].
 pub(crate) struct StridedRuns<'v> {
     entries: &'v [(u64, CellValue)],
-    repeated: Option<&'v RepeatedRow>,
+    elements: Option<&'v Elements>,
     cursor: usize,
     from: u64,
     step: u64,
@@ -625,8 +723,8 @@ impl<'v> Iterator for StridedRuns<'v> {
             Some((offset, _)) if *offset == position => self.next,
             Some((offset, _)) if self.step == 1 => (offset - self.from).min(self.count),
             Some((offset, _)) => (offset - self.from).div_ceil(self.step).min(self.count),
-            None => match self.repeated {
-                Some(row) => return Some(self.next_repeated(row, position)),
+            None => match self.elements {
+                Some(elements) => return Some(self.next_element(elements, position)),
                 None => self.count,
             },
         };
@@ -643,18 +741,15 @@ impl<'v> Iterator for StridedRuns<'v> {
 }
 
 impl<'v> StridedRuns<'v> {
-    /// The step at the offset `position` after the last entry of a view that
-    /// ends in `row`.
-    #[cold]
-    fn next_repeated(&mut self, row: &'v RepeatedRow, position: u64) -> Run<'v> {
+    /// The step at the offset `position` of `elements`.
+    fn next_element(&mut self, elements: &'v Elements, position: u64) -> Run<'v> {
         let index = self.next;
-        if position < row.from {
-            let first = (row.from - self.from).div_ceil(self.step);
-            self.next = first.min(self.count);
-            return Run::Empty;
-        }
         self.next += 1;
-        match row.get(position) {
+        match elements.get(position) {
+            CellValue::Empty if !elements.repeats && position >= elements.unrepeated as u64 => {
+                self.next = self.count;
+                Run::Empty
+            }
             CellValue::Empty => Run::Empty,
             value => Run::Value { index, value },
         }
@@ -663,7 +758,7 @@ impl<'v> StridedRuns<'v> {
 
 /// Keeps the numbers of a range for aggregates, and its first error value.
 struct NumberSink<'n> {
-    nums: &'n mut Vec<f64>,
+    nums: &'n mut Numbers,
     error: Option<String>,
 }
 
@@ -678,20 +773,13 @@ impl RangeSink for NumberSink<'_> {
             return Ok(());
         }
         if let Some(n) = reference_number(&value) {
-            if self.nums.len() == self.nums.capacity() {
-                self.nums
-                    .try_reserve(1)
-                    .map_err(|_| range_allocation_error())?;
-            }
-            self.nums.push(n);
+            self.nums.push(n)?;
         }
         Ok(())
     }
 
     fn reserve(&mut self, additional: usize) -> Result<()> {
-        self.nums
-            .try_reserve(additional)
-            .map_err(|_| range_allocation_error())
+        self.nums.reserve(additional)
     }
 }
 
@@ -946,7 +1034,7 @@ pub struct Evaluator<'a> {
     /// counter has to be cloned. Never cloned into an owned copy.
     pub(super) budget: std::borrow::Cow<'a, FormulaBudget>,
     /// The elements that arrays hold, once there was one.
-    pub(super) live_elements: Option<Arc<AtomicU64>>,
+    pub(super) live: Option<Arc<Live>>,
     /// The cells that the array formula being evaluated fills.
     pub(super) filled: CellArea,
     /// The names that LET and LAMBDA declare around the expression being evaluated.
@@ -1003,7 +1091,7 @@ impl<'a> Evaluator<'a> {
             native_limit: NATIVE_RECURSION_LIMIT,
             date_system: DateSystem::V1900,
             budget,
-            live_elements: None,
+            live: None,
             filled: CellArea::SINGLE,
             locals: Locals::default(),
         }
@@ -1283,6 +1371,7 @@ impl<'a> Evaluator<'a> {
             Calculation::Ordinary => self.eval_array_formula(expr, Mode::Cell),
             Calculation::Array => self.eval_array_formula(expr, Mode::Formula),
             Calculation::Cells(area) => self.eval_filled_cells(expr, area),
+            Calculation::Spill => self.eval_spill(expr),
         }
     }
 
@@ -1305,6 +1394,31 @@ impl<'a> Evaluator<'a> {
             .map_err(|_| range_allocation_error())?;
         self.arrays.insert(key, result);
         Ok(first)
+    }
+
+    /// Evaluates the dynamic array formula `expr` of a cell and hands every element to
+    /// the workbook. Returns the value of the cell.
+    #[inline(never)]
+    fn eval_spill(&mut self, expr: &Expr) -> Result<CellValue> {
+        let result = self.eval_spilled(expr)?;
+        let Some(source) = self.parsed else {
+            return Ok(result.shown(0, 0));
+        };
+        let (col, row) = self.position;
+        let placed = source.place_spill(self.current_sheet(), col, row, result)?;
+        placed.ok_or_else(|| self.cannot_calculate("a spill over this many cells"))
+    }
+
+    /// Calculates the dynamic arrays in `area` that have no result yet.
+    #[inline(never)]
+    pub(super) fn calculate_spills(&mut self, sheet: &str, area: CellArea) -> Result<()> {
+        let Some(source) = self.parsed else {
+            return Ok(());
+        };
+        for (col, row) in source.waiting_spills(sheet, area)? {
+            self.resolve_cell(sheet, col, row, RANGE_CELL_FRAME_WEIGHT)?;
+        }
+        Ok(())
     }
 
     /// Runs `eval` one level deeper, with a native stack frame of `weight`.
@@ -1462,11 +1576,42 @@ impl<'a> Evaluator<'a> {
     /// another aggregate recurses through one frame fewer.
     #[inline(always)]
     pub fn collect_numbers(&mut self, args: &[Expr]) -> Result<Vec<f64>> {
+        let numbers = self.numbers(args)?;
+        self.written_out(numbers)
+    }
+
+    /// `numbers` one by one, also the repeated ones, of which there can be as many as
+    /// an array has elements.
+    fn written_out(&self, numbers: Numbers) -> Result<Vec<f64>> {
+        let numbers = match numbers.into_unrepeated() {
+            Ok(numbers) => return Ok(numbers),
+            Err(numbers) => numbers,
+        };
+        self.charge_written_out(numbers.len())?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(numbers.len() as usize)
+            .map_err(|_| range_allocation_error())?;
+        values.extend(numbers.iter());
+        Ok(values)
+    }
+
+    /// Checks and charges `count` values that a function writes one by one into memory
+    /// of its own although an array holds them once.
+    pub(crate) fn charge_written_out(&self, count: u64) -> Result<()> {
+        self.budget
+            .check_array_elements(MAX_ARRAY_ELEMENTS, count)?;
+        self.charge_elements(count)
+    }
+
+    /// The numbers of [`collect_numbers`](Self::collect_numbers), with those in the
+    /// repeated rows of arrays held once.
+    pub(crate) fn numbers(&mut self, args: &[Expr]) -> Result<Numbers> {
         #[cfg(test)]
         if range_read_mode() == RangeReadMode::Reference {
-            return functions::dense_reference::collect_numbers(self, args);
+            return functions::dense_reference::collect_numbers(self, args).map(Numbers::from);
         }
-        let mut nums = Vec::new();
+        let mut nums = Numbers::default();
         for arg in args {
             let resolved = self.resolve_index(arg)?;
             let arg = resolved.as_deref().unwrap_or(arg);
@@ -1488,12 +1633,12 @@ impl<'a> Evaluator<'a> {
                         return Err(Error::FormulaError(error));
                     }
                     if let Some(n) = reference_number(&v) {
-                        nums.push(n);
+                        nums.push(n)?;
                     }
                 }
                 _ => {
                     let v = self.eval_expr(arg)?;
-                    nums.push(self.number(&v)?);
+                    nums.push(self.number(&v)?)?;
                 }
             }
         }
@@ -1502,20 +1647,13 @@ impl<'a> Evaluator<'a> {
 
     /// Adds the numbers of `array` to `numbers` like those of a range.
     #[inline(never)]
-    fn collect_elements(&self, array: &ArrayConstant, numbers: &mut Vec<f64>) -> Result<()> {
+    fn collect_elements(&self, array: &ArrayConstant, numbers: &mut Numbers) -> Result<()> {
         self.charge_walk(array.value())?;
-        for value in array.value().iter() {
-            if let CellValue::Error(error) = value {
-                return Err(Error::FormulaError(error.clone()));
-            }
-            if let Some(number) = reference_number(value) {
-                numbers
-                    .try_reserve(1)
-                    .map_err(|_| range_allocation_error())?;
-                numbers.push(number);
-            }
-        }
-        Ok(())
+        let view = RangeView::of_array(array.value())?;
+        numbers.push_view(&view, |value| match value {
+            CellValue::Error(error) => Err(Error::FormulaError(error.clone())),
+            value => Ok(reference_number(value)),
+        })
     }
 
     /// The expression that stands for `arg`, an argument that may be a range,
@@ -1706,6 +1844,7 @@ impl<'a> Evaluator<'a> {
         }
         let mut positions = Vec::new();
         if list {
+            self.calculate_spills(&sheet, cells)?;
             match self.provider.occupied_cells(&sheet, cells, &mut positions) {
                 Ok(OccupiedCells::Listed) => {}
                 Ok(OccupiedCells::Unsupported) => list = false,
@@ -1797,12 +1936,61 @@ impl<'a> Evaluator<'a> {
             return Err(Error::FormulaError(code.to_string()));
         }
         let is_zero = |value: &CellValue| reference_number(value).unwrap_or(0.0) == 0.0;
-        view.repeated = view.repeated.filter(|row| !row.values.iter().all(is_zero));
-        match view.repeated {
-            Some(_) => self.charge_walk(array.value())?,
-            None => self.charge_elements(view.entries.len() as u64)?,
+        if view.repeated_row().0.all(is_zero) {
+            if let Some(elements) = &mut view.elements {
+                elements.repeats = false;
+            }
+            self.charge_elements(view.entry_count() as u64)?;
+        } else {
+            self.charge_walk(array.value())?;
         }
         Ok(view)
+    }
+
+    /// [`compare_text`], charged by the characters that it goes through.
+    pub(crate) fn compare_texts(&self, a: &str, b: &str) -> Result<Ordering> {
+        let (order, work) = compare_text_counted(a, b);
+        self.charge_comparison(work)?;
+        Ok(order)
+    }
+
+    /// The function [`compare_values`], with the charge of [`compare_texts`](Self::compare_texts).
+    #[inline]
+    pub(crate) fn compare_values(&self, lhs: &CellValue, rhs: &CellValue) -> Result<Ordering> {
+        self.compare_charged(lhs, rhs, compare_numbers)
+    }
+
+    /// The function [`compare_keys`], with the charge of [`compare_texts`](Self::compare_texts).
+    #[inline]
+    pub(crate) fn compare_keys(&self, key: &CellValue, lookup: &CellValue) -> Result<Ordering> {
+        self.compare_charged(key, lookup, compare_exactly)
+    }
+
+    #[inline]
+    fn compare_charged(
+        &self,
+        lhs: &CellValue,
+        rhs: &CellValue,
+        numbers: impl Fn(f64, f64) -> Ordering,
+    ) -> Result<Ordering> {
+        let total = std::cell::Cell::new(0);
+        let order = compare_with(lhs, rhs, numbers, |a, b| {
+            let (order, work) = compare_text_counted(a, b);
+            total.set(work);
+            order
+        });
+        self.charge_comparison(total.get())?;
+        Ok(order)
+    }
+
+    /// Charges a comparison of texts that took `work` units of matching work, which is
+    /// none for texts that differ in the first characters.
+    #[inline]
+    pub(crate) fn charge_comparison(&self, work: u64) -> Result<()> {
+        if work > 0 {
+            self.budget.charge_match_work(work)?;
+        }
+        Ok(())
     }
 
     /// Charge `unit` of matching work `times` times, as that many calls of
@@ -2165,7 +2353,19 @@ impl<'a> Evaluator<'a> {
             self.resolve_cell(sheet, master.0, master.1, weight)?;
         }
         let Some(result) = self.arrays.get(&key) else {
-            return self.enter_cell(sheet, col, row, weight);
+            let master = self
+                .parsed
+                .and_then(|source| source.array_master(sheet, col, row));
+            if master.is_none() {
+                return self.enter_cell(sheet, col, row, weight);
+            }
+            // A dynamic array has given its cells their values.
+            return match self.provider.get_cell(sheet, col, row) {
+                CellValue::Formula { .. } => Err(Error::Internal(
+                    "array formula has no result for its cells".to_string(),
+                )),
+                value => Ok(CellEntry::Value(value)),
+            };
         };
         let (row, column) = (row.saturating_sub(master.1), col.saturating_sub(master.0));
         let value = result.shown(row as usize, column as usize);
@@ -2399,7 +2599,7 @@ impl<'a> Evaluator<'a> {
             | BinaryOperator::Le
             | BinaryOperator::Gt
             | BinaryOperator::Ge => {
-                let ord = compare_values(lhs, rhs);
+                let ord = self.compare_values(lhs, rhs)?;
                 let result = match op {
                     BinaryOperator::Eq => ord.is_eq(),
                     BinaryOperator::Ne => ord.is_ne(),
@@ -2557,6 +2757,8 @@ pub(crate) enum Calculation {
     Array,
     /// An array formula that fills these cells, more than one.
     Cells(CellArea),
+    /// A dynamic array formula, whose result fills as many cells as it needs.
+    Spill,
 }
 
 impl Calculation {
@@ -2593,7 +2795,18 @@ impl Calculation {
     /// How to calculate the parsed array formula `expr`, which fills `area`, more
     /// than one cell, or `None` when SheetKit cannot.
     pub(crate) fn of_cells(expr: &Expr, area: CellArea, unknown: Unknown) -> Option<Self> {
-        is_measured(expr, Mode::Cells, unknown).then_some(Self::Cells(area))
+        (is_measured(expr, Mode::Cells, unknown) && !reads_spread_index(expr))
+            .then_some(Self::Cells(area))
+    }
+
+    /// How to calculate the parsed dynamic array formula `expr`, or `None` when SheetKit
+    /// cannot. One that always gives one value is calculated as such only if `is_single`,
+    /// that is, if it fills one cell already.
+    pub(crate) fn of_spill(expr: &Expr, is_single: bool, unknown: Unknown) -> Option<Self> {
+        if is_single && scalar_support(expr, true, unknown) == Ok(Cells::Direct) {
+            return Some(Self::Scalar);
+        }
+        is_measured(expr, Mode::Cells, unknown).then_some(Self::Spill)
     }
 
     /// The cells that the formula fills when they are more than one.
@@ -2676,6 +2889,10 @@ fn scalar_support(
                 }
                 // The number of an area, which only the array calculation knows.
                 if name == "INDEX" && args.len() > 3 {
+                    return ARRAY;
+                }
+                // Inside an argument all cells that they give are used.
+                if matches!(&*name, "IFS" | "SWITCH") && args.iter().any(passes_cells) {
                     return ARRAY;
                 }
                 if name == "INDEX"
@@ -2781,13 +2998,34 @@ fn argument_place(parameter: functions::Parameter, arg: &Expr, place: Place) -> 
     }
 }
 
-/// Whether `number`, a row or column number of INDEX, selects every row or
+/// Whether `expr` is a range, or returns one as IF or INDEX can.
+fn passes_cells(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            Expr::Range { .. } => return true,
+            Expr::Paren(inner) => stack.push(inner),
+            Expr::Function { name, args } if functions::is_index(name) => {
+                if args.iter().skip(1).any(selects_whole_line) {
+                    return true;
+                }
+            }
+            Expr::Function { args, .. } if is_branch(expr) => stack.extend(args),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `number`, a row or column number of INDEX, can select every row or
 /// column.
 fn selects_whole_line(number: &Expr) -> bool {
     match number {
-        Expr::Number(number) => *number == 0.0,
-        Expr::Missing => true,
-        _ => false,
+        Expr::Number(number) => *number < 1.0,
+        // Gives at least 1.
+        Expr::Function { name, .. } => !matches!(&*functions::plain_name(name), "MATCH" | "XMATCH"),
+        Expr::Paren(inner) => selects_whole_line(inner),
+        _ => true,
     }
 }
 
@@ -3072,23 +3310,27 @@ pub fn coerce_to_bool(value: &CellValue) -> Result<bool> {
 /// number < string < bool. Empty compares as 0 with a number, as "" with
 /// text, and as FALSE with a boolean.
 pub fn compare_values(lhs: &CellValue, rhs: &CellValue) -> Ordering {
-    compare_with(lhs, rhs, compare_numbers)
+    compare_with(lhs, rhs, compare_numbers, compare_text)
 }
 
 /// Compares the key of a lookup table with the lookup value as
 /// [`compare_values`] does, but numbers by their exact `f64` values: Excel
 /// lookups tell 0.3 from 0.1+0.2, which `=` does not.
 pub(crate) fn compare_keys(key: &CellValue, lookup: &CellValue) -> Ordering {
-    compare_with(key, lookup, |a, b| {
-        a.partial_cmp(&b).unwrap_or(Ordering::Equal)
-    })
+    compare_with(key, lookup, compare_exactly, compare_text)
 }
 
-/// [`compare_values`] with the order of two numbers given by `numbers`.
+fn compare_exactly(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+}
+
+/// [`compare_values`] with the order of two numbers given by `numbers` and that of two
+/// texts by `texts`.
 fn compare_with(
     lhs: &CellValue,
     rhs: &CellValue,
     numbers: impl Fn(f64, f64) -> Ordering,
+    texts: impl Fn(&str, &str) -> Ordering,
 ) -> Ordering {
     fn type_rank(v: &CellValue) -> u8 {
         match v {
@@ -3116,9 +3358,9 @@ fn compare_with(
         (CellValue::Number(a) | CellValue::Date(a), CellValue::Number(b) | CellValue::Date(b)) => {
             numbers(*a, *b)
         }
-        (CellValue::String(a), CellValue::String(b)) => compare_text(a, b),
-        (CellValue::Formula { result, .. }, _) => compare_with(cached(result), rhs, numbers),
-        (_, CellValue::Formula { result, .. }) => compare_with(lhs, cached(result), numbers),
+        (CellValue::String(a), CellValue::String(b)) => texts(a, b),
+        (CellValue::Formula { result, .. }, _) => compare_with(cached(result), rhs, numbers, texts),
+        (_, CellValue::Formula { result, .. }) => compare_with(lhs, cached(result), numbers, texts),
         (CellValue::Empty, CellValue::Number(n) | CellValue::Date(n)) => numbers(0.0, *n),
         (CellValue::Number(n) | CellValue::Date(n), CellValue::Empty) => numbers(*n, 0.0),
         (CellValue::Empty, CellValue::Bool(b)) => false.cmp(b),
@@ -3127,7 +3369,7 @@ fn compare_with(
         (
             CellValue::Empty | CellValue::String(_) | CellValue::RichString(_),
             CellValue::Empty | CellValue::String(_) | CellValue::RichString(_),
-        ) => compare_text(&text(lhs), &text(rhs)),
+        ) => texts(&text(lhs), &text(rhs)),
         _ => type_rank(lhs).cmp(&type_rank(rhs)),
     }
 }
@@ -3437,6 +3679,44 @@ fn ordering_cycle() -> Error {
     Error::CircularReference {
         cell: "multiple cells".to_string(),
     }
+}
+
+/// Calls `visit` for every one of `formula_cells`, given by index, that may read a cell of
+/// `areas`, the areas of each sheet by its name, with the value of that area. `None`
+/// stands for every area: the cells that OFFSET reads are found when it runs.
+pub(crate) fn visit_readers(
+    formula_cells: &[(CellCoord, Expr)],
+    areas: &HashMap<&str, FilledCells<usize>>,
+    budget: &FormulaBudget,
+    mut visit: impl FnMut(usize, Option<usize>),
+) -> Result<()> {
+    let mut stack = Vec::new();
+    for (idx, (coord, expr)) in formula_cells.iter().enumerate() {
+        if may_read_other_cells(expr) {
+            visit(idx, None);
+            continue;
+        }
+        visit_precedents(expr, &mut stack, |precedent| {
+            let (sheet, area) = match precedent {
+                Precedent::Cell(sheet, col, row) => {
+                    let cell = CellArea {
+                        min_col: col,
+                        min_row: row,
+                        max_col: col,
+                        max_row: row,
+                    };
+                    (sheet, cell)
+                }
+                Precedent::Range(sheet, area) | Precedent::Selection(sheet, area) => (sheet, area),
+            };
+            let Some(areas) = areas.get(sheet.unwrap_or(&coord.sheet)) else {
+                return Ok(());
+            };
+            let compared = areas.visit(area, |&(_, value)| visit(idx, Some(value)));
+            budget.charge_dependency_edges(1 + compared / 64)
+        })?;
+    }
+    Ok(())
 }
 
 /// One run of [`order_formula_cells`] over the `count` formula cells that

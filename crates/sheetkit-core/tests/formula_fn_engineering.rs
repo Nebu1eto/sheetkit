@@ -37,7 +37,7 @@ fn steps_and_error_functions_match_excel() {
 /// Functions of complex numbers.
 #[test]
 fn complex_functions_match_excel() {
-    EXCEL.check("complex", 1e-14);
+    EXCEL.check_complex("complex", 1e-14);
 }
 
 /// Units of CONVERT.
@@ -68,6 +68,13 @@ fn zeros_of_bessel_functions_are_exact() {
 #[test]
 fn bessel_functions_are_exact() {
     EXCEL.check("exact_bessel", 1e-14);
+}
+
+/// Bessel functions next to 0. A number below the normal range counts as 0. Excel does
+/// the same with some that are half or the square of the argument, and gives an error.
+#[test]
+fn bessel_functions_of_tiny_numbers_are_exact() {
+    EXCEL.check("tiny_bessel", 1e-14);
 }
 
 /// A difference of ERF that is only rounding, the last digit of a power, and

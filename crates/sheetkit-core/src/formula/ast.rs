@@ -132,6 +132,33 @@ impl Expr {
         (nodes, max_depth, max_binary_chain)
     }
 
+    /// The number of nodes on the longest path from this one to a leaf, counted with a
+    /// loop. It is how deep a recursive walk goes.
+    pub(crate) fn levels(&self) -> u64 {
+        let mut levels = 0;
+        let mut stack = vec![(self, 1)];
+        while let Some((expr, level)) = stack.pop() {
+            levels = levels.max(level);
+            let inner = level + 1;
+            match expr {
+                Self::Function { args, .. } => stack.extend(args.iter().map(|arg| (arg, inner))),
+                Self::Call { callee, args } => {
+                    stack.push((callee, inner));
+                    stack.extend(args.iter().map(|arg| (arg, inner)));
+                }
+                Self::BinaryOp { left, right, .. } | Self::ReferenceOp { left, right, .. } => {
+                    stack.push((left, inner));
+                    stack.push((right, inner));
+                }
+                Self::UnaryOp { operand, .. } | Self::Paren(operand) | Self::NameValue(operand) => {
+                    stack.push((operand, inner));
+                }
+                _ => {}
+            }
+        }
+        levels
+    }
+
     /// What this node is when SheetKit parses but does not calculate it, or
     /// `None` for any other node.
     pub(crate) fn uncalculated_node(&self) -> Option<&'static str> {

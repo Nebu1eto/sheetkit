@@ -11,14 +11,15 @@ use sheetkit_xml::worksheet::{CellFormula, WorksheetXml};
 use crate::cell_ref_shift::{move_within_grid, shift_all_references};
 use crate::error::Result;
 use crate::formula::budget::FormulaBudget;
-use crate::formula::filled_cells::{filled_area, FilledCells};
+use crate::formula::filled_cells::{array_range, filled_area, FilledCells};
 
 /// The master of every shared-formula group of one sheet, by group index, and the
 /// cells of the array formulas over several cells.
 #[derive(Debug)]
 pub(crate) struct SharedFormulaIndex {
     masters: HashMap<u32, Master>,
-    arrays: FilledCells<()>,
+    arrays: FilledCells<u32>,
+    kept_arrays: FilledCells<()>,
     names_a_sheet: bool,
 }
 
@@ -35,6 +36,7 @@ struct Master {
 pub(crate) fn build_index(ws: &WorksheetXml) -> SharedFormulaIndex {
     let mut masters = HashMap::new();
     let mut arrays = Vec::new();
+    let mut kept_arrays = Vec::new();
     let mut names_a_sheet = false;
     for row in &ws.sheet_data.rows {
         for cell in &row.cells {
@@ -45,8 +47,9 @@ pub(crate) fn build_index(ws: &WorksheetXml) -> SharedFormulaIndex {
                 continue;
             };
             names_a_sheet = names_a_sheet || text.contains('!');
-            if let Some(area) = filled_area(cell, row.r) {
-                arrays.push((area, ()));
+            match filled_area(cell, row.r) {
+                Some(area) => arrays.push(area),
+                None => kept_arrays.extend(array_range(cell, row.r).map(|area| (area, ()))),
             }
             let Some(si) = group(formula) else {
                 continue;
@@ -61,15 +64,23 @@ pub(crate) fn build_index(ws: &WorksheetXml) -> SharedFormulaIndex {
     SharedFormulaIndex {
         masters,
         arrays: FilledCells::new(arrays),
+        kept_arrays: FilledCells::new(kept_arrays),
         names_a_sheet,
     }
 }
 
 impl SharedFormulaIndex {
-    /// The cells that array formulas over several cells fill. An index kept during
-    /// edits may still hold those of a formula that is gone.
-    pub(crate) fn arrays(&self) -> &FilledCells<()> {
+    /// The cells that array formulas over several cells and dynamic arrays fill as the
+    /// file stores them, each with the number that [`filled_area`] gives. An index kept
+    /// during edits may still hold those of a formula that is gone.
+    pub(crate) fn arrays(&self) -> &FilledCells<u32> {
         &self.arrays
+    }
+
+    /// The cells of the array formulas over several cells that SheetKit does not calculate
+    /// because of their range. It can hold those of a formula that is gone as well.
+    pub(crate) fn kept_arrays(&self) -> &FilledCells<()> {
+        &self.kept_arrays
     }
 
     /// Whether the text of any formula cell, shared or not, may contain a

@@ -11,7 +11,7 @@ use crate::formula::eval::{
     CellArea, Evaluator, RangeView, Run,
 };
 use crate::formula::functions::conversion::{
-    checked_trunc_count, checked_trunc_i32, checked_trunc_i64,
+    checked_trunc_count, checked_trunc_i32, checked_trunc_i64, snapped_floor,
 };
 use crate::formula::functions::reads::unwrapped;
 use crate::formula::functions::{
@@ -129,7 +129,7 @@ impl<'v> Keys<'v> {
     /// keys that it visits. When the middle key has another type, the next one
     /// of the right type takes its place, and the part to the left follows when
     /// there is none.
-    fn ascending(&self, lookup: &CellValue) -> Option<u64> {
+    fn ascending(&self, lookup: &CellValue, ctx: &Evaluator) -> Result<Option<u64>> {
         let key_type = KeyType::of(lookup);
         let (mut low, mut end) = (0, self.count);
         let mut smaller = None;
@@ -145,35 +145,41 @@ impl<'v> Keys<'v> {
                 end = middle;
                 continue;
             };
-            match compare_keys(value, lookup) {
+            match ctx.compare_keys(value, lookup)? {
                 Ordering::Less => {
                     smaller = Some(position);
                     low = position + 1;
                 }
-                Ordering::Equal => return Some(self.last_equal(position, lookup)),
+                Ordering::Equal => return self.last_equal(position, lookup, ctx).map(Some),
                 Ordering::Greater => end = middle,
             }
         }
-        smaller
+        Ok(smaller)
     }
 
     /// The last of the adjacent keys from `position` on that equal `lookup`, as
     /// the one there does.
-    fn last_equal(&self, position: u64, lookup: &CellValue) -> u64 {
+    fn last_equal(&self, position: u64, lookup: &CellValue, ctx: &Evaluator) -> Result<u64> {
         let key_type = KeyType::of(lookup);
-        let equal = |run: &Run<'_>| match run {
-            Run::Value { value, .. } => {
-                KeyType::of(value) == key_type && compare_keys(value, lookup).is_eq()
+        let mut last = position;
+        for run in self.runs(position + 1, self.count) {
+            let is_equal = match run {
+                Run::Value { value, .. } => {
+                    KeyType::of(value) == key_type && ctx.compare_keys(value, lookup)?.is_eq()
+                }
+                Run::Empty => false,
+            };
+            if !is_equal {
+                break;
             }
-            Run::Empty => false,
-        };
-        let following = self.runs(position + 1, self.count).take_while(equal);
-        position + following.count() as u64
+            last += 1;
+        }
+        Ok(last)
     }
 
     /// The key that Excel finds for `lookup` in descending keys: the first equal
     /// one, or else the last one before the first smaller key.
-    fn descending(&self, lookup: &CellValue) -> Option<u64> {
+    fn descending(&self, lookup: &CellValue, ctx: &Evaluator) -> Result<Option<u64>> {
         let key_type = KeyType::of(lookup);
         let mut larger = None;
         for run in self.all() {
@@ -183,26 +189,28 @@ impl<'v> Keys<'v> {
             if KeyType::of(value) != key_type {
                 continue;
             }
-            match compare_keys(value, lookup) {
+            match ctx.compare_keys(value, lookup)? {
                 Ordering::Less => break,
-                Ordering::Equal => return Some(index),
+                Ordering::Equal => return Ok(Some(index)),
                 Ordering::Greater => larger = Some(index),
             }
         }
-        larger
+        Ok(larger)
     }
 }
 
 /// Whether `key` is the value `lookup` of an exact lookup. Text compares
 /// character by character.
-fn same_key(key: &CellValue, lookup: &CellValue) -> bool {
-    match (key, lookup) {
+fn same_key(key: &CellValue, lookup: &CellValue, ctx: &Evaluator) -> Result<bool> {
+    let (is_equal, work) = match (key, lookup) {
         (CellValue::String(key), CellValue::String(lookup)) => equal_by_character(key, lookup),
         _ if is_text(key) && is_text(lookup) => {
             equal_by_character(&coerce_to_string(key), &coerce_to_string(lookup))
         }
-        _ => compare_keys(key, lookup).is_eq(),
-    }
+        _ => (compare_keys(key, lookup).is_eq(), 0),
+    };
+    ctx.charge_comparison(work)?;
+    Ok(is_equal)
 }
 
 /// The walk index of the first position, in `runs` order, whose value
@@ -220,7 +228,7 @@ fn first_equal<'v>(
             continue;
         };
         let matched = match &pattern {
-            None => same_key(value, lookup),
+            None => same_key(value, lookup, ctx)?,
             Some(pattern) if is_text(value) => {
                 let (text, prepaid_bytes) = cell_value_as_wildcard_text(value, ctx)?;
                 wildcard_match_with_prepaid(&text, pattern, prepaid_bytes, ctx)?
@@ -279,7 +287,7 @@ fn table_line(
         None => true,
     };
     if approximate {
-        Ok(keys.ascending(lookup))
+        keys.ascending(lookup, ctx)
     } else {
         first_equal(keys.all(), lookup, ctx)
     }
@@ -293,7 +301,7 @@ fn table_line(
 /// #VALUE! for a number below 1 and #REF! for one after the last.
 fn line_index(number: f64, count: u64) -> Result<u64> {
     let error = |code: &str| Err(Error::FormulaError(code.to_string()));
-    match checked_trunc_count(number) {
+    match checked_trunc_count(snapped_floor(number)) {
         None | Some(0) => error("#VALUE!"),
         Some(number) if number as u64 > count => error("#REF!"),
         Some(number) => Ok(number as u64 - 1),
@@ -324,7 +332,7 @@ pub fn fn_index(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// for a negative number and one beyond them.
 pub(crate) fn selected_positions(number: f64, first: u32, count: u64) -> Option<(u32, u32)> {
     let count = u32::try_from(count).ok()?;
-    match u32::try_from(checked_trunc_count(number)?).ok()? {
+    match u32::try_from(checked_trunc_count(snapped_floor(number))?).ok()? {
         0 => Some((first, first + (count - 1))),
         number if number <= count => {
             let position = first + (number - 1);
@@ -343,19 +351,19 @@ fn selected_area(
     args: &[Expr],
     ctx: &mut Evaluator,
 ) -> Result<CellArea> {
-    let first = ctx.eval_number(&args[1])?;
+    let first = snapped_floor(ctx.eval_number(&args[1])?);
     let (row, col) = if args.len() > 2 {
-        (first, ctx.eval_number(&args[2])?)
+        (first, snapped_floor(ctx.eval_number(&args[2])?))
     } else if table.height() == 1 {
         (1.0, first)
     } else if table.width() == 1 || is_array {
         (first, 0.0)
-    } else if first.trunc() < 0.0 {
+    } else if first < 0.0 {
         (first, 1.0)
     } else {
         return Err(Error::FormulaError("#REF!".to_string()));
     };
-    if row.trunc() < 0.0 || col.trunc() < 0.0 {
+    if row < 0.0 || col < 0.0 {
         return Err(Error::FormulaError("#VALUE!".to_string()));
     }
     let rows = selected_positions(row, table.min_row, table.height());
@@ -452,9 +460,9 @@ pub fn fn_match(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         count: values.len(),
     };
     let found = if match_type > 0.0 {
-        keys.ascending(&lookup_val)
+        keys.ascending(&lookup_val, ctx)?
     } else if match_type < 0.0 {
-        keys.descending(&lookup_val)
+        keys.descending(&lookup_val, ctx)?
     } else {
         first_equal(values.runs(), &lookup_val, ctx)?
     };
@@ -481,7 +489,7 @@ pub fn fn_lookup(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         Keys::first_column(&values, area)
     };
-    let Some(found) = keys.ascending(&lookup_val) else {
+    let Some(found) = keys.ascending(&lookup_val, ctx)? else {
         return Ok(CellValue::Error("#N/A".to_string()));
     };
     let Some(result_vector) = args.get(2) else {
@@ -543,7 +551,7 @@ pub(crate) fn index_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result
         .map_or(1, |reference| reference.areas().len());
     let numbers = &args[..args.len().min(3)];
     let number = match args.get(3) {
-        Some(arg) => checked_trunc_count(ctx.eval_number(arg)?).unwrap_or(0),
+        Some(arg) => checked_trunc_count(snapped_floor(ctx.eval_number(arg)?)).unwrap_or(0),
         None => 1,
     };
     if number == 0 {
@@ -575,12 +583,11 @@ pub(crate) fn index_value(args: &[Expr], ctx: &mut Evaluator, _: Mode) -> Result
     let (rows, columns) = (selected.height() as usize, selected.width() as usize);
     let stored_rows = array.stored_rows().saturating_sub(row).clamp(1, rows);
     let mut result = ctx.new_array(rows, stored_rows, columns)?;
-    for (offset, value) in result.values_mut().iter_mut().enumerate() {
-        *value = array
-            .get(row + offset / columns, column + offset % columns)
-            .clone();
+    for offset in 0..stored_rows * columns {
+        let value = array.get(row + offset / columns, column + offset % columns);
+        result.push(ctx.charge_output(value.clone())?)?;
     }
-    Ok(Value::Array(result))
+    result.finish().map(Value::Array)
 }
 
 /// [`fn_row`] with an evaluated argument: gives the number of every row of a
@@ -627,14 +634,13 @@ fn line_numbers(
     ctx: &mut Evaluator,
     mode: Mode,
 ) -> Result<Value> {
-    if mode == Mode::Cell || rows * columns == 1 {
+    if mode.intersects() || rows * columns == 1 {
         return Ok(Value::Scalar(CellValue::Number(f64::from(first))));
     }
     let mut array = ctx.new_array(rows, rows, columns)?;
-    for (value, number) in array.values_mut().iter_mut().zip(first..) {
-        *value = CellValue::Number(f64::from(number));
-    }
-    Ok(Value::Array(array))
+    let numbers = (first..).take(rows * columns).map(f64::from);
+    array.extend(numbers.map(CellValue::Number))?;
+    array.finish().map(Value::Array)
 }
 
 /// ROW([reference]) - returns the row number of a reference. An INDEX call
@@ -761,8 +767,8 @@ fn sheet_name_needs_quotes(name: &str) -> bool {
 /// quoted where Excel's ADDRESS quotes it.
 pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ADDRESS", args, 2, 5)?;
-    let row = ctx.eval_number(&args[0])?;
-    let col = ctx.eval_number(&args[1])?;
+    let row = snapped_floor(ctx.eval_number(&args[0])?);
+    let col = snapped_floor(ctx.eval_number(&args[1])?);
     let (Some(row), Some(col)) = (
         checked_trunc_i64(row, 0, i64::from(u32::MAX)),
         checked_trunc_i64(col, 0, i64::from(u32::MAX)),
@@ -773,7 +779,7 @@ pub fn fn_address(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     let abs_num = if args.len() > 2 {
-        let value = ctx.eval_number(&args[2])?;
+        let value = snapped_floor(ctx.eval_number(&args[2])?);
         let Some(abs_num) = checked_trunc_i32(value) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };

@@ -5,6 +5,7 @@
 //! one value are not, whatever is around the function.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::cell::CellValue;
@@ -14,12 +15,15 @@ use crate::formula::eval::{
     blank_as_zero, coerce_to_bool, coerce_to_string, compare_keys, finite_number,
     range_allocation_error, CellArea, Evaluator, EMPTY_CELL,
 };
+use crate::formula::functions::conversion::snapped_floor;
 use crate::formula::functions::math::{fn_rand, fn_randbetween};
 use crate::formula::functions::table::{gives_array, Builtin, Parameter, Unions, ValueFn};
 use crate::formula::functions::{
     check_arg_count, error_code, is_text, wildcard_match_with_prepaid,
 };
-use crate::formula::value::{gives_spread, ArrayValue, Mode, Operand, Reference, Value};
+use crate::formula::value::{
+    argument_mode, gives_spread, ArrayValue, Mode, Operand, Reference, Value, MAX_ARRAY_ELEMENTS,
+};
 use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// The function `name` of this family, given in uppercase and without a
@@ -126,11 +130,7 @@ fn elements(value: Value, union: &str, ctx: &mut Evaluator) -> Result<ArrayValue
     }
     match ctx.settle(value, Mode::Formula)? {
         Operand::Array(array) => Ok(array),
-        Operand::Scalar(value) => {
-            let mut array = ctx.new_array(1, 1, 1)?;
-            array.values_mut().fill(value);
-            Ok(array)
-        }
+        Operand::Scalar(value) => ctx.single_element(value),
     }
 }
 
@@ -184,21 +184,26 @@ impl Options {
         let mut values = Vec::with_capacity(indices.len());
         for &index in indices {
             values.push(match given(args, index) {
-                Some(arg) => Some(match ctx.eval_operand(arg, mode.of_branch())? {
-                    Operand::Array(array) => {
-                        let over_cells = mode == Mode::Cells;
-                        if !over_cells && !gives_spread(arg) {
-                            Operand::Scalar(array.into_first())
-                        } else if arrays == Arrays::Spread
-                            || over_cells && arrays == Arrays::SpreadOverCells
-                        {
-                            Operand::Array(array)
-                        } else {
-                            return Err(ctx.cannot_calculate("an array in the place of one value"));
+                Some(arg) => {
+                    let mode_of_value = argument_mode(Parameter::Element, arg, mode);
+                    Some(match ctx.eval_operand(arg, mode_of_value)? {
+                        Operand::Array(array) => {
+                            let over_cells = mode == Mode::Cells;
+                            if !over_cells && !gives_spread(arg) {
+                                Operand::Scalar(array.into_first())
+                            } else if arrays == Arrays::Spread
+                                || over_cells && arrays == Arrays::SpreadOverCells
+                            {
+                                Operand::Array(array)
+                            } else {
+                                return Err(
+                                    ctx.cannot_calculate("an array in the place of one value")
+                                );
+                            }
                         }
-                    }
-                    operand => operand,
-                }),
+                        operand => operand,
+                    })
+                }
                 None => None,
             });
         }
@@ -206,6 +211,19 @@ impl Options {
             .iter()
             .any(|value| matches!(value, Some(Operand::Array(_))));
         Ok(Self { values, spreads })
+    }
+
+    /// Stores every row of the arrays, so that [`apply`](Self::apply) calculates the rows
+    /// with the same values as well, which have random numbers of their own.
+    fn write_out(&mut self, ctx: &mut Evaluator) -> Result<()> {
+        for value in self.values.iter_mut().flatten() {
+            if let Operand::Array(array) = value {
+                let mut rows = ctx.new_array(array.rows(), array.rows(), array.columns())?;
+                rows.extend(array.iter().cloned())?;
+                *array = rows.finish()?;
+            }
+        }
+        Ok(())
     }
 
     /// The result of `body` for the values, or an array with its first element
@@ -291,12 +309,12 @@ fn built<'v>(
     element: impl Fn(usize, usize) -> &'v CellValue,
 ) -> Result<ArrayValue> {
     let mut result = ctx.new_array(total, stored, columns)?;
-    for (row, slots) in result.values_mut().chunks_exact_mut(columns).enumerate() {
-        for (column, slot) in slots.iter_mut().enumerate() {
-            *slot = copied(element(row, column), ctx)?;
+    for row in 0..stored {
+        for column in 0..columns {
+            result.push(copied(element(row, column), ctx)?)?;
         }
     }
-    Ok(result)
+    result.finish()
 }
 
 /// Positions of rows or columns of an array. The last one stands for all after
@@ -505,6 +523,9 @@ fn chosen_lines(
         if rows > 1 && columns > 1 {
             return Err(value_error());
         }
+        // Each line has at least one element in the result.
+        let count = lines.len().saturating_add(rows.max(columns)) as u64;
+        ctx.budget.check_array_elements(MAX_ARRAY_ELEMENTS, count)?;
         ctx.charge_elements((rows as u64).saturating_mul(columns as u64))?;
         lines
             .try_reserve(rows.max(columns))
@@ -724,19 +745,18 @@ fn vstack_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
     let lines = arrays
         .iter()
         .flat_map(|array| (0..array.rows()).map(move |row| (array, row)));
-    let slots = result.values_mut().chunks_exact_mut(columns);
-    for (slots, (array, row)) in slots.zip(lines) {
-        for (column, slot) in slots.iter_mut().enumerate() {
+    for (array, row) in lines.take(rows - repeated) {
+        for column in 0..columns {
             let is_inside = column < array.columns();
             let value = if is_inside {
                 array.get(row, column)
             } else {
                 &missing
             };
-            *slot = copied(value, ctx)?;
+            result.push(copied(value, ctx)?)?;
         }
     }
-    Ok(Value::Array(result))
+    result.finish().map(Value::Array)
 }
 
 /// The values that TOCOL and TOROW put in one line: row by row, or column by
@@ -771,17 +791,18 @@ fn one_line(
                 .iter()
                 .flat_map(|source| kept_values(source, by_column, is_kept))
         };
-        let count = kept().count();
+        // One more than fits on a sheet is enough to refuse them.
+        let count = kept().take(MAX_ROWS as usize + 1).count();
         if count == 0 {
             return Err(no_elements());
         }
         let (rows, columns) = if is_column { (count, 1) } else { (1, count) };
         check_size(rows, columns)?;
         let mut line = ctx.new_array(rows, rows, columns)?;
-        for (slot, value) in line.values_mut().iter_mut().zip(kept()) {
-            *slot = copied(value, ctx)?;
+        for value in kept() {
+            line.push(copied(value, ctx)?)?;
         }
-        Ok(Value::Array(line))
+        line.finish().map(Value::Array)
     })
 }
 
@@ -836,16 +857,16 @@ fn wrapped(
     let source = checked_array_arg(&args[0], ctx, mode)?;
     Options::read(args, &[1, 2], Arrays::SpreadOverCells, ctx, mode)?.apply(ctx, |ctx, values| {
         let line = Line::of(&source).ok_or_else(value_error)?;
+        if line.len == 1 && matches!(line.get(0), CellValue::Empty) {
+            return Err(value_error());
+        }
         let wrap = number_or(values, 0, 0.0, ctx)?.trunc();
         if wrap < 1.0 {
             return Err(failure("#NUM!"));
         }
         let wrap = (wrap as usize).min(line.len);
         if line.len == 1 {
-            return match line.get(0) {
-                CellValue::Empty => Err(value_error()),
-                value => Ok(Value::Scalar(value.clone())),
-            };
+            return Ok(Value::Scalar(line.get(0).clone()));
         }
         let pad = values
             .get(1)
@@ -892,7 +913,7 @@ fn wraprows_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Valu
 /// The size of a generated array, whose rows and columns are the first two of
 /// `values`, or 1. A negative number is #VALUE! and 0 is #CALC!.
 fn generated_size(rows: f64, columns: f64) -> Result<(usize, usize)> {
-    let (rows, columns) = (rows.floor(), columns.floor());
+    let (rows, columns) = (snapped_floor(rows), snapped_floor(columns));
     if rows < 0.0 || columns < 0.0 {
         return Err(value_error());
     }
@@ -917,11 +938,11 @@ fn sequence_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Valu
         let [rows, columns, mut next, step] = numbers;
         let (rows, columns) = generated_size(rows, columns)?;
         let mut array = ctx.new_array(rows, rows, columns)?;
-        for slot in array.values_mut() {
-            *slot = finite_number(next);
+        for _ in 0..rows * columns {
+            array.push(finite_number(next))?;
             next += step;
         }
-        Ok(Value::Array(array))
+        array.finish().map(Value::Array)
     })
 }
 
@@ -930,32 +951,31 @@ fn sequence_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Valu
 /// whole numbers both must be whole.
 fn randarray_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
     check_arg_count("RANDARRAY", args, 0, 5)?;
-    Options::read(args, &[0, 1, 2, 3, 4], Arrays::SpreadOverCells, ctx, mode)?.apply(
-        ctx,
-        |ctx, values| {
-            let rows = number_or(values, 0, 1.0, ctx)?;
-            let columns = number_or(values, 1, 1.0, ctx)?;
-            let min = number_or(values, 2, 0.0, ctx)?;
-            let max = number_or(values, 3, 1.0, ctx)?;
-            let is_whole = is_true(values, 4)?;
-            let (rows, columns) = generated_size(rows, columns)?;
-            if min > max || is_whole && (min.fract() != 0.0 || max.fract() != 0.0) {
-                return Err(value_error());
-            }
-            let ends = [Expr::Number(min), Expr::Number(max)];
-            let mut array = ctx.new_array(rows, rows, columns)?;
-            for slot in array.values_mut() {
-                *slot = if is_whole {
-                    fn_randbetween(&ends, ctx)?
-                } else {
-                    let random = fn_rand(&[], ctx)?;
-                    let part = ctx.number(&random)?;
-                    finite_number(min + part * (max - min))
-                };
-            }
-            Ok(Value::Array(array))
-        },
-    )
+    let mut options = Options::read(args, &[0, 1, 2, 3, 4], Arrays::SpreadOverCells, ctx, mode)?;
+    options.write_out(ctx)?;
+    options.apply(ctx, |ctx, values| {
+        let rows = number_or(values, 0, 1.0, ctx)?;
+        let columns = number_or(values, 1, 1.0, ctx)?;
+        let min = number_or(values, 2, 0.0, ctx)?;
+        let max = number_or(values, 3, 1.0, ctx)?;
+        let is_whole = is_true(values, 4)?;
+        let (rows, columns) = generated_size(rows, columns)?;
+        if min > max || is_whole && (min.fract() != 0.0 || max.fract() != 0.0) {
+            return Err(value_error());
+        }
+        let ends = [Expr::Number(min), Expr::Number(max)];
+        let mut array = ctx.new_array(rows, rows, columns)?;
+        for _ in 0..rows * columns {
+            array.push(if is_whole {
+                fn_randbetween(&ends, ctx)?
+            } else {
+                let random = fn_rand(&[], ctx)?;
+                let part = ctx.number(&random)?;
+                finite_number(min + part * (max - min))
+            })?;
+        }
+        array.finish().map(Value::Array)
+    })
 }
 
 // -- Order --
@@ -972,10 +992,20 @@ fn type_place(value: &CellValue) -> u8 {
     }
 }
 
-/// The place of an error value among others: the number that ERROR.TYPE gives.
+/// The place of an error value among others, in the order of the numbers that ERROR.TYPE
+/// gives. The codes without one of them come last.
 fn error_place(value: &CellValue) -> usize {
-    const CODES: [&str; 7] = [
-        "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A",
+    const CODES: [&str; 10] = [
+        "#NULL!",
+        "#DIV/0!",
+        "#VALUE!",
+        "#REF!",
+        "#NAME?",
+        "#NUM!",
+        "#N/A",
+        "#GETTING_DATA",
+        "#SPILL!",
+        "#CALC!",
     ];
     let code = error_code(value);
     CODES
@@ -990,36 +1020,92 @@ fn order(left: &CellValue, right: &CellValue) -> Ordering {
     let place = type_place(left);
     place.cmp(&type_place(right)).then_with(|| match place {
         0..=2 => compare_keys(left, right),
-        3 => error_place(left).cmp(&error_place(right)),
+        3 => (error_place(left), error_code(left)).cmp(&(error_place(right), error_code(right))),
         _ => Ordering::Equal,
     })
 }
 
-/// The order of two values in a sorted array: blanks are last also in
-/// descending order.
-fn sorting_order(left: &CellValue, right: &CellValue, descending: bool) -> Ordering {
-    let has_blank = [left, right].iter().any(|value| type_place(value) == 4);
-    match order(left, right) {
-        order if descending && !has_blank => order.reverse(),
-        order => order,
+/// [`order`], charged for the characters of texts.
+fn charged_order(left: &CellValue, right: &CellValue, ctx: &Evaluator) -> Result<Ordering> {
+    match (left, right) {
+        (CellValue::String(left), CellValue::String(right)) => ctx.compare_texts(left, right),
+        _ => Ok(order(left, right)),
     }
 }
 
-/// Charges the comparisons of sorting `lines` lines with `keys` values each,
-/// whose text has `text_bytes` bytes in all.
-fn charge_sort(lines: usize, keys: usize, text_bytes: u64, ctx: &Evaluator) -> Result<()> {
-    let rounds = u64::from(lines.checked_ilog2().unwrap_or(0)) + 1;
-    let values = (lines as u64).saturating_mul(keys as u64);
-    ctx.charge_elements(values.saturating_mul(rounds))?;
-    ctx.charge_match_work(text_bytes.saturating_mul(rounds))
+/// The order of two values in a sorted array: blanks are last also in
+/// descending order.
+fn sorting_order(
+    left: &CellValue,
+    right: &CellValue,
+    descending: bool,
+    ctx: &Evaluator,
+) -> Result<Ordering> {
+    let has_blank = [left, right].iter().any(|value| type_place(value) == 4);
+    Ok(match charged_order(left, right, ctx)? {
+        order if descending && !has_blank => order.reverse(),
+        order => order,
+    })
 }
 
-/// The bytes of the text among `values`.
-fn text_bytes<'v>(values: impl IntoIterator<Item = &'v CellValue>) -> u64 {
-    values.into_iter().fold(0, |bytes, value| match value {
-        CellValue::String(text) => bytes.saturating_add(text.len() as u64),
-        _ => bytes,
-    })
+/// Sorts the lines with the numbers from 0 to `count`, without it, in the order that
+/// `compare` gives for two of them, which charges the comparison of texts. Equal ones
+/// keep their order. Charges the comparisons of `keys` values for each line.
+///
+/// A sort of the standard library cannot end before it is complete, when a limit is
+/// reached.
+fn sorted_lines(
+    count: usize,
+    keys: usize,
+    ctx: &Evaluator,
+    mut compare: impl FnMut(usize, usize) -> Result<Ordering>,
+) -> Result<Vec<usize>> {
+    let rounds = u64::from(count.checked_ilog2().unwrap_or(0)) + 1;
+    let values = (count as u64).saturating_mul(keys as u64);
+    ctx.charge_elements(values.saturating_mul(rounds))?;
+    let mut lines = positions(count)?;
+    let mut merged = Vec::new();
+    merged
+        .try_reserve_exact(count)
+        .map_err(|_| range_allocation_error())?;
+    let mut width = 1;
+    while width < count {
+        merged.clear();
+        for pair in lines.chunks(width.saturating_mul(2)) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            if let (Some(&last), Some(&first)) = (left.last(), right.first()) {
+                if compare(last, first)?.is_le() {
+                    merged.extend_from_slice(pair);
+                    continue;
+                }
+            }
+            while let ([first, others @ ..], [second, later @ ..]) = (left, right) {
+                if compare(*first, *second)?.is_le() {
+                    merged.push(*first);
+                    left = others;
+                } else {
+                    merged.push(*second);
+                    right = later;
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut lines, &mut merged);
+        width = width.saturating_mul(2);
+    }
+    Ok(lines)
+}
+
+/// The first order among `orders` that is not equal.
+fn first_difference(orders: impl Iterator<Item = Result<Ordering>>) -> Result<Ordering> {
+    for order in orders {
+        let order = order?;
+        if order.is_ne() {
+            return Ok(order);
+        }
+    }
+    Ok(Ordering::Equal)
 }
 
 /// The numbers from 0 to `count`, without it.
@@ -1033,22 +1119,22 @@ fn positions(count: usize) -> Result<Vec<usize>> {
 }
 
 /// `source` with its rows, or its columns if `by_column`, in the order that
-/// `compare` gives for two of them. Equal ones keep their order. The rows from
-/// `stored` on equal the one before them.
+/// `compare` gives for two of them and `keys` values of each. Equal ones keep their
+/// order. The rows from `stored` on equal the one before them.
 fn reordered(
     source: &ArrayValue,
     by_column: bool,
-    stored: usize,
+    (stored, keys): (usize, usize),
     ctx: &mut Evaluator,
-    mut compare: impl FnMut(usize, usize) -> Ordering,
+    compare: impl Fn(&Evaluator, usize, usize) -> Result<Ordering>,
 ) -> Result<Value> {
     if by_column {
-        let mut columns = positions(source.columns())?;
-        columns.sort_by(|&left, &right| compare(left, right));
+        let columns = sorted_lines(source.columns(), keys, ctx, |left, right| {
+            compare(ctx, left, right)
+        })?;
         return picked(source, &all_rows(source), &columns, ctx);
     }
-    let mut rows = positions(stored)?;
-    rows.sort_by(|&left, &right| compare(left, right));
+    let rows = sorted_lines(stored, keys, ctx, |left, right| compare(ctx, left, right))?;
     let repeats = source.rows().saturating_sub(stored);
     let rows = Lines::with_repeated(rows, stored.saturating_sub(1), repeats)?;
     let columns = positions(source.columns())?;
@@ -1056,9 +1142,9 @@ fn reordered(
 }
 
 /// Whether the number of a sort order is the one for descending order; 1 and -1
-/// are the only ones after rounding down.
+/// are the only ones after [`snapped_floor`].
 fn is_descending(number: f64) -> Result<bool> {
-    let number = number.floor();
+    let number = snapped_floor(number);
     if number == 1.0 || number == -1.0 {
         Ok(number < 0.0)
     } else {
@@ -1098,19 +1184,27 @@ fn sort_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
         } else {
             source.columns()
         };
-        let mut keys = Vec::with_capacity(indices.len());
+        // Excel takes no more indices than there are lines, also if some are equal.
+        if indices.len() > length {
+            return Err(value_error());
+        }
+        let mut keys: Vec<(usize, bool)> = Vec::with_capacity(indices.len());
+        let mut lines = HashSet::new();
         for (index, order) in indices.iter().zip(orders.iter().cycle()) {
-            let line = index.trunc();
+            let line = snapped_floor(*index);
             if line < 1.0 || line > length as f64 {
                 return Err(value_error());
             }
-            keys.push((line as usize - 1, is_descending(*order)?));
+            let (line, descending) = (line as usize - 1, is_descending(*order)?);
+            // The same line decides nothing when it comes again.
+            if lines.insert(line) {
+                keys.push((line, descending));
+            }
         }
         let stored = source.stored_rows();
-        let lines = if by_column { source.columns() } else { stored };
-        charge_sort(lines, keys.len(), text_bytes(source.values()), ctx)?;
-        reordered(&source, by_column, stored, ctx, |left, right| {
-            let mut orders = keys.iter().map(|&(line, descending)| {
+        let size = (stored, keys.len());
+        reordered(&source, by_column, size, ctx, |ctx, left, right| {
+            let orders = keys.iter().map(|&(line, descending)| {
                 let value = |position: usize| {
                     if by_column {
                         source.get(line, position)
@@ -1118,11 +1212,9 @@ fn sort_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
                         source.get(position, line)
                     }
                 };
-                sorting_order(value(left), value(right), descending)
+                sorting_order(value(left), value(right), descending, ctx)
             });
-            orders
-                .find(|order| order.is_ne())
-                .unwrap_or(Ordering::Equal)
+            first_difference(orders)
         })
     })
 }
@@ -1138,7 +1230,7 @@ fn sortby_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
     for pair in args[1..].chunks(2) {
         let key = checked_array_arg(&pair[0], ctx, mode)?;
         let order = match given(pair, 1) {
-            Some(arg) => match ctx.eval_operand(arg, mode.of_branch())? {
+            Some(arg) => match ctx.eval_operand(arg, mode.of_element())? {
                 Operand::Array(_) if mode == Mode::Cells || gives_spread(arg) => {
                     return Err(ctx.cannot_calculate("SORTBY with several orders for one array"));
                 }
@@ -1163,11 +1255,9 @@ fn sortby_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
         .iter()
         .map(|(key, _)| key.stored_rows())
         .fold(source.stored_rows(), usize::max);
-    let lines = if by_column { source.columns() } else { stored };
-    let bytes = text_bytes(keys.iter().flat_map(|(key, _)| key.values()));
-    charge_sort(lines, keys.len(), bytes, ctx)?;
-    reordered(&source, by_column, stored, ctx, |left, right| {
-        let mut orders = keys.iter().map(|(key, descending)| {
+    let size = (stored, keys.len());
+    reordered(&source, by_column, size, ctx, |ctx, left, right| {
+        let orders = keys.iter().map(|(key, descending)| {
             let value = |position: usize| {
                 if by_column {
                     key.get(0, position)
@@ -1175,11 +1265,9 @@ fn sortby_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
                     key.get(position, 0)
                 }
             };
-            sorting_order(value(left), value(right), *descending)
+            sorting_order(value(left), value(right), *descending, ctx)
         });
-        orders
-            .find(|order| order.is_ne())
-            .unwrap_or(Ordering::Equal)
+        first_difference(orders)
     })
 }
 
@@ -1198,7 +1286,7 @@ fn unique_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
             (stored, source.columns())
         };
         let compare = |left: usize, right: usize| {
-            let mut orders = (0..length).map(|index| {
+            let orders = (0..length).map(|index| {
                 let value = |line: usize| {
                     if by_column {
                         source.get(index, line)
@@ -1206,23 +1294,29 @@ fn unique_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
                         source.get(line, index)
                     }
                 };
-                order(value(left), value(right))
+                charged_order(value(left), value(right), ctx)
             });
-            orders
-                .find(|order| order.is_ne())
-                .unwrap_or(Ordering::Equal)
+            first_difference(orders)
         };
-        charge_sort(lines, length, text_bytes(source.values()), ctx)?;
-        let mut order = positions(lines)?;
-        order.sort_by(|&left, &right| compare(left, right));
+        let order = sorted_lines(lines, length, ctx, compare)?;
         let is_repeated = |line: usize| !by_column && line + 1 == stored && source.rows() > stored;
-        let mut kept: Vec<usize> = order
-            .chunk_by(|&left, &right| compare(left, right).is_eq())
-            .filter(|equal| {
-                !exactly_once || equal.len() == 1 && !equal.iter().any(|&line| is_repeated(line))
-            })
-            .filter_map(|equal| equal.first().copied())
-            .collect();
+        let mut kept = Vec::new();
+        // The first one of the lines that equal it, and whether there are others.
+        let mut last: Option<(usize, bool)> = None;
+        let mut keep = |equal: Option<(usize, bool)>| {
+            kept.extend(equal.filter(|(_, comes_again)| !(exactly_once && *comes_again)));
+        };
+        for line in order {
+            if let Some((first, comes_again)) = &mut last {
+                if compare(*first, line)?.is_eq() {
+                    *comes_again = true;
+                    continue;
+                }
+            }
+            keep(last.replace((line, is_repeated(line))));
+        }
+        keep(last);
+        let mut kept: Vec<usize> = kept.into_iter().map(|(line, _)| line).collect();
         kept.sort_unstable();
         if by_column {
             return picked(&source, &all_rows(&source), &kept, ctx);
@@ -1369,8 +1463,8 @@ impl Search {
     ///
     /// The match mode 3, a regular expression, is not calculated.
     fn new(match_mode: f64, search_mode: f64, ctx: &Evaluator) -> Result<Self> {
-        let match_mode = match_mode.floor();
-        let search_mode = search_mode.floor();
+        let match_mode = snapped_floor(match_mode);
+        let search_mode = snapped_floor(search_mode);
         let matching = if match_mode == 0.0 {
             Matching::Equal
         } else if match_mode == -1.0 {
@@ -1399,13 +1493,12 @@ impl Search {
     /// The position of `lookup` in `line`.
     fn find(self, lookup: &CellValue, line: &Line<'_>, ctx: &Evaluator) -> Result<Option<usize>> {
         if self.is_binary {
-            return Ok(self.halve(lookup, line));
+            return self.halve(lookup, line, ctx);
         }
-        let values = line.stored as u64;
-        ctx.charge_match_work(values.saturating_mul(1 + text_bytes([lookup]) / 8))?;
         if self.matching == Matching::Wildcard && is_text(lookup) {
             let pattern = coerce_to_string(lookup);
-            for index in self.linear(line) {
+            for (visited, index) in self.linear(line).enumerate() {
+                self.charge_visit(visited, line, ctx)?;
                 let CellValue::String(text) = line.get(index) else {
                     continue;
                 };
@@ -1421,19 +1514,39 @@ impl Search {
             _ => None,
         };
         let mut nearest: Option<(usize, &CellValue)> = None;
-        for index in self.linear(line) {
+        for (visited, index) in self.linear(line).enumerate() {
+            self.charge_visit(visited, line, ctx)?;
             let value = line.get(index);
-            let place = order(value, lookup);
+            let place = charged_order(value, lookup, ctx)?;
             if place.is_eq() {
                 return Ok(Some(index));
             }
-            let is_nearer =
-                |(_, nearest): (usize, &CellValue)| order(value, nearest) == place.reverse();
-            if Some(place) == wanted && nearest.is_none_or(is_nearer) {
+            if Some(place) != wanted {
+                continue;
+            }
+            let is_nearer = match nearest {
+                Some((_, nearest)) => charged_order(value, nearest, ctx)? == place.reverse(),
+                None => true,
+            };
+            if is_nearer {
                 nearest = Some((index, value));
             }
         }
         Ok(nearest.map(|(index, _)| index))
+    }
+
+    /// Charges the next values of `line` before every 1,024th one that a search from end
+    /// to end visits. The nearest value takes two comparisons of about 10 ns.
+    fn charge_visit(self, visited: usize, line: &Line<'_>, ctx: &Evaluator) -> Result<()> {
+        const BLOCK: usize = 1024;
+        if !visited.is_multiple_of(BLOCK) {
+            return Ok(());
+        }
+        let work = match self.matching {
+            Matching::Equal | Matching::Wildcard => 1,
+            Matching::Smaller | Matching::Larger => 3,
+        };
+        ctx.charge_match_work((line.stored - visited).min(BLOCK) as u64 * work)
     }
 
     /// The positions with different values, in the order of the search.
@@ -1453,12 +1566,12 @@ impl Search {
     /// The position that a binary search finds, which depends on the values that
     /// it visits when they are not sorted. After an equal value it goes on to the
     /// first one, or to the last one in descending order.
-    fn halve(self, lookup: &CellValue, line: &Line<'_>) -> Option<usize> {
+    fn halve(self, lookup: &CellValue, line: &Line<'_>, ctx: &Evaluator) -> Result<Option<usize>> {
         let (mut low, mut end) = (0, line.len);
         let mut equal = None;
         while low < end {
             let middle = low + (end - low - 1) / 2;
-            let goes_left = match order(line.get(middle), lookup) {
+            let goes_left = match charged_order(line.get(middle), lookup, ctx)? {
                 Ordering::Less => self.is_reversed,
                 Ordering::Equal => {
                     equal = Some(middle);
@@ -1474,11 +1587,11 @@ impl Search {
         }
         let before = end.checked_sub(1);
         let after = Some(low).filter(|&low| low < line.len);
-        equal.or(match (self.matching, self.is_reversed) {
+        Ok(equal.or(match (self.matching, self.is_reversed) {
             (Matching::Smaller, false) | (Matching::Larger, true) => before,
             (Matching::Smaller, true) | (Matching::Larger, false) => after,
             _ => None,
-        })
+        }))
     }
 }
 
@@ -1492,7 +1605,7 @@ fn lookup_value(value: Option<&Option<CellValue>>) -> Result<CellValue> {
 fn xmatch_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value> {
     check_arg_count("XMATCH", args, 2, 4)?;
     let mut values = Vec::with_capacity(3);
-    let first = ctx.eval_operand(&args[0], mode)?;
+    let first = ctx.eval_operand(&args[0], mode.of_operand())?;
     if let Operand::Scalar(value) = &first {
         checked(value.clone())?;
     }
@@ -1500,7 +1613,7 @@ fn xmatch_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<Value>
     let array = whole(&args[1], ctx, mode)?;
     let array = elements(array, "#N/A", ctx)?;
     for index in [2, 3] {
-        let value = given(args, index).map(|arg| ctx.eval_operand(arg, mode));
+        let value = given(args, index).map(|arg| ctx.eval_operand(arg, mode.of_operand()));
         values.push(value.transpose()?);
     }
     let spreads = values

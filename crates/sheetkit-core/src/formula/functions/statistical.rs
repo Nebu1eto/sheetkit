@@ -5,6 +5,7 @@ use crate::cell::CellValue;
 use crate::error::Result;
 use crate::formula::ast::Expr;
 use crate::formula::eval::{reference_number, Evaluator};
+use crate::formula::functions::numbers::Numbers;
 use crate::formula::functions::{
     aligned_segments, check_arg_count, error_value, is_empty_text, matches_prepared_criteria,
     prepare_criteria, range_arg, range_of_shape, value_range, EmptyGaps, Segment,
@@ -192,48 +193,44 @@ pub fn fn_countifs(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// MEDIAN(args...) - median of numeric values
 pub fn fn_median(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("MEDIAN", args, 1, 255)?;
-    let mut nums = ctx.collect_numbers(args)?;
-    if nums.is_empty() {
-        return Ok(CellValue::Error("#NUM!".to_string()));
-    }
-    nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = nums.len();
-    let median = if n % 2 == 1 {
-        nums[n / 2]
-    } else {
-        (nums[n / 2 - 1] + nums[n / 2]) / 2.0
-    };
-    Ok(CellValue::Number(median))
+    let nums = ctx.numbers(args)?;
+    let count = nums.len();
+    Ok(match nums.into_ranked(count.saturating_sub(1) / 2)? {
+        Some((low, Some(high))) if count % 2 == 0 => CellValue::Number((low + high) / 2.0),
+        Some((middle, _)) => CellValue::Number(middle),
+        None => CellValue::Error("#NUM!".to_string()),
+    })
 }
 
 /// LARGE(array, k) - k-th largest value, k rounded up
 pub fn fn_large(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("LARGE", args, 2, 2)?;
-    let mut nums = range_arg(&args[0], ctx)?
-        .non_empty()
-        .filter_map(|(_, value)| reference_number(value))
-        .collect::<Vec<f64>>();
+    let nums = Numbers::of_view(&range_arg(&args[0], ctx)?)?;
     let k = ctx.eval_number(&args[1])?;
     if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    nums.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k.ceil() as usize - 1]))
+    let index = nums.len().saturating_sub(k.ceil() as u64);
+    ranked_number(nums, index)
 }
 
 /// SMALL(array, k) - k-th smallest value, k rounded down
 pub fn fn_small(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("SMALL", args, 2, 2)?;
-    let mut nums = range_arg(&args[0], ctx)?
-        .non_empty()
-        .filter_map(|(_, value)| reference_number(value))
-        .collect::<Vec<f64>>();
+    let nums = Numbers::of_view(&range_arg(&args[0], ctx)?)?;
     let k = ctx.eval_number(&args[1])?;
     if !(1.0..=nums.len() as f64).contains(&k) {
         return Ok(CellValue::Error("#NUM!".to_string()));
     }
-    nums.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(CellValue::Number(nums[k as usize - 1]))
+    ranked_number(nums, k as u64 - 1)
+}
+
+/// The number at the 0-based `index` of `numbers` in ascending order, or #NUM!.
+fn ranked_number(numbers: Numbers, index: u64) -> Result<CellValue> {
+    Ok(match numbers.into_ranked(index)? {
+        Some((number, _)) => CellValue::Number(number),
+        None => CellValue::Error("#NUM!".to_string()),
+    })
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ type Replacement<'a> = (&'a str, String);
 // These constants fix the signatures that the tests rely on, and they keep the
 // helpers in use, and therefore checked, in binaries that do not call them.
 const _: fn(&excel::DataFile, &str, f64) = excel::DataFile::check;
+const _: fn(&excel::DataFile, &str, f64) = excel::DataFile::check_complex;
 const _: fn(&excel::DataFile, Workbook, &str, f64) = excel::DataFile::check_in;
 const _: fn(&excel::DataFile, &str, f64) = excel::DataFile::check_without_stored_results;
 const _: fn(&mut Workbook, &str, excel::Data) = excel::fill;

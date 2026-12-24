@@ -1560,8 +1560,32 @@ pub struct CellFormula {
     )]
     pub bx: Option<bool>,
 
-    #[serde(rename = "$value", skip_serializing_if = "Option::is_none")]
+    /// The text of the formula, `ST_Xstring` text in the file (see
+    /// [`crate::xstring`]).
+    #[serde(
+        rename = "$value",
+        skip_serializing_if = "Option::is_none",
+        default,
+        serialize_with = "serialize_encoded",
+        deserialize_with = "deserialize_encoded"
+    )]
     pub value: Option<String>,
+}
+
+fn serialize_encoded<S: serde::Serializer>(
+    text: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    text.as_deref()
+        .map(crate::xstring::encode)
+        .serialize(serializer)
+}
+
+fn deserialize_encoded<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.map(crate::xstring::decode_owned))
 }
 
 // Formula cells are common; box what only some formulas have.

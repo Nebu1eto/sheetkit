@@ -14,7 +14,7 @@ use crate::formula::stored_names::function_prefix;
 use crate::formula::value::{Mode, Operand, Reference, ReferenceArea, Value as FormulaValue};
 use crate::sheet::{needs_quotes_in_formula, sheet_names_equal};
 use crate::utils::cell_ref::{column_name_to_number, column_number_to_name};
-use crate::utils::constants::MAX_ROWS;
+use crate::utils::constants::{MAX_COLUMNS, MAX_ROWS};
 
 /// The function `name` of this family, given in uppercase and without a
 /// prefix.
@@ -118,10 +118,10 @@ fn hyperlink_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<For
     if let (Operand::Array(links), Mode::Cells) = (&links, mode) {
         let name = names.map(Operand::into_first);
         let mut array = ctx.new_array(links.rows(), links.rows(), links.columns())?;
-        for (value, link) in array.values_mut().iter_mut().zip(links.iter()) {
-            *value = hyperlink(link, name.clone(), ctx)?;
+        for link in links.iter() {
+            array.push(ctx.charge_output(hyperlink(link, name.clone(), ctx)?)?)?;
         }
-        return Ok(FormulaValue::Array(array));
+        return array.finish().map(FormulaValue::Array);
     }
     let link = links.into_first();
     let names = match (names, mode) {
@@ -139,10 +139,10 @@ fn hyperlink_value(args: &[Expr], ctx: &mut Evaluator, mode: Mode) -> Result<For
         return Ok(FormulaValue::Scalar(first));
     }
     let mut array = ctx.new_array(names.rows(), names.rows(), names.columns())?;
-    for (value, name) in array.values_mut().iter_mut().zip(names.iter()) {
-        *value = blank_as_zero(name.clone());
+    for name in names.iter() {
+        array.push(ctx.charge_output(blank_as_zero(name.clone()))?)?;
     }
-    Ok(FormulaValue::Array(array))
+    array.finish().map(FormulaValue::Array)
 }
 
 /// The names of the sheets, after charging for going through them.
@@ -284,17 +284,17 @@ fn for_formulas(
         let formula = workbook.cell_formula(sheet, col, row)?;
         function(formula, Place { sheet, col, row }, ctx)
     };
-    if mode == Mode::Cell || area.len() == 1 {
+    if mode.intersects() || area.len() == 1 {
         return result(area.min_col, area.min_row, ctx).map(FormulaValue::Scalar);
     }
     let (rows, columns) = (area.height() as usize, area.width() as usize);
     let mut array = ctx.new_array(rows, rows, columns)?;
     let cells = (area.min_row..=area.max_row)
         .flat_map(|row| (area.min_col..=area.max_col).map(move |col| (col, row)));
-    for (value, (col, row)) in array.values_mut().iter_mut().zip(cells) {
-        *value = result(col, row, ctx)?;
+    for (col, row) in cells {
+        array.push(result(col, row, ctx)?)?;
     }
-    Ok(FormulaValue::Array(array))
+    array.finish().map(FormulaValue::Array)
 }
 
 /// ISFORMULA(reference) - whether a cell holds a formula or is filled by an array
@@ -375,6 +375,8 @@ enum Kind {
     Match,
     /// Another call.
     Call,
+    /// The cells of `#` after a cell, which Excel takes like an array inside an argument.
+    Spill,
     Other,
 }
 
@@ -472,7 +474,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
         let (mode, before, after) = match kind {
             CellFormulaKind::Ordinary => (Mode::Cell, "=", ""),
             CellFormulaKind::Array => (Mode::Formula, "{=", "}"),
-            CellFormulaKind::Dynamic => return Ok(None),
+            CellFormulaKind::Dynamic => (Mode::Formula, "=", ""),
         };
         ctx.charge_evaluation_work(text.len() as u64)?;
         let mut writer = ShownFormula {
@@ -519,8 +521,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             return None;
         }
         let operand = self.end_expression()?;
-        self.mark(operand);
-        Some(())
+        self.mark(operand)
     }
 
     /// Writes the next operand, operator, or separator and the space before it.
@@ -534,11 +535,17 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             ',' if gap.contains('\n') => None,
             ',' => self.next_argument(),
             ')' => {
-                self.out.push_str(gap);
+                // Excel shows no space before `#`.
+                if !matches!(self.level()?.enclosed, Enclosed::Spilled) {
+                    self.out.push_str(gap);
+                }
                 self.close()
             }
             '+' | '-' if is_open => {
                 self.out.push_str(gap);
+                if self.is_sign_of_number() {
+                    return self.take(1).map(drop);
+                }
                 self.level()?.is_calculated = true;
                 self.copy(1)
             }
@@ -554,7 +561,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
                     self.join(ReferenceOperator::Intersection)?;
                 }
                 let start = self.out.len();
-                if start > 0 {
+                if start > 0 || self.levels.len() > 1 {
                     self.out.push_str(gap);
                 }
                 self.operand(next, start)
@@ -564,6 +571,20 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
 
     fn level(&mut self) -> Option<&mut Level> {
         self.levels.last_mut()
+    }
+
+    /// Whether a plus sign and the number right after it come next. Excel reads both as
+    /// the number, which it shows without the sign.
+    fn is_sign_of_number(&self) -> bool {
+        let Some(number) = self.rest.strip_prefix('+') else {
+            return false;
+        };
+        let is_line = || {
+            number
+                .get(word_len(number)..)
+                .is_some_and(|rest| rest.starts_with(':'))
+        };
+        number.starts_with(|c: char| c.is_ascii_digit() || c == '.') && !is_line()
     }
 
     /// Writes the next `len` bytes as they are.
@@ -581,18 +602,44 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
     }
 
     /// Notes that Excel shows `@` before `operand` if it takes one value of it here.
-    fn mark(&mut self, operand: ShownOperand) {
-        let Some(level) = self.levels.last() else {
-            return;
-        };
+    fn mark(&mut self, operand: ShownOperand) -> Option<()> {
+        let level = self.levels.last()?;
+        let is_spill = operand.kind == Kind::Spill;
         let is_one = match operand.shape {
-            Shape::Several => operand.is_reference || !level.takes_arrays,
+            Shape::Several => (operand.is_reference && !is_spill) || !level.takes_arrays,
             Shape::Lines => true,
             Shape::Single | Shape::Union => false,
         };
-        if is_one && level.mode == Mode::Cell {
-            self.marks.push(operand.start);
+        if !is_one || !level.mode.intersects() {
+            return Some(());
         }
+        if is_spill {
+            let mut levels = self.levels.iter_mut().rev();
+            // A condition of IF gives a result for each of the cells.
+            if let Enclosed::Arguments {
+                name,
+                parameter: Parameter::Stops,
+                spreads,
+                ..
+            } = &mut levels.next()?.enclosed
+            {
+                *spreads = true;
+                return (name == "IF").then_some(());
+            }
+            // Not measured.
+            let selects = |level: &mut Level| {
+                let parameter = match level.enclosed {
+                    Enclosed::Arguments { parameter, .. } => Some(parameter),
+                    _ => None,
+                };
+                parameter == Some(Parameter::Stops)
+            };
+            if levels.any(selects) {
+                return None;
+            }
+        }
+        self.marks.push(operand.start);
+        Some(())
     }
 
     fn operator(&mut self, operator: char) -> Option<()> {
@@ -608,7 +655,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
         level.is_calculated = true;
         level.is_open = true;
         let operand = level.operand.take()?;
-        self.mark(operand);
+        self.mark(operand)?;
         let is_long = ["<=", ">=", "<>"]
             .iter()
             .any(|long| self.rest.starts_with(long));
@@ -667,7 +714,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
         if !std::mem::take(&mut level.is_calculated) {
             return Some(operand);
         }
-        self.mark(operand);
+        self.mark(operand)?;
         Some(ShownOperand {
             shape: Shape::Single,
             is_reference: false,
@@ -730,6 +777,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             return Some(());
         };
         let is_call = operand.kind == Kind::Call;
+        let is_spill = operand.kind == Kind::Spill;
         let is_marked = match (*parameter, operand.shape) {
             (_, Shape::Single) => false,
             (Parameter::Passes, Shape::Several | Shape::Union) => {
@@ -743,6 +791,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             }
             (_, Shape::Union) => false,
             // Not measured.
+            (Parameter::Stops, Shape::Several) if is_spill => return None,
             (Parameter::Stops, Shape::Several) if is_call && !operand.is_reference => return None,
             (Parameter::Whole, Shape::Several) if is_call && operand.is_reference => return None,
             // An array gives a result for each of its elements.
@@ -767,7 +816,7 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             (_, Shape::Lines) => true,
         };
         if is_marked {
-            self.mark(operand);
+            self.mark(operand)?;
         }
         Some(())
     }
@@ -800,7 +849,10 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
             (Enclosed::Expression, Some(operand)) => {
                 self.out.push(')');
                 ShownOperand {
-                    kind: Kind::Other,
+                    kind: match operand.kind {
+                        Kind::Spill => Kind::Spill,
+                        _ => Kind::Other,
+                    },
                     ..operand
                 }
             }
@@ -814,6 +866,8 @@ impl<'f, 'c, 'e> ShownFormula<'f, 'c, 'e> {
                 self.out.push('#');
                 ShownOperand {
                     shape: Shape::Several,
+                    start: level.start,
+                    kind: Kind::Spill,
                     ..operand
                 }
             }
@@ -1421,6 +1475,18 @@ impl Corner {
         let (left, right) = order(self.col, other.col);
         let (top, bottom) = order(self.row, other.row);
         let corner = |col, row| Corner { col, row };
+        // Excel shows cells over the whole width or height of a sheet as rows or columns,
+        // unless only one of the ends that this leaves out is absolute.
+        let is_whole = |first: Option<(u32, bool)>, last: Option<(u32, bool)>, limit: u32| {
+            matches!((first, last), (Some((1, first)), Some((last, is_absolute)))
+                if last == limit && first == is_absolute)
+        };
+        if top.is_some() && is_whole(left, right, MAX_COLUMNS) {
+            return (corner(None, top), corner(None, bottom));
+        }
+        if left.is_some() && is_whole(top, bottom, MAX_ROWS) {
+            return (corner(left, None), corner(right, None));
+        }
         (corner(left, top), corner(right, bottom))
     }
 

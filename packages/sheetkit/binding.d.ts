@@ -152,6 +152,10 @@ export declare class Workbook {
    * Set the value of a cell. Pass a string, number, boolean, date, formula, or null to clear.
    * The cells that an array formula in another cell fills cannot be changed one
    * by one; write the first cell, or a batch that includes it.
+   * The cells of a dynamic array can be written, as in Excel: the first one
+   * replaces the formula and clears the others, and a value in another one makes
+   * the formula show #SPILL!, stored as #VALUE!, until the cell is empty again
+   * when calculateAll runs.
    */
   setCellValue(sheet: string, cell: string, value: string | number | boolean | DateValueInput | FormulaValueInput | null): void
   /**
@@ -159,6 +163,10 @@ export declare class Workbook {
    * setCellValue repeatedly because it crosses the FFI boundary only once.
    * The cells that an array formula in another cell fills cannot be changed one
    * by one; write the first cell, or a batch that includes it.
+   * The cells of a dynamic array can be written, as in Excel: the first one
+   * replaces the formula and clears the others, and a value in another one makes
+   * the formula show #SPILL!, stored as #VALUE!, until the cell is empty again
+   * when calculateAll runs.
    */
   setCellValues(sheet: string, cells: Array<JsCellEntry>): void
   /**

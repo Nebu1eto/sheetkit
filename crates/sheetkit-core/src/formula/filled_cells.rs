@@ -25,6 +25,20 @@ pub(crate) fn fills_several_cells(formula: &CellFormula) -> bool {
             .is_some_and(|(first, last)| first != last)
 }
 
+/// The cells that `reference`, one cell or a range without a sheet, names. `None` for
+/// one that is outside the grid.
+pub(crate) fn named_area(reference: &str) -> Option<CellArea> {
+    let (first, last) = reference.split_once(':').unwrap_or((reference, reference));
+    let (first_col, first_row) = cell_name_to_coordinates(first).ok()?;
+    let (last_col, last_row) = cell_name_to_coordinates(last).ok()?;
+    Some(CellArea {
+        min_col: first_col.min(last_col),
+        min_row: first_row.min(last_row),
+        max_col: first_col.max(last_col),
+        max_row: first_row.max(last_row),
+    })
+}
+
 /// The cells of the array formula in `cell`, a cell of `row`, if they are more than one.
 /// `None` for a range that is outside the grid or does not begin at `cell`.
 pub(crate) fn array_range(cell: &Cell, row: u32) -> Option<CellArea> {
@@ -32,35 +46,34 @@ pub(crate) fn array_range(cell: &Cell, row: u32) -> Option<CellArea> {
         .f
         .as_deref()
         .filter(|formula| fills_several_cells(formula))?;
-    let (first, last) = formula.reference.as_deref()?.split_once(':')?;
-    let (first_col, first_row) = cell_name_to_coordinates(first).ok()?;
-    let (last_col, last_row) = cell_name_to_coordinates(last).ok()?;
-    let area = CellArea {
-        min_col: first_col.min(last_col),
-        min_row: first_row.min(last_row),
-        max_col: first_col.max(last_col),
-        max_row: first_row.max(last_row),
-    };
+    let area = named_area(formula.reference.as_deref()?)?;
     ((area.min_col, area.min_row) == (cell.col, row) && area.len() > 1).then_some(area)
 }
 
-/// [`array_range`] of an array formula that SheetKit calculates.
+/// The cells that an array formula SheetKit calculates fills as the file stores it, and
+/// the number of its cell metadata record, or 0. A formula with a record can be a
+/// dynamic array, whose cells may be one.
 ///
-/// `None` for a formula whose result SheetKit leaves as it is stored: a
-/// dynamic array, whose range Excel fits to the result, a range over more than
-/// [`MAX_FILLED_CELLS`], outside the grid, or with dollar signs, and one that does not begin
-/// at `cell`. Excel opens no file with the last, but a range from its last cell to its
-/// first one is the same as the other way round.
-pub(crate) fn filled_area(cell: &Cell, row: u32) -> Option<CellArea> {
-    let area = array_range(cell, row)?;
-    let is_dynamic = cell.rare.as_ref().is_some_and(|meta| meta.cm != 0);
-    let has_dollars = |formula: &CellFormula| {
-        let reference = formula.reference.as_deref();
-        reference.is_some_and(|text| text.contains('$'))
-    };
-    let is_kept =
-        is_dynamic || cell.f.as_deref().is_some_and(has_dollars) || area.len() > MAX_FILLED_CELLS;
-    (!is_kept).then_some(area)
+/// `None` for a formula whose result SheetKit leaves as it is stored: one with a range over
+/// more than [`MAX_FILLED_CELLS`], outside the grid, or with dollar signs, and one that
+/// does not begin at `cell`. Excel opens no file with the last, but a range from its last
+/// cell to its first one is the same as the other way round.
+pub(crate) fn filled_area(cell: &Cell, row: u32) -> Option<(CellArea, u32)> {
+    let formula = cell.f.as_deref()?;
+    let reference = formula.reference.as_deref()?;
+    let record = metadata_record(cell);
+    if formula.t.as_deref() != Some("array") || (record == 0 && !fills_several_cells(formula)) {
+        return None;
+    }
+    let area = named_area(reference).filter(|_| !reference.contains('$'))?;
+    let is_calculated =
+        (area.min_col, area.min_row) == (cell.col, row) && area.len() <= MAX_FILLED_CELLS;
+    is_calculated.then_some((area, record))
+}
+
+/// The number of the cell metadata record of `cell`, or 0 when it has none.
+pub(crate) fn metadata_record(cell: &Cell) -> u32 {
+    cell.rare.as_ref().map_or(0, |meta| meta.cm)
 }
 
 /// Areas of one sheet that share no cell, each with a value, found by the cells
@@ -130,6 +143,9 @@ impl<T> FilledCells<T> {
 
     /// The area that holds the cell `(col, row)`, and its value.
     pub(crate) fn find(&self, col: u32, row: u32) -> Option<&(CellArea, T)> {
+        if self.is_empty() {
+            return None;
+        }
         let cell = CellArea {
             min_col: col,
             min_row: row,

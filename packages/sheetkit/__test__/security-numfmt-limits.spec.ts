@@ -49,10 +49,10 @@ describe('number format length bound', () => {
     expect(wb.getCellFormattedValue('Sheet1', 'A1')).toBe('2');
   });
 
-  it('formats a concatenated over-long TEXT code as General', () => {
+  it('gives #VALUE! for a concatenated over-long TEXT code, as Excel does', () => {
     const wb = new Workbook();
     const formula = 'TEXT(1.5,"0."&REPT("0",32000)&REPT("0",32000)&REPT("0",6000))';
-    expect(wb.evaluateFormula('Sheet1', formula)).toBe('1.5');
+    expect(wb.evaluateFormula('Sheet1', formula)).toBe('#VALUE!');
   });
 });
 

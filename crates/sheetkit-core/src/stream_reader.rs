@@ -448,7 +448,8 @@ impl<R: BufRead, S: Borrow<SharedStringTable>> RowParser<R, S> {
                         value_text = Some(value);
                     } else if depth == 0 && local == "f" {
                         reject_duplicate_child(formula_text.is_some(), "f")?;
-                        formula_text = Some(self.read_text_content(b"f")?);
+                        let text = self.read_text_content(b"f")?;
+                        formula_text = Some(sheetkit_xml::xstring::decode_owned(text));
                     } else if local == "t" && in_is && (depth == 1 || (depth == 2 && in_run)) {
                         let t = self.read_text_content(b"t")?;
                         if let Some(ref mut is) = inline_string {

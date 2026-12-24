@@ -4,7 +4,7 @@ use crate::cell::CellValue;
 use crate::error::{Error, Result};
 use crate::formula::ast::Expr;
 use crate::formula::eval::{coerce_to_string, Evaluator};
-use crate::formula::functions::conversion::checked_trunc_count;
+use crate::formula::functions::conversion::{checked_trunc_count, snapped_floor};
 use crate::formula::functions::{
     check_arg_count, check_text_bytes, error_value, eval_text_arg, finished_text, range_arg, utf16,
     wildcard_search,
@@ -29,25 +29,28 @@ pub fn fn_concat(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("CONCAT", args, 1, 255)?;
     let mut result = String::new();
     let mut length = 0_usize;
-    let mut add = |ctx: &Evaluator, text: &str| -> Result<()> {
+    // Tells whether there is room for more. The rest is only read for its errors.
+    let mut add = |ctx: &Evaluator, text: &str| -> Result<bool> {
         length = length.saturating_add(utf16::units(text));
-        // The rest is only read for its errors.
-        if length <= utf16::MAX_UNITS {
+        let fits = length <= utf16::MAX_UNITS;
+        if fits {
             check_text_bytes(ctx, result.len().saturating_add(text.len()))?;
             result.push_str(text);
         }
-        Ok(())
+        Ok(fits)
     };
     for arg in args {
         let resolved = ctx.resolve_index(arg)?;
         let arg = resolved.as_deref().unwrap_or(arg);
         if matches!(arg, Expr::Range { .. } | Expr::Array(_)) {
             let view = range_arg(arg, ctx)?;
+            if let Some(error) = view.distinct_values().find_map(error_value) {
+                return Ok(error);
+            }
             for (_, value) in view.non_empty() {
-                if let Some(error) = error_value(value) {
-                    return Ok(error);
+                if !add(ctx, &coerce_to_string(value))? {
+                    break;
                 }
-                add(ctx, &coerce_to_string(value))?;
             }
             continue;
         }
@@ -71,7 +74,7 @@ pub fn fn_find(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         1.0
     };
-    let Some(start_num) = checked_trunc_count(start_value) else {
+    let Some(start_num) = checked_trunc_count(snapped_floor(start_value)) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     if start_num < 1 || start_num > utf16::units(&within_text).saturating_add(1) {
@@ -100,7 +103,7 @@ pub fn fn_search(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     } else {
         1.0
     };
-    let Some(start_num) = checked_trunc_count(start_value) else {
+    let Some(start_num) = checked_trunc_count(snapped_floor(start_value)) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };
     // Not even an empty text is found after the last character.
@@ -126,10 +129,11 @@ pub fn fn_substitute(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     }
     if args.len() > 3 {
         let instance_value = ctx.eval_number(&args[3])?;
-        let Some(instance_num) = checked_trunc_count(instance_value) else {
+        let Some(instance_num) = checked_trunc_count(snapped_floor(instance_value)) else {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         };
-        if instance_num < 1 {
+        // The largest 32-bit integer is an error in Excel, 65,536 is not.
+        if instance_num < 1 || instance_num >= i32::MAX as usize {
             return Ok(CellValue::Error("#VALUE!".to_string()));
         }
         let occurrence = text.match_indices(&old_text).nth(instance_num - 1);
@@ -207,8 +211,8 @@ fn checked_substitute_output_len(
 
 /// REPLACE(old_text, start_num, num_chars, new_text) - replaces by position.
 ///
-/// Both numbers are truncated toward zero. A start outside 1..=32767 or a
-/// length outside 0..=32767 returns `#VALUE!`, as in Excel.
+/// Both numbers are rounded down by `snapped_floor`. A start outside 1..=32767
+/// or a length outside 0..=32767 returns `#VALUE!`, as in Excel.
 pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("REPLACE", args, 4, 4)?;
     let old_text = text_arg!(&args[0], ctx);
@@ -216,8 +220,8 @@ pub fn fn_replace(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     let count_value = ctx.eval_number(&args[2])?;
     let new_text = text_arg!(&args[3], ctx);
     let (Some(start_num), Some(num_chars)) = (
-        checked_trunc_count(start_value),
-        checked_trunc_count(count_value),
+        checked_trunc_count(snapped_floor(start_value)),
+        checked_trunc_count(snapped_floor(count_value)),
     ) else {
         return Ok(CellValue::Error("#VALUE!".to_string()));
     };

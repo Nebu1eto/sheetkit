@@ -25,7 +25,7 @@ fn error_functions_match_excel() {
 /// Functions of complex numbers.
 #[test]
 fn complex_functions_match_excel() {
-    EXCEL.check("complex", 1e-14);
+    EXCEL.check_complex("complex", 1e-14);
 }
 
 /// Exact results, rounded to 15 digits, where Excel gives other digits, the wrong
@@ -36,7 +36,7 @@ fn complex_functions_match_excel() {
 /// -90071992.5474099i. It gives IMCSCH the wrong sign from a real part of 355 on.
 #[test]
 fn complex_functions_give_exact_digits() {
-    EXCEL.check("corrected", 1e-14);
+    EXCEL.check_complex("corrected", 1e-14);
 }
 
 /// Formulas for which Excel gives a number that has nothing to do with the result:

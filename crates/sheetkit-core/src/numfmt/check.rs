@@ -5,13 +5,17 @@
 //! measured passes.
 
 use super::tokens::{
-    parse_format, spelled_digit, split_first_char, strip_prefix_ignore_case, BracketGroup,
+    parse_sections, spelled_digit, split_first_char, strip_prefix_ignore_case, BracketGroup,
     DatePart, DigitKind, Section, SectionKind, Token, MAX_SECTIONS,
 };
 use crate::error::{Error, Result};
 
 /// Most decimals of a second.
 const MAX_SECOND_DECIMALS: u8 = 3;
+
+/// UTF-16 units of a code that Excel reads. It drops the rest without a message, also
+/// within a quoted text or a bracket, and saves the workbook without it.
+const READ_UNITS: usize = 255;
 
 /// Most `@` placeholders in a code.
 const MAX_TEXT_PLACEHOLDERS: usize = 32;
@@ -38,16 +42,26 @@ pub(crate) fn check_format_code(code: &str) -> Result<()> {
 type Problem = &'static str;
 
 fn check(code: &str) -> std::result::Result<(), Problem> {
+    let code = read_part(code);
     let notes = check_syntax(code)?;
-    // A code too long to be parsed has no sections to check.
-    let Ok(format) = parse_format(code) else {
-        return Ok(());
-    };
+    let format = parse_sections(code);
     let last = format.sections().count() - 1;
     for (index, (section, notes)) in format.sections().zip(notes).enumerate() {
         check_section(&section, notes, index, last)?;
     }
     Ok(())
+}
+
+/// The part of `code` that Excel reads; see [`READ_UNITS`]. Of a last character that is
+/// cut in two, Excel keeps the first half as a character, so it stays whole here.
+fn read_part(code: &str) -> &str {
+    let mut units = 0;
+    let end = code.char_indices().find_map(|(index, c)| {
+        let is_read = units < READ_UNITS;
+        units += c.len_utf16();
+        (!is_read).then_some(index)
+    });
+    end.map_or(code, |end| &code[..end])
 }
 
 /// What the tokens of a section do not tell.
@@ -480,6 +494,35 @@ mod tests {
             ("@".repeat(32), true),
             ("@".repeat(33), false),
             ("0".repeat(1000), true),
+        ] {
+            assert_eq!(check(&code).is_ok(), opens, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_long_code_is_checked_as_far_as_excel_reads_it() {
+        let zeros = |count: usize| "0".repeat(count);
+        let emoji = format!("\"{}\"", "\u{1f600}".repeat(29));
+        for (code, opens) in [
+            (zeros(8_000), true),
+            (zeros(240) + ";0;0;0@", false),
+            (zeros(248) + ";0;0;0@", false),
+            (zeros(500) + ";0;0;0@", true),
+            (zeros(4_096) + ";0;0;0@", true),
+            ("0;0;0;0@".to_string() + &zeros(1_000), false),
+            ("0;0;0;0@".to_string() + &zeros(4_096), false),
+            // The end is dropped in the middle of a text and of an escape.
+            (zeros(200) + &format!("\"{}\"", "x".repeat(60)), false),
+            (zeros(254) + "\\x", false),
+            // Excel keeps the first half of an emoji at the end as a character.
+            (zeros(253) + "\\\u{1f600}", true),
+            (zeros(253) + "_\u{1f600}", true),
+            (zeros(254) + "\u{1f600}", true),
+            (zeros(252) + "\"\u{1f600}\"", false),
+            (zeros(250) + "[Red]" + &zeros(20), true),
+            (zeros(250) + "[Foo]", false),
+            // 226 characters of 255 units.
+            (zeros(195) + &emoji + ";0;0;0@", true),
         ] {
             assert_eq!(check(&code).is_ok(), opens, "{code}");
         }

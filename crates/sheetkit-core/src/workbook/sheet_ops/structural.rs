@@ -354,8 +354,9 @@ impl Workbook {
             edit,
         };
         self.visit_reference_holders(sheet_idx, Pass::Check, &mut visitor)?;
-        self.array_ranges.forget(sheet_idx);
         self.materialize_shared_formulas(sheet_idx)?;
+        self.end_removed_spills(sheet_idx, edit)?;
+        self.array_ranges.forget(sheet_idx);
         move_cells(self.worksheet_mut_by_index(sheet_idx)?)?;
         self.visit_reference_holders(sheet_idx, Pass::Apply, &mut visitor)?;
         self.drop_pictures_of_last_shape(sheet_idx);

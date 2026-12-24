@@ -31,17 +31,42 @@ fn array_formulas_over_several_cells_equal_those_of_excel() {
     EXCEL.check("blocks", 1e-14);
 }
 
+/// Lookups, sorted and different rows, and parts of ranges with numbers, texts, logical
+/// values, errors, and blank cells in no order.
+#[test]
+fn mixed_types_in_no_order_give_excels_results() {
+    EXCEL.check("mixed_types", 1e-14);
+}
+
+/// Formulas with their texts as FORMULATEXT shows them.
+#[test]
+fn stored_formulas_and_their_texts_equal_those_of_excel() {
+    EXCEL.check("stored_texts_a", 1e-14);
+    EXCEL.check("stored_texts_b", 1e-14);
+    EXCEL.check("stored_texts_c", 1e-14);
+    EXCEL.check("stored_texts_d", 1e-14);
+}
+
+/// The errors that only some files and formulas have, among the others.
+#[test]
+fn errors_are_ordered_by_their_numbers_as_in_excel() {
+    EXCEL.check("error_order", 1e-14);
+}
+
 /// Formulas that SheetKit does not calculate, so that they keep their stored
 /// result: regular expressions, and arrays in the place of one value whose effect
 /// in Excel follows no known rule.
-///
-/// Ordinary formulas in which TAKE, DROP, or XLOOKUP gives a reference to several
-/// cells where a value is expected. SheetKit keeps their stored result: Excel
-/// spreads such a reference inside a function, but not next to the cell.
 #[test]
 fn formulas_with_unknown_results_are_kept() {
     EXCEL.check("kept", 1e-14);
-    EXCEL.check("kept_references", 1e-14);
+}
+
+/// Ordinary formulas in which TAKE, DROP, or XLOOKUP gives a reference to several
+/// cells where a value is expected: Excel uses all of them inside an argument of a
+/// function such as SUM, and the one in the row of the formula elsewhere.
+#[test]
+fn selected_cells_are_used_as_in_excel() {
+    EXCEL.check("selected_cells", 1e-14);
 }
 
 /// Results of Excel that SheetKit does not give. This Excel sorts Hangul before
@@ -126,6 +151,7 @@ fn sizes_beyond_a_sheet_are_errors_of_the_cell() {
         "VSTACK(A:A,A1)",
         "HSTACK(1:1,A1)",
         "TOROW(A:A)",
+        "TOCOL(A:Z)",
         "WRAPCOLS(A:A,2)",
         "CHOOSECOLS(A1,1E300)",
         "CHOOSEROWS(A1,-1E300)",
@@ -170,6 +196,37 @@ fn large_results_end_with_a_resource_limit() {
             matches!(result, Err(Error::ResourceLimitExceeded(_))),
             "{formula}"
         );
+    }
+}
+
+/// Also those after #N/A in the order of errors; a formula gives the #CALC!.
+#[test]
+fn every_error_value_is_told_from_the_others() {
+    let mut workbook = Workbook::new();
+    let error = |code: &str| CellValue::Error(code.to_string());
+    let formula = CellValue::Formula {
+        expr: "FILTER(Z1:Z2,Z1:Z2>9)".to_string(),
+        result: None,
+    };
+    let values = [
+        error("#GETTING_DATA"),
+        error("#BUSY!"),
+        formula,
+        error("#N/A"),
+    ];
+    for (index, value) in values.iter().chain(&values).enumerate() {
+        let cell = format!("A{}", index + 1);
+        workbook
+            .set_cell_value("Sheet1", &cell, value.clone())
+            .unwrap();
+    }
+    for (formula, expected) in [
+        ("ROWS(UNIQUE(A1:A8))", 4.0),
+        ("ROWS(UNIQUE(A1:A5,,TRUE))", 3.0),
+        ("ROWS(UNIQUE(A1:A2))", 2.0),
+    ] {
+        let result = workbook.evaluate_formula("Sheet1", formula).unwrap();
+        assert_eq!(result, CellValue::Number(expected), "{formula}");
     }
 }
 

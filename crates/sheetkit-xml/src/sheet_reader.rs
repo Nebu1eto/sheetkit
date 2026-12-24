@@ -2049,7 +2049,7 @@ impl<S: Read + Write + Seek, F: FnOnce() -> io::Result<S>> Machine<S, F> {
                         CellPart::F => {
                             if let Some(formula) = &mut self.cell.f {
                                 if !text.bytes().all(is_xml_space) {
-                                    formula.value = Some(text);
+                                    formula.value = Some(crate::xstring::decode_owned(text));
                                 }
                             }
                             self.cell.part = CellPart::Top;

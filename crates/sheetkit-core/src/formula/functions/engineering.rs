@@ -237,9 +237,13 @@ pub fn fn_gestep(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     Ok(CellValue::Number(f64::from(number >= step)))
 }
 
+/// The work of ERF and ERFC, in steps of the evaluation budget.
+const ERF_WORK: u64 = 2;
+
 /// ERF(lower_limit, \[upper_limit\])
 pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERF", args, 1, 2)?;
+    ctx.charge_evaluation_work(ERF_WORK)?;
     let lower = erf(number(&args[0], ctx)?);
     let result = match args.get(1) {
         Some(upper) => erf(number(upper, ctx)?) - lower,
@@ -251,6 +255,7 @@ pub fn fn_erf(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
 /// ERFC(x)
 pub fn fn_erfc(args: &[Expr], ctx: &mut Evaluator) -> Result<CellValue> {
     check_arg_count("ERFC", args, 1, 1)?;
+    ctx.charge_evaluation_work(ERF_WORK)?;
     let x = number(&args[0], ctx)?;
     Ok(CellValue::Number(flushed(erfc(x))))
 }
@@ -530,7 +535,8 @@ fn bessel(
     let order = number(&args[1], ctx)?;
     match checked_trunc_i32_in(order, 0, MAX_ORDER) {
         Some(n) if order >= 0.0 && x.is_finite() => {
-            finite_number_or_num_error(flushed(compute(x, n, ctx)?))
+            ctx.charge_evaluation_work(BESSEL_WORK)?;
+            finite_number_or_num_error(flushed(compute(flushed(x), n, ctx)?))
         }
         _ => finite_number_or_num_error(f64::NAN),
     }
@@ -959,6 +965,14 @@ impl Unit {
 /// From here on the asymptotic expansions for a large x have all digits.
 const LARGE_X: f64 = 25.0;
 
+/// The work of a series or an integral below, in steps of the evaluation budget. What
+/// grows with the order comes on top.
+const BESSEL_WORK: u64 = 8;
+
+/// Ceiling of the terms of a power series. The most are 477, at the largest `x` for
+/// which e^x is a number.
+const MAX_TERMS: i32 = 1_000;
+
 /// (x/2)^n / n! and the terms that follow it in the power series of I_n for a
 /// `sign` of 1, or of J_n for a `sign` of -1 and an `x` up to 1.
 fn power_series(x: f64, n: i32, sign: f64) -> f64 {
@@ -971,7 +985,7 @@ fn power_series(x: f64, n: i32, sign: f64) -> f64 {
         }
     }
     let mut sum = term;
-    for k in 1_i32.. {
+    for k in 1..=MAX_TERMS {
         term *= sign * (half / f64::from(k)) * (half / (f64::from(k) + f64::from(n)));
         sum += term;
         if term.abs() <= 1e-18 * sum.abs() {
@@ -1163,31 +1177,42 @@ fn bessel_k(x: f64, n: i32, ctx: &Evaluator) -> Result<f64> {
     /// The factor e^-x is applied in steps of e to the power of this number, so
     /// that the recurrence neither overflows nor starts with 0.
     const STEP: f64 = 256.0;
+    /// Below this number the first terms of the series for K_0 and K_1 have all
+    /// digits (Abramowitz and Stegun 9.6.8 and 9.6.9).
+    const SMALL_X: f64 = 1e-9;
+    /// Ceiling of the steps of the integral, after which e^(-x cosh t) is 0: x is at
+    /// least [`SMALL_X`], and the steps become narrower for a large x.
+    const MAX_STEPS: i32 = 150;
     if x <= 0.0 {
         return Ok(f64::NAN);
     }
     ctx.charge_evaluation_work(u64::try_from(n - 1).unwrap_or(0))?;
-    // K_n(x) is the integral of e^(-x cosh t) cosh(nt) from 0 on. The trapezoidal
-    // rule has all digits with steps of this width.
-    let width = (0.5 / x.sqrt()).min(0.2);
-    let (mut zero, mut one) = (0.5, 0.5);
-    for step in 1_i32.. {
-        let half = (f64::from(step) * width / 2.0).sinh();
-        let weight = (-2.0 * x * half * half).exp();
-        let part = weight * (1.0 + 2.0 * half * half);
-        zero += weight;
-        one += part;
-        if part < 1e-18 * one {
-            break;
+    // K_0 and K_1 times e^rest.
+    let (mut previous, mut current, mut rest) = if x < SMALL_X {
+        (-((x / 2.0).ln() + EULER_GAMMA), 1.0 / x, 0.0)
+    } else {
+        // K_n(x) is the integral of e^(-x cosh t) cosh(nt) from 0 on. The trapezoidal
+        // rule has all digits with steps of this width.
+        let width = (0.5 / x.sqrt()).min(0.2);
+        let (mut zero, mut one) = (0.5, 0.5);
+        for step in 1..=MAX_STEPS {
+            let half = (f64::from(step) * width / 2.0).sinh();
+            let weight = (-2.0 * x * half * half).exp();
+            let part = weight * (1.0 + 2.0 * half * half);
+            zero += weight;
+            one += part;
+            if part < 1e-18 * one {
+                break;
+            }
         }
-    }
-    let (mut previous, mut current) = (zero * width, one * width);
+        (zero * width, one * width, x)
+    };
     if n == 0 {
         current = previous;
     }
-    let mut rest = x;
     for order in 1..n {
         (previous, current) = (current, 2.0 * f64::from(order) / x * current + previous);
+        // At most twice, as e^STEP is above 1E111.
         while current > 1e100 && rest > STEP {
             previous *= (-STEP).exp();
             current *= (-STEP).exp();
@@ -1197,6 +1222,7 @@ fn bessel_k(x: f64, n: i32, ctx: &Evaluator) -> Result<f64> {
             break;
         }
     }
+    // Four steps turn any number below 1E100 into 0.
     while rest > STEP && current > 0.0 {
         current *= (-STEP).exp();
         rest -= STEP;

@@ -6,6 +6,7 @@ import {
   type ResourceLimitError,
   Workbook,
 } from '../../dist/index.js';
+import { TOO_DEEP_CALLS } from '../../../sheetkit/__test__/helpers/lambdas.js';
 import {
   additionChain,
   CHAIN_LINKS,
@@ -42,7 +43,9 @@ function isWorkerAnswer(value: unknown): value is WorkerAnswer {
 }
 
 /** Start `worker.ts`, send `message` once it is ready, and return its answer. */
-async function askWorker(message: Uint8Array | 'nesting' | 'cells'): Promise<WorkerAnswer> {
+async function askWorker(
+  message: Uint8Array | 'nesting' | 'cells' | 'lambdas',
+): Promise<WorkerAnswer> {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 
   return new Promise<WorkerAnswer>((resolve, reject) => {
@@ -294,6 +297,16 @@ describe('@sheetkit/browser in a real browser', () => {
         stage: 'calculate',
       },
       chain: 7,
+    });
+  });
+
+  it('ends lambdas that call themselves too often with an error in a worker', async () => {
+    const answer = await askWorker('lambdas');
+
+    // A trap would keep the module from calculating the recursion after the others.
+    expect(answer).toEqual({
+      tooDeep: TOO_DEEP_CALLS.map(() => expect.stringContaining('a recursion this deep')),
+      deepest: 5_000,
     });
   });
 

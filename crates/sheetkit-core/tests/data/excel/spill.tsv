@@ -1,0 +1,603 @@
+# Dynamic arrays of Excel 16.118: what a file stores, and what Excel makes of it.
+# The rows Y, L, M, E, P, and R are described in README.md.
+
+[cases]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	'x
+D	B2	'y
+D	B3	'x
+D	C1	5
+D	C2	2
+d	2	3x1	D!A1:A3*2	2 ; 4 ; 6
+d	2	3x1	IF(D!A1:A3>1,D!A1:A3,"")	EMPTY ; 2 ; 3
+d	2	2x2	TRANSPOSE(D!A1:B2)	1 , 2 ; 'x , 'y
+d	2	3x1	LEN(D!B1:B3)	1 ; 1 ; 1
+d	2	3x1	IFERROR(1/(D!A1:A3-1),"e")	'e ; 1 ; 0.5
+d	2	2x1	_xlfn.UNIQUE(D!B1:B3)	'x ; 'y
+d	2	2x1	_xlfn._xlws.FILTER(D!A1:A3,D!B1:B3="x")	1 ; 3
+d	2	3x1	_xlfn._xlws.SORT(D!A1:A3,,-1)	3 ; 2 ; 1
+d	2	1x3	_xlfn.SEQUENCE(1,3)	1 , 2 , 3
+d	2	3x1	ROW(D!A1:A3)	1 ; 2 ; 3
+d	2	3x2	D!A1:B3	1 , 'x ; 2 , 'y ; 3 , 'x
+d	2	1x1	SUM(D!A1:A3)	6
+d	2	3x1	D!A1:A3&D!B1:B3	'1x ; '2y ; '3x
+d	2	3x1	COUNTIF(D!B1:B3,D!B1:B3)	2 ; 1 ; 2
+d	2	2x1	LARGE(D!A1:A3,{1;2})	3 ; 2
+d	2	3x1	D!A1:A3+D!C1:C2	6 ; 4 ; #N/A
+d	2	3x1	OFFSET(D!A1,0,0,3)	1 ; 2 ; 3
+d	2	3x1	INDIRECT("D!A1:A3")	1 ; 2 ; 3
+d	2	3x1	_xlfn.LET(_xlpm.a,D!A1:A3,_xlpm.a*2)	2 ; 4 ; 6
+d	2	2x1	MMULT({1,2;3,4},{1;1})	3 ; 7
+d	2	2x2	_xlfn.HSTACK(D!A1:A2,D!C1:C2)	1 , 5 ; 2 , 2
+d	2	3x1	CHOOSE({1;2;3},D!A1,D!A2,D!C1)	1 ; 2 ; 5
+d	2	1x2	_xlfn.TEXTSPLIT("a,b",",")	'a , 'b
+d	2	1x1	ROW()	2
+d	2	1x1	COLUMN()	193
+d	2	2x1	SUBTOTAL(9,OFFSET(D!A1,{0;1},0))	1 ; 2
+d	2	3x1	_xlfn.BYROW(D!A1:A3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))	1 ; 2 ; 3
+d	2	1x1	AND(D!A1:A3>0)	TRUE
+
+[totals]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+d	2	3x1	D!A1:A3*2	2 ; 4 ; 6
+d	2	1x2	SUM(_xlfn.MUNIT({1,2}))	2 , -
+d	2	1x2	SUM(_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i)))	60 , -
+d	2	1x2	SUM(INDEX(D!A1:B3,{1,2},1))	3 , -	kept
+d	2	1x2	SUM(INDEX(D!A1:B3,D!A1:A3,2))	60 , -	kept
+d	2	1x2	SUM(VLOOKUP({1,2},D!A1:B3,2,FALSE))	30 , -
+d	2	1x2	INDEX(D!A1:B3,{1,2},1)*1	1 , 2
+d	2	1x2	MAX(INDEX(D!B1:B3,D!A1:A3)*1)	30 , -
+d	2	1x2	SUM(HLOOKUP({1,10},D!A1:B3,2,FALSE))	22 , -
+d	2	1x2	SUMPRODUCT(INDEX(D!B1:B3,D!A1:A3))	60 , -
+d	2	1x2	SUM(LOOKUP({1,2},D!A1:A3,D!B1:B3))	30 , -
+d	2	1x2	SUM(MATCH({1,2},D!A1:A3,0))	3 , -
+d	2	1x2	SUM(IF({1,0},INDEX(D!B1:B3,{1,2}),5))	15 , -
+
+[sheets]
+S	Grow
+S	Shrink
+S	Block
+S	Edge
+S	Merge
+S	Over
+S	Chain
+S	Blank
+S	Vol
+S	Write
+S	Two
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	'x
+D	B2	'y
+D	B3	'x
+D	C1	5
+D	C2	2
+D	Grow!C1	5
+Y	Grow!A1	A1:A3	_xlfn.SEQUENCE(C1)	9
+D	Grow!A2	9
+D	Grow!A3	9
+D	Grow!D1	=A5*2
+D	Grow!D2	=SUM(A1:A10)
+D	Grow!D3	=SUM(A4:A5)
+D	Grow!D4	=COUNTA(A1:A20)
+D	Grow!D5	=A2
+Y	Grow!F1	F1:G2	_xlfn.SEQUENCE(3,3)	9
+D	Grow!G1	9
+D	Grow!F2	9
+D	Grow!G2	9
+D	Grow!D6	=_xlfn.ISFORMULA(A2)
+D	Grow!D7	=IFERROR(_xlfn.FORMULATEXT(A2),"na")
+D	Grow!D8	=_xlfn.FORMULATEXT(A1)
+D	Shrink!C1	2
+Y	Shrink!A1	A1:A5	_xlfn.SEQUENCE(C1)	9
+D	Shrink!A2	9
+D	Shrink!A3	9
+D	Shrink!A4	9
+D	Shrink!A5	9
+D	Shrink!D1	=A5
+D	Shrink!D2	=ISBLANK(A5)
+D	Shrink!D3	=SUM(A1:A10)
+Y	Shrink!F1	F1:F3	SUM(D!A1:A3*2)	9
+D	Shrink!F2	9
+D	Shrink!F3	9
+Y	Shrink!J1	J1:J2	D!A1:A3*2	9
+D	Shrink!J2	9
+D	Shrink!J3	=""
+D	Shrink!K1	=SUM(J1:J3)
+Y	Block!A1	A1:A2	_xlfn.SEQUENCE(4)	9
+D	Block!A2	9
+D	Block!A3	7
+D	Block!B1	=ERROR.TYPE(A1)
+D	Block!B2	=SUM(A1:A5)
+D	Block!B3	=IFERROR(A1,"caught")
+D	Block!B4	=A2
+D	Block!B5	=ISBLANK(A2)
+D	Block!B6	=COUNT(A1:A5)
+Y	Block!D1	D1	_xlfn.SEQUENCE(4)
+D	Block!D3	'
+D	Block!E1	=ERROR.TYPE(D1)
+Y	Block!G1	G1	_xlfn.SEQUENCE(4)
+D	Block!H1	=ERROR.TYPE(G1)
+Y	Block!J1	J1	_xlfn.SEQUENCE(4)
+L	Block!J3	J3:J4	D!A1:A2
+D	Block!J4	0
+D	Block!K1	=ERROR.TYPE(J1)
+Y	Edge!XFC1	XFC1	_xlfn.SEQUENCE(1,5)
+Y	Edge!A1048575	A1048575	_xlfn.SEQUENCE(5)
+Y	Edge!XFC3	XFC3	_xlfn.SEQUENCE(1,2)
+D	Edge!C1	=ERROR.TYPE(XFC1)
+D	Edge!C2	=ERROR.TYPE(A1048575)
+Y	Merge!A1	A1	_xlfn.SEQUENCE(4)
+Y	Merge!L1	L1	_xlfn.SEQUENCE(3)
+D	Merge!C1	=ERROR.TYPE(A1)
+D	Merge!N1	=SUM(L1:L5)
+Y	Over!A3	A3	_xlfn.SEQUENCE(1,3)
+Y	Over!B1	B1	_xlfn.SEQUENCE(5)
+D	Chain!C1	5
+Y	Chain!A1	A1	_xlfn.SEQUENCE(C1)
+Y	Chain!E1	E1	A1:A5*2
+D	Chain!F1	=SUM(E1:E9)
+D	Chain!F2	=E5
+Y	Chain!G1	G1	_xlfn._xlws.SORT(A4:A5*1,,-1)
+Y	Chain!H1	H1	_xlfn.SEQUENCE(E2)
+Y	Chain!I1	I1	_xlfn.SEQUENCE(H4)
+D	Chain!J1	=SUM(I1:I9)
+D	Chain!J2	=I3+I4
+D	Blank!Z2	5
+Y	Blank!A1	A1	Z1:Z3
+Y	Blank!B1	B1:B3	_xlfn._xlws.FILTER(D!A1:A3,D!A1:A3>100)
+D	Blank!B2	9
+D	Blank!B3	9
+Y	Blank!C1	C1:C2	_xlfn._xlws.FILTER(D!A1:A3,D!A1:A3>100,"none")
+D	Blank!C2	9
+Y	Blank!D1	D1:D2	_xlfn.SEQUENCE(-1)
+D	Blank!D2	9
+Y	Blank!E1	E1	_xlfn.SEQUENCE(0)
+Y	Blank!G1	G1	IF({1;1;0},"",Z1)
+Y	Blank!H1	H1	_xlfn.UNIQUE(D!B1:B3)
+Y	Blank!I1	I1	1/{1;0;2}
+D	Blank!K1	=ERROR.TYPE(B1)
+D	Blank!K2	=SUM(B2:B3)
+D	Blank!K3	=A1&"|"
+D	Blank!K4	=ISBLANK(A1)
+D	Blank!K5	=LEN(G3)
+Y	Vol!A1	A1	_xlfn.SEQUENCE(RANDBETWEEN(2,60))
+D	Vol!C1	=ERROR.TYPE(A1)
+Y	Vol!E1	E1	_xlfn.SEQUENCE(3)+0*RAND()
+D	Vol!F1	=SUM(E1:E3)
+D	Vol!F2	=E3
+Y	Vol!H1	H1	_xlfn.SEQUENCE(3+0*RAND())
+D	Vol!I1	=SUM(H1:H9)
+Y	Write!A1	A1	_xlfn.SEQUENCE(4)
+Y	Write!C1	C1	_xlfn.SEQUENCE(4)
+Y	Write!E1	E1	_xlfn.SEQUENCE(4)
+Y	Write!G1	G1	_xlfn.SEQUENCE(4)
+Y	Write!I1	I1	_xlfn.SEQUENCE(4)
+Y	Write!K1	K1	_xlfn.SEQUENCE(4)
+Y	Write!M1	M1	_xlfn.SEQUENCE(4)
+D	Write!A7	=SUM(A1:A4)
+D	Write!C7	=SUM(C1:C4)
+E	Write!A3	99
+E	Write!C3	99
+E	Write!C3	-
+E	Write!E1	5
+E	Write!G1	-
+E	Write!I3	-
+E	Write!K3	=1+1
+E	Write!M2	'
+Y	Two!A1	A1:A2	INDEX(D!A1:A3,{1;2;3})
+D	Two!A2	9
+Y	Two!C1	C1	INDEX(D!A1:A3,1)
+Y	Two!E1	E1	D!A1:A3
+Y	Two!G1	G1:I1	D!A1
+D	Two!H1	9
+D	Two!I1	9
+Y	Two!K1	K1	VLOOKUP({1;2},D!A1:B3,2)
+M	Merge	A3:B3
+M	Merge	L4:M4
+P	Grow!A1:H12
+R	Grow!A1	A1:A5	1
+R	Grow!C1	-	5
+R	Grow!D1	-	10
+R	Grow!F1	F1:H3	1
+R	Grow!G1	-	2
+R	Grow!H1	-	3
+R	Grow!A2	-	2
+R	Grow!D2	-	15
+R	Grow!F2	-	4
+R	Grow!G2	-	5
+R	Grow!H2	-	6
+R	Grow!A3	-	3
+R	Grow!D3	-	9
+R	Grow!F3	-	7
+R	Grow!G3	-	8
+R	Grow!H3	-	9
+R	Grow!A4	-	4
+R	Grow!D4	-	5
+R	Grow!A5	-	5
+R	Grow!D5	-	2
+R	Grow!D6	-	FALSE
+R	Grow!D7	-	'na
+R	Grow!D8	-	'=SEQUENCE(C1)
+P	Shrink!A1:K6
+R	Shrink!A1	A1:A2	1
+R	Shrink!C1	-	2
+R	Shrink!D1	-	0
+R	Shrink!F1	F1	12
+R	Shrink!J1	J1	#VALUE!
+R	Shrink!K1	-	#VALUE!
+R	Shrink!A2	-	2
+R	Shrink!D2	-	TRUE
+R	Shrink!D3	-	3
+R	Shrink!J3	-	EMPTY
+P	Block!A1:K6
+R	Block!A1	A1	#VALUE!
+R	Block!B1	-	9
+R	Block!D1	D1	#VALUE!
+R	Block!E1	-	9
+R	Block!G1	G1:G4	1
+R	Block!H1	-	#N/A
+R	Block!J1	J1	#VALUE!
+R	Block!K1	-	9
+R	Block!B2	-	#VALUE!
+R	Block!G2	-	2
+R	Block!A3	-	7
+R	Block!B3	-	'caught
+R	Block!D3	-	EMPTY
+R	Block!G3	-	3
+R	Block!J3	-	1
+R	Block!B4	-	0
+R	Block!G4	-	4
+R	Block!J4	-	2
+R	Block!B5	-	TRUE
+R	Block!B6	-	1
+P	Edge!A1:XFD1048576
+R	Edge!C1	-	9
+R	Edge!XFC1	XFC1	#VALUE!
+R	Edge!C2	-	9
+R	Edge!XFC3	XFC3:XFD3	1
+R	Edge!XFD3	-	2
+R	Edge!A1048575	A1048575	#VALUE!
+P	Merge!A1:N5
+R	Merge!A1	A1	#VALUE!
+R	Merge!C1	-	9
+R	Merge!L1	L1:L3	1
+R	Merge!N1	-	6
+R	Merge!L2	-	2
+R	Merge!L3	-	3
+P	Over!A1:S8
+R	Over!B1	B1	#VALUE!
+R	Over!A3	A3:C3	1
+R	Over!B3	-	2
+R	Over!C3	-	3
+P	Chain!A1:J12
+R	Chain!A1	A1:A5	1
+R	Chain!C1	-	5
+R	Chain!E1	E1:E5	2
+R	Chain!F1	-	30
+R	Chain!G1	G1:G2	5
+R	Chain!H1	H1:H4	1
+R	Chain!I1	I1:I4	1
+R	Chain!J1	-	10
+R	Chain!A2	-	2
+R	Chain!E2	-	4
+R	Chain!F2	-	10
+R	Chain!G2	-	4
+R	Chain!H2	-	2
+R	Chain!I2	-	2
+R	Chain!J2	-	7
+R	Chain!A3	-	3
+R	Chain!E3	-	6
+R	Chain!H3	-	3
+R	Chain!I3	-	3
+R	Chain!A4	-	4
+R	Chain!E4	-	8
+R	Chain!H4	-	4
+R	Chain!I4	-	4
+R	Chain!A5	-	5
+R	Chain!E5	-	10
+P	Blank!A1:K6
+R	Blank!A1	A1:A3	0
+R	Blank!B1	B1	#VALUE!
+R	Blank!C1	C1	'none
+R	Blank!D1	D1	#VALUE!
+R	Blank!E1	E1	#VALUE!
+R	Blank!G1	G1:G3	EMPTY
+R	Blank!H1	H1:H2	'x
+R	Blank!I1	I1:I3	1
+R	Blank!K1	-	14
+R	Blank!A2	-	5
+R	Blank!G2	-	EMPTY
+R	Blank!H2	-	'y
+R	Blank!I2	-	#DIV/0!
+R	Blank!K2	-	0
+R	Blank!A3	-	0
+R	Blank!G3	-	0
+R	Blank!I3	-	0.5
+R	Blank!K3	-	'0|
+R	Blank!K4	-	FALSE
+R	Blank!K5	-	1
+P	Vol!A1:I70
+R	Vol!A1	A1	#VALUE!
+R	Vol!C1	-	9
+R	Vol!E1	E1:E3	1
+R	Vol!F1	-	6
+R	Vol!H1	H1:H3	1
+R	Vol!I1	-	6
+R	Vol!E2	-	2
+R	Vol!F2	-	3
+R	Vol!H2	-	2
+R	Vol!E3	-	3
+R	Vol!H3	-	3
+P	Write!A1:N8
+R	Write!A1	A1	#VALUE!
+R	Write!C1	C1:C4	1
+R	Write!E1	-	5
+R	Write!I1	I1:I4	1
+R	Write!K1	K1	#VALUE!
+R	Write!M1	M1	#VALUE!
+R	Write!C2	-	2
+R	Write!I2	-	2
+R	Write!M2	-	EMPTY
+R	Write!A3	-	99
+R	Write!C3	-	3
+R	Write!I3	-	3
+R	Write!K3	-	2
+R	Write!C4	-	4
+R	Write!I4	-	4
+R	Write!A7	-	#VALUE!
+R	Write!C7	-	10
+P	Two!A1:L4
+R	Two!A1	A1:A3	1
+R	Two!C1	C1	1
+R	Two!E1	E1:E3	1
+R	Two!G1	G1	1
+R	Two!K1	K1:K2	'x
+R	Two!A2	-	2
+R	Two!E2	-	2
+R	Two!K2	-	'y
+R	Two!A3	-	3
+R	Two!E3	-	3
+
+[overlap]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	'x
+D	B2	'y
+D	B3	'x
+D	C1	5
+D	C2	2
+S	Over
+Y	Over!K3	K3:M3	_xlfn.SEQUENCE(1,D!A1)
+D	Over!L3	9
+D	Over!M3	9
+Y	Over!L1	L1	_xlfn.SEQUENCE(5)
+Y	Over!Q1	Q1	_xlfn.SEQUENCE(5)
+Y	Over!P3	P3:R3	_xlfn.SEQUENCE(1,3)
+D	Over!Q3	9
+D	Over!R3	9
+P	Over!A1:S8
+R	Over!L1	L1:L5	1
+R	Over!Q1	Q1	#VALUE!
+R	Over!L2	-	2
+R	Over!K3	K3	1
+R	Over!L3	-	3
+R	Over!P3	P3:R3	1
+R	Over!Q3	-	2
+R	Over!R3	-	3
+R	Over!L4	-	4
+R	Over!L5	-	5
+
+[merged]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	'x
+D	B2	'y
+D	B3	'x
+D	C1	5
+D	C2	2
+S	Merge
+Y	Merge!E1	E1	_xlfn.SEQUENCE(3)
+Y	Merge!I1	I1	SUM(D!A1:A3*2)
+D	Merge!G1	=ERROR.TYPE(E1)
+M	Merge	E1:F1
+M	Merge	I1:J1
+P	Merge!A1:N5
+R	Merge!E1	E1	#VALUE!
+R	Merge!G1	-	9
+R	Merge!I1	I1	12
+
+[tables]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	'x
+D	B2	'y
+D	B3	'x
+D	C1	5
+D	C2	2
+S	Tab
+T	Ta	Tab!A3:B6	p;q
+Y	Tab!A1	A1	_xlfn.SEQUENCE(4)
+Y	Tab!B4	B4	_xlfn.SEQUENCE(2)
+Y	Tab!B6	B6	SUM(D!A1:A3*2)
+D	Tab!D1	=ERROR.TYPE(A1)
+D	Tab!D2	=ERROR.TYPE(B4)
+T	Tb	Tab!H3:I6	p2;q2
+Y	Tab!G5	G5	_xlfn.SEQUENCE(1,3)
+D	Tab!D3	=ERROR.TYPE(G5)
+Y	Tab!H7	H7	_xlfn.SEQUENCE(2)
+P	Tab!A1:K9
+R	Tab!A1	A1	#VALUE!
+R	Tab!D1	-	9
+R	Tab!D2	-	9
+R	Tab!A3	-	'p
+R	Tab!B3	-	'q
+R	Tab!D3	-	9
+R	Tab!H3	-	'p2
+R	Tab!I3	-	'q2
+R	Tab!B4	B4	#VALUE!
+R	Tab!G5	G5	#VALUE!
+R	Tab!B6	B6	12
+R	Tab!H7	H7:H8	1
+R	Tab!H8	-	2
+
+[merged_before]
+D	A1	5
+D	A2	=1+4
+S	T1
+M	T1	A3:B4
+Y	T1!A1	A1:A5	_xlfn.SEQUENCE(5)
+D	T1!A2	78
+D	T1!A3	79
+D	T1!A4	80
+D	T1!A5	81
+P	T1!A1:C7
+R	T1!A1	A1:A5	1
+R	T1!A2	-	2
+R	T1!A3	-	3
+R	T1!A4	-	4
+R	T1!A5	-	5
+S	T2
+M	T2	A3:B4
+Y	T2!A1	A1:A5	_xlfn.SEQUENCE(D!A2)
+D	T2!A2	78
+D	T2!A3	79
+D	T2!A4	80
+D	T2!A5	81
+P	T2!A1:C7
+R	T2!A1	A1:A5	1
+R	T2!A2	-	2
+R	T2!A3	-	3
+R	T2!A4	-	4
+R	T2!A5	-	5
+S	T3
+M	T3	A3:B4
+Y	T3!A1	A1:A5	_xlfn.SEQUENCE(6)
+D	T3!A2	78
+D	T3!A3	79
+D	T3!A4	80
+D	T3!A5	81
+P	T3!A1:C7
+R	T3!A1	A1:A6	1
+R	T3!A2	-	2
+R	T3!A3	-	3
+R	T3!A4	-	4
+R	T3!A5	-	5
+R	T3!A6	-	6
+S	T4
+M	T4	A3:B4
+Y	T4!A1	A1:A5	_xlfn.SEQUENCE(4)
+D	T4!A2	78
+D	T4!A3	79
+D	T4!A4	80
+D	T4!A5	81
+P	T4!A1:C7
+R	T4!A1	A1:A4	1
+R	T4!A2	-	2
+R	T4!A3	-	3
+R	T4!A4	-	4
+S	T5
+M	T5	A3:B4
+Y	T5!A1	A1:A5	_xlfn.SEQUENCE(2)
+D	T5!A2	78
+D	T5!A3	79
+D	T5!A4	80
+D	T5!A5	81
+P	T5!A1:C7
+R	T5!A1	A1:A2	1
+R	T5!A2	-	2
+S	T6
+M	T6	A3:B4
+Y	T6!A1	A1	_xlfn.SEQUENCE(5)
+P	T6!A1:C7
+R	T6!A1	A1	#VALUE!
+S	T7
+M	T7	A3:B4
+Y	T7!A1	A1:A5	D!A1:A2*1+_xlfn.SEQUENCE(5)*0
+D	T7!A2	78
+D	T7!A3	79
+D	T7!A4	80
+D	T7!A5	81
+P	T7!A1:C7
+R	T7!A1	A1:A5	5
+R	T7!A2	-	5
+R	T7!A3	-	#N/A
+R	T7!A4	-	#N/A
+R	T7!A5	-	#N/A
+S	M1
+M	M1	A3:B4
+Y	M1!A1	A1:A3	_xlfn.SEQUENCE(5)
+D	M1!A2	78
+D	M1!A3	79
+P	M1!A1:C7
+R	M1!A1	A1	#VALUE!
+S	M2
+M	M2	A5:B5
+Y	M2!A1	A1:A3	_xlfn.SEQUENCE(5)
+D	M2!A2	78
+D	M2!A3	79
+P	M2!A1:C7
+R	M2!A1	A1	#VALUE!
+S	M3
+M	M3	A2:B2
+Y	M3!A1	A1:A3	_xlfn.SEQUENCE(5)
+D	M3!A2	78
+D	M3!A3	79
+P	M3!A1:C7
+R	M3!A1	A1:A5	1
+R	M3!A2	-	2
+R	M3!A3	-	3
+R	M3!A4	-	4
+R	M3!A5	-	5
+S	M4
+M	M4	A1:B1
+Y	M4!A1	A1:A3	_xlfn.SEQUENCE(3)
+D	M4!A2	78
+D	M4!A3	79
+P	M4!A1:C7
+R	M4!A1	A1:A3	1
+R	M4!A2	-	2
+R	M4!A3	-	3
+S	M5
+M	M5	A1:B1
+Y	M5!A1	A1:A3	_xlfn.SEQUENCE(5)
+D	M5!A2	78
+D	M5!A3	79
+P	M5!A1:C7
+R	M5!A1	A1	#VALUE!
+S	M6
+M	M6	A2:B2
+Y	M6!A1	A1:A3	_xlfn.SEQUENCE(3,2)
+D	M6!A2	78
+D	M6!A3	79
+P	M6!A1:C7
+R	M6!A1	A1	#VALUE!
+S	N1
+M	N1	A1:B1
+Y	N1!A1	A1:A3	_xlfn.SEQUENCE(2)
+D	N1!A2	78
+D	N1!A3	79
+P	N1!A1:C7
+R	N1!A1	A1:A2	1
+R	N1!A2	-	2
+S	N2
+M	N2	A2:B2
+Y	N2!A1	A1:A5	_xlfn.SEQUENCE(2)
+D	N2!A2	78
+D	N2!A3	79
+D	N2!A4	80
+D	N2!A5	81
+P	N2!A1:C7
+R	N2!A1	A1:A2	1
+R	N2!A2	-	2

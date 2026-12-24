@@ -41,3 +41,34 @@ a	2	3x1	ROW(D!A1:A3)	1 ; 2 ; 3
 a	2	2x2	ROW(D!A5)	5 , 5 ; 5 , 5
 a	2	3x1	D!A1:D!A3	1 ; 2 ; 3
 a	2	3x1	COUNTIF(D!A1:A3,">"&D!A1:A3)	2 ; 1 ; 0
+[index_numbers]
+D	A1	1
+D	A2	2
+D	A3	3
+D	B1	10
+D	B2	20
+D	B3	30
+a	2	1x1	SUM(_xlfn.MUNIT({1,2}))	1
+a	2	1x2	SUM(_xlfn.MUNIT({1,2}))	2 , 2
+a	2	1x1	SUM(_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i)))	10
+a	2	1x2	SUM(_xlfn.LET(_xlpm.i,D!A1:A3,INDEX(D!B1:B3,_xlpm.i)))	10 , 10	kept
+a	2	1x1	SUM(INDEX(D!A1:B3,{1,2},1))	1
+a	2	1x2	SUM(INDEX(D!A1:B3,{1,2},1))	1 , 2	kept
+a	2	1x1	SUM(INDEX(D!A1:B3,D!A1:A3,2))	10
+a	2	1x2	SUM(INDEX(D!A1:B3,D!A1:A3,2))	10 , 10	kept
+a	2	1x1	SUM(VLOOKUP({1,2},D!A1:B3,2,FALSE))	10
+a	2	1x2	SUM(VLOOKUP({1,2},D!A1:B3,2,FALSE))	30 , 30
+a	2	1x1	INDEX(D!A1:B3,{1,2},1)*1	1
+a	2	1x2	INDEX(D!A1:B3,{1,2},1)*1	1 , 2
+a	2	1x1	MAX(INDEX(D!B1:B3,D!A1:A3)*1)	10
+a	2	1x2	MAX(INDEX(D!B1:B3,D!A1:A3)*1)	30 , 30
+a	2	1x1	SUM(HLOOKUP({1,10},D!A1:B3,2,FALSE))	2
+a	2	1x2	SUM(HLOOKUP({1,10},D!A1:B3,2,FALSE))	22 , 22
+a	2	1x1	SUMPRODUCT(INDEX(D!B1:B3,D!A1:A3))	10
+a	2	1x2	SUMPRODUCT(INDEX(D!B1:B3,D!A1:A3))	60 , 60
+a	2	1x1	SUM(LOOKUP({1,2},D!A1:A3,D!B1:B3))	30
+a	2	1x2	SUM(LOOKUP({1,2},D!A1:A3,D!B1:B3))	30 , 30
+a	2	1x1	SUM(MATCH({1,2},D!A1:A3,0))	3
+a	2	1x2	SUM(MATCH({1,2},D!A1:A3,0))	3 , 3
+a	2	1x1	SUM(IF({1,0},INDEX(D!B1:B3,{1,2}),5))	15
+a	2	1x2	SUM(IF({1,0},INDEX(D!B1:B3,{1,2}),5))	15 , 25	kept
